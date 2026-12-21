@@ -8,3 +8,8 @@ find_package(Qt6 6.8 REQUIRED COMPONENTS Gui)
 add_executable(text_outlines main.cpp)
 target_compile_options(text_outlines PRIVATE -Wall -Wextra -Wpedantic -Werror)
 target_link_libraries(text_outlines PRIVATE Qt6::Gui)
+
+# Optional review fixture. A missing test family is a failed prerequisite.
+add_executable(review_text EXCLUDE_FROM_ALL review_text.cpp)
+target_compile_options(review_text PRIVATE -Wall -Wextra -Wpedantic -Werror)
+target_link_libraries(review_text PRIVATE Qt6::Gui)
