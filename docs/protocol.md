@@ -123,7 +123,7 @@ MCP must enforce its own directory restrictions on all file arguments.
 
 - `command` takes required name and args from the registry. Optional
   if_revision compares against the current revision **at execution**.
-  Optional dry_run defaults false. Reserve revision and dry_run as common
+  Optional dry_run defaults false. Reserve if_revision and dry_run as common
   registry controls. Clients move them out of args to params.if_revision
   and params.dry_run. Reject controls inside args to avoid two sources of
   truth. For edits the host supplies those controls to registry validation
