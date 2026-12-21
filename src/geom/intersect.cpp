@@ -84,6 +84,25 @@ struct Piece {
         }
         return most;
     }
+    // Whether every side of the hull goes the way of the chord.
+    bool forward() const {
+        for (std::size_t i = 0; i < 3; ++i) {
+            const Vec2 side = hull[i + 1] - hull[i];
+            if (side != Vec2{} && !(dot(side, chord()) > 0.0))
+                return false;
+        }
+        return true;
+    }
+    // How far the piece is from a line that is passed through once. A cubic can run
+    // back and forth on a straight line, and then its bend says nothing.
+    double excess() const {
+        if (forward())
+            return bend();
+        double most = 0.0;
+        for (std::size_t i = 1; i < hull.size(); ++i)
+            most = std::max(most, distance(hull[0], hull[i]));
+        return most;
+    }
 };
 
 // For arcs of up to half a circle: both end tangents, cut off by the tangent in the
@@ -159,17 +178,13 @@ bool apart(const Piece& a, const Piece& b) {
 // True if no direction found in one piece is found in the other. They can then cross
 // only once: the line through two crossings would have a direction of both.
 bool crossAtMostOnce(const Piece& a, const Piece& b) {
-    const Vec2 chordA = a.chord();
-    const Vec2 chordB = b.chord();
-    const bool left = cross(chordA, chordB) > 0.0;
+    if (!a.forward() || !b.forward())
+        return false;
+    const bool left = cross(a.chord(), b.chord()) > 0.0;
     for (std::size_t i = 0; i < 3; ++i) {
         const Vec2 sideA = a.hull[i + 1] - a.hull[i];
-        if (sideA != Vec2{} && !(dot(sideA, chordA) > 0.0))
-            return false;
         for (std::size_t j = 0; j < 3; ++j) {
             const Vec2 sideB = b.hull[j + 1] - b.hull[j];
-            if (sideB != Vec2{} && !(dot(sideB, chordB) > 0.0))
-                return false;
             if (sideA == Vec2{} || sideB == Vec2{})
                 continue;
             const double turn = cross(sideA, sideB);
@@ -309,14 +324,14 @@ private:
         }
         if (crossAtMostOnce(a, b) && solve(a, b))
             return;
-        const double bendA = a.bend();
-        const double bendB = b.bend();
+        const double excessA = a.excess();
+        const double excessB = b.excess();
         constexpr int kDeepest = 100;
-        if ((bendA <= kStraight && bendB <= kStraight) || depth >= kDeepest) {
+        if ((excessA <= kStraight && excessB <= kStraight) || depth >= kDeepest) {
             compareStraight(a, b);
             return;
         }
-        if (bendA >= bendB) {
+        if (excessA >= excessB) {
             const auto [first, second] = halves(a, m_a.kind());
             divide(first, b, depth + 1);
             divide(second, b, depth + 1);
