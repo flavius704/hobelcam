@@ -9,7 +9,9 @@ arbitrary SVG is a different operation.
 One single-disk ZIP, case-sensitive UTF-8 entry names (bit 11), no directory
 entries. Write classic ZIP, method 0 (stored), sizes and CRC-32 in local
 headers, no extra fields, descriptors, encryption or comments. Order as
-below, iterating sheets in project order. Readers also accept method 8
+below, iterating sheets in project order. Write the DOS date and time
+1980-01-01 00:00:00 in both local and central headers for every entry,
+without timezone conversion. Readers also accept method 8
 (raw DEFLATE) except for mimetype. Byte identity means **uncompressed
 entry bytes and names**. ZIP metadata and compression are excluded.
 
@@ -38,7 +40,7 @@ Integers are at most 9007199254740991, refuse creation on exhaustion.
 ## JSON and text conventions
 
 Use the example below as the schema. Every displayed member is required
-with that type. No nulls. major = 1, minor = 0 for new files. writer and
+with that type. No nulls in known fields. major = 1, minor = 0 for new files. writer and
 version are nonempty strings. units is "mm" or "in". size is [width,height].
 sheets lists at least one id, each once. Its order is tab order.
 The directory component S must equal sheet.id. layers is nonempty, ordered
@@ -49,8 +51,15 @@ strings, no normalization, no NUL. References must resolve in their scope.
 Write UTF-8 without BOM, one final LF per JSON or SVG file. JSON is compact,
 keys in the order shown, then unknown keys in UTF-8 byte order. Reject
 duplicate keys and unpaired surrogates. Escape quote and backslash with
-backslash, U+0000 through U+001F as lowercase four-digit Unicode escapes,
-nothing else. Print all geometry numbers with the shortest round-trip
+backslash. Write U+0000 through U+001F, U+FFFE and U+FFFF as lowercase
+four-digit JSON Unicode escapes, including `\ufffe` and `\uffff`. Do not
+otherwise escape Unicode. Apply these rules to keys and values, including
+the JSON in h:params, **before** XML escaping. The two noncharacters are
+[forbidden in XML 1.0](https://www.w3.org/TR/xml/#charsets) even as numeric
+XML references. Keep project, sheet and layer names in JSON. Reject a
+non-JSON XML field containing any forbidden character.
+
+Print all geometry numbers with the shortest round-trip
 `std::to_chars` overload without format or precision, negative zero as 0.
 Use plain decimal integers for counts and ids. Parse with locale-independent
 conversion, rejecting overflow. No thousands separators.
@@ -108,18 +117,29 @@ processing instructions, external resolution or other transforms.
 
 ### Parametric leaves
 
-h:params is a compact JSON array in an XML attribute. Last item is always
-[a,b,c,d,e,f], mapping local points to (ax+cy+e,bx+dy+f), finite and
-invertible. The path is already in sheet space. Never apply the matrix to
-it again. Local angles are CCW degrees from +X. Exact parameter orders are
+h:params is a compact JSON **object** in an XML attribute. Emit the
+required members in the order shown for that kind, then the required
+`matrix`, then any unknown members in UTF-8 byte order. The matrix is a
+six-number array [a,b,c,d,e,f] mapping local points to (ax+cy+e,bx+dy+f),
+finite and invertible. The path is already in sheet space. Never apply
+the matrix to it again. Local angles are CCW degrees from +X. Unless
+specified otherwise, fields are numbers.
 
-| h:kind | Items before matrix |
-| --- | --- |
-| rectangle | lower-left x,y,width,height,corner radius from 0 to half the smaller dimension |
-| ellipse | centre x,y,positive X radius,positive Y radius |
-| polygon | centre x,y,positive radius,vertex count 3–10000,angle to first vertex |
-| star | centre x,y,outer radius,inner radius,tip count 3–10000,angle to first outer tip. Alternate equally spaced tips and valleys, outer > inner > 0 |
-| text | Unicode string, family string, style string, weight 1–1000, italic boolean, positive em size, baseline x,y |
+| h:kind | Required members before matrix | Meaning |
+| --- | --- | --- |
+| rectangle | x, y, width, height, radius | Lower-left corner and dimensions. Corner radius from 0 to half the smaller dimension |
+| ellipse | cx, cy, rx, ry | Centre and positive radii |
+| polygon | cx, cy, radius, vertices, angle | Centre, positive radius, integer count 3–10000, angle to first vertex |
+| star | cx, cy, outer, inner, tips, angle | Centre, outer > inner > 0, integer count 3–10000, angle to first outer tip. Alternate equally spaced tips and valleys |
+| text | text, family, style, weight, italic, em, x, y | Three Unicode strings, integer weight 1–1000, boolean italic, positive em size and baseline anchor |
+
+Read by name. Apply the same duplicate-key and unknown-member preservation
+rules as in JSON entries, including when a known parameter changes. Minor
+versions can add optional fields. For example, an older reader keeps an
+unrecognized text spacing field and the stored outline on load and on
+moving the object. If a requested edit requires regenerating an outline
+with unsupported parameters, refuse that edit with a diagnostic. Explicit
+conversion to an ordinary path still uses the stored outline.
 
 Rectangles have positive width and height. Text uses a left baseline anchor,
 LF between lines, advancing down by 1.2 em. Parameters own future edits.
@@ -162,9 +182,9 @@ The simplified example font draws I as a single upright.
     <g id="l1" stroke="#704020">
       <g id="v1">
         <path id="v2" d="M 10 10 L 30 10 A 5 5 0 0 1 30 20 L 10 20 L 10 10 Z" h:bulges="1"/>
-        <path id="v3" d="M 40 10 L 60 10 L 60 20 L 40 20 L 40 10 Z" h:kind="rectangle" h:params="[40,10,20,10,0,[1,0,0,1,0,0]]"/>
+        <path id="v3" d="M 40 10 L 60 10 L 60 20 L 40 20 L 40 10 Z" h:kind="rectangle" h:params="{&quot;x&quot;:40,&quot;y&quot;:10,&quot;width&quot;:20,&quot;height&quot;:10,&quot;radius&quot;:0,&quot;matrix&quot;:[1,0,0,1,0,0]}"/>
       </g>
-      <path id="v4" d="M 70 10 L 72 10 L 72 18 L 70 18 L 70 10 Z" h:kind="text" h:params="[&quot;I&quot;,&quot;Example&quot;,&quot;Regular&quot;,400,false,10,70,10,[1,0,0,1,0,0]]"/>
+      <path id="v4" d="M 70 10 L 72 10 L 72 18 L 70 18 L 70 10 Z" h:kind="text" h:params="{&quot;text&quot;:&quot;I&quot;,&quot;family&quot;:&quot;Example&quot;,&quot;style&quot;:&quot;Regular&quot;,&quot;weight&quot;:400,&quot;italic&quot;:false,&quot;em&quot;:10,&quot;x&quot;:70,&quot;y&quot;:10,&quot;matrix&quot;:[1,0,0,1,0,0]}"/>
     </g>
   </g>
 </svg>
@@ -198,7 +218,36 @@ check every write and flush to stable storage, then atomically replace
 the destination and sync the directory where supported. On failure report
 the stage, keep the old file until replacement and retain recovery data.
 
-## Reader limits and failure behaviour
+## Shared read and write limits
+
+All limits apply simultaneously, including on newly created projects.
+Count bytes in the final UTF-8 representation after escaping. For XML
+attributes count the bytes inside the quotes. Apply the embedded JSON
+limits to the decoded h:params too. Include indentation, newlines,
+preserved extensions and preview bytes in the relevant entry totals.
+The archive limit includes all ZIP headers and the central directory.
+One MiB is 1048576 bytes and one KiB is 1024 bytes.
+
+A segment count alone cannot predict the serialized size. For one open
+contour with `M 0 0` and repeated 93-byte cubic commands including their
+leading space, the 16 MiB d limit permits 180400 such commands. The next
+one exceeds the limit, even with no other objects. Multiple smaller paths
+still share the 128 MiB sheet SVG budget. Four million segments is a
+project-wide ceiling across sheets, attainable only where the other limits
+also fit. Do not silently split an object or discard precision to fit.
+
+Before committing a document change, check the candidate against the same
+limits using the writer's exact byte counts (cached unchanged sizes plus
+recounted affected entries). This includes any implicit closing segments
+or arc splits. Refuse an unrepresentable change atomically with `limit`,
+the affected entry or object, measured size and allowed size. Dry runs
+perform the same check. While writing the temporary archive, independently
+enforce the limits on actual output, including the final ZIP directory.
+Validate structure, required entries, number ranges and encoding before
+replacement. On failure discard the temporary file, report the specific
+limit or invalid field and leave the destination untouched. A compressed
+input may fit the read budgets but exceed the stored ZIP budget. If so,
+offer read-only access and report why it cannot be resaved.
 
 - Maximum 512 MiB archive, 4096 entries, 128 MiB per expanded entry,
   512 MiB total expanded including extensions, 8 MiB per JSON entry,
