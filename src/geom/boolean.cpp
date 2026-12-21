@@ -133,9 +133,12 @@ private:
     // counted negative. Also used for winding numbers.
     using Count = std::array<int, 2>;
 
+    // Its end nodes are looked up once. Later a node can come up closer to an end,
+    // and then neighbouring sources would no longer share it.
     struct Source {
         Segment segment;
         std::size_t operand;
+        std::size_t start, end;
     };
     // Part of a source that rises or falls all the way in both x and y, apart from
     // what the tolerance allows. So it cannot come back to where it was, and a line
@@ -190,11 +193,13 @@ bool Combiner::add(const Region& region, std::size_t operand) {
         const Bounds box = contour.bounds();
         if (!(std::max({-box.min.x, -box.min.y, box.max.x, box.max.y}) < kLargest))
             return false;
-        for (const Segment& s : contour.segments()) {
-            m_sources.push_back({s, operand});
-            // Before all others, so that corners of the input stay where they are.
-            m_nodes.at(s.start());
-        }
+        // Before all others, so that corners of the input stay where they are.
+        const std::size_t first = m_sources.size();
+        for (const Segment& s : contour.segments())
+            m_sources.push_back({s, operand, m_nodes.at(s.start()), 0});
+        for (std::size_t i = first; i < m_sources.size(); ++i)
+            m_sources[i].end =
+                i + 1 < m_sources.size() ? m_sources[i + 1].start : m_sources[first].start;
     }
     return true;
 }
@@ -564,8 +569,7 @@ std::optional<std::vector<Contour>> Combiner::run(BooleanOperation operation,
         for (double t : turningPoints(s))
             if (t > 0.0 && t < 1.0)
                 cuts.push_back({t, m_nodes.at(s.pointAt(t))});
-        addPieces(i, 0.0, 1.0, m_nodes.at(s.start()), m_nodes.at(s.end()), std::move(cuts),
-                  m_pieces);
+        addPieces(i, 0.0, 1.0, m_sources[i].start, m_sources[i].end, std::move(cuts), m_pieces);
     }
     cutWhereTheyMeet();
     mergeEqual();

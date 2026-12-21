@@ -223,6 +223,7 @@ private slots:
     void selfCrossing();
     void uncutSegmentsStay();
     void cutsAfterCuts();
+    void shortEdgeAtCorner();
     void refusals();
     void againstOracle();
     void areaIdentities();
@@ -561,6 +562,23 @@ void TestBoolean::cutsAfterCuts() {
         QVERIFY(result);
         QVERIFY(firstCrossing(*result).isEmpty());
     }
+}
+
+// From a random round. The first edge is shorter than kSamePoint, so both its
+// ends are one node. The cubic after it turns just past its start, and the node
+// made there lies closer to that start than the corner does. The cubic must still
+// start where the line before it ends, or the outline does not close.
+void TestBoolean::shortEdgeAtCorner() {
+    const Contour shape = *ContourBuilder({8.0000003552148993, 7.0000006344743211})
+                               .lineTo({7.9999997244542813, 6.9999999167930769})
+                               .cubicTo({6.9999989020221509, 7.000000462986864},
+                                        {4.9999997446371172, 5.0000008935220084},
+                                        {6.0000012795054802, 3.0000007726182605})
+                               .close();
+    const auto merged = mergeOverlaps(region({shape}));
+    QVERIFY(merged);
+    QCOMPARE(merged->size(), std::size_t(1));
+    QVERIFY(std::abs(area(*merged) - shape.signedArea()) < 10 * tol::kSamePoint);
 }
 
 void TestBoolean::refusals() {
