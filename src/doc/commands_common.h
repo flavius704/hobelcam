@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: EUPL-1.2
+#pragma once
+
+// Shared by the files that declare commands. Not for use outside src/doc.
+
+#include "doc/command.h"
+#include "doc/document.h"
+#include "doc/session.h"
+
+#include <QJsonArray>
+#include <QJsonObject>
+
+#include <memory>
+
+namespace hobel::doc::detail {
+
+// The largest sheet dimension the .hbl format allows, in mm.
+inline constexpr double kLargestDimension = 1e6;
+
+// The colour of new layers when none is given.
+inline constexpr Colour kDefaultLayerColour{0, 0, 0};
+
+Error refusal(const char* code, QString message, QString hint = {}, const char* argument = "");
+
+Command declare(const char* name, const char* summary, Command::Effect effect,
+                std::vector<Field> arguments, std::vector<Field> results, CommandHandler run);
+
+// The sheet or layer an Id argument names. Refused with "not_found", which also
+// covers an id of another kind.
+Result<const Sheet*> sheetArgument(const Project& project, const Arguments& arguments,
+                                   const char* name);
+Result<LayerPlace> layerArgument(const Project& project, const Arguments& arguments,
+                                 const char* name);
+
+// A name for a sheet or a layer. The .hbl format allows any Unicode string without
+// NUL; an empty name is refused too, since nobody can tell it from a missing one in
+// a list. Refused with "invalid_format".
+Result<QString> nameArgument(const Arguments& arguments, const char* name);
+
+// A position among `count` places, 0 to count - 1. Refused with "out_of_range": the
+// registry only knows that it is not negative.
+Result<std::size_t> positionArgument(const Arguments& arguments, const char* name,
+                                     std::size_t count);
+
+// "Sheet 3": the stem and the smallest number from 1 up that no name in `taken` has.
+QString freeName(const QString& stem, const QStringList& taken);
+
+QString colourText(Colour colour); // "#RRGGBB", upper case as the .hbl format writes it
+Colour colourFrom(const QString& text); // text that passed the registry's check
+QJsonArray sizeJson(Size size);
+Size sizeArgument(const Arguments& arguments, const char* name);
+// The declaration of a sheet size argument with the .hbl limits.
+Field sizeField(const char* name, const char* summary);
+
+// A new layer with the given name and colour and nothing on it.
+Result<LayerPtr> newLayer(CommandContext& context, QString name, Colour colour);
+
+// A changed copy of an item, ready for replaceSheet() or replaceLayer().
+template <typename T, typename Edit> std::shared_ptr<const T> edited(const T& item, Edit edit) {
+    auto copy = std::make_shared<T>(item);
+    edit(*copy);
+    return copy;
+}
+
+// The same object with new ids for it and everything in it, taken from the context.
+Result<ObjectPtr> copyWithNewIds(CommandContext& context, const Object& object);
+
+std::vector<Command> projectCommands();
+std::vector<Command> sheetCommands();
+std::vector<Command> layerCommands();
+
+} // namespace hobel::doc::detail
