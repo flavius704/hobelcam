@@ -442,27 +442,48 @@ private:
         }
     }
 
-    // Where a cubic turns back in x or y, near the other segment. A cubic can run along a
-    // line and turn back in the middle of it, and the shared stretch ends there.
+    // Where a cubic turns back along the other segment, near it. A cubic can run along
+    // a line and turn back in the middle of it, and the shared stretch ends there.
+    // Only a straight segment has one direction to turn back along. A cubic can follow
+    // a curve back only for a moment, at a sharp point.
     std::vector<Meeting> turnsNearOther() const {
         std::vector<Meeting> found;
         for (const bool first : {true, false}) {
             const Segment& s = first ? m_a : m_b;
             const Segment& other = first ? m_b : m_a;
-            if (s.kind() != Segment::Kind::Cubic)
+            const auto along = straightDirection(other);
+            if (s.kind() != Segment::Kind::Cubic || !along)
                 continue;
             const std::array<Vec2, 4> c{s.start(), s.control1(), s.control2(), s.end()};
-            for (const Vec2 axis : {Vec2{1.0, 0.0}, Vec2{0.0, 1.0}}) {
-                const std::array<double, 3> speed{dot(c[1] - c[0], axis), dot(c[2] - c[1], axis),
-                                                  dot(c[3] - c[2], axis)};
-                for (double t : bernsteinSignChanges(speed)) {
-                    const Vec2 p = s.pointAt(t);
-                    for (double u : passesNear(other, p))
-                        found.push_back(first ? Meeting{t, u, p} : Meeting{u, t, p});
-                }
+            const std::array<double, 3> speed{dot(c[1] - c[0], *along), dot(c[2] - c[1], *along),
+                                              dot(c[3] - c[2], *along)};
+            for (double t : bernsteinSignChanges(speed)) {
+                const Vec2 p = s.pointAt(t);
+                for (double u : passesNear(other, p))
+                    found.push_back(first ? Meeting{t, u, p} : Meeting{u, t, p});
             }
         }
         return found;
+    }
+
+    // The direction of a line, or of a cubic whose control points lie on one line.
+    static std::optional<Vec2> straightDirection(const Segment& s) {
+        if (s.kind() == Segment::Kind::Line)
+            return s.end() - s.start();
+        if (s.kind() == Segment::Kind::Arc)
+            return std::nullopt;
+        const std::array<Vec2, 4> c{s.start(), s.control1(), s.control2(), s.end()};
+        Vec2 farthest = c[0];
+        for (Vec2 p : c)
+            farthest = distance(p, c[0]) > distance(farthest, c[0]) ? p : farthest;
+        const Vec2 along = farthest - c[0];
+        if (along == Vec2{})
+            return std::nullopt;
+        for (Vec2 p : c) {
+            if (std::abs(cross(p - c[0], along)) > kStraight * length(along))
+                return std::nullopt;
+        }
+        return along;
     }
 
     // Whether the segments stay within kSamePoint of each other between two places where

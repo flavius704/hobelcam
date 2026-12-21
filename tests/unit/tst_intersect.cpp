@@ -513,6 +513,19 @@ void TestIntersect::turnBackInsideLine() {
             }
         }
     }
+
+    // From a merged shape: a cubic comes to a sharp corner and stops rising just
+    // before it, within kSamePoint of the line that leaves the corner. It does not
+    // turn back along the line there, so only the corner is a meeting.
+    const Segment arriving = Segment::cubic(
+        {6.9451507715971186, 0.97295150068385883}, {7.2493479343956375, 0.98998025041509674},
+        {7.5996270037067344, 0.99999899616481491}, {7.9999991552773011, 0.99999888193042663});
+    const Segment leaving = Segment::line({7.9999991552773011, 0.99999888193042663},
+                                          {7.1379693635326351, 1.1231461681123502});
+    for (const auto& found : {meetings(arriving, leaving), meetings(leaving, arriving)}) {
+        QCOMPARE(found.size(), std::size_t(1));
+        QVERIFY(distance(found[0].point, leaving.start()) < 1e-12);
+    }
 }
 
 void TestIntersect::swappedAndReversed() {
