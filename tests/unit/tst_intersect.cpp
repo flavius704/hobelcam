@@ -115,6 +115,7 @@ private slots:
     void tangents();
     void nearlyFlatArcs();
     void cubicTouches();
+    void shallowCrossingsAreExact();
     void farFromOrigin();
     void randomTouches();
     void randomSharedStretches();
@@ -286,6 +287,36 @@ void TestIntersect::cubicTouches() {
     const auto kiss = meetings(bump, halfCircle({5, 10.5}, 3, pi)); // lowest at (5, 7.5)
     QCOMPARE(kiss.size(), std::size_t(1));
     QVERIFY(distance(kiss[0].point, {5, 7.5}) < 1e-2);
+}
+
+// Two segments turned to touch, then pushed together by more than a sliver: they cross
+// twice at a small angle, and where is still exact.
+void TestIntersect::shallowCrossingsAreExact() {
+    Random r;
+    int crossings = 0;
+    for (int round = 0; round < 3000; ++round) {
+        const Segment a = r.segment(kKinds[1 + round % 2], 100);
+        Segment b = r.segment(kKinds[1 + round / 2 % 2], 100);
+        const double ta = r.between(0.2, 0.8), tb = r.between(0.2, 0.8);
+        const double depth = std::pow(10.0, r.between(-5.7, -3.0));
+        const Vec2 x = a.derivativeAt(ta) / length(a.derivativeAt(ta));
+        const Vec2 y = b.derivativeAt(tb) / length(b.derivativeAt(tb));
+        const double c = dot(x, y), s = cross(y, x);
+        b = b.transformed(Transform{c, s, -s, c, 0, 0}).front();
+        // Towards the inside of the bend of a, so that they cross.
+        const double side = cross(x, a.derivativeAt(std::min(ta + 1e-3, 1.0))) > 0 ? 1 : -1;
+        b = b.transformed(Transform::translation(a.pointAt(ta) + perpendicular(x) * (side * depth) -
+                                                 b.pointAt(tb)))
+                .front();
+        for (const Meeting& m : meetings(a, b)) {
+            ++crossings;
+            QVERIFY2(distance(a.pointAt(m.ta), b.pointAt(m.tb)) < 1e-10,
+                     qPrintable(QStringLiteral("round %1: %2 mm apart")
+                                    .arg(round)
+                                    .arg(distance(a.pointAt(m.ta), b.pointAt(m.tb)))));
+        }
+    }
+    QVERIFY(crossings > 3000);
 }
 
 void TestIntersect::farFromOrigin() {
