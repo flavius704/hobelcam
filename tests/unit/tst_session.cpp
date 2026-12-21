@@ -165,6 +165,11 @@ Registry testCommands() {
                             });
     alone.allowedInBatch = false;
     add(std::move(alone));
+    add(declare("test.steps", kReads, {},
+                [](CommandContext& ctx, const Arguments&) -> Result<QJsonObject> {
+                    return QJsonObject{{str("steps"), qint64(ctx.history().steps.size())},
+                                       {str("cursor"), qint64(ctx.history().cursor)}};
+                }));
     for (const char* name : {"test.undo", "test.redo"}) {
         Command c = declare(name, kModifies, {},
                             [undo = QLatin1String(name) == QLatin1String("test.undo")](
@@ -497,6 +502,8 @@ void TestSession::newStepDropsRedo() {
     QCOMPARE(session.history().steps.size(), std::size_t(2));
     QVERIFY(!findObject(session.project(), str("v2")));
     QVERIFY(historyProblems(session.history()).isEmpty());
+    const auto seen = session.run(str("test.steps"), {}, Author::Cli);
+    QCOMPARE(seen.value().value, (QJsonObject{{str("steps"), 2}, {str("cursor"), 2}}));
 }
 
 void TestSession::replayRebuildsTheSession() {

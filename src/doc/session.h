@@ -65,6 +65,8 @@ public:
 
     Author author() const { return m_author; }
     bool dryRun() const { return m_dryRun; }
+    // For project.history and for naming what undo and redo move over.
+    const History& history() const { return m_history; }
 
     // Runs a step of project.batch on the same copy. The arguments are checked again,
     // without dry_run and if_revision, which belong to the batch. A refusal carries
