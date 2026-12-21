@@ -8,4 +8,16 @@ add_test(NAME source_rules_selftest
   COMMAND ${CMAKE_COMMAND} -DWORK=${CMAKE_CURRENT_BINARY_DIR}/source_rules_selftest
     -DWIDGET_HEADERS=${HOBEL_WIDGET_HEADERS} -P ${CMAKE_CURRENT_SOURCE_DIR}/source_rules_selftest.cmake)
 
+add_subdirectory(oracle)
+
 hobel_test(tst_number SOURCES unit/tst_number.cpp DEPENDS hobel_geom)
+hobel_test(tst_geom SOURCES unit/tst_geom.cpp DEPENDS hobel_geom)
+hobel_test(tst_command SOURCES unit/tst_command.cpp DEPENDS hobel_doc)
+
+# Written by the reviewer of a task, without QtTest.
+add_executable(review_geom unit/review_geom.cpp)
+target_link_libraries(review_geom PRIVATE hobel_flags hobel_geom)
+add_test(NAME review_geom COMMAND review_geom)
+add_executable(review_batch unit/review_batch.cpp)
+target_link_libraries(review_batch PRIVATE hobel_flags hobel_doc)
+add_test(NAME review_batch COMMAND review_batch)

@@ -20,6 +20,7 @@ endif()
 add_subdirectory(src/geom)
 
 if(NOT HOBEL_GEOM_ONLY)
+  add_subdirectory(src/doc)
   enable_testing()
   add_subdirectory(tests)
 endif()

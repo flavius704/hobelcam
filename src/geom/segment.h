@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: EUPL-1.2
+#pragma once
+
+#include "geom/bounds.h"
+#include "geom/transform.h"
+#include "geom/vec2.h"
+
+#include <utility>
+#include <vector>
+
+namespace hobel::geom {
+
+// One piece of a contour: a line, a circular arc or a cubic Bezier.
+//
+// An arc is stored as its end points and its bulge, the tangent of a quarter of
+// the angle it covers, positive for counter-clockwise. docs/decisions/001 gives
+// the reasons. Angle and radius are calculated.
+//
+// The parameter t runs from 0 to 1. On lines and arcs it is proportional to the
+// length, on cubics it is not.
+class Segment {
+public:
+    enum class Kind { Line, Arc, Cubic };
+
+    static Segment line(Vec2 start, Vec2 end);
+    // Gives a line if the arc is flat (tol::kFlatArc) or the end points are equal. A
+    // full circle needs two arcs.
+    static Segment arc(Vec2 start, Vec2 end, double bulge);
+    static Segment cubic(Vec2 start, Vec2 control1, Vec2 control2, Vec2 end);
+
+    Kind kind() const { return m_kind; }
+    Vec2 start() const { return m_start; }
+    Vec2 end() const { return m_end; }
+
+    // Arcs only.
+    double bulge() const;
+    double sweep() const; // Radians, positive for counter-clockwise.
+    double radius() const;
+    Vec2 centre() const;
+
+    // Cubics only.
+    Vec2 control1() const;
+    Vec2 control2() const;
+
+    // Exactly start() at 0 and end() at 1.
+    Vec2 pointAt(double t) const;
+    // Rate of change with t. Can be zero on a cubic.
+    Vec2 derivativeAt(double t) const;
+    // Unit vectors along the direction of travel. They also work when control
+    // points lie on the end points. Zero only if the whole segment is one point.
+    Vec2 startDirection() const;
+    Vec2 endDirection() const;
+
+    double length() const;
+    Bounds bounds() const;
+    // Signed area between the segment and `origin`. Summed over a closed contour
+    // this is the enclosed area, positive for counter-clockwise.
+    double areaFrom(Vec2 origin) const;
+
+    // The two parts share the point exactly. t must lie between 0 and 1, exclusive.
+    std::pair<Segment, Segment> split(double t) const;
+    Segment reversed() const;
+    // One segment, except for arcs under a transform that does not keep circles.
+    // Those become cubics that stay within tol::kCurve. The transform must not
+    // flatten the plane.
+    std::vector<Segment> transformed(const Transform& transform) const;
+
+    friend bool operator==(const Segment&, const Segment&) = default;
+
+private:
+    Segment(Kind kind, Vec2 start, Vec2 end) : m_kind(kind), m_start(start), m_end(end) {}
+
+    Kind m_kind;
+    Vec2 m_start;
+    Vec2 m_end;
+    double m_bulge = 0.0;
+    Vec2 m_control1;
+    Vec2 m_control2;
+};
+
+} // namespace hobel::geom
