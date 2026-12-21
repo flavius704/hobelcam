@@ -276,6 +276,14 @@ void TestCommand::badDeclarations_data() {
     withField("impossible item count", Field::text("x", "X.").many(2, 1));
     withField("call with default",
               Field::of(ValueType::Call, "x", "X.").orElse(json(R"({"name":"a.b"})")));
+    withField("no room below the largest integer",
+              Field::integer("x", "X.").above(9007199254740991.0));
+    row("control name on a reading command", [](Command& c) {
+        c.effect = Command::Effect::Reads;
+        c.arguments.push_back(Field::integer("if_revision", "Mine."));
+    });
+    row("result name of the protocol",
+        [](Command& c) { c.results.push_back(Field::boolean("truncated", "Mine.")); });
     withField("object argument", Field::of(ValueType::Object, "x", "X."));
 }
 

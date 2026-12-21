@@ -75,16 +75,21 @@ QString rangeText(const Field& field) {
 }
 
 bool rangeIsEmpty(const Field& field) {
-    if (!field.maximum)
+    // Integers always have a largest value, also when none is declared.
+    const std::optional<double> highest =
+        field.type == ValueType::Integer
+            ? std::optional(std::min(field.maximum.value_or(kLargestInteger), kLargestInteger))
+            : field.maximum;
+    if (!highest)
         return false;
-    double lowest = field.minimum.value_or(*field.maximum);
+    double lowest = field.minimum.value_or(*highest);
     if (field.type == ValueType::Size && !field.minimum)
-        return *field.maximum <= 0.0;
+        return *highest <= 0.0;
     if (field.aboveMinimum && field.type == ValueType::Integer)
         lowest += 1.0;
     else if (field.aboveMinimum)
-        return lowest >= *field.maximum;
-    return lowest > *field.maximum;
+        return lowest >= *highest;
+    return lowest > *highest;
 }
 
 QString countText(const Field& field) {
@@ -616,6 +621,9 @@ std::vector<Field> Command::allResults() const {
             Field::of(ValueType::Id, "changed", "Ids of changed items.").many().require());
         all.push_back(
             Field::of(ValueType::Id, "deleted", "Ids of deleted items.").many().require());
+        all.push_back(Field::boolean("truncated", "True if the three lists are not complete."));
+        all.push_back(Field::of(ValueType::Object, "counts",
+                                "Real length of the three lists if they are not complete."));
     }
     return all;
 }
@@ -679,6 +687,14 @@ QStringList declarationProblems(const Command& command) {
         }
     };
     checkFields(command.allArguments(), true);
+    // Clients and hosts handle these two themselves, also for commands that only read.
+    // For the others they are among allArguments(), which finds the clash.
+    for (const Field& field : command.arguments) {
+        if (command.effect == Command::Effect::Reads &&
+            (field.name == QStringLiteral("dry_run") ||
+             field.name == QStringLiteral("if_revision")))
+            problems << QStringLiteral("\"%1\": this name is reserved").arg(field.name);
+    }
     checkFields(command.allResults(), false);
     return problems;
 }

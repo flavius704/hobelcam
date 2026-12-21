@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "geom/segment.h"
 
+#include "geom/polynomial.h"
 #include "geom/tolerance.h"
 
 #include <algorithm>
@@ -26,14 +27,21 @@ Vec2 firstNonZero(Vec2 a, Vec2 b, Vec2 c) {
     return b != Vec2{} ? b : c;
 }
 
+// Sine of half the angle of an arc, which is also chord / (2 radius). Calculated from
+// the angle it would lose most digits when the arc is almost a full circle.
+double sineOfHalf(double bulge) {
+    return 2.0 * bulge / (1.0 + bulge * bulge);
+}
+
 // Area between an arc and its chord, divided by the chord squared.
-double arcAreaFactor(double sweep) {
+double arcAreaFactor(double bulge) {
+    const double sweep = 4.0 * std::atan(bulge);
     // Below this angle, sweep - sin(sweep) loses too many digits, and the first
     // two terms of the series are exact to 1e-11.
     constexpr double kSeriesBelow = 1e-2;
     if (std::abs(sweep) < kSeriesBelow)
         return sweep / 12.0 * (1.0 + sweep * sweep / 30.0);
-    const double s = std::sin(0.5 * sweep);
+    const double s = sineOfHalf(bulge);
     return (sweep - std::sin(sweep)) / (8.0 * s * s);
 }
 
@@ -76,17 +84,35 @@ double adaptiveLength(const Cubic& cubic, double from, double to, double whole, 
 }
 
 double cubicLength(const Cubic& cubic) {
-    // Starting with several pieces keeps a symmetric curve from looking finished
-    // by coincidence. The depth limit only matters at a cusp, where the pieces
+    // Where the speed is lowest the curve can turn back so sharply that samples on
+    // both sides miss it. The pieces therefore meet there. Those are the sign changes
+    // of the dot product of the first two derivatives.
+    const Vec2 c = cubic.p1 - cubic.p0;
+    const Vec2 b = (cubic.p2 - cubic.p1) - c;
+    const Vec2 a = (cubic.p3 - cubic.p2) - (cubic.p2 - cubic.p1) - b;
+    std::vector<double> stops{0.0};
+    // A third of the derivative is c + 2 b t + a t^2.
+    for (double t : signChanges(std::array<double, 4>{dot(c, b), dot(c, a) + 2.0 * dot(b, b),
+                                                      3.0 * dot(b, a), dot(a, a)}))
+        stops.push_back(t);
+    stops.push_back(1.0);
+
+    // Several pieces each, so that a symmetric one does not look finished by
+    // coincidence. Next to a sharp turn the error left is larger than the last
+    // improvement, hence the margin. The depth only matters there, where the pieces
     // are tiny by then.
     constexpr int kPieces = 4;
-    constexpr int kDepth = 24;
+    constexpr int kDepth = 40;
+    constexpr double kMargin = 64.0;
     double sum = 0.0;
-    for (int i = 0; i < kPieces; ++i) {
-        const double from = static_cast<double>(i) / kPieces;
-        const double to = static_cast<double>(i + 1) / kPieces;
-        sum += adaptiveLength(cubic, from, to, gaussLength(cubic, from, to), tol::kLength / kPieces,
-                              kDepth);
+    for (std::size_t stop = 1; stop < stops.size(); ++stop) {
+        double from = stops[stop - 1];
+        for (int i = 1; i <= kPieces; ++i) {
+            const double to = std::lerp(stops[stop - 1], stops[stop], double(i) / kPieces);
+            sum += adaptiveLength(cubic, from, to, gaussLength(cubic, from, to),
+                                  tol::kLength / (kMargin * kPieces), kDepth);
+            from = to;
+        }
     }
     return sum;
 }
@@ -189,7 +215,8 @@ Vec2 Segment::pointAt(double t) const {
         // Turns and shortens the chord instead of going through the centre,
         // which is far away for flat arcs and would cost digits.
         const double half = 0.5 * sweep();
-        return m_start + rotated(chord, (t - 1.0) * half) * (std::sin(t * half) / std::sin(half));
+        return m_start +
+               rotated(chord, (t - 1.0) * half) * (std::sin(t * half) / sineOfHalf(m_bulge));
     }
     case Kind::Cubic:
         break;
@@ -204,7 +231,7 @@ Vec2 Segment::derivativeAt(double t) const {
         return chord;
     case Kind::Arc: {
         const double half = 0.5 * sweep();
-        return rotated(chord, (2.0 * t - 1.0) * half) * (half / std::sin(half));
+        return rotated(chord, (2.0 * t - 1.0) * half) * (half / sineOfHalf(m_bulge));
     }
     case Kind::Cubic:
         break;
@@ -278,7 +305,7 @@ double Segment::areaFrom(Vec2 origin) const {
         return 0.5 * cross(p0, p3);
     case Kind::Arc: {
         const Vec2 chord = p3 - p0;
-        return 0.5 * cross(p0, p3) + dot(chord, chord) * arcAreaFactor(sweep());
+        return 0.5 * cross(p0, p3) + dot(chord, chord) * arcAreaFactor(m_bulge);
     }
     case Kind::Cubic:
         break;
