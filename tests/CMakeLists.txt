@@ -15,6 +15,7 @@ hobel_test(tst_geom SOURCES unit/tst_geom.cpp DEPENDS hobel_geom)
 hobel_test(tst_intersect SOURCES unit/tst_intersect.cpp DEPENDS hobel_geom)
 hobel_test(tst_boolean SOURCES unit/tst_boolean.cpp oracle/oracle.cpp DEPENDS hobel_geom)
 hobel_test(tst_command SOURCES unit/tst_command.cpp DEPENDS hobel_doc)
+hobel_test(tst_text SOURCES unit/tst_text.cpp DEPENDS hobel_text)
 
 # Written by the reviewer of a task, without QtTest.
 add_executable(review_geom unit/review_geom.cpp)
