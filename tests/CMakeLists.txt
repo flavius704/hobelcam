@@ -22,6 +22,7 @@ hobel_test(tst_structure_commands SOURCES unit/tst_structure_commands.cpp unit/d
     DEPENDS hobel_doc)
 hobel_test(tst_draw_commands SOURCES unit/tst_draw_commands.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
+hobel_test(tst_selector SOURCES unit/tst_selector.cpp unit/doc_samples.h DEPENDS hobel_doc)
 hobel_test(tst_text SOURCES unit/tst_text.cpp DEPENDS hobel_text)
 
 # Written by the reviewer of a task, without QtTest.
