@@ -57,19 +57,40 @@ Slow slowSearch(const Segment& a, const Segment& b) {
         pb.push_back(b.pointAt(double(i) / kCount));
     }
     Slow result;
-    for (std::size_t i = 0; i < kCount; ++i) {
+    const auto compare = [&](std::size_t i, std::size_t j) {
         const Vec2 u = pa[i + 1] - pa[i];
-        for (std::size_t j = 0; j < kCount; ++j) {
-            const Vec2 v = pb[j + 1] - pb[j];
-            const Vec2 w = pb[j] - pa[i];
-            const double turn = cross(u, v);
-            const double s = cross(w, v), t = cross(w, u);
-            const double low = std::min(turn, 0.0), high = std::max(turn, 0.0);
-            if (turn == 0 || s < low || s >= high || t < low || t >= high)
+        const Vec2 v = pb[j + 1] - pb[j];
+        const Vec2 w = pb[j] - pa[i];
+        const double turn = cross(u, v);
+        const double s = cross(w, v), t = cross(w, u);
+        const double low = std::min(turn, 0.0), high = std::max(turn, 0.0);
+        if (turn == 0 || s < low || s >= high || t < low || t >= high)
+            return;
+        ++result.crossings;
+        result.smallestTurn =
+            std::min(result.smallestTurn, std::abs(turn) / (length(u) * length(v)));
+    };
+    // Blocks of lines whose boxes are apart cannot cross. This only saves time.
+    constexpr std::size_t kBlock = 30;
+    const auto boxes = [](const std::vector<Vec2>& points) {
+        std::vector<Bounds> all;
+        for (std::size_t i = 0; i < kCount; i += kBlock) {
+            Bounds box;
+            for (std::size_t k = i; k <= i + kBlock; ++k)
+                box.include(points[k]);
+            all.push_back(box);
+        }
+        return all;
+    };
+    const auto boxesA = boxes(pa), boxesB = boxes(pb);
+    for (std::size_t i = 0; i < kCount; ++i) {
+        for (std::size_t block = 0; block < boxesB.size(); ++block) {
+            const Bounds& x = boxesA[i / kBlock];
+            const Bounds& y = boxesB[block];
+            if (x.max.x < y.min.x || y.max.x < x.min.x || x.max.y < y.min.y || y.max.y < x.min.y)
                 continue;
-            ++result.crossings;
-            result.smallestTurn =
-                std::min(result.smallestTurn, std::abs(turn) / (length(u) * length(v)));
+            for (std::size_t j = block * kBlock; j < (block + 1) * kBlock; ++j)
+                compare(i, j);
         }
     }
     for (Vec2 end : {a.start(), a.end()})
@@ -94,6 +115,8 @@ private slots:
     void nearlyFlatArcs();
     void cubicTouches();
     void farFromOrigin();
+    void randomTouches();
+    void randomSharedStretches();
     void againstSlowSearch();
     void swappedAndReversed();
 };
@@ -194,6 +217,14 @@ void TestIntersect::sharedStretches() {
     QVERIFY(std::abs(part[1].ta - 0.65) < 1e-9);
     QCOMPARE(part[0].tb, 1.0);
     QCOMPARE(meetings(wave, wave).size(), std::size_t(2));
+
+    // Three quarters of the same circle each, half a circle apart: two shared quarters.
+    const double most = std::tan(1.5 * pi / 4);
+    const auto twice =
+        meetings(Segment::arc({5, 0}, {0, -5}, most), Segment::arc({-5, 0}, {0, 5}, most));
+    QCOMPARE(twice.size(), std::size_t(4));
+    QVERIFY(distance(twice[1].point, {0, 5}) < 1e-12);
+    QVERIFY(distance(twice[2].point, {-5, 0}) < 1e-12);
 }
 
 void TestIntersect::tangents_data() {
@@ -221,9 +252,12 @@ void TestIntersect::tangents() {
     for (const Meeting& m : found) {
         QVERIFY(gap(arc, m.point) <= tol::kSamePoint);
         QVERIFY(gap(line, m.point) <= tol::kSamePoint);
-        // How far along the line the gap is below the tolerance.
-        const double unsure = std::sqrt(2 * radius * tol::kSamePoint);
-        QVERIFY(std::abs(std::abs(m.point.x) - half) <= unsure);
+        // A touch can be reported anywhere the gap is below the tolerance. A crossing
+        // is as exact as coordinates of this size allow at this angle.
+        const double allowed = depth > 0 ? 1e-15 * radius * radius / half + 1e-15 * radius
+                                         : std::sqrt(2 * radius * tol::kSamePoint);
+        QVERIFY2(std::abs(std::abs(m.point.x) - half) <= allowed,
+                 qPrintable(QString::number((std::abs(m.point.x) - half) / allowed)));
     }
 }
 
@@ -266,6 +300,70 @@ void TestIntersect::farFromOrigin() {
         QCOMPARE(there.size(), here.size());
         for (std::size_t i = 0; i < here.size(); ++i)
             QVERIFY(distance(here[i].point + far, there[i].point) < 1e-6);
+    }
+}
+
+void TestIntersect::randomTouches() {
+    // b is turned until it runs along a at a random place, then moved aside by a gap.
+    Random r;
+    int touches = 0;
+    for (int round = 0; round < 9000; ++round) {
+        const Segment a = r.segment(kKinds[round % 3], 100);
+        const Segment shape = r.segment(kKinds[round / 3 % 3], 100);
+        const double ta = r.between(0.1, 0.9);
+        const double tb = r.between(0.1, 0.9);
+        const Vec2 u = a.derivativeAt(ta);
+        const Vec2 v = shape.derivativeAt(tb);
+        if (length(u) < 1 || length(v) < 1)
+            continue;
+        const double turn = std::atan2(cross(v, u), dot(v, u)) * 180 / pi;
+        const Segment turned = shape.transformed(Transform::rotationDegrees(turn)).front();
+        const double side = r.between(-1, 1);
+        const double aside = side * side * side * 1e-3;
+        const Vec2 place = a.pointAt(ta);
+        const Vec2 target = place + perpendicular(u / length(u)) * aside;
+        const Segment b =
+            turned.transformed(Transform::translation(target - turned.pointAt(tb))).front();
+
+        const auto found = meetings(a, b);
+        QCOMPARE(meetings(b, a).size(), found.size());
+        bool here = false;
+        for (const Meeting& m : found) {
+            QVERIFY(distance(m.point, a.pointAt(m.ta)) <= tol::kSamePoint);
+            QVERIFY(distance(m.point, b.pointAt(m.tb)) <= tol::kSamePoint);
+            here = here || distance(m.point, place) < 1;
+        }
+        // Two lines report the ends of the stretch they share, which can be far off.
+        const bool lines = a.kind() == Segment::Kind::Line && b.kind() == Segment::Kind::Line;
+        if (std::abs(aside) <= 0.9 * tol::kSamePoint && !lines) {
+            ++touches;
+            QVERIFY2(here, qPrintable(QStringLiteral("round %1 aside %2").arg(round).arg(aside)));
+        }
+    }
+    QVERIFY(touches > 500);
+}
+
+void TestIntersect::randomSharedStretches() {
+    // Two parts of the same segment that overlap between t = 0.4 and 0.6 or so.
+    Random r;
+    for (int round = 0; round < 3000; ++round) {
+        const Segment whole = r.segment(kKinds[round % 3], 100);
+        const double from = r.between(0.3, 0.45);
+        const double to = r.between(0.55, 0.7);
+        const Segment a = whole.split(to).first;
+        const Segment b = whole.split(from).second;
+        const auto found = meetings(a, round % 2 ? b.reversed() : b);
+        const auto has = [&found](Vec2 p) {
+            return std::any_of(found.begin(), found.end(), [p](const Meeting& m) {
+                return distance(m.point, p) <= tol::kSamePoint;
+            });
+        };
+        QVERIFY2(has(whole.pointAt(from)) && has(whole.pointAt(to)),
+                 qPrintable(QString::number(round)));
+        // A cubic can also cross itself, once, which gives up to two more.
+        const std::size_t most = whole.kind() == Segment::Kind::Cubic ? 4 : 2;
+        QVERIFY2(found.size() >= 2 && found.size() <= most,
+                 qPrintable(QStringLiteral("round %1: %2").arg(round).arg(found.size())));
     }
 }
 

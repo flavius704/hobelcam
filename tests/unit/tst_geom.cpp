@@ -92,6 +92,8 @@ private slots:
     void cubicExactCases();
     void cubicDirectionsWithCoincidentControls();
     void cubicMatchesSampling();
+    void lengthOfSharpTurns();
+    void almostFullArcs();
     void splitKeepsShape();
     void reverseKeepsShape();
     void transformExactCases();
@@ -251,6 +253,53 @@ void TestGeom::cubicMatchesSampling() {
         QVERIFY(near(box.min, sampled.min, 1e-3) && near(box.max, sampled.max, 1e-3));
         QVERIFY(box.min.x <= sampled.min.x + 1e-9 && box.min.y <= sampled.min.y + 1e-9);
         QVERIFY(box.max.x >= sampled.max.x - 1e-9 && box.max.y >= sampled.max.y - 1e-9);
+    }
+}
+
+void TestGeom::lengthOfSharpTurns() {
+    // x = k/2 (t - turn)^2 and y = width t. The speed is sqrt(u^2 + width^2) with
+    // u = k (t - turn), which has a known integral.
+    const auto integral = [](double u, double width) {
+        return 0.5 * (u * std::hypot(u, width) + width * width * std::asinh(u / width));
+    };
+    Random r;
+    for (int i = 0; i < 3000; ++i) {
+        const double k = 6000;
+        const double turn = r.between(-0.1, 1.1);
+        const double width = std::pow(10.0, r.between(-7, 3));
+        const Vec2 p1{-k * turn / 3, width / 3};
+        const Vec2 p2{p1.x * 2 + k / 6, width * 2 / 3};
+        const Transform turned = Transform::rotationDegrees(r.between(0, 360));
+        const Segment s =
+            Segment::cubic({0, 0}, p1, p2, {k / 2 - k * turn, width}).transformed(turned).front();
+        const double exact = (integral(k * (1 - turn), width) - integral(-k * turn, width)) / k;
+        QVERIFY2(near(s.length(), exact, tol::kLength),
+                 qPrintable(QStringLiteral("turn %1 width %2 error %3")
+                                .arg(turn)
+                                .arg(width)
+                                .arg(s.length() - exact)));
+    }
+}
+
+void TestGeom::almostFullArcs() {
+    // Circles through two points that are `gap` apart, against the centre form.
+    Random r;
+    for (int i = 0; i < 3000; ++i) {
+        const double radius = std::pow(10.0, r.between(-1, 4));
+        const double gap = radius * std::pow(10.0, r.between(-9, -1));
+        const double half = std::asin(gap / 2 / radius); // of the angle left open
+        const Vec2 start{radius * std::cos(half), radius * std::sin(half)};
+        const Vec2 end{start.x, -start.y};
+        const Segment s = Segment::arc(start, end, 1 / std::tan(half / 2));
+        for (double t : {0.01, 0.3, 0.5, 0.75, 0.999}) {
+            const Vec2 p = rotated({radius, 0}, half + t * 2 * (pi - half));
+            const double allowed = 1e-14 * radius;
+            QVERIFY(near(s.pointAt(t), p, allowed));
+            const auto [a, b] = s.split(t);
+            // At 0.999 the first part is almost full too. Its chord is short, which
+            // magnifies the rounding of the shared point about 1000 times.
+            QVERIFY(near(a.length() + b.length(), s.length(), 100 * allowed));
+        }
     }
 }
 

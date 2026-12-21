@@ -4,6 +4,7 @@ hobel_module(geom SOURCES
   contour.cpp contour.h
   intersect.cpp intersect.h
   number.cpp number.h
+  polynomial.h
   segment.cpp segment.h
   tolerance.h
   transform.cpp transform.h

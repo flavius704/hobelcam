@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "geom/intersect.h"
 
+#include "geom/polynomial.h"
 #include "geom/tolerance.h"
 
 #include <algorithm>
@@ -37,45 +38,6 @@ double nearestOnArc(const Segment& arc, Vec2 p) {
     if (t >= 0.0 && t <= 1.0)
         return t;
     return distance(p, arc.start()) <= distance(p, arc.end()) ? 0.0 : 1.0;
-}
-
-template <std::size_t N> double evaluate(const std::array<double, N>& polynomial, double t) {
-    double value = 0.0;
-    for (std::size_t i = N; i-- > 0;)
-        value = value * t + polynomial[i];
-    return value;
-}
-
-// Where a polynomial changes sign between 0 and 1, lowest power first. Between two
-// neighbouring roots of its derivative it only rises or only falls, so halving
-// the range finds every sign change.
-template <std::size_t N> std::vector<double> signChanges(const std::array<double, N>& polynomial) {
-    std::vector<double> stops{0.0};
-    if constexpr (N > 2) {
-        std::array<double, N - 1> derivative{};
-        for (std::size_t i = 1; i < N; ++i)
-            derivative[i - 1] = polynomial[i] * static_cast<double>(i);
-        for (double t : signChanges(derivative))
-            stops.push_back(t);
-    }
-    stops.push_back(1.0);
-    std::vector<double> found;
-    for (std::size_t i = 1; i < stops.size(); ++i) {
-        double low = stops[i - 1];
-        double high = stops[i];
-        const bool rises = evaluate(polynomial, high) > 0.0;
-        if ((evaluate(polynomial, low) > 0.0) == rises)
-            continue;
-        constexpr int kHalvings = 60;
-        for (int k = 0; k < kHalvings && low < high; ++k) {
-            const double mid = 0.5 * (low + high);
-            if (mid == low || mid == high)
-                break;
-            ((evaluate(polynomial, mid) > 0.0) == rises ? high : low) = mid;
-        }
-        found.push_back(0.5 * (low + high));
-    }
-    return found;
 }
 
 double nearestOnCubic(const Segment& cubic, Vec2 p) {
@@ -367,8 +329,8 @@ private:
 
     // Newton's method for a(ta) = b(tb), from the crossing of the chords.
     std::optional<Vec2> polish(double ta, double tb) const {
-        // Near a touch every step only halves the distance, hence so many.
-        constexpr int kSteps = 40;
+        // Enough where the angle is clear. Elsewhere smaller pieces give a better start.
+        constexpr int kSteps = 8;
         constexpr double kSettled = 1e-15;
         constexpr double kGoodEnough = 1e-9;
         double step = 1.0;
@@ -419,16 +381,9 @@ private:
         if (share && share->x >= 0.0 && share->x <= 1.0 && share->y >= 0.0 && share->y <= 1.0) {
             const double ta = std::lerp(a.from, a.to, share->x);
             const double tb = std::lerp(b.from, b.to, share->y);
-            // Nearly parallel, so the real crossing can be a few pieces further on. Beyond
-            // that Newton's method has run off to another one.
-            constexpr double kReach = 4.0;
-            const auto exact = polish(ta, tb);
-            if (exact && std::abs(exact->x - ta) <= kReach * (a.to - a.from) &&
-                std::abs(exact->y - tb) <= kReach * (b.to - b.from) && exact->x >= 0.0 &&
-                exact->x <= 1.0 && exact->y >= 0.0 && exact->y <= 1.0)
-                add(exact->x, exact->y, m_a.pointAt(exact->x));
-            else
-                m_touches.push_back({a.from, a.to, b.from, b.to, 0.0, ta, tb});
+            // Not found by solve(), so the curves run too close together here to tell a
+            // crossing from a touch.
+            m_touches.push_back({a.from, a.to, b.from, b.to, 0.0, ta, tb});
             return;
         }
         // Straight pieces that do not cross are nearest at an end of one of them.

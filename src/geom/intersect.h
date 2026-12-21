@@ -23,10 +23,12 @@ struct Meeting {
 //   parameter,
 // - where they touch without crossing,
 // - where they run along each other, only the two ends of the shared stretch.
-// Points closer than tol::kSamePoint count as the same, so a gap smaller than that
-// is a touch. For a gap within a few percent of that either answer is possible. Two crossings can
-// be further apart than that and still have almost nothing between the segments. Both are reported
-// then. A cubic that crosses itself is not looked for.
+// Points closer than tol::kSamePoint count as the same, so a gap smaller than that is
+// a touch. For a gap within a few percent of it either answer is possible.
+// Two crossings with a sliver between them are both reported if the sliver is wider
+// than kSamePoint. If it is narrower they can become one touch.
+// The point lies exactly on a, unless it is an end of b.
+// A cubic that crosses itself is not looked for.
 std::vector<Meeting> meetings(const Segment& a, const Segment& b);
 
 } // namespace hobel::geom

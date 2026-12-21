@@ -13,3 +13,8 @@ add_subdirectory(oracle)
 hobel_test(tst_number SOURCES unit/tst_number.cpp DEPENDS hobel_geom)
 hobel_test(tst_geom SOURCES unit/tst_geom.cpp DEPENDS hobel_geom)
 hobel_test(tst_intersect SOURCES unit/tst_intersect.cpp DEPENDS hobel_geom)
+
+# Written by the reviewer of a task, without QtTest.
+add_executable(review_geom unit/review_geom.cpp)
+target_link_libraries(review_geom PRIVATE hobel_flags hobel_geom)
+add_test(NAME review_geom COMMAND review_geom)
