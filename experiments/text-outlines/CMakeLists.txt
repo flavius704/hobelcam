@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: EUPL-1.2
+cmake_minimum_required(VERSION 3.25)
+project(text_outlines LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Gui)
+add_executable(text_outlines main.cpp)
+target_compile_options(text_outlines PRIVATE -Wall -Wextra -Wpedantic -Werror)
+target_link_libraries(text_outlines PRIVATE Qt6::Gui)
