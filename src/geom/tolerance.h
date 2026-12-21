@@ -17,4 +17,17 @@ inline constexpr double kCurve = 1e-3;
 // Default gap that "join" closes. The user can change it for each call.
 inline constexpr double kJoinGap = 1e-2;
 
+// Error allowed when measuring the length of a cubic. Lengths are shown with at
+// most three decimals.
+inline constexpr double kLength = 1e-7;
+
+// Ratio, no unit. A transform that stretches a circle by less than this still
+// counts as uniform. Rounding in rotations is about 1e-16. On a 10 m circle this
+// is an error of 1e-8 mm.
+inline constexpr double kCircleDistortion = 1e-12;
+
+// Ratio, no unit. A transform whose smaller scale is below this share of the
+// larger one has no usable inverse.
+inline constexpr double kFlattened = 1e-12;
+
 } // namespace hobel::geom::tol

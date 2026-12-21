@@ -9,3 +9,4 @@ add_test(NAME source_rules_selftest
     -DWIDGET_HEADERS=${HOBEL_WIDGET_HEADERS} -P ${CMAKE_CURRENT_SOURCE_DIR}/source_rules_selftest.cmake)
 
 hobel_test(tst_number SOURCES unit/tst_number.cpp DEPENDS hobel_geom)
+hobel_test(tst_geom SOURCES unit/tst_geom.cpp DEPENDS hobel_geom)
