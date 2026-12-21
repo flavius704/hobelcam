@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "geom/intersect.h"
+#include "geom/polynomial.h"
 #include "geom/tolerance.h"
 #include "support/test_main.h"
 
@@ -114,10 +115,12 @@ private slots:
     void tangents();
     void nearlyFlatArcs();
     void cubicTouches();
+    void shallowCrossingsAreExact();
     void farFromOrigin();
     void randomTouches();
     void randomSharedStretches();
     void againstSlowSearch();
+    void cubicsAlongLines();
     void swappedAndReversed();
 };
 
@@ -286,6 +289,36 @@ void TestIntersect::cubicTouches() {
     QVERIFY(distance(kiss[0].point, {5, 7.5}) < 1e-2);
 }
 
+// Two segments turned to touch, then pushed together by more than a sliver: they cross
+// twice at a small angle, and where is still exact.
+void TestIntersect::shallowCrossingsAreExact() {
+    Random r;
+    int crossings = 0;
+    for (int round = 0; round < 3000; ++round) {
+        const Segment a = r.segment(kKinds[1 + round % 2], 100);
+        Segment b = r.segment(kKinds[1 + round / 2 % 2], 100);
+        const double ta = r.between(0.2, 0.8), tb = r.between(0.2, 0.8);
+        const double depth = std::pow(10.0, r.between(-5.7, -3.0));
+        const Vec2 x = a.derivativeAt(ta) / length(a.derivativeAt(ta));
+        const Vec2 y = b.derivativeAt(tb) / length(b.derivativeAt(tb));
+        const double c = dot(x, y), s = cross(y, x);
+        b = b.transformed(Transform{c, s, -s, c, 0, 0}).front();
+        // Towards the inside of the bend of a, so that they cross.
+        const double side = cross(x, a.derivativeAt(std::min(ta + 1e-3, 1.0))) > 0 ? 1 : -1;
+        b = b.transformed(Transform::translation(a.pointAt(ta) + perpendicular(x) * (side * depth) -
+                                                 b.pointAt(tb)))
+                .front();
+        for (const Meeting& m : meetings(a, b)) {
+            ++crossings;
+            QVERIFY2(distance(a.pointAt(m.ta), b.pointAt(m.tb)) < 1e-10,
+                     qPrintable(QStringLiteral("round %1: %2 mm apart")
+                                    .arg(round)
+                                    .arg(distance(a.pointAt(m.ta), b.pointAt(m.tb)))));
+        }
+    }
+    QVERIFY(crossings > 3000);
+}
+
 void TestIntersect::farFromOrigin() {
     Random r;
     const Vec2 far{1e5, -1e5};
@@ -393,6 +426,68 @@ void TestIntersect::againstSlowSearch() {
     qInfo("%d pairs compared, %d crossings", compared, crossings);
     QVERIFY(compared > 200);
     QVERIFY(crossings > 100);
+}
+
+// All four points on a line. Such a cubic does not bend, but it can run back and forth,
+// so it meets others where that line does, up to three times each.
+void TestIntersect::cubicsAlongLines() {
+    // Straight up with uneven speed, through the upper half of a circle.
+    const Segment up = Segment::cubic({3, 2}, {3, 4}, {3, 3}, {3, 4});
+    const Segment half = halfCircle({2, 1}, 2, 0);
+    for (const auto& found : {meetings(up, half), meetings(half, up)}) {
+        QCOMPARE(found.size(), std::size_t(1));
+        QVERIFY(distance(found[0].point, {3, 1 + std::sqrt(3)}) < 1e-12);
+    }
+
+    Random r;
+    int compared = 0, hits = 0, repeated = 0;
+    for (int round = 0; round < 6000; ++round) {
+        const Vec2 start = r.point(100);
+        const Vec2 along = r.point(100) - start;
+        const double u = r.between(-1.5, 2.5), v = r.between(-1.5, 2.5);
+        const Segment cubic =
+            Segment::cubic(start, start + along * u, start + along * v, start + along);
+        const Segment other = r.segment(kKinds[round % 3], 100);
+        // Place along the line as a polynomial of the parameter, lowest power first.
+        const std::array<double, 4> place{0, 3 * u, 3 * v - 6 * u, 1 + 3 * u - 3 * v};
+        const std::array<double, 3> speed{place[1], 2 * place[2], 3 * place[3]};
+        std::vector<double> turns = signChanges(speed);
+        for (double& t : turns)
+            t = evaluate(place, t);
+
+        std::size_t expected = 0;
+        bool clear = true;
+        for (const Meeting& m :
+             meetings(Segment::line(start - along * 3, start + along * 4), other)) {
+            const double s = dot(m.point - start, along) / dot(along, along);
+            // An end or a turning point close by, or a touch, can go either way.
+            for (double special : {0.0, 1.0})
+                clear &= std::abs(s - special) > 1e-3;
+            for (double special : turns)
+                clear &= std::abs(s - special) > 1e-3;
+            const Vec2 d = other.derivativeAt(m.tb);
+            clear &= m.tb > 1e-3 && m.tb < 1 - 1e-3 &&
+                     std::abs(cross(d, along)) > 1e-2 * length(d) * length(along);
+            auto shifted = place;
+            shifted[0] -= s;
+            const std::size_t times = signChanges(shifted).size();
+            expected += times;
+            repeated += times > 1;
+        }
+        if (!clear)
+            continue;
+        ++compared;
+        hits += static_cast<int>(expected);
+        for (const auto& found : {meetings(cubic, other), meetings(other, cubic)})
+            QVERIFY2(found.size() == expected,
+                     qPrintable(QStringLiteral("round %1: %2 instead of %3")
+                                    .arg(round)
+                                    .arg(found.size())
+                                    .arg(expected)));
+    }
+    qInfo("%d compared, %d meetings, %d places passed more than once", compared, hits, repeated);
+    QVERIFY(compared > 5000);
+    QVERIFY(repeated > 300);
 }
 
 void TestIntersect::swappedAndReversed() {

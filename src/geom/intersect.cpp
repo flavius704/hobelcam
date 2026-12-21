@@ -43,19 +43,20 @@ double nearestOnArc(const Segment& arc, Vec2 p) {
 double nearestOnCubic(const Segment& cubic, Vec2 p) {
     // The connection to the nearest point is square to the curve: the product of
     // B(t) - p and B'(t) is zero there, which is a polynomial of degree five.
-    const Vec2 d = cubic.start() - p;
-    const Vec2 c = (cubic.control1() - cubic.start()) * 3.0;
-    const Vec2 b = (cubic.control2() - cubic.control1()) * 3.0 - c;
-    const Vec2 a = cubic.end() - cubic.start() - b - c;
-    const std::array<double, 6> slope{dot(d, c),
-                                      dot(c, c) + 2.0 * dot(d, b),
-                                      3.0 * dot(c, b) + 3.0 * dot(d, a),
-                                      2.0 * dot(b, b) + 4.0 * dot(c, a),
-                                      5.0 * dot(b, a),
-                                      3.0 * dot(a, a)};
+    // Powers of t would lose all digits near the end, so it is in Bernstein form.
+    const std::array<Vec2, 4> from{cubic.start() - p, cubic.control1() - p, cubic.control2() - p,
+                                   cubic.end() - p};
+    constexpr std::array<double, 4> kThree{1.0, 3.0, 3.0, 1.0}; // binomials
+    constexpr std::array<double, 3> kTwo{1.0, 2.0, 1.0};
+    constexpr std::array<double, 6> kFive{1.0, 5.0, 10.0, 10.0, 5.0, 1.0};
+    std::array<double, 6> slope{};
+    for (std::size_t i = 0; i < from.size(); ++i)
+        for (std::size_t k = 0; k + 1 < from.size(); ++k)
+            slope[i + k] +=
+                kThree[i] * kTwo[k] / kFive[i + k] * dot(from[i], from[k + 1] - from[k]);
     double best = distance(p, cubic.start()) <= distance(p, cubic.end()) ? 0.0 : 1.0;
     double bestDistance = distance(p, cubic.pointAt(best));
-    for (double t : signChanges(slope)) {
+    for (double t : bernsteinSignChanges(slope)) {
         const double here = distance(p, cubic.pointAt(t));
         if (here < bestDistance) {
             bestDistance = here;
@@ -83,6 +84,32 @@ struct Piece {
             most = std::max(most, distance(corner, foot));
         }
         return most;
+    }
+    // Whether every side of the hull goes the way of the chord.
+    bool forward() const {
+        for (std::size_t i = 0; i < 3; ++i) {
+            const Vec2 side = hull[i + 1] - hull[i];
+            if (side != Vec2{} && !(dot(side, chord()) > 0.0))
+                return false;
+        }
+        return true;
+    }
+    // How far the piece is from a line that is passed through once at even speed. A
+    // cubic can run back and forth on a straight line, and then its bend says nothing.
+    // Where it does not run evenly, a share of the chord is a poor guess of the
+    // parameter. Arcs always run evenly.
+    double excess(Segment::Kind kind) const {
+        if (!forward()) {
+            double most = 0.0;
+            for (std::size_t i = 1; i < hull.size(); ++i)
+                most = std::max(most, distance(hull[0], hull[i]));
+            return most;
+        }
+        if (kind != Segment::Kind::Cubic)
+            return bend();
+        const Vec2 third = chord() / 3.0;
+        return std::max(
+            {bend(), distance(hull[1], hull[0] + third), distance(hull[2], hull[3] - third)});
     }
 };
 
@@ -113,6 +140,22 @@ std::pair<Piece, Piece> halves(const Piece& piece, Segment::Kind kind) {
     const Vec2 top = midpoint(ab, bc);
     return {Piece{{h[0], a, ab, top}, 0.0, piece.from, mid},
             Piece{{top, bc, c, h[3]}, 0.0, mid, piece.to}};
+}
+
+// The part of a cubic between two parameters, backwards if the first is larger.
+Piece cubicPart(const Segment& s, double from, double to) {
+    const std::array<Vec2, 4> all{s.start(), s.control1(), s.control2(), s.end()};
+    // Corner i is the point where i of the three steps go to `to`, the others to `from`.
+    const auto corner = [&](int second) {
+        std::array<Vec2, 4> p = all;
+        for (int step = 0; step < 3; ++step) {
+            const double t = step < second ? to : from;
+            for (std::size_t k = 0; k + static_cast<std::size_t>(step) < 3; ++k)
+                p[k] = p[k] * (1.0 - t) + p[k + 1] * t;
+        }
+        return p[0];
+    };
+    return {{corner(0), corner(1), corner(2), corner(3)}, 0.0, from, to};
 }
 
 std::vector<Piece> firstPieces(const Segment& s) {
@@ -159,17 +202,13 @@ bool apart(const Piece& a, const Piece& b) {
 // True if no direction found in one piece is found in the other. They can then cross
 // only once: the line through two crossings would have a direction of both.
 bool crossAtMostOnce(const Piece& a, const Piece& b) {
-    const Vec2 chordA = a.chord();
-    const Vec2 chordB = b.chord();
-    const bool left = cross(chordA, chordB) > 0.0;
+    if (!a.forward() || !b.forward())
+        return false;
+    const bool left = cross(a.chord(), b.chord()) > 0.0;
     for (std::size_t i = 0; i < 3; ++i) {
         const Vec2 sideA = a.hull[i + 1] - a.hull[i];
-        if (sideA != Vec2{} && !(dot(sideA, chordA) > 0.0))
-            return false;
         for (std::size_t j = 0; j < 3; ++j) {
             const Vec2 sideB = b.hull[j + 1] - b.hull[j];
-            if (sideB != Vec2{} && !(dot(sideB, chordB) > 0.0))
-                return false;
             if (sideA == Vec2{} || sideB == Vec2{})
                 continue;
             const double turn = cross(sideA, sideB);
@@ -265,17 +304,49 @@ private:
         }
     }
 
-    // Whether a stays within kSamePoint of b between two places where it does. Curves of
-    // these kinds that agree at seven places in between do not leave each other
-    // elsewhere by more than a trace.
-    bool togetherBetween(double from, double to) const {
-        constexpr int kChecks = 8;
+    // Whether the segments stay within kSamePoint of each other between two places where
+    // they do.
+    bool togetherBetween(const Meeting& from, const Meeting& to) const {
+        const bool cubicA = m_a.kind() == Segment::Kind::Cubic;
+        const bool cubicB = m_b.kind() == Segment::Kind::Cubic;
+        if (cubicA && cubicB)
+            return cubicsTogether(from, to, 0);
+        // The distance from a line or circle is a polynomial of low degree in the
+        // parameter of the other one, or close to it. It cannot get much larger than it
+        // is at this many places. Along a line or arc itself the samples could miss a
+        // cubic that is slow in one part.
+        constexpr int kChecks = 16;
         for (int k = 1; k < kChecks; ++k) {
-            const Vec2 p = m_a.pointAt(std::lerp(from, to, double(k) / kChecks));
-            if (distance(p, m_b.pointAt(nearestParameter(m_b, p))) > tol::kSamePoint)
+            const double share = double(k) / kChecks;
+            const Vec2 p = cubicB ? m_b.pointAt(std::lerp(from.tb, to.tb, share))
+                                  : m_a.pointAt(std::lerp(from.ta, to.ta, share));
+            const Segment& other = cubicB ? m_a : m_b;
+            if (distance(p, other.pointAt(nearestParameter(other, p))) > tol::kSamePoint)
                 return false;
         }
         return true;
+    }
+
+    // Two cubics are never further apart than their control points. For parts of the same
+    // curve those agree at once, for others when the parts are small enough.
+    bool cubicsTogether(const Meeting& from, const Meeting& to, int depth) const {
+        const Piece a = cubicPart(m_a, from.ta, to.ta);
+        const Piece b = cubicPart(m_b, from.tb, to.tb);
+        double most = 0.0;
+        for (std::size_t i = 0; i < a.hull.size(); ++i)
+            most = std::max(most, distance(a.hull[i], b.hull[i]));
+        constexpr int kDeepest = 40;
+        if (most <= tol::kSamePoint || depth >= kDeepest ||
+            (a.excess(Segment::Kind::Cubic) <= kStraight &&
+             b.excess(Segment::Kind::Cubic) <= kStraight))
+            return true;
+        Meeting middle;
+        middle.ta = 0.5 * (from.ta + to.ta);
+        middle.point = m_a.pointAt(middle.ta);
+        middle.tb = nearestParameter(m_b, middle.point);
+        return distance(middle.point, m_b.pointAt(middle.tb)) <= tol::kSamePoint &&
+               middle.tb >= std::min(from.tb, to.tb) && middle.tb <= std::max(from.tb, to.tb) &&
+               cubicsTogether(from, middle, depth + 1) && cubicsTogether(middle, to, depth + 1);
     }
 
     // A shared stretch always starts and stops at an end of one of the segments.
@@ -286,8 +357,7 @@ private:
         for (std::size_t i = 1; i < ends.size(); ++i) {
             const Meeting& from = ends[i - 1];
             const Meeting& to = ends[i];
-            const bool together =
-                !samePlace(m_a, from.ta, to.ta) && togetherBetween(from.ta, to.ta);
+            const bool together = !samePlace(m_a, from.ta, to.ta) && togetherBetween(from, to);
             if (together)
                 m_shared.push_back(
                     {from.ta, to.ta, std::min(from.tb, to.tb), std::max(from.tb, to.tb)});
@@ -309,14 +379,14 @@ private:
         }
         if (crossAtMostOnce(a, b) && solve(a, b))
             return;
-        const double bendA = a.bend();
-        const double bendB = b.bend();
+        const double excessA = a.excess(m_a.kind());
+        const double excessB = b.excess(m_b.kind());
         constexpr int kDeepest = 100;
-        if ((bendA <= kStraight && bendB <= kStraight) || depth >= kDeepest) {
+        if ((excessA <= kStraight && excessB <= kStraight) || depth >= kDeepest) {
             compareStraight(a, b);
             return;
         }
-        if (bendA >= bendB) {
+        if (excessA >= excessB) {
             const auto [first, second] = halves(a, m_a.kind());
             divide(first, b, depth + 1);
             divide(second, b, depth + 1);
@@ -329,7 +399,8 @@ private:
 
     // Newton's method for a(ta) = b(tb), from the crossing of the chords.
     std::optional<Vec2> polish(double ta, double tb) const {
-        // Enough where the angle is clear. Elsewhere smaller pieces give a better start.
+        // It starts so close that each step doubles the digits, and three were always
+        // enough in the tests. If it does not settle, smaller pieces give a better start.
         constexpr int kSteps = 8;
         constexpr double kSettled = 1e-15;
         constexpr double kGoodEnough = 1e-9;
@@ -381,9 +452,16 @@ private:
         if (share && share->x >= 0.0 && share->x <= 1.0 && share->y >= 0.0 && share->y <= 1.0) {
             const double ta = std::lerp(a.from, a.to, share->x);
             const double tb = std::lerp(b.from, b.to, share->y);
-            // Not found by solve(), so the curves run too close together here to tell a
-            // crossing from a touch.
-            m_touches.push_back({a.from, a.to, b.from, b.to, 0.0, ta, tb});
+            // Nearly parallel, so the real crossing can be a few pieces further on. Beyond
+            // that Newton's method has run off to another one.
+            constexpr double kReach = 4.0;
+            const auto exact = polish(ta, tb);
+            if (exact && std::abs(exact->x - ta) <= kReach * (a.to - a.from) &&
+                std::abs(exact->y - tb) <= kReach * (b.to - b.from) && exact->x >= 0.0 &&
+                exact->x <= 1.0 && exact->y >= 0.0 && exact->y <= 1.0)
+                add(exact->x, exact->y, m_a.pointAt(exact->x));
+            else
+                m_touches.push_back({a.from, a.to, b.from, b.to, 0.0, ta, tb});
             return;
         }
         // Straight pieces that do not cross are nearest at an end of one of them.
@@ -459,8 +537,9 @@ private:
             if (!settle(best))
                 continue;
             const bool explained =
-                std::any_of(certain.begin(), certain.end(),
-                            [&](const Meeting& m) { return togetherBetween(best.ta, m.ta); });
+                std::any_of(certain.begin(), certain.end(), [&](const Meeting& m) {
+                    return togetherBetween({best.ta, best.tb, {}}, m);
+                });
             if (!explained)
                 add(best.ta, best.tb, m_a.pointAt(best.ta));
         }
