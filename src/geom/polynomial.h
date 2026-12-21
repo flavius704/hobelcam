@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <utility>
@@ -104,6 +105,8 @@ std::vector<double> bernsteinSignChanges(const std::array<double, N>& polynomial
         open.push_back(right);
         open.push_back(left);
     }
+    // A root in the middle of a range is found before those in its left half.
+    std::sort(found.begin(), found.end());
     return found;
 }
 

@@ -40,32 +40,6 @@ double nearestOnArc(const Segment& arc, Vec2 p) {
     return distance(p, arc.start()) <= distance(p, arc.end()) ? 0.0 : 1.0;
 }
 
-double nearestOnCubic(const Segment& cubic, Vec2 p) {
-    // The connection to the nearest point is square to the curve: the product of
-    // B(t) - p and B'(t) is zero there, which is a polynomial of degree five.
-    // Powers of t would lose all digits near the end, so it is in Bernstein form.
-    const std::array<Vec2, 4> from{cubic.start() - p, cubic.control1() - p, cubic.control2() - p,
-                                   cubic.end() - p};
-    constexpr std::array<double, 4> kThree{1.0, 3.0, 3.0, 1.0}; // binomials
-    constexpr std::array<double, 3> kTwo{1.0, 2.0, 1.0};
-    constexpr std::array<double, 6> kFive{1.0, 5.0, 10.0, 10.0, 5.0, 1.0};
-    std::array<double, 6> slope{};
-    for (std::size_t i = 0; i < from.size(); ++i)
-        for (std::size_t k = 0; k + 1 < from.size(); ++k)
-            slope[i + k] +=
-                kThree[i] * kTwo[k] / kFive[i + k] * dot(from[i], from[k + 1] - from[k]);
-    double best = distance(p, cubic.start()) <= distance(p, cubic.end()) ? 0.0 : 1.0;
-    double bestDistance = distance(p, cubic.pointAt(best));
-    for (double t : bernsteinSignChanges(slope)) {
-        const double here = distance(p, cubic.pointAt(t));
-        if (here < bestDistance) {
-            bestDistance = here;
-            best = t;
-        }
-    }
-    return best;
-}
-
 // Part of a segment inside the four corners `hull`. The first and last are its ends,
 // and its direction always lies between those of the three sides.
 struct Piece {
@@ -156,6 +130,151 @@ Piece cubicPart(const Segment& s, double from, double to) {
         return p[0];
     };
     return {{corner(0), corner(1), corner(2), corner(3)}, 0.0, from, to};
+}
+
+// The product of B(t) - p and B'(t) on the part of a cubic with these corners, in
+// Bernstein form. It is zero where the connection from p is square to the curve.
+std::array<double, 6> squareness(const std::array<Vec2, 4>& corners, Vec2 p) {
+    constexpr std::array<double, 4> kThree{1.0, 3.0, 3.0, 1.0}; // binomials
+    constexpr std::array<double, 3> kTwo{1.0, 2.0, 1.0};
+    constexpr std::array<double, 6> kFive{1.0, 5.0, 10.0, 10.0, 5.0, 1.0};
+    std::array<double, 6> product{};
+    for (std::size_t i = 0; i < corners.size(); ++i)
+        for (std::size_t k = 0; k + 1 < corners.size(); ++k)
+            product[i + k] += kThree[i] * kTwo[k] / kFive[i + k] *
+                              dot(corners[i] - p, corners[k + 1] - corners[k]);
+    return product;
+}
+
+int signChanges(const std::array<double, 6>& values) {
+    int count = 0;
+    double last = 0.0;
+    for (double value : values) {
+        if (value == 0.0)
+            continue;
+        count += last != 0.0 && (value > 0.0) != (last > 0.0);
+        last = value;
+    }
+    return count;
+}
+
+// Both ends and every place where the distance from p to the cubic stops rising or
+// falling, in rising order: where the squareness changes sign. Its coefficients for
+// the whole cubic lose digits where the curve is slow and far from its control
+// points, so they are made again from the corners of each half.
+std::vector<double> distanceTurns(const Segment& cubic, Vec2 p) {
+    struct Range {
+        double from, to;
+        std::array<double, 6> values;
+        int depth;
+    };
+    const auto range = [&](double from, double to, int depth) {
+        return Range{from, to, squareness(cubicPart(cubic, from, to).hull, p), depth};
+    };
+    const auto squareAt = [&](double t) {
+        return dot(cubic.pointAt(t) - p, cubic.derivativeAt(t));
+    };
+    constexpr int kDeepest = 52; // digits of a double
+    std::vector<double> turns{0.0, 1.0};
+    std::vector<Range> open{range(0.0, 1.0, 0)};
+    while (!open.empty()) {
+        const Range r = open.back();
+        open.pop_back();
+        const int count = signChanges(r.values);
+        if (count == 0)
+            continue;
+        if (count == 1) {
+            // Exactly one turn. The squareness at single points is known to all
+            // digits of the curve, so halving on its sign finds it.
+            double low = r.from, high = r.to;
+            const double atLow = squareAt(low);
+            const double atHigh = squareAt(high);
+            if (atLow != 0.0 && atHigh != 0.0 && (atLow > 0.0) != (atHigh > 0.0)) {
+                for (;;) {
+                    const double mid = 0.5 * (low + high);
+                    if (mid <= low || mid >= high)
+                        break;
+                    ((squareAt(mid) > 0.0) == (atLow > 0.0) ? low : high) = mid;
+                }
+                turns.push_back(0.5 * (low + high));
+                continue;
+            }
+        }
+        const double mid = 0.5 * (r.from + r.to);
+        if (r.depth >= kDeepest || mid <= r.from || mid >= r.to) {
+            turns.push_back(mid);
+            continue;
+        }
+        const Range left = range(r.from, mid, r.depth + 1);
+        const Range right = range(mid, r.to, r.depth + 1);
+        // A turn exactly in the middle changes the sign in neither half.
+        if ((left.values.back() == 0.0 || right.values.front() == 0.0) &&
+            signChanges(left.values) + signChanges(right.values) < count)
+            turns.push_back(mid);
+        open.push_back(left);
+        open.push_back(right);
+    }
+    std::sort(turns.begin(), turns.end());
+    return turns;
+}
+
+double nearestOnCubic(const Segment& cubic, Vec2 p) {
+    double best = 0.0;
+    double bestDistance = std::numeric_limits<double>::infinity();
+    for (double t : distanceTurns(cubic, p)) {
+        const double here = distance(p, cubic.pointAt(t));
+        if (here < bestDistance) {
+            bestDistance = here;
+            best = t;
+        }
+    }
+    return best;
+}
+
+// The nearest point that is reached from `hint` by going downhill, so on the same
+// pass if a cubic passes p more than once.
+double nearestFrom(const Segment& s, Vec2 p, double hint) {
+    if (s.kind() != Segment::Kind::Cubic)
+        return nearestParameter(s, p);
+    const std::vector<double> turns = distanceTurns(s, p);
+    std::vector<double> gaps;
+    for (double t : turns)
+        gaps.push_back(distance(p, s.pointAt(t)));
+    // Between neighbouring turns the distance only rises or only falls.
+    const auto after = std::upper_bound(turns.begin(), turns.end(), hint);
+    std::size_t k =
+        after == turns.end() ? turns.size() - 1 : static_cast<std::size_t>(after - turns.begin());
+    if (k > 0 && gaps[k - 1] < gaps[k]) {
+        --k;
+        while (k > 0 && gaps[k - 1] < gaps[k])
+            --k;
+    } else {
+        while (k + 1 < turns.size() && gaps[k + 1] < gaps[k])
+            ++k;
+    }
+    return turns[k];
+}
+
+// Every place where s comes within kSamePoint of p and is nearer than on both sides:
+// at most once on a line or arc, as often as it comes back on a cubic.
+std::vector<double> passesNear(const Segment& s, Vec2 p) {
+    std::vector<double> found;
+    if (s.kind() != Segment::Kind::Cubic) {
+        const double t = nearestParameter(s, p);
+        if (distance(p, s.pointAt(t)) <= tol::kSamePoint)
+            found.push_back(t);
+        return found;
+    }
+    const std::vector<double> turns = distanceTurns(s, p);
+    std::vector<double> gaps;
+    for (double t : turns)
+        gaps.push_back(distance(p, s.pointAt(t)));
+    for (std::size_t k = 0; k < turns.size(); ++k) {
+        if (gaps[k] <= tol::kSamePoint && (k == 0 || gaps[k] <= gaps[k - 1]) &&
+            (k + 1 == turns.size() || gaps[k] <= gaps[k + 1]))
+            found.push_back(turns[k]);
+    }
+    return found;
 }
 
 std::vector<Piece> firstPieces(const Segment& s) {
@@ -269,11 +388,25 @@ private:
         return gap <= tol::kSamePoint;
     }
 
-    // The same place, not only the same point: a cubic can pass a point twice.
+    // The same place, not only the same point: a cubic can pass a point more than once,
+    // so it must stay near between the two.
     static bool samePlace(const Segment& s, double t, double u) {
         const Vec2 p = s.pointAt(t);
-        return distance(p, s.pointAt(u)) <= tol::kSamePoint &&
-               distance(p, s.pointAt(0.5 * (t + u))) <= 2.0 * tol::kSamePoint;
+        if (distance(p, s.pointAt(u)) > tol::kSamePoint)
+            return false;
+        constexpr double kNear = 2.0 * tol::kSamePoint;
+        if (s.kind() != Segment::Kind::Cubic)
+            return distance(p, s.pointAt(0.5 * (t + u))) <= kNear;
+        const double low = std::min(t, u);
+        const double high = std::max(t, u);
+        const Piece part = cubicPart(s, low, high);
+        if (std::all_of(part.hull.begin(), part.hull.end(),
+                        [&](Vec2 corner) { return distance(p, corner) <= kNear; }))
+            return true;
+        const std::vector<double> turns = distanceTurns(s, p);
+        return std::none_of(turns.begin(), turns.end(), [&](double v) {
+            return v > low && v < high && distance(p, s.pointAt(v)) > kNear;
+        });
     }
 
     void add(double ta, double tb, Vec2 point) {
@@ -291,17 +424,45 @@ private:
         return samePlace(s, t, 1.0) ? 1.0 : t;
     }
 
+    // Every pass of each segment through an end of the other.
     void findEnds() {
         for (double end : {0.0, 1.0}) {
             const Vec2 onA = m_a.pointAt(end);
-            const double tb = snapToEnd(m_b, nearestParameter(m_b, onA));
-            if (distance(onA, m_b.pointAt(tb)) <= tol::kSamePoint)
-                add(end, tb, onA);
+            for (double tb : passesNear(m_b, onA)) {
+                tb = snapToEnd(m_b, tb);
+                if (distance(onA, m_b.pointAt(tb)) <= tol::kSamePoint)
+                    add(end, tb, onA);
+            }
             const Vec2 onB = m_b.pointAt(end);
-            const double ta = snapToEnd(m_a, nearestParameter(m_a, onB));
-            if (distance(onB, m_a.pointAt(ta)) <= tol::kSamePoint)
-                add(ta, end, onB);
+            for (double ta : passesNear(m_a, onB)) {
+                ta = snapToEnd(m_a, ta);
+                if (distance(onB, m_a.pointAt(ta)) <= tol::kSamePoint)
+                    add(ta, end, onB);
+            }
         }
+    }
+
+    // Where a cubic turns back in x or y, near the other segment. A cubic can run along a
+    // line and turn back in the middle of it, and the shared stretch ends there.
+    std::vector<Meeting> turnsNearOther() const {
+        std::vector<Meeting> found;
+        for (const bool first : {true, false}) {
+            const Segment& s = first ? m_a : m_b;
+            const Segment& other = first ? m_b : m_a;
+            if (s.kind() != Segment::Kind::Cubic)
+                continue;
+            const std::array<Vec2, 4> c{s.start(), s.control1(), s.control2(), s.end()};
+            for (const Vec2 axis : {Vec2{1.0, 0.0}, Vec2{0.0, 1.0}}) {
+                const std::array<double, 3> speed{dot(c[1] - c[0], axis), dot(c[2] - c[1], axis),
+                                                  dot(c[3] - c[2], axis)};
+                for (double t : bernsteinSignChanges(speed)) {
+                    const Vec2 p = s.pointAt(t);
+                    for (double u : passesNear(other, p))
+                        found.push_back(first ? Meeting{t, u, p} : Meeting{u, t, p});
+                }
+            }
+        }
+        return found;
     }
 
     // Whether the segments stay within kSamePoint of each other between two places where
@@ -336,31 +497,76 @@ private:
         for (std::size_t i = 0; i < a.hull.size(); ++i)
             most = std::max(most, distance(a.hull[i], b.hull[i]));
         constexpr int kDeepest = 40;
-        if (most <= tol::kSamePoint || depth >= kDeepest ||
-            (a.excess(Segment::Kind::Cubic) <= kStraight &&
-             b.excess(Segment::Kind::Cubic) <= kStraight))
+        // Straight parts that each go the same way all along pass every point between
+        // the shared ends once, whatever their speed.
+        const auto straight = [](const Piece& p) { return p.forward() && p.bend() <= kStraight; };
+        if (most <= tol::kSamePoint || depth >= kDeepest || (straight(a) && straight(b)))
             return true;
         Meeting middle;
         middle.ta = 0.5 * (from.ta + to.ta);
         middle.point = m_a.pointAt(middle.ta);
-        middle.tb = nearestParameter(m_b, middle.point);
+        middle.tb = nearestFrom(m_b, middle.point, 0.5 * (from.tb + to.tb));
         return distance(middle.point, m_b.pointAt(middle.tb)) <= tol::kSamePoint &&
                middle.tb >= std::min(from.tb, to.tb) && middle.tb <= std::max(from.tb, to.tb) &&
                cubicsTogether(from, middle, depth + 1) && cubicsTogether(middle, to, depth + 1);
     }
 
-    // A shared stretch always starts and stops at an end of one of the segments.
+    // A shared stretch starts and stops at an end of one of the segments, or where a
+    // cubic turns back. Between its ends there is no other such place on both. A cubic
+    // can pass the same stretch more than once, so neither parameter alone gives the
+    // order.
     void findShared() {
         std::vector<Meeting> ends = m_found;
-        std::sort(ends.begin(), ends.end(),
-                  [](const Meeting& x, const Meeting& y) { return x.ta < y.ta; });
-        for (std::size_t i = 1; i < ends.size(); ++i) {
-            const Meeting& from = ends[i - 1];
-            const Meeting& to = ends[i];
-            const bool together = !samePlace(m_a, from.ta, to.ta) && togetherBetween(from, to);
-            if (together)
-                m_shared.push_back(
-                    {from.ta, to.ta, std::min(from.tb, to.tb), std::max(from.tb, to.tb)});
+        const std::size_t segmentEnds = ends.size();
+        for (const Meeting& turn : turnsNearOther()) {
+            if (std::none_of(ends.begin(), ends.end(), [&](const Meeting& m) {
+                    return samePlace(m_a, m.ta, turn.ta) && samePlace(m_b, m.tb, turn.tb);
+                }))
+                ends.push_back(turn);
+        }
+        const auto inside = [](double x, double one, double other) {
+            return x > std::min(one, other) && x < std::max(one, other);
+        };
+        struct Stretch {
+            std::size_t from, to; // in rising order on the first segment
+            bool backwards;       // on the second
+        };
+        std::vector<Stretch> stretches;
+        for (std::size_t i = 0; i < ends.size(); ++i) {
+            for (std::size_t j = i + 1; j < ends.size(); ++j) {
+                const std::size_t from = ends[i].ta <= ends[j].ta ? i : j;
+                const std::size_t to = from == i ? j : i;
+                const Meeting& x = ends[from];
+                const Meeting& y = ends[to];
+                if (samePlace(m_a, x.ta, y.ta) || samePlace(m_b, x.tb, y.tb))
+                    continue;
+                if (std::any_of(ends.begin(), ends.end(), [&](const Meeting& m) {
+                        return inside(m.ta, x.ta, y.ta) && inside(m.tb, x.tb, y.tb);
+                    }))
+                    continue;
+                if (togetherBetween(x, y))
+                    stretches.push_back({from, to, y.tb < x.tb});
+            }
+        }
+        for (const Stretch& s : stretches) {
+            m_shared.push_back({ends[s.from].ta, ends[s.to].ta,
+                                std::min(ends[s.from].tb, ends[s.to].tb),
+                                std::max(ends[s.from].tb, ends[s.to].tb)});
+        }
+        // A turn of a cubic is a meeting only where a shared stretch stops, not where one
+        // goes on in the same direction on both.
+        for (std::size_t k = segmentEnds; k < ends.size(); ++k) {
+            bool stops = false, goesOn = false;
+            for (const Stretch& in : stretches) {
+                if (in.to != k && in.from != k)
+                    continue;
+                stops = true;
+                for (const Stretch& out : stretches)
+                    goesOn =
+                        goesOn || (in.to == k && out.from == k && in.backwards == out.backwards);
+            }
+            if (stops && !goesOn)
+                add(ends[k].ta, ends[k].tb, ends[k].point);
         }
     }
 
@@ -491,8 +697,8 @@ private:
     bool settle(Touch& touch) const {
         constexpr int kRounds = 8;
         for (int i = 0; i < kRounds; ++i) {
-            const double tb = nearestParameter(m_b, m_a.pointAt(touch.ta));
-            const double ta = nearestParameter(m_a, m_b.pointAt(tb));
+            const double tb = nearestFrom(m_b, m_a.pointAt(touch.ta), touch.tb);
+            const double ta = nearestFrom(m_a, m_b.pointAt(tb), touch.ta);
             const double gap = distance(m_a.pointAt(ta), m_b.pointAt(tb));
             if (i > 0 && gap >= touch.gap)
                 break;
