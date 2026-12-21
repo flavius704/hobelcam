@@ -154,15 +154,26 @@ std::vector<Command> detail::projectCommands() {
     return all;
 }
 
-Result<bool> addStructureCommands(Registry& registry) {
-    for (auto* group : {projectCommands, sheetCommands, layerCommands}) {
-        for (Command& command : group()) {
-            const auto added = registry.add(std::move(command));
-            if (!added)
-                return added.error();
-        }
+namespace {
+
+Result<bool> addAll(Registry& registry, std::vector<Command> commands) {
+    for (Command& command : commands) {
+        const auto added = registry.add(std::move(command));
+        if (!added)
+            return added.error();
     }
     return true;
 }
+
+} // namespace
+
+Result<bool> addStructureCommands(Registry& registry) {
+    for (auto* group : {projectCommands, sheetCommands, layerCommands})
+        if (const auto added = addAll(registry, group()); !added)
+            return added;
+    return true;
+}
+
+Result<bool> addDrawCommands(Registry& registry) { return addAll(registry, drawCommands()); }
 
 } // namespace hobel::doc

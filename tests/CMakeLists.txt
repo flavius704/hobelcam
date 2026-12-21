@@ -12,12 +12,15 @@ add_subdirectory(oracle)
 
 hobel_test(tst_number SOURCES unit/tst_number.cpp DEPENDS hobel_geom)
 hobel_test(tst_geom SOURCES unit/tst_geom.cpp DEPENDS hobel_geom)
+hobel_test(tst_shapes SOURCES unit/tst_shapes.cpp DEPENDS hobel_geom)
 hobel_test(tst_intersect SOURCES unit/tst_intersect.cpp DEPENDS hobel_geom)
 hobel_test(tst_boolean SOURCES unit/tst_boolean.cpp oracle/oracle.cpp DEPENDS hobel_geom)
 hobel_test(tst_command SOURCES unit/tst_command.cpp DEPENDS hobel_doc)
 hobel_test(tst_document SOURCES unit/tst_document.cpp unit/doc_samples.h DEPENDS hobel_doc)
 hobel_test(tst_session SOURCES unit/tst_session.cpp unit/doc_samples.h DEPENDS hobel_doc)
 hobel_test(tst_structure_commands SOURCES unit/tst_structure_commands.cpp unit/doc_samples.h
+    DEPENDS hobel_doc)
+hobel_test(tst_draw_commands SOURCES unit/tst_draw_commands.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
 hobel_test(tst_text SOURCES unit/tst_text.cpp DEPENDS hobel_text)
 

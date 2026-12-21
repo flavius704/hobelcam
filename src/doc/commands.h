@@ -5,9 +5,12 @@
 
 namespace hobel::doc {
 
-// project.info, history, undo, redo and batch; sheet.* and layer.* (HANDOFF section
-// 8). Refused if one of them does not pass declarationProblems() or its name is
-// taken.
+// Each adds a group of commands (HANDOFF section 8). Refused if one of them does not
+// pass declarationProblems() or its name is taken.
+
+// project.info, history, undo, redo and batch; sheet.* and layer.*.
 Result<bool> addStructureCommands(Registry& registry);
+// draw.* except draw.text.
+Result<bool> addDrawCommands(Registry& registry);
 
 } // namespace hobel::doc
