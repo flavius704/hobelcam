@@ -121,6 +121,7 @@ private slots:
     void randomSharedStretches();
     void againstSlowSearch();
     void cubicsAlongLines();
+    void turnBackInsideLine();
     void swappedAndReversed();
 };
 
@@ -488,6 +489,30 @@ void TestIntersect::cubicsAlongLines() {
     qInfo("%d compared, %d meetings, %d places passed more than once", compared, hits, repeated);
     QVERIFY(compared > 5000);
     QVERIFY(repeated > 300);
+}
+
+// A cubic runs along a line, turns back in the middle of it and stops further on.
+// The shared stretches end where it turns, which is not an end of either segment.
+void TestIntersect::turnBackInsideLine() {
+    const Segment there = Segment::cubic({0, 0}, {1.5, 0}, {0, 0}, {0.2, 0});
+    double farthest = 0.0;
+    for (int i = 0; i <= 100000; ++i)
+        farthest = std::max(farthest, there.pointAt(i / 100000.0).x);
+    for (const Segment& cubic : {there, there.reversed()}) {
+        for (const Segment& line : {Segment::line({0, 0}, {1, 0}), Segment::line({1, 0}, {0, 0})}) {
+            for (const bool swap : {false, true}) {
+                const auto found = swap ? meetings(cubic, line) : meetings(line, cubic);
+                QCOMPARE(found.size(), std::size_t(3));
+                std::vector<double> xs;
+                for (const Meeting& m : found)
+                    xs.push_back(m.point.x);
+                std::sort(xs.begin(), xs.end());
+                QVERIFY(std::abs(xs[0]) < 1e-12);
+                QVERIFY(std::abs(xs[1] - 0.2) < 1e-12);
+                QVERIFY(std::abs(xs[2] - farthest) < 1e-9);
+            }
+        }
+    }
 }
 
 void TestIntersect::swappedAndReversed() {
