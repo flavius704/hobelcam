@@ -33,4 +33,6 @@ template <typename Test> int run(int argc, char** argv) {
 } // namespace hobel::test
 
 #define HOBEL_TEST_MAIN(Test)                                                                      \
-    int main(int argc, char** argv) { return hobel::test::run<Test>(argc, argv); }
+    int main(int argc, char** argv) {                                                              \
+        return hobel::test::run<Test>(argc, argv);                                                 \
+    }
