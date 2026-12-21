@@ -1,6 +1,8 @@
 # Independent region checks
 
-Run `tests/oracle/run.sh` with a C++20 compiler. The runner builds only
+Run `ctest --preset dev -R tst_oracle` or `ctest --preset asan -R tst_oracle`
+after building that preset. Alternatively run `tests/oracle/run.sh` with
+a C++20 compiler. The runner builds only
 the two files here, with warnings as errors, then with ASan and UBSan.
 No geometry library, Qt, project preset or shared build edit is required.
 The fixtures and measurements are independent of any kernel implementation.
@@ -46,9 +48,13 @@ point (mt19937 seed 20261221) sample every cell of at most 0.125 mm per
 side. Every point in the box lies within 0.08839 mm of a centre. Thus a
 disc of disagreement of radius 0.09 mm **outside the skipped bands** in
 the box must be hit. Narrower defects can escape. Supplement this with
-all flattened vertices and samples no farther than 0.125 mm apart along
-each edge, on both sides at 0.00225 and about 0.04167 mm. A missing strip
-only 0.008 mm wide is among the negative controls.
+all flattened vertices and midpoints. Divide each edge into intervals
+no longer than 0.125 mm and also test each interval midpoint, giving
+at most 0.0625 mm between probes. Sample on both sides at 0.00225 and about 0.04167 mm. A missing strip
+only 0.008 mm wide and a clipped corner 0.01 mm deep are negative controls.
+A radius error is not always an outline error of the same size. Near 136°
+a dogbone radius 0.004 mm too large can pass because the exposed arc
+still moves less than the acceptance band.
 
 This is sampled evidence. It cannot certify exact topology, distinguish
 all coincident duplicates, verify arc identity or guarantee detection of

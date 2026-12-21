@@ -66,6 +66,13 @@ void booleans() {
     check("coincident union", booleanOp(a, b, unite, {rect(0, 0, 6, 2)}), pass);
     check("coincident subtraction", booleanOp(a, b, subtract, {rect(0, 0, 2, 2)}), pass);
     check("intersection", booleanOp(a, b, intersect, {rect(2, 0, 2, 2)}), pass);
+    // A diagonal joining points sqrt(2)/100 mm from the corner
+    // removes 0.01 mm along the bisector. Both endpoints still fit.
+    const double cut = std::sqrt(2.) / 100;
+    const Region clipped{
+        {{2 + cut, 0},
+         {line({4, 0}), line({4, 2}), line({2, 2}), line({2, cut}), line({2 + cut, 0})}}};
+    check("missing 0.01 mm corner", booleanOp(a, b, intersect, clipped), mismatch);
     check("self union", booleanOp(a, a, unite, a), pass);
     check("self difference", booleanOp(a, a, subtract, {}), pass);
     check("touching", booleanOp(a, {rect(4, 0, 2, 2)}, intersect, {}), pass);

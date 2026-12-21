@@ -8,4 +8,6 @@ add_test(NAME source_rules_selftest
   COMMAND ${CMAKE_COMMAND} -DWORK=${CMAKE_CURRENT_BINARY_DIR}/source_rules_selftest
     -DWIDGET_HEADERS=${HOBEL_WIDGET_HEADERS} -P ${CMAKE_CURRENT_SOURCE_DIR}/source_rules_selftest.cmake)
 
+add_subdirectory(oracle)
+
 hobel_test(tst_number SOURCES unit/tst_number.cpp DEPENDS hobel_geom)

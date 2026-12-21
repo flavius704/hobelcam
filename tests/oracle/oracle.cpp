@@ -172,7 +172,8 @@ Report compare(const Mesh& a, const Mesh& b, const Mesh& out, double amount, Fie
     for (const Mesh* mesh : {&out, &a, &b}) {
         for (const auto& e : mesh->edges) {
             const double len = std::sqrt(e.norm2);
-            const int count = static_cast<int>(std::ceil(len / pitch));
+            // A short chamfer can have two correct endpoints and a wrong interior.
+            const int count = 2 * static_cast<int>(std::ceil(len / pitch));
             const Point normal = left(e.b - e.a) * (1 / len);
             for (int i = 0; i < count; ++i) {
                 const Point p = e.a + (e.b - e.a) * (double(i) / count);
