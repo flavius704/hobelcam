@@ -1,0 +1,641 @@
+// SPDX-License-Identifier: EUPL-1.2
+#include "doc/session.h"
+#include "doc_samples.h"
+#include "support/test_main.h"
+
+#include <QJsonArray>
+#include <QTest>
+
+#include <random>
+
+using namespace hobel;
+using namespace hobel::doc;
+using hobel::test::emptyProject;
+using hobel::test::square;
+
+namespace {
+
+QString str(const char* text) { return QString::fromLatin1(text); }
+
+Error failure(const char* code, const char* argument = "") {
+    return {str(code), str("Refused."), {}, str(argument)};
+}
+
+// The error code, or "accepted", so that a wrong success fails the comparison.
+template <typename T>
+QString code(const Result<T>& result) {
+    return result ? QStringLiteral("accepted") : result.error().code;
+}
+
+QString list(const std::vector<Id>& ids) {
+    QStringList all(ids.begin(), ids.end());
+    return all.join(u' ');
+}
+
+Command declare(const char* name, Command::Effect effect, std::vector<Field> arguments,
+                CommandHandler run) {
+    Command c;
+    c.name = str(name);
+    c.summary = str("For the tests.");
+    c.effect = effect;
+    c.arguments = std::move(arguments);
+    c.run = std::move(run);
+    return c;
+}
+
+constexpr auto kModifies = Command::Effect::Modifies;
+constexpr auto kReads = Command::Effect::Reads;
+
+// Commands that use the context the way real ones will.
+Registry testCommands() {
+    Registry r;
+    const auto add = [&](Command c) {
+        if (!r.add(std::move(c)))
+            qFatal("A test command does not follow the registry rules.");
+    };
+    add(declare("test.add", kModifies,
+                {Field::of(ValueType::Id, "into", "Layer or group.").require(),
+                 Field::number("x", "Where.").orElse(0)},
+                [](CommandContext& ctx, const Arguments& a) -> Result<QJsonObject> {
+                    const auto id = ctx.newId(IdKind::Object);
+                    if (!id)
+                        return id.error();
+                    if (!insertObject(ctx.project(), a.text("into"), 9999,
+                                      square(id.value(), a.number("x"), 0)))
+                        return failure("not_found", "into");
+                    return QJsonObject{{str("id"), id.value()}};
+                }));
+    add(declare("test.remove", kModifies, {Field::of(ValueType::Id, "id", "What.").require()},
+                [](CommandContext& ctx, const Arguments& a) -> Result<QJsonObject> {
+                    if (!removeItem(ctx.project(), a.text("id")))
+                        return failure("not_found", "id");
+                    return QJsonObject{};
+                }));
+    add(declare("test.rename", kModifies,
+                {Field::of(ValueType::Id, "id", "Layer.").require(),
+                 Field::text("name", "New name.").require()},
+                [](CommandContext& ctx, const Arguments& a) -> Result<QJsonObject> {
+                    const auto place = findLayer(ctx.project(), a.text("id"));
+                    if (!place)
+                        return failure("not_found", "id");
+                    auto layer = std::make_shared<Layer>(*place->layer);
+                    layer->name = a.text("name");
+                    replaceLayer(ctx.project(), std::move(layer));
+                    return QJsonObject{};
+                }));
+    // Changes the copy and takes an id, then fails.
+    add(declare("test.add-then-fail", kModifies, {},
+                [](CommandContext& ctx, const Arguments&) -> Result<QJsonObject> {
+                    const auto id = ctx.newId(IdKind::Object);
+                    insertObject(ctx.project(), str("l1"), 0, square(id.value(), 0, 0));
+                    return failure("planned");
+                }));
+    // Takes an id and leaves the project as it was.
+    add(declare("test.nothing", kModifies, {},
+                [](CommandContext& ctx, const Arguments&) -> Result<QJsonObject> {
+                    (void)ctx.newId(IdKind::Object);
+                    return QJsonObject{};
+                }));
+    add(declare("test.count", kReads, {},
+                [](CommandContext& ctx, const Arguments&) -> Result<QJsonObject> {
+                    return QJsonObject{
+                        {str("objects"), qint64(test::objectIds(ctx.project()).size())}};
+                }));
+    add(declare("test.sneaky", kReads, {},
+                [](CommandContext& ctx, const Arguments&) -> Result<QJsonObject> {
+                    ctx.project().name = str("Changed");
+                    return QJsonObject{};
+                }));
+    add(declare("test.batch", kModifies,
+                {Field::of(ValueType::Call, "steps", "Commands.").many(1, 1024).require()},
+                [](CommandContext& ctx, const Arguments& a) -> Result<QJsonObject> {
+                    const QJsonArray steps = a.list("steps");
+                    for (qsizetype i = 0; i < steps.size(); ++i) {
+                        const QJsonObject call = steps[i].toObject();
+                        const auto done = ctx.runStep(int(i), call.value(str("name")).toString(),
+                                                      call.value(str("args")).toObject());
+                        if (!done)
+                            return done.error();
+                    }
+                    return QJsonObject{};
+                }));
+    // A step that tries to undo from inside a batch.
+    add(declare("test.undo-inside", kModifies, {},
+                [](CommandContext& ctx, const Arguments&) -> Result<QJsonObject> {
+                    const auto done = ctx.undo();
+                    if (!done)
+                        return done.error();
+                    return QJsonObject{};
+                }));
+    // Runs a step that no registry check has seen, as a careless command might.
+    add(declare("test.run-given", kModifies,
+                {Field::text("step", "Command name.").require(),
+                 Field::boolean("undo_first", "Undo before the step.").orElse(false)},
+                [](CommandContext& ctx, const Arguments& a) -> Result<QJsonObject> {
+                    if (a.boolean("undo_first") && !ctx.undo())
+                        return failure("planned");
+                    const auto done = ctx.runStep(0, a.text("step"), {});
+                    if (!done)
+                        return done.error();
+                    return QJsonObject{};
+                }));
+    // Commands that misuse undo.
+    add(declare("test.undo-and-rename", kModifies, {},
+                [](CommandContext& ctx, const Arguments&) -> Result<QJsonObject> {
+                    if (!ctx.undo())
+                        return failure("planned");
+                    const auto place = findLayer(ctx.project(), str("l1"));
+                    auto layer = std::make_shared<Layer>(*place->layer);
+                    layer->name = str("Changed");
+                    replaceLayer(ctx.project(), std::move(layer));
+                    return QJsonObject{};
+                }));
+    add(declare("test.undo-twice", kModifies, {},
+                [](CommandContext& ctx, const Arguments&) -> Result<QJsonObject> {
+                    if (!ctx.undo())
+                        return failure("planned");
+                    const auto again = ctx.undo();
+                    if (!again)
+                        return again.error();
+                    return QJsonObject{};
+                }));
+    Command alone = declare("test.alone", kModifies, {},
+                            [](CommandContext&, const Arguments&) -> Result<QJsonObject> {
+                                return QJsonObject{};
+                            });
+    alone.allowedInBatch = false;
+    add(std::move(alone));
+    for (const char* name : {"test.undo", "test.redo"}) {
+        Command c = declare(name, kModifies, {},
+                            [undo = QLatin1String(name) == QLatin1String("test.undo")](
+                                CommandContext& ctx, const Arguments&) -> Result<QJsonObject> {
+                                const auto done = undo ? ctx.undo() : ctx.redo();
+                                if (!done)
+                                    return done.error();
+                                return QJsonObject{};
+                            });
+        c.allowedInBatch = false;
+        add(std::move(c));
+    }
+    return r;
+}
+
+QJsonObject args(std::initializer_list<std::pair<const char*, QJsonValue>> values) {
+    QJsonObject o;
+    for (const auto& [k, v] : values)
+        o.insert(QLatin1String(k), v);
+    return o;
+}
+
+QJsonObject step(const char* name, QJsonObject arguments = {}) {
+    return QJsonObject{{str("name"), str(name)}, {str("args"), arguments}};
+}
+
+// Equal apart from the id counters, which undo leaves as they are.
+bool sameApartFromCounters(const Project& a, Project b) {
+    b.next = a.next;
+    return sameContent(a, b);
+}
+
+} // namespace
+
+class TestSession : public QObject {
+    Q_OBJECT
+
+private slots:
+    void commandMakesOneStep();
+    void refusalChangesNothing();
+    void noOpKeepsRevision();
+    void dryRunChangesNothing();
+    void ifRevision();
+    void reads();
+    void batchIsOneStep();
+    void batchRefusalNamesTheStep();
+    void undoAndRedo();
+    void undoMisused();
+    void idsRunOut();
+    void undoKeepsCounters();
+    void newStepDropsRedo();
+    void replayRebuildsTheSession();
+    void replayRefusesWhatDoesNotFit();
+    void checkpoint();
+    void randomSequences();
+
+private:
+    Registry m_registry = testCommands();
+};
+
+void TestSession::commandMakesOneStep() {
+    Session session(m_registry, emptyProject(), 5);
+    const auto reply = session.run(str("test.add"), args({{"into", str("l1")}}), Author::Mcp);
+    QVERIFY2(reply, reply ? "" : qPrintable(reply.error().message));
+    QCOMPARE(reply.value().value.value(str("id")).toString(), str("v1"));
+    QCOMPARE(reply.value().revision, 6);
+    QCOMPARE(list(reply.value().changes.created), str("v1"));
+    QCOMPARE(list(reply.value().changes.changed), str("l1"));
+    QCOMPARE(list(reply.value().changes.deleted), QString());
+    QCOMPARE(reply.value().merged(),
+             (QJsonObject{{str("id"), str("v1")},
+                          {str("revision"), 6},
+                          {str("created"), QJsonArray{str("v1")}},
+                          {str("changed"), QJsonArray{str("l1")}},
+                          {str("deleted"), QJsonArray{}}}));
+    QCOMPARE(session.revision(), 6);
+    QVERIFY(session.canUndo());
+    QCOMPARE(session.history().steps.back(), (StepInfo{str("test.add"), Author::Mcp}));
+    QVERIFY(findObject(session.project(), str("v1")));
+    QVERIFY(session.lastCommit());
+    QCOMPARE(session.lastCommit()->kind, Commit::Kind::Step);
+    QCOMPARE(session.lastCommit()->revision, 6);
+}
+
+void TestSession::refusalChangesNothing() {
+    Session session(m_registry, emptyProject());
+    const ProjectPtr before = session.version();
+    for (const char* name : {"test.add-then-fail", "test.undo", "test.redo"}) {
+        const auto reply = session.run(str(name), {}, Author::Gui);
+        QVERIFY(!reply);
+        QCOMPARE(session.version(), before);
+        QCOMPARE(session.revision(), 0);
+        QVERIFY(!session.lastCommit());
+    }
+    QCOMPARE(code(session.run(str("test.undo"), {}, Author::Gui)), str("no_history"));
+    QCOMPARE(code(session.run(str("test.add"), args({{"into", str("l9")}}), Author::Gui)),
+             str("not_found"));
+    QCOMPARE(code(session.run(str("test.add"), {}, Author::Gui)), str("missing_argument"));
+    QCOMPARE(code(session.run(str("test.nope"), {}, Author::Gui)), str("unknown_command"));
+    // No id was used up by the refused commands.
+    const auto reply = session.run(str("test.add"), args({{"into", str("l1")}}), Author::Gui);
+    QCOMPARE(reply.value().value.value(str("id")).toString(), str("v1"));
+}
+
+void TestSession::noOpKeepsRevision() {
+    Session session(m_registry, emptyProject(), 3);
+    const auto reply = session.run(str("test.nothing"), {}, Author::Cli);
+    QVERIFY(reply);
+    QCOMPARE(reply.value().revision, 3);
+    QCOMPARE(list(reply.value().changes.created) + list(reply.value().changes.changed), QString());
+    QVERIFY(!session.canUndo());
+    QVERIFY(!session.lastCommit());
+    QCOMPARE(session.project().next.object, 1); // the id it took is not used up
+
+    // Renaming to the same name is no change either.
+    QVERIFY(session.run(str("test.rename"), args({{"id", str("l1")}, {"name", str("Layer 1")}}),
+                        Author::Cli));
+    QCOMPARE(session.revision(), 3);
+}
+
+void TestSession::dryRunChangesNothing() {
+    Session session(m_registry, emptyProject());
+    const ProjectPtr before = session.version();
+    const auto reply = session.run(
+        str("test.add"), args({{"into", str("l1")}, {"dry_run", true}}), Author::Mcp);
+    QVERIFY(reply);
+    QCOMPARE(list(reply.value().changes.created), str("v1"));
+    QCOMPARE(reply.value().revision, 0);
+    QCOMPARE(session.version(), before);
+    QVERIFY(!session.lastCommit());
+    // The id it reported is not used up.
+    const auto real = session.run(str("test.add"), args({{"into", str("l1")}}), Author::Mcp);
+    QCOMPARE(real.value().value.value(str("id")).toString(), str("v1"));
+
+    // A dry undo reports and does not move.
+    const auto dryUndo = session.run(str("test.undo"), args({{"dry_run", true}}), Author::Mcp);
+    QVERIFY(dryUndo);
+    QCOMPARE(list(dryUndo.value().changes.deleted), str("v1"));
+    QCOMPARE(session.revision(), 1);
+    QVERIFY(findObject(session.project(), str("v1")));
+}
+
+void TestSession::ifRevision() {
+    Session session(m_registry, emptyProject(), 7);
+    const auto old = session.run(str("test.add"), args({{"into", str("l1")}, {"if_revision", 6}}),
+                                 Author::Mcp);
+    QVERIFY(!old);
+    QCOMPARE(old.error().code, str("revision_conflict"));
+    QVERIFY(old.error().message.contains(str("7")));
+    QCOMPARE(session.revision(), 7);
+    QVERIFY(session.run(str("test.add"), args({{"into", str("l1")}, {"if_revision", 7}}),
+                        Author::Mcp));
+    QCOMPARE(session.revision(), 8);
+}
+
+void TestSession::reads() {
+    Session session(m_registry, emptyProject());
+    QVERIFY(session.run(str("test.add"), args({{"into", str("l1")}}), Author::Cli));
+    const auto count = session.run(str("test.count"), {}, Author::Cli);
+    QVERIFY(count);
+    QCOMPARE(count.value().value.value(str("objects")).toInteger(), 1);
+    QCOMPARE(count.value().revision, 1);
+    QVERIFY(!count.value().modifies);
+    QCOMPARE(count.value().merged(), count.value().value);
+    QVERIFY(!session.lastCommit());
+    // A read takes no dry_run.
+    QCOMPARE(code(session.run(str("test.count"), args({{"dry_run", true}}), Author::Cli)),
+             str("unknown_argument"));
+
+    const ProjectPtr before = session.version();
+    const auto sneaky = session.run(str("test.sneaky"), {}, Author::Cli);
+    QVERIFY(!sneaky);
+    QCOMPARE(sneaky.error().code, str("internal_error"));
+    QCOMPARE(session.version(), before);
+    QCOMPARE(session.revision(), 1);
+}
+
+void TestSession::batchIsOneStep() {
+    Session session(m_registry, emptyProject());
+    const QJsonArray steps{step("test.add", args({{"into", str("l1")}})),
+                           step("test.add", args({{"into", str("l1")}, {"x", 5}})),
+                           step("test.remove", args({{"id", str("v1")}})),
+                           step("test.rename", args({{"id", str("l1")}, {"name", str("Oak")}}))};
+    const auto reply = session.run(str("test.batch"), args({{"steps", steps}}), Author::Mcp);
+    QVERIFY2(reply, reply ? "" : qPrintable(reply.error().message));
+    // One net change: v1 came and went, so it is in no list.
+    QCOMPARE(list(reply.value().changes.created), str("v2"));
+    QCOMPARE(list(reply.value().changes.changed), str("l1"));
+    QCOMPARE(list(reply.value().changes.deleted), QString());
+    QCOMPARE(session.revision(), 1);
+    QCOMPARE(session.history().steps.size(), std::size_t(1));
+    QCOMPARE(session.history().steps[0].command, str("test.batch"));
+    QVERIFY(session.run(str("test.undo"), {}, Author::Mcp));
+    QVERIFY(sameApartFromCounters(emptyProject(), session.project()));
+    // Undo does not give v1 and v2 back.
+    QCOMPARE(session.project().next.object, 3);
+}
+
+void TestSession::batchRefusalNamesTheStep() {
+    Session session(m_registry, emptyProject());
+    const ProjectPtr before = session.version();
+    const auto refuse = [&](QJsonArray steps) {
+        const auto reply = session.run(str("test.batch"), args({{"steps", steps}}), Author::Mcp);
+        return reply ? failure("accepted") : reply.error();
+    };
+    const auto addStep = step("test.add", args({{"into", str("l1")}}));
+
+    Error e = refuse({addStep, addStep, step("test.remove", args({{"id", str("v9")}}))});
+    QCOMPARE(e.code, str("not_found"));
+    QCOMPARE(e.step, std::optional<int>(2));
+    e = refuse({addStep, step("test.add-then-fail")});
+    QCOMPARE(e.code, str("planned"));
+    QCOMPARE(e.step, std::optional<int>(1));
+    // Caught by the registry before anything runs.
+    e = refuse({addStep, step("test.undo")});
+    QCOMPARE(e.code, str("not_in_batch"));
+    QCOMPARE(e.step, std::optional<int>(1));
+    e = refuse({step("test.add", args({{"into", str("l1")}, {"dry_run", true}}))});
+    QCOMPARE(e.step, std::optional<int>(0));
+    // Caught by the context.
+    e = refuse({addStep, step("test.undo-inside")});
+    QCOMPARE(e.code, str("not_in_batch"));
+    QCOMPARE(e.step, std::optional<int>(1));
+    e = refuse({step("test.batch", args({{"steps", QJsonArray{addStep}}}))});
+    QCOMPARE(e.code, str("not_in_batch"));
+    // Steps that only the context sees.
+    const auto runGiven = [&](QJsonObject a) {
+        const auto reply = session.run(str("test.run-given"), a, Author::Mcp);
+        return reply ? failure("accepted") : reply.error();
+    };
+    for (const char* alone : {"test.undo", "test.alone"}) {
+        e = runGiven(args({{"step", str(alone)}}));
+        QCOMPARE(e.code, str("not_in_batch"));
+        QCOMPARE(e.step, std::optional<int>(0));
+    }
+    // A step inside a step: test.run-given may be a step, but not at depth two.
+    QVERIFY(m_registry.lookUp(str("test.run-given")));
+    e = refuse({step("test.run-given", args({{"step", str("test.nothing")}}))});
+    QCOMPARE(e.code, str("not_in_batch"));
+    e = runGiven(args({{"step", str("test.nope")}}));
+    QCOMPARE(e.code, str("unknown_command"));
+    QCOMPARE(e.step, std::optional<int>(0));
+
+    QCOMPARE(session.version(), before);
+    QCOMPARE(session.revision(), 0);
+    QCOMPARE(session.project().next.object, 1);
+}
+
+void TestSession::undoAndRedo() {
+    Session session(m_registry, emptyProject());
+    QVERIFY(session.run(str("test.add"), args({{"into", str("l1")}}), Author::Cli));
+    QVERIFY(session.run(str("test.rename"), args({{"id", str("l1")}, {"name", str("Oak")}}), Author::Gui));
+    const ProjectPtr last = session.version();
+
+    auto reply = session.run(str("test.undo"), {}, Author::Gui);
+    QVERIFY(reply);
+    QCOMPARE(list(reply.value().changes.changed), str("l1"));
+    QCOMPARE(reply.value().revision, 3);
+    QCOMPARE(session.lastCommit()->kind, Commit::Kind::Undo);
+    QCOMPARE(findLayer(session.project(), str("l1"))->layer->name, str("Layer 1"));
+    QVERIFY(session.canRedo());
+
+    reply = session.run(str("test.undo"), {}, Author::Gui);
+    QCOMPARE(list(reply.value().changes.deleted), str("v1"));
+    QCOMPARE(session.revision(), 4);
+    QVERIFY(!session.canUndo());
+
+    reply = session.run(str("test.redo"), {}, Author::Gui);
+    QCOMPARE(list(reply.value().changes.created), str("v1"));
+    reply = session.run(str("test.redo"), {}, Author::Gui);
+    QCOMPARE(session.revision(), 6);
+    QCOMPARE(session.lastCommit()->kind, Commit::Kind::Redo);
+    QVERIFY(sameContent(session.project(), *last));
+    QVERIFY(!session.run(str("test.redo"), {}, Author::Gui));
+    QCOMPARE(session.revision(), 6);
+}
+
+void TestSession::undoMisused() {
+    Session session(m_registry, emptyProject());
+    QVERIFY(session.run(str("test.add"), args({{"into", str("l1")}}), Author::Cli));
+    QVERIFY(session.run(str("test.add"), args({{"into", str("l1")}}), Author::Cli));
+    const ProjectPtr before = session.version();
+    for (const char* name : {"test.undo-and-rename", "test.undo-twice"}) {
+        const auto reply = session.run(str(name), {}, Author::Cli);
+        QVERIFY(!reply);
+        QCOMPARE(reply.error().code, str("internal_error"));
+    }
+    // A step after undo is refused too.
+    const auto reply = session.run(
+        str("test.run-given"), args({{"step", str("test.nothing")}, {"undo_first", true}}),
+        Author::Cli);
+    QVERIFY(!reply);
+    QCOMPARE(reply.error().code, str("not_in_batch"));
+    QCOMPARE(session.version(), before);
+    QCOMPARE(session.revision(), 2);
+}
+
+void TestSession::idsRunOut() {
+    Project project = emptyProject();
+    project.next.object = kLastIdNumber;
+    Session session(m_registry, project);
+    const auto last = session.run(str("test.add"), args({{"into", str("l1")}}), Author::Cli);
+    QVERIFY(last);
+    QCOMPARE(last.value().value.value(str("id")).toString(), str("v9007199254740991"));
+    const ProjectPtr before = session.version();
+    const auto none = session.run(str("test.add"), args({{"into", str("l1")}}), Author::Cli);
+    QVERIFY(!none);
+    QCOMPARE(none.error().code, str("ids_exhausted"));
+    QCOMPARE(session.version(), before);
+    QCOMPARE(session.revision(), 1);
+}
+
+void TestSession::undoKeepsCounters() {
+    Session session(m_registry, emptyProject());
+    QVERIFY(session.run(str("test.add"), args({{"into", str("l1")}}), Author::Cli));
+    QVERIFY(session.run(str("test.undo"), {}, Author::Cli));
+    const auto again = session.run(str("test.add"), args({{"into", str("l1")}}), Author::Cli);
+    QCOMPARE(again.value().value.value(str("id")).toString(), str("v2"));
+    QCOMPARE(session.lastCommit()->next.object, 3);
+}
+
+void TestSession::newStepDropsRedo() {
+    Session session(m_registry, emptyProject());
+    QVERIFY(session.run(str("test.add"), args({{"into", str("l1")}}), Author::Cli));
+    QVERIFY(session.run(str("test.add"), args({{"into", str("l1")}}), Author::Cli));
+    QVERIFY(session.run(str("test.undo"), {}, Author::Cli));
+    QVERIFY(session.run(str("test.rename"), args({{"id", str("l1")}, {"name", str("Oak")}}), Author::Cli));
+    QVERIFY(!session.canRedo());
+    QCOMPARE(session.history().versions.size(), std::size_t(3));
+    QCOMPARE(session.history().steps.size(), std::size_t(2));
+    QVERIFY(!findObject(session.project(), str("v2")));
+    QVERIFY(historyProblems(session.history()).isEmpty());
+}
+
+void TestSession::replayRebuildsTheSession() {
+    Session live(m_registry, emptyProject(), 10);
+    Session recovered(m_registry, emptyProject(), 10);
+    const auto runAndReplay = [&](const char* name, QJsonObject a) {
+        const auto reply = live.run(str(name), a, Author::Mcp);
+        QVERIFY(reply);
+        if (!live.lastCommit())
+            return;
+        const auto replayed = recovered.replay(*live.lastCommit());
+        QVERIFY2(replayed, replayed ? "" : qPrintable(replayed.error().message));
+    };
+    runAndReplay("test.add", args({{"into", str("l1")}}));
+    runAndReplay("test.add", args({{"into", str("l1")}, {"x", 3}}));
+    runAndReplay("test.undo", {});
+    runAndReplay("test.nothing", {});
+    runAndReplay("test.rename", args({{"id", str("l1")}, {"name", str("Oak")}}));
+    runAndReplay("test.undo", {});
+    runAndReplay("test.redo", {});
+    QCOMPARE(recovered.revision(), live.revision());
+    QCOMPARE(recovered.history().cursor, live.history().cursor);
+    QCOMPARE(recovered.history().steps, live.history().steps);
+    QVERIFY(sameContent(recovered.project(), live.project()));
+    for (std::size_t i = 0; i < live.history().versions.size(); ++i)
+        QVERIFY(sameContent(*recovered.history().versions[i], *live.history().versions[i]));
+}
+
+void TestSession::replayRefusesWhatDoesNotFit() {
+    Session live(m_registry, emptyProject());
+    QVERIFY(live.run(str("test.add"), args({{"into", str("l1")}}), Author::Mcp));
+    const Commit commit = *live.lastCommit();
+
+    Session recovered(m_registry, emptyProject());
+    QVERIFY(recovered.replay(commit));
+    // Twice: the revision is wrong.
+    QCOMPARE(code(recovered.replay(commit)), str("journal_mismatch"));
+    // With the revision right but the content not fitting.
+    Commit again = commit;
+    again.revision = 2;
+    QCOMPARE(code(recovered.replay(again)), str("journal_mismatch"));
+    QCOMPARE(recovered.revision(), 1);
+
+    Session fresh(m_registry, emptyProject());
+    QCOMPARE(code(fresh.replay(Commit{Commit::Kind::Undo, {}, {}, 1, {}})),
+             str("journal_mismatch"));
+    QCOMPARE(fresh.revision(), 0);
+}
+
+void TestSession::checkpoint() {
+    Session live(m_registry, emptyProject());
+    QVERIFY(live.run(str("test.add"), args({{"into", str("l1")}}), Author::Mcp));
+    QVERIFY(live.run(str("test.add"), args({{"into", str("l1")}}), Author::Mcp));
+    QVERIFY(live.run(str("test.undo"), {}, Author::Mcp));
+    QVERIFY(historyProblems(live.history()).isEmpty());
+    Session restored(m_registry, live.history());
+    QVERIFY(restored.run(str("test.redo"), {}, Author::Gui));
+    QVERIFY(findObject(restored.project(), str("v2")));
+    QCOMPARE(restored.revision(), 4);
+
+    History broken = live.history();
+    broken.steps.pop_back();
+    QVERIFY(!historyProblems(broken).isEmpty());
+    broken = live.history();
+    broken.cursor = 9;
+    QVERIFY(!historyProblems(broken).isEmpty());
+    QVERIFY(!historyProblems(History{}).isEmpty());
+}
+
+// HANDOFF section 12, property 4: undoing everything gives the original document, and
+// a failed command leaves the revision unchanged. Also: redoing everything gives the
+// last, and replaying the journal gives the same session.
+void TestSession::randomSequences() {
+    std::mt19937 random(122026);
+    for (int round = 0; round < 40; ++round) {
+        Session session(m_registry, emptyProject(), round);
+        Session replica(m_registry, emptyProject(), round);
+        std::vector<ProjectPtr> seen{session.version()};
+        for (int i = 0; i < 30; ++i) {
+            const std::int64_t revision = session.revision();
+            const ProjectPtr before = session.version();
+            const auto layers = test::layerIds(session.project());
+            const auto objects = test::objectIds(session.project());
+            QJsonObject call;
+            QString name;
+            switch (random() % 6) {
+            case 0:
+            case 1:
+                name = str("test.add");
+                call = args({{"into", layers[random() % layers.size()]}});
+                break;
+            case 2:
+                name = str("test.remove");
+                call = args({{"id", objects.empty() ? str("v999") : objects[random() % objects.size()]}});
+                break;
+            case 3:
+                name = str("test.rename");
+                call = args({{"id", layers[random() % layers.size()]},
+                             {"name", QString::number(random() % 3)}});
+                break;
+            case 4:
+                name = str("test.add-then-fail");
+                break;
+            default: {
+                QJsonArray steps;
+                for (int k = 0; k < 3; ++k)
+                    steps.append(step("test.add", args({{"into", str("l1")}})));
+                if (random() % 3 == 0)
+                    steps.append(step("test.remove", args({{"id", str("v999")}})));
+                name = str("test.batch");
+                call = args({{"steps", steps}});
+            }
+            }
+            const auto reply = session.run(name, call, Author::Cli);
+            if (!reply) {
+                QCOMPARE(session.revision(), revision);
+                QCOMPARE(session.version(), before);
+                continue;
+            }
+            if (session.lastCommit()) {
+                QVERIFY(replica.replay(*session.lastCommit()));
+                seen.push_back(session.version());
+            }
+        }
+        QVERIFY(seen.size() > 5);
+        QVERIFY(sameContent(replica.project(), session.project()));
+
+        const ProjectPtr last = session.version();
+        while (session.canUndo())
+            QVERIFY(session.run(str("test.undo"), {}, Author::Cli));
+        QVERIFY(sameApartFromCounters(emptyProject(), session.project()));
+        while (session.canRedo())
+            QVERIFY(session.run(str("test.redo"), {}, Author::Cli));
+        QVERIFY(sameContent(*last, session.project()));
+        // Each step once, then undone and redone.
+        QCOMPARE(session.revision(), round + 3 * std::int64_t(seen.size() - 1));
+        QVERIFY(historyProblems(session.history()).isEmpty());
+    }
+}
+
+HOBEL_TEST_MAIN(TestSession)
+#include "tst_session.moc"
