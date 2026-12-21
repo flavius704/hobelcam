@@ -67,5 +67,38 @@ int main() {
         control.insert(QStringLiteral("name"), query.name);
         expect(!run({control}), "read step accepted reserved if_revision");
     }
+    // A one-element interval at the ceiling must still be usable.
+    Command edge = read;
+    edge.arguments = {Field::integer("n", "Count.").above(9007199254740990.).require()};
+    expect(declarationProblems(edge).isEmpty(), "last safe integer cannot be declared");
+    expect(bool(reg.check(edge, {{QStringLiteral("n"), 9007199254740991.}})),
+           "last safe integer refused");
+    expect(!reg.check(edge, {{QStringLiteral("n"), 9007199254740992.}}), "unsafe integer accepted");
+
+    for (const Command* base : {&read, &batch}) {
+        for (const auto& field :
+             {Field::boolean("dry_run", "Reserved."), Field::integer("if_revision", "Reserved.")}) {
+            Command clash = *base;
+            clash.arguments.push_back(field);
+            expect(!declarationProblems(clash).isEmpty(), "transport argument collision");
+        }
+    }
+
+    // Complete replies omit both fields. Paged replies supply both.
+    const auto schema = resultSchema(batch);
+    const auto properties = schema.value(QStringLiteral("properties")).toObject();
+    const auto required = schema.value(QStringLiteral("required")).toArray();
+    for (const char* key : {"truncated", "counts"}) {
+        const auto name = QString::fromLatin1(key);
+        const auto type =
+            properties.value(name).toObject().value(QStringLiteral("type")).toString();
+        expect(type == (name == QStringLiteral("counts") ? QStringLiteral("object")
+                                                         : QStringLiteral("boolean")),
+               "paging metadata absent or mistyped");
+        expect(!required.contains(name), "paging metadata mandatory on complete replies");
+        Command clash = batch;
+        clash.results.push_back(Field::text(key, "Reserved."));
+        expect(!declarationProblems(clash).isEmpty(), "paging metadata collision");
+    }
     return failures;
 }
