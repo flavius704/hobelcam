@@ -162,6 +162,12 @@ void TestGeom::flatArc() {
 void TestGeom::degenerateArcs() {
     QCOMPARE(Segment::arc({0, 0}, {1, 0}, 0).kind(), Segment::Kind::Line);
     QCOMPARE(Segment::arc({1, 1}, {1, 1}, 1).kind(), Segment::Kind::Line);
+    // Chord 100, so the rise is 50 times the bulge. The limit is 1e-9.
+    QCOMPARE(Segment::arc({0, 0}, {100, 0}, 1.9e-11).kind(), Segment::Kind::Line);
+    QCOMPARE(Segment::arc({0, 0}, {100, 0}, -1.9e-11).kind(), Segment::Kind::Line);
+    QCOMPARE(Segment::arc({0, 0}, {100, 0}, -2.1e-11).kind(), Segment::Kind::Arc);
+    // The largest radius a sheet can produce is still an ordinary number.
+    QVERIFY(Segment::arc({0, 0}, {2e9, 0}, 1.1e-18).radius() < 1e28);
     QCOMPARE(Segment::line({1, 1}, {1, 1}).startDirection(), Vec2{});
 }
 
@@ -377,6 +383,7 @@ void TestGeom::contourRefusesBadInput() {
     QVERIFY(!Contour::fromSegments({Segment::line({0, 0}, {1, 0})}, true));
     QVERIFY(!ContourBuilder({0, 0}).lineTo({nan, 0}).open());
     QVERIFY(!ContourBuilder({0, 0}).arcTo({1, 0}, nan).open());
+    QVERIFY(!ContourBuilder({0, 0}).arcTo({1, 0}, std::numeric_limits<double>::infinity()).open());
     QVERIFY(!ContourBuilder({0, 0}).cubicTo({nan, 0}, {0, 0}, {1, 1}).open());
 }
 

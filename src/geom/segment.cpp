@@ -130,7 +130,8 @@ Segment Segment::line(Vec2 start, Vec2 end) {
 }
 
 Segment Segment::arc(Vec2 start, Vec2 end, double bulge) {
-    if (bulge == 0.0 || start == end)
+    const double height = std::abs(bulge) * 0.5 * distance(start, end);
+    if (height < tol::kFlatArc) // false for NaN, which Contour then refuses
         return line(start, end);
     Segment result(Kind::Arc, start, end);
     result.m_bulge = bulge;

@@ -23,7 +23,8 @@ public:
     enum class Kind { Line, Arc, Cubic };
 
     static Segment line(Vec2 start, Vec2 end);
-    // A bulge of zero, or equal end points, gives a line. A full circle needs two arcs.
+    // Gives a line if the arc is flat (tol::kFlatArc) or the end points are equal. A
+    // full circle needs two arcs.
     static Segment arc(Vec2 start, Vec2 end, double bulge);
     static Segment cubic(Vec2 start, Vec2 control1, Vec2 control2, Vec2 end);
 

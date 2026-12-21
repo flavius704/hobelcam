@@ -14,6 +14,10 @@ inline constexpr double kSamePoint = 1e-6;
 // ellipse stored as cubics.
 inline constexpr double kCurve = 1e-3;
 
+// An arc that rises less than this above its chord is a line. Its radius would
+// grow without limit and could not be written to a file.
+inline constexpr double kFlatArc = 1e-9;
+
 // Default gap that "join" closes. The user can change it for each call.
 inline constexpr double kJoinGap = 1e-2;
 
