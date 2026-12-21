@@ -12,6 +12,7 @@ add_subdirectory(oracle)
 
 hobel_test(tst_number SOURCES unit/tst_number.cpp DEPENDS hobel_geom)
 hobel_test(tst_geom SOURCES unit/tst_geom.cpp DEPENDS hobel_geom)
+hobel_test(tst_intersect SOURCES unit/tst_intersect.cpp DEPENDS hobel_geom)
 hobel_test(tst_command SOURCES unit/tst_command.cpp DEPENDS hobel_doc)
 
 # Written by the reviewer of a task, without QtTest.
