@@ -1,0 +1,606 @@
+// SPDX-License-Identifier: EUPL-1.2
+#include "geom/boolean.h"
+
+#include "geom/intersect.h"
+#include "geom/polynomial.h"
+#include "geom/tolerance.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <map>
+#include <numbers>
+#include <unordered_map>
+#include <utility>
+
+namespace hobel::geom {
+
+namespace {
+
+// Above this the distance between neighbouring numbers comes too close to
+// tol::kSamePoint. About 280 km.
+constexpr double kLargest = tol::kSamePoint / std::numeric_limits<double>::epsilon() / 16.0;
+
+// Points, where all that are closer than tol::kSamePoint count as the first of them.
+// Any two nodes are therefore further apart than that.
+class Nodes {
+public:
+    std::size_t at(Vec2 p) {
+        const Cell cell = cellOf(p);
+        std::size_t best = m_points.size();
+        double nearest = tol::kSamePoint;
+        for (std::int64_t x = cell.x - 1; x <= cell.x + 1; ++x)
+            for (std::int64_t y = cell.y - 1; y <= cell.y + 1; ++y) {
+                const auto found = m_cells.find({x, y});
+                if (found == m_cells.end())
+                    continue;
+                for (std::size_t i : found->second)
+                    if (const double d = distance(m_points[i], p); d <= nearest) {
+                        nearest = d;
+                        best = i;
+                    }
+            }
+        if (best == m_points.size()) {
+            m_points.push_back(p);
+            m_cells[cell].push_back(best);
+        }
+        return best;
+    }
+    Vec2 operator[](std::size_t i) const { return m_points[i]; }
+    std::size_t size() const { return m_points.size(); }
+
+private:
+    struct Cell {
+        std::int64_t x, y;
+        friend bool operator==(const Cell&, const Cell&) = default;
+    };
+    struct Hash {
+        std::size_t operator()(const Cell& c) const {
+            constexpr std::uint64_t kOdd = 0x9E3779B97F4A7C15u; // 2^64 / golden ratio
+            const std::uint64_t h = static_cast<std::uint64_t>(c.x) * kOdd;
+            return static_cast<std::size_t>(((h ^ (h >> 32)) + static_cast<std::uint64_t>(c.y)) *
+                                            kOdd);
+        }
+    };
+    static Cell cellOf(Vec2 p) {
+        constexpr double kSize = 2.0 * tol::kSamePoint;
+        return {static_cast<std::int64_t>(std::floor(p.x / kSize)),
+                static_cast<std::int64_t>(std::floor(p.y / kSize))};
+    }
+
+    std::vector<Vec2> m_points;
+    std::unordered_map<Cell, std::vector<std::size_t>, Hash> m_cells;
+};
+
+// The part of a segment between two parameters, moved so that it ends exactly at p
+// and q, which are within a few tolerances of it.
+Segment partOf(const Segment& s, double from, double to, Vec2 p, Vec2 q) {
+    const bool whole = from == 0.0 && to == 1.0;
+    if (whole && p == s.start() && q == s.end())
+        return s;
+    switch (s.kind()) {
+    case Segment::Kind::Line:
+        break;
+    case Segment::Kind::Arc:
+        return Segment::arc(p, q, whole ? s.bulge() : std::tan(0.25 * s.sweep() * (to - from)));
+    case Segment::Kind::Cubic: {
+        Segment part = to < 1.0 ? s.split(to).first : s;
+        if (from > 0.0)
+            part = part.split(from / to).second;
+        return Segment::cubic(p, part.control1() + (p - part.start()),
+                              part.control2() + (q - part.end()), q);
+    }
+    }
+    return Segment::line(p, q);
+}
+
+// Where a segment turns from rising to falling or from left to right.
+std::vector<double> turningPoints(const Segment& s) {
+    std::vector<double> found;
+    if (s.kind() == Segment::Kind::Arc) {
+        constexpr double kQuarter = std::numbers::pi / 2.0;
+        const Vec2 d = s.startDirection();
+        const double first = std::atan2(d.y, d.x) / kQuarter;
+        const double last = first + s.sweep() / kQuarter;
+        for (double k = std::ceil(std::min(first, last)); k <= std::max(first, last); k += 1.0)
+            found.push_back((k - first) / (last - first));
+    } else if (s.kind() == Segment::Kind::Cubic) {
+        const Vec2 c = s.control1() - s.start();
+        const Vec2 b = (s.control2() - s.control1()) - c;
+        const Vec2 a = (s.end() - s.control2()) - (s.control2() - s.control1()) - b;
+        for (const auto& derivative :
+             {std::array{c.x, 2.0 * b.x, a.x}, std::array{c.y, 2.0 * b.y, a.y}})
+            for (double t : signChanges(derivative))
+                found.push_back(t);
+    }
+    return found;
+}
+
+double along(Vec2 p, bool vertical) {
+    return vertical ? p.y : p.x;
+}
+
+class Combiner {
+public:
+    bool add(const Region& region, std::size_t operand);
+    std::optional<std::vector<Contour>> run(BooleanOperation operation,
+                                            std::array<FillRule, 2> rules);
+
+private:
+    // How often each of the two operands runs along an edge, against its direction
+    // counted negative. Also used for winding numbers.
+    using Count = std::array<int, 2>;
+
+    struct Source {
+        Segment segment;
+        std::size_t operand;
+    };
+    // Part of a source that rises or falls all the way in both x and y, apart from
+    // what the tolerance allows. So it cannot come back to where it was, and a line
+    // along an axis crosses it at most once.
+    struct Piece {
+        std::size_t source;
+        double from, to;
+        std::size_t start, end;
+        Segment shape;
+        Bounds box;
+        Count count{};
+        bool checked = false;
+    };
+    struct Cut {
+        double t;
+        std::size_t node;
+    };
+    // A piece on the outline of the result, with the inside on its left.
+    struct Step {
+        std::size_t piece;
+        bool forward;
+    };
+
+    void addPieces(std::size_t source, double from, double to, std::size_t start, std::size_t end,
+                   std::vector<Cut> cuts, std::vector<Piece>& pieces) const;
+    void cutWhereTheyMeet();
+    bool cutOnce();
+    bool sameCourse(const Piece& a, const Piece& b) const;
+    void mergeEqual();
+    std::vector<Count> countRight(double probe) const;
+    void countAlong(bool vertical, double probe, std::vector<Count>& counts) const;
+    std::vector<Step> outline(BooleanOperation operation, std::array<FillRule, 2> rules,
+                              double probe) const;
+    bool balanced(const std::vector<Step>& steps) const;
+    std::size_t startOf(Step s) const {
+        return s.forward ? m_pieces[s.piece].start : m_pieces[s.piece].end;
+    }
+    std::size_t endOf(Step s) const { return startOf({s.piece, !s.forward}); }
+    double angleAt(std::size_t node, std::size_t piece, double radius) const;
+    std::vector<std::vector<Step>> link(const std::vector<Step>& steps) const;
+    std::optional<Contour> contourOf(const std::vector<Step>& loop) const;
+
+    std::vector<Source> m_sources;
+    std::vector<Piece> m_pieces;
+    Nodes m_nodes;
+};
+
+bool Combiner::add(const Region& region, std::size_t operand) {
+    for (const Contour& contour : region.contours) {
+        if (!contour.closed())
+            return false;
+        const Bounds box = contour.bounds();
+        if (!(std::max({-box.min.x, -box.min.y, box.max.x, box.max.y}) < kLargest))
+            return false;
+        for (const Segment& s : contour.segments()) {
+            m_sources.push_back({s, operand});
+            // Before all others, so that corners of the input stay where they are.
+            m_nodes.at(s.start());
+        }
+    }
+    return true;
+}
+
+// Divides one range of a source at the cuts. Leaves out what is shorter than the
+// tolerance.
+void Combiner::addPieces(std::size_t source, double from, double to, std::size_t start,
+                         std::size_t end, std::vector<Cut> cuts, std::vector<Piece>& pieces) const {
+    std::ranges::stable_sort(cuts, {}, &Cut::t);
+    std::vector<Cut> stops{{from, start}};
+    for (const Cut& cut : cuts)
+        if (cut.t > stops.back().t && cut.t < to && cut.node != stops.back().node)
+            stops.push_back(cut);
+    while (stops.size() > 1 && stops.back().node == end)
+        stops.pop_back();
+    stops.push_back({to, end});
+    for (std::size_t i = 1; i < stops.size(); ++i) {
+        const Cut& a = stops[i - 1];
+        const Cut& b = stops[i];
+        if (a.node == b.node)
+            continue;
+        const Source& s = m_sources[source];
+        const Segment shape = partOf(s.segment, a.t, b.t, m_nodes[a.node], m_nodes[b.node]);
+        Count count{};
+        count[s.operand] = 1;
+        pieces.push_back({source, a.t, b.t, a.node, b.node, shape, shape.bounds(), count});
+    }
+}
+
+// Moving the ends of pieces to common nodes can make them meet others, so this is
+// repeated until nothing changes. If it does not settle, the check of the outline
+// decides.
+void Combiner::cutWhereTheyMeet() {
+    constexpr int kPasses = 16;
+    for (int pass = 0; pass < kPasses && cutOnce(); ++pass) {
+    }
+}
+
+bool Combiner::cutOnce() {
+    std::vector<std::size_t> order(m_pieces.size());
+    for (std::size_t i = 0; i < order.size(); ++i)
+        order[i] = i;
+    std::ranges::stable_sort(order, {}, [&](std::size_t i) { return m_pieces[i].box.min.x; });
+
+    std::vector<std::vector<Cut>> cuts(m_pieces.size());
+    bool any = false;
+    const auto cut = [&](std::size_t i, double t, std::size_t node) {
+        const Piece& p = m_pieces[i];
+        if (t <= 0.0 || t >= 1.0 || node == p.start || node == p.end)
+            return;
+        cuts[i].push_back({std::lerp(p.from, p.to, t), node});
+        any = true;
+    };
+    std::vector<std::size_t> active;
+    for (std::size_t i : order) {
+        const Piece& p = m_pieces[i];
+        std::erase_if(active, [&](std::size_t j) {
+            return m_pieces[j].box.max.x + tol::kSamePoint < p.box.min.x;
+        });
+        for (std::size_t j : active) {
+            const Piece& q = m_pieces[j];
+            if ((p.checked && q.checked) || q.box.max.y + tol::kSamePoint < p.box.min.y ||
+                p.box.max.y + tol::kSamePoint < q.box.min.y)
+                continue;
+            for (const Meeting& m : meetings(p.shape, q.shape)) {
+                const std::size_t node = m_nodes.at(m.point);
+                cut(i, m.ta, node);
+                cut(j, m.tb, node);
+            }
+        }
+        active.push_back(i);
+    }
+    if (!any)
+        return false;
+
+    std::vector<Piece> pieces;
+    for (std::size_t i = 0; i < m_pieces.size(); ++i) {
+        const Piece& p = m_pieces[i];
+        if (cuts[i].empty()) {
+            pieces.push_back(p);
+            pieces.back().checked = true;
+        } else {
+            addPieces(p.source, p.from, p.to, p.start, p.end, std::move(cuts[i]), pieces);
+        }
+    }
+    m_pieces = std::move(pieces);
+    return true;
+}
+
+// For pieces between the same two nodes. Both ends were moved by up to the
+// tolerance, so the distance in between can be twice that.
+bool Combiner::sameCourse(const Piece& a, const Piece& b) const {
+    constexpr int kChecks = 7;
+    for (int i = 1; i <= kChecks; ++i) {
+        const Vec2 p = a.shape.pointAt(double(i) / (kChecks + 1));
+        if (distance(p, b.shape.pointAt(nearestParameter(b.shape, p))) > 2.0 * tol::kSamePoint)
+            return false;
+    }
+    return true;
+}
+
+// Replaces pieces on top of each other by the first of them.
+void Combiner::mergeEqual() {
+    std::map<std::pair<std::size_t, std::size_t>, std::vector<std::size_t>> between;
+    std::vector<Piece> kept;
+    for (const Piece& p : m_pieces) {
+        auto& others = between[std::minmax(p.start, p.end)];
+        const auto same =
+            std::ranges::find_if(others, [&](std::size_t i) { return sameCourse(p, kept[i]); });
+        if (same == others.end()) {
+            others.push_back(kept.size());
+            kept.push_back(p);
+            continue;
+        }
+        Piece& first = kept[*same];
+        const int sign = first.start == p.start ? 1 : -1;
+        for (std::size_t k = 0; k < first.count.size(); ++k)
+            first.count[k] += sign * p.count[k];
+    }
+    std::erase_if(kept, [](const Piece& p) { return p.count == Count{}; });
+    m_pieces = std::move(kept);
+}
+
+// The winding numbers on the right of every piece, next to its point at `probe`.
+std::vector<Combiner::Count> Combiner::countRight(double probe) const {
+    std::vector<Count> counts(m_pieces.size());
+    countAlong(true, probe, counts);
+    countAlong(false, probe, counts);
+    return counts;
+}
+
+// Sends a ray to the right from the pieces that are more vertical than horizontal,
+// or upwards from the others, and counts what it crosses.
+void Combiner::countAlong(bool vertical, double probe, std::vector<Count>& counts) const {
+    struct Ray {
+        std::size_t piece;
+        double level; // Coordinate that is the same all along the ray.
+        double from;
+    };
+    std::vector<Ray> rays;
+    std::vector<std::size_t> order;
+    const auto level = [&](std::size_t node) { return along(m_nodes[node], vertical); };
+    const auto across = [&](std::size_t node) { return along(m_nodes[node], !vertical); };
+    for (std::size_t i = 0; i < m_pieces.size(); ++i) {
+        const Piece& p = m_pieces[i];
+        order.push_back(i);
+        const Vec2 d = m_nodes[p.end] - m_nodes[p.start];
+        if ((std::abs(d.y) >= std::abs(d.x)) != vertical)
+            continue;
+        const Vec2 point = p.shape.pointAt(probe);
+        rays.push_back({i, along(point, vertical), along(point, !vertical)});
+    }
+    const auto lowest = [&](std::size_t i) {
+        return std::min(level(m_pieces[i].start), level(m_pieces[i].end));
+    };
+    std::ranges::stable_sort(rays, {}, &Ray::level);
+    std::ranges::stable_sort(order, {}, lowest);
+
+    // Counts as crossed if it starts on or below the ray and ends above it. Pieces
+    // that follow each other share their node, so none is counted twice or missed.
+    const auto crosses = [&](const Piece& p, const Ray& ray) {
+        const double a = across(p.start);
+        const double b = across(p.end);
+        constexpr double kMargin = 4.0 * tol::kSamePoint;
+        if (ray.from < std::min(a, b) - kMargin)
+            return true;
+        if (ray.from > std::max(a, b) + kMargin)
+            return false;
+        double low = 0.0;
+        double high = 1.0;
+        if (p.shape.kind() == Segment::Kind::Line) {
+            low = (ray.level - level(p.start)) / (level(p.end) - level(p.start));
+        } else {
+            const bool rises = level(p.end) > level(p.start);
+            while (true) {
+                const double mid = 0.5 * (low + high);
+                if (mid <= low || mid >= high)
+                    break;
+                const bool above = along(p.shape.pointAt(mid), vertical) > ray.level;
+                (above == rises ? high : low) = mid;
+            }
+        }
+        return ray.from < along(p.shape.pointAt(low), !vertical);
+    };
+
+    std::vector<std::size_t> active;
+    std::size_t next = 0;
+    for (const Ray& ray : rays) {
+        while (next < order.size() && lowest(order[next]) <= ray.level)
+            active.push_back(order[next++]);
+        std::erase_if(active, [&](std::size_t i) {
+            return std::max(level(m_pieces[i].start), level(m_pieces[i].end)) <= ray.level;
+        });
+        // Seen from the start of the ray, a contour around it runs upwards on the
+        // right and to the left above.
+        const auto sign = [&](const Piece& p) {
+            return (level(p.end) > level(p.start)) == vertical ? 1 : -1;
+        };
+        const auto addTo = [](Count& sum, const Count& c, int factor) {
+            for (std::size_t k = 0; k < sum.size(); ++k)
+                sum[k] += factor * c[k];
+        };
+        Count& count = counts[ray.piece];
+        for (std::size_t i : active)
+            if (i != ray.piece && crosses(m_pieces[i], ray))
+                addTo(count, m_pieces[i].count, sign(m_pieces[i]));
+        // The ray starts beyond the piece itself. If that is its left side, the right
+        // side lies across it.
+        const Piece& own = m_pieces[ray.piece];
+        if (sign(own) < 0)
+            addTo(count, own.count, -1);
+    }
+}
+
+std::vector<Combiner::Step> Combiner::outline(BooleanOperation operation,
+                                              std::array<FillRule, 2> rules, double probe) const {
+    const auto inside = [&](const Count& winding) {
+        std::array<bool, 2> in{};
+        for (std::size_t k = 0; k < in.size(); ++k)
+            in[k] = rules[k] == FillRule::NonZero ? winding[k] != 0 : winding[k] % 2 != 0;
+        switch (operation) {
+        case BooleanOperation::Union:
+            return in[0] || in[1];
+        case BooleanOperation::Intersection:
+            return in[0] && in[1];
+        case BooleanOperation::Difference:
+            break;
+        }
+        return in[0] && !in[1];
+    };
+    const std::vector<Count> right = countRight(probe);
+    std::vector<Step> steps;
+    for (std::size_t i = 0; i < m_pieces.size(); ++i) {
+        Count left = right[i];
+        for (std::size_t k = 0; k < left.size(); ++k)
+            left[k] += m_pieces[i].count[k];
+        const bool insideLeft = inside(left);
+        if (insideLeft != inside(right[i]))
+            steps.push_back({i, insideLeft});
+    }
+    return steps;
+}
+
+// Whether every node is left as often as it is reached. Then any way of linking the
+// pieces gives the same area.
+bool Combiner::balanced(const std::vector<Step>& steps) const {
+    std::vector<int> open(m_nodes.size());
+    for (Step s : steps) {
+        ++open[startOf(s)];
+        --open[endOf(s)];
+    }
+    return std::ranges::all_of(open, [](int n) { return n == 0; });
+}
+
+// Direction from a node to the point where the piece leaves a small circle around
+// it. Unlike the tangents this also gives the order of pieces that touch there.
+double Combiner::angleAt(std::size_t node, std::size_t piece, double radius) const {
+    const Piece& p = m_pieces[piece];
+    const Segment shape = p.start == node ? p.shape : p.shape.reversed();
+    double low = 0.0;
+    double high = 1.0;
+    while (true) {
+        const double mid = 0.5 * (low + high);
+        if (mid <= low || mid >= high)
+            break;
+        (distance(m_nodes[node], shape.pointAt(mid)) > radius ? high : low) = mid;
+    }
+    const Vec2 d = shape.pointAt(high) - m_nodes[node];
+    return std::atan2(d.y, d.x);
+}
+
+// Links the pieces to loops that pass every node only once.
+std::vector<std::vector<Combiner::Step>> Combiner::link(const std::vector<Step>& steps) const {
+    std::vector<std::vector<std::size_t>> leaving(m_nodes.size());
+    std::vector<double> shortest(m_nodes.size(), std::numeric_limits<double>::infinity());
+    for (std::size_t i = 0; i < steps.size(); ++i) {
+        const std::size_t from = startOf(steps[i]);
+        const std::size_t to = endOf(steps[i]);
+        const double chord = distance(m_nodes[from], m_nodes[to]);
+        leaving[from].push_back(i);
+        shortest[from] = std::min(shortest[from], chord);
+        shortest[to] = std::min(shortest[to], chord);
+    }
+
+    std::vector<bool> used(steps.size());
+    // Following the same area: the first piece clockwise from the way we came.
+    const auto follow = [&](std::size_t current) {
+        const std::size_t node = endOf(steps[current]);
+        std::size_t best = steps.size();
+        double least = std::numeric_limits<double>::infinity();
+        const bool choice = leaving[node].size() > 1;
+        const double radius = 0.5 * shortest[node];
+        const double back = choice ? angleAt(node, steps[current].piece, radius) : 0.0;
+        for (std::size_t i : leaving[node]) {
+            if (used[i])
+                continue;
+            double turn = choice ? back - angleAt(node, steps[i].piece, radius) : 0.0;
+            if (turn < 0.0)
+                turn += 2.0 * std::numbers::pi;
+            if (turn < least) {
+                least = turn;
+                best = i;
+            }
+        }
+        return best;
+    };
+
+    std::vector<std::vector<Step>> loops;
+    constexpr std::size_t kNowhere = std::numeric_limits<std::size_t>::max();
+    std::vector<std::size_t> position(m_nodes.size(), kNowhere);
+    for (std::size_t first = 0; first < steps.size(); ++first) {
+        if (used[first])
+            continue;
+        std::vector<Step> path;
+        for (std::size_t i = first; i < steps.size(); i = path.empty() ? steps.size() : follow(i)) {
+            used[i] = true;
+            position[startOf(steps[i])] = path.size();
+            path.push_back(steps[i]);
+            const std::size_t begin = position[endOf(steps[i])];
+            if (begin == kNowhere)
+                continue;
+            const auto cut = path.begin() + static_cast<std::ptrdiff_t>(begin);
+            loops.emplace_back(cut, path.end());
+            path.erase(cut, path.end());
+            for (Step s : loops.back())
+                position[startOf(s)] = kNowhere;
+        }
+    }
+    return loops;
+}
+
+// Puts pieces that follow each other on the same source together again.
+std::optional<Contour> Combiner::contourOf(const std::vector<Step>& loop) const {
+    const auto continues = [&](Step a, Step b) {
+        const Piece& p = m_pieces[a.piece];
+        const Piece& q = m_pieces[b.piece];
+        return p.source == q.source && a.forward == b.forward &&
+               (a.forward ? p.to == q.from : p.from == q.to);
+    };
+    std::size_t first = 0;
+    while (first < loop.size() &&
+           continues(loop[(first + loop.size() - 1) % loop.size()], loop[first]))
+        ++first;
+    std::vector<Segment> segments;
+    for (std::size_t i = 0; i < loop.size();) {
+        const auto step = [&](std::size_t k) { return loop[(first + k) % loop.size()]; };
+        std::size_t last = i;
+        while (last + 1 < loop.size() && continues(step(last), step(last + 1)))
+            ++last;
+        const Step a = step(i).forward ? step(i) : step(last);
+        const Step b = step(i).forward ? step(last) : step(i);
+        const Piece& p = m_pieces[a.piece];
+        const Piece& q = m_pieces[b.piece];
+        const Segment part =
+            partOf(m_sources[p.source].segment, p.from, q.to, m_nodes[p.start], m_nodes[q.end]);
+        segments.push_back(a.forward ? part : part.reversed());
+        i = last + 1;
+    }
+    return Contour::fromSegments(std::move(segments), true);
+}
+
+std::optional<std::vector<Contour>> Combiner::run(BooleanOperation operation,
+                                                  std::array<FillRule, 2> rules) {
+    for (std::size_t i = 0; i < m_sources.size(); ++i) {
+        const Segment& s = m_sources[i].segment;
+        std::vector<Cut> cuts;
+        for (double t : turningPoints(s))
+            if (t > 0.0 && t < 1.0)
+                cuts.push_back({t, m_nodes.at(s.pointAt(t))});
+        addPieces(i, 0.0, 1.0, m_nodes.at(s.start()), m_nodes.at(s.end()), std::move(cuts),
+                  m_pieces);
+    }
+    cutWhereTheyMeet();
+    mergeEqual();
+
+    // Another place on the pieces can help where they run very close to others.
+    for (double probe : {0.5, 0.3, 0.8}) {
+        const std::vector<Step> steps = outline(operation, rules, probe);
+        if (!balanced(steps))
+            continue;
+        std::vector<Contour> result;
+        for (const auto& loop : link(steps)) {
+            std::optional<Contour> contour = contourOf(loop);
+            if (!contour)
+                return std::nullopt;
+            // What is left between edges that nearly coincide.
+            if (std::abs(contour->signedArea()) > tol::kSamePoint * contour->length())
+                result.push_back(*std::move(contour));
+        }
+        return result;
+    }
+    return std::nullopt;
+}
+
+} // namespace
+
+std::optional<std::vector<Contour>> combine(BooleanOperation operation, const Region& a,
+                                            const Region& b) {
+    Combiner combiner;
+    if (!combiner.add(a, 0) || !combiner.add(b, 1))
+        return std::nullopt;
+    return combiner.run(operation, {a.rule, b.rule});
+}
+
+std::optional<std::vector<Contour>> mergeOverlaps(const Region& region) {
+    return combine(BooleanOperation::Union, region, {});
+}
+
+} // namespace hobel::geom
