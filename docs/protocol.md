@@ -14,6 +14,19 @@ and files (0600), or equivalent current-user ACLs. Reject symlinks in
 the registry, foreign ownership and unsafe permissions. Fail closed if
 the directory, lock or private transport cannot be established.
 
+On Unix, before listen, connect or stale cleanup, encode the **entire**
+absolute socket pathname in filesystem bytes. Allow at most 106 bytes on
+Linux and 100 on other Unix systems including macOS, excluding the final
+NUL. These conservative protocol limits include the directory, slash and
+35-byte socket name. See the [Linux trial](../tasks/M0-06-exp-two-hosts.md)
+and [Unix socket address rules](https://man7.org/linux/man-pages/man7/unix.7.html).
+If too long, both peers use `/tmp/hc-<uid>` (decimal effective uid) for
+the socket alone. Keep locks and records in the original registry. Create
+the short directory atomically with mode 0700 or verify its ownership,
+type and mode without following symlinks. Check the new length too.
+Fail with local diagnostic `socket_path_too_long` (actual and allowed bytes)
+or `unsafe_runtime_dir` for an unsafe fallback. Never truncate a name.
+
 Use the absolute canonical path of the existing regular file, resolving
 links and using the on-disk spelling of components. For creation use the
 canonical existing parent plus the single proposed basename. Use Qt "/"
@@ -33,8 +46,8 @@ K.json in the registry. A record is one UTF-8 JSON object (max 64 KiB).
 
 1. Read the record atomically. Check P and the socket name (always
    `hc-` plus instance). Connect via QLocalSocket and verify the instance
-   in hello. On Unix use the absolute socket path inside the private
-   directory, on Windows use the socket name as a local named pipe.
+   in hello. On Unix use the absolute path in the chosen socket directory.
+   On Windows use the socket name as a local named pipe.
    Use [QLocalServer UserAccessOption](https://doc.qt.io/qt-6/qlocalserver.html#SocketOption-enum)
    before listening. Require the directory protection even where socket
    modes are ignored. On Windows require the current user as pipe owner,
@@ -97,7 +110,7 @@ wrap. Reconnect before exhausting ids. Examples show separate kind 1 payloads.
 
 ```json
 {"jsonrpc":"2.0","id":1,"method":"hello","params":{"major":1,"minor":0,"role":"gui","instance":"0123456789abcdef0123456789abcdef","path":"/work/job.hbl"}}
-{"jsonrpc":"2.0","id":1,"result":{"major":1,"minor":0,"instance":"0123456789abcdef0123456789abcdef","revision":7,"state":"ready","owner":false}}
+{"jsonrpc":"2.0","id":1,"result":{"major":1,"minor":0,"instance":"0123456789abcdef0123456789abcdef","revision":7,"state":"ready","owner":true}}
 ```
 
 Send hello first within 5 s, wait for its response within 5 s. Roles
@@ -110,7 +123,8 @@ Major must match, choose the lower minor. New minor versions may add
 optional response fields and notifications that old clients ignore.
 No new layout or required fields without a new major. On handshake error
 reply with error then close. Role is for attribution, not authentication.
-MCP must enforce its own directory restrictions on all file arguments.
+MCP must enforce its own directory restrictions on all file arguments,
+including defaulted paths and those in every validated batch step.
 
 ## Calls after hello
 
@@ -129,8 +143,8 @@ MCP must enforce its own directory restrictions on all file arguments.
   truth. For edits the host supplies those controls to registry validation
   under their registry names. For reads check if_revision at dispatch and
   reject dry_run true. In replies value contains only command-specific
-  fields. Merge the four common fields back into the registry result when
-  exposing a modifying command to the CLI or MCP.
+  fields. When exposing a modifying command to CLI or MCP merge the
+  common fields and any paging metadata back into the registry result.
   Serialize commands FIFO across clients
   by receipt of complete frames, one outstanding command per connection.
   Service control traffic independently. Record the role from hello.
@@ -139,12 +153,15 @@ MCP must enforce its own directory restrictions on all file arguments.
   Reads, saves, no-ops, failures and previews keep it. Return current
   revision, disjoint arrays of ids in ASCII order and registry value
   ({} if empty). Preview reports prospective changes with temporary ids
-  valid only in that response. Do not consume ids or publish updates.
-  `project.batch` takes args.steps, 1–1024 objects with name and args.
+  valid only for this result and its pages. Do not consume ids or publish updates.
+  `project.batch` takes args.steps, 1–1024 objects with required name and
+  optional object args (default {}). Validate each call through the registry.
+  Controls dry_run and if_revision belong only to the whole batch.
   One transaction, one net diff, one undo step. Reject nesting and
-  lifecycle, history or filesystem output steps. Tag failures with
-  zero-based data.step. Check reply size before committing. For oversized
-  results return limit with a hint to page or narrow the request.
+  lifecycle, selection, history or filesystem output steps. Tag failures
+  of decoded calls with zero-based data.step. Invalid list lengths or
+  malformed call envelopes are errors on the steps argument itself.
+  Use the paging rules below before checking the final reply size.
 - `ping` takes {} and returns {"revision":8} with current committed
   revision. Send every 2 s even during loading, view transfer and commands.
   Use a monotonic timer per connection, starting with the first ping.
@@ -173,6 +190,63 @@ optional field path. Use -32000 version (include supported major and minor),
 (including no_history, already_exists and recovery_required). Never parse
 message text to branch. Reject unknown request fields in 1.0.
 
+## Large results
+
+Keep the three change lists in the result. For each list return its first
+1024 ids or all if shorter. When any list is incomplete, also return
+`"truncated":true` and `"counts":{"created":0,"changed":1000000,"deleted":0}`
+with the actual total for each list. Omitted truncated means false and
+all three lists are complete. Never reject a transaction because the
+complete id lists exceed a frame. Reserve these common field names in
+command-specific results. A GUI uses the view stream for complete changes.
+
+To retrieve the remaining ids, call `result.ids` on the same connection
+with {"request":2,"list":"changed","offset":1024,"limit":1024}. Request
+is the original command request id. List is created, changed or deleted.
+Offset is zero-based, from zero through the total inclusive. Limit is
+1–1024. Return {"revision":8,"total":1025,"offset":1024,"ids":["v99"]}
+for a one-id final page. Advance by the returned length, stopping at total.
+Retain one immutable result per connection until the next `command` on
+that connection or disconnect. Pings, page reads and other clients' edits
+do not invalidate it. Reject an expired request with -32010 result_expired
+and invalid ranges with -32602. Finish paging before closing a temporary
+session. No revision or history change for a page read.
+
+Keep the serialized command-specific value within 7 MiB. Commands returning
+large data must offer bounded pages or a compact summary for modifying
+calls. Check the compact reply before commit. Return limit with a paging
+hint if the value or final frame still exceeds its budget.
+
+## GUI selection
+
+The host owns the selection for the attached GUI's lifetime. It starts
+empty with generation 0. GUI, CLI and MCP all use these registered calls
+through `command`. Neither changes document revision, undo history, dirty
+state or the journal. Both require a ready GUI session. Without one return
+-32010 no_gui, also for a `selected` selector. MCP get_selection maps to
+selection.get. An attached GUI with no selection returns an empty list.
+
+- `selection.set` replaces membership with args.ids (a list of distinct
+  top-level drawable ids, [] clears) or args.select (one registry selector),
+  exactly one. Use selectors for large sets. Resolve at execution and
+  reject unknown ids atomically. The GUI sends this command on completing
+  a selection gesture with if_revision equal to its displayed revision.
+  Local feedback while dragging is provisional. Return the first page
+  in value as for get. A no-op keeps the generation.
+- `selection.get` takes optional offset (default 0), limit (default 1024,
+  range 1–1024), and generation. Return value in ASCII id order as
+  {"generation":3,"total":2,"offset":0,"ids":["v1","v5"]}. Use the same
+  offset rules as result.ids. Send the first page's generation for
+  subsequent pages. On mismatch return -32010 selection_changed and
+  restart at zero. Resolve `selected` in other commands against current
+  membership at execution, once at batch start for a batch.
+- Remove vanished drawables at each commit. Increment generation once per
+  membership change. Notify the GUI, including for edits from other clients,
+  via `selection.changed` with {"generation":3,"revision":8,"total":2}.
+  On receipt the GUI reads the new generation when its outstanding command
+  finishes, discards superseded pages and applies the complete selection
+  once its view reaches that revision. Do not echo this update as a gesture.
+
 ## View stream
 
 Each committed revision produces one transfer per subscriber, even for an
@@ -197,7 +271,10 @@ ignoring the old stream until the reply. On malformed data close.
 - Each chunk starts with u64 revision and u32 zero-based consecutive index.
   Concatenate remaining bytes before interpreting, allowing records to span
   chunks. Total at most 256 MiB and 512 chunks, zero chunks for no records.
-  If metadata or geometry exceeds limits report `view.error` with
+  If a diff exceeds the chunk or byte budget or its view.begin would
+  exceed the JSON frame limit (including remove), send a full snapshot
+  with base null and remove [] instead. Measure before emitting view.begin.
+  Only if the full snapshot also exceeds limits report `view.error` with
   {"code":"limit","revision":8} and end subscription.
 - Read records to exhaustion. Each is object id, layer id (each u8 byte
   length 1–64 then ASCII id), u32 zero-based order within layer, u32
@@ -233,6 +310,30 @@ the commit record to the OS before acknowledging success. Flush at least
 once per second under normal conditions. Power loss may lose recent writes.
 Offer recovery before replacing an outstanding journal. An unanswered edit
 may have committed. Inspect the recovered revision and history before retrying.
-A stopped tab offers Reopen and Close. Stop kills only the identified host
-using a verified process handle, never a PID from a stale record. Other
-tabs and their heartbeat timers continue independently.
+A stopped tab offers Reopen and Close. Other tabs and their heartbeat
+timers continue independently.
+
+### Identifying the process for Stop
+
+The GUI keeps its own launched child handle only when **that child** won
+the lock and completed the starter handshake. For attachment, acquire a
+stable reference while connected, **before sending hello**, as follows.
+
+- On Linux read SO_PEERCRED on the connected socket, check the uid and
+  open a [pidfd](https://man7.org/linux/man-pages/man2/pidfd_open.2.html)
+  for that peer. Use [pidfd_send_signal](https://man7.org/linux/man-pages/man2/pidfd_send_signal.2.html)
+  for forced termination.
+- On Windows obtain the [server process id from the pipe](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-getnamedpipeserverprocessid)
+  and retain an [OpenProcess handle](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-openprocess)
+  with query, synchronize and terminate rights. Verify user ownership.
+
+Check the peer against the registration and require a successful hello for
+the same path and instance **after** acquiring the reference. This prevents
+a dead peer's reused PID from authorizing Stop. Discard the reference on
+any mismatch, failed handshake, EOF or host exit. Never reacquire by PID at
+timeout. Stop targets only the retained live handle for that tab. On macOS
+attachment or any platform without a verifiable termination handle, offer
+Wait or Disconnect with an explicit warning that the host may still be
+running. Never force-kill by numeric PID. Retry only through normal locked
+discovery. A verified force-stop mechanism for macOS attachments still
+needs platform testing.
