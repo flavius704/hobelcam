@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: EUPL-1.2
+include(HobelModules)
 
 add_library(hobel_flags INTERFACE)
 target_compile_options(hobel_flags INTERFACE
   -Wall -Wextra -Wpedantic -Werror
   -Wshadow -Wconversion -Wsign-conversion -Wold-style-cast
   -Wnon-virtual-dtor -Woverloaded-virtual
-  # Fused multiply-add would give other last digits on ARM than on x86, and
-  # recovery and saved files must not depend on the machine.
+  # Fused multiply-add would give other last digits on ARM than on x86.
   -ffp-contract=off)
 target_compile_definitions(hobel_flags INTERFACE QT_NO_CAST_FROM_ASCII QT_NO_CAST_TO_ASCII)
 if(HOBEL_SANITIZE)
@@ -19,6 +19,10 @@ endif()
 # Creates the library hobel_<name>. Headers are included as "<name>/file.h".
 function(hobel_module name)
   cmake_parse_arguments(PARSE_ARGV 1 arg "" "" "SOURCES;DEPENDS")
+  hobel_dependency_problems(problems ${name} ${arg_DEPENDS})
+  if(problems)
+    message(FATAL_ERROR "hobel_module(${name}): ${problems}")
+  endif()
   add_library(hobel_${name} STATIC ${arg_SOURCES})
   target_include_directories(hobel_${name} PUBLIC "${PROJECT_SOURCE_DIR}/src")
   target_link_libraries(hobel_${name} PUBLIC ${arg_DEPENDS} PRIVATE hobel_flags)

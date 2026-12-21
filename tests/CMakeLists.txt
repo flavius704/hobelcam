@@ -1,8 +1,11 @@
 # SPDX-License-Identifier: EUPL-1.2
+find_path(HOBEL_WIDGET_HEADERS NAMES QLabel HINTS ${Qt6Core_INCLUDE_DIRS}
+  PATH_SUFFIXES QtWidgets ../QtWidgets REQUIRED)
 add_test(NAME source_rules
-  COMMAND ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR} -P ${CMAKE_CURRENT_SOURCE_DIR}/source_rules.cmake)
+  COMMAND ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR}
+    -DWIDGET_HEADERS=${HOBEL_WIDGET_HEADERS} -P ${CMAKE_CURRENT_SOURCE_DIR}/source_rules.cmake)
 add_test(NAME source_rules_selftest
   COMMAND ${CMAKE_COMMAND} -DWORK=${CMAKE_CURRENT_BINARY_DIR}/source_rules_selftest
-          -P ${CMAKE_CURRENT_SOURCE_DIR}/source_rules_selftest.cmake)
+    -DWIDGET_HEADERS=${HOBEL_WIDGET_HEADERS} -P ${CMAKE_CURRENT_SOURCE_DIR}/source_rules_selftest.cmake)
 
 hobel_test(tst_number SOURCES unit/tst_number.cpp DEPENDS hobel_geom)
