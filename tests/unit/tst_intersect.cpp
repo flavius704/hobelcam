@@ -1,0 +1,316 @@
+// SPDX-License-Identifier: EUPL-1.2
+#include "geom/intersect.h"
+#include "geom/tolerance.h"
+#include "support/test_main.h"
+
+#include <algorithm>
+#include <numbers>
+#include <random>
+
+using namespace hobel::geom;
+using std::numbers::pi;
+
+namespace {
+
+struct Random {
+    std::mt19937_64 engine{20261221};
+    double between(double low, double high) {
+        return low + (high - low) * (static_cast<double>(engine() >> 11) * 0x1p-53);
+    }
+    Vec2 point(double size) { return {between(-size, size), between(-size, size)}; }
+    Segment segment(Segment::Kind kind, double size) {
+        switch (kind) {
+        case Segment::Kind::Line:
+            return Segment::line(point(size), point(size));
+        case Segment::Kind::Arc:
+            return Segment::arc(point(size), point(size), between(-3, 3));
+        case Segment::Kind::Cubic:
+            break;
+        }
+        return Segment::cubic(point(size), point(size), point(size), point(size));
+    }
+};
+
+constexpr Segment::Kind kKinds[] = {Segment::Kind::Line, Segment::Kind::Arc, Segment::Kind::Cubic};
+
+// Half a circle, counter-clockwise from angle `from`.
+Segment halfCircle(Vec2 centre, double radius, double from) {
+    const Vec2 r = rotated({radius, 0}, from);
+    return Segment::arc(centre + r, centre - r, 1.0);
+}
+
+double gap(const Segment& s, Vec2 p) {
+    return distance(p, s.pointAt(nearestParameter(s, p)));
+}
+
+// Crossings found by brute force: both segments as many short lines.
+struct Slow {
+    int crossings = 0;
+    double smallestTurn = 1.0; // sine of the angle
+    bool nearEnd = false;
+};
+Slow slowSearch(const Segment& a, const Segment& b) {
+    constexpr int kCount = 1500;
+    std::vector<Vec2> pa, pb;
+    for (int i = 0; i <= kCount; ++i) {
+        pa.push_back(a.pointAt(double(i) / kCount));
+        pb.push_back(b.pointAt(double(i) / kCount));
+    }
+    Slow result;
+    for (std::size_t i = 0; i < kCount; ++i) {
+        const Vec2 u = pa[i + 1] - pa[i];
+        for (std::size_t j = 0; j < kCount; ++j) {
+            const Vec2 v = pb[j + 1] - pb[j];
+            const Vec2 w = pb[j] - pa[i];
+            const double turn = cross(u, v);
+            const double s = cross(w, v), t = cross(w, u);
+            const double low = std::min(turn, 0.0), high = std::max(turn, 0.0);
+            if (turn == 0 || s < low || s >= high || t < low || t >= high)
+                continue;
+            ++result.crossings;
+            result.smallestTurn =
+                std::min(result.smallestTurn, std::abs(turn) / (length(u) * length(v)));
+        }
+    }
+    for (Vec2 end : {a.start(), a.end()})
+        result.nearEnd = result.nearEnd || gap(b, end) < 0.05;
+    for (Vec2 end : {b.start(), b.end()})
+        result.nearEnd = result.nearEnd || gap(a, end) < 0.05;
+    return result;
+}
+
+} // namespace
+
+class TestIntersect : public QObject {
+    Q_OBJECT
+private slots:
+    void nearestOnEachKind();
+    void nearestAgainstSampling();
+    void crossings();
+    void ends();
+    void sharedStretches();
+    void tangents_data();
+    void tangents();
+    void nearlyFlatArcs();
+    void cubicTouches();
+    void farFromOrigin();
+    void againstSlowSearch();
+    void swappedAndReversed();
+};
+
+void TestIntersect::nearestOnEachKind() {
+    const Segment line = Segment::line({0, 0}, {10, 0});
+    QCOMPARE(nearestParameter(line, {3, 5}), 0.3);
+    QCOMPARE(nearestParameter(line, {-3, 5}), 0.0);
+    QCOMPARE(nearestParameter(line, {30, 5}), 1.0);
+    const Segment arc = halfCircle({0, 0}, 5, 0); // upper half
+    QVERIFY(std::abs(nearestParameter(arc, {0, 100}) - 0.5) < 1e-12);
+    QVERIFY(std::abs(nearestParameter(arc, {1, 1}) - 0.25) < 1e-12);
+    QCOMPARE(nearestParameter(arc, {4, -1}), 0.0);
+    QCOMPARE(nearestParameter(arc, {-4, -1}), 1.0);
+    // Three quarters of a circle from (5,0). (4,-3) lies in the gap, nearer to the start.
+    const Segment most = Segment::arc({5, 0}, {0, -5}, std::tan(1.5 * pi / 4));
+    QCOMPARE(nearestParameter(most, {4, -3}), 0.0);
+    QCOMPARE(nearestParameter(most, {3, -4}), 1.0);
+}
+
+void TestIntersect::nearestAgainstSampling() {
+    Random r;
+    for (int round = 0; round < 600; ++round) {
+        const Segment s = r.segment(kKinds[round % 3], 100);
+        const Vec2 p = r.point(150);
+        double best = 1e300;
+        for (int i = 0; i <= 2000; ++i)
+            best = std::min(best, distance(p, s.pointAt(i / 2000.0)));
+        const double found = gap(s, p);
+        QVERIFY2(found <= best + 1e-9, qPrintable(QString::number(round)));
+        QVERIFY(found >= best - 1.0); // samples are at most about 1 mm apart
+    }
+}
+
+void TestIntersect::crossings() {
+    const auto lines = meetings(Segment::line({0, 0}, {10, 10}), Segment::line({0, 8}, {8, 0}));
+    QCOMPARE(lines.size(), std::size_t(1));
+    QVERIFY(distance(lines[0].point, {4, 4}) < 1e-12);
+    QVERIFY(std::abs(lines[0].ta - 0.4) < 1e-12);
+    QVERIFY(std::abs(lines[0].tb - 0.5) < 1e-12);
+
+    // Circle of radius 5 and the line y = 3: 3-4-5 triangle.
+    const auto chord = meetings(Segment::line({-10, 3}, {10, 3}), halfCircle({0, 0}, 5, 0));
+    QCOMPARE(chord.size(), std::size_t(2));
+    QVERIFY(distance(chord[0].point, {-4, 3}) < 1e-12);
+    QVERIFY(distance(chord[1].point, {4, 3}) < 1e-12);
+
+    // Two circles of radius 5 whose centres are 6 apart meet at (3, 4).
+    const auto arcs = meetings(halfCircle({0, 0}, 5, 0), halfCircle({6, 0}, 5, 0));
+    QCOMPARE(arcs.size(), std::size_t(1));
+    QVERIFY(distance(arcs[0].point, {3, 4}) < 1e-12);
+
+    // y = 4x(1-x)(1-2x) crosses the axis at 0, 0.5 and 1.
+    const Segment wave = Segment::cubic({0, 0}, {1.0 / 3, 4.0 / 3}, {2.0 / 3, -4.0 / 3}, {1, 0});
+    const auto three = meetings(Segment::line({-1, 0}, {3, 0}), wave);
+    QCOMPARE(three.size(), std::size_t(3));
+    QVERIFY(distance(three[1].point, {0.5, 0}) < 1e-12);
+
+    QVERIFY(meetings(Segment::line({0, 0}, {1, 0}), Segment::line({2, -1}, {2, 1})).empty());
+}
+
+void TestIntersect::ends() {
+    const Segment line = Segment::line({0, 0}, {10, 0});
+    const auto tee = meetings(line, Segment::line({4, 0}, {4, 7}));
+    QCOMPARE(tee.size(), std::size_t(1));
+    QCOMPARE(tee[0].tb, 0.0);
+    QVERIFY(std::abs(tee[0].ta - 0.4) < 1e-12);
+    const auto corner = meetings(line, Segment::line({10, 0}, {4, 7}));
+    QCOMPARE(corner.size(), std::size_t(1));
+    QCOMPARE(corner[0].ta, 1.0);
+    QCOMPARE(corner[0].tb, 0.0);
+    // Just inside and just outside the tolerance.
+    QCOMPARE(meetings(line, Segment::line({4, 0.9e-6}, {4, 7})).size(), std::size_t(1));
+    QVERIFY(meetings(line, Segment::line({4, 1.1e-6}, {4, 7})).empty());
+    // The two halves of a circle share both ends and nothing else.
+    const auto circle = meetings(halfCircle({0, 0}, 5, 0), halfCircle({0, 0}, 5, pi));
+    QCOMPARE(circle.size(), std::size_t(2));
+    QCOMPARE(circle[0].tb, 1.0);
+    QCOMPARE(circle[1].tb, 0.0);
+}
+
+void TestIntersect::sharedStretches() {
+    const auto lines = meetings(Segment::line({0, 0}, {10, 0}), Segment::line({15, 0}, {5, 0}));
+    QCOMPARE(lines.size(), std::size_t(2));
+    QVERIFY(distance(lines[0].point, {5, 0}) < 1e-12);
+    QVERIFY(distance(lines[1].point, {10, 0}) < 1e-12);
+
+    const auto arcs = meetings(halfCircle({0, 0}, 50, 0), halfCircle({0, 0}, 50, 1));
+    QCOMPARE(arcs.size(), std::size_t(2));
+    QVERIFY(distance(arcs[0].point, rotated({50, 0}, 1)) < 1e-9);
+
+    const Segment wave = Segment::cubic({0, 0}, {40, 90}, {60, -70}, {100, 10});
+    const auto [first, rest] = wave.split(0.3);
+    const auto [middle, last] = rest.split(0.5);
+    const auto part = meetings(wave, middle.reversed());
+    QCOMPARE(part.size(), std::size_t(2));
+    QVERIFY(std::abs(part[0].ta - 0.3) < 1e-9);
+    QVERIFY(std::abs(part[1].ta - 0.65) < 1e-9);
+    QCOMPARE(part[0].tb, 1.0);
+    QCOMPARE(meetings(wave, wave).size(), std::size_t(2));
+}
+
+void TestIntersect::tangents_data() {
+    QTest::addColumn<double>("radius");
+    QTest::addColumn<double>("depth"); // of the line below the top of the circle
+    QTest::addColumn<int>("count");
+    for (double radius : {0.5, 10.0, 1000.0, 1e5}) {
+        for (auto [depth, count] :
+             {std::pair{-2e-6, 0}, {-5e-7, 1}, {0.0, 1}, {5e-7, 2}, {2e-6, 2}, {1e-3, 2}, {0.1, 2}})
+            QTest::addRow("r %g depth %g", radius, depth) << radius << depth << count;
+    }
+}
+
+void TestIntersect::tangents() {
+    QFETCH(double, radius);
+    QFETCH(double, depth);
+    QFETCH(int, count);
+    // Not at the middle of the arc, where pieces join.
+    const Segment arc = halfCircle({0, 0}, radius, -0.3);
+    const Segment line =
+        Segment::line({-1.7 * radius, radius - depth}, {1.1 * radius, radius - depth});
+    const auto found = meetings(line, arc);
+    QCOMPARE(int(found.size()), count);
+    const double half = depth > 0 ? std::sqrt(depth * (2 * radius - depth)) : 0.0;
+    for (const Meeting& m : found) {
+        QVERIFY(gap(arc, m.point) <= tol::kSamePoint);
+        QVERIFY(gap(line, m.point) <= tol::kSamePoint);
+        // How far along the line the gap is below the tolerance.
+        const double unsure = std::sqrt(2 * radius * tol::kSamePoint);
+        QVERIFY(std::abs(std::abs(m.point.x) - half) <= unsure);
+    }
+}
+
+void TestIntersect::nearlyFlatArcs() {
+    // Rises 0.001 mm over 2500 mm. The centre is 7.8e8 mm away.
+    const Segment flat = Segment::arc({0, 0}, {2500, 0}, -2 * 1e-3 / 2500);
+    const auto one = meetings(flat, Segment::line({1000, -5}, {1000, 5}));
+    QCOMPARE(one.size(), std::size_t(1));
+    // Parabola, exact to far below this: 4 h x (c - x) / c^2.
+    QVERIFY(distance(one[0].point, {1000, 4e-3 * 1000 * 1500 / (2500.0 * 2500)}) < 1e-11);
+    const auto two = meetings(flat, Segment::line({-10, 5e-4}, {2600, 5e-4}));
+    QCOMPARE(two.size(), std::size_t(2));
+    // Where the parabola has half its height: c/2 (1 -+ sqrt(1/2)).
+    QVERIFY(std::abs(two[0].point.x - 1250 * (1 - std::sqrt(0.5))) < 1e-2);
+    QVERIFY(std::abs(two[1].point.x - 1250 * (1 + std::sqrt(0.5))) < 1e-2);
+}
+
+void TestIntersect::cubicTouches() {
+    // Highest at (5, 7.5).
+    const Segment bump = Segment::cubic({0, 0}, {0, 10}, {10, 10}, {10, 0});
+    QCOMPARE(meetings(bump, Segment::line({-3, 7.5}, {17, 7.5})).size(), std::size_t(1));
+    QCOMPARE(meetings(bump, Segment::line({-3, 7.4999}, {17, 7.4999})).size(), std::size_t(2));
+    QVERIFY(meetings(bump, Segment::line({-3, 7.50001}, {17, 7.50001})).empty());
+    const auto kiss = meetings(bump, halfCircle({5, 10.5}, 3, pi)); // lowest at (5, 7.5)
+    QCOMPARE(kiss.size(), std::size_t(1));
+    QVERIFY(distance(kiss[0].point, {5, 7.5}) < 1e-2);
+}
+
+void TestIntersect::farFromOrigin() {
+    Random r;
+    const Vec2 far{1e5, -1e5};
+    const auto moved = [&far](const Segment& s) {
+        return s.transformed(Transform::translation(far)).front();
+    };
+    for (int round = 0; round < 300; ++round) {
+        const Segment a = r.segment(kKinds[round % 3], 100);
+        const Segment b = r.segment(kKinds[round / 3 % 3], 100);
+        const auto here = meetings(a, b);
+        const auto there = meetings(moved(a), moved(b));
+        QCOMPARE(there.size(), here.size());
+        for (std::size_t i = 0; i < here.size(); ++i)
+            QVERIFY(distance(here[i].point + far, there[i].point) < 1e-6);
+    }
+}
+
+void TestIntersect::againstSlowSearch() {
+    Random r;
+    int compared = 0, crossings = 0;
+    for (int round = 0; round < 270; ++round) {
+        const Segment a = r.segment(kKinds[round % 3], 100);
+        const Segment b = r.segment(kKinds[round / 3 % 3], 100);
+        const auto found = meetings(a, b);
+        for (const Meeting& m : found) {
+            QVERIFY(distance(m.point, a.pointAt(m.ta)) < 1e-9);
+            QVERIFY(distance(m.point, b.pointAt(m.tb)) < 1e-9);
+        }
+        const Slow slow = slowSearch(a, b);
+        // The short lines are not reliable for these.
+        if (slow.nearEnd || slow.smallestTurn < 0.05)
+            continue;
+        ++compared;
+        crossings += slow.crossings;
+        QVERIFY2(int(found.size()) == slow.crossings,
+                 qPrintable(QStringLiteral("round %1: %2 instead of %3")
+                                .arg(round)
+                                .arg(found.size())
+                                .arg(slow.crossings)));
+    }
+    qInfo("%d pairs compared, %d crossings", compared, crossings);
+    QVERIFY(compared > 200);
+    QVERIFY(crossings > 100);
+}
+
+void TestIntersect::swappedAndReversed() {
+    Random r;
+    for (int round = 0; round < 900; ++round) {
+        const Segment a = r.segment(kKinds[round % 3], 100);
+        const Segment b = r.segment(kKinds[round / 3 % 3], 100);
+        const auto found = meetings(a, b);
+        const auto swapped = meetings(b, a);
+        const auto reversed = meetings(a.reversed(), b);
+        QCOMPARE(swapped.size(), found.size());
+        QCOMPARE(reversed.size(), found.size());
+        for (std::size_t i = 0; i < found.size(); ++i)
+            QVERIFY(distance(found[i].point, reversed[found.size() - 1 - i].point) < 1e-7);
+    }
+}
+
+HOBEL_TEST_MAIN(TestIntersect)
+#include "tst_intersect.moc"
