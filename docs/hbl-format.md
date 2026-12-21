@@ -25,8 +25,11 @@ entry bytes and names**. ZIP metadata and compression are excluded.
 
 No selection, journal, undo stack, open file path or socket state. Lengths
 are always binary64 mm, independent of display units. All numbers finite.
-Dimensions positive, at most 1,000,000 mm. Coordinates and radii at most
-1,000,000,000 mm in magnitude. Ids are s (sheet), l (layer) or v (object,
+Dimensions positive, at most 1,000,000 mm. Stored coordinates and live shape dimensions
+at most 1,000,000,000 mm in magnitude. Derived SVG arc radii may reach
+2 × 10^27 mm. For example, a 2500 mm chord with a 0.00001 mm rise needs
+about 7.8 × 10^10 mm. The limit covers c²/(8s) + s/2 for the maximum
+chord and minimum rise s below. Ids are s (sheet), l (layer) or v (object,
 including groups) plus a positive decimal integer without leading zeros.
 Unique across the project. Each next counter exceeds all assigned suffixes,
 including deletions and undone creations. Never roll it back with undo.
@@ -87,7 +90,10 @@ processing instructions, external resolution or other transforms.
    For endpoints with differences dx,dy compute in this order in binary64
    (nearest even, no contraction)
    `c = sqrt(dx*dx + dy*dy)`, `r = (c * (1 + b*b)) / (4 * abs(b))`.
-   Require c and r positive and finite, 0 < |b| ≤ 1. large = 0,
+   Require c and r positive and finite, 0 < |b| ≤ 1. Before writing,
+   replace arcs with rise c|b|/2 below 0.000000001 mm (decision 001,
+   kFlatArc) by L and omit their bulges. On input report that conversion
+   as a repair for a non-native arc. For each remaining arc large = 0,
    sweep = 1 for positive b, 0 for negative. Flags are before the Y flip.
    For matching canonical radii and flag tokens, use endpoints and b
    directly. Never rederive a matching b from rounded radii.
