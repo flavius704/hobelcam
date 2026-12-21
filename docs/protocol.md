@@ -123,7 +123,15 @@ MCP must enforce its own directory restrictions on all file arguments.
 
 - `command` takes required name and args from the registry. Optional
   if_revision compares against the current revision **at execution**.
-  Optional dry_run defaults false. Serialize commands FIFO across clients
+  Optional dry_run defaults false. Reserve revision and dry_run as common
+  registry controls. Clients move them out of args to params.if_revision
+  and params.dry_run. Reject controls inside args to avoid two sources of
+  truth. For edits the host supplies those controls to registry validation
+  under their registry names. For reads check if_revision at dispatch and
+  reject dry_run true. In replies value contains only command-specific
+  fields. Merge the four common fields back into the registry result when
+  exposing a modifying command to the CLI or MCP.
+  Serialize commands FIFO across clients
   by receipt of complete frames, one outstanding command per connection.
   Service control traffic independently. Record the role from hello.
   A modifying commit advances revision once, including undo and redo.
@@ -139,7 +147,9 @@ MCP must enforce its own directory restrictions on all file arguments.
   results return limit with a hint to page or narrow the request.
 - `ping` takes {} and returns {"revision":8} with current committed
   revision. Send every 2 s even during loading, view transfer and commands.
-  If no pong for 10 s since first unanswered ping or last good pong,
+  Use a monotonic timer per connection, starting with the first ping.
+  Reset only on a matching outstanding id newer than the last reply.
+  Retire all older pings then. Stop timers on disconnect. If 10 s elapse,
   show Wait / Stop this project. Wait extends by 10 s. CLI reports timeout
   and disconnects. No absolute command deadline while responsive.
 - `cancel` takes {"id":2} for one's own command and returns
@@ -209,11 +219,18 @@ project.close, with args.discard boolean. Refuse unsaved changes unless
 explicitly discarded. Reply before normal shutdown and notify all peers
 via `session.closing` with {"reason":"closed"} or reason "owner_lost".
 
+Do not pass open connection handles to sibling processes. Even an idle
+duplicate can prevent the peer from observing EOF. A suspended host can
+react only after resumption. Stop may need to terminate it forcibly.
+
 Loss of a guest cancels its pending work before commit where possible.
 On owner EOF, including shell death, stop accepting edits, cancel unfinished
-work, preserve durable commits and finish the recovery journal before exit.
+work, preserve committed changes and finish the recovery journal before exit.
 Never silently save an unsaved GUI edit. On a crash reopen only committed
-work, including dependency snapshots for imports and resolved undo history.
+changes after the last valid history checkpoint (decision 002). Record
+resolved changes, never rerun imports or other commands. Finish writing
+the commit record to the OS before acknowledging success. Flush at least
+once per second under normal conditions. Power loss may lose recent writes.
 Offer recovery before replacing an outstanding journal. An unanswered edit
 may have committed. Inspect the recovered revision and history before retrying.
 A stopped tab offers Reopen and Close. Stop kills only the identified host
