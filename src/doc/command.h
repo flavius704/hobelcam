@@ -105,7 +105,7 @@ struct Command {
     };
     enum class Effect {
         Reads,   // leaves the document alone
-        Modifies // makes one undo step. Gets "dry_run" and "revision" arguments
+        Modifies // makes one undo step. Gets "dry_run" and "if_revision" arguments
     };
 
     QString name;    // "group.action", words joined with "-", for example "sheet.set-active"

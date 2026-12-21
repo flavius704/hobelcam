@@ -71,7 +71,7 @@ private slots:
 void TestCommand::acceptsAndFillsDefaults() {
     const auto result = checkArguments(
         sample(), json(R"({"select":"layer=Holes closed","radius":3.5,"corners":[[1,2],[3,4.5]],
-                           "area":[2500,1250],"layer":"l3","colour":"#Ff8000","revision":7})"));
+                           "area":[2500,1250],"layer":"l3","colour":"#Ff8000","if_revision":7})"));
     QVERIFY(result);
     const Arguments& a = result.value();
     QCOMPARE(a.number("radius"), 3.5);
@@ -79,7 +79,7 @@ void TestCommand::acceptsAndFillsDefaults() {
     QCOMPARE(a.text("side"), QStringLiteral("auto"));
     QCOMPARE(a.pair("area"), (hobel::geom::Vec2{2500, 1250}));
     QCOMPARE(a.list("corners").size(), 2);
-    QCOMPARE(a.integer("revision"), 7);
+    QCOMPARE(a.integer("if_revision"), 7);
     QCOMPARE(a.boolean("dry_run"), false);
     QVERIFY(!a.has("limit"));
 }
@@ -115,7 +115,7 @@ void TestCommand::refuses_data() {
     row(R"({"layer":"l3\n"})", "invalid_format", "layer");
     row(R"({"select":"  "})", "invalid_format", "select");
     row(R"({"dry_run":1})", "wrong_type", "dry_run");
-    row(R"({"revision":-1})", "out_of_range", "revision");
+    row(R"({"if_revision":-1})", "out_of_range", "if_revision");
 }
 
 void TestCommand::refuses() {
@@ -201,7 +201,7 @@ void TestCommand::schema() {
     QCOMPARE(schema[QStringLiteral("required")].toArray(),
              (QJsonArray{QStringLiteral("select"), QStringLiteral("radius")}));
     const QJsonObject properties = schema[QStringLiteral("properties")].toObject();
-    QCOMPARE(properties.size(), 11); // nine declared, dry_run and revision
+    QCOMPARE(properties.size(), 11); // nine declared, dry_run and if_revision
     QCOMPARE(properties[QStringLiteral("radius")].toObject(),
              json(R"({"type":"number","exclusiveMinimum":0,"maximum":100,
                       "description":"Cutter radius. In mm."})"));

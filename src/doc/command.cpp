@@ -490,7 +490,7 @@ std::vector<Field> Command::allArguments() const {
     if (effect == Effect::Modifies) {
         all.push_back(Field::boolean("dry_run", "Report what would change without changing it.")
                           .orElse(false));
-        all.push_back(Field::integer("revision",
+        all.push_back(Field::integer("if_revision",
                                      "Refuse the command if the document is no longer at this "
                                      "revision.")
                           .from(0));
@@ -751,7 +751,8 @@ QString referencePage(const Registry& registry) {
         "Generated from the command registry. Do not edit.\n\n"
         "Names are those of the protocol and MCP. On the command line, `corner_radius` becomes "
         "`--corner-radius`.\n\n"
-        "Every command that changes the document also takes `dry_run` and `revision`, and returns "
+        "Every command that changes the document also takes `dry_run` and `if_revision`, and "
+        "returns "
         "`revision`, `created`, `changed` and `deleted`.\n");
     QString group;
     for (const Command* command : registry.all()) {
