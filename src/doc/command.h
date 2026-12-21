@@ -32,6 +32,7 @@ enum class ValueType {
     Selector,   // which objects, see HANDOFF section 8
     InputFile,  // a path the command reads. MCP limits it to its root folders
     OutputFile, // a path the command writes. Same limit
+    Call,       // one command call {"name", "args"}, a step of project.batch
     Object      // free-form JSON, for results only
 };
 
@@ -44,6 +45,8 @@ struct Field {
     QString summary; // one sentence
     Unit unit = Unit::None;
     bool list = false; // a JSON array of this type
+    qsizetype leastItems = 0;
+    std::optional<qsizetype> mostItems;
     bool required = false;
     // Used when the argument is left out. Undefined means there is none, and
     // the command sees that the argument is absent.
@@ -71,6 +74,7 @@ struct Field {
     Field orElse(const QJsonValue& value) const;
     Field require() const;
     Field many() const;
+    Field many(qsizetype least, qsizetype most) const;
 };
 
 // Arguments that passed checkArguments(), with defaults filled in. Asking for a
@@ -115,6 +119,9 @@ struct Command {
     std::vector<Field> results;
     Scope scope = Scope::Project;
     Effect effect = Effect::Reads;
+    // Set to false for commands about the session or the history, such as
+    // project.save and project.undo. See canBeStep() for the full rule.
+    bool allowedInBatch = true;
     CommandHandler run;
 
     // The declared arguments and those every command of this kind has.
@@ -122,6 +129,17 @@ struct Command {
     // The same for results: a modifying command always reports the revision and
     // the ids it created, changed and deleted.
     std::vector<Field> allResults() const;
+};
+
+// Whether project.batch may run this command as a step. A batch is undone as a
+// whole, so its steps may not write files, use other projects or nest.
+bool canBeStep(const Command& command);
+
+// A path that a call reads or writes, for checking it against allowed folders.
+struct FileUse {
+    QString path;
+    bool writes = false;
+    std::optional<int> step; // in a batch
 };
 
 class Registry {
@@ -132,6 +150,11 @@ public:
     const Command* find(const QString& name) const;
     // Like find(), with an "unknown_command" error that suggests similar names.
     Result<const Command*> lookUp(const QString& name) const;
+    // Checks a whole call: like checkArguments(), and also the command and the
+    // arguments of every step in it. The host and the clients use this one.
+    Result<Arguments> check(const Command& command, const QJsonObject& given) const;
+    // Every file named in a call that passed check(), those in steps included.
+    std::vector<FileUse> files(const Command& command, const Arguments& checked) const;
     // Sorted by name.
     std::vector<const Command*> all() const;
 
@@ -144,7 +167,8 @@ QStringList declarationProblems(const Command& command);
 
 // Checks names, types, ranges and required arguments and fills in defaults.
 // Error codes: unknown_argument, missing_argument, wrong_type, out_of_range,
-// invalid_choice, invalid_format.
+// invalid_choice, invalid_format. Looks only at the form of a Call, see
+// Registry::check().
 Result<Arguments> checkArguments(const Command& command, const QJsonObject& given);
 
 // Turns one value typed on the command line into JSON, always with a decimal

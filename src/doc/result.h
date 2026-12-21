@@ -4,6 +4,7 @@
 #include <QString>
 
 #include <cassert>
+#include <optional>
 #include <utility>
 #include <variant>
 
@@ -19,6 +20,8 @@ struct Error {
     QString hint;
     // The argument at fault, or empty.
     QString argument;
+    // In a batch, which step was refused, counted from zero.
+    std::optional<int> step = std::nullopt;
 
     friend bool operator==(const Error&, const Error&) = default;
 };

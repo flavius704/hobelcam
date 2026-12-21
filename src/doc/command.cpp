@@ -4,6 +4,7 @@
 #include "geom/number.h"
 
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QRegularExpression>
 
 #include <algorithm>
@@ -55,6 +56,8 @@ QString typeName(ValueType type) {
     case ValueType::InputFile:
     case ValueType::OutputFile:
         return QStringLiteral("a file path");
+    case ValueType::Call:
+        return QStringLiteral("a command call {\"name\": \"group.action\", \"args\": {...}}");
     case ValueType::Object:
         return QStringLiteral("a JSON object");
     }
@@ -69,6 +72,26 @@ QString rangeText(const Field& field) {
     if (field.maximum)
         parts << QStringLiteral("at most ") + show(*field.maximum);
     return parts.join(QStringLiteral(" and "));
+}
+
+bool rangeIsEmpty(const Field& field) {
+    if (!field.maximum)
+        return false;
+    double lowest = field.minimum.value_or(*field.maximum);
+    if (field.type == ValueType::Size && !field.minimum)
+        return *field.maximum <= 0.0;
+    if (field.aboveMinimum && field.type == ValueType::Integer)
+        lowest += 1.0;
+    else if (field.aboveMinimum)
+        return lowest >= *field.maximum;
+    return lowest > *field.maximum;
+}
+
+QString countText(const Field& field) {
+    QString text = QStringLiteral("at least %1").arg(field.leastItems);
+    if (field.mostItems)
+        text += QStringLiteral(" and at most %1").arg(*field.mostItems);
+    return text + QStringLiteral(" items");
 }
 
 QString unitText(Unit unit) {
@@ -171,6 +194,15 @@ std::optional<Error> checkOne(const Field& field, const QJsonValue& value) {
         }
         return std::nullopt;
     }
+    case ValueType::Call: {
+        const QJsonObject call = value.toObject();
+        const QJsonValue args = call.value(QStringLiteral("args"));
+        const bool known = call.size() == (args.isUndefined() ? 1 : 2);
+        if (!known || !call.value(QStringLiteral("name")).isString() ||
+            !(args.isUndefined() || args.isObject()))
+            return wrongType(field);
+        return std::nullopt;
+    }
     case ValueType::Object:
         return value.isObject() ? std::nullopt : std::optional(wrongType(field));
     case ValueType::Text:
@@ -206,11 +238,61 @@ std::optional<Error> check(const Field& field, const QJsonValue& value) {
     if (!value.isArray())
         return wrongType(field);
     const QJsonArray items = value.toArray();
+    if (items.size() < field.leastItems || (field.mostItems && items.size() > *field.mostItems))
+        return Error{QStringLiteral("out_of_range"),
+                     QStringLiteral("Argument \"%1\" has %2 items.")
+                         .arg(field.name, QString::number(items.size())),
+                     QStringLiteral("Give %1.").arg(countText(field)), field.name};
     for (const QJsonValue& item : items) {
         if (auto error = checkOne(field, item))
             return error;
     }
     return std::nullopt;
+}
+
+Result<Arguments> checkAgainst(const Command& command, const std::vector<Field>& fields,
+                               const QJsonObject& given) {
+    QStringList names;
+    for (const Field& field : fields)
+        names << field.name;
+    // Unknown names first: a mistyped name also makes the real one look missing,
+    // and the typo is the more useful thing to hear about.
+    for (auto it = given.begin(); it != given.end(); ++it) {
+        if (names.contains(it.key()))
+            continue;
+        const QStringList close = similar(it.key(), names);
+        return Error{
+            QStringLiteral("unknown_argument"),
+            QStringLiteral("%1 has no argument \"%2\".").arg(command.name, it.key()),
+            close.isEmpty()
+                ? QStringLiteral("Arguments: %1.")
+                      .arg(names.isEmpty() ? QStringLiteral("none")
+                                           : names.join(QStringLiteral(", ")))
+                : QStringLiteral("Did you mean %1?").arg(close.join(QStringLiteral(" or "))),
+            it.key()};
+    }
+    QJsonObject checked;
+    for (const Field& field : fields) {
+        const QJsonValue value = given.value(field.name);
+        if (value.isUndefined()) {
+            if (field.required)
+                return Error{
+                    QStringLiteral("missing_argument"),
+                    QStringLiteral("%1 needs the argument \"%2\".").arg(command.name, field.name),
+                    QStringLiteral("%1 Expected %2%3.")
+                        .arg(field.summary,
+                             field.list ? QStringLiteral("a list, each item ") : QString(),
+                             typeName(field.type)),
+                    field.name};
+            if (!field.defaultValue.isUndefined())
+                checked[field.name] = field.defaultValue;
+            continue;
+        }
+        if (auto error = check(field, value))
+            return *error;
+        checked[field.name] = value;
+    }
+    return Arguments(checked);
 }
 
 QJsonObject baseSchema(const Field& field) {
@@ -232,7 +314,12 @@ QJsonObject baseSchema(const Field& field) {
     case ValueType::Boolean:
         return type("boolean");
     case ValueType::Integer:
-        return limits(type("integer"));
+        // The range every integer has, see checkNumber(). A declared one is narrower.
+        schema = type("integer");
+        if (!field.minimum)
+            schema[QStringLiteral("minimum")] = -kLargestInteger;
+        schema[QStringLiteral("maximum")] = kLargestInteger;
+        return limits(schema);
     case ValueType::Number:
         return limits(type("number"));
     case ValueType::Point:
@@ -254,6 +341,13 @@ QJsonObject baseSchema(const Field& field) {
         schema = type("string");
         schema[QStringLiteral("pattern")] = QStringLiteral("^[a-z]+[1-9][0-9]*$");
         return schema;
+    case ValueType::Call:
+        schema = type("object");
+        schema[QStringLiteral("properties")] = QJsonObject{
+            {QStringLiteral("name"), type("string")}, {QStringLiteral("args"), type("object")}};
+        schema[QStringLiteral("required")] = QJsonArray{QStringLiteral("name")};
+        schema[QStringLiteral("additionalProperties")] = false;
+        return schema;
     case ValueType::Object:
         return type("object");
     case ValueType::Text:
@@ -270,9 +364,14 @@ QJsonObject schemaFor(const std::vector<Field>& fields, bool closed) {
     QJsonArray required;
     for (const Field& field : fields) {
         QJsonObject schema = baseSchema(field);
-        if (field.list)
+        if (field.list) {
             schema = {{QStringLiteral("type"), QStringLiteral("array")},
                       {QStringLiteral("items"), schema}};
+            if (field.leastItems > 0)
+                schema[QStringLiteral("minItems")] = field.leastItems;
+            if (field.mostItems)
+                schema[QStringLiteral("maxItems")] = *field.mostItems;
+        }
         QString description = field.summary;
         if (field.unit != Unit::None)
             description += QStringLiteral(" In %1.").arg(unitText(field.unit));
@@ -333,6 +432,9 @@ QString shortType(const Field& field) {
     case ValueType::OutputFile:
         text = QStringLiteral("file");
         break;
+    case ValueType::Call:
+        text = QStringLiteral("call");
+        break;
     case ValueType::Object:
         text = QStringLiteral("object");
         break;
@@ -350,7 +452,8 @@ QString notes(const Field& field) {
     if (field.minimum || field.maximum)
         parts << rangeText(field);
     if (field.list)
-        parts << QStringLiteral("can be repeated");
+        parts << (field.leastItems > 0 || field.mostItems ? countText(field)
+                                                          : QStringLiteral("can be repeated"));
     if (!field.defaultValue.isUndefined()) {
         const QJsonValue& value = field.defaultValue;
         QString text;
@@ -452,6 +555,12 @@ Field Field::many() const {
     field.list = true;
     return field;
 }
+Field Field::many(qsizetype least, qsizetype most) const {
+    Field field = many();
+    field.leastItems = least;
+    field.mostItems = most;
+    return field;
+}
 
 QJsonValue Arguments::value(const char* name) const {
     return m_values.value(QLatin1StringView(name));
@@ -542,8 +651,23 @@ QStringList declarationProblems(const Command& command) {
                 problem(QStringLiteral("choices belong to Choice, which needs some"));
             if ((field.minimum || field.maximum) && !isNumeric(field.type))
                 problem(QStringLiteral("only numbers can have a range"));
-            if (field.minimum && field.maximum && *field.minimum > *field.maximum)
+            const auto bad = [&field](const std::optional<double>& bound) {
+                return bound && (!std::isfinite(*bound) || (field.type == ValueType::Integer &&
+                                                            (*bound != std::trunc(*bound) ||
+                                                             std::abs(*bound) > kLargestInteger)));
+            };
+            if (bad(field.minimum) || bad(field.maximum))
+                problem(QStringLiteral("a range needs finite limits, whole ones for integers"));
+            else if (rangeIsEmpty(field))
                 problem(QStringLiteral("the range is empty"));
+            if (field.type == ValueType::Size && field.minimum &&
+                (*field.minimum < 0.0 || (*field.minimum == 0.0 && !field.aboveMinimum)))
+                problem(QStringLiteral("a size must stay above zero"));
+            if (field.leastItems < 0 || (field.mostItems && *field.mostItems < field.leastItems) ||
+                (!field.list && (field.leastItems > 0 || field.mostItems)))
+                problem(QStringLiteral("the number of items makes no sense"));
+            if (field.type == ValueType::Call && (!isArgument || !field.defaultValue.isUndefined()))
+                problem(QStringLiteral("Call is for arguments, without a default"));
             if (isArgument && field.type == ValueType::Object)
                 problem(QStringLiteral("Object is for results only"));
             if (!field.defaultValue.isUndefined()) {
@@ -597,6 +721,78 @@ Result<const Command*> Registry::lookUp(const QString& name) const {
                  {}};
 }
 
+bool canBeStep(const Command& command) {
+    return command.allowedInBatch && command.scope == Command::Scope::Project &&
+           std::none_of(command.arguments.begin(), command.arguments.end(), [](const Field& field) {
+               return field.type == ValueType::Call || field.type == ValueType::OutputFile;
+           });
+}
+
+Result<Arguments> Registry::check(const Command& command, const QJsonObject& given) const {
+    auto checked = checkArguments(command, given);
+    if (!checked)
+        return checked;
+    QJsonObject values = checked.value().json();
+    for (const Field& field : command.arguments) {
+        if (field.type != ValueType::Call || !values.contains(field.name))
+            continue;
+        QJsonArray calls =
+            field.list ? values[field.name].toArray() : QJsonArray{values[field.name]};
+        for (qsizetype i = 0; i < calls.size(); ++i) {
+            const auto fail = [i](Error error) {
+                error.step = static_cast<int>(i);
+                return error;
+            };
+            const QJsonObject call = calls[i].toObject();
+            const QString name = call.value(QStringLiteral("name")).toString();
+            const auto step = lookUp(name);
+            if (!step)
+                return fail(step.error());
+            if (!canBeStep(*step.value()))
+                return fail({QStringLiteral("not_in_batch"),
+                             QStringLiteral("%1 cannot be a step of a batch.").arg(name),
+                             QStringLiteral("Run it on its own, before or after the batch."),
+                             field.name});
+            // Without the common arguments: dry_run and if_revision belong to the
+            // batch as a whole.
+            const auto arguments = checkAgainst(*step.value(), step.value()->arguments,
+                                                call.value(QStringLiteral("args")).toObject());
+            if (!arguments)
+                return fail(arguments.error());
+            calls[i] = QJsonObject{{QStringLiteral("name"), name},
+                                   {QStringLiteral("args"), arguments.value().json()}};
+        }
+        values[field.name] = field.list ? QJsonValue(calls) : calls[0];
+    }
+    return Arguments(values);
+}
+
+std::vector<FileUse> Registry::files(const Command& command, const Arguments& checked) const {
+    std::vector<FileUse> found;
+    for (const Field& field : command.arguments) {
+        const QJsonValue value = checked.json().value(field.name);
+        if (value.isUndefined())
+            continue;
+        const QJsonArray items = field.list ? value.toArray() : QJsonArray{value};
+        for (qsizetype i = 0; i < items.size(); ++i) {
+            if (field.type == ValueType::InputFile || field.type == ValueType::OutputFile) {
+                found.push_back(
+                    {items[i].toString(), field.type == ValueType::OutputFile, std::nullopt});
+            } else if (field.type == ValueType::Call) {
+                const QJsonObject call = items[i].toObject();
+                const Command* step = find(call.value(QStringLiteral("name")).toString());
+                Q_ASSERT(step);
+                const Arguments arguments(call.value(QStringLiteral("args")).toObject());
+                for (FileUse use : files(*step, arguments)) {
+                    use.step = static_cast<int>(i);
+                    found.push_back(std::move(use));
+                }
+            }
+        }
+    }
+    return found;
+}
+
 std::vector<const Command*> Registry::all() const {
     std::vector<const Command*> result;
     for (const auto& [name, command] : m_commands)
@@ -605,48 +801,7 @@ std::vector<const Command*> Registry::all() const {
 }
 
 Result<Arguments> checkArguments(const Command& command, const QJsonObject& given) {
-    const std::vector<Field> fields = command.allArguments();
-    QStringList names;
-    for (const Field& field : fields)
-        names << field.name;
-    // Unknown names first: a mistyped name also makes the real one look missing,
-    // and the typo is the more useful thing to hear about.
-    for (auto it = given.begin(); it != given.end(); ++it) {
-        if (names.contains(it.key()))
-            continue;
-        const QStringList close = similar(it.key(), names);
-        return Error{
-            QStringLiteral("unknown_argument"),
-            QStringLiteral("%1 has no argument \"%2\".").arg(command.name, it.key()),
-            close.isEmpty()
-                ? QStringLiteral("Arguments: %1.")
-                      .arg(names.isEmpty() ? QStringLiteral("none")
-                                           : names.join(QStringLiteral(", ")))
-                : QStringLiteral("Did you mean %1?").arg(close.join(QStringLiteral(" or "))),
-            it.key()};
-    }
-    QJsonObject checked;
-    for (const Field& field : fields) {
-        const QJsonValue value = given.value(field.name);
-        if (value.isUndefined()) {
-            if (field.required)
-                return Error{
-                    QStringLiteral("missing_argument"),
-                    QStringLiteral("%1 needs the argument \"%2\".").arg(command.name, field.name),
-                    QStringLiteral("%1 Expected %2%3.")
-                        .arg(field.summary,
-                             field.list ? QStringLiteral("a list, each item ") : QString(),
-                             typeName(field.type)),
-                    field.name};
-            if (!field.defaultValue.isUndefined())
-                checked[field.name] = field.defaultValue;
-            continue;
-        }
-        if (auto error = check(field, value))
-            return *error;
-        checked[field.name] = value;
-    }
-    return Arguments(checked);
+    return checkAgainst(command, command.allArguments(), given);
 }
 
 Result<QJsonValue> valueFromText(const Field& field, const QString& text) {
@@ -678,6 +833,12 @@ Result<QJsonValue> valueFromText(const Field& field, const QString& text) {
                          ? QStringLiteral("Write it as 2500x1250.")
                          : QStringLiteral("Write it as 10.5,20 with a decimal point.");
         return error;
+    }
+    case ValueType::Call: {
+        const QJsonDocument document = QJsonDocument::fromJson(text.toUtf8());
+        if (document.isObject())
+            return QJsonValue(document.object());
+        return badFormat(field);
     }
     case ValueType::Text:
     case ValueType::Choice:

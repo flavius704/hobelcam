@@ -11,11 +11,11 @@ using namespace hobel::doc;
 
 namespace {
 
-QJsonObject json(const char* text) {
+QJsonObject json(const QByteArray& text) {
     QJsonParseError error;
     const QJsonDocument document = QJsonDocument::fromJson(text, &error);
     if (error.error != QJsonParseError::NoError)
-        qFatal("Bad JSON in the test: %s", text);
+        qFatal("Bad JSON in the test: %s", text.constData());
     return document.object();
 }
 
@@ -66,6 +66,10 @@ private slots:
     void badDeclarations_data();
     void badDeclarations();
     void registry();
+    void batchSteps();
+    void batchRefuses_data();
+    void batchRefuses();
+    void filesOfACall();
 };
 
 void TestCommand::acceptsAndFillsDefaults() {
@@ -121,7 +125,7 @@ void TestCommand::refuses_data() {
 void TestCommand::refuses() {
     QFETCH(QByteArray, change);
     QJsonObject call = json(R"({"select":"v1","radius":3})");
-    const QJsonObject changes = json(change.constData());
+    const QJsonObject changes = json(change);
     for (auto it = changes.begin(); it != changes.end(); ++it) {
         if (it.value().isNull())
             call.remove(it.key());
@@ -208,6 +212,10 @@ void TestCommand::schema() {
     QCOMPARE(properties[QStringLiteral("side")].toObject(),
              json(R"({"type":"string","enum":["inside","outside","auto"],"default":"auto",
                       "description":"Side of the cut."})"));
+    // JSON numbers hold whole numbers exactly only up to 2^53 - 1.
+    QCOMPARE(properties[QStringLiteral("if_revision")].toObject()[QStringLiteral("maximum")],
+             9007199254740991.0);
+    QCOMPARE(properties[QStringLiteral("limit")].toObject()[QStringLiteral("minimum")], 1);
     const QJsonObject corners = properties[QStringLiteral("corners")].toObject();
     QCOMPARE(corners[QStringLiteral("items")].toObject(),
              json(R"({"type":"array","items":{"type":"number"},"minItems":2,"maxItems":2})"));
@@ -254,6 +262,20 @@ void TestCommand::badDeclarations_data() {
     withField("empty range", Field::number("x", "X.").from(2).upTo(1));
     withField("range on text", Field::text("x", "X.").from(2));
     withField("choice without choices", Field::choice("x", "X.", {}));
+    // The first five were found by B in review.
+    withField("size may be zero", Field::of(ValueType::Size, "x", "X.").from(0));
+    withField("size may be negative", Field::of(ValueType::Size, "x", "X.").above(-1));
+    withField("empty exclusive range", Field::number("x", "X.").above(1).upTo(1));
+    withField("infinite limit",
+              Field::number("x", "X.").upTo(std::numeric_limits<double>::infinity()));
+    withField("limit is not a number",
+              Field::number("x", "X.").from(std::numeric_limits<double>::quiet_NaN()));
+    withField("no whole number in range", Field::integer("x", "X.").above(1).upTo(1));
+    withField("broken limit on integer", Field::integer("x", "X.").from(1.5));
+    withField("size without room", Field::of(ValueType::Size, "x", "X.").upTo(0));
+    withField("impossible item count", Field::text("x", "X.").many(2, 1));
+    withField("call with default",
+              Field::of(ValueType::Call, "x", "X.").orElse(json(R"({"name":"a.b"})")));
     withField("object argument", Field::of(ValueType::Object, "x", "X."));
 }
 
@@ -280,6 +302,129 @@ void TestCommand::registry() {
     QCOMPARE(typo.error().hint, QStringLiteral("Did you mean corner.dogbone?"));
     const QString page = referencePage(registry);
     QVERIFY(page.indexOf(QStringLiteral("## check")) < page.indexOf(QStringLiteral("## corner")));
+}
+
+namespace {
+
+Command simple(const char* name, std::vector<Field> arguments) {
+    Command c = sample();
+    c.name = QString::fromLatin1(name);
+    c.arguments = std::move(arguments);
+    c.results.clear();
+    return c;
+}
+
+Registry batchRegistry() {
+    Registry registry;
+    std::vector<Command> commands{
+        sample(),
+        simple("project.batch",
+               {Field::of(ValueType::Call, "steps", "Commands to run.").many(1, 3).require()}),
+        simple("import.file", {Field::of(ValueType::InputFile, "file", "Drawing.").require()}),
+        simple("export.file", {Field::of(ValueType::OutputFile, "file", "Result.").require()}),
+        simple("project.undo", {}),
+        simple("project.new", {})};
+    commands[4].allowedInBatch = false;
+    commands[5].scope = Command::Scope::Program;
+    for (const Command& command : commands) {
+        if (!registry.add(command))
+            qFatal("Bad command in the test");
+    }
+    return registry;
+}
+
+} // namespace
+
+void TestCommand::batchSteps() {
+    const Registry registry = batchRegistry();
+    const Command& batch = *registry.find(QStringLiteral("project.batch"));
+    const auto result = registry.check(batch, json(R"({"if_revision":4,"steps":[
+        {"name":"corner.dogbone","args":{"select":"v1","radius":3}},
+        {"name":"import.file","args":{"file":"a.dxf"}}]})"));
+    QVERIFY(result);
+    const QJsonArray steps = result.value().list("steps");
+    QCOMPARE(steps.size(), 2);
+    // Defaults are filled in, and the common arguments stay with the batch.
+    QCOMPARE(steps[0].toObject()[QStringLiteral("args")].toObject(),
+             json(R"({"select":"v1","radius":3,"angle_limit":135,"side":"auto"})"));
+    QCOMPARE(result.value().integer("if_revision"), 4);
+
+    const QJsonObject schema = argumentSchema(batch)[QStringLiteral("properties")]
+                                   .toObject()[QStringLiteral("steps")]
+                                   .toObject();
+    QCOMPARE(schema[QStringLiteral("minItems")], 1);
+    QCOMPARE(schema[QStringLiteral("maxItems")], 3);
+    QCOMPARE(schema[QStringLiteral("items")].toObject(),
+             json(R"({"type":"object","properties":{"name":{"type":"string"},
+                      "args":{"type":"object"}},"required":["name"],
+                      "additionalProperties":false})"));
+
+    const auto line = valueFromText(batch.arguments.front(), QStringLiteral("{\"name\":\"a.b\"}"));
+    QCOMPARE(line.value().toObject(), json(R"({"name":"a.b"})"));
+    QVERIFY(!valueFromText(batch.arguments.front(), QStringLiteral("a.b")));
+}
+
+void TestCommand::batchRefuses_data() {
+    QTest::addColumn<QByteArray>("steps");
+    QTest::addColumn<QString>("code");
+    QTest::addColumn<QString>("argument");
+    QTest::addColumn<int>("step"); // -1: the batch itself
+    const auto row = [](const char* steps, const char* code, const char* argument, int step) {
+        QTest::newRow(steps) << QByteArray(steps) << QString::fromLatin1(code)
+                             << QString::fromLatin1(argument) << step;
+    };
+    const char* good = R"({"name":"import.file","args":{"file":"a"}})";
+    row("[]", "out_of_range", "steps", -1);
+    row(R"(["import.file"])", "wrong_type", "steps", -1);
+    row(R"(["{\"name\":\"import.file\"}"])", "wrong_type", "steps", -1);
+    row(R"([{"args":{}}])", "wrong_type", "steps", -1);
+    row(R"([{"name":"import.file","args":[]}])", "wrong_type", "steps", -1);
+    row(R"([{"name":"import.file","arg":{}}])", "wrong_type", "steps", -1);
+    row(R"([{"name":"import.file"}])", "missing_argument", "file", 0);
+    row(R"([{"name":"import.fil"}])", "unknown_command", "", 0);
+    row(R"([{"name":"project.batch","args":{"steps":[]}}])", "not_in_batch", "steps", 0);
+    row(R"([{"name":"export.file","args":{"file":"a"}}])", "not_in_batch", "steps", 0);
+    row(R"([{"name":"project.undo"}])", "not_in_batch", "steps", 0);
+    row(R"([{"name":"project.new"}])", "not_in_batch", "steps", 0);
+    row(R"([{"name":"import.file","args":{"file":"a","dry_run":true}}])", "unknown_argument",
+        "dry_run", 0);
+    const QByteArray second =
+        QByteArray("[") + good + R"(,{"name":"import.file","args":{"file":3}}])";
+    row(second.constData(), "wrong_type", "file", 1);
+    const QByteArray four = QByteArray("[") + good + ',' + good + ',' + good + ',' + good + ']';
+    row(four.constData(), "out_of_range", "steps", -1);
+}
+
+void TestCommand::batchRefuses() {
+    QFETCH(QByteArray, steps);
+    QFETCH(int, step);
+    const Registry registry = batchRegistry();
+    const auto result = registry.check(*registry.find(QStringLiteral("project.batch")),
+                                       json("{\"steps\":" + steps + "}"));
+    QVERIFY(!result);
+    QTEST(result.error().code, "code");
+    QTEST(result.error().argument, "argument");
+    QCOMPARE(result.error().step.value_or(-1), step);
+}
+
+void TestCommand::filesOfACall() {
+    const Registry registry = batchRegistry();
+    const Command& batch = *registry.find(QStringLiteral("project.batch"));
+    const auto checked = registry.check(batch, json(R"({"steps":[
+        {"name":"corner.dogbone","args":{"select":"v1","radius":3}},
+        {"name":"import.file","args":{"file":"../a.dxf"}}]})"));
+    const auto nested = registry.files(batch, checked.value());
+    QCOMPARE(nested.size(), std::size_t(1));
+    QCOMPARE(nested[0].path, QStringLiteral("../a.dxf"));
+    QCOMPARE(nested[0].writes, false);
+    QCOMPARE(nested[0].step.value(), 1);
+
+    const Command& output = *registry.find(QStringLiteral("export.file"));
+    const auto direct =
+        registry.files(output, registry.check(output, json(R"({"file":"b.svg"})")).value());
+    QCOMPARE(direct.size(), std::size_t(1));
+    QCOMPARE(direct[0].writes, true);
+    QVERIFY(!direct[0].step);
 }
 
 HOBEL_TEST_MAIN(TestCommand)
