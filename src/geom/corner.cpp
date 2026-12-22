@@ -1,0 +1,458 @@
+// SPDX-License-Identifier: EUPL-1.2
+#include "geom/corner.h"
+
+#include "geom/intersect.h"
+#include "geom/tolerance.h"
+
+#include <algorithm>
+#include <cassert>
+#include <cmath>
+#include <numbers>
+#include <optional>
+#include <utility>
+
+namespace hobel::geom {
+namespace {
+
+struct Method {
+    bool tbone = false;
+    TboneEdge edge = TboneEdge::Longer;
+    double largestDeviation = 0.0;
+};
+
+// A place on the closed shape a corner's cut takes in, which starts and ends at the
+// corner. The corner itself is {0, 0} as a start and {size, 0} as an end.
+struct Place {
+    std::size_t piece = 0;
+    double s = 0.0;
+};
+
+bool before(Place a, Place b) {
+    return a.piece < b.piece || (a.piece == b.piece && a.s < b.s);
+}
+
+// Where the shape's outline crosses an edge.
+struct Exit {
+    double t = 0.0; // on the edge
+    Vec2 point;
+    Place place;
+};
+
+// Counter-clockwise, starting and ending exactly at p.
+std::vector<Segment> circleThrough(Vec2 p, Vec2 centre) {
+    const Vec2 opposite = centre * 2.0 - p;
+    return {Segment::arc(p, opposite, 1.0), Segment::arc(opposite, p, 1.0)};
+}
+
+// The area a disc of radius r sweeps moving along `along` from distance `reach` of p
+// to distance r, counter-clockwise from p. The disc at r touches p.
+std::vector<Segment> slot(Vec2 p, Vec2 along, double r, double reach) {
+    const Vec2 side = perpendicular(along) * r;
+    const Vec2 nearCentre = p + along * r;
+    const Vec2 farCentre = p + along * reach;
+    const double quarter = std::tan(std::numbers::pi / 8.0);
+    return {Segment::arc(p, nearCentre - side, quarter),
+            Segment::line(nearCentre - side, farCentre - side),
+            Segment::arc(farCentre - side, farCentre + side, 1.0),
+            Segment::line(farCentre + side, nearCentre + side),
+            Segment::arc(nearCentre + side, p, quarter)};
+}
+
+bool finite(const std::vector<Segment>& shape) {
+    return std::all_of(shape.begin(), shape.end(), [](const Segment& segment) {
+        return std::isfinite(segment.start().x) && std::isfinite(segment.start().y) &&
+               std::isfinite(segment.end().x) && std::isfinite(segment.end().y);
+    });
+}
+
+Bounds boundsOf(const std::vector<Segment>& segments) {
+    Bounds box;
+    for (const Segment& segment : segments)
+        box.include(segment.bounds());
+    return box;
+}
+
+bool apart(const Bounds& a, const Bounds& b) {
+    const double gap = tol::kSamePoint;
+    return a.max.x + gap < b.min.x || b.max.x + gap < a.min.x || a.max.y + gap < b.min.y ||
+           b.max.y + gap < a.min.y;
+}
+
+// The crossing of the shape's outline with the edge that is nearest the corner p,
+// which is the edge's end if atEnd and its start otherwise. Meetings at p itself
+// do not count.
+std::optional<Exit> exitOn(const Segment& edge, const std::vector<Segment>& shape, Vec2 p,
+                           bool atEnd) {
+    std::optional<Exit> best;
+    for (std::size_t piece = 0; piece < shape.size(); ++piece) {
+        for (const Meeting& meeting : meetings(edge, shape[piece])) {
+            if (distance(meeting.point, p) <= tol::kSamePoint)
+                continue;
+            if (!best || (atEnd ? meeting.ta > best->t : meeting.ta < best->t))
+                best = Exit{meeting.ta, meeting.point, {piece, meeting.tb}};
+        }
+    }
+    return best;
+}
+
+// The point on the edge that is r from p in a straight line and nearest p along it.
+std::optional<Vec2> atDistance(const Segment& edge, Vec2 p, double r, bool atEnd) {
+    const auto circle = circleThrough(p + Vec2{r, 0.0}, p);
+    std::optional<Exit> best = exitOn(edge, circle, p, atEnd);
+    if (!best)
+        return std::nullopt;
+    return best->point;
+}
+
+Segment rebuilt(const Segment& segment, Vec2 start, Vec2 end) {
+    switch (segment.kind()) {
+    case Segment::Kind::Line:
+        return Segment::line(start, end);
+    case Segment::Kind::Arc:
+        return Segment::arc(start, end, segment.bulge());
+    case Segment::Kind::Cubic:
+        break;
+    }
+    return Segment::cubic(start, segment.control1() + (start - segment.start()),
+                          segment.control2() + (end - segment.end()), end);
+}
+
+// Pieces that meet within rounding, made to meet exactly and to run from start to
+// end. Pieces shorter than kSamePoint are left out, so that a crossing found at the
+// very end of a piece does not leave a sliver.
+std::vector<Segment> chained(const std::vector<Segment>& pieces, Vec2 start, Vec2 end) {
+    std::vector<Segment> kept;
+    for (const Segment& piece : pieces)
+        if (distance(piece.start(), piece.end()) > tol::kSamePoint)
+            kept.push_back(piece);
+    std::vector<Segment> result;
+    Vec2 at = start;
+    for (std::size_t i = 0; i < kept.size(); ++i) {
+        const Vec2 to = i + 1 == kept.size() ? end : kept[i].end();
+        result.push_back(rebuilt(kept[i], at, to));
+        at = to;
+    }
+    return result;
+}
+
+// The part of segment between parameters t0 and t1.
+Segment part(const Segment& segment, double t0, double t1) {
+    Segment result = segment;
+    if (t1 < 1.0)
+        result = result.split(t1).first;
+    if (t0 > 0.0)
+        result = result.split(t0 / t1).second;
+    return result;
+}
+
+// The shape's outline from `from` to its end, then from its start to `to`.
+std::vector<Segment> outsidePart(const std::vector<Segment>& shape, Place from, Place to) {
+    std::vector<Segment> pieces;
+    for (std::size_t i = from.piece; i < shape.size(); ++i) {
+        const double s0 = i == from.piece ? from.s : 0.0;
+        if (s0 < 1.0)
+            pieces.push_back(s0 > 0.0 ? part(shape[i], s0, 1.0) : shape[i]);
+    }
+    for (std::size_t i = 0; i <= to.piece && i < shape.size(); ++i) {
+        const double s1 = i == to.piece ? to.s : 1.0;
+        if (s1 > 0.0)
+            pieces.push_back(s1 < 1.0 ? part(shape[i], 0.0, s1) : shape[i]);
+    }
+    return pieces;
+}
+
+bool samePlace(Vec2 p, Vec2 q) {
+    return distance(p, q) <= tol::kSamePoint;
+}
+
+struct Accepted {
+    std::size_t vertex = 0;
+    std::vector<Segment> cut;
+    Bounds bounds;
+};
+
+class Corners {
+public:
+    Corners(const Contour& contour, const CornerOptions& options, Method method)
+        : m_segments(contour.segments()), m_closed(contour.closed()), m_options(options),
+          m_method(method), m_trimStart(m_segments.size(), 0.0), m_trimEnd(m_segments.size(), 1.0) {
+    }
+
+    // Vertex i is a valid interior vertex of the contour.
+    void look(std::size_t vertex, bool chosen);
+
+    std::vector<CornerReport> reports;
+
+    // The new segments, and how many at the front belong to the cut at vertex 0.
+    std::pair<std::vector<Segment>, std::size_t> result() const;
+
+private:
+    CornerResult treat(std::size_t vertex, double angle);
+    bool clearOfContour(const std::vector<Segment>& shape, std::size_t in, std::size_t out,
+                        Vec2 corner, Vec2 inExit, Vec2 outExit) const;
+    bool separate(std::size_t segment, double start, double end) const;
+
+    const std::vector<Segment>& m_segments;
+    bool m_closed;
+    const CornerOptions& m_options;
+    Method m_method;
+    std::vector<double> m_trimStart;
+    std::vector<double> m_trimEnd;
+    std::vector<Accepted> m_accepted;
+};
+
+void Corners::look(std::size_t vertex, bool chosen) {
+    const std::size_t n = m_segments.size();
+    const Segment& in = m_segments[vertex == 0 ? n - 1 : vertex - 1];
+    const Segment& out = m_segments[vertex];
+    const Vec2 dIn = in.endDirection();
+    const Vec2 dOut = out.startDirection();
+    const double turn = std::atan2(cross(dIn, dOut), dot(dIn, dOut));
+    const double angle = std::numbers::pi - turn;
+    if (!(turn > 0.0 && angle <= m_options.largestAngle)) {
+        if (chosen)
+            reports.push_back({vertex, CornerResult::Reachable});
+        return;
+    }
+    reports.push_back({vertex, treat(vertex, angle)});
+}
+
+CornerResult Corners::treat(std::size_t vertex, double angle) {
+    const std::size_t n = m_segments.size();
+    const std::size_t inIndex = vertex == 0 ? n - 1 : vertex - 1;
+    const Segment& in = m_segments[inIndex];
+    const Segment& out = m_segments[vertex];
+    const Vec2 corner = out.start();
+    const Vec2 dIn = in.endDirection();
+    const Vec2 dOut = out.startDirection();
+    const double r = m_options.radius;
+
+    std::vector<Segment> shape;
+    // T-bone: which edge carries the centre. Its exit always exists; the other edge
+    // may only touch the circle at the corner.
+    std::optional<bool> centreOnIn;
+    Vec2 centre;
+    if (m_method.tbone) {
+        if (std::abs(angle - std::numbers::pi / 2.0) > m_method.largestDeviation)
+            return CornerResult::NotRightAngle;
+        double keyIn = 0.0;
+        double keyOut = 0.0;
+        switch (m_method.edge) {
+        case TboneEdge::Longer:
+            keyIn = in.length();
+            keyOut = out.length();
+            break;
+        case TboneEdge::Shorter:
+            keyIn = -in.length();
+            keyOut = -out.length();
+            break;
+        case TboneEdge::Horizontal:
+            keyIn = std::abs(dIn.x);
+            keyOut = std::abs(dOut.x);
+            break;
+        case TboneEdge::Vertical:
+            keyIn = std::abs(dIn.y);
+            keyOut = std::abs(dOut.y);
+            break;
+        }
+        const auto onIn = atDistance(in, corner, r, true);
+        const auto onOut = atDistance(out, corner, r, false);
+        if (keyIn > keyOut || keyOut > keyIn)
+            centreOnIn = keyIn > keyOut;
+        else if (onIn && onOut)
+            // Decided by the place, not by the direction of travel, so that a
+            // reversed contour gets the same cut.
+            centreOnIn = onIn->x < onOut->x || (!(onOut->x < onIn->x) && onIn->y < onOut->y);
+        else
+            centreOnIn = onIn.has_value();
+        const auto found = *centreOnIn ? onIn : onOut;
+        if (!found)
+            return CornerResult::EdgeTooShort;
+        centre = *found;
+        shape = circleThrough(corner, centre);
+    } else {
+        const Vec2 bisector = (dOut - dIn) / length(dOut - dIn);
+        const double reach = r / std::sin(angle / 2.0);
+        // At 90 degrees and above the cutter gets to the disc without leaving the
+        // wedge and the disc. Below, it has to get there from where it touches both
+        // edges. The slot's sides run past the edges for r·(cot(θ/2) − 1), which is
+        // not positive from 90 degrees on; when it is below kSamePoint the slot is
+        // the disc, and its tiny sides would only give doubtful crossings.
+        if (r * (1.0 / std::tan(angle / 2.0) - 1.0) > tol::kSamePoint)
+            shape = slot(corner, bisector, r, reach);
+        else
+            shape = circleThrough(corner, corner + bisector * r);
+    }
+    if (!finite(shape))
+        return CornerResult::EdgeTooShort;
+
+    const auto exitFor = [&](const Segment& edge, bool atEnd,
+                             bool mayTouch) -> std::optional<Exit> {
+        if (auto found = exitOn(edge, shape, corner, atEnd))
+            return found;
+        // The edge only touches the circle at the corner, or lies inside it.
+        if (!mayTouch || distance(atEnd ? edge.start() : edge.end(), centre) < r)
+            return std::nullopt;
+        return Exit{atEnd ? 1.0 : 0.0, corner, {atEnd ? shape.size() : 0, 0.0}};
+    };
+    const auto inExit = exitFor(in, true, centreOnIn && !*centreOnIn);
+    const auto outExit = exitFor(out, false, centreOnIn && *centreOnIn);
+    if (!inExit || !outExit)
+        return CornerResult::EdgeTooShort;
+    if (!separate(inIndex, inIndex == vertex ? outExit->t : m_trimStart[inIndex], inExit->t) ||
+        !separate(vertex, outExit->t, inIndex == vertex ? inExit->t : m_trimEnd[vertex]))
+        return CornerResult::EdgeTooShort;
+    if (!before(outExit->place, inExit->place))
+        return CornerResult::CutsContour;
+    if (!clearOfContour(shape, inIndex, vertex, corner, inExit->point, outExit->point))
+        return CornerResult::CutsContour;
+
+    Accepted accepted{vertex, outsidePart(shape, inExit->place, outExit->place), {}};
+    accepted.bounds = boundsOf(accepted.cut);
+    for (const Accepted& other : m_accepted) {
+        if (apart(accepted.bounds, other.bounds))
+            continue;
+        for (const Segment& mine : accepted.cut)
+            for (const Segment& theirs : other.cut)
+                if (!meetings(mine, theirs).empty())
+                    return CornerResult::CutsContour;
+    }
+    m_trimEnd[inIndex] = inExit->t;
+    m_trimStart[vertex] = outExit->t;
+    m_accepted.push_back(std::move(accepted));
+    return CornerResult::Treated;
+}
+
+// The part of the segment left between two trims must not vanish. Trims lie in
+// [0, 1], so this also keeps an exit off the far end of its edge.
+bool Corners::separate(std::size_t segment, double start, double end) const {
+    const Segment& s = m_segments[segment];
+    return start < end && !samePlace(s.pointAt(start), s.pointAt(end));
+}
+
+// The shape may meet the contour only where it leaves the two edges and at the
+// corner. Anything else would be inside the cut, and splicing would not give the
+// union.
+bool Corners::clearOfContour(const std::vector<Segment>& shape, std::size_t in, std::size_t out,
+                             Vec2 corner, Vec2 inExit, Vec2 outExit) const {
+    const Bounds box = boundsOf(shape);
+    for (std::size_t j = 0; j < m_segments.size(); ++j) {
+        const Segment& segment = m_segments[j];
+        if (apart(box, segment.bounds()))
+            continue;
+        for (const Segment& piece : shape) {
+            for (const Meeting& meeting : meetings(segment, piece)) {
+                const bool allowed = ((j == in || j == out) && samePlace(meeting.point, corner)) ||
+                                     (j == in && samePlace(meeting.point, inExit)) ||
+                                     (j == out && samePlace(meeting.point, outExit));
+                if (!allowed)
+                    return false;
+            }
+        }
+    }
+    return true;
+}
+
+std::pair<std::vector<Segment>, std::size_t> Corners::result() const {
+    const std::size_t n = m_segments.size();
+    std::vector<Segment> edges;
+    edges.reserve(n);
+    for (std::size_t i = 0; i < n; ++i)
+        edges.push_back(part(m_segments[i], m_trimStart[i], m_trimEnd[i]));
+    std::vector<const Accepted*> at(n, nullptr);
+    for (const Accepted& accepted : m_accepted)
+        at[accepted.vertex] = &accepted;
+
+    std::vector<Segment> segments;
+    std::size_t leading = 0;
+    for (std::size_t i = 0; i < n; ++i) {
+        if (at[i]) {
+            const Segment& in = edges[i == 0 ? n - 1 : i - 1];
+            const auto cut = chained(at[i]->cut, in.end(), edges[i].start());
+            segments.insert(segments.end(), cut.begin(), cut.end());
+            if (i == 0)
+                leading = cut.size();
+        }
+        segments.push_back(edges[i]);
+    }
+    return {std::move(segments), leading};
+}
+
+CornerOutcome process(const Contour& contour, const CornerOptions& options, Method method) {
+    CornerOutcome outcome{contour, {}};
+    const std::size_t n = contour.segments().size();
+    const bool valid = options.radius > tol::kSamePoint && options.largestAngle > 0.0 &&
+                       options.largestAngle < std::numbers::pi &&
+                       !(method.tbone && !(method.largestDeviation >= 0.0));
+    assert(valid);
+    if (!valid)
+        return outcome;
+
+    const bool reversed = options.cutter == Side::Right;
+    // Vertex i of the contour is vertex n - i of the reversed one.
+    const auto mapped = [&](std::size_t vertex) { return reversed ? (n - vertex) % n : vertex; };
+    const auto interior = [&](std::size_t vertex) {
+        return vertex < n && (contour.closed() || vertex > 0);
+    };
+
+    const Contour working = reversed ? contour.reversed() : contour;
+    Corners corners(working, options, method);
+    const bool chosen = !options.vertices.empty();
+    std::vector<std::size_t> vertices = options.vertices;
+    if (!chosen)
+        for (std::size_t vertex = 0; vertex < n; ++vertex)
+            vertices.push_back(vertex);
+    std::sort(vertices.begin(), vertices.end());
+    vertices.erase(std::unique(vertices.begin(), vertices.end()), vertices.end());
+    std::vector<std::size_t> inWorking;
+    for (std::size_t vertex : vertices) {
+        if (interior(vertex))
+            inWorking.push_back(mapped(vertex));
+        else if (chosen)
+            outcome.corners.push_back({vertex, CornerResult::NoCorner});
+    }
+    // When two cuts compete the corner further left wins, then the lower one. The
+    // order of travel would do as well, but then a contour drawn the other way round
+    // would get different cuts.
+    const auto& order = working.segments();
+    std::stable_sort(inWorking.begin(), inWorking.end(), [&](std::size_t a, std::size_t b) {
+        const Vec2 p = order[a].start();
+        const Vec2 q = order[b].start();
+        return p.x < q.x || (!(q.x < p.x) && p.y < q.y);
+    });
+    for (std::size_t vertex : inWorking)
+        corners.look(vertex, chosen);
+    for (CornerReport report : corners.reports) {
+        report.vertex = mapped(report.vertex);
+        outcome.corners.push_back(report);
+    }
+    std::sort(outcome.corners.begin(), outcome.corners.end(),
+              [](const CornerReport& a, const CornerReport& b) { return a.vertex < b.vertex; });
+
+    auto [segments, leading] = corners.result();
+    if (reversed) {
+        std::reverse(segments.begin(), segments.end());
+        for (Segment& segment : segments)
+            segment = segment.reversed();
+        std::rotate(segments.begin(), segments.end() - static_cast<std::ptrdiff_t>(leading),
+                    segments.end());
+    }
+    auto made = Contour::fromSegments(std::move(segments), contour.closed());
+    assert(made);
+    if (made)
+        outcome.contour = std::move(*made);
+    return outcome;
+}
+
+} // namespace
+
+CornerOutcome dogbone(const Contour& contour, const CornerOptions& options) {
+    return process(contour, options, Method{});
+}
+
+CornerOutcome tbone(const Contour& contour, const CornerOptions& options, TboneEdge edge,
+                    double largestDeviation) {
+    return process(contour, options, Method{true, edge, largestDeviation});
+}
+
+} // namespace hobel::geom
