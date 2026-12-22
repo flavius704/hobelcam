@@ -38,7 +38,7 @@ public:
     // Nothing if the value is of another kind.
     std::optional<bool> boolean() const;
     std::optional<QString> string() const;
-    // Nothing also for a number too large for a double.
+    // Nothing also for a number too large for a double, or too close to zero, such as 1e-400.
     std::optional<double> number() const;
     // Only plain decimal digits, as counts and ids are written: not 1.0 or 1e3. Nothing
     // beyond 9007199254740991 either way.

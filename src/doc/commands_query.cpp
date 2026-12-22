@@ -2,6 +2,8 @@
 #include "doc/commands_common.h"
 #include "doc/selector.h"
 
+#include <QJsonDocument>
+
 #include <algorithm>
 #include <functional>
 
@@ -63,6 +65,14 @@ Counts countsOf(const Object& object, bool withLength) {
     return counts;
 }
 
+// What a newer version stored, as far as Qt can show it.
+QJsonObject unknownJson(const UnknownShape& shape) {
+    QJsonObject json;
+    for (const Member& member : shape.params)
+        json.insert(member.name, QJsonDocument::fromJson('[' + member.json + ']').array().at(0));
+    return json;
+}
+
 // The parameters of a live shape, with the names of the .hbl format.
 QJsonObject shapeJson(const Path& path) {
     QJsonObject shape = std::visit(
@@ -102,10 +112,14 @@ QJsonObject shapeJson(const Path& path) {
                         {QStringLiteral("line_spacing"), live.lineSpacing},
                         {QStringLiteral("x"), live.x},
                         {QStringLiteral("y"), live.y}};
+            else if constexpr (std::is_same_v<T, UnknownShape>)
+                return unknownJson(live);
             else
                 return {};
         },
         path.live);
+    if (const auto* unknown = std::get_if<UnknownShape>(&path.live); unknown && !unknown->hasMatrix)
+        return shape;
     const geom::Transform& m = path.matrix;
     shape.insert(QStringLiteral("matrix"), QJsonArray{m.a, m.b, m.c, m.d, m.e, m.f});
     return shape;
@@ -127,8 +141,11 @@ QJsonObject summary(const ObjectPlace& place) {
     if (const auto* group = std::get_if<Group>(&object.content))
         json.insert(QStringLiteral("children"), qint64(group->children.size()));
     else if (const Path& path = std::get<Path>(object.content);
-             !std::holds_alternative<std::monostate>(path.live))
+             !std::holds_alternative<std::monostate>(path.live)) {
         json.insert(QStringLiteral("shape"), shapeJson(path));
+        if (const auto* unknown = std::get_if<UnknownShape>(&path.live))
+            json.insert(QStringLiteral("stored_kind"), unknown->kind);
+    }
     return json;
 }
 
@@ -294,14 +311,16 @@ std::vector<Command> queryCommands() {
                 {Field::of(ValueType::Object, "object",
                            "id, sheet, layer, kind, closed, contours, segments and bounds; "
                            "group if it is inside one; children for a group; shape for a "
-                           "live shape or text.")
+                           "live shape or text, with stored_kind if this version cannot edit it.")
                      .require()},
                 get);
     getCommand.details = QStringLiteral(
         "closed is true when every contour is closed. kind is the most specific one, so a "
         "circle is not called an ellipse. bounds has min and max corners in mm. shape holds "
         "the parameters as the .hbl format names them, with the matrix [a,b,c,d,e,f] from "
-        "their local coordinates to the sheet.");
+        "their local coordinates to the sheet. An object of a kind that only a newer version "
+        "knows is unknown: stored_kind names it, and it can be transformed, if its shape has "
+        "a matrix, and made an ordinary path with arrange.convert-to-path.");
     all.push_back(std::move(getCommand));
 
     all.push_back(

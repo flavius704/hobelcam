@@ -302,6 +302,23 @@ private slots:
         QCOMPARE(again.value().value.value(QStringLiteral("converted")).toInt(), 0);
     }
 
+    void convertUnknownKind() {
+        Project p = sample();
+        Path path = std::get<Path>(square(str("v1"), 0, 0)->content);
+        path.live = UnknownShape{str("spiral"), {{str("b"), "1"}}, false};
+        const auto contours = path.contours;
+        QVERIFY(replaceObject(
+            p, std::make_shared<const Object>(Object{
+                   str("v1"), std::move(path), {{QString(), str("a"), str("b"), QString()}}})));
+        Session session(registry(), p);
+        const Run run{session};
+        const auto converted = run("arrange.convert-to-path", {{str("objects"), str("v1")}});
+        QCOMPARE(converted.value().value.value(QStringLiteral("converted")).toInt(), 1);
+        const ObjectPtr plain = findObject(session.project(), str("v1"))->object;
+        QVERIFY((std::get<Path>(plain->content) == Path{contours, {}, {}, {}}));
+        QCOMPARE(plain->unknown.size(), std::size_t(1));
+    }
+
     void gridArray() {
         Session session(registry(), sample());
         const Run run{session};

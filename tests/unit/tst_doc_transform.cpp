@@ -44,6 +44,8 @@ const Registry& registry() {
             added = addDrawCommands(made);
         if (added)
             added = addTransformCommands(made);
+        if (added)
+            added = addArrangeCommands(made);
         if (!added)
             qFatal("The commands do not follow the registry rules: %s",
                    qPrintable(added.error().message));
@@ -641,6 +643,60 @@ private slots:
                                               {str("args"), QJsonObject{{str("objects"), str("v6")},
                                                                         {str("by"), xy(1, 0)}}}}}}}));
         QVERIFY(sameContent(session.project(), after));
+    }
+
+    void unknownKinds() {
+        const auto stored = [](const char* id, bool hasMatrix) {
+            Path path = pathOf(*square(str(id), 30, 0));
+            path.live = UnknownShape{
+                str("spiral"), {{str("b"), "1.0"}, {str("matrix"), "[2,0,0,2,0,0]"}}, hasMatrix};
+            if (hasMatrix)
+                path.matrix = {2, 0, 0, 2, 0, 0};
+            return std::make_shared<const Object>(Object{str(id), std::move(path), {}});
+        };
+        Project p = sample();
+        auto l = std::make_shared<Layer>(*p.sheets[0]->layers[0]);
+        l->objects.push_back(stored("v8", true));
+        l->objects.push_back(group(str("v9"), {square(str("v10"), 0, 0), stored("v11", false)}));
+        l->objects.push_back(stored("v12", false));
+        QVERIFY(replaceLayer(p, l));
+        p.next.object = 13;
+        Session session(registry(), p);
+        const Run run{session};
+
+        QVERIFY(run("transform.move", {{str("objects"), str("v8")}, {str("by"), xy(5, 1)}}));
+        QVERIFY(run("transform.rotate",
+                    {{str("objects"), str("v8")}, {str("angle"), 90}, {str("about"), xy(0, 0)}}));
+        const Path& moved = pathOf(object(session, "v8"));
+        QCOMPARE(corners(moved.contours.front()).front(), (Vec2{-1, 35}));
+        QVERIFY((moved.matrix == Transform{0, 2, -2, 0, -1, 5}));
+        // The writer puts Path::matrix in the place of the member.
+        QVERIFY(moved.live == pathOf(*stored("v8", true)).live);
+
+        // Without a matrix every transform is refused, also from the group above it.
+        const Project before = session.project();
+        const std::pair<const char*, const char*> refused[] = {
+            {"v12", "v12"}, {"v9", "v11"}, {"v1 v12", "v12"}, {"v1 v9", "v11"}};
+        for (const auto& [target, culprit] : refused) {
+            const QJsonObject args{{str("objects"), str(target)}};
+            const auto with = [&](const char* name, const QJsonValue& value) {
+                QJsonObject more = args;
+                more.insert(str(name), value);
+                return more;
+            };
+            for (const auto& reply :
+                 {run("transform.move", with("by", xy(1, 0))), run("transform.scale", with("x", 2)),
+                  run("transform.rotate", with("angle", 90)), run("transform.mirror", args)}) {
+                QCOMPARE(code(reply), str("unknown_kind"));
+                QVERIFY(reply.error().message.contains(str(culprit)));
+                QVERIFY(reply.error().hint.contains(str("arrange.convert-to-path")));
+            }
+        }
+        QVERIFY(sameContent(session.project(), before));
+
+        // The hint works for both, the one inside the group included.
+        QVERIFY(run("arrange.convert-to-path", {{str("objects"), str("v9 v12")}}));
+        QVERIFY(run("transform.move", {{str("objects"), str("v9 v12")}, {str("by"), xy(1, 0)}}));
     }
 };
 

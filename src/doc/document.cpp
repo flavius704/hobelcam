@@ -203,9 +203,9 @@ bool sameOwnData(const Sheet& a, const Sheet& b) {
 
 bool sameOwnData(const Project& a, const Project& b) {
     return a.name == b.name && a.units == b.units && a.defaultSize == b.defaultSize &&
-           a.unknown == b.unknown && a.unknownNext == b.unknownNext &&
-           a.unknownManifest == b.unknownManifest && a.extensions == b.extensions &&
-           idsOf(a.sheets) == idsOf(b.sheets);
+           a.minorVersion == b.minorVersion && a.unknown == b.unknown &&
+           a.unknownNext == b.unknownNext && a.unknownManifest == b.unknownManifest &&
+           a.extensions == b.extensions && idsOf(a.sheets) == idsOf(b.sheets);
 }
 
 bool sameContent(const Project& a, const Project& b) {
