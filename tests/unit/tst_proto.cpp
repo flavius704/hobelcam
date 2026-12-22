@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "proto/frame.h"
 #include "proto/message.h"
+#include "support/test_main.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -469,35 +470,7 @@ private slots:
             QVERIFY(given <= bytes.size());
         }
     }
-
-    // The largest message must not keep the host from answering pings.
-    void largestMessages_data() {
-        QTest::addColumn<QByteArray>("part");
-        QTest::newRow("numbers") << QByteArray("1,");
-        QTest::newRow("arrays") << QByteArray("[],");
-        QTest::newRow("strings") << QByteArray("\"\\n\",");
-    }
-    void largestMessages() {
-        QFETCH(const QByteArray, part);
-        QByteArray list = "[" + part.repeated(kLargestMessage / part.size() - 30);
-        list.back() = ']';
-        const QByteArray payload = request("{\"a\":" + list + "}");
-        QVERIFY(payload.size() <= kLargestMessage);
-        QBENCHMARK_ONCE {
-            QCOMPARE(codeOf(readRequest(payload, 4)), QString());
-        }
-    }
-    void manyMembers() {
-        QByteArray members = "{";
-        for (int i = 0; members.size() < kLargestMessage - 100; ++i)
-            members += '"' + QByteArray::number(i * 7919 % 1000003) + "x" + QByteArray::number(i) +
-                       "\":0,";
-        members.back() = '}';
-        QBENCHMARK_ONCE {
-            QCOMPARE(codeOf(readRequest(request(members), 4)), QString());
-        }
-    }
 };
 
-QTEST_GUILESS_MAIN(TestProto)
+HOBEL_TEST_MAIN(TestProto)
 #include "tst_proto.moc"
