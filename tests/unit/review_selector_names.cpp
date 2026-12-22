@@ -52,6 +52,57 @@ int main() {
     auto absent = resolve(p, gone.value(), nullptr, "objects");
     if (absent || absent.error().code != "not_found")
         ++failed;
+    // Existing ids can double as names of a different kind. Two
+    // different layers may also share the same literal name.
+    p.sheets.push_back(
+        sheet("s3", "l2",
+              {layer("l3", "l1", {square("v3", 3, 0)}), layer("l4", "s2", {square("v4", 4, 0)}),
+               layer("l5", "l01", {square("v5", 5, 0)}),
+               layer("l6", "l9007199254740991", {square("v6", 6, 0)}),
+               layer("l7", "l9007199254740992", {square("v7", 7, 0)}),
+               layer("l8", "v1", {square("v8", 8, 0)})}));
+    p.next = {4, 9, 9};
+    if (!problems(p).empty())
+        return 2;
+    const auto many = [&](QString text, std::vector<Id> expected) {
+        const auto first = parseSelector(text);
+        if (!first) {
+            ++failed;
+            return;
+        }
+        const auto written = selectorText(first.value());
+        const auto second = parseSelector(written);
+        if (!second || first.value() != second.value() || selectorText(second.value()) != written) {
+            std::printf("round trip failed for %s\n", qPrintable(text));
+            ++failed;
+            return;
+        }
+        auto result = resolve(p, second.value(), nullptr, "objects");
+        std::vector<Id> got;
+        if (result)
+            for (const auto& place : result.value())
+                got.push_back(place.object->id);
+        else
+            got.push_back(result.error().code);
+        if (got != expected) {
+            std::printf("unexpected targets for %s\n", qPrintable(text));
+            ++failed;
+        }
+    };
+    many(R"(layer="l1")", {"v2", "v3"});
+    many(R"(layer=l1 layer="l1" layer=l1)", {"v1", "v2", "v3"});
+    many(R"(layer="l1" layer=l1 layer="l1")", {"v1", "v2", "v3"});
+    many(R"(sheet="s1" sheet=s1 layer="l1")", {"v2"});
+    many(R"(sheet=l2 layer=s2)", {"v4"});
+    many(R"(sheet="l2" layer="s2")", {"v4"});
+    many("sheet=s2 layer=s2", {});
+    many("layer=l01", {"v5"});
+    many("layer=v1", {"v8"});
+    many("layer=l9007199254740991", {"not_found"});
+    many(R"(layer="l9007199254740991")", {"v6"});
+    many("layer=l9007199254740992", {"v7"});
+    many(R"(layer="l9007199254740991" layer=l9007199254740991)", {"not_found"});
+    many(R"(layer=l1 layer="l2")", {"not_found"});
     std::printf("%d failures\n", failed);
     return failed != 0;
 }
