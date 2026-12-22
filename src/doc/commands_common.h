@@ -14,9 +14,6 @@
 
 namespace hobel::doc::detail {
 
-// The largest sheet dimension the .hbl format allows, in mm.
-inline constexpr double kLargestDimension = 1e6;
-
 // The colour of new layers when none is given.
 inline constexpr Colour kDefaultLayerColour{0, 0, 0};
 
