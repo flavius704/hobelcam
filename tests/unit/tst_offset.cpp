@@ -1,0 +1,464 @@
+// SPDX-License-Identifier: EUPL-1.2
+#include "geom/intersect.h"
+#include "geom/offset.h"
+#include "geom/tolerance.h"
+#include "support/test_main.h"
+
+#include <cmath>
+#include <numbers>
+#include <random>
+#include <utility>
+
+using namespace hobel::geom;
+using std::numbers::pi;
+
+namespace {
+
+// Areas are sums of many segment areas, each exact to rounding of coordinates of a
+// few units. This allows for that and nothing more.
+constexpr double kAreaSlack = 1e3 * tol::kLength * tol::kSamePoint;
+
+// Sample points are tested on a fine polyline of the result, which is off by much
+// less than this, so a point this close to the expected edge says nothing.
+constexpr double kSampleMargin = 1e-2;
+// A chord this long is off its arc by chord² / 8r: a tenth of the margin at radius
+// 0.05, smaller than any curve in these tests.
+constexpr double kPolylineChord = 2e-2;
+
+Contour rect(double x0, double y0, double x1, double y1) {
+    return *ContourBuilder({x0, y0}).lineTo({x1, y0}).lineTo({x1, y1}).lineTo({x0, y1}).close();
+}
+
+Contour circle(Vec2 centre, double radius) {
+    return *ContourBuilder(centre + Vec2{radius, 0})
+                .arcTo(centre - Vec2{radius, 0}, 1.0)
+                .arcTo(centre + Vec2{radius, 0}, 1.0)
+                .close();
+}
+
+double area(const std::vector<Contour>& contours) {
+    double sum = 0.0;
+    for (const Contour& c : contours)
+        sum += c.signedArea();
+    return sum;
+}
+
+int count(const std::vector<Contour>& contours, double sign) {
+    int n = 0;
+    for (const Contour& c : contours)
+        n += c.signedArea() * sign > 0.0 ? 1 : 0;
+    return n;
+}
+
+int countKind(const std::vector<Contour>& contours, Segment::Kind kind) {
+    int n = 0;
+    for (const Contour& c : contours)
+        for (const Segment& s : c.segments())
+            n += s.kind() == kind ? 1 : 0;
+    return n;
+}
+
+using Polyline = std::vector<std::pair<Vec2, Vec2>>;
+
+Polyline polyline(const std::vector<Contour>& contours) {
+    Polyline edges;
+    for (const Contour& c : contours) {
+        for (const Segment& s : c.segments()) {
+            const int steps = s.kind() == Segment::Kind::Line
+                                  ? 1
+                                  : 1 + static_cast<int>(s.length() / kPolylineChord);
+            Vec2 a = s.start();
+            for (int i = 1; i <= steps; ++i) {
+                const Vec2 b = i == steps ? s.end() : s.pointAt(static_cast<double>(i) / steps);
+                edges.emplace_back(a, b);
+                a = b;
+            }
+        }
+    }
+    return edges;
+}
+
+int winding(const Polyline& edges, Vec2 p) {
+    int w = 0;
+    for (const auto& [a, b] : edges) {
+        if (a.y <= p.y && b.y > p.y && cross(b - a, p - a) > 0.0)
+            ++w;
+        else if (a.y > p.y && b.y <= p.y && cross(b - a, p - a) < 0.0)
+            --w;
+    }
+    return w;
+}
+
+double distanceTo(const Contour& contour, Vec2 p) {
+    double best = INFINITY;
+    for (const Segment& s : contour.segments())
+        best = std::min(best, distance(p, s.pointAt(nearestParameter(s, p))));
+    return best;
+}
+
+double distanceTo(const std::vector<Contour>& contours, Vec2 p) {
+    double best = INFINITY;
+    for (const Contour& c : contours)
+        best = std::min(best, distanceTo(c, p));
+    return best;
+}
+
+// Under EvenOdd, as the regions in these tests are given.
+bool inside(const Polyline& edges, Vec2 p) {
+    return winding(edges, p) % 2 != 0;
+}
+
+// The result covers p exactly when p is within distance of the region or, for a
+// shrink, is in it and farther than -distance from its edge. Points near where the
+// edge should be are skipped.
+void checkSamples(const std::vector<Contour>& given, double distance,
+                  const std::vector<Contour>& result, Bounds box) {
+    const Polyline givenEdges = polyline(given);
+    const Polyline resultEdges = polyline(result);
+    std::mt19937 random(7);
+    std::uniform_real_distribution<double> x(box.min.x, box.max.x);
+    std::uniform_real_distribution<double> y(box.min.y, box.max.y);
+    int checked = 0;
+    for (int i = 0; i < 2000; ++i) {
+        const Vec2 p{x(random), y(random)};
+        const double edge = distanceTo(given, p);
+        const bool in = inside(givenEdges, p);
+        const double signedEdge = in ? -edge : edge;
+        if (std::abs(signedEdge - distance) < kSampleMargin)
+            continue;
+        const bool expected = signedEdge < distance;
+        const int w = winding(resultEdges, p);
+        if ((w != 0) != expected)
+            QFAIL(qPrintable(QStringLiteral("point %1 %2: winding %3, edge distance %4")
+                                 .arg(p.x, 0, 'g', 17)
+                                 .arg(p.y, 0, 'g', 17)
+                                 .arg(w)
+                                 .arg(signedEdge, 0, 'g', 17)));
+        QVERIFY(w == 0 || w == 1);
+        ++checked;
+    }
+    QVERIFY(checked > 1500);
+}
+
+void checkStrokeSamples(const Contour& given, double distance, const std::vector<Contour>& result,
+                        Bounds box) {
+    const Polyline resultEdges = polyline(result);
+    std::mt19937 random(11);
+    std::uniform_real_distribution<double> x(box.min.x, box.max.x);
+    std::uniform_real_distribution<double> y(box.min.y, box.max.y);
+    int checked = 0;
+    for (int i = 0; i < 2000; ++i) {
+        const Vec2 p{x(random), y(random)};
+        const double edge = distanceTo(given, p);
+        if (std::abs(edge - distance) < kSampleMargin)
+            continue;
+        const int w = winding(resultEdges, p);
+        if ((w != 0) != (edge < distance))
+            QFAIL(qPrintable(QStringLiteral("point %1 %2: winding %3, distance %4")
+                                 .arg(p.x, 0, 'g', 17)
+                                 .arg(p.y, 0, 'g', 17)
+                                 .arg(w)
+                                 .arg(edge, 0, 'g', 17)));
+        QVERIFY(w == 0 || w == 1);
+        ++checked;
+    }
+    QVERIFY(checked > 1500);
+}
+
+Bounds grownBox(const std::vector<Contour>& contours, double by) {
+    Bounds box = contours.front().bounds();
+    for (const Contour& c : contours) {
+        const Bounds b = c.bounds();
+        box.min = {std::min(box.min.x, b.min.x), std::min(box.min.y, b.min.y)};
+        box.max = {std::max(box.max.x, b.max.x), std::max(box.max.y, b.max.y)};
+    }
+    return {box.min - Vec2{by, by}, box.max + Vec2{by, by}};
+}
+
+// An L with a concave corner, an arc and a cubic, so every kind of edge and both
+// kinds of corner are in it.
+Contour mixed() {
+    return *ContourBuilder({0, 0})
+                .lineTo({12, 0})
+                .arcTo({12, 6}, 0.6)
+                .lineTo({5, 6})
+                .lineTo({5, 12})
+                .cubicTo({3, 14}, {1, 10}, {0, 12})
+                .close();
+}
+
+} // namespace
+
+class TestOffset : public QObject {
+    Q_OBJECT
+
+private slots:
+    void growSquare() {
+        const auto grown = offset({{rect(0, 0, 10, 10)}}, 1.0);
+        QVERIFY(grown);
+        QCOMPARE(grown->size(), std::size_t{1});
+        QVERIFY(std::abs(area(*grown) - (140.0 + pi)) < kAreaSlack);
+        // Round corners, as a cutter of that radius leaves them.
+        QCOMPARE(countKind(*grown, Segment::Kind::Arc) > 0, true);
+        QCOMPARE(countKind(*grown, Segment::Kind::Line), 4);
+    }
+
+    void shrinkSquare() {
+        const auto shrunk = offset({{rect(0, 0, 10, 10)}}, -1.0);
+        QVERIFY(shrunk);
+        QCOMPARE(shrunk->size(), std::size_t{1});
+        QVERIFY(std::abs(area(*shrunk) - 64.0) < kAreaSlack);
+        // Corners that shrink stay sharp.
+        QCOMPARE(countKind(*shrunk, Segment::Kind::Arc), 0);
+        QCOMPARE(shrunk->front().segments().size(), std::size_t{4});
+    }
+
+    void shrinkToNothing() {
+        const auto gone = offset({{rect(0, 0, 10, 10)}}, -6.0);
+        QVERIFY(gone);
+        QVERIFY(gone->empty());
+        const auto circleGone = offset({{circle({0, 0}, 5)}}, -5.0);
+        QVERIFY(circleGone);
+        QVERIFY(circleGone->empty());
+    }
+
+    void circlesStayCircles() {
+        const auto grown = offset({{circle({1, 2}, 5)}}, 2.0);
+        QVERIFY(grown);
+        QCOMPARE(grown->size(), std::size_t{1});
+        QVERIFY(std::abs(area(*grown) - 49.0 * pi) < kAreaSlack);
+        QCOMPARE(countKind(*grown, Segment::Kind::Line), 0);
+        QCOMPARE(countKind(*grown, Segment::Kind::Cubic), 0);
+        for (const Segment& s : grown->front().segments())
+            QVERIFY(std::abs(s.radius() - 7.0) < tol::kSamePoint);
+
+        const auto shrunk = offset({{circle({1, 2}, 5)}}, -2.0);
+        QVERIFY(shrunk);
+        QVERIFY(std::abs(area(*shrunk) - 9.0 * pi) < kAreaSlack);
+        QCOMPARE(countKind(*shrunk, Segment::Kind::Line), 0);
+    }
+
+    void holesMoveTheOtherWay() {
+        const std::vector<Contour> frame{rect(0, 0, 10, 10), rect(3, 3, 7, 7)};
+        const auto grown = offset({frame}, 1.0);
+        QVERIFY(grown);
+        QCOMPARE(count(*grown, 1.0), 1);
+        QCOMPARE(count(*grown, -1.0), 1);
+        QVERIFY(std::abs(area(*grown) - (140.0 + pi - 4.0)) < kAreaSlack);
+
+        // The hole closes up: 2 from each side meets in the middle.
+        const auto filled = offset({frame}, 2.0);
+        QVERIFY(filled);
+        QCOMPARE(filled->size(), std::size_t{1});
+        QVERIFY(std::abs(area(*filled) - (180.0 + 4.0 * pi)) < kAreaSlack);
+
+        const auto shrunk = offset({frame}, -1.0);
+        QVERIFY(shrunk);
+        QCOMPARE(count(*shrunk, -1.0), 1);
+        QVERIFY(std::abs(area(*shrunk) - (64.0 - (32.0 + pi))) < kAreaSlack);
+    }
+
+    // Two squares that overlap: their shared inside edges are no boundary.
+    void overlapsAreMergedFirst() {
+        const auto shrunk =
+            offset({{rect(0, 0, 10, 10), rect(5, 0, 15, 10)}, FillRule::NonZero}, -1.0);
+        QVERIFY(shrunk);
+        QCOMPARE(shrunk->size(), std::size_t{1});
+        QVERIFY(std::abs(area(*shrunk) - 13.0 * 8.0) < kAreaSlack);
+    }
+
+    void shrinkSplitsANarrowWaist() {
+        // Two 10 by 10 squares joined by a 1 wide bridge fall apart at -1.
+        const Contour dumbbell = *ContourBuilder({0, 0})
+                                      .lineTo({10, 0})
+                                      .lineTo({10, 4.5})
+                                      .lineTo({14, 4.5})
+                                      .lineTo({14, 0})
+                                      .lineTo({24, 0})
+                                      .lineTo({24, 10})
+                                      .lineTo({14, 10})
+                                      .lineTo({14, 5.5})
+                                      .lineTo({10, 5.5})
+                                      .lineTo({10, 10})
+                                      .lineTo({0, 10})
+                                      .close();
+        const auto shrunk = offset({{dumbbell}}, -1.0);
+        QVERIFY(shrunk);
+        QCOMPARE(shrunk->size(), std::size_t{2});
+        // Each 8 by 8 square bulges a little toward the bridge, where the nearest
+        // edge is a concave corner of it, 1 away: four lenses between y 4.5 and 5.5.
+        const double lens = 0.5 - std::sqrt(3.0) / 8.0 - pi / 12.0;
+        QVERIFY(std::abs(area(*shrunk) - (128.0 + 4.0 * lens)) < kAreaSlack);
+        QCOMPARE(countKind(*shrunk, Segment::Kind::Arc), 4);
+    }
+
+    void mixedShapeMatchesDistances_data() {
+        QTest::addColumn<double>("distance");
+        QTest::newRow("grow 0.5") << 0.5;
+        QTest::newRow("grow 1.5") << 1.5;
+        QTest::newRow("shrink 0.5") << -0.5;
+        QTest::newRow("shrink 2") << -2.0;
+    }
+    void mixedShapeMatchesDistances() {
+        QFETCH(double, distance);
+        const std::vector<Contour> given{mixed()};
+        const auto result = offset({given}, distance);
+        QVERIFY(result);
+        QVERIFY(!result->empty());
+        checkSamples(given, distance, *result, grownBox(given, 4.0));
+    }
+
+    void roundedRectangle() {
+        const double t = std::tan(pi / 8.0);
+        const Contour rounded = *ContourBuilder({1, 0})
+                                     .lineTo({9, 0})
+                                     .arcTo({10, 1}, t)
+                                     .lineTo({10, 5})
+                                     .arcTo({9, 6}, t)
+                                     .lineTo({1, 6})
+                                     .arcTo({0, 5}, t)
+                                     .lineTo({0, 1})
+                                     .arcTo({1, 0}, t)
+                                     .close();
+        struct Expected {
+            double distance, area, radius;
+            int arcs;
+        };
+        for (const Expected e :
+             {Expected{1.0, 80.0 + 4.0 * pi, 2.0, 4}, Expected{-0.5, 44.0 + 0.25 * pi, 0.5, 4},
+              Expected{-1.0, 32.0, 0.0, 0}, Expected{-2.0, 12.0, 0.0, 0}}) {
+            const auto result = offset({{rounded}}, e.distance);
+            QVERIFY(result);
+            QCOMPARE(result->size(), std::size_t{1});
+            QVERIFY(std::abs(area(*result) - e.area) < kAreaSlack);
+            QCOMPARE(countKind(*result, Segment::Kind::Line), 4);
+            QCOMPARE(countKind(*result, Segment::Kind::Arc) > 0, e.arcs > 0);
+            for (const Segment& s : result->front().segments())
+                if (s.kind() == Segment::Kind::Arc)
+                    QVERIFY(std::abs(s.radius() - e.radius) < tol::kSamePoint);
+        }
+    }
+
+    void sharedEdgeIsNoBoundary() {
+        const std::vector<Contour> halves{rect(0, 0, 5, 5), rect(5, 0, 10, 5)};
+        const auto shrunk = offset({halves}, -1.0);
+        QVERIFY(shrunk);
+        QCOMPARE(shrunk->size(), std::size_t{1});
+        QVERIFY(std::abs(area(*shrunk) - 24.0) < kAreaSlack);
+        const auto grown = offset({halves}, 1.0);
+        QVERIFY(grown);
+        QCOMPARE(grown->size(), std::size_t{1});
+        QVERIFY(std::abs(area(*grown) - (80.0 + pi)) < kAreaSlack);
+    }
+
+    void touchingShapes() {
+        const std::vector<Contour> circles{circle({0, 0}, 1), circle({2, 0}, 1)};
+        const auto grown = offset({circles}, 0.5);
+        QVERIFY(grown);
+        QCOMPARE(grown->size(), std::size_t{1});
+        checkSamples(circles, 0.5, *grown, grownBox(circles, 1.0));
+        const auto shrunk = offset({circles}, -0.5);
+        QVERIFY(shrunk);
+        QCOMPARE(shrunk->size(), std::size_t{2});
+        QVERIFY(std::abs(area(*shrunk) - 0.5 * pi) < kAreaSlack);
+
+        const std::vector<Contour> corners{rect(0, 0, 1, 1), rect(1, 1, 2, 2)};
+        for (const double d : {0.25, -0.25}) {
+            const auto result = offset({corners}, d);
+            QVERIFY(result);
+            QCOMPARE(result->size(), std::size_t{d > 0 ? 1u : 2u});
+            checkSamples(corners, d, *result, grownBox(corners, 1.0));
+        }
+    }
+
+    // The inner edge of an arc's band shrinks to the centre when the arc is no
+    // larger than the cutter, and must not fold over there.
+    void strokeArcAgainstItsRadius_data() {
+        QTest::addColumn<double>("distance");
+        QTest::newRow("r > d") << 1.5;
+        QTest::newRow("r = d") << 2.0;
+        QTest::newRow("r < d") << 2.5;
+    }
+    void strokeArcAgainstItsRadius() {
+        QFETCH(double, distance);
+        // Radius 2 about the origin, over a quarter, a half and three quarters.
+        for (const double sweep : {0.5 * pi, pi, 1.5 * pi}) {
+            const Contour arc =
+                *ContourBuilder({2, 0}).arcTo(rotated({2, 0}, sweep), std::tan(sweep / 4.0)).open();
+            QVERIFY(std::abs(arc.segments().front().radius() - 2.0) < tol::kSamePoint);
+            const auto s = stroke(arc, distance);
+            QVERIFY(s);
+            checkStrokeSamples(arc, distance, *s, grownBox({arc}, distance + 1.0));
+        }
+    }
+
+    void zeroDistanceOnlyMerges() {
+        const auto same = offset({{rect(0, 0, 10, 10), rect(5, 0, 15, 10)}}, 0.0);
+        QVERIFY(same);
+        QVERIFY(std::abs(area(*same) - 100.0) < kAreaSlack);
+    }
+
+    void refusals() {
+        QVERIFY(!offset({{rect(0, 0, 10, 10)}}, NAN));
+        QVERIFY(!offset({{rect(0, 0, 10, 10)}}, INFINITY));
+        const Contour open = *ContourBuilder({0, 0}).lineTo({10, 0}).lineTo({10, 10}).open();
+        QVERIFY(!offset({{open}}, 1.0));
+        QVERIFY(!stroke(open, NAN));
+        QVERIFY(!stroke(open, 0.0));
+        QVERIFY(!stroke(open, -1.0));
+        QVERIFY(!stroke(open, 0.5 * tol::kSamePoint));
+        QVERIFY(offset({{}}, 1.0));
+        QVERIFY(offset({{}}, 1.0)->empty());
+    }
+
+    void strokeLine() {
+        const auto s = stroke(*ContourBuilder({0, 0}).lineTo({10, 0}).open(), 1.0);
+        QVERIFY(s);
+        QCOMPARE(s->size(), std::size_t{1});
+        QVERIFY(std::abs(area(*s) - (20.0 + pi)) < kAreaSlack);
+    }
+
+    void strokeCorner() {
+        const auto s = stroke(*ContourBuilder({0, 0}).lineTo({10, 0}).lineTo({10, 10}).open(), 1.0);
+        QVERIFY(s);
+        QCOMPARE(s->size(), std::size_t{1});
+        QVERIFY(std::abs(area(*s) - (39.0 + 1.25 * pi)) < kAreaSlack);
+    }
+
+    void strokeClosedCircleIsARing() {
+        const auto s = stroke(circle({0, 0}, 5), 1.0);
+        QVERIFY(s);
+        QCOMPARE(count(*s, 1.0), 1);
+        QCOMPARE(count(*s, -1.0), 1);
+        QVERIFY(std::abs(area(*s) - 20.0 * pi) < kAreaSlack);
+    }
+
+    void strokeMatchesDistances_data() {
+        QTest::addColumn<double>("distance");
+        QTest::newRow("thin") << 0.25;
+        // Wider than both arcs are round, so their bands reach past their centres.
+        QTest::newRow("wide") << 2.5;
+    }
+    void strokeMatchesDistances() {
+        QFETCH(double, distance);
+        const Contour wiggle = *ContourBuilder({0, 0})
+                                    .arcTo({2, 0}, -1.0)
+                                    .lineTo({6, 0})
+                                    .cubicTo({8, 6}, {10, -6}, {12, 0})
+                                    .arcTo({12, 3}, 2.0)
+                                    .open();
+        const auto s = stroke(wiggle, distance);
+        QVERIFY(s);
+        checkStrokeSamples(wiggle, distance, *s, grownBox({wiggle}, distance + 1.0));
+        // Kept to the thin row: the cubic, followed by short lines, is the slow
+        // part, and the wide row covers the same edges in wiggle.
+        if (distance < 1.0) {
+            const auto closed = stroke(mixed(), distance);
+            QVERIFY(closed);
+            checkStrokeSamples(mixed(), distance, *closed, grownBox({mixed()}, distance + 1.0));
+        }
+    }
+};
+
+HOBEL_TEST_MAIN(TestOffset)
+#include "tst_offset.moc"

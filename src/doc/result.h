@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #pragma once
 
+#include <QJsonObject>
 #include <QString>
 
 #include <cassert>
@@ -22,6 +23,9 @@ struct Error {
     QString argument;
     // In a batch, which step was refused, counted from zero.
     std::optional<int> step = std::nullopt;
+    // What else a program needs to act on it, such as the ids that are at fault. The
+    // protocol sends these beside the code.
+    QJsonObject data = {};
 
     friend bool operator==(const Error&, const Error&) = default;
 };
