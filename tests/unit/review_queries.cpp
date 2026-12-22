@@ -6,6 +6,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 
+#include <algorithm>
 #include <cstdio>
 #include <functional>
 #include <utility>
@@ -113,6 +114,75 @@ void pageBytes(const Registry& r) {
     }
 }
 
+void staleMembers(const Registry& r) {
+    auto p = emptyProject();
+    p.sheets = {sheet(
+        "s1", "Front",
+        {layer("l1", "Drop", {square("v1", 0, 0)}),
+         layer("l2", "Keep",
+               {square("v2", 1, 0), square("v3", 2, 0), group("v4", {square("v5", 3, 0)})})})};
+    p.next = {2, 3, 6};
+    const QJsonObject remove{{"name", "layer.remove"},
+                             {"args", QJsonObject{{"id", "l1"}, {"with_objects", true}}}};
+    for (bool mixed : {false, true}) {
+        Session s(r, p);
+        const auto snapshot = mixed ? std::vector<Id>{"v1", "v2"} : std::vector<Id>{"v1"};
+        s.setSelection(snapshot);
+        const auto batch = [&](QString text) {
+            const QJsonObject find{{"name", "query.find"},
+                                   {"args", QJsonObject{{"objects", text}}}};
+            return s.run("project.batch", {{"steps", QJsonArray{remove, find}}}, Author::Cli);
+        };
+        auto deleted = batch("selected v1");
+        check(!deleted && deleted.error().step == 1 && deleted.error().code == "not_found" &&
+                  s.revision() == 0 && findObject(s.project(), "v1").has_value(),
+              "explicit deleted id must roll back deletion");
+        auto gone = batch("selected");
+        check(bool(gone), "deleted snapshot member refused");
+        if (gone) {
+            const auto page = gone.value().value["results"].toArray().at(1).toObject();
+            check(page["ids"].isArray() &&
+                      page["ids"].toArray() == (mixed ? QJsonArray{"v2"} : QJsonArray{}) &&
+                      s.revision() == 1 && s.selection() == snapshot,
+                  "deleted ids filtered without widening membership");
+        }
+        s.setSelection(std::vector<Id>{"v5", "v2"});
+        auto literal = s.run("query.find", {{"objects", "selected v5"}}, Author::Cli);
+        auto survivors = s.run("query.find", {{"objects", "selected"}}, Author::Cli);
+        check(!literal && literal.error().code == "not_top_level" && survivors &&
+                  survivors.value().value["ids"].toArray() == QJsonArray{"v2"},
+              "nested snapshot versus explicit id");
+    }
+}
+
+void childrenPages(const Registry& r) {
+    auto p = emptyProject();
+    std::vector<ObjectPtr> children;
+    for (int i = 1026; i >= 3; --i)
+        children.push_back(square(QStringLiteral("v%1").arg(i), i, 0));
+    children.push_back(group("v2", {square("v1027", 0, 0)}));
+    p.sheets = {sheet("s1", "Front", {layer("l1", "Cut", {group("v1", std::move(children))})})};
+    p.next.object = 1028;
+    Session s(r, p);
+    for (int offset : {0, 1024, 1025}) {
+        auto result = s.run("query.children", {{"object", "v1"}, {"offset", offset}}, Author::Mcp);
+        check(bool(result), "children page refused");
+        if (!result)
+            continue;
+        const auto& page = result.value().value;
+        const auto ids = page["ids"].toArray();
+        check(page["total"] == 1025 && page["offset"] == offset &&
+                  ids.size() == std::min(1024, 1025 - offset),
+              "children page metadata");
+        for (qsizetype i = 0; i < ids.size(); ++i)
+            check(ids[i].toString() == QStringLiteral("v%1").arg(1026 - offset - i),
+                  "child order or nesting");
+    }
+    auto leaf = s.run("query.children", {{"object", "v2"}}, Author::Mcp);
+    check(leaf && leaf.value().value["ids"].toArray() == QJsonArray{"v1027"} && s.revision() == 0,
+          "nested child page");
+}
+
 void hostUpdates(Session& s) {
     s.setSelection(std::vector<Id>{"v1"});
     const QJsonObject selected{{"objects", "selected"}};
@@ -159,6 +229,8 @@ int main() {
         return 2;
     Session s(r, drawing());
     notifyHost = [&] { s.setSelection(std::vector<Id>{"v2"}); };
+    staleMembers(r);
+    childrenPages(r);
     pageBytes(r);
     pages(s);
     hostUpdates(s);
