@@ -83,14 +83,16 @@ Result<QJsonObject> putOnTop(CommandContext& context, const Arguments& arguments
         if (!storable(bounds.min) || !storable(bounds.max))
             return tooBig(shapeArgument);
     }
-    // Far from the origin the doubles are coarser, and a small shape can round to a
-    // single point there even though it has a size at the origin.
-    for (const Contour& contour : path.contours) {
-        const geom::Bounds bounds = contour.bounds();
-        if (std::max(bounds.width(), bounds.height()) < geom::tol::kSamePoint)
-            return degenerate(QStringLiteral("The shape would shrink to a point here."),
-                              shapeArgument);
-    }
+    // Far from the origin, rounding can make a piece end where it starts, for shapes
+    // and text alike. Only that is refused: a contour that is small but intact stays,
+    // as it does under the transforms. A zero area alone is no sign of collapse: a
+    // figure of eight has one.
+    const auto collapsed = [](const Contour& contour) {
+        return std::ranges::any_of(contour.segments(),
+                                   [](const geom::Segment& s) { return s.length() == 0.0; });
+    };
+    if (std::ranges::any_of(path.contours, collapsed))
+        return degenerate(QStringLiteral("These values do not make a shape."), shapeArgument);
     const auto id = context.newId(IdKind::Object);
     if (!id)
         return id.error();
@@ -109,14 +111,8 @@ Result<QJsonObject> place(CommandContext& context, const Arguments& arguments,
     const auto layer = targetLayer(context.project(), arguments);
     if (!layer)
         return layer.error();
-    // The arguments were checked, so a missing outline is a degenerate shape. Far
-    // from the origin, rounding can still make a piece end where it starts. A zero
-    // area alone is no sign of that: a figure of eight has one.
-    const auto collapsed = [](const Contour& contour) {
-        return std::ranges::any_of(contour.segments(),
-                                   [](const geom::Segment& s) { return s.length() == 0.0; });
-    };
-    if (!outline || collapsed(*outline))
+    // The arguments were checked, so a missing outline is a degenerate shape.
+    if (!outline)
         return degenerate(QStringLiteral("These values do not make a shape."), shapeArgument);
     Path path;
     path.contours.push_back(*std::move(outline));

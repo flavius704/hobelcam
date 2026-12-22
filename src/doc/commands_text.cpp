@@ -110,9 +110,9 @@ std::vector<Command> textCommands(TextOutliner outliner) {
         "A text object: it keeps its parameters, and its contours are the outline the "
         "installed font gives now, which stays even where the font is missing. Every next "
         "line is 1.2 em lower. A missing font, style or letter is refused, never replaced "
-        "by another. Refused with degenerate if no letter is visible, or if a contour of "
-        "the outline would be smaller than 1e-6 mm. The limit of 10000 counts characters, "
-        "not UTF-16 units."));
+        "by another. Refused with degenerate if no letter is visible, or if rounding at the "
+        "place would make a piece of the outline end where it starts, as a tiny text far "
+        "from the origin can. The limit of 10000 counts characters, not UTF-16 units."));
     return all;
 }
 

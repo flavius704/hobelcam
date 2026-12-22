@@ -263,25 +263,32 @@ private slots:
     // Within the stored range doubles are finer than kSamePoint, so only an outline
     // that is a point by that tolerance anyway can round to one, and it is refused at
     // the origin too. The fake letters are 0.7 em high.
+    // From B's re-review: only a collapse is refused, as for the other draw
+    // commands. A text of em 2^-26 is intact at the origin, but at 2^29, where
+    // doubles are 2^-23 apart, its pieces end where they start.
     void collapsedOutlineIsRefused() {
         Session session(registry(), sample());
         const Run run{session};
         const double far = std::ldexp(1.0, 29);
+        const auto tiny = [&](double at, double em) {
+            return run("draw.text",
+                       textArgs("l1", str("A"), {{str("em"), em}, {str("at"), xy(at, at)}}));
+        };
+        const auto near = tiny(0.0, std::ldexp(1.0, -26));
+        QVERIFY(near);
+        QCOMPARE(near.value().value.value(str("id")), QJsonValue(str("v3")));
         const ProjectPtr before = session.version();
-        for (const double at : {0.0, far}) {
-            const auto refused =
-                run("draw.text",
-                    textArgs("l1", str("A"),
-                             {{str("em"), std::ldexp(1.0, -26)}, {str("at"), xy(at, at)}}));
-            QCOMPARE(code(refused), str("degenerate"));
-            QCOMPARE(refused.error().argument, str("em"));
-            QCOMPARE(session.version(), before);
-        }
-        const auto small = run(
-            "draw.text", textArgs("l1", str("A"), {{str("em"), 2e-6}, {str("at"), xy(far, far)}}));
-        QCOMPARE(small.value().value.value(str("id")), QJsonValue(str("v3")));
-        const geom::Bounds box = pathOf(session, "v3").contours.front().bounds();
-        QVERIFY(box.height() >= geom::tol::kSamePoint);
+        const auto refused = tiny(far, std::ldexp(1.0, -26));
+        QCOMPARE(code(refused), str("degenerate"));
+        QCOMPARE(refused.error().argument, str("em"));
+        QCOMPARE(session.version(), before);
+        const auto small = tiny(far, 2e-6);
+        QVERIFY(small);
+        QCOMPARE(small.value().value.value(str("id")), QJsonValue(str("v4")));
+        for (const char* id : {"v3", "v4"})
+            for (const geom::Contour& contour : pathOf(session, id).contours)
+                for (const geom::Segment& segment : contour.segments())
+                    QVERIFY(segment.length() > 0.0);
     }
 
     // The limit counts characters, not UTF-16 units: a letter outside the BMP is one.
