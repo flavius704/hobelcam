@@ -14,6 +14,10 @@
 
 namespace hobel::doc::detail {
 
+// The largest coordinate, and the largest live shape dimension, the .hbl format
+// allows, in mm.
+inline constexpr double kLargestCoordinate = 1e9;
+
 // The colour of new layers when none is given.
 inline constexpr Colour kDefaultLayerColour{0, 0, 0};
 
@@ -65,5 +69,6 @@ Result<ObjectPtr> copyWithNewIds(CommandContext& context, const Object& object);
 std::vector<Command> projectCommands();
 std::vector<Command> sheetCommands();
 std::vector<Command> layerCommands();
+std::vector<Command> drawCommands();
 
 } // namespace hobel::doc::detail

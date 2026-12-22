@@ -7,6 +7,7 @@ hobel_module(geom SOURCES
   number.cpp number.h
   polynomial.h
   segment.cpp segment.h
+  shapes.cpp shapes.h
   tolerance.h
   transform.cpp transform.h
   vec2.h)
