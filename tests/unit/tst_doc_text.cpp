@@ -83,6 +83,8 @@ const Registry& registry() {
             added = addArrangeCommands(made);
         if (added)
             added = addTextCommands(made, [](const TextShape& shape) { return fonts()(shape); });
+        if (added)
+            added = addQueryCommands(made);
         if (!added)
             qFatal("The commands do not follow the registry rules: %s",
                    qPrintable(added.error().message));
@@ -183,8 +185,8 @@ private slots:
         QCOMPARE(reply.value().value.value(str("id")).toString(), str("v3"));
         QCOMPARE(onLayer(session, "l1"), list("v1 v3"));
 
-        const TextShape expected{str("AB\nC D"), str("Fake"), str("Bold"), 700,
-                                 true,           10.0,        100.0,       50.0};
+        const TextShape expected{str("AB\nC D"),  str("Fake"), str("Bold"), 700,   true, 10.0,
+                                 TextAlign::Left, 0.0,         1.2,         100.0, 50.0};
         QCOMPARE(fonts().last, expected);
         const Path& path = pathOf(session, "v3");
         QVERIFY(std::get<TextShape>(path.live) == expected);
@@ -209,6 +211,53 @@ private slots:
         QCOMPARE(shape.style, QString());
         QCOMPARE(shape.weight, 400);
         QCOMPARE(shape.italic, false);
+        QCOMPARE(shape.align, TextAlign::Left);
+        QCOMPARE(shape.letterSpacing, 0.0);
+        QCOMPARE(shape.lineSpacing, 1.2);
+    }
+
+    void alignmentAndSpacing_data() {
+        QTest::addColumn<QString>("align");
+        QTest::addColumn<int>("stored");
+        QTest::addColumn<double>("letters");
+        QTest::addColumn<double>("lines");
+        QTest::newRow("left") << str("left") << int(TextAlign::Left) << 0.25 << 1.5;
+        QTest::newRow("center") << str("center") << int(TextAlign::Center) << -1.0 << 0.001;
+        QTest::newRow("right") << str("right") << int(TextAlign::Right) << 10.0 << 10.0;
+    }
+    // The outliner gets them, the object keeps them and query.get shows them.
+    void alignmentAndSpacing() {
+        QFETCH(const QString, align);
+        QFETCH(const int, stored);
+        QFETCH(const double, letters);
+        QFETCH(const double, lines);
+        Session session(registry(), sample());
+        const Run run{session};
+        QVERIFY(run("draw.text", textArgs("l1", str("A\nB"),
+                                          {{str("align"), align},
+                                           {str("letter_spacing"), letters},
+                                           {str("line_spacing"), lines}})));
+        const auto& shape = std::get<TextShape>(pathOf(session, "v3").live);
+        QCOMPARE(int(shape.align), stored);
+        QCOMPARE(shape.letterSpacing, letters);
+        QCOMPARE(shape.lineSpacing, lines);
+        QCOMPARE(fonts().last, shape);
+        QCOMPARE(shape.x, 100.0); // the anchor, whatever the alignment
+        QCOMPARE(alignName(shape.align), align);
+        QCOMPARE(alignNamed(align), shape.align);
+
+        const auto shown = run("query.get", {{str("object"), str("v3")}});
+        QVERIFY2(shown, shown ? "" : qPrintable(shown.error().message));
+        const QJsonObject json =
+            shown.value().value.value(str("object")).toObject().value(str("shape")).toObject();
+        QCOMPARE(json.value(str("align")), QJsonValue(align));
+        QCOMPARE(json.value(str("letter_spacing")), QJsonValue(letters));
+        QCOMPARE(json.value(str("line_spacing")), QJsonValue(lines));
+    }
+
+    void alignNames() {
+        for (const char* other : {"", "Left", "centre", "justify"})
+            QVERIFY(!alignNamed(str(other)));
     }
 
     void refusedCallsChangeNothing() {
@@ -237,6 +286,13 @@ private slots:
             {textArgs("l1", str("A"), {{str("at"), xy(1e9 - 1, 0)}}), "out_of_range@em"},
             {textArgs("l1", str("A"), {{str("em"), 0}}), "out_of_range@em"},
             {textArgs("l1", str("A"), {{str("weight"), 1001}}), "out_of_range@weight"},
+            {textArgs("l1", str("A"), {{str("align"), str("justify")}}), "invalid_choice@align"},
+            {textArgs("l1", str("A"), {{str("letter_spacing"), -1.01}}),
+             "out_of_range@letter_spacing"},
+            {textArgs("l1", str("A"), {{str("letter_spacing"), 10.01}}),
+             "out_of_range@letter_spacing"},
+            {textArgs("l1", str("A"), {{str("line_spacing"), 0}}), "out_of_range@line_spacing"},
+            {textArgs("l1", str("A"), {{str("line_spacing"), 10.01}}), "out_of_range@line_spacing"},
         };
         for (const auto& [args, expected] : refused) {
             const auto reply = run("draw.text", args);

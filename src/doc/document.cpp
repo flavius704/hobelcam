@@ -140,6 +140,25 @@ template <typename P> void sortById(std::vector<P>& items) {
 
 } // namespace
 
+QString alignName(TextAlign align) {
+    switch (align) {
+    case TextAlign::Center:
+        return QStringLiteral("center");
+    case TextAlign::Right:
+        return QStringLiteral("right");
+    case TextAlign::Left:
+        break;
+    }
+    return QStringLiteral("left");
+}
+
+std::optional<TextAlign> alignNamed(QStringView name) {
+    for (const TextAlign align : {TextAlign::Left, TextAlign::Center, TextAlign::Right})
+        if (name == alignName(align))
+            return align;
+    return std::nullopt;
+}
+
 std::optional<std::int64_t> idNumber(const QString& text) {
     if (text.size() < 2 || text.size() > 17)
         return std::nullopt;
