@@ -716,6 +716,91 @@ private slots:
             QCOMPARE(gui->call("cancel", obj({{"activity", gone}})), obj({{"accepted", false}}));
     }
 
+    // Acceptance test 6 of the protocol.
+    void batchWithReferences() {
+        auto gui = open(Role::Gui);
+        QVERIFY(gui);
+        QCOMPARE(gui->call("view.subscribe"), obj({{"revision", 0}}));
+        QVERIFY(gui->sees(0));
+        const auto step = [](const char* name, const QJsonObject& args) {
+            return obj({{"name", name}, {"args", args}});
+        };
+        const QJsonObject layer = step("layer.add", obj({{"sheet", "s1"}, {"name", "Holes"}}));
+        const auto circle = [&](const char* on) {
+            return step("draw.circle",
+                        obj({{"on", on}, {"centre", QJsonArray{20, 20}}, {"radius", 3}}));
+        };
+        const auto group = [&](const char* objects) {
+            return step("arrange.group", obj({{"objects", objects}}));
+        };
+        const QJsonObject array = step("transform.array", obj({{"objects", "$1.id"},
+                                                               {"kind", "grid"},
+                                                               {"columns", 4},
+                                                               {"rows", 1},
+                                                               {"spacing", QJsonArray{10, 10}}}));
+        const auto refused = [&](const QJsonArray& steps, const char* code, int at,
+                                 const char* field) {
+            const QJsonObject answer = gui->command("project.batch", obj({{"steps", steps}}));
+            QCOMPARE(codeOf(answer), str(code));
+            QCOMPARE(answer.value(str("step")).toInteger(-1), qint64(at));
+            QCOMPARE(answer.value(str("field")), QJsonValue(str(field)));
+            QCOMPARE(revisionOf(answer), 0);
+        };
+        const char* invalid = "invalid_reference";
+        refused({layer, circle("$0.id.")}, invalid, 1, "on");   // malformed
+        refused({layer, circle("$1.id")}, invalid, 1, "on");    // not earlier
+        refused({layer, circle("$0.sheet")}, invalid, 1, "on"); // no such field
+        refused({layer, circle("$0.id"), array, circle("$2.ids")}, invalid, 3, "on"); // a list
+        refused({layer, circle("$0.id.0")}, invalid, 1, "on");                        // no list
+        refused({layer, circle("$0.id"), array, group("$2.ids.99")}, "empty_reference", 3,
+                "objects");
+
+        const QJsonArray steps{layer, circle("$0.id"), array, group("$1.id $2.ids")};
+        const QJsonObject preview =
+            gui->command("project.batch", obj({{"steps", steps}}), obj({{"dry_run", true}}));
+        QCOMPARE(codeOf(preview), QString());
+        QCOMPARE(revisionOf(preview), 0);
+        const QJsonObject done = gui->command("project.batch", obj({{"steps", steps}}));
+        QCOMPARE(codeOf(done), QString());
+        QCOMPARE(revisionOf(done), 1);
+        // Nothing before took an id, so the preview showed those that came.
+        QCOMPARE(done.value(str("value")), preview.value(str("value")));
+        QCOMPARE(done.value(str("created")), preview.value(str("created")));
+
+        QVERIFY(gui->sees(1));
+        QCOMPARE(gui->revisions, (std::vector<std::int64_t>{0, 1}));
+        const auto& layers = gui->view.view()->sheets[0].layers;
+        QCOMPARE(layers.back().name, str("Holes"));
+        // One group, and in it the circle with its three copies.
+        QCOMPARE(layers.back().drawables.size(), std::size_t(1));
+        QCOMPARE(layers.back().drawables.front()->contours.size(), std::size_t(4));
+        QCOMPARE(revisionOf(gui->command("project.undo")), 2);
+        QVERIFY(gui->sees(2));
+        QCOMPARE(gui->view.view()->sheets[0].layers.size(), std::size_t(1));
+    }
+
+    void batchTellsItsSteps() {
+        auto mcp = open(Role::Mcp);
+        QVERIFY(mcp);
+        const QJsonObject slow =
+            obj({{"name", "test.deaf"}, {"args", obj({{"ms", 400}})}}); // never asks
+        const auto id = mcp->sendCommand(
+            "project.batch", obj({{"steps", QJsonArray{slow, slow, slow, slow, slow, slow, slow,
+                                                       slow, slow, slow}}}));
+        const auto progress = mcp->next("progress");
+        QVERIFY(progress);
+        QCOMPARE(progress->value(str("id")).toInteger(), id);
+        QVERIFY(progress->value(str("message")).toString().endsWith(str("of 10: test.deaf")));
+        const double fraction = progress->value(str("fraction")).toDouble();
+        QVERIFY(fraction > 0 && fraction < 1);
+        QCOMPARE(mcp->call("cancel", obj({{"id", id}})), obj({{"accepted", true}}));
+        const QJsonObject ended = Peer::content(mcp->reply(id));
+        QCOMPARE(codeOf(ended), str("cancelled"));
+        QCOMPARE(revisionOf(ended), 0);
+        QVERIFY(!ended.contains(str("step")));
+        QCOMPARE(mcp->call("ping"), obj({{"revision", 0}}));
+    }
+
     void cancelOwn() {
         auto mcp = open(Role::Mcp);
         QVERIFY(mcp);

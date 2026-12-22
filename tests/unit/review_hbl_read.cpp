@@ -13,6 +13,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
+#include <map>
 #include <numbers>
 #include <random>
 
@@ -109,6 +111,35 @@ QString meaningOfRef(const QByteArray& text) {
         }
     }
     return str("no attribute");
+}
+
+// What the prefix before the colon means for each value of an attribute called "ref", in any
+// namespace, by the value. Read by Qt, not by the code under test.
+std::multimap<QString, QString> meanings(const QByteArray& text) {
+    std::multimap<QString, QString> found;
+    QXmlStreamReader xml(text);
+    std::vector<std::map<QString, QString>> open(1);
+    while (!xml.atEnd()) {
+        const auto token = xml.readNext();
+        if (token == QXmlStreamReader::StartElement) {
+            open.push_back(open.back());
+            for (const auto& declaration : xml.namespaceDeclarations())
+                open.back()[declaration.prefix().toString()] =
+                    declaration.namespaceUri().toString();
+            for (const auto& attribute : xml.attributes())
+                if (attribute.name() == u"ref") {
+                    const QString value = attribute.value().toString();
+                    const auto uri = open.back().find(value.section(u':', 0, 0));
+                    found.emplace(value, attribute.namespaceUri().toString() + u' ' +
+                                             (uri == open.back().end() ? str("?") : uri->second));
+                }
+        } else if (token == QXmlStreamReader::EndElement) {
+            open.pop_back();
+        }
+    }
+    if (xml.hasError())
+        found.emplace(str("error"), xml.errorString());
+    return found;
 }
 
 const doc::Registry& registry() {
@@ -312,6 +343,171 @@ private slots:
         QCOMPARE(meaningOfRef(bytes(saved.entries, copy ? "sheets/s2/vectors.svg" : kSvg)), before);
     }
 
+    // Declarations anywhere, and any commands that move objects: every value keeps the
+    // meaning it had in the file.
+    void meaningsAfterManyCommands() {
+        std::mt19937 random(2);
+        const auto below = [&](unsigned n) { return random() % n; };
+        const char* const prefixes[] = {"p", "q", "pq"};
+        const char* const uris[] = {"urn:1", "urn:2", "http://www.w3.org/2000/svg",
+                                    "urn:hobelcam:1"};
+#ifdef __SANITIZE_ADDRESS__
+        const int rounds = 30; // 300 take minutes
+#else
+        const int rounds = 300;
+#endif
+        int edits = 0;
+        for (int round = 0; round < rounds; ++round) {
+            int id = 1;
+            int value = 1;
+            // Prefixes are always declared on the root, and often again further inside.
+            const auto declare = [&](bool all) {
+                QByteArray text;
+                for (const char* prefix : prefixes)
+                    if (all || below(3) == 0)
+                        text += QByteArray(" xmlns:") + prefix + "=\"" + uris[below(4)] + '"';
+                return text;
+            };
+            const auto refs = [&] {
+                QByteArray text;
+                if (below(3))
+                    text += QByteArray(" ref=\"") + prefixes[below(3)] + ":n" +
+                            QByteArray::number(value++) + '"';
+                if (below(3) == 0)
+                    text += QByteArray(" ") + prefixes[below(3)] + ":ref=\"" + prefixes[below(3)] +
+                            ":n" + QByteArray::number(value++) + '"';
+                return text;
+            };
+            std::function<QByteArray(int)> objects = [&](int depth) {
+                QByteArray text;
+                for (unsigned i = 0; i <= below(3); ++i) {
+                    const QByteArray start =
+                        " id=\"v" + QByteArray::number(id++) + '"' + declare(false) + refs();
+                    if (depth < 3 && below(2))
+                        text += "<g" + start + '>' + objects(depth + 1) + "</g>";
+                    else
+                        text += "<path" + start + " d=\"M 0 0 L 1 1\"/>";
+                }
+                return text;
+            };
+            const auto someLayer = [&](const char* name) {
+                const QByteArray more = declare(false) + refs();
+                return layer(name, objects(0), more);
+            };
+            const QByteArray l1 = someLayer("l1");
+            const QByteArray l2 = someLayer("l2");
+            const QByteArray l3 = someLayer("l3");
+            const Entries entries = project(svg(l1 + l2, declare(true)), svg(l3, declare(true)),
+                                            "{\"s\":3,\"l\":4,\"v\":100000}");
+            const auto all = [](const Entries& from) {
+                auto found = meanings(bytes(from, kSvg));
+                found.merge(meanings(bytes(from, "sheets/s2/vectors.svg")));
+                return found;
+            };
+            const auto before = all(entries);
+            HblRead read = open(entries);
+            QCOMPARE(codeOf(read), str("accepted"));
+            QVERIFY(!read.readOnly);
+            doc::Session session(registry(), read.project);
+            for (int step = 0; step < 6; ++step) {
+                std::vector<doc::ObjectPtr> top;
+                for (const auto& sheet : session.project().sheets)
+                    for (const auto& some : sheet->layers)
+                        top.insert(top.end(), some->objects.begin(), some->objects.end());
+                const doc::ObjectPtr one = top[below(unsigned(top.size()))];
+                QJsonObject arguments{{str("objects"), one->id}};
+                QString name = str("arrange.group");
+                switch (below(4)) {
+                case 0:
+                    name = str("arrange.copy");
+                    arguments.insert(str("to"), str("l" + QByteArray::number(1 + below(3))));
+                    break;
+                case 1:
+                    if (std::holds_alternative<doc::Group>(one->content))
+                        name = str("arrange.ungroup");
+                    break;
+                case 2:
+                    name = str("transform.move");
+                    arguments.insert(str("by"), QJsonArray{1, 0});
+                    break;
+                default:
+                    break;
+                }
+                const auto done = session.run(name, arguments, doc::Author::Gui);
+                QVERIFY2(done, done ? "" : qPrintable(done.error().message));
+                ++edits;
+            }
+            const HblEntries saved = hblEntries(session.project(), kWriter, {}, read.sizes);
+            QVERIFY(!saved.error);
+            // Written, and read and written once more without the original bytes.
+            const HblRead again = open(saved.entries);
+            QCOMPARE(codeOf(again), str("accepted"));
+            const HblEntries fresh = hblEntries(again.project, kWriter);
+            QVERIFY(!fresh.error);
+            for (const Entries* written : {&saved.entries, &fresh.entries})
+                for (const auto& [text, meaning] : all(*written)) {
+                    const auto was = before.find(text);
+                    QVERIFY2(was != before.end(), qPrintable(text));
+                    QCOMPARE(text + u' ' + meaning, text + u' ' + was->second);
+                }
+        }
+        QCOMPARE(edits, 6 * rounds);
+    }
+
+    // A long URI on the root is written again for every object that needs it, in more bytes
+    // than an entry may have. The file opens and is saved as it is, and only an edit is
+    // refused.
+    void longUriForManyObjects_data() {
+        QTest::addColumn<QByteArray>("attribute");
+        QTest::newRow("in values") << QByteArray(" a=\"p:\"");
+        QTest::newRow("in names") << QByteArray(" p:a=\"\"");
+    }
+    void longUriForManyObjects() {
+#ifdef __SANITIZE_ADDRESS__
+        QSKIP("Counting 130 MiB several times takes minutes under the sanitizer");
+#endif
+        QFETCH(QByteArray, attribute);
+        QByteArray paths;
+        for (int i = 1; i <= 65; ++i)
+            paths += "<path id=\"v" + QByteArray::number(i) + "\" d=\"M 0 0 L 1 1\"" + attribute +
+                     "/>\n";
+        const Entries entries = project(svg(layer("l1", paths) + layer("l2", {}),
+                                            " xmlns:p=\"" + QByteArray(2 << 20, 'u') + '"'));
+        HblRead read = open(entries);
+        QCOMPARE(codeOf(read), str("accepted"));
+        QVERIFY(!read.readOnly);
+        const HblEntries same = hblEntries(read.project, kWriter, {}, read.sizes);
+        QVERIFY(!same.error);
+        QVERIFY(bytes(same.entries, kSvg) == bytes(entries, kSvg));
+
+        doc::Session session(registry(), read.project);
+        QVERIFY(session.run(str("transform.move"),
+                            {{str("objects"), str("v1")}, {str("by"), QJsonArray{1, 0}}},
+                            doc::Author::Gui));
+        const auto refused = read.sizes.check(session.project(), kWriter);
+        QVERIFY(refused);
+        QCOMPARE(refused->code, str("limit"));
+    }
+
+    // The declaration that a value needs is one attribute more when it is written.
+    void declarationOverTheAttributeLimit() {
+        for (const int unknown : {125, 126}) { // besides id and d
+            QByteArray more;
+            for (int i = 0; i < unknown; ++i)
+                more += " a" + QByteArray::number(i) + "=\"p:x\"";
+            const Entries entries = project(svg(
+                layer("l1", "<path id=\"v1\" d=\"M 0 0 L 1 1\"" + more + "/>\n") + layer("l2", {}),
+                " xmlns:p=\"urn:1\""));
+            const HblRead read = open(entries);
+            QCOMPARE(codeOf(read), str("accepted"));
+            QCOMPARE(read.readOnly.has_value(), unknown == 126);
+            if (read.readOnly) {
+                QCOMPARE(read.readOnly->code, str("limit"));
+                QCOMPARE(read.readOnly->object, str("v1"));
+            }
+        }
+    }
+
     // ---- Arcs
 
     // The points on an arc whose centre and radius are known before it is written.
@@ -472,6 +668,63 @@ private slots:
         if (got == u"unsupported" && code != u"accepted")
             got = str("invalid_project");
         QCOMPARE(got, code);
+    }
+
+    // Wherever it is in the outline, and also when there are bulges.
+    void longNumbers() {
+        const QByteArray longest = "0." + QByteArray(61, '0') + "1";
+        const QByteArray over = "0." + QByteArray(62, '0') + "1";
+        for (const char* d : {"M % 0 L 1 1", "M 0 0 L 1 %", "M 0 0 C 1 % 1 1 2 0",
+                              "M 0 0 A 1 1 % 0 1 2 0", "M 0 0 A 1 1 0 0 1 2 %"})
+            for (const char* more : {"", " h:bulges=\"1\"", " h:bulges=\"x\""}) {
+                const auto with = [&](const QByteArray& number) {
+                    return open(withPath("d=\"" + QByteArray(d).replace("%", number) + '"' + more));
+                };
+                const HblRead read = with(over);
+                QVERIFY2(codeOf(read) == u"limit", d);
+                QCOMPARE(read.error->object, str("v1"));
+                QCOMPARE(*read.error->measured, 65);
+                QCOMPARE(*read.error->allowed, 64);
+                // A rotated arc is another problem.
+                if (!QByteArray(d).contains("A 1 1 %"))
+                    QCOMPARE(codeOf(with(longest)), str("accepted"));
+            }
+    }
+
+    // "finite and invertible"
+    void matrices_data() {
+        QTest::addColumn<QByteArray>("matrix");
+        QTest::addColumn<QString>("code");
+        QTest::newRow("squeezed") << QByteArray("1,0,0,1e-13,0,0") << str("accepted");
+        QTest::newRow("squeezed slanting")
+            << QByteArray("1,1,1,1.0000000000001,5,5") << str("accepted");
+        QTest::newRow("mirrored and tiny")
+            << QByteArray("-1e-100,0,0,1e-100,0,0") << str("accepted");
+        QTest::newRow("nothing left of y") << QByteArray("1,0,0,0,0,0") << str("invalid_project");
+        QTest::newRow("a line") << QByteArray("1,2,2,4,0,0") << str("invalid_project");
+        QTest::newRow("all zero") << QByteArray("0,0,0,0,0,0") << str("invalid_project");
+    }
+    void matrices() {
+        QFETCH(QByteArray, matrix);
+        QFETCH(QString, code);
+        HblRead read = open(withPath(
+            "d=\"M 0 0 L 1 0\" h:kind=\"ellipse\" h:params=\"" +
+            escaped("{\"cx\":0,\"cy\":0,\"rx\":1,\"ry\":1,\"matrix\":[" + matrix + "]}") + '"'));
+        QCOMPARE(codeOf(read), code);
+        if (read.error)
+            return;
+        QVERIFY(!read.readOnly);
+        // It can be moved, saved and opened again.
+        doc::Session session(registry(), read.project);
+        const auto moved = session.run(
+            str("transform.move"), {{str("objects"), str("v1")}, {str("by"), QJsonArray{0.1, 0.3}}},
+            doc::Author::Gui);
+        QVERIFY2(moved, moved ? "" : qPrintable(moved.error().message));
+        const HblEntries saved = hblEntries(session.project(), kWriter, {}, read.sizes);
+        QVERIFY(!saved.error);
+        const HblRead again = open(saved.entries);
+        QCOMPARE(codeOf(again), str("accepted"));
+        QVERIFY(path(again.project, "v1") == path(session.project(), "v1"));
     }
 
     void versions_data() {
