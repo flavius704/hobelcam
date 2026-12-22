@@ -4,6 +4,7 @@
 // Shared by the files that declare commands. Not for use outside src/doc.
 
 #include "doc/command.h"
+#include "doc/commands.h"
 #include "doc/document.h"
 #include "doc/session.h"
 
@@ -90,6 +91,17 @@ template <typename T, typename Edit> std::shared_ptr<const T> edited(const T& it
 // The same object with new ids for it and everything in it, taken from the context.
 Result<ObjectPtr> copyWithNewIds(CommandContext& context, const Object& object);
 
+// For the draw commands, which all take the target as "on" and return "id".
+Command drawCommand(const char* name, const char* summary, std::vector<Field> arguments,
+                    CommandHandler run, const char* details);
+// The layer "on" names, or the active layer of the sheet it names. Refused if it is
+// locked.
+Result<const Layer*> targetLayer(const Project& project, const Arguments& arguments);
+// Puts a new object with this path on top of that layer. Refused with out_of_range,
+// naming shapeArgument, if it reaches beyond kLargestCoordinate.
+Result<QJsonObject> putOnTop(CommandContext& context, const Arguments& arguments, Path path,
+                             const char* shapeArgument);
+
 std::vector<Command> projectCommands();
 std::vector<Command> sheetCommands();
 std::vector<Command> layerCommands();
@@ -97,5 +109,6 @@ std::vector<Command> drawCommands();
 std::vector<Command> queryCommands();
 std::vector<Command> transformCommands();
 std::vector<Command> arrangeCommands();
+std::vector<Command> textCommands(TextOutliner outliner);
 
 } // namespace hobel::doc::detail
