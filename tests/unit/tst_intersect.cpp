@@ -5,6 +5,7 @@
 #include "support/test_main.h"
 
 #include <algorithm>
+#include <chrono>
 #include <numbers>
 #include <random>
 
@@ -113,7 +114,10 @@ private slots:
     void sharedStretches();
     void tangents_data();
     void tangents();
+    void thinSlivers_data();
+    void thinSlivers();
     void nearlyFlatArcs();
+    void arcsCloseForLong();
     void cubicTouches();
     void shallowCrossingsAreExact();
     void farFromOrigin();
@@ -267,6 +271,40 @@ void TestIntersect::tangents() {
     }
 }
 
+void TestIntersect::thinSlivers_data() {
+    QTest::addColumn<double>("radius");
+    QTest::addColumn<double>("depth");
+    QTest::addColumn<int>("count");
+    for (double radius : {0.5, 10.0, 1000.0}) {
+        for (auto [depth, count] : {std::pair{1e-12, 1}, {1e-9, 1}, {1e-7, 1}, {2e-7, 2}})
+            QTest::addRow("r %g depth %g", radius, depth) << radius << depth << count;
+    }
+}
+
+void TestIntersect::thinSlivers() {
+    QFETCH(double, radius);
+    QFETCH(double, depth);
+    QFETCH(int, count);
+    // A line this little below the top of a circle crosses it twice, but the sliver
+    // between is so thin that rounding could as well remove it: one touch, which does
+    // not change the side either. Two crossings once it is clearly there.
+    const Segment arc = halfCircle({0, 0}, radius, -0.3);
+    const Segment line =
+        Segment::line({-1.7 * radius, radius - depth}, {1.1 * radius, radius - depth});
+    for (const bool swap : {false, true}) {
+        const auto found = swap ? meetings(arc, line) : meetings(line, arc);
+        QCOMPARE(int(found.size()), count);
+        for (const Meeting& m : found) {
+            QVERIFY(gap(arc, m.point) <= tol::kSamePoint);
+            QVERIFY(gap(line, m.point) <= tol::kSamePoint);
+        }
+        // The touch is where the line is deepest inside, not anywhere along the
+        // sliver, which is 0.03 mm long at a radius of 1000.
+        if (count == 1)
+            QVERIFY(std::abs(found[0].point.x) <= tol::kSamePoint);
+    }
+}
+
 void TestIntersect::nearlyFlatArcs() {
     // Rises 0.001 mm over 2500 mm. The centre is 7.8e8 mm away.
     const Segment flat = Segment::arc({0, 0}, {2500, 0}, -2 * 1e-3 / 2500);
@@ -279,6 +317,36 @@ void TestIntersect::nearlyFlatArcs() {
     // Where the parabola has half its height: c/2 (1 -+ sqrt(1/2)).
     QVERIFY(std::abs(two[0].point.x - 1250 * (1 - std::sqrt(0.5))) < 1e-2);
     QVERIFY(std::abs(two[1].point.x - 1250 * (1 + std::sqrt(0.5))) < 1e-2);
+}
+
+void TestIntersect::arcsCloseForLong() {
+    // Circles of radius 2 that cross at a shallow angle near (3.95, 0.43), and are
+    // at most 1.03 micrometres apart from there to the end. Dividing took 350 ms.
+    const Segment a = Segment::arc({4.000000207136253, 1.0202217807585297e-06},
+                                   {1.054947697198827e-06, 1.0202217807585297e-06}, 1);
+    const Segment b = Segment::arc({4.0000002587419194, 8.3481452444573817e-07},
+                                   {2.0518594325835693e-06, 8.3481452444573817e-07}, 1);
+    const auto found = meetings(a, b);
+    QCOMPARE(found.size(), std::size_t(2));
+    QCOMPARE(found[0].ta, 0.0);
+    QCOMPARE(found[0].tb, 0.0);
+    QVERIFY(std::abs(found[1].ta - 0.068414) < 1e-6);
+    QVERIFY(std::abs(found[1].tb - 0.068414) < 1e-6);
+
+    // Pairs like it, moved by less than the tolerance. A generous bound, so that a
+    // slow machine or the sanitizers do not fail it, but far below the old times.
+    Random random;
+    const auto start = std::chrono::steady_clock::now();
+    for (int i = 0; i < 50; ++i) {
+        const Vec2 move = random.point(0.5e-6);
+        const Segment c = Segment::arc(b.start() + move, b.end() + random.point(0.5e-6), 1);
+        for (const Meeting& m : meetings(a, c)) {
+            QVERIFY(gap(a, m.point) <= tol::kSamePoint);
+            QVERIFY(gap(c, m.point) <= tol::kSamePoint);
+        }
+    }
+    const std::chrono::duration<double> spent = std::chrono::steady_clock::now() - start;
+    QVERIFY2(spent.count() < 0.5, qPrintable(QString::number(spent.count())));
 }
 
 void TestIntersect::cubicTouches() {
