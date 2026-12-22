@@ -130,6 +130,7 @@ Result<QJsonObject> putOnTop(CommandContext& context, const Arguments& arguments
                              const char* shapeArgument);
 
 std::vector<Command> projectCommands();
+std::vector<Command> fileCommands();
 std::vector<Command> sheetCommands();
 std::vector<Command> layerCommands();
 std::vector<Command> drawCommands();

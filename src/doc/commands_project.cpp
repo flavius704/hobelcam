@@ -174,6 +174,10 @@ Result<bool> addStructureCommands(Registry& registry) {
     return true;
 }
 
+Result<bool> addFileCommands(Registry& registry) {
+    return addAll(registry, fileCommands());
+}
+
 Result<bool> addDrawCommands(Registry& registry) { return addAll(registry, drawCommands()); }
 
 Result<bool> addQueryCommands(Registry& registry) { return addAll(registry, queryCommands()); }

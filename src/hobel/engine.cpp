@@ -3,6 +3,7 @@
 
 #include "proto/frame.h"
 
+#include <QDir>
 #include <QJsonArray>
 
 #include <algorithm>
@@ -40,7 +41,35 @@ RpcError internalError(const QString& message) {
     return rpcError(QStringLiteral("internal_error"), message);
 }
 
-// The registry knows the controls only for commands that modify.
+// Where project.save-as shall write. The file may exist or not.
+doc::Result<proto::ProjectPath> destination(const QString& path) {
+    using proto::ProjectPath;
+    // The folder a host runs in means nothing to anybody.
+    if (!QDir::isAbsolutePath(path))
+        return doc::Error{QStringLiteral("invalid_path"),
+                          QStringLiteral("The path must be absolute."),
+                          {},
+                          QStringLiteral("path")};
+    auto found = ProjectPath::of(path, ProjectPath::For::Existing);
+    if (!found && found.error().code == u"not_found")
+        found = ProjectPath::of(path, ProjectPath::For::New);
+    return found;
+}
+
+// Takes a move back that has not been finished, whatever the reason.
+class Move {
+public:
+    explicit Move(proto::Registration& registration) : m_registration(registration) {}
+    ~Move() { m_registration.cancelMove(); }
+    Move(const Move&) = delete;
+    Move& operator=(const Move&) = delete;
+
+private:
+    proto::Registration& m_registration;
+};
+
+} // namespace
+
 std::optional<RpcError> checkRead(const QJsonObject& controls, std::int64_t revision) {
     for (auto it = controls.begin(); it != controls.end(); ++it) {
         const QJsonValue value = it.value();
@@ -68,8 +97,6 @@ std::optional<RpcError> checkRead(const QJsonObject& controls, std::int64_t revi
     }
     return std::nullopt;
 }
-
-} // namespace
 
 RpcError cancelledError(proto::Role by) {
     return rpcError(QStringLiteral("cancelled"), QStringLiteral("The command was cancelled."), {},
@@ -150,9 +177,10 @@ std::optional<doc::Error> Engine::Watch::admit(const doc::Reply& reply, const do
     return std::nullopt;
 }
 
-Engine::Engine(const doc::Registry& commands, Loader load, std::function<void(Done)> deliver)
-    : m_commands(commands), m_load(std::move(load)), m_deliver(std::move(deliver)),
-      m_inThread(std::make_unique<QObject>()) {
+Engine::Engine(const doc::Registry& commands, proto::Registration& registration, proto::Mode mode,
+               Loader load, std::function<void(Done)> deliver)
+    : m_commands(commands), m_registration(registration), m_mode(mode), m_load(std::move(load)),
+      m_deliver(std::move(deliver)), m_inThread(std::make_unique<QObject>()) {
     m_thread.setObjectName(QStringLiteral("commands"));
     m_thread.setStackSize(kStack);
     m_inThread->moveToThread(&m_thread);
@@ -208,7 +236,10 @@ void Engine::execute(std::shared_ptr<Job> job) {
         done.reply = std::move(watch.payload);
         done.changes = std::move(watch.changes);
         done.revision = watch.revision;
-        done.savedRevision = m_loaded.savedRevision;
+        if (job->call().kind != Job::Kind::Command) {
+            done.path = m_registration.path();
+            done.savedRevision = m_loaded.savedRevision;
+        }
     }
     if (error)
         done.reply = proto::errorPayload(job->call().request, *error, revision);
@@ -228,10 +259,12 @@ std::optional<RpcError> Engine::attempt(const Job& job, Watch& watch) {
     const auto command = m_commands.lookUp(call.name);
     if (!command)
         return rpcError(command.error());
-    if (call.loads)
+    if (call.kind == Job::Kind::Load)
         return loadProject(job, *command.value(), watch);
     if (!m_loaded.session)
         return internalError(QStringLiteral("There is no project yet."));
+    if (call.kind != Job::Kind::Command)
+        return saveProject(job, *command.value(), watch);
 
     QJsonObject given = call.args;
     if (command.value()->effect == doc::Command::Effect::Modifies) {
@@ -261,7 +294,7 @@ std::optional<RpcError> Engine::loadProject(const Job& job, const doc::Command& 
     const auto arguments = m_commands.check(command, job.call().args);
     if (!arguments)
         return rpcError(arguments.error());
-    auto loaded = m_load(arguments.value(), watch);
+    auto loaded = m_load({m_mode, m_registration.path()}, arguments.value(), watch);
     if (!loaded)
         return rpcError(loaded.error());
     Loaded project = std::move(loaded).value();
@@ -270,6 +303,80 @@ std::optional<RpcError> Engine::loadProject(const Job& job, const doc::Command& 
         return rpcError(*error);
     m_loaded = std::move(project);
     clearSelection();
+    return std::nullopt;
+}
+
+std::optional<RpcError> Engine::saveProject(const Job& job, const doc::Command& command,
+                                            Watch& watch) {
+    using proto::ProjectPath;
+    const Job::Call& call = job.call();
+    if (auto error = checkRead(call.controls, m_loaded.session->revision()))
+        return error;
+    const auto checked = m_commands.check(command, call.args);
+    if (!checked)
+        return rpcError(checked.error());
+    const doc::Arguments& arguments = checked.value();
+    const bool mayOverwrite = arguments.has("overwrite") && arguments.boolean("overwrite");
+
+    const ProjectPath current = m_registration.path();
+    ProjectPath target = current;
+    std::optional<proto::PathLock> lock;
+    if (call.name == u"project.save-as") {
+        const auto given = destination(arguments.text("path"));
+        if (!given)
+            return rpcError(given.error());
+        target = given.value();
+        if (!(target == current)) {
+            auto taken = proto::PathLock::take(m_registration.registry(), target);
+            if (!taken)
+                return rpcError(taken.error());
+            lock.emplace(std::move(taken).value());
+            // Before it was locked, it could have become another name for some other file.
+            const auto again = destination(arguments.text("path"));
+            if (!again)
+                return rpcError(again.error());
+            if (!(again.value() == target))
+                return rpcError(QStringLiteral("busy"),
+                                QStringLiteral("The file was moved while it was being locked."),
+                                QStringLiteral("Try again."));
+        }
+    } else {
+        if (arguments.has("path"))
+            if (const QString believed = arguments.text("path");
+                believed != current.shared() && believed != current.toPass())
+                return rpcError(QStringLiteral("path_changed"),
+                                QStringLiteral("The project has another path now."),
+                                QStringLiteral("Make sure that it is meant to be written there."),
+                                {{QStringLiteral("path"), current.shared()}});
+        if (current.isUntitled())
+            return rpcError(QStringLiteral("no_path"),
+                            QStringLiteral("The project has no file yet."),
+                            QStringLiteral("Use project.save-as."));
+    }
+    if (!m_loaded.save)
+        return internalError(QStringLiteral("This project cannot be saved."));
+
+    // project.close promises no value.
+    const QJsonObject value = call.kind == Job::Kind::Close
+                                  ? QJsonObject()
+                                  : QJsonObject{{QStringLiteral("path"), target.toPass()}};
+    const std::int64_t revision = m_loaded.session->revision();
+    const bool isMoving = lock.has_value();
+    const Move move(m_registration);
+    if (const auto error =
+            m_loaded.save({target.file(), isMoving, mayOverwrite}, m_loaded.session->project(),
+                          watch, [&]() -> std::optional<doc::Error> {
+                              // Before the file is there: nobody may open it as a project of its
+                              // own.
+                              if (isMoving)
+                                  if (auto refused = m_registration.startMove(*std::move(lock)))
+                                      return refused;
+                              return watch.admit({value, revision, false, {}}, nullptr);
+                          }))
+        return rpcError(*error);
+    if (isMoving)
+        m_registration.finishMove();
+    m_loaded.savedRevision = revision;
     return std::nullopt;
 }
 

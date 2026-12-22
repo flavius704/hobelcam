@@ -54,7 +54,13 @@ signals:
     void ended(int exitCode);
 
 private:
-    enum class State { Empty, Loading, Ready, Closing };
+    enum class State {
+        Empty,
+        Loading,
+        Ready,
+        Ending, // project.close was accepted, but may still be refused
+        Closing
+    };
 
     // The complete lists of the last command, for result.ids.
     struct Kept {
@@ -68,6 +74,13 @@ private:
         std::int64_t lastRequest = 0;
         std::shared_ptr<Job> job; // queued or running
         std::optional<Kept> kept;
+    };
+    // The project.close of State::Ending.
+    struct CloseCall {
+        Job::Call call;
+        bool saves = false;
+        bool discards = false;
+        State before = State::Ready; // where a refusal leads back to
     };
     using Outcome = std::variant<QJsonObject, proto::RpcError>;
     using Message = std::variant<proto::Request, proto::BadRequest>;
@@ -88,6 +101,10 @@ private:
     void command(Client& client, const proto::Request& request, std::int64_t receipt);
     std::variant<Job::Call, proto::RpcError> readCommand(const Client& client,
                                                          const QJsonObject& params) const;
+    void closeProject(Client& client, const proto::Request& request, std::int64_t receipt);
+    // Why it is refused, or nothing.
+    std::optional<proto::RpcError> refuseClose(const Client& client,
+                                               const doc::Arguments& arguments) const;
     Outcome cancel(const Client& client, const QJsonObject& params);
     Outcome resultIds(const Client& client, const QJsonObject& params) const;
 
@@ -105,10 +122,18 @@ private:
     QJsonObject clientList(doc::ClientId without) const;
     void tellClients();
     QJsonObject file() const;
+    void tellFile();
+    bool hasUnsaved() const;
+    QJsonObject whatCloseLoses(doc::ClientId without) const;
+    void cancelAll();
+    void continueEnding();
     void close(const QString& reason, int exitCode);
     void continueClosing();
 
+    // The engine's from its first command on. The host keeps what it needs of it.
     std::optional<proto::Registration> m_registration;
+    proto::ProjectPath m_path;
+    const QString m_instance;
     const doc::Registry& m_commands;
     HostSetup m_setup;
 
@@ -120,6 +145,7 @@ private:
     std::int64_t m_generation = 0;
     QString m_reason; // for closing
     int m_exitCode = 0;
+    std::optional<CloseCall> m_closeCall;
     bool m_hasSaidGoodbye = false;
 
     QLocalServer m_server;

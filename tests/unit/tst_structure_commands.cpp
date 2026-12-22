@@ -150,6 +150,60 @@ private slots:
         QCOMPARE(code(addStructureCommands(twice)), str("bad_declaration"));
     }
 
+    // Only the host can run them, but everybody can look them up.
+    void fileCommands() {
+        Registry files;
+        QVERIFY(addFileCommands(files));
+        QStringList names;
+        Session session(files, sample());
+        for (const Command* c : files.all()) {
+            names << c->name;
+            QCOMPARE(declarationProblems(*c).join(u'\n'), QString());
+            QVERIFY(!c->allowedInBatch);
+            QCOMPARE(c->effect, Command::Effect::Reads);
+            const bool isFirst = c->name == u"project.open" || c->name == u"project.new";
+            QCOMPARE(c->scope, isFirst ? Command::Scope::Program : Command::Scope::Project);
+            const QJsonObject args = c->name == u"project.save-as"
+                                         ? QJsonObject{{str("path"), str("/tmp/a.hbl")}}
+                                         : QJsonObject();
+            QCOMPARE(code(session.run(c->name, args, Author::Gui)), str("not_allowed"));
+        }
+        QCOMPARE(names.join(u' '),
+                 str("project.close project.new project.open project.save project.save-as"));
+        QCOMPARE(session.revision(), 0);
+    }
+
+    void newProjects() {
+        Registry files;
+        QVERIFY(addFileCommands(files));
+        const Command& command = *files.find(str("project.new"));
+        const auto size = [&](const QJsonObject& given) {
+            const auto checked = files.check(command, given);
+            return checked ? std::optional(newProjectSize(checked.value())) : std::nullopt;
+        };
+        QVERIFY(size({}) == Size(2500.0, 1250.0));
+        QVERIFY(size({{str("size"), QJsonArray{0.5, 1e6}}}) == Size(0.5, 1e6));
+        for (const QJsonArray& bad :
+             {QJsonArray{0, 10}, QJsonArray{10, -1}, QJsonArray{10, 1.1e6}, QJsonArray{10}})
+            QVERIFY(!size({{str("size"), bad}}));
+
+        // Its counters must be past the ids in use.
+        Registry all = registry();
+        QVERIFY(addDrawCommands(all));
+        Session session(all, newProject(str("Doors"), {600.0, 400.0}));
+        QCOMPARE(session.project().name, str("Doors"));
+        QCOMPARE(outline(session.project()), str("s1:l1*"));
+        QVERIFY(session.run(str("sheet.add"), {}, Author::Gui));
+        QCOMPARE(outline(session.project()), str("s1:l1* s2:l2*"));
+        QCOMPARE(session.project().sheets[1]->size, (Size{600.0, 400.0}));
+        const auto drawn = session.run(
+            str("draw.circle"),
+            {{str("on"), str("l1")}, {str("centre"), QJsonArray{50, 50}}, {str("radius"), 10}},
+            Author::Gui);
+        QVERIFY(drawn);
+        QCOMPARE(drawn.value().changes.created, std::vector<Id>{str("v1")});
+    }
+
     void info() {
         Session session(registry(), sample());
         const auto reply = Run{session}("project.info");
