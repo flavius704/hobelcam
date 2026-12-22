@@ -183,6 +183,39 @@ void childrenPages(const Registry& r) {
           "nested child page");
 }
 
+void selectorCollisions(const Registry& r) {
+    auto p = emptyProject();
+    p.sheets = {sheet("s1", "Front", {layer("l1", "Cut", {square("v1", 0, 0)})}),
+                sheet("s2", "s1", {layer("l2", "l1", {square("v2", 1, 0)})}),
+                sheet("s3", "l2", {layer("l3", "s2", {square("v3", 2, 0)})})};
+    p.next = {4, 4, 4};
+    Session s(r, p);
+    s.setSelection(std::vector<Id>{"v2", "v1"});
+    const auto find = [&](QString selector, int offset, int total, QJsonArray expected) {
+        const auto result = s.run(
+            "query.find", {{"objects", selector}, {"limit", 1}, {"offset", offset}}, Author::Mcp);
+        check(result && result.value().value["total"].toInt(-1) == total &&
+                  result.value().value["offset"].toInt(-1) == offset &&
+                  result.value().value["ids"].isArray() &&
+                  result.value().value["ids"].toArray() == expected,
+              qPrintable(selector));
+    };
+    find("selected layer=l1", 0, 1, {"v1"});
+    find(R"(selected layer="l1")", 0, 1, {"v2"});
+    find(R"(sheet="s1" layer=l1)", 0, 0, {});
+    find(R"(sheet="s1" layer="l1")", 0, 1, {"v2"});
+    find("sheet=l2 layer=s2", 0, 1, {"v3"});
+    find("selected layer=s2", 0, 0, {});
+    const auto both = R"(selected layer="l1" layer=l1 layer=l1)";
+    find(both, 0, 2, {"v1"});
+    find(both, 1, 2, {"v2"});
+    find(both, 2, 2, {});
+    const auto absent = s.run("query.find", {{"objects", R"(layer=l1 layer="l2")"}}, Author::Cli);
+    check(!absent && absent.error().code == "not_found" && absent.error().argument == "objects" &&
+              s.revision() == 0 && !s.lastCommit(),
+          "missing name fell back to an id");
+}
+
 // The host can close the window and destroy its vector, or attach
 // a window while the command still has no GUI.
 void hostAttachment(const Registry& r, std::function<void()>& notifyHost) {
@@ -257,6 +290,7 @@ int main() {
         return 2;
     Session s(r, drawing());
     notifyHost = [&] { s.setSelection(std::vector<Id>{"v2"}); };
+    selectorCollisions(r);
     staleMembers(r);
     childrenPages(r);
     pageBytes(r);
