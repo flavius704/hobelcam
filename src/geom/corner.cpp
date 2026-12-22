@@ -318,6 +318,75 @@ double turnBetween(const Segment& in, const Segment& out) {
     return turn;
 }
 
+// Where the contour passes through a point, as unit vectors that lead away from it: back
+// the way it came, and on.
+struct Passage {
+    Vec2 back;
+    Vec2 on;
+};
+
+// Whether two passages through one point change sides there. No if they share a direction,
+// since then the directions do not say it.
+bool changesSides(const Passage& a, const Passage& b) {
+    for (const Vec2 mine : {a.back, a.on})
+        for (const Vec2 theirs : {b.back, b.on})
+            if (distance(mine, theirs) <= tol::kCurve)
+                return false;
+    // Counter-clockwise from a.back, 0 up to a full turn.
+    const auto angle = [&a](Vec2 direction) {
+        const double by = std::atan2(cross(a.back, direction), dot(a.back, direction));
+        return by < 0.0 ? by + 2.0 * std::numbers::pi : by;
+    };
+    const double on = angle(a.on);
+    return (angle(b.back) < on) != (angle(b.on) < on);
+}
+
+// Whether a contour that ends where it starts crosses itself. Touching itself is not enough.
+// Not found where it runs along itself, or almost, before it changes sides.
+bool crossesItself(const std::vector<Segment>& segments) {
+    const std::size_t n = segments.size();
+    std::vector<Bounds> bounds;
+    std::vector<double> startsAt; // the length of the contour up to each segment
+    bounds.reserve(n);
+    startsAt.reserve(n);
+    double total = 0.0;
+    for (const Segment& segment : segments) {
+        bounds.push_back(segment.bounds());
+        startsAt.push_back(total);
+        total += segment.length();
+    }
+    const auto along = [&](std::size_t i, double t) {
+        if (t <= 0.0)
+            return startsAt[i];
+        return startsAt[i] + (t < 1.0 ? part(segments[i], 0.0, t) : segments[i]).length();
+    };
+    const auto passage = [&](std::size_t i, double t) {
+        const Segment& s = segments[i];
+        if (samePlace(s.pointAt(t), s.start()))
+            return Passage{segments[(i + n - 1) % n].endDirection() * -1.0, s.startDirection()};
+        if (samePlace(s.pointAt(t), s.end()))
+            return Passage{s.endDirection() * -1.0, segments[(i + 1) % n].startDirection()};
+        const auto [back, on] = s.split(t);
+        return Passage{back.endDirection() * -1.0, on.startDirection()};
+    };
+    for (std::size_t i = 0; i < n; ++i)
+        for (std::size_t j = i + 1; j < n; ++j) {
+            if (apart(bounds[i], bounds[j]))
+                continue;
+            for (const Meeting& meeting : meetings(segments[i], segments[j])) {
+                // A loop this short has no area that counts. Where one edge goes over into the
+                // next, also across a tiny one, or where the contour turns back in a sharp
+                // tip, the two meet near there without crossing.
+                const double between = along(j, meeting.tb) - along(i, meeting.ta);
+                if (std::min(between, total - between) <= 2.0 * tol::kCurve)
+                    continue;
+                if (changesSides(passage(i, meeting.ta), passage(j, meeting.tb)))
+                    return true;
+            }
+        }
+    return false;
+}
+
 struct Accepted {
     std::size_t vertex = 0;
     std::vector<Segment> cut;
@@ -377,6 +446,7 @@ private:
     bool m_returns = false;
     double m_area = 0.0;
     double m_orientation = 1.0;
+    std::optional<bool> m_crossesItself; // worked out when it is first asked for
 };
 
 void Corners::look(std::size_t vertex, bool chosen) {
@@ -669,12 +739,16 @@ CornerResult Corners::replace(std::size_t vertex, double turn) {
     // If an edge is used up, the rest of the contour can run beside the cut without
     // crossing it, or within the corner that is cut off. Then nothing is left, or a shape
     // turned inside out. One edge is enough: where the other meets a steep third side,
-    // thousandths of a millimetre of it remain. With neither used up the area says
-    // nothing, since that of a contour that crosses itself can be zero.
+    // thousandths of a millimetre of it remain. The area of a contour that crosses itself
+    // says nothing: its loops can have opposite signs.
     const double area = m_area - lostArea(in, tIn, out, tOut, piece);
     if (m_returns && (inRoom == Room::UsedUp || outRoom == Room::UsedUp) &&
-        area <= tol::kCurve * distance(piece.start(), piece.end()))
-        return CornerResult::CutsContour;
+        area <= tol::kCurve * distance(piece.start(), piece.end())) {
+        if (!m_crossesItself)
+            m_crossesItself = crossesItself(m_segments);
+        if (!*m_crossesItself)
+            return CornerResult::CutsContour;
+    }
     m_area = area;
     m_trimEnd[inIndex] = tIn;
     m_trimStart[vertex] = tOut;

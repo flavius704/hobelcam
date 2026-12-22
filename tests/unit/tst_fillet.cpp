@@ -485,6 +485,88 @@ private slots:
         QCOMPARE(fillet(eight, 1.0, {}).corners, all);
     }
 
+    // Two cuts use up each upright edge. The loops cross further from the corners than the
+    // cuts reach.
+    void figureEightWithUsedUpEdges() {
+        for (int pose = 0; pose < 40; ++pose) {
+            const auto at = [pose](double x, double y) {
+                return rotated(Vec2{x, y}, 0.157 * pose) + Vec2{13.0 * pose, 7.0 * pose};
+            };
+            const Contour eight = *ContourBuilder(at(0, 0))
+                                       .lineTo(at(10, 10))
+                                       .lineTo(at(10, 0))
+                                       .lineTo(at(0, 10))
+                                       .close();
+            // With a vertex where the loops cross, on one or both of the ways through.
+            const Contour once = *ContourBuilder(at(0, 0))
+                                      .lineTo(at(5, 5))
+                                      .lineTo(at(10, 10))
+                                      .lineTo(at(10, 0))
+                                      .lineTo(at(0, 10))
+                                      .close();
+            const Contour twice = *ContourBuilder(at(0, 0))
+                                       .lineTo(at(5, 5))
+                                       .lineTo(at(10, 10))
+                                       .lineTo(at(10, 0))
+                                       .lineTo(at(5, 5))
+                                       .lineTo(at(0, 10))
+                                       .close();
+            // The same, with the two vertices not quite in one place.
+            const Contour nearly = *ContourBuilder(at(0, 0))
+                                        .lineTo(at(5, 5))
+                                        .lineTo(at(10, 10))
+                                        .lineTo(at(10, 0))
+                                        .lineTo(at(5 + 5e-7, 5))
+                                        .lineTo(at(0, 10))
+                                        .close();
+            for (const Contour& contour : {eight, once, twice, nearly, eight.reversed(),
+                                           once.reversed(), twice.reversed(), nearly.reversed()}) {
+                for (const auto& outcome :
+                     {chamfer(contour, 5.0, {}), fillet(contour, 5.0 * std::tan(pi / 8.0), {})}) {
+                    QCOMPARE(outcome.corners.size(), std::size_t(4));
+                    for (const auto& corner : outcome.corners)
+                        QCOMPARE(corner.result, R::Treated);
+                }
+            }
+        }
+    }
+
+    // A contour that only touches itself has an area that counts.
+    void pinchedInsideTheCorner() {
+        for (int pose = 0; pose < 40; ++pose) {
+            const auto at = [pose](double x, double y) {
+                return rotated(Vec2{x, y}, 0.157 * pose) + Vec2{13.0 * pose, 7.0 * pose};
+            };
+            const Contour vertex = *ContourBuilder(at(0, 0))
+                                        .lineTo(at(10, 0))
+                                        .lineTo(at(6, 1))
+                                        .lineTo(at(5, 0))
+                                        .lineTo(at(4, 1))
+                                        .lineTo(at(0, 10))
+                                        .close();
+            const Contour arc = *ContourBuilder(at(0, 0))
+                                     .lineTo(at(10, 0))
+                                     .lineTo(at(6, 1))
+                                     .arcTo(at(4, 1), -1.0)
+                                     .lineTo(at(0, 10))
+                                     .close();
+            // The edges on both sides of a tiny one meet, but it is one way through.
+            const Vec2 step = rotated(Vec2{0.6e-6, -1.4e-6}, -0.3);
+            const Contour tiny = *ContourBuilder(at(0, 0))
+                                      .lineTo(at(10, 0))
+                                      .lineTo(at(3, 3))
+                                      .lineTo(at(3 + step.x, 3 + step.y))
+                                      .lineTo(at(0, 10))
+                                      .close();
+            QCOMPARE(tiny.segments().size(), std::size_t(5));
+            for (const Contour& contour : {vertex, arc, tiny}) {
+                const auto outcome = chamfer(contour, 10.0, {0});
+                QCOMPARE(outcome.corners, reports({{0, R::CutsContour}}));
+                QCOMPARE(outcome.contour, contour);
+            }
+        }
+    }
+
     // Arcs a little too long for their joins, as rounded bulges make them. The circle
     // that touches the edges' own lines and circles there lies beside the edges.
     void roundedBulges() {
