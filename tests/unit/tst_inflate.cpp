@@ -601,7 +601,6 @@ void TestInflate::wrongLastBitIsInvalid() {
     lengthSymbol(bits, 2);
     lengthSymbol(bits, 1);
     bits.code("0").code("11").code("1");
-    QEXPECT_FAIL("", "Reported in the review of 06fd26d: gives Truncated", Continue);
     QCOMPARE(inflate(bits.bytes(), kPlenty).status, InflateStatus::Invalid);
 }
 
@@ -617,7 +616,6 @@ void TestInflate::capacity() {
     const Inflated result = inflate(bits.bytes(), kPlenty);
     QCOMPARE(result.status, InflateStatus::Done);
     QCOMPARE(result.bytes.size(), size);
-    QEXPECT_FAIL("", "Reported in the review of 06fd26d: four times the size", Continue);
     QVERIFY(result.bytes.capacity() < 2 * size + size / 4);
 }
 
