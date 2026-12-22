@@ -529,8 +529,6 @@ private slots:
         const std::size_t requested = s_requested;
         QVERIFY(step == (sound ? Step::Applied : Step::Malformed));
         qInfo("%lld bytes of records, %zu bytes requested", qint64(records.data.size()), requested);
-        if (!sound)
-            QEXPECT_FAIL("", "M1-35 review, finding 1: layers times records", Continue);
         QVERIFY(requested < std::size_t(kCount) * 2000);
     }
 };
