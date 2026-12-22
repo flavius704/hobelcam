@@ -205,6 +205,39 @@ void roundedJoins(double angle) {
     std::printf("FAIL rounded joins, fillet 6: %zu of 8 edges too short\n", tooShort);
 }
 
+// A figure eight, 10 high. Its upright edges are used up exactly by the two cuts on
+// them. The edges cross further from the corners than the cuts reach, so every corner is
+// an ordinary one. The two loops have opposite signs and lose the same area.
+void crossingLoops(double angle) {
+    for (const double width : {10.0, 30.0}) {
+        const Contour eight = placed(
+            *ContourBuilder({0, 0}).lineTo({width, 10}).lineTo({width, 0}).lineTo({0, 10}).close(),
+            angle);
+        expect("figure eight, upright edges used up", chamfer(eight, 5, {}), 4, 0.0);
+    }
+}
+
+// An edge that runs straight back over the one before it. The cut has no length, but
+// the vertex is as sharp as can be: refused, not passed over, and nothing is moved.
+void straightBack(double angle) {
+    const Contour spike = placed(*ContourBuilder({0, 0})
+                                      .lineTo({20, 0})
+                                      .lineTo({10, 0})
+                                      .lineTo({10, 10})
+                                      .lineTo({0, 10})
+                                      .close(),
+                                 angle);
+    const Contour arcs =
+        placed(*ContourBuilder({-10, 0}).arcTo({10, 0}, 0.5).arcTo({-10, 0}, -0.5).close(), angle);
+    for (const Contour& contour : {spike, arcs}) {
+        const CornerOutcome outcome = chamfer(contour, 5, {1});
+        if (outcome.contour == contour && count(outcome, CornerResult::CutsContour) == 1)
+            continue;
+        ++failures;
+        std::printf("FAIL edge straight back, chamfer 5: changed or not refused\n");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -216,6 +249,8 @@ int main() {
         largestCircle(angle);
         curvedSlot(angle);
         roundedJoins(angle);
+        crossingLoops(angle);
+        straightBack(angle);
     }
     tangentTip();
     chamferAsLongAsTheShape();
