@@ -410,6 +410,18 @@ Result<QJsonObject> array(CommandContext& context, const Arguments& arguments) {
                        QStringLiteral("Make the array of a group of the objects, or fewer."),
                        "objects");
 
+    Totals adding;
+    for (const ObjectPlace& place : places.value()) {
+        const Totals more = totals(*place.object);
+        adding.objects += more.objects;
+        adding.segments += more.segments;
+    }
+    const auto times = std::int64_t(transforms.value().size());
+    if (const auto room = roomFor(context.project(),
+                                  {adding.objects * times, adding.segments * times}, "objects");
+        !room)
+        return room.error();
+
     // Upright copies of a circular array move as the turn would move their centre.
     const bool upright = arguments.text("kind") == u"circle" && !arguments.boolean("turn");
     std::vector<std::vector<ObjectPtr>> copies;
@@ -546,7 +558,8 @@ std::vector<Command> transformCommands() {
         "a grid row by row from the original, a circle in the direction of step. Copies get "
         "new ids at every depth, returned as ids. Refused with missing_argument without "
         "spacing for a grid larger than one, or without centre for a circle, and with "
-        "out_of_range for more than 10000 copies in all.",
+        "out_of_range for more than 10000 copies in all, or if the project would then hold "
+        "more than 1,000,000 objects or 4,000,000 segments, groups' contents included.",
         {Field::of(ValueType::Id, "ids", "The copies, object by object, in order.").many()}));
     all.push_back(transform(
         "transform.align", "Line up an edge or the centre of each object.",

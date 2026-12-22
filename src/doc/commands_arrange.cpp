@@ -53,6 +53,15 @@ Result<QJsonObject> copy(CommandContext& context, const Arguments& arguments) {
             return editable.error();
     }
 
+    Totals adding;
+    for (const ObjectPlace& place : places.value()) {
+        const Totals more = totals(*place.object);
+        adding.objects += more.objects;
+        adding.segments += more.segments;
+    }
+    if (const auto room = roomFor(context.project(), adding, "objects"); !room)
+        return room.error();
+
     // Ids in document order, the order the copies are reported in.
     std::vector<std::vector<ObjectPtr>> copies;
     QJsonArray ids;
@@ -111,6 +120,17 @@ Result<QJsonObject> group(CommandContext& context, const Arguments& arguments) {
                            "objects");
         made.children.push_back(place.object);
     }
+    int depth = 1;
+    for (const ObjectPtr& child : made.children)
+        depth = std::max(depth, groupDepth(*child) + 1);
+    if (depth > kDeepestGroup)
+        return refusal("out_of_range",
+                       QStringLiteral("The group would be nested %1 deep, more than %2.")
+                           .arg(depth)
+                           .arg(kDeepestGroup),
+                       QStringLiteral("Ungroup some of the groups in it first."), "objects");
+    if (const auto room = roomFor(context.project(), {1, 0}, "objects"); !room)
+        return room.error();
     const auto id = context.newId(IdKind::Object);
     if (!id)
         return id.error();
@@ -218,7 +238,8 @@ std::vector<Command> arrangeCommands() {
         "Copies get new ids at every depth. Without to, a copy goes directly above its "
         "original, which must not be on a locked layer; with to, the copies go on top of "
         "that layer in document order, and it must not be locked. Refused with "
-        "out_of_range if a moved copy would end beyond 1e9 mm."));
+        "out_of_range if a moved copy would end beyond 1e9 mm, or if the project would "
+        "hold more than 1,000,000 objects or 4,000,000 segments."));
     all.push_back(withDetails(
         declare("arrange.delete", "Delete objects.", kModifies, {objectsField()},
                 {Field::integer("removed", "How many top-level objects went.")}, remove),
@@ -228,7 +249,8 @@ std::vector<Command> arrangeCommands() {
                 {Field::of(ValueType::Id, "id", "The new group.")}, group),
         "The objects keep their order inside the group, and the group goes where the topmost "
         "of them was. Refused with other_layer if they are on different layers, with "
-        "not_found if the selector names none, and with locked if their layer is locked."));
+        "not_found if the selector names none, with locked if their layer is locked, and "
+        "with out_of_range if groups would be nested more than 32 deep."));
     all.push_back(withDetails(
         declare("arrange.ungroup", "Put the objects of groups back on their layer.", kModifies,
                 {objectsField()},

@@ -10,6 +10,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 
+#include <cstdint>
 #include <memory>
 
 namespace hobel::doc::detail {
@@ -20,6 +21,13 @@ inline constexpr double kLargestDimension = 1e6;
 // The largest coordinate, and the largest live shape dimension, the .hbl format
 // allows, in mm.
 inline constexpr double kLargestCoordinate = 1e9;
+
+// Limits the .hbl format proposes (docs/hbl-format.md, not yet settled with the
+// owner). A project past them could be saved but not opened again, so commands that
+// add objects stay inside them. A group directly on a layer is at depth 1.
+inline constexpr int kDeepestGroup = 32;
+inline constexpr std::int64_t kMostObjects = 1000000;
+inline constexpr std::int64_t kMostSegments = 4000000;
 
 // The colour of new layers when none is given.
 inline constexpr Colour kDefaultLayerColour{0, 0, 0};
@@ -86,6 +94,20 @@ template <typename T, typename Edit> std::shared_ptr<const T> edited(const T& it
     edit(*copy);
     return copy;
 }
+
+// What an object adds to a project, counting it and everything in it.
+struct Totals {
+    std::int64_t objects = 0;
+    std::int64_t segments = 0;
+};
+Totals totals(const Object& object);
+
+// Refused with out_of_range, naming `argument`, if `made` more would take the project
+// past kMostObjects or kMostSegments.
+Result<bool> roomFor(const Project& project, Totals made, const char* argument);
+
+// 0 for a path, and for a group one more than its deepest child.
+int groupDepth(const Object& object);
 
 // The same object with new ids for it and everything in it, taken from the context.
 Result<ObjectPtr> copyWithNewIds(CommandContext& context, const Object& object);
