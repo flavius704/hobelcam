@@ -46,6 +46,11 @@ void Connection::setPaused(bool paused) {
 }
 
 void Connection::read() {
+    if (m_state == State::Finishing) {
+        // Without room for more, its end would go unnoticed.
+        m_socket->readAll();
+        return;
+    }
     // received() can lead back here, through setPaused().
     if (m_isReading)
         return;
@@ -100,8 +105,9 @@ void Connection::finish() {
     m_waiting.clear();
     m_view.reset();
     QTimer::singleShot(m_limits.goodbye, this, &Connection::drop);
-    // Closes when all is written, at once if it is already.
-    m_socket->disconnectFromServer();
+    // Hanging up here would lose the last messages for a peer that writes, such as a ping, before
+    // it reads them.
+    read();
 }
 
 void Connection::send(const QByteArray& payload) {
