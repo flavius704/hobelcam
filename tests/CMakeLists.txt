@@ -30,6 +30,7 @@ hobel_test(tst_document SOURCES unit/tst_document.cpp unit/doc_samples.h DEPENDS
 hobel_test(tst_session SOURCES unit/tst_session.cpp unit/doc_samples.h DEPENDS hobel_doc)
 hobel_test(tst_selection_commands SOURCES unit/tst_selection_commands.cpp unit/doc_samples.h DEPENDS hobel_doc)
 hobel_test(tst_preconditions SOURCES unit/tst_preconditions.cpp unit/doc_samples.h DEPENDS hobel_doc)
+hobel_test(tst_references SOURCES unit/tst_references.cpp unit/doc_samples.h DEPENDS hobel_doc)
 hobel_test(tst_structure_commands SOURCES unit/tst_structure_commands.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
 hobel_test(tst_draw_commands SOURCES unit/tst_draw_commands.cpp unit/doc_samples.h
@@ -65,6 +66,8 @@ hobel_test(review_hbl_write SOURCES unit/review_hbl_write.cpp unit/doc_samples.h
 hobel_test(review_text_align SOURCES unit/review_text_align.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
 hobel_test(review_proto SOURCES unit/review_proto.cpp DEPENDS hobel_proto)
+hobel_test(review_references SOURCES unit/review_references.cpp unit/doc_samples.h
+    DEPENDS hobel_doc)
 
 # Written by the reviewer of a task, without QtTest.
 add_executable(review_geom unit/review_geom.cpp)

@@ -6,10 +6,13 @@
 #include "doc/item_changes.h"
 #include "doc/result.h"
 
+#include <QJsonArray>
 #include <QJsonObject>
+#include <QSet>
 #include <QString>
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <vector>
 
@@ -78,11 +81,18 @@ public:
     // are top-level objects, each once.
     Result<std::int64_t> select(std::vector<Id> ids);
 
-    // Runs a step of project.batch on the same copy. The arguments are checked again,
-    // without controlFields(), which belong to the batch. A refusal carries
-    // the step number; a step that may not be in a batch is refused with
+    // Runs the steps of project.batch on the same copy, each {"name", "args"}, and gives
+    // the result of each. References to earlier steps are replaced by the ids they stand
+    // for (docs/protocol.md, "References between batch steps"). The arguments are
+    // checked again, without controlFields(), which belong to the batch. A refusal
+    // carries the step number; a step that may not be in a batch is refused with
     // "not_in_batch".
-    Result<QJsonObject> runStep(int step, const QString& name, const QJsonObject& args);
+    Result<QJsonArray> runSteps(const QJsonArray& calls);
+
+    // For a command whose result shows only a page of a list of ids: the complete list,
+    // which is what a reference from a later step means. `ids` is called only if there
+    // is one.
+    void completeList(const char* field, const std::function<QJsonArray()>& ids);
 
     // For project.undo and project.redo only: the result of this command becomes the
     // version before or after along the history, with the current NextIds. Refused
@@ -92,6 +102,7 @@ public:
     Result<bool> redo();
 
 private:
+    Result<const Command*> stepCommand(const QJsonObject& call) const;
     Result<bool> move(int direction);
     friend class Session;
     CommandContext(const Registry& registry, const History& history, Author author, bool dryRun,
@@ -108,6 +119,8 @@ private:
     std::optional<std::vector<Id>> m_selected; // by select()
     int m_move = 0; // -1 undo, +1 redo
     int m_depth = 0;
+    QSet<QString> m_referred; // fields of the running step that later steps refer to
+    QJsonObject m_complete;   // by completeList()
 };
 
 // What a successful call gives back. The protocol sends value apart from the other
