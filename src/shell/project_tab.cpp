@@ -56,10 +56,10 @@ const proto::RpcError* refusal(const ProjectClient::Outcome& outcome) {
 ProjectTab::ProjectTab(Hosts hosts, proto::ProjectPath path, proto::Mode mode, QJsonObject args,
                        QWidget* parent)
     : QWidget(parent), m_hosts(std::move(hosts)), m_path(std::move(path)), m_mode(mode),
-      m_args(std::move(args)), m_pages(new QStackedLayout(this)), m_page(new QWidget),
-      m_message(plainLabel()), m_details(plainLabel()), m_progress(new QProgressBar),
-      m_again(new QPushButton), m_leave(new QPushButton), m_work(new QWidget),
-      m_stop(new QPushButton), m_noteText(plainLabel()), m_canvas(new Canvas),
+      m_args(std::move(args)), m_tried(mode), m_pages(new QStackedLayout(this)),
+      m_page(new QWidget), m_message(plainLabel()), m_details(plainLabel()),
+      m_progress(new QProgressBar), m_again(new QPushButton), m_leave(new QPushButton),
+      m_work(new QWidget), m_stop(new QPushButton), m_noteText(plainLabel()), m_canvas(new Canvas),
       m_sheets(new QTabBar) {
     m_message->setAlignment(Qt::AlignCenter);
     m_message->setObjectName(text("message"));
@@ -106,23 +106,24 @@ ProjectTab::ProjectTab(Hosts hosts, proto::ProjectPath path, proto::Mode mode, Q
     connect(seen, &QPushButton::clicked, m_notes, &QWidget::hide);
     connect(wait, &QPushButton::clicked, this, [this] { m_client->waitLonger(); });
     connect(m_stop, &QPushButton::clicked, this, [this] { m_client->stop(); });
-    connect(m_again, &QPushButton::clicked, this, [this] { start(m_mode, m_args); });
+    connect(m_again, &QPushButton::clicked, this, [this] { start(m_next); });
     connect(m_leave, &QPushButton::clicked, this, &ProjectTab::close);
     connect(m_sheets, &QTabBar::currentChanged, this, [this](int index) {
         if (index >= 0)
             m_canvas->show(m_client->view(), m_sheets->tabData(index).toString());
     });
-    start(m_mode, m_args);
+    start(m_mode);
 }
 
 ProjectTab::~ProjectTab() = default;
 
-void ProjectTab::start(proto::Mode mode, QJsonObject args) {
+void ProjectTab::start(proto::Mode mode) {
     if (m_client && m_client->state() != ProjectClient::State::Ended)
         return;
     m_isLeaving = false;
     m_hasNotes = false;
     m_conflict.reset();
+    m_tried = mode;
     m_client.reset();
     m_client = std::make_unique<ProjectClient>(m_hosts.registry, m_path, mode, m_hosts.program,
                                                m_hosts.times);
@@ -144,7 +145,7 @@ void ProjectTab::start(proto::Mode mode, QJsonObject args) {
     connect(client, &ProjectClient::silentChanged, this, [this] {
         m_stop->setText(m_client->canStop() ? tr("Stop This Project") : tr("Disconnect"));
         m_stop->setToolTip(m_client->canStop()
-                               ? tr("Changes since the last save are lost.")
+                               ? tr("It can be reopened with every change that was finished.")
                                : tr("Another program started this project. It may go on "
                                     "running without this window."));
         m_silent->setVisible(m_client->isSilent());
@@ -155,7 +156,7 @@ void ProjectTab::start(proto::Mode mode, QJsonObject args) {
                 m_progress->setValue(static_cast<int>(1000.0 * fraction));
                 m_details->setText(message);
             });
-    client->start(std::move(args));
+    client->start(mode == proto::Mode::Recover ? QJsonObject() : m_args);
     showState();
 }
 
@@ -175,7 +176,8 @@ void ProjectTab::showState() {
     switch (m_client->state()) {
     case State::Finding:
     case State::Loading:
-        m_message->setText(tr("Opening %1").arg(nameOfFile()));
+        m_message->setText(m_tried == proto::Mode::Recover ? tr("Recovering %1").arg(nameOfFile())
+                                                           : tr("Opening %1").arg(nameOfFile()));
         m_details->clear();
         m_progress->setRange(0, 0);
         m_progress->show();
@@ -184,9 +186,7 @@ void ProjectTab::showState() {
         m_leave->show();
         m_pages->setCurrentWidget(m_page);
         break;
-    case State::Ready:
-        showNotes();
-        break;
+    case State::Ready: // the first view shows it
     case State::Closing:
         break;
     case State::Ended:
@@ -199,9 +199,17 @@ void ProjectTab::showState() {
 
 void ProjectTab::showEnd() {
     using End = ProjectClient::End;
+    using proto::Mode;
     const End end = m_client->end();
     if (end == End::Closed) {
         emit closed();
+        return;
+    }
+    const doc::Error& error = m_client->error();
+    const bool wasRecovering = m_tried == Mode::Recover;
+    if (end == End::Failed && wasRecovering && error.code == u"not_found" && !m_isLeaving) {
+        // It stopped before anything was changed.
+        start(m_mode);
         return;
     }
     m_silent->hide();
@@ -209,24 +217,33 @@ void ProjectTab::showEnd() {
     m_progress->hide();
     m_leave->setText(tr("Close"));
     m_leave->show();
-    // Without a file there is nothing to open again.
-    m_again->setVisible(end == End::Failed || !m_client->isUntitled());
-    if (end == End::Failed) {
-        const doc::Error& error = m_client->error();
-        m_message->setText(tr("%1 could not be opened.").arg(nameOfFile()));
-        m_details->setText(error.hint.isEmpty() ? error.message
-                                                : error.message + u'\n' + error.hint);
-        m_again->setText(tr("Try Again"));
-    } else {
+    bool canGoOn = true;
+    if (end != End::Failed) {
         m_message->setText(end == End::Stopped ? tr("This project was stopped.")
                                                : tr("This project stopped working."));
-        m_details->setText(
-            m_client->isUntitled()   ? tr("It had not been saved to a file, so it cannot be opened "
-                                          "again.")
-            : m_client->hasUnsaved() ? tr("The changes since the last save are lost.")
-                                     : tr("Everything had been saved."));
+        m_details->setText(tr("Reopen it to go on after the last change that was finished."));
         m_again->setText(tr("Reopen"));
+        m_next = Mode::Recover;
+    } else if (error.code == u"recovery_required") {
+        m_message->setText(
+            tr("%1 has changes from before a crash that are not in its file.").arg(nameOfFile()));
+        m_details->setText(tr("Recover them to look at them. If you do not want them, close the "
+                              "project then without saving."));
+        m_again->setText(tr("Recover"));
+        m_next = Mode::Recover;
+    } else {
+        m_message->setText(wasRecovering
+                               ? tr("The changes to %1 could not be recovered.").arg(nameOfFile())
+                               : tr("%1 could not be opened.").arg(nameOfFile()));
+        m_details->setText(error.hint.isEmpty() ? error.message
+                                                : error.message + u'\n' + error.hint);
+        // The host has put them aside, so that they are no longer in the way.
+        const bool isAside = wasRecovering && error.code == u"damaged";
+        m_again->setText(isAside ? tr("Open the Saved File") : tr("Try Again"));
+        m_next = isAside ? m_mode : m_tried;
+        canGoOn = !isAside || m_mode == Mode::Open;
     }
+    m_again->setVisible(canGoOn);
     m_pages->setCurrentWidget(m_page);
     if (m_isLeaving)
         refuseClose();
@@ -237,6 +254,11 @@ void ProjectTab::showNotes() {
     if (std::exchange(m_hasNotes, true))
         return;
     QStringList lines;
+    if (m_client->isRecovered() && m_client->hasUnsaved())
+        lines << tr("The changes that were not saved are back. Save the project to keep them.");
+    if (!m_client->interrupted().isEmpty())
+        lines << tr("%1 was running when the project stopped. It changed nothing.")
+                     .arg(m_client->interrupted());
     if (!m_client->readOnly().isEmpty())
         lines << m_client->readOnly();
     const QJsonArray& notes = m_client->notes();
@@ -250,6 +272,7 @@ void ProjectTab::showNotes() {
 }
 
 void ProjectTab::showView() {
+    showNotes();
     showSheets();
     if (m_pages->currentWidget() != m_work) {
         m_pages->setCurrentWidget(m_work);

@@ -61,7 +61,7 @@ private:
     // Called with whether it was saved.
     using Saved = std::function<void(bool)>;
 
-    void start(proto::Mode mode, QJsonObject args);
+    void start(proto::Mode mode);
     void showState();
     void showView();
     void showSheets();
@@ -83,9 +83,12 @@ private:
     QString nameOfFile() const;
 
     Hosts m_hosts;
-    proto::ProjectPath m_path; // it was opened with
+    // How to open it when there is nothing to recover.
+    proto::ProjectPath m_path;
     proto::Mode m_mode;
     QJsonObject m_args;
+    proto::Mode m_tried;          // by the client there is
+    proto::Mode m_next = m_tried; // what the button on the page does
     std::unique_ptr<ProjectClient> m_client;
     bool m_isLeaving = false; // close() has begun
     bool m_hasNotes = false;  // they have been shown

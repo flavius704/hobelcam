@@ -64,7 +64,8 @@ public:
                   QString program, ClientTimes times = {}, QObject* parent = nullptr);
     ~ProjectClient() override;
 
-    // `args` are those of project.open or project.new. Not used if the project is open already.
+    // `args` are those of project.open, project.new or project.recover. Not used if the project
+    // is open already.
     void start(QJsonObject args = {});
 
     State state() const;
@@ -82,6 +83,9 @@ public:
     // What project.open had to say, see its declaration. Empty if another program opened it.
     const QJsonArray& notes() const { return m_notes; }
     const QString& readOnly() const { return m_readOnly; }
+    // It was opened by project.recover, and the command that ran when it stopped, if any.
+    bool isRecovered() const { return m_isRecovered; }
+    const QString& interrupted() const { return m_interrupted; }
 
     std::vector<Other> others() const;
 
@@ -177,6 +181,8 @@ private:
     std::optional<std::int64_t> m_savedRevision;
     QJsonArray m_notes;
     QString m_readOnly;
+    bool m_isRecovered = false;
+    QString m_interrupted;
 
     std::map<std::int64_t, QString> m_clients;
     struct Activity {
