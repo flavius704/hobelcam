@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "doc/commands_common.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace hobel::doc::detail {
@@ -38,10 +39,14 @@ Result<QJsonObject> drawText(CommandContext& context, const Arguments& arguments
     const QString text = arguments.text("text");
     if (!storableText(text, false))
         return badText("text");
-    if (text.size() > kMostCharacters)
+    // Characters are Unicode code points, so a letter outside the BMP counts once.
+    // The text is valid UTF-16 here, so every low surrogate ends a pair.
+    const auto characters =
+        std::count_if(text.begin(), text.end(), [](QChar c) { return !c.isLowSurrogate(); });
+    if (characters > kMostCharacters)
         return refusal("out_of_range",
                        QStringLiteral("The text has %1 characters, more than %2.")
-                           .arg(text.size())
+                           .arg(characters)
                            .arg(kMostCharacters),
                        QStringLiteral("Draw it in parts."), "text");
     const auto family = nameArgument(arguments, "family");
@@ -105,7 +110,9 @@ std::vector<Command> textCommands(TextOutliner outliner) {
         "A text object: it keeps its parameters, and its contours are the outline the "
         "installed font gives now, which stays even where the font is missing. Every next "
         "line is 1.2 em lower. A missing font, style or letter is refused, never replaced "
-        "by another; text without a visible letter is refused with degenerate."));
+        "by another. Refused with degenerate if no letter is visible, or if a contour of "
+        "the outline would be smaller than 1e-6 mm. The limit of 10000 counts characters, "
+        "not UTF-16 units."));
     return all;
 }
 

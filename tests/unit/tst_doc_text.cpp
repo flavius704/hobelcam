@@ -3,10 +3,13 @@
 #include "doc/session.h"
 #include "doc_samples.h"
 #include "geom/shapes.h"
+#include "geom/tolerance.h"
 #include "support/test_main.h"
 
 #include <QJsonArray>
 #include <QTest>
+
+#include <cmath>
 
 using namespace hobel;
 using namespace hobel::doc;
@@ -254,6 +257,45 @@ private slots:
         // No refusal used up an id.
         QCOMPARE(run("draw.text", textArgs("l1", str("A"))).value().value.value(str("id")),
                  QJsonValue(str("v3")));
+    }
+
+    // From B's review: a valid outline that rounds to a single point at (2^29, 2^29).
+    // Within the stored range doubles are finer than kSamePoint, so only an outline
+    // that is a point by that tolerance anyway can round to one, and it is refused at
+    // the origin too. The fake letters are 0.7 em high.
+    void collapsedOutlineIsRefused() {
+        Session session(registry(), sample());
+        const Run run{session};
+        const double far = std::ldexp(1.0, 29);
+        const ProjectPtr before = session.version();
+        for (const double at : {0.0, far}) {
+            const auto refused =
+                run("draw.text",
+                    textArgs("l1", str("A"),
+                             {{str("em"), std::ldexp(1.0, -26)}, {str("at"), xy(at, at)}}));
+            QCOMPARE(code(refused), str("degenerate"));
+            QCOMPARE(refused.error().argument, str("em"));
+            QCOMPARE(session.version(), before);
+        }
+        const auto small = run(
+            "draw.text", textArgs("l1", str("A"), {{str("em"), 2e-6}, {str("at"), xy(far, far)}}));
+        QCOMPARE(small.value().value.value(str("id")), QJsonValue(str("v3")));
+        const geom::Bounds box = pathOf(session, "v3").contours.front().bounds();
+        QVERIFY(box.height() >= geom::tol::kSamePoint);
+    }
+
+    // The limit counts characters, not UTF-16 units: a letter outside the BMP is one.
+    void limitCountsCodePoints() {
+        Session session(registry(), sample());
+        const Run run{session};
+        const char32_t face = 0x1F600;
+        QString justEnough;
+        for (int i = 0; i < 10000; ++i)
+            justEnough += QString::fromUcs4(&face, 1);
+        QCOMPARE(justEnough.size(), 20000);
+        QVERIFY(run("draw.text", textArgs("l1", justEnough)));
+        const auto tooMany = run("draw.text", textArgs("l1", justEnough + u'A'));
+        QCOMPARE(code(tooMany), str("out_of_range"));
     }
 
     void fontIsNotAskedForRefusedArguments() {

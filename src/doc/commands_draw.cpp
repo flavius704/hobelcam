@@ -4,6 +4,7 @@
 #include "geom/shapes.h"
 #include "geom/tolerance.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace hobel::doc::detail {
@@ -81,6 +82,14 @@ Result<QJsonObject> putOnTop(CommandContext& context, const Arguments& arguments
         const geom::Bounds bounds = contour.bounds();
         if (!storable(bounds.min) || !storable(bounds.max))
             return tooBig(shapeArgument);
+    }
+    // Far from the origin the doubles are coarser, and a small shape can round to a
+    // single point there even though it has a size at the origin.
+    for (const Contour& contour : path.contours) {
+        const geom::Bounds bounds = contour.bounds();
+        if (std::max(bounds.width(), bounds.height()) < geom::tol::kSamePoint)
+            return degenerate(QStringLiteral("The shape would shrink to a point here."),
+                              shapeArgument);
     }
     const auto id = context.newId(IdKind::Object);
     if (!id)
