@@ -4,6 +4,7 @@
 #include "geom/corner.h"
 #include "geom/shapes.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
@@ -149,6 +150,61 @@ void curvedSlot(double angle) {
     expect("curved slot", fillet(slot, 5, {}), 4, 250 * sweep + 25 * kPi);
 }
 
+// The chamfer is as long as the shape. One edge is used up; what is left of the other,
+// and whether that counts as something, depends on rounding, because the arc meets the
+// far end so steeply. Two lines there and back are not a shape, however short they are,
+// and a corner this sharp is not "no corner".
+void chamferAsLongAsTheShape() {
+    for (const double bulge : {0.8, 1.0})
+        for (const double less : {0.0, 1e-9, 1e-7, 3e-7, 9e-7}) {
+            std::size_t changed = 0;
+            std::size_t noCorner = 0;
+            double largest = 0.0;
+            for (int i = 0; i < 40; ++i) {
+                const Vec2 at{100.0 * i, 57.0 * i}; // up to 4 m out
+                const Contour contour = placed(*ContourBuilder(at - Vec2{10, 0})
+                                                    .lineTo(at + Vec2{10, 0})
+                                                    .arcTo(at - Vec2{10, 0}, bulge)
+                                                    .close(),
+                                               0.157 * i);
+                const CornerOutcome outcome = chamfer(contour, 20 - less, {0});
+                noCorner += count(outcome, CornerResult::NoCorner);
+                if (outcome.contour == contour)
+                    continue;
+                ++changed;
+                largest = std::max(largest, std::abs(outcome.contour.signedArea()));
+            }
+            if (changed == 0 && noCorner == 0)
+                continue;
+            ++failures;
+            std::printf("FAIL chamfer 20 - %g, bulge %g: in 40 poses %zu treated, leaving an area "
+                        "of at most %.3g, %zu called no corner; expected untouched and refused\n",
+                        less, bulge, changed, largest, noCorner);
+        }
+}
+
+// A plate whose corner arcs bend 0.0013 rad too far, their bulge rounded to three
+// decimals. The arcs rise less than kSamePoint above the sides, so the fillet's circle
+// touches both without moving anything. Nothing is too short there.
+void roundedJoins(double angle) {
+    const Contour plate = placed(*ContourBuilder({1, 0})
+                                      .lineTo({99, 0})
+                                      .arcTo({100, 1}, 0.415)
+                                      .lineTo({100, 79})
+                                      .arcTo({99, 80}, 0.415)
+                                      .lineTo({1, 80})
+                                      .arcTo({0, 79}, 0.415)
+                                      .lineTo({0, 1})
+                                      .arcTo({1, 0}, 0.415)
+                                      .close(),
+                                 angle);
+    const std::size_t tooShort = count(fillet(plate, 6, {}), CornerResult::EdgeTooShort);
+    if (tooShort == 0)
+        return;
+    ++failures;
+    std::printf("FAIL rounded joins, fillet 6: %zu of 8 edges too short\n", tooShort);
+}
+
 } // namespace
 
 int main() {
@@ -159,8 +215,10 @@ int main() {
         gussetOfTheSameRadius(angle);
         largestCircle(angle);
         curvedSlot(angle);
+        roundedJoins(angle);
     }
     tangentTip();
+    chamferAsLongAsTheShape();
     if (failures == 0)
         std::puts("review_fillet: all passed");
     return failures == 0 ? 0 : 1;
