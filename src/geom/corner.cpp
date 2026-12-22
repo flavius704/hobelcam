@@ -222,26 +222,33 @@ std::optional<Carrier> movedLeft(const Segment& edge, double by) {
     return Carrier{true, edge.centre(), {}, radius};
 }
 
-// Where a line meets a circle. If they miss or cross each other by less than
-// kSamePoint they touch, in one point: rounding alone moves two crossings that close
-// far apart or makes them vanish.
-std::vector<Vec2> meet(const Carrier& line, const Carrier& circle) {
+// Lines and circles that miss or cross each other by less than kSamePoint touch, in one
+// point: rounding alone moves two crossings that close far apart or makes them vanish.
+// But the crossings can be on both edges where the point between them is not.
+struct Places {
+    std::optional<Vec2> touch;
+    std::vector<Vec2> crossings;
+};
+
+Places meet(const Carrier& line, const Carrier& circle) {
     const Vec2 foot = line.point + line.direction * dot(circle.point - line.point, line.direction);
     const double off = distance(foot, circle.point);
+    Places places;
     if (std::abs(off - circle.radius) < tol::kSamePoint)
-        return {foot};
+        places.touch = foot;
     if (off > circle.radius)
-        return {};
+        return places;
     const double half = std::sqrt((circle.radius - off) * (circle.radius + off));
-    return {foot - line.direction * half, foot + line.direction * half};
+    places.crossings = {foot - line.direction * half, foot + line.direction * half};
+    return places;
 }
 
-std::vector<Vec2> meetCarriers(const Carrier& a, const Carrier& b) {
+Places meetCarriers(const Carrier& a, const Carrier& b) {
     if (!a.circle && !b.circle) {
         const double across = cross(a.direction, b.direction);
         if (across == 0.0)
             return {};
-        return {a.point + a.direction * (cross(b.point - a.point, b.direction) / across)};
+        return {{}, {a.point + a.direction * (cross(b.point - a.point, b.direction) / across)}};
     }
     if (!a.circle)
         return meet(a, b);
@@ -254,17 +261,19 @@ std::vector<Vec2> meetCarriers(const Carrier& a, const Carrier& b) {
     const Vec2 along = between / span;
     const double sum = a.radius + b.radius;
     const double difference = std::abs(a.radius - b.radius);
+    Places places;
     if (std::abs(span - sum) < tol::kSamePoint || std::abs(span - difference) < tol::kSamePoint) {
         // Only if a lies inside b does it touch b on the side away from b's centre.
         const bool within = a.radius < b.radius && span < b.radius;
-        return {a.point + along * (within ? -a.radius : a.radius)};
+        places.touch = a.point + along * (within ? -a.radius : a.radius);
     }
     if (span > sum || span < difference)
-        return {};
+        return places;
     const double x = (span * span + a.radius * a.radius - b.radius * b.radius) / (2.0 * span);
     const double y = std::sqrt(std::max(0.0, a.radius * a.radius - x * x));
     const Vec2 base = a.point + along * x;
-    return {base - perpendicular(along) * y, base + perpendicular(along) * y};
+    places.crossings = {base - perpendicular(along) * y, base + perpendicular(along) * y};
+    return places;
 }
 
 // Where a circle of the fillet's radius about `centre` touches the edge: the foot of
@@ -563,6 +572,11 @@ CornerResult Corners::replace(std::size_t vertex, double turn) {
     if (smooth(turn))
         return CornerResult::NoCorner;
 
+    // A cut without length has either not left the corner, or its edges meet again where
+    // it is, and nothing is left between them.
+    const auto closed = [corner](Vec2 at) {
+        return samePlace(at, corner) ? CornerResult::NoCorner : CornerResult::CutsContour;
+    };
     double tIn = 0.0;
     double tOut = 0.0;
     Segment piece = Segment::line(corner, corner);
@@ -584,29 +598,33 @@ CornerResult Corners::replace(std::size_t vertex, double turn) {
         const auto outCarrier = movedLeft(out, by);
         if (!inCarrier || !outCarrier)
             return CornerResult::NoFit;
-        const std::vector<Vec2> centres = meetCarriers(*inCarrier, *outCarrier);
-        if (centres.empty())
+        const Places centres = meetCarriers(*inCarrier, *outCarrier);
+        if (!centres.touch && centres.crossings.empty())
             return CornerResult::NoFit;
         // Of the centres that touch both edges, the one nearest the corner; if none
         // touches both, the edges are too short for it.
         std::optional<Vec2> best;
-        for (const Vec2 centre : centres) {
+        const auto consider = [&](Vec2 centre) {
             const auto onIn = touching(in, centre, by);
             const auto onOut = touching(out, centre, by);
             if (!onIn || !onOut)
-                continue;
+                return;
             if (best && distance(*best, corner) <= distance(centre, corner))
-                continue;
+                return;
             best = centre;
             tIn = *onIn;
             tOut = *onOut;
-        }
+        };
+        if (centres.touch)
+            consider(*centres.touch);
+        if (!best)
+            std::for_each(centres.crossings.begin(), centres.crossings.end(), consider);
         if (!best)
             return CornerResult::EdgeTooShort;
         const Vec2 from = in.pointAt(tIn);
         const Vec2 to = out.pointAt(tOut);
         if (samePlace(from, to))
-            return CornerResult::NoCorner;
+            return closed(from);
         const Vec2 u = from - *best;
         const Vec2 v = to - *best;
         double sweep = std::atan2(cross(u, v), dot(u, v));
@@ -618,8 +636,9 @@ CornerResult Corners::replace(std::size_t vertex, double turn) {
         // turning the way of `by` leaves and joins them in their own direction.
         piece = Segment::arc(from, to, std::tan(sweep / 4.0));
     }
-    if (samePlace(piece.start(), piece.end()) ||
-        samePlace(piece.pointAt(nearestParameter(piece, corner)), corner))
+    if (samePlace(piece.start(), piece.end()))
+        return closed(piece.start());
+    if (samePlace(piece.pointAt(nearestParameter(piece, corner)), corner))
         return CornerResult::NoCorner;
 
     // An edge may be used up exactly, as by the round ends of a slat. The piece then
@@ -647,11 +666,13 @@ CornerResult Corners::replace(std::size_t vertex, double turn) {
     Accepted accepted{vertex, cut, boundsOf(cut)};
     if (meetsAccepted(accepted, shared))
         return CornerResult::CutsContour;
-    // If both edges are used up, the rest of the contour runs between the ends of the
-    // cut without crossing it, so it can lie on the cut or within the corner that is
-    // cut off. Then nothing is left, or a shape turned inside out.
+    // If an edge is used up, the rest of the contour can run beside the cut without
+    // crossing it, or within the corner that is cut off. Then nothing is left, or a shape
+    // turned inside out. One edge is enough: where the other meets a steep third side,
+    // thousandths of a millimetre of it remain. With neither used up the area says
+    // nothing, since that of a contour that crosses itself can be zero.
     const double area = m_area - lostArea(in, tIn, out, tOut, piece);
-    if (m_returns && inRoom == Room::UsedUp && outRoom == Room::UsedUp &&
+    if (m_returns && (inRoom == Room::UsedUp || outRoom == Room::UsedUp) &&
         area <= tol::kCurve * distance(piece.start(), piece.end()))
         return CornerResult::CutsContour;
     m_area = area;

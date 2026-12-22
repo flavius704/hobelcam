@@ -454,6 +454,54 @@ private slots:
         QCOMPARE(same.contour, triangle);
     }
 
+    // One edge is used up, and thousandths of a millimetre of the arc remain: two lines
+    // there and back. Shorter by more than that, something is left.
+    void chamferAsLongAsTheShape() {
+        for (int pose = 0; pose < 20; ++pose) {
+            const Vec2 at{100.0 * pose, 57.0 * pose};
+            const Vec2 across = rotated(Vec2{10, 0}, 0.157 * pose);
+            const Contour half =
+                *ContourBuilder(at - across).lineTo(at + across).arcTo(at - across, 1.0).close();
+            for (const double less : {0.0, 1e-9, 5e-7}) {
+                const auto refused = chamfer(half, 20 - less, {0});
+                QCOMPARE(refused.corners, reports({{0, R::CutsContour}}));
+                QCOMPARE(refused.contour, half);
+            }
+            const auto treated = chamfer(half, 19.0, {0});
+            QCOMPARE(treated.corners, reports({{0, R::Treated}}));
+            QVERIFY(treated.contour.signedArea() > 1.0);
+        }
+    }
+
+    // The two halves of a figure eight have opposite areas, which says nothing about
+    // whether there is something left.
+    void figureEight() {
+        const Contour eight =
+            *ContourBuilder({0, 0}).lineTo({10, 10}).lineTo({10, 0}).lineTo({0, 10}).close();
+        QCOMPARE(eight.signedArea(), 0.0);
+        const auto all =
+            reports({{0, R::Treated}, {1, R::Treated}, {2, R::Treated}, {3, R::Treated}});
+        QCOMPARE(chamfer(eight, 1.0, {}).corners, all);
+        QCOMPARE(fillet(eight, 1.0, {}).corners, all);
+    }
+
+    // Arcs a little too long for their joins, as rounded bulges make them. The circle
+    // that touches the edges' own lines and circles there lies beside the edges.
+    void roundedBulges() {
+        const Contour plate = *ContourBuilder({1, 0})
+                                   .lineTo({99, 0})
+                                   .arcTo({100, 1}, 0.415)
+                                   .lineTo({100, 79})
+                                   .arcTo({99, 80}, 0.415)
+                                   .lineTo({1, 80})
+                                   .arcTo({0, 79}, 0.415)
+                                   .lineTo({0, 1})
+                                   .arcTo({1, 0}, 0.415)
+                                   .close();
+        for (const auto& [vertex, result] : fillet(plate, 6.0, {}).corners)
+            QVERIFY(result != R::EdgeTooShort);
+    }
+
     // Both edges are used up and the rest of the contour is what the corner would get.
     void restOnTheCut_data() {
         QTest::addColumn<bool>("round");
