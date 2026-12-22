@@ -44,11 +44,15 @@ hobel_test(tst_doc_transform SOURCES unit/tst_doc_transform.cpp unit/doc_samples
 hobel_test(tst_text SOURCES unit/tst_text.cpp DEPENDS hobel_text)
 hobel_test(tst_inflate SOURCES unit/tst_inflate.cpp DEPENDS hobel_io)
 hobel_test(tst_json SOURCES unit/tst_json.cpp DEPENDS hobel_io)
+hobel_test(tst_proto SOURCES unit/tst_proto.cpp DEPENDS hobel_proto)
+hobel_test(tst_proto_large SOURCES unit/tst_proto_large.cpp DEPENDS hobel_proto
+    CASES largestMessages:numbers largestMessages:arrays largestMessages:strings manyMembers)
 hobel_test(tst_zip SOURCES unit/tst_zip.cpp DEPENDS hobel_io)
 target_compile_definitions(tst_zip PRIVATE
   HOBEL_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data")
 hobel_test(review_text_align SOURCES unit/review_text_align.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
+hobel_test(review_proto SOURCES unit/review_proto.cpp DEPENDS hobel_proto)
 
 # Written by the reviewer of a task, without QtTest.
 add_executable(review_geom unit/review_geom.cpp)
