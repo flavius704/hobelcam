@@ -1,0 +1,261 @@
+// SPDX-License-Identifier: EUPL-1.2
+#include "shell/main_window.h"
+
+#include "shell/canvas.h"
+#include "shell/new_project_dialog.h"
+#include "shell/number_text.h"
+
+#include <QAction>
+#include <QCloseEvent>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QLabel>
+#include <QMenuBar>
+#include <QMessageBox>
+#include <QPushButton>
+#include <QSettings>
+#include <QStackedWidget>
+#include <QStatusBar>
+#include <QTabWidget>
+#include <QVBoxLayout>
+
+#include <cmath>
+#include <utility>
+
+namespace hobel::shell {
+namespace {
+
+constexpr int kSaidFor = 6000; // ms
+constexpr double kZoomStep = 1.25;
+constexpr doc::Size kUsualWorkArea{2500.0, 1250.0}; // a common board
+
+QString text(const char* latin1) {
+    return QString::fromLatin1(latin1);
+}
+
+QString coordinate(double value) {
+    // Never "-0".
+    return numberText(std::round(value * 100.0) / 100.0 + 0.0);
+}
+
+doc::Size lastWorkArea() {
+    const QSettings settings;
+    const doc::Size size{settings.value(text("newProject/width")).toDouble(),
+                         settings.value(text("newProject/height")).toDouble()};
+    const auto fits = [](double side) { return side > 0.0 && side <= doc::kLargestDimension; };
+    return fits(size.width) && fits(size.height) ? size : kUsualWorkArea;
+}
+
+} // namespace
+
+MainWindow::MainWindow(Hosts hosts, QWidget* parent)
+    : QMainWindow(parent), m_hosts(std::move(hosts)), m_pages(new QStackedWidget),
+      m_tabs(new QTabWidget), m_position(new QLabel) {
+    auto* start = new QWidget;
+    auto* column = new QVBoxLayout(start);
+    auto* create = new QPushButton(tr("New Project..."));
+    auto* open = new QPushButton(tr("Open Project..."));
+    column->addStretch();
+    column->addWidget(create, 0, Qt::AlignHCenter);
+    column->addWidget(open, 0, Qt::AlignHCenter);
+    column->addStretch();
+    connect(create, &QPushButton::clicked, this, &MainWindow::askNew);
+    connect(open, &QPushButton::clicked, this, &MainWindow::askOpen);
+
+    m_tabs->setDocumentMode(true);
+    m_tabs->setTabsClosable(true);
+    m_tabs->setMovable(true);
+    m_pages->addWidget(start);
+    m_pages->addWidget(m_tabs);
+    setCentralWidget(m_pages);
+    statusBar()->addPermanentWidget(m_position);
+
+    connect(m_tabs, &QTabWidget::currentChanged, this, [this] {
+        m_position->clear();
+        showCurrent();
+    });
+    connect(m_tabs, &QTabWidget::tabCloseRequested, this, [this](int index) {
+        // Its questions have to be seen with it.
+        m_tabs->setCurrentIndex(index);
+        project(index)->close();
+    });
+    makeMenus();
+    resize(1200, 800);
+    restoreGeometry(QSettings().value(text("window/geometry")).toByteArray());
+    showCurrent();
+}
+
+void MainWindow::makeMenus() {
+    const auto add = [this](QMenu* menu, const QString& title, const QKeySequence& keys,
+                            auto&& action) {
+        return menu->addAction(title, keys, this, std::forward<decltype(action)>(action));
+    };
+    const auto withProject = [this](void (ProjectTab::*action)()) {
+        return [this, action] {
+            if (ProjectTab* tab = currentProject())
+                (tab->*action)();
+        };
+    };
+    const auto withCanvas = [this](auto&& action) {
+        return [this, action] {
+            if (ProjectTab* tab = currentProject())
+                action(tab->canvas());
+        };
+    };
+
+    QMenu* file = menuBar()->addMenu(tr("&File"));
+    add(file, tr("&New Project..."), QKeySequence::New, [this] { askNew(); });
+    add(file, tr("&Open Project..."), QKeySequence::Open, [this] { askOpen(); });
+    file->addSeparator();
+    m_save = add(file, tr("&Save"), QKeySequence::Save, withProject(&ProjectTab::save));
+    m_saveAs = add(file, tr("Save &As..."), QKeySequence::SaveAs, withProject(&ProjectTab::saveAs));
+    file->addSeparator();
+    m_close = add(file, tr("&Close Project"), QKeySequence::Close, withProject(&ProjectTab::close));
+    add(file, tr("&Quit"), QKeySequence::Quit, [this] { close(); })->setMenuRole(QAction::QuitRole);
+
+    QMenu* edit = menuBar()->addMenu(tr("&Edit"));
+    m_undo = add(edit, tr("&Undo"), QKeySequence::Undo, withProject(&ProjectTab::undo));
+    m_redo = add(edit, tr("&Redo"), QKeySequence::Redo, withProject(&ProjectTab::redo));
+
+    QMenu* view = menuBar()->addMenu(tr("&View"));
+    m_zoomIn = add(view, tr("Zoom &In"), QKeySequence::ZoomIn,
+                   withCanvas([](Canvas& canvas) { canvas.zoomBy(kZoomStep); }));
+    m_zoomOut = add(view, tr("Zoom &Out"), QKeySequence::ZoomOut,
+                    withCanvas([](Canvas& canvas) { canvas.zoomBy(1.0 / kZoomStep); }));
+    m_fit = add(view, tr("&Fit Sheet"), QKeySequence(Qt::CTRL | Qt::Key_0),
+                withCanvas([](Canvas& canvas) { canvas.fitSheet(); }));
+}
+
+// ---- Tabs
+
+int MainWindow::projectCount() const {
+    return m_tabs->count();
+}
+
+ProjectTab* MainWindow::project(int index) const {
+    return qobject_cast<ProjectTab*>(m_tabs->widget(index));
+}
+
+ProjectTab* MainWindow::currentProject() const {
+    return qobject_cast<ProjectTab*>(m_tabs->currentWidget());
+}
+
+void MainWindow::openProject(const QString& path) {
+    const auto found = proto::ProjectPath::of(path, proto::ProjectPath::For::Existing);
+    if (!found) {
+        auto* box =
+            new QMessageBox(QMessageBox::Warning, tr("HobelCAM"), {}, QMessageBox::Ok, this);
+        box->setAttribute(Qt::WA_DeleteOnClose);
+        box->setTextFormat(Qt::PlainText);
+        box->setText(tr("%1 could not be opened.").arg(QFileInfo(path).fileName()) + text("\n\n") +
+                     found.error().message);
+        box->open();
+        return;
+    }
+    for (int i = 0; i < m_tabs->count(); ++i) {
+        if (project(i)->client().path() == found.value().shared()) {
+            m_tabs->setCurrentIndex(i);
+            return;
+        }
+    }
+    add(found.value(), proto::Mode::Open, {});
+}
+
+void MainWindow::newProject(doc::Size workArea) {
+    add(proto::ProjectPath::untitled(), proto::Mode::New,
+        {{text("size"), QJsonArray{workArea.width, workArea.height}}});
+}
+
+ProjectTab* MainWindow::add(proto::ProjectPath path, proto::Mode mode, QJsonObject args) {
+    auto* tab = new ProjectTab(m_hosts, std::move(path), mode, std::move(args));
+    connect(tab, &ProjectTab::changed, this, [this, tab] {
+        const int index = m_tabs->indexOf(tab);
+        m_tabs->setTabText(index, tab->title().replace(u'&', text("&&")));
+        m_tabs->setTabToolTip(index, tab->client().isUntitled()
+                                         ? QString()
+                                         : tab->client().shownPath().toHtmlEscaped());
+        showCurrent();
+    });
+    connect(tab, &ProjectTab::closed, this, [this, tab] { remove(tab); });
+    connect(tab, &ProjectTab::closeRefused, this, [this] { m_isLeaving = false; });
+    connect(tab, &ProjectTab::said, this, [this, tab](const QString& message) {
+        if (tab == currentProject())
+            statusBar()->showMessage(message, kSaidFor);
+    });
+    connect(&tab->canvas(), &Canvas::pointerMoved, this, [this](geom::Vec2 point) {
+        m_position->setText(tr("X %1   Y %2 mm").arg(coordinate(point.x), coordinate(point.y)));
+    });
+    connect(&tab->canvas(), &Canvas::pointerLeft, m_position, &QLabel::clear);
+    m_tabs->setCurrentIndex(m_tabs->addTab(tab, tab->title().replace(u'&', text("&&"))));
+    showCurrent();
+    return tab;
+}
+
+void MainWindow::remove(ProjectTab* tab) {
+    m_tabs->removeTab(m_tabs->indexOf(tab));
+    tab->deleteLater();
+    showCurrent();
+    if (m_isLeaving)
+        closeNext();
+}
+
+void MainWindow::showCurrent() {
+    const ProjectTab* tab = currentProject();
+    const bool isReady = tab && tab->isReady();
+    for (QAction* action : {m_save, m_saveAs, m_undo, m_redo})
+        action->setEnabled(isReady);
+    for (QAction* action : {m_zoomIn, m_zoomOut, m_fit})
+        action->setEnabled(isReady);
+    m_close->setEnabled(tab != nullptr);
+    m_pages->setCurrentIndex(tab ? 1 : 0);
+    setWindowTitle(tab ? tr("%1 - HobelCAM").arg(tab->title()) : tr("HobelCAM"));
+}
+
+// ---- Asking
+
+void MainWindow::askNew() {
+    auto* dialog = new NewProjectDialog(lastWorkArea(), this);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    connect(dialog, &QDialog::accepted, this, [this, dialog] {
+        const doc::Size size = dialog->workArea();
+        QSettings settings;
+        settings.setValue(text("newProject/width"), size.width);
+        settings.setValue(text("newProject/height"), size.height);
+        newProject(size);
+    });
+    dialog->open();
+}
+
+void MainWindow::askOpen() {
+    auto* dialog = new QFileDialog(this, tr("Open Project"));
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setFileMode(QFileDialog::ExistingFiles);
+    dialog->setNameFilters({tr("HobelCAM projects (*.hbl)"), tr("All files (*)")});
+    connect(dialog, &QFileDialog::filesSelected, this, [this](const QStringList& paths) {
+        for (const QString& path : paths)
+            openProject(path);
+    });
+    dialog->open();
+}
+
+// ---- Leaving
+
+void MainWindow::closeEvent(QCloseEvent* event) {
+    if (m_tabs->count() == 0) {
+        QSettings().setValue(text("window/geometry"), saveGeometry());
+        event->accept();
+        return;
+    }
+    event->ignore();
+    m_isLeaving = true;
+    closeNext();
+}
+
+void MainWindow::closeNext() {
+    if (ProjectTab* tab = currentProject())
+        tab->close();
+    else
+        close();
+}
+
+} // namespace hobel::shell

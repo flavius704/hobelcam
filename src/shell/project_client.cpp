@@ -1,0 +1,450 @@
+// SPDX-License-Identifier: EUPL-1.2
+#include "shell/project_client.h"
+
+#include <algorithm>
+#include <utility>
+
+namespace hobel::shell {
+namespace {
+
+constexpr qint64 kReadAtOnce = 256 * 1024;
+
+QString text(const char* latin1) {
+    return QString::fromLatin1(latin1);
+}
+
+bool isHistory(const QString& name) {
+    return name == u"project.undo" || name == u"project.redo";
+}
+
+} // namespace
+
+ProjectClient::ProjectClient(proto::Registry registry, proto::ProjectPath path, proto::Mode mode,
+                             QString program, ClientTimes times, QObject* parent)
+    : QObject(parent), m_registry(std::move(registry)), m_start(std::move(path)), m_mode(mode),
+      m_program(std::move(program)), m_times(times), m_path(m_start.shared()),
+      m_shown(m_start.toPass()) {
+    m_ping.setInterval(m_times.ping);
+    connect(&m_ping, &QTimer::timeout, this, &ProjectClient::ping);
+    m_patience.setSingleShot(true);
+    connect(&m_patience, &QTimer::timeout, this, &ProjectClient::timeIsUp);
+}
+
+ProjectClient::~ProjectClient() {
+    // They would call back.
+    if (m_socket)
+        m_socket->disconnect(this);
+    if (m_process)
+        m_process->disconnect(this);
+}
+
+ProjectClient::State ProjectClient::state() const {
+    return m_isClosing && m_state != State::Ended ? State::Closing : m_state;
+}
+
+bool ProjectClient::isUntitled() const {
+    return proto::ProjectPath::readUntitled(m_path).has_value();
+}
+
+bool ProjectClient::hasUnsaved() const {
+    return m_seen > m_savedRevision.value_or(0);
+}
+
+std::vector<ProjectClient::Other> ProjectClient::others() const {
+    std::vector<Other> all;
+    for (const auto& [number, role] : m_clients) {
+        Other other{number, role, {}};
+        // The first is the one that runs, as numbers are given in that order.
+        const auto activity = std::ranges::find_if(
+            m_activities, [&](const auto& entry) { return entry.second.client == number; });
+        if (activity != m_activities.end())
+            other.command = activity->second.command;
+        all.push_back(std::move(other));
+    }
+    return all;
+}
+
+// ---- Beginning
+
+void ProjectClient::start(QJsonObject args) {
+    m_startArgs = std::move(args);
+    m_finder = std::make_unique<proto::HostFinder>(m_registry, m_start, proto::Role::Gui, m_mode,
+                                                   m_program, m_times.find);
+    // Later, as the finder must not be deleted while it emits.
+    connect(m_finder.get(), &proto::HostFinder::found, this, &ProjectClient::connected,
+            Qt::QueuedConnection);
+    connect(
+        m_finder.get(), &proto::HostFinder::failed, this,
+        [this](const doc::Error& error) {
+            m_finder.reset();
+            m_error = error;
+            finish(End::Failed);
+        },
+        Qt::QueuedConnection);
+    m_finder->start();
+}
+
+void ProjectClient::connected() {
+    if (!m_finder)
+        return;
+    proto::HostConnection found = m_finder->take();
+    m_finder.reset();
+    m_process = std::move(found.process);
+    m_peer = std::move(found.peer);
+    m_socket = std::move(found.socket);
+    m_frames = std::move(found.reader);
+    m_rest = std::move(found.rest);
+    m_seen = found.hello.isReady ? found.hello.revision : 0;
+    connect(m_socket.get(), &QLocalSocket::readyRead, this, &ProjectClient::readSocket);
+    connect(m_socket.get(), &QLocalSocket::disconnected, this, &ProjectClient::lost,
+            Qt::QueuedConnection);
+
+    m_ping.start();
+    m_patience.start(m_times.silent);
+    ping();
+    if (found.hello.isReady) {
+        loaded();
+    } else {
+        m_state = State::Loading;
+        emit stateChanged();
+        load();
+    }
+    readSocket();
+    if (m_socket && m_socket->state() != QLocalSocket::ConnectedState)
+        QMetaObject::invokeMethod(this, &ProjectClient::lost, Qt::QueuedConnection);
+}
+
+void ProjectClient::load() {
+    const QString name = m_mode == proto::Mode::New ? text("project.new") : text("project.open");
+    m_running = Waiting{name,
+                        m_startArgs,
+                        [this](const Outcome& outcome) {
+                            if (const auto* error = std::get_if<proto::RpcError>(&outcome)) {
+                                // Closing it is not a failure to open it.
+                                if (m_isClosing)
+                                    return;
+                                m_error = {error->code(), error->message, error->hint(), {}};
+                                finish(End::Failed);
+                                return;
+                            }
+                            const QJsonObject value =
+                                std::get<QJsonObject>(outcome).value(text("value")).toObject();
+                            m_notes = value.value(text("notes")).toArray();
+                            m_readOnly = value.value(text("read_only")).toString();
+                            loaded();
+                        },
+                        {}};
+    m_runningId = send(text("command"), {{text("name"), name}, {text("args"), m_startArgs}},
+                       [this](const Outcome& outcome) { finished(outcome); });
+}
+
+void ProjectClient::loaded() {
+    m_state = State::Ready;
+    subscribe();
+    emit stateChanged();
+}
+
+void ProjectClient::subscribe() {
+    send(text("view.subscribe"), {}, [this](const Outcome& outcome) {
+        if (std::holds_alternative<QJsonObject>(outcome))
+            m_reader.restart();
+    });
+}
+
+// ---- Commands
+
+void ProjectClient::command(const QString& name, const QJsonObject& args, Reply reply) {
+    add({name, args, std::move(reply), {}});
+}
+
+void ProjectClient::undo(Reply reply) {
+    add({text("project.undo"), {}, std::move(reply), m_seen});
+}
+
+void ProjectClient::redo(Reply reply) {
+    add({text("project.redo"), {}, std::move(reply), m_seen});
+}
+
+void ProjectClient::add(Waiting waiting) {
+    if (state() != State::Ready)
+        return;
+    m_waiting.push_back(std::move(waiting));
+    sendNext();
+}
+
+void ProjectClient::sendNext() {
+    // The host takes one at a time from each client.
+    if (m_running || m_waiting.empty() || state() != State::Ready)
+        return;
+    m_running = std::move(m_waiting.front());
+    m_waiting.pop_front();
+    QJsonObject params{{text("name"), m_running->name}, {text("args"), m_running->args}};
+    if (m_running->seen)
+        params.insert(text("if_revision"), qint64(*m_running->seen));
+    m_runningId =
+        send(text("command"), params, [this](const Outcome& outcome) { finished(outcome); });
+}
+
+void ProjectClient::finished(const Outcome& outcome) {
+    const Waiting done = *std::exchange(m_running, std::nullopt);
+    if (const auto* result = std::get_if<QJsonObject>(&outcome)) {
+        const std::int64_t revision = result->value(text("revision")).toInteger();
+        bool hasIds = false;
+        for (const char* list : {"created", "changed", "deleted"})
+            hasIds = hasIds || !result->value(text(list)).toArray().isEmpty();
+        // If this was the next revision, nobody else made one in between, and nothing unseen
+        // is in it.
+        if (hasIds) {
+            if (revision == m_seen + 1)
+                see(revision);
+            for (Waiting& waiting : m_waiting)
+                if (waiting.seen && revision == *waiting.seen + 1)
+                    waiting.seen = revision;
+        }
+    } else {
+        while (!m_waiting.empty() && isHistory(m_waiting.front().name))
+            m_waiting.pop_front();
+    }
+    if (done.reply)
+        done.reply(outcome);
+    sendNext();
+}
+
+void ProjectClient::close(const QJsonObject& args, Reply refused) {
+    if (m_state == State::Finding) {
+        m_finder.reset();
+        finish(End::Closed);
+        return;
+    }
+    if (m_isClosing || m_state == State::Ended)
+        return;
+    m_isClosing = true;
+    emit stateChanged();
+    send(text("command"), {{text("name"), text("project.close")}, {text("args"), args}},
+         [this, refused = std::move(refused)](const Outcome& outcome) {
+             // Otherwise the host ends the connection next.
+             if (!std::holds_alternative<proto::RpcError>(outcome))
+                 return;
+             m_isClosing = false;
+             emit stateChanged();
+             refused(outcome);
+             sendNext();
+         });
+}
+
+// ---- Messages
+
+std::int64_t ProjectClient::send(const QString& method, const QJsonObject& params, Reply reply) {
+    const std::int64_t id = ++m_lastId;
+    m_replies[id] = std::move(reply);
+    const auto payload = proto::requestPayload({id, method, params});
+    const auto bytes =
+        payload ? proto::frameBytes(proto::FrameKind::Message, *payload) : std::nullopt;
+    if (bytes) {
+        m_socket->write(*bytes);
+        return id;
+    }
+    // Only an argument that is far too long, or half a character in a name, leads here.
+    QMetaObject::invokeMethod(
+        this,
+        [this, id] {
+            if (auto found = m_replies.extract(id))
+                found.mapped()(proto::rpcError(text("limit"), tr("This is too much at once.")));
+        },
+        Qt::QueuedConnection);
+    return id;
+}
+
+void ProjectClient::readSocket() {
+    while (m_socket && m_state != State::Ended) {
+        if (m_rest.isEmpty())
+            m_rest = m_socket->read(kReadAtOnce);
+        if (m_rest.isEmpty())
+            return;
+        // Taken out first: what a frame leads to can end up here again.
+        const QByteArray arrived = std::exchange(m_rest, {});
+        QByteArrayView left = arrived;
+        const auto frame = m_frames.read(left);
+        m_rest = left.toByteArray();
+        if (!m_frames.problem().isEmpty()) {
+            qWarning("The host of %ls: %ls", qUtf16Printable(m_shown),
+                     qUtf16Printable(m_frames.problem()));
+            return finish(End::Crashed);
+        }
+        if (frame)
+            take(*frame);
+    }
+}
+
+void ProjectClient::take(const proto::Frame& frame) {
+    if (frame.kind == proto::FrameKind::View)
+        return takeView(m_reader.chunk(frame.payload));
+    const auto message = proto::readFromHost(frame.payload);
+    if (const auto* response = std::get_if<proto::Response>(&message)) {
+        if (!response->id)
+            return;
+        if (auto found = m_replies.extract(*response->id); found && found.mapped())
+            found.mapped()(response->outcome);
+    } else if (const auto* notification = std::get_if<proto::Notification>(&message)) {
+        takeNotification(*notification);
+    } else {
+        qWarning("The host of %ls: %ls", qUtf16Printable(m_shown),
+                 qUtf16Printable(std::get<proto::BadMessage>(message).problem));
+        finish(End::Crashed);
+    }
+}
+
+void ProjectClient::takeNotification(const proto::Notification& notification) {
+    const QString& method = notification.method;
+    const QJsonObject& params = notification.params;
+    if (method == u"view.begin") {
+        takeView(m_reader.begin(params));
+    } else if (method == u"view.end") {
+        takeView(m_reader.end(params));
+    } else if (method == u"progress") {
+        if (m_running && params.value(text("id")).toInteger() == m_runningId)
+            emit progress(params.value(text("fraction")).toDouble(-1.0),
+                          params.value(text("message")).toString());
+    } else if (method == u"session.file") {
+        m_path = params.value(text("path")).toString();
+        m_shown = params.value(text("shown")).toString();
+        const QJsonValue saved = params.value(text("saved_revision"));
+        m_savedRevision =
+            saved.isDouble() ? std::optional<std::int64_t>(saved.toInteger()) : std::nullopt;
+        emit fileChanged();
+    } else if (method == u"session.clients") {
+        m_clients.clear();
+        for (const QJsonValue& client : params.value(text("clients")).toArray())
+            m_clients[client[text("client")].toInteger()] = client[text("role")].toString();
+        emit othersChanged();
+    } else if (method == u"activity.queued" || method == u"activity.started") {
+        m_activities[params.value(text("activity")).toInteger()] = {
+            params.value(text("client")).toInteger(), params.value(text("command")).toString()};
+        emit othersChanged();
+    } else if (method == u"activity.ended") {
+        m_activities.erase(params.value(text("activity")).toInteger());
+        emit othersChanged();
+    } else if (method == u"session.closing") {
+        m_isClosing = true;
+        emit stateChanged();
+    }
+    // Others are of a later version, or about what this window does not show yet.
+}
+
+void ProjectClient::takeView(proto::ViewReader::Step step) {
+    using Step = proto::ViewReader::Step;
+    if (step == Step::Gap) {
+        subscribe();
+    } else if (step == Step::Malformed) {
+        qWarning("The host of %ls: %ls", qUtf16Printable(m_shown),
+                 qUtf16Printable(m_reader.problem()));
+        finish(End::Crashed);
+    } else if (step == Step::Applied) {
+        see(std::max(m_seen, m_reader.view()->revision));
+        emit viewChanged();
+    }
+}
+
+void ProjectClient::see(std::int64_t revision) {
+    const bool hadUnsaved = hasUnsaved();
+    m_seen = revision;
+    if (hasUnsaved() != hadUnsaved)
+        emit fileChanged();
+}
+
+// ---- Signs of life
+
+void ProjectClient::ping() {
+    const std::int64_t id = m_lastId + 1;
+    send(text("ping"), {}, [this, id](const Outcome&) { answered(id); });
+}
+
+void ProjectClient::answered(std::int64_t ping) {
+    // An older one says nothing about now.
+    if (ping < m_answered)
+        return;
+    m_answered = ping;
+    m_patience.start(m_times.silent);
+    setSilent(false);
+}
+
+void ProjectClient::timeIsUp() {
+    // If it was this window that did not get to run, the answers are there already.
+    if (m_socket && m_socket->waitForReadyRead(0) && m_patience.isActive())
+        return;
+    if (m_socket)
+        setSilent(true);
+}
+
+void ProjectClient::waitLonger() {
+    m_patience.start(m_times.silent);
+    setSilent(false);
+}
+
+void ProjectClient::setSilent(bool isSilent) {
+    if (std::exchange(m_isSilent, isSilent) != isSilent)
+        emit silentChanged();
+}
+
+// ---- End
+
+void ProjectClient::stop() {
+    if (m_state == State::Ended)
+        return;
+    m_finder.reset();
+    if (m_process)
+        m_process->kill();
+    else if (m_peer && !m_peer->kill())
+        qWarning("The host of %ls could not be stopped.", qUtf16Printable(m_shown));
+    finish(End::Stopped);
+}
+
+void ProjectClient::lost() {
+    if (m_state == State::Ended)
+        return;
+    // Its last words, such as why it closes, can still be there.
+    readSocket();
+    finish(m_isClosing ? End::Closed : End::Crashed);
+}
+
+void ProjectClient::finish(End end) {
+    if (m_state == State::Ended)
+        return;
+    m_state = State::Ended;
+    m_end = end;
+    m_ping.stop();
+    m_patience.stop();
+    m_replies.clear();
+    m_waiting.clear();
+    m_running.reset();
+    m_clients.clear();
+    m_activities.clear();
+    m_isSilent = false;
+    m_peer.reset(); // it is only certain while connected
+    if (m_socket) {
+        m_socket->disconnect(this);
+        m_socket->abort();
+        m_socket.release()->deleteLater(); // this can be called by it
+    }
+    const auto tell = [this] {
+        if (m_process) {
+            if (const QByteArray said = m_process->readAllStandardError(); !said.isEmpty())
+                qWarning("The host of %ls wrote: %s", qUtf16Printable(m_shown), said.constData());
+            m_process->disconnect(this);
+            m_process.release()->deleteLater();
+        }
+        emit stateChanged();
+    };
+    // Reopening has to wait until the host has let go of the file.
+    if (!m_process || m_process->state() == QProcess::NotRunning) {
+        QMetaObject::invokeMethod(this, tell, Qt::QueuedConnection);
+        return;
+    }
+    connect(m_process.get(), &QProcess::finished, this, tell, Qt::QueuedConnection);
+    QTimer::singleShot(m_times.exit, this, [this] {
+        if (m_process)
+            m_process->kill();
+    });
+}
+
+} // namespace hobel::shell

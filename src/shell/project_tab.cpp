@@ -1,0 +1,534 @@
+// SPDX-License-Identifier: EUPL-1.2
+#include "shell/project_tab.h"
+
+#include "shell/canvas.h"
+
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QMessageBox>
+#include <QProgressBar>
+#include <QPushButton>
+#include <QStackedLayout>
+#include <QTabBar>
+#include <QVBoxLayout>
+
+#include <algorithm>
+#include <utility>
+
+namespace hobel::shell {
+namespace {
+
+constexpr qsizetype kMostNotes = 6;
+
+QString text(const char* latin1) {
+    return QString::fromLatin1(latin1);
+}
+
+// Names and messages come from files and other programs, and must not be read as HTML.
+QLabel* plainLabel() {
+    auto* label = new QLabel;
+    label->setTextFormat(Qt::PlainText);
+    label->setWordWrap(true);
+    return label;
+}
+
+// A line above the picture, with buttons at its end.
+QWidget* strip(QLabel* label, const std::vector<QPushButton*>& buttons) {
+    auto* widget = new QFrame;
+    widget->setFrameShape(QFrame::StyledPanel);
+    widget->setAutoFillBackground(true);
+    auto* row = new QHBoxLayout(widget);
+    row->addWidget(label, 1);
+    for (QPushButton* button : buttons)
+        row->addWidget(button);
+    widget->hide();
+    return widget;
+}
+
+const proto::RpcError* refusal(const ProjectClient::Outcome& outcome) {
+    return std::get_if<proto::RpcError>(&outcome);
+}
+
+} // namespace
+
+ProjectTab::ProjectTab(Hosts hosts, proto::ProjectPath path, proto::Mode mode, QJsonObject args,
+                       QWidget* parent)
+    : QWidget(parent), m_hosts(std::move(hosts)), m_path(std::move(path)), m_mode(mode),
+      m_args(std::move(args)), m_pages(new QStackedLayout(this)), m_page(new QWidget),
+      m_message(plainLabel()), m_details(plainLabel()), m_progress(new QProgressBar),
+      m_again(new QPushButton), m_leave(new QPushButton), m_work(new QWidget),
+      m_stop(new QPushButton), m_noteText(plainLabel()), m_canvas(new Canvas),
+      m_sheets(new QTabBar) {
+    m_message->setAlignment(Qt::AlignCenter);
+    m_message->setObjectName(text("message"));
+    m_details->setAlignment(Qt::AlignCenter);
+    m_details->setObjectName(text("details"));
+    m_details->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    m_progress->setMaximumWidth(300);
+    m_again->setObjectName(text("again"));
+    m_leave->setObjectName(text("leave"));
+    auto* buttons = new QHBoxLayout;
+    buttons->addStretch();
+    buttons->addWidget(m_again);
+    buttons->addWidget(m_leave);
+    buttons->addStretch();
+    auto* column = new QVBoxLayout(m_page);
+    column->addStretch();
+    column->addWidget(m_message);
+    column->addWidget(m_details);
+    column->addWidget(m_progress, 0, Qt::AlignHCenter);
+    column->addLayout(buttons);
+    column->addStretch();
+    m_pages->addWidget(m_page);
+
+    auto* silence = plainLabel();
+    silence->setText(tr("This project is not answering."));
+    auto* wait = new QPushButton(tr("Wait"));
+    m_silent = strip(silence, {wait, m_stop});
+    m_silent->setObjectName(text("silent"));
+    m_stop->setObjectName(text("stop"));
+    auto* seen = new QPushButton(tr("OK"));
+    m_notes = strip(m_noteText, {seen});
+    m_notes->setObjectName(text("notes"));
+    m_sheets->setShape(QTabBar::RoundedSouth);
+    m_sheets->setExpanding(false);
+    auto* work = new QVBoxLayout(m_work);
+    work->setContentsMargins(0, 0, 0, 0);
+    work->setSpacing(0);
+    work->addWidget(m_silent);
+    work->addWidget(m_notes);
+    work->addWidget(m_canvas, 1);
+    work->addWidget(m_sheets);
+    m_pages->addWidget(m_work);
+
+    connect(seen, &QPushButton::clicked, m_notes, &QWidget::hide);
+    connect(wait, &QPushButton::clicked, this, [this] { m_client->waitLonger(); });
+    connect(m_stop, &QPushButton::clicked, this, [this] { m_client->stop(); });
+    connect(m_again, &QPushButton::clicked, this, [this] { start(m_mode, m_args); });
+    connect(m_leave, &QPushButton::clicked, this, &ProjectTab::close);
+    connect(m_sheets, &QTabBar::currentChanged, this, [this](int index) {
+        if (index >= 0)
+            m_canvas->show(m_client->view(), m_sheets->tabData(index).toString());
+    });
+    start(m_mode, m_args);
+}
+
+ProjectTab::~ProjectTab() = default;
+
+void ProjectTab::start(proto::Mode mode, QJsonObject args) {
+    if (m_client && m_client->state() != ProjectClient::State::Ended)
+        return;
+    m_isLeaving = false;
+    m_hasNotes = false;
+    m_conflict.reset();
+    m_client.reset();
+    m_client = std::make_unique<ProjectClient>(m_hosts.registry, m_path, mode, m_hosts.program,
+                                               m_hosts.times);
+    ProjectClient* client = m_client.get();
+    connect(client, &ProjectClient::stateChanged, this, &ProjectTab::showState,
+            Qt::QueuedConnection);
+    connect(client, &ProjectClient::viewChanged, this, &ProjectTab::showView);
+    connect(client, &ProjectClient::fileChanged, this, [this] {
+        // To find it again after a crash.
+        if (!m_client->isUntitled())
+            if (const auto path = proto::ProjectPath::of(m_client->shownPath(),
+                                                         proto::ProjectPath::For::Existing)) {
+                m_path = path.value();
+                m_mode = proto::Mode::Open;
+                m_args = {};
+            }
+        emit changed();
+    });
+    connect(client, &ProjectClient::silentChanged, this, [this] {
+        m_stop->setText(m_client->canStop() ? tr("Stop This Project") : tr("Disconnect"));
+        m_stop->setToolTip(m_client->canStop()
+                               ? tr("Changes since the last save are lost.")
+                               : tr("Another program started this project. It may go on "
+                                    "running without this window."));
+        m_silent->setVisible(m_client->isSilent());
+    });
+    connect(client, &ProjectClient::progress, this,
+            [this](double fraction, const QString& message) {
+                m_progress->setRange(0, fraction < 0.0 ? 0 : 1000);
+                m_progress->setValue(static_cast<int>(1000.0 * fraction));
+                m_details->setText(message);
+            });
+    client->start(std::move(args));
+    showState();
+}
+
+// ---- What is seen
+
+QString ProjectTab::nameOfFile() const {
+    return m_client->isUntitled() ? tr("Untitled")
+                                  : QFileInfo(m_client->shownPath()).completeBaseName();
+}
+
+QString ProjectTab::title() const {
+    return m_client->hasUnsaved() ? nameOfFile() + u'*' : nameOfFile();
+}
+
+void ProjectTab::showState() {
+    using State = ProjectClient::State;
+    switch (m_client->state()) {
+    case State::Finding:
+    case State::Loading:
+        m_message->setText(tr("Opening %1").arg(nameOfFile()));
+        m_details->clear();
+        m_progress->setRange(0, 0);
+        m_progress->show();
+        m_again->hide();
+        m_leave->setText(tr("Cancel"));
+        m_leave->show();
+        m_pages->setCurrentWidget(m_page);
+        break;
+    case State::Ready:
+        showNotes();
+        break;
+    case State::Closing:
+        break;
+    case State::Ended:
+        delete m_question;
+        showEnd();
+        break;
+    }
+    emit changed();
+}
+
+void ProjectTab::showEnd() {
+    using End = ProjectClient::End;
+    const End end = m_client->end();
+    if (end == End::Closed) {
+        emit closed();
+        return;
+    }
+    m_silent->hide();
+    m_notes->hide();
+    m_progress->hide();
+    m_leave->setText(tr("Close"));
+    m_leave->show();
+    // Without a file there is nothing to open again.
+    m_again->setVisible(end == End::Failed || !m_client->isUntitled());
+    if (end == End::Failed) {
+        const doc::Error& error = m_client->error();
+        m_message->setText(tr("%1 could not be opened.").arg(nameOfFile()));
+        m_details->setText(error.hint.isEmpty() ? error.message
+                                                : error.message + u'\n' + error.hint);
+        m_again->setText(tr("Try Again"));
+    } else {
+        m_message->setText(end == End::Stopped ? tr("This project was stopped.")
+                                               : tr("This project stopped working."));
+        m_details->setText(
+            m_client->isUntitled()   ? tr("It had not been saved to a file, so it cannot be opened "
+                                          "again.")
+            : m_client->hasUnsaved() ? tr("The changes since the last save are lost.")
+                                     : tr("Everything had been saved."));
+        m_again->setText(tr("Reopen"));
+    }
+    m_pages->setCurrentWidget(m_page);
+    if (m_isLeaving)
+        refuseClose();
+}
+
+void ProjectTab::showNotes() {
+    // Once, and not again when closing it was refused.
+    if (std::exchange(m_hasNotes, true))
+        return;
+    QStringList lines;
+    if (!m_client->readOnly().isEmpty())
+        lines << m_client->readOnly();
+    const QJsonArray& notes = m_client->notes();
+    const qsizetype shown = std::min(notes.size(), kMostNotes);
+    for (qsizetype i = 0; i < shown; ++i)
+        lines << notes[i][text("message")].toString();
+    if (shown < notes.size())
+        lines << tr("And %n more.", nullptr, static_cast<int>(notes.size() - shown));
+    m_noteText->setText(lines.join(u'\n'));
+    m_notes->setVisible(!lines.isEmpty());
+}
+
+void ProjectTab::showView() {
+    showSheets();
+    if (m_pages->currentWidget() != m_work) {
+        m_pages->setCurrentWidget(m_work);
+        m_canvas->setFocus();
+    }
+    if (m_conflict && m_client->view()->revision >= *m_conflict) {
+        m_conflict.reset();
+        emit said(tr("Someone else changed the project meanwhile. Look at it, then try again."));
+    }
+}
+
+void ProjectTab::showSheets() {
+    const proto::ViewPtr& view = m_client->view();
+    QString current = m_canvas->sheet();
+    {
+        const QSignalBlocker blocker(m_sheets);
+        while (m_sheets->count() > 0)
+            m_sheets->removeTab(0);
+        int index = 0;
+        for (const proto::ViewSheet& sheet : view->sheets) {
+            const int added = m_sheets->addTab(QString(sheet.name).replace(u'&', text("&&")));
+            m_sheets->setTabData(added, sheet.id);
+            if (sheet.id == current)
+                index = added;
+        }
+        m_sheets->setCurrentIndex(index);
+        current = m_sheets->tabData(index).toString();
+    }
+    m_sheets->setVisible(m_sheets->count() > 1);
+    m_canvas->show(view, current);
+}
+
+// ---- Undo
+
+void ProjectTab::undo() {
+    m_client->undo([this](const auto& outcome) { historyReply(outcome, tr("Nothing to undo.")); });
+}
+
+void ProjectTab::redo() {
+    m_client->redo([this](const auto& outcome) { historyReply(outcome, tr("Nothing to redo.")); });
+}
+
+void ProjectTab::historyReply(const ProjectClient::Outcome& outcome, const QString& nothing) {
+    const proto::RpcError* error = refusal(outcome);
+    if (!error)
+        return;
+    if (error->code() == u"no_history") {
+        emit said(nothing);
+    } else if (error->code() == u"revision_conflict") {
+        // Only once the change can be seen.
+        m_conflict = error->data.value(text("revision")).toInteger();
+        if (m_client->view())
+            showView();
+    } else {
+        emit said(error->message);
+    }
+}
+
+// ---- Questions
+
+QMessageBox* ProjectTab::ask(const QString& question, const QStringList& buttons,
+                             Answered answered) {
+    delete m_question;
+    auto* box = new QMessageBox(QMessageBox::Question, tr("HobelCAM"), {}, {}, this);
+    m_question = box;
+    box->setAttribute(Qt::WA_DeleteOnClose);
+    box->setTextFormat(Qt::PlainText);
+    box->setText(question);
+    QList<QAbstractButton*> all;
+    for (const QString& button : buttons)
+        all << box->addButton(button, QMessageBox::AcceptRole);
+    QPushButton* cancel = box->addButton(QMessageBox::Cancel);
+    box->setEscapeButton(cancel);
+    box->setDefaultButton(static_cast<QPushButton*>(all.front()));
+    connect(box, &QMessageBox::finished, this,
+            [this, box, all, answered = std::move(answered)](int) {
+                const qsizetype index = all.indexOf(box->clickedButton());
+                m_question = nullptr;
+                answered(index < 0 ? std::nullopt : std::optional<qsizetype>(index));
+            });
+    box->open();
+    return box;
+}
+
+void ProjectTab::tell(const QString& what, const proto::RpcError& error) {
+    QString details = error.message;
+    if (!error.hint().isEmpty())
+        details += u'\n' + error.hint();
+    auto* box = new QMessageBox(QMessageBox::Warning, tr("HobelCAM"), {}, QMessageBox::Ok, this);
+    box->setAttribute(Qt::WA_DeleteOnClose);
+    box->setTextFormat(Qt::PlainText);
+    box->setText(what + text("\n\n") + details);
+    box->open();
+}
+
+// ---- Saving
+
+void ProjectTab::save() {
+    if (!isReady())
+        return;
+    if (m_client->isUntitled())
+        askPath({});
+    else
+        saveHere(false, {});
+}
+
+void ProjectTab::saveAs() {
+    if (isReady())
+        askPath({});
+}
+
+void ProjectTab::askPath(Saved done) {
+    auto* dialog = new QFileDialog(this, tr("Save Project As"));
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setAcceptMode(QFileDialog::AcceptSave);
+    dialog->setNameFilter(tr("HobelCAM projects (*.hbl)"));
+    dialog->setDefaultSuffix(text("hbl"));
+    // The host knows for certain whether there is a file, and then this window asks.
+    dialog->setOption(QFileDialog::DontConfirmOverwrite);
+    dialog->selectFile(m_client->isUntitled() ? tr("Untitled") + text(".hbl")
+                                              : m_client->shownPath());
+    connect(dialog, &QFileDialog::finished, this, [this, dialog, done = std::move(done)](int is) {
+        if (is == QDialog::Accepted && !dialog->selectedFiles().isEmpty())
+            saveTo(dialog->selectedFiles().constFirst(), false, done);
+        else if (done)
+            done(false);
+    });
+    dialog->open();
+}
+
+void ProjectTab::saveTo(const QString& path, bool overwrite, Saved done) {
+    m_client->command(text("project.save-as"),
+                      {{text("path"), path}, {text("overwrite"), overwrite}},
+                      [this, path, done = std::move(done)](const auto& outcome) {
+                          if (const auto* error = refusal(outcome))
+                              saveRefused(*error, path, done);
+                          else if (done)
+                              done(true);
+                      });
+}
+
+void ProjectTab::saveHere(bool overwrite, Saved done) {
+    m_client->command(text("project.save"),
+                      {{text("path"), m_client->path()}, {text("overwrite"), overwrite}},
+                      [this, done = std::move(done)](const auto& outcome) {
+                          if (const auto* error = refusal(outcome))
+                              saveRefused(*error, {}, done);
+                          else if (done)
+                              done(true);
+                      });
+}
+
+// `path` is where it was to go, or empty for its own file.
+void ProjectTab::saveRefused(const proto::RpcError& error, const QString& path, Saved done) {
+    const QString code = error.code();
+    QString question;
+    if (code == u"already_exists") {
+        question = tr("There is a file named %1 already.")
+                       .arg(QFileInfo(path.isEmpty() ? m_client->shownPath() : path).fileName());
+    } else if (code == u"file_changed") {
+        const QString reason = error.data.value(text("reason")).toString();
+        const QString name = QFileInfo(m_client->shownPath()).fileName();
+        question = reason == u"missing"
+                       ? tr("%1 was removed or moved by another program.").arg(name)
+                   : reason == u"unreadable" ? tr("%1 cannot be read any more.").arg(name)
+                                             : tr("%1 was changed by another program.").arg(name);
+    } else if (code == u"no_path") {
+        askPath(std::move(done));
+        return;
+    } else {
+        tell(tr("The project was not saved."), error);
+        if (done)
+            done(false);
+        return;
+    }
+    ask(question, {tr("Save As..."), tr("Overwrite")},
+        [this, path, done = std::move(done)](std::optional<qsizetype> answer) {
+            if (!answer) {
+                if (done)
+                    done(false);
+            } else if (*answer == 0) {
+                askPath(done);
+            } else if (path.isEmpty()) {
+                saveHere(true, done);
+            } else {
+                saveTo(path, true, done);
+            }
+        });
+}
+
+// ---- Closing
+
+void ProjectTab::close() {
+    if (m_isLeaving)
+        return;
+    m_isLeaving = true;
+    m_disconnect = {};
+    switch (m_client->state()) {
+    case ProjectClient::State::Ended:
+        QMetaObject::invokeMethod(this, &ProjectTab::closed, Qt::QueuedConnection);
+        break;
+    case ProjectClient::State::Ready:
+        tryClose(false, false);
+        break;
+    default:
+        tryClose(false, true);
+        break;
+    }
+}
+
+void ProjectTab::refuseClose() {
+    m_isLeaving = false;
+    emit closeRefused();
+}
+
+void ProjectTab::tryClose(bool save, bool discard) {
+    QJsonObject args{
+        {text("save"), save}, {text("discard"), discard}, {text("disconnect"), m_disconnect}};
+    if (save)
+        args.insert(text("path"), m_client->path());
+    m_client->close(args, [this](const auto& outcome) {
+        if (const auto* error = refusal(outcome))
+            closeAsked(*error);
+    });
+}
+
+void ProjectTab::closeAsked(const proto::RpcError& error) {
+    const QString code = error.code();
+    // Saves in a step of its own, so that what stands in its way can be asked.
+    const Saved thenClose = [this](bool isSaved) {
+        if (isSaved)
+            tryClose(false, false);
+        else
+            refuseClose();
+    };
+    const bool isAttached = code == u"clients_attached";
+    if (!isAttached && code != u"unsaved_changes") {
+        saveRefused(error, {}, thenClose);
+        return;
+    }
+    const bool hasUnsaved = error.data.value(text("unsaved")).toBool();
+    const auto question = [this, isAttached, hasUnsaved] {
+        QStringList lines;
+        if (isAttached) {
+            lines << tr("Other programs are working on %1:").arg(nameOfFile());
+            for (const ProjectClient::Other& other : m_client->others()) {
+                const QString who = other.role == u"cli" ? tr("the command line") : tr("an agent");
+                lines << (other.command.isEmpty() ? tr("- %1").arg(who)
+                                                  : tr("- %1, running %2").arg(who, other.command));
+            }
+            lines << QString();
+        }
+        lines << (hasUnsaved ? tr("Save the changes to %1 before closing?").arg(nameOfFile())
+                             : tr("Close it for them too?"));
+        return lines.join(u'\n');
+    };
+    QMessageBox* box =
+        ask(question(),
+            hasUnsaved ? QStringList{tr("Save"), tr("Don't Save")} : QStringList{tr("Close")},
+            [this, isAttached, hasUnsaved, thenClose](std::optional<qsizetype> answer) {
+                if (!answer)
+                    return refuseClose();
+                // Those that the question named, at the end.
+                if (isAttached)
+                    for (const ProjectClient::Other& other : m_client->others())
+                        if (!m_disconnect.contains(qint64(other.number)))
+                            m_disconnect.append(qint64(other.number));
+                if (!hasUnsaved)
+                    tryClose(false, false);
+                else if (*answer == 1)
+                    tryClose(false, true);
+                else if (m_client->isUntitled())
+                    askPath(thenClose);
+                else
+                    tryClose(true, false);
+            });
+    if (isAttached)
+        connect(m_client.get(), &ProjectClient::othersChanged, box,
+                [box, question] { box->setText(question()); });
+}
+
+} // namespace hobel::shell

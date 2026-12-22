@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: EUPL-1.2
+#pragma once
+
+#include "shell/project_tab.h"
+
+#include <QMainWindow>
+
+class QAction;
+class QStackedWidget;
+class QTabWidget;
+
+namespace hobel::shell {
+
+// The window: menus, and a tab for each open project.
+class MainWindow : public QMainWindow {
+    Q_OBJECT
+public:
+    explicit MainWindow(Hosts hosts, QWidget* parent = nullptr);
+
+    // Goes to its tab if it is open here already.
+    void openProject(const QString& path);
+    void newProject(doc::Size workArea);
+
+    int projectCount() const;
+    ProjectTab* project(int index) const;
+    ProjectTab* currentProject() const; // or null
+
+protected:
+    void closeEvent(QCloseEvent* event) override;
+
+private:
+    void makeMenus();
+    ProjectTab* add(proto::ProjectPath path, proto::Mode mode, QJsonObject args);
+    void remove(ProjectTab* tab);
+    void askNew();
+    void askOpen();
+    void showCurrent();
+    void closeNext();
+
+    Hosts m_hosts;
+    QStackedWidget* m_pages;
+    QTabWidget* m_tabs;
+    QAction* m_save = nullptr;
+    QAction* m_saveAs = nullptr;
+    QAction* m_close = nullptr;
+    QAction* m_undo = nullptr;
+    QAction* m_redo = nullptr;
+    QAction* m_zoomIn = nullptr;
+    QAction* m_zoomOut = nullptr;
+    QAction* m_fit = nullptr;
+    QLabel* m_position;
+    // The window closes once every project has agreed.
+    bool m_isLeaving = false;
+};
+
+} // namespace hobel::shell

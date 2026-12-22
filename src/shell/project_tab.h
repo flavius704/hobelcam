@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: EUPL-1.2
+#pragma once
+
+#include "shell/project_client.h"
+
+#include <QPointer>
+#include <QWidget>
+
+#include <functional>
+#include <memory>
+#include <optional>
+
+class QLabel;
+class QMessageBox;
+class QProgressBar;
+class QPushButton;
+class QStackedLayout;
+class QTabBar;
+
+namespace hobel::shell {
+
+class Canvas;
+
+// How to reach hosts. The same for all tabs.
+struct Hosts {
+    proto::Registry registry;
+    QString program; // hobel
+    ClientTimes times;
+};
+
+// One project in the window: its picture, or why there is none, and the questions about it.
+class ProjectTab : public QWidget {
+    Q_OBJECT
+public:
+    ProjectTab(Hosts hosts, proto::ProjectPath path, proto::Mode mode, QJsonObject args,
+               QWidget* parent = nullptr);
+    ~ProjectTab() override;
+
+    // For the tab and the window, with a sign for unsaved changes.
+    QString title() const;
+    const ProjectClient& client() const { return *m_client; }
+    Canvas& canvas() { return *m_canvas; }
+    bool isReady() const { return m_client->state() == ProjectClient::State::Ready; }
+
+    void save();   // asks for a path if it has none
+    void saveAs(); // always asks
+    void undo();
+    void redo();
+    // Asks what has to be asked. Then closed(), or closeRefused() if the person changed
+    // their mind or it could not be saved.
+    void close();
+
+signals:
+    void changed(); // title or state
+    void closed();
+    void closeRefused();
+    // One line that is of use for a moment.
+    void said(const QString& message);
+
+private:
+    // Called with whether it was saved.
+    using Saved = std::function<void(bool)>;
+
+    void start(proto::Mode mode, QJsonObject args);
+    void showState();
+    void showView();
+    void showSheets();
+    void showEnd();
+    void showNotes();
+    void historyReply(const ProjectClient::Outcome& outcome, const QString& nothing);
+    void askPath(Saved done);
+    void saveTo(const QString& path, bool overwrite, Saved done);
+    void saveHere(bool overwrite, Saved done);
+    void saveRefused(const proto::RpcError& error, const QString& path, Saved done);
+    void tryClose(bool save, bool discard);
+    void closeAsked(const proto::RpcError& error);
+    void refuseClose();
+    // Opens a question that leaves the other tabs alone. `answered` gets the number of the
+    // button, or nothing for Cancel. The first one is the one for the return key.
+    using Answered = std::function<void(std::optional<qsizetype>)>;
+    QMessageBox* ask(const QString& question, const QStringList& buttons, Answered answered);
+    void tell(const QString& what, const proto::RpcError& error);
+    QString nameOfFile() const;
+
+    Hosts m_hosts;
+    proto::ProjectPath m_path; // it was opened with
+    proto::Mode m_mode;
+    QJsonObject m_args;
+    std::unique_ptr<ProjectClient> m_client;
+    bool m_isLeaving = false; // close() has begun
+    bool m_hasNotes = false;  // they have been shown
+    QJsonArray m_disconnect;  // clients that the person has agreed to disconnect by that
+    QPointer<QMessageBox> m_question;
+    // Said once the window shows this revision.
+    std::optional<std::int64_t> m_conflict;
+
+    QStackedLayout* m_pages;
+    // The page without a picture.
+    QWidget* m_page;
+    QLabel* m_message;
+    QLabel* m_details;
+    QProgressBar* m_progress;
+    QPushButton* m_again;
+    QPushButton* m_leave;
+    // The page with it.
+    QWidget* m_work;
+    QWidget* m_silent;
+    QPushButton* m_stop;
+    QWidget* m_notes;
+    QLabel* m_noteText;
+    Canvas* m_canvas;
+    QTabBar* m_sheets;
+};
+
+} // namespace hobel::shell
