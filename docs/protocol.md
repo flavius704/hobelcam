@@ -274,8 +274,10 @@ Otherwise it would compute from an outline that is out of date, and nothing woul
 refuse it. A relative move, such as a nudge by arrow key, need not wait.
 
 The revision the GUI has **seen** is the one it displays. If the reply to its own
-command carries exactly the next revision, nothing else happened in between, and that
-revision counts as seen before its view arrives.
+command carries exactly the next revision and at least one id in created, changed or
+deleted, that command made the revision and nothing else happened in between. It then
+counts as seen before its view arrives. A reply without ids proves nothing: a selection
+or a read returns the current revision, which may be another client's edit.
 
 Undo and redo from the GUI always carry if_revision with the seen revision,
 so that nobody undoes a step they have not seen, and a quick second Ctrl+Z still
@@ -384,11 +386,18 @@ that path, otherwise the values before it stand. After a save-as the journal is
 found under the new path from the confirmation on. Until then it is found under
 the old one, and recovery that finds the save took place first moves it to the new path.
 If the crash came in between, opening the new path finds no journal, but the file there is
-complete up to that save, and the old path still offers recovery. The saved revision also tells whether the recovered
+complete up to that save, and the old path still offers recovery.
+
+The record is written only after every check of the save has passed, and withdrawn if the
+replacement fails, so that a refused save leaves none. Before recovery moves a journal it
+takes the new path's lock and registers it as save-as does. If the lock is held or a
+journal exists there, it does not move, and the values before the record stand. No
+edit can lie between a replacement and its confirmation, so nothing is lost. The saved revision also tells whether the recovered
 project has unsaved changes.
 
 **Save as.** project.save-as refuses an existing destination with already_exists
-unless overwrite is true, and one that another host has open with busy in any case. For
+unless overwrite is true, one that another host has open with busy in any case, and one
+with a journal that still offers recovery with recovery_required in any case. For
 the project's own path it does what project.save with the same overwrite does. A
 refused save changes neither file, and the project stays open with its unsaved
 changes. After a successful save or save-as the new bytes are the ones to compare
@@ -409,7 +418,7 @@ So a tab shows the right name and mark after a save by an agent.
 
 A client that defaults the path must not write somewhere it has not checked. The GUI,
 the MCP adapter and the CLI therefore always send args.path with project.save, the
-path they believe the project has. It never renames. If it is not the current one,
+path they believe the project has, and with project.close if args.save is true. It never renames. If it is not the current one,
 refuse with path_changed and data.path. An MCP adapter whose allowed directories do not
 contain the new path tells the agent, and disconnects.
 
@@ -537,7 +546,7 @@ true, and args.disconnect, a list of client numbers, default empty.
    caller's own included, and wait for one that is past cancelling. If it committed a
    change and neither save nor discard is true, refuse with unsaved_changes and accept
    commands again.
-   With save, now save as project.save without overwrite does. If that is refused or
+   With save, now save as project.save without overwrite does, args.path included. If that is refused or
    fails, give its error and accept commands again. Saving here, and not by a command
    before, is what lets a window close while an agent keeps editing.
 3. Reply, notify all peers via `session.closing` with {"reason":"closed"} or
@@ -615,7 +624,8 @@ host process over the real socket:
 4. An MCP client draws on a layer without pause. Renaming and moving that layer from the
    GUI works, and deleting it with its objects is refused.
 5. Undo from the GUI after an unseen edit is refused with revision_conflict, sent
-   once and not repeated, also if undo was pressed twice. Without other clients two
+   once and not repeated, also if undo was pressed twice, or if the person selected
+   something between the unseen edit and the undo. Without other clients two
    undos in quick succession both work.
 6. A batch creates a layer, draws on it and groups the result by references, in a dry
    run and for real. Each kind of bad reference is refused and changes nothing.
@@ -625,7 +635,8 @@ host process over the real socket:
 8. The first save of a new project works, and is refused if a file has appeared at the
    path. Open, edit, save, edit, crash, recover and save works without a question, also
    if the crash falls between replacing the file and confirming it. The same with an
-   untitled project and save-as, opened again under the new path.
+   untitled project and save-as, opened again under the new path. If the new path is open
+   or has a journal of its own, recovering the old one leaves it alone.
 9. A GUI saves the project under another path. An MCP client that has not read
    the notification yet sends project.save with the old path and gets path_changed, and
    nothing is written.
