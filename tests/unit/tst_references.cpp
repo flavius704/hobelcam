@@ -158,6 +158,7 @@ private slots:
         row("  $0.ids.1\t v5 $0.ids.1", "v2 v5", all);
         row("$0.ids sheet=s2", "v5 v6", all);
         row("$1.ids $0.ids.0", "v1 v5", {find("v1"), find("v5")});
+        row("$0.ids $0.ids closed $1.ids $1.ids.0 $0.ids", "v1 v5", {find("v1"), find("v5")});
         // An id, even where a sheet or layer has that name.
         const QJsonArray copied{step("sheet.duplicate", {{str("id"), str("s1")}})};
         row("sheet=$0.id", "v7 v8", copied);

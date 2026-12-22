@@ -3,6 +3,7 @@
 
 #include "doc/selector.h"
 
+#include <QSet>
 #include <QStringList>
 
 #include <algorithm>
@@ -62,14 +63,31 @@ Result<QString> replaceInSelector(const QString& text, const QString& argument,
     if (!found)
         return found.error();
     QString replaced;
+    QSet<QString> looked;
+    QSet<QString> written;
     qsizetype done = 0;
     for (const SelectorReference& reference : found.value()) {
-        const auto ids = lookup(text.mid(reference.at, reference.size),
-                                {argument, !reference.kind, reference.kind});
+        const QString name = text.mid(reference.at, reference.size);
+        replaced += text.mid(done, reference.at - done);
+        done = reference.at + reference.size;
+        // Each list and each id once, or a short text could stand for one of any length.
+        if (!reference.kind && looked.contains(name))
+            continue;
+        const auto ids = lookup(name, {argument, !reference.kind, reference.kind});
         if (!ids)
             return ids.error();
-        replaced += text.mid(done, reference.at - done) + ids.value().join(u' ');
-        done = reference.at + reference.size;
+        if (reference.kind) {
+            replaced += ids.value().join(u' ');
+            continue;
+        }
+        looked.insert(name);
+        QStringList added;
+        for (const QString& id : ids.value())
+            if (!written.contains(id)) {
+                written.insert(id);
+                added << id;
+            }
+        replaced += added.join(u' ');
     }
     return replaced + text.mid(done);
 }

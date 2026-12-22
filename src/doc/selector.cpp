@@ -465,23 +465,27 @@ Result<std::vector<ObjectPlace>> resolve(const Project& project, const Selector&
                      QStringLiteral("Name the objects by id or by filters instead."), argument};
 
     // The starting set, if the selector names objects itself.
-    QSet<Id> wanted;
     const bool named = selector.selected || !selector.ids.empty();
-    const auto want = [&](const Id& id) -> std::optional<Error> {
-        const auto place = findObject(project, id);
-        if (!place)
-            return notFound(QStringLiteral("There is no object %1.").arg(id), argument);
-        if (place->group)
+    QSet<Id> wanted(selector.ids.begin(), selector.ids.end());
+    if (!selector.ids.empty()) {
+        // One walk for all ids, since looking for each on its own takes too long for many.
+        QSet<Id> found;
+        eachTopLevel(project, [&](const ObjectPlace& place) {
+            if (wanted.contains(place.object->id))
+                found.insert(place.object->id);
+        });
+        for (const Id& id : selector.ids) {
+            if (found.contains(id))
+                continue;
+            const auto place = findObject(project, id);
+            if (!place)
+                return notFound(QStringLiteral("There is no object %1.").arg(id), argument);
             return Error{
                 QStringLiteral("not_top_level"),
                 QStringLiteral("The object %1 is inside the group %2.").arg(id, place->group->id),
                 QStringLiteral("Select the group, or ungroup it first."), argument};
-        wanted.insert(id);
-        return std::nullopt;
-    };
-    for (const Id& id : selector.ids)
-        if (const auto refused = want(id))
-            return *refused;
+        }
+    }
     // The selection is a snapshot from before a batch. An earlier step may have
     // deleted or grouped one of its objects, which is not an error in the selector:
     // only top-level objects are visited below, so such ids match nothing.
