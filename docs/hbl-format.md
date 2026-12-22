@@ -1,8 +1,7 @@
 # HobelCAM project archive 1.0
 
 Approved by the owner on 2026-12-22 (M0-03), including the file portion of
-decision 001. This specifies
-native projects. Importing arbitrary SVG is a different operation.
+decision 001. This specifies native projects. Importing arbitrary SVG is a different operation.
 
 ## Container and ownership
 

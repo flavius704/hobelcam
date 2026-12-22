@@ -1,8 +1,8 @@
 # Local project protocol 1.0
 
-Approved by the owner on 2026-12-22 (M0-02). This is the private connection from a shell tab, CLI or
-MCP adapter to one project host. MCP stdio and shell launch forwarding are
-separate protocols.
+Approved by the owner on 2026-12-22 (M0-02). This is the private connection from
+a shell tab, CLI or MCP adapter to one project host. MCP stdio and shell launch
+forwarding are separate protocols.
 
 ## Finding a host
 
