@@ -130,6 +130,14 @@ private slots:
     void againstQt();
     void damaged();
     void checksums();
+    // Added by the reviewer.
+    void storedBetweenOthers();
+    void farthestDistance();
+    void repeatedLengthAcrossTheLists();
+    void longDistanceCode();
+    void truncatedKeepsAllThatWasRead();
+    void wrongLastBitIsInvalid();
+    void capacity();
 };
 
 void TestInflate::stored() {
@@ -316,6 +324,26 @@ void TestInflate::refuses_data() {
         QTest::newRow("unused codes") << bits.number(0, 32).bytes();
     }
     {
+        // Added by the reviewer. A lone code may have one bit, not two. The rest of the
+        // block is complete, so that only this can be the reason.
+        BitWriter bits = dynamic(258, 1);
+        zeros(bits, 'x');
+        lengthSymbol(bits, 1);
+        zeros(bits, 256 - 'x' - 1);
+        lengthSymbol(bits, 2);
+        lengthSymbol(bits, 2);
+        lengthSymbol(bits, 2);
+        QTest::newRow("single distance code of two bits")
+            << bits.code("0").code("11").code("00").code("10").number(0, 32).bytes();
+    }
+    {
+        BitWriter bits = dynamic(257, 1);
+        zeros(bits, 256);
+        lengthSymbol(bits, 2);
+        lengthSymbol(bits, 0);
+        QTest::newRow("only the end, with two bits") << bits.code("00").number(0, 32).bytes();
+    }
+    {
         // 'x' 0, end 10, length 3 11, and a distance code of which only 0 exists.
         BitWriter bits = dynamic(258, 1);
         zeros(bits, 'x');
@@ -445,6 +473,152 @@ void TestInflate::checksums() {
     // The sums must not overflow on the largest bytes.
     const QByteArray high(1'000'000, '\xff');
     QCOMPARE(adler32(high), bigEndian(qCompress(high, 1).last(4)));
+}
+
+void TestInflate::storedBetweenOthers() {
+    // A stored block starts on the next byte, but the reader has already looked further.
+    // The bits skipped are ones here, and bytes follow the end.
+    for (int letters = 0; letters < 20; ++letters) {
+        BitWriter bits;
+        bits.number(0, 1).number(1, 2);
+        for (int i = 0; i < letters; ++i)
+            bits.code("111001000"); // 200, nine bits, so every bit position comes up
+        bits.code("0000000").number(0, 1).number(0, 2);
+        const int filled = (3 + 9 * letters + 7 + 3) % 8;
+        bits.number(0xff, filled == 0 ? 0 : 8 - filled);
+        bits.number(3, 16).number(0xfffc, 16).number('x', 8).number('y', 8).number('z', 8);
+        bits.number(1, 1).number(1, 2).code("10010001").code("0000000");
+        const QByteArray raw = bits.bytes();
+        const Inflated result = inflate(raw + "following bytes", kPlenty);
+        QCOMPARE(result.status, InflateStatus::Done);
+        QCOMPARE(result.bytes, QByteArray(letters, char(200)) + "xyza");
+        QCOMPARE(result.used, raw.size());
+    }
+}
+
+void TestInflate::farthestDistance() {
+    // Distance 32768 is symbol 29 (11101) with 13 extra bits, all ones. zlib never writes
+    // it. It may reach the very first byte, but not the one before.
+    for (const int size : {32767, 32768, 32769}) {
+        QByteArray data(size, 'a');
+        data[size - 32767] = 'c';
+        if (size >= 32768)
+            data[size - 32768] = 'b';
+        BitWriter bits;
+        bits.number(0, 1).number(0, 2).number(0, 5);
+        bits.number(std::uint32_t(size), 16).number(std::uint32_t(size) ^ 0xffff, 16);
+        for (const char byte : data)
+            bits.number(std::uint8_t(byte), 8);
+        bits.number(1, 1).number(1, 2);
+        bits.code("0000001").code("11101").number(0x1fff, 13).code("0000000");
+        const Inflated result = inflate(bits.bytes(), kPlenty);
+        QCOMPARE(result.status, size < 32768 ? InflateStatus::Invalid : InflateStatus::Done);
+        QVERIFY(result.bytes == (size < 32768 ? data : data + "bca"));
+    }
+}
+
+void TestInflate::repeatedLengthAcrossTheLists() {
+    // 2 bits for 'x', the end, 257, 258 and four distances. A symbol 16 begins in the first
+    // list, or exactly where the second starts, and gives all lengths from there on. zlib
+    // never writes either.
+    for (const int single : {0, 1, 2}) {
+        BitWriter bits;
+        bits.number(1, 1).number(2, 2);
+        lengthCode(bits, 259, 4);
+        zeros(bits, 'x');
+        lengthSymbol(bits, 2);
+        zeros(bits, 256 - 'x' - 1);
+        lengthSymbol(bits, 2);
+        for (int i = 0; i < single; ++i)
+            lengthSymbol(bits, 2);
+        lengthSymbol(bits, 16);
+        bits.number(std::uint32_t(6 - single - 3), 2);
+        // x 00, end 01, length 3 10, length 4 11. Distance 3 is 10, distance 4 is 11.
+        bits.code("00").code("00").code("00").code("10").code("10").code("11").code("11");
+        const Inflated result = inflate(bits.code("01").bytes(), kPlenty);
+        QCOMPARE(result.status, InflateStatus::Done);
+        QCOMPARE(result.bytes, QByteArray(10, 'x'));
+    }
+}
+
+void TestInflate::longDistanceCode() {
+    // Distances 0 to 15 with 1 to 15 bits, the last two with 15. Distance symbol 14 is
+    // 129 + 6 extra bits, symbol 15 is 193 + 6.
+    BitWriter bits;
+    bits.number(1, 1).number(2, 2);
+    lengthCode(bits, 258, 16);
+    zeros(bits, 'x');
+    lengthSymbol(bits, 2);
+    lengthSymbol(bits, 2);
+    zeros(bits, 256 - 'x' - 2);
+    lengthSymbol(bits, 2);
+    lengthSymbol(bits, 2);
+    for (int length = 1; length <= 15; ++length)
+        lengthSymbol(bits, length);
+    lengthSymbol(bits, 15);
+    // x 00, y 01, end 10, length 3 11.
+    bits.code("01");
+    for (int i = 0; i < 199; ++i)
+        bits.code("00");
+    bits.code("11").code("111111111111111").number(7, 6);  // 200 back: yxx
+    bits.code("11").code("111111111111110").number(63, 6); // 192 back: xxx
+    bits.code("10");
+    const Inflated result = inflate(bits.bytes(), kPlenty);
+    QCOMPARE(result.status, InflateStatus::Done);
+    QCOMPARE(result.bytes, 'y' + QByteArray(199, 'x') + "yxxxxx");
+}
+
+void TestInflate::truncatedKeepsAllThatWasRead() {
+    // Every whole symbol before the cut must be there, not just some beginning.
+    BitWriter bits;
+    bits.number(1, 1).number(1, 2);
+    for (int i = 0; i < 100; ++i)
+        bits.code("10010001"); // 'a'
+    const QByteArray raw = bits.bytes();
+    for (qsizetype size = 1; size < raw.size(); ++size) {
+        const Inflated result = inflate(QByteArrayView(raw).first(size), kPlenty);
+        QCOMPARE(result.status, InflateStatus::Truncated);
+        QCOMPARE(result.bytes.size(), (size * 8 - 3) / 8);
+    }
+    const Inflated stored = inflate(QByteArrayView("\x01\x05\x00\xfa\xff"
+                                                   "abc",
+                                                   8),
+                                    kPlenty);
+    QCOMPARE(stored.status, InflateStatus::Truncated);
+    QCOMPARE(stored.bytes, QByteArray("abc"));
+}
+
+void TestInflate::wrongLastBitIsInvalid() {
+    // As "distance code that does not exist", but with nothing after the wrong bit. No
+    // further input could make this valid.
+    BitWriter bits;
+    bits.number(1, 1).number(2, 2);
+    lengthCode(bits, 258, 1);
+    zeros(bits, 'x');
+    lengthSymbol(bits, 1);
+    zeros(bits, 256 - 'x' - 1);
+    lengthSymbol(bits, 2);
+    lengthSymbol(bits, 2);
+    lengthSymbol(bits, 1);
+    bits.code("0").code("11").code("1");
+    QEXPECT_FAIL("", "Reported in the review of 06fd26d: gives Truncated", Continue);
+    QCOMPARE(inflate(bits.bytes(), kPlenty).status, InflateStatus::Invalid);
+}
+
+void TestInflate::capacity() {
+    // The header promises about twice the size. One byte more than a power of two, all
+    // literals, is the worst case.
+    constexpr qsizetype size = (1 << 20) + 1;
+    BitWriter bits;
+    bits.number(1, 1).number(1, 2);
+    for (qsizetype i = 0; i < size; ++i)
+        bits.code("10010001");
+    bits.code("0000000");
+    const Inflated result = inflate(bits.bytes(), kPlenty);
+    QCOMPARE(result.status, InflateStatus::Done);
+    QCOMPARE(result.bytes.size(), size);
+    QEXPECT_FAIL("", "Reported in the review of 06fd26d: four times the size", Continue);
+    QVERIFY(result.bytes.capacity() < 2 * size + size / 4);
 }
 
 HOBEL_TEST_MAIN(TestInflate)
