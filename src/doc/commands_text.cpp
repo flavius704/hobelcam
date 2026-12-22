@@ -67,6 +67,9 @@ Result<QJsonObject> drawText(CommandContext& context, const Arguments& arguments
                           static_cast<int>(arguments.integer("weight")),
                           arguments.boolean("italic"),
                           arguments.number("em"),
+                          *alignNamed(arguments.text("align")),
+                          arguments.number("letter_spacing"),
+                          arguments.number("line_spacing"),
                           at.x,
                           at.y};
     auto outline = outliner(shape);
@@ -103,16 +106,33 @@ std::vector<Command> textCommands(TextOutliner outliner) {
              .above(0.0)
              .upTo(kLargestCoordinate)
              .require(),
-         Field::of(ValueType::Point, "at", "The left end of the first baseline.").mm().require()},
+         Field::choice("align",
+                       "Which point of every line lies at x: its left end, its middle "
+                       "or its right end.",
+                       {alignName(TextAlign::Left), alignName(TextAlign::Center),
+                        alignName(TextAlign::Right)})
+             .orElse(alignName(TextAlign::Left)),
+         Field::number("letter_spacing",
+                       "Extra distance between neighbouring letters, as a multiple of em.")
+             .from(-1.0)
+             .upTo(10.0)
+             .orElse(0.0),
+         Field::number("line_spacing", "From one baseline to the next, as a multiple of em.")
+             .above(0.0)
+             .upTo(10.0)
+             .orElse(1.2),
+         Field::of(ValueType::Point, "at", "The anchor: x as align says, y on the first baseline.")
+             .mm()
+             .require()},
         [outliner = std::move(outliner)](CommandContext& context, const Arguments& arguments) {
             return drawText(context, arguments, outliner);
         },
         "A text object: it keeps its parameters, and its contours are the outline the "
-        "installed font gives now, which stays even where the font is missing. Every next "
-        "line is 1.2 em lower. A missing font, style or letter is refused, never replaced "
-        "by another. Refused with degenerate if no letter is visible, or if rounding at the "
-        "place would make a piece of the outline end where it starts, as a tiny text far "
-        "from the origin can. The limit of 10000 counts characters, not UTF-16 units."));
+        "installed font gives now, which stays even where the font is missing. A missing font, "
+        "style or letter is refused, never replaced by another. Refused with degenerate if no "
+        "letter is visible, or if rounding at the place would make a piece of the outline end "
+        "where it starts, as a tiny text far from the origin can. The limit of 10000 counts "
+        "characters, not UTF-16 units."));
     return all;
 }
 

@@ -95,16 +95,24 @@ struct StarShape {
     double angle = 0.0; // of the first outer tip
     friend bool operator==(const StarShape&, const StarShape&) = default;
 };
+// Which point of a line lies on x: positions, also for scripts written from the right.
+enum class TextAlign { Left, Center, Right };
 struct TextShape {
     QString text; // lines separated by LF
     QString family;
     QString style;
     int weight = 400;
     bool italic = false;
-    double em = 0.0;        // size of the em square in mm
-    double x = 0.0, y = 0.0; // left end of the first baseline
+    double em = 0.0; // size of the em square in mm
+    TextAlign align = TextAlign::Left;
+    double letterSpacing = 0.0; // added between two letters, as a multiple of em
+    double lineSpacing = 1.2;   // from one baseline to the next, as a multiple of em
+    double x = 0.0, y = 0.0;    // where align puts each line, and the first baseline
     friend bool operator==(const TextShape&, const TextShape&) = default;
 };
+// "left", "center" and "right", as the .hbl format and the commands spell them.
+QString alignName(TextAlign align);
+std::optional<TextAlign> alignNamed(QStringView name);
 // monostate: an ordinary path.
 using Live = std::variant<std::monostate, RectangleShape, EllipseShape, PolygonShape, StarShape,
                           TextShape>;

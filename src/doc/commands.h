@@ -25,7 +25,8 @@ Result<bool> addTransformCommands(Registry& registry);
 Result<bool> addArrangeCommands(Registry& registry);
 
 // Makes the contours of a text from its parameters, ignoring x and y: the first
-// baseline starts at the origin, y points up, and every next line is 1.2 em lower.
+// baseline lies on y = 0, align puts each line by x = 0, y points up, and every next line
+// is lineSpacing * em lower. docs/hbl-format.md, "Text", has the exact meaning.
 // The contours must not overlap or cross, each with the inside on its left. Refusals,
 // such as a missing font or letter, reach the caller unchanged.
 // Fonts need QtGui, which src/doc does not use, so the program passes this in.

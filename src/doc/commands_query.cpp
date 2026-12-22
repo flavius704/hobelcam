@@ -140,6 +140,9 @@ QJsonObject shapeJson(const Path& path) {
                         {QStringLiteral("weight"), live.weight},
                         {QStringLiteral("italic"), live.italic},
                         {QStringLiteral("em"), live.em},
+                        {QStringLiteral("align"), alignName(live.align)},
+                        {QStringLiteral("letter_spacing"), live.letterSpacing},
+                        {QStringLiteral("line_spacing"), live.lineSpacing},
                         {QStringLiteral("x"), live.x},
                         {QStringLiteral("y"), live.y}};
             else
