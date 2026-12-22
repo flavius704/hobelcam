@@ -5,6 +5,7 @@
 #include "support/test_main.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <numbers>
 #include <random>
@@ -111,6 +112,7 @@ private slots:
     void nearestAgainstSampling();
     void crossings();
     void ends();
+    void endNearAnEnd();
     void sharedStretches();
     void tangents_data();
     void tangents();
@@ -206,6 +208,76 @@ void TestIntersect::ends() {
     QCOMPARE(circle.size(), std::size_t(2));
     QCOMPARE(circle[0].tb, 1.0);
     QCOMPARE(circle[1].tb, 0.0);
+}
+
+void TestIntersect::endNearAnEnd() {
+    // The end of a is 0.99 nm from b, 0.2 nm before the end of b and so 1.01 nm from it.
+    // Moving the place on b to b's end would put it out of reach.
+    const Segment a = Segment::line({5, 7}, {10 - 0.2e-6, 0.99e-6});
+    const Segment b = Segment::line({0, 0}, {10, 0});
+    for (const bool swap : {false, true}) {
+        for (const bool reverse : {false, true}) {
+            const Segment first = reverse ? a.reversed() : a;
+            const auto found = swap ? meetings(b, first) : meetings(first, b);
+            QCOMPARE(found.size(), std::size_t(1));
+            const double end = swap ? found[0].tb : found[0].ta;
+            const double on = swap ? found[0].ta : found[0].tb;
+            QCOMPARE(end, reverse ? 0.0 : 1.0);
+            QVERIFY(std::abs(on - (1 - 0.02e-6)) < 1e-12);
+            QVERIFY(distance(found[0].point, first.pointAt(end)) <= tol::kSamePoint);
+            QVERIFY(distance(found[0].point, b.pointAt(on)) <= tol::kSamePoint);
+        }
+    }
+
+    // The same with arcs, from M1-05: the end of a is 0.997 nm from b, at
+    // tb = 0.99999997, and 1.014 nm from the end of b.
+    const Segment c = Segment::arc({4.000000207136253, 1.0202217807585297e-06},
+                                   {1.054947697198827e-06, 1.0202217807585297e-06}, 1);
+    const Segment d = Segment::arc({4.0000002587419194, 8.3481452444573817e-07},
+                                   {2.0518594325835693e-06, 8.3481452444573817e-07}, 1);
+    const auto arcs = meetings(c, d);
+    QCOMPARE(arcs.size(), std::size_t(3));
+    QCOMPARE(arcs[2].ta, 1.0);
+    QVERIFY(arcs[2].tb < 1.0);
+    QVERIFY(distance(arcs[2].point, d.pointAt(arcs[2].tb)) <= tol::kSamePoint);
+    const auto back = meetings(d, c);
+    QCOMPARE(back.size(), std::size_t(3));
+    QCOMPARE(back[2].tb, 1.0);
+    // Both reversed, the shared start is a shared end: exactly 1 on both.
+    const auto reversed = meetings(c.reversed(), d.reversed());
+    QCOMPARE(reversed.size(), std::size_t(3));
+    QCOMPARE(reversed[0].ta, 0.0);
+    QCOMPARE(reversed[2].ta, 1.0);
+    QCOMPARE(reversed[2].tb, 1.0);
+
+    // Ends from 0.5 to 1.2 nm off b, from 0.5 nm past its end to 1.5 nm before it, so
+    // that many are in reach of b and not of its end. Main lost about one in fifteen.
+    Random random;
+    const std::array kinds{Segment::Kind::Line, Segment::Kind::Arc, Segment::Kind::Cubic};
+    int checked = 0;
+    for (int i = 0; i < 600; ++i) {
+        const Segment other = random.segment(kinds[std::size_t(i % 3)], 1000);
+        const Vec2 last = other.end() - other.pointAt(1 - 1e-6);
+        const Vec2 along = last * (1 / std::hypot(last.x, last.y));
+        const Vec2 off{-along.y, along.x};
+        const Vec2 tip = other.end() - along * random.between(-0.5e-6, 1.5e-6) +
+                         off * random.between(-1.2e-6, 1.2e-6);
+        const Segment from = random.segment(kinds[std::size_t(i / 3 % 3)], 1000);
+        const Segment one =
+            from.kind() == Segment::Kind::Cubic
+                ? Segment::cubic(from.start(), from.control1(), from.control2(), tip)
+            : from.kind() == Segment::Kind::Arc ? Segment::arc(from.start(), tip, from.bulge())
+                                                : Segment::line(from.start(), tip);
+        const double away = gap(other, tip);
+        if (std::abs(away - tol::kSamePoint) < 0.02 * tol::kSamePoint)
+            continue;
+        ++checked;
+        const auto found = meetings(one, other);
+        const int ends = int(std::count_if(found.begin(), found.end(),
+                                           [](const Meeting& m) { return m.ta == 1.0; }));
+        QCOMPARE(ends, away < tol::kSamePoint ? 1 : 0);
+    }
+    QVERIFY(checked > 500);
 }
 
 void TestIntersect::sharedStretches() {
@@ -327,11 +399,13 @@ void TestIntersect::arcsCloseForLong() {
     const Segment b = Segment::arc({4.0000002587419194, 8.3481452444573817e-07},
                                    {2.0518594325835693e-06, 8.3481452444573817e-07}, 1);
     const auto found = meetings(a, b);
-    QCOMPARE(found.size(), std::size_t(2));
+    // The start, the crossing, and the end of a, which lies on b (endNearAnEnd).
+    QCOMPARE(found.size(), std::size_t(3));
     QCOMPARE(found[0].ta, 0.0);
     QCOMPARE(found[0].tb, 0.0);
     QVERIFY(std::abs(found[1].ta - 0.068414) < 1e-6);
     QVERIFY(std::abs(found[1].tb - 0.068414) < 1e-6);
+    QCOMPARE(found[2].ta, 1.0);
 
     // Pairs like it, moved by less than the tolerance. A generous bound, so that a
     // slow machine or the sanitizers do not fail it, but far below the old times.

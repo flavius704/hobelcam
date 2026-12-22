@@ -482,20 +482,29 @@ private:
         return samePlace(s, t, 1.0) ? 1.0 : t;
     }
 
+    // Where p lies on s, if it does, near the pass t. The end of s if p is on it too,
+    // so that ends that meet are reported as exactly that. An end can be in reach of
+    // t and out of reach of p, and then p still lies on s at t.
+    static std::optional<double> placeOn(const Segment& s, double t, Vec2 p) {
+        for (const double u : {snapToEnd(s, t), t}) {
+            if (distance(p, s.pointAt(u)) <= tol::kSamePoint)
+                return u;
+        }
+        return std::nullopt;
+    }
+
     // Every pass of each segment through an end of the other.
     void findEnds() {
         for (double end : {0.0, 1.0}) {
             const Vec2 onA = m_a.pointAt(end);
-            for (double tb : passesNear(m_b, onA)) {
-                tb = snapToEnd(m_b, tb);
-                if (distance(onA, m_b.pointAt(tb)) <= tol::kSamePoint)
-                    add(end, tb, onA);
+            for (const double pass : passesNear(m_b, onA)) {
+                if (const auto tb = placeOn(m_b, pass, onA))
+                    add(end, *tb, onA);
             }
             const Vec2 onB = m_b.pointAt(end);
-            for (double ta : passesNear(m_a, onB)) {
-                ta = snapToEnd(m_a, ta);
-                if (distance(onB, m_a.pointAt(ta)) <= tol::kSamePoint)
-                    add(ta, end, onB);
+            for (const double pass : passesNear(m_a, onB)) {
+                if (const auto ta = placeOn(m_a, pass, onB))
+                    add(*ta, end, onB);
             }
         }
     }
