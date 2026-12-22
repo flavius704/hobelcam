@@ -271,6 +271,55 @@ void crossingBesideADart(double angle) {
     }
 }
 
+// The four corners of a slat share its short sides, which are used up, and a loop on the long
+// side takes away nearly all of the signed area. The loop is far from every corner, so all four
+// are treated, whatever the area says.
+void slatWithALoop(double angle) {
+    const Contour slat = placed(*ContourBuilder({0, 0})
+                                     .lineTo({40, 0})
+                                     .lineTo({40, 10})
+                                     .lineTo({20, 10})
+                                     .lineTo({10, 48})
+                                     .lineTo({30, 48})
+                                     .lineTo({20, 10})
+                                     .lineTo({0, 10})
+                                     .close(),
+                                angle);
+    const std::vector<std::size_t> corners{0, 1, 2, 7};
+    const auto check = [&](const char* what, const CornerOutcome& outcome, double lost) {
+        const double area = outcome.contour.signedArea();
+        if (count(outcome, CornerResult::Treated) == 4 && std::abs(area - (20 - lost)) < 1e-6)
+            return;
+        ++failures;
+        std::printf("FAIL slat with a loop, %s 5: %d of 4 corners treated, area %.6g, expected "
+                    "%.6g\n",
+                    what, int(count(outcome, CornerResult::Treated)), area, 20 - lost);
+    };
+    check("chamfer", chamfer(slat, 5, corners), 4 * 12.5);
+    check("fillet", fillet(slat, 5, corners), 4 * 25 * (1 - kPi / 4));
+}
+
+// The dart again. At one end the drawing overshoots a little before it turns back and
+// crosses the edge; the other end shows that the rest lies in the corner that is cut off.
+void dartWithAnOvershoot(double angle) {
+    for (const double over : {1e-3, 1e-2, 0.1, 1.0}) {
+        const Contour contour = placed(*ContourBuilder({0, 0})
+                                            .lineTo({10, 0})
+                                            .lineTo({10, -over})
+                                            .lineTo({3, 3})
+                                            .lineTo({0, 10})
+                                            .close(),
+                                       angle);
+        const CornerOutcome outcome = chamfer(contour, 10, {0});
+        if (outcome.contour == contour && count(outcome, CornerResult::CutsContour) == 1)
+            continue;
+        ++failures;
+        std::printf("FAIL dart with an overshoot of %g, chamfer 10: area %.6g became %.6g; "
+                    "expected untouched and refused\n",
+                    over, contour.signedArea(), outcome.contour.signedArea());
+    }
+}
+
 } // namespace
 
 int main() {
@@ -285,6 +334,8 @@ int main() {
         crossingLoops(angle);
         straightBack(angle);
         crossingBesideADart(angle);
+        slatWithALoop(angle);
+        dartWithAnOvershoot(angle);
     }
     tangentTip();
     chamferAsLongAsTheShape();
