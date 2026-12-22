@@ -21,6 +21,7 @@ add_subdirectory(src/geom)
 
 if(NOT HOBEL_GEOM_ONLY)
   add_subdirectory(src/doc)
+  add_subdirectory(src/io)
   add_subdirectory(src/text)
   enable_testing()
   add_subdirectory(tests)
