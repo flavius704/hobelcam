@@ -96,3 +96,6 @@ add_test(NAME review_members COMMAND review_members)
 add_executable(review_offset unit/review_offset.cpp)
 target_link_libraries(review_offset PRIVATE hobel_flags hobel_geom)
 add_test(NAME review_offset COMMAND review_offset)
+# Full of command names and arguments, so with plain string literals.
+hobel_test(review_preconditions SOURCES unit/review_preconditions.cpp unit/doc_samples.h DEPENDS hobel_doc)
+target_compile_options(review_preconditions PRIVATE -UQT_NO_CAST_FROM_ASCII)
