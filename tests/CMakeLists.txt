@@ -79,3 +79,8 @@ add_executable(review_selector_names unit/review_selector_names.cpp)
 target_link_libraries(review_selector_names PRIVATE hobel_flags hobel_doc)
 target_compile_options(review_selector_names PRIVATE -UQT_NO_CAST_FROM_ASCII)
 add_test(NAME review_selector_names COMMAND review_selector_names)
+# Full of command names and arguments, so with plain string literals.
+add_executable(review_members unit/review_members.cpp)
+target_link_libraries(review_members PRIVATE hobel_flags hobel_doc)
+target_compile_options(review_members PRIVATE -UQT_NO_CAST_FROM_ASCII)
+add_test(NAME review_members COMMAND review_members)
