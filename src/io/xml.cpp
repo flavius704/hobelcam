@@ -194,7 +194,8 @@ XmlReader::Token XmlReader::next() {
     }
     if (m_closing) {
         m_closing = false;
-        m_bindings.resize(m_open.back().bindings);
+        for (; m_bindings.size() > m_open.back().bindings; m_bindings.pop_back())
+            m_uris[m_bindings.back()].pop_back();
         m_open.pop_back();
     }
 
@@ -397,10 +398,8 @@ bool XmlReader::readReference(qint64 end, QByteArray& out) {
 }
 
 const QString* XmlReader::uriOf(QByteArrayView prefix) const {
-    for (auto binding = m_bindings.rbegin(); binding != m_bindings.rend(); ++binding)
-        if (binding->prefix == prefix)
-            return &binding->uri;
-    return nullptr;
+    const auto uris = m_uris.constFind(prefix);
+    return uris == m_uris.cend() || uris->empty() ? nullptr : &uris->back();
 }
 
 // Gives the element and its attributes their namespaces.
@@ -420,8 +419,10 @@ bool XmlReader::resolve() {
             return false;
         }
         attribute.namespaceUri = xmlns;
-        if (!isXml)
-            m_bindings.push_back({prefix, uri});
+        if (!isXml) {
+            m_bindings.push_back(prefix);
+            m_uris[prefix].push_back(uri);
+        }
     }
     const auto find = [&](QByteArrayView prefix, QString& uri) {
         if (prefix == "xml") {

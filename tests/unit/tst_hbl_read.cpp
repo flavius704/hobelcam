@@ -447,6 +447,57 @@ private slots:
             QVERIFY2(entry(written, kSvg).count(part) == 1, part);
     }
 
+    // A value can hold prefixes, and moving the object must not change what they mean. So
+    // the element has the declarations itself, but only those it needs.
+    void prefixesInValues_data() {
+        QTest::addColumn<QByteArray>("around"); // on the root
+        QTest::addColumn<QByteArray>("own");    // on the path
+        QTest::addColumn<QByteArray>("kept");   // on the path, as written again
+        const auto row = [](const char* name, const char* around, const char* own,
+                            const char* kept) {
+            QTest::newRow(name) << QByteArray(around) << QByteArray(own) << QByteArray(kept);
+        };
+        const char* const p = " xmlns:p=\"urn:p\"";
+        const char* const pq = " xmlns:p=\"urn:p\" xmlns:q=\"urn:q\"";
+        row("one", p, " a=\"p:x\"", " xmlns:p=\"urn:p\" a=\"p:x\"");
+        row("several", pq, " a=\"5-q:x/p:y[p:z]\"",
+            " xmlns:p=\"urn:p\" xmlns:q=\"urn:q\" a=\"5-q:x/p:y[p:z]\"");
+        row("in several values", pq, " a=\"q:x\" b=\"p:x\"",
+            " xmlns:p=\"urn:p\" xmlns:q=\"urn:q\" a=\"q:x\" b=\"p:x\"");
+        row("the innermost counts", p, " xmlns:p=\"urn:own\" a=\"p:x\"",
+            " xmlns:p=\"urn:own\" a=\"p:x\"");
+        row("a prefix of the attributes too", p, " p:a=\"p:x\"", " xmlns:p=\"urn:p\" p:a=\"p:x\"");
+        row("a longer name", p, " a=\"pp:x p-:x p.p:x\"", " a=\"pp:x p-:x p.p:x\"");
+        row("no colon", p, " a=\"p x\"", " a=\"p x\"");
+        row("a space before the colon", p, " a=\"p :x\"", " a=\"p :x\"");
+        row("not declared", p, " a=\"http://x\"", " a=\"http://x\"");
+        row("a colon at the start", p, " a=\":p\"", " a=\":p\"");
+        row("beyond ASCII", " xmlns:\u0117\U00010000=\"urn:p\"", " a=\"\u2192\u0117\U00010000:x\"",
+            " xmlns:\u0117\U00010000=\"urn:p\" a=\"\u2192\u0117\U00010000:x\"");
+        row("ours", p, " a=\"h:x xml:x\"", " a=\"h:x xml:x\"");
+        row("another prefix for ours", " xmlns:o=\"urn:hobelcam:1\"", " a=\"o:x\"",
+            " xmlns:o=\"urn:hobelcam:1\" a=\"o:x\"");
+        row("in a known attribute", "", " xmlns:o=\"urn:hobelcam:1\" o:new=\"\" a=\"\"",
+            " xmlns:o=\"urn:hobelcam:1\" a=\"\" o:new=\"\"");
+    }
+    void prefixesInValues() {
+        QFETCH(QByteArray, around);
+        QFETCH(QByteArray, own);
+        QFETCH(QByteArray, kept);
+        Entries entries = withPath("d=\"M 0 0 L 1 1\"" + own);
+        entry(entries, kSvg).replace(" viewBox=", around + " viewBox=");
+        const HblRead read = open(entries);
+        QCOMPARE(codeOf(read), str("accepted"));
+        const HblEntries fresh = hblEntries(read.project, kWriter);
+        QVERIFY(!fresh.error);
+        Entries written = fresh.entries;
+        const QByteArray expected = "d=\"M 0 0 L 1 1\"" + kept + "/>";
+        QVERIFY2(entry(written, kSvg).contains(expected), entry(written, kSvg).constData());
+        const HblRead again = open(fresh.entries);
+        QCOMPARE(codeOf(again), str("accepted"));
+        QVERIFY(hblEntries(again.project, kWriter).entries == fresh.entries);
+    }
+
     // The prefix for names of HobelCAM is only a habit.
     void otherPrefix() {
         Entries entries = example();
@@ -816,7 +867,8 @@ private slots:
         outline("beyond the range", "M 0 0 L 1 1000000001");
         outline("control point beyond the range", "M 0 0 C 0 0 2e9 0 1 1");
         outline("number too long",
-                "M 0 0 L 1 1.00000000000000000000000000000000000000000000000000000000000000000001");
+                "M 0 0 L 1 1.00000000000000000000000000000000000000000000000000000000000000000001",
+                "limit");
         outline("relative", "M 0 0 l 1 1", "unsupported");
         outline("quadratic", "M 0 0 Q 1 1 2 2", "unsupported");
         outline("commas", "M 0,0 L 1,1");
@@ -960,6 +1012,16 @@ private slots:
         const HblRead large = open(params((qsizetype(1) << 20) + 1));
         QCOMPARE(codeOf(large), str("limit"));
         QCOMPARE(large.error->object, str("v1"));
+
+        const auto number = [](qsizetype size) {
+            return withPath("d=\"M 0 0 L 0." + QByteArray(size - 3, '0') + "1 1\"");
+        };
+        QCOMPARE(codeOf(open(number(64))), str("accepted"));
+        const HblRead longer = open(number(65));
+        QCOMPARE(codeOf(longer), str("limit"));
+        QCOMPARE(longer.error->object, str("v1"));
+        QCOMPARE(*longer.error->measured, 65);
+        QCOMPARE(*longer.error->allowed, 64);
 
         QByteArray ids;
         for (int i = 1; i <= 1025; ++i)

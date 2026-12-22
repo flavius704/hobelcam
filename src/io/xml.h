@@ -5,6 +5,7 @@
 
 #include <QByteArray>
 #include <QByteArrayView>
+#include <QHash>
 #include <QString>
 
 #include <cstdint>
@@ -52,6 +53,10 @@ public:
     // Of the element that started, in the order written.
     std::vector<XmlAttribute>& attributes() { return m_attributes; }
 
+    // What the prefix stands for in the element that started. Null if it is not declared
+    // there or around it, and for "xml".
+    const QString* uriOf(QByteArrayView prefix) const;
+
     bool hadComments() const { return m_comments; }
 
     // Codes: invalid_xml, limit, and unsupported for XML the format leaves out. With an
@@ -64,10 +69,6 @@ private:
         QByteArrayView name;
         QString namespaceUri;
         std::size_t bindings = 0; // how many there were before it
-    };
-    struct Binding {
-        QByteArrayView prefix;
-        QString uri;
     };
 
     Token fail(const char* code, const QString& message, qint64 at);
@@ -83,7 +84,6 @@ private:
     bool readValue(XmlAttribute& attribute);
     bool readReference(qint64 end, QByteArray& out);
     bool resolve();
-    const QString* uriOf(QByteArrayView prefix) const;
 
     QByteArrayView m_text;
     qint64 m_at = 0;
@@ -94,7 +94,8 @@ private:
     bool m_empty = false;   // the last token was the start of an empty element
     bool m_comments = false;
     std::vector<Element> m_open;
-    std::vector<Binding> m_bindings;
+    std::vector<QByteArrayView> m_bindings;             // the prefixes, in the order declared
+    QHash<QByteArrayView, std::vector<QString>> m_uris; // by prefix, the innermost last
     std::vector<XmlAttribute> m_attributes;
     std::optional<FileError> m_error;
 };

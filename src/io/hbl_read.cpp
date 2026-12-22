@@ -212,6 +212,7 @@ public:
 
     const char* code = nullptr; // for Wrong
     QString problem;
+    qint64 longest = 0; // bytes of the number that is too long, if that is the problem
     std::vector<geom::Contour> contours;
     qint64 segments = 0;
     bool flattened = false; // an arc was too flat to be one
@@ -306,7 +307,12 @@ private:
 
     bool number(double& value) {
         const QByteArrayView word = m_words.next();
-        const auto parsed = word.size() <= kLongestNumber ? numberIn(word) : std::nullopt;
+        if (word.size() > kLongestNumber) {
+            longest = word.size();
+            wrong("limit", "it has a number that is too long");
+            return false;
+        }
+        const auto parsed = numberIn(word);
         if (!parsed) {
             wrong("invalid_project", word.isEmpty()
                                          ? "it ends in the middle of a command"
@@ -625,12 +631,13 @@ private:
         return attribute && attribute->value == value;
     }
 
-    // The other attributes, as the document keeps them.
+    // The other attributes, as the document keeps them. A declaration comes back with an
+    // attribute that has the prefix. Values can hold prefixes too, and only here is it known
+    // what those mean, so the element keeps their declarations as its own.
     bool unknown(SvgElement element, doc::Attributes& kept, const doc::Id& id = {}) {
-        QSet<QByteArrayView> used; // prefixes, whose declarations come back with their use
-        for (const XmlAttribute& attribute : m_xml.attributes())
-            if (attribute.namespaceUri != QLatin1String(doc::kXmlnsNamespace))
-                used.insert(attribute.prefix);
+        std::map<QString, QString> declared; // URI by prefix
+        doc::Attributes others;
+        QSet<QString> used; // the prefixes of the others
         for (const XmlAttribute& attribute : m_xml.attributes()) {
             const QString name = QString::fromUtf8(attribute.name);
             if (attribute.namespaceUri == QLatin1String(doc::kXmlnsNamespace)) {
@@ -643,18 +650,26 @@ private:
                 if (name == u"h" && attribute.value != kHobelNamespace)
                     return unsupported(QStringLiteral("The prefix \"h\" must belong to HobelCAM."),
                                        id);
-                if (name != u"h" && name != u"xml" && !used.contains(attribute.name))
-                    kept.push_back(
-                        {attribute.namespaceUri, name, QString::fromUtf8(attribute.value), {}});
+                if (name != u"xml")
+                    declared.emplace(name, QString::fromUtf8(attribute.value));
                 continue;
             }
             if (isKnownAttribute(element, attribute.namespaceUri, name))
                 continue;
             if (attribute.namespaceUri.isEmpty() && name == u"transform")
                 return unsupported(QStringLiteral("An element has a transform."), id);
-            kept.push_back({attribute.namespaceUri, name, QString::fromUtf8(attribute.value),
-                            QString::fromUtf8(attribute.prefix)});
+            others.push_back({attribute.namespaceUri, name, QString::fromUtf8(attribute.value),
+                              QString::fromUtf8(attribute.prefix)});
+            used.insert(others.back().prefix);
         }
+        for (const doc::Attribute& attribute : others)
+            for (const QString& prefix : possiblePrefixes(attribute.value))
+                if (const QString* uri = m_xml.uriOf(prefix.toUtf8()))
+                    declared.emplace(prefix, *uri);
+        for (const auto& [prefix, uri] : declared)
+            if (prefix != u"h" && !used.contains(prefix)) // every sheet declares "h"
+                kept.push_back({QLatin1String(doc::kXmlnsNamespace), prefix, uri, {}});
+        kept.insert(kept.end(), others.begin(), others.end());
         return true;
     }
 
@@ -830,6 +845,8 @@ private:
         const bool ignored = outcome == Outline::Outcome::NoBulges;
         if (ignored)
             outcome = outline.read(d->value, nullptr, most);
+        if (outcome == Outline::Outcome::Wrong && outline.longest > 0)
+            return tooMany("Bytes in a number", outline.longest, kLongestNumber, id);
         if (outcome == Outline::Outcome::Wrong)
             return fail(outline.code, outline.problem, id, d->offset);
         m_totals.segments += outline.segments;

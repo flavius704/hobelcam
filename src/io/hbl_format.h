@@ -5,6 +5,7 @@
 #include "geom/vec2.h"
 #include "io/zip.h"
 
+#include <QSet>
 #include <QString>
 #include <QStringView>
 
@@ -67,6 +68,8 @@ std::optional<QString> parameterProblem(const doc::Path& path);
 
 // Names without a colon, as "Namespaces in XML 1.0" defines them.
 bool isXmlName(QStringView text);
+// The names in front of a colon, which may be namespace prefixes: p and q in "p:a 5-q:b".
+QSet<QString> possiblePrefixes(QStringView text);
 // Whether XML 1.0 can hold the text, with escapes. It cannot hold most control characters,
 // U+FFFE, U+FFFF and unpaired surrogates.
 bool isXmlText(QStringView text);

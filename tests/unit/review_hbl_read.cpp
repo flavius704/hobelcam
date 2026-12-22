@@ -440,7 +440,7 @@ private slots:
         number("largest coordinate", "-1000000000", "accepted");
         number("beyond the largest", "1000000000.0000002", "invalid_project");
         number("64 bytes", "0." + QByteArray(61, '0') + "1", "accepted");
-        number("65 bytes", "0." + QByteArray(62, '0') + "1", "invalid_project");
+        number("65 bytes", "0." + QByteArray(62, '0') + "1", "limit");
         number("overflow", "1e999", "invalid_project");
         number("hexadecimal", "0x10", "invalid_project");
         number("NaN", "nan", "invalid_project");

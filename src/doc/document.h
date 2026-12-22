@@ -6,6 +6,7 @@
 
 #include <QByteArray>
 #include <QString>
+#include <QStringList>
 
 #include <cstdint>
 #include <map>
@@ -72,7 +73,8 @@ struct Colour {
 
 // An attribute this version does not know, kept so that saving does not lose what a
 // newer version wrote. A namespace declaration is one too: its namespace is
-// kXmlnsNamespace, its name the prefix and its value the URI.
+// kXmlnsNamespace, its name the prefix and its value the URI. The default one,
+// xmlns="...", is never kept: names without a prefix belong to SVG in every sheet.
 inline constexpr char kXmlnsNamespace[] = "http://www.w3.org/2000/xmlns/";
 struct Attribute {
     QString namespaceUri;
@@ -81,6 +83,8 @@ struct Attribute {
     QString prefix = {}; // empty for a declaration, and without a namespace
     friend bool operator==(const Attribute&, const Attribute&) = default;
 };
+// In any order, each name once in its namespace. A declaration that only an attribute's own
+// prefix needs may be left out.
 using Attributes = std::vector<Attribute>;
 
 // The same for a JSON member. The value stays the text it was: a number read and printed

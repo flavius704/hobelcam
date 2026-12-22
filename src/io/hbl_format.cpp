@@ -260,6 +260,28 @@ bool isXmlName(QStringView text) {
     return !first;
 }
 
+QSet<QString> possiblePrefixes(QStringView text) {
+    QSet<QString> prefixes;
+    qsizetype begin = -1; // of the name we are in
+    for (qsizetype i = 0; i < text.size(); ++i) {
+        const qsizetype at = i;
+        char32_t character = text[i].unicode();
+        if (text[i].isHighSurrogate() && i + 1 < text.size() && text[i + 1].isLowSurrogate()) {
+            character = QChar::surrogateToUcs4(text[i], text[i + 1]);
+            ++i;
+        }
+        if (isIn(kNameStart, character)) {
+            if (begin < 0)
+                begin = at;
+        } else if (begin >= 0 && !isIn(kNameRest, character)) {
+            if (character == U':')
+                prefixes.insert(text.sliced(begin, at - begin).toString());
+            begin = -1;
+        }
+    }
+    return prefixes;
+}
+
 bool isXmlText(QStringView text) {
     return text.isValidUtf16() && std::ranges::none_of(text, [](QChar unit) {
                const char16_t code = unit.unicode();
