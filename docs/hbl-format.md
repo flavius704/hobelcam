@@ -22,16 +22,24 @@ again. They accept
 
 - method 8 (raw DEFLATE) for any entry, mimetype included
 - entries in any order, mimetype anywhere
-- directory entries: empty, with a name ending in "/". They are checked like
-  other names, count as entries, and are then dropped
-- extra fields and comments in either header, ignored and not kept
+- directory entries: empty, with a name ending in "/". Without that slash they are
+  checked like other names. They count as entries, and are then dropped
+- names that all start with `./`, as some programs write them. One leading `./` is
+  removed from every name before any other check, duplicates included, and the
+  directory entry `./` itself is dropped. If only some names start with it, refuse
+- extra fields and comments in either header, ignored and not kept, except a ZIP64
+  field (0x0001), which is refused in either header
+- the general purpose flag bits 1 and 2 (a hint about the compression level, ignored),
+  3 and 11. Any other bit that is set is refused
 - data descriptors (bit 3). The central directory gives sizes and CRC-32. The
   local fields and the descriptor are then not read
-- unused bytes between entries.
+- unused bytes between entries, and between the last one and the central directory. The
+  first entry must start at offset zero.
 
 Readers work from the central directory. Take the last end record whose comment
-ends exactly at the end of the file, with the central directory ending where that
-record starts. Each local header must lie where the directory says and agree in name,
+ends exactly at the end of the file. The central directory must end where that
+record starts, and hold exactly as many entries as the record says. If not, refuse
+the file and try no earlier record, so that all readers see the same entries. Each local header must lie where the directory says and agree in name,
 method and encryption flag, and without bit 3 also in sizes and CRC-32. Names
 without bit 11 must be ASCII. A missing mimetype, other mimetype content, any
 other method, encryption, several disks and ZIP64 are refused. All of "Shared read
@@ -159,8 +167,7 @@ specified otherwise, fields are numbers.
 | curvetext | text, family, style, weight, italic, em, align, letter_spacing, curve, offset, side, distance | See "Text along a curve" |
 
 Read by name. Apply the same duplicate-key and unknown-member preservation
-rules as in JSON entries, including when a known parameter changes. Minor
-versions can add optional fields, values of a choice such as align, and new kinds.
+rules as in JSON entries. Minor versions can add optional fields, values of a choice such as align, and new kinds.
 Every kind of every 1.x version has `matrix` with the meaning above.
 
 **Unknown kinds.** A reader keeps a leaf whose h:kind it does not know, or whose
@@ -173,7 +180,8 @@ all attributes. It reports this once when opening. For such an object it
 - allows deleting, copying, grouping, ordering and moving to another layer
 - allows conversion to an ordinary path, which removes h:kind and h:params
 - lets commands read its path like that of any object, for measuring or export
-- refuses changes to its parameters, and node edits before conversion,
+- refuses changes to its parameters, also to those it knows, since an unknown
+  member may shape the outline too, and node edits before conversion,
   with the code `unknown_kind` and a hint that names conversion.
 
 This does not depend on the minor version in the manifest. A known kind that lacks a
@@ -193,7 +201,7 @@ curve tolerance (currently 0.001 mm in sheet space).
 | Member | Meaning |
 | --- | --- |
 | text | Unicode string, LF between lines, no CR |
-| family, style | Unicode strings, family not empty. An empty style leaves the choice to weight and italic |
+| family, style | Unicode strings, family not empty. A style that is not empty wins over weight and italic, which then only choose a replacement if the font lacks it. An empty style leaves the choice to them |
 | weight, italic | Integer 1–1000, boolean |
 | em | Size of the em square in mm, positive |
 | align | `"left"`, `"center"` or `"right"` |
@@ -260,15 +268,19 @@ Positions on a closed curve wrap round at L.
 **Letters** are rotated, not bent. With m the arc length at the midpoint of a letter's
 advance, P the point there, T the unit direction of the reading curve and N the
 direction 90 degrees to its left, the letter's baseline lies along T and the
-midpoint of its advance on P + distance × N. At a corner T is that of the segment that
-starts there, at the end of an open curve that of the last one. distance
+midpoint of its advance on P + distance × N. T is the direction in which the reading
+curve leaves P, at the end of an open curve the one in which it arrives. So at a corner
+the segment that starts there decides, and where a cubic's derivative is zero T is
+the limit along the curve. Segments of zero length are skipped. distance
 does not change the spacing along the curve, so letters outside a circle spread out.
 
 **Text that does not fit** is refused with the code `text_too_long`, and no letter is
 ever left out. On an open curve that is when B is below 0 or B + W above L, on a closed
 curve when W is above L, since the text would overlap its own start. Both allow
-the shared length tolerance (kLength). The error gives W, L and, on an open
-curve, how far the text reaches beyond each end.
+the shared length tolerance (kLength). The error gives W as width, L as length and, on
+an open curve, how far the text reaches beyond each end of the reading curve as before
+and after, 0 where it does not. Like all of this section these are local lengths,
+before `matrix`.
 
 The stored outline is authoritative, as for "text". These rules apply when the text or a
 parameter is edited, never on load. A file whose text does not fit by them
@@ -368,9 +380,11 @@ the stage, keep the old file until replacement and retain recovery data.
 Before replacing, compare the file on disk with the one last opened or saved, by the
 SHA-256 of all its bytes. If it differs, is missing or cannot be read, refuse with
 `file_changed` unless overwriting was asked for explicitly. Do this after staging,
-right before the replacement, and keep the hash in the recovery data. A new destination
-that already exists is refused the same way with `already_exists`. The protocol's
-"Saving" section has the details.
+right before the replacement. A project that has never been saved, or is saved under
+another path, has no file to compare with. Its destination must not exist, or is refused
+the same way with `already_exists`. The recovery data records the new hash with every
+save, before the replacement, and confirms it afterwards. The protocol's "Saving"
+section has the details.
 
 ## Shared read and write limits
 
@@ -394,7 +408,7 @@ Before committing a document change, check the candidate against the same
 limits using the writer's exact byte counts (cached unchanged sizes plus
 recounted affected entries). This includes any implicit closing segments
 or arc splits. Refuse an unrepresentable change atomically with `limit`,
-the affected entry or object, measured size and allowed size. Dry runs
+the affected entry or object, measured size and allowed size (measured, allowed). Dry runs
 perform the same check. While writing the temporary archive, independently
 enforce the limits on actual output, including the final ZIP directory.
 Validate structure, required entries, number ranges and encoding before
@@ -413,7 +427,7 @@ offer read-only access and report why it cannot be resaved.
   64 KiB manifest. Enforce while streaming as well as on declarations.
   Use checked ranges, reject overlaps, duplicate names, inconsistent
   local/central headers, CRC or size mismatch, trailing compressed data,
-  unsupported flags and ZIP64. Never extract entries onto the filesystem.
+  the flags refused above and ZIP64. Never extract entries onto the filesystem.
 - Names at most 512 UTF-8 bytes and 16 components. Reject absolute paths,
   backslashes, colons, any `..` substring, empty or dot components, controls,
   links and special files. Require regular file contents.
@@ -437,11 +451,13 @@ The tasks that build the reader and the writer include:
    The same with an unknown align value.
 2. The complete example packed again by at least Info-ZIP, 7-Zip, Python's zipfile,
    libarchive, macOS Finder and Windows Explorer, compressed and stored, plus
-   hand-made archives for each reader rule. Each opens to the same project and
-   saves to the same bytes as the original. The task names every program and
+   hand-made archives for each reader rule. Each opens to the same project, and a save
+   gives every entry of the original with the same bytes. Entries the program added, such
+   as `__MACOSX/` or `META-INF/MANIFEST.MF`, are kept. The task names every program and
    version used, and those that could not be tested. Hostile archives are still refused.
 3. Text and curvetext in every alignment, on open and closed curves with arcs, on both
    sides: save, load and save gives identical bytes, and arcs in the curve stay arcs.
+   Also a letter at the start of a cubic whose first control point is its start point.
 4. tools.json and toolpaths.json survive an edit byte for byte.
 5. A save over a file that another program changed is refused and leaves it alone.
 6. **Benchmark:** move all objects of a sheet with 50,000 segments, lines, arcs and
