@@ -29,6 +29,7 @@ hobel_test(tst_query_commands SOURCES unit/tst_query_commands.cpp unit/doc_sampl
     DEPENDS hobel_doc)
 hobel_test(tst_text SOURCES unit/tst_text.cpp DEPENDS hobel_text)
 hobel_test(tst_inflate SOURCES unit/tst_inflate.cpp DEPENDS hobel_io)
+hobel_test(tst_json SOURCES unit/tst_json.cpp DEPENDS hobel_io)
 hobel_test(tst_zip SOURCES unit/tst_zip.cpp DEPENDS hobel_io)
 target_compile_definitions(tst_zip PRIVATE
   HOBEL_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data")
