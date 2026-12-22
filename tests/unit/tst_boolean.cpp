@@ -224,6 +224,7 @@ private slots:
     void uncutSegmentsStay();
     void cutsAfterCuts();
     void shortEdgeAtCorner();
+    void majorArcsAfterSnapping();
     void refusals();
     void againstOracle();
     void areaIdentities();
@@ -579,6 +580,45 @@ void TestBoolean::shortEdgeAtCorner() {
     QVERIFY(merged);
     QCOMPARE(merged->size(), std::size_t(1));
     QVERIFY(std::abs(area(*merged) - shape.signedArea()) < 10 * tol::kSamePoint);
+}
+
+// From B's review of M1-03: a disk closed by a chord shorter than or near the
+// tolerance. The chord's ends become one node, or move by up to half the
+// tolerance towards a corner of the square. Rejoining the major arc with its old
+// bulge between the moved ends made the disk vanish or change its radius.
+void TestBoolean::majorArcsAfterSnapping() {
+    for (double gap : {0x1p-10, 0x1p-19, 0x1p-21}) {
+        const Contour disk = *ContourBuilder({0, 0}).arcTo({gap, 0}, 4 / gap).close();
+        const Vec2 centre = disk.segments()[0].centre();
+        const Contour square = rect(-1 - tol::kSamePoint / 2, 0, -tol::kSamePoint / 2, 1);
+        for (int order : {0, 1, 2}) {
+            std::vector<Contour> input{disk};
+            if (order == 1)
+                input.insert(input.begin(), square);
+            if (order == 2)
+                input.push_back(square);
+            const auto merged = mergeOverlaps(region(input));
+            QVERIFY(merged);
+            const double want = disk.signedArea() + (order ? 1 : 0);
+            QVERIFY2(std::abs(area(*merged) - want) < (disk.length() + 4) * tol::kSamePoint,
+                     qPrintable(QStringLiteral("gap %1 order %2 area %3")
+                                    .arg(gap)
+                                    .arg(order)
+                                    .arg(area(*merged), 0, 'g', 12)));
+            for (const Contour& c : *merged)
+                for (const Segment& seg : c.segments())
+                    if (seg.kind() == Segment::Kind::Arc)
+                        QVERIFY(distance(seg.centre(), centre) < 4 * tol::kSamePoint);
+        }
+    }
+    // An arc beyond a half turn whose ends stay where they are comes back whole.
+    const Segment major = Segment::arc({1, 0}, {0, -1}, std::tan(3 * pi / 8));
+    const Contour shape = *Contour::fromSegments(
+        {major, Segment::line({0, -1}, {0, 0}), Segment::line({0, 0}, {1, 0})}, true);
+    const auto merged = mergeOverlaps(region({shape}));
+    QVERIFY(merged);
+    QCOMPARE(merged->size(), std::size_t(1));
+    QVERIFY(std::ranges::count((*merged)[0].segments(), major) == 1);
 }
 
 void TestBoolean::refusals() {

@@ -123,6 +123,8 @@ private slots:
     void cubicsAlongLines();
     void turnBackInsideLine();
     void swappedAndReversed();
+    void nestedRetracingCubics();
+    void turnAtStart();
 };
 
 void TestIntersect::nearestOnEachKind() {
@@ -494,22 +496,37 @@ void TestIntersect::cubicsAlongLines() {
 // A cubic runs along a line, turns back in the middle of it and stops further on.
 // The shared stretches end where it turns, which is not an end of either segment.
 void TestIntersect::turnBackInsideLine() {
+    // The cubic runs from 0 out to `farthest`, back to `nearest` and on to 0.2, all
+    // on the line. The line is covered once up to `nearest`, three times up to 0.2
+    // and twice up to `farthest`, so all four places are meetings.
     const Segment there = Segment::cubic({0, 0}, {1.5, 0}, {0, 0}, {0.2, 0});
     double farthest = 0.0;
-    for (int i = 0; i <= 100000; ++i)
-        farthest = std::max(farthest, there.pointAt(i / 100000.0).x);
+    int turn = 0;
+    constexpr int kSamples = 100000;
+    for (int i = 0; i <= kSamples; ++i) {
+        const double x = there.pointAt(double(i) / kSamples).x;
+        if (x > farthest) {
+            farthest = x;
+            turn = i;
+        }
+    }
+    double nearest = farthest;
+    for (int i = turn; i <= kSamples; ++i)
+        nearest = std::min(nearest, there.pointAt(double(i) / kSamples).x);
+    QVERIFY(nearest > 0.1 && nearest < 0.2);
     for (const Segment& cubic : {there, there.reversed()}) {
         for (const Segment& line : {Segment::line({0, 0}, {1, 0}), Segment::line({1, 0}, {0, 0})}) {
             for (const bool swap : {false, true}) {
                 const auto found = swap ? meetings(cubic, line) : meetings(line, cubic);
-                QCOMPARE(found.size(), std::size_t(3));
+                QCOMPARE(found.size(), std::size_t(4));
                 std::vector<double> xs;
                 for (const Meeting& m : found)
                     xs.push_back(m.point.x);
                 std::sort(xs.begin(), xs.end());
                 QVERIFY(std::abs(xs[0]) < 1e-12);
-                QVERIFY(std::abs(xs[1] - 0.2) < 1e-12);
-                QVERIFY(std::abs(xs[2] - farthest) < 1e-9);
+                QVERIFY(std::abs(xs[1] - nearest) < 1e-9);
+                QVERIFY(std::abs(xs[2] - 0.2) < 1e-12);
+                QVERIFY(std::abs(xs[3] - farthest) < 1e-9);
             }
         }
     }
@@ -540,6 +557,71 @@ void TestIntersect::swappedAndReversed() {
         QCOMPARE(reversed.size(), found.size());
         for (std::size_t i = 0; i < found.size(); ++i)
             QVERIFY(distance(found[i].point, reversed[found.size() - 1 - i].point) < 1e-7);
+    }
+}
+
+// From B's third review of M1-02. Two straight cubics run three times over the same
+// line, one inside the other: x = T3(2t - 1) times v and times v / 2. Each pass of
+// the outer one meets both ends and both turns of the inner one, so there are 12
+// meetings, in every order. A stretch from one pass of the outer cubic to the next
+// passed its turn, outside the inner one, and hid two of them.
+void TestIntersect::nestedRetracingCubics() {
+    const auto trip = [](Vec2 v) { return Segment::cubic(-1 * v, 5 * v, -5 * v, v); };
+    const auto pass = [](double t) -> std::size_t { return t < 0.25 ? 0 : t < 0.75 ? 1 : 2; };
+    for (const Vec2 v : {Vec2{1, 0}, Vec2{3, 4}}) {
+        for (int order = 0; order < 8; ++order) {
+            const Segment outer = trip(order & 1 ? -1 * v : v);
+            const Segment inner = trip(order & 2 ? -0.5 * v : 0.5 * v);
+            const bool swap = (order & 4) != 0;
+            const auto found = swap ? meetings(inner, outer) : meetings(outer, inner);
+            QCOMPARE(found.size(), std::size_t(12));
+            std::array<std::array<int, 4>, 3> count{};
+            for (Meeting m : found) {
+                if (swap)
+                    std::swap(m.ta, m.tb);
+                QVERIFY(distance(outer.pointAt(m.ta), inner.pointAt(m.tb)) <= tol::kSamePoint);
+                // The turns lie where the ends do, so the parameter tells them apart.
+                constexpr std::array<double, 4> kPlaces{0.0, 0.25, 0.75, 1.0};
+                std::size_t place = 0;
+                for (std::size_t i = 1; i < kPlaces.size(); ++i)
+                    if (std::abs(m.tb - kPlaces[i]) < std::abs(m.tb - kPlaces[place]))
+                        place = i;
+                QVERIFY(distance(inner.pointAt(m.tb), inner.pointAt(kPlaces[place])) <=
+                        tol::kSamePoint);
+                ++count[pass(m.ta)][place];
+            }
+            for (const auto& row : count)
+                for (const int n : row)
+                    QCOMPARE(n, 1);
+        }
+    }
+}
+
+// A cubic that turns back a few nanometres after its start, then runs back past it
+// and turns again, along a line. The first turn is the same place as the start, so
+// the stretch from there to the second turn is shared and not cut by it.
+void TestIntersect::turnAtStart() {
+    const Segment there = Segment::cubic({0, 0}, {1e-7, 0}, {-1, 0}, {1, 0});
+    double nearest = 0.0;
+    constexpr int kSamples = 100000;
+    for (int i = 0; i <= kSamples; ++i)
+        nearest = std::min(nearest, there.pointAt(double(i) / kSamples).x);
+    QVERIFY(nearest < -0.1);
+    for (const Segment& cubic : {there, there.reversed()}) {
+        for (const Segment& line :
+             {Segment::line({-1, 0}, {2, 0}), Segment::line({2, 0}, {-1, 0})}) {
+            for (const bool swap : {false, true}) {
+                const auto found = swap ? meetings(cubic, line) : meetings(line, cubic);
+                QCOMPARE(found.size(), std::size_t(3));
+                std::vector<double> xs;
+                for (const Meeting& m : found)
+                    xs.push_back(m.point.x);
+                std::sort(xs.begin(), xs.end());
+                QVERIFY(std::abs(xs[0] - nearest) < 1e-9);
+                QVERIFY(std::abs(xs[1]) < 1e-9);
+                QVERIFY(std::abs(xs[2] - 1) < 1e-12);
+            }
+        }
     }
 }
 
