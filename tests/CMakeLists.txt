@@ -50,6 +50,7 @@ target_compile_definitions(tst_zip PRIVATE
   HOBEL_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data")
 hobel_test(review_text_align SOURCES unit/review_text_align.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
+hobel_test(review_proto SOURCES unit/review_proto.cpp DEPENDS hobel_proto)
 
 # Written by the reviewer of a task, without QtTest.
 add_executable(review_geom unit/review_geom.cpp)
