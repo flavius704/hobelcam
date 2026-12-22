@@ -33,9 +33,9 @@ ProjectPtr withNext(const ProjectPtr& project, const NextIds& next) {
 // ---- CommandContext
 
 CommandContext::CommandContext(const Registry& registry, const History& history, Author author,
-                               bool dryRun)
+                               bool dryRun, const std::vector<Id>* selection)
     : m_registry(registry), m_history(history), m_committed(history.versions[history.cursor]),
-      m_project(*m_committed), m_author(author), m_dryRun(dryRun) {}
+      m_project(*m_committed), m_author(author), m_dryRun(dryRun), m_selection(selection) {}
 
 Result<Id> CommandContext::newId(IdKind kind) {
     std::int64_t& next = kind == IdKind::Sheet   ? m_project.next.sheet
@@ -149,7 +149,11 @@ Result<Reply> Session::run(const QString& name, const QJsonObject& given, Author
                        QStringLiteral("Read project.info and reconsider the edit."));
     const bool dryRun = modifies && arguments.has("dry_run") && arguments.boolean("dry_run");
 
-    CommandContext context(m_registry, m_history, author, dryRun);
+    // The host may set the selection from a callback while a command runs. This copy
+    // keeps the one the command started with alive and unchanged until it ends.
+    const std::optional<std::vector<Id>> selection = m_selection;
+    CommandContext context(m_registry, m_history, author, dryRun,
+                           selection ? &*selection : nullptr);
     auto result = declared.run(context, arguments);
     if (!result)
         return result.error();

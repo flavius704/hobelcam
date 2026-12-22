@@ -57,6 +57,10 @@ QString selectorText(const Selector& selector);
 
 // Whether an object is of this kind. Circles are ellipses too.
 bool isKind(const Object& object, ObjectKind kind);
+// The most specific kind of an object: a circle rather than an ellipse.
+ObjectKind objectKind(const Object& object);
+// The name the selector uses for a kind, such as "rectangle".
+QString kindName(ObjectKind kind);
 // Of all its contours, its children's included. Empty for an object without any.
 geom::Bounds objectBounds(const Object& object);
 // Whether any contour of it, or of its children, is open.

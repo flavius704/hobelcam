@@ -321,9 +321,7 @@ QString selectorText(const Selector& selector) {
     for (const SheetOrLayer& layer : selector.layers)
         terms << QStringLiteral("layer=") + place(layer, IdKind::Layer);
     for (const ObjectKind kind : selector.kinds)
-        for (const auto& [k, name] : kKindNames)
-            if (k == kind)
-                terms << QStringLiteral("kind=") + QLatin1StringView(name);
+        terms << QStringLiteral("kind=") + kindName(kind);
     if (selector.open)
         terms << QStringLiteral("open");
     if (selector.closed)
@@ -370,6 +368,23 @@ bool isKind(const Object& object, ObjectKind kind) {
         break;
     }
     return std::holds_alternative<TextShape>(live);
+}
+
+ObjectKind objectKind(const Object& object) {
+    // Circle before ellipse: the first kind that holds is the most specific.
+    for (const ObjectKind kind :
+         {ObjectKind::Group, ObjectKind::Path, ObjectKind::Rectangle, ObjectKind::Circle,
+          ObjectKind::Ellipse, ObjectKind::Polygon, ObjectKind::Star})
+        if (isKind(object, kind))
+            return kind;
+    return ObjectKind::Text;
+}
+
+QString kindName(ObjectKind kind) {
+    for (const auto& [k, name] : kKindNames)
+        if (k == kind)
+            return QLatin1StringView(name).toString();
+    return {};
 }
 
 geom::Bounds objectBounds(const Object& object) {
@@ -419,10 +434,12 @@ Result<std::vector<ObjectPlace>> resolve(const Project& project, const Selector&
     for (const Id& id : selector.ids)
         if (const auto refused = want(id))
             return *refused;
+    // The selection is a snapshot from before a batch. An earlier step may have
+    // deleted or grouped one of its objects, which is not an error in the selector:
+    // only top-level objects are visited below, so such ids match nothing.
     if (selector.selected)
         for (const Id& id : *selection)
-            if (const auto refused = want(id))
-                return *refused;
+            wanted.insert(id);
 
     const auto matches = [](const auto& item, const SheetOrLayer& target) {
         return target.isId ? item.id == target.text : item.name == target.text;
