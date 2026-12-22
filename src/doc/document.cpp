@@ -23,26 +23,6 @@ template <typename P> std::vector<Id> idsOf(const std::vector<P>& items) {
 
 const Group* asGroup(const Object& object) { return std::get_if<Group>(&object.content); }
 
-std::optional<std::int64_t> idNumber(const QString& text) {
-    if (text.size() < 2 || text.size() > 17)
-        return std::nullopt;
-    const QChar letter = text[0];
-    if (letter != QLatin1Char('s') && letter != QLatin1Char('l') && letter != QLatin1Char('v'))
-        return std::nullopt;
-    if (text[1] == QLatin1Char('0'))
-        return std::nullopt;
-    std::int64_t number = 0;
-    for (qsizetype i = 1; i < text.size(); ++i) {
-        const char16_t c = text[i].unicode();
-        if (c < u'0' || c > u'9')
-            return std::nullopt;
-        number = number * 10 + (c - u'0');
-    }
-    if (number > kLastIdNumber)
-        return std::nullopt;
-    return number;
-}
-
 // ---- Indexes for comparing versions
 
 struct Entry {
@@ -160,6 +140,26 @@ template <typename P> void sortById(std::vector<P>& items) {
 
 } // namespace
 
+std::optional<std::int64_t> idNumber(const QString& text) {
+    if (text.size() < 2 || text.size() > 17)
+        return std::nullopt;
+    const QChar letter = text[0];
+    if (letter != QLatin1Char('s') && letter != QLatin1Char('l') && letter != QLatin1Char('v'))
+        return std::nullopt;
+    if (text[1] == QLatin1Char('0'))
+        return std::nullopt;
+    std::int64_t number = 0;
+    for (qsizetype i = 1; i < text.size(); ++i) {
+        const char16_t c = text[i].unicode();
+        if (c < u'0' || c > u'9')
+            return std::nullopt;
+        number = number * 10 + (c - u'0');
+    }
+    if (number > kLastIdNumber)
+        return std::nullopt;
+    return number;
+}
+
 // ---- Comparing
 
 bool sameOwnData(const Object& a, const Object& b) {
@@ -231,8 +231,10 @@ QStringList problems(const Project& project) {
     };
     const auto checkSize = [&](const Size& size, const Id& id) {
         for (double v : {size.width, size.height})
-            if (!(v > 0.0) || !std::isfinite(v))
-                found << QStringLiteral("The size of %1 is not positive.").arg(id);
+            if (!(v > 0.0) || !(v <= kLargestDimension))
+                found << QStringLiteral("The size of %1 is not between 0 and %2 mm.")
+                             .arg(id)
+                             .arg(kLargestDimension, 0, 'f', 0);
     };
     std::function<void(const std::vector<ObjectPtr>&)> checkObjects =
         [&](const std::vector<ObjectPtr>& objects) {
@@ -253,7 +255,7 @@ QStringList problems(const Project& project) {
         };
 
     for (const std::int64_t n : {project.next.sheet, project.next.layer, project.next.object})
-        if (n < 1 || n > kLastIdNumber + 1)
+        if (n < 1 || n > kLastIdNumber)
             found << QStringLiteral("A next free id number is out of range.");
     checkSize(project.defaultSize, QStringLiteral("the project"));
     if (project.sheets.empty())
