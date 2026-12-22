@@ -4,6 +4,7 @@
 #include "geom/shapes.h"
 #include "geom/tolerance.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace hobel::doc::detail {
@@ -77,8 +78,14 @@ Result<QJsonObject> place(CommandContext& context, const Arguments& arguments,
     const auto layer = targetLayer(context.project(), arguments);
     if (!layer)
         return layer.error();
-    // The arguments were checked, so a missing outline is a degenerate shape.
-    if (!outline)
+    // The arguments were checked, so a missing outline is a degenerate shape. Far
+    // from the origin, rounding can still make a piece end where it starts. A zero
+    // area alone is no sign of that: a figure of eight has one.
+    const auto collapsed = [](const Contour& contour) {
+        return std::ranges::any_of(contour.segments(),
+                                   [](const geom::Segment& s) { return s.length() == 0.0; });
+    };
+    if (!outline || collapsed(*outline))
         return degenerate(QStringLiteral("These values do not make a shape."), shapeArgument);
     const geom::Bounds bounds = outline->bounds();
     if (!storable(bounds.min) || !storable(bounds.max))
@@ -148,12 +155,15 @@ Result<QJsonObject> polyline(CommandContext& context, const Arguments& arguments
     if (!given)
         return given.error();
     std::vector<Vec2> all = std::move(given).value();
-    dropClosingPoint(all, closed, 1);
+    // Before dropping the closing point, which could hide a repeat next to it.
     for (std::size_t i = 1; i < all.size(); ++i)
         if (samePoint(all[i - 1], all[i]))
             return degenerate(QStringLiteral("Points %1 and %2 are the same.").arg(i - 1).arg(i),
                               "points");
-    if (closed && all.size() < 3)
+    dropClosingPoint(all, closed, 1);
+    // A, B, A, B has no repeat next to each other, but only two points.
+    const auto third = [&all](Vec2 p) { return !samePoint(p, all[0]) && !samePoint(p, all[1]); };
+    if (closed && (all.size() < 3 || std::ranges::none_of(all, third)))
         return degenerate(QStringLiteral("A closed polyline needs three different points."),
                           "points");
     ContourBuilder builder(all.front());

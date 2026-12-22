@@ -249,6 +249,21 @@ private slots:
         // Two points make a closed path of one line forth and one back: refused.
         QCOMPARE(code(draw(pointsOf({{0, 0}, {5, 0}}), true)), str("degenerate"));
         QCOMPARE(code(draw(pointsOf({{0, 0}, {5, 0}, {0, 0}}), true)), str("degenerate"));
+        // From B's review: dropping the closing point hid the repeat before it, and
+        // A, B, A, B repeats nothing next to each other but has two points only.
+        QCOMPARE(code(draw(pointsOf({{0, 0}, {1, 1}, {0, 0}, {0, 0}}), true)), str("degenerate"));
+        QCOMPARE(code(draw(pointsOf({{0, 0}, {1, 1}, {0, 0}, {1, 1}}), true)), str("degenerate"));
+        QCOMPARE(code(draw(pointsOf({{0, 0}, {1, 1}, {0, 0}, {1, 1}, {0, 0}}), true)),
+                 str("degenerate"));
+        QCOMPARE(code(draw(pointsOf({{0, 0}, {5, 0}, {0, 5}, {0, 0}, {0, 1e-7}}), true)),
+                 str("degenerate"));
+        // A third point anywhere is enough, and a figure of eight of zero area is a shape.
+        QVERIFY(
+            drawn(session, draw(pointsOf({{0, 0}, {1, 1}, {0, 0}, {1, 1}, {2, 0}}), true), "l1"));
+        const Object* bowtie =
+            drawn(session, draw(pointsOf({{0, 0}, {1, 1}, {1, 0}, {0, 1}}), true), "l1");
+        QVERIFY(bowtie);
+        QCOMPARE(contourOf(bowtie).signedArea(), 0.0);
         QCOMPARE(code(draw(pointsOf({{0, 0}, {5, 0}}), false)), str("accepted"));
         QCOMPARE(code(draw(pointsOf({{0, 0}, {5, 0}, {5, 0}, {5, 5}}), false)), str("degenerate"));
         QCOMPARE(code(draw(pointsOf({{0, 0}}), false)), str("out_of_range"));
@@ -525,6 +540,34 @@ private slots:
         const auto drawnNext =
             run("draw.line", with({{str("from"), xy(0, 0)}, {str("to"), xy(1, 0)}}));
         QCOMPARE(drawnNext.value().value.value(QStringLiteral("id")).toString(), str("v2"));
+    }
+
+    // From B's review: far from the origin these sizes are positive but smaller than
+    // the spacing of numbers there, so the outline collapses when it is computed.
+    void roundingCollapse() {
+        Session session(registry(), sample());
+        const Run run{session};
+        const QJsonArray far = xy(0x1p29, 0x1p29);
+        const auto with = [&](QJsonObject args) {
+            args.insert(str("on"), str("l1"));
+            return args;
+        };
+        const std::vector<std::pair<const char*, QJsonObject>> collapsing = {
+            {"draw.circle", with({{str("centre"), far}, {str("radius"), 0x1p-26}})},
+            {"draw.rectangle", with({{str("corner"), far}, {str("size"), xy(0x1p-26, 1)}})},
+            {"draw.arc", with({{str("centre"), far}, {str("radius"), 1}, {str("sweep"), 0x1p-26}})},
+        };
+        for (const auto& [name, args] : collapsing) {
+            const auto reply = run(name, args);
+            QVERIFY2(!reply, name);
+            QCOMPARE(reply.error().code, str("degenerate"));
+            QCOMPARE(session.revision(), 0);
+        }
+        // The same sizes near the origin are shapes, and no id was used up.
+        const auto near =
+            run("draw.circle", with({{str("centre"), xy(0, 0)}, {str("radius"), 0x1p-26}}));
+        QVERIFY(near);
+        QCOMPARE(near.value().value.value(QStringLiteral("id")).toString(), str("v2"));
     }
 
     void undoBatchAndDryRun() {
