@@ -105,6 +105,50 @@ void tangentTip() {
     std::printf("FAIL tangent tip: treated at %zu of %zu angles\n", treated, std::size(kAngles));
 }
 
+// A shape whose third side already is the arc the fillet would make, as a gusset cut
+// to the same radius. Nothing would be left, as with cutsThatWouldLeaveNothing.
+void gussetOfTheSameRadius(double angle) {
+    const double quarter = std::tan(kPi / 8);
+    const Contour gusset =
+        placed(*ContourBuilder({0, 0}).lineTo({10, 0}).arcTo({0, 10}, -quarter).close(), angle);
+    const double area = 100 - 25 * kPi;
+    for (const CornerOutcome& outcome : {fillet(gusset, 10, {0}), fillet(gusset, 10, {})}) {
+        const double got = outcome.contour.signedArea();
+        if (std::abs(got - area) < 1e-4)
+            continue;
+        ++failures;
+        std::printf("FAIL gusset, fillet 10: area %.9g, %zu treated; expected untouched, %.9g\n",
+                    got, count(outcome, CornerResult::Treated), area);
+    }
+}
+
+// The largest circle in a half disc and in a lens uses up both edges, half from
+// either end. The edges moved by the radius only just touch there.
+void largestCircle(double angle) {
+    const Contour half =
+        placed(*ContourBuilder({-10, 0}).lineTo({10, 0}).arcTo({-10, 0}, 1).close(), angle);
+    expect("circle in a half disc", fillet(half, 5, {}), 2, 25 * kPi);
+    const Contour lens =
+        placed(*ContourBuilder({-10, 0}).arcTo({10, 0}, 0.2).arcTo({-10, 0}, 0.2).close(), angle);
+    expect("circle in a lens", fillet(lens, 2, {}), 2, 4 * kPi);
+}
+
+// The end lines of a curved slot are used up by both of their corners.
+void curvedSlot(double angle) {
+    const double b = std::tan(0.25);
+    const Vec2 way{std::cos(1.0), std::sin(1.0)};
+    const Contour slot = placed(*ContourBuilder({20, 0})
+                                     .lineTo({30, 0})
+                                     .arcTo(way * 30, b)
+                                     .lineTo(way * 20)
+                                     .arcTo({20, 0}, -b)
+                                     .close(),
+                                angle);
+    // Round ends about points 25 from the centre, each asin(5 / 25) inside the end.
+    const double sweep = 1.0 - 2.0 * std::asin(0.2);
+    expect("curved slot", fillet(slot, 5, {}), 4, 250 * sweep + 25 * kPi);
+}
+
 } // namespace
 
 int main() {
@@ -112,6 +156,9 @@ int main() {
         plainCorners(angle);
         edgeUsedUpExactly(angle);
         smoothJoins(angle);
+        gussetOfTheSameRadius(angle);
+        largestCircle(angle);
+        curvedSlot(angle);
     }
     tangentTip();
     if (failures == 0)
