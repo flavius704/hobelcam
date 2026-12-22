@@ -2,6 +2,8 @@
 #pragma once
 
 #include <QCoreApplication>
+#include <QFile>
+#include <QTemporaryDir>
 #include <QTest>
 
 #include <clocale>
@@ -22,10 +24,25 @@ inline bool applyTestLocale() {
     return true;
 }
 
+// Hosts write recovery journals. Those of the tests, and of the hosts they start, must not go
+// to the user's own.
+class PrivateState {
+public:
+    PrivateState() {
+        if (!m_folder.isValid())
+            qFatal("There is no temporary folder.");
+        qputenv("XDG_STATE_HOME", QFile::encodeName(m_folder.path()));
+    }
+
+private:
+    QTemporaryDir m_folder;
+};
+
 template <typename Test> int run(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     if (!applyTestLocale())
         return 1;
+    const PrivateState state;
     Test test;
     return QTest::qExec(&test, argc, argv);
 }

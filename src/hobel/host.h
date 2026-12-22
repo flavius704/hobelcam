@@ -35,6 +35,7 @@ struct HostSetup {
     proto::Mode mode = proto::Mode::Open;
     QString starter; // who has to come first
     Loader load;
+    JournalFolder journals;
     HostTimes times;
 };
 

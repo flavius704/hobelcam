@@ -107,13 +107,17 @@ RpcError cancelledError(proto::Role by) {
 // the command and not follow it.
 class Engine::Watch final : public doc::RunWatch {
 public:
-    Watch(Job& job, const Loaded& loaded) : m_job(job), m_loaded(loaded) {}
+    Watch(Job& job, const Loaded& loaded, Journal* journal)
+        : m_job(job), m_loaded(loaded), m_journal(journal) {}
 
     bool isCancelled() const override { return m_job.cancelledBy().has_value(); }
     void progress(std::optional<double> fraction, const QString& message) override {
         m_job.report(fraction, message);
     }
     std::optional<doc::Error> admit(const doc::Reply& reply, const doc::Project* after) override;
+    std::optional<doc::Error> record(const doc::Commit& commit) override {
+        return m_journal->commit(commit, m_loaded.session->history());
+    }
 
     QByteArray payload;
     doc::ChangedIds changes;
@@ -122,6 +126,7 @@ public:
 private:
     Job& m_job;
     const Loaded& m_loaded;
+    Journal* m_journal; // null until a project is loaded
 };
 
 std::optional<doc::Error> Engine::Watch::admit(const doc::Reply& reply, const doc::Project* after) {
@@ -178,9 +183,10 @@ std::optional<doc::Error> Engine::Watch::admit(const doc::Reply& reply, const do
 }
 
 Engine::Engine(const doc::Registry& commands, proto::Registration& registration, proto::Mode mode,
-               Loader load, std::function<void(Done)> deliver)
+               Loader load, JournalFolder journals, std::function<void(Done)> deliver)
     : m_commands(commands), m_registration(registration), m_mode(mode), m_load(std::move(load)),
-      m_deliver(std::move(deliver)), m_inThread(std::make_unique<QObject>()) {
+      m_deliver(std::move(deliver)), m_journals(std::move(journals)),
+      m_inThread(std::make_unique<QObject>()) {
     m_thread.setObjectName(QStringLiteral("commands"));
     m_thread.setStackSize(kStack);
     m_inThread->moveToThread(&m_thread);
@@ -190,6 +196,9 @@ Engine::Engine(const doc::Registry& commands, proto::Registration& registration,
 Engine::~Engine() {
     m_thread.quit();
     m_thread.wait();
+    if (m_loaded.session &&
+        (m_isDiscarded || m_loaded.session->revision() <= m_loaded.savedRevision.value_or(0)))
+        m_journal->remove();
 }
 
 void Engine::run(std::shared_ptr<Job> job) {
@@ -216,7 +225,7 @@ void Engine::clearSelection() {
 void Engine::execute(std::shared_ptr<Job> job) {
     Done done;
     done.job = job;
-    Watch watch(*job, m_loaded);
+    Watch watch(*job, m_loaded, m_journal.get());
     std::optional<RpcError> error;
     try {
         error = attempt(*job, watch);
@@ -267,14 +276,19 @@ std::optional<RpcError> Engine::attempt(const Job& job, Watch& watch) {
         return saveProject(job, *command.value(), watch);
 
     QJsonObject given = call.args;
-    if (command.value()->effect == doc::Command::Effect::Modifies) {
+    const bool modifies = command.value()->effect == doc::Command::Effect::Modifies;
+    if (modifies) {
         for (auto it = call.controls.begin(); it != call.controls.end(); ++it)
             given.insert(it.key(), it.value());
     } else if (auto error = checkRead(call.controls, m_loaded.session->revision())) {
         return error;
     }
+    if (modifies)
+        m_journal->begin(call.name, call.args);
     const auto reply =
         m_loaded.session->run(call.name, given, authorOf(call.role), call.client, &watch);
+    if (modifies)
+        m_journal->ended();
     if (!reply) {
         // To the registry the controls are arguments, to the protocol they are parameters.
         doc::Error error = reply.error();
@@ -294,16 +308,90 @@ std::optional<RpcError> Engine::loadProject(const Job& job, const doc::Command& 
     const auto arguments = m_commands.check(command, job.call().args);
     if (!arguments)
         return rpcError(arguments.error());
-    auto loaded = m_load({m_mode, m_registration.path()}, arguments.value(), watch);
+    std::unique_ptr<Journal> journal;
+    auto loaded = m_mode == proto::Mode::Recover ? recover(arguments.value(), watch, journal)
+                                                 : load(arguments.value(), watch);
     if (!loaded)
         return rpcError(loaded.error());
     Loaded project = std::move(loaded).value();
     if (const auto error =
             watch.admit({project.value, project.session->revision(), false, {}}, nullptr))
         return rpcError(*error);
+    if (!journal)
+        journal = std::make_unique<Journal>(
+            m_journals, SavedFile{m_registration.path(), project.hash, project.savedRevision});
+    m_journal = std::move(journal);
     m_loaded = std::move(project);
     clearSelection();
     return std::nullopt;
+}
+
+doc::Result<Loaded> Engine::load(const doc::Arguments& arguments, Watch& watch) {
+    if (auto error = Journal::makeWay(m_journals, m_registration.path(), m_commands))
+        return std::move(*error);
+    return m_load({m_mode, m_registration.path()}, arguments, watch);
+}
+
+doc::Result<Loaded> Engine::recover(const doc::Arguments& arguments, Watch& watch,
+                                    std::unique_ptr<Journal>& journal) {
+    watch.progress(std::nullopt, QStringLiteral("Recovering the project"));
+    auto read = Journal::find(m_journals, m_registration.path(), m_commands);
+    if (!read) {
+        doc::Error error = read.error();
+        // Otherwise nobody could open the file either.
+        if (error.code == u"damaged")
+            if (const auto aside = Journal::setAside(m_journals, m_registration.path())) {
+                error.hint = QStringLiteral("The file can be opened as it was last saved. The "
+                                            "recovery data is kept in \"%1\".")
+                                 .arg(*aside);
+                error.data.insert(QStringLiteral("kept"), *aside);
+            }
+        return error;
+    }
+    if (!read.value())
+        return doc::Error{QStringLiteral("not_found"),
+                          QStringLiteral("There is nothing to recover."),
+                          QStringLiteral("Use project.open."),
+                          {}};
+    Journal::Found found = *std::move(read).value();
+    settle(found);
+
+    const SavedFile& file = found.journal->file();
+    auto loaded = m_load({m_mode, file.path, file.hash}, arguments, watch);
+    if (!loaded)
+        return loaded;
+    Loaded project = std::move(loaded).value();
+    project.session = std::move(found.session);
+    project.hash = file.hash;
+    project.savedRevision = file.revision;
+    if (!found.interrupted.isEmpty())
+        project.value.insert(QStringLiteral("interrupted"), found.interrupted);
+    journal = std::move(found.journal);
+    return project;
+}
+
+// Finds out whether the last save took place, and has the journal say so.
+void Engine::settle(Journal::Found& found) {
+    using proto::ProjectPath;
+    if (!found.unconfirmed)
+        return;
+    const Journal::Unconfirmed& save = *found.unconfirmed;
+    Journal& journal = *found.journal;
+    if (!save.hasTakenPlace())
+        return journal.withdraw();
+    if (save.key == m_registration.path().key())
+        return static_cast<void>(journal.confirm(m_registration.path(), save));
+
+    // It has another path now, if nobody else has that.
+    const auto path = ProjectPath::of(save.file, ProjectPath::For::Existing);
+    if (!path || path.value().key() != save.key)
+        return journal.withdraw();
+    auto lock = proto::PathLock::take(m_registration.registry(), path.value());
+    const Move move(m_registration);
+    if (!lock || m_registration.startMove(std::move(lock).value()) ||
+        !journal.confirm(path.value(), save))
+        return journal.withdraw();
+    m_registration.finishMove();
 }
 
 std::optional<RpcError> Engine::saveProject(const Job& job, const doc::Command& command,
@@ -339,6 +427,8 @@ std::optional<RpcError> Engine::saveProject(const Job& job, const doc::Command& 
                 return rpcError(QStringLiteral("busy"),
                                 QStringLiteral("The file was moved while it was being locked."),
                                 QStringLiteral("Try again."));
+            if (const auto error = Journal::makeWay(m_journals, target, m_commands))
+                return rpcError(*error);
         }
     } else {
         if (arguments.has("path"))
@@ -365,15 +455,21 @@ std::optional<RpcError> Engine::saveProject(const Job& job, const doc::Command& 
     const Move move(m_registration);
     if (const auto error =
             m_loaded.save({target.file(), isMoving, mayOverwrite}, m_loaded.session->project(),
-                          watch, [&]() -> std::optional<doc::Error> {
+                          watch, [&](const QByteArray& hash) -> std::optional<doc::Error> {
                               // Before the file is there: nobody may open it as a project of its
                               // own.
                               if (isMoving)
                                   if (auto refused = m_registration.startMove(*std::move(lock)))
                                       return refused;
-                              return watch.admit({value, revision, false, {}}, nullptr);
-                          }))
+                              if (auto refused = watch.admit({value, revision, false, {}}, nullptr))
+                                  return refused;
+                              m_journal->saving({target, hash, revision});
+                              return std::nullopt;
+                          })) {
+        m_journal->notSaved();
         return rpcError(*error);
+    }
+    m_journal->saved();
     if (isMoving)
         m_registration.finishMove();
     m_loaded.savedRevision = revision;

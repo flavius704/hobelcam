@@ -150,3 +150,9 @@ endif()
 # Full of command names and arguments, so with plain string literals.
 hobel_test(review_preconditions SOURCES unit/review_preconditions.cpp unit/doc_samples.h DEPENDS hobel_doc)
 target_compile_options(review_preconditions PRIVATE -UQT_NO_CAST_FROM_ASCII)
+hobel_test(tst_journal SOURCES unit/tst_journal.cpp unit/doc_samples.h
+    DEPENDS hobel_doc hobel_io hobel_proto hobel_hobel)
+hobel_test(tst_recovery SOURCES unit/tst_recovery.cpp support/peer.h
+    DEPENDS hobel_io hobel_proto hobel_hobel)
+target_compile_definitions(tst_recovery PRIVATE HOBEL_SLOW_HOST="$<TARGET_FILE:slow_host>")
+add_dependencies(tst_recovery slow_host)

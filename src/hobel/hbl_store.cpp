@@ -93,7 +93,9 @@ public:
     Result<Loaded> open(const doc::Registry& commands, const QString& path, doc::RunWatch& watch);
     std::optional<Error> check(const doc::Project& project);
     std::optional<Error> save(const SaveTo& to, const doc::Project& project, doc::RunWatch& watch,
-                              const std::function<std::optional<Error>()>& commit);
+                              const CommitSave& commit);
+    // The project comes from the journal, this from its file if that is still the same.
+    void recover(const Source& source, doc::RunWatch& watch);
 
 private:
     std::optional<Error> checkDestination(const SaveTo& to) const;
@@ -151,7 +153,25 @@ Result<Loaded> Store::open(const doc::Registry& commands, const QString& path,
     }
     loaded.session = std::make_unique<doc::Session>(commands, std::move(read.project));
     loaded.savedRevision = loaded.session->revision();
+    loaded.hash = m_hash;
     return loaded;
+}
+
+void Store::recover(const Source& source, doc::RunWatch& watch) {
+    m_hash = source.hash;
+    if (!m_hash)
+        return;
+    // Entries that have not changed are saved with the bytes that are there, so that nothing is
+    // lost that another program wrote in its own way.
+    const auto bytes = readFile(source.path.file(), watch);
+    if (!bytes || io::contentHash(bytes.value()) != *m_hash)
+        return;
+    io::Unzipped unzipped = io::readZip(bytes.value(), io::hblLimits());
+    if (unzipped.error)
+        return;
+    io::HblRead read = io::readHbl(std::move(unzipped.entries), m_writer);
+    if (!read.error)
+        m_sizes = std::move(read.sizes);
 }
 
 std::optional<Error> Store::check(const doc::Project& project) {
@@ -197,8 +217,7 @@ std::optional<Error> Store::checkDestination(const SaveTo& to) const {
 }
 
 std::optional<Error> Store::save(const SaveTo& to, const doc::Project& project,
-                                 doc::RunWatch& watch,
-                                 const std::function<std::optional<Error>()>& commit) {
+                                 doc::RunWatch& watch, const CommitSave& commit) {
     if (m_readOnly)
         return m_readOnly;
     // QSaveFile would write to the target of a link, which no lock of ours protects.
@@ -227,7 +246,7 @@ std::optional<Error> Store::save(const SaveTo& to, const doc::Project& project,
     }
     if (auto error = checkDestination(to))
         return error;
-    if (auto error = commit())
+    if (auto error = commit(staged.hash()))
         return error;
     if (const auto error = staged.replace())
         return asError(*error);
@@ -256,11 +275,11 @@ Loader hblLoader(const doc::Registry& commands, io::WriterInfo writer) {
             loaded.session = std::make_unique<doc::Session>(
                 commands, doc::newProject(std::move(name), doc::newProjectSize(arguments)));
         } else {
-            return Error{text("not_allowed"), text("Projects cannot be recovered yet."), {}, {}};
+            store->recover(source, watch);
         }
         loaded.check = [store](const doc::Project& project) { return store->check(project); };
         loaded.save = [store](const SaveTo& to, const doc::Project& project, doc::RunWatch& saving,
-                              const std::function<std::optional<Error>()>& commit) {
+                              const CommitSave& commit) {
             return store->save(to, project, saving, commit);
         };
         return loaded;
