@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: EUPL-1.2
 // Camera, painter, canvas and the numbers people type.
+#include "geom/shapes.h"
 #include "shell/canvas.h"
 #include "shell/new_project_dialog.h"
 #include "shell/number_text.h"
 #include "support/widget_test_main.h"
 
+#include <QElapsedTimer>
 #include <QImage>
 #include <QLineEdit>
 #include <QLocale>
@@ -13,8 +15,10 @@
 #include <QTest>
 #include <QWheelEvent>
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
+#include <vector>
 
 using namespace hobel;
 using namespace hobel::shell;
@@ -287,12 +291,109 @@ private slots:
         QCOMPARE(canvas.camera().scale(), 4.0);
     }
 
+    // The condition of M3-02. Only prints its times, since they depend on the machine.
+    void manySegments_data() {
+        QTest::addColumn<bool>("isRound");
+        QTest::newRow("12,500 rectangles") << false;
+        QTest::newRow("12,500 pairs of circles") << true;
+    }
+    void manySegments() {
+        QFETCH(bool, isRound);
+        auto view = std::make_shared<proto::View>();
+        view->revision = 1;
+        proto::ViewSheet sheet;
+        sheet.id = str("s1");
+        sheet.size = {2500.0, 1250.0};
+        proto::ViewLayer layer;
+        layer.id = str("l1");
+        layer.colour = {255, 0, 0};
+        std::size_t segments = 0;
+        for (int i = 0; i < 12500; ++i) {
+            const geom::Vec2 at{10.0 + 15.0 * (i % 160), 10.0 + 15.0 * (i / 160)};
+            auto one = std::make_shared<proto::Drawable>();
+            one->id = str("v%1").arg(i + 1);
+            if (isRound) {
+                for (const double radius : {5.0, 3.0})
+                    one->contours.push_back(
+                        *geom::ellipseOutline({at.x + 5, at.y + 5}, radius, radius));
+            } else {
+                one->contours.push_back(box(at, 10, 10));
+            }
+            for (const auto& contour : one->contours)
+                segments += contour.segments().size();
+            layer.drawables.push_back(std::move(one));
+        }
+        sheet.layers.push_back(std::move(layer));
+        view->sheets.push_back(std::move(sheet));
+
+        Canvas canvas;
+        canvas.resize(1600, 900);
+        QElapsedTimer timer;
+        timer.start();
+        canvas.show(view, str("s1"));
+        canvas.QWidget::show();
+        const auto sharp = [&] { return canvas.isSharp(); };
+        QVERIFY(QTest::qWaitFor(sharp, 60000));
+        const auto first = timer.elapsed();
+
+        // What a person waits for at each step of a movement is the event and the paint.
+        std::vector<double> steps;
+        std::vector<double> untilSharp;
+        const auto step = [&](const auto& move) {
+            QElapsedTimer one;
+            one.start();
+            move();
+            canvas.repaint();
+            steps.push_back(double(one.nsecsElapsed()) / 1e6);
+            QCoreApplication::processEvents();
+        };
+        for (int round = 0; round < 4; ++round) {
+            QTest::mousePress(&canvas, Qt::MiddleButton, {}, {800, 450});
+            for (int i = 1; i <= 20; ++i)
+                step([&] {
+                    QTest::mouseMove(&canvas, {800 + (round % 2 ? -5 : 5) * i, 450 + 3 * i});
+                });
+            QTest::mouseRelease(&canvas, Qt::MiddleButton, {}, {900, 510});
+            for (int i = 0; i < 4; ++i)
+                step([&] { turnWheel(canvas, {600, 300}, round % 2 ? -1 : 1); });
+            QElapsedTimer still;
+            still.start();
+            QVERIFY(QTest::qWaitFor(sharp, 60000));
+            untilSharp.push_back(double(still.nsecsElapsed()) / 1e6);
+        }
+        std::ranges::sort(steps);
+        std::ranges::sort(untilSharp);
+        qInfo("%zu segments at %.0f %%: first picture %lld ms. A step of a movement %.1f ms, at "
+              "most %.1f ms. Sharp after it in %.0f ms, at most %.0f ms",
+              segments, canvas.devicePixelRatioF() * 100, static_cast<long long>(first),
+              steps[steps.size() / 2], steps.back(), untilSharp[untilSharp.size() / 2],
+              untilSharp.back());
+    }
+
+    // As thick on a screen with smaller pixels.
+    void lineWidth() {
+        Camera camera;
+        camera.fit({200, 100}, {848, 448});
+        for (const double ratio : {1.0, 1.5, 2.0, 3.0}) {
+            const auto painter = makeSheetPainter();
+            painter->show(sample(), str("s1"));
+            const QImage image = paint(*painter, camera, {848, 448}, ratio);
+            // Across the left side of the box: how much ink there is, in pixels of the screen.
+            const QPoint side = (camera.toCanvas({50, 50}) * ratio).toPoint();
+            double ink = 0.0;
+            for (int x = -10; x <= 10; ++x)
+                ink += 1.0 - image.pixelColor(side + QPoint(x, 0)).blueF();
+            QVERIFY2(std::abs(ink - ratio) < 0.1, qPrintable(QString::number(ink)));
+        }
+    }
+
     // Each sheet comes back as it was left, and one that nobody moved stays fitted.
     void remembersSheets() {
         Canvas canvas;
         canvas.resize(848, 448);
         const auto view = sample();
         canvas.show(view, str("s1"));
+        canvas.QWidget::show(); // a hidden one is told of its new size only later
         turnWheel(canvas, {300, 200}, 2);
         const Camera left = canvas.camera();
         canvas.show(view, str("s2"));

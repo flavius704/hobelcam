@@ -22,7 +22,7 @@ namespace hobel::host {
 struct ConnectionLimits {
     std::chrono::milliseconds hello{5000};
     std::chrono::milliseconds partial{10000}; // without another byte of a frame
-    std::chrono::milliseconds goodbye{2000};  // to send the rest before closing
+    std::chrono::milliseconds goodbye{2000};  // to read the rest and hang up
     qint64 unsent = 16 * 1024 * 1024;
     // The next piece of a view waits until less than this is unsent, so that replies need
     // not queue behind a whole view.
@@ -59,7 +59,7 @@ public:
     void subscribe(proto::ProjectRevision now);
     void show(const proto::ProjectRevision& revision);
 
-    // Sends the rest, then closes.
+    // Sends the rest, then waits for the peer to hang up, but not for long.
     void finish();
 
 signals:

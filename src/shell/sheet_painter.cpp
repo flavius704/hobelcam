@@ -147,6 +147,8 @@ void LinePainter::paint(QPainter& painter, const Camera& camera, const QRectF& a
             continue;
         QPen pen(QColor(layer.colour.red, layer.colour.green, layer.colour.blue));
         pen.setCosmetic(true);
+        // Qt counts the width of such a pen in pixels of the screen, however small they are.
+        pen.setWidthF(painter.device()->devicePixelRatio());
         painter.setPen(pen);
         for (const proto::DrawablePtr& drawable : layer.drawables) {
             if (stop)

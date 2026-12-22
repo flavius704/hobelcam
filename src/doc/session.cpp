@@ -180,6 +180,10 @@ Result<QJsonArray> CommandContext::runSteps(const QJsonArray& calls) {
     QJsonArray results;
     std::vector<QJsonObject> kept;
     for (std::size_t i = 0; i < count; ++i) {
+        if (!goesOn(
+                double(i) / double(count),
+                QStringLiteral("Step %1 of %2: %3").arg(i + 1).arg(count).arg(commands[i]->name)))
+            return cancelled();
         const auto args = replaceReferences(*commands[i], argsOf(i), kept);
         if (!args)
             return tagged(i, args.error());
