@@ -9,6 +9,7 @@
 #include <QTest>
 
 #include <cmath>
+#include <functional>
 #include <numbers>
 #include <random>
 
@@ -559,6 +560,45 @@ private slots:
             str("project.batch"),
             {{str("steps"), QJsonArray{call("query.find", objects("selected"))}}}, Author::Mcp);
         QCOMPARE(code(detached), str("no_gui"));
+    }
+
+    // The host owns the selection and may set it from a callback while a step runs,
+    // on the same thread. The batch still sees the selection it started with.
+    void selectionChangedDuringBatch() {
+        Registry r;
+        auto added = addStructureCommands(r);
+        if (added)
+            added = addQueryCommands(r);
+        QVERIFY(added);
+        std::function<void()> callHost;
+        Command notify;
+        notify.name = str("test.notify");
+        notify.summary = str("Call the test host.");
+        notify.run = [&](CommandContext&, const Arguments&) -> Result<QJsonObject> {
+            callHost();
+            return QJsonObject{};
+        };
+        QVERIFY(r.add(std::move(notify)));
+        Session session(r, sample());
+        session.setSelection(std::vector<Id>{str("v1")});
+        callHost = [&] { session.setSelection(std::vector<Id>{str("v2")}); };
+        const auto call = [](const char* name, QJsonObject args) {
+            return QJsonObject{{str("name"), str(name)}, {str("args"), args}};
+        };
+        const auto reply =
+            session.run(str("project.batch"),
+                        {{str("steps"), QJsonArray{call("query.find", objects("selected")),
+                                                   call("test.notify", {}),
+                                                   call("query.find", objects("selected"))}}},
+                        Author::Mcp);
+        QVERIFY2(reply, reply ? "" : qPrintable(reply.error().message));
+        const QJsonArray results = reply.value().value[str("results")].toArray();
+        QCOMPARE(joined(results[0].toObject()[str("ids")].toArray()), str("v1"));
+        QCOMPARE(joined(results[2].toObject()[str("ids")].toArray()), str("v1"));
+
+        const auto next = session.run(str("query.find"), objects("selected"), Author::Mcp);
+        QVERIFY(next);
+        QCOMPARE(joined(next.value().value[str("ids")].toArray()), str("v2"));
     }
 
     void children() {
