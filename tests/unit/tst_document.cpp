@@ -42,6 +42,7 @@ class TestDocument : public QObject {
 
 private slots:
     void ids();
+    void idKeys();
     void soundness();
     void finding();
     void editingSharesTheRest();
@@ -65,6 +66,25 @@ void TestDocument::ids() {
     QCOMPARE(kindOf(id("s4")), IdKind::Sheet);
     QCOMPARE(kindOf(id("l4")), IdKind::Layer);
     QCOMPARE(kindOf(id("v4")), IdKind::Object);
+}
+
+void TestDocument::idKeys() {
+    // The keys must sort as the texts do: in ASCII order, "v10" before "v9".
+    std::vector<Id> ids;
+    for (const char* letter : {"s", "l", "v"}) {
+        for (std::int64_t n = 1; n <= 1200; ++n)
+            ids.push_back(id(letter) + QString::number(n));
+        for (std::int64_t n = 10; n < kLastIdNumber / 10; n *= 10)
+            for (const std::int64_t near : {n - 1, n, n + 1, 9 * n})
+                ids.push_back(id(letter) + QString::number(near));
+        for (const std::int64_t n : {kLastIdNumber - 1, kLastIdNumber})
+            ids.push_back(id(letter) + QString::number(n));
+    }
+    std::sort(ids.begin(), ids.end());
+    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+    QVERIFY(idKey(ids.front()) > 0);
+    for (std::size_t i = 1; i < ids.size(); ++i)
+        QVERIFY2(idKey(ids[i - 1]) < idKey(ids[i]), qPrintable(ids[i - 1] + u' ' + ids[i]));
 }
 
 void TestDocument::soundness() {

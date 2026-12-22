@@ -7,17 +7,14 @@ namespace hobel::doc::detail {
 
 void insertAbove(Project& project, const std::vector<ObjectPlace>& places,
                  std::vector<std::vector<ObjectPtr>> copies) {
-    // The places point into the project as it was: take what is needed before it
-    // changes.
-    std::vector<std::pair<Id, std::size_t>> where;
-    for (const ObjectPlace& place : places)
-        where.emplace_back(place.group ? place.group->id : place.layer->id, place.position + 1);
-    // From the top down, so that the places of the objects still to come stay right.
-    for (std::size_t i = places.size(); i-- > 0;) {
-        std::size_t at = where[i].second;
-        for (ObjectPtr& copy : copies[i])
-            insertObject(project, where[i].first, at++, std::move(copy));
+    Replacements by;
+    by.reserve(qsizetype(places.size()));
+    for (std::size_t i = 0; i < places.size(); ++i) {
+        std::vector<ObjectPtr>& those = copies[i];
+        those.insert(those.begin(), places[i].object);
+        by.insert(places[i].object->id, std::move(those));
     }
+    replaceObjects(project, by);
 }
 
 namespace {
@@ -81,10 +78,10 @@ Result<QJsonObject> copy(CommandContext& context, const Arguments& arguments) {
         copies.push_back({std::move(result)});
     }
     if (target) {
-        const Id layer = target->layer->id;
-        std::size_t at = target->layer->objects.size();
-        for (auto& made : copies)
-            insertObject(context.project(), layer, at++, std::move(made.front()));
+        replaceLayer(context.project(), edited(*target->layer, [&](Layer& layer) {
+                         for (auto& made : copies)
+                             layer.objects.push_back(std::move(made.front()));
+                     }));
     } else {
         insertAbove(context.project(), places.value(), std::move(copies));
     }
@@ -95,8 +92,10 @@ Result<QJsonObject> remove(CommandContext& context, const Arguments& arguments) 
     const auto places = editableObjects(context, arguments);
     if (!places)
         return places.error();
+    Replacements none;
     for (const ObjectPlace& place : places.value())
-        removeItem(context.project(), place.object->id);
+        none.insert(place.object->id, {});
+    replaceObjects(context.project(), none);
     return QJsonObject{{QStringLiteral("removed"), qint64(places.value().size())}};
 }
 
@@ -134,13 +133,12 @@ Result<QJsonObject> group(CommandContext& context, const Arguments& arguments) {
     const auto id = context.newId(IdKind::Object);
     if (!id)
         return id.error();
-    // Where the topmost of them was, once the others below it are gone.
-    const Id layer = top.layer->id;
-    const std::size_t at = top.position + 1 - places.value().size();
+    // The group goes where the topmost of them was.
+    Replacements by;
     for (const ObjectPlace& place : places.value())
-        removeItem(context.project(), place.object->id);
-    insertObject(context.project(), layer, at,
-                 std::make_shared<const Object>(Object{id.value(), std::move(made), {}}));
+        by.insert(place.object->id, {});
+    by[top.object->id] = {std::make_shared<const Object>(Object{id.value(), std::move(made), {}})};
+    replaceObjects(context.project(), by);
     return QJsonObject{{QStringLiteral("id"), id.value()}};
 }
 
@@ -157,21 +155,14 @@ Result<QJsonObject> ungroup(CommandContext& context, const Arguments& arguments)
                            "objects");
     }
     QJsonArray ids;
-    for (const ObjectPlace& place : places.value())
-        for (const ObjectPtr& child : std::get<Group>(place.object->content).children)
+    Replacements by;
+    for (const ObjectPlace& place : places.value()) {
+        const auto& children = std::get<Group>(place.object->content).children;
+        for (const ObjectPtr& child : children)
             ids.append(child->id);
-    // As in insertAbove(): what the places point to is taken before anything changes,
-    // and the groups are replaced from the top down.
-    std::vector<Id> layers;
-    for (const ObjectPlace& place : places.value())
-        layers.push_back(place.layer->id);
-    for (std::size_t i = places.value().size(); i-- > 0;) {
-        const ObjectPlace& place = places.value()[i];
-        std::size_t at = place.position;
-        removeItem(context.project(), place.object->id);
-        for (const ObjectPtr& child : std::get<Group>(place.object->content).children)
-            insertObject(context.project(), layers[i], at++, child);
+        by.insert(place.object->id, children);
     }
+    replaceObjects(context.project(), by);
     return QJsonObject{{QStringLiteral("ids"), ids}};
 }
 
@@ -207,11 +198,11 @@ Result<QJsonObject> convertToPath(CommandContext& context, const Arguments& argu
     if (!places)
         return places.error();
     qint64 count = 0;
-    for (const ObjectPlace& place : places.value()) {
-        ObjectPtr result = plain(place.object, count);
-        if (result != place.object)
-            replaceObject(context.project(), std::move(result));
-    }
+    Replacements by;
+    for (const ObjectPlace& place : places.value())
+        if (ObjectPtr result = plain(place.object, count); result != place.object)
+            by.insert(place.object->id, {std::move(result)});
+    replaceObjects(context.project(), by);
     return QJsonObject{{QStringLiteral("converted"), count}};
 }
 
