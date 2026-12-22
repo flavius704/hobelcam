@@ -1,0 +1,398 @@
+// SPDX-License-Identifier: EUPL-1.2
+#include "hobel/command_line.h"
+
+#include "geom/number.h"
+
+#include <QJsonArray>
+#include <QJsonDocument>
+
+#include <algorithm>
+#include <array>
+#include <utility>
+
+namespace hobel::cli {
+namespace {
+
+using doc::Command;
+using doc::Field;
+using proto::RpcError;
+using Outcome = HostCall::Outcome;
+
+constexpr std::array kChangeLists{"created", "changed", "deleted"};
+constexpr int kPage = 1024;
+
+QString text(const char* ascii) {
+    return QString::fromLatin1(ascii);
+}
+
+// ---- Text for people
+
+bool isControl(QChar c) {
+    // The last two and those between them turn the direction of the text around them.
+    return c.category() == QChar::Other_Control || c == QChar(0x2028) || c == QChar(0x2029) ||
+           (c >= QChar(0x202A) && c <= QChar(0x202E)) || (c >= QChar(0x2066) && c <= QChar(0x2069));
+}
+
+// Names in a file can be anything, also orders to the terminal.
+QString harmless(const QString& given) {
+    QString safe;
+    for (const QChar c : given)
+        safe +=
+            isControl(c) ? text("\\u%1").arg(uint(c.unicode()), 4, 16, QChar(u'0')) : QString(c);
+    return safe;
+}
+
+QString quoted(const QString& given) {
+    const bool isPlain = !given.isEmpty() && std::ranges::none_of(given, [](QChar c) {
+        return c.isSpace() || isControl(c) || c == u'"' || c == u'\\' || c == u'=' || c == u',';
+    });
+    if (isPlain)
+        return given;
+    QString inside = given;
+    inside.replace(u'\\', text("\\\\")).replace(u'"', text("\\\""));
+    return u'"' + harmless(inside) + u'"';
+}
+
+QString shown(const QJsonValue& value) {
+    switch (value.type()) {
+    case QJsonValue::Bool:
+        return value.toBool() ? text("true") : text("false");
+    case QJsonValue::Double:
+        return QString::fromStdString(geom::formatNumber(value.toDouble()));
+    case QJsonValue::String:
+        return quoted(value.toString());
+    case QJsonValue::Array: {
+        QStringList parts;
+        const QJsonArray items = value.toArray();
+        const bool isFlat = std::ranges::none_of(
+            items, [](const QJsonValue& item) { return item.isObject() || item.isArray(); });
+        for (const QJsonValue& item : items)
+            parts << shown(item);
+        const QString all = parts.join(u',');
+        return isFlat && !items.isEmpty() ? all : u'[' + all + u']';
+    }
+    case QJsonValue::Object: {
+        QStringList parts;
+        const QJsonObject object = value.toObject();
+        for (auto it = object.begin(); it != object.end(); ++it)
+            parts << quoted(it.key()) + u'=' + shown(it.value());
+        return u'{' + parts.join(u' ') + u'}';
+    }
+    default:
+        return text("none");
+    }
+}
+
+QString itemLine(const QJsonValue& item) {
+    if (!item.isObject())
+        return shown(item);
+    const QJsonObject object = item.toObject();
+    QStringList parts;
+    // What it is comes first, the rest in the order of the alphabet.
+    for (const char* name : {"id", "name"})
+        if (object.contains(QLatin1String(name)))
+            parts << text(name) + u'=' + shown(object.value(QLatin1String(name)));
+    for (auto it = object.begin(); it != object.end(); ++it)
+        if (it.key() != u"id" && it.key() != u"name")
+            parts << quoted(it.key()) + u'=' + shown(it.value());
+    return parts.join(u' ');
+}
+
+bool isChangeList(const QString& name) {
+    return std::ranges::any_of(kChangeLists,
+                               [&](const char* list) { return name == QLatin1String(list); });
+}
+
+// ---- What a run gives
+
+QByteArray jsonLine(const QJsonObject& object) {
+    return QJsonDocument(object).toJson(QJsonDocument::Compact) + '\n';
+}
+
+Exit exitFor(const QString& code) {
+    if (code == u"missing_converter")
+        return Exit::MissingConverter;
+    for (const char* internal : {"internal_error", "host_failed", "host_silent", "host_lost",
+                                 "parse_error", "invalid_request", "method_not_found"})
+        if (code == QLatin1String(internal))
+            return Exit::Internal;
+    return Exit::Refused;
+}
+
+class Teller {
+public:
+    explicit Teller(bool asJson) : m_asJson(asJson) {}
+
+    Answer done(const TypedCall& call, const QJsonObject& result) {
+        const bool modifies = call.command->effect == Command::Effect::Modifies;
+        m_answer.output =
+            m_asJson
+                ? jsonLine(result)
+                : readable(modifies ? call.command->allResults() : call.command->results, result)
+                      .toUtf8();
+        return std::move(m_answer);
+    }
+
+    Answer failed(Exit exit, const RpcError& error, std::optional<int> line = std::nullopt) {
+        m_answer.exit = exit;
+        if (m_asJson) {
+            QJsonObject about = error.data;
+            about.insert(text("message"), error.message);
+            if (line)
+                about.insert(text("line"), *line);
+            m_answer.messages += jsonLine({{text("error"), about}});
+            return std::move(m_answer);
+        }
+        QString where;
+        if (line)
+            where = text("Line %1: ").arg(*line);
+        else if (const QJsonValue step = error.data.value(u"step"); step.isDouble())
+            where = text("Step %1, counted from 0: ").arg(step.toInteger());
+        // In a step it is a member of the JSON, and in the protocol it can be a path.
+        const QString field = error.data.value(u"field").toString();
+        if (!field.isEmpty())
+            where +=
+                (where.isEmpty() && !field.contains(u'.') ? optionFor(field) : field) + text(": ");
+        say(text("Error: ") + where + error.message);
+        if (!error.hint().isEmpty())
+            say(error.hint());
+        return std::move(m_answer);
+    }
+
+    Answer failed(const RpcError& error, const TypedCall& call) {
+        std::optional<int> line;
+        const qint64 step = error.data.value(u"step").toInteger(-1);
+        if (step >= 0 && std::size_t(step) < call.lines.size())
+            line = call.lines[std::size_t(step)];
+        return failed(exitFor(error.code()), error, line);
+    }
+
+    void note(const QString& code, const QString& message, QJsonObject all = {}) {
+        if (!m_asJson)
+            return say(text("Note: ") + message);
+        all.insert(text("code"), code);
+        all.insert(text("message"), message);
+        m_answer.messages += jsonLine({{text("note"), all}});
+    }
+
+private:
+    void say(const QString& message) {
+        for (const QString& line : message.split(u'\n'))
+            m_answer.messages += harmless(line).toUtf8() + '\n';
+    }
+
+    bool m_asJson;
+    Answer m_answer;
+};
+
+// ---- Running
+
+proto::Mode modeFor(const Command& command) {
+    if (command.name == u"project.new")
+        return proto::Mode::New;
+    return command.name == u"project.recover" ? proto::Mode::Recover : proto::Mode::Open;
+}
+
+bool savesByPath(const TypedCall& call) {
+    return call.command->name == u"project.save" ||
+           (call.command->name == u"project.close" && call.args.value(u"save").toBool());
+}
+
+// The registry's result of a reply: the command's own fields, and those that all changes share.
+// Must follow the command at once, since the next one makes the host forget its ids.
+Outcome wholeResult(HostCall& host, const Command& command, std::int64_t request,
+                    const QJsonObject& reply) {
+    QJsonObject result = reply.value(u"value").toObject();
+    if (command.effect != Command::Effect::Modifies)
+        return result;
+    result.insert(text("revision"), reply.value(u"revision"));
+    const QJsonObject counts = reply.value(u"counts").toObject();
+    for (const char* name : kChangeLists) {
+        QJsonArray ids = reply.value(QLatin1String(name)).toArray();
+        const qint64 total = counts.value(QLatin1String(name)).toInteger(ids.size());
+        while (ids.size() < total) {
+            const Outcome page = host.ask(text("result.ids"), {{text("request"), qint64(request)},
+                                                               {text("list"), text(name)},
+                                                               {text("offset"), ids.size()},
+                                                               {text("limit"), kPage}});
+            if (std::holds_alternative<RpcError>(page))
+                return page;
+            const QJsonArray more = std::get<QJsonObject>(page).value(u"ids").toArray();
+            if (more.isEmpty())
+                return proto::rpcError(text("internal_error"),
+                                       text("The project's process left out some ids."));
+            for (const QJsonValue& id : more)
+                ids.append(id);
+        }
+        result.insert(text(name), ids);
+    }
+    return result;
+}
+
+bool changedAnything(const QJsonObject& result) {
+    return std::ranges::any_of(kChangeLists, [&](const char* list) {
+        return !result.value(QLatin1String(list)).toArray().isEmpty();
+    });
+}
+
+class Run {
+public:
+    Run(const TypedCall& call, HostCall& host, const proto::ProjectPath& path, Teller& teller)
+        : m_call(call), m_host(host), m_path(path), m_teller(teller) {}
+
+    // The result of the command, after everything it needs was done.
+    Outcome attached() {
+        if (m_call.command->scope == Command::Scope::Program)
+            return proto::rpcError(text("already_open"),
+                                   text("Another program has the project open."));
+        Outcome outcome = command();
+        const auto* result = std::get_if<QJsonObject>(&outcome);
+        if (result && m_call.command->effect == Command::Effect::Modifies && !isPreview() &&
+            changedAnything(*result))
+            m_teller.note(text("not_saved"),
+                          text("Another program has the project open. It was changed there and "
+                               "is not saved yet."));
+        return outcome;
+    }
+
+    Outcome alone() {
+        const bool isLoader = m_call.command->scope == Command::Scope::Program;
+        if (!isLoader) {
+            const Outcome opened = m_host.command(text("project.open"), {});
+            if (std::holds_alternative<RpcError>(opened))
+                return opened;
+            const QJsonObject reply = std::get<QJsonObject>(opened);
+            m_loaded = reply.value(u"revision").toInteger();
+            tellNotes(reply.value(u"value").toObject());
+        }
+        Outcome outcome = command();
+        if (std::holds_alternative<RpcError>(outcome))
+            return ending(std::move(outcome), true);
+        const bool isNew = m_call.command->name == u"project.new";
+        if (isNew || (!isLoader && m_revision != m_loaded)) {
+            Outcome saved = m_host.command(text("project.save"), {{text("path"), m_path.shared()}});
+            if (std::holds_alternative<RpcError>(saved))
+                return ending(std::move(saved), true);
+        }
+        return ending(std::move(outcome), false);
+    }
+
+private:
+    bool isPreview() const { return m_call.controls.value(u"dry_run").toBool(); }
+
+    Outcome command() {
+        QJsonObject args = m_call.args;
+        // The host makes sure that this is still where the project is.
+        if (savesByPath(m_call) && !args.contains(u"path"))
+            args.insert(text("path"), m_path.shared());
+        const std::int64_t request = m_host.nextRequest();
+        const Outcome outcome = m_host.command(m_call.command->name, args, m_call.controls);
+        if (std::holds_alternative<RpcError>(outcome))
+            return outcome;
+        const QJsonObject& reply = std::get<QJsonObject>(outcome);
+        m_revision = reply.value(u"revision").toInteger();
+        return wholeResult(m_host, *m_call.command, request, reply);
+    }
+
+    // Closes the project. Whatever is unsaved then belongs to an edit that has failed.
+    Outcome ending(Outcome outcome, bool discards) {
+        if (m_call.command->name == u"project.close" &&
+            std::holds_alternative<QJsonObject>(outcome))
+            return outcome;
+        Outcome closed = m_host.command(
+            text("project.close"), discards ? QJsonObject{{text("discard"), true}} : QJsonObject());
+        if (std::holds_alternative<RpcError>(closed) &&
+            std::holds_alternative<QJsonObject>(outcome))
+            return closed;
+        return outcome;
+    }
+
+    void tellNotes(const QJsonObject& opened) {
+        for (const QJsonValue& value : opened.value(u"notes").toArray()) {
+            const QJsonObject note = value.toObject();
+            m_teller.note(note.value(u"code").toString(), note.value(u"message").toString(), note);
+        }
+        if (const QString why = opened.value(u"read_only").toString(); !why.isEmpty())
+            m_teller.note(text("read_only"), why);
+    }
+
+    const TypedCall& m_call;
+    HostCall& m_host;
+    const proto::ProjectPath& m_path;
+    Teller& m_teller;
+    std::int64_t m_loaded = 0;
+    std::int64_t m_revision = 0;
+};
+
+Answer carryOut(const TypedCall& call, const Setup& setup, Teller teller) {
+    const auto refused = [&](const doc::Error& error) {
+        return teller.failed(proto::rpcError(error), call);
+    };
+    const proto::Mode mode = modeFor(*call.command);
+    const auto path = proto::ProjectPath::of(call.project, mode == proto::Mode::New
+                                                               ? proto::ProjectPath::For::New
+                                                               : proto::ProjectPath::For::Existing);
+    if (!path)
+        return refused(path.error());
+    const auto registry = proto::Registry::open();
+    if (!registry)
+        return refused(registry.error());
+    auto connected =
+        HostCall::connect(registry.value(), path.value(), mode, setup.program, setup.times);
+    if (!connected)
+        return refused(connected.error());
+    const std::unique_ptr<HostCall> host = std::move(connected).value();
+
+    Run run(call, *host, path.value(), teller);
+    const Outcome outcome = host->hello().isReady ? run.attached() : run.alone();
+    if (const QByteArray wrote = host->leave(); !wrote.isEmpty())
+        teller.note(text("host_wrote"), QString::fromUtf8(wrote).trimmed());
+    if (const auto* error = std::get_if<RpcError>(&outcome))
+        return teller.failed(*error, call);
+    return teller.done(call, std::get<QJsonObject>(outcome));
+}
+
+} // namespace
+
+QString readable(const std::vector<Field>& fields, const QJsonObject& result) {
+    QString lines;
+    for (const Field& field : fields) {
+        const QJsonValue value = result.value(field.name);
+        if (value.isUndefined())
+            continue;
+        const QJsonArray items = value.toArray();
+        if (value.isArray() && items.isEmpty()) {
+            if (!isChangeList(field.name))
+                lines += text("%1: none\n").arg(field.name);
+        } else if (value.isArray() && items.first().isObject()) {
+            lines += field.name + text(":\n");
+            for (const QJsonValue& item : items)
+                lines += text("  ") + itemLine(item) + u'\n';
+        } else if (field.list) {
+            QStringList parts;
+            for (const QJsonValue& item : items)
+                parts << shown(item);
+            lines += field.name + text(": ") + parts.join(u' ') + u'\n';
+        } else {
+            // Alone on its line a text needs no quotes.
+            lines += field.name + text(": ") +
+                     (value.isString()   ? harmless(value.toString())
+                      : value.isObject() ? itemLine(value)
+                                         : shown(value)) +
+                     u'\n';
+        }
+    }
+    return lines;
+}
+
+Answer runCommandLine(const doc::Registry& commands, const QStringList& words, const Setup& setup) {
+    Teller teller(asksForJson(words));
+    const auto typed = readTyped(commands, words, setup.input);
+    if (const auto* information = std::get_if<Information>(&typed))
+        return {Exit::Done, information->text.toUtf8(), {}};
+    if (const auto* error = std::get_if<TypedError>(&typed))
+        return teller.failed(Exit::BadArguments, proto::rpcError(error->error), error->line);
+    return carryOut(std::get<TypedCall>(typed), setup, std::move(teller));
+}
+
+} // namespace hobel::cli
