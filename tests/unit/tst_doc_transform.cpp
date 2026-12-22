@@ -44,6 +44,8 @@ const Registry& registry() {
             added = addDrawCommands(made);
         if (added)
             added = addTransformCommands(made);
+        if (added)
+            added = addArrangeCommands(made);
         if (!added)
             qFatal("The commands do not follow the registry rules: %s",
                    qPrintable(added.error().message));
@@ -656,8 +658,9 @@ private slots:
         auto l = std::make_shared<Layer>(*p.sheets[0]->layers[0]);
         l->objects.push_back(stored("v8", true));
         l->objects.push_back(group(str("v9"), {square(str("v10"), 0, 0), stored("v11", false)}));
+        l->objects.push_back(stored("v12", false));
         QVERIFY(replaceLayer(p, l));
-        p.next.object = 12;
+        p.next.object = 13;
         Session session(registry(), p);
         const Run run{session};
 
@@ -672,7 +675,9 @@ private slots:
 
         // Without a matrix every transform is refused, also from the group above it.
         const Project before = session.project();
-        for (const char* target : {"v11", "v9", "v1 v11"}) {
+        const std::pair<const char*, const char*> refused[] = {
+            {"v12", "v12"}, {"v9", "v11"}, {"v1 v12", "v12"}, {"v1 v9", "v11"}};
+        for (const auto& [target, culprit] : refused) {
             const QJsonObject args{{str("objects"), str(target)}};
             const auto with = [&](const char* name, const QJsonValue& value) {
                 QJsonObject more = args;
@@ -683,11 +688,15 @@ private slots:
                  {run("transform.move", with("by", xy(1, 0))), run("transform.scale", with("x", 2)),
                   run("transform.rotate", with("angle", 90)), run("transform.mirror", args)}) {
                 QCOMPARE(code(reply), str("unknown_kind"));
-                QVERIFY(reply.error().message.contains(str("v11")));
+                QVERIFY(reply.error().message.contains(str(culprit)));
                 QVERIFY(reply.error().hint.contains(str("arrange.convert-to-path")));
             }
         }
         QVERIFY(sameContent(session.project(), before));
+
+        // The hint works for both, the one inside the group included.
+        QVERIFY(run("arrange.convert-to-path", {{str("objects"), str("v9 v12")}}));
+        QVERIFY(run("transform.move", {{str("objects"), str("v9 v12")}, {str("by"), xy(1, 0)}}));
     }
 };
 

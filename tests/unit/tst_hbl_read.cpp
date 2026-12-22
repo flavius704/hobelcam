@@ -980,6 +980,9 @@ private slots:
     }
 
     void mostObjectsAndSegments() {
+#ifdef __SANITIZE_ADDRESS__
+        QSKIP("Millions of segments and objects take minutes under the sanitizer");
+#endif
         // 16 MiB is not enough for 4,000,001 segments in one outline.
         QByteArray d = "d=\"M 0 0";
         for (int i = 0; i < 1000001; ++i)
