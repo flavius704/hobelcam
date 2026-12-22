@@ -201,6 +201,34 @@ private slots:
                      qPrintable(parsed.error().message));
     }
 
+    // From B's M1-10 review: a bare sheet or layer id is refused with the key of
+    // its own kind only, since layer=s2 names the layer called s2 (M1-17).
+    void bareIdHints_data() {
+        QTest::addColumn<QString>("text");
+        QTest::addColumn<QString>("hint");
+        QTest::newRow("sheet") << str("s2") << str("Write sheet=s2 for the objects on it.");
+        QTest::newRow("layer") << str("l2") << str("Write layer=l2 for the objects on it.");
+        QTest::newRow("sheet among terms")
+            << str("closed s12") << str("Write sheet=s12 for the objects on it.");
+        QTest::newRow("object") << str("v2") << QString();
+    }
+    void bareIdHints() {
+        QFETCH(QString, text);
+        QFETCH(QString, hint);
+        const auto parsed = parseSelector(text, str("objects"));
+        if (hint.isEmpty()) {
+            QVERIFY(parsed);
+            QCOMPARE(parsed.value().ids, std::vector<Id>{text});
+            return;
+        }
+        QVERIFY(!parsed);
+        QCOMPARE(parsed.error().code, str("invalid_format"));
+        QCOMPARE(parsed.error().hint, hint);
+        const QString other = hint.contains(str("sheet=")) ? str("layer=") : str("sheet=");
+        QVERIFY(!parsed.error().hint.contains(other));
+        QVERIFY(!parsed.error().message.contains(str("sheet or layer")));
+    }
+
     void byId() {
         QCOMPARE(pick("all"), str("v1 v2 v3 v6 v7 v8 v9 v10"));
         QCOMPARE(pick("v9 v1 v6"), str("v1 v6 v9")); // document order
