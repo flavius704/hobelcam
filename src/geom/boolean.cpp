@@ -12,6 +12,7 @@
 #include <limits>
 #include <map>
 #include <numbers>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 
@@ -121,6 +122,89 @@ std::vector<double> turningPoints(const Segment& s) {
 double along(Vec2 p, bool vertical) {
     return vertical ? p.y : p.x;
 }
+
+// Sums of values filed under keys known beforehand, of those with a key above a
+// given number, while values come and go. A Fenwick tree over the keys from the top
+// down.
+class SumAbove {
+public:
+    using Value = std::array<int, 2>;
+
+    explicit SumAbove(std::vector<double> keys) : m_keys(std::move(keys)) {
+        std::ranges::sort(m_keys);
+        m_keys.erase(std::unique(m_keys.begin(), m_keys.end()), m_keys.end());
+        m_tree.assign(m_keys.size() + 1, Value{});
+    }
+    void add(double key, const Value& value, int factor) {
+        const auto at = std::ranges::lower_bound(m_keys, key);
+        for (std::size_t i = static_cast<std::size_t>(m_keys.end() - at); i < m_tree.size();
+             i += i & (~i + 1))
+            for (std::size_t k = 0; k < value.size(); ++k)
+                m_tree[i][k] += factor * value[k];
+    }
+    Value above(double x) const {
+        Value sum{};
+        const auto first = std::ranges::upper_bound(m_keys, x);
+        for (std::size_t i = static_cast<std::size_t>(m_keys.end() - first); i > 0;
+             i -= i & (~i + 1))
+            for (std::size_t k = 0; k < sum.size(); ++k)
+                sum[k] += m_tree[i][k];
+        return sum;
+    }
+
+private:
+    std::vector<double> m_keys;
+    std::vector<Value> m_tree;
+};
+
+// The closed intervals that hold a number, of those added and not yet removed. A
+// segment tree over the interval ends, where each interval is filed in the nodes
+// that together cover it. No two of those lie on one path to the root, so a query
+// meets each interval once.
+class Stabbing {
+public:
+    Stabbing(std::vector<double> ends, std::size_t count)
+        : m_ends(std::move(ends)), m_alive(count) {
+        std::ranges::sort(m_ends);
+        m_ends.erase(std::unique(m_ends.begin(), m_ends.end()), m_ends.end());
+        m_slots = 2 * m_ends.size() + 1;
+        m_nodes.resize(2 * m_slots);
+    }
+    // Both ends must be among those given at the start.
+    void add(std::size_t id, double low, double high) {
+        m_alive[id] = true;
+        std::size_t from = slotOf(low) + m_slots;
+        std::size_t to = slotOf(high) + m_slots + 1;
+        for (; from < to; from /= 2, to /= 2) {
+            if (from % 2 == 1)
+                m_nodes[from++].push_back(id);
+            if (to % 2 == 1)
+                m_nodes[--to].push_back(id);
+        }
+    }
+    // Removed lazily, by the next query that comes across it.
+    void remove(std::size_t id) { m_alive[id] = false; }
+    template <class Visit> void holding(double x, Visit visit) {
+        for (std::size_t i = slotOf(x) + m_slots; i > 0; i /= 2) {
+            std::erase_if(m_nodes[i], [&](std::size_t id) { return !m_alive[id]; });
+            for (std::size_t id : m_nodes[i])
+                visit(id);
+        }
+    }
+
+private:
+    // Slot 2k + 1 is the end k itself, slot 2k the gap below it.
+    std::size_t slotOf(double x) const {
+        const auto at = std::ranges::lower_bound(m_ends, x);
+        const auto k = static_cast<std::size_t>(at - m_ends.begin());
+        return at != m_ends.end() && *at == x ? 2 * k + 1 : 2 * k;
+    }
+
+    std::vector<double> m_ends;
+    std::vector<bool> m_alive;
+    std::size_t m_slots = 0;
+    std::vector<std::vector<std::size_t>> m_nodes;
+};
 
 class Combiner {
 public:
@@ -360,14 +444,19 @@ void Combiner::countAlong(bool vertical, double probe, std::vector<Count>& count
 
     // Counts as crossed if it starts on or below the ray and ends above it. Pieces
     // that follow each other share their node, so none is counted twice or missed.
-    const auto crosses = [&](const Piece& p, const Ray& ray) {
-        const double a = across(p.start);
-        const double b = across(p.end);
-        constexpr double kMargin = 4.0 * tol::kSamePoint;
-        if (ray.from < std::min(a, b) - kMargin)
-            return true;
-        if (ray.from > std::max(a, b) + kMargin)
-            return false;
+    // A piece beyond the margin on either side of where the ray starts is decided by
+    // its ends; only those in between need a closer look.
+    constexpr double kMargin = 4.0 * tol::kSamePoint;
+    std::vector<double> lows(m_pieces.size());
+    std::vector<double> highs(m_pieces.size());
+    for (std::size_t i = 0; i < m_pieces.size(); ++i) {
+        const double a = across(m_pieces[i].start);
+        const double b = across(m_pieces[i].end);
+        lows[i] = std::min(a, b) - kMargin;
+        highs[i] = std::max(a, b) + kMargin;
+    }
+    const auto crosses = [&](std::size_t i, const Ray& ray) {
+        const Piece& p = m_pieces[i];
         double low = 0.0;
         double high = 1.0;
         if (p.shape.kind() == Segment::Kind::Line) {
@@ -384,32 +473,63 @@ void Combiner::countAlong(bool vertical, double probe, std::vector<Count>& count
         }
         return ray.from < along(p.shape.pointAt(low), !vertical);
     };
+    // Seen from the start of the ray, a contour around it runs upwards on the right
+    // and to the left above.
+    const auto weighted = [&](std::size_t i) {
+        const Piece& p = m_pieces[i];
+        const int sign = (level(p.end) > level(p.start)) == vertical ? 1 : -1;
+        Count c = p.count;
+        for (int& k : c)
+            k *= sign;
+        return c;
+    };
+    const auto addTo = [](Count& sum, const Count& c, int factor) {
+        for (std::size_t k = 0; k < sum.size(); ++k)
+            sum[k] += factor * c[k];
+    };
+    const auto highest = [&](std::size_t i) {
+        return std::max(level(m_pieces[i].start), level(m_pieces[i].end));
+    };
+    std::vector<std::size_t> leaving = order;
+    std::ranges::stable_sort(leaving, {}, highest);
 
-    std::vector<std::size_t> active;
+    // Along a line of text most pieces lie wholly beyond the start of most rays, and
+    // these are summed without visiting them one by one.
+    SumAbove beyond(lows);
+    std::vector<double> ends = lows;
+    ends.insert(ends.end(), highs.begin(), highs.end());
+    Stabbing near(std::move(ends), m_pieces.size());
+    std::vector<bool> active(m_pieces.size());
     std::size_t next = 0;
+    std::size_t gone = 0;
     for (const Ray& ray : rays) {
-        while (next < order.size() && lowest(order[next]) <= ray.level)
-            active.push_back(order[next++]);
-        std::erase_if(active, [&](std::size_t i) {
-            return std::max(level(m_pieces[i].start), level(m_pieces[i].end)) <= ray.level;
-        });
-        // Seen from the start of the ray, a contour around it runs upwards on the
-        // right and to the left above.
-        const auto sign = [&](const Piece& p) {
-            return (level(p.end) > level(p.start)) == vertical ? 1 : -1;
-        };
-        const auto addTo = [](Count& sum, const Count& c, int factor) {
-            for (std::size_t k = 0; k < sum.size(); ++k)
-                sum[k] += factor * c[k];
-        };
+        for (; next < order.size() && lowest(order[next]) <= ray.level; ++next) {
+            const std::size_t i = order[next];
+            active[i] = true;
+            beyond.add(lows[i], weighted(i), 1);
+            near.add(i, lows[i], highs[i]);
+        }
+        // All of these were added above, since a piece starts no higher than it ends.
+        for (; gone < leaving.size() && highest(leaving[gone]) <= ray.level; ++gone) {
+            const std::size_t i = leaving[gone];
+            active[i] = false;
+            beyond.add(lows[i], weighted(i), -1);
+            near.remove(i);
+        }
         Count& count = counts[ray.piece];
-        for (std::size_t i : active)
-            if (i != ray.piece && crosses(m_pieces[i], ray))
-                addTo(count, m_pieces[i].count, sign(m_pieces[i]));
+        addTo(count, beyond.above(ray.from), 1);
+        // A ray starts on its own piece, which is cut where it turns, so this does
+        // not happen. Kept so the count never depends on that.
+        if (active[ray.piece] && ray.from < lows[ray.piece])
+            addTo(count, weighted(ray.piece), -1);
+        near.holding(ray.from, [&](std::size_t i) {
+            if (i != ray.piece && crosses(i, ray))
+                addTo(count, weighted(i), 1);
+        });
         // The ray starts beyond the piece itself. If that is its left side, the right
         // side lies across it.
         const Piece& own = m_pieces[ray.piece];
-        if (sign(own) < 0)
+        if ((level(own.end) > level(own.start)) != vertical)
             addTo(count, own.count, -1);
     }
 }
@@ -543,19 +663,39 @@ std::optional<Contour> Combiner::contourOf(const std::vector<Step>& loop) const 
     while (first < loop.size() &&
            continues(loop[(first + loop.size() - 1) % loop.size()], loop[first]))
         ++first;
+    const auto step = [&](std::size_t k) { return loop[(first + k) % loop.size()]; };
+    // Steps i to k as one part of their source, and whether it keeps its shape.
+    const auto joined = [&](std::size_t i, std::size_t k) -> std::pair<Segment, bool> {
+        const Step a = step(i).forward ? step(i) : step(k);
+        const Step b = step(i).forward ? step(k) : step(i);
+        const Piece& p = m_pieces[a.piece];
+        const Piece& q = m_pieces[b.piece];
+        const Segment& source = m_sources[p.source].segment;
+        const Segment part = partOf(source, p.from, q.to, m_nodes[p.start], m_nodes[q.end]);
+        bool keeps = true;
+        // An arc keeps its bulge when its ends move to the nodes. Up to a half turn no
+        // point moves more than about three times as far as the ends, as on the
+        // pieces. Beyond, it moves by the end shift times diameter over chord, which
+        // has no bound: a whole disk can vanish or change its radius.
+        if (source.kind() == Segment::Kind::Arc && i != k) {
+            const double bulge = std::abs(std::tan(0.25 * source.sweep() * (q.to - p.from)));
+            const double shift = distance(part.start(), source.pointAt(p.from)) +
+                                 distance(part.end(), source.pointAt(q.to));
+            keeps = bulge <= 1.0 ||
+                    shift * (1.0 + (1.0 + bulge * bulge) / (2.0 * bulge)) <= tol::kSamePoint;
+        }
+        return {a.forward ? part : part.reversed(), keeps};
+    };
     std::vector<Segment> segments;
     for (std::size_t i = 0; i < loop.size();) {
-        const auto step = [&](std::size_t k) { return loop[(first + k) % loop.size()]; };
         std::size_t last = i;
         while (last + 1 < loop.size() && continues(step(last), step(last + 1)))
             ++last;
-        const Step a = step(i).forward ? step(i) : step(last);
-        const Step b = step(i).forward ? step(last) : step(i);
-        const Piece& p = m_pieces[a.piece];
-        const Piece& q = m_pieces[b.piece];
-        const Segment part =
-            partOf(m_sources[p.source].segment, p.from, q.to, m_nodes[p.start], m_nodes[q.end]);
-        segments.push_back(a.forward ? part : part.reversed());
+        // A single piece is taken as it is, so this ends.
+        auto [part, keeps] = joined(i, last);
+        while (!keeps)
+            std::tie(part, keeps) = joined(i, --last);
+        segments.push_back(part);
         i = last + 1;
     }
     return Contour::fromSegments(std::move(segments), true);

@@ -16,9 +16,6 @@
 
 namespace hobel::doc::detail {
 
-// The largest sheet dimension the .hbl format allows, in mm.
-inline constexpr double kLargestDimension = 1e6;
-
 // The largest coordinate, and the largest live shape dimension, the .hbl format
 // allows, in mm.
 inline constexpr double kLargestCoordinate = 1e9;

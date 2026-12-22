@@ -41,7 +41,7 @@ Result<Id> CommandContext::newId(IdKind kind) {
     std::int64_t& next = kind == IdKind::Sheet   ? m_project.next.sheet
                          : kind == IdKind::Layer ? m_project.next.layer
                                                  : m_project.next.object;
-    if (next > kLastIdNumber)
+    if (next >= kLastIdNumber)
         return refusal("ids_exhausted",
                        QStringLiteral("The project has used up all ids of this kind."),
                        QStringLiteral("Copy what you need into a new project."));
@@ -179,7 +179,8 @@ Result<Reply> Session::run(const QString& name, const QJsonObject& given, Author
             context.m_move < 0 ? m_history.cursor - 1 : m_history.cursor + 1;
         // Anything else the command changed would be lost without a word.
         const Project& target = *m_history.versions[cursor];
-        if (after.sheets != target.sheets || !sameOwnData(after, target))
+        if (after.sheets != target.sheets || !sameOwnData(after, target) ||
+            after.next != project().next)
             return refusal("internal_error",
                            QStringLiteral("%1 changed the project besides undoing or redoing.")
                                .arg(name));
@@ -207,24 +208,56 @@ Result<bool> Session::replay(const Commit& commit) {
                                       "revision %2.")
                            .arg(commit.revision)
                            .arg(m_history.revision));
+    // The counters decide which ids are free, so a journal that sets them back
+    // would let an id name two things.
+    const auto doesNotFit = [] {
+        return refusal("journal_mismatch",
+                       QStringLiteral("A journal entry does not fit the project."));
+    };
+    const NextIds& now = project().next;
     switch (commit.kind) {
     case Commit::Kind::Step: {
+        const NextIds& next = commit.delta.next;
+        if (commit.next != next || next.sheet < now.sheet || next.layer < now.layer ||
+            next.object < now.object)
+            return doesNotFit();
+        for (const std::int64_t n : {next.sheet, next.layer, next.object})
+            if (n > kLastIdNumber)
+                return doesNotFit();
+        // A created id must be one the counters had not given yet. An undone
+        // version may still hold one below them, and only a redo brings it back.
+        const auto counter = [](const NextIds& ids, IdKind kind) {
+            return kind == IdKind::Sheet   ? ids.sheet
+                   : kind == IdKind::Layer ? ids.layer
+                                           : ids.object;
+        };
+        for (const Id& id : commit.delta.created) {
+            const auto number = idNumber(id);
+            if (!number)
+                return doesNotFit();
+            const IdKind kind = kindOf(id);
+            if (*number < counter(now, kind) || *number >= counter(next, kind))
+                return doesNotFit();
+        }
         auto after = apply(project(), commit.delta);
         if (!after)
-            return refusal("journal_mismatch",
-                           QStringLiteral("A journal entry does not fit the project."));
+            return doesNotFit();
         commitStep(std::move(*after), commit.step);
         return true;
     }
     case Commit::Kind::Undo:
         if (!canUndo())
             return refusal("journal_mismatch", QStringLiteral("The journal undoes too much."));
-        moveTo(m_history.cursor - 1, commit.next);
+        if (commit.next != now)
+            return doesNotFit();
+        moveTo(m_history.cursor - 1, now);
         return true;
     case Commit::Kind::Redo:
         if (!canRedo())
             return refusal("journal_mismatch", QStringLiteral("The journal redoes too much."));
-        moveTo(m_history.cursor + 1, commit.next);
+        if (commit.next != now)
+            return doesNotFit();
+        moveTo(m_history.cursor + 1, now);
         return true;
     }
     return false;
@@ -265,6 +298,18 @@ QStringList historyProblems(const History& history) {
         }
         for (const QString& problem : problems(*history.versions[i]))
             found << QStringLiteral("Version %1: %2").arg(i).arg(problem);
+    }
+    // Every version's ids lie below its own counters, so this keeps the ids of all
+    // versions that can be reached from being handed out again.
+    if (found.isEmpty()) {
+        const NextIds& now = history.versions[history.cursor]->next;
+        for (std::size_t i = 0; i < history.versions.size(); ++i) {
+            const NextIds& old = history.versions[i]->next;
+            if (old.sheet > now.sheet || old.layer > now.layer || old.object > now.object)
+                found << QStringLiteral("Version %1 has used ids the current counters would "
+                                        "give again.")
+                             .arg(i);
+        }
     }
     return found;
 }

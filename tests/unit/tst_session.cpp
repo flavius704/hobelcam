@@ -150,6 +150,14 @@ Registry testCommands() {
                     replaceLayer(ctx.project(), std::move(layer));
                     return QJsonObject{};
                 }));
+    // Undo keeps the counters, so the journal entry for it can carry them unchanged.
+    add(declare("test.undo-and-take", kModifies, {},
+                [](CommandContext& ctx, const Arguments&) -> Result<QJsonObject> {
+                    if (!ctx.undo())
+                        return failure("planned");
+                    (void)ctx.newId(IdKind::Layer);
+                    return QJsonObject{};
+                }));
     add(declare("test.undo-twice", kModifies, {},
                 [](CommandContext& ctx, const Arguments&) -> Result<QJsonObject> {
                     if (!ctx.undo())
@@ -223,6 +231,7 @@ private slots:
     void newStepDropsRedo();
     void replayRebuildsTheSession();
     void replayRefusesWhatDoesNotFit();
+    void replayKeepsCounters();
     void checkpoint();
     void randomSequences();
 
@@ -452,7 +461,7 @@ void TestSession::undoMisused() {
     QVERIFY(session.run(str("test.add"), args({{"into", str("l1")}}), Author::Cli));
     QVERIFY(session.run(str("test.add"), args({{"into", str("l1")}}), Author::Cli));
     const ProjectPtr before = session.version();
-    for (const char* name : {"test.undo-and-rename", "test.undo-twice"}) {
+    for (const char* name : {"test.undo-and-rename", "test.undo-twice", "test.undo-and-take"}) {
         const auto reply = session.run(str(name), {}, Author::Cli);
         QVERIFY(!reply);
         QCOMPARE(reply.error().code, str("internal_error"));
@@ -469,11 +478,15 @@ void TestSession::undoMisused() {
 
 void TestSession::idsRunOut() {
     Project project = emptyProject();
-    project.next.object = kLastIdNumber;
+    // The last number stays unused, so that the counter after the last id is still
+    // an integer the file format allows.
+    project.next.object = kLastIdNumber - 1;
     Session session(m_registry, project);
     const auto last = session.run(str("test.add"), args({{"into", str("l1")}}), Author::Cli);
     QVERIFY(last);
-    QCOMPARE(last.value().value.value(str("id")).toString(), str("v9007199254740991"));
+    QCOMPARE(last.value().value.value(str("id")).toString(), str("v9007199254740990"));
+    QCOMPARE(session.project().next.object, kLastIdNumber);
+    QVERIFY(problems(session.project()).isEmpty());
     const ProjectPtr before = session.version();
     const auto none = session.run(str("test.add"), args({{"into", str("l1")}}), Author::Cli);
     QVERIFY(!none);
@@ -553,6 +566,80 @@ void TestSession::replayRefusesWhatDoesNotFit() {
     QCOMPARE(fresh.revision(), 0);
 }
 
+// From B's review of M1-07: a journal entry that sets the counters back would let a
+// later command give an id that an undone or present object has.
+void TestSession::replayKeepsCounters() {
+    Session live(m_registry, emptyProject());
+    QVERIFY(live.run(str("test.add"), args({{"into", str("l1")}}), Author::Mcp));
+    const Commit step = *live.lastCommit();
+    QVERIFY(live.run(str("test.undo"), {}, Author::Mcp));
+    const Commit undo = *live.lastCommit();
+    QCOMPARE(undo.next, step.next);
+
+    Session recovered(m_registry, emptyProject());
+    QVERIFY(recovered.replay(step));
+    const ProjectPtr before = recovered.version();
+    for (const auto change : {+[](NextIds& n) { n.object = 1; }, +[](NextIds& n) { n.layer += 1; },
+                              +[](NextIds& n) { n.sheet = 1 + n.sheet; }}) {
+        Commit wrong = undo;
+        change(wrong.next);
+        QCOMPARE(code(recovered.replay(wrong)), str("journal_mismatch"));
+        QCOMPARE(recovered.version(), before);
+        QCOMPARE(recovered.revision(), 1);
+    }
+    QVERIFY(recovered.replay(undo));
+    // A redo with stale counters, the same way.
+    Commit redo{Commit::Kind::Redo, {}, {}, 3, emptyProject().next};
+    QCOMPARE(code(recovered.replay(redo)), str("journal_mismatch"));
+    QCOMPARE(recovered.history().cursor, std::size_t(0));
+    redo.next = step.next;
+    QVERIFY(recovered.replay(redo));
+    QVERIFY(findObject(recovered.project(), str("v1")));
+    QCOMPARE(recovered.project().next, step.next);
+
+    // A step whose counters do not lie beyond what it creates, or go back.
+    Session fresh(m_registry, emptyProject());
+    Commit atCounter = step;
+    atCounter.next.object = atCounter.delta.next.object = 1;
+    QCOMPARE(code(fresh.replay(atCounter)), str("journal_mismatch"));
+    Commit mismatched = step;
+    mismatched.next.object = 7;
+    QCOMPARE(code(fresh.replay(mismatched)), str("journal_mismatch"));
+    QCOMPARE(fresh.revision(), 0);
+    QVERIFY(fresh.replay(step));
+    QVERIFY(live.run(str("test.redo"), {}, Author::Mcp));
+    QVERIFY(live.run(str("test.add"), args({{"into", str("l1")}}), Author::Mcp));
+    Commit back = *live.lastCommit();
+    back.revision = 2;
+    back.next.layer = back.delta.next.layer = 0;
+    QCOMPARE(code(fresh.replay(back)), str("journal_mismatch"));
+    QCOMPARE(fresh.revision(), 1);
+
+    // From B's re-review: after an undo, a step that creates v1 again although
+    // both counters are past it. Only a redo may bring v1 back.
+    Session undone(m_registry, emptyProject());
+    QVERIFY(undone.replay(step));
+    QVERIFY(undone.replay(undo));
+    Commit again = step;
+    again.revision = 3;
+    const ProjectPtr cursor = undone.version();
+    QCOMPARE(code(undone.replay(again)), str("journal_mismatch"));
+    QCOMPARE(undone.version(), cursor);
+    QCOMPARE(undone.revision(), 2);
+    QVERIFY(undone.canRedo());
+    // Counters past the largest number the format allows.
+    Session high(m_registry, emptyProject());
+    for (const auto change : {+[](NextIds& n) { n.object = kLastIdNumber + 1; },
+                              +[](NextIds& n) { n.layer = kLastIdNumber + 1; },
+                              +[](NextIds& n) { n.sheet = kLastIdNumber + 1; }}) {
+        Commit beyond = step;
+        change(beyond.next);
+        change(beyond.delta.next);
+        QCOMPARE(code(high.replay(beyond)), str("journal_mismatch"));
+        QCOMPARE(high.revision(), 0);
+    }
+}
+
 void TestSession::checkpoint() {
     Session live(m_registry, emptyProject());
     QVERIFY(live.run(str("test.add"), args({{"into", str("l1")}}), Author::Mcp));
@@ -571,6 +658,17 @@ void TestSession::checkpoint() {
     broken.cursor = 9;
     QVERIFY(!historyProblems(broken).isEmpty());
     QVERIFY(!historyProblems(History{}).isEmpty());
+    // The version seen must have the newest counters, or redoing would bring back
+    // an id that a new command could give again.
+    broken = live.history();
+    QCOMPARE(broken.cursor, std::size_t(1));
+    broken.versions[1] = std::make_shared<const Project>([&] {
+        Project p = *broken.versions[1];
+        p.next.object = 2;
+        return p;
+    }());
+    QVERIFY(problems(*broken.versions[1]).isEmpty());
+    QVERIFY(!historyProblems(broken).isEmpty());
 }
 
 // HANDOFF section 12, property 4: undoing everything gives the original document, and

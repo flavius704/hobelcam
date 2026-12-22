@@ -224,9 +224,12 @@ private slots:
     void uncutSegmentsStay();
     void cutsAfterCuts();
     void shortEdgeAtCorner();
+    void majorArcsAfterSnapping();
     void refusals();
     void againstOracle();
     void areaIdentities();
+    void pieceAtTheMarginOfARay();
+    void longLineOfLetters();
 };
 
 void TestBoolean::overlappingSquares() {
@@ -581,6 +584,45 @@ void TestBoolean::shortEdgeAtCorner() {
     QVERIFY(std::abs(area(*merged) - shape.signedArea()) < 10 * tol::kSamePoint);
 }
 
+// From B's review of M1-03: a disk closed by a chord shorter than or near the
+// tolerance. The chord's ends become one node, or move by up to half the
+// tolerance towards a corner of the square. Rejoining the major arc with its old
+// bulge between the moved ends made the disk vanish or change its radius.
+void TestBoolean::majorArcsAfterSnapping() {
+    for (double gap : {0x1p-10, 0x1p-19, 0x1p-21}) {
+        const Contour disk = *ContourBuilder({0, 0}).arcTo({gap, 0}, 4 / gap).close();
+        const Vec2 centre = disk.segments()[0].centre();
+        const Contour square = rect(-1 - tol::kSamePoint / 2, 0, -tol::kSamePoint / 2, 1);
+        for (int order : {0, 1, 2}) {
+            std::vector<Contour> input{disk};
+            if (order == 1)
+                input.insert(input.begin(), square);
+            if (order == 2)
+                input.push_back(square);
+            const auto merged = mergeOverlaps(region(input));
+            QVERIFY(merged);
+            const double want = disk.signedArea() + (order ? 1 : 0);
+            QVERIFY2(std::abs(area(*merged) - want) < (disk.length() + 4) * tol::kSamePoint,
+                     qPrintable(QStringLiteral("gap %1 order %2 area %3")
+                                    .arg(gap)
+                                    .arg(order)
+                                    .arg(area(*merged), 0, 'g', 12)));
+            for (const Contour& c : *merged)
+                for (const Segment& seg : c.segments())
+                    if (seg.kind() == Segment::Kind::Arc)
+                        QVERIFY(distance(seg.centre(), centre) < 4 * tol::kSamePoint);
+        }
+    }
+    // An arc beyond a half turn whose ends stay where they are comes back whole.
+    const Segment major = Segment::arc({1, 0}, {0, -1}, std::tan(3 * pi / 8));
+    const Contour shape = *Contour::fromSegments(
+        {major, Segment::line({0, -1}, {0, 0}), Segment::line({0, 0}, {1, 0})}, true);
+    const auto merged = mergeOverlaps(region({shape}));
+    QVERIFY(merged);
+    QCOMPARE(merged->size(), std::size_t(1));
+    QVERIFY(std::ranges::count((*merged)[0].segments(), major) == 1);
+}
+
 void TestBoolean::refusals() {
     const Contour open = *ContourBuilder({0, 0}).lineTo({1, 0}).lineTo({1, 1}).open();
     QVERIFY(!mergeOverlaps(region({open})));
@@ -673,6 +715,56 @@ void TestBoolean::againstOracle() {
 
 void TestBoolean::areaIdentities() {
     checkRandomRounds(20261222, 400, false);
+}
+
+void TestBoolean::pieceAtTheMarginOfARay() {
+    // Winding numbers are counted along rays. A piece that starts this far beyond
+    // the start of a ray is close enough to need the exact test, and in doubles
+    // its start less the margin is the start of the ray itself, so it must be
+    // counted once, not also among those wholly beyond.
+    const double margin = 4.0 * tol::kSamePoint;
+    QCOMPARE((2.0 + margin) - margin, 2.0);
+    const Region a = region({rect(2, 0, 10, 10)}), b = region({rect(2 + margin, 2, 12, 8)});
+    const auto u = combine(Op::Union, a, b);
+    const auto i = combine(Op::Intersection, a, b);
+    const auto d = combine(Op::Difference, b, a);
+    QVERIFY(u && i && d);
+    QCOMPARE(u->size(), 1u);
+    QCOMPARE(i->size(), 1u);
+    QCOMPARE(d->size(), 1u);
+    QVERIFY(std::abs(area(*u) - 92) < kAreaSlack);
+    QVERIFY(std::abs(area(*i) - (8 - margin) * 6) < kAreaSlack);
+    QVERIFY(std::abs(area(*d) - 12) < kAreaSlack);
+}
+
+void TestBoolean::longLineOfLetters() {
+    // Rays along a line of text pass most of its pieces. Counted one by one this
+    // took 13 s in a normal build and beyond the time limit with sanitizers.
+    constexpr int kLetters = 3000;
+    Region line;
+    line.rule = FillRule::NonZero;
+    for (int k = 0; k < kLetters; ++k) {
+        const double x = 7.0 * k;
+        // Stems and a bar that overlaps both, as fonts draw them, and a bar end
+        // that is an arc.
+        line.contours.push_back(rect(x, 0, x + 1.2, 10));
+        line.contours.push_back(rect(x + 4.8, 0, x + 6, 10));
+        line.contours.push_back(*ContourBuilder({x + 0.6, 4.3})
+                                     .lineTo({x + 5.4, 4.3})
+                                     .lineTo({x + 5.4, 5.5})
+                                     .arcTo({x + 0.6, 5.5}, 0.1)
+                                     .close());
+    }
+    const auto one = mergeOverlaps(
+        region({line.contours[0], line.contours[1], line.contours[2]}, FillRule::NonZero));
+    QVERIFY(one);
+    QCOMPARE(one->size(), 1u);
+    const double letter = area(*one);
+    const auto merged = mergeOverlaps(line);
+    QVERIFY(merged);
+    QCOMPARE(merged->size(), std::size_t{kLetters});
+    for (const Contour& c : *merged)
+        QVERIFY(std::abs(c.signedArea() - letter) < kAreaSlack);
 }
 
 HOBEL_TEST_MAIN(TestBoolean)

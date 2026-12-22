@@ -347,6 +347,55 @@ std::optional<Vec2> chordsCross(const Piece& a, const Piece& b) {
     return Vec2{cross(between, b.chord()) / turn, cross(between, a.chord()) / turn};
 }
 
+// A line or an arc seen from its middle, so that nothing grows without limit as an
+// arc gets flat: the point at arc length s from the middle is
+// start + middle + along * sin(k s) / k + left * (1 - cos(k s)) / k for curvature k.
+struct Carrier {
+    Vec2 start;
+    Vec2 middle; // from the start: rounding the sum would lose digits far from the origin
+    Vec2 along;  // unit, the direction of travel at the middle
+    Vec2 left;
+    double curvature = 0.0; // positive where it turns left
+    double length = 0.0;
+
+    static Carrier of(const Segment& s) {
+        const Vec2 chord = s.end() - s.start();
+        const double size = geom::length(chord);
+        const Vec2 along = chord / size;
+        const Vec2 left = perpendicular(along);
+        double curvature = 0.0;
+        double rise = 0.0; // of the middle to the right of the chord
+        if (s.kind() == Segment::Kind::Arc) {
+            const double b = s.bulge();
+            curvature = 4.0 * b / (size * (1.0 + b * b));
+            rise = 0.5 * b * size;
+        }
+        return {s.start(), 0.5 * chord - left * rise, along, left, curvature, s.length()};
+    }
+
+    double parameter(double arcLength) const { return 0.5 + arcLength / length; }
+
+    // sin(k s) / k, which is s on a line.
+    double sine(double s) const {
+        return curvature == 0.0 ? s : std::sin(curvature * s) / curvature;
+    }
+
+    // These take a point as its offset d from the middle, which keeps the digits that
+    // absolute coordinates far from the origin would round away.
+
+    // Zero on the line or the whole circle, negative on its left. Near it, this is
+    // the distance with its sign.
+    double level(Vec2 d) const { return 0.5 * curvature * dot(d, d) - dot(d, left); }
+
+    // Arc length from the middle to the point of the line or the whole circle
+    // nearest to d, between -pi / k and pi / k on a circle.
+    double arcLengthOf(Vec2 d) const {
+        if (curvature == 0.0)
+            return dot(d, along);
+        return std::atan2(curvature * dot(d, along), 1.0 - curvature * dot(d, left)) / curvature;
+    }
+};
+
 class Search {
 public:
     Search(const Segment& a, const Segment& b) : m_a(a), m_b(b) {}
@@ -356,11 +405,20 @@ public:
             return {};
         findEnds();
         findShared();
-        for (const Piece& a : firstPieces(m_a)) {
-            for (const Piece& b : firstPieces(m_b))
-                divide(a, b, 0);
+        // A line or arc lies on one line or circle, and their distance is known in
+        // closed form. Dividing cannot settle where they stay close for long.
+        const auto carried = [](const Segment& s) {
+            return s.kind() != Segment::Kind::Cubic && s.start() != s.end();
+        };
+        if (carried(m_a) && carried(m_b)) {
+            meetCarriers();
+        } else {
+            for (const Piece& a : firstPieces(m_a)) {
+                for (const Piece& b : firstPieces(m_b))
+                    divide(a, b, 0);
+            }
+            keepSeparateTouches();
         }
-        keepSeparateTouches();
         std::erase_if(m_found, [this](const Meeting& m) { return insideShared(m); });
         std::sort(m_found.begin(), m_found.end(), [](const Meeting& x, const Meeting& y) {
             return x.ta != y.ta ? x.ta < y.ta : x.tb < y.tb;
@@ -424,20 +482,29 @@ private:
         return samePlace(s, t, 1.0) ? 1.0 : t;
     }
 
+    // Where p lies on s, if it does, near the pass t. The end of s if p is on it too,
+    // so that ends that meet are reported as exactly that. An end can be in reach of
+    // t and out of reach of p, and then p still lies on s at t.
+    static std::optional<double> placeOn(const Segment& s, double t, Vec2 p) {
+        for (const double u : {snapToEnd(s, t), t}) {
+            if (distance(p, s.pointAt(u)) <= tol::kSamePoint)
+                return u;
+        }
+        return std::nullopt;
+    }
+
     // Every pass of each segment through an end of the other.
     void findEnds() {
         for (double end : {0.0, 1.0}) {
             const Vec2 onA = m_a.pointAt(end);
-            for (double tb : passesNear(m_b, onA)) {
-                tb = snapToEnd(m_b, tb);
-                if (distance(onA, m_b.pointAt(tb)) <= tol::kSamePoint)
-                    add(end, tb, onA);
+            for (const double pass : passesNear(m_b, onA)) {
+                if (const auto tb = placeOn(m_b, pass, onA))
+                    add(end, *tb, onA);
             }
             const Vec2 onB = m_b.pointAt(end);
-            for (double ta : passesNear(m_a, onB)) {
-                ta = snapToEnd(m_a, ta);
-                if (distance(onB, m_a.pointAt(ta)) <= tol::kSamePoint)
-                    add(ta, end, onB);
+            for (const double pass : passesNear(m_a, onB)) {
+                if (const auto ta = placeOn(m_a, pass, onB))
+                    add(*ta, end, onB);
             }
         }
     }
@@ -797,14 +864,121 @@ private:
                 if (m_touches[i].gap < best.gap)
                     best = m_touches[i];
             }
-            if (!settle(best))
+            report(best, certain);
+        }
+    }
+
+    // A touch is not a meeting of its own if the segments stay together from there to
+    // a crossing or an end.
+    void report(Touch best, const std::vector<Meeting>& certain) {
+        if (!settle(best))
+            return;
+        const bool explained = std::any_of(certain.begin(), certain.end(), [&](const Meeting& m) {
+            return togetherBetween({best.ta, best.tb, {}}, m);
+        });
+        if (!explained)
+            add(best.ta, best.tb, m_a.pointAt(best.ta));
+    }
+
+    // For lines and arcs the division of pieces is not needed, and it is slow where
+    // they run about kSamePoint apart for a long way: no piece can be ruled out there
+    // until it is straight. The level of the line or circle of b along a,
+    // G(s) = P + U sin(k s) / k + V (1 - cos(k s)) / k + kb (1 - cos(k s)) / k^2,
+    // has the slope G'(s) = U cos(k s) + W sin(k s) / k with W = k V + kb, so it turns
+    // where tan(k s) = -k U / W, at most once in every half turn of a. Between turns
+    // it only rises or falls, so each crossing is found by halving, and the places
+    // where it comes nearest without crossing are its turns. A line or half an arc
+    // has at most two, one nearest and one farthest. Each is a touch unless the
+    // segments stay together from there to a crossing or an end, as with pieces.
+    // Between a turn and its neighbouring crossing or end the gap only grows towards
+    // the turn, so they do if the turn is close enough to be a touch.
+    void meetCarriers() {
+        const Carrier a = Carrier::of(m_a);
+        const Carrier b = Carrier::of(m_b);
+        const Vec2 between = (a.start - b.start) + (a.middle - b.middle);
+        const double u = dot(between * b.curvature - b.left, a.along);
+        const double w = a.curvature * dot(between * b.curvature - b.left, a.left) + b.curvature;
+        // The point of a at arc length s from its middle, from the middle of b.
+        const auto offset = [&](double s) {
+            const double k = a.curvature;
+            const double rise = k == 0.0 ? 0.0 : 2.0 * std::pow(std::sin(0.5 * k * s), 2) / k;
+            return between + a.along * a.sine(s) + a.left * rise;
+        };
+        const auto levelAlong = [&](double s) { return b.level(offset(s)); };
+        const double half = 0.5 * a.length;
+        std::vector<double> turns;
+        if (a.curvature == 0.0) {
+            if (w != 0.0)
+                turns.push_back(-u / w);
+        } else {
+            const double pi = std::acos(-1.0);
+            const double first = std::atan2(-u * a.curvature, w);
+            // Between -pi and pi, as are the turns of half an arc.
+            for (int k = -1; k <= 1; ++k)
+                turns.push_back((first + k * pi) / a.curvature);
+        }
+        std::erase_if(turns, [half](double s) { return !(s > -half && s < half); });
+        std::sort(turns.begin(), turns.end());
+
+        const auto onB = [&](double s) { return b.parameter(b.arcLengthOf(offset(s))); };
+        const auto inside = [](double t) { return t >= 0.0 && t <= 1.0; };
+
+        // Crossings, at most one between neighbouring stops.
+        std::vector<double> stops{-half};
+        stops.insert(stops.end(), turns.begin(), turns.end());
+        stops.push_back(half);
+        struct Crossing {
+            std::size_t after; // the stop before it
+            double ta, tb;
+        };
+        std::vector<Crossing> crossings;
+        for (std::size_t i = 1; i < stops.size(); ++i) {
+            double low = stops[i - 1];
+            double high = stops[i];
+            const double atLow = levelAlong(low);
+            if (atLow == 0.0 || (atLow < 0.0) == (levelAlong(high) < 0.0))
                 continue;
-            const bool explained =
-                std::any_of(certain.begin(), certain.end(), [&](const Meeting& m) {
-                    return togetherBetween({best.ta, best.tb, {}}, m);
-                });
-            if (!explained)
-                add(best.ta, best.tb, m_a.pointAt(best.ta));
+            for (;;) {
+                const double middle = 0.5 * (low + high);
+                if (middle <= low || middle >= high)
+                    break;
+                ((levelAlong(middle) < 0.0) == (atLow < 0.0) ? low : high) = middle;
+            }
+            // Halving has found it as exactly as the level can say. Steps of Newton's
+            // method in absolute coordinates could not do better, and far from the
+            // origin at a shallow angle they do much worse. One that rounding puts
+            // just outside b is at an end, which has been found already.
+            const double tb = onB(low);
+            if (inside(tb))
+                crossings.push_back({i - 1, a.parameter(low), tb});
+        }
+        // Two crossings stay two even when the sliver between them is thinner than
+        // kSamePoint, as for a tangent line pushed just below the top of a circle. Below
+        // kStraight, where rounding can decide whether they are there at all, a run of
+        // them is one crossing if the side changes, which explains the turns between.
+        // If the side does not change, the run is one touch, at the turn between them.
+        const auto thin = [&](std::size_t turn) {
+            return std::abs(levelAlong(stops[turn])) <= kStraight;
+        };
+        for (std::size_t first = 0; first < crossings.size();) {
+            std::size_t last = first;
+            while (last + 1 < crossings.size() &&
+                   crossings[last + 1].after == crossings[last].after + 1 &&
+                   thin(crossings[last + 1].after))
+                ++last;
+            if ((last - first) % 2 == 0) {
+                const Crossing& kept = crossings[first + (last - first) / 2];
+                add(kept.ta, kept.tb, m_a.pointAt(kept.ta));
+            }
+            first = last + 1;
+        }
+        const std::vector<Meeting> certain = m_found;
+        for (double s : turns) {
+            const double ta = a.parameter(s);
+            const double tb = onB(s);
+            if (inside(tb))
+                report({ta, ta, tb, tb, distance(m_a.pointAt(ta), m_b.pointAt(tb)), ta, tb},
+                       certain);
         }
     }
 
