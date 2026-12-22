@@ -35,6 +35,8 @@ hobel_test(tst_query_commands SOURCES unit/tst_query_commands.cpp unit/doc_sampl
     DEPENDS hobel_doc)
 hobel_test(tst_doc_arrange SOURCES unit/tst_doc_arrange.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
+hobel_test(tst_doc_text SOURCES unit/tst_doc_text.cpp unit/doc_samples.h
+    DEPENDS hobel_doc)
 hobel_test(tst_doc_transform SOURCES unit/tst_doc_transform.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
 hobel_test(tst_text SOURCES unit/tst_text.cpp DEPENDS hobel_text)
@@ -57,3 +59,16 @@ add_test(NAME review_meetings COMMAND review_meetings)
 add_executable(review_cubic_visits unit/review_cubic_visits.cpp)
 target_link_libraries(review_cubic_visits PRIVATE hobel_flags hobel_geom)
 add_test(NAME review_cubic_visits COMMAND review_cubic_visits)
+# Full of command names and arguments, so with plain string literals.
+add_executable(review_transform_outlines unit/review_transform_outlines.cpp)
+target_link_libraries(review_transform_outlines PRIVATE hobel_flags hobel_doc)
+target_compile_options(review_transform_outlines PRIVATE -UQT_NO_CAST_FROM_ASCII)
+add_test(NAME review_transform_outlines COMMAND review_transform_outlines)
+add_executable(review_transform_sequences unit/review_transform_sequences.cpp)
+target_link_libraries(review_transform_sequences PRIVATE hobel_flags hobel_doc)
+target_compile_options(review_transform_sequences PRIVATE -UQT_NO_CAST_FROM_ASCII)
+add_test(NAME review_transform_sequences COMMAND review_transform_sequences)
+add_executable(review_transform_round unit/review_transform_round.cpp)
+target_link_libraries(review_transform_round PRIVATE hobel_flags hobel_doc)
+target_compile_options(review_transform_round PRIVATE -UQT_NO_CAST_FROM_ASCII)
+add_test(NAME review_transform_round COMMAND review_transform_round)

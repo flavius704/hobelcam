@@ -186,4 +186,11 @@ Result<bool> addArrangeCommands(Registry& registry) {
     return addAll(registry, arrangeCommands());
 }
 
+Result<bool> addTextCommands(Registry& registry, TextOutliner outliner) {
+    // An empty function would fail only when someone draws text, far from the mistake.
+    if (!outliner)
+        return refusal("internal_error", QStringLiteral("draw.text needs a text outliner."));
+    return addAll(registry, textCommands(std::move(outliner)));
+}
+
 } // namespace hobel::doc

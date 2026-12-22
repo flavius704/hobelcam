@@ -53,7 +53,8 @@ Error tooBig(const char* argument) {
                    {}, argument);
 }
 
-// The layer `on` names, or the active layer of the sheet it names.
+} // namespace
+
 Result<const Layer*> targetLayer(const Project& project, const Arguments& arguments) {
     const Id id = arguments.text("on");
     const Layer* layer = nullptr;
@@ -72,34 +73,51 @@ Result<const Layer*> targetLayer(const Project& project, const Arguments& argume
     return layer;
 }
 
-// Puts a new object with this outline on top of the target layer.
-Result<QJsonObject> place(CommandContext& context, const Arguments& arguments,
-                          std::optional<Contour> outline, Live live, const char* shapeArgument) {
+Result<QJsonObject> putOnTop(CommandContext& context, const Arguments& arguments, Path path,
+                             const char* shapeArgument) {
     const auto layer = targetLayer(context.project(), arguments);
     if (!layer)
         return layer.error();
-    // The arguments were checked, so a missing outline is a degenerate shape. Far
-    // from the origin, rounding can still make a piece end where it starts. A zero
-    // area alone is no sign of that: a figure of eight has one.
+    for (const Contour& contour : path.contours) {
+        const geom::Bounds bounds = contour.bounds();
+        if (!storable(bounds.min) || !storable(bounds.max))
+            return tooBig(shapeArgument);
+    }
+    // Far from the origin, rounding can make a piece end where it starts, for shapes
+    // and text alike. Only that is refused: a contour that is small but intact stays,
+    // as it does under the transforms. A zero area alone is no sign of collapse: a
+    // figure of eight has one.
     const auto collapsed = [](const Contour& contour) {
         return std::ranges::any_of(contour.segments(),
                                    [](const geom::Segment& s) { return s.length() == 0.0; });
     };
-    if (!outline || collapsed(*outline))
+    if (std::ranges::any_of(path.contours, collapsed))
         return degenerate(QStringLiteral("These values do not make a shape."), shapeArgument);
-    const geom::Bounds bounds = outline->bounds();
-    if (!storable(bounds.min) || !storable(bounds.max))
-        return tooBig(shapeArgument);
     const auto id = context.newId(IdKind::Object);
     if (!id)
         return id.error();
-    Path path;
-    path.contours.push_back(*std::move(outline));
-    path.live = std::move(live);
     const Id layerId = layer.value()->id;
     insertObject(context.project(), layerId, layer.value()->objects.size(),
                  std::make_shared<const Object>(Object{id.value(), std::move(path), {}}));
     return QJsonObject{{QStringLiteral("id"), id.value()}};
+}
+
+namespace {
+
+// Puts a new object with this outline on top of the target layer.
+Result<QJsonObject> place(CommandContext& context, const Arguments& arguments,
+                          std::optional<Contour> outline, Live live, const char* shapeArgument) {
+    // The layer is checked first, so that a locked layer is reported before the shape.
+    const auto layer = targetLayer(context.project(), arguments);
+    if (!layer)
+        return layer.error();
+    // The arguments were checked, so a missing outline is a degenerate shape.
+    if (!outline)
+        return degenerate(QStringLiteral("These values do not make a shape."), shapeArgument);
+    Path path;
+    path.contours.push_back(*std::move(outline));
+    path.live = std::move(live);
+    return putOnTop(context, arguments, std::move(path), shapeArgument);
 }
 
 Result<Vec2> pointArgument(const Arguments& arguments, const char* name) {
@@ -281,11 +299,6 @@ Result<QJsonObject> star(CommandContext& context, const Arguments& arguments) {
                  StarShape{centre.x, centre.y, outer, inner, tips, angle}, "outer");
 }
 
-Field on() {
-    return Field::of(ValueType::Id, "on", "A layer, or a sheet to draw on its active layer.")
-        .require();
-}
-
 Field pointField(const char* name, const char* summary) {
     return Field::of(ValueType::Point, name, summary).mm().require();
 }
@@ -304,17 +317,21 @@ Field closedField() {
 
 } // namespace
 
+Command drawCommand(const char* name, const char* summary, std::vector<Field> arguments,
+                    CommandHandler run, const char* details) {
+    arguments.insert(
+        arguments.begin(),
+        Field::of(ValueType::Id, "on", "A layer, or a sheet to draw on its active layer.")
+            .require());
+    Command command =
+        declare(name, summary, kModifies, std::move(arguments),
+                {Field::of(ValueType::Id, "id", "The new object.").require()}, std::move(run));
+    command.details = QString::fromUtf8(details);
+    return command;
+}
+
 std::vector<Command> drawCommands() {
-    const std::vector<Field> idResult = {
-        Field::of(ValueType::Id, "id", "The new object.").require()};
-    const auto draw = [&](const char* name, const char* summary, std::vector<Field> arguments,
-                          CommandHandler run, const char* details) {
-        arguments.insert(arguments.begin(), on());
-        Command command =
-            declare(name, summary, kModifies, std::move(arguments), idResult, std::move(run));
-        command.details = QString::fromUtf8(details);
-        return command;
-    };
+    const auto draw = drawCommand;
     const char* const onTop =
         "The object goes on top of the layer. Refused with locked on a locked layer, and "
         "with degenerate for a shape that has no length or no area.";
