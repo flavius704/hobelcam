@@ -2,6 +2,11 @@
 #pragma once
 
 #include "doc/command.h"
+#include "doc/document.h"
+#include "geom/contour.h"
+
+#include <functional>
+#include <vector>
 
 namespace hobel::doc {
 
@@ -10,9 +15,26 @@ namespace hobel::doc {
 
 // project.info, history, undo, redo and batch; sheet.* and layer.*.
 Result<bool> addStructureCommands(Registry& registry);
-// draw.* except draw.text.
+// draw.* except draw.text, which needs fonts and comes from addTextCommands().
 Result<bool> addDrawCommands(Registry& registry);
 // query.*, the reads that take a selector.
 Result<bool> addQueryCommands(Registry& registry);
+// selection.*: what is selected in the window. Refused with no_gui without one.
+Result<bool> addSelectionCommands(Registry& registry);
+// transform.*: move, rotate, scale, mirror, skew, array, align, distribute.
+Result<bool> addTransformCommands(Registry& registry);
+// arrange.*: copy, delete, group, ungroup, convert-to-path.
+Result<bool> addArrangeCommands(Registry& registry);
+
+// Makes the contours of a text from its parameters, ignoring x and y: the first
+// baseline lies on y = 0, align puts each line by x = 0, y points up, and every next line
+// is lineSpacing * em lower. docs/hbl-format.md, "Text", has the exact meaning.
+// The contours must not overlap or cross, each with the inside on its left. Refusals,
+// such as a missing font or letter, reach the caller unchanged.
+// Fonts need QtGui, which src/doc does not use, so the program passes this in.
+using TextOutliner = std::function<Result<std::vector<geom::Contour>>(const TextShape&)>;
+
+// draw.text, which makes its outlines with this.
+Result<bool> addTextCommands(Registry& registry, TextOutliner outliner);
 
 } // namespace hobel::doc

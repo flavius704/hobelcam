@@ -191,6 +191,27 @@ private slots:
         });
     }
 
+    void ellipseMapped() {
+        // Quarter turned, 1000 times as large, and moved.
+        const Transform matrix{0, 1000, -1000, 0, 7, 8};
+        const auto e = ellipseOutline({1, 2}, 3, 2, matrix);
+        QVERIFY(e);
+        const Vec2 centre = matrix({1, 2});
+        double worst = 0;
+        sample(*e, 64, [&](Vec2 p) { worst = std::max(worst, offEllipse(p, centre, 2000, 3000)); });
+        QVERIFY2(worst <= tol::kCurve, QByteArray::number(worst));
+        QVERIFY(near(e->start(), matrix({4, 2}), 1e-9));
+
+        // Round only because of the matrix, or no longer because of it.
+        const auto round = ellipseOutline({1, 2}, 3, 2, Transform::scaling(2, 3));
+        QCOMPARE(round->segments().size(), std::size_t{2});
+        QVERIFY(round->segments()[0].kind() == Segment::Kind::Arc);
+        const auto squashed = ellipseOutline({1, 2}, 3, 3, Transform::scaling(2, 3));
+        QVERIFY(squashed->segments()[0].kind() == Segment::Kind::Cubic);
+        // A mirrored one runs clockwise.
+        QVERIFY(ellipseOutline({1, 2}, 3, 3, Transform::scaling(-1, 1))->signedArea() < 0);
+    }
+
     void ellipseRefusals() {
         QVERIFY(!ellipseOutline({0, 0}, 0, 1));
         QVERIFY(!ellipseOutline({0, 0}, 1, -1));

@@ -237,7 +237,7 @@ void TestDocument::unknownDataIsData() {
     // No command reads these, but a save must write them, so changing them is a change.
     const Project before = sample();
     const Attribute marker{QStringLiteral("urn:x"), QStringLiteral("mark"), QStringLiteral("1")};
-    const QJsonObject member{{QStringLiteral("future"), 1}};
+    const Members member{{QStringLiteral("future"), "1.0"}};
     const auto changed = [&](const std::function<void(Project&)>& edit) {
         Project after = before;
         edit(after);
@@ -280,6 +280,14 @@ void TestDocument::unknownDataIsData() {
              }),
              QStringLiteral("s1"));
     QCOMPARE(changed([&](Project& p) { p.unknown = member; }), QStringLiteral("project"));
+    for (Attributes Sheet::* const place : {&Sheet::rootAttributes, &Sheet::wrapperAttributes})
+        QCOMPARE(changed([&](Project& p) {
+                     Sheet sheet = *p.sheets[0];
+                     (sheet.*place).push_back(marker);
+                     replaceSheet(p, std::make_shared<const Sheet>(std::move(sheet)));
+                 }),
+                 QStringLiteral("s1"));
+    QCOMPARE(changed([&](Project& p) { p.unknownNext = member; }), QStringLiteral("project"));
     QCOMPARE(changed([&](Project& p) { p.unknownManifest = member; }), QStringLiteral("project"));
     QCOMPARE(changed([&](Project& p) { p.extensions[QStringLiteral("x/y")] = "z"; }),
              QStringLiteral("project"));

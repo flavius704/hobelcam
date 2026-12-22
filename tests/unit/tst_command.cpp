@@ -205,7 +205,7 @@ void TestCommand::schema() {
     QCOMPARE(schema[QStringLiteral("required")].toArray(),
              (QJsonArray{QStringLiteral("select"), QStringLiteral("radius")}));
     const QJsonObject properties = schema[QStringLiteral("properties")].toObject();
-    QCOMPARE(properties.size(), 11); // nine declared, dry_run and if_revision
+    QCOMPARE(properties.size(), 15); // nine declared and six controls
     QCOMPARE(properties[QStringLiteral("radius")].toObject(),
              json(R"({"type":"number","exclusiveMinimum":0,"maximum":100,
                       "description":"Cutter radius. In mm."})"));

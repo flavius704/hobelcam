@@ -1,14 +1,15 @@
 # SPDX-License-Identifier: EUPL-1.2
 # Which folder of src/ may use which others. hobel_module() refuses anything
 # else when targets are created, and tests/source_rules.cmake checks the includes.
-set(HOBEL_MODULES geom doc io text render proto hobel shell)
+set(HOBEL_MODULES geom json doc io text render proto hobel shell)
 set(HOBEL_ALLOWED_geom "")
+set(HOBEL_ALLOWED_json geom)
 set(HOBEL_ALLOWED_doc geom)
-set(HOBEL_ALLOWED_io geom doc)
+set(HOBEL_ALLOWED_io geom json doc)
 set(HOBEL_ALLOWED_text geom doc)
 set(HOBEL_ALLOWED_render geom doc text)
-set(HOBEL_ALLOWED_proto geom doc)
-set(HOBEL_ALLOWED_hobel geom doc io text render proto)
+set(HOBEL_ALLOWED_proto geom json doc)
+set(HOBEL_ALLOWED_hobel geom json doc io text render proto)
 set(HOBEL_ALLOWED_shell geom doc proto)
 
 # Sets `out` to a list of problems with linking `targets` into module `name`.

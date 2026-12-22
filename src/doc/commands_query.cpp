@@ -2,6 +2,8 @@
 #include "doc/commands_common.h"
 #include "doc/selector.h"
 
+#include <QJsonDocument>
+
 #include <algorithm>
 #include <functional>
 
@@ -13,64 +15,6 @@ using geom::Segment;
 using geom::Vec2;
 
 constexpr auto kReads = Command::Effect::Reads;
-
-// The protocol's page size for id lists, used for every page here.
-constexpr qint64 kMostPerPage = 1024;
-
-const char* const kSelectorSummary =
-    "Which objects: ids, selected, or filters such as \"layer=Cut closed size<10\".";
-
-Field objectsField() {
-    return Field::of(ValueType::Selector, "objects", kSelectorSummary).require();
-}
-
-std::vector<Field> withPaging(std::vector<Field> arguments) {
-    arguments.push_back(
-        Field::integer("offset", "Where the page starts, counted from 0.").from(0).orElse(0));
-    arguments.push_back(Field::integer("limit", "The most items on the page.")
-                            .from(1)
-                            .upTo(double(kMostPerPage))
-                            .orElse(kMostPerPage));
-    return arguments;
-}
-
-std::vector<Field> pageResults(Field items) {
-    return {Field::integer("total", "How many there are in all.").require(),
-            Field::integer("offset", "Where this page starts.").require(),
-            std::move(items).many().require()};
-}
-
-struct Page {
-    std::size_t begin = 0;
-    std::size_t end = 0;
-};
-
-// The part of `total` items the paging arguments ask for. An offset equal to the
-// total gives an empty last page, as in the protocol.
-Result<Page> pageOf(const Arguments& arguments, std::size_t total) {
-    const auto offset = std::size_t(arguments.integer("offset"));
-    if (offset > total)
-        return refusal(
-            "out_of_range",
-            QStringLiteral("The offset is %1, but there are only %2.").arg(offset).arg(total),
-            QStringLiteral("Start again from offset 0."), "offset");
-    const auto limit = std::size_t(arguments.integer("limit"));
-    return Page{offset, offset + std::min(limit, total - offset)};
-}
-
-QJsonObject pageJson(const Page& page, std::size_t total, const char* name, QJsonArray items) {
-    return {{QStringLiteral("total"), qint64(total)},
-            {QStringLiteral("offset"), qint64(page.begin)},
-            {QString::fromLatin1(name), items}};
-}
-
-Result<std::vector<ObjectPlace>> chosen(const CommandContext& context, const Arguments& arguments) {
-    const QString argument = QStringLiteral("objects");
-    const auto selector = parseSelector(arguments.text("objects"), argument);
-    if (!selector)
-        return selector.error();
-    return resolve(context.project(), selector.value(), context.selection(), argument);
-}
 
 Result<ObjectPlace> objectArgument(const Project& project, const Arguments& arguments) {
     const Id id = arguments.text("object");
@@ -121,6 +65,14 @@ Counts countsOf(const Object& object, bool withLength) {
     return counts;
 }
 
+// What a newer version stored, as far as Qt can show it.
+QJsonObject unknownJson(const UnknownShape& shape) {
+    QJsonObject json;
+    for (const Member& member : shape.params)
+        json.insert(member.name, QJsonDocument::fromJson('[' + member.json + ']').array().at(0));
+    return json;
+}
+
 // The parameters of a live shape, with the names of the .hbl format.
 QJsonObject shapeJson(const Path& path) {
     QJsonObject shape = std::visit(
@@ -155,12 +107,19 @@ QJsonObject shapeJson(const Path& path) {
                         {QStringLiteral("weight"), live.weight},
                         {QStringLiteral("italic"), live.italic},
                         {QStringLiteral("em"), live.em},
+                        {QStringLiteral("align"), alignName(live.align)},
+                        {QStringLiteral("letter_spacing"), live.letterSpacing},
+                        {QStringLiteral("line_spacing"), live.lineSpacing},
                         {QStringLiteral("x"), live.x},
                         {QStringLiteral("y"), live.y}};
+            else if constexpr (std::is_same_v<T, UnknownShape>)
+                return unknownJson(live);
             else
                 return {};
         },
         path.live);
+    if (const auto* unknown = std::get_if<UnknownShape>(&path.live); unknown && !unknown->hasMatrix)
+        return shape;
     const geom::Transform& m = path.matrix;
     shape.insert(QStringLiteral("matrix"), QJsonArray{m.a, m.b, m.c, m.d, m.e, m.f});
     return shape;
@@ -182,8 +141,11 @@ QJsonObject summary(const ObjectPlace& place) {
     if (const auto* group = std::get_if<Group>(&object.content))
         json.insert(QStringLiteral("children"), qint64(group->children.size()));
     else if (const Path& path = std::get<Path>(object.content);
-             !std::holds_alternative<std::monostate>(path.live))
+             !std::holds_alternative<std::monostate>(path.live)) {
         json.insert(QStringLiteral("shape"), shapeJson(path));
+        if (const auto* unknown = std::get_if<UnknownShape>(&path.live))
+            json.insert(QStringLiteral("stored_kind"), unknown->kind);
+    }
     return json;
 }
 
@@ -207,7 +169,7 @@ QJsonObject segmentJson(const Object& owner, std::size_t contour, bool closed,
 }
 
 Result<QJsonObject> find(CommandContext& context, const Arguments& arguments) {
-    const auto places = chosen(context, arguments);
+    const auto places = chosenObjects(context, arguments);
     if (!places)
         return places.error();
     const auto page = pageOf(arguments, places.value().size());
@@ -216,11 +178,17 @@ Result<QJsonObject> find(CommandContext& context, const Arguments& arguments) {
     QJsonArray ids;
     for (std::size_t i = page.value().begin; i < page.value().end; ++i)
         ids.append(places.value()[i].object->id);
+    context.completeList("ids", [&] {
+        QJsonArray all;
+        for (const ObjectPlace& place : places.value())
+            all.append(place.object->id);
+        return all;
+    });
     return pageJson(page.value(), places.value().size(), "ids", ids);
 }
 
 Result<QJsonObject> list(CommandContext& context, const Arguments& arguments) {
-    const auto places = chosen(context, arguments);
+    const auto places = chosenObjects(context, arguments);
     if (!places)
         return places.error();
     const auto page = pageOf(arguments, places.value().size());
@@ -254,6 +222,12 @@ Result<QJsonObject> children(CommandContext& context, const Arguments& arguments
     QJsonArray ids;
     for (std::size_t i = page.value().begin; i < page.value().end; ++i)
         ids.append(group->children[i]->id);
+    context.completeList("ids", [&] {
+        QJsonArray all;
+        for (const ObjectPtr& child : group->children)
+            all.append(child->id);
+        return all;
+    });
     return pageJson(page.value(), group->children.size(), "ids", ids);
 }
 
@@ -286,7 +260,7 @@ Result<QJsonObject> segments(CommandContext& context, const Arguments& arguments
 }
 
 Result<QJsonObject> measure(CommandContext& context, const Arguments& arguments) {
-    const auto places = chosen(context, arguments);
+    const auto places = chosenObjects(context, arguments);
     if (!places)
         return places.error();
     Counts total;
@@ -306,7 +280,7 @@ Result<QJsonObject> measure(CommandContext& context, const Arguments& arguments)
 }
 
 Result<QJsonObject> bounds(CommandContext& context, const Arguments& arguments) {
-    const auto places = chosen(context, arguments);
+    const auto places = chosenObjects(context, arguments);
     if (!places)
         return places.error();
     geom::Bounds all;
@@ -349,14 +323,16 @@ std::vector<Command> queryCommands() {
                 {Field::of(ValueType::Object, "object",
                            "id, sheet, layer, kind, closed, contours, segments and bounds; "
                            "group if it is inside one; children for a group; shape for a "
-                           "live shape or text.")
+                           "live shape or text, with stored_kind if this version cannot edit it.")
                      .require()},
                 get);
     getCommand.details = QStringLiteral(
         "closed is true when every contour is closed. kind is the most specific one, so a "
         "circle is not called an ellipse. bounds has min and max corners in mm. shape holds "
         "the parameters as the .hbl format names them, with the matrix [a,b,c,d,e,f] from "
-        "their local coordinates to the sheet.");
+        "their local coordinates to the sheet. An object of a kind that only a newer version "
+        "knows is unknown: stored_kind names it, and it can be transformed, if its shape has "
+        "a matrix, and made an ordinary path with arrange.convert-to-path.");
     all.push_back(std::move(getCommand));
 
     all.push_back(

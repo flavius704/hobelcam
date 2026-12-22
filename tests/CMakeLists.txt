@@ -14,13 +14,24 @@ hobel_test(tst_number SOURCES unit/tst_number.cpp DEPENDS hobel_geom)
 hobel_test(tst_geom SOURCES unit/tst_geom.cpp DEPENDS hobel_geom)
 hobel_test(tst_polynomial SOURCES unit/tst_polynomial.cpp DEPENDS hobel_geom)
 hobel_test(tst_shapes SOURCES unit/tst_shapes.cpp DEPENDS hobel_geom)
+hobel_test(tst_fillet SOURCES unit/tst_fillet.cpp DEPENDS hobel_geom)
 hobel_test(tst_intersect SOURCES unit/tst_intersect.cpp DEPENDS hobel_geom)
 hobel_test(tst_path SOURCES unit/tst_path.cpp DEPENDS hobel_geom)
 hobel_test(tst_boolean SOURCES unit/tst_boolean.cpp oracle/oracle.cpp DEPENDS hobel_geom)
+# Unoptimized, with sanitizers, the oracle's sampling took most of tst_boolean's
+# time limit (M1-21). It stays sanitized; tst_oracle, in its own directory, keeps
+# the build type's optimization.
+if(HOBEL_SANITIZE)
+  set_property(SOURCE oracle/oracle.cpp APPEND PROPERTY COMPILE_OPTIONS -O2)
+endif()
 hobel_test(tst_corner SOURCES unit/tst_corner.cpp DEPENDS hobel_geom)
+hobel_test(tst_offset SOURCES unit/tst_offset.cpp DEPENDS hobel_geom)
 hobel_test(tst_command SOURCES unit/tst_command.cpp DEPENDS hobel_doc)
 hobel_test(tst_document SOURCES unit/tst_document.cpp unit/doc_samples.h DEPENDS hobel_doc)
 hobel_test(tst_session SOURCES unit/tst_session.cpp unit/doc_samples.h DEPENDS hobel_doc)
+hobel_test(tst_selection_commands SOURCES unit/tst_selection_commands.cpp unit/doc_samples.h DEPENDS hobel_doc)
+hobel_test(tst_preconditions SOURCES unit/tst_preconditions.cpp unit/doc_samples.h DEPENDS hobel_doc)
+hobel_test(tst_references SOURCES unit/tst_references.cpp unit/doc_samples.h DEPENDS hobel_doc)
 hobel_test(tst_structure_commands SOURCES unit/tst_structure_commands.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
 hobel_test(tst_draw_commands SOURCES unit/tst_draw_commands.cpp unit/doc_samples.h
@@ -28,7 +39,36 @@ hobel_test(tst_draw_commands SOURCES unit/tst_draw_commands.cpp unit/doc_samples
 hobel_test(tst_selector SOURCES unit/tst_selector.cpp unit/doc_samples.h DEPENDS hobel_doc)
 hobel_test(tst_query_commands SOURCES unit/tst_query_commands.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
+hobel_test(tst_doc_arrange SOURCES unit/tst_doc_arrange.cpp unit/doc_samples.h
+    DEPENDS hobel_doc)
+hobel_test(tst_doc_text SOURCES unit/tst_doc_text.cpp unit/doc_samples.h
+    DEPENDS hobel_doc)
+hobel_test(tst_doc_transform SOURCES unit/tst_doc_transform.cpp unit/doc_samples.h
+    DEPENDS hobel_doc)
 hobel_test(tst_text SOURCES unit/tst_text.cpp DEPENDS hobel_text)
+hobel_test(tst_inflate SOURCES unit/tst_inflate.cpp DEPENDS hobel_io)
+hobel_test(tst_json SOURCES unit/tst_json.cpp DEPENDS hobel_io)
+hobel_test(tst_proto SOURCES unit/tst_proto.cpp DEPENDS hobel_proto)
+hobel_test(tst_proto_large SOURCES unit/tst_proto_large.cpp DEPENDS hobel_proto
+    CASES largestMessages:numbers largestMessages:arrays largestMessages:strings manyMembers)
+hobel_test(tst_zip SOURCES unit/tst_zip.cpp DEPENDS hobel_io)
+target_compile_definitions(tst_zip PRIVATE
+  HOBEL_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data")
+hobel_test(tst_xml SOURCES unit/tst_xml.cpp DEPENDS hobel_io)
+hobel_test(tst_hbl_read SOURCES unit/tst_hbl_read.cpp unit/doc_samples.h DEPENDS hobel_io)
+target_compile_definitions(tst_hbl_read PRIVATE
+  HOBEL_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data")
+hobel_test(review_hbl_read SOURCES unit/review_hbl_read.cpp DEPENDS hobel_io)
+hobel_test(tst_hbl_write SOURCES unit/tst_hbl_write.cpp DEPENDS hobel_io)
+target_compile_definitions(tst_hbl_write PRIVATE
+  HOBEL_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data")
+hobel_test(review_hbl_write SOURCES unit/review_hbl_write.cpp unit/doc_samples.h
+    DEPENDS hobel_io)
+hobel_test(review_text_align SOURCES unit/review_text_align.cpp unit/doc_samples.h
+    DEPENDS hobel_doc)
+hobel_test(review_proto SOURCES unit/review_proto.cpp DEPENDS hobel_proto)
+hobel_test(review_references SOURCES unit/review_references.cpp unit/doc_samples.h
+    DEPENDS hobel_doc)
 
 # Written by the reviewer of a task, without QtTest.
 add_executable(review_geom unit/review_geom.cpp)
@@ -43,3 +83,41 @@ add_test(NAME review_meetings COMMAND review_meetings)
 add_executable(review_cubic_visits unit/review_cubic_visits.cpp)
 target_link_libraries(review_cubic_visits PRIVATE hobel_flags hobel_geom)
 add_test(NAME review_cubic_visits COMMAND review_cubic_visits)
+add_executable(review_fillet unit/review_fillet.cpp)
+target_link_libraries(review_fillet PRIVATE hobel_flags hobel_geom)
+add_test(NAME review_fillet COMMAND review_fillet)
+# Full of command names and arguments, so with plain string literals.
+add_executable(review_transform_outlines unit/review_transform_outlines.cpp)
+target_link_libraries(review_transform_outlines PRIVATE hobel_flags hobel_doc)
+target_compile_options(review_transform_outlines PRIVATE -UQT_NO_CAST_FROM_ASCII)
+add_test(NAME review_transform_outlines COMMAND review_transform_outlines)
+add_executable(review_transform_sequences unit/review_transform_sequences.cpp)
+target_link_libraries(review_transform_sequences PRIVATE hobel_flags hobel_doc)
+target_compile_options(review_transform_sequences PRIVATE -UQT_NO_CAST_FROM_ASCII)
+add_test(NAME review_transform_sequences COMMAND review_transform_sequences)
+add_executable(review_transform_round unit/review_transform_round.cpp)
+target_link_libraries(review_transform_round PRIVATE hobel_flags hobel_doc)
+target_compile_options(review_transform_round PRIVATE -UQT_NO_CAST_FROM_ASCII)
+add_test(NAME review_transform_round COMMAND review_transform_round)
+# Full of ids and selectors, so with plain string literals.
+add_executable(review_selector_names unit/review_selector_names.cpp)
+target_link_libraries(review_selector_names PRIVATE hobel_flags hobel_doc)
+target_compile_options(review_selector_names PRIVATE -UQT_NO_CAST_FROM_ASCII)
+add_test(NAME review_selector_names COMMAND review_selector_names)
+add_executable(review_halvings unit/review_halvings.cpp)
+target_link_libraries(review_halvings PRIVATE hobel_flags hobel_geom)
+add_test(NAME review_halvings COMMAND review_halvings)
+add_executable(review_round_cubics unit/review_round_cubics.cpp)
+target_link_libraries(review_round_cubics PRIVATE hobel_flags hobel_geom)
+add_test(NAME review_round_cubics COMMAND review_round_cubics)
+# Full of command names and arguments, so with plain string literals.
+add_executable(review_members unit/review_members.cpp)
+target_link_libraries(review_members PRIVATE hobel_flags hobel_doc)
+target_compile_options(review_members PRIVATE -UQT_NO_CAST_FROM_ASCII)
+add_test(NAME review_members COMMAND review_members)
+add_executable(review_offset unit/review_offset.cpp)
+target_link_libraries(review_offset PRIVATE hobel_flags hobel_geom)
+add_test(NAME review_offset COMMAND review_offset)
+# Full of command names and arguments, so with plain string literals.
+hobel_test(review_preconditions SOURCES unit/review_preconditions.cpp unit/doc_samples.h DEPENDS hobel_doc)
+target_compile_options(review_preconditions PRIVATE -UQT_NO_CAST_FROM_ASCII)
