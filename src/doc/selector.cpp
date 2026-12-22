@@ -226,10 +226,14 @@ Result<Selector> parseSelector(const QString& text, const QString& argument) {
                 selector.closed = true;
             else if (isId(key) && kindOf(key) == IdKind::Object)
                 addOnce(selector.ids, key);
+            // Only the key of the id's own kind: layer=s2 would be the layer named
+            // s2, which may be an unrelated layer (M1-17).
+            else if (isId(key) && kindOf(key) == IdKind::Sheet)
+                return badTerm(term.text, QStringLiteral("is a sheet id"), argument,
+                               QStringLiteral("Write sheet=%1 for the objects on it.").arg(key));
             else if (isId(key))
-                return badTerm(
-                    term.text, QStringLiteral("is a sheet or layer id"), argument,
-                    QStringLiteral("Write sheet=%1 or layer=%1 for the objects on it.").arg(key));
+                return badTerm(term.text, QStringLiteral("is a layer id"), argument,
+                               QStringLiteral("Write layer=%1 for the objects on it.").arg(key));
             else
                 return badTerm(term.text, QStringLiteral("is not a term"), argument);
             continue;

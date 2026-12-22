@@ -17,13 +17,6 @@ constexpr auto kReads = Command::Effect::Reads;
 // The protocol's page size for id lists, used for every page here.
 constexpr qint64 kMostPerPage = 1024;
 
-const char* const kSelectorSummary =
-    "Which objects: ids, selected, or filters such as \"layer=Cut closed size<10\".";
-
-Field objectsField() {
-    return Field::of(ValueType::Selector, "objects", kSelectorSummary).require();
-}
-
 std::vector<Field> withPaging(std::vector<Field> arguments) {
     arguments.push_back(
         Field::integer("offset", "Where the page starts, counted from 0.").from(0).orElse(0));
@@ -62,14 +55,6 @@ QJsonObject pageJson(const Page& page, std::size_t total, const char* name, QJso
     return {{QStringLiteral("total"), qint64(total)},
             {QStringLiteral("offset"), qint64(page.begin)},
             {QString::fromLatin1(name), items}};
-}
-
-Result<std::vector<ObjectPlace>> chosen(const CommandContext& context, const Arguments& arguments) {
-    const QString argument = QStringLiteral("objects");
-    const auto selector = parseSelector(arguments.text("objects"), argument);
-    if (!selector)
-        return selector.error();
-    return resolve(context.project(), selector.value(), context.selection(), argument);
 }
 
 Result<ObjectPlace> objectArgument(const Project& project, const Arguments& arguments) {
@@ -155,6 +140,9 @@ QJsonObject shapeJson(const Path& path) {
                         {QStringLiteral("weight"), live.weight},
                         {QStringLiteral("italic"), live.italic},
                         {QStringLiteral("em"), live.em},
+                        {QStringLiteral("align"), alignName(live.align)},
+                        {QStringLiteral("letter_spacing"), live.letterSpacing},
+                        {QStringLiteral("line_spacing"), live.lineSpacing},
                         {QStringLiteral("x"), live.x},
                         {QStringLiteral("y"), live.y}};
             else
@@ -207,7 +195,7 @@ QJsonObject segmentJson(const Object& owner, std::size_t contour, bool closed,
 }
 
 Result<QJsonObject> find(CommandContext& context, const Arguments& arguments) {
-    const auto places = chosen(context, arguments);
+    const auto places = chosenObjects(context, arguments);
     if (!places)
         return places.error();
     const auto page = pageOf(arguments, places.value().size());
@@ -220,7 +208,7 @@ Result<QJsonObject> find(CommandContext& context, const Arguments& arguments) {
 }
 
 Result<QJsonObject> list(CommandContext& context, const Arguments& arguments) {
-    const auto places = chosen(context, arguments);
+    const auto places = chosenObjects(context, arguments);
     if (!places)
         return places.error();
     const auto page = pageOf(arguments, places.value().size());
@@ -286,7 +274,7 @@ Result<QJsonObject> segments(CommandContext& context, const Arguments& arguments
 }
 
 Result<QJsonObject> measure(CommandContext& context, const Arguments& arguments) {
-    const auto places = chosen(context, arguments);
+    const auto places = chosenObjects(context, arguments);
     if (!places)
         return places.error();
     Counts total;
@@ -306,7 +294,7 @@ Result<QJsonObject> measure(CommandContext& context, const Arguments& arguments)
 }
 
 Result<QJsonObject> bounds(CommandContext& context, const Arguments& arguments) {
-    const auto places = chosen(context, arguments);
+    const auto places = chosenObjects(context, arguments);
     if (!places)
         return places.error();
     geom::Bounds all;

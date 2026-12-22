@@ -17,13 +17,14 @@ namespace hobel::io {
 
 struct FileError {
     // Stable, like the codes of commands: not_zip, damaged, unsupported, unsafe_name,
-    // limit or write_failed.
+    // limit or write_failed. For JSON: invalid_json or limit.
     QString code;
     QString message;
     QString entry; // the archive entry at fault, or empty
     // For "limit".
     std::optional<qint64> measured = std::nullopt;
     std::optional<qint64> allowed = std::nullopt;
+    std::optional<qint64> offset = std::nullopt; // of the byte at fault in the entry
     friend bool operator==(const FileError&, const FileError&) = default;
 };
 

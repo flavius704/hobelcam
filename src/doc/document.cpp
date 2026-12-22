@@ -140,6 +140,25 @@ template <typename P> void sortById(std::vector<P>& items) {
 
 } // namespace
 
+QString alignName(TextAlign align) {
+    switch (align) {
+    case TextAlign::Center:
+        return QStringLiteral("center");
+    case TextAlign::Right:
+        return QStringLiteral("right");
+    case TextAlign::Left:
+        break;
+    }
+    return QStringLiteral("left");
+}
+
+std::optional<TextAlign> alignNamed(QStringView name) {
+    for (const TextAlign align : {TextAlign::Left, TextAlign::Center, TextAlign::Right})
+        if (name == alignName(align))
+            return align;
+    return std::nullopt;
+}
+
 std::optional<std::int64_t> idNumber(const QString& text) {
     if (text.size() < 2 || text.size() > 17)
         return std::nullopt;
@@ -177,15 +196,16 @@ bool sameOwnData(const Layer& a, const Layer& b) {
 }
 
 bool sameOwnData(const Sheet& a, const Sheet& b) {
-    return a.id == b.id && a.name == b.name && a.size == b.size &&
-           a.activeLayer == b.activeLayer && a.unknown == b.unknown &&
-           idsOf(a.layers) == idsOf(b.layers);
+    return a.id == b.id && a.name == b.name && a.size == b.size && a.activeLayer == b.activeLayer &&
+           a.unknown == b.unknown && a.rootAttributes == b.rootAttributes &&
+           a.wrapperAttributes == b.wrapperAttributes && idsOf(a.layers) == idsOf(b.layers);
 }
 
 bool sameOwnData(const Project& a, const Project& b) {
     return a.name == b.name && a.units == b.units && a.defaultSize == b.defaultSize &&
-           a.unknown == b.unknown && a.unknownManifest == b.unknownManifest &&
-           a.extensions == b.extensions && idsOf(a.sheets) == idsOf(b.sheets);
+           a.unknown == b.unknown && a.unknownNext == b.unknownNext &&
+           a.unknownManifest == b.unknownManifest && a.extensions == b.extensions &&
+           idsOf(a.sheets) == idsOf(b.sheets);
 }
 
 bool sameContent(const Project& a, const Project& b) {
