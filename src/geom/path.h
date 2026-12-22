@@ -1,0 +1,98 @@
+// SPDX-License-Identifier: EUPL-1.2
+#pragma once
+
+#include "geom/contour.h"
+
+#include <cstddef>
+#include <vector>
+
+namespace hobel::geom {
+
+// A point on a contour: segment `segment`, at parameter `t` on it.
+struct ContourPlace {
+    std::size_t segment = 0;
+    double t = 0.0;
+    friend bool operator==(const ContourPlace&, const ContourPlace&) = default;
+};
+
+// The place on the contour nearest to p. Of equally near places, the first
+// along the contour.
+ContourPlace nearestPlace(const Contour& contour, Vec2 p);
+
+enum class PathResult {
+    Done,
+    // A place names no segment, or its parameter is not finite or outside 0 to 1.
+    // trim: the point is not finite.
+    BadPlace,
+    // split: no place is left once ends and repeats are skipped.
+    Unchanged,
+    // trim: the contour meets nothing.
+    NoIntersection,
+    // trim: the point lies where the contour meets something.
+    AtIntersection,
+    // trim: nothing would be left.
+    WouldVanish,
+    // extend: the contour is closed. close: it is already closed.
+    Closed,
+    // extend: the end segment is a cubic.
+    CubicEnd,
+    // extend: lengthening the end meets nothing.
+    NoBoundary,
+};
+
+struct PathOutcome {
+    PathResult result = PathResult::Done;
+    std::vector<Contour> contours; // when Done, the new contours in order along the input
+};
+
+// Cuts the contour at `places`, given in any order. Places at the ends of an open
+// contour, and places within tol::kSamePoint of one already used, are skipped; a
+// place within tol::kSamePoint of a vertex cuts at the vertex. An open contour
+// cut at k places gives k + 1 open contours; a closed one gives k, the first
+// starting at the first place along it.
+PathOutcome split(const Contour& contour, const std::vector<ContourPlace>& places);
+
+// Removes the piece of `target` around `near`, out to the nearest place on each
+// side where it meets one of `cutters` or crosses or touches itself; two
+// neighbouring segments meeting at their shared vertex do not count. `near` is
+// taken to nearestPlace(). On an open contour without such a place on one side,
+// the piece reaches that end. Gives what is left: one open contour for a closed
+// target, one or two for an open one.
+PathOutcome trim(const Contour& target, const std::vector<Contour>& cutters, Vec2 near);
+
+enum class ContourEnd { Start, End };
+
+// Lengthens the first or last segment of an open contour, a line along its line
+// and an arc along its circle, to the first place where it meets one of
+// `boundaries` or the contour itself. A meeting at the present end does not
+// count, so extending again goes on to the next boundary. An arc stops before it
+// becomes a full circle.
+PathOutcome extend(const Contour& contour, ContourEnd end, const std::vector<Contour>& boundaries);
+
+struct JoinOutcome {
+    // Every input appears in exactly one entry: joined ones together, the others
+    // unchanged. Ordered by the lowest input index each was made from; each keeps
+    // the direction of that input.
+    std::vector<Contour> contours;
+    // For each contour, the inputs it was made from, in order along it.
+    std::vector<std::vector<std::size_t>> sources;
+};
+
+// Joins open contours end to end where their ends lie within `gap`, or within
+// tol::kSamePoint whatever `gap` is, reversing contours where needed. Pairs are
+// taken nearest first; exact ties go to the pair whose midpoint is further
+// left, then lower, then to the lower input indices. Each end joins at most
+// once, and a chain whose own two ends are paired is closed. A gap is closed by
+// moving both ends to their midpoint: a line's end moves, an arc keeps its bulge
+// and a cubic's end control point moves with its end, so segments keep their
+// kind. Ends within tol::kSamePoint are snapped together. If moving would leave a
+// segment's ends within tol::kSamePoint of each other, a line bridges the gap
+// instead. A `gap` that is not finite or below 0 counts as 0. Closed inputs pass
+// through unchanged.
+JoinOutcome join(const std::vector<Contour>& contours, double gap);
+
+// Closes an open contour: if its ends lie within `gap` (or tol::kSamePoint), as
+// join() closes a chain; otherwise with a line from its end to its start.
+PathOutcome close(const Contour& contour, double gap);
+
+} // namespace hobel::geom
