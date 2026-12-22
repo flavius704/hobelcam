@@ -77,7 +77,11 @@ int main() {
 
     for (const Command* base : {&read, &batch}) {
         for (const auto& field :
-             {Field::boolean("dry_run", "Reserved."), Field::integer("if_revision", "Reserved.")}) {
+             {Field::boolean("dry_run", "Reserved."), Field::integer("if_revision", "Reserved."),
+              Field::integer("unchanged_since", "Reserved."),
+              Field::of(ValueType::Id, "unchanged_ids", "Reserved."),
+              Field::of(ValueType::Id, "unchanged_contents", "Reserved."),
+              Field::integer("unchanged_selection", "Reserved.")}) {
             Command clash = *base;
             clash.arguments.push_back(field);
             expect(!declarationProblems(clash).isEmpty(), "transport argument collision");

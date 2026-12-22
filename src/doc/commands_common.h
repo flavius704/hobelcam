@@ -110,6 +110,25 @@ int groupDepth(const Object& object);
 // The same object with new ids for it and everything in it, taken from the context.
 Result<ObjectPtr> copyWithNewIds(CommandContext& context, const Object& object);
 
+// ---- Lists that are returned page by page
+
+// The protocol's page size for id lists, used for every page here.
+inline constexpr qint64 kMostPerPage = 1024;
+
+// Adds the arguments "offset" and "limit".
+std::vector<Field> withPaging(std::vector<Field> arguments);
+// "total", "offset" and the items.
+std::vector<Field> pageResults(Field items);
+
+struct Page {
+    std::size_t begin = 0;
+    std::size_t end = 0;
+};
+// The part of `total` items the paging arguments ask for. An offset equal to the
+// total gives an empty last page, as in the protocol.
+Result<Page> pageOf(const Arguments& arguments, std::size_t total);
+QJsonObject pageJson(const Page& page, std::size_t total, const char* name, QJsonArray items);
+
 // For the draw commands, which all take the target as "on" and return "id".
 Command drawCommand(const char* name, const char* summary, std::vector<Field> arguments,
                     CommandHandler run, const char* details);
@@ -126,6 +145,7 @@ std::vector<Command> sheetCommands();
 std::vector<Command> layerCommands();
 std::vector<Command> drawCommands();
 std::vector<Command> queryCommands();
+std::vector<Command> selectionCommands();
 std::vector<Command> transformCommands();
 std::vector<Command> arrangeCommands();
 std::vector<Command> textCommands(TextOutliner outliner);
