@@ -72,3 +72,8 @@ add_executable(review_transform_round unit/review_transform_round.cpp)
 target_link_libraries(review_transform_round PRIVATE hobel_flags hobel_doc)
 target_compile_options(review_transform_round PRIVATE -UQT_NO_CAST_FROM_ASCII)
 add_test(NAME review_transform_round COMMAND review_transform_round)
+# Full of ids and selectors, so with plain string literals.
+add_executable(review_selector_names unit/review_selector_names.cpp)
+target_link_libraries(review_selector_names PRIVATE hobel_flags hobel_doc)
+target_compile_options(review_selector_names PRIVATE -UQT_NO_CAST_FROM_ASCII)
+add_test(NAME review_selector_names COMMAND review_selector_names)
