@@ -31,8 +31,12 @@ using Id = QString;
 
 enum class IdKind { Sheet, Layer, Object };
 
-// The largest id number, and the largest integer the .hbl format allows.
+// The largest integer the .hbl format allows, and so the largest next counter. The
+// last id number is one less, so that the counter after it can still be saved.
 inline constexpr std::int64_t kLastIdNumber = 9007199254740991;
+
+// The largest width or height of a sheet in mm, shared by the commands that set one.
+inline constexpr double kLargestDimension = 1e6;
 
 // The numbers the next new ids get. They only grow: deleting something, a refused
 // command or undo never gives a number back, so an id names one thing for the life of
@@ -185,6 +189,7 @@ QStringList problems(const Project& project);
 
 IdKind kindOf(const Id& id); // by its letter; the id must be well formed
 bool isId(const QString& text); // "v12" yes; "v0", "v012", "x1", "v" no
+std::optional<std::int64_t> idNumber(const QString& text); // 12 for "v12"; none if not an id
 
 const Sheet* findSheet(const Project& project, const Id& id);
 // With the sheet it is on.
