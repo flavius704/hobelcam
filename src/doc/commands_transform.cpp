@@ -153,6 +153,14 @@ Result<bool> checkResult(const Object& before, const Object& after) {
     }
     const Path& was = std::get<Path>(before.content);
     const Path& is = std::get<Path>(after.content);
+    if (const auto* unknown = std::get_if<UnknownShape>(&was.live); unknown && !unknown->hasMatrix)
+        return refusal(
+            "unknown_kind",
+            QStringLiteral("Object %1 is of the kind \"%2\", which this version does "
+                           "not know, and has no matrix to transform.")
+                .arg(before.id, unknown->kind),
+            QStringLiteral("Make it an ordinary path first, with arrange.convert-to-path."),
+            "objects");
     if (!std::holds_alternative<std::monostate>(is.live) && flattens(was.matrix, is.matrix))
         return refusal("degenerate",
                        QStringLiteral("Object %1 would be flattened onto a line.").arg(before.id),

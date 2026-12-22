@@ -17,7 +17,7 @@ namespace {
 
 using Limit = Selector::Limit;
 
-constexpr std::array<std::pair<ObjectKind, const char*>, 8> kKindNames{{
+constexpr std::array<std::pair<ObjectKind, const char*>, 9> kKindNames{{
     {ObjectKind::Path, "path"},
     {ObjectKind::Group, "group"},
     {ObjectKind::Rectangle, "rectangle"},
@@ -26,6 +26,7 @@ constexpr std::array<std::pair<ObjectKind, const char*>, 8> kKindNames{{
     {ObjectKind::Polygon, "polygon"},
     {ObjectKind::Star, "star"},
     {ObjectKind::Text, "text"},
+    {ObjectKind::Unknown, "unknown"},
 }};
 
 constexpr std::array<std::pair<Limit::Measure, const char*>, 3> kMeasureNames{{
@@ -69,6 +70,14 @@ struct Term {
     QString value;
     bool quoted = false;
 };
+
+// Whether a term is a reference to a batch step, or its value is.
+bool refers(const Term& term) {
+    const bool place = term.op.isEmpty()
+                           ? term.key.isEmpty()
+                           : term.op == u"=" && (term.key == u"sheet" || term.key == u"layer");
+    return place && !term.quoted && term.value.startsWith(u'$');
+}
 
 // Reads the term starting at `at` and moves `at` past it.
 Result<Term> readTerm(const QString& text, qsizetype& at, const QString& argument) {
@@ -126,7 +135,7 @@ Result<Term> readTerm(const QString& text, qsizetype& at, const QString& argumen
         return badTerm(all, QStringLiteral("goes on after its closing quote"), argument);
     }
     // A term without a key is either a bare word with a tail or has no known key.
-    if (term.op.isEmpty() && !term.value.isEmpty())
+    if (term.op.isEmpty() && !term.value.isEmpty() && !refers(term))
         return badTerm(term.text, QStringLiteral("is not a term"), argument);
     return term;
 }
@@ -145,8 +154,9 @@ QString numberText(double value) {
 }
 
 QString valueText(const QString& value, bool quote = false) {
-    if (!quote && !value.isEmpty() && !value.contains(u'"') && !value.contains(u' ') &&
-        !value.contains(u'\t'))
+    // Unquoted, a $ at the start would make it a reference.
+    if (!quote && !value.isEmpty() && !value.startsWith(u'$') && !value.contains(u'"') &&
+        !value.contains(u' ') && !value.contains(u'\t'))
         return value;
     QString quoted = QStringLiteral("\"");
     for (const QChar c : value) {
@@ -199,8 +209,32 @@ bool inside(const geom::Bounds& bounds, const geom::Bounds& box) {
 
 } // namespace
 
+Result<std::vector<SelectorReference>> selectorReferences(const QString& text,
+                                                          const QString& argument) {
+    std::vector<SelectorReference> found;
+    qsizetype at = 0;
+    while (true) {
+        while (at < text.size() && separator(text[at]))
+            ++at;
+        if (at == text.size())
+            return found;
+        const auto read = readTerm(text, at, argument);
+        if (!read)
+            return read.error();
+        const Term& term = read.value();
+        if (!refers(term))
+            continue;
+        // An unquoted value is as written and ends the term.
+        SelectorReference reference{at - term.value.size(), term.value.size(), std::nullopt};
+        if (!term.key.isEmpty())
+            reference.kind = term.key == u"sheet" ? IdKind::Sheet : IdKind::Layer;
+        found.push_back(reference);
+    }
+}
+
 Result<Selector> parseSelector(const QString& text, const QString& argument) {
     Selector selector;
+    QSet<Id> ids; // a reference to a list can make a selector with very many
     bool all = false;
     bool any = false;
     qsizetype at = 0;
@@ -215,6 +249,13 @@ Result<Selector> parseSelector(const QString& text, const QString& argument) {
         const Term& term = read.value();
         any = true;
         const QString& key = term.key;
+        if (refers(term))
+            return badTerm(term.text, QStringLiteral("refers to a batch step"), argument,
+                           key.isEmpty()
+                               ? QStringLiteral("Only a step of a batch can do that. Give the id.")
+                               : QStringLiteral("Only a step of a batch can do that. Write %1=%2 "
+                                                "for the one with that name.")
+                                     .arg(key, valueText(term.value)));
         if (term.op.isEmpty()) {
             if (key == u"all")
                 all = true;
@@ -224,8 +265,12 @@ Result<Selector> parseSelector(const QString& text, const QString& argument) {
                 selector.open = true;
             else if (key == u"closed")
                 selector.closed = true;
-            else if (isId(key) && kindOf(key) == IdKind::Object)
-                addOnce(selector.ids, key);
+            else if (isId(key) && kindOf(key) == IdKind::Object) {
+                if (!ids.contains(key)) {
+                    ids.insert(key);
+                    selector.ids.push_back(key);
+                }
+            }
             // Only the key of the id's own kind: layer=s2 would be the layer named
             // s2, which may be an unrelated layer (M1-17).
             else if (isId(key) && kindOf(key) == IdKind::Sheet)
@@ -259,7 +304,7 @@ Result<Selector> parseSelector(const QString& text, const QString& argument) {
             if (term.op != u"=" || found == kKindNames.end())
                 return badTerm(term.text, QStringLiteral("is not a kind"), argument,
                                QStringLiteral("The kinds are path, group, rectangle, ellipse, "
-                                              "circle, polygon, star and text."));
+                                              "circle, polygon, star, text and unknown."));
             addOnce(selector.kinds, found->first);
             continue;
         }
@@ -351,6 +396,13 @@ bool isKind(const Object& object, ObjectKind kind) {
     if (std::holds_alternative<Group>(object.content))
         return kind == ObjectKind::Group;
     const Live& live = std::get<Path>(object.content).live;
+    if (const auto* unknown = std::get_if<UnknownShape>(&live)) {
+        // A known kind with a value of a newer version is still what its name says.
+        const bool known = unknown->kind == u"rectangle" || unknown->kind == u"ellipse" ||
+                           unknown->kind == u"polygon" || unknown->kind == u"star" ||
+                           unknown->kind == u"text";
+        return known ? kindName(kind) == unknown->kind : kind == ObjectKind::Unknown;
+    }
     switch (kind) {
     case ObjectKind::Path:
         return std::holds_alternative<std::monostate>(live);
@@ -369,19 +421,21 @@ bool isKind(const Object& object, ObjectKind kind) {
     case ObjectKind::Star:
         return std::holds_alternative<StarShape>(live);
     case ObjectKind::Text:
+        return std::holds_alternative<TextShape>(live);
+    case ObjectKind::Unknown:
         break;
     }
-    return std::holds_alternative<TextShape>(live);
+    return false;
 }
 
 ObjectKind objectKind(const Object& object) {
     // Circle before ellipse: the first kind that holds is the most specific.
     for (const ObjectKind kind :
          {ObjectKind::Group, ObjectKind::Path, ObjectKind::Rectangle, ObjectKind::Circle,
-          ObjectKind::Ellipse, ObjectKind::Polygon, ObjectKind::Star})
+          ObjectKind::Ellipse, ObjectKind::Polygon, ObjectKind::Star, ObjectKind::Text})
         if (isKind(object, kind))
             return kind;
-    return ObjectKind::Text;
+    return ObjectKind::Unknown;
 }
 
 QString kindName(ObjectKind kind) {
@@ -421,23 +475,27 @@ Result<std::vector<ObjectPlace>> resolve(const Project& project, const Selector&
                      QStringLiteral("Name the objects by id or by filters instead."), argument};
 
     // The starting set, if the selector names objects itself.
-    QSet<Id> wanted;
     const bool named = selector.selected || !selector.ids.empty();
-    const auto want = [&](const Id& id) -> std::optional<Error> {
-        const auto place = findObject(project, id);
-        if (!place)
-            return notFound(QStringLiteral("There is no object %1.").arg(id), argument);
-        if (place->group)
+    QSet<Id> wanted(selector.ids.begin(), selector.ids.end());
+    if (!selector.ids.empty()) {
+        // One walk for all ids, since looking for each on its own takes too long for many.
+        QSet<Id> found;
+        eachTopLevel(project, [&](const ObjectPlace& place) {
+            if (wanted.contains(place.object->id))
+                found.insert(place.object->id);
+        });
+        for (const Id& id : selector.ids) {
+            if (found.contains(id))
+                continue;
+            const auto place = findObject(project, id);
+            if (!place)
+                return notFound(QStringLiteral("There is no object %1.").arg(id), argument);
             return Error{
                 QStringLiteral("not_top_level"),
                 QStringLiteral("The object %1 is inside the group %2.").arg(id, place->group->id),
                 QStringLiteral("Select the group, or ungroup it first."), argument};
-        wanted.insert(id);
-        return std::nullopt;
-    };
-    for (const Id& id : selector.ids)
-        if (const auto refused = want(id))
-            return *refused;
+        }
+    }
     // The selection is a snapshot from before a batch. An earlier step may have
     // deleted or grouped one of its objects, which is not an error in the selector:
     // only top-level objects are visited below, so such ids match nothing.

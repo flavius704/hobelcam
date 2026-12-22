@@ -109,14 +109,9 @@ Registry testCommands() {
     add(declare("test.batch", kModifies,
                 {Field::of(ValueType::Call, "steps", "Commands.").many(1, 1024).require()},
                 [](CommandContext& ctx, const Arguments& a) -> Result<QJsonObject> {
-                    const QJsonArray steps = a.list("steps");
-                    for (qsizetype i = 0; i < steps.size(); ++i) {
-                        const QJsonObject call = steps[i].toObject();
-                        const auto done = ctx.runStep(int(i), call.value(str("name")).toString(),
-                                                      call.value(str("args")).toObject());
-                        if (!done)
-                            return done.error();
-                    }
+                    const auto done = ctx.runSteps(a.list("steps"));
+                    if (!done)
+                        return done.error();
                     return QJsonObject{};
                 }));
     // Would take 100 rounds, and stops as soon as it is told to.
@@ -144,7 +139,8 @@ Registry testCommands() {
                 [](CommandContext& ctx, const Arguments& a) -> Result<QJsonObject> {
                     if (a.boolean("undo_first") && !ctx.undo())
                         return failure("planned");
-                    const auto done = ctx.runStep(0, a.text("step"), {});
+                    const auto done = ctx.runSteps(
+                        {QJsonObject{{str("name"), a.text("step")}, {str("args"), QJsonObject{}}}});
                     if (!done)
                         return done.error();
                     return QJsonObject{};
@@ -273,6 +269,7 @@ private slots:
     void gateRefuses();
     void gateForMoves();
     void longCommandStops();
+    void batchStopsBetweenSteps();
     void randomSequences();
 
 private:
@@ -470,21 +467,53 @@ void TestSession::longCommandStops() {
     QCOMPARE(watch.reports[50].first, 0.5);
     QCOMPARE(watch.reports[50].second, str("Drilling"));
 
-    // Inside a batch its own fractions would mislead.
+    // A batch tells its steps. Inside one its own fractions would mislead.
     watch.reports.clear();
     const auto batch = args({{"steps", QJsonArray{step("test.long"), step("test.long")}}});
     QVERIFY(session.run(str("test.batch"), batch, Author::Cli, 1, &watch));
-    QVERIFY(watch.reports.empty());
+    using Report = std::pair<std::optional<double>, QString>;
+    QCOMPARE(watch.reports, (std::vector<Report>{{0.0, str("Step 1 of 2: test.long")},
+                                                 {0.5, str("Step 2 of 2: test.long")}}));
 
+    watch.reports.clear();
     watch.cancelled = true;
     watch.asked = 0;
     const Project before = session.project();
     QCOMPARE(code(session.run(str("test.long"), {}, Author::Cli, 1, &watch)), str("cancelled"));
     QCOMPARE(code(session.run(str("test.batch"), batch, Author::Cli, 1, &watch)), str("cancelled"));
-    QCOMPARE(watch.reports.size(), std::size_t(1));
+    QCOMPARE(watch.reports.size(), std::size_t(2));
     QCOMPARE(watch.asked, 0);
     QCOMPARE(session.revision(), 2);
     QVERIFY(sameContent(session.project(), before));
+}
+
+// Also when no step ever asks whether to go on.
+void TestSession::batchStopsBetweenSteps() {
+    struct StopsAt final : RunWatch {
+        std::size_t at = 0;
+        std::size_t reports = 0;
+        bool isCancelled() const override { return reports > at; }
+        void progress(std::optional<double>, const QString&) override { ++reports; }
+        std::optional<Error> admit(const Reply&, const Project*) override { return {}; }
+    };
+    const QJsonObject add = step("test.add", args({{"into", str("l1")}}));
+    const auto batch = args({{"steps", QJsonArray{add, add, add}}});
+    for (std::size_t at = 0; at < 4; ++at) {
+        Session session(m_registry, emptyProject());
+        const Project before = session.project();
+        StopsAt watch;
+        watch.at = at;
+        const auto reply = session.run(str("test.batch"), batch, Author::Cli, 1, &watch);
+        QCOMPARE(watch.reports, std::min(at + 1, std::size_t(3)));
+        if (at == 3) {
+            QVERIFY(reply);
+            continue;
+        }
+        QCOMPARE(code(reply), str("cancelled"));
+        QVERIFY(!reply.error().step); // no step was refused
+        QCOMPARE(session.revision(), 0);
+        QVERIFY(sameContent(session.project(), before));
+    }
 }
 
 void TestSession::reads() {

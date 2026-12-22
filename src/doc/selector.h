@@ -10,11 +10,13 @@
 
 #include <QString>
 
+#include <optional>
 #include <vector>
 
 namespace hobel::doc {
 
-enum class ObjectKind { Path, Group, Rectangle, Ellipse, Circle, Polygon, Star, Text };
+// Unknown: a live shape of a kind that a newer version made.
+enum class ObjectKind { Path, Group, Rectangle, Ellipse, Circle, Polygon, Star, Text, Unknown };
 
 // A sheet or layer as a selector names it. A bare well-formed id of the right kind
 // is an id; anything else, quoted ids included, is an exact name. So an id always
@@ -51,6 +53,20 @@ struct Selector {
 // invalid_format, naming the term, if the text does not follow the grammar.
 // `argument` names the selector argument in errors.
 Result<Selector> parseSelector(const QString& text, const QString& argument = {});
+
+// Where a selector refers to a batch step instead of naming an id: as an id term, or as
+// the bare value of sheet= or layer=. Only a batch step may hold one, which is replaced
+// before the selector is parsed.
+struct SelectorReference {
+    qsizetype at = 0; // in the text, with the $
+    qsizetype size = 0;
+    std::optional<IdKind> kind; // of sheet= and layer=; none for an id term
+};
+
+// All of them, in order. invalid_format, as from parseSelector(), if the text cannot be
+// split into terms.
+Result<std::vector<SelectorReference>> selectorReferences(const QString& text,
+                                                          const QString& argument = {});
 
 // Text that parses back to the same selector; "all" for one that filters nothing.
 QString selectorText(const Selector& selector);

@@ -16,17 +16,6 @@
 
 namespace hobel::doc::detail {
 
-// The largest coordinate, and the largest live shape dimension, the .hbl format
-// allows, in mm.
-inline constexpr double kLargestCoordinate = 1e9;
-
-// Limits the .hbl format proposes (docs/hbl-format.md, not yet settled with the
-// owner). A project past them could be saved but not opened again, so commands that
-// add objects stay inside them. A group directly on a layer is at depth 1.
-inline constexpr int kDeepestGroup = 32;
-inline constexpr std::int64_t kMostObjects = 1000000;
-inline constexpr std::int64_t kMostSegments = 4000000;
-
 // The colour of new layers when none is given.
 inline constexpr Colour kDefaultLayerColour{0, 0, 0};
 

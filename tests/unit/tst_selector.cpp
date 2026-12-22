@@ -120,6 +120,8 @@ private slots:
         row("layer=a=b", "layer=a=b");
         row("layer=\"plain\"", "layer=plain");
         row("layer=Größe", "layer=Größe");
+        // Unquoted, a $ at the start makes a reference (docs/protocol.md).
+        row("layer=\"$cheap\" sheet=5$", "sheet=5$ layer=\"$cheap\"");
         // A bare id of the right kind is the id; quoted, or of another kind, a name.
         row("layer=l1", "layer=l1");
         row("layer=\"l1\"", "layer=\"l1\"");
@@ -308,6 +310,35 @@ private slots:
         QCOMPARE(pick("kind=rectangle kind=star"), str("v6 v9"));
         QCOMPARE(pick("kind=polygon"), str("v8"));
         QCOMPARE(pick("kind=text"), str(""));
+    }
+
+    // Kinds of a newer version have one name together. A known kind with a value of a newer
+    // version is still found by its own.
+    void byUnknownKind() {
+        const auto stored = [](const char* kind) {
+            Path path;
+            path.live = UnknownShape{str(kind), {}, false};
+            return Object{str("v1"), std::move(path), {}};
+        };
+        const auto all = {ObjectKind::Path,    ObjectKind::Group,  ObjectKind::Rectangle,
+                          ObjectKind::Ellipse, ObjectKind::Circle, ObjectKind::Polygon,
+                          ObjectKind::Star,    ObjectKind::Text,   ObjectKind::Unknown};
+        for (const auto& [kind, expected] : {std::pair{"spiral", ObjectKind::Unknown},
+                                             {"circle", ObjectKind::Unknown},
+                                             {"path", ObjectKind::Unknown},
+                                             {"unknown", ObjectKind::Unknown},
+                                             {"text", ObjectKind::Text},
+                                             {"rectangle", ObjectKind::Rectangle},
+                                             {"ellipse", ObjectKind::Ellipse},
+                                             {"polygon", ObjectKind::Polygon},
+                                             {"star", ObjectKind::Star}}) {
+            const Object object = stored(kind);
+            QVERIFY2(objectKind(object) == expected, kind);
+            for (const ObjectKind other : all)
+                QVERIFY2(isKind(object, other) == (other == expected), kind);
+        }
+        QCOMPARE(pick("kind=unknown"), str(""));
+        QCOMPARE(selectorText(parseSelector(str("kind=unknown")).value()), str("kind=unknown"));
     }
 
     void byClosure() {
