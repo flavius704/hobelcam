@@ -183,6 +183,34 @@ void childrenPages(const Registry& r) {
           "nested child page");
 }
 
+// The host can close the window and destroy its vector, or attach
+// a window while the command still has no GUI.
+void hostAttachment(const Registry& r, std::function<void()>& notifyHost) {
+    Session s(r, drawing());
+    const QJsonObject selected{{"objects", "selected"}};
+    const QJsonObject find{{"name", "query.find"}, {"args", selected}};
+    const QJsonArray steps{QJsonObject{{"name", "test.progress"}}, find};
+    const auto run = [&] { return s.run("project.batch", {{"steps", steps}}, Author::Mcp); };
+
+    s.setSelection(std::vector<Id>{"v1", "v2"});
+    notifyHost = [&] { s.setSelection(std::nullopt); };
+    const auto first = run();
+    check(first && first.value().value["results"].toArray().at(1).toObject()["ids"].toArray() ==
+                       QJsonArray{"v1", "v2"},
+          "callback detach invalidated a live selection");
+    const auto detached = s.run("query.find", selected, Author::Cli);
+    check(!detached && detached.error().code == "no_gui", "next command missed GUI detach");
+
+    notifyHost = [&] { s.setSelection(std::vector<Id>{}); };
+    const auto second = run();
+    check(!second && second.error().step == 1 && second.error().code == "no_gui",
+          "callback attach changed a headless batch");
+    const auto attached = s.run("query.find", selected, Author::Cli);
+    check(attached && attached.value().value["total"].toInt(-1) == 0 && s.revision() == 0,
+          "next command missed attached empty selection");
+    notifyHost = {};
+}
+
 void hostUpdates(Session& s) {
     s.setSelection(std::vector<Id>{"v1"});
     const QJsonObject selected{{"objects", "selected"}};
@@ -234,6 +262,7 @@ int main() {
     pageBytes(r);
     pages(s);
     hostUpdates(s);
+    hostAttachment(r, notifyHost);
     std::printf("%d failures\n", failures);
     return failures != 0;
 }
