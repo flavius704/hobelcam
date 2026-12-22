@@ -1,0 +1,547 @@
+// SPDX-License-Identifier: EUPL-1.2
+#include "hobel/journal.h"
+
+#include "io/doc_bytes.h"
+#include "io/staged_file.h"
+#include "proto/private_dir.h"
+#include "proto/system_path.h"
+
+#include <QCborMap>
+#include <QCborValue>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QStandardPaths>
+
+#include <algorithm>
+#include <limits>
+#include <utility>
+
+namespace hobel::host {
+namespace {
+
+using doc::Commit;
+using doc::Error;
+using doc::History;
+using doc::Result;
+using io::FileRecord;
+using io::RecordFile;
+using proto::ProjectPath;
+
+// To be raised with every change to the records or to io/doc_bytes.h. Other versions of the
+// program do not read them.
+constexpr qint64 kFormat = 1;
+
+// The records, in this order: Start, Base, Past for each step that can be undone or redone,
+// Ready, and then the others as they happen.
+enum Kind : quint32 {
+    kStart = 1, // kFormat, and the project's file
+    kBase,      // the oldest version that can be reached
+    kPast,      // a step from there on, as a commit
+    kReady,     // where in the history the project is
+    kBegin,     // a command
+    kEnded,     // without a commit
+    kCommit,
+    kSaving, // a file
+    kSaved,
+    kNotSaved
+};
+
+constexpr qint64 kMostWaste = qint64(32) << 20;
+constexpr qsizetype kMostArguments = 64 * 1024; // enough to find a bug with
+
+QString text(const char* ascii) {
+    return QString::fromLatin1(ascii);
+}
+
+Error damaged() {
+    return {text("damaged"), text("The recovery data of this project is damaged."), {}, {}};
+}
+
+Error cannotWrite(const QString& why) {
+    return {text("write_failed"),
+            text("The change cannot be written down for a recovery: %1").arg(why),
+            text("Save the project, and make sure that there is room on the disk."),
+            {}};
+}
+
+// ---- Small records
+
+// A file as the records name it.
+struct Named {
+    QString key;
+    QString file;
+    std::optional<QByteArray> hash;
+    std::optional<std::int64_t> revision;
+};
+
+QByteArray bytesOf(const SavedFile& file) {
+    QCborMap map{{text("format"), kFormat},
+                 {text("key"), file.path.key()},
+                 {text("file"), file.path.toPass()}};
+    if (file.hash)
+        map.insert(text("hash"), *file.hash);
+    if (file.revision)
+        map.insert(text("revision"), qint64(*file.revision));
+    return map.toCborValue().toCbor();
+}
+
+QCborMap mapFrom(const QByteArray& bytes) {
+    return QCborValue::fromCbor(bytes).toMap();
+}
+
+std::optional<std::int64_t> number(const QCborMap& map, const char* name) {
+    const QCborValue value = map.value(text(name));
+    return value.isInteger() && value.toInteger() >= 0 ? std::optional(value.toInteger())
+                                                       : std::nullopt;
+}
+
+std::optional<Named> namedFrom(const QCborMap& map) {
+    Named named{map.value(text("key")).toString(), map.value(text("file")).toString(), std::nullopt,
+                number(map, "revision")};
+    if (const QCborValue hash = map.value(text("hash")); hash.isByteArray())
+        named.hash = hash.toByteArray();
+    if (named.key.isEmpty() || named.file.isEmpty())
+        return std::nullopt;
+    return named;
+}
+
+// ---- The history
+
+// The counters never go back, so all versions may have the latest ones.
+doc::ProjectPtr withNext(doc::Project project, const doc::NextIds& next) {
+    project.next = next;
+    return std::make_shared<const doc::Project>(std::move(project));
+}
+
+// Reads a journal from its start, one record after the other.
+class Reader {
+public:
+    explicit Reader(const doc::Registry& commands) : m_commands(commands) {}
+
+    // Nothing if it fits what came before.
+    std::optional<Error> take(const FileRecord& record);
+    // After the last one.
+    std::optional<Error> finish() const;
+
+    std::unique_ptr<doc::Session> session;
+    Named saved;
+    std::optional<Named> announced;
+    QString interrupted;
+    std::vector<qint64> steps;
+    qint64 waste = 0;
+
+private:
+    bool takeStart(const FileRecord& record);
+    bool takeEvent(const FileRecord& record);
+
+    const doc::Registry& m_commands;
+    History m_history;
+    bool m_hasStarted = false;
+};
+
+std::optional<Error> Reader::take(const FileRecord& record) {
+    if (!m_hasStarted) {
+        const QCborMap map = mapFrom(record.bytes);
+        const auto named = namedFrom(map);
+        if (record.kind != kStart || !named)
+            return damaged();
+        if (number(map, "format") != kFormat)
+            return Error{text("other_version"),
+                         text("Another version of this program has written the recovery data of "
+                              "this project."),
+                         {},
+                         {}};
+        saved = *named;
+        m_hasStarted = true;
+        return std::nullopt;
+    }
+    if (session ? takeEvent(record) : takeStart(record))
+        return std::nullopt;
+    return damaged();
+}
+
+bool Reader::takeStart(const FileRecord& record) {
+    if (record.kind == kBase && m_history.versions.empty()) {
+        auto project = io::projectFrom(record.bytes);
+        if (!project || !doc::problems(*project).isEmpty())
+            return false;
+        m_history.versions.push_back(std::make_shared<const doc::Project>(std::move(*project)));
+        return true;
+    }
+    if (m_history.versions.empty())
+        return false;
+    if (record.kind == kPast) {
+        auto commit = io::commitFrom(record.bytes);
+        if (!commit || commit->kind != Commit::Kind::Step)
+            return false;
+        auto after = doc::apply(*m_history.versions.back(), commit->delta);
+        if (!after)
+            return false;
+        m_history.versions.push_back(std::make_shared<const doc::Project>(std::move(*after)));
+        m_history.steps.push_back(std::move(commit->step));
+        steps.push_back(record.bytes.size());
+        return true;
+    }
+    const QCborMap map = mapFrom(record.bytes);
+    const auto cursor = number(map, "cursor");
+    const auto revision = number(map, "revision");
+    if (record.kind != kReady || !cursor || !revision ||
+        std::size_t(*cursor) >= m_history.versions.size())
+        return false;
+    m_history.cursor = std::size_t(*cursor);
+    m_history.revision = *revision;
+    session = std::make_unique<doc::Session>(m_commands, std::move(m_history));
+    return true;
+}
+
+bool Reader::takeEvent(const FileRecord& record) {
+    switch (record.kind) {
+    case kBegin:
+        interrupted = mapFrom(record.bytes).value(text("command")).toString();
+        waste += record.bytes.size();
+        return true;
+    case kEnded:
+        interrupted.clear();
+        return true;
+    case kCommit: {
+        const auto commit = io::commitFrom(record.bytes);
+        const std::size_t reached = session->history().cursor;
+        if (!commit || !session->replay(*commit))
+            return false;
+        interrupted.clear();
+        if (commit->kind != Commit::Kind::Step) {
+            waste += record.bytes.size();
+            return true;
+        }
+        for (; steps.size() > reached; steps.pop_back())
+            waste += steps.back();
+        steps.push_back(record.bytes.size());
+        return true;
+    }
+    case kSaving:
+        announced = namedFrom(mapFrom(record.bytes));
+        return announced && announced->hash && announced->revision;
+    case kSaved:
+        if (!announced)
+            return false;
+        saved = *std::exchange(announced, std::nullopt);
+        return true;
+    case kNotSaved:
+        announced.reset();
+        return true;
+    default:
+        return false;
+    }
+}
+
+std::optional<Error> Reader::finish() const {
+    // The steps between have been checked by fitting each other.
+    if (!session || !doc::problems(session->project()).isEmpty())
+        return damaged();
+    return std::nullopt;
+}
+
+} // namespace
+
+// ---- JournalFolder
+
+JournalFolder JournalFolder::ofUser() {
+    const QString state = QStandardPaths::writableLocation(QStandardPaths::GenericStateLocation);
+    // Otherwise it would be a folder in the current directory.
+    return JournalFolder(QDir::isAbsolutePath(state) ? state + text("/hobelcam/recovery")
+                                                     : QString());
+}
+
+std::optional<Error> JournalFolder::make() const {
+    if (m_path.isEmpty())
+        return cannotWrite(text("there is no folder for it."));
+    if (!QDir().mkpath(QFileInfo(m_path).path()))
+        return cannotWrite(text("the folder \"%1\" cannot be made.").arg(m_path));
+    const auto opened = proto::PrivateDir::open(proto::systemPath(m_path));
+    if (const auto* error = std::get_if<proto::SystemError>(&opened))
+        return cannotWrite((*error == proto::SystemError::Unsafe
+                                ? text("others can enter the folder \"%1\", or it is a link.")
+                                : text("the folder \"%1\" cannot be used."))
+                               .arg(m_path));
+    return std::nullopt;
+}
+
+QString JournalFolder::file(const QString& key) const {
+    return m_path + u'/' + key + text(".journal");
+}
+
+// ---- What a crash left
+
+Result<std::optional<Journal::Found>>
+Journal::find(const JournalFolder& folder, const ProjectPath& path, const doc::Registry& commands) {
+    const auto cannotRead = [] {
+        return Error{
+            text("cannot_read"), text("The recovery data of this project cannot be read."), {}, {}};
+    };
+    auto opened = RecordFile::open(folder.file(path.key()));
+    if (const auto* problem = std::get_if<RecordFile::Problem>(&opened)) {
+        if (*problem == RecordFile::Problem::Missing)
+            return std::optional<Found>();
+        if (*problem == RecordFile::Problem::Busy)
+            return Error{text("busy"),
+                         text("Another program has this project open."),
+                         text("Close it there first."),
+                         {}};
+        return cannotRead();
+    }
+    std::unique_ptr<RecordFile> file = std::get<0>(std::move(opened));
+
+    Reader reader(commands);
+    FileRecord record;
+    RecordFile::Read read = RecordFile::Read::Record;
+    while ((read = file->read(record)) == RecordFile::Read::Record)
+        if (auto error = reader.take(record)) {
+            if (error->code == u"other_version")
+                error->hint = text("Recover it with that version. To give the changes up, delete "
+                                   "\"%1\".")
+                                  .arg(folder.file(path.key()));
+            return std::move(*error);
+        }
+    if (read == RecordFile::Read::Failed)
+        return cannotRead();
+    if (read == RecordFile::Read::Damaged)
+        return damaged();
+    if (auto error = reader.finish())
+        return std::move(*error);
+
+    // It is given the new name only once the save under that name has taken place.
+    const QString key = path.key();
+    if (reader.saved.key != key && reader.announced && reader.announced->key == key)
+        reader.saved = *std::exchange(reader.announced, std::nullopt);
+    if (reader.saved.key != key)
+        return damaged();
+
+    Found found;
+    found.session = std::move(reader.session);
+    found.interrupted = std::move(reader.interrupted);
+    if (reader.announced)
+        found.unconfirmed = Unconfirmed{reader.announced->key, reader.announced->file,
+                                        *reader.announced->hash, *reader.announced->revision};
+    found.journal = std::make_unique<Journal>(
+        folder, SavedFile{path, reader.saved.hash, reader.saved.revision});
+    Journal& journal = *found.journal;
+    journal.m_file = std::move(file);
+    journal.m_isNameOurs = true;
+    journal.m_steps = std::move(reader.steps);
+    journal.m_waste = reader.waste;
+    // What a crash left of a record must not follow the next one.
+    journal.m_isStale = read == RecordFile::Read::Torn && !journal.m_file->cut();
+    return std::optional(std::move(found));
+}
+
+bool Journal::Unconfirmed::hasTakenPlace() const {
+    return io::fileHash(file) == hash;
+}
+
+bool Journal::Found::hasUnsaved() const {
+    std::optional<std::int64_t> revision = journal->file().revision;
+    if (unconfirmed && unconfirmed->hasTakenPlace()) {
+        if (unconfirmed->key != journal->file().path.key())
+            return true; // it is about another file now
+        revision = unconfirmed->revision;
+    }
+    return session->revision() > revision.value_or(0);
+}
+
+std::optional<Error> Journal::makeWay(const JournalFolder& folder, const ProjectPath& path,
+                                      const doc::Registry& commands) {
+    auto found = find(folder, path, commands);
+    const bool isUnreadable =
+        !found && (found.error().code == u"damaged" || found.error().code == u"other_version");
+    if (!found && !isUnreadable)
+        return found.error();
+    if (found && !found.value())
+        return std::nullopt;
+    if (isUnreadable || found.value()->hasUnsaved())
+        return Error{text("recovery_required"),
+                     text("A crash has left changes to this project that are not in its file."),
+                     text("Recover it with project.recover, then save it, or close it with "
+                          "discard."),
+                     {}};
+    found.value()->journal->remove();
+    return std::nullopt;
+}
+
+std::optional<QString> Journal::setAside(const JournalFolder& folder, const ProjectPath& path) {
+    const QString file = folder.file(path.key());
+    // Nobody keeps that many. It only has to end.
+    for (int i = 1; i < 1000; ++i)
+        if (const QString aside = file + text(".damaged-%1").arg(i); QFile::rename(file, aside))
+            return aside;
+    return std::nullopt;
+}
+
+// ---- Writing
+
+Journal::Journal(JournalFolder folder, SavedFile file)
+    : m_folder(std::move(folder)), m_saved(std::move(file)) {}
+
+void Journal::begin(const QString& command, const QJsonObject& arguments) {
+    const QByteArray json = QJsonDocument(arguments).toJson(QJsonDocument::Compact);
+    m_begin = QCborMap{{text("command"), command}, {text("arguments"), json.left(kMostArguments)}}
+                  .toCborValue()
+                  .toCbor();
+    // Nothing depends on it, and commit() tells if the file takes no more.
+    if (m_file && !m_isStale && !m_file->append(kBegin, m_begin))
+        m_waste += m_begin.size();
+}
+
+void Journal::ended() {
+    if (m_begin.isEmpty())
+        return;
+    m_begin.clear();
+    if (m_file && !m_isStale)
+        static_cast<void>(m_file->append(kEnded, {}));
+}
+
+std::optional<QString> Journal::writeHistory(RecordFile& to, const History& history) {
+    if (auto why = to.append(kStart, bytesOf(m_saved)))
+        return why;
+    const doc::NextIds next = history.versions[history.cursor]->next;
+    if (auto why = to.append(kBase, io::projectBytes(*withNext(*history.versions[0], next))))
+        return why;
+    std::vector<qint64> steps;
+    for (std::size_t i = 0; i < history.steps.size(); ++i) {
+        Commit commit;
+        commit.step = history.steps[i];
+        commit.delta = doc::difference(*history.versions[i], *history.versions[i + 1]);
+        commit.delta.next = next;
+        commit.next = next;
+        const QByteArray bytes = io::commitBytes(commit);
+        if (auto why = to.append(kPast, bytes))
+            return why;
+        steps.push_back(bytes.size());
+    }
+    const QCborMap ready{{text("cursor"), qint64(history.cursor)},
+                         {text("revision"), qint64(history.revision)}};
+    if (auto why = to.append(kReady, ready.toCborValue().toCbor()))
+        return why;
+    if (!m_begin.isEmpty())
+        if (auto why = to.append(kBegin, m_begin))
+            return why;
+    m_steps = std::move(steps);
+    m_waste = 0;
+    return std::nullopt;
+}
+
+// Another file takes the place of the one there, which is whole and on the disk before.
+std::optional<Error> Journal::writeAnew(const History& history) {
+    if (auto error = m_folder.make())
+        return error;
+    const QString isBusy = text("another program has this project open.");
+    const QString fresh = path() + text(".new");
+    auto left = RecordFile::open(fresh); // by a crash
+    if (auto* old = std::get_if<0>(&left))
+        (*old)->remove();
+    else if (std::get<RecordFile::Problem>(left) == RecordFile::Problem::Busy)
+        return cannotWrite(isBusy);
+    auto created = RecordFile::create(fresh);
+    if (const auto* why = std::get_if<QString>(&created))
+        return cannotWrite(*why);
+    std::unique_ptr<RecordFile> file = std::get<0>(std::move(created));
+    if (const auto why = writeHistory(*file, history)) {
+        file->remove();
+        return cannotWrite(*why);
+    }
+    if (m_isNameOurs && !file->sync()) {
+        file->remove();
+        return cannotWrite(text("the disk reported an error."));
+    }
+    // Windows replaces no file that is open.
+    m_file.reset();
+    if (!file->moveTo(path(), m_isNameOurs)) {
+        file->remove();
+        m_isStale = true;
+        return cannotWrite(QFileInfo::exists(path()) && !m_isNameOurs
+                               ? isBusy
+                               : text("its file cannot be replaced."));
+    }
+    m_file = std::move(file);
+    m_isNameOurs = true;
+    m_isStale = false;
+    return std::nullopt;
+}
+
+std::optional<Error> Journal::commit(const Commit& commit, const History& before) {
+    const bool isUsable = m_file && m_file->isSound() && !m_isStale;
+    if (!isUsable || m_waste > std::max(kMostWaste, m_file->size() - m_waste))
+        if (auto error = writeAnew(before); error && !isUsable)
+            return error;
+    if (!m_file)
+        return cannotWrite(text("its file is gone."));
+    const bool isStep = commit.kind == Commit::Kind::Step;
+    if (isStep)
+        m_steps.reserve(before.cursor + 1);
+    const QByteArray bytes = io::commitBytes(commit);
+    if (const auto why = m_file->append(kCommit, bytes))
+        return cannotWrite(*why);
+    m_begin.clear();
+    if (isStep) {
+        for (; m_steps.size() > before.cursor; m_steps.pop_back())
+            m_waste += m_steps.back();
+        m_steps.push_back(bytes.size());
+    } else {
+        m_waste += bytes.size();
+    }
+    return std::nullopt;
+}
+
+void Journal::saving(SavedFile next) {
+    m_next = std::move(next);
+    // It has to be on the disk before the file is, and with it all that it is about.
+    m_isAnnounced =
+        m_file && !m_isStale && !m_file->append(kSaving, bytesOf(*m_next)) && m_file->sync();
+}
+
+void Journal::saved() {
+    if (!m_next)
+        return;
+    const SavedFile next = *std::exchange(m_next, std::nullopt);
+    if (m_isAnnounced && moveTo(next))
+        return;
+    remove();
+    m_isNameOurs = m_isNameOurs && next.path == m_saved.path;
+    m_saved = next;
+}
+
+void Journal::notSaved() {
+    if (!m_next)
+        return;
+    m_next.reset();
+    withdraw();
+}
+
+bool Journal::confirm(const ProjectPath& path, const Unconfirmed& save) {
+    return moveTo({path, save.hash, save.revision});
+}
+
+void Journal::withdraw() {
+    if (m_file && m_file->append(kNotSaved, {}))
+        m_isStale = true;
+}
+
+bool Journal::moveTo(const SavedFile& next) {
+    if (!(next.path == m_saved.path) && !m_file->moveTo(m_folder.file(next.path.key()), false))
+        return false;
+    m_saved = next;
+    if (m_file->append(kSaved, {}))
+        m_isStale = true;
+    return true;
+}
+
+void Journal::remove() {
+    if (m_file)
+        m_isNameOurs = !m_file->remove();
+    else if (m_isNameOurs)
+        m_isNameOurs = !QFile::remove(path());
+    m_file.reset();
+}
+
+} // namespace hobel::host

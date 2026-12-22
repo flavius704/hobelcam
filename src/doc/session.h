@@ -69,6 +69,12 @@ public:
     // cancelled. `reply` is what run() will return. `after` is the project it leads to, also
     // for a dry run, or null if it changes nothing.
     virtual std::optional<Error> admit(const Reply& reply, const Project* after) = 0;
+    // Asked after admit() if there is something to commit. The commit follows unless this
+    // gives an error, so here is the place to write it down for a recovery.
+    virtual std::optional<Error> record(const Commit& commit) {
+        static_cast<void>(commit);
+        return std::nullopt;
+    }
 };
 
 // Given to a command handler. The handler reads and changes project(); the session
@@ -210,8 +216,10 @@ private:
     std::optional<Error> checkUnchanged(const Arguments& arguments, ClientId client) const;
     void dropVanished(const Delta& delta);
     Result<bool> replayOne(const Commit& commit);
+    // Both cannot fail once there is room for a step.
+    void makeRoom();
     void commitStep(ProjectPtr project, const StepInfo& step);
-    void moveTo(std::size_t cursor, const NextIds& next);
+    void moveTo(std::size_t cursor, ProjectPtr project);
 
     const Registry& m_registry;
     History m_history;
