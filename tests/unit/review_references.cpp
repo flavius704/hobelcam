@@ -6,11 +6,13 @@
 #include "doc_samples.h"
 #include "support/test_main.h"
 
+#include <QHash>
 #include <QJsonArray>
 #include <QTest>
 
 #include <algorithm>
 #include <ctime>
+#include <random>
 
 using namespace hobel;
 using namespace hobel::doc;
@@ -270,6 +272,170 @@ private slots:
             return;
         const qsizetype length = replaced.value().value(u"objects"_s).toString().size();
         QVERIFY2(length < 10'000, qPrintable(u"%1 characters"_s.arg(length)));
+    }
+
+    // Leaving out repeated ids and finding all ids in one pass must not show: the same
+    // objects in the same order, or the same refusal that names the first bad id, as when
+    // every reference is written out in full. What to expect is worked out here by itself.
+    void repeatsChangeNothing() {
+        // Ids that do not follow the document order, and groups in groups.
+        Project p;
+        p.name = u"Sample"_s;
+        p.defaultSize = {300.0, 200.0};
+        p.next = {3, 4, 14};
+        p.sheets.push_back(sheet(u"s1"_s, u"Front"_s,
+                                 {layer(u"l1"_s, u"Cut"_s,
+                                        {square(u"v8"_s, 0, 0),
+                                         group(u"v2"_s, {square(u"v3"_s, 5, 0),
+                                                         group(u"v4"_s, {square(u"v5"_s, 9, 0)})}),
+                                         square(u"v6"_s, 20, 0)}),
+                                  layer(u"l2"_s, u"Marks"_s, {square(u"v1"_s, 0, 0)})}));
+        p.sheets.push_back(
+            sheet(u"s2"_s, u"Back"_s,
+                  {layer(u"l3"_s, u"Cut"_s,
+                         {square(u"v7"_s, 0, 0), group(u"v9"_s, {square(u"v10"_s, 3, 0)})})}));
+        Session session(registry(), p);
+        const QStringList top{u"v8"_s, u"v2"_s, u"v6"_s, u"v1"_s, u"v7"_s, u"v9"_s};
+        const QHash<QString, QString> parent{
+            {u"v3"_s, u"v2"_s}, {u"v4"_s, u"v2"_s}, {u"v5"_s, u"v4"_s}, {u"v10"_s, u"v9"_s}};
+        const QStringList bad{u"v3"_s, u"v4"_s, u"v5"_s, u"v10"_s, u"v11"_s, u"v12"_s, u"v99"_s};
+        const Command& find = *registry().find(u"query.find"_s);
+
+        std::mt19937 random(24);
+        const auto below = [&](qsizetype n) { return qsizetype(random() % quint32(n)); };
+        int accepted = 0;
+        int inside = 0;
+        int missing = 0;
+        for (int round = 0; round < 3000; ++round) {
+            const bool sound = below(2) == 0;
+            const auto anyId = [&] {
+                return sound || below(6) ? top[below(top.size())] : bad[below(bad.size())];
+            };
+            std::vector<QJsonObject> results;
+            for (int i = 0; i < 3; ++i) {
+                QJsonArray ids;
+                for (qsizetype n = 1 + below(5); n > 0; --n)
+                    ids.append(anyId());
+                results.push_back({{u"ids"_s, ids}});
+            }
+            QString text;
+            QStringList given;
+            for (qsizetype n = 1 + below(8); n > 0; --n) {
+                const qsizetype at = below(3);
+                const QJsonArray ids = results[std::size_t(at)].value(u"ids"_s).toArray();
+                text += below(4) ? u" "_s : u" \t "_s;
+                switch (below(3)) {
+                case 0: {
+                    given << anyId();
+                    text += given.last();
+                    break;
+                }
+                case 1: {
+                    const qsizetype index = below(ids.size());
+                    given << ids[index].toString();
+                    text += u"$%1.ids.%2"_s.arg(at).arg(index);
+                    break;
+                }
+                default:
+                    for (const QJsonValue& id : ids)
+                        given << id.toString();
+                    text += u"$%1.ids"_s.arg(at);
+                }
+            }
+            const auto replaced = replaceReferences(find, {{u"objects"_s, text}}, results);
+            QVERIFY(replaced);
+            const auto reply = session.run(u"query.find"_s, replaced.value(), Author::Mcp);
+            const auto full =
+                session.run(u"query.find"_s, {{u"objects"_s, given.join(u' ')}}, Author::Mcp);
+            const auto wrong = std::find_if(given.begin(), given.end(),
+                                            [&](const QString& id) { return !top.contains(id); });
+            const QByteArray shown = (text + u" -> " + given.join(u' ')).toUtf8();
+            QCOMPARE(bool(reply), bool(full));
+            if (wrong == given.end()) {
+                QJsonArray expected;
+                for (const QString& id : top)
+                    if (given.contains(id))
+                        expected.append(id);
+                QVERIFY2(reply, shown.constData());
+                QVERIFY2(reply.value().value.value(u"ids"_s).toArray() == expected,
+                         shown.constData());
+                QCOMPARE(reply.value().value, full.value().value);
+                ++accepted;
+                continue;
+            }
+            QVERIFY2(!reply, shown.constData());
+            QCOMPARE(reply.error(), full.error());
+            if (parent.contains(*wrong)) {
+                QCOMPARE(reply.error().code, u"not_top_level"_s);
+                QCOMPARE(reply.error().message, u"The object %1 is inside the group %2."_s.arg(
+                                                    *wrong, parent.value(*wrong)));
+                ++inside;
+            } else {
+                QCOMPARE(reply.error().code, u"not_found"_s);
+                QCOMPARE(reply.error().message, u"There is no object %1."_s.arg(*wrong));
+                ++missing;
+            }
+            QCOMPARE(reply.error().argument, u"objects"_s);
+        }
+        QVERIFY(accepted > 300 && inside > 100 && missing > 100);
+    }
+
+    // What stands beside repeated references: empty lists stay a refusal wherever they are,
+    // and an id left out as an object is not left out behind sheet= and layer=.
+    void besideRepeats_data() {
+        QTest::addColumn<QString>("selector");
+        QTest::addColumn<QString>("expected"); // the text, or the code of the refusal
+        const auto row = [](const char* selector, const char* expected) {
+            QTest::newRow(selector)
+                << QString::fromLatin1(selector) << QString::fromLatin1(expected);
+        };
+        // $0.ids: v1 v2, $1.ids: none, $2.id: l3, $3.id: s2, $4 without id
+        row("$0.ids $0.ids $1.ids", "empty_reference");
+        row("$1.ids $0.ids", "empty_reference");
+        row("$0.ids $1.ids.0 $0.ids", "empty_reference");
+        row("$0.ids $0.ids.2", "empty_reference");
+        row("$0.ids.0 $0.ids.0 $4.id", "empty_reference");
+        row("layer=$2.id $0.ids layer=$2.id", "layer=l3 v1 v2 layer=l3");
+        row("$2.id layer=$2.id", "l3 layer=l3"); // the term l3 is refused when it is read
+        row("sheet=$3.id sheet=$3.id $0.ids.1 $0.ids", "sheet=s2 sheet=s2 v2 v1");
+        row("$0.ids layer=\"$0.ids\" $0.ids", "v1 v2 layer=\"$0.ids\"");
+        row("$0.ids sheet=$2.id", "not_found");
+    }
+    void besideRepeats() {
+        QFETCH(QString, selector);
+        QFETCH(QString, expected);
+        const std::vector<QJsonObject> results{{{u"ids"_s, QJsonArray{u"v1"_s, u"v2"_s}}},
+                                               {{u"ids"_s, QJsonArray{}}},
+                                               {{u"id"_s, u"l3"_s}},
+                                               {{u"id"_s, u"s2"_s}},
+                                               {}};
+        const auto replaced = replaceReferences(*registry().find(u"query.find"_s),
+                                                {{u"objects"_s, selector}}, results);
+        QCOMPARE(replaced ? replaced.value().value(u"objects"_s).toString().simplified()
+                          : replaced.error().code,
+                 expected);
+    }
+
+    // Every place in a very long text costs little, also with ids that lists share.
+    void manyRepeats() {
+        const Command& find = *registry().find(u"query.find"_s);
+        QJsonArray ids;
+        for (int i = 1; i <= 1000; ++i)
+            ids.append(u'v' + QString::number(i));
+        const std::vector<QJsonObject> results(50, QJsonObject{{u"ids"_s, ids}});
+        QString text;
+        for (std::size_t i = 0; i < results.size(); ++i)
+            text += u"$%1.ids "_s.arg(i);
+        for (int i = 0; i < 1000; ++i)
+            text += u"$7.ids.%1 "_s.arg(i);
+        text += u"$0.ids "_s.repeated(100'000);
+        const std::clock_t start = std::clock();
+        const auto replaced = replaceReferences(find, {{u"objects"_s, text}}, results);
+        const double seconds = double(std::clock() - start) / CLOCKS_PER_SEC;
+        QVERIFY(replaced);
+        qInfo("%.3f s", seconds);
+        QCOMPARE(replaced.value().value(u"objects"_s).toString().simplified().count(u' '), 999);
+        QVERIFY2(seconds < 20.0, "each repeat looks at the whole list again");
     }
 };
 
