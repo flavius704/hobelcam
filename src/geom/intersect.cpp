@@ -451,19 +451,24 @@ private:
         for (const bool first : {true, false}) {
             const Segment& s = first ? m_a : m_b;
             const Segment& other = first ? m_b : m_a;
-            const auto along = straightDirection(other);
-            if (s.kind() != Segment::Kind::Cubic || !along)
-                continue;
-            const std::array<Vec2, 4> c{s.start(), s.control1(), s.control2(), s.end()};
-            const std::array<double, 3> speed{dot(c[1] - c[0], *along), dot(c[2] - c[1], *along),
-                                              dot(c[3] - c[2], *along)};
-            for (double t : bernsteinSignChanges(speed)) {
+            for (double t : turnsAlong(s, other)) {
                 const Vec2 p = s.pointAt(t);
                 for (double u : passesNear(other, p))
                     found.push_back(first ? Meeting{t, u, p} : Meeting{u, t, p});
             }
         }
         return found;
+    }
+
+    // Where a cubic turns back along a straight other segment, near it or not.
+    static std::vector<double> turnsAlong(const Segment& s, const Segment& other) {
+        const auto along = straightDirection(other);
+        if (s.kind() != Segment::Kind::Cubic || !along)
+            return {};
+        const std::array<Vec2, 4> c{s.start(), s.control1(), s.control2(), s.end()};
+        const std::array<double, 3> speed{dot(c[1] - c[0], *along), dot(c[2] - c[1], *along),
+                                          dot(c[3] - c[2], *along)};
+        return bernsteinSignChanges(speed);
     }
 
     // The direction of a line, or of a cubic whose control points lie on one line.
@@ -552,6 +557,18 @@ private:
             std::size_t from, to; // in rising order on the first segment
             bool backwards;       // on the second
         };
+        // No stretch has a turn inside it. One near the other segment ends it, and
+        // one away from it leaves. A turn away from the other is not among the ends,
+        // so it must be checked here, or a stretch from one pass to the next of a
+        // cubic that goes on past the other can be taken for shared.
+        const std::vector<double> turnsA = turnsAlong(m_a, m_b);
+        const std::vector<double> turnsB = turnsAlong(m_b, m_a);
+        const auto turnsInside = [&inside](const Segment& s, const std::vector<double>& turns,
+                                           double one, double other) {
+            return std::any_of(turns.begin(), turns.end(), [&](double t) {
+                return inside(t, one, other) && !samePlace(s, t, one) && !samePlace(s, t, other);
+            });
+        };
         std::vector<Stretch> stretches;
         for (std::size_t i = 0; i < ends.size(); ++i) {
             for (std::size_t j = i + 1; j < ends.size(); ++j) {
@@ -564,6 +581,8 @@ private:
                 if (std::any_of(ends.begin(), ends.end(), [&](const Meeting& m) {
                         return inside(m.ta, x.ta, y.ta) && inside(m.tb, x.tb, y.tb);
                     }))
+                    continue;
+                if (turnsInside(m_a, turnsA, x.ta, y.ta) || turnsInside(m_b, turnsB, x.tb, y.tb))
                     continue;
                 if (togetherBetween(x, y))
                     stretches.push_back({from, to, y.tb < x.tb});
