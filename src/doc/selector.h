@@ -14,7 +14,8 @@
 
 namespace hobel::doc {
 
-enum class ObjectKind { Path, Group, Rectangle, Ellipse, Circle, Polygon, Star, Text };
+// Unknown: a live shape of a kind that a newer version made.
+enum class ObjectKind { Path, Group, Rectangle, Ellipse, Circle, Polygon, Star, Text, Unknown };
 
 // A sheet or layer as a selector names it. A bare well-formed id of the right kind
 // is an id; anything else, quoted ids included, is an exact name. So an id always

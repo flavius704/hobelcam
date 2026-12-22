@@ -236,6 +236,49 @@ private slots:
         QCOMPARE(rest.value()[str("ids")].toArray().size(), 476);
     }
 
+    // The parameters of a newer version are shown as they are, but for the matrix, which
+    // follows the object.
+    void unknownKind() {
+        Project p = sample();
+        Path path;
+        path.contours.push_back(*geom::rectangleOutline({0, 0}, 4, 2, 0));
+        path.live = UnknownShape{str("spiral"),
+                                 {{str("turns"), "3.0"},
+                                  {str("matrix"), "[1,0,0,1,0,0]"},
+                                  {str("ends"), "[\"a\",null]"}},
+                                 true};
+        path.matrix = {1, 0, 0, 1, 5, 6};
+        Path without = path;
+        without.live = UnknownShape{str("text"), {{str("matrix"), "7"}}, false};
+        auto l = std::make_shared<Layer>(*p.sheets[1]->layers[1]);
+        l->objects.push_back(std::make_shared<const Object>(Object{str("v10"), path, {}}));
+        l->objects.push_back(std::make_shared<const Object>(Object{str("v11"), without, {}}));
+        auto s = std::make_shared<Sheet>(*p.sheets[1]);
+        s->layers[1] = l;
+        p.sheets[1] = s;
+        p.next.object = 12;
+        Session session(registry(), p);
+        const Run run{session};
+        const auto get = [&](const char* id) {
+            return run("query.get", {{str("object"), str(id)}}).value()[str("object")].toObject();
+        };
+        const QJsonObject spiral = get("v10");
+        QCOMPARE(spiral[str("kind")].toString(), str("unknown"));
+        QCOMPARE(spiral[str("stored_kind")].toString(), str("spiral"));
+        QCOMPARE(spiral[str("segments")].toInt(), 4);
+        QCOMPARE(spiral[str("shape")].toObject(),
+                 (QJsonObject{{str("turns"), 3},
+                              {str("matrix"), QJsonArray{1, 0, 0, 1, 5, 6}},
+                              {str("ends"), QJsonArray{str("a"), QJsonValue::Null}}}));
+        const QJsonObject text = get("v11");
+        QCOMPARE(text[str("kind")].toString(), str("text"));
+        QCOMPARE(text[str("stored_kind")].toString(), str("text"));
+        QCOMPARE(text[str("shape")].toObject(), (QJsonObject{{str("matrix"), 7}}));
+        QVERIFY(!get("v6").contains(str("stored_kind")));
+        QCOMPARE(run("query.find", objects("kind=unknown")).value()[str("ids")].toArray(),
+                 QJsonArray{str("v10")});
+    }
+
     // The matrix is reported as [a,b,c,d,e,f]. A query does not check that the
     // contours agree with the parameters, so the outline here stays unturned.
     void matrix() {

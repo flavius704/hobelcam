@@ -45,6 +45,10 @@ hobel_test(tst_json SOURCES unit/tst_json.cpp DEPENDS hobel_io)
 hobel_test(tst_zip SOURCES unit/tst_zip.cpp DEPENDS hobel_io)
 target_compile_definitions(tst_zip PRIVATE
   HOBEL_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data")
+hobel_test(tst_xml SOURCES unit/tst_xml.cpp DEPENDS hobel_io)
+hobel_test(tst_hbl_read SOURCES unit/tst_hbl_read.cpp unit/doc_samples.h DEPENDS hobel_io)
+target_compile_definitions(tst_hbl_read PRIVATE
+  HOBEL_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data")
 hobel_test(tst_hbl_write SOURCES unit/tst_hbl_write.cpp DEPENDS hobel_io)
 target_compile_definitions(tst_hbl_write PRIVATE
   HOBEL_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data")

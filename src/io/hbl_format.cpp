@@ -67,6 +67,16 @@ std::optional<QString> problemOf(const doc::StarShape& shape) {
     return std::nullopt;
 }
 
+std::optional<QString> problemOf(const doc::UnknownShape& shape) {
+    if (shape.kind.isEmpty() || !isXmlText(shape.kind))
+        return QStringLiteral("XML cannot hold the kind of the object.");
+    const bool matrix = std::ranges::any_of(
+        shape.params, [](const doc::Member& member) { return member.name == u"matrix"; });
+    if (shape.hasMatrix && !matrix)
+        return QStringLiteral("The parameters have no place for the matrix.");
+    return std::nullopt;
+}
+
 std::optional<QString> problemOf(const doc::TextShape& shape) {
     if (!shape.text.isValidUtf16() || !shape.family.isValidUtf16() || !shape.style.isValidUtf16())
         return QStringLiteral("The text, family or style is not valid Unicode.");
@@ -111,6 +121,37 @@ template <std::size_t N> bool isIn(const std::array<Range, N>& ranges, char32_t 
 }
 
 } // namespace
+
+FileError invalidProject(QString message, QString entry, QString object) {
+    FileError error{QStringLiteral("invalid_project"), std::move(message), std::move(entry)};
+    error.object = std::move(object);
+    return error;
+}
+
+FileError overLimit(const char* what, qint64 measured, qint64 allowed, QString entry,
+                    QString object) {
+    FileError error{
+        QStringLiteral("limit"),
+        QStringLiteral("%1: %2, and at most %3 is allowed.")
+            .arg(QLatin1String(what), QString::number(measured), QString::number(allowed)),
+        std::move(entry), measured, allowed};
+    error.object = std::move(object);
+    return error;
+}
+
+QString colourText(const doc::Colour& colour) {
+    const uint rgb = uint(colour.red) << 16 | uint(colour.green) << 8 | uint(colour.blue);
+    return u'#' + QString::number(rgb, 16).rightJustified(6, u'0').toUpper();
+}
+
+StoredArc storedArc(geom::Vec2 start, geom::Vec2 end, double bulge) {
+    // In the order the format gives.
+    const double dx = end.x - start.x;
+    const double dy = end.y - start.y;
+    const double c = std::sqrt(dx * dx + dy * dy);
+    const double r = (c * (1.0 + bulge * bulge)) / (4.0 * std::abs(bulge));
+    return {c, 0.5 * c * std::abs(bulge), r};
+}
 
 QString sheetEntry(const doc::Id& sheet) {
     return QStringLiteral("sheets/%1/sheet.json").arg(sheet);
@@ -174,6 +215,8 @@ QString kindName(const doc::Live& live) {
                 return QStringLiteral("star");
             else if constexpr (std::is_same_v<Shape, doc::TextShape>)
                 return QStringLiteral("text");
+            else if constexpr (std::is_same_v<Shape, doc::UnknownShape>)
+                return shape.kind;
             else
                 return QString();
         },
@@ -183,12 +226,15 @@ QString kindName(const doc::Live& live) {
 std::optional<QString> parameterProblem(const doc::Path& path) {
     if (std::holds_alternative<std::monostate>(path.live))
         return std::nullopt;
-    const geom::Transform& m = path.matrix;
-    for (const double value : {m.a, m.b, m.c, m.d, m.e, m.f})
-        if (!std::isfinite(value))
-            return QStringLiteral("The matrix is not made of numbers.");
-    if (!m.inverse())
-        return QStringLiteral("The matrix has no inverse.");
+    const auto* unknown = std::get_if<doc::UnknownShape>(&path.live);
+    if (!unknown || unknown->hasMatrix) {
+        const geom::Transform& m = path.matrix;
+        for (const double value : {m.a, m.b, m.c, m.d, m.e, m.f})
+            if (!std::isfinite(value))
+                return QStringLiteral("The matrix is not made of numbers.");
+        if (!m.inverse())
+            return QStringLiteral("The matrix has no inverse.");
+    }
     return std::visit(
         [](const auto& shape) -> std::optional<QString> {
             if constexpr (std::is_same_v<std::decay_t<decltype(shape)>, std::monostate>)

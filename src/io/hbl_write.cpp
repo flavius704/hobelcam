@@ -7,6 +7,7 @@
 #include "io/json.h"
 
 #include <QHash>
+#include <QSet>
 #include <QStringList>
 
 #include <algorithm>
@@ -20,28 +21,22 @@ namespace hobel::io {
 
 namespace {
 
-FileError invalid(QString message, QString entry = {}, QString object = {}) {
-    FileError error{QStringLiteral("invalid_project"), std::move(message), std::move(entry)};
-    error.object = std::move(object);
-    return error;
-}
-
-FileError overLimit(const char* what, qint64 measured, qint64 allowed, QString entry = {},
-                    QString object = {}) {
-    FileError error{
-        QStringLiteral("limit"),
-        QStringLiteral("%1: %2, and at most %3 is allowed.")
-            .arg(QLatin1String(what), QString::number(measured), QString::number(allowed)),
-        std::move(entry), measured, allowed};
-    error.object = std::move(object);
-    return error;
-}
-
 struct Utf8Order {
     bool operator()(QStringView a, QStringView b) const { return utf8Less(a, b); }
 };
 
 // ---- JSON
+
+// What is wrong with a member kept from a file, whose object is `depth` objects and arrays
+// deep.
+std::optional<QString> problemOf(const doc::Member& member, int depth) {
+    const ParsedJson alone = parseJson(member.json);
+    if (alone.error || alone.root.text() != member.json)
+        return QStringLiteral("The value of the member \"%1\" is not JSON.").arg(member.name);
+    if (parseJson(QByteArray(depth, '[') + member.json + QByteArray(depth, ']')).error)
+        return QStringLiteral("The member \"%1\" is nested too deeply.").arg(member.name);
+    return std::nullopt;
+}
 
 // Adds members this version does not know after the known ones, which `known` lists. The
 // object they belong to is `depth` objects and arrays deep. Gives what is wrong with them.
@@ -55,11 +50,8 @@ std::optional<QString> addUnknown(JsonWriter& json, const doc::Members& unknown,
             known, [&](const char* name) { return member.name == QLatin1String(name); });
         if (clash || !sorted.emplace(member.name, &member.json).second)
             return QStringLiteral("The member \"%1\" is there twice.").arg(member.name);
-        const ParsedJson alone = parseJson(member.json);
-        if (alone.error || alone.root.text() != member.json)
-            return QStringLiteral("The value of the member \"%1\" is not JSON.").arg(member.name);
-        if (parseJson(QByteArray(depth, '[') + member.json + QByteArray(depth, ']')).error)
-            return QStringLiteral("The member \"%1\" is nested too deeply.").arg(member.name);
+        if (auto problem = problemOf(member, depth))
+            return problem;
     }
     for (const auto& [name, value] : sorted)
         json.name(name).kept(*value);
@@ -73,10 +65,10 @@ struct JsonText {
 
 JsonText finished(JsonWriter& json, const std::optional<QString>& problem, const QString& entry) {
     if (problem)
-        return {invalid(*problem, entry), {}};
+        return {invalidProject(*problem, entry), {}};
     std::optional<QByteArray> text = json.take();
     if (!text)
-        return {invalid(QStringLiteral("A name is not valid Unicode."), entry), {}};
+        return {invalidProject(QStringLiteral("A name is not valid Unicode."), entry), {}};
     *text += '\n';
     return {std::nullopt, *std::move(text)};
 }
@@ -88,9 +80,11 @@ JsonWriter& addSize(JsonWriter& json, const doc::Size& size) {
 JsonText manifestText(const doc::Project& project, const WriterInfo& writer) {
     const QString entry = QLatin1String(kManifestEntry);
     if (writer.name.isEmpty() || writer.version.isEmpty())
-        return {invalid(QStringLiteral("The writing program has no name or version."), entry), {}};
+        return {
+            invalidProject(QStringLiteral("The writing program has no name or version."), entry),
+            {}};
     if (project.minorVersion < 0 || project.minorVersion > doc::kLastIdNumber)
-        return {invalid(QStringLiteral("The minor version is out of range."), entry), {}};
+        return {invalidProject(QStringLiteral("The minor version is out of range."), entry), {}};
     JsonWriter json;
     json.beginObject();
     json.name(u"major").integer(kMajorVersion);
@@ -106,7 +100,9 @@ JsonText manifestText(const doc::Project& project, const WriterInfo& writer) {
 JsonText projectText(const doc::Project& project) {
     const QString entry = QLatin1String(kProjectEntry);
     if (project.name.contains(QChar(u'\0')))
-        return {invalid(QStringLiteral("The name of the project has a NUL character."), entry), {}};
+        return {
+            invalidProject(QStringLiteral("The name of the project has a NUL character."), entry),
+            {}};
     JsonWriter json;
     json.beginObject();
     json.name(u"name").string(project.name);
@@ -128,15 +124,10 @@ JsonText projectText(const doc::Project& project) {
     return finished(json, problem, entry);
 }
 
-QString colourText(const doc::Colour& colour) {
-    const uint rgb = uint(colour.red) << 16 | uint(colour.green) << 8 | uint(colour.blue);
-    return u'#' + QString::number(rgb, 16).rightJustified(6, u'0').toUpper();
-}
-
 JsonText sheetText(const doc::Sheet& sheet) {
     const QString entry = sheetEntry(sheet.id);
     const auto refusal = [&entry](const QString& problem, const doc::Id& id) {
-        return JsonText{invalid(problem, entry, id), {}};
+        return JsonText{invalidProject(problem, entry, id), {}};
     };
     const QString nul = QStringLiteral("The name of %1 has a NUL character.");
     if (sheet.name.contains(QChar(u'\0')))
@@ -177,19 +168,24 @@ public:
 
     // Not for an ordinary path.
     std::optional<QString> finish(const doc::Path& path, QByteArray& text) {
-        const geom::Transform& m = path.matrix;
-        m_json.name(u"matrix").beginArray();
-        for (const double value : {m.a, m.b, m.c, m.d, m.e, m.f})
-            m_json.number(value);
-        m_json.endArray();
-        for (const doc::Member& member : path.unknownParams) {
-            if (m_names.contains(member.name) || member.name == QLatin1String("matrix"))
-                return QStringLiteral("The member \"%1\" is there twice.").arg(member.name);
-            // The other members have escapes for what XML cannot hold.
-            if (!isXmlText(QString::fromUtf8(member.json)))
-                return QStringLiteral("XML cannot hold the value of the member \"%1\".")
-                    .arg(member.name);
+        if (const auto* unknown = std::get_if<doc::UnknownShape>(&path.live)) {
+            for (const doc::Member& member : unknown->params) {
+                if (auto problem = checkKept(member))
+                    return problem;
+                m_names.insert(member.name);
+                if (unknown->hasMatrix && member.name == u"matrix")
+                    matrix(path.matrix);
+                else if (auto problem = problemOf(member, 1))
+                    return problem;
+                else
+                    m_json.name(member.name).kept(member.json);
+            }
+        } else {
+            matrix(path.matrix);
         }
+        for (const doc::Member& member : path.unknownParams)
+            if (auto problem = checkKept(member))
+                return problem;
         if (auto problem = addUnknown(m_json, path.unknownParams, {}, 1))
             return problem;
         m_json.endObject();
@@ -201,6 +197,7 @@ public:
     }
 
     void operator()(std::monostate) { m_json.beginObject(); }
+    void operator()(const doc::UnknownShape&) { m_json.beginObject(); }
     void operator()(const doc::RectangleShape& shape) {
         m_json.beginObject();
         number(u"x", shape.x).number(u"y", shape.y);
@@ -240,8 +237,23 @@ public:
     }
 
 private:
+    void matrix(const geom::Transform& m) {
+        name(u"matrix").beginArray();
+        for (const double value : {m.a, m.b, m.c, m.d, m.e, m.f})
+            m_json.number(value);
+        m_json.endArray();
+    }
+    std::optional<QString> checkKept(const doc::Member& member) const {
+        if (m_names.contains(member.name))
+            return QStringLiteral("The member \"%1\" is there twice.").arg(member.name);
+        // Strings of our own have escapes for what XML cannot hold.
+        if (!isXmlText(QString::fromUtf8(member.json)))
+            return QStringLiteral("XML cannot hold the value of the member \"%1\".")
+                .arg(member.name);
+        return std::nullopt;
+    }
     JsonWriter& name(QStringView name) {
-        m_names << name.toString();
+        m_names.insert(name.toString());
         return m_json.name(name);
     }
     Parameters& number(QStringView member, double value) {
@@ -250,7 +262,7 @@ private:
     }
 
     JsonWriter m_json;
-    QStringList m_names;
+    QSet<QString> m_names;
 };
 
 // ---- SVG
@@ -393,7 +405,7 @@ private:
     // The first problem counts.
     void refuse(const QString& problem) {
         if (!m_error)
-            m_error = invalid(problem, {}, m_id);
+            m_error = invalidProject(problem, {}, m_id);
     }
 
     void indent() { m_out += QByteArray(qsizetype(kIndentation) * m_depth, ' '); }
@@ -544,14 +556,10 @@ private:
                 add(after);
                 return;
             }
-            // In the order the format gives, so that a reader gets the same radius.
-            const double dx = end.x - segment.start().x;
-            const double dy = end.y - segment.start().y;
-            const double c = std::sqrt(dx * dx + dy * dy);
-            const double r = (c * (1.0 + bulge * bulge)) / (4.0 * std::abs(bulge));
-            if (0.5 * c * std::abs(bulge) >= geom::tol::kFlatArc && std::isfinite(r)) {
+            const StoredArc arc = storedArc(segment.start(), end, bulge);
+            if (arc.rise >= geom::tol::kFlatArc && std::isfinite(arc.radius)) {
                 ++m_segments;
-                const std::string radius = geom::formatNumber(r);
+                const std::string radius = geom::formatNumber(arc.radius);
                 m_out += " A ";
                 m_out += radius;
                 m_out += ' ';
@@ -784,11 +792,103 @@ std::vector<QString> extensionNames(const doc::Project& project) {
     return names;
 }
 
+// ---- Kept bytes
+
+// Equal, but without comparing hundreds of megabytes that are the same memory.
+bool sameBytes(const QByteArray& a, const QByteArray& b) {
+    return a.size() == b.size() && (a.constData() == b.constData() || a == b);
+}
+
+bool sameExtensions(const doc::Project& a, const doc::Project& b) {
+    return std::ranges::equal(a.extensions, b.extensions, [](const auto& x, const auto& y) {
+        return x.first == y.first && sameBytes(x.second, y.second);
+    });
+}
+
+bool sameProjectEntry(const doc::Project& a, const doc::Project& b) {
+    return a.name == b.name && a.units == b.units && a.defaultSize == b.defaultSize &&
+           a.next == b.next && a.unknown == b.unknown && a.unknownNext == b.unknownNext &&
+           std::ranges::equal(
+               a.sheets, b.sheets, {}, [](const auto& sheet) { return sheet->id; },
+               [](const auto& sheet) { return sheet->id; });
+}
+
+bool sameSheetEntry(const doc::Sheet& a, const doc::Sheet& b) {
+    return a.id == b.id && a.name == b.name && a.size == b.size && a.activeLayer == b.activeLayer &&
+           a.unknown == b.unknown &&
+           std::ranges::equal(a.layers, b.layers, [](const auto& x, const auto& y) {
+               return x == y || (x->id == y->id && x->name == y->name && x->colour == y->colour &&
+                                 x->visible == y->visible && x->locked == y->locked &&
+                                 x->unknown == y->unknown);
+           });
+}
+
+// Objects never change, so the same objects have the same lines. Equal copies count as
+// changed, which only costs the original spelling of what somebody edited.
+bool sameVectorsEntry(const doc::Sheet& a, const doc::Sheet& b) {
+    return a.id == b.id && a.size == b.size && a.rootAttributes == b.rootAttributes &&
+           a.wrapperAttributes == b.wrapperAttributes &&
+           std::ranges::equal(a.layers, b.layers, [](const auto& x, const auto& y) {
+               return x == y ||
+                      (x->id == y->id && x->colour == y->colour && x->visible == y->visible &&
+                       x->objects == y->objects && x->unknownAttributes == y->unknownAttributes);
+           });
+}
+
+// The entries of `file` that a save of `project` keeps, by name.
+class KeptEntries {
+public:
+    KeptEntries(const HblFile* file, const doc::Project& project) {
+        if (!file)
+            return;
+        QHash<QString, const QByteArray*> entries;
+        for (const ZipEntry& entry : file->entries)
+            entries.insert(entry.name, &entry.bytes);
+        bool all = true; // so far
+        const auto keep = [&](const QString& name, bool same) {
+            const QByteArray* bytes = same ? entries.value(name) : nullptr;
+            if (bytes)
+                m_kept.insert(name, bytes);
+            all = all && bytes;
+        };
+        const doc::Project& before = file->project;
+        keep(QLatin1String(kProjectEntry), sameProjectEntry(before, project));
+        QHash<QString, const doc::Sheet*> sheets;
+        for (const doc::SheetPtr& sheet : before.sheets)
+            sheets.insert(sheet->id, sheet.get());
+        for (const doc::SheetPtr& sheet : project.sheets) {
+            const doc::Sheet* old = sheets.value(sheet->id);
+            const bool same = old == sheet.get();
+            keep(sheetEntry(sheet->id), same || (old && sameSheetEntry(*old, *sheet)));
+            keep(vectorsEntry(sheet->id), same || (old && sameVectorsEntry(*old, *sheet)));
+        }
+        // The manifest names the program that made the last edit, and the preview shows the
+        // project after it.
+        if (all && before.minorVersion == project.minorVersion &&
+            before.unknownManifest == project.unknownManifest && sameExtensions(before, project)) {
+            keep(QLatin1String(kManifestEntry), true);
+            m_all = all;
+            if (const QByteArray* preview = entries.value(QLatin1String(kPreviewEntry)))
+                m_kept.insert(QLatin1String(kPreviewEntry), preview);
+        }
+    }
+
+    // Null if the entry has to be written.
+    const QByteArray* find(const QString& name) const { return m_kept.value(name); }
+    // Whether nothing at all changed, so that the preview, or having none, stays too.
+    bool all() const { return m_all; }
+
+private:
+    QHash<QString, const QByteArray*> m_kept;
+    bool m_all = false;
+};
+
 } // namespace
 
 struct HblSizes::State {
     std::vector<SheetSize> sheets;
     std::vector<ZipSize> entries;
+    std::shared_ptr<const HblFile> file;
 };
 
 HblSizes::HblSizes() : m_state(std::make_unique<State>()) {}
@@ -798,6 +898,14 @@ HblSizes& HblSizes::operator=(HblSizes&&) noexcept = default;
 
 const std::vector<ZipSize>& HblSizes::entries() const {
     return m_state->entries;
+}
+
+void HblSizes::setFile(std::shared_ptr<const HblFile> file) {
+    m_state->file = std::move(file);
+}
+
+const std::shared_ptr<const HblFile>& HblSizes::file() const {
+    return m_state->file;
 }
 
 std::optional<FileError> HblSizes::check(const doc::Project& project, const WriterInfo& writer) {
@@ -817,7 +925,10 @@ std::optional<FileError> HblSizes::check(const doc::Project& project, const Writ
     if (own.error)
         return own.error;
 
+    // Counts what the writer would print, also for an entry whose bytes are kept. So a file
+    // that is within the limits only by a shorter spelling opens, but cannot be saved.
     State next;
+    next.file = m_state->file;
     Counter counter;
     if (!update(project.sheets, &m_state->sheets, next.sheets,
                 [&](const auto& item, const auto* old) { return counter.sheet(item, old); }))
@@ -836,9 +947,15 @@ std::optional<FileError> HblSizes::check(const doc::Project& project, const Writ
         return overLimit("Objects", total.objects, doc::kMostObjects);
     if (total.segments > doc::kMostSegments)
         return overLimit("Segments", total.segments, doc::kMostSegments);
+    const KeptEntries kept(next.file.get(), project);
+    for (ZipSize& entry : next.entries)
+        if (const QByteArray* bytes = kept.find(entry.name))
+            entry.size = bytes->size();
+    if (const QByteArray* bytes = kept.find(QLatin1String(kPreviewEntry)))
+        next.entries.push_back({QLatin1String(kPreviewEntry), bytes->size()});
     for (const QString& name : extensionNames(project)) {
         if (name == QLatin1String(kPreviewEntry))
-            return invalid(QStringLiteral("The preview cannot be an unknown entry."), name);
+            return invalidProject(QStringLiteral("The preview cannot be an unknown entry."), name);
         next.entries.push_back({name, project.extensions.at(name).size()});
     }
     if (auto problem = checkZip(next.entries, hblLimits()))
@@ -856,20 +973,32 @@ HblEntries hblEntries(const doc::Project& project, const WriterInfo& writer,
 HblEntries hblEntries(const doc::Project& project, const WriterInfo& writer,
                       const QByteArray& preview, HblSizes& sizes) {
     if (const QStringList problems = doc::problems(project); !problems.isEmpty())
-        return {invalid(problems.front()), {}};
+        return {invalidProject(problems.front()), {}};
     if (auto error = sizes.check(project, writer))
         return {std::move(error), {}};
 
+    const KeptEntries kept(sizes.file().get(), project);
     HblEntries result;
-    const auto add = [&result](const QString& name, QByteArray bytes) {
+    const auto add = [&](const QString& name, QByteArray bytes) {
         result.entries.push_back({name, std::move(bytes)});
     };
+    const auto addKept = [&](const QString& name) {
+        const QByteArray* bytes = kept.find(name);
+        if (bytes)
+            add(name, *bytes);
+        return bytes != nullptr;
+    };
     add(QLatin1String(kMimetypeEntry), kMimetype);
-    add(QLatin1String(kManifestEntry), manifestText(project, writer).bytes);
-    add(QLatin1String(kProjectEntry), projectText(project).bytes);
+    if (!addKept(QLatin1String(kManifestEntry)))
+        add(QLatin1String(kManifestEntry), manifestText(project, writer).bytes);
+    if (!addKept(QLatin1String(kProjectEntry)))
+        add(QLatin1String(kProjectEntry), projectText(project).bytes);
     for (const doc::SheetPtr& sheet : project.sheets) {
-        add(sheetEntry(sheet->id), sheetText(*sheet).bytes);
+        if (!addKept(sheetEntry(sheet->id)))
+            add(sheetEntry(sheet->id), sheetText(*sheet).bytes);
         const QString name = vectorsEntry(sheet->id);
+        if (addKept(name))
+            continue;
         const auto size = std::ranges::find(sizes.entries(), name, &ZipSize::name);
         QByteArray svg;
         svg.reserve(size->size);
@@ -887,7 +1016,9 @@ HblEntries hblEntries(const doc::Project& project, const WriterInfo& writer,
         lines.close("svg");
         add(name, std::move(svg));
     }
-    if (!preview.isEmpty()) {
+    if (kept.all()) {
+        addKept(QLatin1String(kPreviewEntry));
+    } else if (!preview.isEmpty()) {
         std::vector<ZipSize> with = sizes.entries();
         with.push_back({QLatin1String(kPreviewEntry), preview.size()});
         if (!checkZip(with, hblLimits()))

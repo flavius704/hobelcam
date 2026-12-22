@@ -90,7 +90,8 @@ struct Member {
     QByteArray json;
     friend bool operator==(const Member&, const Member&) = default;
 };
-using Members = std::vector<Member>; // each name once, in the order of their UTF-8 bytes
+// Each name once, in the order of their UTF-8 bytes unless noted.
+using Members = std::vector<Member>;
 
 // The parameters of live shapes and text, in the local coordinates of Path::matrix.
 // Angles are degrees counter-clockwise from +x.
@@ -134,9 +135,19 @@ struct TextShape {
 // "left", "center" and "right", as the .hbl format and the commands spell them.
 QString alignName(TextAlign align);
 std::optional<TextAlign> alignNamed(QStringView name);
+// A kind of a newer version, or a known kind with a value of a newer version, such as
+// another align. All that can be done with it is what works on its outline and matrix.
+struct UnknownShape {
+    QString kind;
+    // As they came, matrix included, in that order. The matrix that counts is
+    // Path::matrix, if there is one.
+    Members params;
+    bool hasMatrix = false; // a valid one. Without it the object cannot be transformed
+    friend bool operator==(const UnknownShape&, const UnknownShape&) = default;
+};
 // monostate: an ordinary path.
 using Live = std::variant<std::monostate, RectangleShape, EllipseShape, PolygonShape, StarShape,
-                          TextShape>;
+                          TextShape, UnknownShape>;
 
 struct Object;
 using ObjectPtr = std::shared_ptr<const Object>;
@@ -148,7 +159,7 @@ struct Path {
     std::vector<geom::Contour> contours;
     Live live;
     geom::Transform matrix;    // local to sheet coordinates, for live shapes and text
-    Members unknownParams;     // of the parameters this version does not know
+    Members unknownParams;     // of a known kind, those this version does not know
     friend bool operator==(const Path&, const Path&) = default;
 };
 

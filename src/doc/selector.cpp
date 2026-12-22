@@ -17,7 +17,7 @@ namespace {
 
 using Limit = Selector::Limit;
 
-constexpr std::array<std::pair<ObjectKind, const char*>, 8> kKindNames{{
+constexpr std::array<std::pair<ObjectKind, const char*>, 9> kKindNames{{
     {ObjectKind::Path, "path"},
     {ObjectKind::Group, "group"},
     {ObjectKind::Rectangle, "rectangle"},
@@ -26,6 +26,7 @@ constexpr std::array<std::pair<ObjectKind, const char*>, 8> kKindNames{{
     {ObjectKind::Polygon, "polygon"},
     {ObjectKind::Star, "star"},
     {ObjectKind::Text, "text"},
+    {ObjectKind::Unknown, "unknown"},
 }};
 
 constexpr std::array<std::pair<Limit::Measure, const char*>, 3> kMeasureNames{{
@@ -259,7 +260,7 @@ Result<Selector> parseSelector(const QString& text, const QString& argument) {
             if (term.op != u"=" || found == kKindNames.end())
                 return badTerm(term.text, QStringLiteral("is not a kind"), argument,
                                QStringLiteral("The kinds are path, group, rectangle, ellipse, "
-                                              "circle, polygon, star and text."));
+                                              "circle, polygon, star, text and unknown."));
             addOnce(selector.kinds, found->first);
             continue;
         }
@@ -351,6 +352,13 @@ bool isKind(const Object& object, ObjectKind kind) {
     if (std::holds_alternative<Group>(object.content))
         return kind == ObjectKind::Group;
     const Live& live = std::get<Path>(object.content).live;
+    if (const auto* unknown = std::get_if<UnknownShape>(&live)) {
+        // A known kind with a value of a newer version is still what its name says.
+        const bool known = unknown->kind == u"rectangle" || unknown->kind == u"ellipse" ||
+                           unknown->kind == u"polygon" || unknown->kind == u"star" ||
+                           unknown->kind == u"text";
+        return known ? kindName(kind) == unknown->kind : kind == ObjectKind::Unknown;
+    }
     switch (kind) {
     case ObjectKind::Path:
         return std::holds_alternative<std::monostate>(live);
@@ -369,19 +377,21 @@ bool isKind(const Object& object, ObjectKind kind) {
     case ObjectKind::Star:
         return std::holds_alternative<StarShape>(live);
     case ObjectKind::Text:
+        return std::holds_alternative<TextShape>(live);
+    case ObjectKind::Unknown:
         break;
     }
-    return std::holds_alternative<TextShape>(live);
+    return false;
 }
 
 ObjectKind objectKind(const Object& object) {
     // Circle before ellipse: the first kind that holds is the most specific.
     for (const ObjectKind kind :
          {ObjectKind::Group, ObjectKind::Path, ObjectKind::Rectangle, ObjectKind::Circle,
-          ObjectKind::Ellipse, ObjectKind::Polygon, ObjectKind::Star})
+          ObjectKind::Ellipse, ObjectKind::Polygon, ObjectKind::Star, ObjectKind::Text})
         if (isKind(object, kind))
             return kind;
-    return ObjectKind::Text;
+    return ObjectKind::Unknown;
 }
 
 QString kindName(ObjectKind kind) {

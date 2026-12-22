@@ -2,6 +2,7 @@
 #pragma once
 
 #include "doc/document.h"
+#include "geom/vec2.h"
 #include "io/zip.h"
 
 #include <QString>
@@ -35,6 +36,23 @@ inline constexpr qint64 kLargestParameters = qint64(1) << 20; // h:params, the s
 inline constexpr qint64 kLargestPreview = qint64(8) << 20;
 // The limits of the container, with the smaller ones for the entries above.
 ZipLimits hblLimits();
+
+// Errors with the code invalid_project or limit.
+FileError invalidProject(QString message, QString entry = {}, QString object = {});
+FileError overLimit(const char* what, qint64 measured, qint64 allowed, QString entry = {},
+                    QString object = {});
+
+QString colourText(const doc::Colour& colour); // "#RRGGBB"
+
+// How vectors.svg stores an arc: the length of its chord, its rise and its radius. Reader
+// and writer must get the same radius to the last bit, or the reader would not trust the
+// bulge.
+struct StoredArc {
+    double chord = 0.0;
+    double rise = 0.0;
+    double radius = 0.0; // not finite if the arc is too flat to have one
+};
+StoredArc storedArc(geom::Vec2 start, geom::Vec2 end, double bulge);
 
 // The kinds of elements in vectors.svg. A group is one of the document, not a layer.
 enum class SvgElement { Root, Wrapper, Layer, Group, Path };
