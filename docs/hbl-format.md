@@ -25,12 +25,13 @@ again. They accept
 - directory entries: empty, with a name ending in "/". Without that slash they are
   checked like other names. They count as entries, and are then dropped
 - names that all start with `./`, as some programs write them. One leading `./` is
-  removed from every name before any other check, duplicates included, and the
-  directory entry `./` itself is dropped. If only some names start with it, refuse
+  removed from every name before any other check, duplicates included. If only some
+  names start with it, refuse. The directory entry `./` itself is dropped first and
+  does not count for this
 - extra fields and comments in either header, ignored and not kept, except a ZIP64
   field (0x0001), which is refused in either header
 - the general purpose flag bits 1 and 2 (a hint about the compression level, ignored),
-  3 and 11. Any other bit that is set is refused
+  3 and 11. Any other bit that is set in either header is refused
 - data descriptors (bit 3). The central directory gives sizes and CRC-32. The
   local fields and the descriptor are then not read
 - unused bytes between entries, and between the last one and the central directory. The
@@ -382,8 +383,8 @@ SHA-256 of all its bytes. If it differs, is missing or cannot be read, refuse wi
 `file_changed` unless overwriting was asked for explicitly. Do this after staging,
 right before the replacement. A project that has never been saved, or is saved under
 another path, has no file to compare with. Its destination must not exist, or is refused
-the same way with `already_exists`. The recovery data records the new hash with every
-save, before the replacement, and confirms it afterwards. The protocol's "Saving"
+the same way with `already_exists`. The recovery data records the path and the new hash
+with every save, before the replacement, and confirms it afterwards. The protocol's "Saving"
 section has the details.
 
 ## Shared read and write limits
