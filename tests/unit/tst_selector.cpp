@@ -120,6 +120,12 @@ private slots:
         row("layer=a=b", "layer=a=b");
         row("layer=\"plain\"", "layer=plain");
         row("layer=Größe", "layer=Größe");
+        // A bare id of the right kind is the id; quoted, or of another kind, a name.
+        row("layer=l1", "layer=l1");
+        row("layer=\"l1\"", "layer=\"l1\"");
+        row("sheet=\"s1\" sheet=s1", "sheet=\"s1\" sheet=s1");
+        row("layer=s1 sheet=l1", "sheet=l1 layer=s1");
+        row("layer=v1 layer=l01 layer=l0", "layer=v1 layer=l01 layer=l0");
         row("kind=circle kind=path kind=circle", "kind=circle kind=path");
         row("width<10 height>=2.5 size<=1e3 size>-1", "width<10 height>=2.5 size<=1000 size>-1");
         row("width<0.1", "width<0.10000000000000001");
@@ -221,6 +227,49 @@ private slots:
         QCOMPARE(pick("layer=l9"), str("not_found"));
         QCOMPARE(pick("layer=Engrave sheet=Back"), str(""));
         QCOMPARE(pick("v1 v7 layer=Cut sheet=s1"), str("v1"));
+    }
+
+    // A sheet or layer named like the id of another. The id names only its owner,
+    // and the quoted name only the one named so.
+    void idsAndNamesCollide() {
+        Project p;
+        p.name = str("Collide");
+        p.defaultSize = {300.0, 200.0};
+        p.next = {3, 4, 4};
+        p.sheets.push_back(sheet(str("s1"), str("Front"),
+                                 {layer(str("l1"), str("Cut"), {square(str("v1"), 0, 0)}),
+                                  layer(str("l2"), str("l1"), {square(str("v2"), 5, 0)})}));
+        p.sheets.push_back(
+            sheet(str("s2"), str("s1"), {layer(str("l3"), str("l9"), {square(str("v3"), 10, 0)})}));
+        const auto choose = [&](const char* text) -> QString {
+            const auto parsed = parseSelector(str(text));
+            if (!parsed)
+                return parsed.error().code;
+            const auto chosen = resolve(p, parsed.value(), nullptr, str("objects"));
+            if (!chosen)
+                return chosen.error().code + u' ' + chosen.error().message;
+            QStringList ids;
+            for (const ObjectPlace& place : chosen.value())
+                ids << place.object->id;
+            return ids.join(u' ');
+        };
+        QCOMPARE(choose("sheet=s1"), str("v1 v2"));
+        QCOMPARE(choose("sheet=\"s1\""), str("v3"));
+        QCOMPARE(choose("sheet=s1 sheet=\"s1\""), str("v1 v2 v3"));
+        QCOMPARE(choose("layer=l1"), str("v1"));
+        QCOMPARE(choose("layer=\"l1\""), str("v2"));
+        QCOMPARE(choose("layer=l2"), str("v2"));
+        QCOMPARE(choose("layer=l9"), str("not_found There is no layer l9."));
+        QCOMPARE(choose("layer=\"l9\""), str("v3"));
+        QCOMPARE(choose("sheet=s3"), str("not_found There is no sheet s3."));
+        QCOMPARE(choose("sheet=\"s3\""), str("not_found There is no sheet named \"s3\"."));
+        QCOMPARE(choose("layer=Front"), str("not_found There is no layer named \"Front\"."));
+        // An id of the other kind is only a name.
+        QCOMPARE(choose("layer=s1"), str("not_found There is no layer named \"s1\"."));
+        // The written form keeps the difference.
+        for (const char* text : {"sheet=s1", "sheet=\"s1\"", "layer=l1", "layer=\"l1\""})
+            QCOMPARE(choose(qPrintable(selectorText(parseSelector(str(text)).value()))),
+                     choose(text));
     }
 
     void byKind() {
@@ -408,7 +457,9 @@ private slots:
                                     keep = keep && o->id == t;
                                 else if (t.startsWith(str("sheet="))) {
                                     hasSheet = true;
-                                    anySheet = anySheet || s->id == value || s->name == value;
+                                    // Written bare, s1 is an id; the names are not ids.
+                                    anySheet = anySheet ||
+                                               (value == u"s1" ? s->id == value : s->name == value);
                                 } else if (t.startsWith(str("layer="))) {
                                     hasLayer = true;
                                     anyLayer = anyLayer || l->name == value;
@@ -506,8 +557,14 @@ private slots:
             for (int n = 1 + int(random() % 8u); n > 0; --n)
                 name += alphabet[qsizetype(random() % std::size_t(alphabet.size()))];
             Selector selector;
-            selector.layers.push_back(name);
-            selector.sheets.push_back(name + u'x');
+            selector.layers.push_back({name});
+            selector.sheets.push_back({name + u'x'});
+            // Names spelled like ids, which must stay names, next to the ids themselves.
+            const QString number = QString::number(1 + random() % 30u);
+            const bool asId = random() % 2u == 0;
+            selector.layers.push_back({u'l' + number, asId});
+            selector.sheets.push_back({u's' + number, !asId});
+            selector.layers.push_back({u's' + number});
             const QString text = selectorText(selector);
             const auto parsed = parseSelector(text);
             QVERIFY2(parsed, qPrintable(text));
