@@ -17,8 +17,9 @@ namespace hobel::io {
 
 struct FileError {
     // Stable, like the codes of commands: not_zip, damaged, unsupported, unsafe_name,
-    // limit or write_failed. For JSON: invalid_json or limit. For a project that cannot be
-    // written: invalid_project, unsafe_name or limit.
+    // limit or write_failed. For JSON and XML: invalid_json, invalid_xml or limit. For a
+    // project that cannot be written: invalid_project, unsafe_name or limit. For one that
+    // cannot be read also not_hbl, newer_version, and unsupported for SVG outside the format.
     QString code;
     QString message;
     QString entry; // the archive entry at fault, or empty

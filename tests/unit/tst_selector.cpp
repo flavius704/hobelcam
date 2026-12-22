@@ -310,6 +310,35 @@ private slots:
         QCOMPARE(pick("kind=text"), str(""));
     }
 
+    // Kinds of a newer version have one name together. A known kind with a value of a newer
+    // version is still found by its own.
+    void byUnknownKind() {
+        const auto stored = [](const char* kind) {
+            Path path;
+            path.live = UnknownShape{str(kind), {}, false};
+            return Object{str("v1"), std::move(path), {}};
+        };
+        const auto all = {ObjectKind::Path,    ObjectKind::Group,  ObjectKind::Rectangle,
+                          ObjectKind::Ellipse, ObjectKind::Circle, ObjectKind::Polygon,
+                          ObjectKind::Star,    ObjectKind::Text,   ObjectKind::Unknown};
+        for (const auto& [kind, expected] : {std::pair{"spiral", ObjectKind::Unknown},
+                                             {"circle", ObjectKind::Unknown},
+                                             {"path", ObjectKind::Unknown},
+                                             {"unknown", ObjectKind::Unknown},
+                                             {"text", ObjectKind::Text},
+                                             {"rectangle", ObjectKind::Rectangle},
+                                             {"ellipse", ObjectKind::Ellipse},
+                                             {"polygon", ObjectKind::Polygon},
+                                             {"star", ObjectKind::Star}}) {
+            const Object object = stored(kind);
+            QVERIFY2(objectKind(object) == expected, kind);
+            for (const ObjectKind other : all)
+                QVERIFY2(isKind(object, other) == (other == expected), kind);
+        }
+        QCOMPARE(pick("kind=unknown"), str(""));
+        QCOMPARE(selectorText(parseSelector(str("kind=unknown")).value()), str("kind=unknown"));
+    }
+
     void byClosure() {
         QCOMPARE(pick("open"), str("v3 v10"));
         QCOMPARE(pick("closed"), str("v1 v2 v6 v7 v8 v9"));
