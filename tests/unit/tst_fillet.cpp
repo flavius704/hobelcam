@@ -414,6 +414,45 @@ private slots:
     void chamferTooLong() {
         QCOMPARE(chamfer(rectangle(10, 0.5), 1.0, {0}).corners, reports({{0, R::EdgeTooShort}}));
     }
+
+    void edgesUsedUpExactly() {
+        // The inscribed circle of a triangle with sides 3, 4 and 5 uses up all three.
+        const Contour triangle = *ContourBuilder({0, 0}).lineTo({4, 0}).lineTo({0, 3}).close();
+        for (const Contour& shape : {triangle, triangle.reversed()}) {
+            const auto disc = fillet(shape, 1.0, {});
+            QCOMPARE(disc.corners, reports({{0, R::Treated}, {1, R::Treated}, {2, R::Treated}}));
+            QCOMPARE(disc.contour.segments().size(), std::size_t(3));
+            QVERIFY(std::abs(std::abs(disc.contour.signedArea()) - pi) < 1e-5);
+            for (const Segment& s : disc.contour.segments())
+                QVERIFY(distance(s.centre(), {1, 1}) < 2.0 * tol::kSamePoint);
+            // Two cuts of 1.5 use up the side of 3 only.
+            QCOMPARE(countKind(chamfer(shape, 1.5, {}).contour, Segment::Kind::Line), 5);
+        }
+
+        // An open contour that is one corner becomes one arc.
+        const Contour angle = *ContourBuilder({0, 0}).lineTo({10, 0}).lineTo({10, 10}).open();
+        const auto arc = fillet(angle, 10.0, {});
+        QCOMPARE(arc.corners, reports({{1, R::Treated}}));
+        QCOMPARE(arc.contour.segments().size(), std::size_t(1));
+        QCOMPARE(arc.contour.start(), Vec2(0, 0));
+        QCOMPARE(arc.contour.end(), Vec2(10, 10));
+    }
+
+    void cutsThatWouldLeaveNothing() {
+        // The first corner's line is the diagonal. The opposite corner's would be the
+        // same line, and nothing would lie between them.
+        const auto half = chamfer(rectangle(10, 10), 10.0, {});
+        QCOMPARE(half.corners, reports({{0, R::Treated},
+                                        {1, R::EdgeTooShort},
+                                        {2, R::CutsContour},
+                                        {3, R::EdgeTooShort}}));
+        QVERIFY(std::abs(half.contour.signedArea() - 50.0) < kAreaSlack);
+        // The line would lie on the third side.
+        const Contour triangle = *ContourBuilder({0, 0}).lineTo({6, 0}).lineTo({3, 4}).close();
+        const auto same = chamfer(triangle, 5.0, {2});
+        QCOMPARE(same.corners, reports({{2, R::CutsContour}}));
+        QCOMPARE(same.contour, triangle);
+    }
 };
 
 HOBEL_TEST_MAIN(TestFillet)

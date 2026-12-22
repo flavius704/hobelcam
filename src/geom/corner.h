@@ -78,8 +78,10 @@ CornerOutcome tbone(const Contour& contour, const CornerOptions& options, TboneE
 
 // Rounds corners with an arc of `radius` that touches both edges on the inner side
 // of the turn, convex and concave corners alike, and cuts the edges back to where
-// it touches them. A vertex is a corner if that moves the contour there by at least
-// tol::kSamePoint; a chosen vertex that is smoother is reported as NoCorner. Vertex
+// it touches them. A vertex is a corner if this would move it by at least
+// tol::kSamePoint were its edges straight, so only the bend at the vertex counts; a
+// chosen vertex that is smoother is reported as NoCorner. An edge may be used up
+// exactly, which makes the round end of a slat. Vertex
 // i is where segment i starts; empty `vertices` means every corner. When two
 // corners compete for an edge the one further left keeps its arc, then the lower
 // one. radius must be above tol::kSamePoint.
