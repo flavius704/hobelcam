@@ -98,6 +98,19 @@ void TestDocument::soundness() {
                 s->size.width = 0;
                 p.sheets[0] = s;
             }).isEmpty());
+    // The largest size and counter still pass, one beyond does not.
+    const auto withSize = [](double height) {
+        return [height](Project& p) {
+            auto s = std::make_shared<Sheet>(*p.sheets[0]);
+            s->size.height = height;
+            p.sheets[0] = s;
+        };
+    };
+    QVERIFY(broken(withSize(kLargestDimension)).isEmpty());
+    QVERIFY(!broken(withSize(std::nextafter(kLargestDimension, 2e6))).isEmpty());
+    QVERIFY(!broken([](Project& p) { p.defaultSize.width = 1e7; }).isEmpty());
+    QVERIFY(broken([](Project& p) { p.next.layer = kLastIdNumber; }).isEmpty());
+    QVERIFY(!broken([](Project& p) { p.next.layer = kLastIdNumber + 1; }).isEmpty());
 }
 
 void TestDocument::finding() {
