@@ -1,23 +1,47 @@
 # HobelCAM project archive 1.0
 
-M0-03 proposal for review by A and approval by the owner, including the
-file portion of decision 001. This specifies native projects. Importing
-arbitrary SVG is a different operation.
+M0-03 proposal, revised after the owner's review of 2026-12-22 and pending the
+owner's approval, including the file portion of decision 001. This specifies
+native projects. Importing arbitrary SVG is a different operation.
 
 ## Container and ownership
 
-One single-disk ZIP, case-sensitive UTF-8 entry names (bit 11), no directory
-entries. Write classic ZIP, method 0 (stored), sizes and CRC-32 in local
-headers, no extra fields, descriptors, encryption or comments. Order as
-below, iterating sheets in project order. Write the DOS date and time
-1980-01-01 00:00:00 in both local and central headers for every entry,
-without timezone conversion. Readers also accept method 8
-(raw DEFLATE) except for mimetype. Byte identity means **uncompressed
-entry bytes and names**. ZIP metadata and compression are excluded.
+A project is one single-disk ZIP archive with case-sensitive UTF-8 entry names.
+**Byte identity** below means uncompressed entry bytes and names. ZIP metadata and
+compression are excluded.
+
+**Writers** write classic ZIP, method 0 (stored), names marked as UTF-8 (bit 11),
+sizes and CRC-32 in the local headers. They write no directory entries, extra
+fields, data descriptors, encryption or comments. Entries come in the order of
+the table, iterating sheets in project order, so mimetype is the first local
+header, at offset zero. The DOS date and time are 1980-01-01 00:00:00 in both
+headers of every entry, without timezone conversion.
+
+**Readers** also open an archive that another program has unpacked and packed
+again. They accept
+
+- method 8 (raw DEFLATE) for any entry, mimetype included
+- entries in any order, mimetype anywhere
+- directory entries: empty, with a name ending in "/". They are checked like
+  other names, count as entries, and are then dropped
+- extra fields and comments in either header, ignored and not kept
+- data descriptors (bit 3). The central directory gives sizes and CRC-32. The
+  local fields and the descriptor are then not read
+- unused bytes between entries.
+
+Readers work from the central directory. Take the last end record whose comment
+ends exactly at the end of the file, with the central directory ending where that
+record starts. Each local header must lie where the directory says and agree in name,
+method and encryption flag, and without bit 3 also in sizes and CRC-32. Names
+without bit 11 must be ASCII. A missing mimetype, other mimetype content, any
+other method, encryption, several disks and ZIP64 are refused. All of "Shared read
+and write limits" applies unchanged. Entries other programs add, such as
+`__MACOSX/` or `.DS_Store`, are opaque extensions like any unknown entry. The next
+save writes the archive by the writer rules.
 
 | Entry | Authoritative content |
 | --- | --- |
-| mimetype | First local header at offset zero. Exact ASCII `application/x-hobelcam`, no newline |
+| mimetype | Exact ASCII `application/x-hobelcam`, no newline |
 | manifest.json | Integer major and minor, writer name and version |
 | project.json | Name, display units, default size, sheet order, next unused ids |
 | sheets/S/sheet.json | Sheet identity S, name, size, active layer and ordered layer properties |
@@ -131,24 +155,147 @@ specified otherwise, fields are numbers.
 | ellipse | cx, cy, rx, ry | Centre and positive radii |
 | polygon | cx, cy, radius, vertices, angle | Centre, positive radius, integer count 3–10000, angle to first vertex |
 | star | cx, cy, outer, inner, tips, angle | Centre, outer > inner > 0, integer count 3–10000, angle to first outer tip. Alternate equally spaced tips and valleys |
-| text | text, family, style, weight, italic, em, x, y | Three Unicode strings, integer weight 1–1000, boolean italic, positive em size and baseline anchor |
+| text | text, family, style, weight, italic, em, align, letter_spacing, line_spacing, x, y | See "Text" |
+| curvetext | text, family, style, weight, italic, em, align, letter_spacing, curve, offset, side, distance | See "Text along a curve" |
 
 Read by name. Apply the same duplicate-key and unknown-member preservation
 rules as in JSON entries, including when a known parameter changes. Minor
-versions can add optional fields. For example, an older reader keeps an
-unrecognized text spacing field and the stored outline on load and on
-moving the object. If a requested edit requires regenerating an outline
-with unsupported parameters, refuse that edit with a diagnostic. Explicit
-conversion to an ordinary path still uses the stored outline.
+versions can add optional fields, values of a choice such as align, and new kinds.
+Every kind of every 1.x version has `matrix` with the meaning above.
 
-Rectangles have positive width and height. Text uses a left baseline anchor,
-LF between lines, advancing down by 1.2 em. Parameters own future edits.
+**Unknown kinds.** A reader keeps a leaf whose h:kind it does not know, or whose
+known kind has a member or value it does not know, with its stored path and
+all attributes. It reports this once when opening. For such an object it
+
+- allows moving, rotating, scaling and every other transform. The path and
+  `matrix` change, every other member keeps its bytes. If an unknown kind has no
+  valid matrix, refuse the transform
+- allows deleting, copying, grouping, ordering and moving to another layer
+- allows conversion to an ordinary path, which removes h:kind and h:params
+- lets commands read its path like that of any object, for measuring or export
+- refuses changes to its parameters, and node edits before conversion,
+  with the code `unknown_kind` and a hint that names conversion.
+
+This does not depend on the minor version in the manifest. A known kind that lacks a
+required member, or has a member of the wrong type or outside its range, is
+invalid data instead.
+
+Rectangles have positive width and height. Parameters own future edits.
 The stored path owns present geometry even on machines without the font.
 Keep it until an explicit edit regenerates it. Report missing fonts on
 editing and require a replacement choice. Node conversion removes both
 live attributes and retains the path. Do not regenerate on load. Store
 circles as arcs and approximate noncircular ellipses within the shared
 curve tolerance (currently 0.001 mm in sheet space).
+
+### Text
+
+| Member | Meaning |
+| --- | --- |
+| text | Unicode string, LF between lines, no CR |
+| family, style | Unicode strings, family not empty. An empty style leaves the choice to weight and italic |
+| weight, italic | Integer 1–1000, boolean |
+| em | Size of the em square in mm, positive |
+| align | `"left"`, `"center"` or `"right"` |
+| letter_spacing | Extra distance between neighbouring letters as a multiple of em, −1 to 10. 0 is the font's own spacing |
+| line_spacing | Distance from one baseline to the next as a multiple of em, above 0, at most 10. New text has 1.2 |
+| x, y | Anchor, see below |
+
+A letter is what the font sets as one unit, with its accents, and with a ligature
+counting as one. Spaces are letters too. Its **advance** is the width the font
+gives it, kerning included. A line's letters follow each other by their advances,
+with letter_spacing × em added between two letters, not after the last. The
+**width** of a line is the length of the range that covers the advances of all
+its letters. Drawn shapes may reach slightly beyond it.
+
+y is the baseline of the first line. Line k, counted from 0, has its baseline at
+y − k × line_spacing × em. x is, for every line by itself:
+
+- left: the left end of its width
+- center: the middle of its width
+- right: the right end of its width.
+
+Left and right are positions, also for scripts written from right to left.
+All lengths and positions are local, before `matrix`.
+
+### Text along a curve
+
+One line of text whose letters stand along a contour. text, family, style, weight,
+italic, em, align and letter_spacing are as for "text", but text has no LF.
+There is no x, y or line_spacing.
+
+| Member | Meaning |
+| --- | --- |
+| curve | Object with `d` and, if there are arcs, `bulges` |
+| offset | Start offset along the curve in mm, any sign |
+| side | `"left"` or `"right"` of the curve, seen along its direction |
+| distance | From the curve to the baseline in mm. Positive away from the curve on the chosen side, negative across it |
+
+curve holds exactly one contour in local coordinates, Y up. `d` and `bulges` have
+the spelling and rules of the path attributes d and h:bulges in points 3 to 5
+above, so arcs stay exact and closed contours end in Z. Its length must be
+positive. It is a copy: no link to the object it came from is stored, and changing or
+deleting that object does not change the text. Its segments count towards the
+segment total, and all of it towards the 1 MiB for h:params.
+
+**Reading curve.** For side left this is the contour as stored. For side right it
+is the contour reversed, from the end of an open contour or the start point of a
+closed one. Letters always stand on the left of the reading curve and read along it,
+so text is never mirrored, and changing side turns it round to the other side. offset
+is measured along the reading curve.
+
+Let L be the length of the reading curve and W the width of the line. The text covers
+the arc lengths from B to B + W:
+
+| align | B on an open curve | B on a closed curve |
+| --- | --- | --- |
+| left | offset | offset |
+| center | L/2 + offset − W/2 | offset − W/2 |
+| right | L + offset − W | offset − W |
+
+So with offset 0, text on an open curve starts at its start, sits in its middle or
+ends at its end. On a closed curve it starts, is centred or ends at the start point.
+Positions on a closed curve wrap round at L.
+
+**Letters** are rotated, not bent. With m the arc length at the midpoint of a letter's
+advance, P the point there, T the unit direction of the reading curve and N the
+direction 90 degrees to its left, the letter's baseline lies along T and the
+midpoint of its advance on P + distance × N. At a corner T is that of the segment that
+starts there, at the end of an open curve that of the last one. distance
+does not change the spacing along the curve, so letters outside a circle spread out.
+
+**Text that does not fit** is refused with the code `text_too_long`, and no letter is
+ever left out. On an open curve that is when B is below 0 or B + W above L, on a closed
+curve when W is above L, since the text would overlap its own start. Both allow
+the shared length tolerance (kLength). The error gives W, L and, on an open
+curve, how far the text reaches beyond each end.
+
+The stored outline is authoritative, as for "text". These rules apply when the text or a
+parameter is edited, never on load. A file whose text does not fit by them
+still opens and shows the stored outline.
+
+An example of h:params before XML escaping, for text over a half circle:
+
+```json
+{"text":"HOBEL","family":"Example","style":"Regular","weight":400,"italic":false,"em":10,"align":"center","letter_spacing":0,"curve":{"d":"M 0 0 A 50 50 0 0 0 100 0","bulges":"-1"},"offset":0,"side":"left","distance":2,"matrix":[1,0,0,1,0,0]}
+```
+
+## Reserved for toolpaths
+
+Stage 2 owns tools.json and sheets/S/toolpaths.json. Version 1.0 keeps them as opaque
+entries. One rule is fixed now, because programs without toolpaths will edit such files:
+
+- Every toolpath stores the ids of its source objects in order and a
+  fingerprint of their geometry. It is the lowercase hex SHA-256 of these
+  bytes: for each source object, and for a group each path in it in document
+  order, the d value, LF, the h:bulges value or nothing, LF, both in the canonical
+  spelling of this document.
+- On opening and after each edit, a toolpath whose source is missing or gives another
+  fingerprint is marked outdated. It stays in the file and visible, but
+  cannot be exported, by any client or option, until it is recalculated.
+
+An older program that moves a source object keeps the toolpath's bytes, and the next
+program with toolpaths then finds the mismatch.
 
 ## Complete example
 
@@ -184,7 +331,7 @@ The simplified example font draws I as a single upright.
         <path id="v2" d="M 10 10 L 30 10 A 5 5 0 0 1 30 20 L 10 20 L 10 10 Z" h:bulges="1"/>
         <path id="v3" d="M 40 10 L 60 10 L 60 20 L 40 20 L 40 10 Z" h:kind="rectangle" h:params="{&quot;x&quot;:40,&quot;y&quot;:10,&quot;width&quot;:20,&quot;height&quot;:10,&quot;radius&quot;:0,&quot;matrix&quot;:[1,0,0,1,0,0]}"/>
       </g>
-      <path id="v4" d="M 70 10 L 72 10 L 72 18 L 70 18 L 70 10 Z" h:kind="text" h:params="{&quot;text&quot;:&quot;I&quot;,&quot;family&quot;:&quot;Example&quot;,&quot;style&quot;:&quot;Regular&quot;,&quot;weight&quot;:400,&quot;italic&quot;:false,&quot;em&quot;:10,&quot;x&quot;:70,&quot;y&quot;:10,&quot;matrix&quot;:[1,0,0,1,0,0]}"/>
+      <path id="v4" d="M 70 10 L 72 10 L 72 18 L 70 18 L 70 10 Z" h:kind="text" h:params="{&quot;text&quot;:&quot;I&quot;,&quot;family&quot;:&quot;Example&quot;,&quot;style&quot;:&quot;Regular&quot;,&quot;weight&quot;:400,&quot;italic&quot;:false,&quot;em&quot;:10,&quot;align&quot;:&quot;left&quot;,&quot;letter_spacing&quot;:0,&quot;line_spacing&quot;:1.2,&quot;x&quot;:70,&quot;y&quot;:10,&quot;matrix&quot;:[1,0,0,1,0,0]}"/>
     </g>
   </g>
 </svg>
@@ -218,6 +365,13 @@ check every write and flush to stable storage, then atomically replace
 the destination and sync the directory where supported. On failure report
 the stage, keep the old file until replacement and retain recovery data.
 
+Before replacing, compare the file on disk with the one last opened or saved, by the
+SHA-256 of all its bytes. If it differs, is missing or cannot be read, refuse with
+`file_changed` unless overwriting was asked for explicitly. Do this after staging,
+right before the replacement, and keep the hash in the recovery data. A new destination
+that already exists is refused the same way with `already_exists`. The protocol's
+"Saving" section has the details.
+
 ## Shared read and write limits
 
 All limits apply simultaneously, including on newly created projects.
@@ -245,7 +399,12 @@ perform the same check. While writing the temporary archive, independently
 enforce the limits on actual output, including the final ZIP directory.
 Validate structure, required entries, number ranges and encoding before
 replacement. On failure discard the temporary file, report the specific
-limit or invalid field and leave the destination untouched. A compressed
+limit or invalid field and leave the destination untouched.
+
+Only the result of the check is fixed, not how it is computed. In shortest spelling a
+binary64 number has at most 24 characters, which gives an upper bound for each segment
+without printing it. Where such a bound fits all limits, the exact count can be skipped,
+and nothing is accepted or refused differently. A compressed
 input may fit the read budgets but exceed the stored ZIP budget. If so,
 offer read-only access and report why it cannot be resaved.
 
@@ -267,3 +426,26 @@ offer read-only access and report why it cannot be resaved.
 - On invalid required data or exhausted limits fail the open atomically.
   Report a stable code, entry and location if known. No partial project,
   no overwriting the source and no resolving references outside the archive.
+
+## Tests and benchmark
+
+The tasks that build the reader and the writer include:
+
+1. A project with an unknown h:kind and a newer minor version: open and save without an
+   edit gives identical bytes. Moving, deleting and converting it work, moving keeps all
+   other members, and a parameter edit is refused with `unknown_kind`.
+   The same with an unknown align value.
+2. The complete example packed again by at least Info-ZIP, 7-Zip, Python's zipfile,
+   libarchive, macOS Finder and Windows Explorer, compressed and stored, plus
+   hand-made archives for each reader rule. Each opens to the same project and
+   saves to the same bytes as the original. The task names every program and
+   version used, and those that could not be tested. Hostile archives are still refused.
+3. Text and curvetext in every alignment, on open and closed curves with arcs, on both
+   sides: save, load and save gives identical bytes, and arcs in the curve stay arcs.
+4. tools.json and toolpaths.json survive an edit byte for byte.
+5. A save over a file that another program changed is refused and leaves it alone.
+6. **Benchmark:** move all objects of a sheet with 50,000 segments, lines, arcs and
+   cubics mixed, once as one object and once as 5,000. Target: 50 ms from sending the
+   command to the window showing the result, in a release build, with the size check
+   listed separately. Until there is a window, measure to the last view frame sent by the
+   host. If it misses, use the upper bound above, measure again and report both.
