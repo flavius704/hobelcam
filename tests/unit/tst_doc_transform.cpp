@@ -3,12 +3,14 @@
 #include "doc/selector.h"
 #include "doc/session.h"
 #include "doc_samples.h"
+#include "geom/shapes.h"
 #include "geom/tolerance.h"
 #include "support/test_main.h"
 
 #include <QJsonArray>
 #include <QTest>
 
+#include <algorithm>
 #include <cmath>
 #include <numbers>
 
@@ -131,6 +133,10 @@ QStringList kinds(const Contour& c) {
                 : s.kind() == Segment::Kind::Arc ? str("A")
                                                  : str("C"));
     return all;
+}
+
+bool same(const Contour& a, const Contour& b) {
+    return a.closed() == b.closed() && std::ranges::equal(a.segments(), b.segments());
 }
 
 bool near(Vec2 a, Vec2 b, double tolerance = geom::tol::kSamePoint) {
@@ -483,6 +489,99 @@ private slots:
         QCOMPARE(refused.error().code, str("degenerate"));
         QCOMPARE(session.version(), before);
         QVERIFY(pathOf(object(session, "v1")).matrix.determinant() != 0.0);
+    }
+
+    // Cubics made for a small shape are too coarse for a large one.
+    void roundPartsAreMadeAgain() {
+        Session session(registry(), test::emptyProject());
+        const Run run{session};
+        QVERIFY(
+            run("draw.ellipse",
+                {{str("on"), str("l1")}, {str("centre"), xy(3, 4)}, {str("radii"), xy(1, 1.5)}}));
+        QVERIFY(run("draw.rectangle", {{str("on"), str("l1")},
+                                       {str("corner"), xy(0, 0)},
+                                       {str("size"), xy(4, 2)},
+                                       {str("radius"), 1}}));
+        const auto scale = [&](const char* id, double x, double y) {
+            return bool(run("transform.scale", {{str("objects"), str(id)},
+                                                {str("x"), x},
+                                                {str("y"), y},
+                                                {str("about"), xy(0, 0)}}));
+        };
+        QVERIFY(scale("v1", 1000, 1000));
+        QVERIFY(same(contourOf(session, "v1"),
+                     *geom::ellipseOutline({3, 4}, 1, 1.5, Transform::scaling(1000, 1000))));
+        QVERIFY(contourOf(session, "v1").segments().size() > 4);
+
+        // The corners become quarter ellipses, then large ones.
+        QVERIFY(scale("v2", 1, 0.5));
+        const auto small = contourOf(session, "v2").segments().size();
+        QVERIFY(scale("v2", 1000, 1000));
+        QVERIFY(contourOf(session, "v2").segments().size() > small);
+        // The lower right corner: radii 1000 and 500 about (3000, 500).
+        int checked = 0;
+        for (const Segment& s : contourOf(session, "v2").segments())
+            for (int i = 0; i <= 16; ++i) {
+                const Vec2 p = s.pointAt(i / 16.0) - Vec2{3000, 500};
+                if (p.x < 0 || p.y > 0)
+                    continue;
+                ++checked;
+                QVERIFY(std::abs(std::hypot(p.x / 1000, p.y / 500) - 1) * 1000 <=
+                        geom::tol::kCurve + geom::tol::kSamePoint);
+            }
+        QVERIFY(checked > 32);
+        // Round again, so arcs again.
+        QVERIFY(scale("v2", 1, 2));
+        QVERIFY(kinds(contourOf(session, "v2")).contains(str("A")));
+        QVERIFY(!kinds(contourOf(session, "v2")).contains(str("C")));
+    }
+
+    // The stored outline is what counts, also where the parameters make another.
+    void foreignOutlinesAreMapped() {
+        const Contour drawn = *geom::ellipseOutline({0, 0}, 2, 1);
+        std::vector<Segment> turned(drawn.segments().begin(), drawn.segments().end());
+        std::rotate(turned.begin(), turned.begin() + 1, turned.end());
+        const Contour other = *Contour::fromSegments(turned, true);
+        for (const bool unknown : {false, true}) {
+            Path path;
+            path.contours.push_back(unknown ? drawn : other);
+            path.live = EllipseShape{0, 0, 2, 1};
+            if (unknown)
+                path.unknownParams = {{str("taper"), 0.5}};
+            const Contour before = path.contours.front();
+            Project p = test::emptyProject();
+            insertObject(p, str("l1"), 0,
+                         std::make_shared<const Object>(Object{str("v1"), std::move(path), {}}));
+            p.next.object = 2;
+            Session session(registry(), p);
+            const Run run{session};
+            QVERIFY(run("transform.scale",
+                        {{str("objects"), str("v1")}, {str("x"), 100}, {str("about"), xy(0, 0)}}));
+            QVERIFY(
+                same(contourOf(session, "v1"), before.transformed(Transform::scaling(100, 100))));
+            QCOMPARE(pathOf(object(session, "v1")).matrix, Transform::scaling(100, 100));
+        }
+    }
+
+    // Far from the origin the places a coordinate can take are too coarse for the
+    // smallest pieces, though the whole contour is still far from a point.
+    void piecesAreNotRoundedAway() {
+        Project p = test::emptyProject();
+        Path path;
+        path.contours.push_back(*Contour::fromSegments(
+            {Segment::line({0, 0}, {5, 0}), Segment::line({5, 0}, {5, 1e-9})}, false));
+        insertObject(p, str("l1"), 0,
+                     std::make_shared<const Object>(Object{str("v1"), std::move(path), {}}));
+        p.next.object = 2;
+        Session session(registry(), p);
+        const Run run{session};
+        QVERIFY(run("transform.move", {{str("objects"), str("v1")}, {str("by"), xy(10, 10)}}));
+        const ProjectPtr before = session.version();
+        const auto refused =
+            run("transform.move", {{str("objects"), str("v1")}, {str("by"), xy(5e8, 5e8)}});
+        QVERIFY(!refused);
+        QCOMPARE(refused.error().code, str("degenerate"));
+        QCOMPARE(session.version(), before);
     }
 
     void pointsMayStayPoints() {
