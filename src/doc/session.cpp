@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "doc/session.h"
 
+#include "doc/references.h"
+
 #include <QJsonArray>
 #include <QSet>
 
@@ -113,37 +115,89 @@ Result<Id> CommandContext::newId(IdKind kind) {
     return QString(QLatin1Char(letter)) + QString::number(next++);
 }
 
-Result<QJsonObject> CommandContext::runStep(int step, const QString& name,
-                                            const QJsonObject& args) {
-    const auto tagged = [step](Error error) {
-        if (!error.step)
-            error.step = step;
-        return error;
-    };
+Result<const Command*> CommandContext::stepCommand(const QJsonObject& call) const {
+    const QString name = call.value(QStringLiteral("name")).toString();
     const auto command = m_registry.lookUp(name);
     if (!command)
-        return tagged(command.error());
+        return command.error();
     if (m_depth > 0 || m_move != 0 || !canBeStep(*command.value()))
-        return tagged(refusal("not_in_batch",
-                              QStringLiteral("%1 cannot be a step of a batch.").arg(name),
-                              QStringLiteral("Run it on its own, before or after the batch.")));
+        return refusal("not_in_batch", QStringLiteral("%1 cannot be a step of a batch.").arg(name),
+                       QStringLiteral("Run it on its own, before or after the batch."));
+    const QJsonObject args = call.value(QStringLiteral("args")).toObject();
     for (const Field& control : controlFields())
         if (args.contains(control.name)) {
             Error error = refusal("unknown_argument",
                                   QStringLiteral("A step of a batch has no %1.").arg(control.name),
                                   QStringLiteral("Give it to the batch as a whole."));
             error.argument = control.name;
-            return tagged(error);
+            return error;
         }
-    const auto checked = checkArguments(*command.value(), args);
-    if (!checked)
-        return tagged(checked.error());
-    ++m_depth;
-    auto result = command.value()->run(*this, checked.value());
-    --m_depth;
-    if (!result)
-        return tagged(result.error());
-    return result;
+    return command.value();
+}
+
+Result<QJsonArray> CommandContext::runSteps(const QJsonArray& calls) {
+    const auto tagged = [](std::size_t step, Error error) {
+        if (!error.step)
+            error.step = static_cast<int>(step);
+        return error;
+    };
+    const auto count = static_cast<std::size_t>(calls.size());
+    const auto argsOf = [&calls](std::size_t step) {
+        return calls[static_cast<qsizetype>(step)]
+            .toObject()
+            .value(QStringLiteral("args"))
+            .toObject();
+    };
+    // First everything that can be refused without running a step. It also tells which
+    // results to keep: complete lists can be long, and few are referred to.
+    std::vector<const Command*> commands;
+    std::vector<QSet<QString>> referred(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto command = stepCommand(calls[static_cast<qsizetype>(i)].toObject());
+        if (!command)
+            return tagged(i, command.error());
+        const auto references = referencesIn(*command.value(), argsOf(i), commands);
+        if (!references)
+            return tagged(i, references.error());
+        for (const Reference& reference : references.value())
+            referred[static_cast<std::size_t>(reference.step)].insert(reference.field);
+        commands.push_back(command.value());
+    }
+
+    QJsonArray results;
+    std::vector<QJsonObject> kept;
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto args = replaceReferences(*commands[i], argsOf(i), kept);
+        if (!args)
+            return tagged(i, args.error());
+        const auto checked = checkArguments(*commands[i], args.value());
+        if (!checked)
+            return tagged(i, checked.error());
+        m_referred = referred[i];
+        m_complete = {};
+        ++m_depth;
+        const auto result = commands[i]->run(*this, checked.value());
+        --m_depth;
+        if (!result)
+            return tagged(i, result.error());
+        results.append(result.value());
+        QJsonObject keep;
+        for (const QString& field : std::as_const(referred[i])) {
+            const QJsonValue value =
+                m_complete.contains(field) ? m_complete.value(field) : result.value().value(field);
+            if (!value.isUndefined())
+                keep.insert(field, value);
+        }
+        kept.push_back(std::move(keep));
+    }
+    m_referred.clear();
+    return results;
+}
+
+void CommandContext::completeList(const char* field, const std::function<QJsonArray()>& ids) {
+    const QString name = QString::fromLatin1(field);
+    if (m_referred.contains(name))
+        m_complete.insert(name, ids());
 }
 
 Result<std::int64_t> CommandContext::select(std::vector<Id> ids) {
