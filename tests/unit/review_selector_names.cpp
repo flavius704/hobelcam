@@ -103,6 +103,30 @@ int main() {
     many("layer=l9007199254740992", {"v7"});
     many(R"(layer="l9007199254740991" layer=l9007199254740991)", {"not_found"});
     many(R"(layer=l1 layer="l2")", {"not_found"});
+    // Apply the hint in the presence of unrelated names. Here layer=s2
+    // would select v4 and sheet=l2 would select every object on s3.
+    const auto tryHint = [&](const QString& id, const QString& filter, const Id& expected) {
+        const auto s = parseSelector("closed\t" + id + "  kind=path", "targets");
+        if (s || s.error().code != "invalid_format" || s.error().argument != "targets" ||
+            !s.error().message.contains(id) || s.error().hint.count('=') != 1 ||
+            !s.error().hint.split(' ').contains(filter)) {
+            std::printf("wrong hint for %s\n", qPrintable(id));
+            ++failed;
+            return;
+        }
+        many("closed " + filter + " kind=path", {expected});
+    };
+    tryHint("s2", "sheet=s2", "v2");
+    tryHint("l2", "layer=l2", "v2");
+    tryHint("s9007199254740991", "sheet=s9007199254740991", "not_found");
+    tryHint("l9007199254740991", "layer=l9007199254740991", "not_found");
+    many("v9007199254740991", {"not_found"});
+    for (const QString& bad : {QString("s0"), QString("l02"), QString("s9007199254740992"),
+                               QString("l9007199254740992")}) {
+        const auto s = parseSelector(bad);
+        if (s || s.error().code != "invalid_format" || s.error().hint.contains("=" + bad))
+            ++failed;
+    }
     std::printf("%d failures\n", failed);
     return failed != 0;
 }

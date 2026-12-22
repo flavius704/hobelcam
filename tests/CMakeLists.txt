@@ -16,6 +16,12 @@ hobel_test(tst_polynomial SOURCES unit/tst_polynomial.cpp DEPENDS hobel_geom)
 hobel_test(tst_shapes SOURCES unit/tst_shapes.cpp DEPENDS hobel_geom)
 hobel_test(tst_intersect SOURCES unit/tst_intersect.cpp DEPENDS hobel_geom)
 hobel_test(tst_boolean SOURCES unit/tst_boolean.cpp oracle/oracle.cpp DEPENDS hobel_geom)
+# Unoptimized, with sanitizers, the oracle's sampling took most of tst_boolean's
+# time limit (M1-21). It stays sanitized; tst_oracle, in its own directory, keeps
+# the build type's optimization.
+if(HOBEL_SANITIZE)
+  set_property(SOURCE oracle/oracle.cpp APPEND PROPERTY COMPILE_OPTIONS -O2)
+endif()
 hobel_test(tst_corner SOURCES unit/tst_corner.cpp DEPENDS hobel_geom)
 hobel_test(tst_command SOURCES unit/tst_command.cpp DEPENDS hobel_doc)
 hobel_test(tst_document SOURCES unit/tst_document.cpp unit/doc_samples.h DEPENDS hobel_doc)
@@ -35,9 +41,12 @@ hobel_test(tst_doc_transform SOURCES unit/tst_doc_transform.cpp unit/doc_samples
     DEPENDS hobel_doc)
 hobel_test(tst_text SOURCES unit/tst_text.cpp DEPENDS hobel_text)
 hobel_test(tst_inflate SOURCES unit/tst_inflate.cpp DEPENDS hobel_io)
+hobel_test(tst_json SOURCES unit/tst_json.cpp DEPENDS hobel_io)
 hobel_test(tst_zip SOURCES unit/tst_zip.cpp DEPENDS hobel_io)
 target_compile_definitions(tst_zip PRIVATE
   HOBEL_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data")
+hobel_test(review_text_align SOURCES unit/review_text_align.cpp unit/doc_samples.h
+    DEPENDS hobel_doc)
 
 # Written by the reviewer of a task, without QtTest.
 add_executable(review_geom unit/review_geom.cpp)
@@ -61,3 +70,12 @@ add_executable(review_transform_sequences unit/review_transform_sequences.cpp)
 target_link_libraries(review_transform_sequences PRIVATE hobel_flags hobel_doc)
 target_compile_options(review_transform_sequences PRIVATE -UQT_NO_CAST_FROM_ASCII)
 add_test(NAME review_transform_sequences COMMAND review_transform_sequences)
+add_executable(review_transform_round unit/review_transform_round.cpp)
+target_link_libraries(review_transform_round PRIVATE hobel_flags hobel_doc)
+target_compile_options(review_transform_round PRIVATE -UQT_NO_CAST_FROM_ASCII)
+add_test(NAME review_transform_round COMMAND review_transform_round)
+# Full of ids and selectors, so with plain string literals.
+add_executable(review_selector_names unit/review_selector_names.cpp)
+target_link_libraries(review_selector_names PRIVATE hobel_flags hobel_doc)
+target_compile_options(review_selector_names PRIVATE -UQT_NO_CAST_FROM_ASCII)
+add_test(NAME review_selector_names COMMAND review_selector_names)
