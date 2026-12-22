@@ -242,7 +242,8 @@ At least one of the last three goes with unchanged_since.
   it, reordered on it or changed.
 - Undo and redo are changes by the connection that asked for them. An
   unchanged_since above the current revision, or below the one that the host loaded or
-  recovered, is -32602 invalid_params.
+  recovered, is -32602 invalid_params. So is a sheet id in unchanged_ids, and any id but
+  a layer's in unchanged_contents.
 - With unchanged_selection it also fails if the current generation is another one, or if
   there is no GUI (-32010 no_gui). The generation is checked first. If it
   differs, ids is empty and total is 0.
@@ -250,7 +251,11 @@ At least one of the last three goes with unchanged_since.
   total.
 
 To answer this exactly the host needs two revisions per item: the last change with
-its connection, and the last change by any other connection than that one.
+its connection, and the last change by any other connection than that one. It keeps
+them for deleted items too, since undo can bring an id back.
+
+Several agents that share one MCP connection are one caller, so these controls do not
+protect them from each other. They need if_revision.
 
 **The GUI** sends these controls with every edit that ends a gesture on existing
 objects. unchanged_since is the revision it had seen **when the gesture
@@ -263,6 +268,11 @@ need no precondition: the first loses nothing, and the drawing command itself
 refuses a missing or locked layer. On items_changed the GUI drops its preview, shows
 the current state and says which objects changed. It never repeats the edit by itself.
 
+A gesture that takes positions or sizes from the display, such as dragging a handle or
+snapping, starts only once the view contains the GUI's own last change to those objects.
+Otherwise it would compute from an outline that is out of date, and nothing would
+refuse it. A relative move, such as a nudge by arrow key, need not wait.
+
 The revision the GUI has **seen** is the one it displays. If the reply to its own
 command carries exactly the next revision, nothing else happened in between, and that
 revision counts as seen before its view arrives.
@@ -271,7 +281,10 @@ Undo and redo from the GUI always carry if_revision with the seen revision,
 so that nobody undoes a step they have not seen, and a quick second Ctrl+Z still
 works. On revision_conflict the GUI waits until its view has reached the
 revision in the error, says that the project changed meanwhile, and leaves it
-to the person to press again. It never retries automatically.
+to the person to press again. It never retries automatically. If undo or redo is
+pressed while a command is outstanding, it waits with the revision seen at the
+press, which only replies to the GUI's own commands can advance. If the command before
+it is refused, the waiting press is dropped.
 
 ## References between batch steps
 
@@ -361,12 +374,17 @@ save then requires that the path does not exist, and otherwise refuses with
 already_exists unless overwrite is true. project.save of an `untitled:` project is
 refused with no_path: it needs project.save-as.
 
-**After a crash** a recovered project must still know the right hash. The journal
-starts with the hash of the opened file, or none. Each save writes a record with the
-new file's hash and the saved revision to stable storage before the replacement, and
-a confirmation after it. If the last such record is not confirmed, recovery hashes
-the file: if it equals the record's hash, that save took place, otherwise
-the values before it stand. The saved revision also tells whether the recovered
+**After a crash** a recovered project must still know the right path and hash. The
+journal starts with the path and the hash of the opened file, or none. Each save and
+save-as writes a record with the destination path, the new file's hash and the saved
+revision to stable storage before the replacement, and a confirmation after it. If
+the last such record is not confirmed, recovery hashes the file at the record's
+path: if it equals the record's hash, that save took place and the project has
+that path, otherwise the values before it stand. After a save-as the journal is
+found under the new path from the confirmation on. Until then it is found under
+the old one, and recovery that finds the save took place first moves it to the new path.
+If the crash came in between, opening the new path finds no journal, but the file there is
+complete up to that save, and the old path still offers recovery. The saved revision also tells whether the recovered
 project has unsaved changes.
 
 **Save as.** project.save-as refuses an existing destination with already_exists
@@ -380,11 +398,13 @@ with.
 save-as, the host sends every client
 
 ```json
-{"jsonrpc":"2.0","method":"session.file","params":{"path":"/work/job.hbl","saved_revision":8}}
+{"jsonrpc":"2.0","method":"session.file","params":{"path":"/work/job.hbl","shown":"/work/job.hbl","saved_revision":8}}
 ```
 
-path may be `untitled:`. saved_revision is null if there is no saved state. The
-project has unsaved changes if its revision is above saved_revision, or if that is null.
+path is the canonical path of "Finding a host", or `untitled:` with its digits. shown is
+the same path in the spelling on disk, for titles. saved_revision is null if there is no
+saved state. The project has unsaved changes if its revision is above saved_revision,
+with null counting as 0, so an untouched new project has none.
 So a tab shows the right name and mark after a save by an agent.
 
 A client that defaults the path must not write somewhere it has not checked. The GUI,
@@ -503,20 +523,23 @@ ignoring the old stream until the reply. On malformed data close.
 An attached CLI never implicitly saves. A temporary CLI issues project.save
 after a successful edit (except preview), checks its reply then closes.
 An MCP owner holds a connection for the handle. Only the owner may run
-project.close, with args.discard, a boolean, default false, and args.disconnect, a list
-of client numbers, default empty.
+project.close, with args.save and args.discard, booleans, default false and not both
+true, and args.disconnect, a list of client numbers, default empty.
 
 1. Check on receipt, ahead of queued commands. Refuse with -32010
    clients_attached if a client is connected that disconnect does not list. Numbers of
    clients that have left are ignored.
-   Otherwise refuse with -32010 unsaved_changes if there are any and discard is
-   not true. Both errors carry data.unsaved, a boolean, and data.clients, a list of
+   Otherwise refuse with -32010 unsaved_changes if there are any and neither save nor
+   discard is true. Both errors carry data.unsaved, a boolean, and data.clients, a list of
    {"client":3,"role":"mcp","command":"import.svg"} for each other connection, with command
    null if none is running or queued. A refused close cancels nothing.
 2. Then accept no new commands, cancel all queued and running ones, the
    caller's own included, and wait for one that is past cancelling. If it committed a
-   change and discard is not true, refuse with unsaved_changes and accept commands
-   again.
+   change and neither save nor discard is true, refuse with unsaved_changes and accept
+   commands again.
+   With save, now save as project.save without overwrite does. If that is refused or
+   fails, give its error and accept commands again. Saving here, and not by a command
+   before, is what lets a window close while an agent keeps editing.
 3. Reply, notify all peers via `session.closing` with {"reason":"closed"} or
    reason "owner_lost", and shut down.
 
@@ -587,11 +610,13 @@ host process over the real socket:
 3. A GUI edit of an object that an MCP client changed or deleted after the
    gesture began is refused with items_changed. The same for a member of a
    selected group, and if the GUI itself changed the object after the MCP client did.
+   Dragging a handle right after a nudge, with the view held back, gives the size and
+   place that the person saw.
 4. An MCP client draws on a layer without pause. Renaming and moving that layer from the
    GUI works, and deleting it with its objects is refused.
 5. Undo from the GUI after an unseen edit is refused with revision_conflict, sent
-   once and not repeated. Without other clients two undos in quick succession both
-   work.
+   once and not repeated, also if undo was pressed twice. Without other clients two
+   undos in quick succession both work.
 6. A batch creates a layer, draws on it and groups the result by references, in a dry
    run and for real. Each kind of bad reference is refused and changes nothing.
 7. A save after another program changed, removed or replaced the file is refused,
@@ -599,10 +624,12 @@ host process over the real socket:
    and recovery. A file that was only touched is saved without a question.
 8. The first save of a new project works, and is refused if a file has appeared at the
    path. Open, edit, save, edit, crash, recover and save works without a question, also
-   if the crash falls between replacing the file and confirming it.
+   if the crash falls between replacing the file and confirming it. The same with an
+   untitled project and save-as, opened again under the new path.
 9. A GUI saves the project under another path. An MCP client that has not read
    the notification yet sends project.save with the old path and gets path_changed, and
    nothing is written.
 10. A GUI that closes while an MCP client is attached gets clients_attached
     with its role and running command, and with disconnect the client gets
-    session.closing. The same while the GUI's own import is running.
+    session.closing. The same while the GUI's own import is running. With save it
+    closes while the client edits without pause, and the file has every committed edit.
