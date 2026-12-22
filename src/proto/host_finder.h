@@ -42,10 +42,12 @@ struct HostConnection {
     QByteArray rest;
     HostRecord host;
     HelloReply hello;
-    // What was started here and still runs. This is the host, or in a race one that lost and is
-    // about to end by itself. Destroying it kills it. Its error output is collected until it is
-    // read.
+    // The host, if it was started here. Destroying it kills it. Its error output is collected
+    // until it is read.
     std::unique_ptr<QProcess> process;
+    // The host again, whoever started it, to end it if it hangs. Null where the system cannot
+    // name it for certain. To be dropped once the connection has ended.
+    std::unique_ptr<ForeignProcess> peer;
 };
 
 struct FindTimes {
@@ -84,7 +86,7 @@ private:
     void readReply();
     void replyArrived(const QByteArray& payload);
     void timeIsUp();
-    void startCandidate();
+    bool startCandidate(); // false if that failed for good, and this may be gone
     void candidateEnded(int code, QProcess::ExitStatus status);
     // The connection is of no use. The next attempt starts from the record again.
     void tryLater(bool mayStart);
@@ -107,7 +109,8 @@ private:
     FrameReader m_reader{FrameReader::End::Client};
     std::unique_ptr<QProcess> m_candidate;
     QString m_starter;
-    bool m_wasSilent = false; // a host was there and did not answer
+    std::optional<HostRecord> m_silent; // did not answer when it was last asked
+    std::unique_ptr<ForeignProcess> m_peer;
     HostConnection m_found;
 };
 

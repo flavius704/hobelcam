@@ -147,6 +147,13 @@ doc::Result<QString> Registry::address(const HostRecord& record) const {
     return m_rules.inFolder ? found.value().path + u'/' + record.socket() : record.socket();
 }
 
+std::optional<doc::Error> Registry::checkSocket(const QString& address) const {
+    const auto facts = m_rules.inFolder ? fileFacts(systemPath(address)) : std::nullopt;
+    if (facts && facts->kind != FileFacts::Kind::Other)
+        return unsafe(address);
+    return std::nullopt;
+}
+
 doc::Result<PathLock> PathLock::take(const Registry& registry, const ProjectPath& path) {
     auto locked = registry.m_folder->lock(lockName(path));
     if (const auto* error = std::get_if<SystemError>(&locked)) {
@@ -158,7 +165,7 @@ doc::Result<PathLock> PathLock::take(const Registry& registry, const ProjectPath
     }
     PathLock result(registry, path, std::get<0>(std::move(locked)));
 
-    // With the lock in hand, whatever is registered here has ended.
+    // With the lock in hand, no host has this path any more.
     const auto old = registry.find(path);
     if (!old)
         return old.error();
@@ -166,10 +173,11 @@ doc::Result<PathLock> PathLock::take(const Registry& registry, const ProjectPath
         const auto sockets = registry.sockets();
         if (!sockets)
             return sockets.error();
-        if (sockets.value().folder)
-            if (const auto error =
-                    sockets.value().folder->removeSocket(old.value()->socket().toStdString()))
-                return errorFor(*error, sockets.value().path);
+        // It can also be a host that moved on to another path and could not remove this record.
+        if (const auto& [folder, name] = sockets.value();
+            folder && !isInUse(systemPath(name + u'/' + old.value()->socket())))
+            if (const auto error = folder->removeSocket(old.value()->socket().toStdString()))
+                return errorFor(*error, name);
     }
     if (const auto error = registry.m_folder->remove(recordName(path)))
         return errorFor(*error, registry.m_path);
