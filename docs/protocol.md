@@ -274,10 +274,10 @@ Otherwise it would compute from an outline that is out of date, and nothing woul
 refuse it. A relative move, such as a nudge by arrow key, need not wait.
 
 The revision the GUI has **seen** is the one it displays. If the reply to its own
-command carries exactly the next revision and at least one id in created, changed or
+command, not a dry run, carries exactly the next revision and at least one id in created, changed or
 deleted, that command made the revision and nothing else happened in between. It then
-counts as seen before its view arrives. A reply without ids proves nothing: a selection
-or a read returns the current revision, which may be another client's edit.
+counts as seen before its view arrives. A reply without ids, or to a dry run, proves
+nothing: it returns the current revision, which may be another client's edit.
 
 Undo and redo from the GUI always carry if_revision with the seen revision,
 so that nobody undoes a step they have not seen, and a quick second Ctrl+Z still
@@ -391,7 +391,8 @@ complete up to that save, and the old path still offers recovery.
 The record is written only after every check of the save has passed, and withdrawn if the
 replacement fails, so that a refused save leaves none. Before recovery moves a journal it
 takes the new path's lock and registers it as save-as does. If the lock is held or a
-journal exists there, it does not move, and the values before the record stand. No
+journal exists there, it does not move, and the values before the record stand. Whenever they
+stand, recovery withdraws the record, so that it cannot count later. No
 edit can lie between a replacement and its confirmation, so nothing is lost. The saved revision also tells whether the recovered
 project has unsaved changes.
 
