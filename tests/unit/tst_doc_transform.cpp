@@ -458,6 +458,33 @@ private slots:
         QVERIFY(matrix.inverse());
     }
 
+    // From B's re-review: an imported matrix may be invertible but too badly
+    // conditioned for inverse(). A rotation rounded its two columns to the same
+    // values, so the determinant became 0.
+    void importedMatrixStaysRegular() {
+        Project p = test::emptyProject();
+        auto shape = std::make_shared<Object>(*test::square(str("v1"), 0, 0, 10));
+        auto& path = std::get<Path>(shape->content);
+        path.live = RectangleShape{0, 0, 10, 10, 0};
+        path.matrix = {1, 0, 1, 0x1p-60, 0, 0};
+        path.contours.front() = path.contours.front().transformed(path.matrix);
+        QVERIFY(!path.matrix.inverse() && path.matrix.determinant() != 0.0);
+        QVERIFY(insertObject(p, str("l1"), 0, shape));
+        p.next.object = 2;
+        QVERIFY(problems(p).empty());
+        Session session(registry(), p);
+        const Run run{session};
+        QVERIFY(run("transform.move", {{str("objects"), str("v1")}, {str("by"), xy(1, 2)}}));
+        const ProjectPtr before = session.version();
+        const auto refused =
+            run("transform.rotate",
+                {{str("objects"), str("v1")}, {str("angle"), 45}, {str("about"), xy(0, 0)}});
+        QVERIFY(!refused);
+        QCOMPARE(refused.error().code, str("degenerate"));
+        QCOMPARE(session.version(), before);
+        QVERIFY(pathOf(object(session, "v1")).matrix.determinant() != 0.0);
+    }
+
     void pointsMayStayPoints() {
         Project p = test::emptyProject();
         Path path;

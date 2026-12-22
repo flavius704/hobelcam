@@ -68,10 +68,21 @@ ObjectPtr transformed(const Object& object, const Transform& transform) {
 // A live shape's contours are remade from its parameters and matrix, so the matrix
 // has to stay one that can be undone. Each step can pass that test while their
 // product does not.
-bool usable(const Transform& matrix) {
+bool regular(const Transform& matrix) {
+    const double determinant = matrix.determinant();
     return std::isfinite(matrix.a) && std::isfinite(matrix.b) && std::isfinite(matrix.c) &&
            std::isfinite(matrix.d) && std::isfinite(matrix.e) && std::isfinite(matrix.f) &&
-           matrix.inverse().has_value();
+           std::isfinite(determinant) && determinant != 0.0;
+}
+
+bool usable(const Transform& matrix) {
+    return regular(matrix) && matrix.inverse().has_value();
+}
+
+// An import may bring a matrix that is invertible but too badly conditioned for
+// inverse(). It may stay so, but must not be rounded into one that is singular.
+bool flattens(const Transform& was, const Transform& is) {
+    return (usable(was) && !usable(is)) || (regular(was) && !regular(is));
 }
 
 // Refused if a contour would leave the stored range or shrink to a point, or a live
@@ -88,8 +99,7 @@ Result<bool> checkResult(const Object& before, const Object& after) {
     }
     const Path& was = std::get<Path>(before.content);
     const Path& is = std::get<Path>(after.content);
-    if (!std::holds_alternative<std::monostate>(is.live) && usable(was.matrix) &&
-        !usable(is.matrix))
+    if (!std::holds_alternative<std::monostate>(is.live) && flattens(was.matrix, is.matrix))
         return refusal("degenerate",
                        QStringLiteral("Object %1 would be flattened onto a line.").arg(before.id),
                        QStringLiteral("Its earlier transforms squeezed it already, so "
