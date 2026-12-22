@@ -96,10 +96,23 @@ ProjectPtr withNext(const ProjectPtr& project, const NextIds& next) {
 
 CommandContext::CommandContext(const Registry& registry, const History& history, Author author,
                                bool dryRun, const std::vector<Id>* selection,
-                               std::int64_t generation)
+                               std::int64_t generation, RunWatch* watch)
     : m_registry(registry), m_history(history), m_committed(history.versions[history.cursor]),
       m_project(*m_committed), m_author(author), m_dryRun(dryRun), m_selection(selection),
-      m_generation(generation) {}
+      m_generation(generation), m_watch(watch) {}
+
+bool CommandContext::goesOn(std::optional<double> fraction, const QString& message) const {
+    if (!m_watch)
+        return true;
+    // How far one step has come says little about the batch.
+    if (m_depth == 0)
+        m_watch->progress(fraction, message);
+    return !m_watch->isCancelled();
+}
+
+Error CommandContext::cancelled() {
+    return refusal("cancelled", QStringLiteral("The command was cancelled."));
+}
 
 Result<Id> CommandContext::newId(IdKind kind) {
     std::int64_t& next = kind == IdKind::Sheet   ? m_project.next.sheet
@@ -331,7 +344,7 @@ void Session::dropVanished(const Delta& delta) {
 }
 
 Result<Reply> Session::run(const QString& name, const QJsonObject& given, Author author,
-                           ClientId client) {
+                           ClientId client, RunWatch* watch) {
     m_lastCommit.reset();
     const auto command = m_registry.lookUp(name);
     if (!command)
@@ -360,7 +373,7 @@ Result<Reply> Session::run(const QString& name, const QJsonObject& given, Author
     // keeps the one the command started with alive and unchanged until it ends.
     const std::optional<std::vector<Id>> selection = m_selection;
     CommandContext context(m_registry, m_history, author, dryRun, selection ? &*selection : nullptr,
-                           m_generation);
+                           m_generation, watch);
     auto result = declared.run(context, arguments);
     if (!result)
         return result.error();
@@ -376,6 +389,9 @@ Result<Reply> Session::run(const QString& name, const QJsonObject& given, Author
             return refusal("internal_error",
                            QStringLiteral("%1 changed the project although it only reads.")
                                .arg(name));
+        if (watch)
+            if (auto error = watch->admit(reply, nullptr))
+                return std::move(*error);
         // Unless the GUI left while the command ran.
         if (context.m_selected && m_selection)
             setSelection(std::move(context.m_selected));
@@ -387,34 +403,42 @@ Result<Reply> Session::run(const QString& name, const QJsonObject& given, Author
                        QStringLiteral("%1 changed both the project and the selection.").arg(name));
     const Delta delta = difference(before, after);
     reply.changes = changedIds(delta);
-    if (context.m_move != 0) {
-        const std::size_t cursor =
-            context.m_move < 0 ? m_history.cursor - 1 : m_history.cursor + 1;
-        // Anything else the command changed would be lost without a word.
-        const Project& target = *m_history.versions[cursor];
-        if (after.sheets != target.sheets || !sameOwnData(after, target) ||
-            after.next != project().next)
-            return refusal("internal_error",
-                           QStringLiteral("%1 changed the project besides undoing or redoing.")
-                               .arg(name));
-        if (!dryRun) {
-            moveTo(cursor, after.next);
-            m_lastCommit = Commit{context.m_move < 0 ? Commit::Kind::Undo : Commit::Kind::Redo,
-                                  {},
-                                  {},
-                                  m_history.revision,
-                                  after.next};
-        }
-    } else if (!delta.empty() && !dryRun) {
+    const bool moves = context.m_move != 0;
+    const std::size_t cursor = context.m_move < 0 ? m_history.cursor - 1
+                               : moves            ? m_history.cursor + 1
+                                                  : m_history.cursor;
+    // Anything else the command changed would be lost without a word.
+    if (const Project& target = *m_history.versions[cursor];
+        moves && (after.sheets != target.sheets || !sameOwnData(after, target) ||
+                  after.next != project().next))
+        return refusal(
+            "internal_error",
+            QStringLiteral("%1 changed the project besides undoing or redoing.").arg(name));
+
+    const bool commits = !dryRun && (moves || !delta.empty());
+    if (commits)
+        ++reply.revision;
+    if (watch)
+        if (auto error = watch->admit(reply, moves || !delta.empty() ? &after : nullptr))
+            return std::move(*error);
+    if (!commits)
+        return reply;
+
+    if (moves) {
+        const NextIds next = after.next;
+        moveTo(cursor, next);
+        m_lastCommit = Commit{context.m_move < 0 ? Commit::Kind::Undo : Commit::Kind::Redo,
+                              {},
+                              {},
+                              m_history.revision,
+                              next};
+    } else {
         const StepInfo step{name, author};
-        commitStep(std::move(after), step);
+        commitStep(std::make_shared<const Project>(std::move(after)), step);
         m_lastCommit = Commit{Commit::Kind::Step, step, delta, m_history.revision, delta.next};
     }
-    if (m_lastCommit) {
-        m_changes.record(m_history.revision, client, before, project(), delta);
-        dropVanished(delta);
-    }
-    reply.revision = m_history.revision;
+    m_changes.record(m_history.revision, client, before, project(), delta);
+    dropVanished(delta);
     return reply;
 }
 
@@ -468,7 +492,7 @@ Result<bool> Session::replayOne(const Commit& commit) {
         auto after = apply(project(), commit.delta);
         if (!after)
             return doesNotFit();
-        commitStep(std::move(*after), commit.step);
+        commitStep(std::make_shared<const Project>(std::move(*after)), commit.step);
         return true;
     }
     case Commit::Kind::Undo:
@@ -489,12 +513,16 @@ Result<bool> Session::replayOne(const Commit& commit) {
     return false;
 }
 
-void Session::commitStep(Project project, const StepInfo& step) {
+void Session::commitStep(ProjectPtr project, const StepInfo& step) {
+    // If memory runs out here, the history must still be sound.
+    m_history.versions.reserve(m_history.cursor + 2);
+    m_history.steps.reserve(m_history.cursor + 1);
+    StepInfo kept = step;
     // A new step drops what could have been redone.
     m_history.versions.resize(m_history.cursor + 1);
     m_history.steps.resize(m_history.cursor);
-    m_history.versions.push_back(std::make_shared<const Project>(std::move(project)));
-    m_history.steps.push_back(step);
+    m_history.versions.push_back(std::move(project));
+    m_history.steps.push_back(std::move(kept));
     ++m_history.cursor;
     ++m_history.revision;
 }

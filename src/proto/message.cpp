@@ -220,7 +220,7 @@ RpcError rpcError(const QString& code, const QString& message, const QString& hi
 }
 
 RpcError rpcError(const doc::Error& error) {
-    QJsonObject more;
+    QJsonObject more = error.data;
     if (!error.argument.isEmpty())
         more.insert(u"field", error.argument);
     if (error.step)
