@@ -79,6 +79,10 @@ qint64 largestEntry(const ZipLimits& limits, const QString& name) {
     return own ? std::min(*own, limits.entry) : limits.entry;
 }
 
+qint64 largestArchive(const ZipLimits& limits) {
+    return std::min(limits.archive, kLargestClassicSize);
+}
+
 // ---- Names
 
 // What is wrong with a name, or null. Entries are never extracted to files, but other
@@ -452,36 +456,6 @@ private:
     std::optional<FileError> m_error;
 };
 
-std::optional<FileError> checkBeforeWriting(const std::vector<ZipEntry>& entries,
-                                            const ZipLimits& limits, qint64 largestArchive) {
-    const qint64 mostEntries = std::min(limits.entries, kMostClassicEntries);
-    if (qint64(entries.size()) > mostEntries)
-        return overLimit("Entries in the archive", qint64(entries.size()), mostEntries);
-    qint64 archive = kZipFixedSize;
-    qint64 total = 0;
-    QSet<QString> seen;
-    for (const ZipEntry& entry : entries) {
-        const QByteArray name = entry.name.toUtf8();
-        if (!entry.name.isValidUtf16())
-            return unsafeName("it is not valid Unicode", entry.name);
-        if (const char* problem = problemWithName(entry.name, name))
-            return unsafeName(problem, entry.name);
-        if (seen.contains(entry.name))
-            return unsafeName("another entry has it already", entry.name);
-        seen.insert(entry.name);
-        const qint64 allowed = largestEntry(limits, entry.name);
-        if (entry.bytes.size() > allowed)
-            return overLimit("Bytes in an archive entry", entry.bytes.size(), allowed, entry.name);
-        total += entry.bytes.size();
-        archive += zipEntrySize(name.size(), entry.bytes.size());
-    }
-    if (total > limits.total)
-        return overLimit("Bytes in all archive entries", total, limits.total);
-    if (archive > largestArchive)
-        return overLimit("Bytes in the archive", archive, largestArchive);
-    return std::nullopt;
-}
-
 } // namespace
 
 Unzipped readZip(QByteArrayView archive, const ZipLimits& limits) {
@@ -512,13 +486,45 @@ Unzipped readZip(QByteArrayView archive, const ZipLimits& limits) {
     return result;
 }
 
+std::optional<FileError> checkZip(const std::vector<ZipSize>& entries, const ZipLimits& limits) {
+    const qint64 mostEntries = std::min(limits.entries, kMostClassicEntries);
+    if (qint64(entries.size()) > mostEntries)
+        return overLimit("Entries in the archive", qint64(entries.size()), mostEntries);
+    qint64 archive = kZipFixedSize;
+    qint64 total = 0;
+    QSet<QString> seen;
+    for (const ZipSize& entry : entries) {
+        const QByteArray name = entry.name.toUtf8();
+        if (!entry.name.isValidUtf16())
+            return unsafeName("it is not valid Unicode", entry.name);
+        if (const char* problem = problemWithName(entry.name, name))
+            return unsafeName(problem, entry.name);
+        if (seen.contains(entry.name))
+            return unsafeName("another entry has it already", entry.name);
+        seen.insert(entry.name);
+        const qint64 allowed = largestEntry(limits, entry.name);
+        if (entry.size > allowed)
+            return overLimit("Bytes in an archive entry", entry.size, allowed, entry.name);
+        total += entry.size;
+        archive += zipEntrySize(name.size(), entry.size);
+    }
+    if (total > limits.total)
+        return overLimit("Bytes in all archive entries", total, limits.total);
+    if (archive > largestArchive(limits))
+        return overLimit("Bytes in the archive", archive, largestArchive(limits));
+    return std::nullopt;
+}
+
 std::optional<FileError> writeZip(QIODevice& device, const std::vector<ZipEntry>& entries,
                                   const ZipLimits& limits) {
-    const qint64 largestArchive = std::min(limits.archive, kLargestClassicSize);
-    if (auto error = checkBeforeWriting(entries, limits, largestArchive))
+    std::vector<ZipSize> sizes;
+    sizes.reserve(entries.size());
+    for (const ZipEntry& entry : entries)
+        sizes.push_back({entry.name, entry.bytes.size()});
+    if (auto error = checkZip(sizes, limits))
         return error;
 
-    Output output(device, largestArchive);
+    Output output(device, largestArchive(limits));
     QByteArray directory;
     for (const ZipEntry& entry : entries) {
         const QByteArray name = entry.name.toUtf8();

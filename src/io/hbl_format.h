@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: EUPL-1.2
+#pragma once
+
+#include "doc/document.h"
+#include "io/zip.h"
+
+#include <QString>
+#include <QStringView>
+
+#include <optional>
+
+// What the reader and the writer of .hbl files must agree on. docs/hbl-format.md defines
+// all of it.
+namespace hobel::io {
+
+inline constexpr char kMimetype[] = "application/x-hobelcam";
+inline constexpr int kMajorVersion = 1;
+
+inline constexpr char kSvgNamespace[] = "http://www.w3.org/2000/svg";
+inline constexpr char kHobelNamespace[] = "urn:hobelcam:1";
+inline constexpr char kXmlNamespace[] = "http://www.w3.org/XML/1998/namespace";
+
+inline constexpr char kMimetypeEntry[] = "mimetype";
+inline constexpr char kManifestEntry[] = "manifest.json";
+inline constexpr char kProjectEntry[] = "project.json";
+inline constexpr char kPreviewEntry[] = "preview.png";
+QString sheetEntry(const doc::Id& sheet);   // "sheets/s1/sheet.json"
+QString vectorsEntry(const doc::Id& sheet); // "sheets/s1/vectors.svg"
+
+inline constexpr qint64 kMostSheets = 1024;
+inline constexpr qint64 kMostLayers = 65536;
+inline constexpr qint64 kMostAttributes = 128;                // of an element
+inline constexpr qint64 kLargestAttribute = qint64(16) << 20; // in bytes, escaped
+inline constexpr qint64 kLargestParameters = qint64(1) << 20; // h:params, the same
+inline constexpr qint64 kLargestPreview = qint64(8) << 20;
+// The limits of the container, with the smaller ones for the entries above.
+ZipLimits hblLimits();
+
+// The kinds of elements in vectors.svg. A group is one of the document, not a layer.
+enum class SvgElement { Root, Wrapper, Layer, Group, Path };
+// Whether this version gives the attribute a meaning on the element, or a fixed value.
+bool isKnownAttribute(SvgElement element, QStringView namespaceUri, QStringView name);
+
+// h:kind of a live shape or text. Empty for an ordinary path.
+QString kindName(const doc::Live& live);
+// What the format does not allow about the parameters, for a person to read. Nothing if
+// they are valid.
+std::optional<QString> parameterProblem(const doc::Path& path);
+
+// Names without a colon, as "Namespaces in XML 1.0" defines them.
+bool isXmlName(QStringView text);
+// Whether XML 1.0 can hold the text, with escapes. It cannot hold most control characters,
+// U+FFFE, U+FFFF and unpaired surrogates.
+bool isXmlText(QStringView text);
+
+} // namespace hobel::io

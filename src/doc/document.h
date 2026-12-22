@@ -37,6 +37,16 @@ inline constexpr std::int64_t kLastIdNumber = 9007199254740991;
 // The largest width or height of a sheet in mm, shared by the commands that set one.
 inline constexpr double kLargestDimension = 1e6;
 
+// The largest coordinate, and the largest live shape dimension, in mm.
+inline constexpr double kLargestCoordinate = 1e9;
+
+// Further limits of the .hbl format, for the whole project. A project past them could not
+// be saved, so commands that add objects stay inside them. A group directly on a layer is
+// at depth 1.
+inline constexpr int kDeepestGroup = 32;
+inline constexpr std::int64_t kMostObjects = 1000000;
+inline constexpr std::int64_t kMostSegments = 4000000;
+
 // The numbers the next new ids get. They only grow: deleting something, a refused
 // command or undo never gives a number back, so an id names one thing for the life of
 // the project, even in a recovery journal.
@@ -182,6 +192,8 @@ struct Project {
     Size defaultSize; // of new sheets
     std::vector<SheetPtr> sheets; // tab order, at least one
     NextIds next;
+    // Of the format, from the file: a newer one stays, since what it added is kept too.
+    std::int64_t minorVersion = 0;
     Members unknown;         // of project.json
     Members unknownNext;     // of the counters in it
     Members unknownManifest; // of manifest.json

@@ -17,7 +17,8 @@ namespace hobel::io {
 
 struct FileError {
     // Stable, like the codes of commands: not_zip, damaged, unsupported, unsafe_name,
-    // limit or write_failed. For JSON: invalid_json or limit.
+    // limit or write_failed. For JSON: invalid_json or limit. For a project that cannot be
+    // written: invalid_project or limit.
     QString code;
     QString message;
     QString entry; // the archive entry at fault, or empty
@@ -25,6 +26,7 @@ struct FileError {
     std::optional<qint64> measured = std::nullopt;
     std::optional<qint64> allowed = std::nullopt;
     std::optional<qint64> offset = std::nullopt; // of the byte at fault in the entry
+    QString object = {}; // id of the sheet, layer or object at fault, or empty
     friend bool operator==(const FileError&, const FileError&) = default;
 };
 
@@ -52,6 +54,15 @@ struct Unzipped {
 // Checks every size the archive declares before it unpacks anything, and unpacks no
 // further than declared.
 Unzipped readZip(QByteArrayView archive, const ZipLimits& limits = {});
+
+// An entry that is not there yet, or need not be looked at.
+struct ZipSize {
+    QString name;
+    qint64 size = 0; // unpacked
+};
+// What writeZip would refuse about entries of these names and sizes.
+std::optional<FileError> checkZip(const std::vector<ZipSize>& entries,
+                                  const ZipLimits& limits = {});
 
 // Writes entries in the order given, stored. Nothing is written if they break a rule or a
 // limit. After write_failed the device holds part of an archive. No error does not mean that
