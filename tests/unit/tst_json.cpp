@@ -173,6 +173,20 @@ private slots:
         QVERIFY(JsonValue().items().empty() && !JsonValue().number());
     }
 
+    void escapesInEitherCase() {
+        QCOMPARE(parsed(R"("\uABCD\uEF09\uabcd\uef09\uD83D\uDE00\uDbFf\udFfF")").string(),
+                 str("\uabcd\uef09\uabcd\uef09\U0001F600\U0010FFFF"));
+    }
+
+    void spaceAnywhereBetween() {
+        const QByteArray space = " \t\r\n";
+        QByteArray text;
+        for (const char* token : {"{", "\"a\"", ":", "[", "1", ",", "[", "]", ",", "{", "}", "]",
+                                  ",", "\"b\"", ":", "null", "}"})
+            text += space + token;
+        QCOMPARE(copied(parsed(text + space)), QByteArray("{\"a\":[1,[],{}],\"b\":null}"));
+    }
+
     void valuesOutliveTheRest() {
         JsonValue inner;
         {
@@ -208,6 +222,11 @@ private slots:
         row("-2.5E-3", -0.0025, {});
         row("1e+2", 100.0, {});
         row("1e999", {}, {});
+        row("-1e999", {}, {});
+        row("0e999", 0.0, {});
+        row("1.7976931348623157e308", std::numeric_limits<double>::max(), {});
+        row("5e-324", std::numeric_limits<double>::denorm_min(), {});
+        row("0.12500000000000000000000000000000000000000000000000000000000000", 0.125, {});
     }
     void numbers() {
         QFETCH(QByteArray, text);
@@ -260,6 +279,7 @@ private slots:
         row("no value", "{\"a\":}", 5);
         row("name left open", "{\"a", 1);
         row("word cut short", "tru", 0);
+        row("null cut short", "[nul]", 1);
         row("capital word", "True", 0);
         row("word too long", "nullx", 4);
         row("NaN", "NaN", 0);
@@ -283,20 +303,27 @@ private slots:
         row("line break in a string", "\"a\nb\"", 2);
         row("tab in a string", "\"a\tb\"", 2);
         row("NUL in a string", QByteArray("\"a\0b\"", 5), 2);
+        row("last control character in a string", "\"a\x1f\"", 2);
         row("unknown escape", R"("a\x41")", 2);
         row("capital U", R"("\U0041")", 1);
         row("three digits", R"("\u041")", 1);
         row("no hexadecimal digit", R"("\u00g1")", 1);
+        row("letter after F", R"("\u00G1")", 1);
         row("escape cut off", "\"\\u00", 1);
         row("lone high surrogate", R"("\ud83d")", 1);
         row("lone low surrogate", R"("x\ude00")", 2);
         row("high surrogate and a letter", R"("\ud83dabcdefg")", 1);
         row("high surrogate and another escape", R"("\ud83d\n00000")", 1);
         row("two high surrogates", R"("\ud83d\ud83d")", 1);
+        row("two low surrogates", R"("\ude00\ude00")", 1);
+        row("high surrogate and n with four digits", R"("\ud83d\nde00")", 1);
         row("surrogates the wrong way", R"("\ude00\ud83d")", 1);
         row("half an escape after a high surrogate", R"("\ud83d\ud")", 1);
         row("Latin-1", "[\"\xE9\"]", 1);
         row("cut UTF-8", "\"\xC4\"", 0);
+        row("lone second byte of UTF-8", "\"\x80\"", 0);
+        row("UTF-8 broken by an escape", "\"\xC4\\u0097\"", 0);
+        row("half a pair escaped, half raw", "\"\\ud83d\xED\xB8\x80\"", 1);
         row("overlong UTF-8", "\"\xC0\xAF\"", 0);
         row("surrogate in UTF-8", "\"\xED\xA0\x80\"", 0);
         row("beyond Unicode", "\"\xF4\x90\x80\x80\"", 0);
@@ -305,6 +332,8 @@ private slots:
         row("the same name above U+FFFF", R"({"😀":1,"\ud83d\ude00":2})", 10);
         row("the same empty name", R"({"":1,"":2})", 6);
         row("the same name three times", R"({"a":1,"a":2,"a":3})", 7);
+        row("the same name with a NUL", R"({"a\u0000b":1,"a\u0000b":2})", 14);
+        row("the same name in other letters", R"({"\u00eF\n":1,"\u00Ef\u000A":2})", 14);
         row("the same name inside", R"([{"x":{"a":1,"a":2}}])", 13);
     }
     void refuses() {
@@ -315,6 +344,7 @@ private slots:
         QCOMPARE(result.error->code, str("invalid_json"));
         QVERIFY(!result.error->message.isEmpty());
         QCOMPARE(result.error->offset, offset);
+        QVERIFY(result.error->entry.isEmpty() && !result.error->measured);
         QCOMPARE(result.root.kind(), Kind::Null);
     }
 
@@ -324,6 +354,7 @@ private slots:
             parsed(R"({"a":{"a":{"a":1}},"A":[{"a":1},{"a":2}],"aa":1,"":0})").members().size(),
             std::size_t{4});
         QCOMPARE(parsed(R"({"\u00e9":1,"e\u0301":2})").members().size(), std::size_t{2});
+        QCOMPARE(parsed(R"({"a\u0000b":1,"a\u0000c":2,"a":3})").members().size(), std::size_t{3});
         const JsonValue mark = parsed("{\"\xEF\xBB\xBFx\":1,\"x\":\"\xEF\xBB\xBF\"}");
         QCOMPARE(mark.members().size(), std::size_t{2});
         QCOMPARE(member(mark, "x").string(), QString(QChar(0xFEFF)));
@@ -349,6 +380,10 @@ private slots:
         QCOMPARE(number.measured, 65);
         QCOMPARE(number.allowed, 64);
         QCOMPARE(number.offset, 1);
+
+        // The sign and all else in the number count too.
+        QVERIFY(!parseJson("-1." + QByteArray(58, '1') + "E-9").error);
+        QCOMPARE(errorOf("-1." + QByteArray(59, '1') + "E-9").measured, 65);
 
         const qsizetype most = 16 * 1024 * 1024;
         QCOMPARE(parsed('"' + QByteArray(most, 'x') + '"').string()->size(), most);
