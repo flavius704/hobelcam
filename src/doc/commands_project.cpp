@@ -182,4 +182,8 @@ Result<bool> addTransformCommands(Registry& registry) {
     return addAll(registry, transformCommands());
 }
 
+Result<bool> addArrangeCommands(Registry& registry) {
+    return addAll(registry, arrangeCommands());
+}
+
 } // namespace hobel::doc

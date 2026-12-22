@@ -153,10 +153,10 @@ private slots:
                 QVERIFY(!c->details.isEmpty());
             }
         names.sort();
-        QCOMPARE(names, (QStringList{str("transform.align"), str("transform.distribute"),
-                                     str("transform.mirror"), str("transform.move"),
-                                     str("transform.rotate"), str("transform.scale"),
-                                     str("transform.skew")}));
+        QCOMPARE(names, (QStringList{str("transform.align"), str("transform.array"),
+                                     str("transform.distribute"), str("transform.mirror"),
+                                     str("transform.move"), str("transform.rotate"),
+                                     str("transform.scale"), str("transform.skew")}));
     }
 
     void moveKeepsIdsAndPlaces() {

@@ -98,17 +98,18 @@ Result<bool> checkResult(const Object& before, const Object& after) {
     return true;
 }
 
-// The objects a call names, refused if any of them is on a locked layer.
-Result<std::vector<ObjectPlace>> movable(const CommandContext& context,
-                                         const Arguments& arguments) {
+} // namespace
+
+Result<std::vector<ObjectPlace>> editableObjects(const CommandContext& context,
+                                                 const Arguments& arguments) {
     auto places = chosenObjects(context, arguments);
     if (!places)
         return places;
     for (const ObjectPlace& place : places.value()) {
         if (place.layer->locked)
             return refusal("locked",
-                           QStringLiteral("Object %1 is on the locked layer %2, so it stays "
-                                          "where it is.")
+                           QStringLiteral("Object %1 is on the locked layer %2, so it cannot "
+                                          "change.")
                                .arg(place.object->id, place.layer->id),
                            QStringLiteral("Unlock the layer with layer.lock, or leave its "
                                           "objects out of the selector."),
@@ -116,6 +117,18 @@ Result<std::vector<ObjectPlace>> movable(const CommandContext& context,
     }
     return places;
 }
+
+Result<ObjectPtr> transformedObject(const Object& object, const Transform& transform) {
+    if (!transform.inverse())
+        return refusal("degenerate", QStringLiteral("These values flatten everything onto a line."),
+                       {}, "objects");
+    ObjectPtr result = transformed(object, transform);
+    if (auto checked = checkResult(object, *result); !checked)
+        return checked.error();
+    return result;
+}
+
+namespace {
 
 // Maps each object by its own transform and puts it in place. Nothing changes if one
 // of them is refused.
@@ -129,14 +142,10 @@ Result<QJsonObject> applyEach(CommandContext& context, const std::vector<ObjectP
             results.push_back(place.object);
             continue;
         }
-        if (!transform.inverse())
-            return refusal("degenerate",
-                           QStringLiteral("These values flatten everything onto a line."), {},
-                           "objects");
-        ObjectPtr result = transformed(*place.object, transform);
-        if (auto checked = checkResult(*place.object, *result); !checked)
-            return checked.error();
-        results.push_back(std::move(result));
+        auto result = transformedObject(*place.object, transform);
+        if (!result)
+            return result.error();
+        results.push_back(std::move(result).value());
     }
     for (ObjectPtr& result : results)
         replaceObject(context.project(), std::move(result));
@@ -174,7 +183,7 @@ Result<Vec2> aboutArgument(const Arguments& arguments, const std::vector<ObjectP
 CommandHandler withOne(std::function<Transform(const Arguments&, Vec2)> make) {
     return [make = std::move(make)](CommandContext& context,
                                     const Arguments& arguments) -> Result<QJsonObject> {
-        const auto places = movable(context, arguments);
+        const auto places = editableObjects(context, arguments);
         if (!places)
             return places.error();
         const auto about = aboutArgument(arguments, places.value());
@@ -253,7 +262,7 @@ Edge edgeArgument(const Arguments& arguments) {
 }
 
 Result<QJsonObject> align(CommandContext& context, const Arguments& arguments) {
-    const auto places = movable(context, arguments);
+    const auto places = editableObjects(context, arguments);
     if (!places)
         return places.error();
     const Edge edge = edgeArgument(arguments);
@@ -271,7 +280,7 @@ Result<QJsonObject> align(CommandContext& context, const Arguments& arguments) {
 }
 
 Result<QJsonObject> distribute(CommandContext& context, const Arguments& arguments) {
-    const auto places = movable(context, arguments);
+    const auto places = editableObjects(context, arguments);
     if (!places)
         return places.error();
     const Axis axis = arguments.text("axis") == u"x" ? Axis::X : Axis::Y;
@@ -318,6 +327,95 @@ Result<QJsonObject> distribute(CommandContext& context, const Arguments& argumen
     });
 }
 
+// ---- array
+
+// More copies than this in one call is almost certainly a mistake in the arguments,
+// and would make a project too large to work with.
+constexpr qint64 kMostCopies = 10000;
+
+// The transforms that place the copies of one object, without the original's.
+Result<std::vector<Transform>> arrayPlaces(const Arguments& arguments) {
+    std::vector<Transform> placed;
+    if (arguments.text("kind") == u"grid") {
+        const qint64 columns = arguments.integer("columns");
+        const qint64 rows = arguments.integer("rows");
+        if (columns * rows - 1 > kMostCopies)
+            return refusal("out_of_range",
+                           QStringLiteral("A grid of %1 by %2 makes more than %3 copies.")
+                               .arg(columns)
+                               .arg(rows)
+                               .arg(kMostCopies),
+                           {}, "columns");
+        if (columns * rows > 1 && !arguments.has("spacing"))
+            return refusal("missing_argument",
+                           QStringLiteral("A grid needs spacing, the distance from one copy to "
+                                          "the next along x and y."),
+                           {}, "spacing");
+        const Vec2 spacing = arguments.has("spacing") ? arguments.pair("spacing") : Vec2{};
+        for (qint64 row = 0; row < rows; ++row)
+            for (qint64 column = 0; column < columns; ++column)
+                if (row != 0 || column != 0)
+                    placed.push_back(Transform::translation(
+                        {spacing.x * double(column), spacing.y * double(row)}));
+        return placed;
+    }
+    const qint64 count = arguments.integer("count");
+    if (!arguments.has("centre"))
+        return refusal("missing_argument",
+                       QStringLiteral("A circular array needs the centre to turn about."), {},
+                       "centre");
+    const Vec2 centre = arguments.pair("centre");
+    if (!storable(centre))
+        return refusal("out_of_range",
+                       QStringLiteral("Coordinates can be at most %1 mm from the origin.")
+                           .arg(kLargestCoordinate),
+                       {}, "centre");
+    const double step = arguments.has("step") ? arguments.number("step") : 360.0 / double(count);
+    for (qint64 i = 1; i < count; ++i)
+        placed.push_back(Transform::rotationDegrees(step * double(i), centre));
+    return placed;
+}
+
+Result<QJsonObject> array(CommandContext& context, const Arguments& arguments) {
+    const auto places = editableObjects(context, arguments);
+    if (!places)
+        return places.error();
+    const auto transforms = arrayPlaces(arguments);
+    if (!transforms)
+        return transforms.error();
+    if (qint64(transforms.value().size() * places.value().size()) > kMostCopies)
+        return refusal("out_of_range",
+                       QStringLiteral("This would make %1 copies, more than %2.")
+                           .arg(transforms.value().size() * places.value().size())
+                           .arg(kMostCopies),
+                       QStringLiteral("Make the array of a group of the objects, or fewer."),
+                       "objects");
+
+    // Upright copies of a circular array move as the turn would move their centre.
+    const bool upright = arguments.text("kind") == u"circle" && !arguments.boolean("turn");
+    std::vector<std::vector<ObjectPtr>> copies;
+    QJsonArray ids;
+    for (const ObjectPlace& place : places.value()) {
+        const Bounds bounds = objectBounds(*place.object);
+        const Vec2 middle = bounds.empty() ? Vec2{} : centre(bounds);
+        std::vector<ObjectPtr>& made = copies.emplace_back();
+        for (const Transform& placing : transforms.value()) {
+            const Transform transform =
+                upright ? Transform::translation(placing(middle) - middle) : placing;
+            auto copied = copyWithNewIds(context, *place.object);
+            if (!copied)
+                return copied.error();
+            auto moved = transformedObject(*copied.value(), transform);
+            if (!moved)
+                return moved.error();
+            ids.append(moved.value()->id);
+            made.push_back(std::move(moved).value());
+        }
+    }
+    insertAbove(context.project(), places.value(), std::move(copies));
+    return QJsonObject{{QStringLiteral("ids"), ids}};
+}
+
 Field aboutField() {
     return Field::of(ValueType::Point, "about",
                      "The fixed point. Left out, the centre of the box around the objects.")
@@ -332,11 +430,12 @@ std::vector<Command> transformCommands() {
         "the transform goes into its matrix. Refused with locked if an object is on a locked "
         "layer, with out_of_range if a coordinate would end beyond 1e9 mm, and with "
         "degenerate if a contour would shrink to a point.";
-    const auto transform = [&](const char* name, const char* summary,
-                               std::vector<Field> arguments, CommandHandler run,
-                               const char* details = "") {
+    const auto transform = [&](const char* name, const char* summary, std::vector<Field> arguments,
+                               CommandHandler run, const char* details = "",
+                               std::vector<Field> results = {}) {
         arguments.insert(arguments.begin(), objectsField());
-        Command command = declare(name, summary, kModifies, std::move(arguments), {}, std::move(run));
+        Command command = declare(name, summary, kModifies, std::move(arguments),
+                                  std::move(results), std::move(run));
         const QString own = QString::fromUtf8(details);
         command.details = own.isEmpty() ? QString::fromUtf8(common)
                                         : own + u' ' + QString::fromUtf8(common);
@@ -395,6 +494,41 @@ std::vector<Command> transformCommands() {
         "and up by its distance to the right of it times tan(y). Arcs become cubic curves "
         "within 0.001 mm. Refused with degenerate if the two angles flatten everything onto "
         "a line, as 45 and 45 do."));
+    all.push_back(transform(
+        "transform.array", "Make copies of objects in a grid or round a centre.",
+        {Field::choice("kind", "A grid along x and y, or a circle.",
+                       {QStringLiteral("grid"), QStringLiteral("circle")})
+             .require(),
+         Field::integer("columns", "Grid: how many along x, the original included.")
+             .from(1)
+             .upTo(double(kMostCopies + 1))
+             .orElse(1),
+         Field::integer("rows", "Grid: how many along y, the original included.")
+             .from(1)
+             .upTo(double(kMostCopies + 1))
+             .orElse(1),
+         Field::of(ValueType::Point, "spacing",
+                   "Grid: from one copy to the next along x and y. Negative goes left or down.")
+             .mm(),
+         Field::integer("count", "Circle: how many, the original included.")
+             .from(2)
+             .upTo(double(kMostCopies + 1))
+             .orElse(2),
+         Field::of(ValueType::Point, "centre", "Circle: the point to turn about.").mm(),
+         Field::number("step", "Circle: the angle from one copy to the next, counter-clockwise. "
+                               "Left out, a full turn shared out evenly.")
+             .degrees()
+             .from(-360.0)
+             .upTo(360.0),
+         Field::boolean("turn", "Circle: turn the copies with the circle, or keep them upright.")
+             .orElse(true)},
+        array,
+        "The original stays as the first item, and its copies go directly above it, in order: "
+        "a grid row by row from the original, a circle in the direction of step. Copies get "
+        "new ids at every depth, returned as ids. Refused with missing_argument without "
+        "spacing for a grid larger than one, or without centre for a circle, and with "
+        "out_of_range for more than 10000 copies in all.",
+        {Field::of(ValueType::Id, "ids", "The copies, object by object, in order.").many()}));
     all.push_back(transform(
         "transform.align", "Line up an edge or the centre of each object.",
         {Field::choice("edge", "Which edge or centre.",

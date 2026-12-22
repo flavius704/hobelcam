@@ -65,6 +65,21 @@ Field objectsField();
 Result<std::vector<ObjectPlace>> chosenObjects(const CommandContext& context,
                                                const Arguments& arguments);
 
+// chosenObjects(), refused with locked if one of them is on a locked layer.
+Result<std::vector<ObjectPlace>> editableObjects(const CommandContext& context,
+                                                 const Arguments& arguments);
+
+// The object with every contour mapped by `transform`, a live shape or text with the
+// transform in its matrix. Refused with degenerate if the transform has no inverse
+// or a contour would shrink to a point, and with out_of_range if a coordinate would
+// pass kLargestCoordinate. Errors name the argument "objects".
+Result<ObjectPtr> transformedObject(const Object& object, const geom::Transform& transform);
+
+// Puts copies[i] directly above places[i], in their order. The places are top-level
+// objects in document order, as chosenObjects() gives them.
+void insertAbove(Project& project, const std::vector<ObjectPlace>& places,
+                 std::vector<std::vector<ObjectPtr>> copies);
+
 // A changed copy of an item, ready for replaceSheet() or replaceLayer().
 template <typename T, typename Edit> std::shared_ptr<const T> edited(const T& item, Edit edit) {
     auto copy = std::make_shared<T>(item);
@@ -81,5 +96,6 @@ std::vector<Command> layerCommands();
 std::vector<Command> drawCommands();
 std::vector<Command> queryCommands();
 std::vector<Command> transformCommands();
+std::vector<Command> arrangeCommands();
 
 } // namespace hobel::doc::detail

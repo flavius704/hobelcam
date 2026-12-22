@@ -14,7 +14,9 @@ Result<bool> addStructureCommands(Registry& registry);
 Result<bool> addDrawCommands(Registry& registry);
 // query.*, the reads that take a selector.
 Result<bool> addQueryCommands(Registry& registry);
-// transform.* except transform.array.
+// transform.*: move, rotate, scale, mirror, skew, array, align, distribute.
 Result<bool> addTransformCommands(Registry& registry);
+// arrange.*: copy, delete, group, ungroup, convert-to-path.
+Result<bool> addArrangeCommands(Registry& registry);
 
 } // namespace hobel::doc
