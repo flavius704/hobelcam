@@ -149,8 +149,11 @@ Result<Reply> Session::run(const QString& name, const QJsonObject& given, Author
                        QStringLiteral("Read project.info and reconsider the edit."));
     const bool dryRun = modifies && arguments.has("dry_run") && arguments.boolean("dry_run");
 
+    // The host may set the selection from a callback while a command runs. This copy
+    // keeps the one the command started with alive and unchanged until it ends.
+    const std::optional<std::vector<Id>> selection = m_selection;
     CommandContext context(m_registry, m_history, author, dryRun,
-                           m_selection ? &*m_selection : nullptr);
+                           selection ? &*selection : nullptr);
     auto result = declared.run(context, arguments);
     if (!result)
         return result.error();
