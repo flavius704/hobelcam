@@ -116,6 +116,7 @@ private slots:
     void advance();
     void refusals();
     void emptyText();
+    void severalContoursPerLetter();
     void sameTwice();
 };
 
@@ -272,6 +273,21 @@ void TestText::emptyText() {
         QVERIFY(result);
         QVERIFY(result.value().contours.empty());
     }
+}
+
+// The converter starts a new contour at every move of the glyph's path (M1-18).
+// After the union, B and 8 have two holes, o one, and i a separate dot; the spaces
+// between them have no contour at all.
+void TestText::severalContoursPerLetter() {
+    if (!installed(kNoto))
+        QSKIP("Noto Sans is not installed");
+    const auto letters = text::outline(QStringLiteral("B 8 o i "), {kNoto, 10.0});
+    QVERIFY(letters);
+    QCOMPARE(letters.value().contours.size(), std::size_t{3 + 3 + 2 + 2});
+    int holes = 0;
+    for (const geom::Contour& contour : letters.value().contours)
+        holes += contour.signedArea() < 0.0;
+    QCOMPARE(holes, 5);
 }
 
 void TestText::sameTwice() {

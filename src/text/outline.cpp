@@ -64,47 +64,41 @@ public:
     // Qt closes every contour of a glyph with a line back to its start, so the
     // builder adds none. Lines of zero length are left to the union, which drops
     // everything shorter than the tolerance.
+    // One builder for each contour, from its move to the next: an optional builder
+    // reused across contours made GCC 15 at -O3 report its storage as maybe
+    // uninitialized (M1-18).
     bool add(const QPainterPath& path) {
-        std::optional<geom::ContourBuilder> builder;
-        bool any = false;
-        const auto finish = [&] {
-            if (builder && any) {
-                std::optional<geom::Contour> contour = builder->close();
+        const int count = path.elementCount();
+        int i = 0;
+        while (i < count) {
+            const QPainterPath::Element start = path.elementAt(i);
+            if (start.type != QPainterPath::MoveToElement)
+                return false;
+            geom::ContourBuilder builder(point(start));
+            bool any = false;
+            for (++i; i < count; ++i) {
+                const QPainterPath::Element e = path.elementAt(i);
+                if (e.type == QPainterPath::MoveToElement)
+                    break;
+                if (e.type == QPainterPath::LineToElement) {
+                    builder.lineTo(point(e));
+                } else if (e.type == QPainterPath::CurveToElement && i + 2 < count) {
+                    builder.cubicTo(point(e), point(path.elementAt(i + 1)),
+                                    point(path.elementAt(i + 2)));
+                    i += 2;
+                } else {
+                    return false;
+                }
+                any = true;
+            }
+            if (any) {
+                std::optional<geom::Contour> contour = builder.close();
                 if (!contour)
                     return false;
                 m_contours.push_back(*std::move(contour));
             }
-            builder.reset();
-            any = false;
-            return true;
-        };
-        for (int i = 0; i < path.elementCount(); ++i) {
-            const QPainterPath::Element e = path.elementAt(i);
-            const geom::Vec2 p = point(e);
-            switch (e.type) {
-            case QPainterPath::MoveToElement:
-                if (!finish())
-                    return false;
-                builder.emplace(p);
-                break;
-            case QPainterPath::LineToElement:
-                if (!builder)
-                    return false;
-                builder->lineTo(p);
-                any = true;
-                break;
-            case QPainterPath::CurveToElement:
-                if (!builder || i + 2 >= path.elementCount())
-                    return false;
-                builder->cubicTo(p, point(path.elementAt(i + 1)), point(path.elementAt(i + 2)));
-                any = true;
-                i += 2;
-                break;
-            case QPainterPath::CurveToDataElement:
-                return false;
-            }
         }
-        return finish();
+        return true;
     }
 
     std::vector<geom::Contour> take() { return std::move(m_contours); }
