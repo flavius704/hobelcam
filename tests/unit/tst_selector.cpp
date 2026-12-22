@@ -120,6 +120,8 @@ private slots:
         row("layer=a=b", "layer=a=b");
         row("layer=\"plain\"", "layer=plain");
         row("layer=Größe", "layer=Größe");
+        // Unquoted, a $ at the start makes a reference (docs/protocol.md).
+        row("layer=\"$cheap\" sheet=5$", "sheet=5$ layer=\"$cheap\"");
         // A bare id of the right kind is the id; quoted, or of another kind, a name.
         row("layer=l1", "layer=l1");
         row("layer=\"l1\"", "layer=\"l1\"");
