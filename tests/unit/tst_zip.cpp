@@ -347,6 +347,8 @@ private slots:
             a.items.insert(a.items.begin() + 1, item("./", ""));
         });
         row("./ itself among other names", [](Archive& a) { a.items.push_back(item("./", "")); });
+        row("./ itself first", [](Archive& a) { a.items.insert(a.items.begin(), item("./", "")); });
+        row("nothing but ./", [](Archive& a) { a.items = {deflated("./", "")}; }, {});
         row("the entries in another order", [](Archive& a) { std::swap(a.items[0], a.items[1]); },
             {kTwo[1], kTwo[0]});
         // The second in the directory lies first in the file.
@@ -551,6 +553,10 @@ private slots:
         twice("a file and a directory", "a/b.json/");
         row("a name twice after ./", "damaged", "a",
             [](Archive& a) { a.items = {item("./a", "x"), item("./a/", "")}; });
+        row("./ itself twice", "damaged", "./", [](Archive& a) {
+            a.items.push_back(item("./", ""));
+            a.items.push_back(item("./", ""));
+        });
         row("a directory with contents", "damaged", "a/",
             [](Archive& a) { a.items.push_back(item("a/", "x")); });
         for (const quint32 type : {0120000U, 0010000U, 0020000U, 0060000U, 0140000U, 0040000U}) {
