@@ -158,6 +158,21 @@ void curved() {
                       result.corners[0].result == CornerResult::CutsContour,
                   "unexpected tangent refusal");
     }
+    // Conversely this edge starts inside, touches at (-1,1) from
+    // inside, then exits later. The extra meeting must not become
+    // the splice point. x=-2t, y=4.5t-6t²+2t³.
+    const auto inside = *ContourBuilder({-10, 0})
+                             .lineTo({0, 0})
+                             .cubicTo({-2. / 3, 1.5}, {-4. / 3, 1}, {-2, .5})
+                             .open();
+    for (bool reverse : {false, true}) {
+        const auto input = reverse ? inside.reversed() : inside;
+        const auto result = tbone(input, {reverse ? Side::Right : Side::Left, 1., 2., {1}},
+                                  TboneEdge::Horizontal, .5);
+        check(result.contour == input && result.corners.size() == 1 &&
+                  result.corners.front().result == CornerResult::CutsContour,
+              "inside touch mistaken for an exit");
+    }
     // Starts outside the same disc, then enters it and ends strictly inside.
     const auto open =
         *ContourBuilder({-10, 0}).lineTo({0, 0}).cubicTo({0, 1}, {-1, 1}, {-1, .5}).open();
