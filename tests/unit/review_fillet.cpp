@@ -238,6 +238,39 @@ void straightBack(double angle) {
     }
 }
 
+// Both edges of the corner are used up and the rest of the contour goes on into the
+// corner that is cut off, so the cut would turn the shape inside out. A crossing somewhere
+// else does not change that: a knot of a micrometre in the opposite edge, or a loop.
+void crossingBesideADart(double angle) {
+    ContourBuilder knotted({0, 0});
+    knotted.lineTo({10, 0});
+    const Vec2 along = (Vec2{3, 3} - Vec2{10, 0}) / length(Vec2{3, 3} - Vec2{10, 0});
+    const Vec2 aside{-along.y, along.x};
+    const Vec2 at = Vec2{10, 0} + along * 3.5;
+    knotted.lineTo(at + along * 1e-3)
+        .lineTo(at + along * 0.5e-3 + aside * 1e-3)
+        .lineTo(at)
+        .lineTo(at - aside * 1e-3)
+        .lineTo({3, 3})
+        .lineTo({0, 10});
+    const Contour looped = *ContourBuilder({0, 0})
+                                .lineTo({10, 0})
+                                .lineTo({2, 4})
+                                .lineTo({4, 2})
+                                .lineTo({0, 10})
+                                .close();
+    for (const Contour& plain : {*knotted.close(), looped}) {
+        const Contour contour = placed(plain, angle);
+        const CornerOutcome outcome = chamfer(contour, 10, {0});
+        if (outcome.contour == contour && count(outcome, CornerResult::CutsContour) == 1)
+            continue;
+        ++failures;
+        std::printf("FAIL dart with a crossing elsewhere, chamfer 10: area %.6g became %.6g; "
+                    "expected untouched and refused\n",
+                    contour.signedArea(), outcome.contour.signedArea());
+    }
+}
+
 } // namespace
 
 int main() {
@@ -251,6 +284,7 @@ int main() {
         roundedJoins(angle);
         crossingLoops(angle);
         straightBack(angle);
+        crossingBesideADart(angle);
     }
     tangentTip();
     chamferAsLongAsTheShape();
