@@ -24,7 +24,8 @@ struct Inflated {
 
 // Unpacks one raw DEFLATE stream (RFC 1951), without a zlib or gzip header. Never
 // returns more than `limit` bytes. Memory grows with the output, to at most about twice
-// its size.
+// its size. Time grows with the input as well: blocks can be empty, and the limit does not
+// stop those.
 Inflated inflate(QByteArrayView input, qsizetype limit);
 
 // The checksum of ZIP entries. To continue over several parts, pass the last result.

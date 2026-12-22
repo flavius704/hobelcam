@@ -127,8 +127,10 @@ public:
                 return bits.skip(length) ? InflateStatus::Done : InflateStatus::Truncated;
             }
         }
-        // No code starts like this. If the input ran out, the zeros after it may be why.
-        return bits.skip(kLongestCode) ? InflateStatus::Invalid : InflateStatus::Truncated;
+        // Only a single code of one bit, or none at all, leaves this open. That code is 0,
+        // so the zeros peek() puts after the input cannot lead here, and no further input
+        // could help.
+        return InflateStatus::Invalid;
     }
 
 private:
@@ -237,6 +239,8 @@ private:
         symbolCount += 257;
         distanceCount += 1;
         lengthCount += 4;
+        // The RFC lets 31 and 32 distance codes pass, though the last two mean nothing.
+        // zlib refuses them, so no file that opens elsewhere has them.
         if (symbolCount > 286 || distanceCount > 30)
             return InflateStatus::Invalid;
 
@@ -305,6 +309,7 @@ private:
             std::uint32_t extra = 0;
             if (!m_bits.read(kLengths[lengthIndex].extraBits, extra))
                 return InflateStatus::Truncated;
+            // Symbol 284 can also spell 258, which has a symbol of its own. zlib reads it.
             const qsizetype length = kLengths[lengthIndex].base + qsizetype(extra);
 
             if (const auto status = codes.distances.read(m_bits, symbol);
@@ -342,8 +347,12 @@ private:
     // returns how many that is. Appending to a QByteArray byte by byte is much slower.
     qsizetype makeRoom(qsizetype count) {
         count = std::min(count, m_limit - m_size);
-        if (count > m_out.size() - m_size)
-            m_out.resize(std::max(m_size + count, std::min(m_limit, 2 * m_size)));
+        if (count > m_out.size() - m_size) {
+            const qsizetype size = std::max(m_size + count, std::min(m_limit, 2 * m_size));
+            // Alone, resize() would round the doubled size up to a power of two again.
+            m_out.reserve(size);
+            m_out.resize(size);
+        }
         return count;
     }
 
