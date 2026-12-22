@@ -144,8 +144,8 @@ QString numberText(double value) {
     return QString::number(value, 'g', 17);
 }
 
-QString valueText(const QString& value) {
-    if (!value.isEmpty() && !value.contains(u'"') && !value.contains(u' ') &&
+QString valueText(const QString& value, bool quote = false) {
+    if (!quote && !value.isEmpty() && !value.contains(u'"') && !value.contains(u' ') &&
         !value.contains(u'\t'))
         return value;
     QString quoted = QStringLiteral("\"");
@@ -239,7 +239,10 @@ Result<Selector> parseSelector(const QString& text, const QString& argument) {
                 return badTerm(term.text, QStringLiteral("needs ="), argument);
             if (term.value.isEmpty())
                 return badTerm(term.text, QStringLiteral("has no name"), argument);
-            addOnce(key == u"sheet" ? selector.sheets : selector.layers, term.value);
+            const IdKind kind = key == u"sheet" ? IdKind::Sheet : IdKind::Layer;
+            const bool byId = !term.quoted && isId(term.value) && kindOf(term.value) == kind;
+            addOnce(key == u"sheet" ? selector.sheets : selector.layers,
+                    SheetOrLayer{term.value, byId});
             continue;
         }
         if (term.quoted)
@@ -307,10 +310,16 @@ QString selectorText(const Selector& selector) {
         terms << id;
     if (selector.selected)
         terms << QStringLiteral("selected");
-    for (const QString& sheet : selector.sheets)
-        terms << QStringLiteral("sheet=") + valueText(sheet);
-    for (const QString& layer : selector.layers)
-        terms << QStringLiteral("layer=") + valueText(layer);
+    // A name spelled like an id of its kind must be quoted, or it would read as the id.
+    const auto place = [](const SheetOrLayer& item, IdKind kind) {
+        if (item.isId)
+            return item.text;
+        return valueText(item.text, isId(item.text) && kindOf(item.text) == kind);
+    };
+    for (const SheetOrLayer& sheet : selector.sheets)
+        terms << QStringLiteral("sheet=") + place(sheet, IdKind::Sheet);
+    for (const SheetOrLayer& layer : selector.layers)
+        terms << QStringLiteral("layer=") + place(layer, IdKind::Layer);
     for (const ObjectKind kind : selector.kinds)
         for (const auto& [k, name] : kKindNames)
             if (k == kind)
@@ -415,32 +424,39 @@ Result<std::vector<ObjectPlace>> resolve(const Project& project, const Selector&
             if (const auto refused = want(id))
                 return *refused;
 
+    const auto matches = [](const auto& item, const SheetOrLayer& target) {
+        return target.isId ? item.id == target.text : item.name == target.text;
+    };
+    const auto missing = [&argument](const char* what, const SheetOrLayer& target) {
+        return notFound(
+            target.isId
+                ? QStringLiteral("There is no %1 %2.").arg(QLatin1StringView(what), target.text)
+                : QStringLiteral("There is no %1 named \"%2\".")
+                      .arg(QLatin1StringView(what), target.text),
+            argument);
+    };
     QSet<const Sheet*> sheets;
-    for (const QString& name : selector.sheets) {
+    for (const SheetOrLayer& target : selector.sheets) {
         bool found = false;
         for (const SheetPtr& sheet : project.sheets)
-            if (sheet->id == name || sheet->name == name) {
+            if (matches(*sheet, target)) {
                 sheets.insert(sheet.get());
                 found = true;
             }
         if (!found)
-            return notFound(
-                QStringLiteral("There is no sheet with the id or name \"%1\".").arg(name),
-                argument);
+            return missing("sheet", target);
     }
     QSet<const Layer*> layers;
-    for (const QString& name : selector.layers) {
+    for (const SheetOrLayer& target : selector.layers) {
         bool found = false;
         for (const SheetPtr& sheet : project.sheets)
             for (const LayerPtr& layer : sheet->layers)
-                if (layer->id == name || layer->name == name) {
+                if (matches(*layer, target)) {
                     layers.insert(layer.get());
                     found = true;
                 }
         if (!found)
-            return notFound(
-                QStringLiteral("There is no layer with the id or name \"%1\".").arg(name),
-                argument);
+            return missing("layer", target);
     }
 
     const bool measures = !selector.limits.empty() || !selector.boxes.empty();
