@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: EUPL-1.2
 hobel_module(geom SOURCES
+  boolean.cpp boolean.h
   bounds.h
   contour.cpp contour.h
   intersect.cpp intersect.h
