@@ -78,21 +78,50 @@ bool apart(const Bounds& a, const Bounds& b) {
            b.max.y + gap < a.min.y;
 }
 
-// The crossing of the shape's outline with the edge that is nearest the corner p,
-// which is the edge's end if atEnd and its start otherwise. Meetings at p itself
-// do not count.
+// The points within r of the spine from a to b, the area of a cut. For a disc a and b
+// are its centre.
+struct Swept {
+    Vec2 a;
+    Vec2 b;
+    double r = 0.0;
+
+    // -1 inside, 1 outside, 0 within kSamePoint of the outline.
+    int side(Vec2 p) const {
+        const Vec2 spine = b - a;
+        const double span = dot(spine, spine);
+        const double s = span > 0.0 ? std::clamp(dot(p - a, spine) / span, 0.0, 1.0) : 0.0;
+        const double d = distance(p, a + spine * s) - r;
+        return d < -tol::kSamePoint ? -1 : d > tol::kSamePoint ? 1 : 0;
+    }
+};
+
+// Where the shape's outline meets the edge, nearest the corner p first, which is the
+// edge's end if atEnd and its start otherwise. Meetings at p itself do not count,
+// and a meeting where two pieces of the shape join counts once.
+std::vector<Exit> meetingsAlong(const Segment& edge, const std::vector<Segment>& shape, Vec2 p,
+                                bool atEnd) {
+    std::vector<Exit> all;
+    for (std::size_t piece = 0; piece < shape.size(); ++piece)
+        for (const Meeting& meeting : meetings(edge, shape[piece]))
+            if (distance(meeting.point, p) > tol::kSamePoint)
+                all.push_back({meeting.ta, meeting.point, {piece, meeting.tb}});
+    std::stable_sort(all.begin(), all.end(), [atEnd](const Exit& x, const Exit& y) {
+        return atEnd ? x.t > y.t : x.t < y.t;
+    });
+    std::vector<Exit> once;
+    for (const Exit& exit : all)
+        if (once.empty() || distance(once.back().point, exit.point) > tol::kSamePoint)
+            once.push_back(exit);
+    return once;
+}
+
+// The meeting of the shape's outline with the edge that is nearest the corner p.
 std::optional<Exit> exitOn(const Segment& edge, const std::vector<Segment>& shape, Vec2 p,
                            bool atEnd) {
-    std::optional<Exit> best;
-    for (std::size_t piece = 0; piece < shape.size(); ++piece) {
-        for (const Meeting& meeting : meetings(edge, shape[piece])) {
-            if (distance(meeting.point, p) <= tol::kSamePoint)
-                continue;
-            if (!best || (atEnd ? meeting.ta > best->t : meeting.ta < best->t))
-                best = Exit{meeting.ta, meeting.point, {piece, meeting.tb}};
-        }
-    }
-    return best;
+    const std::vector<Exit> all = meetingsAlong(edge, shape, p, atEnd);
+    if (all.empty())
+        return std::nullopt;
+    return all.front();
 }
 
 // The point on the edge that is r from p in a straight line and nearest p along it.
@@ -232,6 +261,7 @@ CornerResult Corners::treat(std::size_t vertex, double angle) {
     // may only touch the circle at the corner.
     std::optional<bool> centreOnIn;
     Vec2 centre;
+    Swept swept;
     if (m_method.tbone) {
         if (std::abs(angle - std::numbers::pi / 2.0) > m_method.largestDeviation)
             return CornerResult::NotRightAngle;
@@ -270,6 +300,7 @@ CornerResult Corners::treat(std::size_t vertex, double angle) {
             return CornerResult::EdgeTooShort;
         centre = *found;
         shape = circleThrough(corner, centre);
+        swept = {centre, centre, r};
     } else {
         const Vec2 bisector = (dOut - dIn) / length(dOut - dIn);
         const double reach = r / std::sin(angle / 2.0);
@@ -278,22 +309,45 @@ CornerResult Corners::treat(std::size_t vertex, double angle) {
         // edges. The slot's sides run past the edges for r·(cot(θ/2) − 1), which is
         // not positive from 90 degrees on; when it is below kSamePoint the slot is
         // the disc, and its tiny sides would only give doubtful crossings.
-        if (r * (1.0 / std::tan(angle / 2.0) - 1.0) > tol::kSamePoint)
+        if (r * (1.0 / std::tan(angle / 2.0) - 1.0) > tol::kSamePoint) {
             shape = slot(corner, bisector, r, reach);
-        else
+            swept = {corner + bisector * r, corner + bisector * reach, r};
+        } else {
             shape = circleThrough(corner, corner + bisector * r);
+            swept = {corner + bisector * r, corner + bisector * r, r};
+        }
     }
     if (!finite(shape))
         return CornerResult::EdgeTooShort;
 
+    // The exit is where the edge leaves the shape for good, going away from the
+    // corner: the nearest meeting can also be a touch from either side, or the edge
+    // coming in. Between two meetings the edge is all inside or all outside, so its
+    // middle tells which.
     const auto exitFor = [&](const Segment& edge, bool atEnd,
                              bool mayTouch) -> std::optional<Exit> {
-        if (auto found = exitOn(edge, shape, corner, atEnd))
-            return found;
-        // The edge only touches the circle at the corner, or lies inside it.
-        if (!mayTouch || distance(atEnd ? edge.start() : edge.end(), centre) < r)
+        const std::vector<Exit> met = meetingsAlong(edge, shape, corner, atEnd);
+        const double fromCorner = atEnd ? 1.0 : 0.0;
+        const double farEnd = atEnd ? 0.0 : 1.0;
+        // Before meeting i, or after the last one for i = met.size(). On the outline
+        // counts as inside, so that a doubtful case is refused.
+        const auto inside = [&](std::size_t i) {
+            const double from = i == 0 ? fromCorner : met[i - 1].t;
+            const double to = i == met.size() ? farEnd : met[i].t;
+            return swept.side(edge.pointAt((from + to) / 2.0)) <= 0;
+        };
+        if (inside(0)) {
+            for (std::size_t i = 0; i < met.size(); ++i)
+                if (!inside(i + 1))
+                    return met[i];
+            return std::nullopt; // the edge ends inside the cut
+        }
+        // Only the T-bone's edge without the centre may leave the corner outside the
+        // circle. If it ends inside, the end would be left in the cut. Touches and
+        // visits on the way are not exits; clearOfContour refuses them.
+        if (!mayTouch || inside(met.size()))
             return std::nullopt;
-        return Exit{atEnd ? 1.0 : 0.0, corner, {atEnd ? shape.size() : 0, 0.0}};
+        return Exit{fromCorner, corner, {atEnd ? shape.size() : 0, 0.0}};
     };
     const auto inExit = exitFor(in, true, centreOnIn && !*centreOnIn);
     const auto outExit = exitFor(out, false, centreOnIn && *centreOnIn);

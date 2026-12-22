@@ -193,6 +193,7 @@ private slots:
     void tboneRightAngle();
     void tboneEdgeChoice();
     void tboneNearRightAngle();
+    void tboneTouchAndEntry();
     void randomStars();
 };
 
@@ -646,6 +647,34 @@ void TestCorner::tboneNearRightAngle() {
             tbone(corner, options(r), TboneEdge::Horizontal, degrees(15.0)).corners,
             reports({{1, leg < 0.35 * r ? CornerResult::EdgeTooShort : CornerResult::Treated}}));
     }
+}
+
+// Codex's review of 66851ae. The cubic (-4t², 3t - 4t³), 0 <= t <= 3/4, leaves the
+// corner along the circle about (-1, 0) and touches it again at t = 1/2: its squared
+// distance to the centre less 1 is t²(1 - 4t²)². The touch is not an exit, and the
+// cut would meet the cubic there, so the corner is left. A cubic that comes into the
+// circle and ends inside it would leave its end in the cut.
+void TestCorner::tboneTouchAndEntry() {
+    const Contour touching = *ContourBuilder({-10, 0})
+                                  .lineTo({0, 0})
+                                  .cubicTo({0, 0.75}, {-0.75, 1.5}, {-2.25, 0.5625})
+                                  .lineTo({-10, 2})
+                                  .close();
+    for (const bool reverse : {false, true}) {
+        const Contour input = reverse ? touching.reversed() : touching;
+        const std::size_t vertex = reverse ? 3 : 1;
+        const CornerOutcome result =
+            tbone(input, options(1.0, {vertex}, reverse ? Side::Right : Side::Left),
+                  TboneEdge::Horizontal, degrees(12.0));
+        QCOMPARE(result.corners, reports({{vertex, CornerResult::CutsContour}}));
+        QVERIFY(result.contour == input);
+    }
+    const Contour entering =
+        *ContourBuilder({-10, 0}).lineTo({0, 0}).cubicTo({0, 1}, {-1, 1}, {-1, 0.5}).open();
+    const CornerOutcome result =
+        tbone(entering, options(1.0, {1}), TboneEdge::Horizontal, degrees(12.0));
+    QCOMPARE(result.corners, reports({{1, CornerResult::EdgeTooShort}}));
+    QVERIFY(result.contour == entering);
 }
 
 // Star-shaped polygons: every treated corner keeps its point, the area changes by
