@@ -42,3 +42,8 @@ add_test(NAME review_meetings COMMAND review_meetings)
 add_executable(review_cubic_visits unit/review_cubic_visits.cpp)
 target_link_libraries(review_cubic_visits PRIVATE hobel_flags hobel_geom)
 add_test(NAME review_cubic_visits COMMAND review_cubic_visits)
+# Full of ids and selectors, so with plain string literals.
+add_executable(review_selector_names unit/review_selector_names.cpp)
+target_link_libraries(review_selector_names PRIVATE hobel_flags hobel_doc)
+target_compile_options(review_selector_names PRIVATE -UQT_NO_CAST_FROM_ASCII)
+add_test(NAME review_selector_names COMMAND review_selector_names)
