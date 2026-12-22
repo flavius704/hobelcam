@@ -2,6 +2,8 @@
 #include "doc/selector.h"
 #include "doc_samples.h"
 
+#include <QStringList>
+
 #include <cstdio>
 
 int main() {

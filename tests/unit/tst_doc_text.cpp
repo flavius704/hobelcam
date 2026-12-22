@@ -191,7 +191,7 @@ private slots:
         const Path& path = pathOf(session, "v3");
         QVERIFY(std::get<TextShape>(path.live) == expected);
         QCOMPARE(path.matrix, Transform{});
-        QVERIFY(path.unknownParams.isEmpty());
+        QVERIFY(path.unknownParams.empty());
         // The outline is the font's, moved so that its origin is on the anchor.
         const std::vector<Vec2> lowerLeft = {{100, 50}, {106, 50}, {100, 38}, {112, 38}};
         QCOMPARE(path.contours.size(), lowerLeft.size());
