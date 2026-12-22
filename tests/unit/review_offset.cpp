@@ -157,6 +157,39 @@ void largeDistance() {
           460.0 * 480.0 - (4.0 - kPi) * 204.0 * 204.0);
 }
 
+// The borders between the ways an arc is swept: half a circle, almost a full one, and a
+// cutter about as large as the arc.
+void arcBorders() {
+    const auto stroked = [](const char* name, double r, double sweep, double d, double area) {
+        for (const Vec2 centre : {Vec2{0, 0}, Vec2{812.7, -1433.1}}) {
+            for (const double turn : {0.0, 0.7, 4.1}) {
+                // The chord from its own length and direction, which keeps the digits of
+                // a small gap.
+                const Vec2 start = centre + Vec2{std::cos(turn), std::sin(turn)} * r;
+                const double middle = turn + 0.5 * sweep;
+                const Vec2 end = start + Vec2{-std::sin(middle), std::cos(middle)} *
+                                             (2.0 * r * std::sin(0.5 * sweep));
+                const double bulge = std::tan(0.25 * sweep);
+                const Contour one = *ContourBuilder(start).arcTo(end, bulge).open();
+                const Contour other = *ContourBuilder(end).arcTo(start, -bulge).open();
+                check(name, {one}, d, stroke(one, d), area);
+                check(name, {other}, d, stroke(other, d), area);
+            }
+        }
+    };
+    for (const double off : {0.0, 1e-15, -1e-15, 1e-9, -1e-9, 1e-6, -1e-6, 1e-3, -1e-3})
+        stroked("about half a circle", 10, kPi + off, 2, 2.0 * 10 * 2 * (kPi + off) + kPi * 4.0);
+    for (const double off : {1.1e-7, 1e-6, 1e-5})
+        stroked("almost a full circle", 10, 2.0 * kPi - off, 2, 4.0 * kPi * 10 * 2);
+    for (const double off : {0.0, 1e-9, -1e-9, 9e-7, 1.1e-6, -1.1e-6, 1e-5, 1e-3, -1e-3}) {
+        const double r = 3.0 + off;
+        const double sweep = 0.5 * kPi;
+        // Beyond the centre a smaller arc adds nothing that its ends do not cover.
+        const double band = r >= 3.0 ? 2.0 * r * 3.0 * sweep : 0.5 * (r + 3.0) * (r + 3.0) * sweep;
+        stroked("cutter as large as the arc", r, sweep, 3, band + kPi * 9.0);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -164,6 +197,7 @@ int main() {
     almostClosedCircle();
     nearlyFlatArc();
     largeDistance();
+    arcBorders();
     if (failures == 0)
         std::puts("review_offset: all passed");
     return failures == 0 ? 0 : 1;
