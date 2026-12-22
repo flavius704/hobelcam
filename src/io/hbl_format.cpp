@@ -187,7 +187,10 @@ std::optional<QString> parameterProblem(const doc::Path& path) {
     for (const double value : {m.a, m.b, m.c, m.d, m.e, m.f})
         if (!std::isfinite(value))
             return QStringLiteral("The matrix is not made of numbers.");
-    if (!m.inverse())
+    // Not Transform::inverse(), which also gives up on matrices that only squeeze strongly.
+    // Imported ones may do that, and the commands keep them.
+    if (const double determinant = m.determinant();
+        !std::isfinite(determinant) || determinant == 0.0)
         return QStringLiteral("The matrix has no inverse.");
     return std::visit(
         [](const auto& shape) -> std::optional<QString> {
