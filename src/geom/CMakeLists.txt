@@ -2,11 +2,13 @@
 hobel_module(geom SOURCES
   boolean.cpp boolean.h
   bounds.h
+  corner.cpp corner.h
   contour.cpp contour.h
   intersect.cpp intersect.h
   number.cpp number.h
   polynomial.h
   segment.cpp segment.h
+  shapes.cpp shapes.h
   tolerance.h
   transform.cpp transform.h
   vec2.h)

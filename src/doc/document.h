@@ -1,0 +1,261 @@
+// SPDX-License-Identifier: EUPL-1.2
+#pragma once
+
+#include "geom/contour.h"
+#include "geom/transform.h"
+
+#include <QByteArray>
+#include <QJsonObject>
+#include <QString>
+
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <optional>
+#include <variant>
+#include <vector>
+
+// The document: Project > Sheet > Layer > Object (HANDOFF section 7), with the
+// fields of the .hbl format (docs/hbl-format.md).
+//
+// Sheets, layers and objects never change once made. A version of the project shares
+// everything it did not change with the version before, so an undo step is just the
+// earlier version, and a failed command leaves nothing behind. To change something,
+// make a changed copy and put it in place with the functions below; they copy the
+// containers on the way down and share the rest.
+namespace hobel::doc {
+
+// "s1", "l3", "v128": a letter for the kind and a number. Unique in a project and
+// never used again, see NextIds.
+using Id = QString;
+
+enum class IdKind { Sheet, Layer, Object };
+
+// The largest integer the .hbl format allows, and so the largest next counter. The
+// last id number is one less, so that the counter after it can still be saved.
+inline constexpr std::int64_t kLastIdNumber = 9007199254740991;
+
+// The largest width or height of a sheet in mm, shared by the commands that set one.
+inline constexpr double kLargestDimension = 1e6;
+
+// The numbers the next new ids get. They only grow: deleting something, a refused
+// command or undo never gives a number back, so an id names one thing for the life of
+// the project, even in a recovery journal.
+struct NextIds {
+    std::int64_t sheet = 1;
+    std::int64_t layer = 1;
+    std::int64_t object = 1;
+    friend bool operator==(const NextIds&, const NextIds&) = default;
+};
+
+enum class Units { Millimetres, Inches }; // for showing lengths. Stored lengths are mm
+
+struct Size {
+    double width = 0.0;
+    double height = 0.0;
+    friend bool operator==(const Size&, const Size&) = default;
+};
+
+struct Colour {
+    std::uint8_t red = 0, green = 0, blue = 0;
+    friend bool operator==(const Colour&, const Colour&) = default;
+};
+
+// An attribute this version does not know, kept so that saving does not lose what a
+// newer version wrote.
+struct Attribute {
+    QString namespaceUri;
+    QString name;
+    QString value;
+    friend bool operator==(const Attribute&, const Attribute&) = default;
+};
+using Attributes = std::vector<Attribute>;
+
+// The parameters of live shapes and text, in the local coordinates of Path::matrix.
+// Angles are degrees counter-clockwise from +x.
+struct RectangleShape {
+    double x = 0.0, y = 0.0; // lower left corner
+    double width = 0.0, height = 0.0;
+    double radius = 0.0; // of the corners
+    friend bool operator==(const RectangleShape&, const RectangleShape&) = default;
+};
+struct EllipseShape {
+    double cx = 0.0, cy = 0.0, rx = 0.0, ry = 0.0;
+    friend bool operator==(const EllipseShape&, const EllipseShape&) = default;
+};
+struct PolygonShape {
+    double cx = 0.0, cy = 0.0, radius = 0.0;
+    int vertices = 3;
+    double angle = 0.0; // of the first vertex
+    friend bool operator==(const PolygonShape&, const PolygonShape&) = default;
+};
+struct StarShape {
+    double cx = 0.0, cy = 0.0, outer = 0.0, inner = 0.0;
+    int tips = 3;
+    double angle = 0.0; // of the first outer tip
+    friend bool operator==(const StarShape&, const StarShape&) = default;
+};
+struct TextShape {
+    QString text; // lines separated by LF
+    QString family;
+    QString style;
+    int weight = 400;
+    bool italic = false;
+    double em = 0.0;        // size of the em square in mm
+    double x = 0.0, y = 0.0; // left end of the first baseline
+    friend bool operator==(const TextShape&, const TextShape&) = default;
+};
+// monostate: an ordinary path.
+using Live = std::variant<std::monostate, RectangleShape, EllipseShape, PolygonShape, StarShape,
+                          TextShape>;
+
+struct Object;
+using ObjectPtr = std::shared_ptr<const Object>;
+
+// One or more contours. For a live shape or text they are its present geometry, in
+// sheet coordinates: they stay as they are when the font is missing, until an edit
+// makes them again from the parameters.
+struct Path {
+    std::vector<geom::Contour> contours;
+    Live live;
+    geom::Transform matrix;    // local to sheet coordinates, for live shapes and text
+    QJsonObject unknownParams; // members of the parameters this version does not know
+    friend bool operator==(const Path&, const Path&) = default;
+};
+
+struct Group {
+    std::vector<ObjectPtr> children; // back to front
+};
+
+struct Object {
+    Id id;
+    std::variant<Path, Group> content;
+    Attributes unknown;
+};
+
+struct Layer {
+    Id id;
+    QString name;
+    Colour colour;
+    bool visible = true;
+    bool locked = false;
+    std::vector<ObjectPtr> objects; // back to front
+    QJsonObject unknown;            // members of its entry in sheet.json
+    Attributes unknownAttributes;   // of its group in vectors.svg
+};
+using LayerPtr = std::shared_ptr<const Layer>;
+
+struct Sheet {
+    Id id;
+    QString name;
+    Size size;
+    Id activeLayer;
+    std::vector<LayerPtr> layers; // bottom to top, at least one
+    QJsonObject unknown;          // members of sheet.json
+};
+using SheetPtr = std::shared_ptr<const Sheet>;
+
+struct Project {
+    QString name;
+    Units units = Units::Millimetres;
+    Size defaultSize; // of new sheets
+    std::vector<SheetPtr> sheets; // tab order, at least one
+    NextIds next;
+    QJsonObject unknown;         // members of project.json
+    QJsonObject unknownManifest; // members of manifest.json
+    // Archive entries this version does not know, by name, kept as they are.
+    std::map<QString, QByteArray> extensions;
+};
+using ProjectPtr = std::shared_ptr<const Project>;
+
+// Own data only: for containers, the ids of what they contain and in which order, not
+// the contents. Two versions of a group with the same children in the same order are
+// equal even if a child changed; the child is compared on its own.
+bool sameOwnData(const Object& a, const Object& b);
+bool sameOwnData(const Layer& a, const Layer& b);
+bool sameOwnData(const Sheet& a, const Sheet& b);
+// Sheet order included, NextIds not: they are kept in Delta::next.
+bool sameOwnData(const Project& a, const Project& b);
+
+// Everything, contents included.
+bool sameContent(const Project& a, const Project& b);
+
+// What is wrong with a project, for example a repeated id, an id at or above its
+// counter or an active layer that is not on its sheet. Empty when it is sound. For
+// loading files and for tests.
+QStringList problems(const Project& project);
+
+// ---- Finding things
+
+IdKind kindOf(const Id& id); // by its letter; the id must be well formed
+bool isId(const QString& text); // "v12" yes; "v0", "v012", "x1", "v" no
+std::optional<std::int64_t> idNumber(const QString& text); // 12 for "v12"; none if not an id
+
+const Sheet* findSheet(const Project& project, const Id& id);
+// With the sheet it is on.
+struct LayerPlace {
+    const Sheet* sheet = nullptr;
+    const Layer* layer = nullptr;
+};
+std::optional<LayerPlace> findLayer(const Project& project, const Id& id);
+// With the layer it is on and the group it is in, if any.
+struct ObjectPlace {
+    const Sheet* sheet = nullptr;
+    const Layer* layer = nullptr;
+    const Object* group = nullptr; // innermost
+    ObjectPtr object;
+    std::size_t position = 0; // among the objects of the layer or group
+};
+std::optional<ObjectPlace> findObject(const Project& project, const Id& id);
+
+// ---- Changing things
+//
+// Each replaces, inserts or removes one item by id, copying only the containers above
+// it. False if the id, or the container to insert into, is not there.
+
+bool replaceSheet(Project& project, SheetPtr sheet);
+bool replaceLayer(Project& project, LayerPtr layer);   // keeps its objects' place
+bool replaceObject(Project& project, ObjectPtr object); // the same id, the same place
+// `into` is a layer or a group id; position is clamped to the end.
+bool insertObject(Project& project, const Id& into, std::size_t position, ObjectPtr object);
+// Removes a sheet, layer or object with everything in it.
+bool removeItem(Project& project, const Id& id);
+
+// ---- What changed between two versions
+
+// A change as a list of new records: enough to make `after` from `before`, and what
+// the recovery journal stores (decision 002). Lists are in ASCII id order.
+struct Delta {
+    // Set when the project's own data changed: name, units, default size, sheet
+    // order, unknown members or extensions. Its sheets count only by id.
+    ProjectPtr project;
+    // Created or changed. Their layers count only by id.
+    std::vector<SheetPtr> sheets;
+    // Created or changed. Their objects count only by id.
+    std::vector<LayerPtr> layers;
+    // Created or changed, which includes moved to another layer or group. For a
+    // group only the ids of the children count; a changed child has its own record.
+    std::vector<ObjectPtr> objects;
+    // Which of the records are new, so that apply() can tell a fitting delta from
+    // one applied twice.
+    std::vector<Id> created;
+    std::vector<Id> deleted;
+    NextIds next;
+
+    bool empty() const; // nothing but possibly NextIds
+};
+
+Delta difference(const Project& before, const Project& after);
+// Null if the delta does not fit `before`: a created id that is there already, a
+// changed or deleted one that is not, a record nothing lists, or an item that would
+// be lost without being deleted.
+std::optional<Project> apply(const Project& before, const Delta& delta);
+
+// The ids a command result reports, each in ASCII order and in one list only.
+// Project data has no id: a change to it alone gives three empty lists.
+struct ChangedIds {
+    std::vector<Id> created, changed, deleted;
+};
+ChangedIds changedIds(const Delta& delta);
+
+} // namespace hobel::doc
