@@ -547,7 +547,7 @@ private slots:
             path.contours.push_back(unknown ? drawn : other);
             path.live = EllipseShape{0, 0, 2, 1};
             if (unknown)
-                path.unknownParams = {{str("taper"), 0.5}};
+                path.unknownParams = {{str("taper"), "0.5"}};
             const Contour before = path.contours.front();
             Project p = test::emptyProject();
             insertObject(p, str("l1"), 0,

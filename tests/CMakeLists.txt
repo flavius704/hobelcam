@@ -85,3 +85,8 @@ add_test(NAME review_halvings COMMAND review_halvings)
 add_executable(review_round_cubics unit/review_round_cubics.cpp)
 target_link_libraries(review_round_cubics PRIVATE hobel_flags hobel_geom)
 add_test(NAME review_round_cubics COMMAND review_round_cubics)
+# Full of command names and arguments, so with plain string literals.
+add_executable(review_members unit/review_members.cpp)
+target_link_libraries(review_members PRIVATE hobel_flags hobel_doc)
+target_compile_options(review_members PRIVATE -UQT_NO_CAST_FROM_ASCII)
+add_test(NAME review_members COMMAND review_members)

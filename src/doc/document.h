@@ -5,7 +5,6 @@
 #include "geom/transform.h"
 
 #include <QByteArray>
-#include <QJsonObject>
 #include <QString>
 
 #include <cstdint>
@@ -62,14 +61,26 @@ struct Colour {
 };
 
 // An attribute this version does not know, kept so that saving does not lose what a
-// newer version wrote.
+// newer version wrote. A namespace declaration is one too: its namespace is
+// kXmlnsNamespace, its name the prefix and its value the URI.
+inline constexpr char kXmlnsNamespace[] = "http://www.w3.org/2000/xmlns/";
 struct Attribute {
     QString namespaceUri;
-    QString name;
+    QString name; // without the prefix
     QString value;
+    QString prefix = {}; // empty for a declaration, and without a namespace
     friend bool operator==(const Attribute&, const Attribute&) = default;
 };
 using Attributes = std::vector<Attribute>;
+
+// The same for a JSON member. The value stays the text it was: a number read and printed
+// again may be spelled in another way or lose digits.
+struct Member {
+    QString name;
+    QByteArray json;
+    friend bool operator==(const Member&, const Member&) = default;
+};
+using Members = std::vector<Member>; // each name once, in the order of their UTF-8 bytes
 
 // The parameters of live shapes and text, in the local coordinates of Path::matrix.
 // Angles are degrees counter-clockwise from +x.
@@ -127,7 +138,7 @@ struct Path {
     std::vector<geom::Contour> contours;
     Live live;
     geom::Transform matrix;    // local to sheet coordinates, for live shapes and text
-    QJsonObject unknownParams; // members of the parameters this version does not know
+    Members unknownParams;     // of the parameters this version does not know
     friend bool operator==(const Path&, const Path&) = default;
 };
 
@@ -148,7 +159,7 @@ struct Layer {
     bool visible = true;
     bool locked = false;
     std::vector<ObjectPtr> objects; // back to front
-    QJsonObject unknown;            // members of its entry in sheet.json
+    Members unknown;                // of its entry in sheet.json
     Attributes unknownAttributes;   // of its group in vectors.svg
 };
 using LayerPtr = std::shared_ptr<const Layer>;
@@ -159,7 +170,9 @@ struct Sheet {
     Size size;
     Id activeLayer;
     std::vector<LayerPtr> layers; // bottom to top, at least one
-    QJsonObject unknown;          // members of sheet.json
+    Members unknown;              // of sheet.json
+    Attributes rootAttributes;    // of the svg element of vectors.svg
+    Attributes wrapperAttributes; // of the group around its layers
 };
 using SheetPtr = std::shared_ptr<const Sheet>;
 
@@ -169,8 +182,9 @@ struct Project {
     Size defaultSize; // of new sheets
     std::vector<SheetPtr> sheets; // tab order, at least one
     NextIds next;
-    QJsonObject unknown;         // members of project.json
-    QJsonObject unknownManifest; // members of manifest.json
+    Members unknown;         // of project.json
+    Members unknownNext;     // of the counters in it
+    Members unknownManifest; // of manifest.json
     // Archive entries this version does not know, by name, kept as they are.
     std::map<QString, QByteArray> extensions;
 };
