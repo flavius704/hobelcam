@@ -12,6 +12,7 @@
 #include <limits>
 #include <map>
 #include <numbers>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 
@@ -543,19 +544,39 @@ std::optional<Contour> Combiner::contourOf(const std::vector<Step>& loop) const 
     while (first < loop.size() &&
            continues(loop[(first + loop.size() - 1) % loop.size()], loop[first]))
         ++first;
+    const auto step = [&](std::size_t k) { return loop[(first + k) % loop.size()]; };
+    // Steps i to k as one part of their source, and whether it keeps its shape.
+    const auto joined = [&](std::size_t i, std::size_t k) -> std::pair<Segment, bool> {
+        const Step a = step(i).forward ? step(i) : step(k);
+        const Step b = step(i).forward ? step(k) : step(i);
+        const Piece& p = m_pieces[a.piece];
+        const Piece& q = m_pieces[b.piece];
+        const Segment& source = m_sources[p.source].segment;
+        const Segment part = partOf(source, p.from, q.to, m_nodes[p.start], m_nodes[q.end]);
+        bool keeps = true;
+        // An arc keeps its bulge when its ends move to the nodes. Up to a half turn no
+        // point moves more than about three times as far as the ends, as on the
+        // pieces. Beyond, it moves by the end shift times diameter over chord, which
+        // has no bound: a whole disk can vanish or change its radius.
+        if (source.kind() == Segment::Kind::Arc && i != k) {
+            const double bulge = std::abs(std::tan(0.25 * source.sweep() * (q.to - p.from)));
+            const double shift = distance(part.start(), source.pointAt(p.from)) +
+                                 distance(part.end(), source.pointAt(q.to));
+            keeps = bulge <= 1.0 ||
+                    shift * (1.0 + (1.0 + bulge * bulge) / (2.0 * bulge)) <= tol::kSamePoint;
+        }
+        return {a.forward ? part : part.reversed(), keeps};
+    };
     std::vector<Segment> segments;
     for (std::size_t i = 0; i < loop.size();) {
-        const auto step = [&](std::size_t k) { return loop[(first + k) % loop.size()]; };
         std::size_t last = i;
         while (last + 1 < loop.size() && continues(step(last), step(last + 1)))
             ++last;
-        const Step a = step(i).forward ? step(i) : step(last);
-        const Step b = step(i).forward ? step(last) : step(i);
-        const Piece& p = m_pieces[a.piece];
-        const Piece& q = m_pieces[b.piece];
-        const Segment part =
-            partOf(m_sources[p.source].segment, p.from, q.to, m_nodes[p.start], m_nodes[q.end]);
-        segments.push_back(a.forward ? part : part.reversed());
+        // A single piece is taken as it is, so this ends.
+        auto [part, keeps] = joined(i, last);
+        while (!keeps)
+            std::tie(part, keeps) = joined(i, --last);
+        segments.push_back(part);
         i = last + 1;
     }
     return Contour::fromSegments(std::move(segments), true);
