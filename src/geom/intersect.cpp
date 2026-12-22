@@ -632,7 +632,24 @@ private:
             compareStraight(a, b);
             return;
         }
-        if (excessA >= excessB) {
+        // If one piece lies along a shared stretch and a straight one crosses an end of
+        // it, the pair cannot be skipped. The excess would keep halving the first down
+        // to straight pieces all along the stretch, because the straight one has none.
+        // Halving the straight one instead lets its parts fit or leave, so only the
+        // parts across the ends go on.
+        bool splitA = excessA >= excessB;
+        for (const Shared& s : m_shared) {
+            const bool aAlong = a.from >= s.fromA && a.to <= s.toA;
+            const bool bAlong = b.from >= s.fromB && b.to <= s.toB;
+            const bool aAcross = !aAlong && a.from < s.toA && a.to > s.fromA;
+            const bool bAcross = !bAlong && b.from < s.toB && b.to > s.fromB;
+            if ((aAcross && bAlong && excessA <= kStraight) ||
+                (bAcross && aAlong && excessB <= kStraight)) {
+                splitA = aAcross;
+                break;
+            }
+        }
+        if (splitA) {
             const auto [first, second] = halves(a, m_a.kind());
             divide(first, b, depth + 1);
             divide(second, b, depth + 1);
