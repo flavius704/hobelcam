@@ -39,7 +39,9 @@ public:
     HblSizes(HblSizes&&) noexcept;
     HblSizes& operator=(HblSizes&&) noexcept;
 
-    // Refused with limit, or with invalid_project if the format cannot hold a value. The
+    // Refused with limit, with unsafe_name for an extension whose name cannot be an entry, or
+    // with invalid_project if the format cannot hold a value. A kept member over a limit is
+    // invalid_project too: no file can have brought it, so the project was built wrong. The
     // project must have no problems(). Checking a change that is not made afterwards is
     // fine.
     std::optional<FileError> check(const doc::Project& project, const WriterInfo& writer);

@@ -296,6 +296,21 @@ private slots:
             QVERIFY(std::ranges::find(entries, kept) != entries.end());
     }
 
+    // Transform::inverse() gives up on it, but it is "finite and invertible".
+    void squeezedMatrix() {
+        const Entries entries =
+            withPath(shaped("rectangle", rectangle("\"matrix\":[1,0,0,0.0000000000001,0,0]")));
+        HblRead read = open(entries);
+        QCOMPARE(codeOf(read), str("accepted"));
+        QVERIFY(!read.readOnly);
+        const doc::Object* one = read.project.sheets.front()->layers.front()->objects.front().get();
+        const auto& path = std::get<doc::Path>(one->content);
+        QVERIFY(std::holds_alternative<doc::RectangleShape>(path.live));
+        QCOMPARE(path.matrix.d, 1e-13);
+        QVERIFY(!path.matrix.inverse());
+        QVERIFY(!hblEntries(read.project, WriterInfo{str("t"), str("1")}).error);
+    }
+
     // ---- Unknown things
 
     void unknownKind_data() {

@@ -53,6 +53,8 @@ hobel_test(review_hbl_read SOURCES unit/review_hbl_read.cpp DEPENDS hobel_io)
 hobel_test(tst_hbl_write SOURCES unit/tst_hbl_write.cpp DEPENDS hobel_io)
 target_compile_definitions(tst_hbl_write PRIVATE
   HOBEL_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data")
+hobel_test(review_hbl_write SOURCES unit/review_hbl_write.cpp unit/doc_samples.h
+    DEPENDS hobel_io)
 hobel_test(review_text_align SOURCES unit/review_text_align.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
 

@@ -62,6 +62,10 @@ bool isKnownAttribute(SvgElement element, QStringView namespaceUri, QStringView 
 
 // h:kind of a live shape or text. Empty for an ordinary path.
 QString kindName(const doc::Live& live);
+// As the format means it for the matrix of a live shape. Transform::inverse() also gives up
+// on matrices that only squeeze strongly. Imported ones may do that, and the commands keep
+// them.
+bool isInvertible(const geom::Transform& matrix);
 // What the format does not allow about the parameters, for a person to read. Nothing if
 // they are valid.
 std::optional<QString> parameterProblem(const doc::Path& path);

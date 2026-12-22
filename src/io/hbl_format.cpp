@@ -223,6 +223,11 @@ QString kindName(const doc::Live& live) {
         live);
 }
 
+bool isInvertible(const geom::Transform& matrix) {
+    const double determinant = matrix.determinant();
+    return std::isfinite(determinant) && determinant != 0.0;
+}
+
 std::optional<QString> parameterProblem(const doc::Path& path) {
     if (std::holds_alternative<std::monostate>(path.live))
         return std::nullopt;
@@ -232,7 +237,7 @@ std::optional<QString> parameterProblem(const doc::Path& path) {
         for (const double value : {m.a, m.b, m.c, m.d, m.e, m.f})
             if (!std::isfinite(value))
                 return QStringLiteral("The matrix is not made of numbers.");
-        if (!m.inverse())
+        if (!isInvertible(m))
             return QStringLiteral("The matrix has no inverse.");
     }
     return std::visit(

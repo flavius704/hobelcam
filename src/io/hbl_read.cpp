@@ -431,7 +431,7 @@ std::optional<geom::Transform> readMatrix(const JsonValue* value) {
         m[i] = *number;
     }
     const geom::Transform matrix{m[0], m[1], m[2], m[3], m[4], m[5]};
-    return matrix.inverse() ? std::optional(matrix) : std::nullopt;
+    return isInvertible(matrix) ? std::optional(matrix) : std::nullopt;
 }
 
 constexpr qint64 kLargestCount = std::numeric_limits<int>::max(); // parameterProblem() is stricter
