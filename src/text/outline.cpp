@@ -163,7 +163,9 @@ doc::Result<Outline> outline(const QString& text, const Style& style) {
         line.setPosition({0.0, number * spacing});
         if (number == 0)
             baseline = line.ascent();
-        width = std::max(width, line.naturalTextWidth());
+        // The pen advance, without the overhang of the last glyph that
+        // naturalTextWidth() adds, so that the next run can start at the width.
+        width = std::max(width, line.horizontalAdvance());
     }
     layout.endLayout();
 

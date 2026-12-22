@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "geom/intersect.h"
+#include "geom/tolerance.h"
 #include "text/outline.h"
 
 #include <QFontDatabase>
@@ -9,6 +10,7 @@
 #include <QRawFont>
 #include <QTest>
 
+#include <algorithm>
 #include <cmath>
 #include <vector>
 
@@ -111,6 +113,7 @@ private slots:
     void placeAndSize();
     void lines();
     void kerning();
+    void advance();
     void refusals();
     void emptyText();
     void sameTwice();
@@ -208,6 +211,36 @@ void TestText::kerning() {
     const auto v = text::outline(QStringLiteral("V"), {kDejaVu, 10.0});
     QVERIFY(pair && a && v);
     QVERIFY(pair.value().width < a.value().width + v.value().width - 0.1);
+}
+
+// From B's review: the width is where the next text would start, so it is the pen
+// advance and not the ink. The "f" of Noto Sans reaches past its advance, and
+// trailing spaces have no ink but do advance.
+void TestText::advance() {
+    if (!installed(kNoto))
+        QSKIP("Noto Sans is not installed");
+    QFont font(kNoto);
+    font.setHintingPreference(QFont::PreferNoHinting);
+    font.setStyleStrategy(QFont::NoFontMerging);
+    const auto em = static_cast<int>(QRawFont::fromFont(font).unitsPerEm());
+    QVERIFY(em > 0);
+    font.setPixelSize(em);
+    const QFontMetricsF metrics(font);
+    const auto expected = [&](const QString& line) {
+        return metrics.horizontalAdvance(line) * 10.0 / em;
+    };
+    const auto f = text::outline(QStringLiteral("f"), {kNoto, 10.0});
+    QVERIFY(f);
+    QVERIFY(boundsOf(f.value().contours).max.x > f.value().width + 0.1);
+    QVERIFY(std::abs(f.value().width - expected(QStringLiteral("f"))) < geom::tol::kSamePoint);
+    for (const QString& s : {QStringLiteral("T  "), QStringLiteral("f\n ")}) {
+        const auto out = text::outline(s, {kNoto, 10.0});
+        QVERIFY(out);
+        double longest = 0.0;
+        for (const QString& line : s.split(u'\n'))
+            longest = std::max(longest, expected(line));
+        QVERIFY2(std::abs(out.value().width - longest) < geom::tol::kSamePoint, qPrintable(s));
+    }
 }
 
 void TestText::refusals() {
