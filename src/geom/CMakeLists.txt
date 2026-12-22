@@ -2,6 +2,7 @@
 hobel_module(geom SOURCES
   bounds.h
   contour.cpp contour.h
+  intersect.cpp intersect.h
   number.cpp number.h
   polynomial.h
   segment.cpp segment.h
