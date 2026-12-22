@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: EUPL-1.2
+#pragma once
+
+#include "geom/contour.h"
+
+#include <cstddef>
+#include <vector>
+
+namespace hobel::geom {
+
+// A side of a contour, looking along its direction of travel.
+enum class Side { Left, Right };
+
+struct CornerOptions {
+    // Where the cutter runs. It cannot reach a corner whose angle on its own side is
+    // below 180 degrees: a convex corner when it cuts inside, a concave one outside.
+    Side cutter = Side::Left;
+    // Cutter radius with any clearance added. Must be above tol::kSamePoint.
+    double radius = 0.0;
+    // Only corners whose angle on the cutter's side is at most this many radians.
+    // Must be below pi.
+    double largestAngle = 0.0;
+    // Vertex i is where segment i starts. Empty: every corner the cutter cannot reach.
+    std::vector<std::size_t> vertices;
+};
+
+enum class CornerResult {
+    Treated,
+    // A chosen vertex that does not exist or is an end of an open contour.
+    NoCorner,
+    // A chosen vertex the cutter reaches, or whose angle is above the limit.
+    Reachable,
+    // The cut would reach past the far end of an edge, or into the next corner's cut.
+    // When two cuts compete the corner further left keeps its cut, then the lower one.
+    EdgeTooShort,
+    // The cut would meet another part of the contour, or another corner's cut.
+    CutsContour,
+    // T-bone only: the angle is further from 90 degrees than allowed.
+    NotRightAngle,
+};
+
+struct CornerReport {
+    std::size_t vertex = 0;
+    CornerResult result = CornerResult::Treated;
+    friend bool operator==(const CornerReport&, const CornerReport&) = default;
+};
+
+struct CornerOutcome {
+    // Same direction as the input. A closed contour starts where it did, unless
+    // vertex 0 was treated: then it starts with the cut there.
+    Contour contour;
+    // Every corner looked at, and every chosen vertex, by vertex.
+    std::vector<CornerReport> corners;
+};
+
+// HANDOFF section 8. The cutter centre moves along the bisector of the two edge
+// directions until it is `radius` from the corner, and the contour takes in the disc
+// it cuts there. Below 90 degrees it also takes in the slot the cutter sweeps on the
+// way, from where its disc first touches both edges. Nothing is united: a corner
+// whose cut would meet anything but its own two edges is skipped and reported.
+CornerOutcome dogbone(const Contour& contour, const CornerOptions& options);
+
+// Which edge of a corner carries the T-bone's centre. When both edges are as long,
+// or as horizontal, the centre that lies further left wins, then the lower one. An
+// edge too short to hold the centre loses a tie.
+enum class TboneEdge { Longer, Shorter, Horizontal, Vertical };
+
+// The cutter centre lies on one edge, `radius` from the corner, measured in a
+// straight line. Corners further than largestDeviation radians from a right angle
+// are skipped with NotRightAngle.
+CornerOutcome tbone(const Contour& contour, const CornerOptions& options, TboneEdge edge,
+                    double largestDeviation);
+
+} // namespace hobel::geom
