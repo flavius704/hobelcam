@@ -27,6 +27,8 @@ hobel_test(tst_offset SOURCES unit/tst_offset.cpp DEPENDS hobel_geom)
 hobel_test(tst_command SOURCES unit/tst_command.cpp DEPENDS hobel_doc)
 hobel_test(tst_document SOURCES unit/tst_document.cpp unit/doc_samples.h DEPENDS hobel_doc)
 hobel_test(tst_session SOURCES unit/tst_session.cpp unit/doc_samples.h DEPENDS hobel_doc)
+hobel_test(tst_selection_commands SOURCES unit/tst_selection_commands.cpp unit/doc_samples.h DEPENDS hobel_doc)
+hobel_test(tst_preconditions SOURCES unit/tst_preconditions.cpp unit/doc_samples.h DEPENDS hobel_doc)
 hobel_test(tst_structure_commands SOURCES unit/tst_structure_commands.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
 hobel_test(tst_draw_commands SOURCES unit/tst_draw_commands.cpp unit/doc_samples.h
