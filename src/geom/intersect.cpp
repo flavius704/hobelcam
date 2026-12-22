@@ -207,9 +207,11 @@ std::vector<double> distanceTurns(const Segment& cubic, Vec2 p) {
         }
         const Range left = range(r.from, mid, r.depth + 1);
         const Range right = range(mid, r.to, r.depth + 1);
-        // A turn exactly in the middle changes the sign in neither half.
-        if ((left.values.back() == 0.0 || right.values.front() == 0.0) &&
-            signChanges(left.values) + signChanges(right.values) < count)
+        // A turn exactly in the middle changes the sign in neither half. Rounding
+        // rarely leaves the coefficients there exactly zero, so the middle is
+        // taken whenever the halves lose a sign change; a spare candidate costs
+        // one distance and cannot make the nearest point worse.
+        if (signChanges(left.values) + signChanges(right.values) < count)
             turns.push_back(mid);
         open.push_back(left);
         open.push_back(right);

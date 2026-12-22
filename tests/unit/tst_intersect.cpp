@@ -110,6 +110,7 @@ class TestIntersect : public QObject {
 private slots:
     void nearestOnEachKind();
     void nearestAgainstSampling();
+    void nearestAtTheMiddles();
     void crossings();
     void ends();
     void endNearAnEnd();
@@ -160,6 +161,21 @@ void TestIntersect::nearestAgainstSampling() {
         const double found = gap(s, p);
         QVERIFY2(found <= best + 1e-9, qPrintable(QString::number(round)));
         QVERIFY(found >= best - 1.0); // samples are at most about 1 mm apart
+    }
+}
+
+void TestIntersect::nearestAtTheMiddles() {
+    // The cubic is halved at 1/2, 1/4 and 3/4 first, and a turn of the distance
+    // right where it is halved changes the sign of neither half.
+    Random r;
+    for (int round = 0; round < 1000; ++round) {
+        const Segment s = r.segment(Segment::Kind::Cubic, 100);
+        for (const double t : {0.5, 0.25, 0.75, 0.125}) {
+            const Vec2 p = s.pointAt(t);
+            QVERIFY2(
+                gap(s, p) <= tol::kSamePoint,
+                qPrintable(QString::number(round) + QStringLiteral(" at ") + QString::number(t)));
+        }
     }
 }
 
