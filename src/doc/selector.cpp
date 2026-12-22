@@ -312,9 +312,7 @@ QString selectorText(const Selector& selector) {
     for (const QString& layer : selector.layers)
         terms << QStringLiteral("layer=") + valueText(layer);
     for (const ObjectKind kind : selector.kinds)
-        for (const auto& [k, name] : kKindNames)
-            if (k == kind)
-                terms << QStringLiteral("kind=") + QLatin1StringView(name);
+        terms << QStringLiteral("kind=") + kindName(kind);
     if (selector.open)
         terms << QStringLiteral("open");
     if (selector.closed)
@@ -361,6 +359,23 @@ bool isKind(const Object& object, ObjectKind kind) {
         break;
     }
     return std::holds_alternative<TextShape>(live);
+}
+
+ObjectKind objectKind(const Object& object) {
+    // Circle before ellipse: the first kind that holds is the most specific.
+    for (const ObjectKind kind : {ObjectKind::Group, ObjectKind::Path, ObjectKind::Rectangle,
+                                  ObjectKind::Circle, ObjectKind::Ellipse, ObjectKind::Polygon,
+                                  ObjectKind::Star})
+        if (isKind(object, kind))
+            return kind;
+    return ObjectKind::Text;
+}
+
+QString kindName(ObjectKind kind) {
+    for (const auto& [k, name] : kKindNames)
+        if (k == kind)
+            return QLatin1StringView(name).toString();
+    return {};
 }
 
 geom::Bounds objectBounds(const Object& object) {
