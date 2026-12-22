@@ -109,14 +109,9 @@ Registry testCommands() {
     add(declare("test.batch", kModifies,
                 {Field::of(ValueType::Call, "steps", "Commands.").many(1, 1024).require()},
                 [](CommandContext& ctx, const Arguments& a) -> Result<QJsonObject> {
-                    const QJsonArray steps = a.list("steps");
-                    for (qsizetype i = 0; i < steps.size(); ++i) {
-                        const QJsonObject call = steps[i].toObject();
-                        const auto done = ctx.runStep(int(i), call.value(str("name")).toString(),
-                                                      call.value(str("args")).toObject());
-                        if (!done)
-                            return done.error();
-                    }
+                    const auto done = ctx.runSteps(a.list("steps"));
+                    if (!done)
+                        return done.error();
                     return QJsonObject{};
                 }));
     // Would take 100 rounds, and stops as soon as it is told to.
@@ -144,7 +139,8 @@ Registry testCommands() {
                 [](CommandContext& ctx, const Arguments& a) -> Result<QJsonObject> {
                     if (a.boolean("undo_first") && !ctx.undo())
                         return failure("planned");
-                    const auto done = ctx.runStep(0, a.text("step"), {});
+                    const auto done = ctx.runSteps(
+                        {QJsonObject{{str("name"), a.text("step")}, {str("args"), QJsonObject{}}}});
                     if (!done)
                         return done.error();
                     return QJsonObject{};

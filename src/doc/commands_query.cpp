@@ -178,6 +178,12 @@ Result<QJsonObject> find(CommandContext& context, const Arguments& arguments) {
     QJsonArray ids;
     for (std::size_t i = page.value().begin; i < page.value().end; ++i)
         ids.append(places.value()[i].object->id);
+    context.completeList("ids", [&] {
+        QJsonArray all;
+        for (const ObjectPlace& place : places.value())
+            all.append(place.object->id);
+        return all;
+    });
     return pageJson(page.value(), places.value().size(), "ids", ids);
 }
 
@@ -216,6 +222,12 @@ Result<QJsonObject> children(CommandContext& context, const Arguments& arguments
     QJsonArray ids;
     for (std::size_t i = page.value().begin; i < page.value().end; ++i)
         ids.append(group->children[i]->id);
+    context.completeList("ids", [&] {
+        QJsonArray all;
+        for (const ObjectPtr& child : group->children)
+            all.append(child->id);
+        return all;
+    });
     return pageJson(page.value(), group->children.size(), "ids", ids);
 }
 

@@ -139,9 +139,10 @@ private:
     }
 
     QString characters(int count) {
-        static constexpr char32_t kSome[] = {
-            0,     0x1F,   ' ',    '"',    '\\',   '/',    'a',    0x7F,    0x80,    0x7FF,
-            0x800, 0x2028, 0xD7FF, 0xE000, 0xFFFD, 0xFFFE, 0xFFFF, 0x10000, 0x1FAB5, 0x10FFFF};
+        static constexpr char32_t kSome[] = {0,       0x1F,    ' ',     '"',    '\\',   '/',
+                                             'a',     0x7F,    0x80,    0x7FF,  0x800,  0x2028,
+                                             0xD7FF,  0xE000,  0xFEFF,  0xFFFD, 0xFFFE, 0xFFFF,
+                                             0x10000, 0x1FAB5, 0x10FFFF};
         QString text;
         for (int i = 0; i < count; ++i)
             text += QChar::fromUcs4(kSome[pick(int(std::size(kSome)))]);
@@ -459,6 +460,53 @@ private slots:
             QCOMPARE(std::get<Request>(read).params.value(u"v").toString().size(), text.size());
         }
     }
+    // Wherever it is: after each escape, after what looks like the end of a string, in names.
+    void markAnywhere() {
+        const QByteArray raw = "\xEF\xBB\xBF";
+        const QString mark(QChar(0xFEFF));
+        const std::pair<const char*, QString> before[] = {{"", {}},
+                                                          {"\\\"", u"\""_s},
+                                                          {"\\\\", u"\\"_s},
+                                                          {"\\\\\\\"", u"\\\""_s},
+                                                          {"\\n", u"\n"_s},
+                                                          {"\\/", u"/"_s},
+                                                          {"\\u0022", u"\""_s},
+                                                          {"\\ufeff", mark},
+                                                          {"\\ud83e\\udeb5", u"🪵"_s},
+                                                          {"ė", u"ė"_s},
+                                                          {"🪵", u"🪵"_s}};
+        for (const auto& [text, value] : before) {
+            for (const QByteArray& after :
+                 {QByteArray(), QByteArray("b"), raw, QByteArray("\\n")}) {
+                const QString end =
+                    after == "\\n" ? u"\n"_s : QString::fromUtf8("x" + after).mid(1);
+                const QString expected = value + mark + end;
+                const QByteArray string = '"' + (text + raw + after) + '"';
+                QCOMPARE(valueOf(string).toString(), expected);
+                QCOMPARE(valueOf("[0, " + string + "]").toArray().at(1).toString(), expected);
+                const QJsonObject object = valueOf('{' + string + ":1}").toObject();
+                QCOMPARE(object.size(), 1);
+                QCOMPARE(object.begin().key(), expected);
+            }
+        }
+        // With and without the mark are two names.
+        const QJsonObject two = valueOf("{\"" + raw + "a\":1,\"a\":2}").toObject();
+        QCOMPARE(two.value(mark + u"a"_s).toInt(), 1);
+        QCOMPARE(two.value(u"a"_s).toInt(), 2);
+        QCOMPARE(codeOf(call("1", "{\"" + raw + "\":1,\"\\ufeff\":2}")), u"parse_error"_s);
+        // Outside a string it stays an error.
+        for (const QByteArray& text : {raw + "1", "\"a\"" + raw, "[\"a\"" + raw + "]"})
+            QCOMPARE(codeOf(call("1", text)), u"parse_error"_s);
+    }
+    // The largest message of marks, each of which has to be escaped.
+    void manyMarks() {
+        const QByteArray part = "\"\xEF\xBB\xBF\",";
+        QByteArray list = '[' + part.repeated((kLargestMessage - 100) / part.size());
+        list.back() = ']';
+        QBENCHMARK_ONCE {
+            QCOMPARE(valueOf(list).toArray().size(), (kLargestMessage - 100) / part.size());
+        }
+    }
     void markInResults() {
         const QString text = QChar(0xFEFF) + u"Oak"_s;
         const auto read = readFromHost(*resultPayload(1, QJsonObject{{u"v"_s, text}}));
@@ -474,6 +522,9 @@ private slots:
         QTest::newRow("percent") << u"%1 %2 %L1"_s;
         QTest::newRow("100 units") << QString(98, u'a') + u"🪵"_s;
         QTest::newRow("a pair across unit 100") << QString(99, u'a') + u"🪵"_s;
+        QTest::newRow("a pair after unit 100") << QString(100, u'a') + u"🪵"_s;
+        QTest::newRow("only pairs") << u"🪵"_s.repeated(80);
+        QTest::newRow("only pairs, odd") << u"a"_s + u"🪵"_s.repeated(80);
         QTest::newRow("long") << QString(100000, u'"');
     }
     void repliesToUnknownMembers() {

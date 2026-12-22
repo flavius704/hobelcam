@@ -81,18 +81,10 @@ Result<QJsonObject> move(CommandContext& context, bool back) {
 }
 
 Result<QJsonObject> batch(CommandContext& context, const Arguments& arguments) {
-    const QJsonArray steps = arguments.list("steps");
-    QJsonArray results;
-    for (qsizetype i = 0; i < steps.size(); ++i) {
-        const QJsonObject call = steps[i].toObject();
-        const auto done = context.runStep(static_cast<int>(i),
-                                          call.value(QStringLiteral("name")).toString(),
-                                          call.value(QStringLiteral("args")).toObject());
-        if (!done)
-            return done.error();
-        results.append(done.value());
-    }
-    return QJsonObject{{QStringLiteral("results"), results}};
+    const auto results = context.runSteps(arguments.list("steps"));
+    if (!results)
+        return results.error();
+    return QJsonObject{{QStringLiteral("results"), results.value()}};
 }
 
 } // namespace
@@ -148,7 +140,9 @@ std::vector<Command> detail::projectCommands() {
         batch);
     batchCommand.details = QStringLiteral(
         "Each step sees the changes of the steps before it. If one is refused, nothing "
-        "changes and the error names the step, counted from 0. dry_run, if_revision "
+        "changes and the error names the step, counted from 0. Where a step takes an id, also "
+        "in a selector, it can refer to an earlier step's result: $0.id is the id in field id "
+        "of step 0, $0.ids all ids in its list ids, $0.ids.2 the third. dry_run, if_revision "
         "and the unchanged_ arguments belong to the batch, not to its steps.");
     all.push_back(std::move(batchCommand));
     return all;

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "doc/command.h"
 
+#include "doc/references.h"
+
 #include "geom/number.h"
 
 #include <QJsonArray>
@@ -179,7 +181,9 @@ std::optional<Error> checkNumber(const Field& field, const QJsonValue& value) {
     return std::nullopt;
 }
 
-std::optional<Error> checkOne(const Field& field, const QJsonValue& value) {
+// `inStep`: in the arguments of a batch step, where an id may be a reference to an
+// earlier step. Whether it is a good one is for referencesIn().
+std::optional<Error> checkOne(const Field& field, const QJsonValue& value, bool inStep) {
     switch (field.type) {
     case ValueType::Boolean:
         return value.isBool() ? std::nullopt : std::optional(wrongType(field));
@@ -223,6 +227,8 @@ std::optional<Error> checkOne(const Field& field, const QJsonValue& value) {
     if (!value.isString())
         return wrongType(field);
     const QString text = value.toString();
+    if (inStep && field.type == ValueType::Id && isReference(text))
+        return std::nullopt;
     if (field.type == ValueType::Choice && !field.choices.contains(text))
         return Error{
             QStringLiteral("invalid_choice"),
@@ -238,26 +244,33 @@ std::optional<Error> checkOne(const Field& field, const QJsonValue& value) {
     return std::nullopt;
 }
 
-std::optional<Error> check(const Field& field, const QJsonValue& value) {
+std::optional<Error> check(const Field& field, const QJsonValue& value, bool inStep = false) {
     if (!field.list)
-        return checkOne(field, value);
+        return checkOne(field, value, inStep);
     if (!value.isArray())
         return wrongType(field);
     const QJsonArray items = value.toArray();
-    if (items.size() < field.leastItems || (field.mostItems && items.size() > *field.mostItems))
+    // A reference stands for one id or more, so with one a short list can turn out long
+    // enough in the run, but a long one not short enough.
+    const bool canGrow = inStep && field.type == ValueType::Id &&
+                         std::any_of(items.begin(), items.end(), [](const QJsonValue& item) {
+                             return isReference(item.toString());
+                         });
+    if ((items.size() < field.leastItems && !canGrow) ||
+        (field.mostItems && items.size() > *field.mostItems))
         return Error{QStringLiteral("out_of_range"),
                      QStringLiteral("Argument \"%1\" has %2 items.")
                          .arg(field.name, QString::number(items.size())),
                      QStringLiteral("Give %1.").arg(countText(field)), field.name};
     for (const QJsonValue& item : items) {
-        if (auto error = checkOne(field, item))
+        if (auto error = checkOne(field, item, inStep))
             return error;
     }
     return std::nullopt;
 }
 
 Result<Arguments> checkAgainst(const Command& command, const std::vector<Field>& fields,
-                               const QJsonObject& given) {
+                               const QJsonObject& given, bool inStep = false) {
     QStringList names;
     for (const Field& field : fields)
         names << field.name;
@@ -294,7 +307,7 @@ Result<Arguments> checkAgainst(const Command& command, const std::vector<Field>&
                 checked[field.name] = field.defaultValue;
             continue;
         }
-        if (auto error = check(field, value))
+        if (auto error = check(field, value, inStep))
             return *error;
         checked[field.name] = value;
     }
@@ -769,6 +782,7 @@ Result<Arguments> Registry::check(const Command& command, const QJsonObject& giv
             continue;
         QJsonArray calls =
             field.list ? values[field.name].toArray() : QJsonArray{values[field.name]};
+        std::vector<const Command*> earlier;
         for (qsizetype i = 0; i < calls.size(); ++i) {
             const auto fail = [i](Error error) {
                 error.step = static_cast<int>(i);
@@ -785,10 +799,15 @@ Result<Arguments> Registry::check(const Command& command, const QJsonObject& giv
                              QStringLiteral("Run it on its own, before or after the batch."),
                              field.name});
             // Without controlFields(), which belong to the batch as a whole.
-            const auto arguments = checkAgainst(*step.value(), step.value()->arguments,
-                                                call.value(QStringLiteral("args")).toObject());
+            const auto arguments =
+                checkAgainst(*step.value(), step.value()->arguments,
+                             call.value(QStringLiteral("args")).toObject(), true);
             if (!arguments)
                 return fail(arguments.error());
+            const auto references = referencesIn(*step.value(), arguments.value().json(), earlier);
+            if (!references)
+                return fail(references.error());
+            earlier.push_back(step.value());
             calls[i] = QJsonObject{{QStringLiteral("name"), name},
                                    {QStringLiteral("args"), arguments.value().json()}};
         }
