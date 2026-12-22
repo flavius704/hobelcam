@@ -98,17 +98,22 @@ public:
 
     const ProjectPath& path() const { return m_lock->path(); }
     const HostRecord& record() const { return m_record; }
+    const Registry& registry() const { return m_lock->m_registry; }
     // Listen here before publish(), or a client could come too early.
     doc::Result<QString> address() const { return m_lock->m_registry.address(m_record); }
 
     // Nothing if it worked. Otherwise what was wrong, and nobody can find the host.
     std::optional<doc::Error> publish();
-    // After save-as: the same instance is found under the new path and no longer under the old.
-    // Take the lock before writing the file. If it fails all stays as it was.
-    std::optional<doc::Error> moveTo(PathLock lock);
+    // Save-as, around the replacement of the file, so that a save that is refused changes
+    // nothing here either and one that worked cannot be refused any more. In between the host
+    // is found under both paths and holds both locks. If starting fails all stays as it was.
+    std::optional<doc::Error> startMove(PathLock lock);
+    void finishMove(); // found under the new path only, as the same instance
+    void cancelMove(); // found under the old path only
 
 private:
     std::optional<PathLock> m_lock;
+    std::optional<PathLock> m_next; // between startMove() and its end
     HostRecord m_record;
     bool m_isPublished = false;
 };

@@ -27,6 +27,8 @@ constexpr std::array kControls{u"if_revision",        u"dry_run",
                                u"unchanged_since",    u"unchanged_ids",
                                u"unchanged_contents", u"unchanged_selection"};
 
+constexpr auto kClose = "project.close";
+
 bool isControl(QStringView name) {
     return std::ranges::any_of(kControls, [&](const char16_t* c) { return name == c; });
 }
@@ -79,6 +81,11 @@ RpcError closingError() {
     return rpcError(text("closing"), text("The project is being closed."));
 }
 
+RpcError unsavedChanges(QJsonObject data) {
+    return rpcError(text("unsaved_changes"), text("The project has unsaved changes."),
+                    text("Pass save or discard."), std::move(data));
+}
+
 QString loaderName(proto::Mode mode) {
     return text("project.") + proto::modeName(mode);
 }
@@ -86,11 +93,14 @@ QString loaderName(proto::Mode mode) {
 } // namespace
 
 Host::Host(proto::Registration registration, const doc::Registry& commands, HostSetup setup)
-    : m_registration(std::move(registration)), m_commands(commands), m_setup(std::move(setup)),
-      m_engine(std::make_unique<Engine>(commands, m_setup.load, [this](Done done) {
-          QMetaObject::invokeMethod(
-              this, [this, given = std::move(done)] { finished(given); }, Qt::QueuedConnection);
-      })) {
+    : m_registration(std::move(registration)), m_path(m_registration->path()),
+      m_instance(m_registration->record().instance), m_commands(commands),
+      m_setup(std::move(setup)),
+      m_engine(std::make_unique<Engine>(
+          commands, *m_registration, m_setup.mode, m_setup.load, [this](Done done) {
+              QMetaObject::invokeMethod(
+                  this, [this, given = std::move(done)] { finished(given); }, Qt::QueuedConnection);
+          })) {
     m_parser.setMaxThreadCount(1);
     m_parser.setStackSize(kParserStack);
     m_server.setMaxPendingConnections(int(kMostConnections));
@@ -295,14 +305,13 @@ std::optional<RpcError> Host::refuseHello(const QJsonObject& params) const {
     if (params.contains(u"starter") && !params.value(u"starter").isString())
         return invalidParams(text("starter must be a text."), text("starter"));
 
-    if (params.value(u"instance").toString() != m_registration->record().instance)
+    if (params.value(u"instance").toString() != m_instance)
         return rpcError(text("stale_instance"), text("This is another host."),
                         text("Look for the host again."));
-    if (params.value(u"path").toString() != m_registration->path().shared())
+    if (params.value(u"path").toString() != m_path.shared())
         return rpcError(text("path_changed"), text("The project has another path now."),
-                        text("Look for the host again."),
-                        {{text("path"), m_registration->path().shared()}});
-    if (m_state == State::Closing)
+                        text("Look for the host again."), {{text("path"), m_path.shared()}});
+    if (m_state == State::Ending || m_state == State::Closing)
         return closingError();
     const auto busy = [](const char* message) {
         return rpcError(text("busy"), text(message), text("Try again later."));
@@ -344,7 +353,7 @@ void Host::hello(Client& client, const proto::Request& request) {
           QJsonObject{
               {text("major"), proto::kMajor},
               {text("minor"), qMin(params.value(u"minor").toInteger(), qint64(proto::kMinor))},
-              {text("instance"), m_registration->record().instance},
+              {text("instance"), m_instance},
               {text("revision"), qint64(m_revision)},
               {text("state"), m_state == State::Ready ? text("ready") : text("empty")},
               {text("owner"), m_owner == client.connection->number()}});
@@ -364,18 +373,20 @@ void Host::hello(Client& client, const proto::Request& request) {
 }
 
 void Host::command(Client& client, const proto::Request& request, std::int64_t receipt) {
+    if (request.params.value(u"name") == QLatin1String(kClose) && m_commands.find(text(kClose)))
+        return closeProject(client, request, receipt);
+    if (m_state == State::Ending || m_state == State::Closing)
+        return reply(client, request.id, closingError());
     if (client.job)
         return reply(client, request.id,
                      rpcError(text("busy"), text("The command before has not ended yet."),
                               text("Wait for its reply.")));
     client.kept.reset();
-    if (m_state == State::Closing)
-        return reply(client, request.id, closingError());
     auto read = readCommand(client, request.params);
     if (const auto* error = std::get_if<RpcError>(&read))
         return reply(client, request.id, *error);
     Job::Call call = std::get<Job::Call>(std::move(read));
-    if (call.loads)
+    if (call.kind == Job::Kind::Load)
         m_state = State::Loading;
     call.receipt = receipt;
     call.activity = ++m_lastActivity;
@@ -414,16 +425,72 @@ std::variant<Job::Call, RpcError> Host::readCommand(const Client& client,
     if (!found)
         return rpcError(found.error());
     if (found.value()->scope == doc::Command::Scope::Program) {
-        call.loads = m_state == State::Empty && client.connection->number() == m_owner &&
-                     call.name == loaderName(m_setup.mode);
-        if (!call.loads)
+        if (m_state != State::Empty || client.connection->number() != m_owner ||
+            call.name != loaderName(m_setup.mode))
             return rpcError(text("not_allowed"),
                             text("%1 is not possible in this session.").arg(call.name));
+        call.kind = Job::Kind::Load;
+    } else if (call.name == QLatin1String(kClose)) {
+        call.kind = Job::Kind::Close; // also possible without a project
     } else if (m_state != State::Ready) {
         return rpcError(text("no_project"), text("No project is open yet."),
                         text("Call %1 first.").arg(loaderName(m_setup.mode)));
+    } else if (call.name == u"project.save" || call.name == u"project.save-as") {
+        call.kind = Job::Kind::Save;
     }
     return call;
+}
+
+void Host::closeProject(Client& client, const proto::Request& request, std::int64_t receipt) {
+    client.kept.reset();
+    if (m_state == State::Ending || m_state == State::Closing)
+        return reply(client, request.id, closingError());
+    auto read = readCommand(client, request.params);
+    if (const auto* error = std::get_if<RpcError>(&read))
+        return reply(client, request.id, *error);
+    Job::Call call = std::get<Job::Call>(std::move(read));
+    if (const auto error = checkRead(call.controls, m_revision))
+        return reply(client, request.id, *error);
+    const auto arguments = m_commands.check(*m_commands.find(call.name), call.args);
+    if (!arguments)
+        return reply(client, request.id, rpcError(arguments.error()));
+    if (const auto error = refuseClose(client, arguments.value()))
+        return reply(client, request.id, *error);
+
+    call.controls = {}; // looked at above, and a cancelled command may still commit
+    call.receipt = receipt;
+    call.activity = ++m_lastActivity;
+    call.request = request.id;
+    call.client = client.connection->number();
+    call.role = *client.role;
+    m_closeCall = {std::move(call), arguments.value().boolean("save"),
+                   arguments.value().boolean("discard"), m_state};
+    m_state = State::Ending;
+    cancelAll();
+    continueEnding();
+}
+
+std::optional<RpcError> Host::refuseClose(const Client& client,
+                                          const doc::Arguments& arguments) const {
+    const doc::ClientId caller = client.connection->number();
+    if (caller != m_owner)
+        return rpcError(text("not_allowed"), text("Only the owner of the session can close it."),
+                        text("Disconnect instead."));
+    const bool saves = arguments.boolean("save");
+    const bool discards = arguments.boolean("discard");
+    if (saves && discards)
+        return invalidParams(text("Give either save or discard."), text("discard"));
+    const QJsonArray given = arguments.list("disconnect");
+    if (std::ranges::any_of(m_clients, [&](const auto& entry) {
+            return entry.second.role && entry.first != caller &&
+                   !given.contains(qint64(entry.first));
+        }))
+        return rpcError(text("clients_attached"), text("Others are working on the project."),
+                        text("Name them in disconnect if they may be disconnected."),
+                        whatCloseLoses(caller));
+    if (hasUnsaved() && !saves && !discards)
+        return unsavedChanges(whatCloseLoses(caller));
+    return std::nullopt;
 }
 
 Host::Outcome Host::cancel(const Client& client, const QJsonObject& params) {
@@ -526,14 +593,18 @@ void Host::finished(const Done& done) {
     }
     tellEnd(*done.job, done.outcome);
 
-    if (call.loads && isDone && m_state == State::Loading) {
-        m_state = State::Ready;
+    if (isDone && done.path) {
+        m_path = *done.path;
         m_savedRevision = done.savedRevision;
-        for (auto& [number, client] : m_clients)
-            if (client.role)
-                notify(client, text("session.file"), file());
-    } else if (call.loads && m_state == State::Loading) {
-        return close(text("closed"), 1);
+        tellFile();
+    }
+    if (call.kind == Job::Kind::Load) {
+        if (isDone && m_closeCall)
+            m_closeCall->before = State::Ready;
+        else if (isDone && m_state == State::Loading)
+            m_state = State::Ready;
+        else if (m_state == State::Loading)
+            return close(text("closed"), 1);
     }
     if (isNew)
         for (auto& [number, client] : m_clients)
@@ -548,6 +619,14 @@ void Host::finished(const Done& done) {
     }
     if (m_state == State::Closing)
         return continueClosing();
+    if (m_state == State::Ending && call.kind != Job::Kind::Close)
+        return continueEnding();
+    if (m_state == State::Ending) {
+        if (isDone)
+            return close(text("closed"), 0);
+        m_state = m_closeCall->before;
+        m_closeCall.reset();
+    }
     startNext();
 }
 
@@ -562,7 +641,7 @@ void Host::endQueued(std::int64_t receipt) {
         reply(*client, job->call().request, cancelledError(*job->cancelledBy()));
     }
     tellEnd(*job, Done::Outcome::Cancelled);
-    if (job->call().loads)
+    if (job->call().kind == Job::Kind::Load && m_state != State::Ending)
         return close(text("closed"), 1);
     // It may have been the first one, behind a message that is still being read.
     startNext();
@@ -622,21 +701,79 @@ void Host::tellClients() {
 }
 
 QJsonObject Host::file() const {
-    const proto::ProjectPath& path = m_registration->path();
-    return {{text("path"), path.shared()},
-            {text("shown"), path.toPass()},
+    return {{text("path"), m_path.shared()},
+            {text("shown"), m_path.toPass()},
             {text("saved_revision"),
              m_savedRevision ? QJsonValue(qint64(*m_savedRevision)) : QJsonValue()}};
+}
+
+void Host::tellFile() {
+    for (auto& [number, client] : m_clients)
+        if (client.role)
+            notify(client, text("session.file"), file());
+}
+
+bool Host::hasUnsaved() const {
+    return m_revision > m_savedRevision.value_or(0);
+}
+
+QJsonObject Host::whatCloseLoses(doc::ClientId without) const {
+    QJsonArray others;
+    for (const auto& [number, client] : m_clients)
+        if (client.role && number != without)
+            others.append(
+                QJsonObject{{text("client"), qint64(number)},
+                            {text("role"), proto::roleName(*client.role)},
+                            {text("command"),
+                             client.job ? QJsonValue(client.job->call().name) : QJsonValue()}});
+    return {{text("unsaved"), hasUnsaved()}, {text("clients"), others}};
+}
+
+// Goes through once the running command has ended, and does what project.close asked for.
+void Host::continueEnding() {
+    if (m_running)
+        return;
+    const CloseCall& closing = *m_closeCall;
+    const Job::Call& call = closing.call;
+    if (closing.saves && m_current.project) {
+        m_running = std::make_shared<Job>(call);
+        m_engine->run(m_running);
+        m_progressTimer.start(m_setup.times.progress);
+        return;
+    }
+    Client* const client = find(call.client);
+    if (hasUnsaved() && !closing.discards) {
+        // Of a command that could no longer be cancelled.
+        if (client)
+            reply(*client, call.request, unsavedChanges(whatCloseLoses(call.client)));
+        m_state = closing.before;
+        m_closeCall.reset();
+        return startNext();
+    }
+    if (client)
+        reply(*client, call.request,
+              QJsonObject{{text("revision"), qint64(m_revision)},
+                          {text("created"), QJsonArray()},
+                          {text("changed"), QJsonArray()},
+                          {text("deleted"), QJsonArray()},
+                          {text("value"), QJsonObject()}});
+    close(text("closed"), 0);
 }
 
 void Host::close(const QString& reason, int exitCode) {
     if (m_state == State::Closing)
         return;
     m_state = State::Closing;
+    m_closeCall.reset();
     m_reason = reason;
     m_exitCode = exitCode;
     m_starterTimer.stop();
     m_server.close();
+    cancelAll();
+    continueClosing();
+}
+
+void Host::cancelAll() {
     std::vector<std::int64_t> waiting;
     for (const auto& [receipt, job] : m_queue)
         if (job->cancel(m_ownerRole))
@@ -645,7 +782,6 @@ void Host::close(const QString& reason, int exitCode) {
         endQueued(receipt);
     if (m_running)
         m_running->cancel(m_ownerRole);
-    continueClosing();
 }
 
 // Goes through once the running command has ended, and again whenever a client has left.

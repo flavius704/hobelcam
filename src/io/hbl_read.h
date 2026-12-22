@@ -30,7 +30,7 @@ struct HblNote {
     QString message;
     QString entry;
     std::vector<doc::Id> objects;
-    // The project is no longer exactly what the file holds, so it counts as edited.
+    // The project is no longer exactly what the file holds. The next save writes it as it is.
     bool repair = false;
     friend bool operator==(const HblNote&, const HblNote&) = default;
 };

@@ -19,6 +19,12 @@ namespace hobel::host {
 // to the clients, while the engine runs it in another one.
 class Job {
 public:
+    enum class Kind {
+        Command, // works on the project
+        Load,    // opens or makes it
+        Save,    // project.save and project.save-as
+        Close    // the saving that project.close asks for
+    };
     struct Call {
         std::int64_t receipt = 0; // the order of arrival among all clients
         std::int64_t activity = 0;
@@ -28,7 +34,7 @@ public:
         QString name;
         QJsonObject args;
         QJsonObject controls; // if_revision and the others that stand beside the arguments
-        bool loads = false;   // opens the project, instead of working on it
+        Kind kind = Kind::Command;
     };
     struct Progress {
         std::optional<double> fraction;
