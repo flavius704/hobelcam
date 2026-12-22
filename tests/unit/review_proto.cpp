@@ -452,7 +452,8 @@ private slots:
         const QString mark(QChar(0xFEFF));
         QCOMPARE(valueOf(R"("\ufeffOak")").toString(), mark + u"Oak"_s);
         QCOMPARE(valueOf("\"Oak\xEF\xBB\xBF\"").toString(), u"Oak"_s + mark);
-        for (const QString& text : {mark + u"Oak"_s, mark, mark + mark}) {
+        for (const QString& text :
+             {mark + u"Oak"_s, mark, mark + mark, u"a\""_s + mark, u"\\\""_s + mark}) {
             const auto sent = requestPayload({1, u"m"_s, QJsonObject{{u"v"_s, text}}});
             const auto read = readRequest(*sent, 0);
             QCOMPARE(std::get<Request>(read).params.value(u"v").toString().size(), text.size());
