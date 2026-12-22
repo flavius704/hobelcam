@@ -62,6 +62,12 @@ int main() {
     check(!refused && refused.error().code == "journal_mismatch" && forked.version() == cursor &&
               forked.canRedo() && forked.revision() == 2,
           "step reused v1 after undo with next.object still 2");
+    const Commit redo{Commit::Kind::Redo, {}, {}, 3, step.next};
+    check(forked.replay(redo) && findObject(forked.project(), "v1").has_value() &&
+              forked.revision() == 3 && !forked.canRedo(),
+          "valid redo lost after a refused create");
+    check(create(forked) && findObject(forked.project(), "v2").has_value(),
+          "next create did not allocate v2");
     Session invalid(registry, emptyProject());
     auto high = step;
     high.next.object = high.delta.next.object = kLastIdNumber + 1;
@@ -78,6 +84,13 @@ int main() {
           "step accepted an id at its next counter");
     auto p = emptyProject();
     p.next.object = kLastIdNumber;
+    auto penultimate = p;
+    --penultimate.next.object;
+    Session issuing(registry, penultimate);
+    Session reading(registry, penultimate);
+    check(create(issuing) && issuing.lastCommit() && reading.replay(*issuing.lastCommit()) &&
+              reading.project().next.object == kLastIdNumber && !create(reading),
+          "could not allocate and replay the final usable id");
     Session last(registry, p);
     const auto r = create(last);
     check(!r || last.project().next.object <= kLastIdNumber,
