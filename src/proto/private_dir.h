@@ -81,8 +81,26 @@ struct SocketRules {
 };
 SocketRules socketRules();
 
+// Whether a process listens on this socket, or may do so. A pipe on Windows needs no answer,
+// since it goes with its process.
+bool isInUse(const std::filesystem::path& socket);
+
 // Whether the process at the other end of a connected socket or pipe runs as this user.
-// `descriptor` is QLocalSocket::socketDescriptor().
+// `descriptor` is QLocalSocket::socketDescriptor(), here and below.
 bool isPeerThisUser(std::intptr_t descriptor);
+
+// The number of that process. Nothing if the system does not tell.
+std::optional<std::int64_t> peerNumber(std::intptr_t descriptor);
+
+// A process of another program, held in a way that its number cannot come to mean another one.
+class ForeignProcess {
+public:
+    // The peer. Null where the system has no such reference, as on macOS, or it has ended.
+    static std::unique_ptr<ForeignProcess> peer(std::intptr_t descriptor);
+
+    virtual ~ForeignProcess() = default;
+    // At once, without a chance to clean up. False if the system refused.
+    virtual bool kill() = 0;
+};
 
 } // namespace hobel::proto

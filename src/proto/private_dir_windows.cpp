@@ -54,18 +54,23 @@ SystemError lastError() {
     }
 }
 
-// The user this process runs as. Empty if the system does not say.
+// Empty if the system does not say.
+std::vector<char> userOf(HANDLE token) {
+    DWORD size = 0;
+    ::GetTokenInformation(token, TokenUser, nullptr, 0, &size);
+    std::vector<char> user(size);
+    if (size == 0 || !::GetTokenInformation(token, TokenUser, user.data(), size, &size))
+        return {};
+    return user;
+}
+
+// The user this process runs as.
 std::vector<char> thisUser() {
     HANDLE opened = nullptr;
     if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &opened))
         return {};
     const Handle token(opened);
-    DWORD size = 0;
-    ::GetTokenInformation(token.get(), TokenUser, nullptr, 0, &size);
-    std::vector<char> user(size);
-    if (size == 0 || !::GetTokenInformation(token.get(), TokenUser, user.data(), size, &size))
-        return {};
-    return user;
+    return userOf(token.get());
 }
 
 PSID sidOf(std::vector<char>& user) {
@@ -289,6 +294,53 @@ std::optional<bool> isAlsoFoundAs(const std::filesystem::path& folder, const std
 
 SocketRules socketRules() {
     return {false, 0, {}};
+}
+
+bool isInUse(const std::filesystem::path&) {
+    return false;
+}
+
+namespace {
+
+class WindowsProcess : public ForeignProcess {
+public:
+    explicit WindowsProcess(Handle process) : m_process(std::move(process)) {}
+
+    bool kill() override { return ::TerminateProcess(m_process.get(), 1) != 0; }
+
+private:
+    Handle m_process;
+};
+
+bool runsAsThisUser(HANDLE process) {
+    HANDLE opened = nullptr;
+    if (!::OpenProcessToken(process, TOKEN_QUERY, &opened))
+        return false;
+    const Handle token(opened);
+    std::vector<char> theirs = userOf(token.get());
+    std::vector<char> mine = thisUser();
+    return !theirs.empty() && !mine.empty() && ::EqualSid(sidOf(theirs), sidOf(mine));
+}
+
+} // namespace
+
+std::optional<std::int64_t> peerNumber(std::intptr_t descriptor) {
+    ULONG number = 0;
+    if (!::GetNamedPipeServerProcessId(reinterpret_cast<HANDLE>(descriptor), &number))
+        return std::nullopt;
+    return std::int64_t(number);
+}
+
+std::unique_ptr<ForeignProcess> ForeignProcess::peer(std::intptr_t descriptor) {
+    const auto number = peerNumber(descriptor);
+    if (!number)
+        return nullptr;
+    Handle process(
+        ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE | PROCESS_TERMINATE, FALSE,
+                      DWORD(*number)));
+    if (!process || !runsAsThisUser(process.get()))
+        return nullptr;
+    return std::make_unique<WindowsProcess>(std::move(process));
 }
 
 bool isPeerThisUser(std::intptr_t descriptor) {

@@ -2,12 +2,19 @@
 #include "proto/private_dir.h"
 
 #include <cerrno>
+#include <csignal>
+#include <cstring>
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <unistd.h>
 #include <utility>
+
+#ifdef __linux__
+#include <sys/syscall.h>
+#endif
 
 namespace hobel::proto {
 namespace {
@@ -216,17 +223,91 @@ SocketRules socketRules() {
     return {true, kLongest, "/tmp/hc-" + std::to_string(::geteuid())};
 }
 
+bool isInUse(const std::filesystem::path& socket) {
+    sockaddr_un address{};
+    address.sun_family = AF_UNIX;
+    const std::string& name = socket.native();
+    if (name.size() >= sizeof address.sun_path)
+        return true;
+    std::memcpy(address.sun_path, name.data(), name.size());
+    const Descriptor mine(::socket(AF_UNIX, SOCK_STREAM, 0));
+    if (!mine || ::fcntl(mine.get(), F_SETFD, FD_CLOEXEC) != 0 ||
+        ::fcntl(mine.get(), F_SETFL, O_NONBLOCK) != 0)
+        return true;
+    const auto* where = static_cast<const sockaddr*>(static_cast<const void*>(&address));
+    // Only this answer means that nobody will ever accept. A full queue is another one.
+    return ::connect(mine.get(), where, sizeof address) == 0 ||
+           (errno != ECONNREFUSED && errno != ENOENT);
+}
+
+#ifdef __linux__
+namespace {
+
+// ucred itself is only declared with the extensions of glibc.
+struct Peer {
+    pid_t process;
+    uid_t user;
+    gid_t group;
+};
+
+std::optional<Peer> peerOf(std::intptr_t descriptor) {
+    Peer peer{};
+    socklen_t size = sizeof peer;
+    if (::getsockopt(int(descriptor), SOL_SOCKET, SO_PEERCRED, &peer, &size) != 0 ||
+        size != sizeof peer)
+        return std::nullopt;
+    return peer;
+}
+
+class LinuxProcess : public ForeignProcess {
+public:
+    explicit LinuxProcess(Descriptor process) : m_process(std::move(process)) {}
+
+    bool kill() override {
+        return ::syscall(SYS_pidfd_send_signal, m_process.get(), SIGKILL, nullptr, 0) == 0;
+    }
+
+private:
+    Descriptor m_process;
+};
+
+} // namespace
+#endif
+
+std::optional<std::int64_t> peerNumber(std::intptr_t descriptor) {
+#ifdef __linux__
+    // 0 is a process that cannot be seen from here, in another container.
+    if (const auto peer = peerOf(descriptor); peer && peer->process > 0)
+        return peer->process;
+#elif defined(LOCAL_PEERPID)
+    pid_t process = 0;
+    socklen_t size = sizeof process;
+    if (::getsockopt(int(descriptor), SOL_LOCAL, LOCAL_PEERPID, &process, &size) == 0 &&
+        process > 0)
+        return process;
+#else
+    static_cast<void>(descriptor);
+#endif
+    return std::nullopt;
+}
+
+std::unique_ptr<ForeignProcess> ForeignProcess::peer(std::intptr_t descriptor) {
+#ifdef __linux__
+    if (const auto number = peerNumber(descriptor)) {
+        Descriptor process(int(::syscall(SYS_pidfd_open, pid_t(*number), 0)));
+        if (process)
+            return std::make_unique<LinuxProcess>(std::move(process));
+    }
+#else
+    static_cast<void>(descriptor);
+#endif
+    return nullptr;
+}
+
 bool isPeerThisUser(std::intptr_t descriptor) {
 #ifdef __linux__
-    // ucred itself is only declared with the extensions of glibc.
-    struct Peer {
-        pid_t process;
-        uid_t user;
-        gid_t group;
-    } peer{};
-    socklen_t size = sizeof peer;
-    return ::getsockopt(int(descriptor), SOL_SOCKET, SO_PEERCRED, &peer, &size) == 0 &&
-           size == sizeof peer && peer.user == ::geteuid();
+    const auto peer = peerOf(descriptor);
+    return peer && peer->user == ::geteuid();
 #else
     uid_t user = 0;
     gid_t group = 0;

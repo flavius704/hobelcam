@@ -42,12 +42,18 @@ public:
     // Another folder, for tests. Its parent has to exist.
     static doc::Result<Registry> open(const QString& folder, const SocketRules& rules);
 
+    // The same folder as it is now. Someone may have removed it, as `unsafe_runtime_dir` says,
+    // and then hosts use the new one.
+    doc::Result<Registry> reopened() const { return open(m_path, m_rules); }
+
     // Nothing if no host is registered, or not in a way that can be read.
     doc::Result<std::optional<HostRecord>> find(const ProjectPath& path) const;
 
     // What to listen on or connect to. Refused with `socket_path_too_long` or
     // `unsafe_runtime_dir`.
     doc::Result<QString> address(const HostRecord& record) const;
+    // Before connecting. A link could lead out of the folder that nobody else can enter.
+    std::optional<doc::Error> checkSocket(const QString& address) const;
 
 private:
     friend class PathLock;
