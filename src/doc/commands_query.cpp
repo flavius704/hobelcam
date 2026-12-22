@@ -239,6 +239,24 @@ Result<QJsonObject> get(CommandContext& context, const Arguments& arguments) {
     return QJsonObject{{QStringLiteral("object"), summary(place.value())}};
 }
 
+Result<QJsonObject> children(CommandContext& context, const Arguments& arguments) {
+    const auto place = objectArgument(context.project(), arguments);
+    if (!place)
+        return place.error();
+    const auto* group = std::get_if<Group>(&place.value().object->content);
+    if (!group)
+        return refusal("not_found",
+                       QStringLiteral("There is no group %1.").arg(place.value().object->id),
+                       QStringLiteral("query.get tells which objects are groups."), "object");
+    const auto page = pageOf(arguments, group->children.size());
+    if (!page)
+        return page.error();
+    QJsonArray ids;
+    for (std::size_t i = page.value().begin; i < page.value().end; ++i)
+        ids.append(group->children[i]->id);
+    return pageJson(page.value(), group->children.size(), "ids", ids);
+}
+
 Result<QJsonObject> segments(CommandContext& context, const Arguments& arguments) {
     const auto place = objectArgument(context.project(), arguments);
     if (!place)
@@ -340,6 +358,12 @@ std::vector<Command> queryCommands() {
         "the parameters as the .hbl format names them, with the matrix [a,b,c,d,e,f] from "
         "their local coordinates to the sheet.");
     all.push_back(std::move(getCommand));
+
+    all.push_back(
+        declare("query.children", "Give the ids of the objects directly inside a group.", kReads,
+                withPaging({objectId}),
+                pageResults(Field::of(ValueType::Id, "ids", "In drawing order, from the bottom.")),
+                children));
 
     Command segmentsCommand = declare(
         "query.segments", "List the segments of an object with their coordinates.", kReads,

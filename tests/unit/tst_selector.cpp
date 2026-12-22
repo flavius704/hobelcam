@@ -279,8 +279,12 @@ private slots:
         QCOMPARE(pick("selected", &some), str("v2 v3 v10"));
         QCOMPARE(pick("selected v1 v2", &some), str("v1 v2 v3 v10"));
         QCOMPARE(pick("selected closed", &some), str("v2"));
-        const std::vector<Id> stale{str("v4")};
-        QCOMPARE(pick("selected", &stale), str("not_top_level"));
+        // A snapshot taken before a batch may name objects that a step deleted or
+        // grouped: they are left out. Ids written in the selector stay strict.
+        const std::vector<Id> stale{str("v4"), str("v99"), str("v2")};
+        QCOMPARE(pick("selected", &stale), str("v2"));
+        QCOMPARE(pick("selected v4", &stale), str("not_top_level"));
+        QCOMPARE(pick("selected v99", &stale), str("not_found"));
     }
 
     // Random projects and selectors against a direct reading of the grammar.

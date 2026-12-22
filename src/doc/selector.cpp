@@ -363,9 +363,9 @@ bool isKind(const Object& object, ObjectKind kind) {
 
 ObjectKind objectKind(const Object& object) {
     // Circle before ellipse: the first kind that holds is the most specific.
-    for (const ObjectKind kind : {ObjectKind::Group, ObjectKind::Path, ObjectKind::Rectangle,
-                                  ObjectKind::Circle, ObjectKind::Ellipse, ObjectKind::Polygon,
-                                  ObjectKind::Star})
+    for (const ObjectKind kind :
+         {ObjectKind::Group, ObjectKind::Path, ObjectKind::Rectangle, ObjectKind::Circle,
+          ObjectKind::Ellipse, ObjectKind::Polygon, ObjectKind::Star})
         if (isKind(object, kind))
             return kind;
     return ObjectKind::Text;
@@ -425,10 +425,12 @@ Result<std::vector<ObjectPlace>> resolve(const Project& project, const Selector&
     for (const Id& id : selector.ids)
         if (const auto refused = want(id))
             return *refused;
+    // The selection is a snapshot from before a batch. An earlier step may have
+    // deleted or grouped one of its objects, which is not an error in the selector:
+    // only top-level objects are visited below, so such ids match nothing.
     if (selector.selected)
         for (const Id& id : *selection)
-            if (const auto refused = want(id))
-                return *refused;
+            wanted.insert(id);
 
     QSet<const Sheet*> sheets;
     for (const QString& name : selector.sheets) {

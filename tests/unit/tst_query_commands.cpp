@@ -158,8 +158,8 @@ private slots:
             if (command->name.startsWith(str("query.")))
                 names << command->name;
         names.sort();
-        QCOMPARE(names.join(u' '), str("query.bounds query.find query.get query.list "
-                                       "query.measure query.segments"));
+        QCOMPARE(names.join(u' '), str("query.bounds query.children query.find query.get "
+                                       "query.list query.measure query.segments"));
         for (const Command* command : registry().all())
             if (command->name.startsWith(str("query."))) {
                 QVERIFY(command->effect == Command::Effect::Reads);
@@ -283,6 +283,15 @@ private slots:
         QCOMPARE(
             joined(run("query.find", objects("selected v1 open")).value()[str("ids")].toArray()),
             str("v9"));
+        // Objects gone from the snapshot, or now inside a group, are left out. An id
+        // written in the selector is still refused.
+        session.setSelection(std::vector<Id>{str("v99"), str("v1"), str("v4")});
+        QCOMPARE(joined(run("query.find", objects("selected")).value()[str("ids")].toArray()),
+                 str("v1"));
+        QCOMPARE(code(run("query.find", objects("selected v99"))), str("not_found"));
+        session.setSelection(std::vector<Id>{str("v99")});
+        QCOMPARE(joined(run("query.find", objects("selected")).value()[str("ids")].toArray()),
+                 str(""));
         session.setSelection(std::vector<Id>{});
         QCOMPARE(joined(run("query.find", objects("selected")).value()[str("ids")].toArray()),
                  str(""));
@@ -517,6 +526,77 @@ private slots:
         const QJsonArray results = reply.value().value[str("results")].toArray();
         QCOMPARE(joined(results[1].toObject()[str("ids")].toArray()), str("v8 v9 v10"));
         QCOMPARE(session.revision(), 1);
+    }
+
+    // A batch keeps one selection: an object drawn in it is not selected, and the
+    // filters see the drawing as the steps leave it.
+    void selectionInBatch() {
+        Session session(registry(), sample());
+        session.setSelection(std::vector<Id>{str("v8"), str("v1")});
+        const auto call = [](const char* name, QJsonObject args) {
+            return QJsonObject{{str("name"), str(name)}, {str("args"), args}};
+        };
+        const auto reply = session.run(
+            str("project.batch"),
+            {{str("steps"), QJsonArray{call("query.find", objects("selected")),
+                                       call("draw.line", {{str("on"), str("l4")},
+                                                          {str("from"), xy(0, 0)},
+                                                          {str("to"), xy(1, 0)}}),
+                                       call("query.find", objects("selected")),
+                                       call("query.find", objects("layer=Mark")),
+                                       call("query.measure", objects("selected layer=Mark"))}}},
+            Author::Mcp);
+        QVERIFY2(reply, reply ? "" : qPrintable(reply.error().message));
+        const QJsonArray results = reply.value().value[str("results")].toArray();
+        QCOMPARE(joined(results[0].toObject()[str("ids")].toArray()), str("v1 v8"));
+        QCOMPARE(joined(results[2].toObject()[str("ids")].toArray()), str("v1 v8"));
+        QCOMPARE(joined(results[3].toObject()[str("ids")].toArray()), str("v8 v9 v10"));
+        QCOMPARE(results[4].toObject()[str("count")].toInteger(), 1);
+        QCOMPARE(session.selection(), (std::optional<std::vector<Id>>{{str("v8"), str("v1")}}));
+
+        session.setSelection(std::nullopt);
+        const auto detached = session.run(
+            str("project.batch"),
+            {{str("steps"), QJsonArray{call("query.find", objects("selected"))}}}, Author::Mcp);
+        QCOMPARE(code(detached), str("no_gui"));
+    }
+
+    void children() {
+        Project p = sample();
+        // A group inside a group, to show that only direct children are listed.
+        auto l = std::make_shared<Layer>(*p.sheets[1]->layers[1]);
+        l->objects.push_back(
+            group(str("v10"), {square(str("v11"), 0, 0), line("v12", {0, 0}, {1, 0}),
+                               group(str("v13"), {square(str("v14"), 5, 5)})}));
+        auto sh = std::make_shared<Sheet>(*p.sheets[1]);
+        sh->layers[1] = l;
+        p.sheets[1] = sh;
+        p.next.object = 15;
+        Session session(registry(), p);
+        const Run run{session};
+        const auto of = [&](const char* id, qint64 offset = 0, qint64 limit = 1024) {
+            return run("query.children",
+                       {{str("object"), str(id)}, {str("offset"), offset}, {str("limit"), limit}});
+        };
+        QCOMPARE(joined(of("v3").value()[str("ids")].toArray()), str("v4 v5"));
+        const auto outer = of("v10");
+        QCOMPARE(joined(outer.value()[str("ids")].toArray()), str("v11 v12 v13"));
+        QCOMPARE(outer.value()[str("total")].toInteger(), 3);
+        QCOMPARE(joined(of("v13").value()[str("ids")].toArray()), str("v14"));
+        QCOMPARE(joined(of("v10", 1, 1).value()[str("ids")].toArray()), str("v12"));
+        QCOMPARE(of("v10", 1, 1).value()[str("total")].toInteger(), 3);
+        QCOMPARE(joined(of("v10", 3, 1).value()[str("ids")].toArray()), str(""));
+        QCOMPARE(code(of("v10", 4, 1)), str("out_of_range"));
+        for (const char* notGroup : {"v1", "v14", "v99", "l1"}) {
+            const auto refused = of(notGroup);
+            QCOMPARE(code(refused), str("not_found"));
+            QCOMPARE(refused.error().argument, str("object"));
+        }
+        QCOMPARE(run("query.get", {{str("object"), str("v10")}})
+                     .value()[str("object")]
+                     .toObject()[str("children")]
+                     .toInteger(),
+                 3);
     }
 
     // Random projects: the pages of query.find and query.list, joined, are the whole
