@@ -428,6 +428,36 @@ private slots:
 
     // An import can bring contours too small to tell from a point. They may still move
     // and turn with the rest; only a contour that becomes a point is refused.
+    // From B's review: every step is invertible, but the stored matrix of a live
+    // shape becomes singular. Text is live; so is one inside a group.
+    void liveMatrixStaysInvertible() {
+        Project p = sample();
+        auto l1 = std::make_shared<Layer>(*p.sheets[0]->layers[0]);
+        l1->objects.push_back(group(str("v8"), {textObject(str("v9"))}));
+        auto s1 = std::make_shared<Sheet>(*p.sheets[0]);
+        s1->layers[0] = l1;
+        p.sheets[0] = s1;
+        p.next.object = 10;
+        Session session(registry(), p);
+        const Run run{session};
+        for (const char* id : {"v5", "v8"}) {
+            QVERIFY(run("transform.rotate",
+                        {{str("objects"), str(id)}, {str("angle"), 45}, {str("about"), xy(0, 0)}}));
+            const QJsonObject squeeze{{str("objects"), str(id)},
+                                      {str("x"), 1e-10},
+                                      {str("y"), 1},
+                                      {str("about"), xy(0, 0)}};
+            QVERIFY(run("transform.scale", squeeze));
+            const ProjectPtr before = session.version();
+            const auto refused = run("transform.scale", squeeze);
+            QVERIFY(!refused);
+            QCOMPARE(refused.error().code, str("degenerate"));
+            QCOMPARE(session.version(), before);
+        }
+        const Transform matrix = pathOf(object(session, "v9")).matrix;
+        QVERIFY(matrix.inverse());
+    }
+
     void pointsMayStayPoints() {
         Project p = test::emptyProject();
         Path path;

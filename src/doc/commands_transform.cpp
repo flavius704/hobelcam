@@ -65,8 +65,18 @@ ObjectPtr transformed(const Object& object, const Transform& transform) {
     return copy;
 }
 
-// Refused if a contour would leave the stored range or shrink to a point. Contours
-// that were points already, as an import can make them, may stay points.
+// A live shape's contours are remade from its parameters and matrix, so the matrix
+// has to stay one that can be undone. Each step can pass that test while their
+// product does not.
+bool usable(const Transform& matrix) {
+    return std::isfinite(matrix.a) && std::isfinite(matrix.b) && std::isfinite(matrix.c) &&
+           std::isfinite(matrix.d) && std::isfinite(matrix.e) && std::isfinite(matrix.f) &&
+           matrix.inverse().has_value();
+}
+
+// Refused if a contour would leave the stored range or shrink to a point, or a live
+// shape's matrix would flatten it. Contours that were points already, as an import
+// can make them, may stay points.
 Result<bool> checkResult(const Object& before, const Object& after) {
     if (const auto* group = std::get_if<Group>(&before.content)) {
         const auto& children = std::get<Group>(after.content).children;
@@ -76,8 +86,17 @@ Result<bool> checkResult(const Object& before, const Object& after) {
         }
         return true;
     }
-    const auto& old = std::get<Path>(before.content).contours;
-    const auto& now = std::get<Path>(after.content).contours;
+    const Path& was = std::get<Path>(before.content);
+    const Path& is = std::get<Path>(after.content);
+    if (!std::holds_alternative<std::monostate>(is.live) && usable(was.matrix) &&
+        !usable(is.matrix))
+        return refusal("degenerate",
+                       QStringLiteral("Object %1 would be flattened onto a line.").arg(before.id),
+                       QStringLiteral("Its earlier transforms squeezed it already, so "
+                                      "scale it less."),
+                       "objects");
+    const auto& old = was.contours;
+    const auto& now = is.contours;
     for (std::size_t i = 0; i < old.size(); ++i) {
         if (!std::all_of(now[i].segments().begin(), now[i].segments().end(),
                          [](const Segment& s) { return storable(s); }))
@@ -391,6 +410,18 @@ Result<QJsonObject> array(CommandContext& context, const Arguments& arguments) {
                        QStringLiteral("Make the array of a group of the objects, or fewer."),
                        "objects");
 
+    Totals adding;
+    for (const ObjectPlace& place : places.value()) {
+        const Totals more = totals(*place.object);
+        adding.objects += more.objects;
+        adding.segments += more.segments;
+    }
+    const auto times = std::int64_t(transforms.value().size());
+    if (const auto room = roomFor(context.project(),
+                                  {adding.objects * times, adding.segments * times}, "objects");
+        !room)
+        return room.error();
+
     // Upright copies of a circular array move as the turn would move their centre.
     const bool upright = arguments.text("kind") == u"circle" && !arguments.boolean("turn");
     std::vector<std::vector<ObjectPtr>> copies;
@@ -527,7 +558,8 @@ std::vector<Command> transformCommands() {
         "a grid row by row from the original, a circle in the direction of step. Copies get "
         "new ids at every depth, returned as ids. Refused with missing_argument without "
         "spacing for a grid larger than one, or without centre for a circle, and with "
-        "out_of_range for more than 10000 copies in all.",
+        "out_of_range for more than 10000 copies in all, or if the project would then hold "
+        "more than 1,000,000 objects or 4,000,000 segments, groups' contents included.",
         {Field::of(ValueType::Id, "ids", "The copies, object by object, in order.").many()}));
     all.push_back(transform(
         "transform.align", "Line up an edge or the centre of each object.",

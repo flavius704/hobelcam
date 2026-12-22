@@ -391,6 +391,79 @@ private slots:
         QCOMPARE(idsOf(run("arrange.copy", {{str("objects"), str("v1")}})), list("v8"));
     }
 
+    void deepGroupsAreRefused() {
+        Session session(registry(), sample());
+        const Run run{session};
+        // Each call wraps the last group in a new one.
+        QString top = str("v1");
+        for (int depth = 1; depth <= 32; ++depth) {
+            const auto reply = run("arrange.group", {{str("objects"), top}});
+            QVERIFY(reply);
+            top = reply.value().value.value(QStringLiteral("id")).toString();
+        }
+        const Project deep = session.project();
+        for (const QString& chosen : {top, top + str(" v5")}) {
+            const auto refused = run("arrange.group", {{str("objects"), chosen}});
+            QCOMPARE(code(refused), str("out_of_range"));
+            QCOMPARE(refused.error().argument, str("objects"));
+            QVERIFY(sameContent(session.project(), deep));
+        }
+        // A copy is as deep as its original, and shallower groups are still fine.
+        QVERIFY(run("arrange.copy", {{str("objects"), top}}));
+        QVERIFY(run("arrange.group", {{str("objects"), str("v2 v5")}}));
+    }
+
+    void projectTotalsAreKept() {
+        // Group v1 of 99 squares and square v101 beside it, 101 objects. A 100 by 100
+        // grid of the group makes 9999 copies of 100 objects each.
+        Project p = hobel::test::emptyProject();
+        std::vector<ObjectPtr> squares;
+        for (int i = 0; i < 99; ++i)
+            squares.push_back(square(QStringLiteral("v%1").arg(i + 2), i, 0));
+        p.sheets.front() =
+            sheet(str("s1"), str("Front"),
+                  {layer(str("l1"), str("Cut"),
+                         {group(str("v1"), std::move(squares)), square(str("v101"), 0, 5)})});
+        p.next.object = 102;
+        {
+            Session session(registry(), p);
+            const Run run{session};
+            const auto refused = run("transform.array", {{str("objects"), str("v1")},
+                                                         {str("kind"), str("grid")},
+                                                         {str("columns"), 100},
+                                                         {str("rows"), 100},
+                                                         {str("spacing"), xy(200, 10)}});
+            QCOMPARE(code(refused), str("out_of_range"));
+            QCOMPARE(refused.error().argument, str("objects"));
+            QVERIFY2(refused.error().message.contains(str("1000001 objects")),
+                     qPrintable(refused.error().message));
+            QCOMPARE(session.history().versions.size(), std::size_t{1});
+        }
+
+        // One path of 400,001 segments: ten of it are 4,000,010.
+        geom::ContourBuilder zigzag({0, 0});
+        for (int i = 1; i <= 400000; ++i)
+            zigzag.lineTo({0.01 * i, double(i % 2)});
+        Path long_;
+        long_.contours.push_back(*zigzag.close());
+        p.sheets.front() = sheet(
+            str("s1"), str("Front"),
+            {layer(str("l1"), str("Cut"),
+                   {std::make_shared<const Object>(Object{str("v1"), std::move(long_), {}})})});
+        p.next.object = 2;
+        Session session(registry(), p);
+        const Run run{session};
+        const auto refused = run("transform.array", {{str("objects"), str("v1")},
+                                                     {str("kind"), str("grid")},
+                                                     {str("columns"), 10},
+                                                     {str("spacing"), xy(5000, 0)}});
+        QCOMPARE(code(refused), str("out_of_range"));
+        QVERIFY2(refused.error().message.contains(str("4000010 segments")),
+                 qPrintable(refused.error().message));
+        QCOMPARE(session.history().versions.size(), std::size_t{1});
+        QVERIFY(run("arrange.copy", {{str("objects"), str("v1")}}));
+    }
+
     void dryRunUndoAndBatch() {
         Session session(registry(), sample());
         const Run run{session};
