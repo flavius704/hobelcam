@@ -19,8 +19,12 @@ namespace hobel::geom {
 std::optional<Contour> rectangleOutline(Vec2 corner, double width, double height, double radius);
 
 // Starts at the right end of the x axis. A circle is two true arcs; any other
-// ellipse is cubics within tol::kCurve. Needs both radii above 0.
-std::optional<Contour> ellipseOutline(Vec2 centre, double rx, double ry);
+// ellipse is cubics. Needs both radii above 0.
+// The outline is mapped by `matrix`, and the cubics are within tol::kCurve after that:
+// mapping them later would stretch their error too. Two true arcs if `matrix` makes the
+// ellipse round.
+std::optional<Contour> ellipseOutline(Vec2 centre, double rx, double ry,
+                                      const Transform& matrix = {});
 
 // Starts at the vertex at `angle`. Needs a radius above 0 and 3 to 10000 vertices.
 std::optional<Contour> polygonOutline(Vec2 centre, double radius, int vertices, double angle);

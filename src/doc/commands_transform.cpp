@@ -2,6 +2,7 @@
 #include "doc/commands_common.h"
 #include "doc/selector.h"
 
+#include "geom/shapes.h"
 #include "geom/tolerance.h"
 
 #include <algorithm>
@@ -47,9 +48,51 @@ bool point(const Contour& contour) {
     return std::max(bounds.width(), bounds.height()) < geom::tol::kSamePoint;
 }
 
+// A piece without any extent. A cubic that returns to its start is not one.
+bool vanished(const Segment& s) {
+    return s.start() == s.end() && (s.kind() != Segment::Kind::Cubic ||
+                                    (s.control1() == s.start() && s.control2() == s.start()));
+}
+
+auto vanishedPieces(const Contour& contour) {
+    return std::ranges::count_if(contour.segments(), vanished);
+}
+
+// The outline of a live shape with round parts under this matrix. Nothing for other
+// shapes: mapping lines loses nothing. Nothing either if an unknown parameter may
+// shape the outline too.
+std::optional<Contour> roundOutline(const Path& path, const Transform& matrix) {
+    if (!path.unknownParams.isEmpty())
+        return std::nullopt;
+    if (const auto* e = std::get_if<EllipseShape>(&path.live))
+        return geom::ellipseOutline({e->cx, e->cy}, e->rx, e->ry, matrix);
+    if (const auto* r = std::get_if<RectangleShape>(&path.live); r && r->radius > 0.0) {
+        const auto outline = geom::rectangleOutline({r->x, r->y}, r->width, r->height, r->radius);
+        return outline ? std::optional(outline->transformed(matrix)) : std::nullopt;
+    }
+    return std::nullopt;
+}
+
+bool samePieces(const Contour& a, const Contour& b) {
+    const auto near = [](Vec2 p, Vec2 q) { return geom::distance(p, q) <= geom::tol::kSamePoint; };
+    return a.closed() == b.closed() &&
+           std::ranges::equal(a.segments(), b.segments(), [&](const Segment& s, const Segment& t) {
+               return s.kind() == t.kind() && near(s.start(), t.start()) &&
+                      near(s.end(), t.end()) &&
+                      (s.kind() != Segment::Kind::Arc || near(s.pointAt(0.5), t.pointAt(0.5))) &&
+                      (s.kind() != Segment::Kind::Cubic ||
+                       (near(s.control1(), t.control1()) && near(s.control2(), t.control2())));
+           });
+}
+
 // The object with every contour mapped by `transform`. A live shape keeps its
 // parameters, and the transform goes into its matrix, so that it stays a live shape
 // and its contours stay what its parameters and matrix make.
+//
+// Round parts are made again instead of mapped, because the cubics that stand for them
+// are only good enough for the size they were made for. But the stored outline is what
+// counts (docs/hbl-format.md): one that is not what the parameters make, as another
+// program may have written it, is mapped as it is.
 ObjectPtr transformed(const Object& object, const Transform& transform) {
     auto copy = std::make_shared<Object>(object);
     if (auto* group = std::get_if<Group>(&copy->content)) {
@@ -58,25 +101,47 @@ ObjectPtr transformed(const Object& object, const Transform& transform) {
         return copy;
     }
     Path& path = std::get<Path>(copy->content);
+    const Transform matrix = geom::compose(transform, path.matrix);
+    if (path.contours.size() == 1) {
+        const auto was = roundOutline(path, path.matrix);
+        if (was && samePieces(*was, path.contours.front())) {
+            if (auto is = roundOutline(path, matrix)) {
+                path.contours.front() = *std::move(is);
+                path.matrix = matrix;
+                return copy;
+            }
+        }
+    }
     for (Contour& contour : path.contours)
         contour = contour.transformed(transform);
     if (!std::holds_alternative<std::monostate>(path.live))
-        path.matrix = geom::compose(transform, path.matrix);
+        path.matrix = matrix;
     return copy;
 }
 
 // A live shape's contours are remade from its parameters and matrix, so the matrix
 // has to stay one that can be undone. Each step can pass that test while their
 // product does not.
-bool usable(const Transform& matrix) {
+bool regular(const Transform& matrix) {
+    const double determinant = matrix.determinant();
     return std::isfinite(matrix.a) && std::isfinite(matrix.b) && std::isfinite(matrix.c) &&
            std::isfinite(matrix.d) && std::isfinite(matrix.e) && std::isfinite(matrix.f) &&
-           matrix.inverse().has_value();
+           std::isfinite(determinant) && determinant != 0.0;
 }
 
-// Refused if a contour would leave the stored range or shrink to a point, or a live
-// shape's matrix would flatten it. Contours that were points already, as an import
-// can make them, may stay points.
+bool usable(const Transform& matrix) {
+    return regular(matrix) && matrix.inverse().has_value();
+}
+
+// An import may bring a matrix that is invertible but too badly conditioned for
+// inverse(). It may stay so, but must not be rounded into one that is singular.
+bool flattens(const Transform& was, const Transform& is) {
+    return (usable(was) && !usable(is)) || (regular(was) && !regular(is));
+}
+
+// Refused if a contour would leave the stored range or shrink to a point, a piece of
+// one would be rounded away, or a live shape's matrix would flatten it. Contours and
+// pieces that were points already, as an import can make them, may stay points.
 Result<bool> checkResult(const Object& before, const Object& after) {
     if (const auto* group = std::get_if<Group>(&before.content)) {
         const auto& children = std::get<Group>(after.content).children;
@@ -88,8 +153,7 @@ Result<bool> checkResult(const Object& before, const Object& after) {
     }
     const Path& was = std::get<Path>(before.content);
     const Path& is = std::get<Path>(after.content);
-    if (!std::holds_alternative<std::monostate>(is.live) && usable(was.matrix) &&
-        !usable(is.matrix))
+    if (!std::holds_alternative<std::monostate>(is.live) && flattens(was.matrix, is.matrix))
         return refusal("degenerate",
                        QStringLiteral("Object %1 would be flattened onto a line.").arg(before.id),
                        QStringLiteral("Its earlier transforms squeezed it already, so "
@@ -107,11 +171,18 @@ Result<bool> checkResult(const Object& before, const Object& after) {
                                .arg(kLargestCoordinate),
                            {}, "objects");
         if (point(now[i]) && !point(old[i]))
+            return refusal(
+                "degenerate",
+                QStringLiteral("A contour of object %1 would shrink to a point.").arg(before.id),
+                QStringLiteral("Points closer than %1 mm count as one.").arg(geom::tol::kSamePoint),
+                "objects");
+        // draw.* refuses such an outline at that place too.
+        if (vanishedPieces(now[i]) > vanishedPieces(old[i]))
             return refusal("degenerate",
-                           QStringLiteral("A contour of object %1 would shrink to a point.")
+                           QStringLiteral("Rounding would shrink a piece of object %1 to a point.")
                                .arg(before.id),
-                           QStringLiteral("Points closer than %1 mm count as one.")
-                               .arg(geom::tol::kSamePoint),
+                           QStringLiteral("Its smallest pieces are too fine for a place so far "
+                                          "from the origin."),
                            "objects");
     }
     return true;

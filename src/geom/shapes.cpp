@@ -91,19 +91,22 @@ std::optional<Contour> rectangleOutline(Vec2 corner, double width, double height
     return builder.close();
 }
 
-std::optional<Contour> ellipseOutline(Vec2 centre, double rx, double ry) {
+std::optional<Contour> ellipseOutline(Vec2 centre, double rx, double ry, const Transform& matrix) {
     if (!finite({centre.x, centre.y, rx, ry}) || !(rx > 0.0) || !(ry > 0.0))
         return std::nullopt;
     if (rx == ry) {
-        return ContourBuilder({centre.x + rx, centre.y})
-            .arcTo({centre.x - rx, centre.y}, 1.0)
-            .arcTo({centre.x + rx, centre.y}, 1.0)
-            .close();
+        const auto circle = ContourBuilder({centre.x + rx, centre.y})
+                                .arcTo({centre.x - rx, centre.y}, 1.0)
+                                .arcTo({centre.x + rx, centre.y}, 1.0)
+                                .close();
+        // No contour if it is so small and far away that it rounds to a point.
+        return circle ? std::optional(circle->transformed(matrix)) : std::nullopt;
     }
     // The unit circle stretched: Segment::transformed() picks enough cubics for the
     // tolerance at the larger radius.
     const auto circle = ellipseOutline({}, 1.0, 1.0);
-    return circle->transformed(compose(Transform::translation(centre), Transform::scaling(rx, ry)));
+    const Transform stretch = compose(Transform::translation(centre), Transform::scaling(rx, ry));
+    return circle->transformed(compose(matrix, stretch));
 }
 
 std::optional<Contour> polygonOutline(Vec2 centre, double radius, int vertices, double angle) {
