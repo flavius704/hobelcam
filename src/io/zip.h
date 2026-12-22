@@ -53,7 +53,9 @@ struct Unzipped {
 Unzipped readZip(QByteArrayView archive, const ZipLimits& limits = {});
 
 // Writes entries in the order given, stored. Nothing is written if they break a rule or a
-// limit. After write_failed the device holds part of an archive.
+// limit. After write_failed the device holds part of an archive. No error does not mean that
+// the bytes are on the disk: a QFile may keep them, so the caller must check its flush() or
+// commit().
 std::optional<FileError> writeZip(QIODevice& device, const std::vector<ZipEntry>& entries,
                                   const ZipLimits& limits = {});
 

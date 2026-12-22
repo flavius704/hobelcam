@@ -601,9 +601,6 @@ private slots:
         Archive archive = two();
         archive.items.push_back(directory);
         const Unzipped result = readZip(archive.bytes());
-        if (name == "./")
-            QEXPECT_FAIL(
-                "", "M1-26 review, finding 1: \"./\" is dropped before its data is checked", Abort);
         QCOMPARE(codeOf(result), QStringLiteral("damaged"));
     }
 
