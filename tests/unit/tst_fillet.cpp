@@ -453,6 +453,87 @@ private slots:
         QCOMPARE(same.corners, reports({{2, R::CutsContour}}));
         QCOMPARE(same.contour, triangle);
     }
+
+    // Both edges are used up and the rest of the contour is what the corner would get.
+    void restOnTheCut_data() {
+        QTest::addColumn<bool>("round");
+        QTest::addColumn<double>("bulge"); // of the third side, 0 for a straight cubic
+        const double quarter = -std::tan(pi / 8.0);
+        for (const double off : {0.0, 1e-13, 1e-9, 1e-7, 1e-5, -1e-13, -1e-9, -1e-7, -1e-5})
+            QTest::addRow("arc off by %g", off) << true << quarter + off;
+        QTest::newRow("cubic") << false << 0.0;
+        for (const double off : {1e-9, 1e-7, 1e-5, -1e-9, -1e-7, -1e-5})
+            QTest::addRow("flat arc %g", off) << false << off;
+    }
+
+    void restOnTheCut() {
+        QFETCH(bool, round);
+        QFETCH(double, bulge);
+        ContourBuilder builder({0, 0});
+        builder.lineTo({10, 0});
+        if (bulge == 0.0)
+            builder.cubicTo({7, 3}, {3, 7}, {0, 10});
+        else
+            builder.arcTo({0, 10}, bulge);
+        const Contour gusset = *builder.close();
+        for (const Contour& contour : {gusset, gusset.reversed()}) {
+            const auto outcome = round ? fillet(contour, 10.0, {0}) : chamfer(contour, 10.0, {0});
+            QCOMPARE(outcome.corners, reports({{0, R::CutsContour}}));
+            QCOMPARE(outcome.contour, contour);
+        }
+    }
+
+    // The rest of the contour lies within the corner that would be cut off. Nothing
+    // crosses the cut, but the shape would be turned inside out.
+    void restInsideTheCorner() {
+        const auto dart = [](Vec2 tip) {
+            return *ContourBuilder({0, 0}).lineTo({10, 0}).lineTo(tip).lineTo({0, 10}).close();
+        };
+        for (const Contour& contour : {dart({3, 3}), dart({3, 3}).reversed(), dart({4.999, 5})}) {
+            const auto outcome = chamfer(contour, 10.0, {0});
+            QCOMPARE(outcome.corners, reports({{0, R::CutsContour}}));
+            QCOMPARE(outcome.contour, contour);
+        }
+        // Beyond the cut something is left.
+        const auto beyond = chamfer(dart({6, 6}), 10.0, {0});
+        QCOMPARE(beyond.corners, reports({{0, R::Treated}}));
+        QVERIFY(std::abs(beyond.contour.signedArea() - 10.0) < kAreaSlack);
+        const auto arc = fillet(dart({3, 3}), 10.0, {0});
+        QCOMPARE(arc.corners, reports({{0, R::Treated}}));
+        QVERIFY(std::abs(arc.contour.signedArea() - (30.0 - (4.0 - pi) * 25.0)) < kAreaSlack);
+        // The concave corner gains area, also with both of its edges used up.
+        const auto concave = chamfer(dart({3, 3}), std::hypot(7.0, 3.0), {2});
+        QCOMPARE(concave.corners, reports({{2, R::Treated}}));
+        QVERIFY(std::abs(concave.contour.signedArea() - 50.0) < kAreaSlack);
+    }
+
+    // The largest circle in a half disc and in a lens uses up both edges, half
+    // from either end, and the edges moved by its radius only just touch. Rounding must
+    // not decide whether they do, wherever on the sheet the shape lies.
+    void largestCircleInAnyPose() {
+        const Contour half = dee(10.0);
+        const Contour thin =
+            *ContourBuilder({-10, 0}).arcTo({10, 0}, 0.2).arcTo({-10, 0}, 0.2).close();
+        std::mt19937 random(5);
+        std::uniform_real_distribution<double> angle(0.0, 360.0);
+        std::uniform_real_distribution<double> place(-3000.0, 3000.0);
+        for (int i = 0; i < 300; ++i) {
+            const Transform pose = compose(Transform::translation({place(random), place(random)}),
+                                           Transform::rotationDegrees(angle(random)));
+            for (const auto& [shape, radius] : {std::pair(half, 5.0), std::pair(thin, 2.0)}) {
+                const auto outcome = fillet(shape.transformed(pose), radius, {});
+                QCOMPARE(outcome.corners, reports({{0, R::Treated}, {1, R::Treated}}));
+                QVERIFY(std::abs(outcome.contour.signedArea() - pi * radius * radius) < 1e-4);
+            }
+        }
+        // A little smaller, and a little of the edges is left. A little larger, and it
+        // does not fit.
+        const auto smaller = fillet(half, 4.999, {});
+        QCOMPARE(smaller.corners, reports({{0, R::Treated}, {1, R::Treated}}));
+        QCOMPARE(smaller.contour.segments().size(), 4u);
+        const auto larger = fillet(half, 5.001, {});
+        QCOMPARE(larger.corners, reports({{0, R::NoFit}, {1, R::NoFit}}));
+    }
 };
 
 HOBEL_TEST_MAIN(TestFillet)

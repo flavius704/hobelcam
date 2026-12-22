@@ -222,10 +222,14 @@ std::optional<Carrier> movedLeft(const Segment& edge, double by) {
     return Carrier{true, edge.centre(), {}, radius};
 }
 
-// Where a line meets a circle.
+// Where a line meets a circle. If they miss or cross each other by less than
+// kSamePoint they touch, in one point: rounding alone moves two crossings that close
+// far apart or makes them vanish.
 std::vector<Vec2> meet(const Carrier& line, const Carrier& circle) {
     const Vec2 foot = line.point + line.direction * dot(circle.point - line.point, line.direction);
     const double off = distance(foot, circle.point);
+    if (std::abs(off - circle.radius) < tol::kSamePoint)
+        return {foot};
     if (off > circle.radius)
         return {};
     const double half = std::sqrt((circle.radius - off) * (circle.radius + off));
@@ -245,9 +249,18 @@ std::vector<Vec2> meetCarriers(const Carrier& a, const Carrier& b) {
         return meet(b, a);
     const Vec2 between = b.point - a.point;
     const double span = length(between);
-    if (span == 0.0 || span > a.radius + b.radius || span < std::abs(a.radius - b.radius))
+    if (span < tol::kSamePoint) // the same circle, or one well inside the other
         return {};
     const Vec2 along = between / span;
+    const double sum = a.radius + b.radius;
+    const double difference = std::abs(a.radius - b.radius);
+    if (std::abs(span - sum) < tol::kSamePoint || std::abs(span - difference) < tol::kSamePoint) {
+        // Only if a lies inside b does it touch b on the side away from b's centre.
+        const bool within = a.radius < b.radius && span < b.radius;
+        return {a.point + along * (within ? -a.radius : a.radius)};
+    }
+    if (span > sum || span < difference)
+        return {};
     const double x = (span * span + a.radius * a.radius - b.radius * b.radius) / (2.0 * span);
     const double y = std::sqrt(std::max(0.0, a.radius * a.radius - x * x));
     const Vec2 base = a.point + along * x;
@@ -307,6 +320,12 @@ public:
     Corners(const Contour& contour, const CornerOptions& options, Method method)
         : m_segments(contour.segments()), m_closed(contour.closed()), m_options(options),
           m_method(method), m_trimStart(m_segments.size(), 0.0), m_trimEnd(m_segments.size(), 1.0) {
+        const Vec2 origin = m_segments.front().start();
+        m_returns = m_closed || samePlace(origin, m_segments.back().end());
+        for (const Segment& segment : m_segments)
+            m_area += segment.areaFrom(origin);
+        m_orientation = m_area < 0.0 ? -1.0 : 1.0;
+        m_area = std::abs(m_area);
     }
 
     // Vertex i is a valid interior vertex of the contour.
@@ -329,6 +348,10 @@ private:
     bool clearOfContour(const std::vector<Segment>& shape, std::size_t in, std::size_t out,
                         Vec2 corner, Vec2 inExit, Vec2 outExit,
                         const std::vector<Vec2>& shared) const;
+    // The area that goes with a corner cut off by `piece`, negative if the contour
+    // gains it, as at a concave corner.
+    double lostArea(const Segment& in, double tIn, const Segment& out, double tOut,
+                    const Segment& piece) const;
     // What two trims leave of a segment.
     enum class Room { Some, UsedUp, TooLittle };
     Room room(std::size_t segment, double start, double end) const;
@@ -340,6 +363,11 @@ private:
     std::vector<double> m_trimStart;
     std::vector<double> m_trimEnd;
     std::vector<Accepted> m_accepted;
+    // Of a contour that ends where it starts, for replace(): the area it still
+    // encloses, counted as positive, and the sign it had.
+    bool m_returns = false;
+    double m_area = 0.0;
+    double m_orientation = 1.0;
 };
 
 void Corners::look(std::size_t vertex, bool chosen) {
@@ -619,10 +647,29 @@ CornerResult Corners::replace(std::size_t vertex, double turn) {
     Accepted accepted{vertex, cut, boundsOf(cut)};
     if (meetsAccepted(accepted, shared))
         return CornerResult::CutsContour;
+    // If both edges are used up, the rest of the contour runs between the ends of the
+    // cut without crossing it, so it can lie on the cut or within the corner that is
+    // cut off. Then nothing is left, or a shape turned inside out.
+    const double area = m_area - lostArea(in, tIn, out, tOut, piece);
+    if (m_returns && inRoom == Room::UsedUp && outRoom == Room::UsedUp &&
+        area <= tol::kCurve * distance(piece.start(), piece.end()))
+        return CornerResult::CutsContour;
+    m_area = area;
     m_trimEnd[inIndex] = tIn;
     m_trimStart[vertex] = tOut;
     m_accepted.push_back(std::move(accepted));
     return CornerResult::Treated;
+}
+
+double Corners::lostArea(const Segment& in, double tIn, const Segment& out, double tOut,
+                         const Segment& piece) const {
+    const Vec2 corner = out.start();
+    double area = -piece.areaFrom(corner);
+    if (tIn < 1.0)
+        area += part(in, tIn, 1.0).areaFrom(corner);
+    if (tOut > 0.0)
+        area += part(out, 0.0, tOut).areaFrom(corner);
+    return area * m_orientation;
 }
 
 // Trims lie in [0, 1], so this also tells an exit at the far end of its edge.
