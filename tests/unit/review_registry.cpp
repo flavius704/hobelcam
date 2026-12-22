@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: EUPL-1.2
-// The reviewer's tests of M1-36. Expected failures are findings of the review.
+// The reviewer's tests of M1-36.
 #include "proto/host_finder.h"
 #include "proto/message.h"
 #include "proto/registry.h"
@@ -218,7 +218,6 @@ private slots:
                  QFileInfo(file(QStringLiteral("far"))).canonicalFilePath());
         const auto made = ProjectPath::of(typed, For::Existing);
         QVERIFY(made);
-        QEXPECT_FAIL("", "finding: \"..\" is taken off before links are followed", Continue);
         QCOMPARE(made.value().file(), QString::fromStdString(real));
     }
 
@@ -381,7 +380,6 @@ private slots:
         QVERIFY(QFile::exists(socket));
 
         const auto next = PathLock::take(registry(), from);
-        QEXPECT_FAIL("", "finding: the socket of a living host is removed", Continue);
         QVERIFY(QFile::exists(socket));
     }
 #endif
@@ -501,7 +499,6 @@ private slots:
         const auto client = look(registry(), path, {.total = 2500ms, .hello = 300ms});
         QTRY_VERIFY_WITH_TIMEOUT(client->isDone(), 20000);
         QVERIFY(host.connections > 2);
-        QEXPECT_FAIL("", "finding: it answered, and the user is told to stop it", Continue);
         QCOMPARE(client->code(), QStringLiteral("busy"));
     }
 
@@ -527,7 +524,6 @@ private slots:
         QCOMPARE(client->code(), QStringLiteral("found"));
         const auto& process = client->connection->process;
         QCOMPARE(client->connection->host.pid, QCoreApplication::applicationPid());
-        QEXPECT_FAIL("", "finding: Stop would end a process that is not the host", Continue);
         QVERIFY(!process || process->processId() == client->connection->host.pid);
     }
 
@@ -543,7 +539,6 @@ private slots:
         QVERIFY(!host->registration->publish());
         const auto client = look(registry(), path, {.total = 1200ms});
         QTRY_VERIFY_WITH_TIMEOUT(client->isDone(), 15000);
-        QEXPECT_FAIL("", "finding: the client follows a link in the registry", Continue);
         QVERIFY(!client->connection);
     }
 
@@ -555,7 +550,6 @@ private slots:
         QVERIFY(QDir(folder()).removeRecursively());
         const auto client = look(kept, path, {.total = 3s});
         QTRY_VERIFY_WITH_TIMEOUT(client->isDone(), 15000);
-        QEXPECT_FAIL("", "finding: a Registry never finds the folder that was made anew", Continue);
         QCOMPARE(client->code(), QStringLiteral("found"));
         const auto again = look(registry(), path, {.total = 25s});
         QTRY_VERIFY_WITH_TIMEOUT(again->isDone(), 30000);

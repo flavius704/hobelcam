@@ -133,6 +133,10 @@ private slots:
         QCOMPARE(second->connection->hello.isOwner, false);
         QVERIFY(!second->connection->process);
         QCOMPARE(starts(), 1);
+#ifdef Q_OS_LINUX
+        QVERIFY(one.peer);
+        QVERIFY(second->connection->peer);
+#endif
         second->connection.reset();
         leave(*first);
         QVERIFY(!registry().find(path).value());
@@ -167,19 +171,14 @@ private slots:
             QCOMPARE(instances.size(), 1);
             QCOMPARE(fresh, 1);
             QCOMPARE(owners, 1);
-            // The losers end by themselves, with 2.
+            // Only the client that started the host has a handle.
             int hosts = 0;
             for (const auto& client : clients) {
-                QProcess* process = client->connection->process.get();
+                const QProcess* process = client->connection->process.get();
                 if (!process)
                     continue;
-                if (process->processId() == client->connection->host.pid) {
-                    ++hosts;
-                    continue;
-                }
-                QVERIFY(process->state() == QProcess::NotRunning ||
-                        process->waitForFinished(10000));
-                QCOMPARE(process->exitCode(), 2);
+                QCOMPARE(process->processId(), client->connection->host.pid);
+                ++hosts;
             }
             QCOMPARE(hosts, 1);
         }
@@ -319,6 +318,46 @@ private slots:
         QVERIFY(!second->connection->hello.isReady);
         QVERIFY(!QFile::exists(oldSocket));
     }
+
+#ifdef Q_OS_LINUX
+    // What Stop does with a host that another program started and that hangs.
+    void stopsForeignHost() {
+        const ProjectPath path = project();
+        const auto first = look(path);
+        QTRY_VERIFY_WITH_TIMEOUT(first->isDone(), 15000);
+        QVERIFY(first->connection);
+        const auto second = look(path);
+        QTRY_VERIFY_WITH_TIMEOUT(second->isDone(), 15000);
+        QVERIFY(second->connection);
+        const std::unique_ptr<ForeignProcess> peer = std::move(second->connection->peer);
+        QVERIFY(peer);
+        QCOMPARE(::kill(pid_t(second->connection->host.pid), SIGSTOP), 0);
+        QVERIFY(peer->kill());
+        QProcess& process = *first->connection->process;
+        QVERIFY(process.waitForFinished(10000));
+        QCOMPARE(process.exitStatus(), QProcess::CrashExit);
+        // It has ended, and whoever gets its number is not meant.
+        QVERIFY(!peer->kill());
+    }
+
+    // The record names another process than the one that answers.
+    void peerIsNotTheHost() {
+        const ProjectPath path = project();
+        const auto first = look(path);
+        QTRY_VERIFY_WITH_TIMEOUT(first->isDone(), 15000);
+        QVERIFY(first->connection);
+        HostRecord lie = first->connection->host;
+        lie.pid = 1;
+        QFile record(registryPath() + u'/' + path.key() + QStringLiteral(".json"));
+        QVERIFY(record.open(QIODevice::WriteOnly));
+        record.write(recordBytes(lie));
+        record.close();
+        const auto second = look(path);
+        QTRY_VERIFY_WITH_TIMEOUT(second->isDone(), 15000);
+        QVERIFY(second->connection);
+        QVERIFY(!second->connection->peer);
+    }
+#endif
 
     // A host that does not answer still has the project.
     void neverEvictsStopped() {

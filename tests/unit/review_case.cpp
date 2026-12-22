@@ -110,11 +110,36 @@ private slots:
         create(QStringLiteral("Job.hbl"));
         const auto after = ProjectPath::of(dir.filePath(QStringLiteral("Job.hbl")), For::Existing);
         QVERIFY(after);
-        const char* finding = "finding: two hosts for one file on a FAT stick";
-        QEXPECT_FAIL("ASCII, Lithuanian", finding, Continue);
         QCOMPARE(after.value().shared(), before.value().shared());
-        QEXPECT_FAIL("ASCII, Lithuanian", finding, Continue);
         QCOMPARE(other.value().shared(), before.value().shared());
+    }
+
+    // The author's, for the repairs.
+    void spellingsOfOneFile() {
+        disk = Disk::OnlyAscii;
+        const QTemporaryDir dir;
+        const auto create = [&](const QString& name) {
+            QFile file(dir.filePath(name));
+            QVERIFY(file.open(QIODevice::WriteOnly));
+        };
+        const auto of = [&](const char* name, For use) {
+            return ProjectPath::of(dir.filePath(QString::fromUtf8(name)), use);
+        };
+        create(QString::fromUtf8("Ąžuolas.hbl"));
+        const auto one = of("Ąžuolas.hbl", For::Existing);
+        QVERIFY(one);
+        // The disk under this test would not open it by another spelling, but it is taken.
+        QVERIFY(one.value().shared().endsWith(QString::fromUtf8("/ąžuolas.hbl")));
+        QCOMPARE(of("ĄžUOLAS.HBL", For::New).error().code, QStringLiteral("already_exists"));
+        // Its path would be the one of the file that is there.
+        QCOMPARE(of("ąŽuolas.hbl", For::New).error().code, QStringLiteral("several_names"));
+        // Without a letter that this disk folds, only the neighbours tell.
+        const auto before = of("Žą", For::New);
+        QVERIFY(before);
+        create(QString::fromUtf8("Žą"));
+        const auto after = of("Žą", For::Existing);
+        QVERIFY(after);
+        QCOMPARE(after.value(), before.value());
     }
 #endif
 };

@@ -42,26 +42,36 @@ QString folded(const QString& name) {
         .normalized(QString::NormalizationForm_C);
 }
 
-// Spelled in another way that only a disk ignoring case takes for the same. Empty if the name
-// has no such spelling.
-QString respelled(const QString& name) {
-    for (const QString& other :
-         {name.toUpper(), name.toLower(), name.normalized(QString::NormalizationForm_D),
-          name.normalized(QString::NormalizationForm_C)})
-        if (other != name && folded(other) == folded(name))
-            return other;
-    return {};
+// With the other case of A to Z alone.
+QString swappedAscii(QString name) {
+    for (QChar& c : name)
+        if ((c >= u'a' && c <= u'z') || (c >= u'A' && c <= u'Z'))
+            c = QChar(ushort(c.unicode() ^ 0x20));
+    return name;
 }
 
 // Whether the folder takes the entry's name in another spelling for the same. Nothing if the
 // name cannot tell.
 std::optional<bool> ignoresCase(const QString& folder, const QString& name) {
-    const QString other = respelled(name);
-    if (other.isEmpty())
-        return std::nullopt;
     const auto facts = fileFacts(systemPath(folder + name));
-    const auto same = fileFacts(systemPath(folder + other));
-    return facts && same && facts->isSame(*same);
+    // Two names for one file are found as each other on any disk.
+    if (!facts || (facts->kind == FileFacts::Kind::File && facts->names != 1))
+        return std::nullopt;
+    const auto isFoundAs = [&](const QString& other) {
+        const auto same = other == name ? std::nullopt : fileFacts(systemPath(folder + other));
+        return same && facts->isSame(*same);
+    };
+    const QString ascii = swappedAscii(name);
+    if (isFoundAs(ascii))
+        return true;
+    // Which other letters have two cases differs from disk to disk. FAT under Linux knows none.
+    // So a spelling that is found proves something, and one that is not proves nothing.
+    for (const QString& other :
+         {name.toUpper(), name.toLower(), name.normalized(QString::NormalizationForm_D),
+          name.normalized(QString::NormalizationForm_C)})
+        if (folded(other) == folded(name) && isFoundAs(other))
+            return true;
+    return ascii == name ? std::nullopt : std::optional(false);
 }
 
 std::optional<bool> ignoresCase(const QString& folder) {
@@ -80,26 +90,31 @@ std::optional<bool> ignoresCase(const QString& folder) {
     return isAlsoFoundAs(systemPath(folder), probe, upper);
 }
 
-struct Spelling {
-    QString onDisk;
-    bool isUnique = true;
-};
-
-// The entry that a name in another spelling stands for, or the name itself if there is none.
-Spelling spelledOnDisk(const QString& folder, const QString& name) {
-    Spelling result{name};
-    int count = 0;
+// The entries that differ from the name in case only.
+QStringList spelledOnDisk(const QString& folder, const QString& name) {
+    QStringList result;
     QDirIterator entries(folder,
                          QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
     while (entries.hasNext()) {
         entries.next();
-        if (folded(entries.fileName()) == folded(name)) {
-            result.onDisk = entries.fileName();
-            ++count;
-        }
+        if (folded(entries.fileName()) == folded(name))
+            result << entries.fileName();
     }
-    result.isUnique = count <= 1;
     return result;
+}
+
+// Absolute, and without separators at the end. Links and ".." are left to the system: after a
+// link ".." is the folder above its target.
+QString absolute(const QString& path) {
+#ifdef Q_OS_WIN
+    // There the system itself takes ".." off first.
+    return QDir::cleanPath(QFileInfo(path).absoluteFilePath());
+#else
+    QString result = path.startsWith(u'/') ? path : QDir::currentPath() + u'/' + path;
+    while (result.size() > 1 && result.endsWith(u'/'))
+        result.chop(1);
+    return result;
+#endif
 }
 
 } // namespace
@@ -139,23 +154,28 @@ doc::Result<ProjectPath> ProjectPath::of(const QString& path, For use) {
     // process, and so another path.
     if (path.isEmpty() || path.contains(QChar(0)) || !path.isValidUtf16())
         return refusal("invalid_path", translated("This is not the path of a file."));
-    const QFileInfo given(QDir::cleanPath(QFileInfo(path).absoluteFilePath()));
-    if (given.fileName().isEmpty())
+    const QString typed = absolute(path);
+    const qsizetype slash = typed.lastIndexOf(u'/');
+    const QString name = typed.sliced(slash + 1);
+    const QString parent = typed.first(slash + 1);
+    if (name.isEmpty())
         return refusal("not_a_file", translated("\"%1\" is a folder.").arg(path));
 
     QString canonical;
-    const auto itself = fileFacts(systemPath(given.filePath()));
+    const auto itself = fileFacts(systemPath(typed));
     if (use == For::New) {
         // Also for a link that leads nowhere: writing would go to its target.
         if (itself)
             return refusal("already_exists", translated("\"%1\" already exists.").arg(path));
-        const QString folder = QFileInfo(given.path()).canonicalFilePath();
+        if (name == u"." || name == u"..")
+            return refusal("not_a_file", translated("\"%1\" is a folder.").arg(path));
+        const QString folder = QFileInfo(parent).canonicalFilePath();
         if (folder.isEmpty() || !QFileInfo(folder).isDir())
             return refusal("not_found",
-                           translated("The folder \"%1\" does not exist.").arg(given.path()));
-        canonical = (folder.endsWith(u'/') ? folder : folder + u'/') + given.fileName();
+                           translated("The folder \"%1\" does not exist.").arg(parent));
+        canonical = (folder.endsWith(u'/') ? folder : folder + u'/') + name;
     } else {
-        canonical = given.canonicalFilePath();
+        canonical = QFileInfo(typed).canonicalFilePath();
         const auto target = canonical.isEmpty() ? std::nullopt : fileFacts(systemPath(canonical));
         if (!target)
             return refusal("not_found", translated("\"%1\" does not exist.").arg(path));
@@ -176,19 +196,24 @@ doc::Result<ProjectPath> ProjectPath::of(const QString& path, For use) {
     const QStringList names = canonical.sliced(root).split(u'/');
     for (qsizetype i = 0; i < names.size(); ++i) {
         const bool isNew = use == For::New && i + 1 == names.size();
-        const auto ignores = isNew ? ignoresCase(file) : ignoresCase(file, names[i]);
+        auto ignores = isNew ? std::nullopt : ignoresCase(file, names[i]);
+        // When the file was new only the folder could answer, and the path has to stay the same.
+        if (!ignores && (isNew || folded(names[i]) != names[i]))
+            ignores = ignoresCase(file);
         if (isNew && !ignores)
             return refusal("cannot_write",
-                           translated("Files cannot be created in \"%1\".").arg(given.path()));
-        QString name = names[i];
+                           translated("Files cannot be created in \"%1\".").arg(parent));
+        QString entry = names[i];
         if (ignores.value_or(false)) {
-            const Spelling spelling = spelledOnDisk(file, name);
-            if (!spelling.isUnique)
+            // The disk may tell names apart that are folded to one here.
+            const QStringList spellings = spelledOnDisk(file, entry);
+            if (spellings.size() > (isNew ? 0 : 1))
                 return aliases(path);
-            name = spelling.onDisk;
+            if (!spellings.isEmpty())
+                entry = spellings.front();
         }
-        file += name;
-        shared += ignores.value_or(false) ? folded(name) : name;
+        file += entry;
+        shared += ignores.value_or(false) ? folded(entry) : entry;
         if (i + 1 < names.size()) {
             file += u'/';
             shared += u'/';

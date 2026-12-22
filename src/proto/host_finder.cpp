@@ -143,7 +143,7 @@ void HostFinder::timeIsUp() {
         break;
     case State::Greeting:
         // It has the lock and hangs, so starting another one would not help.
-        m_wasSilent = true;
+        m_silent = m_record;
         tryLater(false);
         break;
     case State::Idle:
@@ -154,29 +154,37 @@ void HostFinder::timeIsUp() {
 
 void HostFinder::attempt() {
     if (m_deadline.hasExpired()) {
-        if (m_wasSilent)
+        if (m_silent)
             fail({QStringLiteral("host_silent"),
                   translated("The project is open, but its host does not answer."),
                   translated("Wait, or stop the process \"hobel\" with the number %1.")
-                      .arg(m_record.pid),
+                      .arg(m_silent->pid),
                   {}});
         else
             fail(busy());
         return;
     }
+    auto registry = m_registry.reopened();
+    if (!registry)
+        return fail(registry.error());
+    m_registry = std::move(registry).value();
     const auto record = m_registry.find(m_path);
     if (!record)
         return fail(record.error());
     if (!record.value()) {
-        startCandidate();
-        if (m_state != State::Done)
+        m_silent.reset();
+        if (startCandidate())
             wait(State::Waiting, m_times.retry);
         return;
     }
     m_record = *record.value();
+    if (m_silent && m_silent->instance != m_record.instance)
+        m_silent.reset();
     const auto address = m_registry.address(m_record);
     if (!address)
         return fail(address.error());
+    if (const auto error = m_registry.checkSocket(address.value()))
+        return fail(*error);
 
     m_reader = FrameReader(FrameReader::End::Client);
     m_socket = std::make_unique<QLocalSocket>();
@@ -206,6 +214,11 @@ void HostFinder::greet() {
                      translated("The project host belongs to another user."),
                      {},
                      {}});
+    // Before hello. The answer then shows that the process held here is the host and still ran,
+    // so its number was not another one's in between.
+    m_peer = peerNumber(m_socket->socketDescriptor()) == m_record.pid
+                 ? ForeignProcess::peer(m_socket->socketDescriptor())
+                 : nullptr;
     QJsonObject params{{QStringLiteral("major"), kMajor},
                        {QStringLiteral("minor"), kMinor},
                        {QStringLiteral("role"), roleName(m_role)},
@@ -238,6 +251,7 @@ void HostFinder::readReply() {
 
 void HostFinder::replyArrived(const QByteArray& payload) {
     const auto message = readFromHost(payload);
+    m_silent.reset();
     const auto* response = std::get_if<Response>(&message);
     if (!response || (response->id && *response->id != 1))
         return fail(hostFailed(translated("it does not speak the protocol.")));
@@ -268,26 +282,31 @@ void HostFinder::replyArrived(const QByteArray& payload) {
     m_state = State::Done;
     m_timer.stop();
     m_socket->disconnect(this);
+    // One that is not the host has lost the race and opened nothing.
+    const std::int64_t host = peerNumber(m_socket->socketDescriptor()).value_or(m_record.pid);
+    const bool isStartedHere = m_candidate && m_candidate->processId() == host;
     m_found.socket = std::move(m_socket);
+    m_found.peer = std::move(m_peer);
     m_found.reader = m_reader;
     m_found.host = m_record;
     m_found.hello = greeted->reply;
     if (m_candidate) {
         m_candidate->disconnect(this);
-        m_found.process = std::move(m_candidate);
+        if (isStartedHere)
+            m_found.process = std::move(m_candidate);
+        m_candidate.reset();
     }
     emit found();
 }
 
 void HostFinder::tryLater(bool mayStart) {
     dropSocket();
-    if (mayStart)
-        startCandidate();
-    if (m_state != State::Done)
+    if (!mayStart || startCandidate())
         wait(State::Waiting, m_times.retry);
 }
 
 void HostFinder::dropSocket() {
+    m_peer.reset();
     if (!m_socket)
         return;
     m_socket->disconnect(this);
@@ -296,12 +315,14 @@ void HostFinder::dropSocket() {
     m_socket.release()->deleteLater();
 }
 
-void HostFinder::startCandidate() {
+bool HostFinder::startCandidate() {
     if (m_candidate || m_program.isEmpty() || m_deadline.hasExpired())
-        return;
+        return true;
     // A name alone would be looked up in PATH, and one with "./" in the current directory.
-    if (!QDir::isAbsolutePath(m_program))
-        return fail(hostFailed(translated("the path of the program is not absolute.")));
+    if (!QDir::isAbsolutePath(m_program)) {
+        fail(hostFailed(translated("the path of the program is not absolute.")));
+        return false;
+    }
     m_starter = randomId();
     m_candidate = std::make_unique<QProcess>();
     connect(m_candidate.get(), &QProcess::finished, this, &HostFinder::candidateEnded);
@@ -319,6 +340,7 @@ void HostFinder::startCandidate() {
     m_candidate->start(m_program, {QStringLiteral("host"), QStringLiteral("--path"),
                                    m_path.toPass(), QStringLiteral("--mode"), modeName(m_mode),
                                    QStringLiteral("--starter"), m_starter});
+    return true;
 }
 
 void HostFinder::candidateEnded(int code, QProcess::ExitStatus status) {
