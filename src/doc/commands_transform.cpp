@@ -62,7 +62,7 @@ auto vanishedPieces(const Contour& contour) {
 // shapes: mapping lines loses nothing. Nothing either if an unknown parameter may
 // shape the outline too.
 std::optional<Contour> roundOutline(const Path& path, const Transform& matrix) {
-    if (!path.unknownParams.isEmpty())
+    if (!path.unknownParams.empty())
         return std::nullopt;
     if (const auto* e = std::get_if<EllipseShape>(&path.live))
         return geom::ellipseOutline({e->cx, e->cy}, e->rx, e->ry, matrix);

@@ -93,7 +93,19 @@ Envelope readEnvelope(const QByteArray& payload) {
 // Of an object that passed parseJson(). Qt reads large objects much faster than they can be
 // put together member by member.
 QJsonObject toQt(const JsonValue& object) {
-    return QJsonDocument::fromJson(object.text().toByteArray()).object();
+    // Qt takes U+FEFF at the start of a string for a byte order mark and drops it, unless
+    // it is escaped. A mark right after a quote is always in a string, so it can be.
+    QByteArray text = object.text().toByteArray();
+    text.replace("\"\xEF\xBB\xBF", "\"\\ufeff");
+    return QJsonDocument::fromJson(text).object();
+}
+
+// The start of a name of any length, for a message.
+QString shortened(QString name) {
+    constexpr qsizetype most = 100;
+    if (name.size() > most)
+        name.truncate(name.at(most - 1).isHighSurrogate() ? most - 1 : most);
+    return name;
 }
 
 bool isVersion2(const Envelope& envelope) {
@@ -236,7 +248,7 @@ std::variant<Request, BadRequest> readRequest(const QByteArray& payload, std::in
         return invalid(QStringLiteral("The id must be a whole number above %1.").arg(lastId));
     for (const auto& [name, value] : envelope.members)
         if (name != u"jsonrpc" && name != u"id" && name != u"method" && name != u"params")
-            return invalid(QStringLiteral("A request has no member \"%1\".").arg(name.left(100)));
+            return invalid(QStringLiteral("A request has no member \"%1\".").arg(shortened(name)));
     const JsonValue* method = envelope.find(u"method");
     if (!method || method->kind() != JsonValue::Kind::String)
         return invalid(QStringLiteral("The member \"method\" must be a string."));

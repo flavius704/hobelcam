@@ -3,6 +3,7 @@
 #include "doc/selector.h"
 #include "doc/session.h"
 #include "doc_samples.h"
+#include "geom/shapes.h"
 #include "geom/tolerance.h"
 #include "support/test_main.h"
 
@@ -243,6 +244,35 @@ private slots:
         QCOMPARE(onLayer(session, "l1"), list("v1 v2 v5"));
     }
 
+    // Members of newer versions stay with their object, spelled as they were.
+    void unknownMembersAreKept() {
+        const Members kept{{str("skew"), "{\"b\":1.50e+0, \"a\":12345678901234567890}"},
+                           {str("taper"), "\"\\u0041\""}};
+        Project p = test::emptyProject();
+        Path path;
+        path.contours.push_back(*geom::ellipseOutline({0, 0}, 2, 1));
+        path.live = EllipseShape{0, 0, 2, 1};
+        path.unknownParams = kept;
+        insertObject(p, str("l1"), 0,
+                     std::make_shared<const Object>(Object{str("v1"), std::move(path), {}}));
+        p.next.object = 2;
+        Session session(registry(), p);
+        const Run run{session};
+        const auto membersOf = [&](const char* id) {
+            return pathOf(object(session, id)).unknownParams;
+        };
+        QVERIFY(run("arrange.copy", {{str("objects"), str("v1")}, {str("by"), xy(5, 0)}}));
+        QVERIFY(run("transform.scale",
+                    {{str("objects"), str("v2")}, {str("x"), 200}, {str("about"), xy(0, 0)}}));
+        QVERIFY(run("arrange.group", {{str("objects"), str("v1 v2")}}));
+        QCOMPARE(membersOf("v1"), kept);
+        QCOMPARE(membersOf("v2"), kept);
+        QVERIFY(run("arrange.convert-to-path", {{str("objects"), str("v3")}}));
+        QCOMPARE(membersOf("v2"), Members{});
+        QVERIFY(run("project.undo"));
+        QCOMPARE(membersOf("v2"), kept);
+    }
+
     void convertToPath() {
         Session session(registry(), sample());
         const Run run{session};
@@ -262,7 +292,7 @@ private slots:
             const Path& path = pathOf(object(session, id));
             QVERIFY(std::holds_alternative<std::monostate>(path.live));
             QCOMPARE(path.matrix, Transform{});
-            QVERIFY(path.unknownParams.isEmpty());
+            QVERIFY(path.unknownParams.empty());
         }
         QCOMPARE(contourOf(session, "v8"), turned);
         // A path stays the very same object.

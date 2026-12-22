@@ -19,7 +19,7 @@ int main() {
         return 2;
     p.next.object = 4;
     auto first = std::make_shared<Sheet>(*p.sheets[0]);
-    first->unknown.insert("vendor", 123);
+    first->unknown.push_back({"vendor", "123"});
     p.sheets[0] = first;
     Session s(reg, p);
     const auto run = [&](QString name, QJsonObject args) { return s.run(name, args, Author::Cli); };

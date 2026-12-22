@@ -28,17 +28,32 @@ function(hobel_module name)
   target_link_libraries(hobel_${name} PUBLIC ${arg_DEPENDS} PRIVATE hobel_flags)
 endfunction()
 
-# hobel_test(<name> SOURCES <files> [DEPENDS <targets>])
+# hobel_test(<name> SOURCES <files> [DEPENDS <targets>] [CASES <functions>])
 # Every test runs once under C and once under Lithuanian, which uses a decimal comma.
+# With CASES, function or function:row, each runs as a test of its own, for those that would
+# take too long one after the other. One left out of the list is not run at all.
 function(hobel_test name)
-  cmake_parse_arguments(PARSE_ARGV 1 arg "" "" "SOURCES;DEPENDS")
+  cmake_parse_arguments(PARSE_ARGV 1 arg "" "" "SOURCES;DEPENDS;CASES")
   add_executable(${name} ${arg_SOURCES})
   set_target_properties(${name} PROPERTIES AUTOMOC ON)
   target_include_directories(${name} PRIVATE "${PROJECT_SOURCE_DIR}/tests")
   target_link_libraries(${name} PRIVATE ${arg_DEPENDS} Qt6::Test hobel_flags)
+  # Only there to end a test that hangs. The sanitizers make the same work several times slower.
+  set(limit 120)
+  if(HOBEL_SANITIZE)
+    set(limit 360)
+  endif()
   foreach(locale IN ITEMS C lt_LT.UTF-8)
-    add_test(NAME ${name}.${locale} COMMAND ${name})
-    set_tests_properties(${name}.${locale} PROPERTIES
-      ENVIRONMENT "LC_ALL=${locale};HOBEL_TEST_LOCALE=${locale}" TIMEOUT 120)
+    set(tests ${name}.${locale})
+    if(NOT arg_CASES)
+      add_test(NAME ${name}.${locale} COMMAND ${name})
+    else()
+      list(TRANSFORM arg_CASES REPLACE "(.+)" "${name}.\\1.${locale}" OUTPUT_VARIABLE tests)
+      foreach(case IN LISTS arg_CASES)
+        add_test(NAME ${name}.${case}.${locale} COMMAND ${name} ${case})
+      endforeach()
+    endif()
+    set_tests_properties(${tests} PROPERTIES
+      ENVIRONMENT "LC_ALL=${locale};HOBEL_TEST_LOCALE=${locale}" TIMEOUT ${limit})
   endforeach()
 endfunction()
