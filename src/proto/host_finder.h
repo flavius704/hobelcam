@@ -25,6 +25,8 @@ namespace hobel::proto {
 
 enum class Role { Gui, Cli, Mcp };
 enum class Mode { Open, New, Recover };
+QString roleName(Role role); // gui, cli or mcp
+QString modeName(Mode mode); // open, new or recover
 
 struct HelloReply {
     int minor = 0; // the lower of both
