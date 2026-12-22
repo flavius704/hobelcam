@@ -43,6 +43,13 @@ hobel_test(tst_text SOURCES unit/tst_text.cpp DEPENDS hobel_text)
 hobel_test(tst_inflate SOURCES unit/tst_inflate.cpp DEPENDS hobel_io)
 hobel_test(tst_json SOURCES unit/tst_json.cpp DEPENDS hobel_io)
 hobel_test(tst_proto SOURCES unit/tst_proto.cpp DEPENDS hobel_proto)
+hobel_test(tst_registry SOURCES unit/tst_registry.cpp DEPENDS hobel_proto)
+# A process of its own, since locks end with a process and races need several.
+add_executable(stub_host support/stub_host.cpp)
+target_link_libraries(stub_host PRIVATE hobel_proto hobel_flags)
+hobel_test(tst_host_finder SOURCES unit/tst_host_finder.cpp DEPENDS hobel_proto)
+target_compile_definitions(tst_host_finder PRIVATE HOBEL_STUB_HOST="$<TARGET_FILE:stub_host>")
+add_dependencies(tst_host_finder stub_host)
 hobel_test(tst_view SOURCES unit/tst_view.cpp DEPENDS hobel_proto)
 hobel_test(tst_zip SOURCES unit/tst_zip.cpp DEPENDS hobel_io)
 target_compile_definitions(tst_zip PRIVATE

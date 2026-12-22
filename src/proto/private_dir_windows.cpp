@@ -1,0 +1,307 @@
+// SPDX-License-Identifier: EUPL-1.2
+// Compiled, but never run on Windows so far (see tasks/M1-36-host-registry.md).
+#include "proto/private_dir.h"
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+
+#include <aclapi.h>
+#include <sddl.h>
+#include <utility>
+#include <vector>
+
+namespace hobel::proto {
+namespace {
+
+class Handle {
+public:
+    explicit Handle(HANDLE handle = INVALID_HANDLE_VALUE) : m_handle(handle) {}
+    Handle(Handle&& other) noexcept
+        : m_handle(std::exchange(other.m_handle, INVALID_HANDLE_VALUE)) {}
+    Handle& operator=(Handle&&) = delete;
+    ~Handle() {
+        if (*this)
+            ::CloseHandle(m_handle);
+    }
+    HANDLE get() const { return m_handle; }
+    explicit operator bool() const {
+        return m_handle != INVALID_HANDLE_VALUE && m_handle != nullptr;
+    }
+
+private:
+    HANDLE m_handle;
+};
+
+struct LocalFreed {
+    void operator()(void* memory) const { ::LocalFree(memory); }
+};
+using Descriptor = std::unique_ptr<void, LocalFreed>;
+
+SystemError lastError() {
+    switch (::GetLastError()) {
+    case ERROR_FILE_NOT_FOUND:
+    case ERROR_PATH_NOT_FOUND:
+        return SystemError::Missing;
+    case ERROR_ACCESS_DENIED:
+        return SystemError::Unsafe;
+    default:
+        return SystemError::Failed;
+    }
+}
+
+// The user this process runs as. Empty if the system does not say.
+std::vector<char> thisUser() {
+    HANDLE opened = nullptr;
+    if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &opened))
+        return {};
+    const Handle token(opened);
+    DWORD size = 0;
+    ::GetTokenInformation(token.get(), TokenUser, nullptr, 0, &size);
+    std::vector<char> user(size);
+    if (size == 0 || !::GetTokenInformation(token.get(), TokenUser, user.data(), size, &size))
+        return {};
+    return user;
+}
+
+PSID sidOf(std::vector<char>& user) {
+    return static_cast<TOKEN_USER*>(static_cast<void*>(user.data()))->User.Sid;
+}
+
+bool isWellKnown(PSID sid, WELL_KNOWN_SID_TYPE type) {
+    return ::IsWellKnownSid(sid, type) != 0;
+}
+
+// Owned by this user, and nobody but the user and the system's own accounts has any right.
+// Administrators can take any file, so refusing them would only break ordinary folders.
+bool isMine(HANDLE file) {
+    std::vector<char> user = thisUser();
+    if (user.empty())
+        return false;
+    PSID owner = nullptr;
+    PACL list = nullptr;
+    PSECURITY_DESCRIPTOR raw = nullptr;
+    if (::GetSecurityInfo(file, SE_FILE_OBJECT,
+                          OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &owner, nullptr,
+                          &list, nullptr, &raw) != ERROR_SUCCESS)
+        return false;
+    const Descriptor descriptor(raw);
+    if (!owner || !::EqualSid(owner, sidOf(user)) || !list)
+        return false; // without a list everyone has every right
+    for (DWORD i = 0; i < list->AceCount; ++i) {
+        void* entry = nullptr;
+        if (!::GetAce(list, i, &entry))
+            return false;
+        const auto* header = static_cast<const ACE_HEADER*>(entry);
+        if (header->AceType == ACCESS_DENIED_ACE_TYPE)
+            continue;
+        if (header->AceType != ACCESS_ALLOWED_ACE_TYPE)
+            return false;
+        PSID sid = &static_cast<ACCESS_ALLOWED_ACE*>(entry)->SidStart;
+        if (!::EqualSid(sid, sidOf(user)) && !isWellKnown(sid, WinLocalSystemSid) &&
+            !isWellKnown(sid, WinBuiltinAdministratorsSid) &&
+            !isWellKnown(sid, WinCreatorOwnerSid) && !isWellKnown(sid, WinCreatorOwnerRightsSid))
+            return false;
+    }
+    return true;
+}
+
+// Rights for this user alone, inherited by what is put inside, nothing taken from above.
+Descriptor onlyThisUser() {
+    std::vector<char> user = thisUser();
+    LPWSTR name = nullptr;
+    if (user.empty() || !::ConvertSidToStringSidW(sidOf(user), &name))
+        return nullptr;
+    const std::unique_ptr<void, LocalFreed> freed(name);
+    const std::wstring sid(name);
+    const std::wstring text = L"O:" + sid + L"D:P(A;OICI;FA;;;" + sid + L")";
+    PSECURITY_DESCRIPTOR descriptor = nullptr;
+    if (!::ConvertStringSecurityDescriptorToSecurityDescriptorW(text.c_str(), SDDL_REVISION_1,
+                                                                &descriptor, nullptr))
+        return nullptr;
+    return Descriptor(descriptor);
+}
+
+bool isPlainFile(HANDLE file) {
+    BY_HANDLE_FILE_INFORMATION facts;
+    return ::GetFileInformationByHandle(file, &facts) &&
+           !(facts.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) &&
+           facts.nNumberOfLinks <= 1;
+}
+
+class WindowsLock : public HeldLock {
+public:
+    explicit WindowsLock(Handle file) : m_file(std::move(file)) {}
+
+private:
+    Handle m_file; // closing it gives the lock up
+};
+
+class WindowsDir : public PrivateDir {
+public:
+    WindowsDir(Handle folder, std::filesystem::path path)
+        : m_folder(std::move(folder)), m_path(std::move(path)) {}
+
+    SystemResult<std::unique_ptr<HeldLock>> lock(const std::string& name) const override {
+        Handle file = openFile(name, GENERIC_READ | GENERIC_WRITE, OPEN_ALWAYS);
+        if (!file)
+            return lastError();
+        if (!isPlainFile(file.get()) || !isMine(file.get()))
+            return SystemError::Unsafe;
+        OVERLAPPED first{};
+        if (!::LockFileEx(file.get(), LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0,
+                          &first)) {
+            const DWORD error = ::GetLastError();
+            return error == ERROR_LOCK_VIOLATION || error == ERROR_IO_PENDING ? SystemError::Busy
+                                                                              : SystemError::Failed;
+        }
+        return std::make_unique<WindowsLock>(std::move(file));
+    }
+
+    SystemResult<std::string> read(const std::string& name, std::size_t most) const override {
+        const Handle file = openFile(name, GENERIC_READ, OPEN_EXISTING);
+        if (!file)
+            return lastError();
+        if (!isPlainFile(file.get()) || !isMine(file.get()))
+            return SystemError::Unsafe;
+        std::string bytes(most + 1, '\0');
+        std::size_t size = 0;
+        while (size < bytes.size()) {
+            DWORD count = 0;
+            if (!::ReadFile(file.get(), &bytes[size], DWORD(bytes.size() - size), &count, nullptr))
+                return SystemError::Failed;
+            if (count == 0)
+                break;
+            size += count;
+        }
+        if (size > most)
+            return SystemError::TooLarge;
+        bytes.resize(size);
+        return bytes;
+    }
+
+    std::optional<SystemError> replace(const std::string& name,
+                                       std::string_view bytes) const override {
+        const std::string draft = name + ".new";
+        if (remove(draft))
+            return SystemError::Failed;
+        bool written = true;
+        {
+            const Handle file = openFile(draft, GENERIC_WRITE, CREATE_NEW);
+            if (!file)
+                return lastError();
+            while (written && !bytes.empty()) {
+                DWORD count = 0;
+                written =
+                    ::WriteFile(file.get(), bytes.data(), DWORD(bytes.size()), &count, nullptr) &&
+                    count > 0;
+                bytes.remove_prefix(count);
+            }
+        }
+        if (written && ::MoveFileExW((m_path / draft).c_str(), (m_path / name).c_str(),
+                                     MOVEFILE_REPLACE_EXISTING))
+            return std::nullopt;
+        remove(draft);
+        return SystemError::Failed;
+    }
+
+    std::optional<SystemError> remove(const std::string& name) const override {
+        if (::DeleteFileW((m_path / name).c_str()) || lastError() == SystemError::Missing)
+            return std::nullopt;
+        return SystemError::Failed;
+    }
+
+    // A pipe goes with its process.
+    std::optional<SystemError> removeSocket(const std::string&) const override {
+        return std::nullopt;
+    }
+
+private:
+    Handle openFile(const std::string& name, DWORD access, DWORD creation) const {
+        SECURITY_ATTRIBUTES rights{sizeof rights, nullptr, FALSE};
+        const Descriptor descriptor = onlyThisUser();
+        rights.lpSecurityDescriptor = descriptor.get();
+        if (!descriptor)
+            return Handle();
+        return Handle(::CreateFileW((m_path / name).c_str(), access | READ_CONTROL,
+                                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, &rights,
+                                    creation, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    }
+
+    // Open without letting others delete it, so that no other folder can take its path.
+    Handle m_folder;
+    std::filesystem::path m_path;
+};
+
+} // namespace
+
+SystemResult<std::shared_ptr<const PrivateDir>>
+PrivateDir::open(const std::filesystem::path& path) {
+    const Descriptor descriptor = onlyThisUser();
+    if (!descriptor)
+        return SystemError::Failed;
+    SECURITY_ATTRIBUTES rights{sizeof rights, descriptor.get(), FALSE};
+    if (!::CreateDirectoryW(path.c_str(), &rights) && ::GetLastError() != ERROR_ALREADY_EXISTS)
+        return lastError();
+    Handle folder(::CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES | READ_CONTROL,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+                                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                                nullptr));
+    BY_HANDLE_FILE_INFORMATION facts;
+    if (!folder || !::GetFileInformationByHandle(folder.get(), &facts))
+        return lastError();
+    if (!(facts.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+        (facts.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) || !isMine(folder.get()))
+        return SystemError::Unsafe;
+    return std::make_shared<const WindowsDir>(std::move(folder), path);
+}
+
+std::optional<FileFacts> fileFacts(const std::filesystem::path& path) {
+    const Handle file(::CreateFileW(
+        path.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+        nullptr));
+    BY_HANDLE_FILE_INFORMATION facts;
+    if (!file || !::GetFileInformationByHandle(file.get(), &facts))
+        return std::nullopt;
+    using Kind = FileFacts::Kind;
+    const Kind kind = facts.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT ? Kind::Link
+                      : facts.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY   ? Kind::Folder
+                                                                            : Kind::File;
+    return FileFacts{kind, facts.dwVolumeSerialNumber,
+                     std::uint64_t(facts.nFileIndexHigh) << 32 | facts.nFileIndexLow,
+                     facts.nNumberOfLinks};
+}
+
+std::optional<bool> isAlsoFoundAs(const std::filesystem::path& folder, const std::string& name,
+                                  const std::string& other) {
+    const Handle file(::CreateFileW((folder / name).c_str(), GENERIC_WRITE | DELETE,
+                                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                    CREATE_NEW, FILE_FLAG_DELETE_ON_CLOSE, nullptr));
+    if (!file)
+        return std::nullopt;
+    return ::GetFileAttributesW((folder / other).c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
+SocketRules socketRules() {
+    return {false, 0, {}};
+}
+
+bool isPeerThisUser(std::intptr_t descriptor) {
+    // The same number that Qt keeps the pipe's handle in.
+    const HANDLE pipe = reinterpret_cast<HANDLE>(descriptor);
+    std::vector<char> user = thisUser();
+    PSID owner = nullptr;
+    PSECURITY_DESCRIPTOR raw = nullptr;
+    if (user.empty() || ::GetSecurityInfo(pipe, SE_KERNEL_OBJECT, OWNER_SECURITY_INFORMATION,
+                                          &owner, nullptr, nullptr, nullptr, &raw) != ERROR_SUCCESS)
+        return false;
+    const Descriptor descriptorOfPipe(raw);
+    return owner && ::EqualSid(owner, sidOf(user));
+}
+
+} // namespace hobel::proto
