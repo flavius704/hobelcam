@@ -82,6 +82,7 @@ struct Archive {
     int countError = 0, countHereError = 0;
     int directorySizeError = 0, directoryStartError = 0;
     int commentSizeError = 0;
+    bool directoryReversed = false; // the entries lie in the file as in `items`
 
     QByteArray bytes() const {
         QByteArray result;
@@ -97,11 +98,12 @@ struct Archive {
             };
             result += little(entry.local.signature, 4) + little(20, 2) + shared(entry.local) +
                       entry.local.name + entry.local.extra + entry.data;
-            directory += little(entry.central.signature, 4) + little(20, 2) + little(20, 2) +
-                         shared(entry.central) + little(quint64(entry.comment.size()), 2) +
-                         little(entry.disk, 2) + little(0, 2) + little(entry.attributes, 4) +
-                         little(offset, 4) + entry.central.name + entry.central.extra +
-                         entry.comment;
+            const QByteArray inDirectory =
+                little(entry.central.signature, 4) + little(20, 2) + little(20, 2) +
+                shared(entry.central) + little(quint64(entry.comment.size()), 2) +
+                little(entry.disk, 2) + little(0, 2) + little(entry.attributes, 4) +
+                little(offset, 4) + entry.central.name + entry.central.extra + entry.comment;
+            directory = directoryReversed ? inDirectory + directory : directory + inDirectory;
         }
         result += gap;
         const qint64 start = result.size();
@@ -174,7 +176,9 @@ QByteArray written(const std::vector<ZipEntry>& entries) {
 // Takes only some bytes at a time, and fails after `room`.
 class SmallDevice : public QIODevice {
 public:
-    explicit SmallDevice(qint64 room) : m_room(room) { open(QIODevice::WriteOnly | Unbuffered); }
+    explicit SmallDevice(qint64 room, qint64 whenFull = -1) : m_room(room), m_whenFull(whenFull) {
+        open(QIODevice::WriteOnly | Unbuffered);
+    }
     QByteArray taken;
 
 protected:
@@ -182,13 +186,14 @@ protected:
     qint64 writeData(const char* data, qint64 size) override {
         const qint64 step = std::min({size, qint64(7), m_room - taken.size()});
         if (step <= 0)
-            return -1;
+            return m_whenFull;
         taken.append(data, step);
         return step;
     }
 
 private:
     qint64 m_room;
+    qint64 m_whenFull;
 };
 
 } // namespace
@@ -342,12 +347,12 @@ private slots:
             a.items.insert(a.items.begin() + 1, item("./", ""));
         });
         row("./ itself among other names", [](Archive& a) { a.items.push_back(item("./", "")); });
-        row("the directory in another order",
-            [](Archive& a) {
-                // The second in the directory lies first in the file.
-                std::swap(a.items[0], a.items[1]);
-            },
+        row("the entries in another order", [](Archive& a) { std::swap(a.items[0], a.items[1]); },
             {kTwo[1], kTwo[0]});
+        // The second in the directory lies first in the file.
+        row("the directory in another order", [](Archive& a) { a.directoryReversed = true; },
+            {kTwo[1], kTwo[0]});
+        row("the longest comment", [](Archive& a) { a.comment = QByteArray(65535, 'c'); });
         row("UTF-8 names",
             [](Archive& a) {
                 a.items[0].both([](Header& h) {
@@ -488,6 +493,12 @@ private slots:
             a.items = {item("out", hidden), inner};
             a.items[1].offsetError = -33; // the copy inside "out"
         });
+        // The last byte of "out" would be the first of the header of "in".
+        row("an entry that overlaps by one byte", "damaged", "in", [](Archive& a) {
+            Item out = item("out", "xP");
+            out.data = "x";
+            a.items = {out, item("in", "y")};
+        });
         row("offset past the end", "damaged", "a/b.json",
             [](Archive& a) { a.items[1].offsetError = 1 << 20; });
         row("offset in the directory", "damaged", "a/b.json",
@@ -562,6 +573,38 @@ private slots:
         QTEST(result.error->entry, "entry");
         QVERIFY(result.entries.empty());
         QVERIFY(!result.error->message.isEmpty());
+    }
+
+    // "./" is dropped, but its data has to be valid like that of any other directory.
+    void dataOfTheDroppedDirectory_data() {
+        QTest::addColumn<QByteArray>("name");
+        QTest::addColumn<int>("fault");
+        for (const char* name : {"a/", "./"}) {
+            for (int fault = 0; fault < 4; ++fault)
+                QTest::addRow("%s %d", name, fault) << QByteArray(name) << fault;
+        }
+    }
+    void dataOfTheDroppedDirectory() {
+        QFETCH(const QByteArray, name);
+        QFETCH(const int, fault);
+        Item directory = fault == 0 || fault == 1 ? item(name, "") : deflated(name, "");
+        if (fault == 0) // stored, 6 bytes, and none declared unpacked
+            directory.data = "hidden";
+        else if (fault == 2) // no DEFLATE stream
+            directory.data = "\xFF\xFF";
+        else if (fault == 3) // bytes after the stream
+            directory.data += "hidden";
+        directory.both([&](Header& h) {
+            h.packed = quint32(directory.data.size());
+            h.crc = fault == 1 ? 0x12345678 : 0;
+        });
+        Archive archive = two();
+        archive.items.push_back(directory);
+        const Unzipped result = readZip(archive.bytes());
+        if (name == "./")
+            QEXPECT_FAIL(
+                "", "M1-26 review, finding 1: \"./\" is dropped before its data is checked", Abort);
+        QCOMPARE(codeOf(result), QStringLiteral("damaged"));
     }
 
     // At each limit, and one below what is there.
@@ -668,6 +711,9 @@ private slots:
             QCOMPARE(error ? error->code : QString(),
                      room == whole.size() ? QString() : QStringLiteral("write_failed"));
         }
+        // Some devices take nothing without calling it an error.
+        SmallDevice stuck(50, 0);
+        QCOMPARE(writeZip(stuck, kTwo).value_or(FileError()).code, QStringLiteral("write_failed"));
     }
 
     // Every cut is refused, and damage is refused or changes nothing that matters.
