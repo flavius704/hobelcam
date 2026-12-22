@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "doc/commands_common.h"
+#include "doc/selector.h"
 
 #include <QSet>
+
+#include <algorithm>
 
 namespace hobel::doc::detail {
 
@@ -114,6 +117,55 @@ Result<LayerPtr> newLayer(CommandContext& context, QString name, Colour colour) 
     return LayerPtr(std::make_shared<const Layer>(std::move(layer)));
 }
 
+Field objectsField() {
+    return Field::of(ValueType::Selector, "objects",
+                     "Which objects: ids, selected, or filters such as \"layer=Cut closed "
+                     "size<10\".")
+        .require();
+}
+
+Result<std::vector<ObjectPlace>> chosenObjects(const CommandContext& context,
+                                               const Arguments& arguments) {
+    const QString argument = QStringLiteral("objects");
+    const auto selector = parseSelector(arguments.text("objects"), argument);
+    if (!selector)
+        return selector.error();
+    return resolve(context.project(), selector.value(), context.selection(), argument);
+}
+
+std::vector<Field> withPaging(std::vector<Field> arguments) {
+    arguments.push_back(
+        Field::integer("offset", "Where the page starts, counted from 0.").from(0).orElse(0));
+    arguments.push_back(Field::integer("limit", "The most items on the page.")
+                            .from(1)
+                            .upTo(double(kMostPerPage))
+                            .orElse(kMostPerPage));
+    return arguments;
+}
+
+std::vector<Field> pageResults(Field items) {
+    return {Field::integer("total", "How many there are in all.").require(),
+            Field::integer("offset", "Where this page starts.").require(),
+            std::move(items).many().require()};
+}
+
+Result<Page> pageOf(const Arguments& arguments, std::size_t total) {
+    const auto offset = std::size_t(arguments.integer("offset"));
+    if (offset > total)
+        return refusal(
+            "out_of_range",
+            QStringLiteral("The offset is %1, but there are only %2.").arg(offset).arg(total),
+            QStringLiteral("Start again from offset 0."), "offset");
+    const auto limit = std::size_t(arguments.integer("limit"));
+    return Page{offset, offset + std::min(limit, total - offset)};
+}
+
+QJsonObject pageJson(const Page& page, std::size_t total, const char* name, QJsonArray items) {
+    return {{QStringLiteral("total"), qint64(total)},
+            {QStringLiteral("offset"), qint64(page.begin)},
+            {QString::fromLatin1(name), items}};
+}
+
 Result<ObjectPtr> copyWithNewIds(CommandContext& context, const Object& object) {
     const auto id = context.newId(IdKind::Object);
     if (!id)
@@ -131,6 +183,56 @@ Result<ObjectPtr> copyWithNewIds(CommandContext& context, const Object& object) 
         copy.content = std::move(children);
     }
     return ObjectPtr(std::make_shared<const Object>(std::move(copy)));
+}
+
+Totals totals(const Object& object) {
+    Totals all{1, 0};
+    if (const auto* group = std::get_if<Group>(&object.content)) {
+        for (const ObjectPtr& child : group->children) {
+            const Totals more = totals(*child);
+            all.objects += more.objects;
+            all.segments += more.segments;
+        }
+        return all;
+    }
+    for (const geom::Contour& contour : std::get<Path>(object.content).contours)
+        all.segments += std::int64_t(contour.segments().size());
+    return all;
+}
+
+Result<bool> roomFor(const Project& project, Totals made, const char* argument) {
+    Totals now;
+    for (const SheetPtr& sheet : project.sheets)
+        for (const LayerPtr& layer : sheet->layers)
+            for (const ObjectPtr& object : layer->objects) {
+                const Totals more = totals(*object);
+                now.objects += more.objects;
+                now.segments += more.segments;
+            }
+    const auto tooMany = [&](std::int64_t count, std::int64_t most, const char* what) {
+        return refusal("out_of_range",
+                       QStringLiteral("This would make %1 %2 in the project, more than %3.")
+                           .arg(count)
+                           .arg(QString::fromLatin1(what))
+                           .arg(most),
+                       QStringLiteral("Make fewer copies, or delete some objects first."),
+                       argument);
+    };
+    if (now.objects + made.objects > kMostObjects)
+        return tooMany(now.objects + made.objects, kMostObjects, "objects");
+    if (now.segments + made.segments > kMostSegments)
+        return tooMany(now.segments + made.segments, kMostSegments, "segments");
+    return true;
+}
+
+int groupDepth(const Object& object) {
+    const auto* group = std::get_if<Group>(&object.content);
+    if (!group)
+        return 0;
+    int deepest = 0;
+    for (const ObjectPtr& child : group->children)
+        deepest = std::max(deepest, groupDepth(*child));
+    return deepest + 1;
 }
 
 } // namespace hobel::doc::detail

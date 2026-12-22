@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "doc/command.h"
 
+#include "doc/references.h"
+
 #include "geom/number.h"
 
 #include <QJsonArray>
@@ -16,6 +18,7 @@ namespace {
 
 // Whole numbers up to here survive the trip through JSON's double.
 constexpr double kLargestInteger = 9007199254740991.0;
+constexpr qsizetype kMostUnchanged = 1024; // ids in a precondition, by the protocol
 
 bool matches(const QString& text, const char* pattern) {
     const QRegularExpression expression(
@@ -178,7 +181,9 @@ std::optional<Error> checkNumber(const Field& field, const QJsonValue& value) {
     return std::nullopt;
 }
 
-std::optional<Error> checkOne(const Field& field, const QJsonValue& value) {
+// `inStep`: in the arguments of a batch step, where an id may be a reference to an
+// earlier step. Whether it is a good one is for referencesIn().
+std::optional<Error> checkOne(const Field& field, const QJsonValue& value, bool inStep) {
     switch (field.type) {
     case ValueType::Boolean:
         return value.isBool() ? std::nullopt : std::optional(wrongType(field));
@@ -222,6 +227,8 @@ std::optional<Error> checkOne(const Field& field, const QJsonValue& value) {
     if (!value.isString())
         return wrongType(field);
     const QString text = value.toString();
+    if (inStep && field.type == ValueType::Id && isReference(text))
+        return std::nullopt;
     if (field.type == ValueType::Choice && !field.choices.contains(text))
         return Error{
             QStringLiteral("invalid_choice"),
@@ -237,26 +244,33 @@ std::optional<Error> checkOne(const Field& field, const QJsonValue& value) {
     return std::nullopt;
 }
 
-std::optional<Error> check(const Field& field, const QJsonValue& value) {
+std::optional<Error> check(const Field& field, const QJsonValue& value, bool inStep = false) {
     if (!field.list)
-        return checkOne(field, value);
+        return checkOne(field, value, inStep);
     if (!value.isArray())
         return wrongType(field);
     const QJsonArray items = value.toArray();
-    if (items.size() < field.leastItems || (field.mostItems && items.size() > *field.mostItems))
+    // A reference stands for one id or more, so with one a short list can turn out long
+    // enough in the run, but a long one not short enough.
+    const bool canGrow = inStep && field.type == ValueType::Id &&
+                         std::any_of(items.begin(), items.end(), [](const QJsonValue& item) {
+                             return isReference(item.toString());
+                         });
+    if ((items.size() < field.leastItems && !canGrow) ||
+        (field.mostItems && items.size() > *field.mostItems))
         return Error{QStringLiteral("out_of_range"),
                      QStringLiteral("Argument \"%1\" has %2 items.")
                          .arg(field.name, QString::number(items.size())),
                      QStringLiteral("Give %1.").arg(countText(field)), field.name};
     for (const QJsonValue& item : items) {
-        if (auto error = checkOne(field, item))
+        if (auto error = checkOne(field, item, inStep))
             return error;
     }
     return std::nullopt;
 }
 
 Result<Arguments> checkAgainst(const Command& command, const std::vector<Field>& fields,
-                               const QJsonObject& given) {
+                               const QJsonObject& given, bool inStep = false) {
     QStringList names;
     for (const Field& field : fields)
         names << field.name;
@@ -293,7 +307,7 @@ Result<Arguments> checkAgainst(const Command& command, const std::vector<Field>&
                 checked[field.name] = field.defaultValue;
             continue;
         }
-        if (auto error = check(field, value))
+        if (auto error = check(field, value, inStep))
             return *error;
         checked[field.name] = value;
     }
@@ -599,16 +613,30 @@ QJsonArray Arguments::list(const char* name) const {
     return value(name).toArray();
 }
 
+const std::vector<Field>& controlFields() {
+    static const std::vector<Field> fields{
+        Field::boolean("dry_run", "Report what would change without changing it.").orElse(false),
+        Field::integer("if_revision",
+                       "Refuse the command if the document is no longer at this revision.")
+            .from(0),
+        Field::integer("unchanged_since",
+                       "Refuse the command if another client changed what the other unchanged_ "
+                       "arguments name after this revision. Needs at least one of them.")
+            .from(0),
+        Field::of(ValueType::Id, "unchanged_ids", "Objects, or layers for their properties.")
+            .many(1, kMostUnchanged),
+        Field::of(ValueType::Id, "unchanged_contents", "Layers, for all objects on them.")
+            .many(1, kMostUnchanged),
+        Field::integer("unchanged_selection",
+                       "A generation of the GUI selection, for all objects in it.")
+            .from(0)};
+    return fields;
+}
+
 std::vector<Field> Command::allArguments() const {
     std::vector<Field> all = arguments;
-    if (effect == Effect::Modifies) {
-        all.push_back(Field::boolean("dry_run", "Report what would change without changing it.")
-                          .orElse(false));
-        all.push_back(Field::integer("if_revision",
-                                     "Refuse the command if the document is no longer at this "
-                                     "revision.")
-                          .from(0));
-    }
+    if (effect == Effect::Modifies)
+        all.insert(all.end(), controlFields().begin(), controlFields().end());
     return all;
 }
 
@@ -687,12 +715,12 @@ QStringList declarationProblems(const Command& command) {
         }
     };
     checkFields(command.allArguments(), true);
-    // Clients and hosts handle these two themselves, also for commands that only read.
+    // Clients and hosts handle these themselves, also for commands that only read.
     // For the others they are among allArguments(), which finds the clash.
     for (const Field& field : command.arguments) {
         if (command.effect == Command::Effect::Reads &&
-            (field.name == QStringLiteral("dry_run") ||
-             field.name == QStringLiteral("if_revision")))
+            std::ranges::any_of(controlFields(),
+                                [&](const Field& control) { return control.name == field.name; }))
             problems << QStringLiteral("\"%1\": this name is reserved").arg(field.name);
     }
     checkFields(command.allResults(), false);
@@ -754,6 +782,7 @@ Result<Arguments> Registry::check(const Command& command, const QJsonObject& giv
             continue;
         QJsonArray calls =
             field.list ? values[field.name].toArray() : QJsonArray{values[field.name]};
+        std::vector<const Command*> earlier;
         for (qsizetype i = 0; i < calls.size(); ++i) {
             const auto fail = [i](Error error) {
                 error.step = static_cast<int>(i);
@@ -769,12 +798,16 @@ Result<Arguments> Registry::check(const Command& command, const QJsonObject& giv
                              QStringLiteral("%1 cannot be a step of a batch.").arg(name),
                              QStringLiteral("Run it on its own, before or after the batch."),
                              field.name});
-            // Without the common arguments: dry_run and if_revision belong to the
-            // batch as a whole.
-            const auto arguments = checkAgainst(*step.value(), step.value()->arguments,
-                                                call.value(QStringLiteral("args")).toObject());
+            // Without controlFields(), which belong to the batch as a whole.
+            const auto arguments =
+                checkAgainst(*step.value(), step.value()->arguments,
+                             call.value(QStringLiteral("args")).toObject(), true);
             if (!arguments)
                 return fail(arguments.error());
+            const auto references = referencesIn(*step.value(), arguments.value().json(), earlier);
+            if (!references)
+                return fail(references.error());
+            earlier.push_back(step.value());
             calls[i] = QJsonObject{{QStringLiteral("name"), name},
                                    {QStringLiteral("args"), arguments.value().json()}};
         }
@@ -928,9 +961,11 @@ QString referencePage(const Registry& registry) {
         "Generated from the command registry. Do not edit.\n\n"
         "Names are those of the protocol and MCP. On the command line, `corner_radius` becomes "
         "`--corner-radius`.\n\n"
-        "Every command that changes the document also takes `dry_run` and `if_revision`, and "
-        "returns "
-        "`revision`, `created`, `changed` and `deleted`.\n");
+        "Every command that changes the document returns `revision`, `created`, `changed` and "
+        "`deleted`, and also takes these arguments. In a batch they go with the whole batch.\n\n"
+        "| Argument | Meaning |\n| --- | --- |\n");
+    for (const Field& control : controlFields())
+        page += QStringLiteral("| `%1` | %2 |\n").arg(control.name, control.summary);
     QString group;
     for (const Command* command : registry.all()) {
         const QString current = command->name.section(QLatin1Char('.'), 0, 0);

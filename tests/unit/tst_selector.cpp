@@ -120,6 +120,8 @@ private slots:
         row("layer=a=b", "layer=a=b");
         row("layer=\"plain\"", "layer=plain");
         row("layer=Größe", "layer=Größe");
+        // Unquoted, a $ at the start makes a reference (docs/protocol.md).
+        row("layer=\"$cheap\" sheet=5$", "sheet=5$ layer=\"$cheap\"");
         // A bare id of the right kind is the id; quoted, or of another kind, a name.
         row("layer=l1", "layer=l1");
         row("layer=\"l1\"", "layer=\"l1\"");
@@ -201,6 +203,34 @@ private slots:
                      qPrintable(parsed.error().message));
     }
 
+    // From B's M1-10 review: a bare sheet or layer id is refused with the key of
+    // its own kind only, since layer=s2 names the layer called s2 (M1-17).
+    void bareIdHints_data() {
+        QTest::addColumn<QString>("text");
+        QTest::addColumn<QString>("hint");
+        QTest::newRow("sheet") << str("s2") << str("Write sheet=s2 for the objects on it.");
+        QTest::newRow("layer") << str("l2") << str("Write layer=l2 for the objects on it.");
+        QTest::newRow("sheet among terms")
+            << str("closed s12") << str("Write sheet=s12 for the objects on it.");
+        QTest::newRow("object") << str("v2") << QString();
+    }
+    void bareIdHints() {
+        QFETCH(QString, text);
+        QFETCH(QString, hint);
+        const auto parsed = parseSelector(text, str("objects"));
+        if (hint.isEmpty()) {
+            QVERIFY(parsed);
+            QCOMPARE(parsed.value().ids, std::vector<Id>{text});
+            return;
+        }
+        QVERIFY(!parsed);
+        QCOMPARE(parsed.error().code, str("invalid_format"));
+        QCOMPARE(parsed.error().hint, hint);
+        const QString other = hint.contains(str("sheet=")) ? str("layer=") : str("sheet=");
+        QVERIFY(!parsed.error().hint.contains(other));
+        QVERIFY(!parsed.error().message.contains(str("sheet or layer")));
+    }
+
     void byId() {
         QCOMPARE(pick("all"), str("v1 v2 v3 v6 v7 v8 v9 v10"));
         QCOMPARE(pick("v9 v1 v6"), str("v1 v6 v9")); // document order
@@ -280,6 +310,35 @@ private slots:
         QCOMPARE(pick("kind=rectangle kind=star"), str("v6 v9"));
         QCOMPARE(pick("kind=polygon"), str("v8"));
         QCOMPARE(pick("kind=text"), str(""));
+    }
+
+    // Kinds of a newer version have one name together. A known kind with a value of a newer
+    // version is still found by its own.
+    void byUnknownKind() {
+        const auto stored = [](const char* kind) {
+            Path path;
+            path.live = UnknownShape{str(kind), {}, false};
+            return Object{str("v1"), std::move(path), {}};
+        };
+        const auto all = {ObjectKind::Path,    ObjectKind::Group,  ObjectKind::Rectangle,
+                          ObjectKind::Ellipse, ObjectKind::Circle, ObjectKind::Polygon,
+                          ObjectKind::Star,    ObjectKind::Text,   ObjectKind::Unknown};
+        for (const auto& [kind, expected] : {std::pair{"spiral", ObjectKind::Unknown},
+                                             {"circle", ObjectKind::Unknown},
+                                             {"path", ObjectKind::Unknown},
+                                             {"unknown", ObjectKind::Unknown},
+                                             {"text", ObjectKind::Text},
+                                             {"rectangle", ObjectKind::Rectangle},
+                                             {"ellipse", ObjectKind::Ellipse},
+                                             {"polygon", ObjectKind::Polygon},
+                                             {"star", ObjectKind::Star}}) {
+            const Object object = stored(kind);
+            QVERIFY2(objectKind(object) == expected, kind);
+            for (const ObjectKind other : all)
+                QVERIFY2(isKind(object, other) == (other == expected), kind);
+        }
+        QCOMPARE(pick("kind=unknown"), str(""));
+        QCOMPARE(selectorText(parseSelector(str("kind=unknown")).value()), str("kind=unknown"));
     }
 
     void byClosure() {

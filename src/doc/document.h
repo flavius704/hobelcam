@@ -5,8 +5,8 @@
 #include "geom/transform.h"
 
 #include <QByteArray>
-#include <QJsonObject>
 #include <QString>
+#include <QStringList>
 
 #include <cstdint>
 #include <map>
@@ -38,6 +38,16 @@ inline constexpr std::int64_t kLastIdNumber = 9007199254740991;
 // The largest width or height of a sheet in mm, shared by the commands that set one.
 inline constexpr double kLargestDimension = 1e6;
 
+// The largest coordinate, and the largest live shape dimension, in mm.
+inline constexpr double kLargestCoordinate = 1e9;
+
+// Further limits of the .hbl format, for the whole project. A project past them could not
+// be saved, so commands that add objects stay inside them. A group directly on a layer is
+// at depth 1.
+inline constexpr int kDeepestGroup = 32;
+inline constexpr std::int64_t kMostObjects = 1000000;
+inline constexpr std::int64_t kMostSegments = 4000000;
+
 // The numbers the next new ids get. They only grow: deleting something, a refused
 // command or undo never gives a number back, so an id names one thing for the life of
 // the project, even in a recovery journal.
@@ -62,14 +72,30 @@ struct Colour {
 };
 
 // An attribute this version does not know, kept so that saving does not lose what a
-// newer version wrote.
+// newer version wrote. A namespace declaration is one too: its namespace is
+// kXmlnsNamespace, its name the prefix and its value the URI. The default one,
+// xmlns="...", is never kept: names without a prefix belong to SVG in every sheet.
+inline constexpr char kXmlnsNamespace[] = "http://www.w3.org/2000/xmlns/";
 struct Attribute {
     QString namespaceUri;
-    QString name;
+    QString name; // without the prefix
     QString value;
+    QString prefix = {}; // empty for a declaration, and without a namespace
     friend bool operator==(const Attribute&, const Attribute&) = default;
 };
+// In any order, each name once in its namespace. A declaration that only an attribute's own
+// prefix needs may be left out.
 using Attributes = std::vector<Attribute>;
+
+// The same for a JSON member. The value stays the text it was: a number read and printed
+// again may be spelled in another way or lose digits.
+struct Member {
+    QString name;
+    QByteArray json;
+    friend bool operator==(const Member&, const Member&) = default;
+};
+// Each name once, in the order of their UTF-8 bytes unless noted.
+using Members = std::vector<Member>;
 
 // The parameters of live shapes and text, in the local coordinates of Path::matrix.
 // Angles are degrees counter-clockwise from +x.
@@ -95,19 +121,37 @@ struct StarShape {
     double angle = 0.0; // of the first outer tip
     friend bool operator==(const StarShape&, const StarShape&) = default;
 };
+// Which point of a line lies on x: positions, also for scripts written from the right.
+enum class TextAlign { Left, Center, Right };
 struct TextShape {
     QString text; // lines separated by LF
     QString family;
     QString style;
     int weight = 400;
     bool italic = false;
-    double em = 0.0;        // size of the em square in mm
-    double x = 0.0, y = 0.0; // left end of the first baseline
+    double em = 0.0; // size of the em square in mm
+    TextAlign align = TextAlign::Left;
+    double letterSpacing = 0.0; // added between two letters, as a multiple of em
+    double lineSpacing = 1.2;   // from one baseline to the next, as a multiple of em
+    double x = 0.0, y = 0.0;    // where align puts each line, and the first baseline
     friend bool operator==(const TextShape&, const TextShape&) = default;
+};
+// "left", "center" and "right", as the .hbl format and the commands spell them.
+QString alignName(TextAlign align);
+std::optional<TextAlign> alignNamed(QStringView name);
+// A kind of a newer version, or a known kind with a value of a newer version, such as
+// another align. All that can be done with it is what works on its outline and matrix.
+struct UnknownShape {
+    QString kind;
+    // As they came, matrix included, in that order. The matrix that counts is
+    // Path::matrix, if there is one.
+    Members params;
+    bool hasMatrix = false; // a valid one. Without it the object cannot be transformed
+    friend bool operator==(const UnknownShape&, const UnknownShape&) = default;
 };
 // monostate: an ordinary path.
 using Live = std::variant<std::monostate, RectangleShape, EllipseShape, PolygonShape, StarShape,
-                          TextShape>;
+                          TextShape, UnknownShape>;
 
 struct Object;
 using ObjectPtr = std::shared_ptr<const Object>;
@@ -119,7 +163,7 @@ struct Path {
     std::vector<geom::Contour> contours;
     Live live;
     geom::Transform matrix;    // local to sheet coordinates, for live shapes and text
-    QJsonObject unknownParams; // members of the parameters this version does not know
+    Members unknownParams;     // of a known kind, those this version does not know
     friend bool operator==(const Path&, const Path&) = default;
 };
 
@@ -140,7 +184,7 @@ struct Layer {
     bool visible = true;
     bool locked = false;
     std::vector<ObjectPtr> objects; // back to front
-    QJsonObject unknown;            // members of its entry in sheet.json
+    Members unknown;                // of its entry in sheet.json
     Attributes unknownAttributes;   // of its group in vectors.svg
 };
 using LayerPtr = std::shared_ptr<const Layer>;
@@ -151,7 +195,9 @@ struct Sheet {
     Size size;
     Id activeLayer;
     std::vector<LayerPtr> layers; // bottom to top, at least one
-    QJsonObject unknown;          // members of sheet.json
+    Members unknown;              // of sheet.json
+    Attributes rootAttributes;    // of the svg element of vectors.svg
+    Attributes wrapperAttributes; // of the group around its layers
 };
 using SheetPtr = std::shared_ptr<const Sheet>;
 
@@ -161,8 +207,11 @@ struct Project {
     Size defaultSize; // of new sheets
     std::vector<SheetPtr> sheets; // tab order, at least one
     NextIds next;
-    QJsonObject unknown;         // members of project.json
-    QJsonObject unknownManifest; // members of manifest.json
+    // Of the format, from the file: a newer one stays, since what it added is kept too.
+    std::int64_t minorVersion = 0;
+    Members unknown;         // of project.json
+    Members unknownNext;     // of the counters in it
+    Members unknownManifest; // of manifest.json
     // Archive entries this version does not know, by name, kept as they are.
     std::map<QString, QByteArray> extensions;
 };

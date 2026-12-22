@@ -109,7 +109,7 @@ struct Command {
     };
     enum class Effect {
         Reads,   // leaves the document alone
-        Modifies // makes one undo step. Gets "dry_run" and "if_revision" arguments
+        Modifies // makes one undo step. Gets the arguments of controlFields()
     };
 
     QString name;    // "group.action", words joined with "-", for example "sheet.set-active"
@@ -124,12 +124,17 @@ struct Command {
     bool allowedInBatch = true;
     CommandHandler run;
 
-    // The declared arguments and those every command of this kind has.
+    // The declared arguments and controlFields() for a command that modifies.
     std::vector<Field> allArguments() const;
     // The same for results: a modifying command always reports the revision and
     // the ids it created, changed and deleted.
     std::vector<Field> allResults() const;
 };
+
+// The arguments every modifying command has besides its own: dry_run, if_revision and the
+// unchanged_ ones (docs/protocol.md, "Preconditions for edits"). They belong to a whole
+// call, never to a step of a batch, and no command may declare one of its own.
+const std::vector<Field>& controlFields();
 
 // Whether project.batch may run this command as a step. A batch is undone as a
 // whole, so its steps may not write files, use other projects or nest.

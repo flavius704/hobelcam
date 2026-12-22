@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "doc/session.h"
 
+#include "doc/references.h"
+
 #include <QJsonArray>
+#include <QSet>
+
+#include <algorithm>
+#include <functional>
 
 namespace hobel::doc {
 
@@ -16,6 +22,64 @@ QJsonArray toJson(const std::vector<Id>& ids) {
     for (const Id& id : ids)
         array.append(id);
     return array;
+}
+
+bool sameMembers(std::vector<Id> a, std::vector<Id> b) {
+    std::sort(a.begin(), a.end());
+    std::sort(b.begin(), b.end());
+    return a == b;
+}
+
+// How many ids an error lists, by the protocol.
+constexpr std::size_t kMostListed = 1024;
+
+Error invalidControl(const char* name, QString message, QString hint = {}) {
+    Error error = refusal("invalid_params", std::move(message), std::move(hint));
+    error.argument = QString::fromLatin1(name);
+    return error;
+}
+
+Error itemsChanged(QString message, QString hint, std::vector<Id> ids) {
+    std::sort(ids.begin(), ids.end());
+    const std::size_t total = ids.size();
+    ids.resize(std::min(total, kMostListed));
+    Error error = refusal("items_changed", std::move(message), std::move(hint));
+    error.data = {{QStringLiteral("ids"), toJson(ids)},
+                  {QStringLiteral("total"), static_cast<qint64>(total)}};
+    return error;
+}
+
+std::vector<Id> idsOf(const Arguments& arguments, const char* name) {
+    std::vector<Id> ids;
+    if (arguments.has(name))
+        for (const QJsonValue& id : arguments.list(name))
+            ids.push_back(id.toString());
+    return ids;
+}
+
+// Those of the wanted ids that name an object or a layer in the project.
+QSet<Id> presentOf(const Project& project, const QSet<Id>& wanted) {
+    QSet<Id> present;
+    const auto look = [&](const Id& id) {
+        if (wanted.contains(id))
+            present.insert(id);
+    };
+    const std::function<void(const std::vector<ObjectPtr>&)> walk =
+        [&](const std::vector<ObjectPtr>& objects) {
+            for (const ObjectPtr& object : objects) {
+                if (present.size() == wanted.size())
+                    return;
+                look(object->id);
+                if (const auto* group = std::get_if<Group>(&object->content))
+                    walk(group->children);
+            }
+        };
+    for (const SheetPtr& sheet : project.sheets)
+        for (const LayerPtr& layer : sheet->layers) {
+            look(layer->id);
+            walk(layer->objects);
+        }
+    return present;
 }
 
 // Undo and redo keep the newest counters, so that an id taken by an undone step is
@@ -33,9 +97,11 @@ ProjectPtr withNext(const ProjectPtr& project, const NextIds& next) {
 // ---- CommandContext
 
 CommandContext::CommandContext(const Registry& registry, const History& history, Author author,
-                               bool dryRun, const std::vector<Id>* selection)
+                               bool dryRun, const std::vector<Id>* selection,
+                               std::int64_t generation)
     : m_registry(registry), m_history(history), m_committed(history.versions[history.cursor]),
-      m_project(*m_committed), m_author(author), m_dryRun(dryRun), m_selection(selection) {}
+      m_project(*m_committed), m_author(author), m_dryRun(dryRun), m_selection(selection),
+      m_generation(generation) {}
 
 Result<Id> CommandContext::newId(IdKind kind) {
     std::int64_t& next = kind == IdKind::Sheet   ? m_project.next.sheet
@@ -49,38 +115,102 @@ Result<Id> CommandContext::newId(IdKind kind) {
     return QString(QLatin1Char(letter)) + QString::number(next++);
 }
 
-Result<QJsonObject> CommandContext::runStep(int step, const QString& name,
-                                            const QJsonObject& args) {
-    const auto tagged = [step](Error error) {
-        if (!error.step)
-            error.step = step;
-        return error;
-    };
+Result<const Command*> CommandContext::stepCommand(const QJsonObject& call) const {
+    const QString name = call.value(QStringLiteral("name")).toString();
     const auto command = m_registry.lookUp(name);
     if (!command)
-        return tagged(command.error());
+        return command.error();
     if (m_depth > 0 || m_move != 0 || !canBeStep(*command.value()))
-        return tagged(refusal("not_in_batch",
-                              QStringLiteral("%1 cannot be a step of a batch.").arg(name),
-                              QStringLiteral("Run it on its own, before or after the batch.")));
-    for (const char* control : {"dry_run", "if_revision"})
-        if (args.contains(QLatin1String(control))) {
+        return refusal("not_in_batch", QStringLiteral("%1 cannot be a step of a batch.").arg(name),
+                       QStringLiteral("Run it on its own, before or after the batch."));
+    const QJsonObject args = call.value(QStringLiteral("args")).toObject();
+    for (const Field& control : controlFields())
+        if (args.contains(control.name)) {
             Error error = refusal("unknown_argument",
-                                  QStringLiteral("A step of a batch has no %1.")
-                                      .arg(QLatin1String(control)),
+                                  QStringLiteral("A step of a batch has no %1.").arg(control.name),
                                   QStringLiteral("Give it to the batch as a whole."));
-            error.argument = QLatin1String(control);
-            return tagged(error);
+            error.argument = control.name;
+            return error;
         }
-    const auto checked = checkArguments(*command.value(), args);
-    if (!checked)
-        return tagged(checked.error());
-    ++m_depth;
-    auto result = command.value()->run(*this, checked.value());
-    --m_depth;
-    if (!result)
-        return tagged(result.error());
-    return result;
+    return command.value();
+}
+
+Result<QJsonArray> CommandContext::runSteps(const QJsonArray& calls) {
+    const auto tagged = [](std::size_t step, Error error) {
+        if (!error.step)
+            error.step = static_cast<int>(step);
+        return error;
+    };
+    const auto count = static_cast<std::size_t>(calls.size());
+    const auto argsOf = [&calls](std::size_t step) {
+        return calls[static_cast<qsizetype>(step)]
+            .toObject()
+            .value(QStringLiteral("args"))
+            .toObject();
+    };
+    // First everything that can be refused without running a step. It also tells which
+    // results to keep: complete lists can be long, and few are referred to.
+    std::vector<const Command*> commands;
+    std::vector<QSet<QString>> referred(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto command = stepCommand(calls[static_cast<qsizetype>(i)].toObject());
+        if (!command)
+            return tagged(i, command.error());
+        const auto references = referencesIn(*command.value(), argsOf(i), commands);
+        if (!references)
+            return tagged(i, references.error());
+        for (const Reference& reference : references.value())
+            referred[static_cast<std::size_t>(reference.step)].insert(reference.field);
+        commands.push_back(command.value());
+    }
+
+    QJsonArray results;
+    std::vector<QJsonObject> kept;
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto args = replaceReferences(*commands[i], argsOf(i), kept);
+        if (!args)
+            return tagged(i, args.error());
+        const auto checked = checkArguments(*commands[i], args.value());
+        if (!checked)
+            return tagged(i, checked.error());
+        m_referred = referred[i];
+        m_complete = {};
+        ++m_depth;
+        const auto result = commands[i]->run(*this, checked.value());
+        --m_depth;
+        if (!result)
+            return tagged(i, result.error());
+        results.append(result.value());
+        QJsonObject keep;
+        for (const QString& field : std::as_const(referred[i])) {
+            const QJsonValue value =
+                m_complete.contains(field) ? m_complete.value(field) : result.value().value(field);
+            if (!value.isUndefined())
+                keep.insert(field, value);
+        }
+        kept.push_back(std::move(keep));
+    }
+    m_referred.clear();
+    return results;
+}
+
+void CommandContext::completeList(const char* field, const std::function<QJsonArray()>& ids) {
+    const QString name = QString::fromLatin1(field);
+    if (m_referred.contains(name))
+        m_complete.insert(name, ids());
+}
+
+Result<std::int64_t> CommandContext::select(std::vector<Id> ids) {
+    if (m_depth > 0)
+        return refusal("not_in_batch",
+                       QStringLiteral("A step of a batch cannot change the selection."),
+                       QStringLiteral("Run it on its own, before or after the batch."));
+    if (!m_selection)
+        return refusal("no_gui", QStringLiteral("There is no window, so nothing can be selected."));
+    std::sort(ids.begin(), ids.end());
+    const bool same = sameMembers(*m_selection, ids);
+    m_selected = std::move(ids);
+    return same ? m_generation : m_generation + 1;
 }
 
 Result<bool> CommandContext::undo() { return move(-1); }
@@ -112,10 +242,11 @@ Session::Session(const Registry& registry, Project project, std::int64_t revisio
     : m_registry(registry) {
     m_history.versions.push_back(std::make_shared<const Project>(std::move(project)));
     m_history.revision = revision;
+    m_firstRevision = revision;
 }
 
 Session::Session(const Registry& registry, History history)
-    : m_registry(registry), m_history(std::move(history)) {
+    : m_registry(registry), m_history(std::move(history)), m_firstRevision(m_history.revision) {
     Q_ASSERT(historyProblems(m_history).isEmpty());
 }
 
@@ -130,7 +261,131 @@ QJsonObject Reply::merged() const {
     return all;
 }
 
-Result<Reply> Session::run(const QString& name, const QJsonObject& given, Author author) {
+std::optional<Error> Session::checkControls(const Arguments& arguments) const {
+    const std::vector<Id> ids = idsOf(arguments, "unchanged_ids");
+    const std::vector<Id> contents = idsOf(arguments, "unchanged_contents");
+    const bool any = !ids.empty() || !contents.empty() || arguments.has("unchanged_selection");
+    if (!arguments.has("unchanged_since")) {
+        if (any)
+            return invalidControl("unchanged_since",
+                                  QStringLiteral("The unchanged_ arguments need unchanged_since, "
+                                                 "the revision to compare with."));
+        return std::nullopt;
+    }
+    if (!any)
+        return invalidControl("unchanged_since",
+                              QStringLiteral("unchanged_since needs unchanged_ids, "
+                                             "unchanged_contents or unchanged_selection."),
+                              QStringLiteral("Use if_revision for the whole document."));
+    const std::int64_t since = arguments.integer("unchanged_since");
+    if (since < m_firstRevision || since > m_history.revision)
+        return invalidControl("unchanged_since",
+                              QStringLiteral("unchanged_since is %1, but only revisions %2 to %3 "
+                                             "can be compared with.")
+                                  .arg(since)
+                                  .arg(m_firstRevision)
+                                  .arg(m_history.revision));
+    const auto check = [](const char* name, const std::vector<Id>& list,
+                          bool objects) -> std::optional<Error> {
+        QSet<Id> seen;
+        for (const Id& id : list) {
+            const IdKind kind = kindOf(id);
+            if (kind != IdKind::Layer && !(objects && kind == IdKind::Object))
+                return invalidControl(name, QStringLiteral("%1 is not the id of %2.")
+                                                .arg(id, objects ? QStringLiteral("an object or a "
+                                                                                  "layer")
+                                                                 : QStringLiteral("a layer")));
+            if (seen.contains(id))
+                return invalidControl(name, QStringLiteral("%1 is listed twice.").arg(id));
+            seen.insert(id);
+        }
+        return std::nullopt;
+    };
+    if (auto error = check("unchanged_ids", ids, true))
+        return error;
+    return check("unchanged_contents", contents, false);
+}
+
+std::optional<Error> Session::checkUnchanged(const Arguments& arguments, ClientId client) const {
+    if (!arguments.has("unchanged_since"))
+        return std::nullopt;
+    const std::int64_t since = arguments.integer("unchanged_since");
+    std::vector<Id> failed;
+    if (arguments.has("unchanged_selection")) {
+        if (!m_selection)
+            return refusal("no_gui",
+                           QStringLiteral("There is no window, so there is no selection."));
+        if (arguments.integer("unchanged_selection") != m_generation)
+            return itemsChanged(QStringLiteral("The selection has changed: it is at generation %1.")
+                                    .arg(m_generation),
+                                QStringLiteral("Read the selection again and reconsider the edit."),
+                                {});
+        for (const Id& id : *m_selection)
+            if (m_changes.changedByOthers(id, since, client))
+                failed.push_back(id);
+    }
+    const std::vector<Id> ids = idsOf(arguments, "unchanged_ids");
+    const std::vector<Id> contents = idsOf(arguments, "unchanged_contents");
+    QSet<Id> wanted(ids.begin(), ids.end());
+    wanted.unite(QSet<Id>(contents.begin(), contents.end()));
+    const QSet<Id> present = presentOf(project(), wanted);
+    for (const Id& id : ids)
+        if (!present.contains(id) || m_changes.changedByOthers(id, since, client))
+            failed.push_back(id);
+    for (const Id& id : contents)
+        if (!present.contains(id) || m_changes.contentsChangedByOthers(id, since, client))
+            failed.push_back(id);
+    if (failed.empty())
+        return std::nullopt;
+    // An item can be named in more than one of the arguments.
+    std::sort(failed.begin(), failed.end());
+    failed.erase(std::unique(failed.begin(), failed.end()), failed.end());
+    const QString hint = QStringLiteral("Read the listed items again and reconsider the edit.");
+    const Id& first = failed.front();
+    QString message;
+    if (failed.size() > 1)
+        message = QStringLiteral("%1 items changed after revision %2 or are gone.")
+                      .arg(failed.size())
+                      .arg(since);
+    else if (wanted.contains(first) && !present.contains(first))
+        message = QStringLiteral("There is no %1 in the project.").arg(first);
+    else
+        message = QStringLiteral("%1 changed after revision %2.").arg(first).arg(since);
+    return itemsChanged(std::move(message), hint, std::move(failed));
+}
+
+void Session::setSelection(std::optional<std::vector<Id>> selection) {
+    // A GUI that attaches starts with nothing selected at generation 0.
+    static const std::vector<Id> nothing;
+    if (!m_selection)
+        m_generation = 0;
+    if (selection && !sameMembers(m_selection ? *m_selection : nothing, *selection))
+        ++m_generation;
+    m_selection = std::move(selection);
+}
+
+void Session::dropVanished(const Delta& delta) {
+    if (!m_selection || m_selection->empty())
+        return;
+    // Only these can have been deleted or put into a group.
+    QSet<Id> suspects;
+    for (const Id& id : delta.deleted)
+        suspects.insert(id);
+    for (const ObjectPtr& object : delta.objects)
+        suspects.insert(object->id);
+    if (std::none_of(m_selection->begin(), m_selection->end(),
+                     [&](const Id& id) { return suspects.contains(id); }))
+        return;
+    for (const SheetPtr& sheet : project().sheets)
+        for (const LayerPtr& layer : sheet->layers)
+            for (const ObjectPtr& object : layer->objects)
+                suspects.remove(object->id);
+    if (std::erase_if(*m_selection, [&](const Id& id) { return suspects.contains(id); }) > 0)
+        ++m_generation;
+}
+
+Result<Reply> Session::run(const QString& name, const QJsonObject& given, Author author,
+                           ClientId client) {
     m_lastCommit.reset();
     const auto command = m_registry.lookUp(name);
     if (!command)
@@ -141,19 +396,25 @@ Result<Reply> Session::run(const QString& name, const QJsonObject& given, Author
         return checked.error();
     const Arguments& arguments = checked.value();
     const bool modifies = declared.effect == Command::Effect::Modifies;
+    if (modifies)
+        if (auto error = checkControls(arguments))
+            return std::move(*error);
     if (modifies && arguments.has("if_revision") &&
         arguments.integer("if_revision") != m_history.revision)
         return refusal("revision_conflict",
                        QStringLiteral("The project has changed: it is at revision %1.")
                            .arg(m_history.revision),
                        QStringLiteral("Read project.info and reconsider the edit."));
+    if (modifies)
+        if (auto error = checkUnchanged(arguments, client))
+            return std::move(*error);
     const bool dryRun = modifies && arguments.has("dry_run") && arguments.boolean("dry_run");
 
     // The host may set the selection from a callback while a command runs. This copy
     // keeps the one the command started with alive and unchanged until it ends.
     const std::optional<std::vector<Id>> selection = m_selection;
-    CommandContext context(m_registry, m_history, author, dryRun,
-                           selection ? &*selection : nullptr);
+    CommandContext context(m_registry, m_history, author, dryRun, selection ? &*selection : nullptr,
+                           m_generation);
     auto result = declared.run(context, arguments);
     if (!result)
         return result.error();
@@ -169,9 +430,15 @@ Result<Reply> Session::run(const QString& name, const QJsonObject& given, Author
             return refusal("internal_error",
                            QStringLiteral("%1 changed the project although it only reads.")
                                .arg(name));
+        // Unless the GUI left while the command ran.
+        if (context.m_selected && m_selection)
+            setSelection(std::move(context.m_selected));
         return reply;
     }
 
+    if (context.m_selected)
+        return refusal("internal_error",
+                       QStringLiteral("%1 changed both the project and the selection.").arg(name));
     const Delta delta = difference(before, after);
     reply.changes = changedIds(delta);
     if (context.m_move != 0) {
@@ -197,11 +464,24 @@ Result<Reply> Session::run(const QString& name, const QJsonObject& given, Author
         commitStep(std::move(after), step);
         m_lastCommit = Commit{Commit::Kind::Step, step, delta, m_history.revision, delta.next};
     }
+    if (m_lastCommit) {
+        m_changes.record(m_history.revision, client, before, project(), delta);
+        dropVanished(delta);
+    }
     reply.revision = m_history.revision;
     return reply;
 }
 
 Result<bool> Session::replay(const Commit& commit) {
+    const auto done = replayOne(commit);
+    if (done) {
+        m_firstRevision = m_history.revision;
+        m_changes.clear();
+    }
+    return done;
+}
+
+Result<bool> Session::replayOne(const Commit& commit) {
     if (commit.revision != m_history.revision + 1)
         return refusal("journal_mismatch",
                        QStringLiteral("The journal entry is for revision %1, the project is at "

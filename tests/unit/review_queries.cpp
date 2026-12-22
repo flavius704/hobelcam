@@ -143,7 +143,8 @@ void staleMembers(const Registry& r) {
             const auto page = gone.value().value["results"].toArray().at(1).toObject();
             check(page["ids"].isArray() &&
                       page["ids"].toArray() == (mixed ? QJsonArray{"v2"} : QJsonArray{}) &&
-                      s.revision() == 1 && s.selection() == snapshot,
+                      s.revision() == 1 &&
+                      s.selection() == (mixed ? std::vector<Id>{"v2"} : std::vector<Id>{}),
                   "deleted ids filtered without widening membership");
         }
         s.setSelection(std::vector<Id>{"v5", "v2"});
