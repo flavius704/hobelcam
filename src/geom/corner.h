@@ -37,6 +37,11 @@ enum class CornerResult {
     CutsContour,
     // T-bone only: the angle is further from 90 degrees than allowed.
     NotRightAngle,
+    // Fillet only: no arc of that radius touches both edges near the corner, for
+    // example inside an arc edge smaller than the radius.
+    NoFit,
+    // Fillet only: an edge of the corner is a cubic, which fillet does not follow.
+    CubicEdge,
 };
 
 struct CornerReport {
@@ -70,5 +75,21 @@ enum class TboneEdge { Longer, Shorter, Horizontal, Vertical };
 // are skipped with NotRightAngle.
 CornerOutcome tbone(const Contour& contour, const CornerOptions& options, TboneEdge edge,
                     double largestDeviation);
+
+// Rounds corners with an arc of `radius` that touches both edges on the inner side
+// of the turn, convex and concave corners alike, and cuts the edges back to where
+// it touches them. A vertex is a corner if that moves the contour there by at least
+// tol::kSamePoint; a chosen vertex that is smoother is reported as NoCorner. Vertex
+// i is where segment i starts; empty `vertices` means every corner. When two
+// corners compete for an edge the one further left keeps its arc, then the lower
+// one. radius must be above tol::kSamePoint.
+CornerOutcome fillet(const Contour& contour, double radius,
+                     const std::vector<std::size_t>& vertices);
+
+// Cuts corners with a line between the points `distance` from the corner on both
+// edges, measured in a straight line, the first such point going away from it.
+// Otherwise as fillet().
+CornerOutcome chamfer(const Contour& contour, double distance,
+                      const std::vector<std::size_t>& vertices);
 
 } // namespace hobel::geom
