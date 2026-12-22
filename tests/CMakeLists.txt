@@ -55,6 +55,8 @@ target_compile_definitions(tst_zip PRIVATE
 hobel_test(review_text_align SOURCES unit/review_text_align.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
 hobel_test(review_proto SOURCES unit/review_proto.cpp DEPENDS hobel_proto)
+hobel_test(review_references SOURCES unit/review_references.cpp unit/doc_samples.h
+    DEPENDS hobel_doc)
 
 # Written by the reviewer of a task, without QtTest.
 add_executable(review_geom unit/review_geom.cpp)
