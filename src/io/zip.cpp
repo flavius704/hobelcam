@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <functional>
 #include <initializer_list>
 #include <utility>
 
@@ -36,7 +37,10 @@ constexpr quint16 kKnownFlags = kFlagCompressionLevel | kFlagDescriptor | kFlagU
 
 constexpr quint16 kZip64Field = 0x0001;
 
-// The upper half of the external attributes is a Unix file mode, or zero.
+// The upper half of the external attributes is a Unix file mode, or zero. The lower half
+// has the attributes of Windows, of which only the mark of a directory counts. The others
+// tell how a file was kept where it was packed, and OneDrive marks ordinary files as
+// reparse points. The bytes are regular contents either way, and never extracted.
 constexpr quint32 kModeType = 0170000;
 constexpr quint32 kModeRegular = 0100000;
 constexpr quint32 kModeDirectory = 0040000;
@@ -325,23 +329,27 @@ std::optional<FileError> locateData(QByteArrayView archive, const Directory& dir
 // Some programs write "./" before every name. Drops the entry "./" itself.
 std::optional<FileError> normalizeNames(std::vector<Member>& members) {
     const QLatin1String here("./");
-    std::erase_if(members, [&](const Member& member) { return member.name == here; });
-    const auto prefixed = std::count_if(members.begin(), members.end(), [&](const Member& member) {
-        return member.name.startsWith(here);
+    const auto isHere = [&](const Member& member) { return member.name == here; };
+    const auto prefixed = std::ranges::count_if(members, [&](const Member& member) {
+        return member.name.startsWith(here) && !isHere(member);
     });
-    if (prefixed != 0 && std::size_t(prefixed) != members.size())
+    const auto others = std::ranges::count_if(members, std::not_fn(isHere));
+    if (prefixed != 0 && prefixed != others)
         return failure("unsafe_name", QStringLiteral("Only some names in the archive start "
                                                      "with \"./\"."));
 
     QSet<QString> seen;
     for (Member& member : members) {
-        const QString inArchive = member.name;
-        if (prefixed != 0)
-            member.name.remove(0, here.size());
-        if (member.directory)
-            member.name.chop(1);
-        if (const char* problem = problemWithName(member.name, member.name.toUtf8()))
-            return unsafeName(problem, inArchive);
+        // The folder itself has no other name, but its data is checked like any other.
+        if (!isHere(member)) {
+            const QString inArchive = member.name;
+            if (prefixed != 0)
+                member.name.remove(0, here.size());
+            if (member.directory)
+                member.name.chop(1);
+            if (const char* problem = problemWithName(member.name, member.name.toUtf8()))
+                return unsafeName(problem, inArchive);
+        }
         if (seen.contains(member.name))
             return damaged("two entries have the same name", member.name);
         seen.insert(member.name);
