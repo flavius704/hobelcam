@@ -531,6 +531,86 @@ private slots:
         qInfo("%lld bytes of records, %zu bytes requested", qint64(records.data.size()), requested);
         QVERIFY(requested < std::size_t(kCount) * 2000);
     }
+
+    // The same with differences, within every limit of the protocol: 20,000 layers, the first
+    // with 20,000 objects, and as many records in chunks of the ordinary size.
+    void memoryOfDifferences_data() {
+        QTest::addColumn<int>("kind");
+        QTest::newRow("all to another layer, backwards") << 0;
+        QTest::newRow("one far up on each layer") << 1;
+        QTest::newRow("one on each layer, just above its place") << 2;
+        QTest::newRow("on the full layer, as far up as it goes") << 3;
+    }
+    void memoryOfDifferences() {
+        QFETCH(const int, kind);
+        constexpr int kCount = 20000;
+        std::vector<int> layers;
+        Bytes first;
+        Bytes second;
+        for (int i = 1; i <= kCount; ++i) {
+            layers.push_back(i);
+            addItem(first, {i, 1, quint32(i - 1)}, 0);
+            // Layer 1 last, where a drawable is in the way already.
+            const int each = i % kCount + 1;
+            const Item items[] = {{i, 2, quint32(kCount - i)},
+                                  {kCount + i, each, quint32(kCount - 1)},
+                                  {kCount + i, each, 1},
+                                  {kCount + i, 1, quint32(2 * kCount - i)}};
+            addItem(second, items[kind], 1);
+        }
+        const auto send = [&](ViewReader& reader, int revision, const QJsonValue& base,
+                              const QByteArray& records) {
+            constexpr qsizetype kRoom = kLargestChunk - 12;
+            const int chunks = int((records.size() + kRoom - 1) / kRoom);
+            Step step = reader.begin(beginOf(revision, base, chunks, layers));
+            for (int i = 0; i < chunks && step == Step::Reading; ++i)
+                step = reader.chunk(
+                    chunkOf(quint64(revision), quint32(i), records.sliced(i * kRoom).left(kRoom)));
+            s_requested = 0;
+            return step == Step::Reading ? reader.end(endOf(revision)) : step;
+        };
+        ViewReader reader;
+        QVERIFY(send(reader, 1, QJsonValue(), first.data) == Step::Applied);
+        const Step step = send(reader, 2, 1, second.data);
+        const std::size_t requested = s_requested;
+        const bool sound = kind == 0 || kind == 3;
+        qInfo("%lld bytes of records, %zu bytes requested", qint64(second.data.size()), requested);
+        QVERIFY(step == (sound ? Step::Applied : Step::Malformed));
+        QVERIFY(requested < std::size_t(kCount) * 2000);
+        const auto& shownLayers = reader.view()->sheets[0].layers;
+        QCOMPARE(shownLayers[0].drawables.size(), std::size_t(kind == 0   ? 0
+                                                              : kind == 3 ? 2 * kCount
+                                                                          : kCount));
+        QCOMPARE(shownLayers[1].drawables.size(), std::size_t(kind == 0 ? kCount : 0));
+        if (kind == 0)
+            QCOMPARE(shownLayers[1].drawables[0]->id, id('v', kCount));
+    }
+
+    // Revisions only grow in a session. The same one can come again with a new subscription.
+    void lowerRevision() {
+        for (const int next : {0, 4, 5, 6})
+            for (const bool gap : {false, true})
+                for (const bool restart : {false, true}) {
+                    ViewReader reader;
+                    QVERIFY(give(reader, beginOf(5, QJsonValue(), 0, {1}), {}) == Step::Applied);
+                    if (gap)
+                        QVERIFY(give(reader, beginOf(9, 8, 0, {3}), {}) == Step::Gap);
+                    if (restart)
+                        reader.restart();
+                    const Step step = give(reader, beginOf(next, QJsonValue(), 0, {2}), {});
+                    const bool ignored = gap && !restart;
+                    QVERIFY(step == (ignored    ? Step::Gap
+                                     : next < 5 ? Step::Malformed
+                                                : Step::Applied));
+                    const bool isNew = step == Step::Applied;
+                    QCOMPARE(reader.view()->revision, isNew ? next : 5);
+                    QCOMPARE(shown(reader.view()),
+                             isNew ? QStringLiteral("l2:") : QStringLiteral("l1:"));
+                }
+        // Before the first view any revision will do.
+        ViewReader reader;
+        QVERIFY(give(reader, beginOf(0, QJsonValue(), 0, {1}), {}) == Step::Applied);
+    }
 };
 
 HOBEL_TEST_MAIN(ReviewView)
