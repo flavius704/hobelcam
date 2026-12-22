@@ -567,6 +567,108 @@ private slots:
         }
     }
 
+    // The contour goes on into the corner that is cut off, and crosses itself elsewhere. The
+    // crossing must not hide that the cut would turn the rest inside out.
+    void restInsideWithACrossingElsewhere() {
+        const Vec2 along = (Vec2{3, 3} - Vec2{10, 0}) / length(Vec2{3, 3} - Vec2{10, 0});
+        const Vec2 aside = perpendicular(along);
+        const Vec2 knot = Vec2{10, 0} + along * 3.5;
+        const double nearly = std::sin(0.0015);
+        for (int pose = 0; pose < 40; ++pose) {
+            const auto at = [pose](Vec2 p) {
+                return rotated(p, 0.157 * pose) + Vec2{13.0 * pose, 7.0 * pose};
+            };
+            const Contour loop = *ContourBuilder(at({0, 0}))
+                                      .lineTo(at({10, 0}))
+                                      .lineTo(at({2, 4}))
+                                      .lineTo(at({4, 2}))
+                                      .lineTo(at({0, 10}))
+                                      .close();
+            const Contour knotted = *ContourBuilder(at({0, 0}))
+                                         .lineTo(at({10, 0}))
+                                         .lineTo(at(knot + along * 1e-3))
+                                         .lineTo(at(knot + along * 0.5e-3 + aside * 1e-3))
+                                         .lineTo(at(knot))
+                                         .lineTo(at(knot - aside * 1e-3))
+                                         .lineTo(at({3, 3}))
+                                         .lineTo(at({0, 10}))
+                                         .close();
+            // The third side starts inside the first edge and comes back over it.
+            const Contour outward = *ContourBuilder(at({0, 0}))
+                                         .lineTo(at({10, 0}))
+                                         .lineTo(at({6, 4 * nearly}))
+                                         .lineTo(at({5, -0.1}))
+                                         .lineTo(at({3, 3}))
+                                         .lineTo(at({0, 10}))
+                                         .close();
+            for (const Contour& shape : {loop, knotted, outward}) {
+                for (const Contour& contour : {shape, shape.reversed()}) {
+                    const auto outcome = chamfer(contour, 10.0, {0});
+                    QCOMPARE(outcome.corners, reports({{0, R::CutsContour}}));
+                    QCOMPARE(outcome.contour, contour);
+                }
+            }
+            const Contour star = *ContourBuilder(at({5, 5}))
+                                      .lineTo(at({10, 20}))
+                                      .lineTo(at({0, 10}))
+                                      .lineTo(at({10, 0}))
+                                      .lineTo(at({0, 15}))
+                                      .close();
+            QCOMPARE(chamfer(star, 10.0 * std::sqrt(2.0), {2}).corners,
+                     reports({{2, R::CutsContour}}));
+        }
+    }
+
+    // Only one edge is used up, and there is much left around the corner. Still the contour
+    // comes over that edge into the corner that is cut off, and goes on from its end.
+    void restInsideAtOneEnd() {
+        for (int pose = 0; pose < 40; ++pose) {
+            const auto at = [pose](double x, double y) {
+                return rotated(Vec2{x, y}, 0.157 * pose) + Vec2{13.0 * pose, 7.0 * pose};
+            };
+            // The second comes along the edge at less than 0.1 degrees, the third from outside.
+            for (const auto& [x, expected] :
+                 {std::pair(3.0, R::CutsContour), std::pair(0.0105, R::CutsContour),
+                  std::pair(-3.0, R::Treated)}) {
+                const Contour contour = *ContourBuilder(at(0, 0))
+                                             .lineTo(at(20, 0))
+                                             .lineTo(at(20, 30))
+                                             .lineTo(at(-10, 30))
+                                             .lineTo(at(-10, 3))
+                                             .lineTo(at(x, 3))
+                                             .lineTo(at(0, 10))
+                                             .close();
+                for (const Contour& way : {contour, contour.reversed()}) {
+                    const auto outcome = chamfer(way, 10.0, {0});
+                    QCOMPARE(outcome.corners, reports({{0, expected}}));
+                    QCOMPARE(outcome.contour == way, expected == R::CutsContour);
+                }
+            }
+        }
+    }
+
+    // Where the neighbour's cut goes on from the used-up end, the edge behind the
+    // neighbour does not count, though it leads back over the corner that is cut off.
+    void usedUpBesideASharpNeighbour() {
+        const std::vector<Vec2> points{{0, 0}, {8, 0}, {2, 2.6}, {8, 12}, {8, 8}, {0, 12}};
+        const std::size_t n = points.size();
+        for (std::size_t first = 0; first < n; ++first) {
+            ContourBuilder builder(points[first]);
+            for (std::size_t i = 1; i < n; ++i)
+                builder.lineTo(points[(first + i) % n]);
+            const Contour forward = *builder.close();
+            for (const Contour& contour : {forward, forward.reversed()}) {
+                std::vector<std::size_t> corners;
+                for (std::size_t i = 0; i < n; ++i)
+                    if (contour.segments()[i].start().y == 0.0)
+                        corners.push_back(i);
+                QCOMPARE(corners.size(), std::size_t(2));
+                QCOMPARE(chamfer(contour, 4.0, corners).corners,
+                         reports({{corners[0], R::Treated}, {corners[1], R::Treated}}));
+            }
+        }
+    }
+
     // Arcs a little too long for their joins, as rounded bulges make them. The circle
     // that touches the edges' own lines and circles there lies beside the edges.
     void roundedBulges() {

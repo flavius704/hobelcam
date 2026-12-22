@@ -8,6 +8,7 @@
 #include <cassert>
 #include <cmath>
 #include <numbers>
+#include <numeric>
 #include <optional>
 #include <utility>
 
@@ -369,8 +370,17 @@ bool crossesItself(const std::vector<Segment>& segments) {
         const auto [back, on] = s.split(t);
         return Passage{back.endDirection() * -1.0, on.startDirection()};
     };
-    for (std::size_t i = 0; i < n; ++i)
-        for (std::size_t j = i + 1; j < n; ++j) {
+    // From left to right, so that each edge is only compared with those beside it.
+    std::vector<std::size_t> order(n);
+    std::iota(order.begin(), order.end(), std::size_t(0));
+    std::sort(order.begin(), order.end(), [&bounds](std::size_t a, std::size_t b) {
+        return bounds[a].min.x < bounds[b].min.x;
+    });
+    for (std::size_t a = 0; a < n; ++a)
+        for (std::size_t b = a + 1; b < n; ++b) {
+            if (bounds[order[b]].min.x > bounds[order[a]].max.x + tol::kSamePoint)
+                break;
+            const auto [i, j] = std::minmax(order[a], order[b]);
             if (apart(bounds[i], bounds[j]))
                 continue;
             for (const Meeting& meeting : meetings(segments[i], segments[j])) {
@@ -426,6 +436,10 @@ private:
     bool clearOfContour(const std::vector<Segment>& shape, std::size_t in, std::size_t out,
                         Vec2 corner, Vec2 inExit, Vec2 outExit,
                         const std::vector<Vec2>& shared) const;
+    // Whether the contour, where it goes on from an end of `piece` whose edge is used up,
+    // runs into the corner that is cut off.
+    bool runsIntoCorner(std::size_t vertex, double turn, const Segment& piece, bool inUsedUp,
+                        bool outUsedUp) const;
     // The area that goes with a corner cut off by `piece`, negative if the contour
     // gains it, as at a concave corner.
     double lostArea(const Segment& in, double tIn, const Segment& out, double tOut,
@@ -740,13 +754,18 @@ CornerResult Corners::replace(std::size_t vertex, double turn) {
     // crossing it, or within the corner that is cut off. Then nothing is left, or a shape
     // turned inside out. One edge is enough: where the other meets a steep third side,
     // thousandths of a millimetre of it remain. The area of a contour that crosses itself
-    // says nothing: its loops can have opposite signs.
+    // says nothing, since its loops can have opposite signs. There the direction at the
+    // used-up end has to do. It is not asked of others, since it can be that of a tiny edge.
     const double area = m_area - lostArea(in, tIn, out, tOut, piece);
-    if (m_returns && (inRoom == Room::UsedUp || outRoom == Room::UsedUp) &&
-        area <= tol::kCurve * distance(piece.start(), piece.end())) {
-        if (!m_crossesItself)
+    const bool inUsedUp = inRoom == Room::UsedUp;
+    const bool outUsedUp = outRoom == Room::UsedUp;
+    if (m_returns && (inUsedUp || outUsedUp)) {
+        const bool nothingLeft = area <= tol::kCurve * distance(piece.start(), piece.end());
+        const bool intoCorner = runsIntoCorner(vertex, turn, piece, inUsedUp, outUsedUp);
+        // Looking for a crossing takes long, and mostly both say the same.
+        if (nothingLeft != intoCorner && !m_crossesItself)
             m_crossesItself = crossesItself(m_segments);
-        if (!*m_crossesItself)
+        if (nothingLeft == intoCorner ? nothingLeft : *m_crossesItself ? intoCorner : nothingLeft)
             return CornerResult::CutsContour;
     }
     m_area = area;
@@ -754,6 +773,49 @@ CornerResult Corners::replace(std::size_t vertex, double turn) {
     m_trimStart[vertex] = tOut;
     m_accepted.push_back(std::move(accepted));
     return CornerResult::Treated;
+}
+
+bool Corners::runsIntoCorner(std::size_t vertex, double turn, const Segment& piece, bool inUsedUp,
+                             bool outUsedUp) const {
+    const std::size_t n = m_segments.size();
+    const std::size_t inIndex = vertex == 0 ? n - 1 : vertex - 1;
+    if (inIndex == vertex)
+        return false; // nothing else goes on from there
+    const auto cutAt = [this](std::size_t at) -> const std::vector<Segment>& {
+        return std::find_if(m_accepted.begin(), m_accepted.end(),
+                            [at](const Accepted& a) { return a.vertex == at; })
+            ->cut;
+    };
+    // All directions lead away from the end of the cut. `side` is that of the corner, seen
+    // along the cut: 1 for the left.
+    const auto between = [](Vec2 cut, Vec2 edge, Vec2 rest, double side) {
+        const double corner = side * std::atan2(cross(cut, edge), dot(cut, edge));
+        const double by = side * std::atan2(cross(cut, rest), dot(cut, rest));
+        // A fillet goes on in the direction of the edge, and there is nothing between.
+        return by > tol::kSamePoint && by < corner + tol::kSamePoint;
+    };
+    const double side = turn > 0.0 ? 1.0 : -1.0;
+    if (inUsedUp) {
+        const Segment& in = m_segments[inIndex];
+        const double from = m_trimStart[inIndex];
+        const std::size_t previous = (inIndex + n - 1) % n;
+        const Vec2 rest =
+            from > 0.0 ? cutAt(inIndex).back().endDirection() : m_segments[previous].endDirection();
+        if (between(piece.startDirection(), part(in, from, 1.0).startDirection(), rest * -1.0,
+                    -side))
+            return true;
+    }
+    if (outUsedUp) {
+        const Segment& out = m_segments[vertex];
+        const double to = m_trimEnd[vertex];
+        const std::size_t next = (vertex + 1) % n;
+        const Vec2 rest =
+            to < 1.0 ? cutAt(next).front().startDirection() : m_segments[next].startDirection();
+        if (between(piece.endDirection() * -1.0, part(out, 0.0, to).endDirection() * -1.0, rest,
+                    side))
+            return true;
+    }
+    return false;
 }
 
 double Corners::lostArea(const Segment& in, double tIn, const Segment& out, double tOut,
