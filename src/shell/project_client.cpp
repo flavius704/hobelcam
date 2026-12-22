@@ -222,7 +222,7 @@ void ProjectClient::close(const QJsonObject& args, Reply refused) {
     emit stateChanged();
     send(text("command"), {{text("name"), text("project.close")}, {text("args"), args}},
          [this, refused = std::move(refused)](const Outcome& outcome) {
-             // Otherwise the host ends the connection next.
+             // Otherwise the host says next that it is closing.
              if (!std::holds_alternative<proto::RpcError>(outcome))
                  return;
              m_isClosing = false;
@@ -325,8 +325,8 @@ void ProjectClient::takeNotification(const proto::Notification& notification) {
         m_activities.erase(params.value(text("activity")).toInteger());
         emit othersChanged();
     } else if (method == u"session.closing") {
-        m_isClosing = true;
-        emit stateChanged();
+        // The last message. The host waits for this end to hang up.
+        finish(End::Closed);
     }
     // Others are of a later version, or about what this window does not show yet.
 }
