@@ -37,6 +37,19 @@ int main() {
     reject("draw.circle", {{"centre", far}, {"radius", 0x1p-26}});
     reject("draw.rectangle", {{"corner", far}, {"size", QJsonArray{0x1p-26, 1}}});
     reject("draw.arc", {{"centre", far}, {"radius", 1}, {"sweep", 0x1p-26}});
+    auto project = hobel::test::emptyProject();
+    auto locked = std::make_shared<Layer>(*project.sheets.front()->layers.front());
+    locked->locked = true;
+    if (!replaceLayer(project, locked))
+        return 2;
+    Session blocked(registry, project);
+    const auto refused = blocked.run(
+        "draw.circle", {{"on", "s1"}, {"centre", far}, {"radius", 0x1p-26}}, Author::Cli);
+    if (refused || refused.error().code != "locked" || blocked.revision() != 0 ||
+        blocked.project().next.object != 1) {
+        ++failed;
+        std::puts("collapsed circle did not respect layer lock");
+    }
     auto arc = arcPath({0, 0}, 1, 0, 270);
     if (!arc || arc->end() != Vec2{0, -1} || arc->segments().size() != 2)
         ++failed;
