@@ -12,6 +12,7 @@
 #include <QJsonArray>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QThread>
 
 #include <deque>
 #include <map>
@@ -575,6 +576,24 @@ private slots:
         QVERIFY(process->state() == QProcess::NotRunning || process->waitForFinished(20000));
         QCOMPARE(process->exitCode(), 0);
         QVERIFY(!Registry::open().value().find(project()).value());
+    }
+
+    // Writing to a socket that the other end has closed loses what has arrived but is not read
+    // yet. So the host leaves it to the client to hang up, for a while.
+    void lastWordsAreNotLost() {
+        auto gui = open(Role::Gui);
+        auto mcp = join(Role::Mcp);
+        QVERIFY(gui && mcp);
+        gui->socket().disconnectFromServer();
+        gui->socket().flush();
+        // Too busy to look at the socket, and then the ping is due first.
+        QThread::msleep(700);
+        const auto ping = mcp->send("ping");
+        QThread::msleep(50);
+        QCOMPARE(mcp->next("session.closing"), obj({{"reason", "owner_lost"}}));
+        QVERIFY(!mcp->replies.contains(ping));
+        QVERIFY(mcp->isClosed(4000)); // but it does not wait for ever
+        QVERIFY(leave(std::move(gui)));
     }
 
     // What had been decided when the owner left is still done and answered.
