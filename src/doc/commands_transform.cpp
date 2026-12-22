@@ -65,8 +65,18 @@ ObjectPtr transformed(const Object& object, const Transform& transform) {
     return copy;
 }
 
-// Refused if a contour would leave the stored range or shrink to a point. Contours
-// that were points already, as an import can make them, may stay points.
+// A live shape's contours are remade from its parameters and matrix, so the matrix
+// has to stay one that can be undone. Each step can pass that test while their
+// product does not.
+bool usable(const Transform& matrix) {
+    return std::isfinite(matrix.a) && std::isfinite(matrix.b) && std::isfinite(matrix.c) &&
+           std::isfinite(matrix.d) && std::isfinite(matrix.e) && std::isfinite(matrix.f) &&
+           matrix.inverse().has_value();
+}
+
+// Refused if a contour would leave the stored range or shrink to a point, or a live
+// shape's matrix would flatten it. Contours that were points already, as an import
+// can make them, may stay points.
 Result<bool> checkResult(const Object& before, const Object& after) {
     if (const auto* group = std::get_if<Group>(&before.content)) {
         const auto& children = std::get<Group>(after.content).children;
@@ -76,8 +86,17 @@ Result<bool> checkResult(const Object& before, const Object& after) {
         }
         return true;
     }
-    const auto& old = std::get<Path>(before.content).contours;
-    const auto& now = std::get<Path>(after.content).contours;
+    const Path& was = std::get<Path>(before.content);
+    const Path& is = std::get<Path>(after.content);
+    if (!std::holds_alternative<std::monostate>(is.live) && usable(was.matrix) &&
+        !usable(is.matrix))
+        return refusal("degenerate",
+                       QStringLiteral("Object %1 would be flattened onto a line.").arg(before.id),
+                       QStringLiteral("Its earlier transforms squeezed it already, so "
+                                      "scale it less."),
+                       "objects");
+    const auto& old = was.contours;
+    const auto& now = is.contours;
     for (std::size_t i = 0; i < old.size(); ++i) {
         if (!std::all_of(now[i].segments().begin(), now[i].segments().end(),
                          [](const Segment& s) { return storable(s); }))
