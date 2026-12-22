@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: EUPL-1.2
 // Review of M1-28. A second writer, made from docs/hbl-format.md alone and as plain as
 // possible, says what the bytes must be. The rest are the exact edges of the limits.
+#include "doc/commands.h"
 #include "doc/document.h"
+#include "doc/session.h"
 #include "doc_samples.h"
 #include "io/hbl_format.h"
 #include "io/hbl_write.h"
@@ -9,6 +11,7 @@
 #include "support/test_main.h"
 
 #include <QBuffer>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
@@ -18,6 +21,7 @@
 #include <charconv>
 #include <cmath>
 #include <functional>
+#include <limits>
 #include <random>
 
 using namespace hobel;
@@ -824,6 +828,112 @@ private slots:
         const auto error = HblSizes().check(project, kWriter);
         QVERIFY2(!error, error ? qPrintable(error->code + u": " + error->message) : "");
         QCOMPARE(hblEntries(project, kWriter).entries, expected(project));
+    }
+
+    // The border is where a determinant in binary64 is still a finite number other than zero.
+    void matrixBorders() {
+        const auto live = [](const geom::Transform& matrix) {
+            doc::Path path;
+            path.contours = {*geom::ContourBuilder({0, 0}).lineTo({1, 0}).lineTo({1, 1}).close()};
+            path.live = doc::RectangleShape{0, 0, 1, 1, 0};
+            path.matrix = matrix;
+            return with(
+                {std::make_shared<const doc::Object>(doc::Object{QStringLiteral("v1"), path, {}})});
+        };
+        constexpr double least = std::numeric_limits<double>::denorm_min();
+        constexpr double most = std::numeric_limits<double>::max();
+        constexpr double none = std::numeric_limits<double>::quiet_NaN();
+        constexpr double endless = std::numeric_limits<double>::infinity();
+        const geom::Transform kept[] = {
+            {1, 0, 0, -1e-13, 0, 0},       // mirrored
+            {0, 1e-13, 1, 0, 0, 0},        // mirrored about a diagonal
+            {-1, 0, 0, 1e-300, 5, 6},      //
+            {least, 0, 0, 1, 0, 0},        // the smallest determinant there is
+            {1, 0, 0, -least, 0, 0},       //
+            {1e-160, 0, 0, 1e-160, 0, 0},  // a denormal product
+            {1e154, 0, 0, -1e154, 0, 0},   // nearly too large
+            {most, 0, 0, 1, most, -most},  //
+            {1, 1, 1, 1 + 0x1p-52, 0, 0}}; // as near to singular as numbers near 1 get
+        for (const geom::Transform& matrix : kept) {
+            const doc::Project project = live(matrix);
+            const auto error = HblSizes().check(project, kWriter);
+            QVERIFY2(!error, qPrintable(error ? error->message : QString()));
+            QCOMPARE(hblEntries(project, kWriter).entries, expected(project));
+        }
+        const geom::Transform refused[] = {
+            {0, 0, 0, 0, 0, 0},
+            {1, 2, 2, 4, 0, 0},
+            {1, 0, 0, -0.0, 0, 0},
+            {1e-170, 0, 0, 1e-170, 0, 0},       // the product is zero
+            {1e160, 0, 0, 1e160, 0, 0},         // or infinite
+            {0, 1e160, 1e160, 0, 0, 0},         // minus infinite
+            {1e160, 1e160, 1e160, 1e160, 0, 0}, // infinite less infinite
+            {1, 0, 0, 1, none, 0},
+            {1, 0, 0, 1, 0, endless}};
+        for (const geom::Transform& matrix : refused) {
+            const auto error = HblSizes().check(live(matrix), kWriter);
+            QVERIFY(error);
+            QCOMPARE(error->code, QStringLiteral("invalid_project"));
+            QCOMPARE(error->object, QStringLiteral("v1"));
+            QVERIFY(hblEntries(live(matrix), kWriter).entries.empty());
+        }
+    }
+
+    // What the commands make of a matrix that can be saved can be saved again.
+    void commandsKeepMatricesSavable() {
+        doc::Registry registry;
+        QVERIFY(doc::addTransformCommands(registry));
+        std::mt19937 random(28);
+        const auto pick = [&](std::initializer_list<double> values) {
+            return *(values.begin() + random() % values.size());
+        };
+        int accepted = 0;
+        int refused = 0;
+        int squeezed = 0;
+        for (int i = 0; i < 1500; ++i) {
+            doc::Path path;
+            path.contours = {
+                *geom::ContourBuilder({0, 0}).lineTo({10, 0}).lineTo({10, 10}).close()};
+            path.live = doc::RectangleShape{0, 0, 1, 1, 0};
+            const auto entry = [&] {
+                return pick({0, 1, -1, 1e-13, -3e-13, 0x1p-60, 1e-155, 1e-310, 1e150, -1e153, 0.7});
+            };
+            path.matrix = {entry(), entry(), entry(), entry(), 0, 0};
+            const doc::Project project = with(
+                {std::make_shared<const doc::Object>(doc::Object{QStringLiteral("v1"), path, {}})});
+            if (HblSizes().check(project, kWriter))
+                continue;
+            doc::Session session(registry, project);
+            for (int step = 0; step < 6; ++step) {
+                const QJsonArray origin{0, 0};
+                const bool scale = random() % 2 == 0;
+                const QJsonObject arguments =
+                    scale ? QJsonObject{{QStringLiteral("objects"), QStringLiteral("v1")},
+                                        {QStringLiteral("x"), pick({-1, 0.001, 0.5, 3, 1000})},
+                                        {QStringLiteral("y"), pick({-1, 0.001, 0.5, 3, 1000})},
+                                        {QStringLiteral("about"), origin}}
+                          : QJsonObject{{QStringLiteral("objects"), QStringLiteral("v1")},
+                                        {QStringLiteral("angle"), pick({45, 90, 13.7, 180})},
+                                        {QStringLiteral("about"), origin}};
+                const auto done = session.run(scale ? QStringLiteral("transform.scale")
+                                                    : QStringLiteral("transform.rotate"),
+                                              arguments, doc::Author::Cli);
+                if (!done) {
+                    const QString code = done.error().code;
+                    QVERIFY2(code == QStringLiteral("degenerate") ||
+                                 code == QStringLiteral("out_of_range"),
+                             qPrintable(code + u": " + done.error().message));
+                }
+                ++(done ? accepted : refused);
+                const auto error = HblSizes().check(*session.version(), kWriter);
+                QVERIFY2(!error, qPrintable(error ? error->message : QString()));
+                const auto& now = std::get<doc::Path>(
+                    session.version()->sheets.front()->layers.front()->objects.front()->content);
+                squeezed += !now.matrix.inverse();
+            }
+        }
+        QVERIFY2(accepted > 1000 && refused > 100 && squeezed > 1000,
+                 qPrintable(QStringLiteral("%1 %2 %3").arg(accepted).arg(refused).arg(squeezed)));
     }
 
     // A header or a caller may count on these codes.
