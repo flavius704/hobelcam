@@ -56,6 +56,12 @@ Field sizeField(const char* name, const char* summary);
 // A new layer with the given name and colour and nothing on it.
 Result<LayerPtr> newLayer(CommandContext& context, QString name, Colour colour);
 
+// The required selector argument "objects", and the top-level objects it names in
+// document order. Refused as parseSelector() and resolve() refuse.
+Field objectsField();
+Result<std::vector<ObjectPlace>> chosenObjects(const CommandContext& context,
+                                               const Arguments& arguments);
+
 // A changed copy of an item, ready for replaceSheet() or replaceLayer().
 template <typename T, typename Edit> std::shared_ptr<const T> edited(const T& item, Edit edit) {
     auto copy = std::make_shared<T>(item);
@@ -71,5 +77,6 @@ std::vector<Command> sheetCommands();
 std::vector<Command> layerCommands();
 std::vector<Command> drawCommands();
 std::vector<Command> queryCommands();
+std::vector<Command> transformCommands();
 
 } // namespace hobel::doc::detail
