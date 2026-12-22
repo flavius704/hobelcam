@@ -3,6 +3,7 @@
 
 #include "doc/command.h"
 #include "doc/document.h"
+#include "doc/item_changes.h"
 #include "doc/result.h"
 
 #include <QJsonObject>
@@ -14,7 +15,7 @@
 
 // Where commands change the document. A Session holds the versions that undo and redo
 // move between and the revision, and runs every call: it checks the arguments,
-// if_revision and dry_run, gives the command a copy to change, and commits that copy
+// controlFields(), gives the command a copy to change, and commits that copy
 // as one undo step only if the command succeeds and changed something (HANDOFF
 // section 3, rules for commands).
 namespace hobel::doc {
@@ -70,9 +71,15 @@ public:
     // The GUI selection as the command started, for the selector `selected`. Null
     // without a GUI session. A batch sees it as it was when the batch started.
     const std::vector<Id>* selection() const { return m_selection; }
+    // Its generation. Means nothing without a GUI session.
+    std::int64_t selectionGeneration() const { return m_generation; }
+    // For selection.set only: what is selected once this command has succeeded. Returns
+    // the generation it will have. Refused with "no_gui" without a GUI session. The ids
+    // are top-level objects, each once.
+    Result<std::int64_t> select(std::vector<Id> ids);
 
     // Runs a step of project.batch on the same copy. The arguments are checked again,
-    // without dry_run and if_revision, which belong to the batch. A refusal carries
+    // without controlFields(), which belong to the batch. A refusal carries
     // the step number; a step that may not be in a batch is refused with
     // "not_in_batch".
     Result<QJsonObject> runStep(int step, const QString& name, const QJsonObject& args);
@@ -87,8 +94,8 @@ public:
 private:
     Result<bool> move(int direction);
     friend class Session;
-    CommandContext(const Registry& registry, const History& history, Author author,
-                   bool dryRun, const std::vector<Id>* selection);
+    CommandContext(const Registry& registry, const History& history, Author author, bool dryRun,
+                   const std::vector<Id>* selection, std::int64_t generation);
 
     const Registry& m_registry;
     const History& m_history;
@@ -97,6 +104,8 @@ private:
     Author m_author;
     bool m_dryRun;
     const std::vector<Id>* m_selection;
+    std::int64_t m_generation;
+    std::optional<std::vector<Id>> m_selected; // by select()
     int m_move = 0; // -1 undo, +1 redo
     int m_depth = 0;
 };
@@ -122,19 +131,23 @@ public:
     Session(const Registry& registry, History history);
 
     // Runs a call as the protocol describes it (docs/protocol.md, "command"). For a
-    // modifying command `given` holds dry_run and if_revision with the arguments. For
-    // a read the registry takes neither: the host checks a read's if_revision against
-    // revision() before calling. Reads may not change the project. Refusals: those of
-    // Registry::check, "revision_conflict" for an old if_revision, and those of the
-    // command, with the document unchanged.
-    Result<Reply> run(const QString& name, const QJsonObject& given, Author author);
+    // modifying command `given` holds controlFields() with the arguments. For a read the
+    // registry takes none of them: the host checks a read's if_revision against
+    // revision() before calling. Reads may not change the project. `client` is the
+    // connection that asks, for the unchanged_ controls; 0 is fine if there is only one.
+    // Refusals: those of Registry::check, "invalid_params" for unchanged_ controls that
+    // make no sense, "revision_conflict" for an old if_revision, "items_changed" with
+    // ids and total in its data, and those of the command, with the document unchanged.
+    Result<Reply> run(const QString& name, const QJsonObject& given, Author author,
+                      ClientId client = 0);
 
     // The commit the last successful run() made, for the journal. Empty after a read,
     // a dry run, a no-op or a refusal.
     const std::optional<Commit>& lastCommit() const { return m_lastCommit; }
 
     // Recovery: applies a commit from the journal. It must be the next one: its
-    // revision is revision() + 1. No command code runs.
+    // revision is revision() + 1. No command code runs. Clients come after recovery, so
+    // the earliest revision they can have seen is the one it ends with.
     Result<bool> replay(const Commit& commit);
 
     const Project& project() const { return *m_history.versions[m_history.cursor]; }
@@ -144,16 +157,21 @@ public:
     bool canUndo() const { return m_history.cursor > 0; }
     bool canRedo() const { return m_history.cursor + 1 < m_history.versions.size(); }
 
-    // The host owns the GUI selection (docs/protocol.md, "GUI selection") and keeps
-    // this copy of it current while a GUI is attached, so that commands can resolve
-    // `selected`. Nothing means no GUI session. It is not part of the document: it
-    // changes no revision and no history.
-    void setSelection(std::optional<std::vector<Id>> selection) {
-        m_selection = std::move(selection);
-    }
+    // The GUI selection (docs/protocol.md, "GUI selection"). The host sets an empty one
+    // when a GUI attaches and nothing when it leaves; in between selection.set changes it,
+    // and every commit takes out what is no longer a top-level object. It is not part of
+    // the document: it changes no revision and no history.
+    void setSelection(std::optional<std::vector<Id>> selection);
     const std::optional<std::vector<Id>>& selection() const { return m_selection; }
+    // Starts at 0 for each GUI and grows by one whenever other objects are selected.
+    std::int64_t selectionGeneration() const { return m_generation; }
 
 private:
+    // Nothing, or why the unchanged_ controls refuse the command.
+    std::optional<Error> checkControls(const Arguments& arguments) const;
+    std::optional<Error> checkUnchanged(const Arguments& arguments, ClientId client) const;
+    void dropVanished(const Delta& delta);
+    Result<bool> replayOne(const Commit& commit);
     void commitStep(Project project, const StepInfo& step);
     void moveTo(std::size_t cursor, const NextIds& next);
 
@@ -161,6 +179,9 @@ private:
     History m_history;
     std::optional<Commit> m_lastCommit;
     std::optional<std::vector<Id>> m_selection;
+    std::int64_t m_generation = 0;
+    ItemChanges m_changes;
+    std::int64_t m_firstRevision; // loaded or recovered: m_changes knows all after it
 };
 
 QStringList historyProblems(const History& history);

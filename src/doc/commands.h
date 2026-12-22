@@ -19,6 +19,8 @@ Result<bool> addStructureCommands(Registry& registry);
 Result<bool> addDrawCommands(Registry& registry);
 // query.*, the reads that take a selector.
 Result<bool> addQueryCommands(Registry& registry);
+// selection.*: what is selected in the window. Refused with no_gui without one.
+Result<bool> addSelectionCommands(Registry& registry);
 // transform.*: move, rotate, scale, mirror, skew, array, align, distribute.
 Result<bool> addTransformCommands(Registry& registry);
 // arrange.*: copy, delete, group, ungroup, convert-to-path.

@@ -14,49 +14,6 @@ using geom::Vec2;
 
 constexpr auto kReads = Command::Effect::Reads;
 
-// The protocol's page size for id lists, used for every page here.
-constexpr qint64 kMostPerPage = 1024;
-
-std::vector<Field> withPaging(std::vector<Field> arguments) {
-    arguments.push_back(
-        Field::integer("offset", "Where the page starts, counted from 0.").from(0).orElse(0));
-    arguments.push_back(Field::integer("limit", "The most items on the page.")
-                            .from(1)
-                            .upTo(double(kMostPerPage))
-                            .orElse(kMostPerPage));
-    return arguments;
-}
-
-std::vector<Field> pageResults(Field items) {
-    return {Field::integer("total", "How many there are in all.").require(),
-            Field::integer("offset", "Where this page starts.").require(),
-            std::move(items).many().require()};
-}
-
-struct Page {
-    std::size_t begin = 0;
-    std::size_t end = 0;
-};
-
-// The part of `total` items the paging arguments ask for. An offset equal to the
-// total gives an empty last page, as in the protocol.
-Result<Page> pageOf(const Arguments& arguments, std::size_t total) {
-    const auto offset = std::size_t(arguments.integer("offset"));
-    if (offset > total)
-        return refusal(
-            "out_of_range",
-            QStringLiteral("The offset is %1, but there are only %2.").arg(offset).arg(total),
-            QStringLiteral("Start again from offset 0."), "offset");
-    const auto limit = std::size_t(arguments.integer("limit"));
-    return Page{offset, offset + std::min(limit, total - offset)};
-}
-
-QJsonObject pageJson(const Page& page, std::size_t total, const char* name, QJsonArray items) {
-    return {{QStringLiteral("total"), qint64(total)},
-            {QStringLiteral("offset"), qint64(page.begin)},
-            {QString::fromLatin1(name), items}};
-}
-
 Result<ObjectPlace> objectArgument(const Project& project, const Arguments& arguments) {
     const Id id = arguments.text("object");
     auto place = findObject(project, id);

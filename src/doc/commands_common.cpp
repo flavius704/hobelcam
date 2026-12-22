@@ -133,6 +133,39 @@ Result<std::vector<ObjectPlace>> chosenObjects(const CommandContext& context,
     return resolve(context.project(), selector.value(), context.selection(), argument);
 }
 
+std::vector<Field> withPaging(std::vector<Field> arguments) {
+    arguments.push_back(
+        Field::integer("offset", "Where the page starts, counted from 0.").from(0).orElse(0));
+    arguments.push_back(Field::integer("limit", "The most items on the page.")
+                            .from(1)
+                            .upTo(double(kMostPerPage))
+                            .orElse(kMostPerPage));
+    return arguments;
+}
+
+std::vector<Field> pageResults(Field items) {
+    return {Field::integer("total", "How many there are in all.").require(),
+            Field::integer("offset", "Where this page starts.").require(),
+            std::move(items).many().require()};
+}
+
+Result<Page> pageOf(const Arguments& arguments, std::size_t total) {
+    const auto offset = std::size_t(arguments.integer("offset"));
+    if (offset > total)
+        return refusal(
+            "out_of_range",
+            QStringLiteral("The offset is %1, but there are only %2.").arg(offset).arg(total),
+            QStringLiteral("Start again from offset 0."), "offset");
+    const auto limit = std::size_t(arguments.integer("limit"));
+    return Page{offset, offset + std::min(limit, total - offset)};
+}
+
+QJsonObject pageJson(const Page& page, std::size_t total, const char* name, QJsonArray items) {
+    return {{QStringLiteral("total"), qint64(total)},
+            {QStringLiteral("offset"), qint64(page.begin)},
+            {QString::fromLatin1(name), items}};
+}
+
 Result<ObjectPtr> copyWithNewIds(CommandContext& context, const Object& object) {
     const auto id = context.newId(IdKind::Object);
     if (!id)

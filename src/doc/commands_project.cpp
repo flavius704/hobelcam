@@ -148,8 +148,8 @@ std::vector<Command> detail::projectCommands() {
         batch);
     batchCommand.details = QStringLiteral(
         "Each step sees the changes of the steps before it. If one is refused, nothing "
-        "changes and the error names the step, counted from 0. dry_run and if_revision "
-        "belong to the batch, not to its steps.");
+        "changes and the error names the step, counted from 0. dry_run, if_revision "
+        "and the unchanged_ arguments belong to the batch, not to its steps.");
     all.push_back(std::move(batchCommand));
     return all;
 }
@@ -177,6 +177,10 @@ Result<bool> addStructureCommands(Registry& registry) {
 Result<bool> addDrawCommands(Registry& registry) { return addAll(registry, drawCommands()); }
 
 Result<bool> addQueryCommands(Registry& registry) { return addAll(registry, queryCommands()); }
+
+Result<bool> addSelectionCommands(Registry& registry) {
+    return addAll(registry, selectionCommands());
+}
 
 Result<bool> addTransformCommands(Registry& registry) {
     return addAll(registry, transformCommands());

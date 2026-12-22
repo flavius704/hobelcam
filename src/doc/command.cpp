@@ -16,6 +16,7 @@ namespace {
 
 // Whole numbers up to here survive the trip through JSON's double.
 constexpr double kLargestInteger = 9007199254740991.0;
+constexpr qsizetype kMostUnchanged = 1024; // ids in a precondition, by the protocol
 
 bool matches(const QString& text, const char* pattern) {
     const QRegularExpression expression(
@@ -599,16 +600,30 @@ QJsonArray Arguments::list(const char* name) const {
     return value(name).toArray();
 }
 
+const std::vector<Field>& controlFields() {
+    static const std::vector<Field> fields{
+        Field::boolean("dry_run", "Report what would change without changing it.").orElse(false),
+        Field::integer("if_revision",
+                       "Refuse the command if the document is no longer at this revision.")
+            .from(0),
+        Field::integer("unchanged_since",
+                       "Refuse the command if another client changed what the other unchanged_ "
+                       "arguments name after this revision. Needs at least one of them.")
+            .from(0),
+        Field::of(ValueType::Id, "unchanged_ids", "Objects, or layers for their properties.")
+            .many(1, kMostUnchanged),
+        Field::of(ValueType::Id, "unchanged_contents", "Layers, for all objects on them.")
+            .many(1, kMostUnchanged),
+        Field::integer("unchanged_selection",
+                       "A generation of the GUI selection, for all objects in it.")
+            .from(0)};
+    return fields;
+}
+
 std::vector<Field> Command::allArguments() const {
     std::vector<Field> all = arguments;
-    if (effect == Effect::Modifies) {
-        all.push_back(Field::boolean("dry_run", "Report what would change without changing it.")
-                          .orElse(false));
-        all.push_back(Field::integer("if_revision",
-                                     "Refuse the command if the document is no longer at this "
-                                     "revision.")
-                          .from(0));
-    }
+    if (effect == Effect::Modifies)
+        all.insert(all.end(), controlFields().begin(), controlFields().end());
     return all;
 }
 
@@ -687,12 +702,12 @@ QStringList declarationProblems(const Command& command) {
         }
     };
     checkFields(command.allArguments(), true);
-    // Clients and hosts handle these two themselves, also for commands that only read.
+    // Clients and hosts handle these themselves, also for commands that only read.
     // For the others they are among allArguments(), which finds the clash.
     for (const Field& field : command.arguments) {
         if (command.effect == Command::Effect::Reads &&
-            (field.name == QStringLiteral("dry_run") ||
-             field.name == QStringLiteral("if_revision")))
+            std::ranges::any_of(controlFields(),
+                                [&](const Field& control) { return control.name == field.name; }))
             problems << QStringLiteral("\"%1\": this name is reserved").arg(field.name);
     }
     checkFields(command.allResults(), false);
@@ -769,8 +784,7 @@ Result<Arguments> Registry::check(const Command& command, const QJsonObject& giv
                              QStringLiteral("%1 cannot be a step of a batch.").arg(name),
                              QStringLiteral("Run it on its own, before or after the batch."),
                              field.name});
-            // Without the common arguments: dry_run and if_revision belong to the
-            // batch as a whole.
+            // Without controlFields(), which belong to the batch as a whole.
             const auto arguments = checkAgainst(*step.value(), step.value()->arguments,
                                                 call.value(QStringLiteral("args")).toObject());
             if (!arguments)
@@ -928,9 +942,11 @@ QString referencePage(const Registry& registry) {
         "Generated from the command registry. Do not edit.\n\n"
         "Names are those of the protocol and MCP. On the command line, `corner_radius` becomes "
         "`--corner-radius`.\n\n"
-        "Every command that changes the document also takes `dry_run` and `if_revision`, and "
-        "returns "
-        "`revision`, `created`, `changed` and `deleted`.\n");
+        "Every command that changes the document returns `revision`, `created`, `changed` and "
+        "`deleted`, and also takes these arguments. In a batch they go with the whole batch.\n\n"
+        "| Argument | Meaning |\n| --- | --- |\n");
+    for (const Field& control : controlFields())
+        page += QStringLiteral("| `%1` | %2 |\n").arg(control.name, control.summary);
     QString group;
     for (const Command* command : registry.all()) {
         const QString current = command->name.section(QLatin1Char('.'), 0, 0);
