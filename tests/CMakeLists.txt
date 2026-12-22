@@ -18,6 +18,8 @@ hobel_test(tst_boolean SOURCES unit/tst_boolean.cpp oracle/oracle.cpp DEPENDS ho
 hobel_test(tst_command SOURCES unit/tst_command.cpp DEPENDS hobel_doc)
 hobel_test(tst_document SOURCES unit/tst_document.cpp unit/doc_samples.h DEPENDS hobel_doc)
 hobel_test(tst_session SOURCES unit/tst_session.cpp unit/doc_samples.h DEPENDS hobel_doc)
+hobel_test(tst_structure_commands SOURCES unit/tst_structure_commands.cpp unit/doc_samples.h
+    DEPENDS hobel_doc)
 hobel_test(tst_text SOURCES unit/tst_text.cpp DEPENDS hobel_text)
 
 # Written by the reviewer of a task, without QtTest.
