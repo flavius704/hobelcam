@@ -111,6 +111,7 @@ private slots:
     void nearestOnEachKind();
     void nearestAgainstSampling();
     void nearestAtTheMiddles();
+    void nearestToTheCentre();
     void crossings();
     void ends();
     void endNearAnEnd();
@@ -171,12 +172,41 @@ void TestIntersect::nearestAtTheMiddles() {
     for (int round = 0; round < 1000; ++round) {
         const Segment s = r.segment(Segment::Kind::Cubic, 100);
         for (const double t : {0.5, 0.25, 0.75, 0.125}) {
-            const Vec2 p = s.pointAt(t);
-            QVERIFY2(
-                gap(s, p) <= tol::kSamePoint,
-                qPrintable(QString::number(round) + QStringLiteral(" at ") + QString::number(t)));
+            const Vec2 on = s.pointAt(t);
+            const Vec2 d = s.derivativeAt(t);
+            // On the cubic, and beside it on both sides.
+            for (const double off : {0.0, 3.0, -7.0}) {
+                const Vec2 p = on + perpendicular(d / length(d)) * off;
+                QVERIFY2(
+                    gap(s, p) <= distance(p, on) + tol::kSamePoint,
+                    qPrintable(QStringLiteral("%1 at %2, %3 beside").arg(round).arg(t).arg(off)));
+            }
         }
     }
+}
+
+void TestIntersect::nearestToTheCentre() {
+    // Quarter circles as cubics, common in imported files. All the way round, the
+    // distance from the centre differs by little more than rounding, and the search
+    // must not follow that. It took up to 2.5 s for one of them.
+    const double k = 0.5522847498307936;
+    const auto started = std::chrono::steady_clock::now();
+    for (const double radius : {7.5, 100.0, 1000.0}) {
+        for (const Vec2 centre : {Vec2{0, 0}, Vec2{123.4, -987.6}}) {
+            for (int degrees = 0; degrees < 360; degrees += 5) {
+                const Transform turn = Transform::rotationDegrees(degrees, centre);
+                const auto at = [&](double x, double y) {
+                    return turn(centre + Vec2{x, y} * radius);
+                };
+                const Segment s = Segment::cubic(at(1, 0), at(1, k), at(k, 1), at(0, 1));
+                const double found = gap(s, centre);
+                for (int i = 0; i <= 100; ++i)
+                    QVERIFY(found <= distance(centre, s.pointAt(0.01 * i)) + tol::kSamePoint);
+                QCOMPARE(meetings(s, Segment::line(centre, at(2, 1.4))).size(), std::size_t(1));
+            }
+        }
+    }
+    QVERIFY(std::chrono::steady_clock::now() - started < std::chrono::seconds(20));
 }
 
 void TestIntersect::crossings() {
