@@ -36,7 +36,8 @@ public:
     explicit FrameReader(End end) : m_end(end) {}
 
     // Takes bytes from the front of `bytes` up to the end of one frame, and gives the frame.
-    // Nothing if it needs more bytes, or after an error. Call it until `bytes` is empty.
+    // Nothing if it needs more bytes. Call it until `bytes` is empty. After an error it takes
+    // everything and gives nothing.
     std::optional<Frame> read(QByteArrayView& bytes);
 
     // What was wrong, for the log. The stream has no place to go on from, so the connection

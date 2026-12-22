@@ -44,8 +44,10 @@ std::optional<QByteArray> frameBytes(FrameKind kind, QByteArrayView payload) {
 }
 
 std::optional<Frame> FrameReader::read(QByteArrayView& bytes) {
-    if (!m_problem.isEmpty())
+    if (!m_problem.isEmpty()) {
+        bytes = {};
         return std::nullopt;
+    }
     if (m_header.size() < kHeader) {
         moveBytes(bytes, m_header, kHeader);
         if (m_header.size() < kHeader)
@@ -60,8 +62,10 @@ std::optional<Frame> FrameReader::read(QByteArrayView& bytes) {
             m_problem = QStringLiteral("A frame of kind %1 has %2 bytes. It can have 1 to %3.")
                             .arg(QString::number(kind), QString::number(size),
                                  QString::number(largest(kind)));
-        if (!m_problem.isEmpty())
+        if (!m_problem.isEmpty()) {
+            bytes = {};
             return std::nullopt;
+        }
         m_size = qsizetype(size);
     }
     // Grows with what arrives, not with what the header promised.

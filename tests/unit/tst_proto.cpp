@@ -41,7 +41,7 @@ QByteArray nested(int depth) {
 }
 
 QByteArray request(const QByteArray& params) {
-    return R"({"jsonrpc":"2.0","id":5,"method":"ping","params":)" + params + '}';
+    return "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"ping\",\"params\":" + params + '}';
 }
 
 QString codeOf(const std::variant<Request, BadRequest>& read) {
@@ -108,7 +108,7 @@ private slots:
         QTest::addColumn<QByteArray>("bytes");
         QTest::addColumn<bool>("toHost");
         QTest::newRow("kind 0") << header(1, 0) << false;
-        QTest::newRow("kind 3") << header(1, 3) << false;
+        QTest::newRow("kind 3") << header(1, 3) + "more" << false;
         QTest::newRow("kind 255") << header(1, char(255)) << false;
         QTest::newRow("no bytes") << header(0, 1) << true;
         QTest::newRow("message too long") << header(kLargestMessage + 1, 1) << true;
@@ -124,27 +124,31 @@ private slots:
         QByteArrayView rest = bytes;
         QVERIFY(!reader.read(rest));
         QVERIFY(!reader.problem().isEmpty());
-        // Nothing after it counts.
+        QVERIFY(rest.isEmpty());
+        // Nothing after it counts, and a loop until all is read comes to an end.
         const QByteArray good = *frameBytes(FrameKind::Message, "{}");
         rest = good;
         QVERIFY(!reader.read(rest));
+        QVERIFY(rest.isEmpty());
     }
 
     void requests() {
         const auto read = readRequest(
-            R"({"jsonrpc":"2.0","id":2,"method":"command","params":{"name":"layer.rename",)"
-            R"("args":{"id":"l1","name":"Ąžuolas"},"if_revision":7,"dry_run":false}})",
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"command\",\"params\":{\"name\":\"layer."
+            "rename\","
+            "\"args\":{\"id\":\"l1\",\"name\":\"Ąžuolas\"},\"if_revision\":7,\"dry_run\":false}}",
             1);
         const auto* request = std::get_if<Request>(&read);
         QVERIFY(request);
         QCOMPARE(request->id, 2);
         QCOMPARE(request->method, str("command"));
         QCOMPARE(request->params,
-                 json(R"({"name":"layer.rename","args":{"id":"l1","name":"Ąžuolas"},)"
-                      R"("if_revision":7,"dry_run":false})"));
+                 json("{\"name\":\"layer.rename\",\"args\":{\"id\":\"l1\",\"name\":\"Ąžuolas\"},"
+                      "\"if_revision\":7,\"dry_run\":false}"));
 
-        const auto bare = readRequest(
-            R"( {"method":"ping","id":9007199254740991,"jsonrpc":"2.0"} )", 9007199254740990);
+        const auto bare =
+            readRequest(" {\"method\":\"ping\",\"id\":9007199254740991,\"jsonrpc\":\"2.0\"} ",
+                        9007199254740990);
         QVERIFY(std::holds_alternative<Request>(bare));
         QCOMPARE(std::get<Request>(bare).params, QJsonObject());
     }
@@ -160,37 +164,44 @@ private slots:
         row("no JSON", "ping", "parse_error", 0);
         row("two values", "{} {}", "parse_error", 0);
         row("byte order mark", "\xEF\xBB\xBF{}", "parse_error", 0);
-        row("same name twice", request(R"({"a":1,"\u0061":1})"), "parse_error", 0);
+        row("same name twice", request("{\"a\":1,\"\\u0061\":1}"), "parse_error", 0);
         row("bad UTF-8", request("{\"a\":\"\xFF\"}"), "parse_error", 0);
-        row("half a pair", request(R"({"a":"\ud800"})"), "parse_error", 0);
+        row("half a pair", request("{\"a\":\"\\ud800\"}"), "parse_error", 0);
         row("too deep", request("{\"a\":" + nested(63) + "}"), "parse_error", 0);
-        row("decimal comma", request(R"({"a":1,5})"), "parse_error", 0);
-        row("no number", request(R"({"a":NaN})"), "parse_error", 0);
-        row("infinite", request(R"({"a":[0,1e999]})"), "parse_error", 0);
-        row("near zero", request(R"({"a":1e-999})"), "parse_error", 0);
-        row("integer too large", request(R"({"a":{"b":9007199254740992}})"), "parse_error", 0);
-        row("integer too small", request(R"({"a":-9007199254740992})"), "parse_error", 0);
+        row("decimal comma", request("{\"a\":1,5}"), "parse_error", 0);
+        row("no number", request("{\"a\":NaN}"), "parse_error", 0);
+        row("infinite", request("{\"a\":[0,1e999]}"), "parse_error", 0);
+        row("near zero", request("{\"a\":1e-999}"), "parse_error", 0);
+        row("integer too large", request("{\"a\":{\"b\":9007199254740992}}"), "parse_error", 0);
+        row("integer too small", request("{\"a\":-9007199254740992}"), "parse_error", 0);
 
         row("empty object", "{}", "invalid_request", 0);
         row("array", "[" + request("{}") + "]", "invalid_request", 0);
         row("string", "\"ping\"", "invalid_request", 0);
         row("null", "null", "invalid_request", 0);
-        row("no version", R"({"id":5,"method":"ping"})", "invalid_request", 5);
-        row("version 1", R"({"jsonrpc":"1.0","id":5,"method":"ping"})", "invalid_request", 5);
-        row("version a number", R"({"jsonrpc":2.0,"id":5,"method":"ping"})", "invalid_request", 5);
-        row("no id", R"({"jsonrpc":"2.0","method":"ping"})", "invalid_request", 0);
-        row("id null", R"({"jsonrpc":"2.0","id":null,"method":"ping"})", "invalid_request", 0);
-        row("id a string", R"({"jsonrpc":"2.0","id":"5","method":"ping"})", "invalid_request", 0);
-        row("id a fraction", R"({"jsonrpc":"2.0","id":5.5,"method":"ping"})", "invalid_request", 0);
-        row("id 0", R"({"jsonrpc":"2.0","id":0,"method":"ping"})", "invalid_request", 0);
-        row("id below 0", R"({"jsonrpc":"2.0","id":-5,"method":"ping"})", "invalid_request", 0);
-        row("id used", R"({"jsonrpc":"2.0","id":4,"method":"ping"})", "invalid_request", 0);
-        row("id before", R"({"jsonrpc":"2.0","id":3,"method":"ping"})", "invalid_request", 0);
-        row("no method", R"({"jsonrpc":"2.0","id":5})", "invalid_request", 5);
-        row("method a number", R"({"jsonrpc":"2.0","id":5,"method":1})", "invalid_request", 5);
-        row("another member", R"({"jsonrpc":"2.0","id":5,"method":"ping","extra":1})",
+        row("no version", "{\"id\":5,\"method\":\"ping\"}", "invalid_request", 5);
+        row("version 1", "{\"jsonrpc\":\"1.0\",\"id\":5,\"method\":\"ping\"}", "invalid_request",
+            5);
+        row("version a number", "{\"jsonrpc\":2.0,\"id\":5,\"method\":\"ping\"}", "invalid_request",
+            5);
+        row("no id", "{\"jsonrpc\":\"2.0\",\"method\":\"ping\"}", "invalid_request", 0);
+        row("id null", "{\"jsonrpc\":\"2.0\",\"id\":null,\"method\":\"ping\"}", "invalid_request",
+            0);
+        row("id a string", "{\"jsonrpc\":\"2.0\",\"id\":\"5\",\"method\":\"ping\"}",
+            "invalid_request", 0);
+        row("id a fraction", "{\"jsonrpc\":\"2.0\",\"id\":5.5,\"method\":\"ping\"}",
+            "invalid_request", 0);
+        row("id 0", "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"ping\"}", "invalid_request", 0);
+        row("id below 0", "{\"jsonrpc\":\"2.0\",\"id\":-5,\"method\":\"ping\"}", "invalid_request",
+            0);
+        row("id used", "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"ping\"}", "invalid_request", 0);
+        row("id before", "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}", "invalid_request",
+            0);
+        row("no method", "{\"jsonrpc\":\"2.0\",\"id\":5}", "invalid_request", 5);
+        row("method a number", "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":1}", "invalid_request", 5);
+        row("another member", "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"ping\",\"extra\":1}",
             "invalid_request", 5);
-        row("a reply", R"({"jsonrpc":"2.0","id":5,"result":{}})", "invalid_request", 5);
+        row("a reply", "{\"jsonrpc\":\"2.0\",\"id\":5,\"result\":{}}", "invalid_request", 5);
 
         row("params an array", request("[1]"), "invalid_params", 5);
         row("params null", request("null"), "invalid_params", 5);
@@ -244,8 +255,8 @@ private slots:
                                  "null",
                                  "[]",
                                  "{}",
-                                 R"([1,"a",[null],{"b":{}}])",
-                                 R"({"":1,"ė":2,"\"":3})"})
+                                 "[1,\"a\",[null],{\"b\":{}}]",
+                                 "{\"\":1,\"ė\":2,\"\\\"\":3}"})
             QTest::newRow(text) << QByteArray(text);
     }
     void values() {
@@ -312,18 +323,18 @@ private slots:
         const auto result = readFromHost(*resultPayload(7, {{str("revision"), 8}}));
         QCOMPARE(std::get<Response>(result).id, 7);
         QCOMPARE(std::get<QJsonObject>(std::get<Response>(result).outcome),
-                 json(R"({"revision":8})"));
+                 json("{\"revision\":8}"));
 
         const auto progress = readFromHost(
-            *notificationPayload(str("progress"), json(R"({"id":2,"fraction":null})")));
+            *notificationPayload(str("progress"), json("{\"id\":2,\"fraction\":null}")));
         QCOMPARE(std::get<Notification>(progress).method, str("progress"));
-        QCOMPARE(std::get<Notification>(progress).params, json(R"({"id":2,"fraction":null})"));
+        QCOMPARE(std::get<Notification>(progress).params, json("{\"id\":2,\"fraction\":null}"));
 
         // Later minor versions can add members.
         QVERIFY(std::holds_alternative<Response>(
-            readFromHost(R"({"jsonrpc":"2.0","id":1,"result":{},"time":3})")));
+            readFromHost("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{},\"time\":3}")));
         QVERIFY(std::holds_alternative<Notification>(
-            readFromHost(R"({"jsonrpc":"2.0","method":"new.thing","time":3})")));
+            readFromHost("{\"jsonrpc\":\"2.0\",\"method\":\"new.thing\",\"time\":3}")));
     }
 
     // The example of the protocol.
@@ -333,11 +344,10 @@ private slots:
                          rpcError(str("revision_conflict"), str("Project changed"),
                                   str("Read project.info and reconsider the edit.")),
                          8);
-        QCOMPARE(
-            json(bytes),
-            json(R"({"jsonrpc":"2.0","id":3,"error":{"code":-32001,"message":"Project changed",)"
-                 R"("data":{"code":"revision_conflict","revision":8,)"
-                 R"("hint":"Read project.info and reconsider the edit."}}})"));
+        QCOMPARE(json(bytes), json("{\"jsonrpc\":\"2.0\",\"id\":3,\"error\":{\"code\":-32001,"
+                                   "\"message\":\"Project changed\","
+                                   "\"data\":{\"code\":\"revision_conflict\",\"revision\":8,"
+                                   "\"hint\":\"Read project.info and reconsider the edit.\"}}}"));
 
         doc::Error refused;
         refused.code = str("out_of_range");
@@ -346,13 +356,13 @@ private slots:
         refused.step = 0;
         const RpcError error = rpcError(refused);
         QCOMPARE(error.number, -32010);
-        QCOMPARE(error.data, json(R"({"code":"out_of_range","field":"radius","step":0})"));
+        QCOMPARE(error.data, json("{\"code\":\"out_of_range\",\"field\":\"radius\",\"step\":0}"));
         QCOMPARE(error.hint(), QString());
 
         const RpcError limit =
-            rpcError(str("limit"), str("Too much."), {}, json(R"({"measured":9,"allowed":8})"));
+            rpcError(str("limit"), str("Too much."), {}, json("{\"measured\":9,\"allowed\":8}"));
         QCOMPARE(limit.number, -32004);
-        QCOMPARE(limit.data, json(R"({"code":"limit","measured":9,"allowed":8})"));
+        QCOMPARE(limit.data, json("{\"code\":\"limit\",\"measured\":9,\"allowed\":8}"));
     }
 
     void errorNumbers() {
@@ -396,24 +406,25 @@ private slots:
              {"",
               "[]",
               "{}",
-              R"({"jsonrpc":"2.0"})",
-              R"({"id":1,"result":{}})",
-              R"({"jsonrpc":"2.0","id":1})",
-              R"({"jsonrpc":"2.0","id":1,"result":[]})",
-              R"({"jsonrpc":"2.0","id":null,"result":{}})",
-              R"({"jsonrpc":"2.0","id":0,"result":{}})",
-              R"({"jsonrpc":"2.0","id":"1","result":{}})",
-              R"({"jsonrpc":"2.0","id":1,"result":{"a":1e999}})",
-              R"({"jsonrpc":"2.0","id":1,"method":"ping"})",
-              R"({"jsonrpc":"2.0","result":{}})",
-              R"({"jsonrpc":"2.0","method":1})",
-              R"({"jsonrpc":"2.0","method":"a","params":[]})",
-              R"({"jsonrpc":"2.0","id":1,"error":3})",
-              R"({"jsonrpc":"2.0","id":1,"error":{"code":1,"message":"a"}})",
-              R"({"jsonrpc":"2.0","id":1,"error":{"code":"1","message":"a","data":{"code":"b"}}})",
-              R"({"jsonrpc":"2.0","id":1,"error":{"code":1,"data":{"code":"b"}}})",
-              R"({"jsonrpc":"2.0","id":1,"result":{},"error":)"
-              R"({"code":1,"message":"a","data":{"code":"b"}}})"})
+              "{\"jsonrpc\":\"2.0\"}",
+              "{\"id\":1,\"result\":{}}",
+              "{\"jsonrpc\":\"2.0\",\"id\":1}",
+              "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":[]}",
+              "{\"jsonrpc\":\"2.0\",\"id\":null,\"result\":{}}",
+              "{\"jsonrpc\":\"2.0\",\"id\":0,\"result\":{}}",
+              "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":{}}",
+              "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"a\":1e999}}",
+              "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}",
+              "{\"jsonrpc\":\"2.0\",\"result\":{}}",
+              "{\"jsonrpc\":\"2.0\",\"method\":1}",
+              "{\"jsonrpc\":\"2.0\",\"method\":\"a\",\"params\":[]}",
+              "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":3}",
+              "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":1,\"message\":\"a\"}}",
+              "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":\"1\",\"message\":\"a\",\"data\":{"
+              "\"code\":\"b\"}}}",
+              "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":1,\"data\":{\"code\":\"b\"}}}",
+              "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{},\"error\":"
+              "{\"code\":1,\"message\":\"a\",\"data\":{\"code\":\"b\"}}}"})
             QTest::newRow(qPrintable(QString::number(++count))) << QByteArray(payload);
     }
     void badFromHost() {
@@ -427,9 +438,11 @@ private slots:
     void randomStreams() {
         std::mt19937 random(35);
         const QByteArray good =
-            *frameBytes(FrameKind::Message, request(R"({"a":[1,2.5,"x\u00e9"],"b":{"c":null}})")) +
+            *frameBytes(FrameKind::Message,
+                        request("{\"a\":[1,2.5,\"x\\u00e9\"],\"b\":{\"c\":null}}")) +
             *frameBytes(FrameKind::View, QByteArray(40, '\7')) +
-            *frameBytes(FrameKind::Message, R"({"jsonrpc":"2.0","id":3,"error":{"code":1}})");
+            *frameBytes(FrameKind::Message,
+                        "{\"jsonrpc\":\"2.0\",\"id\":3,\"error\":{\"code\":1}}");
         for (int round = 0; round < 50000; ++round) {
             QByteArray bytes = good;
             for (auto i = random() % 4; i > 0; --i)
