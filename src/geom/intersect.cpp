@@ -162,14 +162,31 @@ int signChanges(const std::array<double, 6>& values) {
 // falling, in rising order: where the squareness changes sign. Its coefficients for
 // the whole cubic lose digits where the curve is slow and far from its control
 // points, so they are made again from the corners of each half.
+// Some other places are among them, so a neighbour in the list need not be a turn.
 std::vector<double> distanceTurns(const Segment& cubic, Vec2 p) {
     struct Range {
         double from, to;
         std::array<double, 6> values;
+        bool noise;
         int depth;
     };
+    double largest = 0.0; // coordinate
+    for (Vec2 v : {cubic.start(), cubic.control1(), cubic.control2(), cubic.end(), p})
+        largest = std::max({largest, std::abs(v.x), std::abs(v.y)});
     const auto range = [&](double from, double to, int depth) {
-        return Range{from, to, squareness(cubicPart(cubic, from, to).hull, p), depth};
+        const std::array<Vec2, 4> hull = cubicPart(cubic, from, to).hull;
+        double farthest = 0.0;
+        for (Vec2 corner : hull)
+            farthest = std::max(farthest, distance(corner, p));
+        // A side of the hull is only known to some units in the last place of the
+        // coordinates, and the values to that times the distance.
+        constexpr double kUnits = 16.0;
+        const double error =
+            kUnits * std::numeric_limits<double>::epsilon() * largest * farthest;
+        const std::array<double, 6> values = squareness(hull, p);
+        const bool noise = std::all_of(values.begin(), values.end(),
+                                       [&](double v) { return std::abs(v) <= error; });
+        return Range{from, to, values, noise, depth};
     };
     const auto squareAt = [&](double t) {
         return dot(cubic.pointAt(t) - p, cubic.derivativeAt(t));
@@ -201,22 +218,19 @@ std::vector<double> distanceTurns(const Segment& cubic, Vec2 p) {
             }
         }
         const double mid = 0.5 * (r.from + r.to);
-        if (r.depth >= kDeepest || mid <= r.from || mid >= r.to) {
-            turns.push_back(mid);
+        // A turn at the middle, or so near that rounding decides, may change the sign
+        // in neither half or in one of their halves. So every middle is taken. It costs
+        // one distance, and a place that is no turn cannot hide one.
+        turns.push_back(mid);
+        // Where all values are noise, as around the centre of a circle, the distance
+        // is the same all along the range as far as it can be known.
+        if (r.noise || r.depth >= kDeepest || mid <= r.from || mid >= r.to)
             continue;
-        }
-        const Range left = range(r.from, mid, r.depth + 1);
-        const Range right = range(mid, r.to, r.depth + 1);
-        // A turn exactly in the middle changes the sign in neither half. Rounding
-        // rarely leaves the coefficients there exactly zero, so the middle is
-        // taken whenever the halves lose a sign change; a spare candidate costs
-        // one distance and cannot make the nearest point worse.
-        if (signChanges(left.values) + signChanges(right.values) < count)
-            turns.push_back(mid);
-        open.push_back(left);
-        open.push_back(right);
+        open.push_back(range(r.from, mid, r.depth + 1));
+        open.push_back(range(mid, r.to, r.depth + 1));
     }
     std::sort(turns.begin(), turns.end());
+    turns.erase(std::unique(turns.begin(), turns.end()), turns.end());
     return turns;
 }
 
