@@ -51,6 +51,22 @@ int main() {
     Session replica(registry, emptyProject());
     if (!replica.replay(step) || !replica.replay(undo))
         return 2;
+    // A forged step after undo need not lower the counter to reuse an id.
+    Session forked(registry, emptyProject());
+    if (!forked.replay(step) || !forked.replay(undo))
+        return 2;
+    auto reuse = step;
+    reuse.revision = 3;
+    const auto cursor = forked.version();
+    auto refused = forked.replay(reuse);
+    check(!refused && refused.error().code == "journal_mismatch" && forked.version() == cursor &&
+              forked.canRedo() && forked.revision() == 2,
+          "step reused v1 after undo with next.object still 2");
+    Session invalid(registry, emptyProject());
+    auto high = step;
+    high.next.object = high.delta.next.object = kLastIdNumber + 1;
+    check(!invalid.replay(high) && invalid.revision() == 0,
+          "counter beyond the format limit accepted");
     auto badHistory = replica.history();
     badHistory.versions[0] = std::make_shared<const Project>(emptyProject());
     check(!historyProblems(badHistory).empty(),
