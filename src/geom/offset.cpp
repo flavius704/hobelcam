@@ -54,22 +54,33 @@ void addLine(std::vector<Contour>& pieces, Vec2 a, Vec2 b, double radius) {
 // its centre, and those within radius of its ends. If the arc is no larger than the
 // cutter, the inner edge shrinks to the centre.
 void addArc(std::vector<Contour>& pieces, const Segment& arc, double radius) {
-    if (distance(arc.start(), arc.end()) < tol::kSamePoint) {
+    const double b = arc.bulge();
+    if (std::abs(b) > 1.0) {
+        // More than half a circle. The ends can be as close as you like, and then say
+        // nothing about the size.
+        const auto [first, second] = arc.split(0.5);
+        addArc(pieces, first, radius);
+        addArc(pieces, second, radius);
+        return;
+    }
+    const Vec2 chord = arc.end() - arc.start();
+    if (length(chord) < tol::kSamePoint) {
         addDisc(pieces, arc.start(), radius);
         return;
     }
-    const Vec2 centre = arc.centre();
-    const double r = arc.radius();
-    const Vec2 from = (arc.start() - centre) / r;
-    const Vec2 to = (arc.end() - centre) / r;
-    const double outer = r + radius;
-    const double inner = r - radius;
-    ContourBuilder band(centre + from * outer);
-    band.arcTo(centre + to * outer, arc.bulge());
-    if (inner >= tol::kSamePoint)
-        band.lineTo(centre + to * inner).arcTo(centre + from * inner, -arc.bulge());
+    // The directions away from the centre at both ends, from the chord and the bulge.
+    // The centre of a nearly flat arc is too far away to tell them.
+    const Vec2 middle = perpendicular(chord / length(chord)) * (b > 0.0 ? -1.0 : 1.0);
+    const double cosHalf = (1.0 - b * b) / (1.0 + b * b); // of half the sweep
+    const double sinHalf = 2.0 * b / (1.0 + b * b);
+    const Vec2 from = middle * cosHalf - perpendicular(middle) * sinHalf;
+    const Vec2 to = middle * cosHalf + perpendicular(middle) * sinHalf;
+    ContourBuilder band(arc.start() + from * radius);
+    band.arcTo(arc.end() + to * radius, b);
+    if (arc.radius() - radius >= tol::kSamePoint)
+        band.lineTo(arc.end() - to * radius).arcTo(arc.start() - from * radius, -b);
     else
-        band.lineTo(centre);
+        band.lineTo(arc.centre());
     addCounterClockwise(pieces, band.close());
     addDisc(pieces, arc.start(), radius);
     addDisc(pieces, arc.end(), radius);
