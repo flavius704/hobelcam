@@ -90,6 +90,7 @@ private:
     void tryLater(bool mayStart);
     void fail(doc::Error error);
     void dropSocket();
+    void endCandidate();
     void wait(State state, std::chrono::milliseconds time);
 
     Registry m_registry;
@@ -108,6 +109,8 @@ private:
     std::unique_ptr<QProcess> m_candidate;
     QString m_starter;
     std::optional<HostRecord> m_silent; // did not answer when it was last asked
+    QString m_answered;                 // the last instance that did answer
+    bool m_isCutShort = false;          // the hello, by the end of the search
     std::unique_ptr<ForeignProcess> m_peer;
     HostConnection m_found;
 };

@@ -115,8 +115,7 @@ HostFinder::~HostFinder() {
     // Their signals must not reach an object that is half gone.
     if (m_socket)
         m_socket->disconnect(this);
-    if (m_candidate)
-        m_candidate->disconnect(this);
+    endCandidate();
 }
 
 void HostFinder::start() {
@@ -142,8 +141,10 @@ void HostFinder::timeIsUp() {
         tryLater(true);
         break;
     case State::Greeting:
-        // It has the lock and hangs, so starting another one would not help.
-        m_silent = m_record;
+        // It has the lock and hangs, so starting another one would not help. If it has answered
+        // before, and only the end of the search leaves it no time, it does not hang.
+        if (!m_isCutShort || m_answered != m_record.instance)
+            m_silent = m_record;
         tryLater(false);
         break;
     case State::Idle:
@@ -230,6 +231,7 @@ void HostFinder::greet() {
     const auto frame = payload ? frameBytes(FrameKind::Message, *payload) : std::nullopt;
     if (!frame)
         return fail(hostFailed({}));
+    m_isCutShort = std::chrono::milliseconds(m_deadline.remainingTime()) < m_times.hello;
     wait(State::Greeting, m_times.hello);
     m_socket->write(*frame);
 }
@@ -252,6 +254,7 @@ void HostFinder::readReply() {
 void HostFinder::replyArrived(const QByteArray& payload) {
     const auto message = readFromHost(payload);
     m_silent.reset();
+    m_answered = m_record.instance;
     const auto* response = std::get_if<Response>(&message);
     if (!response || (response->id && *response->id != 1))
         return fail(hostFailed(translated("it does not speak the protocol.")));
@@ -294,7 +297,8 @@ void HostFinder::replyArrived(const QByteArray& payload) {
         m_candidate->disconnect(this);
         if (isStartedHere)
             m_found.process = std::move(m_candidate);
-        m_candidate.reset();
+        else
+            endCandidate();
     }
     emit found();
 }
@@ -359,16 +363,21 @@ void HostFinder::candidateEnded(int code, QProcess::ExitStatus status) {
     fail(hostFailed(story));
 }
 
+void HostFinder::endCandidate() {
+    if (!m_candidate)
+        return;
+    m_candidate->disconnect(this);
+    m_candidate->kill();
+    // QProcess complains on the error output if it goes while the program still runs.
+    m_candidate->waitForFinished(1000);
+    m_candidate.reset();
+}
+
 void HostFinder::fail(doc::Error error) {
     m_state = State::Done;
     m_timer.stop();
     dropSocket();
-    if (m_candidate) {
-        m_candidate->disconnect(this);
-        m_candidate->kill();
-        // Reaped by its destructor.
-        m_candidate.release()->deleteLater();
-    }
+    endCandidate();
     emit failed(error);
 }
 
