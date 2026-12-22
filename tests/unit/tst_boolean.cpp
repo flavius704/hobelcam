@@ -228,6 +228,8 @@ private slots:
     void refusals();
     void againstOracle();
     void areaIdentities();
+    void pieceAtTheMarginOfARay();
+    void longLineOfLetters();
 };
 
 void TestBoolean::overlappingSquares() {
@@ -713,6 +715,56 @@ void TestBoolean::againstOracle() {
 
 void TestBoolean::areaIdentities() {
     checkRandomRounds(20261222, 400, false);
+}
+
+void TestBoolean::pieceAtTheMarginOfARay() {
+    // Winding numbers are counted along rays. A piece that starts this far beyond
+    // the start of a ray is close enough to need the exact test, and in doubles
+    // its start less the margin is the start of the ray itself, so it must be
+    // counted once, not also among those wholly beyond.
+    const double margin = 4.0 * tol::kSamePoint;
+    QCOMPARE((2.0 + margin) - margin, 2.0);
+    const Region a = region({rect(2, 0, 10, 10)}), b = region({rect(2 + margin, 2, 12, 8)});
+    const auto u = combine(Op::Union, a, b);
+    const auto i = combine(Op::Intersection, a, b);
+    const auto d = combine(Op::Difference, b, a);
+    QVERIFY(u && i && d);
+    QCOMPARE(u->size(), 1u);
+    QCOMPARE(i->size(), 1u);
+    QCOMPARE(d->size(), 1u);
+    QVERIFY(std::abs(area(*u) - 92) < kAreaSlack);
+    QVERIFY(std::abs(area(*i) - (8 - margin) * 6) < kAreaSlack);
+    QVERIFY(std::abs(area(*d) - 12) < kAreaSlack);
+}
+
+void TestBoolean::longLineOfLetters() {
+    // Rays along a line of text pass most of its pieces. Counted one by one this
+    // took 13 s in a normal build and beyond the time limit with sanitizers.
+    constexpr int kLetters = 3000;
+    Region line;
+    line.rule = FillRule::NonZero;
+    for (int k = 0; k < kLetters; ++k) {
+        const double x = 7.0 * k;
+        // Stems and a bar that overlaps both, as fonts draw them, and a bar end
+        // that is an arc.
+        line.contours.push_back(rect(x, 0, x + 1.2, 10));
+        line.contours.push_back(rect(x + 4.8, 0, x + 6, 10));
+        line.contours.push_back(*ContourBuilder({x + 0.6, 4.3})
+                                     .lineTo({x + 5.4, 4.3})
+                                     .lineTo({x + 5.4, 5.5})
+                                     .arcTo({x + 0.6, 5.5}, 0.1)
+                                     .close());
+    }
+    const auto one = mergeOverlaps(
+        region({line.contours[0], line.contours[1], line.contours[2]}, FillRule::NonZero));
+    QVERIFY(one);
+    QCOMPARE(one->size(), 1u);
+    const double letter = area(*one);
+    const auto merged = mergeOverlaps(line);
+    QVERIFY(merged);
+    QCOMPARE(merged->size(), std::size_t{kLetters});
+    for (const Contour& c : *merged)
+        QVERIFY(std::abs(c.signedArea() - letter) < kAreaSlack);
 }
 
 HOBEL_TEST_MAIN(TestBoolean)
