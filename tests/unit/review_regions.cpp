@@ -82,22 +82,23 @@ int main() {
         // small feature. The square above the chord has disjoint interior.
         const auto disk = *ContourBuilder({0, 0}).arcTo({gap, 0}, 4 / gap).close();
         const auto square = box(-1 - tol::kSamePoint / 2, 0, 1, 1);
-        for (int order : {0, 1, 2}) {
-            Region input{{disk}};
-            if (order)
-                input.contours.insert(order == 1 ? input.contours.begin() : input.contours.end(),
-                                      square);
-            const auto loops = mergeOverlaps(input);
-            double area = 0;
-            if (loops)
-                for (const auto& c : *loops)
-                    area += c.signedArea();
-            double want = disk.signedArea() + (order ? 1 : 0);
-            std::printf("gap %g order %d expected %.10g got %.10g\n", gap, order, want, area);
-            if (!loops ||
-                std::abs(area - want) > (disk.length() + square.length()) * tol::kSamePoint)
-                ++failed;
-        }
+        for (bool reversed : {false, true})
+            for (int order : {0, 1, 2}) {
+                Region input{{reversed ? disk.reversed() : disk}};
+                if (order)
+                    input.contours.insert(
+                        order == 1 ? input.contours.begin() : input.contours.end(), square);
+                const auto loops = mergeOverlaps(input);
+                double area = 0;
+                if (loops)
+                    for (const auto& c : *loops)
+                        area += c.signedArea();
+                double want = disk.signedArea() + (order ? 1 : 0);
+                std::printf("gap %g order %d expected %.10g got %.10g\n", gap, order, want, area);
+                if (!loops ||
+                    std::abs(area - want) > (disk.length() + square.length()) * tol::kSamePoint)
+                    ++failed;
+            }
     }
     return failed != 0;
 }
