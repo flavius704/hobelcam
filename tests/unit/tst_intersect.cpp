@@ -321,7 +321,7 @@ void TestIntersect::nearlyFlatArcs() {
 
 void TestIntersect::arcsCloseForLong() {
     // Circles of radius 2 that cross at a shallow angle near (3.95, 0.43), and are
-    // at most 1.03 micrometres apart from there to the end. Dividing took 350 ms.
+    // at most 1.03 nm apart from there to the end. Dividing took 350 ms.
     const Segment a = Segment::arc({4.000000207136253, 1.0202217807585297e-06},
                                    {1.054947697198827e-06, 1.0202217807585297e-06}, 1);
     const Segment b = Segment::arc({4.0000002587419194, 8.3481452444573817e-07},
