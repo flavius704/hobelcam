@@ -176,4 +176,6 @@ Result<bool> addStructureCommands(Registry& registry) {
 
 Result<bool> addDrawCommands(Registry& registry) { return addAll(registry, drawCommands()); }
 
+Result<bool> addQueryCommands(Registry& registry) { return addAll(registry, queryCommands()); }
+
 } // namespace hobel::doc

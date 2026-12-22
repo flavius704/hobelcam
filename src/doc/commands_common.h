@@ -73,5 +73,6 @@ std::vector<Command> projectCommands();
 std::vector<Command> sheetCommands();
 std::vector<Command> layerCommands();
 std::vector<Command> drawCommands();
+std::vector<Command> queryCommands();
 
 } // namespace hobel::doc::detail

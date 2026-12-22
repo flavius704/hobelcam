@@ -12,5 +12,7 @@ namespace hobel::doc {
 Result<bool> addStructureCommands(Registry& registry);
 // draw.* except draw.text.
 Result<bool> addDrawCommands(Registry& registry);
+// query.*, the reads that take a selector.
+Result<bool> addQueryCommands(Registry& registry);
 
 } // namespace hobel::doc

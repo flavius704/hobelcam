@@ -67,6 +67,9 @@ public:
     bool dryRun() const { return m_dryRun; }
     // For project.history and for naming what undo and redo move over.
     const History& history() const { return m_history; }
+    // The GUI selection as the command started, for the selector `selected`. Null
+    // without a GUI session. A batch sees it as it was when the batch started.
+    const std::vector<Id>* selection() const { return m_selection; }
 
     // Runs a step of project.batch on the same copy. The arguments are checked again,
     // without dry_run and if_revision, which belong to the batch. A refusal carries
@@ -85,7 +88,7 @@ private:
     Result<bool> move(int direction);
     friend class Session;
     CommandContext(const Registry& registry, const History& history, Author author,
-                   bool dryRun);
+                   bool dryRun, const std::vector<Id>* selection);
 
     const Registry& m_registry;
     const History& m_history;
@@ -93,6 +96,7 @@ private:
     Project m_project;
     Author m_author;
     bool m_dryRun;
+    const std::vector<Id>* m_selection;
     int m_move = 0; // -1 undo, +1 redo
     int m_depth = 0;
 };
@@ -140,6 +144,15 @@ public:
     bool canUndo() const { return m_history.cursor > 0; }
     bool canRedo() const { return m_history.cursor + 1 < m_history.versions.size(); }
 
+    // The host owns the GUI selection (docs/protocol.md, "GUI selection") and keeps
+    // this copy of it current while a GUI is attached, so that commands can resolve
+    // `selected`. Nothing means no GUI session. It is not part of the document: it
+    // changes no revision and no history.
+    void setSelection(std::optional<std::vector<Id>> selection) {
+        m_selection = std::move(selection);
+    }
+    const std::optional<std::vector<Id>>& selection() const { return m_selection; }
+
 private:
     void commitStep(Project project, const StepInfo& step);
     void moveTo(std::size_t cursor, const NextIds& next);
@@ -147,6 +160,7 @@ private:
     const Registry& m_registry;
     History m_history;
     std::optional<Commit> m_lastCommit;
+    std::optional<std::vector<Id>> m_selection;
 };
 
 QStringList historyProblems(const History& history);
