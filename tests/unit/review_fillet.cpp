@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: EUPL-1.2
+// Reviewer's checks for fillet and chamfer, against areas worked out by hand. Every
+// shape is tried at several angles, because rounding must not decide what a corner is.
+#include "geom/corner.h"
+#include "geom/shapes.h"
+
+#include <cmath>
+#include <cstddef>
+#include <cstdio>
+#include <iterator>
+#include <numbers>
+#include <vector>
+
+using namespace hobel::geom;
+
+namespace {
+
+constexpr double kPi = std::numbers::pi;
+constexpr double kAngles[] = {0.0, 0.1, 0.3, 0.7, 1.0, 1.3, 2.0, 2.9, 4.0, 5.0};
+int failures = 0;
+
+Contour placed(const Contour& contour, double angle) {
+    const Vec2 by = angle == 0.0 ? Vec2{0, 0} : Vec2{101.3, 57.7};
+    ContourBuilder b(rotated(contour.start(), angle) + by);
+    for (const Segment& s : contour.segments()) {
+        if (s.kind() == Segment::Kind::Line)
+            b.lineTo(rotated(s.end(), angle) + by);
+        else
+            b.arcTo(rotated(s.end(), angle) + by, s.bulge());
+    }
+    return *b.close();
+}
+
+std::size_t count(const CornerOutcome& outcome, CornerResult result) {
+    std::size_t n = 0;
+    for (const CornerReport& report : outcome.corners)
+        n += report.result == result ? 1 : 0;
+    return n;
+}
+
+// All reported corners must be treated, `treated` of them, leaving `area`.
+void expect(const char* name, const CornerOutcome& outcome, std::size_t treated, double area) {
+    const double got = outcome.contour.signedArea();
+    if (outcome.corners.size() == treated && count(outcome, CornerResult::Treated) == treated &&
+        std::abs(got - area) < 1e-4)
+        return;
+    ++failures;
+    std::printf("FAIL %s: %zu reported, %zu treated, area %.9g; expected %zu treated, area %.9g\n",
+                name, outcome.corners.size(), count(outcome, CornerResult::Treated), got, treated,
+                area);
+}
+
+void plainCorners(double angle) {
+    const Contour plate = placed(*rectangleOutline(Vec2{0, 0}, 40, 10, 0), angle);
+    expect("plate, fillet 3", fillet(plate, 3, {}), 4, 400 - (4 - kPi) * 9);
+    expect("plate, chamfer 3", chamfer(plate, 3, {}), 4, 400 - 4 * 4.5);
+    const Contour ell = placed(*ContourBuilder({0, 0})
+                                    .lineTo({40, 0})
+                                    .lineTo({40, 20})
+                                    .lineTo({20, 20})
+                                    .lineTo({20, 40})
+                                    .lineTo({0, 40})
+                                    .close(),
+                               angle);
+    expect("L, fillet 6", fillet(ell, 6, {}), 6, 1200 - 4 * (1 - kPi / 4) * 36);
+}
+
+// Finding 1. The touching points of neighbouring corners fall together; none lies
+// past the other's cut. Round ends of a slat, a square made into a disc.
+void edgeUsedUpExactly(double angle) {
+    const Contour plate = placed(*rectangleOutline(Vec2{0, 0}, 40, 10, 0), angle);
+    expect("plate with round ends", fillet(plate, 5, {}), 4, 400 - (4 - kPi) * 25);
+    expect("one corner over the whole edge", fillet(plate, 10, {1}), 1, 400 - (1 - kPi / 4) * 100);
+    expect("plate with pointed ends", chamfer(plate, 5, {}), 4, 400 - 4 * 12.5);
+}
+
+// Findings 2 and 3. Where edges join smoothly there is no corner to cut or to report.
+void smoothJoins(double angle) {
+    const Contour circle = placed(*ellipseOutline(Vec2{0, 0}, 20, 20), angle);
+    expect("circle, chamfer", chamfer(circle, 2, {}), 0, 400 * kPi);
+    expect("circle, fillet", fillet(circle, 2, {}), 0, 400 * kPi);
+    const Contour rounded = placed(*rectangleOutline(Vec2{0, 0}, 40, 30, 5), angle);
+    const double area = 1200 - (4 - kPi) * 25;
+    expect("rounded plate, chamfer", chamfer(rounded, 2, {}), 0, area);
+    expect("rounded plate, fillet 2", fillet(rounded, 2, {}), 0, area);
+    expect("rounded plate, fillet 8", fillet(rounded, 8, {}), 0, area);
+}
+
+// Finding 4. The tip between a circle and its tangent: the edges turn by 180 degrees
+// there, and rounding says to which side. The answer must not depend on it.
+void tangentTip() {
+    const double r = 50.0;
+    const Vec2 end{r * std::sin(0.6), r - r * std::cos(0.6)};
+    const Contour tip = *ContourBuilder({0, 0})
+                             .lineTo({end.x, 0})
+                             .lineTo(end)
+                             .arcTo({0, 0}, -std::tan(0.15))
+                             .close();
+    std::size_t treated = 0;
+    for (const double angle : kAngles)
+        treated += count(fillet(placed(tip, angle), 0.5, {0}), CornerResult::Treated);
+    if (treated == 0 || treated == std::size(kAngles))
+        return;
+    ++failures;
+    std::printf("FAIL tangent tip: treated at %zu of %zu angles\n", treated, std::size(kAngles));
+}
+
+} // namespace
+
+int main() {
+    for (const double angle : kAngles) {
+        plainCorners(angle);
+        edgeUsedUpExactly(angle);
+        smoothJoins(angle);
+    }
+    tangentTip();
+    if (failures == 0)
+        std::puts("review_fillet: all passed");
+    return failures == 0 ? 0 : 1;
+}
