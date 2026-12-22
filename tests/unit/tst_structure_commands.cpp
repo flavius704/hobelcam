@@ -39,6 +39,9 @@ const Registry& registry() {
     return r;
 }
 
+// Nothing here survives being read into numbers and maps, and printed again.
+const char* const kKeptText = "{\"b\":12345678901234567890, \"a\":[1.50e+0,-0]}";
+
 // s1 "Front" (l1 with v1 and group v2 holding v3, l2 empty, l3 with v4, l1 active) and
 // s2 "Back" (l4 with v5). Every level has some unknown data, which copies must keep.
 Project sample() {
@@ -46,16 +49,18 @@ Project sample() {
     p.name = str("Sample");
     p.defaultSize = {300.0, 200.0};
     p.next = {3, 5, 6};
-    p.unknown = QJsonObject{{str("future"), 1}};
+    p.unknown = {{str("future"), kKeptText}};
     auto l1 = std::make_shared<Layer>(*layer(str("l1"), str("Cut"),
                                              {square(str("v1"), 0, 0),
                                               group(str("v2"), {square(str("v3"), 5, 5)})}));
-    l1->unknown = QJsonObject{{str("speed"), 3}};
+    l1->unknown = {{str("speed"), "3.0"}};
     auto s1 = std::make_shared<Sheet>(
         *sheet(str("s1"), str("Front"),
                {l1, layer(str("l2"), str("Engrave")),
                 layer(str("l3"), str("Mark"), {square(str("v4"), 9, 9)})}));
-    s1->unknown = QJsonObject{{str("note"), str("x")}};
+    s1->rootAttributes = {{str(kXmlnsNamespace), str("w"), str("urn:w")},
+                          {str("urn:w"), str("zoom"), str("2.0"), str("w")}};
+    s1->unknown = {{str("note"), "\"\\u0078\""}};
     p.sheets.push_back(s1);
     p.sheets.push_back(
         sheet(str("s2"), str("Back"), {layer(str("l4"), str("Cut"), {square(str("v5"), 1, 1)})}));
@@ -298,6 +303,7 @@ private slots:
         QCOMPARE(copy.name, str("Front copy 1"));
         QCOMPARE(copy.size, original.size);
         QCOMPARE(copy.unknown, original.unknown);
+        QCOMPARE(copy.rootAttributes, original.rootAttributes);
         QCOMPARE(copy.layers[0]->unknown, original.layers[0]->unknown);
         QCOMPARE(copy.layers[0]->name, str("Cut"));
         QCOMPARE(objectsOn(p, "l5"), str("v6 v7"));
@@ -420,7 +426,7 @@ private slots:
         QVERIFY(run("layer.rename", {{str("id"), str("l1")}, {str("name"), str("Outline")}}));
         QCOMPARE(l1().name, str("Outline"));
         QCOMPARE(l1().objects.size(), std::size_t{2});
-        QCOMPARE(l1().unknown, (QJsonObject{{str("speed"), 3}}));
+        QCOMPARE(l1().unknown, (Members{{str("speed"), "3.0"}}));
         QVERIFY(run("layer.colour", {{str("id"), str("l1")}, {str("colour"), str("#00ff7f")}}));
         QCOMPARE(l1().colour, (Colour{0, 255, 127}));
         const auto info = run("project.info");

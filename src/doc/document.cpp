@@ -196,15 +196,16 @@ bool sameOwnData(const Layer& a, const Layer& b) {
 }
 
 bool sameOwnData(const Sheet& a, const Sheet& b) {
-    return a.id == b.id && a.name == b.name && a.size == b.size &&
-           a.activeLayer == b.activeLayer && a.unknown == b.unknown &&
-           idsOf(a.layers) == idsOf(b.layers);
+    return a.id == b.id && a.name == b.name && a.size == b.size && a.activeLayer == b.activeLayer &&
+           a.unknown == b.unknown && a.rootAttributes == b.rootAttributes &&
+           a.wrapperAttributes == b.wrapperAttributes && idsOf(a.layers) == idsOf(b.layers);
 }
 
 bool sameOwnData(const Project& a, const Project& b) {
     return a.name == b.name && a.units == b.units && a.defaultSize == b.defaultSize &&
-           a.unknown == b.unknown && a.unknownManifest == b.unknownManifest &&
-           a.extensions == b.extensions && idsOf(a.sheets) == idsOf(b.sheets);
+           a.unknown == b.unknown && a.unknownNext == b.unknownNext &&
+           a.unknownManifest == b.unknownManifest && a.extensions == b.extensions &&
+           idsOf(a.sheets) == idsOf(b.sheets);
 }
 
 bool sameContent(const Project& a, const Project& b) {
