@@ -120,8 +120,9 @@ are gui, cli and mcp. Optional starter string as above. State is empty
 session lifetime. The first GUI attachment to an MCP-owned host takes
 ownership and the previous owner receives `session.detached` with {} to
 relinquish ownership only. Allow one GUI per project. Reject a second
-with busy. A GUI then gets `session.clients` and, if another client's command
-is running, its `activity.started` (see "Other clients' activity").
+with busy. Every client then gets `session.file` (see "Saving"). A GUI also gets
+`session.clients` and the activity of commands already queued or running
+(see "Other clients' activity").
 Major must match, choose the lower minor. New minor versions may add
 optional response fields and notifications that old clients ignore.
 No new layout or required fields without a new major. On handshake error
@@ -142,15 +143,17 @@ including defaulted paths and those in every validated batch step.
   if_revision compares against the current revision **at execution**.
   Optional dry_run defaults false. Reserve if_revision and dry_run as common
   registry controls. Clients move them out of args to params.if_revision
-  and params.dry_run. The same holds for if_unchanged, described below, on
-  modifying commands. Reject controls inside args to avoid two sources of
+  and params.dry_run. The same holds for the four unchanged_ controls on
+  modifying commands, see "Preconditions for edits". Reject controls inside args to avoid two sources of
   truth. For edits the host supplies those controls to registry validation
   under their registry names. For reads check if_revision at dispatch and
-  reject dry_run true and if_unchanged. In replies value contains only command-specific
+  reject dry_run true and the unchanged_ controls. In replies value contains only command-specific
   fields. When exposing a modifying command to CLI or MCP merge the
   common fields and any paging metadata back into the registry result.
   Serialize commands FIFO across clients
   by receipt of complete frames, one outstanding command per connection.
+  Refuse a second one with -32002 busy, without running it. Only
+  project.close may be sent while another command is outstanding.
   Service control traffic independently. Record the role from hello.
   A modifying commit advances revision once, including undo and redo.
   Initial load establishes revision 0 or the recovered revision.
@@ -160,7 +163,7 @@ including defaulted paths and those in every validated batch step.
   valid only for this result and its pages. Do not consume ids or publish updates.
   `project.batch` takes args.steps, 1–1024 objects with required name and
   optional object args (default {}). Validate each call through the registry.
-  Controls dry_run, if_revision and if_unchanged belong only to the whole batch.
+  All these controls belong only to the whole batch.
   A step can use ids from earlier steps, see "References between batch steps".
   One transaction, one net diff, one undo step. Reject nesting and
   lifecycle, selection, history or filesystem output steps. Tag failures
@@ -175,7 +178,7 @@ including defaulted paths and those in every validated batch step.
   show Wait / Stop this project. Wait extends by 10 s. CLI reports timeout
   and disconnects. No absolute command deadline while responsive.
 - `cancel` takes exactly one of {"id":2}, a request of the same connection,
-  and {"activity":17}, any client's running command. Only the GUI may use
+  and {"activity":17}, any client's queued or running command. Only the GUI may use
   activity, others get -32008 not_allowed. It returns {"accepted":true} if the
   command is queued or cancellable before commit, false otherwise, including
   for one that has ended or never existed.
@@ -198,55 +201,77 @@ optional field path. Use -32000 version (include supported major and minor),
 -32001 revision_conflict, -32002 busy, -32003 cancelled, -32004 limit,
 -32005 stale_instance, -32006 closing, -32007 items_changed, -32008
 not_allowed and -32010 for registry failures (including no_history,
-already_exists, recovery_required, file_changed, unsaved_changes,
-clients_attached, invalid_reference and empty_reference). Never parse
-message text to branch. Reject unknown request fields in 1.0.
+already_exists, recovery_required, file_changed, path_changed, no_path,
+unsaved_changes, clients_attached, invalid_reference and empty_reference).
+Never parse message text to branch. Measured values are members of data too:
+limit has measured and allowed, text_too_long has width, length and, on an
+open curve, before and after (see the .hbl format). Reject unknown request fields in 1.0.
 
 ## Preconditions for edits
 
 if_revision fails on any change to the project. It is for clients that have
 reasoned about the whole document. An edit that depends only on certain
-objects or layers uses if_unchanged instead, so that an unrelated edit by
-another client does not refuse it. Both are optional. If both are given, both
-must hold.
+objects or layers uses the controls below instead, so that an unrelated edit by
+another client does not refuse it. If both are given, both must hold.
+
+| Control | Meaning |
+| --- | --- |
+| unchanged_since | A revision the client has seen. Required with any of the others |
+| unchanged_ids | 1–1024 distinct ids of objects or layers |
+| unchanged_contents | 1–1024 distinct ids of layers, each standing for everything on it |
+| unchanged_selection | A selection generation, standing for all objects selected at it. For edits of more than 1024 |
+
+At least one of the last three goes with unchanged_since.
 
 ```json
-{"jsonrpc":"2.0","id":4,"method":"command","params":{"name":"transform.move","args":{"objects":"v5 v6","by":[10,0]},"if_unchanged":{"since":7,"ids":["v5","v6"]}}}
+{"jsonrpc":"2.0","id":4,"method":"command","params":{"name":"transform.move","args":{"objects":"v5 v6","by":[10,0]},"unchanged_since":7,"unchanged_ids":["v5","v6"]}}
 {"jsonrpc":"2.0","id":4,"error":{"code":-32007,"message":"v6 changed after revision 7","data":{"code":"items_changed","revision":9,"ids":["v6"],"total":1,"hint":"Read the listed items again and reconsider the edit."}}}
 ```
 
-- since is a revision the client has seen. ids lists 1–1024 distinct ids of
-  objects or layers. selection is a selection generation and stands
-  for all objects selected at that generation, for edits of more than 1024.
-  At least one of ids and selection is required.
-- The host checks it at execution, before the command runs, also for dry runs.
-  It fails if a listed item changed in a revision after since, no longer
-  exists or never did. With selection it also fails if the current generation
-  is another one, or if there is no GUI (-32010 no_gui).
-- An item changed in a revision if that revision's complete created, changed
-  or deleted list has its id. An object also changed if anything inside it
-  did, so editing one member of a group counts for the group. A layer changed
-  if its properties or its list of objects did, not if only the shape of an
-  object on it did. Undo and redo count like any other edit.
-- Everything counts as changed in the revision the host loaded or recovered.
-  A since above the current revision is -32602 invalid_params.
-- The error lists the first 1024 failing ids in ASCII order and their total.
-  If only the generation differs, ids is empty and total is 0.
+- The host checks at execution, before the command runs, also for dry runs. It fails
+  if **another connection** changed a listed item in a revision after
+  unchanged_since, or if the item no longer exists or never did. The caller's own
+  changes do not count: it knows them, and two quick edits of one object must
+  not refuse each other because the view has not caught up.
+- An object changed in a revision if that revision's complete created, changed or
+  deleted list has its id, or if anything inside it changed. So editing one member of
+  a group counts for the group.
+- A layer in unchanged_ids changed if its own properties did: name, colour, visible
+  or locked. Drawing on it or moving it in the order does not count. A layer
+  in unchanged_contents changed if any object was added to it, removed from
+  it, reordered on it or changed.
+- Undo and redo are changes by the connection that asked for them. An
+  unchanged_since above the current revision, or below the one that the host loaded or
+  recovered, is -32602 invalid_params.
+- With unchanged_selection it also fails if the current generation is another one, or if
+  there is no GUI (-32010 no_gui). The generation is checked first. If it
+  differs, ids is empty and total is 0.
+- Otherwise the error lists the first 1024 failing ids in ASCII order and their
+  total.
 
-The GUI sends if_unchanged with every edit that ends a gesture on existing
-objects, with since the revision it displayed **when the gesture began**. It
-lists the objects edited, or gives the selection generation above 1024. It lists
-a layer only if the edit depends on that layer's own state, such as reordering
-layers. Drawing onto a layer needs no precondition, since the command itself
-refuses a missing or locked layer. On items_changed the GUI drops its preview,
-shows the current state and says which objects changed. It never repeats
-the edit by itself.
+To answer this exactly the host needs two revisions per item: the last change with
+its connection, and the last change by any other connection than that one.
 
-Undo and redo from the GUI always carry if_revision with the displayed revision,
-so that nobody undoes a step they have not seen. On revision_conflict the GUI
-waits until its view has reached the revision in the error, says that the project
-changed meanwhile, and leaves it to the person to press again. It never
-retries automatically.
+**The GUI** sends these controls with every edit that ends a gesture on existing
+objects. unchanged_since is the revision it had seen **when the gesture
+began**. Up to 1024 objects it names by id, both in the command and in
+unchanged_ids, so that a selection changed meanwhile cannot redirect the edit. Above
+that it uses `selected` with unchanged_selection, never `selected` with ids alone.
+Changing a layer's properties lists the layer in unchanged_ids. Deleting a layer
+with its objects lists it in both. Moving a layer in the order and drawing onto a layer
+need no precondition: the first loses nothing, and the drawing command itself
+refuses a missing or locked layer. On items_changed the GUI drops its preview, shows
+the current state and says which objects changed. It never repeats the edit by itself.
+
+The revision the GUI has **seen** is the one it displays. If the reply to its own
+command carries exactly the next revision, nothing else happened in between, and that
+revision counts as seen before its view arrives.
+
+Undo and redo from the GUI always carry if_revision with the seen revision,
+so that nobody undoes a step they have not seen, and a quick second Ctrl+Z still
+works. On revision_conflict the GUI waits until its view has reached the
+revision in the error, says that the project changed meanwhile, and leaves it
+to the person to press again. It never retries automatically.
 
 ## References between batch steps
 
@@ -260,7 +285,9 @@ a Selector, may be a reference to a result of an earlier step:
 | `$0.ids.2` | the third id of that list |
 
 The first number is the zero-based step, as in data.step. Numbers are decimal
-without sign or leading zeros. The field name is as the registry declares it.
+without sign or leading zeros. The field name is one that the command itself
+declares. The common lists created, changed and deleted cannot be referred to: use
+the command's own field.
 
 ```json
 {"jsonrpc":"2.0","id":5,"method":"command","params":{"name":"project.batch","args":{"steps":[{"name":"layer.add","args":{"sheet":"s1","name":"Holes"}},{"name":"draw.circle","args":{"on":"$0.id","centre":[20,20],"radius":3}},{"name":"transform.array","args":{"objects":"$1.id","kind":"grid","columns":4,"rows":1,"spacing":[10,10]}},{"name":"arrange.group","args":{"objects":"$1.id $2.ids"}}]}}}
@@ -270,6 +297,9 @@ without sign or leading zeros. The field name is as the registry declares it.
   of `sheet=` or `layer=`. Quoted values stay names. Text, names, paths
   and every other type are never searched for references, so `$0.id` in a text
   to draw is that text. Outside a batch a reference is invalid_format.
+- In a Selector an unquoted value that starts with `$` is always a reference, also
+  outside a batch. A layer named `$cheap` is written `layer="$cheap"`, and
+  clients that build selectors from names must quote such names.
 - A whole list may stand in a Selector's id terms, or as an item of a list of
   Ids, where it expands in place. Elsewhere one id is needed. It always means
   the complete list, even where a reply shows only a part.
@@ -290,45 +320,78 @@ The host tells the attached GUI about the commands of every other connection,
 reads included. The GUI's own commands use only `progress`.
 
 ```json
-{"jsonrpc":"2.0","method":"activity.started","params":{"activity":17,"role":"mcp","command":"import.svg","dry_run":false}}
+{"jsonrpc":"2.0","method":"activity.queued","params":{"activity":17,"client":3,"role":"mcp","command":"import.svg","dry_run":false}}
+{"jsonrpc":"2.0","method":"activity.started","params":{"activity":17,"client":3,"role":"mcp","command":"import.svg","dry_run":false}}
 {"jsonrpc":"2.0","method":"activity.progress","params":{"activity":17,"fraction":0.5,"message":"Reading"}}
 {"jsonrpc":"2.0","method":"activity.ended","params":{"activity":17,"outcome":"done","revision":8}}
-{"jsonrpc":"2.0","method":"session.clients","params":{"clients":[{"role":"mcp","count":1}]}}
+{"jsonrpc":"2.0","method":"session.clients","params":{"clients":[{"client":3,"role":"mcp"}]}}
 ```
 
-- Send started when execution begins, not when the command is queued. activity
-  is a positive integer that the host never reuses. Command is the registry
-  name, project.batch for a batch.
+- Send queued if the command has to wait for another one, and started when
+  execution begins. Both have the same members. activity and client are positive
+  integers that the host never reuses. client is a connection. Command is the
+  registry name, project.batch for a batch.
 - Send progress whenever the caller gets a `progress` notification. A slow GUI
   may get only the latest one.
-- Send ended exactly once per started, after queueing the caller's reply, also if the
+- Send ended exactly once per activity, also if it never started, after queueing the caller's reply, also if the
   caller has disconnected. outcome is done, failed or cancelled. revision is the
   current one.
 - Send `session.clients` after a GUI's hello and whenever another client
-  attaches or leaves: the roles of all other connections with their count, in
-  the order cli, mcp, without roles that have none.
+  attaches or leaves: all other connections in ascending order of client.
 
-The GUI offers to cancel the running command by its activity. A command
+The GUI offers to cancel a running or waiting command by its activity. A command
 already past its commit is not cancelled, and the person can undo it.
 
 ## Saving
 
 project.save and project.save-as take args.overwrite, a boolean, default false.
+project.save also takes args.path, optional, see below.
 
-The host keeps the SHA-256 of the project file's bytes as it last read or wrote
-them, and in the recovery checkpoint, so that a recovered project still
-knows it. Before replacing the file, project.save reads and hashes it
-again. If it differs, is missing or cannot be read, refuse with -32010
+**Has the file changed?** The host keeps the SHA-256 of the project file's bytes as
+it last read or wrote them. Before replacing the file, project.save reads and
+hashes it again. If it differs, is missing or cannot be read, refuse with -32010
 file_changed, with data.reason changed, missing or unreadable, unless overwrite is
 true. Timestamps and sizes do not decide: a file that was only touched or copied back
 with the same bytes is unchanged, and an edit too quick for the timestamp is found.
 Check after the new archive is staged, right before the replacement. A program
 that ignores our locks can still write in the short moment between the two.
 
-project.save-as refuses an existing destination with already_exists unless
-overwrite is true. A refused save changes neither file, and the project stays
-open with its unsaved changes. After a successful save or save-as the new bytes
-are the ones to compare with.
+**The first save.** project.new writes no file, so there is no hash yet. The first
+save then requires that the path does not exist, and otherwise refuses with
+already_exists unless overwrite is true. project.save of an `untitled:` project is
+refused with no_path: it needs project.save-as.
+
+**After a crash** a recovered project must still know the right hash. The journal
+starts with the hash of the opened file, or none. Each save writes a record with the
+new file's hash and the saved revision to stable storage before the replacement, and
+a confirmation after it. If the last such record is not confirmed, recovery hashes
+the file: if it equals the record's hash, that save took place, otherwise
+the values before it stand. The saved revision also tells whether the recovered
+project has unsaved changes.
+
+**Save as.** project.save-as refuses an existing destination with already_exists
+unless overwrite is true, and one that another host has open with busy in any case. For
+the project's own path it does what project.save with the same overwrite does. A
+refused save changes neither file, and the project stays open with its unsaved
+changes. After a successful save or save-as the new bytes are the ones to compare
+with.
+
+**Telling the clients.** After hello, and after every successful load, save and
+save-as, the host sends every client
+
+```json
+{"jsonrpc":"2.0","method":"session.file","params":{"path":"/work/job.hbl","saved_revision":8}}
+```
+
+path may be `untitled:`. saved_revision is null if there is no saved state. The
+project has unsaved changes if its revision is above saved_revision, or if that is null.
+So a tab shows the right name and mark after a save by an agent.
+
+A client that defaults the path must not write somewhere it has not checked. The GUI,
+the MCP adapter and the CLI therefore always send args.path with project.save, the
+path they believe the project has. It never renames. If it is not the current one,
+refuse with path_changed and data.path. An MCP adapter whose allowed directories do not
+contain the new path tells the agent, and disconnects.
 
 On file_changed the GUI offers Save As, Overwrite and Cancel. The CLI prints
 the error, saves nothing and exits with a failure. A client may set overwrite only when
@@ -440,16 +503,18 @@ ignoring the old stream until the reply. On malformed data close.
 An attached CLI never implicitly saves. A temporary CLI issues project.save
 after a successful edit (except preview), checks its reply then closes.
 An MCP owner holds a connection for the handle. Only the owner may run
-project.close, with args.discard and args.disconnect, booleans, default false.
+project.close, with args.discard, a boolean, default false, and args.disconnect, a list
+of client numbers, default empty.
 
 1. Check on receipt, ahead of queued commands. Refuse with -32010
-   clients_attached if other clients are connected and disconnect is not true.
+   clients_attached if a client is connected that disconnect does not list. Numbers of
+   clients that have left are ignored.
    Otherwise refuse with -32010 unsaved_changes if there are any and discard is
    not true. Both errors carry data.unsaved, a boolean, and data.clients, a list of
-   {"role":"mcp","command":"import.svg"} for each other connection, with command
+   {"client":3,"role":"mcp","command":"import.svg"} for each other connection, with command
    null if none is running or queued. A refused close cancels nothing.
-2. Then accept no new commands, cancel the queued and running ones of
-   other clients, and wait for one that is past cancelling. If it committed a
+2. Then accept no new commands, cancel all queued and running ones, the
+   caller's own included, and wait for one that is past cancelling. If it committed a
    change and discard is not true, refuse with unsaved_changes and accept commands
    again.
 3. Reply, notify all peers via `session.closing` with {"reason":"closed"} or
@@ -457,9 +522,12 @@ project.close, with args.discard and args.disconnect, booleans, default false.
 
 Closing a tab, or the window with its tabs, while another client is connected
 warns first. The warning names each client's role and its running command, from
-`session.clients` and `activity.started` or from the clients_attached error, and
-the GUI sends disconnect only after the person has confirmed. So a client that
-attaches while the GUI believes it is alone still leads to the warning.
+`session.clients` and the activity notifications or from the clients_attached error.
+While it is open the GUI keeps it current, so that a command that starts meanwhile is
+named too. After the person has confirmed, disconnect carries the clients that the
+warning named. One that attached unnoticed leads to the warning again. A command that
+starts just as the person confirms does not, or a busy agent could keep the
+window from ever closing.
 
 Do not pass open connection handles to sibling processes. Even an idle
 duplicate can prevent the peer from observing EOF. A suspended host can
@@ -509,21 +577,32 @@ The tasks that build the host and its clients include these tests, against a rea
 host process over the real socket:
 
 1. An MCP client edits objects without pause while a GUI client selects and
-   moves other objects. No selection and no move is refused, and all edits of
+   moves other objects, some of them twice in quick succession before the view of the
+   first move arrives. No selection and no move is refused, and all edits of
    both are in the final document.
 2. A GUI client cancels a running import of an MCP client. The MCP client gets
    cancelled with by gui, the document and its revision are as before, and the
-   GUI gets activity.ended with outcome cancelled.
+   GUI gets activity.ended with outcome cancelled. The same for a command that
+   waits behind another client's.
 3. A GUI edit of an object that an MCP client changed or deleted after the
    gesture began is refused with items_changed. The same for a member of a
-   selected group.
-4. Undo from the GUI after an unseen edit is refused with revision_conflict, sent
-   once and not repeated.
-5. A batch creates a layer, draws on it and groups the result by references, in a dry
+   selected group, and if the GUI itself changed the object after the MCP client did.
+4. An MCP client draws on a layer without pause. Renaming and moving that layer from the
+   GUI works, and deleting it with its objects is refused.
+5. Undo from the GUI after an unseen edit is refused with revision_conflict, sent
+   once and not repeated. Without other clients two undos in quick succession both
+   work.
+6. A batch creates a layer, draws on it and groups the result by references, in a dry
    run and for real. Each kind of bad reference is refused and changes nothing.
-6. A save after another program changed, removed or replaced the file is refused,
+7. A save after another program changed, removed or replaced the file is refused,
    leaves that file as it is, and succeeds with overwrite. The same after a crash
    and recovery. A file that was only touched is saved without a question.
-7. A GUI that closes while an MCP client is attached gets clients_attached
-   with its role and running command, and with disconnect the client gets
-   session.closing.
+8. The first save of a new project works, and is refused if a file has appeared at the
+   path. Open, edit, save, edit, crash, recover and save works without a question, also
+   if the crash falls between replacing the file and confirming it.
+9. A GUI saves the project under another path. An MCP client that has not read
+   the notification yet sends project.save with the old path and gets path_changed, and
+   nothing is written.
+10. A GUI that closes while an MCP client is attached gets clients_attached
+    with its role and running command, and with disconnect the client gets
+    session.closing. The same while the GUI's own import is running.
