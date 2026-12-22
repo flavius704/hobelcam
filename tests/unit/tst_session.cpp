@@ -614,6 +614,30 @@ void TestSession::replayKeepsCounters() {
     back.next.layer = back.delta.next.layer = 0;
     QCOMPARE(code(fresh.replay(back)), str("journal_mismatch"));
     QCOMPARE(fresh.revision(), 1);
+
+    // From B's re-review: after an undo, a step that creates v1 again although
+    // both counters are past it. Only a redo may bring v1 back.
+    Session undone(m_registry, emptyProject());
+    QVERIFY(undone.replay(step));
+    QVERIFY(undone.replay(undo));
+    Commit again = step;
+    again.revision = 3;
+    const ProjectPtr cursor = undone.version();
+    QCOMPARE(code(undone.replay(again)), str("journal_mismatch"));
+    QCOMPARE(undone.version(), cursor);
+    QCOMPARE(undone.revision(), 2);
+    QVERIFY(undone.canRedo());
+    // Counters past the largest number the format allows.
+    Session high(m_registry, emptyProject());
+    for (const auto change : {+[](NextIds& n) { n.object = kLastIdNumber + 1; },
+                              +[](NextIds& n) { n.layer = kLastIdNumber + 1; },
+                              +[](NextIds& n) { n.sheet = kLastIdNumber + 1; }}) {
+        Commit beyond = step;
+        change(beyond.next);
+        change(beyond.delta.next);
+        QCOMPARE(code(high.replay(beyond)), str("journal_mismatch"));
+        QCOMPARE(high.revision(), 0);
+    }
 }
 
 void TestSession::checkpoint() {

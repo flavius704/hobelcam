@@ -217,14 +217,22 @@ Result<bool> Session::replay(const Commit& commit) {
         if (commit.next != next || next.sheet < now.sheet || next.layer < now.layer ||
             next.object < now.object)
             return doesNotFit();
+        for (const std::int64_t n : {next.sheet, next.layer, next.object})
+            if (n > kLastIdNumber)
+                return doesNotFit();
+        // A created id must be one the counters had not given yet. An undone
+        // version may still hold one below them, and only a redo brings it back.
+        const auto counter = [](const NextIds& ids, IdKind kind) {
+            return kind == IdKind::Sheet   ? ids.sheet
+                   : kind == IdKind::Layer ? ids.layer
+                                           : ids.object;
+        };
         for (const Id& id : commit.delta.created) {
             const auto number = idNumber(id);
             if (!number)
                 return doesNotFit();
             const IdKind kind = kindOf(id);
-            if (*number >= (kind == IdKind::Sheet   ? next.sheet
-                            : kind == IdKind::Layer ? next.layer
-                                                    : next.object))
+            if (*number < counter(now, kind) || *number >= counter(next, kind))
                 return doesNotFit();
         }
         auto after = apply(project(), commit.delta);
