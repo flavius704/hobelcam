@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "doc/commands_common.h"
+#include "doc/selector.h"
 
 #include <QSet>
 
@@ -112,6 +113,22 @@ Result<LayerPtr> newLayer(CommandContext& context, QString name, Colour colour) 
     layer.name = std::move(name);
     layer.colour = colour;
     return LayerPtr(std::make_shared<const Layer>(std::move(layer)));
+}
+
+Field objectsField() {
+    return Field::of(ValueType::Selector, "objects",
+                     "Which objects: ids, selected, or filters such as \"layer=Cut closed "
+                     "size<10\".")
+        .require();
+}
+
+Result<std::vector<ObjectPlace>> chosenObjects(const CommandContext& context,
+                                               const Arguments& arguments) {
+    const QString argument = QStringLiteral("objects");
+    const auto selector = parseSelector(arguments.text("objects"), argument);
+    if (!selector)
+        return selector.error();
+    return resolve(context.project(), selector.value(), context.selection(), argument);
 }
 
 Result<ObjectPtr> copyWithNewIds(CommandContext& context, const Object& object) {

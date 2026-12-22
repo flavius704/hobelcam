@@ -178,4 +178,8 @@ Result<bool> addDrawCommands(Registry& registry) { return addAll(registry, drawC
 
 Result<bool> addQueryCommands(Registry& registry) { return addAll(registry, queryCommands()); }
 
+Result<bool> addTransformCommands(Registry& registry) {
+    return addAll(registry, transformCommands());
+}
+
 } // namespace hobel::doc

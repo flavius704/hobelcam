@@ -14,5 +14,7 @@ Result<bool> addStructureCommands(Registry& registry);
 Result<bool> addDrawCommands(Registry& registry);
 // query.*, the reads that take a selector.
 Result<bool> addQueryCommands(Registry& registry);
+// transform.* except transform.array.
+Result<bool> addTransformCommands(Registry& registry);
 
 } // namespace hobel::doc

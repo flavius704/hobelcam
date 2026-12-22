@@ -1,0 +1,492 @@
+// SPDX-License-Identifier: EUPL-1.2
+#include "doc/commands.h"
+#include "doc/selector.h"
+#include "doc/session.h"
+#include "doc_samples.h"
+#include "geom/tolerance.h"
+#include "support/test_main.h"
+
+#include <QJsonArray>
+#include <QTest>
+
+#include <cmath>
+#include <numbers>
+
+using namespace hobel;
+using namespace hobel::doc;
+using geom::Bounds;
+using geom::Contour;
+using geom::Segment;
+using geom::Transform;
+using geom::Vec2;
+using hobel::test::group;
+using hobel::test::layer;
+using hobel::test::sheet;
+using hobel::test::square;
+
+namespace {
+
+QString str(const char* text) {
+    return QString::fromLatin1(text);
+}
+
+template <typename T> QString code(const Result<T>& result) {
+    return result ? QStringLiteral("accepted") : result.error().code;
+}
+
+const Registry& registry() {
+    static const Registry r = [] {
+        Registry made;
+        auto added = addStructureCommands(made);
+        if (added)
+            added = addDrawCommands(made);
+        if (added)
+            added = addTransformCommands(made);
+        if (!added)
+            qFatal("The commands do not follow the registry rules: %s",
+                   qPrintable(added.error().message));
+        return made;
+    }();
+    return r;
+}
+
+ObjectPtr textObject(const Id& id) {
+    Path path;
+    path.contours = std::get<Path>(square(id, 10, 10, 2)->content).contours;
+    TextShape text;
+    text.text = str("A");
+    text.family = str("Sans");
+    text.em = 2.0;
+    text.x = 10.0;
+    text.y = 10.0;
+    path.live = text;
+    return std::make_shared<const Object>(Object{id, std::move(path), {}});
+}
+
+// s1 (600 x 400) with l1 holding v1 (unit square at 0,0), v2 (group of v3 at 10,0 and
+// v4 at 20,0), v5 (text) and l2 (locked, holding v6); s2 with l3 holding v7.
+Project sample() {
+    Project p;
+    p.name = str("Sample");
+    p.defaultSize = {600.0, 400.0};
+    p.next = {3, 4, 8};
+    auto l2 = std::make_shared<Layer>(*layer(str("l2"), str("Locked"), {square(str("v6"), 5, 5)}));
+    l2->locked = true;
+    p.sheets.push_back(sheet(
+        str("s1"), str("Front"),
+        {layer(str("l1"), str("Cut"),
+               {square(str("v1"), 0, 0),
+                group(str("v2"), {square(str("v3"), 10, 0), square(str("v4"), 20, 0, 2)}),
+                textObject(str("v5"))}),
+         l2}));
+    p.sheets.push_back(
+        sheet(str("s2"), str("Back"), {layer(str("l3"), str("Cut"), {square(str("v7"), 0, 0)})}));
+    return p;
+}
+
+QJsonArray xy(double x, double y) {
+    return QJsonArray{x, y};
+}
+
+struct Run {
+    Session& session;
+    Result<Reply> operator()(const char* name, const QJsonObject& args = {}) const {
+        auto reply = session.run(str(name), args, Author::Mcp);
+        if (reply) {
+            const QString unsound = problems(session.project()).join(u'\n');
+            QTest::qVerify(unsound.isEmpty(), "problems() is empty", qPrintable(unsound), __FILE__,
+                           __LINE__);
+        }
+        return reply;
+    }
+};
+
+const Object& object(const Session& session, const char* id) {
+    return *findObject(session.project(), str(id))->object;
+}
+
+const Path& pathOf(const Object& object) {
+    return std::get<Path>(object.content);
+}
+
+const Contour& contourOf(const Session& session, const char* id) {
+    return pathOf(object(session, id)).contours.front();
+}
+
+Bounds boundsOf(const Session& session, const char* id) {
+    return objectBounds(object(session, id));
+}
+
+std::vector<Vec2> corners(const Contour& contour) {
+    std::vector<Vec2> all;
+    for (const Segment& s : contour.segments())
+        all.push_back(s.start());
+    return all;
+}
+
+QStringList kinds(const Contour& c) {
+    QStringList all;
+    for (const Segment& s : c.segments())
+        all << (s.kind() == Segment::Kind::Line  ? str("L")
+                : s.kind() == Segment::Kind::Arc ? str("A")
+                                                 : str("C"));
+    return all;
+}
+
+bool near(Vec2 a, Vec2 b, double tolerance = geom::tol::kSamePoint) {
+    return std::hypot(a.x - b.x, a.y - b.y) <= tolerance;
+}
+
+} // namespace
+
+class TestDocTransform : public QObject {
+    Q_OBJECT
+
+private slots:
+    void declarations() {
+        QStringList names;
+        for (const Command* c : registry().all())
+            if (c->name.startsWith(str("transform."))) {
+                names << c->name;
+                QCOMPARE(c->effect, Command::Effect::Modifies);
+                QCOMPARE(c->arguments.front().name, str("objects"));
+                QVERIFY(!c->details.isEmpty());
+            }
+        names.sort();
+        QCOMPARE(names, (QStringList{str("transform.align"), str("transform.distribute"),
+                                     str("transform.mirror"), str("transform.move"),
+                                     str("transform.rotate"), str("transform.scale"),
+                                     str("transform.skew")}));
+    }
+
+    void moveKeepsIdsAndPlaces() {
+        Session session(registry(), sample());
+        const Run run{session};
+        const auto ids = test::objectIds(session.project());
+        QVERIFY(run("transform.move", {{str("objects"), str("v1 v2")}, {str("by"), xy(3, -2)}}));
+        QCOMPARE(test::objectIds(session.project()), ids);
+        QCOMPARE(corners(contourOf(session, "v1")),
+                 (std::vector<Vec2>{{3, -2}, {4, -2}, {4, -1}, {3, -1}}));
+        // Everything inside a group moves with it.
+        QCOMPARE(corners(contourOf(session, "v3")).front(), (Vec2{13, -2}));
+        QCOMPARE(corners(contourOf(session, "v4")).front(), (Vec2{23, -2}));
+        // The others stay.
+        QCOMPARE(corners(contourOf(session, "v7")).front(), (Vec2{0, 0}));
+        QCOMPARE(session.history().versions.size(), std::size_t{2});
+    }
+
+    void quarterTurnsAreExact() {
+        Session session(registry(), sample());
+        const Run run{session};
+        QVERIFY(run("transform.rotate", {{str("objects"), str("v1")},
+                                         {str("angle"), 90},
+                                         {str("about"), xy(0, 0)}}));
+        QCOMPARE(corners(contourOf(session, "v1")),
+                 (std::vector<Vec2>{{0, 0}, {0, 1}, {-1, 1}, {-1, 0}}));
+        // Without `about`, the centre of the box around the objects: (0.5, 0.5) here,
+        // after the first turn (-0.5, 0.5).
+        QVERIFY(run("transform.rotate", {{str("objects"), str("v1")}, {str("angle"), -180}}));
+        QCOMPARE(corners(contourOf(session, "v1")),
+                 (std::vector<Vec2>{{-1, 1}, {-1, 0}, {0, 0}, {0, 1}}));
+        // Four turns of 90 give back the square exactly.
+        for (int i = 0; i < 4; ++i)
+            QVERIFY(run("transform.rotate", {{str("objects"), str("v2")},
+                                             {str("angle"), 90},
+                                             {str("about"), xy(3.25, 7.5)}}));
+        QCOMPARE(corners(contourOf(session, "v3")),
+                 (std::vector<Vec2>{{10, 0}, {11, 0}, {11, 1}, {10, 1}}));
+        QCOMPARE(corners(contourOf(session, "v4")),
+                 (std::vector<Vec2>{{20, 0}, {22, 0}, {22, 2}, {20, 2}}));
+    }
+
+    void scaleKeepsArcsOnlyWhenUniform() {
+        Session session(registry(), sample());
+        const Run run{session};
+        const auto drawn = run("draw.circle", {{str("on"), str("l1")},
+                                               {str("centre"), xy(100, 100)},
+                                               {str("radius"), 10}});
+        QVERIFY(drawn);
+        const QByteArray id = drawn.value().value.value(QStringLiteral("id")).toString().toLatin1();
+        QCOMPARE(kinds(contourOf(session, id)), (QStringList{str("A"), str("A")}));
+
+        QVERIFY(run("transform.scale", {{str("objects"), str(id)}, {str("x"), 2}}));
+        QCOMPARE(kinds(contourOf(session, id)), (QStringList{str("A"), str("A")}));
+        const Bounds doubled = boundsOf(session, id);
+        QVERIFY(near(doubled.min, {80, 80}));
+        QVERIFY(near(doubled.max, {120, 120}));
+
+        QVERIFY(run("transform.scale",
+                    {{str("objects"), str(id)}, {str("x"), 1}, {str("y"), 0.5}}));
+        const Contour& squashed = contourOf(session, id);
+        QVERIFY(!kinds(squashed).contains(str("A")));
+        // Every point is on the ellipse with radii 20 and 10 about (100, 100).
+        for (const Segment& s : squashed.segments())
+            for (int i = 0; i <= 16; ++i) {
+                const Vec2 p = s.pointAt(i / 16.0);
+                const double angle = std::atan2((p.y - 100.0) / 10.0, (p.x - 100.0) / 20.0);
+                const Vec2 on{100.0 + 20.0 * std::cos(angle), 100.0 + 10.0 * std::sin(angle)};
+                QVERIFY2(near(p, on, geom::tol::kCurve), qPrintable(QString::number(i)));
+            }
+        // The live shape keeps its parameters and gains the matrix.
+        const Path& path = pathOf(object(session, id));
+        QVERIFY(std::holds_alternative<EllipseShape>(path.live));
+        QCOMPARE(path.matrix, (Transform{2, 0, 0, 1, -100, 0}));
+    }
+
+    void mirrorFlipsArcs() {
+        Session session(registry(), sample());
+        const Run run{session};
+        const auto drawn = run("draw.arc", {{str("on"), str("l1")},
+                                            {str("centre"), xy(0, 0)},
+                                            {str("radius"), 5},
+                                            {str("sweep"), 90}});
+        QVERIFY(drawn);
+        const QByteArray id = drawn.value().value.value(QStringLiteral("id")).toString().toLatin1();
+        const Contour before = contourOf(session, id);
+        const Segment arc = before.segments().front();
+        QCOMPARE(arc.kind(), Segment::Kind::Arc);
+
+        // Left and right swap.
+        QVERIFY(run("transform.mirror", {{str("objects"), str(id)}, {str("about"), xy(0, 0)}}));
+        const Segment flipped = contourOf(session, id).segments().front();
+        QCOMPARE(flipped.kind(), Segment::Kind::Arc);
+        QCOMPARE(flipped.bulge(), -arc.bulge());
+        QCOMPARE(flipped.start(), (Vec2{-arc.start().x, arc.start().y}));
+        QCOMPARE(flipped.end(), (Vec2{-arc.end().x, arc.end().y}));
+        // Twice in the same line gives back the arc exactly.
+        QVERIFY(run("transform.mirror", {{str("objects"), str(id)}, {str("about"), xy(0, 0)}}));
+        QCOMPARE(contourOf(session, id), before);
+
+        // In the diagonal, x and y swap exactly.
+        QVERIFY(run("transform.mirror", {{str("objects"), str("v7")},
+                                         {str("angle"), 45},
+                                         {str("about"), xy(0, 0)}}));
+        QCOMPARE(corners(contourOf(session, "v7")),
+                 (std::vector<Vec2>{{0, 0}, {0, 1}, {1, 1}, {1, 0}}));
+        // In the x axis, top and bottom swap.
+        QVERIFY(run("transform.mirror", {{str("objects"), str("v1")},
+                                         {str("angle"), 0},
+                                         {str("about"), xy(0, 3)}}));
+        QCOMPARE(corners(contourOf(session, "v1")),
+                 (std::vector<Vec2>{{0, 6}, {1, 6}, {1, 5}, {0, 5}}));
+    }
+
+    void liveShapesAndTextKeepParameters() {
+        Session session(registry(), sample());
+        const Run run{session};
+        const auto drawn = run("draw.rectangle", {{str("on"), str("l1")},
+                                                  {str("corner"), xy(0, 0)},
+                                                  {str("size"), xy(4, 2)}});
+        QVERIFY(drawn);
+        const QByteArray id = drawn.value().value.value(QStringLiteral("id")).toString().toLatin1();
+        const Live shape = pathOf(object(session, id)).live;
+        QVERIFY(run("transform.rotate", {{str("objects"), str(id)},
+                                         {str("angle"), 90},
+                                         {str("about"), xy(0, 0)}}));
+        QVERIFY(run("transform.move", {{str("objects"), str(id)}, {str("by"), xy(1, 1)}}));
+        const Path& path = pathOf(object(session, id));
+        QCOMPARE(path.live, shape);
+        QCOMPARE(path.matrix, (Transform{0, 1, -1, 0, 1, 1}));
+        // The contour is what the matrix makes of the parameters.
+        const Bounds box = boundsOf(session, id);
+        QCOMPARE(box.min, (Vec2{-1, 1}));
+        QCOMPARE(box.max, (Vec2{1, 5}));
+
+        const Live text = pathOf(object(session, "v5")).live;
+        QVERIFY(run("transform.scale", {{str("objects"), str("v5")},
+                                        {str("x"), 3},
+                                        {str("about"), xy(10, 10)}}));
+        QCOMPARE(pathOf(object(session, "v5")).live, text);
+        QCOMPARE(pathOf(object(session, "v5")).matrix, (Transform{3, 0, 0, 3, -20, -20}));
+        QCOMPARE(boundsOf(session, "v5").max, (Vec2{16, 16}));
+    }
+
+    void skew() {
+        Session session(registry(), sample());
+        const Run run{session};
+        QVERIFY(run("transform.skew", {{str("objects"), str("v1")},
+                                       {str("x"), 45},
+                                       {str("about"), xy(0, 0)}}));
+        const auto slanted = corners(contourOf(session, "v1"));
+        QCOMPARE(slanted.size(), std::size_t{4});
+        QVERIFY(near(slanted[2], {2, 1}));
+        QVERIFY(near(slanted[3], {1, 1}));
+        QCOMPARE(slanted[0], (Vec2{0, 0}));
+
+        QVERIFY(run("transform.skew", {{str("objects"), str("v7")},
+                                       {str("y"), -30},
+                                       {str("about"), xy(0, 0)}}));
+        const auto sheared = corners(contourOf(session, "v7"));
+        QVERIFY(near(sheared[1], {1, -std::tan(std::numbers::pi / 6.0)}));
+        QCOMPARE(sheared[3], (Vec2{0, 1}));
+    }
+
+    void alignAndDistribute() {
+        Session session(registry(), sample());
+        const Run run{session};
+        // Together: the box around v1, v2 and v5 runs from (0, 0) to (22, 12).
+        QVERIFY(run("transform.align", {{str("objects"), str("v1 v2 v5")}, {str("edge"), str("right")}}));
+        QCOMPARE(boundsOf(session, "v1").max.x, 22.0);
+        QCOMPARE(boundsOf(session, "v2").max.x, 22.0);
+        QCOMPARE(boundsOf(session, "v5").max.x, 22.0);
+        // Only along x.
+        QCOMPARE(boundsOf(session, "v1").min.y, 0.0);
+        QCOMPARE(boundsOf(session, "v5").min.y, 10.0);
+
+        QVERIFY(run("transform.align", {{str("objects"), str("v1 v5")},
+                                        {str("edge"), str("top")},
+                                        {str("to"), str("sheet")}}));
+        QCOMPARE(boundsOf(session, "v1").max.y, 400.0);
+        QCOMPARE(boundsOf(session, "v5").max.y, 400.0);
+
+        QVERIFY(run("transform.align", {{str("objects"), str("v1 v5")},
+                                        {str("edge"), str("centre-y")}}));
+        QCOMPARE(boundsOf(session, "v1").min.y + boundsOf(session, "v1").max.y,
+                 boundsOf(session, "v5").min.y + boundsOf(session, "v5").max.y);
+    }
+
+    void distributeCentresAndGaps() {
+        Project p = test::emptyProject();
+        // Sizes 1, 3, 1, 2 at uneven places, given out of order.
+        const std::vector<std::pair<double, double>> placed{{0, 1}, {40, 2}, {5, 3}, {9, 1}};
+        std::vector<ObjectPtr> objects;
+        for (const auto& [x, side] : placed)
+            objects.push_back(square(test::nextId(p, IdKind::Object), x, 0, side));
+        auto l1 = std::make_shared<Layer>(*p.sheets[0]->layers[0]);
+        l1->objects = objects;
+        replaceLayer(p, l1);
+
+        {
+            Session session(registry(), p);
+            const Run run{session};
+            QVERIFY(run("transform.distribute",
+                        {{str("objects"), str("v1 v2 v3 v4")}, {str("axis"), str("x")}}));
+            // Centres 0.5 and 41 stay; the others go to 14 and 27.5, in centre order.
+            QCOMPARE(boundsOf(session, "v1").min.x, 0.0);
+            QCOMPARE(boundsOf(session, "v2").min.x, 40.0);
+            QCOMPARE(0.5 * (boundsOf(session, "v3").min.x + boundsOf(session, "v3").max.x), 14.0);
+            QCOMPARE(0.5 * (boundsOf(session, "v4").min.x + boundsOf(session, "v4").max.x), 27.5);
+            QCOMPARE(boundsOf(session, "v3").min.y, 0.0);
+        }
+        {
+            Session session(registry(), p);
+            const Run run{session};
+            QVERIFY(run("transform.distribute", {{str("objects"), str("v1 v2 v3 v4")},
+                                                 {str("axis"), str("x")},
+                                                 {str("by"), str("gaps")}}));
+            // From 0 to 42 with 7 mm of objects: three gaps of 35 / 3.
+            const double gap = 35.0 / 3.0;
+            QCOMPARE(boundsOf(session, "v3").min.x, 1.0 + gap);
+            QCOMPARE(boundsOf(session, "v4").min.x, 4.0 + 2.0 * gap);
+            QCOMPARE(boundsOf(session, "v2").min.x - boundsOf(session, "v4").max.x, gap);
+        }
+        {
+            // Two objects stay where they are.
+            Session session(registry(), p);
+            const Run run{session};
+            QVERIFY(run("transform.distribute",
+                        {{str("objects"), str("v2 v3")}, {str("axis"), str("x")}}));
+            QVERIFY(sameContent(session.project(), p));
+        }
+    }
+
+    void refusedCallsChangeNothing() {
+        Session session(registry(), sample());
+        const Run run{session};
+        const Project before = session.project();
+        const std::vector<std::pair<const char*, QJsonObject>> refused{
+            {"transform.move", {{str("objects"), str("v1 v6")}, {str("by"), xy(1, 0)}}},
+            {"transform.move", {{str("objects"), str("v1 v2")}, {str("by"), xy(2e9, 0)}}},
+            {"transform.move", {{str("objects"), str("v99")}, {str("by"), xy(1, 0)}}},
+            {"transform.move", {{str("objects"), str("v1")}}},
+            {"transform.rotate", {{str("objects"), str("v1")}, {str("angle"), 400}}},
+            {"transform.rotate",
+             {{str("objects"), str("v1")}, {str("angle"), 1}, {str("about"), xy(0, 3e9)}}},
+            {"transform.scale", {{str("objects"), str("v1")}, {str("x"), 0}}},
+            {"transform.scale", {{str("objects"), str("v1")}, {str("x"), -1}}},
+            {"transform.scale", {{str("objects"), str("v2 v1")}, {str("x"), 1e-7}}},
+            {"transform.move", {{str("objects"), str("v3")}, {str("by"), xy(1, 0)}}},
+            {"transform.skew", {{str("objects"), str("v1")}, {str("x"), 45}, {str("y"), 45}}},
+            {"transform.skew", {{str("objects"), str("v1")}, {str("x"), 86}}},
+            {"transform.align", {{str("objects"), str("v1")}, {str("edge"), str("middle")}}},
+            {"transform.distribute", {{str("objects"), str("v1 v6 v7")}, {str("axis"), str("x")}}},
+        };
+        const QStringList codes{str("locked"),      str("out_of_range"), str("not_found"),
+                                str("missing_argument"), str("out_of_range"), str("out_of_range"),
+                                str("out_of_range"), str("out_of_range"), str("degenerate"),
+                                str("not_top_level"),  str("degenerate"),   str("out_of_range"),
+                                str("invalid_choice"), str("locked")};
+        QStringList got;
+        for (const auto& [name, args] : refused) {
+            const auto reply = run(name, args);
+            got << code(reply);
+            QVERIFY2(sameContent(session.project(), before), name);
+            QCOMPARE(session.history().versions.size(), std::size_t{1});
+        }
+        QCOMPARE(got, codes);
+    }
+
+    // An import can bring contours too small to tell from a point. They may still move
+    // and turn with the rest; only a contour that becomes a point is refused.
+    void pointsMayStayPoints() {
+        Project p = test::emptyProject();
+        Path path;
+        path.contours.push_back(
+            *Contour::fromSegments({Segment::line({5, 5}, {5, 5 + 1e-7})}, false));
+        insertObject(p, str("l1"), 0,
+                     std::make_shared<const Object>(Object{str("v1"), std::move(path), {}}));
+        p.next.object = 2;
+        Session session(registry(), p);
+        const Run run{session};
+        QVERIFY(run("transform.move", {{str("objects"), str("v1")}, {str("by"), xy(1, 0)}}));
+        QVERIFY(run("transform.rotate", {{str("objects"), str("v1")}, {str("angle"), 90}}));
+        QVERIFY(run("transform.scale", {{str("objects"), str("v1")}, {str("x"), 0.5}}));
+        QCOMPARE(session.history().versions.size(), std::size_t{4});
+        QVERIFY(near(contourOf(session, "v1").start(), {6, 5}));
+    }
+
+    void dryRunUndoAndBatch() {
+        Session session(registry(), sample());
+        const Run run{session};
+        const Project before = session.project();
+        QVERIFY(run("transform.rotate", {{str("objects"), str("v1 v2")},
+                                         {str("angle"), 30},
+                                         {str("dry_run"), true}}));
+        QVERIFY(sameContent(session.project(), before));
+
+        const auto batch =
+            run("project.batch",
+                {{str("steps"),
+                  QJsonArray{QJsonObject{{str("name"), str("transform.move")},
+                                         {str("args"), QJsonObject{{str("objects"), str("v1")},
+                                                                   {str("by"), xy(5, 0)}}}},
+                             QJsonObject{{str("name"), str("transform.mirror")},
+                                         {str("args"), QJsonObject{{str("objects"), str("v1 v7")},
+                                                                   {str("about"), xy(0, 0)}}}}}}});
+        QVERIFY(batch);
+        QCOMPARE(corners(contourOf(session, "v1")).front(), (Vec2{-5, 0}));
+        QCOMPARE(corners(contourOf(session, "v7")).front(), (Vec2{0, 0}));
+        QCOMPARE(corners(contourOf(session, "v7"))[1], (Vec2{-1, 0}));
+        QCOMPARE(session.history().versions.size(), std::size_t{2});
+        const Project after = session.project();
+
+        QVERIFY(run("project.undo"));
+        QVERIFY(sameContent(session.project(), before));
+        QVERIFY(run("project.redo"));
+        QVERIFY(sameContent(session.project(), after));
+
+        // A batch whose second step is refused leaves nothing of the first.
+        QVERIFY(!run("project.batch",
+                     {{str("steps"),
+                       QJsonArray{QJsonObject{{str("name"), str("transform.move")},
+                                              {str("args"), QJsonObject{{str("objects"), str("v1")},
+                                                                        {str("by"), xy(5, 0)}}}},
+                                  QJsonObject{{str("name"), str("transform.move")},
+                                              {str("args"), QJsonObject{{str("objects"), str("v6")},
+                                                                        {str("by"), xy(1, 0)}}}}}}}));
+        QVERIFY(sameContent(session.project(), after));
+    }
+};
+
+HOBEL_TEST_MAIN(TestDocTransform)
+#include "tst_doc_transform.moc"
