@@ -16,13 +16,22 @@ namespace hobel::doc {
 
 enum class ObjectKind { Path, Group, Rectangle, Ellipse, Circle, Polygon, Star, Text };
 
+// A sheet or layer as a selector names it. A bare well-formed id of the right kind
+// is an id; anything else, quoted ids included, is an exact name. So an id always
+// names the one item, even when another is named like it.
+struct SheetOrLayer {
+    QString text;
+    bool isId = false;
+    friend bool operator==(const SheetOrLayer&, const SheetOrLayer&) = default;
+};
+
 // What a selector says, after parsing. Each list is kept in the order written,
 // without repeats.
 struct Selector {
     std::vector<Id> ids;
     bool selected = false;
-    std::vector<QString> sheets;   // ids or names, any of them
-    std::vector<QString> layers;   // ids or names, any of them
+    std::vector<SheetOrLayer> sheets; // any of them
+    std::vector<SheetOrLayer> layers; // any of them
     std::vector<ObjectKind> kinds; // any of them
     bool open = false;             // has an open contour
     bool closed = false;           // all its contours are closed
