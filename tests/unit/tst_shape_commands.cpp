@@ -1,0 +1,651 @@
+// SPDX-License-Identifier: EUPL-1.2
+#include "doc/commands.h"
+#include "doc/session.h"
+#include "doc_samples.h"
+#include "geom/tolerance.h"
+#include "support/test_main.h"
+
+#include <QJsonArray>
+#include <QTest>
+
+#include <algorithm>
+#include <cmath>
+#include <numbers>
+
+using namespace hobel;
+using namespace hobel::doc;
+using geom::Contour;
+using geom::Segment;
+using geom::Vec2;
+using hobel::test::layer;
+using hobel::test::sheet;
+
+namespace {
+
+constexpr double kPi = std::numbers::pi;
+
+QString str(const char* text) {
+    return QString::fromLatin1(text);
+}
+
+const Registry& registry() {
+    static const Registry r = [] {
+        Registry made;
+        for (const auto add : {addStructureCommands, addDrawCommands, addTransformCommands,
+                               addArrangeCommands, addShapeCommands})
+            if (const auto added = add(made); !added)
+                qFatal("The commands do not follow the registry rules: %s",
+                       qPrintable(added.error().message));
+        return made;
+    }();
+    return r;
+}
+
+// s1 with l1 Cut and l2 Mark, s2 with l3. Objects drawn count from v1.
+Project blank() {
+    Project p;
+    p.name = str("Shapes");
+    p.defaultSize = {600.0, 400.0};
+    p.next = {3, 4, 1};
+    p.sheets = {sheet(str("s1"), str("Front"),
+                      {layer(str("l1"), str("Cut")), layer(str("l2"), str("Mark"))}),
+                sheet(str("s2"), str("Back"), {layer(str("l3"), str("Cut"))})};
+    return p;
+}
+
+struct Drawing {
+    Session session{registry(), blank()};
+
+    // "accepted", or the code and the argument at fault.
+    QString run(const char* name, const QJsonObject& args) {
+        const auto reply = session.run(str(name), args, Author::Mcp);
+        if (!reply) {
+            value = {};
+            return reply.error().argument.isEmpty()
+                       ? reply.error().code
+                       : reply.error().code + u'@' + reply.error().argument;
+        }
+        value = reply.value().value;
+        const QStringList unsound = problems(session.project());
+        return unsound.isEmpty() ? str("accepted") : unsound.join(u'\n');
+    }
+    QString on(const char* name, const char* objects, QJsonObject args = {}) {
+        args[str("objects")] = str(objects);
+        return run(name, args);
+    }
+    void rectangle(double x, double y, double width, double height, const char* on = "l1") {
+        QCOMPARE(run("draw.rectangle", {{str("on"), str(on)},
+                                        {str("corner"), QJsonArray{x, y}},
+                                        {str("size"), QJsonArray{width, height}}}),
+                 str("accepted"));
+    }
+    void circle(double x, double y, double radius) {
+        QCOMPARE(run("draw.circle", {{str("on"), str("l1")},
+                                     {str("centre"), QJsonArray{x, y}},
+                                     {str("radius"), radius}}),
+                 str("accepted"));
+    }
+    void line(const QJsonArray& points, bool closed) {
+        QCOMPARE(run("draw.polyline",
+                     {{str("on"), str("l1")}, {str("points"), points}, {str("closed"), closed}}),
+                 str("accepted"));
+    }
+    // The ids on a layer, bottom to top, a group's in brackets.
+    QString ids(const char* layerId = "l1") const {
+        QStringList all;
+        for (const ObjectPtr& o : findLayer(session.project(), str(layerId))->layer->objects) {
+            QString text = o->id;
+            if (const auto* g = std::get_if<Group>(&o->content)) {
+                QStringList children;
+                for (const ObjectPtr& child : g->children)
+                    children << child->id;
+                text += u'(' + children.join(u' ') + u')';
+            }
+            all << text;
+        }
+        return all.join(u' ');
+    }
+    const Path& path(const char* id) const {
+        return std::get<Path>(findObject(session.project(), str(id))->object->content);
+    }
+    // Outer contours run counter-clockwise and holes clockwise in what the commands make.
+    double area(const char* id) const {
+        double all = 0.0;
+        for (const Contour& contour : path(id).contours)
+            all += contour.signedArea();
+        return all;
+    }
+    std::size_t segments(const char* id) const {
+        std::size_t all = 0;
+        for (const Contour& contour : path(id).contours)
+            all += contour.segments().size();
+        return all;
+    }
+    bool isLive(const char* id) const {
+        return !std::holds_alternative<std::monostate>(path(id).live);
+    }
+    int treated() const { return value.value(str("treated")).toInt(-1); }
+    // "v1 0,10 edge_too_short; ..."
+    QString skipped() const {
+        QStringList all;
+        for (const QJsonValue& one : value.value(str("skipped")).toArray()) {
+            const QJsonArray at = one[str("at")].toArray();
+            all << QStringLiteral("%1 %2,%3 %4")
+                       .arg(one[str("object")].toString())
+                       .arg(at[0].toDouble())
+                       .arg(at[1].toDouble())
+                       .arg(one[str("reason")].toString());
+        }
+        all.sort();
+        if (value.value(str("skipped_total")).toInt(-1) != all.size())
+            return str("the total is wrong");
+        return all.join(str("; "));
+    }
+
+    QJsonObject value;
+};
+
+#define ACCEPTED(call) QCOMPARE(call, str("accepted"))
+
+bool same(double a, double b) {
+    return std::abs(a - b) <= 1e-6;
+}
+
+#define NEAR(actual, expected)                                                                     \
+    QVERIFY2(same(actual, expected), qPrintable(QStringLiteral("%1 instead of %2")                 \
+                                                    .arg(actual, 0, 'g', 12)                       \
+                                                    .arg(double(expected), 0, 'g', 12)))
+
+// Where a right-angled corner gets a dogbone of radius r, the disc goes through the corner with
+// its centre r away on the bisector, so r / sqrt 2 from both edges. Each edge cuts off a segment
+// of the disc with half the angle pi / 4: r^2 (pi/4 - 1/2). Two of them make r^2 (pi/2 - 1).
+double dogboneArea(double r) {
+    return r * r * (kPi / 2.0 - 1.0);
+}
+
+} // namespace
+
+class TestShapeCommands : public QObject {
+    Q_OBJECT
+
+private slots:
+    void declarations() {
+        QStringList names;
+        for (const Command* c : registry().all()) {
+            if (!c->name.startsWith(str("boolean.")) && !c->name.startsWith(str("corner.")) &&
+                !c->name.startsWith(str("path.")))
+                continue;
+            names << c->name;
+            QCOMPARE(declarationProblems(*c), QStringList());
+            QVERIFY(canBeStep(*c));
+        }
+        QCOMPARE(names, str("boolean.intersect boolean.subtract boolean.union corner.chamfer "
+                            "corner.dogbone corner.fillet corner.t-bone path.offset")
+                            .split(u' '));
+    }
+
+    // ---- Merging
+
+    void unite() {
+        Drawing d;
+        d.rectangle(100, 100, 1, 1);    // v1, stays below
+        d.rectangle(0, 0, 10, 10);      // v2
+        d.rectangle(200, 100, 1, 1);    // v3, stays between
+        d.rectangle(5, 5, 10, 10);      // v4
+        d.rectangle(30, 0, 2, 2, "l2"); // v5, on another layer and apart
+        const Project before = d.session.project();
+        ACCEPTED(d.on("boolean.union", "v5 v4 v2"));
+        QCOMPARE(d.value, (QJsonObject{{str("id"), str("v2")}}));
+        QCOMPARE(d.ids(), str("v1 v2 v3"));
+        QCOMPARE(d.ids("l2"), QString());
+        // 100 + 100 - 25 with eight corners, and the small one with four.
+        QCOMPARE(d.path("v2").contours.size(), std::size_t(2));
+        NEAR(d.area("v2"), 179.0);
+        QCOMPARE(d.segments("v2"), std::size_t(12));
+        QVERIFY(!d.isLive("v2"));
+        ACCEPTED(d.run("project.undo", {}));
+        QVERIFY(sameContent(d.session.project(), before));
+    }
+
+    void uniteKeepsHolesAndArcs() {
+        Drawing d;
+        // A ring in one object, by the even-odd rule, and a bar across half of it.
+        d.circle(0, 0, 10);
+        d.circle(0, 0, 6);
+        ACCEPTED(d.on("boolean.subtract", "v1", {{str("cutters"), str("v2")}}));
+        NEAR(d.area("v1"), kPi * 64.0);
+        QCOMPARE(d.path("v1").contours.size(), std::size_t(2));
+        d.rectangle(-20, 0, 40, 20); // v3
+        ACCEPTED(d.on("boolean.union", "v1 v3"));
+        // The bar, and the lower half of the ring, which close off half a disc between them.
+        NEAR(d.area("v1"), 800.0 + kPi * 32.0);
+        QCOMPARE(d.path("v1").contours.size(), std::size_t(2));
+        for (const Segment& s : d.path("v1").contours[0].segments())
+            if (s.kind() == Segment::Kind::Arc)
+                QVERIFY(same(s.radius(), 10.0) || same(s.radius(), 6.0));
+            else
+                QCOMPARE(s.kind(), Segment::Kind::Line);
+    }
+
+    // A path that winds twice around a part of itself is empty there, as it is drawn.
+    void selfOverlaps() {
+        Drawing d;
+        // 350 in all, and the loop from 5,5 to 15,10 lies in it once more.
+        d.line({QJsonArray{0, 0}, QJsonArray{20, 0}, QJsonArray{20, 20}, QJsonArray{5, 20},
+                QJsonArray{5, 5}, QJsonArray{15, 5}, QJsonArray{15, 10}, QJsonArray{0, 10}},
+               true);
+        ACCEPTED(d.on("boolean.union", "v1"));
+        NEAR(d.area("v1"), 300.0);
+    }
+
+    // A group counts as everything in it, also where its members overlap an even number of times.
+    void uniteGroups() {
+        Drawing d;
+        d.rectangle(0, 0, 10, 10);                // v1
+        d.rectangle(5, 0, 10, 10);                // v2
+        ACCEPTED(d.on("arrange.group", "v1 v2")); // v3
+        d.rectangle(5, 0, 5, 20);                 // v4
+        ACCEPTED(d.on("boolean.union", "v3 v4"));
+        QCOMPARE(d.ids(), str("v3"));
+        NEAR(d.area("v3"), 150.0 + 50.0);
+        QCOMPARE(d.path("v3").contours.size(), std::size_t(1));
+        // One object is enough.
+        ACCEPTED(d.on("boolean.union", "v3"));
+        NEAR(d.area("v3"), 200.0);
+    }
+
+    void intersect() {
+        Drawing d;
+        d.rectangle(0, 0, 10, 10);
+        d.rectangle(5, 0, 10, 10);
+        d.rectangle(0, 7, 20, 10);
+        ACCEPTED(d.on("boolean.intersect", "all"));
+        QCOMPARE(d.ids(), str("v1"));
+        NEAR(d.area("v1"), 5.0 * 3.0);
+
+        // A group is one of the two, whatever its members have in common.
+        d.rectangle(100, 0, 10, 10);              // v4
+        d.rectangle(120, 0, 10, 10);              // v5
+        ACCEPTED(d.on("arrange.group", "v4 v5")); // v6
+        d.rectangle(105, 0, 20, 5);               // v7
+        ACCEPTED(d.on("boolean.intersect", "v6 v7"));
+        QCOMPARE(d.ids(), str("v1 v6"));
+        NEAR(d.area("v6"), 50.0);
+        QCOMPARE(d.path("v6").contours.size(), std::size_t(2));
+
+        const auto revision = d.session.revision();
+        QCOMPARE(d.on("boolean.intersect", "v1 v6"), str("nothing_left@objects"));
+        QCOMPARE(d.on("boolean.intersect", "v1"), str("out_of_range@objects"));
+        QCOMPARE(d.session.revision(), revision);
+    }
+
+    void subtract() {
+        Drawing d;
+        d.rectangle(0, 0, 10, 10);                // v1, loses a corner
+        d.rectangle(50, 0, 10, 10);               // v2, not reached
+        d.rectangle(9, 9, 1, 1);                  // v3, gone altogether
+        d.rectangle(0, 20, 10, 10);               // v4, in a group with v5, which goes
+        d.rectangle(11, 11, 1, 1);                // v5
+        ACCEPTED(d.on("arrange.group", "v4 v5")); // v6
+        d.rectangle(8, 8, 4, 4);                  // v7
+        d.rectangle(12, 0, 2, 2);                 // v8, only beside v1
+        const Project before = d.session.project();
+        ACCEPTED(d.on("boolean.subtract", "v1 v2 v3 v6", {{str("cutters"), str("v7 v8")}}));
+        QCOMPARE(d.value, (QJsonObject{{str("cut"), 2}, {str("removed"), 1}}));
+        QCOMPARE(d.ids(), str("v1 v2 v6(v4)"));
+        NEAR(d.area("v1"), 96.0);
+        QCOMPARE(d.segments("v1"), std::size_t(6));
+        QVERIFY(!d.isLive("v1") && d.isLive("v2") && d.isLive("v4"));
+        ACCEPTED(d.run("project.undo", {}));
+        QVERIFY(sameContent(d.session.project(), before));
+
+        // A cutter that stays may be locked.
+        d.rectangle(0, 0, 5, 5, "l2"); // v9
+        ACCEPTED(d.run("layer.lock", {{str("id"), str("l2")}}));
+        QCOMPARE(d.on("boolean.subtract", "v1", {{str("cutters"), str("v9")}}),
+                 str("locked@cutters"));
+        ACCEPTED(d.on("boolean.subtract", "v1",
+                      {{str("cutters"), str("v9")}, {str("keep_cutters"), true}}));
+        QCOMPARE(d.ids("l2"), str("v9"));
+        NEAR(d.area("v1"), 75.0);
+    }
+
+    // Edges in common are no area in common.
+    void subtractNeighbours() {
+        Drawing d;
+        d.rectangle(0, 0, 10, 10);
+        d.rectangle(10, 0, 10, 10);
+        ACCEPTED(d.on("boolean.subtract", "v1", {{str("cutters"), str("v2")}}));
+        QCOMPARE(d.value, (QJsonObject{{str("cut"), 0}, {str("removed"), 0}}));
+        QVERIFY(d.isLive("v1"));
+        QCOMPARE(d.ids(), str("v1"));
+    }
+
+    // ---- Offset
+
+    void offset() {
+        Drawing d;
+        d.rectangle(0, 0, 10, 10); // v1
+        d.rectangle(50, 0, 4, 40); // v2
+        ACCEPTED(d.on("path.offset", "v1 v2", {{str("distance"), 2}}));
+        QCOMPARE(d.value, (QJsonObject{{str("ids"), QJsonArray{str("v3"), str("v4")}},
+                                       {str("vanished"), QJsonArray()}}));
+        // Each directly above its own.
+        QCOMPARE(d.ids(), str("v1 v3 v2 v4"));
+        QVERIFY(d.isLive("v1"));
+        // Four sides of 10 x 2, and the four corners together a disc.
+        NEAR(d.area("v3"), 100.0 + 80.0 + 4.0 * kPi);
+        QCOMPARE(d.segments("v3"), std::size_t(8));
+        ACCEPTED(d.on("path.offset", "v1 v2", {{str("distance"), -2}}));
+        QCOMPARE(d.value, (QJsonObject{{str("ids"), QJsonArray{str("v5")}},
+                                       {str("vanished"), QJsonArray{str("v2")}}}));
+        NEAR(d.area("v5"), 36.0);
+        const auto revision = d.session.revision();
+        ACCEPTED(d.on("path.offset", "v1", {{str("distance"), -6}}));
+        QCOMPARE(d.session.revision(), revision);
+    }
+
+    // A group is one area: what its members have in common gets no line.
+    void offsetGroupsAndHoles() {
+        Drawing d;
+        d.rectangle(0, 0, 10, 10);
+        d.rectangle(10, 0, 10, 10);
+        ACCEPTED(d.on("arrange.group", "v1 v2"));                     // v3
+        ACCEPTED(d.on("path.offset", "v3", {{str("distance"), -1}})); // v4
+        NEAR(d.area("v4"), 18.0 * 8.0);
+        d.rectangle(100, 0, 20, 20); // v5
+        d.rectangle(105, 5, 10, 10); // v6
+        ACCEPTED(d.on("boolean.subtract", "v5", {{str("cutters"), str("v6")}}));
+        ACCEPTED(d.on("path.offset", "v5", {{str("distance"), 2}})); // v7
+        NEAR(d.area("v7"), 400.0 + 160.0 + 4.0 * kPi - 36.0);
+    }
+
+    // ---- Corners
+
+    void fillet() {
+        Drawing d;
+        d.rectangle(0, 0, 10, 10);
+        d.rectangle(20, 0, 10, 10);
+        ACCEPTED(d.on("arrange.group", "v1 v2")); // v3
+        const Project before = d.session.project();
+        ACCEPTED(d.on("corner.fillet", "v3", {{str("radius"), 2}}));
+        QCOMPARE(d.treated(), 8);
+        QCOMPARE(d.skipped(), QString());
+        QCOMPARE(d.ids(), str("v3(v1 v2)"));
+        // Each corner loses a square of 2 without a quarter disc.
+        NEAR(d.area("v1"), 100.0 - 4.0 * (4.0 - kPi));
+        QCOMPARE(d.segments("v2"), std::size_t(8));
+        QVERIFY(!d.isLive("v1"));
+        ACCEPTED(d.run("project.undo", {}));
+        QVERIFY(sameContent(d.session.project(), before));
+
+        // Named corners of one square only, one of them twice; the other square stays.
+        ACCEPTED(d.on(
+            "corner.fillet", "v3",
+            {{str("radius"), 2},
+             {str("at"), QJsonArray{QJsonArray{10, 10}, QJsonArray{0.004, 0}, QJsonArray{0, 0}}}}));
+        QCOMPARE(d.treated(), 2);
+        NEAR(d.area("v1"), 100.0 - 2.0 * (4.0 - kPi));
+        QVERIFY(d.isLive("v2"));
+    }
+
+    // Two corners of a side of 10 cannot both have a radius of 6. The one further left is kept,
+    // then the lower one, so the corner at 10,10 finds both its sides free.
+    void filletWithoutRoom() {
+        Drawing d;
+        d.rectangle(0, 0, 10, 10);
+        ACCEPTED(d.on("corner.fillet", "v1", {{str("radius"), 6}}));
+        QCOMPARE(d.treated(), 2);
+        QCOMPARE(d.skipped(), str("v1 0,10 edge_too_short; v1 10,0 edge_too_short"));
+        NEAR(d.area("v1"), 100.0 - 2.0 * (36.0 - 9.0 * kPi));
+        // Nothing done makes no step, and a live shape stays one.
+        d.rectangle(20, 0, 10, 10); // v2
+        const auto revision = d.session.revision();
+        ACCEPTED(d.on("corner.fillet", "v2", {{str("radius"), 11}}));
+        QCOMPARE(d.treated(), 0);
+        QCOMPARE(d.session.revision(), revision);
+        QVERIFY(d.isLive("v2"));
+    }
+
+    void filletOfOpenLines() {
+        Drawing d;
+        d.line({QJsonArray{0, 0}, QJsonArray{10, 0}, QJsonArray{10, 10}}, false);
+        ACCEPTED(d.on("corner.fillet", "v1", {{str("radius"), 3}}));
+        QCOMPARE(d.treated(), 1);
+        QVERIFY(same(d.path("v1").contours[0].length(), 14.0 + 1.5 * kPi));
+        // Its ends are no corners.
+        ACCEPTED(d.on(
+            "corner.chamfer", "v1",
+            {{str("distance"), 1}, {str("at"), QJsonArray{QJsonArray{10, 10}, QJsonArray{0, 0}}}}));
+        QCOMPARE(d.skipped(), str("v1 0,0 no_corner; v1 10,10 no_corner"));
+    }
+
+    void chamfer() {
+        Drawing d;
+        d.rectangle(0, 0, 10, 10);
+        ACCEPTED(d.on("corner.chamfer", "v1", {{str("distance"), 2}}));
+        QCOMPARE(d.treated(), 4);
+        NEAR(d.area("v1"), 100.0 - 4.0 * 2.0);
+    }
+
+    void dogbone_data() {
+        QTest::addColumn<QString>("side");
+        QTest::addColumn<int>("outer");
+        QTest::addColumn<int>("hole");
+        QTest::addColumn<int>("island");
+        QTest::addColumn<int>("notched");
+        // How many corners of each are cut. The first three are squares within each other. The
+        // last is an L with five corners that point out and one that points in.
+        QTest::newRow("inside") << str("inside") << 4 << 4 << 4 << 5;
+        QTest::newRow("outside") << str("outside") << 0 << 0 << 0 << 1;
+        QTest::newRow("nesting") << str("nesting") << 0 << 4 << 0 << 1;
+    }
+
+    void dogbone() {
+        QFETCH(QString, side);
+        QFETCH(int, outer);
+        QFETCH(int, hole);
+        QFETCH(int, island);
+        QFETCH(int, notched);
+        Drawing d;
+        d.rectangle(0, 0, 100, 100);
+        d.rectangle(20, 20, 60, 60);
+        d.rectangle(40, 40, 20, 20);
+        d.line({QJsonArray{200, 0}, QJsonArray{240, 0}, QJsonArray{240, 20}, QJsonArray{220, 20},
+                QJsonArray{220, 40}, QJsonArray{200, 40}},
+               true);
+        // Drawn on the other sheet, the same squares have nothing around them.
+        d.rectangle(20, 20, 60, 60, "l3"); // v5
+        // The direction of a contour means nothing.
+        ACCEPTED(d.on("transform.mirror", "v2", {{str("about"), QJsonArray{50, 50}}}));
+        ACCEPTED(d.on("transform.mirror", "v4", {{str("about"), QJsonArray{220, 0}}}));
+        const auto area = [&](const char* id) { return std::abs(d.area(id)); };
+        QCOMPARE(area("v4"), 1200.0);
+        ACCEPTED(d.on("corner.dogbone", "all",
+                      {{str("radius"), 2.5}, {str("clearance"), 0.5}, {str("side"), side}}));
+        QCOMPARE(d.skipped(), QString());
+        QCOMPARE(d.treated(), outer + hole + island + notched + (side == u"inside" ? 4 : 0));
+        const double cut = dogboneArea(3.0);
+        // Inside, the cutter makes a contour larger, and outside smaller.
+        NEAR(area("v1"), 10000.0 + outer * cut);
+        NEAR(area("v2"), 3600.0 + hole * cut);
+        NEAR(area("v3"), 400.0 + island * cut);
+        NEAR(area("v4"), 1200.0 + (side == u"inside" ? 1 : -1) * notched * cut);
+        QCOMPARE(d.isLive("v5"), side != u"inside");
+    }
+
+    // The nesting is read from every contour chosen, whatever objects they are in.
+    void nestingWithinOneObject() {
+        Drawing d;
+        d.rectangle(0, 0, 100, 100);
+        d.rectangle(20, 20, 60, 60);
+        ACCEPTED(d.on("boolean.subtract", "v1", {{str("cutters"), str("v2")}}));
+        ACCEPTED(d.on("corner.dogbone", "v1", {{str("radius"), 3}, {str("side"), str("nesting")}}));
+        QCOMPARE(d.treated(), 4);
+        NEAR(d.area("v1"), 6400.0 - 4.0 * dogboneArea(3.0));
+
+        // Contours that cross are neither inside nor outside each other. Others go on.
+        Drawing crossing;
+        crossing.rectangle(0, 0, 20, 20);
+        crossing.rectangle(10, 10, 20, 20);
+        crossing.rectangle(100, 0, 50, 50);
+        crossing.rectangle(110, 10, 20, 20);
+        ACCEPTED(crossing.on("corner.dogbone", "all",
+                             {{str("radius"), 3}, {str("side"), str("nesting")}}));
+        QCOMPARE(crossing.treated(), 4);
+        QCOMPARE(crossing.skipped(), str("v1 0,0 unclear_side; v2 10,10 unclear_side"));
+    }
+
+    // The triangle goes through two corners of the square and covers its upper right half, so
+    // the square's edges stay whole, two with the part inside and two with it outside.
+    void sidesThatDiffer() {
+        Drawing d;
+        d.rectangle(0, 0, 10, 10);
+        d.line({QJsonArray{-10, 20}, QJsonArray{20, -10}, QJsonArray{20, 20}}, true);
+        ACCEPTED(
+            d.on("corner.dogbone", "all", {{str("radius"), 1}, {str("side"), str("nesting")}}));
+        QCOMPARE(d.treated(), 0);
+        QCOMPARE(d.skipped(), str("v1 0,0 unclear_side; v2 -10,20 unclear_side"));
+    }
+
+    // One exactly on another leaves nothing of either.
+    void nestingOfDuplicates() {
+        Drawing d;
+        d.rectangle(0, 0, 10, 10);
+        d.rectangle(0, 0, 10, 10);
+        ACCEPTED(
+            d.on("corner.dogbone", "all", {{str("radius"), 1}, {str("side"), str("nesting")}}));
+        QCOMPARE(d.treated(), 0);
+        QCOMPARE(d.skipped(), str("v1 0,0 unclear_side; v2 0,0 unclear_side"));
+    }
+
+    void flatCorners() {
+        Drawing d;
+        // An octagon has corners of 135 degrees, one with nine sides of 140, with ten of 144.
+        for (const int sides : {8, 10})
+            ACCEPTED(d.run("draw.polygon", {{str("on"), str("l1")},
+                                            {str("centre"), QJsonArray{100 * sides, 0}},
+                                            {str("radius"), 40},
+                                            {str("vertices"), sides}}));
+        const QJsonObject args{{str("radius"), 1}, {str("side"), str("inside")}};
+        ACCEPTED(d.on("corner.dogbone", "v1", args));
+        QCOMPARE(d.treated(), 8);
+        ACCEPTED(d.on("corner.dogbone", "v2", args));
+        QCOMPARE(d.treated(), 0);
+        ACCEPTED(
+            d.on("corner.dogbone", "v2",
+                 {{str("radius"), 1}, {str("side"), str("inside")}, {str("largest_angle"), 145}}));
+        QCOMPARE(d.treated(), 10);
+    }
+
+    void tbone_data() {
+        QTest::addColumn<QString>("edge");
+        QTest::addColumn<double>("width");
+        QTest::addColumn<double>("height");
+        // How far the discs reach out of a rectangle of 30 x 20 with its corner at 0,0.
+        QTest::newRow("horizontal") << str("horizontal") << 30.0 << 24.0;
+        QTest::newRow("vertical") << str("vertical") << 34.0 << 20.0;
+        QTest::newRow("longer") << str("longer") << 30.0 << 24.0;
+        QTest::newRow("shorter") << str("shorter") << 34.0 << 20.0;
+    }
+
+    void tbone() {
+        QFETCH(QString, edge);
+        QFETCH(double, width);
+        QFETCH(double, height);
+        Drawing d;
+        d.rectangle(0, 0, 30, 20);
+        ACCEPTED(d.on("corner.t-bone", "v1",
+                      {{str("radius"), 2}, {str("side"), str("inside")}, {str("edge"), edge}}));
+        QCOMPARE(d.treated(), 4);
+        // Half a disc at each corner.
+        NEAR(d.area("v1"), 600.0 + 8.0 * kPi);
+        NEAR(d.path("v1").contours[0].bounds().width(), width);
+        NEAR(d.path("v1").contours[0].bounds().height(), height);
+    }
+
+    // A corner of 80 degrees and one of 100 are ten away from a right angle.
+    void tboneNearRightAngles() {
+        Drawing d;
+        const double lean = 20.0 / std::tan(80.0 * kPi / 180.0);
+        d.line({QJsonArray{0, 0}, QJsonArray{40, 0}, QJsonArray{40, 20}, QJsonArray{lean, 20}},
+               true);
+        QJsonObject args{{str("radius"), 2}, {str("side"), str("inside")}};
+        ACCEPTED(d.on("corner.t-bone", "v1", args));
+        QCOMPARE(d.treated(), 2);
+        QCOMPARE(d.value[str("skipped_total")].toInt(), 2);
+        QVERIFY(d.skipped().contains(str("v1 0,0 not_right_angle")));
+        ACCEPTED(d.run("project.undo", {}));
+        args[str("largest_deviation")] = 11;
+        ACCEPTED(d.on("corner.t-bone", "v1", args));
+        QCOMPARE(d.treated(), 4);
+        // Outside a convex shape the cutter reaches every corner, which only a named one says.
+        ACCEPTED(d.run("project.undo", {}));
+        args[str("side")] = str("outside");
+        ACCEPTED(d.on("corner.t-bone", "v1", args));
+        QCOMPARE(d.skipped(), QString());
+        args[str("at")] = QJsonArray{QJsonArray{40, 0}};
+        ACCEPTED(d.on("corner.t-bone", "v1", args));
+        QCOMPARE(d.skipped(), str("v1 40,0 reachable"));
+    }
+
+    // ---- Refusals
+
+    void refusedCallsChangeNothing() {
+        Drawing d;
+        d.rectangle(0, 0, 10, 10);                                             // v1
+        d.line({QJsonArray{0, 0}, QJsonArray{5, 5}, QJsonArray{9, 0}}, false); // v2, open
+        d.rectangle(0, 0, 10, 10, "l2");                                       // v3, locked
+        d.rectangle(0, 0, 10, 10, "l3");                                       // v4, other sheet
+        ACCEPTED(d.run("draw.rectangle", {{str("on"), str("l1")},
+                                          {str("corner"), QJsonArray{999999990, 0}},
+                                          {str("size"), QJsonArray{10, 10}}})); // v5, far away
+        ACCEPTED(d.run("layer.lock", {{str("id"), str("l2")}}));
+        const Project before = d.session.project();
+        const auto revision = d.session.revision();
+        const QJsonObject cutBy2{{str("cutters"), str("v2")}};
+        const QJsonObject inside{{str("radius"), 1}, {str("side"), str("inside")}};
+        const QJsonObject far{{str("radius"), 1}, {str("at"), QJsonArray{QJsonArray{0, 0.02}}}};
+        const std::vector<std::tuple<const char*, const char*, QJsonObject, const char*>> calls{
+            {"boolean.union", "v1 v2", {}, "open_contour@objects"},
+            {"boolean.union", "v1 v3", {}, "locked@objects"},
+            {"boolean.union", "v1 v4", {}, "other_sheet@objects"},
+            {"boolean.union", "kind=text", {}, "not_found@objects"},
+            {"boolean.intersect", "v1 v2", {}, "open_contour@objects"},
+            {"boolean.intersect", "v1 v4", {}, "other_sheet@objects"},
+            {"boolean.subtract", "v1", {}, "missing_argument@cutters"},
+            {"boolean.subtract", "v1", cutBy2, "open_contour@cutters"},
+            {"boolean.subtract", "v2", {{str("cutters"), str("v1")}}, "open_contour@objects"},
+            {"boolean.subtract", "v1", {{str("cutters"), str("v1")}}, "out_of_range@cutters"},
+            {"boolean.subtract", "v1", {{str("cutters"), str("v4")}}, "other_sheet@cutters"},
+            {"boolean.subtract", "v1", {{str("cutters"), str("kind=text")}}, "not_found@cutters"},
+            {"boolean.subtract", "v3", {{str("cutters"), str("v1")}}, "locked@objects"},
+            {"path.offset", "v2", {{str("distance"), 1}}, "open_contour@objects"},
+            {"path.offset", "v3", {{str("distance"), 1}}, "locked@objects"},
+            {"path.offset", "v1", {{str("distance"), 0}}, "out_of_range@distance"},
+            {"path.offset", "v5", {{str("distance"), 15}}, "not_computable@objects"},
+            {"corner.fillet", "v1", {{str("radius"), 0}}, "out_of_range@radius"},
+            {"corner.fillet", "v3", {{str("radius"), 1}}, "locked@objects"},
+            {"corner.fillet", "v1", far, "not_found@at"},
+            {"corner.chamfer", "v1", {}, "missing_argument@distance"},
+            {"corner.dogbone", "v1", {{str("radius"), 1}}, "missing_argument@side"},
+            {"corner.dogbone", "v1 v2", inside, "open_contour@objects"},
+            {"corner.dogbone",
+             "v5",
+             {{str("radius"), 4}, {str("side"), str("inside")}},
+             "out_of_range@objects"},
+            {"corner.t-bone", "v2", inside, "open_contour@objects"},
+            {"corner.t-bone", "v3", inside, "locked@objects"},
+        };
+        for (const auto& [name, objects, args, expected] : calls) {
+            QCOMPARE(
+                QStringLiteral("%1 %2 %3").arg(str(name), str(objects), d.on(name, objects, args)),
+                QStringLiteral("%1 %2 %3").arg(str(name), str(objects), str(expected)));
+            QCOMPARE(d.session.revision(), revision);
+        }
+        QVERIFY(sameContent(d.session.project(), before));
+    }
+};
+
+HOBEL_TEST_MAIN(TestShapeCommands)
+#include "tst_shape_commands.moc"

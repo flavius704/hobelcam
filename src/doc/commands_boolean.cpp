@@ -1,0 +1,392 @@
+// SPDX-License-Identifier: EUPL-1.2
+#include "doc/commands_common.h"
+
+#include "geom/boolean.h"
+#include "geom/offset.h"
+#include "geom/tolerance.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace hobel::doc::detail {
+
+void collectPaths(const ObjectPtr& object, std::vector<ObjectPtr>& paths) {
+    if (const auto* group = std::get_if<Group>(&object->content)) {
+        for (const ObjectPtr& child : group->children)
+            collectPaths(child, paths);
+    } else {
+        paths.push_back(object);
+    }
+}
+
+Result<bool> storableContours(const std::vector<geom::Contour>& contours, const Id& id) {
+    geom::Bounds all;
+    for (const geom::Contour& contour : contours)
+        all.include(contour.bounds());
+    const auto far = [](geom::Vec2 p) {
+        return std::abs(p.x) > kLargestCoordinate || std::abs(p.y) > kLargestCoordinate;
+    };
+    if (!all.empty() && (far(all.min) || far(all.max)))
+        return refusal("out_of_range",
+                       QStringLiteral("Object %1 would reach beyond %2 mm from the origin, the "
+                                      "largest coordinate a project can store.")
+                           .arg(id)
+                           .arg(kLargestCoordinate),
+                       {}, "objects");
+    return true;
+}
+
+Result<ObjectPtr> withPaths(const ObjectPtr& object, const PathEdit& make) {
+    if (const auto* group = std::get_if<Group>(&object->content)) {
+        Group changed;
+        for (const ObjectPtr& child : group->children) {
+            auto made = withPaths(child, make);
+            if (!made)
+                return made;
+            if (made.value())
+                changed.children.push_back(std::move(made).value());
+        }
+        if (changed.children == group->children)
+            return object;
+        if (changed.children.empty())
+            return ObjectPtr();
+        auto copy = std::make_shared<Object>(*object);
+        copy->content = std::move(changed);
+        return ObjectPtr(std::move(copy));
+    }
+    auto contours = make(*object);
+    if (!contours)
+        return contours.error();
+    if (!contours.value())
+        return object;
+    if (contours.value()->empty())
+        return ObjectPtr();
+    if (const auto fits = storableContours(*contours.value(), object->id); !fits)
+        return fits.error();
+    auto copy = std::make_shared<Object>(*object);
+    copy->content = Path{*std::move(contours).value(), {}, {}, {}};
+    return ObjectPtr(std::move(copy));
+}
+
+namespace {
+
+using geom::BooleanOperation;
+using geom::Contour;
+using geom::FillRule;
+using geom::Region;
+
+constexpr auto kModifies = Command::Effect::Modifies;
+
+Error notComputable(const char* argument) {
+    return refusal("not_computable",
+                   QStringLiteral("No sound outline could be made from these shapes."),
+                   QStringLiteral("Move them closer to the origin, or move one of them a little "
+                                  "if edges nearly coincide."),
+                   argument);
+}
+
+// The area the objects cover together, each path by itself with the even-odd rule. Without
+// overlaps, so that it means the same under both rules.
+Result<Region> areaOf(const std::vector<ObjectPtr>& objects, const char* argument) {
+    std::vector<ObjectPtr> paths;
+    for (const ObjectPtr& object : objects)
+        collectPaths(object, paths);
+    Region all{{}, FillRule::NonZero};
+    for (const ObjectPtr& object : paths) {
+        const Path& path = std::get<Path>(object->content);
+        if (!std::ranges::all_of(path.contours, &Contour::closed))
+            return refusal("open_contour",
+                           QStringLiteral("Object %1 has an open contour, which has no inside.")
+                               .arg(object->id),
+                           QStringLiteral("Close it, or leave it out by adding the term "
+                                          "\"closed\" to the selector."),
+                           argument);
+        auto merged = geom::mergeOverlaps({path.contours, FillRule::EvenOdd});
+        if (!merged)
+            return notComputable(argument);
+        std::ranges::move(*merged, std::back_inserter(all.contours));
+    }
+    // Each path now winds once around what it covers and never backwards, so what the sum winds
+    // around at all is what any of them covers.
+    if (paths.size() > 1) {
+        auto merged = geom::mergeOverlaps(all);
+        if (!merged)
+            return notComputable(argument);
+        all.contours = *std::move(merged);
+    }
+    return all;
+}
+
+Error nothingChosen(const char* argument) {
+    return refusal("not_found", QStringLiteral("The selector names no objects."), {}, argument);
+}
+
+// Refused with other_sheet unless all are on one sheet.
+Result<bool> onOneSheet(const std::vector<ObjectPlace>& places, const Sheet& sheet,
+                        const char* argument) {
+    for (const ObjectPlace& place : places)
+        if (place.sheet != &sheet)
+            return refusal("other_sheet",
+                           QStringLiteral("Object %1 is on sheet %2, and others are on sheet %3.")
+                               .arg(place.object->id, place.sheet->id, sheet.id),
+                           QStringLiteral("Take the objects of one sheet, for example by adding "
+                                          "\"sheet=%1\".")
+                               .arg(sheet.id),
+                           argument);
+    return true;
+}
+
+std::vector<ObjectPtr> objectsOf(const std::vector<ObjectPlace>& places) {
+    std::vector<ObjectPtr> all;
+    for (const ObjectPlace& place : places)
+        all.push_back(place.object);
+    return all;
+}
+
+std::int64_t segmentsOf(const std::vector<Contour>& contours) {
+    std::int64_t count = 0;
+    for (const Contour& contour : contours)
+        count += std::int64_t(contour.segments().size());
+    return count;
+}
+
+// Makes the lowest object this path and removes the others.
+Result<QJsonObject> mergeInto(CommandContext& context, const std::vector<ObjectPlace>& places,
+                              std::vector<Contour> contours) {
+    const ObjectPtr lowest = places.front().object;
+    if (contours.empty())
+        return refusal("nothing_left", QStringLiteral("These objects would leave no area."), {},
+                       "objects");
+    if (const auto fits = storableContours(contours, lowest->id); !fits)
+        return fits.error();
+    std::int64_t before = 0;
+    for (const ObjectPlace& place : places)
+        before += totals(*place.object).segments;
+    if (const auto room = roomFor(context.project(), {0, segmentsOf(contours) - before}, "objects");
+        !room)
+        return room.error();
+    auto merged = std::make_shared<Object>(*lowest);
+    merged->content = Path{std::move(contours), {}, {}, {}};
+    for (std::size_t i = 1; i < places.size(); ++i)
+        removeItem(context.project(), places[i].object->id);
+    replaceObject(context.project(), std::move(merged));
+    return QJsonObject{{QStringLiteral("id"), lowest->id}};
+}
+
+Result<QJsonObject> unite(CommandContext& context, const Arguments& arguments) {
+    const auto places = editableObjects(context, arguments);
+    if (!places)
+        return places.error();
+    if (places.value().empty())
+        return nothingChosen("objects");
+    if (const auto one = onOneSheet(places.value(), *places.value().front().sheet, "objects"); !one)
+        return one.error();
+    auto area = areaOf(objectsOf(places.value()), "objects");
+    if (!area)
+        return area.error();
+    return mergeInto(context, places.value(), std::move(area).value().contours);
+}
+
+Result<QJsonObject> intersect(CommandContext& context, const Arguments& arguments) {
+    const auto places = editableObjects(context, arguments);
+    if (!places)
+        return places.error();
+    if (places.value().size() < 2)
+        return refusal("out_of_range",
+                       QStringLiteral("The selector names %1 of the at least 2 objects this needs.")
+                           .arg(places.value().size()),
+                       {}, "objects");
+    if (const auto one = onOneSheet(places.value(), *places.value().front().sheet, "objects"); !one)
+        return one.error();
+    Region common;
+    for (std::size_t i = 0; i < places.value().size(); ++i) {
+        auto area = areaOf({places.value()[i].object}, "objects");
+        if (!area)
+            return area.error();
+        if (i == 0) {
+            common = std::move(area).value();
+            continue;
+        }
+        auto smaller = geom::combine(BooleanOperation::Intersection, common, area.value());
+        if (!smaller)
+            return notComputable("objects");
+        common.contours = *std::move(smaller);
+    }
+    return mergeInto(context, places.value(), std::move(common.contours));
+}
+
+Result<QJsonObject> subtract(CommandContext& context, const Arguments& arguments) {
+    const bool keep = arguments.boolean("keep_cutters");
+    const auto places = editableObjects(context, arguments);
+    if (!places)
+        return places.error();
+    const auto cutters = keep ? chosenObjects(context, arguments, "cutters")
+                              : editableObjects(context, arguments, "cutters");
+    if (!cutters)
+        return cutters.error();
+    if (places.value().empty())
+        return nothingChosen("objects");
+    if (cutters.value().empty())
+        return nothingChosen("cutters");
+    const Sheet& sheet = *places.value().front().sheet;
+    for (const auto& [chosen, name] :
+         {std::pair{&places.value(), "objects"}, std::pair{&cutters.value(), "cutters"}})
+        if (const auto one = onOneSheet(*chosen, sheet, name); !one)
+            return one.error();
+    for (const ObjectPlace& cutter : cutters.value())
+        for (const ObjectPlace& place : places.value())
+            if (cutter.object == place.object)
+                return refusal(
+                    "out_of_range",
+                    QStringLiteral("Object %1 cannot be cut by itself.").arg(cutter.object->id),
+                    QStringLiteral("Name it in objects or in cutters, not in both."), "cutters");
+
+    const auto taken = areaOf(objectsOf(cutters.value()), "cutters");
+    if (!taken)
+        return taken.error();
+    std::int64_t more = 0;
+    std::vector<std::pair<Id, ObjectPtr>> results;
+    for (const ObjectPlace& place : places.value()) {
+        auto made = withPaths(
+            place.object, [&](const Object& object) -> Result<std::optional<std::vector<Contour>>> {
+                const auto area = areaOf({std::make_shared<const Object>(object)}, "objects");
+                if (!area)
+                    return area.error();
+                // One the cutters do not reach stays as it is, a live shape included.
+                const auto shared =
+                    geom::combine(BooleanOperation::Intersection, area.value(), taken.value());
+                if (!shared)
+                    return notComputable("objects");
+                if (shared->empty())
+                    return std::optional<std::vector<Contour>>();
+                auto left =
+                    geom::combine(BooleanOperation::Difference, area.value(), taken.value());
+                if (!left)
+                    return notComputable("objects");
+                more += segmentsOf(*left) - segmentsOf(std::get<Path>(object.content).contours);
+                return left;
+            });
+        if (!made)
+            return made.error();
+        if (made.value() != place.object)
+            results.emplace_back(place.object->id, std::move(made).value());
+    }
+    if (const auto room = roomFor(context.project(), {0, more}, "objects"); !room)
+        return room.error();
+    qint64 changed = 0;
+    for (auto& [id, result] : results) {
+        changed += result != nullptr;
+        if (result)
+            replaceObject(context.project(), std::move(result));
+        else
+            removeItem(context.project(), id);
+    }
+    if (!keep)
+        for (const ObjectPlace& cutter : cutters.value())
+            removeItem(context.project(), cutter.object->id);
+    return QJsonObject{{QStringLiteral("cut"), changed},
+                       {QStringLiteral("removed"), qint64(results.size()) - changed}};
+}
+
+Result<QJsonObject> offsetObjects(CommandContext& context, const Arguments& arguments) {
+    const double distance = arguments.number("distance");
+    // The new paths go next to the old ones.
+    const auto places = editableObjects(context, arguments);
+    if (!places)
+        return places.error();
+    if (std::abs(distance) <= geom::tol::kSamePoint)
+        return refusal("out_of_range",
+                       QStringLiteral("The distance has to be more than %1 mm, in or out.")
+                           .arg(geom::tol::kSamePoint),
+                       {}, "distance");
+    std::vector<std::vector<ObjectPtr>> made;
+    QJsonArray ids, vanished;
+    Totals adding;
+    for (const ObjectPlace& place : places.value()) {
+        made.emplace_back();
+        const auto area = areaOf({place.object}, "objects");
+        if (!area)
+            return area.error();
+        auto contours = geom::offset(area.value(), distance);
+        if (!contours)
+            return notComputable("distance");
+        if (contours->empty()) {
+            vanished.append(place.object->id);
+            continue;
+        }
+        if (const auto fits = storableContours(*contours, place.object->id); !fits)
+            return fits.error();
+        const auto id = context.newId(IdKind::Object);
+        if (!id)
+            return id.error();
+        adding.objects += 1;
+        adding.segments += segmentsOf(*contours);
+        made.back().push_back(std::make_shared<const Object>(
+            Object{id.value(), Path{*std::move(contours), {}, {}, {}}, {}}));
+        ids.append(id.value());
+    }
+    if (const auto room = roomFor(context.project(), adding, "objects"); !room)
+        return room.error();
+    insertAbove(context.project(), places.value(), std::move(made));
+    return QJsonObject{{QStringLiteral("ids"), ids}, {QStringLiteral("vanished"), vanished}};
+}
+
+} // namespace
+
+std::vector<Command> booleanCommands() {
+    const auto withDetails = [](Command command, const char* details) {
+        command.details = QString::fromUtf8(details);
+        return command;
+    };
+    const Field merged = Field::of(ValueType::Id, "id", "The path they became.").require();
+
+    std::vector<Command> all;
+    all.push_back(withDetails(
+        declare("boolean.union", "Merge objects into one path that covers what any of them covers.",
+                kModifies, {objectsField()}, {merged}, unite),
+        "The result takes the id and the place of the lowest object, and the others go. It is an "
+        "ordinary path; edges that nothing cuts stay as they were, arcs included. Overlaps inside "
+        "one object are filled as they are drawn, even-odd. A group counts as everything in it. "
+        "Refused with open_contour if a contour is open, with other_sheet if the objects are on "
+        "several sheets, with nothing_left if they cover no area, and with locked if one is on a "
+        "locked layer."));
+    all.push_back(withDetails(
+        declare("boolean.intersect", "Keep only the area that all the objects have in common.",
+                kModifies, {objectsField()}, {merged}, intersect),
+        "Needs two objects or more, and a group counts as one. The result takes the id and the "
+        "place of the lowest object, and the others go. Refused with nothing_left if they have "
+        "no area in common, and otherwise as boolean.union."));
+    all.push_back(withDetails(
+        declare("boolean.subtract", "Cut the area of some objects out of others.", kModifies,
+                {objectsField(),
+                 Field::of(ValueType::Selector, "cutters", "The objects whose area is taken away.")
+                     .require(),
+                 Field::boolean("keep_cutters", "Leave the cutters where they are.").orElse(false)},
+                {Field::integer("cut", "How many top-level objects lost only a part.").require(),
+                 Field::integer("removed", "How many others went, with nothing left.").require()},
+                subtract),
+        "Each object keeps its id and its place, and groups stay groups. One the cutters do not "
+        "reach stays as it is. The cutters are removed unless keep_cutters is given; then they "
+        "may be on a locked layer. Refused with open_contour if a contour is open, with "
+        "other_sheet if the objects are on several sheets, and with locked if something would "
+        "change on a locked layer."));
+    all.push_back(withDetails(
+        declare(
+            "path.offset", "Draw outlines at a distance around or inside objects.", kModifies,
+            {objectsField(), Field::number("distance", "How far out, or inwards if it is negative.")
+                                 .mm()
+                                 .require()},
+            {Field::of(ValueType::Id, "ids", "The new paths, in document order.").many().require(),
+             Field::of(ValueType::Id, "vanished",
+                       "The objects too narrow to leave anything at that distance.")
+                 .many()
+                 .require()},
+            offsetObjects),
+        "Each object gets one new path directly above it and stays as it is. Holes shrink when "
+        "the shape grows. Corners that grow become arcs, as a round cutter leaves them, and arcs "
+        "stay arcs. A group counts as one area. Refused with open_contour if a contour is open, "
+        "and with locked if an object is on a locked layer."));
+    return all;
+}
+
+} // namespace hobel::doc::detail

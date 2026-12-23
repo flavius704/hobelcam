@@ -168,7 +168,7 @@ int main() {
     };
     if (!addStructureCommands(registry) || !addDrawCommands(registry) ||
         !addTransformCommands(registry) || !addArrangeCommands(registry) ||
-        !addTextCommands(registry, outliner))
+        !addShapeCommands(registry) || !addTextCommands(registry, outliner))
         return 2;
     if (!problems(sample()).isEmpty())
         return 2;
@@ -179,16 +179,17 @@ int main() {
     std::map<Id, QString> before = checked(session.project(), "loading");
 
     // `made` has the tags of what the command creates, "-" for new items without any.
-    const auto run = [&](const QString& name, const QJsonObject& args, const QString& made = {}) {
+    const auto run = [&](const QString& name, const QJsonObject& args,
+                         const QString& made = {}) -> QJsonObject {
         used.insert(name);
         const auto reply = session.run(name, args, Author::Cli);
         if (!reply) {
             fail("refused", name + ' ' + reply.error().message);
-            return;
+            return {};
         }
         if (session.version() == versions.back()) {
             fail("did nothing", name);
-            return;
+            return {};
         }
         versions.push_back(session.version());
         const std::map<Id, QString> after = checked(session.project(), name);
@@ -207,6 +208,7 @@ int main() {
         if (!recovered.replay(*session.lastCommit()) ||
             !sameContent(recovered.project(), session.project()))
             fail("replaying gives something else", name);
+        return reply.value().value;
     };
     const auto on = [](const char* objects, QJsonObject more = {}) {
         more["objects"] = objects;
@@ -230,7 +232,7 @@ int main() {
     run("arrange.copy", on("v2"), "v2 v3 v4 v5");
     // Onto another sheet, whose svg element need not declare the same prefixes.
     run("arrange.copy", on("v2 v6", {{"to", "l3"}, {"by", at(1, 0)}}), "v2 v3 v4 v5 v6");
-    run("arrange.group", on("v1 v6"), "-");
+    const QString pair = run("arrange.group", on("v1 v6"), "-")["id"].toString();
     run("arrange.ungroup", on("v2"));
     run("arrange.convert-to-path", on("v3 v8"));
     run("sheet.rename", {{"id", "s1"}, {"name", "New"}});
@@ -246,7 +248,9 @@ int main() {
     run("layer.reorder", {{"id", "l1"}, {"position", 1}});
     run("layer.set-active", {{"id", "l2"}});
     run("layer.add", {{"sheet", "s1"}}, "-");
-    run("draw.rectangle", {{"on", "l1"}, {"corner", at(0, 0)}, {"size", at(2, 3)}}, "-");
+    const QString drawn =
+        run("draw.rectangle", {{"on", "l1"}, {"corner", at(0, 0)}, {"size", at(2, 3)}}, "-")["id"]
+            .toString();
     run("draw.circle", {{"on", "l1"}, {"centre", at(0, 0)}, {"radius", 3}}, "-");
     run("draw.ellipse", {{"on", "l1"}, {"centre", at(0, 0)}, {"radii", at(2, 3)}}, "-");
     run("draw.polygon", {{"on", "l1"}, {"centre", at(0, 0)}, {"radius", 3}, {"vertices", 5}}, "-");
@@ -259,6 +263,18 @@ int main() {
         "v7");
     run("arrange.reorder", on("v4", {{"to", "front"}}));
     run("layer.move-objects", on("v3 v4", {{"to", "l2"}}));
+    // Paths keep the data of the object they were, inside groups too, and lose the parameters.
+    run("corner.dogbone", on("v7", {{"radius", 0.05}, {"side", "outside"}}));
+    run("corner.fillet", on("v7", {{"radius", 0.02}}));
+    run("corner.chamfer", {{"objects", pair}, {"distance", 0.05}});
+    run("corner.t-bone", {{"objects", drawn}, {"radius", 0.1}, {"side", "inside"}});
+    const auto around = [&](double distance) {
+        const QJsonObject made = run("path.offset", on("v7", {{"distance", distance}}), "-");
+        return made["ids"][0].toString();
+    };
+    run("boolean.subtract", on("v7", {{"cutters", around(-0.1)}}));
+    run("boolean.intersect", {{"objects", "v7 " + around(1)}});
+    run("boolean.union", {{"objects", "v7 " + around(1)}});
     run("layer.merge", {{"id", "l1"}, {"into", "l2"}});
     run("arrange.delete", on("v4"));
     run("layer.remove", {{"id", "l2"}, {"with_objects", true}});
