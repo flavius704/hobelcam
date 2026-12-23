@@ -169,6 +169,10 @@ private slots:
         QCOMPARE(about(first), u"other_pages 2; 3");
         QCOMPARE(first.value().value.value(u"notes"_s)[0][u"message"_s].toString(),
                  u"The file has 3 pages. This is the first. Pass page for another.");
+        // Before all others, of which only the first ones are shown.
+        const QString text =
+            write(u"text.pdf"_s, smallPdf({"BT /F 9 Tf (x) Tj ET 1 1 m 2 2 l S", "3 3 m 4 4 l S"}));
+        QCOMPARE(about(import(text)), u"other_pages 1; unsupported 1; 2");
         // Whoever chose one knows.
         QCOMPARE(about(importWith(three, {{u"page"_s, 1}})), u"3");
         QCOMPARE(summary(importWith(three, {{u"page"_s, 2}})), u"#000000 3,3 4,4");
@@ -217,8 +221,9 @@ private slots:
             QVERIFY(importWith(path, {{u"layers_by"_s, u"file"_s}}));
         }
         // What is wrong with the file comes first.
-        QCOMPARE(summary(importWith(write(u"o.txt"_s, "Hello"), {{u"page"_s, 1}})),
-                 u"unknown_format file");
+        const auto other = importWith(write(u"o.txt"_s, "Hello"), {{u"page"_s, 1}});
+        QCOMPARE(summary(other), u"unknown_format file");
+        QCOMPARE(other.error().message, u"This is not an SVG, DXF or PDF file.");
     }
 
     void unknownUnits() {

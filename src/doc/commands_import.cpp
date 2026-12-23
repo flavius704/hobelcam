@@ -282,9 +282,8 @@ Command importCommand(DrawingReader reader) {
         "cleaned up. Refused with unknown_units if neither the file nor units says how large it "
         "is; the data of the error then has min and max in units of the file. A point is 1/72 "
         "inch and a pixel 1/96. The lower left corner of a PDF page comes to 0,0. If the drawing "
-        "on "
-        "it is not at full size, use transform.scale afterwards. AI files can be read if they were "
-        "saved with PDF content.");
+        "on it is not at full size, use transform.scale afterwards. AI files can be read if they "
+        "were saved with PDF content.");
     return command;
 }
 
