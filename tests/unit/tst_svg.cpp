@@ -5,6 +5,7 @@
 
 #include <QTest>
 
+#include <array>
 #include <cmath>
 #include <numbers>
 #include <random>
@@ -133,6 +134,11 @@ private slots:
             "path_errors(path)x1");
         row("flag of 2", "M0 0H1A5 5 0 2 0 9 9", "0,100 L1,100", "path_errors(path)x1");
         row("a number too large", "M0 0H1H1e999", "0,100 L1,100", "path_errors(path)x1");
+        // The e belongs to no number, so the number before it counts.
+        row("a letter after a number", "M0 0H5e", "0,100 L5,100", "path_errors(path)x1");
+        row("a tiny last piece", "M0 0H10V10L0 9e-7L0 -9e-7z", "0,100 L10,100 L10,90 L0,100 z",
+            "tiny_piecesx1");
+        row("a loop left open", "M1 1C9 1 1 9 1 1", "1,99 C(9,99 1,91)1,99", "open_endsx1");
         row("nothing but a point", "M1 1z", "", "vanished(path)x1");
         row("a piece without length", "M0 0H5h0V5", "0,100 L5,100 L5,95", "tiny_piecesx1");
         row("too far", "M0 0H1e10", "", "too_far(path)x1");
@@ -164,6 +170,8 @@ private slots:
         row("line with a word", "<line x1='one' x2='3' stroke='red'/>", "", "invalid(line)x1");
         row("rectangle", "<rect x='1' y='2' width='10' height='5'/>",
             ": 1,98 L11,98 L11,93 L1,93 L1,98 z");
+        row("a length with more behind it", "<rect width='10 5' height='5'/>", "",
+            "invalid(rect)x1");
         row("rectangle in percent", "<rect x='10%' y='20%' width='50%' height='5'/>",
             ": 10,80 L60,80 L60,75 L10,75 L10,80 z");
         // A millimetre is 96 / 25.4 user units, whatever these measure.
@@ -239,6 +247,12 @@ private slots:
             ": 0,100 L1,100", "transforms(line)x1");
         row("unknown transform", "<line x2='1' stroke='red' transform='turn(90)'/>",
             ": 0,100 L1,100", "transforms(line)x1");
+        row("circle in percent",
+            "<svg width='30' height='40'><circle cx='10' cy='10' r='20%'/></svg>",
+            ": 17.0711,90 A(-1)2.9289,90 A(-1)17.0711,90 z");
+        row("turned about a point in percent",
+            "<line x2='1' stroke='red' transform='rotate(90)' transform-origin='50% 0'/>",
+            ": 0,100 L1,100", "transforms(line)x1");
         row("circle turned and scaled", "<circle r='1' transform='rotate(90) scale(3)'/>",
             ": 0,97 A(-1)0,103 A(-1)0,97 z");
         row("mirrored arc",
@@ -297,6 +311,27 @@ private slots:
             "<svg width='20' height='30' viewBox='1 1 10 10' preserveAspectRatio='none'>"
             "<line x1='1' y1='2' x2='11' y2='2' stroke='red'/></svg>",
             ": 0,97 L20,97");
+        row("copy of what is around it and more",
+            "<g id='a'><line x2='1' stroke='red'/><use href='#a' x='5'/></g>", ": 0,100 L1,100",
+            "recursive_link(a)x1");
+        row("ids given twice",
+            "<defs><rect id='a' width='1' height='2'/><rect id='a' width='3' height='4'/></defs>"
+            "<use href='#a'/>",
+            ": 0,100 L1,100 L1,98 L0,98 L0,100 z");
+        row("another language inside",
+            "<g xmlns='urn:x'><rect width='9' height='9'/></g><rect width='1' height='2'/>",
+            ": 0,100 L1,100 L1,98 L0,98 L0,100 z");
+        row("attributes in another language",
+            "<s:rect xmlns='urn:x' xmlns:s='http://www.w3.org/2000/svg' width='1' height='2'/>",
+            ": 0,100 L1,100 L1,98 L0,98 L0,100 z");
+        const auto turned = [](const QByteArray& how) {
+            return "<rect width='1' height='2' style='transform:" + how + "'/>";
+        };
+        row("turned in radians", turned("rotate(1.5707963267948966rad)"),
+            ": 0,100 L0,99 L-2,99 L-2,100 L0,100 z");
+        row("turned in gradians", turned("rotate(100grad)"),
+            ": 0,100 L0,99 L-2,99 L-2,100 L0,100 z");
+        row("wider", turned("scaleX(3)"), ": 0,100 L3,100 L3,98 L0,98 L0,100 z");
         row("nested drawing cut",
             "<svg width='20' height='30' viewBox='0 0 10 10' preserveAspectRatio='xMinYMax slice'>"
             "<line x2='10' stroke='red'/></svg>",
@@ -316,6 +351,38 @@ private slots:
     }
 
     // Against the formulas, for ellipses that are no circles on the sheet.
+    // The ends are so close that rounding decides whether they are the same angle.
+    void arcsBetweenAlmostTheSamePoints() {
+        std::mt19937 random(7);
+        for (std::size_t i = 0; i < 2000; ++i) {
+            const double x = 20 + static_cast<double>(random() % 1000) / 17;
+            const double y = 20 + static_cast<double>(random() % 1000) / 19;
+            const double nextX = random() % 2 ? std::nextafter(x, random() % 2 ? 0 : 100) : x;
+            const double nextY = std::nextafter(y, random() % 2 ? 0 : 100);
+            const auto number = [](double v) { return QByteArray::number(v, 'g', 17); };
+            // Next to the largest radius the gap is lost in rounding.
+            const QByteArray radii = std::array{"9 9", "9 5", "700 700"}[i % 3];
+            const double around = std::array{56.5487, 44.8, 4398.23}[i % 3];
+            const QByteArray sense = random() % 2 ? "1 " : "0 ";
+            const auto path = [&](const QByteArray& large) {
+                return readSvg(drawing("<path d='M" + number(x) + " " + number(y) + "A" + radii +
+                                       " 0 " + large + " " + sense + number(nextX) + " " +
+                                       number(nextY) + "'/>"));
+            };
+            // The short way is no longer than the gap.
+            const Imported none = path("0");
+            QVERIFY(!none.error);
+            QCOMPARE(none.layers.size(), std::size_t(0));
+            // The long way is all of the ellipse, and ends exactly where the file says.
+            const Imported all = path("1");
+            QVERIFY(!all.error);
+            QCOMPARE(all.layers.size(), std::size_t(1));
+            const geom::Contour& contour = all.layers.front().objects.at(0).contours.at(0);
+            QVERIFY(std::abs(contour.length() - around) < 0.005 * around);
+            QVERIFY(contour.end() == (geom::Vec2{nextX, 100 - nextY}));
+            QVERIFY(contour.start() == (geom::Vec2{x, 100 - y}));
+        }
+    }
     void ellipses_data() {
         QTest::addColumn<QByteArray>("element");
         QTest::addColumn<double>("start");
@@ -343,6 +410,9 @@ private slots:
                                        (sweep > 0 ? "1 " : "0 ") + at(from + sweep) + "'/>"
                                 << from << sweep;
         };
+        // Radii too small to reach grow until they do.
+        QTest::newRow("too small to reach")
+            << "<path d='M" + at(20) + "A2 1 30 0 1 " + at(200) + "'/>" << 20.0 << 180.0;
         arc("small", 10, 100);
         arc("small backwards", 10, -100);
         arc("large", 10, 300);
@@ -411,6 +481,12 @@ private slots:
             "invisible(path)x1");
         row("filled and a line of no width", "<path stroke='red' stroke-width='0'" + line,
             " #000000 1");
+        row("collapsed", "<path visibility='collapse'" + line, "", "hidden(path)x1");
+        row("inherited from the invisible",
+            "<g visibility='hidden'><path visibility='inherit'" + line + "</g>", "",
+            "hidden(path)x1");
+        row("opaque in a see-through group", "<g opacity='0'><path opacity='1'" + line + "</g>", "",
+            "invisible(path)x1");
         row("see-through line", "<path fill='none' stroke='red' stroke-opacity='0'" + line, "",
             "invisible(path)x1");
         row("see-through filling", "<path fill-opacity='0%'" + line, "", "invisible(path)x1");
@@ -418,6 +494,10 @@ private slots:
         row("rgb", "<path fill='rgb(255, 0,128)'" + line, " #ff0080 1");
         row("rgb in percent", "<path fill='rgb(100% 0% 50% / 0.5)'" + line, " #ff0080 1");
         row("clear rgba", "<path fill='rgba(1,2,3,0)'" + line, "", "invisible(path)x1");
+        row("rgb out of range", "<path fill='rgb(300,-5,0)'" + line, " #ff0000 1");
+        row("four digits", "<path fill='#1238'" + line, " #112233 1");
+        row("clear four digits", "<path fill='#1230'" + line, "", "invisible(path)x1");
+        row("digits with a sign", "<path fill='#+12'" + line, " #000000 1");
         row("eight digits", "<path fill='#11223344'" + line, " #112233 1");
         row("clear eight digits", "<path fill='#11223300'" + line, "", "invisible(path)x1");
         row("colour for printers", "<path fill='#CD853F icc-color(x, 1)'" + line, " #cd853f 1");
@@ -437,6 +517,8 @@ private slots:
             " #ff0000 4", "coloursx1");
 
         row("hidden", "<path display='none'" + line, "", "hidden(path)x1");
+        row("hidden and clipped", "<path display='none' clip-path='url(#a)'" + line, "",
+            "hidden(path)x1");
         row("hidden group", "<g display='none'><path display='inline'" + line + "<text/></g>", "",
             "hidden(path)x1 hidden(text)x1");
         row("invisible group",
@@ -454,6 +536,8 @@ private slots:
         row("filled and said to be dashed", "<path stroke-dasharray='3 1'" + line, " #000000 1");
         row("arrow", "<path stroke='red' style='marker-end:url(#a)'" + line, " #ff0000 1",
             "markersx1");
+        row("arrow by an attribute that is none", "<path stroke='red' marker='url(#a)'" + line,
+            " #ff0000 1");
         row("no arrow", "<path stroke='red' style='marker-end:none'" + line, " #ff0000 1");
         row("arrow on a circle", "<g style='marker:url(#a)'><circle r='1'/></g>", " #000000 1");
 
@@ -478,6 +562,12 @@ private slots:
             " #ff0000 1");
         row("id before class",
             styled("#p{fill:red}.a.b{fill:blue}", "<path id='p' class='a b'" + line), " #ff0000 1");
+        row("group and type before type",
+            styled("g path{fill:red}path{fill:blue}", "<g><path" + line + "</g>"), " #ff0000 1");
+        row("two ids", styled("#a#p{fill:red}", "<path id='p'" + line), " #000000 1",
+            "styles(#a#p)x1");
+        row("brackets in quotes", styled("@import 'a{b.css';path{fill:red}", "<path" + line),
+            " #ff0000 1", "styles(@import 'a{b.css')x1");
         row("both classes", styled(".a.b{fill:red}.a{fill:blue}", "<path class='a'" + line),
             " #0000ff 1");
         row("any", styled("*{fill:red}", "<path" + line), " #ff0000 1");
@@ -545,6 +635,14 @@ private slots:
         row("only a height", "width='100%' height='40mm' viewBox='0 0 25 20'", ": 0,40 L20,40");
         row("a page of another shape", "width='50mm' height='50mm' viewBox='0 0 50 30'",
             ": 0,40 L10,40");
+        row("a high page, drawn at its top",
+            "width='50mm' height='50mm' viewBox='0 0 50 30' preserveAspectRatio='xMidYMin'",
+            ": 0,50 L10,50");
+        row("a wide page, drawn at its right",
+            "width='80mm' height='30mm' viewBox='0 0 50 30' preserveAspectRatio='xMaxYMid'",
+            ": 30,30 L40,30");
+        row("a view without a width", "width='50mm' height='30mm' viewBox='0 0 0 30'",
+            ": 0,30 L2.6458,30");
         row("stretched",
             "width='50mm' height='60mm' viewBox='0 0 50 30' preserveAspectRatio='none'",
             ": 0,60 L10,60");
@@ -562,6 +660,10 @@ private slots:
         row("given for a view that starts elsewhere", "viewBox='5 5 50 30'", ": -10,70 L10,70", 2);
         row("given without a view", "width='50' height='30px'", ": 0,60 L20,60", 2);
         row("given without anything", "", ": 0,0 L20,0", 2);
+        row("given and in percent", "width='100%' height='100%'", ": 0,0 L20,0", 2);
+        row("without a view, one in pixels", "width='50mm' height='96px'", ": 0,25.4 L2.6458,25.4");
+        row("moved", "width='50mm' height='30mm' viewBox='0 0 50 30' transform='translate(5 1)'",
+            ": 5,29 L15,29");
         row("given and said", "width='50mm' height='30mm' viewBox='0 0 50 30'", ": 0,60 L20,60", 2);
     }
     void sizes() {
@@ -585,6 +687,14 @@ private slots:
         QVERIFY(result.layers.empty());
         // Without anything drawn there is nothing to ask.
         QVERIFY(!readSvg(drawing("", "")).error);
+    }
+
+    void hiddenPage() {
+        const Imported result =
+            readSvg(drawing("<line x2='10' stroke='red'/>",
+                            "width='50mm' height='30mm' viewBox='0 0 50 30' display='none'"));
+        QCOMPARE(shapes(result), u"");
+        QCOMPARE(notes(result), u"hidden(line)x1");
     }
 
     void otherSize() {
@@ -793,6 +903,31 @@ private slots:
         QCOMPARE(layers(result), u" #000000 1");
     }
 
+    // What is looked at in vain counts as well.
+    void workInVain() {
+        SvgOptions options;
+        options.mostWork = 300'000;
+        const QByteArray sheet =
+            "<style>" + QByteArray("rect#p{fill:red}").repeated(1000) + "</style>";
+        const auto errorOf = [&](const QByteArray& content) {
+            const Imported result = readSvg(drawing(content), options);
+            return result.error ? result.error->code : QString();
+        };
+        const auto paths = [](int count) {
+            return QByteArray("<path id='p' d='M0 0H1'/>").repeated(count);
+        };
+        QCOMPARE(errorOf(sheet + paths(100)), QString());
+        QCOMPARE(errorOf(sheet + paths(1000)), u"limit");
+
+        const QByteArray large =
+            "<path id='a' display='none' d='M0 0" + QByteArray("H1 H2 ").repeated(50'000) + "'/>";
+        const auto copies = [](int count) {
+            return QByteArray("<use href='#a'/>").repeated(count);
+        };
+        QCOMPARE(errorOf(large + copies(10)), QString());
+        QCOMPARE(errorOf(large + copies(100)), u"limit");
+    }
+
     void nestedTooDeep() {
         const auto nested = [](int depth) {
             return drawing(QByteArray("<g>").repeated(depth) + "<line x2='1' stroke='red'/>" +
@@ -837,6 +972,19 @@ private slots:
     }
 
     // Nothing here may crash, hang or give what a document cannot hold.
+    // A damaged file gives no endless report.
+    void manyKinds() {
+        QByteArray content;
+        for (int i = 0; i < 300; ++i)
+            content += "<kind" + QByteArray::number(i) + QByteArray(200, 'x') + "/>";
+        const Imported result = readSvg(drawing(content));
+        QVERIFY(!result.error);
+        QCOMPARE(result.notes.size(), std::size_t(201));
+        QCOMPARE(result.notes.front().what.size(), 100);
+        QCOMPARE(result.notes.back().what, u"other");
+        QCOMPARE(result.notes.back().count, 100);
+    }
+
     void altered() {
         const QByteArray good = drawing(
             "<style>.a{fill:red;stroke:rgb(1,2,3)} g>path,#b .c{display:inline}</style>"
