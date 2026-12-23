@@ -2,10 +2,14 @@
 #include "shell/project_tab.h"
 
 #include "shell/canvas.h"
+#include "shell/check_panel.h"
 #include "shell/import_dialog.h"
+#include "shell/path_panel.h"
+#include "shell/path_tools.h"
 #include "shell/side_panel.h"
 #include "shell/working_copy.h"
 
+#include <QCoreApplication>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHBoxLayout>
@@ -69,7 +73,7 @@ ProjectTab::ProjectTab(Hosts hosts, proto::ProjectPath path, proto::Mode mode, Q
       m_page(new QWidget), m_message(plainLabel()), m_details(plainLabel()),
       m_progress(new QProgressBar), m_again(new QPushButton), m_leave(new QPushButton),
       m_work(new QWidget), m_stop(new QPushButton), m_noteText(plainLabel()), m_canvas(new Canvas),
-      m_panel(new SidePanel) {
+      m_panel(new SidePanel), m_below(new QVBoxLayout) {
     m_message->setAlignment(Qt::AlignCenter);
     m_message->setObjectName(text("message"));
     m_details->setAlignment(Qt::AlignCenter);
@@ -113,6 +117,7 @@ ProjectTab::ProjectTab(Hosts hosts, proto::ProjectPath path, proto::Mode mode, Q
     work->addWidget(m_silent);
     work->addWidget(m_notes);
     work->addWidget(sides, 1);
+    work->addLayout(m_below);
     m_pages->addWidget(m_work);
 
     connect(seen, &QPushButton::clicked, m_notes, &QWidget::hide);
@@ -134,6 +139,9 @@ void ProjectTab::start(proto::Mode mode) {
     m_hasNotes = false;
     m_conflict.reset();
     m_imported.reset();
+    m_broken.reset();
+    closePathPanel();
+    closeCheckPanel();
     m_nextSheet.clear();
     m_tried = mode;
     m_copy.reset();
@@ -213,6 +221,8 @@ void ProjectTab::showState() {
     case State::Ended:
         delete m_question;
         delete m_importing;
+        delete m_pathPanel;
+        delete m_checkPanel;
         showEnd();
         break;
     }
@@ -309,6 +319,8 @@ void ProjectTab::showView() {
     }
     if (m_imported && m_client->view()->revision >= m_imported->revision)
         showImported();
+    if (m_broken && m_client->view()->revision >= m_broken->revision)
+        showBroken();
     if (m_hadSelection != hasSelection()) {
         m_hadSelection = !m_hadSelection;
         emit changed();
@@ -323,6 +335,7 @@ void ProjectTab::showSheet(const doc::Id& sheet) {
     const doc::Id shown = hasSheet(*view, sheet) ? sheet : view->sheets.front().id;
     m_canvas->show(view, shown, m_copy->selection());
     m_panel->show(view, shown);
+    showPanels();
 }
 
 // ---- What the panel asks for
@@ -436,6 +449,141 @@ void ProjectTab::moveSelectedBy(int layers) {
     }
     const doc::Id layer = all[static_cast<std::size_t>(next)].id;
     m_copy->moveToLayer(ids, layer, seen());
+}
+
+// ---- Paths
+
+void ProjectTab::usePathTool(const PathTool& tool) {
+    if (takeSelected().empty())
+        return;
+    if (tool.asks == PathTool::Asks::Nothing) {
+        runPathTool(tool, {{text("into"), text(tool.into)}});
+        return;
+    }
+    closePathPanel();
+    m_pathPanel = new PathPanel(*m_client, tool);
+    m_pathPanel->setObjectName(text("pathPanel"));
+    m_below->insertWidget(0, m_pathPanel);
+    m_pathPanel->show(); // now, so that it can have the keyboard
+    connect(m_pathPanel, &PathPanel::placesFound, m_canvas, &Canvas::setPlaces);
+    connect(m_pathPanel, &PathPanel::closed, this, [this] {
+        closePathPanel();
+        m_canvas->setFocus();
+    });
+    connect(m_pathPanel, &PathPanel::applied, this, [this, &tool](const QJsonObject& args) {
+        closePathPanel();
+        m_canvas->setFocus();
+        runPathTool(tool, args);
+    });
+    m_pathObjects.clear();
+    showPanels();
+    m_pathPanel->setFocusToFirst();
+}
+
+void ProjectTab::runPathTool(const PathTool& tool, QJsonObject args) {
+    const std::vector<doc::Id> ids = takeSelected();
+    const QString failed = QCoreApplication::translate("hobel::shell::PathTool", tool.failed);
+    const auto before = std::make_shared<IdSet>();
+    m_copy->change(
+        ids, text(tool.command), args, failed,
+        [this, &tool, before](const QJsonObject& result) { pathDone(tool, *before, result); });
+    // Only now, as very many are selected first. The answer comes later than this.
+    *before = *m_copy->selection();
+}
+
+void ProjectTab::pathDone(const PathTool& tool, const IdSet& before, const QJsonObject& result) {
+    const QJsonObject value = result.value(text("value")).toObject();
+    QString message = pathResult(value);
+    if (message.isEmpty())
+        message = QCoreApplication::translate("hobel::shell::PathTool", tool.nothing);
+    if (const QString left = pathLeft(value); !left.isEmpty())
+        message += u' ' + left;
+    emit said(message);
+    // The other tools make no objects, and what they leave stays selected.
+    if (tool.asks != PathTool::Asks::Nothing)
+        return;
+    Broken broken{result.value(text("revision")).toInteger(), before, before};
+    for (const QJsonValue& id : value.value(text("ids")).toArray())
+        broken.ids.insert(id.toString());
+    m_broken = std::move(broken);
+}
+
+void ProjectTab::showBroken() {
+    // What follows leads to showView() again.
+    const Broken broken = *std::exchange(m_broken, std::nullopt);
+    // Unless something else was selected meanwhile.
+    if (*m_copy->selection() == broken.before && broken.ids != broken.before)
+        m_canvas->selectOnly(broken.ids);
+}
+
+void ProjectTab::closePathPanel() {
+    if (!m_pathPanel)
+        return;
+    // Later, as it may be the one that asks for it.
+    m_pathPanel->hide();
+    m_pathPanel->disconnect(this);
+    m_pathPanel->deleteLater();
+    m_pathPanel = nullptr;
+    m_canvas->setPlaces({});
+}
+
+void ProjectTab::showPanels() {
+    if (m_checkPanel) {
+        if (m_canvas->sheet() != m_checkedSheet)
+            closeCheckPanel();
+        else
+            m_checkPanel->setShown(m_client->view()->revision);
+    }
+    if (!m_pathPanel)
+        return;
+    // Only a change of these can change what it would do.
+    const std::int64_t revision = m_client->view()->revision;
+    std::vector<doc::Id> ids = m_canvas->selectedHere();
+    if (ids == m_pathObjects && revision == m_pathSeen)
+        return;
+    m_pathObjects = ids;
+    m_pathSeen = revision;
+    m_pathPanel->take(std::move(ids));
+}
+
+void ProjectTab::checkSheet() {
+    const proto::ViewSheet* sheet = shownSheet();
+    if (!sheet)
+        return;
+    m_canvas->leaveGesture();
+    m_checkedSheet = sheet->id;
+    if (!m_checkPanel) {
+        m_checkPanel = new CheckPanel(*m_client);
+        m_checkPanel->setObjectName(text("checkPanel"));
+        m_below->addWidget(m_checkPanel);
+        m_checkPanel->show();
+        connect(m_checkPanel, &CheckPanel::checkAsked, this, &ProjectTab::checkSheet);
+        connect(m_checkPanel, &CheckPanel::zoomAsked, m_canvas, &Canvas::lookCloser);
+        connect(m_checkPanel, &CheckPanel::closed, this, [this] {
+            closeCheckPanel();
+            m_canvas->setFocus();
+        });
+        connect(m_checkPanel, &CheckPanel::chosen, this,
+                [this](const IdSet& objects, const std::vector<geom::Vec2>& places) {
+                    m_canvas->selectOnly(objects);
+                    m_canvas->setPlaces(places);
+                    if (!places.empty())
+                        m_canvas->show(places.front());
+                });
+    }
+    m_canvas->setPlaces({});
+    m_checkPanel->check(m_checkedSheet);
+    m_checkPanel->setShown(m_client->view()->revision);
+}
+
+void ProjectTab::closeCheckPanel() {
+    if (!m_checkPanel)
+        return;
+    m_checkPanel->hide();
+    m_checkPanel->disconnect(this);
+    m_checkPanel->deleteLater();
+    m_checkPanel = nullptr;
+    m_canvas->setPlaces({});
 }
 
 // ---- Importing

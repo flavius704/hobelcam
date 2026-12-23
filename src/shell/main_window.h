@@ -56,6 +56,8 @@ private:
     QAction* m_selectAll = nullptr;
     QAction* m_selectNone = nullptr;
     std::vector<QAction*> m_arrange; // they need a selection
+    std::vector<QAction*> m_path;    // these too
+    QAction* m_check = nullptr;
     QMenu* m_toLayer = nullptr;
     QAction* m_zoomIn = nullptr;
     QAction* m_zoomOut = nullptr;
