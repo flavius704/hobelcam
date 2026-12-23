@@ -77,18 +77,29 @@ void WorkingCopy::build() {
     struct Change {
         geom::Vec2 by;
         bool isRemoved = false;
+        doc::Id layer;
     };
     QHash<doc::Id, Change> changes;
-    for (const Edit& edit : m_edits)
+    for (const Edit& edit : m_edits) {
+        if (!edit.by && !edit.isRemoval && edit.layer.isEmpty())
+            continue;
         for (const doc::Id& id : edit.ids) {
             Change& change = changes[id];
             if (edit.by)
                 change.by = change.by + *edit.by;
-            else
+            else if (edit.isRemoval)
                 change.isRemoved = true;
+            else
+                change.layer = edit.layer;
         }
+    }
+    if (changes.isEmpty())
+        return;
     auto view = std::make_shared<proto::View>(*m_view);
     for (proto::ViewSheet& sheet : view->sheets) {
+        QHash<doc::Id, std::vector<proto::DrawablePtr>> arriving;
+        for (const proto::ViewLayer& layer : sheet.layers)
+            arriving.insert(layer.id, {});
         for (proto::ViewLayer& layer : sheet.layers) {
             std::erase_if(layer.drawables, [&](proto::DrawablePtr& drawable) {
                 const auto change = changes.constFind(drawable->id);
@@ -96,46 +107,78 @@ void WorkingCopy::build() {
                     return false;
                 if (change->isRemoved)
                     return true;
+                // If the layer is gone they stay where they are, until the host refuses.
+                const auto target = arriving.find(change->layer);
+                const bool leaves = change->layer != layer.id && target != arriving.end();
+                if (change->by == geom::Vec2{}) {
+                    if (leaves)
+                        target->push_back(std::move(drawable));
+                    return leaves;
+                }
                 auto moved = std::make_shared<proto::Drawable>();
                 moved->id = drawable->id;
                 moved->contours.reserve(drawable->contours.size());
                 const auto by = geom::Transform::translation(change->by);
                 for (const geom::Contour& contour : drawable->contours)
                     moved->contours.push_back(contour.transformed(by));
-                drawable = std::move(moved);
-                return false;
+                if (leaves)
+                    target->push_back(std::move(moved));
+                else
+                    drawable = std::move(moved);
+                return leaves;
             });
+        }
+        // On top, in the order of the document, as the host does it.
+        for (proto::ViewLayer& layer : sheet.layers) {
+            const std::vector<proto::DrawablePtr>& more = arriving[layer.id];
+            layer.drawables.insert(layer.drawables.end(), more.begin(), more.end());
         }
     }
     m_view = std::move(view);
 }
 
 void WorkingCopy::move(const std::vector<doc::Id>& ids, geom::Vec2 by) {
-    edit({ids, by, {}});
+    send(text("transform.move"), {{text("by"), QJsonArray{by.x, by.y}}},
+         {ids, tr("Nothing was moved."), by}, seen());
 }
 
 void WorkingCopy::remove(const std::vector<doc::Id>& ids) {
-    edit({ids, {}, {}});
+    send(text("arrange.delete"), {}, {ids, tr("Nothing was deleted."), {}, true}, seen());
 }
 
-void WorkingCopy::edit(Edit edit) {
+void WorkingCopy::moveToLayer(const std::vector<doc::Id>& ids, const doc::Id& layer,
+                              std::int64_t seen) {
+    send(text("layer.move-objects"), {{text("to"), layer}},
+         {ids, tr("Nothing was moved."), {}, false, layer}, seen);
+}
+
+void WorkingCopy::reorder(const std::vector<doc::Id>& ids, const QString& to) {
+    send(text("arrange.reorder"), {{text("to"), to}}, {ids, tr("The order was not changed."), {}},
+         seen());
+}
+
+void WorkingCopy::send(const QString& command, QJsonObject args, Edit edit, std::int64_t seen) {
     if (edit.ids.empty() || m_client.state() != ProjectClient::State::Ready)
         return;
-    const QString name = edit.by ? text("transform.move") : text("arrange.delete");
-    QJsonObject args;
-    if (edit.by)
-        args.insert(text("by"), QJsonArray{edit.by->x, edit.by->y});
-    QJsonObject controls{{text("unchanged_since"), qint64(m_began.value_or(m_client.seen()))}};
+    QJsonObject controls{{text("unchanged_since"), qint64(seen)}};
     ProjectClient::Controls later;
-    if (edit.ids.size() <= kMostNamed) {
+    // The layer they go to counts too: it may have become another one meanwhile.
+    QJsonArray unchanged;
+    if (!edit.layer.isEmpty())
+        unchanged.append(edit.layer);
+    if (edit.ids.size() + static_cast<std::size_t>(unchanged.size()) <= kMostNamed) {
         args.insert(text("objects"), QStringList(edit.ids.begin(), edit.ids.end()).join(u' '));
-        controls.insert(text("unchanged_ids"), json(edit.ids));
+        for (const doc::Id& id : edit.ids)
+            unchanged.append(id);
+        controls.insert(text("unchanged_ids"), unchanged);
         later = [controls] { return controls; };
     } else {
         // Some of what is selected may be on another sheet, or locked.
         if (IdSet(edit.ids.begin(), edit.ids.end()) != *m_shown->ids)
             select(edit.ids);
         args.insert(text("objects"), text("selected"));
+        if (!unchanged.isEmpty())
+            controls.insert(text("unchanged_ids"), unchanged);
         // The host has answered to the selection before it gets this. If it knows another one
         // or none, the generation is not the current one, and it refuses.
         later = [controls, selected = m_shown]() mutable {
@@ -146,7 +189,7 @@ void WorkingCopy::edit(Edit edit) {
     m_edits.push_back(std::move(edit));
     const auto added = std::prev(m_edits.end());
     m_client.command(
-        name, args, [this, added](const auto& outcome) { edited(added, outcome); },
+        command, args, [this, added](const auto& outcome) { edited(added, outcome); },
         std::move(later));
     build();
     emit changed();
@@ -160,13 +203,12 @@ void WorkingCopy::edited(std::list<Edit>::iterator edit, const ProjectClient::Ou
         if (m_client.view()->revision < *edit->revision)
             return;
     }
-    const bool isMove = edit->by.has_value();
+    const QString nothing = edit->failed;
     m_edits.erase(edit);
     build();
     emit changed();
     if (!error)
         return;
-    const QString nothing = isMove ? tr("Nothing was moved.") : tr("Nothing was deleted.");
     if (error->code() != u"items_changed") {
         emit refused(error->message + u' ' + nothing);
         return;
@@ -174,7 +216,7 @@ void WorkingCopy::edited(std::list<Edit>::iterator edit, const ProjectClient::Ou
     QStringList ids;
     for (const QJsonValue& id : error->data.value(text("ids")).toArray())
         if (ids.size() < kMostSaid)
-            ids << id.toString();
+            ids << nameOf(id.toString());
     const qint64 more = error->data.value(text("total")).toInteger() - ids.size();
     if (more > 0)
         ids << tr("%n more", nullptr, static_cast<int>(more));
@@ -183,6 +225,14 @@ void WorkingCopy::edited(std::list<Edit>::iterator edit, const ProjectClient::Ou
              ? tr("Another program changed the selection meanwhile.")
              : tr("Another program changed this meanwhile: %1.").arg(ids.join(text(", ")))) +
         u' ' + nothing);
+}
+
+QString WorkingCopy::nameOf(const doc::Id& id) const {
+    for (const proto::ViewSheet& sheet : m_client.view()->sheets)
+        for (const proto::ViewLayer& layer : sheet.layers)
+            if (layer.id == id)
+                return tr("the layer %1").arg(layer.name);
+    return id;
 }
 
 // ---- The selection

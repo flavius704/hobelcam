@@ -18,6 +18,7 @@
 #include <QFileInfo>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMenu>
 #include <QMessageBox>
 #include <QProcess>
 #include <QSignalSpy>
@@ -253,6 +254,14 @@ class WindowTest : public QObject {
         QStringList known() {
             return textsOf(agent->command("selection.get").value(str("value"))[str("ids")]);
         }
+        // By the other program, before the window can read of it.
+        bool isDoneUnseen(const char* name, const QJsonObject& args) {
+            const std::int64_t id = agent->sendCommand(name, args);
+            for (agent->pump(); !agent->replies.contains(id); agent->pump())
+                if (!agent->socket().waitForReadyRead(kLong))
+                    return false;
+            return doneAt(Peer::content(agent->replies.at(id))) > 0;
+        }
         // Once everything has been answered.
         bool settles() {
             const auto done = std::make_shared<bool>(false);
@@ -309,6 +318,32 @@ class WindowTest : public QObject {
     static QString noteOf(const ProjectTab* tab) {
         const auto* strip = tab->findChild<QWidget*>(str("notes"));
         return strip->isHidden() ? QString() : strip->findChild<QLabel*>()->text();
+    }
+
+    // Of each layer from the bottom, its objects from the back.
+    static QStringList order(const proto::ViewPtr& view) {
+        QStringList all;
+        for (const proto::ViewLayer& layer : view->sheets.front().layers) {
+            QStringList ids;
+            for (const auto& one : layer.drawables)
+                ids << one->id;
+            all << ids.join(u' ');
+        }
+        return all;
+    }
+    // At once in the picture, and then in the project.
+    static bool becomes(Workshop& shop, const QStringList& wanted) {
+        if (order(shop.canvas().view()) == wanted && shop.settles() &&
+            order(shop.project().view()) == wanted && order(shop.canvas().view()) == wanted)
+            return true;
+        qWarning() << order(shop.canvas().view()) << order(shop.project().view());
+        return false;
+    }
+    static QStringList layerIds(Workshop& shop) {
+        QStringList ids;
+        for (const proto::ViewLayer& layer : shop.project().view()->sheets.front().layers)
+            ids << layer.id;
+        return ids;
     }
 
 private slots:
@@ -1219,6 +1254,208 @@ private slots:
         QCOMPARE(lists.sheets()[0].size.width, 600.0);
         QTest::keyClick(&lists.list("sheets"), Qt::Key_Up);
         QCOMPARE(shown(), str("s1"));
+    }
+
+    // A held arrow key has moved them before they are deleted, not after.
+    void deletesAfterTheNudge() {
+        Workshop shop(1);
+        shop.click({10, 25});
+        QTest::keyPress(&shop.canvas(), Qt::Key_Up);
+        action(shop.window, "Delete")->trigger();
+        QTest::keyRelease(&shop.canvas(), Qt::Key_Up);
+        QVERIFY(shop.settles());
+        QCOMPARE(order(shop.canvas().view()), QStringList{QString()});
+        QCOMPARE(shop.messages, QStringList{});
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(shop.settles());
+        QVERIFY(isAt(shop.project().view(), "v1", {10, 11}));
+    }
+
+    // ---- The order of the objects
+
+    void movesToOtherLayers() {
+        Workshop shop(3);
+        const auto other = [&](const char* name, const QJsonObject& args) {
+            return doneAt(shop.agent->command(name, args)) > 0;
+        };
+        const auto trigger = [&](const char* name) { action(shop.window, name)->trigger(); };
+        for (const char* name : {"Cut & drill", "Top"})
+            QVERIFY(other("layer.add", obj({{"sheet", "s1"}, {"name", name}})));
+        QVERIFY(shop.settles());
+        QVERIFY(until([&] { return layerIds(shop).size() == 3; }));
+        const QStringList ids = layerIds(shop);
+
+        // Off as long as nothing is selected.
+        const auto areOn = [&](bool on) {
+            for (const char* name :
+                 {"Bring to Front", "Bring Forward", "Send Backward", "Send to Back",
+                  "Move to Layer", "Move to Layer Above", "Move to Layer Below"})
+                if (action(shop.window, name)->isEnabled() != on)
+                    return false;
+            return true;
+        };
+        QVERIFY(areOn(false));
+        shop.click({210, 25});
+        shop.click({10, 25}, Qt::ShiftModifier);
+        QVERIFY(areOn(true));
+
+        // Twice before the host has answered is two layers.
+        QVERIFY(QTest::qWaitForWindowActive(&shop.window));
+        shop.key(Qt::Key_PageUp, Qt::ShiftModifier);
+        shop.key(Qt::Key_PageUp, Qt::ShiftModifier);
+        QVERIFY(becomes(shop, {str("v2"), {}, str("v1 v3")}));
+        QCOMPARE(shop.selected(), (QStringList{str("v1"), str("v3")}));
+        trigger("Move to Layer Above");
+        QCOMPARE(shop.messages, QStringList{str("There is no layer above.")});
+        shop.messages.clear();
+        trigger("Undo");
+        QVERIFY(shop.settles());
+        QCOMPARE(order(shop.canvas().view()), (QStringList{str("v2"), str("v1 v3"), {}}));
+
+        // From different layers they gather next to the outermost, on top of what is there.
+        trigger("Select All");
+        trigger("Move to Layer Above");
+        QVERIFY(becomes(shop, {{}, {}, str("v2 v1 v3")}));
+        trigger("Undo");
+        QVERIFY(shop.settles());
+        shop.click({10, 25});
+        shop.key(Qt::Key_PageDown, Qt::ShiftModifier);
+        QVERIFY(becomes(shop, {str("v2 v1"), str("v3"), {}}));
+        trigger("Move to Layer Below");
+        QCOMPARE(shop.messages, QStringList{str("There is no layer below.")});
+        shop.messages.clear();
+
+        // What an arrow key does is not lost.
+        QTest::keyPress(&shop.canvas(), Qt::Key_Up);
+        trigger("Move to Layer Above");
+        QTest::keyRelease(&shop.canvas(), Qt::Key_Up);
+        QVERIFY(becomes(shop, {str("v2"), str("v3 v1"), {}}));
+        QVERIFY(isAt(shop.project().view(), "v1", {10, 11}));
+
+        // The menu lists the topmost first, and a locked one cannot be chosen.
+        auto* menu = shop.window.findChild<QMenu*>(str("toLayer"));
+        QVERIFY(menu);
+        QVERIFY(other("layer.lock", obj({{"id", ids[2]}, {"locked", true}})));
+        QVERIFY(shop.settles());
+        emit menu->aboutToShow();
+        QCOMPARE(menu->actions().size(), 3);
+        QCOMPARE(menu->actions()[1]->text(), str("Cut && drill"));
+        QVERIFY(!menu->actions()[0]->isEnabled() && menu->actions()[2]->isEnabled());
+        menu->actions()[2]->trigger();
+        QVERIFY(becomes(shop, {str("v2 v1"), str("v3"), {}}));
+        QCOMPARE(shop.messages, QStringList{});
+
+        // By the key the host refuses it, and they are back.
+        shop.click({210, 25});
+        shop.key(Qt::Key_PageUp, Qt::ShiftModifier);
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.messages.size(), 1);
+        QVERIFY2(shop.messages[0].contains(u"locked") &&
+                     shop.messages[0].endsWith(u"Nothing was moved."),
+                 qPrintable(shop.messages[0]));
+        QCOMPARE(order(shop.canvas().view()), (QStringList{str("v2 v1"), str("v3"), {}}));
+        shop.messages.clear();
+
+        // The layer is another one by the time it is chosen, whether or not the window knows.
+        for (const bool isKnown : {false, true}) {
+            emit menu->aboutToShow();
+            QVERIFY(shop.isDoneUnseen(
+                "layer.rename", obj({{"id", ids[0]}, {"name", isKnown ? "Waste" : "Scrap"}})));
+            if (isKnown)
+                QVERIFY(shop.settles());
+            menu->actions()[2]->trigger();
+            QVERIFY(shop.settles());
+            QCOMPARE(shop.messages.size(), 1);
+            QVERIFY2(shop.messages[0].startsWith(
+                         u"Another program changed this meanwhile: the layer ") &&
+                         shop.messages[0].endsWith(u". Nothing was moved."),
+                     qPrintable(shop.messages[0]));
+            QCOMPARE(order(shop.canvas().view()), (QStringList{str("v2 v1"), str("v3"), {}}));
+            shop.messages.clear();
+        }
+        // One that is on the layer already stays below the others there.
+        shop.click({110, 25}, Qt::ShiftModifier);
+        QCOMPARE(shop.selected(), (QStringList{str("v2"), str("v3")}));
+        emit menu->aboutToShow();
+        menu->actions()[2]->trigger();
+        QVERIFY(becomes(shop, {str("v2 v1 v3"), {}, {}}));
+
+        // Selected, but out of reach.
+        QVERIFY(other("layer.show", obj({{"id", ids[0]}, {"visible", false}})));
+        QVERIFY(shop.settles());
+        trigger("Move to Layer Above");
+        trigger("Bring to Front");
+        QCOMPARE(shop.messages.size(), 2);
+        QCOMPARE(shop.messages[0],
+                 str("What is selected is on another sheet, or on a hidden or locked layer."));
+        trigger("Select None");
+        QVERIFY(areOn(false));
+    }
+
+    void changesTheOrder() {
+        Workshop shop(4);
+        const auto is = [&](const char* wanted) {
+            return shop.settles() && order(shop.canvas().view()) == QStringList{str(wanted)};
+        };
+        QVERIFY(QTest::qWaitForWindowActive(&shop.window));
+        shop.click({10, 25});
+        shop.key(Qt::Key_PageUp, Qt::ControlModifier);
+        shop.key(Qt::Key_PageUp, Qt::ControlModifier);
+        QVERIFY(is("v2 v3 v1 v4"));
+        shop.key(Qt::Key_PageDown, Qt::ControlModifier);
+        QVERIFY(is("v2 v1 v3 v4"));
+        shop.key(Qt::Key_PageUp, Qt::ControlModifier | Qt::ShiftModifier);
+        QVERIFY(is("v2 v3 v4 v1"));
+        shop.click({310, 25}, Qt::ShiftModifier);
+        shop.key(Qt::Key_PageDown, Qt::ControlModifier | Qt::ShiftModifier);
+        QVERIFY(is("v4 v1 v2 v3"));
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(is("v2 v3 v4 v1"));
+        QCOMPARE(shop.selected(), (QStringList{str("v1"), str("v4")}));
+        QCOMPARE(shop.messages, QStringList{});
+
+        // The window has not heard of it yet.
+        QVERIFY(shop.isDoneUnseen("transform.move",
+                                  obj({{"objects", "v1"}, {"by", QJsonArray{0, 50}}})));
+        shop.key(Qt::Key_PageDown, Qt::ControlModifier);
+        QVERIFY(is("v2 v3 v4 v1"));
+        QCOMPARE(shop.messages, QStringList{str("Another program changed this meanwhile: v1. "
+                                                "The order was not changed.")});
+    }
+
+    // With the layer they are one more than an edit may name.
+    void movesManyToALayer() {
+        Workshop shop(1);
+        QCOMPARE(run(shop.project(), "transform.array",
+                     obj({{"objects", "v1"},
+                          {"kind", "grid"},
+                          {"columns", 32},
+                          {"rows", 32},
+                          {"spacing", QJsonArray{2, 2}}})),
+                 QString());
+        QCOMPARE(run(shop.project(), "layer.add", obj({{"sheet", "s1"}})), QString());
+        QVERIFY(until([&] { return layerIds(shop).size() == 2; }));
+        const auto on = [&](std::size_t layer) {
+            return shop.canvas().view()->sheets.front().layers[layer].drawables.size();
+        };
+        QCOMPARE(on(0), std::size_t(1024));
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Move to Layer Above")->trigger();
+        QCOMPARE(on(1), std::size_t(1024));
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.messages, QStringList{});
+        QCOMPARE(on(1), std::size_t(1024));
+
+        // Then too the layer must be as it was.
+        auto* menu = shop.window.findChild<QMenu*>(str("toLayer"));
+        emit menu->aboutToShow();
+        QVERIFY(doneAt(shop.agent->command(
+                    "layer.rename", obj({{"id", layerIds(shop)[0]}, {"name", "Waste"}}))) > 0);
+        menu->actions()[1]->trigger();
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.messages.size(), 1);
+        QVERIFY2(shop.messages[0].contains(u"the layer "), qPrintable(shop.messages[0]));
+        QCOMPARE(on(1), std::size_t(1024));
     }
 };
 

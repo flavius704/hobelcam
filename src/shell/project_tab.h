@@ -6,9 +6,11 @@
 #include <QPointer>
 #include <QWidget>
 
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
+#include <vector>
 
 class QLabel;
 class QMessageBox;
@@ -48,6 +50,16 @@ public:
     void saveAs(); // always asks
     void undo();
     void redo();
+    // Null while there is no picture.
+    const proto::ViewSheet* shownSheet() const;
+    bool hasSelection() const;
+    // The selected objects of the sheet that is shown. `to` as arrange.reorder takes it.
+    void reorderSelected(const QString& to);
+    void moveSelectedTo(const doc::Id& layer, std::int64_t seen);
+    std::int64_t seen() const; // the revision that the person can have seen
+    // The next layer above all that hold one of them, or below.
+    void moveSelectedUp();
+    void moveSelectedDown();
     // Asks what has to be asked. Then closed(), or closeRefused() if the person changed
     // their mind or it could not be saved.
     void close();
@@ -67,6 +79,9 @@ private:
     void showState();
     void showView();
     void showSheet(const doc::Id& sheet); // or the first one if it is not there
+    // Empty, and the person told why, if there is none that can be changed.
+    std::vector<doc::Id> takeSelected();
+    void moveSelectedBy(int layers);
     void edit(const PanelEdit& edit);
     void send(const PanelEdit& edit);
     void showEnd();
@@ -96,7 +111,8 @@ private:
     std::unique_ptr<ProjectClient> m_client;
     std::unique_ptr<WorkingCopy> m_copy; // of the client
     doc::Id m_nextSheet;                 // to be shown as soon as it is there
-    bool m_isLeaving = false; // close() has begun
+    bool m_hadSelection = false;         // when changed() was sent
+    bool m_isLeaving = false;            // close() has begun
     bool m_hasNotes = false;  // they have been shown
     QJsonArray m_disconnect;  // clients that the person has agreed to disconnect by that
     QPointer<QMessageBox> m_question;

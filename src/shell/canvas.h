@@ -37,6 +37,8 @@ public:
     void selectAll(); // of this sheet
     void selectNone();
     void removeSelected();
+    // The selected objects of this sheet that can be changed. Ends what the person is doing.
+    std::vector<doc::Id> takeSelected();
     // Ends what the person is doing. What the arrow keys have done so far stays, a drag that
     // is not finished does not.
     void leaveGesture();

@@ -302,6 +302,10 @@ void ProjectTab::showView() {
         m_conflict.reset();
         emit said(tr("Someone else changed the project meanwhile. Look at it, then try again."));
     }
+    if (m_hadSelection != hasSelection()) {
+        m_hadSelection = !m_hadSelection;
+        emit changed();
+    }
 }
 
 void ProjectTab::showSheet(const doc::Id& sheet) {
@@ -355,6 +359,76 @@ void ProjectTab::send(const PanelEdit& edit) {
             }
         },
         [controls = edit.controls] { return controls; });
+}
+
+// ---- What is done with the selection
+
+bool ProjectTab::hasSelection() const {
+    return isReady() && m_copy && !m_copy->selection()->isEmpty();
+}
+
+const proto::ViewSheet* ProjectTab::shownSheet() const {
+    if (!isReady() || !m_copy || !m_copy->view())
+        return nullptr;
+    const auto& sheets = m_copy->view()->sheets;
+    const auto shown = std::ranges::find(sheets, m_canvas->sheet(), &proto::ViewSheet::id);
+    return shown == sheets.end() ? nullptr : &*shown;
+}
+
+std::vector<doc::Id> ProjectTab::takeSelected() {
+    if (!hasSelection())
+        return {};
+    std::vector<doc::Id> ids = m_canvas->takeSelected();
+    if (ids.empty())
+        emit said(tr("What is selected is on another sheet, or on a hidden or locked layer."));
+    return ids;
+}
+
+void ProjectTab::reorderSelected(const QString& to) {
+    if (const auto ids = takeSelected(); !ids.empty())
+        m_copy->reorder(ids, to);
+}
+
+void ProjectTab::moveSelectedTo(const doc::Id& layer, std::int64_t seen) {
+    if (const auto ids = takeSelected(); !ids.empty())
+        m_copy->moveToLayer(ids, layer, seen);
+}
+
+std::int64_t ProjectTab::seen() const {
+    return m_copy ? m_copy->seen() : 0;
+}
+
+void ProjectTab::moveSelectedUp() {
+    moveSelectedBy(1);
+}
+
+void ProjectTab::moveSelectedDown() {
+    moveSelectedBy(-1);
+}
+
+void ProjectTab::moveSelectedBy(int layers) {
+    const auto ids = takeSelected();
+    const proto::ViewSheet* sheet = shownSheet();
+    if (ids.empty() || !sheet)
+        return;
+    const IdSet chosen(ids.begin(), ids.end());
+    const std::vector<proto::ViewLayer>& all = sheet->layers;
+    const auto holdsOne = [&](const proto::ViewLayer& layer) {
+        return std::ranges::any_of(layer.drawables, [&](const proto::DrawablePtr& drawable) {
+            return chosen.contains(drawable->id);
+        });
+    };
+    std::ptrdiff_t next = 0;
+    if (layers > 0)
+        next = all.rend() - std::find_if(all.rbegin(), all.rend(), holdsOne);
+    else
+        next = std::ranges::find_if(all, holdsOne) - all.begin() - 1;
+    if (next < 0 || next >= std::ssize(all)) {
+        emit said(layers > 0 ? tr("There is no layer above.") : tr("There is no layer below."));
+        return;
+    }
+    const doc::Id layer = all[static_cast<std::size_t>(next)].id;
+    m_copy->moveToLayer(ids, layer, seen());
 }
 
 // ---- Undo
