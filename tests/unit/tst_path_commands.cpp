@@ -239,7 +239,7 @@ private slots:
             QVERIFY(canBeStep(*c));
         }
         QCOMPARE(names, str("path.break-apart path.close path.extend path.fit-arcs path.join "
-                            "path.offset path.simplify path.split path.trim")
+                            "path.offset path.remove-doubled path.simplify path.split path.trim")
                             .split(u' '));
     }
 

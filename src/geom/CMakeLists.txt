@@ -5,11 +5,13 @@ hobel_module(geom SOURCES
   bounds.h
   check.cpp check.h
   corner.cpp corner.h
+  doubled.cpp doubled.h
   fit.cpp fit.h
   contour.cpp contour.h
   intersect.cpp intersect.h
   number.cpp number.h
   offset.cpp offset.h
+  overlap.cpp overlap.h
   path.cpp path.h
   polynomial.h
   segment.cpp segment.h

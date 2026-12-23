@@ -114,6 +114,13 @@ Result<bool> storableContours(const std::vector<geom::Contour>& contours, const 
 using PathEdit = std::function<Result<std::optional<std::vector<geom::Contour>>>(const Object&)>;
 Result<ObjectPtr> withPaths(const ObjectPtr& object, const PathEdit& make);
 
+// What takes the place of each chosen object, lowest first. Itself if it did not change.
+using Results = std::vector<std::vector<ObjectPtr>>;
+// Puts them in, layer by layer, so that this takes no longer for many objects than for one.
+// Returns the ids of what is new or changed, in document order.
+Result<QJsonArray> putBack(CommandContext& context, const std::vector<ObjectPlace>& places,
+                           Results results);
+
 // 0 for a path, and for a group one more than its deepest child.
 int groupDepth(const Object& object);
 
@@ -162,6 +169,7 @@ std::vector<Command> arrangeCommands();
 std::vector<Command> booleanCommands();
 std::vector<Command> cornerCommands();
 std::vector<Command> pathCommands();
+Command removeDoubledCommand();
 std::vector<Command> textCommands(TextOutliner outliner);
 Command importCommand(DrawingReader reader);
 Command exportCommand(DrawingWriter writer);

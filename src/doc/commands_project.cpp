@@ -174,7 +174,8 @@ Result<bool> addFileCommands(Registry& registry) {
 
 Result<bool> addProgramCommands(Registry& registry, ProgramParts parts) {
     for (auto* add : {addStructureCommands, addFileCommands, addDrawCommands, addQueryCommands,
-                      addSelectionCommands, addTransformCommands, addArrangeCommands})
+                      addSelectionCommands, addTransformCommands, addArrangeCommands,
+                      addShapeCommands})
         if (const auto added = add(registry); !added)
             return added;
     if (const auto added = addTextCommands(registry, std::move(parts.outliner)); !added)
@@ -210,7 +211,7 @@ Result<bool> addShapeCommands(Registry& registry) {
     for (auto* group : {booleanCommands, cornerCommands, pathCommands})
         if (const auto added = addAll(registry, group()); !added)
             return added;
-    return true;
+    return registry.add(removeDoubledCommand());
 }
 
 Result<bool> addTextCommands(Registry& registry, TextOutliner outliner) {
