@@ -362,8 +362,8 @@ std::vector<Command> booleanCommands() {
                  Field::of(ValueType::Selector, "cutters", "The objects whose area is taken away.")
                      .require(),
                  Field::boolean("keep_cutters", "Leave the cutters where they are.").orElse(false)},
-                {Field::integer("cut", "How many top-level objects lost a part.").require(),
-                 Field::integer("removed", "How many of them went, with nothing left.").require()},
+                {Field::integer("cut", "How many top-level objects lost only a part.").require(),
+                 Field::integer("removed", "How many others went, with nothing left.").require()},
                 subtract),
         "Each object keeps its id and its place, and groups stay groups. One the cutters do not "
         "reach stays as it is. The cutters are removed unless keep_cutters is given; then they "
