@@ -72,9 +72,9 @@ QStringList told(const DoubledOutcome& outcome) {
         if (contour)
             for (const Contour& each : *contour)
                 left << told(each);
-        all << (!contour ? QStringLiteral("same")
-                         : left.isEmpty() ? QStringLiteral("gone")
-                                          : left.join(u" | "));
+        all << (!contour         ? QStringLiteral("same")
+                : left.isEmpty() ? QStringLiteral("gone")
+                                 : left.join(u" | "));
     }
     return all;
 }
@@ -96,8 +96,7 @@ double distanceTo(const std::vector<Contour>& contours, Vec2 p) {
     double nearest = INFINITY;
     for (const Contour& contour : contours)
         for (const Segment& segment : contour.segments())
-            nearest = std::min(nearest,
-                               distance(p, segment.pointAt(nearestParameter(segment, p))));
+            nearest = std::min(nearest, distance(p, segment.pointAt(nearestParameter(segment, p))));
     return nearest;
 }
 
@@ -116,8 +115,8 @@ private slots:
         QTest::newRow("one line") << std::vector{base} << "same" << "";
         QTest::newRow("crossing") << std::vector{base, line({50, -50}, {50, 50})} << "same\nsame"
                                   << "";
-        QTest::newRow("end to end") << std::vector{base, line({100, 0}, {200, 0})}
-                                    << "same\nsame" << "";
+        QTest::newRow("end to end")
+            << std::vector{base, line({100, 0}, {200, 0})} << "same\nsame" << "";
         QTest::newRow("beside") << std::vector{base, line({0, 0.0011}, {100, 0.0011})}
                                 << "same\nsame" << "";
         QTest::newRow("twice") << std::vector{base, base} << "same\ngone" << "1 at 0,0 length 100";
@@ -125,9 +124,9 @@ private slots:
                                       << "1 at 100,0 length 100";
         QTest::newRow("nearly there") << std::vector{base, line({0, 0.0009}, {100, 0.0009})}
                                       << "same\ngone" << "1 at 0,0.001 length 100";
-        QTest::newRow("three times") << std::vector{base, base, base.reversed()}
-                                     << "same\ngone\ngone"
-                                     << "1 at 0,0 length 100\n2 at 100,0 length 100";
+        QTest::newRow("three times")
+            << std::vector{base, base, base.reversed()} << "same\ngone\ngone"
+            << "1 at 0,0 length 100\n2 at 100,0 length 100";
         // The first of equals stays although the second is a hair longer.
         QTest::newRow("the first stays")
             << std::vector{base, line({0, 0}, {100.0005, 0})} << "same\ngone"
@@ -137,8 +136,8 @@ private slots:
                            line({80, 0}, {100, 0})}
             << "gone\ngone\nsame\ngone"
             << "0 at 0,0 length 30\n1 at 80,0 length 50\n3 at 80,0 length 20";
-        QTest::newRow("longer stays") << std::vector{line({20, 0}, {30, 0}), base}
-                                      << "gone\nsame" << "0 at 20,0 length 10";
+        QTest::newRow("longer stays")
+            << std::vector{line({20, 0}, {30, 0}), base} << "gone\nsame" << "0 at 20,0 length 10";
         QTest::newRow("sticks out") << std::vector{base, line({90, 0}, {110, 0})}
                                     << "same\n100,0 110,0" << "1 at 95,0 length 10";
         QTest::newRow("sticks out behind") << std::vector{base, line({10, 0}, {-20, 0})}
@@ -146,9 +145,10 @@ private slots:
         QTest::newRow("sticks out on both sides")
             << std::vector{polyline({{40, 0}, {60, 0}, {60, 200}}), base}
             << "same\n0,0 40,0 | 60,0 100,0" << "1 at 50,0 length 20";
-        QTest::newRow("chain")
-            << std::vector{line({0, 0}, {50, 0}), line({40, 0}, {89, 0}), line({80, 0}, {128, 0})}
-            << "same\n50,0 89,0\n89,0 128,0" << "1 at 45,0 length 10\n2 at 84.5,0 length 9";
+        QTest::newRow("chain") << std::vector{line({0, 0}, {50, 0}), line({40, 0}, {89, 0}),
+                                              line({80, 0}, {128, 0})}
+                               << "same\n50,0 89,0\n89,0 128,0"
+                               << "1 at 45,0 length 10\n2 at 84.5,0 length 9";
         // The third lies half on what is left of the second, half where that was cut.
         QTest::newRow("over a cut")
             << std::vector{line({0, 0}, {50, 0}), line({20, 0}, {69, 0}), line({40, 0}, {60, 0})}
@@ -159,17 +159,79 @@ private slots:
         QTest::newRow("rest of 0.011")
             << std::vector{base, line({90, 0}, {100.011, 0})} << "same\n100,0 100.011,0"
             << "1 at 95,0 length 10";
-        QTest::newRow("only 0.009") << std::vector{base, line({99.991, 0}, {120, 0})}
-                                    << "same\nsame" << "";
+        QTest::newRow("only 0.009")
+            << std::vector{base, line({99.991, 0}, {120, 0})} << "same\nsame" << "";
         QTest::newRow("only 0.011")
             << std::vector{base, line({99.989, 0}, {120, 0})} << "same\n100,0 120,0"
             << "1 at 99.995,0 length 0.011";
         // As short as that, but all of it is there already.
         QTest::newRow("tiny and doubled") << std::vector{base, line({50, 0}, {50.005, 0})}
                                           << "same\ngone" << "1 at 50,0 length 0.005";
-        QTest::newRow("far away")
-            << std::vector{line({1e6, 1e6}, {1e6 + 10, 1e6}), line({1e6 + 5, 1e6}, {1e6 + 14, 1e6})}
-            << "same\n1000010,1000000 1000014,1000000" << "1 at 1000007.5,1000000 length 5";
+        // What goes only together with something tiny beside it is not worth a cut.
+        QTest::newRow("0.008 beside 0.008")
+            << std::vector{line({0, 0}, {120, 0}),
+                           polyline({{0.008, 0}, {0.016, 0}, {0.016, -200}})}
+            << "same\nsame" << "";
+        QTest::newRow("of the same length") << std::vector{base, line({50, 0}, {150, 0})}
+                                            << "same\n100,0 150,0" << "1 at 75,0 length 50";
+        QTest::newRow("beside, for a part")
+            << std::vector{base, line({90, 0.0009}, {110, 0.0009})} << "same\n100,0.001 110,0.001"
+            << "1 at 95,0.001 length 10";
+        // The second goes there, so that the third is not on anything that stays. Otherwise a pile
+        // of lines could wander off.
+        QTest::newRow("on what was cut") << std::vector{base, line({90, 0.0008}, {150, 0.0008}),
+                                                        line({92, 0.0016}, {110, 0.0016})}
+                                         << "same\n100,0.001 150,0.001\n92,0.002 100,0.002"
+                                         << "1 at 95,0.001 length 10\n2 at 105,0.002 length 10";
+        // The same within one contour.
+        QTest::newRow("on what was cut of itself")
+            << std::vector{line({-100, 0}, {15, 0}), polyline({{10, 0.0008},
+                                                               {20, 0.0008},
+                                                               {20, 30},
+                                                               {9, 30},
+                                                               {9, 0.0016},
+                                                               {21, 0.0016}})}
+            << "same\n15,0.001 20,0.001 20,30 9,30 9,0.002 15,0.002 | 20,0.002 21,0.002"
+            << "1 at 12.5,0.001 length 10";
+        QTest::newRow("on a piece that was cut of itself")
+            << std::vector{line({-100, 0}, {50, 0}), polyline({{10, 0.0008},
+                                                               {20, 0.0008},
+                                                               {20, 30},
+                                                               {9, 30},
+                                                               {9, 0.0016},
+                                                               {21, 0.0016}})}
+            << "same\n20,0.001 20,30 9,30 9,0.002 21,0.002" << "1 at 15,0.001 length 10";
+        // On two at once, which are too far from each other to be the same.
+        QTest::newRow("on two") << std::vector{line({0, -0.0008}, {100, -0.0008}),
+                                               line({50, 0.0008}, {149, 0.0008}),
+                                               line({90, 0}, {110, 0}), line({40, 0}, {60, 0}),
+                                               line({80, 0}, {160, 0})}
+                                << "same\nsame\ngone\ngone\n149,0 160,0"
+                                << "2 at 90,0 length 20\n3 at 40,0 length 20\n"
+                                   "4 at 114.5,0 length 69";
+        QTest::newRow("on two, one within the other")
+            << std::vector{line({0, -0.0008}, {100, -0.0008}),
+                           polyline({{50, 0.0008}, {60, 0.0008}, {60, 200}}),
+                           line({40, 0}, {80, 0})}
+            << "same\nsame\ngone" << "2 at 40,0 length 40";
+        QTest::newRow("the longest piece names the place")
+            << std::vector{polyline({{0, 0}, {2, 0}, {10, 0}, {10, 10}}), line({-50, 0}, {50, 0})}
+            << "10,0 10,10\nsame" << "0 at 6,0 length 10";
+        // The short one is not cut and leaves no point behind in the line.
+        QTest::newRow("short and long")
+            << std::vector{base, polyline({{0, 5}, {40, 5}, {40, 0}, {60, 0}}),
+                           polyline({{20, 5}, {20.008, 5}, {20.008, 24}})}
+            << "same\n0,5 40,5 40,0\nsame" << "1 at 50,0 length 20";
+        // Nor does it where the same line is cut elsewhere.
+        QTest::newRow("short beside long")
+            << std::vector{base, polyline({{0, 5}, {40, 5}, {40, 0}}),
+                           polyline({{20, 5}, {20.008, 5}, {20.008, -200}}),
+                           polyline({{40, 30}, {40, 3}, {90, 3}})}
+            << "same\n0,5 40,5 | 40,3 40,0\nsame\nsame" << "1 at 40,4 length 2";
+        QTest::newRow("far away") << std::vector{line({1e6, 1e6}, {1e6 + 10, 1e6}),
+                                                 line({1e6 + 5, 1e6}, {1e6 + 14, 1e6})}
+                                  << "same\n1000010,1000000 1000014,1000000"
+                                  << "1 at 1000007.5,1000000 length 5";
     }
     void single() {
         QFETCH(std::vector<Contour>, contours);
@@ -201,9 +263,9 @@ private slots:
         QCOMPARE(told(removed({square(0, 100, 90), one})),
                  lines("90,100 90,190 0,190 0,100\nsame"));
         // Two pieces, one of them over the start.
-        QCOMPARE(told(removed({one, polyline({{0, 0}, {0, 20}, {100, 20}, {100, 40}, {-30, 40},
-                                              {-30, 0}},
-                                             true)})),
+        QCOMPARE(told(removed(
+                     {one, polyline({{0, 0}, {0, 20}, {100, 20}, {100, 40}, {-30, 40}, {-30, 0}},
+                                    true)})),
                  lines("same\n100,40 -30,40 -30,0 0,0 | 0,20 100,20"));
     }
 
@@ -228,15 +290,49 @@ private slots:
         // Longer ones go, and leave no hole.
         QCOMPARE(told(removed({polyline({{0, 0}, {50, 0}, {20, 0}, {90, 0}})})),
                  lines("0,0 50,0 90,0"));
+        // Where the numbers are not round, the ends meet only nearly.
+        const std::vector<Contour> slanted{polyline({{0, 0}, {5, 1.7}, {2, 0.68}, {9.1, 3.094}})};
+        QCOMPARE(told(removed(slanted)), lines("0,0 5,1.7 9.1,3.094"));
+        // A way out and back over another contour, between the last piece and the first.
+        QCOMPARE(
+            told(removed({polyline({{10, 0}, {10, -200}, {100, -200}}, true),
+                          polyline({{20, 5}, {20, 15}, {300, 100}}, true),
+                          polyline({{0, 0}, {10, 0}, {10, -5}, {10, 0}, {20, 0}, {20, 20}, {0, 20}},
+                                   true)})),
+            lines("same\nsame\n20,15 20,20 0,20 0,0 10,0 20,0 20,5"));
+        // The same way out and back at the very start of it.
+        QCOMPARE(
+            told(removed({polyline({{10, 0}, {10, -200}, {100, -200}}, true),
+                          polyline({{20, 5}, {20, 15}, {300, 100}}, true),
+                          polyline({{10, 0}, {10, -5}, {10, 0}, {20, 0}, {20, 20}, {0, 20}, {0, 0}},
+                                   true)})),
+            lines("same\nsame\n20,15 20,20 0,20 0,0 10,0 20,0 20,5"));
+        QCOMPARE(told(removed({polyline({{0, 0}, {50, 0}, {20, 0}, {90, 0}, {90, 40}}, true)})),
+                 lines("0,0 50,0 90,0 90,40 0,0 closed"));
+        // The same way out and back at the end of it.
+        QCOMPARE(told(removed({polyline({{10, 0}, {10, -200}, {100, -200}}, true),
+                               polyline({{20, 5}, {20, 15}, {300, 100}}, true),
+                               polyline({{20, 5},
+                                         {20, 15},
+                                         {20, 20},
+                                         {0, 20},
+                                         {0, 0},
+                                         {10, 0},
+                                         {10, -5},
+                                         {10, 0},
+                                         {20, 0}},
+                                        true)})),
+                 lines("same\nsame\n20,15 20,20 0,20 0,0 10,0 20,0 20,5"));
         QCOMPARE(told(removed({polyline({{0, 0}, {50, 0}, {20, 0}, {90, 0}, {90, 40}}, true)})),
                  lines("0,0 50,0 90,0 90,40 0,0 closed"));
         // The same at the start of a closed one, and with a piece that really is missing.
-        QCOMPARE(told(removed({polyline({{0, 0}, {30, 0}, {30, 50}, {0, 50}, {0, 0}, {0, 20}}, true)})),
-                 lines("0,0 30,0 30,50 0,50 0,0 closed"));
-        QCOMPARE(told(removed({line({30, 20}, {30, 220}),
-                               polyline({{0, 0}, {30, 0}, {30, 50}, {0, 50}, {0, 0}, {0, 20}},
-                                        true)})),
-                 lines("30,50 30,220\n0,0 30,0 30,50 0,50 0,0 closed"));
+        QCOMPARE(
+            told(removed({polyline({{0, 0}, {30, 0}, {30, 50}, {0, 50}, {0, 0}, {0, 20}}, true)})),
+            lines("0,0 30,0 30,50 0,50 0,0 closed"));
+        QCOMPARE(
+            told(removed({line({30, 20}, {30, 220}),
+                          polyline({{0, 0}, {30, 0}, {30, 50}, {0, 50}, {0, 0}, {0, 20}}, true)})),
+            lines("30,50 30,220\n0,0 30,0 30,50 0,50 0,0 closed"));
         QCOMPARE(told(removed({line({30, 20}, {30, 220}),
                                polyline({{0, 0}, {30, 0}, {30, 50}, {0, 50}, {0, 0}, {0, 20}})})),
                  lines("same\n0,0 30,0 30,20 | 30,50 0,50 0,0"));
@@ -247,8 +343,9 @@ private slots:
         QCOMPARE(told(removed({arc(100, 30, 80), circle})), lines("gone\nsame"));
         QCOMPARE(told(removed({arc(100, 80, 30), arc(100, 0, 90)})), lines("gone\nsame"));
         // Another circle through the same two points.
-        QCOMPARE(told(removed({arc(100, 0, 90), *ContourBuilder({100, 0}).arcTo({0, 100}, 0.5).open()})),
-                 lines("same\nsame"));
+        QCOMPARE(
+            told(removed({arc(100, 0, 90), *ContourBuilder({100, 0}).arcTo({0, 100}, 0.5).open()})),
+            lines("same\nsame"));
         const DoubledOutcome half = removed({arc(100, 0, 90), arc(100, 45, 134)});
         QCOMPARE(told(half).first(), QStringLiteral("same"));
         QCOMPARE(half.contours[1]->size(), std::size_t(1));
@@ -292,9 +389,10 @@ private slots:
                               true)),
                  lines("same\nsame\ngone\ngone\ngone\ngone"));
         // Kept whole, so that it hides others there, too.
-        QCOMPARE(told(removed({line({0, 0}, {50, 0}), line({30, 0}, {70, 0}), line({55, 0}, {65, 0})},
-                              true)),
-                 lines("same\nsame\ngone"));
+        QCOMPARE(
+            told(removed({line({0, 0}, {50, 0}), line({30, 0}, {70, 0}), line({55, 0}, {65, 0})},
+                         true)),
+            lines("same\nsame\ngone"));
     }
 
     void stops() {
@@ -375,8 +473,8 @@ private slots:
                 lost -= contour.length();
             for (const DoubledCut& cut : outcome.cuts)
                 lost -= cut.length;
-            QVERIFY2(std::abs(lost) < 1e-6, QByteArray::number(round) + ": " +
-                                                QByteArray::number(lost));
+            QVERIFY2(std::abs(lost) < 1e-6,
+                     QByteArray::number(round) + ": " + QByteArray::number(lost));
             for (const Contour& contour : contours)
                 for (const Segment& segment : contour.segments())
                     for (int k = 0; k <= 50; ++k)

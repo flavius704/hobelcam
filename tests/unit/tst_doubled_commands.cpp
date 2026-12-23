@@ -222,6 +222,13 @@ private slots:
         QVERIFY(d.cuts().startsWith(str("v3/0 ")));
         QVERIFY(d.cuts().contains(str(" 120 gone; v5/0 ")));
 
+        // One contour that goes round twice stays closed.
+        Drawing twice;
+        twice.line("0,0 10,0 10,10 0,10 0,0 10,0 10,10 0,10", true);
+        ACCEPTED(twice.on(kName, "all"));
+        QCOMPARE(twice.shape("v1"), str("0,0 10,0 10,10 0,10 z"));
+        QCOMPARE(twice.counts("removed shortened opened"), str("0 1 0"));
+
         // One step to undo, and nothing left to do afterwards.
         const qint64 revision = d.session.revision();
         ACCEPTED(d.on(kName, "all"));
