@@ -828,10 +828,15 @@ private slots:
         p.next.object = count + 1;
         p.sheets[0] = sheet(str("s1"), str("Front"), {layer(str("l1"), str("Cut"), lines)});
         Drawing d{Session{registry(), p}, {}};
+#ifdef __SANITIZE_ADDRESS__
+        const qint64 most = 30000; // about 7 s there, and half a second otherwise
+#else
+        const qint64 most = 5000;
+#endif
         QElapsedTimer timer;
         timer.start();
         ACCEPTED(d.on("path.join", "all"));
-        QVERIFY2(timer.elapsed() < 5000, QByteArray::number(timer.elapsed()));
+        QVERIFY2(timer.elapsed() < most, QByteArray::number(timer.elapsed()));
         QCOMPARE(d.counts("joined closed open"), str("39800 0 200"));
         QCOMPARE(findLayer(d.session.project(), str("l1"))->layer->objects.size(),
                  std::size_t(200));
