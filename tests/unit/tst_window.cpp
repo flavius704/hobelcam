@@ -303,7 +303,7 @@ private slots:
         c->stop();
         QVERIFY(until([&] { return c->state() == State::Ended; }));
         QVERIFY(c->end() == End::Stopped && !c->canStop());
-        QVERIFY(agent->process->waitForFinished(kLong));
+        QVERIFY(until([&] { return agent->process->state() == QProcess::NotRunning; }));
         QCOMPARE(agent->process->exitStatus(), QProcess::CrashExit);
         c = ready(path, Mode::Open);
         QCOMPARE(objectsIn(*c), std::size_t(1));
