@@ -10,6 +10,7 @@ hobel_module(geom SOURCES
   intersect.cpp intersect.h
   number.cpp number.h
   offset.cpp offset.h
+  path.cpp path.h
   polynomial.h
   segment.cpp segment.h
   shapes.cpp shapes.h

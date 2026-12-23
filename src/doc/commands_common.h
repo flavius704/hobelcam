@@ -14,6 +14,8 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
+#include <vector>
 
 namespace hobel::doc::detail {
 
@@ -55,15 +57,17 @@ Field sizeField(const char* name, const char* summary);
 // A new layer with the given name and colour and nothing on it.
 Result<LayerPtr> newLayer(CommandContext& context, QString name, Colour colour);
 
-// The required selector argument "objects", and the top-level objects it names in
-// document order. Refused as parseSelector() and resolve() refuse.
+// The required selector argument "objects", and the top-level objects a selector argument
+// names in document order. Refused as parseSelector() and resolve() refuse.
 Field objectsField();
 Result<std::vector<ObjectPlace>> chosenObjects(const CommandContext& context,
-                                               const Arguments& arguments);
+                                               const Arguments& arguments,
+                                               const char* name = "objects");
 
 // chosenObjects(), refused with locked if one of them is on a locked layer.
 Result<std::vector<ObjectPlace>> editableObjects(const CommandContext& context,
-                                                 const Arguments& arguments);
+                                                 const Arguments& arguments,
+                                                 const char* name = "objects");
 
 // The object with every contour mapped by `transform`, a live shape or text with the
 // transform in its matrix. Refused with degenerate if the transform has no inverse
@@ -96,6 +100,19 @@ Totals totals(const Object& object);
 // Refused with out_of_range, naming `argument`, if `made` more would take the project
 // past kMostObjects or kMostSegments.
 Result<bool> roomFor(const Project& project, Totals made, const char* argument);
+
+// For commands that make new contours from paths, whatever they were before.
+
+// Every path in the object, groups opened, back to front.
+void collectPaths(const ObjectPtr& object, std::vector<ObjectPtr>& paths);
+// Refused with out_of_range, naming "objects", if a contour of the new geometry of object
+// `id` reaches beyond kLargestCoordinate.
+Result<bool> storableContours(const std::vector<geom::Contour>& contours, const Id& id);
+// The object with each path in it, itself included, given the contours `make` returns, as an
+// ordinary path. nullopt leaves a path as it is. No contours remove it, and with it every
+// group that is then empty, so the result can be null.
+using PathEdit = std::function<Result<std::optional<std::vector<geom::Contour>>>(const Object&)>;
+Result<ObjectPtr> withPaths(const ObjectPtr& object, const PathEdit& make);
 
 // 0 for a path, and for a group one more than its deepest child.
 int groupDepth(const Object& object);
@@ -142,6 +159,9 @@ std::vector<Command> queryCommands();
 std::vector<Command> selectionCommands();
 std::vector<Command> transformCommands();
 std::vector<Command> arrangeCommands();
+std::vector<Command> booleanCommands();
+std::vector<Command> cornerCommands();
+std::vector<Command> pathCommands();
 std::vector<Command> textCommands(TextOutliner outliner);
 Command importCommand(DrawingReader reader);
 Command exportCommand(DrawingWriter writer);

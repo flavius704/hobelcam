@@ -125,9 +125,9 @@ Field objectsField() {
 }
 
 Result<std::vector<ObjectPlace>> chosenObjects(const CommandContext& context,
-                                               const Arguments& arguments) {
-    const QString argument = QStringLiteral("objects");
-    const auto selector = parseSelector(arguments.text("objects"), argument);
+                                               const Arguments& arguments, const char* name) {
+    const QString argument = QString::fromLatin1(name);
+    const auto selector = parseSelector(arguments.text(name), argument);
     if (!selector)
         return selector.error();
     return resolve(context.project(), selector.value(), context.selection(), argument);

@@ -205,6 +205,13 @@ Result<bool> addArrangeCommands(Registry& registry) {
     return addAll(registry, arrangeCommands());
 }
 
+Result<bool> addShapeCommands(Registry& registry) {
+    for (auto* group : {booleanCommands, cornerCommands, pathCommands})
+        if (const auto added = addAll(registry, group()); !added)
+            return added;
+    return true;
+}
+
 Result<bool> addTextCommands(Registry& registry, TextOutliner outliner) {
     // An empty function would fail only when someone draws text, far from the mistake.
     if (!outliner)
