@@ -15,11 +15,12 @@ class QMessageBox;
 class QProgressBar;
 class QPushButton;
 class QStackedLayout;
-class QTabBar;
 
 namespace hobel::shell {
 
 class Canvas;
+class SidePanel;
+struct PanelEdit;
 class WorkingCopy;
 
 // How to reach hosts. The same for all tabs.
@@ -65,8 +66,9 @@ private:
     void start(proto::Mode mode);
     void showState();
     void showView();
-    void showSheets();
-    void showSheet(const doc::Id& sheet);
+    void showSheet(const doc::Id& sheet); // or the first one if it is not there
+    void edit(const PanelEdit& edit);
+    void send(const PanelEdit& edit);
     void showEnd();
     void showNotes();
     void historyReply(const ProjectClient::Outcome& outcome, const QString& nothing);
@@ -93,7 +95,7 @@ private:
     proto::Mode m_next = m_tried; // what the button on the page does
     std::unique_ptr<ProjectClient> m_client;
     std::unique_ptr<WorkingCopy> m_copy; // of the client
-    proto::ViewPtr m_shown;
+    doc::Id m_nextSheet;                 // to be shown as soon as it is there
     bool m_isLeaving = false; // close() has begun
     bool m_hasNotes = false;  // they have been shown
     QJsonArray m_disconnect;  // clients that the person has agreed to disconnect by that
@@ -116,7 +118,7 @@ private:
     QWidget* m_notes;
     QLabel* m_noteText;
     Canvas* m_canvas;
-    QTabBar* m_sheets;
+    SidePanel* m_panel;
 };
 
 } // namespace hobel::shell

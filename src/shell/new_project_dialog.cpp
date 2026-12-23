@@ -11,28 +11,30 @@
 
 namespace hobel::shell {
 
-NewProjectDialog::NewProjectDialog(doc::Size size, QWidget* parent)
+SizeDialog::SizeDialog(const QString& title, const QString& about, const QString& accept,
+                       doc::Size size, QWidget* parent)
     : QDialog(parent), m_width(new QLineEdit(numberText(size.width))),
       m_height(new QLineEdit(numberText(size.height))) {
-    setWindowTitle(tr("New Project"));
+    setWindowTitle(title);
     auto* form = new QFormLayout(this);
-    auto* about = new QLabel(tr("The work area of your machine, in millimetres."));
-    form->addRow(about);
+    auto* what = new QLabel(about);
+    what->setTextFormat(Qt::PlainText);
+    form->addRow(what);
     m_width->setObjectName(QStringLiteral("width"));
     m_height->setObjectName(QStringLiteral("height"));
     form->addRow(tr("&Width (X):"), m_width);
     form->addRow(tr("&Height (Y):"), m_height);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
-    m_create = buttons->button(QDialogButtonBox::Ok);
-    m_create->setText(tr("Create"));
+    m_accept = buttons->button(QDialogButtonBox::Ok);
+    m_accept->setText(accept);
     form->addRow(buttons);
 
     connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     const auto check = [this] {
         const auto fits = [](double side) { return side > 0.0 && side <= doc::kLargestDimension; };
-        const doc::Size typed = workArea();
-        m_create->setEnabled(fits(typed.width) && fits(typed.height));
+        const doc::Size now = typed();
+        m_accept->setEnabled(fits(now.width) && fits(now.height));
     };
     connect(m_width, &QLineEdit::textChanged, this, check);
     connect(m_height, &QLineEdit::textChanged, this, check);
@@ -40,8 +42,12 @@ NewProjectDialog::NewProjectDialog(doc::Size size, QWidget* parent)
     m_width->selectAll();
 }
 
-doc::Size NewProjectDialog::workArea() const {
+doc::Size SizeDialog::typed() const {
     return {readNumber(m_width->text()).value_or(0.0), readNumber(m_height->text()).value_or(0.0)};
 }
+
+NewProjectDialog::NewProjectDialog(doc::Size size, QWidget* parent)
+    : SizeDialog(tr("New Project"), tr("The work area of your machine, in millimetres."),
+                 tr("Create"), size, parent) {}
 
 } // namespace hobel::shell

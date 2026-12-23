@@ -2,6 +2,7 @@
 #include "shell/project_tab.h"
 
 #include "shell/canvas.h"
+#include "shell/side_panel.h"
 #include "shell/working_copy.h"
 
 #include <QFileDialog>
@@ -11,8 +12,8 @@
 #include <QMessageBox>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QSplitter>
 #include <QStackedLayout>
-#include <QTabBar>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -52,6 +53,10 @@ const proto::RpcError* refusal(const ProjectClient::Outcome& outcome) {
     return std::get_if<proto::RpcError>(&outcome);
 }
 
+bool hasSheet(const proto::View& view, const doc::Id& id) {
+    return std::ranges::find(view.sheets, id, &proto::ViewSheet::id) != view.sheets.end();
+}
+
 } // namespace
 
 ProjectTab::ProjectTab(Hosts hosts, proto::ProjectPath path, proto::Mode mode, QJsonObject args,
@@ -61,7 +66,7 @@ ProjectTab::ProjectTab(Hosts hosts, proto::ProjectPath path, proto::Mode mode, Q
       m_page(new QWidget), m_message(plainLabel()), m_details(plainLabel()),
       m_progress(new QProgressBar), m_again(new QPushButton), m_leave(new QPushButton),
       m_work(new QWidget), m_stop(new QPushButton), m_noteText(plainLabel()), m_canvas(new Canvas),
-      m_sheets(new QTabBar) {
+      m_panel(new SidePanel) {
     m_message->setAlignment(Qt::AlignCenter);
     m_message->setObjectName(text("message"));
     m_details->setAlignment(Qt::AlignCenter);
@@ -93,15 +98,18 @@ ProjectTab::ProjectTab(Hosts hosts, proto::ProjectPath path, proto::Mode mode, Q
     auto* seen = new QPushButton(tr("OK"));
     m_notes = strip(m_noteText, {seen});
     m_notes->setObjectName(text("notes"));
-    m_sheets->setShape(QTabBar::RoundedSouth);
-    m_sheets->setExpanding(false);
+    auto* sides = new QSplitter;
+    sides->addWidget(m_canvas);
+    sides->addWidget(m_panel);
+    sides->setStretchFactor(0, 1);
+    sides->setStretchFactor(1, 0);
+    sides->setChildrenCollapsible(false);
     auto* work = new QVBoxLayout(m_work);
     work->setContentsMargins(0, 0, 0, 0);
     work->setSpacing(0);
     work->addWidget(m_silent);
     work->addWidget(m_notes);
-    work->addWidget(m_canvas, 1);
-    work->addWidget(m_sheets);
+    work->addWidget(sides, 1);
     m_pages->addWidget(m_work);
 
     connect(seen, &QPushButton::clicked, m_notes, &QWidget::hide);
@@ -109,10 +117,8 @@ ProjectTab::ProjectTab(Hosts hosts, proto::ProjectPath path, proto::Mode mode, Q
     connect(m_stop, &QPushButton::clicked, this, [this] { m_client->stop(); });
     connect(m_again, &QPushButton::clicked, this, [this] { start(m_next); });
     connect(m_leave, &QPushButton::clicked, this, &ProjectTab::close);
-    connect(m_sheets, &QTabBar::currentChanged, this, [this](int index) {
-        if (index >= 0)
-            showSheet(m_sheets->tabData(index).toString());
-    });
+    connect(m_panel, &SidePanel::sheetAsked, this, &ProjectTab::showSheet);
+    connect(m_panel, &SidePanel::editAsked, this, &ProjectTab::edit);
     start(m_mode);
 }
 
@@ -124,6 +130,7 @@ void ProjectTab::start(proto::Mode mode) {
     m_isLeaving = false;
     m_hasNotes = false;
     m_conflict.reset();
+    m_nextSheet.clear();
     m_tried = mode;
     m_copy.reset();
     m_client.reset();
@@ -134,12 +141,7 @@ void ProjectTab::start(proto::Mode mode) {
             Qt::QueuedConnection);
     m_copy = std::make_unique<WorkingCopy>(*client);
     WorkingCopy* copy = m_copy.get();
-    connect(copy, &WorkingCopy::changed, this, [this] {
-        if (m_copy->view() != m_shown)
-            showView();
-        else
-            showSheet(m_canvas->sheet());
-    });
+    connect(copy, &WorkingCopy::changed, this, &ProjectTab::showView);
     connect(copy, &WorkingCopy::refused, this, &ProjectTab::said);
     connect(m_canvas, &Canvas::gestureBegan, copy, &WorkingCopy::begin);
     connect(m_canvas, &Canvas::gestureEnded, copy, &WorkingCopy::end);
@@ -288,7 +290,10 @@ void ProjectTab::showNotes() {
 
 void ProjectTab::showView() {
     showNotes();
-    showSheets();
+    if (hasSheet(*m_copy->view(), m_nextSheet))
+        showSheet(std::exchange(m_nextSheet, {}));
+    else
+        showSheet(m_canvas->sheet());
     if (m_pages->currentWidget() != m_work) {
         m_pages->setCurrentWidget(m_work);
         m_canvas->setFocus();
@@ -299,33 +304,57 @@ void ProjectTab::showView() {
     }
 }
 
-void ProjectTab::showSheets() {
-    m_shown = m_copy->view();
-    const proto::ViewPtr view = m_shown;
-    QString current = m_canvas->sheet();
-    {
-        const QSignalBlocker blocker(m_sheets);
-        while (m_sheets->count() > 0)
-            m_sheets->removeTab(0);
-        int index = 0;
-        for (const proto::ViewSheet& sheet : view->sheets) {
-            const int added = m_sheets->addTab(QString(sheet.name).replace(u'&', text("&&")));
-            m_sheets->setTabData(added, sheet.id);
-            if (sheet.id == current)
-                index = added;
-        }
-        m_sheets->setCurrentIndex(index);
-        current = m_sheets->tabData(index).toString();
-    }
-    m_sheets->setVisible(m_sheets->count() > 1);
-    showSheet(current);
-}
-
 void ProjectTab::showSheet(const doc::Id& sheet) {
     // Before the view and the selection are read, as this can change both.
     if (sheet != m_canvas->sheet())
         m_canvas->leaveGesture();
-    m_canvas->show(m_copy->view(), sheet, m_copy->selection());
+    const proto::ViewPtr view = m_copy->view();
+    const doc::Id shown = hasSheet(*view, sheet) ? sheet : view->sheets.front().id;
+    m_canvas->show(view, shown, m_copy->selection());
+    m_panel->show(view, shown);
+}
+
+// ---- What the panel asks for
+
+void ProjectTab::edit(const PanelEdit& edit) {
+    if (!isReady())
+        return;
+    if (edit.question.isEmpty())
+        return send(edit);
+    ask(edit.question, {edit.answer}, [this, edit](std::optional<qsizetype> answer) {
+        if (!answer || !isReady())
+            return;
+        if (edit.isStillSo && !edit.isStillSo(*m_client->view()))
+            emit said(tr("Another program changed this meanwhile.") + u' ' + edit.failed);
+        else
+            send(edit);
+    });
+}
+
+void ProjectTab::send(const PanelEdit& edit) {
+    m_canvas->leaveGesture();
+    m_client->command(
+        edit.command, edit.args,
+        [this, edit](const auto& outcome) {
+            if (const auto* error = refusal(outcome)) {
+                emit said(
+                    (error->code() == u"items_changed" || error->code() == u"revision_conflict"
+                         ? tr("Another program changed this meanwhile.")
+                         : error->message) +
+                    u' ' + edit.failed);
+                // It shows what the person did. The host has something else.
+                showSheet(m_canvas->sheet());
+            } else if (!edit.showsSheet.isEmpty()) {
+                // The view with it comes later than the reply.
+                m_nextSheet = std::get<QJsonObject>(outcome)
+                                  .value(text("value"))
+                                  .toObject()
+                                  .value(edit.showsSheet)
+                                  .toString();
+                showView();
+            }
+        },
+        [controls = edit.controls] { return controls; });
 }
 
 // ---- Undo
