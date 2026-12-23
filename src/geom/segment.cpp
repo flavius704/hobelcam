@@ -8,6 +8,7 @@
 #include <array>
 #include <cassert>
 #include <cmath>
+#include <limits>
 #include <numbers>
 
 namespace hobel::geom {
@@ -77,7 +78,8 @@ double adaptiveLength(const Cubic& cubic, double from, double to, double whole, 
     const double mid = 0.5 * (from + to);
     const double left = gaussLength(cubic, from, mid);
     const double right = gaussLength(cubic, mid, to);
-    if (depth == 0 || std::abs(left + right - whole) <= allowed)
+    // Not the other way round: numbers too large to reckon with must end it too.
+    if (depth == 0 || !(std::abs(left + right - whole) > allowed))
         return left + right;
     return adaptiveLength(cubic, from, mid, left, 0.5 * allowed, depth - 1) +
            adaptiveLength(cubic, mid, to, right, 0.5 * allowed, depth - 1);
@@ -104,13 +106,20 @@ double cubicLength(const Cubic& cubic) {
     constexpr int kPieces = 4;
     constexpr int kDepth = 40;
     constexpr double kMargin = 64.0;
+    // Rounding changes the result for a piece by up to a few units in the last place. Asking
+    // for less would halve the pieces of a large curve down to the full depth.
+    constexpr double kUnits = 16.0;
+    const double fastest = 3.0 * std::max({length(cubic.p1 - cubic.p0), length(cubic.p2 - cubic.p1),
+                                           length(cubic.p3 - cubic.p2)});
+    const double rounding = kUnits * std::numeric_limits<double>::epsilon() * fastest;
     double sum = 0.0;
     for (std::size_t stop = 1; stop < stops.size(); ++stop) {
         double from = stops[stop - 1];
         for (int i = 1; i <= kPieces; ++i) {
             const double to = std::lerp(stops[stop - 1], stops[stop], double(i) / kPieces);
-            sum += adaptiveLength(cubic, from, to, gaussLength(cubic, from, to),
-                                  tol::kLength / (kMargin * kPieces), kDepth);
+            const double allowed =
+                std::max(tol::kLength / (kMargin * kPieces), rounding * (to - from));
+            sum += adaptiveLength(cubic, from, to, gaussLength(cubic, from, to), allowed, kDepth);
             from = to;
         }
     }
