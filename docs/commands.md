@@ -119,6 +119,176 @@ Each group's objects take its place, in their order. Groups inside it stay group
 
 Changes the document. One undo step.
 
+## boolean
+
+### boolean.intersect
+
+Keep only the area that all the objects have in common.
+
+```
+hobel boolean intersect <project.hbl>
+```
+
+Needs two objects or more, and a group counts as one. The result takes the id and the place of the lowest object, and the others go. Refused with nothing_left if they have no area in common, and otherwise as boolean.union.
+
+| Argument | Type | Notes | |
+|---|---|---|---|
+| `objects` | selector | required | Which objects: ids, selected, or filters such as "layer=Cut closed size<10". |
+
+| Result | Type | Notes | |
+|---|---|---|---|
+| `id` | id | required | The path they became. |
+
+Changes the document. One undo step.
+
+### boolean.subtract
+
+Cut the area of some objects out of others.
+
+```
+hobel boolean subtract <project.hbl>
+```
+
+Each object keeps its id and its place, and groups stay groups. One the cutters do not reach stays as it is. The cutters are removed unless keep_cutters is given; then they may be on a locked layer. Refused with open_contour if a contour is open, with other_sheet if the objects are on several sheets, and with locked if something would change on a locked layer.
+
+| Argument | Type | Notes | |
+|---|---|---|---|
+| `objects` | selector | required | Which objects: ids, selected, or filters such as "layer=Cut closed size<10". |
+| `cutters` | selector | required | The objects whose area is taken away. |
+| `keep_cutters` | true\|false | default false | Leave the cutters where they are. |
+
+| Result | Type | Notes | |
+|---|---|---|---|
+| `cut` | integer | required | How many top-level objects lost a part. |
+| `removed` | integer | required | How many of them went, with nothing left. |
+
+Changes the document. One undo step.
+
+### boolean.union
+
+Merge objects into one path that covers what any of them covers.
+
+```
+hobel boolean union <project.hbl>
+```
+
+The result takes the id and the place of the lowest object, and the others go. It is an ordinary path; edges that nothing cuts stay as they were, arcs included. Overlaps inside one object are filled as they are drawn, even-odd. A group counts as everything in it. Refused with open_contour if a contour is open, with other_sheet if the objects are on several sheets, with nothing_left if they cover no area, and with locked if one is on a locked layer.
+
+| Argument | Type | Notes | |
+|---|---|---|---|
+| `objects` | selector | required | Which objects: ids, selected, or filters such as "layer=Cut closed size<10". |
+
+| Result | Type | Notes | |
+|---|---|---|---|
+| `id` | id | required | The path they became. |
+
+Changes the document. One undo step.
+
+## corner
+
+### corner.chamfer
+
+Cut corners off with a line.
+
+```
+hobel corner chamfer <project.hbl>
+```
+
+Corners that point outwards and inwards are treated alike. Each point in at has to be within 0.01 mm of a corner, or the command is refused with not_found. Objects keep their ids; one that changes becomes an ordinary path, and one without a corner to change stays as it is. Refused with locked if an object is on a locked layer. The reasons for a skipped corner: no_corner, edge_too_short, cuts_contour (the cut would meet another part of the contour).
+
+| Argument | Type | Notes | |
+|---|---|---|---|
+| `objects` | selector | required | Which objects: ids, selected, or filters such as "layer=Cut closed size<10". |
+| `distance` | number | required, mm, above 1e-06 | From the corner to the cut, straight, on both edges. |
+| `at` | x,y | mm, at least 1 and at most 1024 items | Only the corners at these points, instead of every corner. |
+
+| Result | Type | Notes | |
+|---|---|---|---|
+| `treated` | integer | required | How many corners changed. |
+| `skipped` | object | required, can be repeated | Corners left as they were, each with object, at and reason, at most 1024. |
+| `skipped_total` | integer | required | How many were left as they were. |
+
+Changes the document. One undo step.
+
+### corner.dogbone
+
+Cut corners out so that a round cutter leaves room for a square part.
+
+```
+hobel corner dogbone <project.hbl>
+```
+
+Only corners the cutter cannot reach are cut: seen from its side, those that point away from it. The cutter's centre moves along the bisector until its edge touches the corner. With side nesting, the contours of all the objects on a sheet are read together: the outermost are parts, those inside them holes, and so on. A contour that another one crosses is skipped with unclear_side. Refused with open_contour if a contour is open. Each point in at has to be within 0.01 mm of a corner, or the command is refused with not_found. Objects keep their ids; one that changes becomes an ordinary path, and one without a corner to change stays as it is. Refused with locked if an object is on a locked layer. The reasons for a skipped corner: no_corner, edge_too_short, cuts_contour (the cut would meet another part of the contour) and, for a corner named in at, reachable (or flatter than largest_angle).
+
+| Argument | Type | Notes | |
+|---|---|---|---|
+| `objects` | selector | required | Which objects: ids, selected, or filters such as "layer=Cut closed size<10". |
+| `radius` | number | required, mm, above 1e-06 | The radius of the cutter. |
+| `clearance` | number | mm, at least 0, default 0 | Added to the radius. |
+| `side` | inside\|outside\|nesting | required | Where the cutter runs: inside each contour, outside it, or outside parts and inside the holes in them, by how the contours are nested. |
+| `largest_angle` | number | degrees, above 0 and at most 179, default 140 | Corners flatter than this are left alone. |
+| `at` | x,y | mm, at least 1 and at most 1024 items | Only the corners at these points, instead of every corner. |
+
+| Result | Type | Notes | |
+|---|---|---|---|
+| `treated` | integer | required | How many corners changed. |
+| `skipped` | object | required, can be repeated | Corners left as they were, each with object, at and reason, at most 1024. |
+| `skipped_total` | integer | required | How many were left as they were. |
+
+Changes the document. One undo step.
+
+### corner.fillet
+
+Round corners with an arc.
+
+```
+hobel corner fillet <project.hbl>
+```
+
+The arc touches both edges, on corners that point outwards and inwards alike. Each point in at has to be within 0.01 mm of a corner, or the command is refused with not_found. Objects keep their ids; one that changes becomes an ordinary path, and one without a corner to change stays as it is. Refused with locked if an object is on a locked layer. The reasons for a skipped corner: no_corner, edge_too_short, cuts_contour (the cut would meet another part of the contour), no_fit (no such arc touches both edges) and cubic_edge (fillet does not follow Bézier curves).
+
+| Argument | Type | Notes | |
+|---|---|---|---|
+| `objects` | selector | required | Which objects: ids, selected, or filters such as "layer=Cut closed size<10". |
+| `radius` | number | required, mm, above 1e-06 | The radius of the arc. |
+| `at` | x,y | mm, at least 1 and at most 1024 items | Only the corners at these points, instead of every corner. |
+
+| Result | Type | Notes | |
+|---|---|---|---|
+| `treated` | integer | required | How many corners changed. |
+| `skipped` | object | required, can be repeated | Corners left as they were, each with object, at and reason, at most 1024. |
+| `skipped_total` | integer | required | How many were left as they were. |
+
+Changes the document. One undo step.
+
+### corner.t-bone
+
+Cut corners out along one edge, so that the cut shows on one side only.
+
+```
+hobel corner t-bone <project.hbl>
+```
+
+Only corners the cutter cannot reach are cut: seen from its side, those that point away from it. The centre is the radius away from the corner. With side nesting, the contours of all the objects on a sheet are read together: the outermost are parts, those inside them holes, and so on. A contour that another one crosses is skipped with unclear_side. Refused with open_contour if a contour is open. Each point in at has to be within 0.01 mm of a corner, or the command is refused with not_found. Objects keep their ids; one that changes becomes an ordinary path, and one without a corner to change stays as it is. Refused with locked if an object is on a locked layer. The reasons for a skipped corner: no_corner, edge_too_short, cuts_contour (the cut would meet another part of the contour), not_right_angle and, for a corner named in at, reachable.
+
+| Argument | Type | Notes | |
+|---|---|---|---|
+| `objects` | selector | required | Which objects: ids, selected, or filters such as "layer=Cut closed size<10". |
+| `radius` | number | required, mm, above 1e-06 | The radius of the cutter. |
+| `clearance` | number | mm, at least 0, default 0 | Added to the radius. |
+| `side` | inside\|outside\|nesting | required | Where the cutter runs: inside each contour, outside it, or outside parts and inside the holes in them, by how the contours are nested. |
+| `edge` | longer\|shorter\|horizontal\|vertical | default longer | The edge the cutter's centre lies on. |
+| `largest_deviation` | number | degrees, at least 0 and at most 45, default 5 | How far from 90 degrees a corner may be to be cut. |
+| `at` | x,y | mm, at least 1 and at most 1024 items | Only the corners at these points, instead of every corner. |
+
+| Result | Type | Notes | |
+|---|---|---|---|
+| `treated` | integer | required | How many corners changed. |
+| `skipped` | object | required, can be repeated | Corners left as they were, each with object, at and reason, at most 1024. |
+| `skipped_total` | integer | required | How many were left as they were. |
+
+Changes the document. One undo step.
+
 ## draw
 
 ### draw.arc
@@ -507,6 +677,246 @@ hobel layer show <project.hbl>
 
 Changes the document. One undo step.
 
+## path
+
+### path.break-apart
+
+Make every contour a path of its own.
+
+```
+hobel path break-apart <project.hbl>
+```
+
+The first one keeps the id, and the others are put directly above it in their order. In a group they stay in the group. A hole becomes an object like any other. Objects keep their ids; one that changes becomes an ordinary path. Refused with locked if an object is on a locked layer.
+
+| Argument | Type | Notes | |
+|---|---|---|---|
+| `objects` | selector | required | Which objects: ids, selected, or filters such as "layer=Cut closed size<10". |
+| `into` | contours\|segments | default contours | What becomes a path of its own. |
+
+| Result | Type | Notes | |
+|---|---|---|---|
+| `ids` | id | required, can be repeated | The top-level objects that changed or are new, in document order. |
+
+Changes the document. One undo step.
+
+### path.close
+
+Close open contours.
+
+```
+hobel path close <project.hbl>
+```
+
+Each by itself, with a line from its end to its start. One that runs along a straight line would enclose nothing and stays open, with the reason straight. To join contours with each other, use path.join. Objects keep their ids; one that changes becomes an ordinary path. Refused with locked if an object is on a locked layer.
+
+| Argument | Type | Notes | |
+|---|---|---|---|
+| `objects` | selector | required | Which objects: ids, selected, or filters such as "layer=Cut closed size<10". |
+| `gap` | number | mm, at least 0, default 0.01 | Ends this far apart are moved together instead of getting a line between them. |
+
+| Result | Type | Notes | |
+|---|---|---|---|
+| `ids` | id | required, can be repeated | The chosen objects that changed and are left. |
+| `closed` | integer | required | How many contours were closed. |
+| `skipped` | object | required, can be repeated | Contours left open, each with object, at and reason, at most 1024. |
+| `skipped_total` | integer | required | How many places were left as they were. |
+
+Changes the document. One undo step.
+
+### path.extend
+
+Lengthen the end of an open contour until it meets something.
+
+```
+hobel path extend <project.hbl>
+```
+
+A line goes on straight and an arc along its circle. If something is met right at the end already, it goes on to the next. Say which path with object, or give a sheet to take the nearest on its visible layers that are not locked. Refused with not_found if there is none within the radius, with no_boundary if nothing is met, and with cubic_edge if the contour ends in a Bézier curve. Objects keep their ids; one that changes becomes an ordinary path. Refused with locked if an object is on a locked layer.
+
+| Argument | Type | Notes | |
+|---|---|---|---|
+| `object` | id |  | A path. One in a group can be named too. |
+| `sheet` | id |  | Instead of an object: take the nearest one on this sheet. |
+| `at` | x,y | required, mm | A point near the end to lengthen. |
+| `radius` | number | mm, at least 0, default 1 | How far from the point to look. |
+| `boundaries` | selector |  | Stop only at these and at the contour itself. Without it, everything visible on the sheet counts. |
+
+| Result | Type | Notes | |
+|---|---|---|---|
+| `id` | id | required | The path. |
+| `to` | x,y | required, mm | Where it ends now. |
+
+Changes the document. One undo step.
+
+### path.fit-arcs
+
+Replace curves and runs of short lines with arcs and lines.
+
+```
+hobel path fit-arcs <project.hbl>
+```
+
+Bézier curves become arcs that meet smoothly, and runs of lines become single lines and arcs. The new outline stays within the tolerance of the old one. Objects keep their ids; one that changes becomes an ordinary path. Refused with locked if an object is on a locked layer.
+
+| Argument | Type | Notes | |
+|---|---|---|---|
+| `objects` | selector | required | Which objects: ids, selected, or filters such as "layer=Cut closed size<10". |
+| `tolerance` | number | mm, above 1e-06, default 0.01 | How far the new outline may be from the old. |
+
+| Result | Type | Notes | |
+|---|---|---|---|
+| `ids` | id | required, can be repeated | The chosen objects that changed and are left. |
+| `before` | integer | required | Segments the objects had. |
+| `after` | integer | required | Segments they have now. |
+
+Changes the document. One undo step.
+
+### path.join
+
+Join open contours whose ends meet.
+
+```
+hobel path join <project.hbl>
+```
+
+Two ends are joined only if no third one is near either of them, so that nothing is guessed. Where more meet, all stay apart, with the reason several_ends. Two that run back along each other from where they meet stay apart too, with the reason doubled, as they are most often the same line drawn twice. Remove what is doubled and join again. A gap is closed by moving both ends to its middle. Contours are joined with others on the same layer, and in a group only with others of that group. The joined contour belongs to the lowest of the objects, and objects with nothing left go. Objects keep their ids; one that changes becomes an ordinary path. Refused with locked if an object is on a locked layer.
+
+| Argument | Type | Notes | |
+|---|---|---|---|
+| `objects` | selector | required | Which objects: ids, selected, or filters such as "layer=Cut closed size<10". |
+| `gap` | number | mm, at least 0, default 0.01 | Ends this far apart are joined. |
+
+| Result | Type | Notes | |
+|---|---|---|---|
+| `ids` | id | required, can be repeated | The chosen objects that changed and are left. |
+| `joined` | integer | required | At how many places ends were joined. |
+| `closed` | integer | required | How many contours were closed. |
+| `open` | integer | required | How many contours of the objects are open now. |
+| `skipped` | object | required, can be repeated | Ends that met but were left apart, each place with at and reason, at most 1024. |
+| `skipped_total` | integer | required | How many places were left as they were. |
+
+Changes the document. One undo step.
+
+### path.offset
+
+Draw outlines at a distance around or inside objects.
+
+```
+hobel path offset <project.hbl>
+```
+
+Each object gets one new path directly above it and stays as it is. Holes shrink when the shape grows. Corners that grow become arcs, as a round cutter leaves them, and arcs stay arcs. A group counts as one area. Refused with open_contour if a contour is open, and with locked if an object is on a locked layer.
+
+| Argument | Type | Notes | |
+|---|---|---|---|
+| `objects` | selector | required | Which objects: ids, selected, or filters such as "layer=Cut closed size<10". |
+| `distance` | number | required, mm | How far out, or inwards if it is negative. |
+
+| Result | Type | Notes | |
+|---|---|---|---|
+| `ids` | id | required, can be repeated | The new paths, in document order. |
+| `vanished` | id | required, can be repeated | The objects too narrow to leave anything at that distance. |
+
+Changes the document. One undo step.
+
+### path.remove-doubled
+
+Remove what is drawn twice, so that it is cut once.
+
+```
+hobel path remove-doubled <project.hbl>
+```
+
+Lines, arcs and curves count as one up to 0.001 mm apart. Of contours that are the same the lowest stays. Of others that run along each other, closed ones stay before open ones, then the longer ones. The other one loses the stretch they have in common, and what is left of it stays in the same path as one or more open contours. So two closed outlines with a common edge become one closed and one open; with whole_only they stay. Stretches up to 0.01 mm stay doubled, and rests as short as that go too. Only the chosen objects are compared, and sheets never with each other. The same line on two layers can be meant, once to engrave and once to cut, so look with dry_run before using across_layers. Live shapes and text that lose something become ordinary paths. Refused with limit if there is too much to compare.
+
+| Argument | Type | Notes | |
+|---|---|---|---|
+| `objects` | selector | required | Which objects: ids, selected, or filters such as "layer=Cut closed size<10". |
+| `whole_only` | true\|false | default false | Only remove contours that lie on others for all of their length, and leave the rest as it is. |
+| `across_layers` | true\|false | default false | Compare the layers of a sheet with each other too, not only what is on the same layer. |
+
+| Result | Type | Notes | |
+|---|---|---|---|
+| `ids` | id | required, can be repeated | The chosen objects that changed and are left. |
+| `gone` | id | required, can be repeated | The chosen objects of which nothing is left. |
+| `removed` | integer | required | How many contours are gone. |
+| `shortened` | integer | required | How many lost a part. |
+| `opened` | integer | required | How many of these were closed and are open now. |
+| `length` | number | required, mm | How much is cut less, in all. |
+| `cuts` | object | required, can be repeated | What was taken away: the path, which contour of it counted from 0 before the change, at, length, and gone if nothing is left. At most 1024. |
+
+Changes the document. One undo step.
+
+### path.simplify
+
+Leave out points that lines hardly need.
+
+```
+hobel path simplify <project.hbl>
+```
+
+Only runs of straight lines change; arcs and Bézier curves stay. For curves drawn with many short lines, path.fit-arcs is better. Objects keep their ids; one that changes becomes an ordinary path. Refused with locked if an object is on a locked layer.
+
+| Argument | Type | Notes | |
+|---|---|---|---|
+| `objects` | selector | required | Which objects: ids, selected, or filters such as "layer=Cut closed size<10". |
+| `tolerance` | number | mm, above 1e-06, default 0.01 | How far the new outline may be from the old. |
+
+| Result | Type | Notes | |
+|---|---|---|---|
+| `ids` | id | required, can be repeated | The chosen objects that changed and are left. |
+| `before` | integer | required | Segments the objects had. |
+| `after` | integer | required | Segments they have now. |
+
+Changes the document. One undo step.
+
+### path.split
+
+Cut a path at points.
+
+```
+hobel path split <project.hbl>
+```
+
+Every piece after the first becomes a path of its own. A closed contour cut at one point stays one piece, open there. Refused with not_found if the path is farther from a point than the radius, and with nothing_to_cut if all are at the ends of open contours. Objects keep their ids; one that changes becomes an ordinary path. Refused with locked if an object is on a locked layer.
+
+| Argument | Type | Notes | |
+|---|---|---|---|
+| `object` | id | required | A path. One in a group can be named too. |
+| `at` | x,y | required, mm, at least 1 and at most 1024 items | Cut where the path is nearest to these points. |
+| `radius` | number | mm, at least 0, default 1 | How far from the point to look. |
+
+| Result | Type | Notes | |
+|---|---|---|---|
+| `ids` | id | required, can be repeated | The path, and the new ones directly above it. |
+
+Changes the document. One undo step.
+
+### path.trim
+
+Remove the piece of a contour between two crossings.
+
+```
+hobel path trim <project.hbl>
+```
+
+The piece reaches to the nearest places on both sides where the contour meets something, itself included, or to its end. If two pieces are left, the second becomes a path of its own. Say which path with object, or give a sheet to take the nearest on its visible layers that are not locked. Refused with not_found if there is none within the radius, with no_intersection if the contour meets nothing, with at_intersection if the point is where it does, and with nothing_left if all of it would go. Objects keep their ids; one that changes becomes an ordinary path. Refused with locked if an object is on a locked layer.
+
+| Argument | Type | Notes | |
+|---|---|---|---|
+| `object` | id |  | A path. One in a group can be named too. |
+| `sheet` | id |  | Instead of an object: take the nearest one on this sheet. |
+| `at` | x,y | required, mm | A point on the piece to remove. |
+| `radius` | number | mm, at least 0, default 1 | How far from the point to look. |
+| `cutters` | selector |  | Only what meets these counts. Without it, everything visible on the sheet does. |
+
+| Result | Type | Notes | |
+|---|---|---|---|
+| `ids` | id | required, can be repeated | The path, and the new ones directly above it. |
+
+Changes the document. One undo step.
+
 ## project
 
 ### project.batch
@@ -537,7 +947,7 @@ Look for what would go wrong when the drawing is cut.
 hobel project check <project.hbl>
 ```
 
-Nothing is changed. open is a contour that is not closed; distance is between its ends. gap is two open ends that touch or nearly touch. duplicate is two contours that are the same up to 0.001 mm, the second above the first, whichever way they run. overlap is contours that run along each other, or one along itself, for the length given. self_crossing is a contour that crosses or touches itself, count times. tiny is a contour with count segments shorter than smallest; length is the shortest. outside is an object that reaches past the edge of its sheet, by the distance given, or is entirely off it. at is the place, or the first or worst of several. objects are what other commands take; contours say where in them it is, as query.segments counts them. Hidden and locked layers are looked at too, and each sheet by itself. Contours that cross each other are not told of.
+Nothing is changed. open is a contour that is not closed; distance is between its ends. gap is two open ends that touch or nearly touch. duplicate is two contours that are the same up to 0.001 mm, the second above the first, whichever way they run. overlap is contours that run along each other, or one along itself, for the length given. self_crossing is a contour that crosses or touches itself, count times. tiny is a contour with count segments shorter than smallest; length is the shortest. outside is an object that reaches past the edge of its sheet, by the distance given, or is entirely off it. at is the place, or the first or worst of several. objects are what other commands take; contours say where in them it is, as query.segments counts them. Hidden and locked layers are looked at too, and each sheet by itself. Contours that cross each other are not told of. path.remove-doubled removes duplicates and overlaps.
 
 | Argument | Type | Notes | |
 |---|---|---|---|

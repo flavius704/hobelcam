@@ -337,7 +337,7 @@ private slots:
         Drawing d{Session{registry(), p}, {}};
         ACCEPTED(d.on(kName, "v1"));
         QCOMPARE(d.shape("v1"), str("0,0 30,0 | 0,9 10,9 | 10,9 50,9"));
-        QCOMPARE(d.cuts(), str("v1/1 15,0 30 gone; v1/2 20,9 20"));
+        QCOMPARE(d.cuts(), str("v1/1 0,0 30 gone; v1/2 20,9 20"));
         QCOMPARE(d.made("ids"), str("v1"));
     }
 

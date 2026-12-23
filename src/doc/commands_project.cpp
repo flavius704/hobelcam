@@ -175,7 +175,8 @@ Result<bool> addFileCommands(Registry& registry) {
 Result<bool> addProgramCommands(Registry& registry, TextOutliner outliner, DrawingReader reader,
                                 DrawingWriter writer) {
     for (auto* add : {addStructureCommands, addFileCommands, addDrawCommands, addQueryCommands,
-                      addSelectionCommands, addTransformCommands, addArrangeCommands})
+                      addSelectionCommands, addTransformCommands, addArrangeCommands,
+                      addShapeCommands})
         if (const auto added = add(registry); !added)
             return added;
     if (const auto added = addTextCommands(registry, std::move(outliner)); !added)
