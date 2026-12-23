@@ -142,7 +142,7 @@ void HostFinder::timeIsUp() {
         break;
     case State::Greeting:
         // It has the lock and hangs, so starting another one would not help. If it has answered
-        // before, and only the end of the search leaves it no time, it does not hang.
+        // or hung up before, and only the end of the search leaves it no time, it does not hang.
         if (!m_isCutShort || m_answered != m_record.instance)
             m_silent = m_record;
         tryLater(false);
@@ -197,10 +197,14 @@ void HostFinder::attempt() {
         [this, socket = m_socket.get()] {
             if (socket != m_socket.get())
                 return;
-            if (m_state == State::Connecting)
+            if (m_state == State::Connecting) {
                 tryLater(true);
-            else if (m_state == State::Greeting)
+            } else if (m_state == State::Greeting) {
+                // Whoever hangs up does not hang.
+                m_silent.reset();
+                m_answered = m_record.instance;
                 tryLater(false);
+            }
         },
         Qt::QueuedConnection);
     wait(State::Connecting, m_times.connect);
