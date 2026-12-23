@@ -147,6 +147,7 @@ void ProjectClient::load() {
                             m_interrupted = value.value(text("interrupted")).toString();
                             loaded();
                         },
+                        {},
                         {}};
     m_runningId = send(text("command"), {{text("name"), name}, {text("args"), m_startArgs}},
                        [this](const Outcome& outcome) { finished(outcome); });
@@ -167,16 +168,17 @@ void ProjectClient::subscribe() {
 
 // ---- Commands
 
-void ProjectClient::command(const QString& name, const QJsonObject& args, Reply reply) {
-    add({name, args, std::move(reply), {}});
+void ProjectClient::command(const QString& name, const QJsonObject& args, Reply reply,
+                            Controls controls) {
+    add({name, args, std::move(reply), {}, std::move(controls)});
 }
 
 void ProjectClient::undo(Reply reply) {
-    add({text("project.undo"), {}, std::move(reply), m_seen});
+    add({text("project.undo"), {}, std::move(reply), m_seen, {}});
 }
 
 void ProjectClient::redo(Reply reply) {
-    add({text("project.redo"), {}, std::move(reply), m_seen});
+    add({text("project.redo"), {}, std::move(reply), m_seen, {}});
 }
 
 void ProjectClient::add(Waiting waiting) {
@@ -192,7 +194,9 @@ void ProjectClient::sendNext() {
         return;
     m_running = std::move(m_waiting.front());
     m_waiting.pop_front();
-    QJsonObject params{{text("name"), m_running->name}, {text("args"), m_running->args}};
+    QJsonObject params = m_running->controls ? m_running->controls() : QJsonObject();
+    params.insert(text("name"), m_running->name);
+    params.insert(text("args"), m_running->args);
     if (m_running->seen)
         params.insert(text("if_revision"), qint64(*m_running->seen));
     m_runningId =
@@ -338,6 +342,9 @@ void ProjectClient::takeNotification(const proto::Notification& notification) {
     } else if (method == u"activity.ended") {
         m_activities.erase(params.value(text("activity")).toInteger());
         emit othersChanged();
+    } else if (method == u"selection.changed") {
+        emit selectionAnnounced(params.value(text("generation")).toInteger(),
+                                params.value(text("revision")).toInteger());
     } else if (method == u"session.closing") {
         // The last message. The host waits for this end to hang up.
         finish(End::Closed);

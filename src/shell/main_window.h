@@ -45,6 +45,9 @@ private:
     QAction* m_close = nullptr;
     QAction* m_undo = nullptr;
     QAction* m_redo = nullptr;
+    QAction* m_delete = nullptr;
+    QAction* m_selectAll = nullptr;
+    QAction* m_selectNone = nullptr;
     QAction* m_zoomIn = nullptr;
     QAction* m_zoomOut = nullptr;
     QAction* m_fit = nullptr;

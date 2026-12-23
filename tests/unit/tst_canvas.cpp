@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <optional>
 #include <vector>
 
 using namespace hobel;
@@ -108,6 +109,117 @@ void turnWheel(Canvas& canvas, QPointF at, int notches) {
     QWheelEvent event(at, canvas.mapToGlobal(at), {}, {0, 120 * notches}, Qt::NoButton,
                       Qt::NoModifier, Qt::NoScrollPhase, false);
     QApplication::sendEvent(&canvas, &event);
+}
+
+// A canvas with someone behind it who does at once what it asks.
+struct Desk {
+    Canvas canvas;
+    std::shared_ptr<proto::View> view;
+    SelectionPtr selection = std::make_shared<IdSet>();
+    QStringList asked;
+    bool obeys = true;
+
+    explicit Desk(std::shared_ptr<proto::View> shown) : view(std::move(shown)) {
+        canvas.resize(848, 448);
+        QObject::connect(&canvas, &Canvas::gestureBegan, [this] { asked << str("begin"); });
+        QObject::connect(&canvas, &Canvas::gestureEnded, [this] { asked << str("end"); });
+        QObject::connect(&canvas, &Canvas::selectAsked, [this](std::vector<doc::Id> ids) {
+            asked << str("select ") + text(ids);
+            selection = std::make_shared<IdSet>(ids.begin(), ids.end());
+            show();
+        });
+        QObject::connect(&canvas, &Canvas::moveAsked,
+                         [this](std::vector<doc::Id> ids, geom::Vec2 by) {
+                             asked << str("move %1 by %2 %3").arg(text(ids)).arg(by.x).arg(by.y);
+                             if (obeys)
+                                 move(ids, by);
+                         });
+        QObject::connect(&canvas, &Canvas::removeAsked,
+                         [this](std::vector<doc::Id> ids) { asked << str("remove ") + text(ids); });
+        show();
+        canvas.QWidget::show();
+    }
+    void show() { canvas.show(view, str("s1"), selection); }
+    void move(const std::vector<doc::Id>& ids, geom::Vec2 by) {
+        view = std::make_shared<proto::View>(*view);
+        for (auto& layer : view->sheets[0].layers)
+            for (auto& one : layer.drawables)
+                if (std::ranges::count(ids, one->id) > 0) {
+                    auto moved = std::make_shared<proto::Drawable>(*one);
+                    for (auto& contour : moved->contours)
+                        contour = contour.transformed(geom::Transform::translation(by));
+                    one = moved;
+                }
+        show();
+    }
+    static QString text(std::vector<doc::Id> ids) {
+        std::ranges::sort(ids);
+        return QStringList(ids.begin(), ids.end()).join(u'+');
+    }
+    // What was asked since the last time, without the ends of gestures.
+    QStringList take() {
+        QStringList taken = std::exchange(asked, {});
+        // Always in pairs, and nothing but selections and deletions outside of them.
+        int depth = 0;
+        for (const QString& one : taken) {
+            depth += one == u"begin" ? 1 : one == u"end" ? -1 : 0;
+            if (depth < 0 || depth > 1 || (one.startsWith(u"move") && depth != 1))
+                return {str("not within a gesture")};
+        }
+        taken.removeAll(str("begin"));
+        taken.removeAll(str("end"));
+        return taken;
+    }
+    QPoint at(geom::Vec2 point) const { return canvas.camera().toCanvas(point).toPoint(); }
+    void click(geom::Vec2 point, Qt::KeyboardModifiers keys = {}) {
+        QTest::mouseClick(&canvas, Qt::LeftButton, keys, at(point));
+    }
+    void press(geom::Vec2 point, Qt::KeyboardModifiers keys = {}) {
+        QTest::mousePress(&canvas, Qt::LeftButton, keys, at(point));
+    }
+    void go(geom::Vec2 point) { QTest::mouseMove(&canvas, at(point)); }
+    void release(geom::Vec2 point) { QTest::mouseRelease(&canvas, Qt::LeftButton, {}, at(point)); }
+    void drag(geom::Vec2 from, geom::Vec2 to, Qt::KeyboardModifiers keys = {}) {
+        press(from, keys);
+        go({(from.x + to.x) / 2, (from.y + to.y) / 2});
+        go(to);
+        release(to);
+    }
+    QStringList chosen() const {
+        QStringList ids(selection->begin(), selection->end());
+        ids.sort();
+        return ids;
+    }
+};
+
+bool isMark(QColor c) {
+    return c.blue() > 200 && c.red() < 120;
+}
+
+bool hasMark(const QImage& image, QPointF at) {
+    const QPoint middle = (at * image.devicePixelRatio()).toPoint();
+    for (int y = -1; y <= 1; ++y)
+        for (int x = -1; x <= 1; ++x)
+            if (image.rect().contains(middle + QPoint(x, y)) &&
+                isMark(image.pixelColor(middle + QPoint(x, y))))
+                return true;
+    return false;
+}
+
+// The box of sample(), v1, at 4 pixels in a mm, and beside it v3 from (10, 10), 20 x 20 mm, and
+// v4 from (170, 70), 10 x 10 mm. v5 is on a locked layer, from (10, 70), 20 x 20 mm.
+std::shared_ptr<proto::View> several() {
+    auto view = sample();
+    auto& layers = view->sheets[0].layers;
+    layers[0].drawables.push_back(drawable("v3", box({10, 10}, 20, 20)));
+    layers[0].drawables.push_back(drawable("v4", box({170, 70}, 10, 10)));
+    proto::ViewLayer locked;
+    locked.id = str("l3");
+    locked.colour = {255, 0, 0};
+    locked.locked = true;
+    locked.drawables.push_back(drawable("v5", box({10, 70}, 20, 20)));
+    layers.push_back(locked);
+    return view;
 }
 
 } // namespace
@@ -368,6 +480,41 @@ private slots:
               segments, canvas.devicePixelRatioF() * 100, static_cast<long long>(first),
               steps[steps.size() / 2], steps.back(), untilSharp[untilSharp.size() / 2],
               untilSharp.back());
+
+        // The condition of M3-05: clicks, and drags of one object and of all.
+        canvas.fitSheet();
+        QVERIFY(QTest::qWaitFor(sharp, 60000));
+        SelectionPtr selection;
+        connect(&canvas, &Canvas::selectAsked, this, [&](const std::vector<doc::Id>& ids) {
+            selection = std::make_shared<IdSet>(ids.begin(), ids.end());
+            canvas.show(view, str("s1"), selection);
+        });
+        const auto objects = [&](int column, int row) {
+            // The left side of a box, or the leftmost point of a circle.
+            return canvas.camera().toCanvas({10.0 + 15.0 * column, 15.0 + 15.0 * row}).toPoint();
+        };
+        QTest::mouseMove(&canvas, {5, 5}); // from here on it knows the objects
+        steps.clear();
+        for (int i = 0; i < 40; ++i)
+            step([&] { QTest::mouseClick(&canvas, Qt::LeftButton, {}, objects(3 * i, i)); });
+        QCOMPARE(selection->size(), 1);
+        std::ranges::sort(steps);
+        qInfo("A click %.1f ms, at most %.1f ms", steps[steps.size() / 2], steps.back());
+        for (const bool isAll : {false, true}) {
+            if (isAll)
+                canvas.selectAll();
+            QVERIFY(QTest::qWaitFor(sharp, 60000));
+            steps.clear();
+            const QPoint from = objects(117, 39);
+            QTest::mousePress(&canvas, Qt::LeftButton, {}, from);
+            for (int i = 1; i <= 60; ++i)
+                step([&] { QTest::mouseMove(&canvas, from + QPoint(5 * i, 2 * i)); });
+            QTest::mouseRelease(&canvas, Qt::LeftButton, {}, from + QPoint(300, 120));
+            QCOMPARE(selection->size(), isAll ? 12500 : 1);
+            std::ranges::sort(steps);
+            qInfo("A step of a drag of %lld objects %.1f ms, at most %.1f ms",
+                  static_cast<long long>(selection->size()), steps[steps.size() / 2], steps.back());
+        }
     }
 
     // As thick on a screen with smaller pixels.
@@ -405,6 +552,243 @@ private slots:
         canvas.show(view, str("s2"));
         QCOMPARE(canvas.camera().scale(), 2.0);
         canvas.show(nullptr, {});
+    }
+
+    // ---- Selecting and moving
+
+    void clicks() {
+        Desk desk(several());
+        desk.click({50, 50});
+        QCOMPARE(desk.take(), QStringList{str("select v1")});
+        desk.click({50, 50}); // it is
+        QCOMPARE(desk.take(), QStringList{});
+        desk.click({11, 20}); // a mm beside it, and 5 pixels are 1.25
+        QCOMPARE(desk.take(), QStringList{str("select v3")});
+        desk.click({50, 50}, Qt::ShiftModifier);
+        QCOMPARE(desk.take(), QStringList{str("select v1+v3")});
+        desk.click({100, 50}, Qt::ShiftModifier); // on nothing
+        QCOMPARE(desk.take(), QStringList{});
+        desk.click({10, 20}, Qt::ShiftModifier);
+        QCOMPARE(desk.take(), QStringList{str("select v1")});
+        for (const geom::Vec2 nothing : {geom::Vec2{100, 50}, {20, 50}, {10, 80}}) {
+            desk.click(nothing);
+            QCOMPARE(desk.take(), QStringList{str("select ")});
+            desk.click({50, 50});
+            QCOMPARE(desk.take(), QStringList{str("select v1")});
+        }
+        // Of several that are selected only that one stays, but not before the release.
+        desk.canvas.selectAll();
+        QCOMPARE(desk.take(), QStringList{str("select v1+v3+v4")});
+        desk.press({50, 50});
+        QCOMPARE(desk.take(), QStringList{});
+        desk.release({50, 50});
+        QCOMPARE(desk.asked, (QStringList{str("select v1"), str("end")}));
+        desk.asked.clear();
+        desk.canvas.selectNone();
+        desk.canvas.selectNone();
+        QCOMPARE(desk.take(), QStringList{str("select ")});
+        QTest::mouseClick(&desk.canvas, Qt::RightButton, {}, desk.at({50, 50}));
+        QCOMPARE(desk.take(), QStringList{});
+    }
+
+    void dragsAFrame() {
+        Desk desk(several());
+        // To the right what is in it, to the left also what it touches.
+        desk.drag({5, 5}, {60, 90});
+        QCOMPARE(desk.take(), QStringList{str("select v3")});
+        desk.drag({60, 90}, {5, 5});
+        QCOMPARE(desk.take(), QStringList{str("select v1+v3")});
+        desk.drag({160, 65}, {190, 95});
+        QCOMPARE(desk.take(), QStringList{str("select v4")});
+        desk.drag({5, 5}, {40, 40}, Qt::ShiftModifier);
+        QCOMPARE(desk.take(), QStringList{str("select v3+v4")});
+        // With Shift also from an object, and it takes nothing away.
+        desk.drag({50, 50}, {48, 90}, Qt::ShiftModifier);
+        QCOMPARE(desk.take(), QStringList{str("select v1+v3+v4")});
+        desk.drag({160, 40}, {165, 60});
+        QCOMPARE(desk.take(), QStringList{str("select ")});
+        // It can be seen, and Escape ends it.
+        desk.press({160, 40});
+        desk.go({190, 60});
+        const QImage image = desk.canvas.grab().toImage();
+        QVERIFY(hasMark(image, desk.at({160, 50})) && hasMark(image, desk.at({175, 60})));
+        QTest::keyClick(&desk.canvas, Qt::Key_Escape);
+        QVERIFY(!hasMark(desk.canvas.grab().toImage(), desk.at({160, 50})));
+        desk.go({195, 65});
+        desk.release({195, 65});
+        QCOMPARE(desk.take(), QStringList{});
+    }
+
+    void dragsObjects() {
+        Desk desk(several());
+        desk.drag({50, 50}, {60, 45}); // selects it first
+        QCOMPARE(desk.asked, (QStringList{str("begin"), str("select v1"), str("move v1 by 10 -5"),
+                                          str("end")}));
+        desk.asked.clear();
+        desk.click({10, 20}, Qt::ShiftModifier);
+        desk.drag({60, 45}, {50, 50});
+        QCOMPARE(desk.take(), (QStringList{str("select v1+v3"), str("move v1+v3 by -10 5")}));
+        // One that is not selected.
+        desk.drag({170, 75}, {171, 85});
+        QCOMPARE(desk.take(), (QStringList{str("select v4"), str("move v4 by 1 10")}));
+        // Too little to mean it.
+        desk.drag({171, 85}, {171.75, 85});
+        QCOMPARE(desk.take(), QStringList{});
+        // There and back is nothing.
+        desk.press({171, 85});
+        desk.go({180, 85});
+        desk.go({171, 85});
+        desk.release({171, 85});
+        QCOMPARE(desk.take(), QStringList{});
+        // Escape, with the button still down, and leaving the window.
+        desk.press({171, 85});
+        desk.go({180, 85});
+        QTest::keyClick(&desk.canvas, Qt::Key_Escape);
+        desk.go({185, 85});
+        desk.release({185, 85});
+        QCOMPARE(desk.take(), QStringList{});
+        QCOMPARE(desk.chosen(), QStringList{str("v4")});
+        desk.press({171, 85});
+        desk.go({180, 85});
+        desk.canvas.leaveGesture();
+        desk.release({180, 85});
+        QCOMPARE(desk.take(), QStringList{});
+        // Not the locked one.
+        desk.drag({10, 80}, {40, 80});
+        QCOMPARE(desk.take(), QStringList{str("select ")});
+        desk.canvas.removeSelected();
+        QCOMPARE(desk.take(), QStringList{});
+        desk.canvas.selectAll();
+        desk.canvas.removeSelected();
+        QCOMPARE(desk.take(), (QStringList{str("select v1+v3+v4"), str("remove v1+v3+v4")}));
+    }
+
+    // Numbers that a person would have typed, however far it is zoomed in or out.
+    void movesByRoundNumbers() {
+        Desk desk(sample());
+        std::vector<geom::Vec2> moves;
+        connect(&desk.canvas, &Canvas::moveAsked, this,
+                [&](const std::vector<doc::Id>&, geom::Vec2 by) { moves.push_back(by); });
+        desk.obeys = false;
+        desk.click({50, 50});
+        for (const int notches : {0, 10, 10, 10, -40, -10, -10}) {
+            turnWheel(desk.canvas, QPointF(desk.at({50, 50})), notches);
+            const double pixel = 1.0 / desk.canvas.camera().scale();
+            const QPoint from = desk.at({50, 50});
+            QTest::mousePress(&desk.canvas, Qt::LeftButton, {}, from);
+            QTest::mouseMove(&desk.canvas, from + QPoint(37, 13));
+            QTest::mouseRelease(&desk.canvas, Qt::LeftButton, {}, from + QPoint(37, 13));
+            QVERIFY(!moves.empty());
+            const geom::Vec2 by = std::exchange(moves, {}).back();
+            QVERIFY(std::abs(by.x - 37 * pixel) <= pixel && std::abs(by.y + 13 * pixel) <= pixel);
+            // At most a digit more than the pixel needs, and nothing after it.
+            const int digits = std::max(0, int(std::ceil(-std::log10(pixel))));
+            QCOMPARE(QString::number(by.x, 'f', digits).toDouble(), by.x);
+            QCOMPARE(QString::number(by.y, 'f', digits).toDouble(), by.y);
+        }
+    }
+
+    void nudges() {
+        Desk desk(several());
+        const auto key = [&](Qt::Key k, Qt::KeyboardModifiers with = {}) {
+            QTest::keyClick(&desk.canvas, k, with);
+        };
+        key(Qt::Key_Left); // nothing is selected
+        QCOMPARE(desk.take(), QStringList{});
+        desk.click({50, 50});
+        (void)desk.take();
+        key(Qt::Key_Left);
+        key(Qt::Key_Up, Qt::ShiftModifier);
+        key(Qt::Key_Down, Qt::ControlModifier);
+        key(Qt::Key_Right, Qt::AltModifier);
+        QCOMPARE(desk.take(), (QStringList{str("move v1 by -1 0"), str("move v1 by 0 10"),
+                                           str("move v1 by 0 -0.1"), str("move v1 by 0.1 0")}));
+        // Held down it is one movement, without a trace of the steps in the number.
+        const auto hold = [&](int times) {
+            for (int i = 0; i < times; ++i) {
+                QKeyEvent press(QEvent::KeyPress, Qt::Key_Right, Qt::AltModifier, {}, i > 0);
+                QApplication::sendEvent(&desk.canvas, &press);
+                if (i > 0) { // as X11 has it
+                    QKeyEvent release(QEvent::KeyRelease, Qt::Key_Right, Qt::AltModifier, {}, true);
+                    QApplication::sendEvent(&desk.canvas, &release);
+                }
+            }
+        };
+        std::optional<geom::Vec2> by;
+        connect(&desk.canvas, &Canvas::moveAsked, this,
+                [&](const std::vector<doc::Id>&, geom::Vec2 to) { by = to; });
+        hold(33);
+        QVERIFY(!by);
+        // A second arrow joins in, and the first release ends nothing.
+        QTest::keyPress(&desk.canvas, Qt::Key_Up);
+        QTest::keyRelease(&desk.canvas, Qt::Key_Right);
+        QVERIFY(!by);
+        QTest::keyRelease(&desk.canvas, Qt::Key_Up);
+        QVERIFY(by == (geom::Vec2{3.3, 1.0}));
+        (void)desk.take();
+        // Escape takes it back, and what else happens does not lose it.
+        hold(5);
+        QTest::keyClick(&desk.canvas, Qt::Key_Escape);
+        QTest::keyRelease(&desk.canvas, Qt::Key_Right);
+        QCOMPARE(desk.take(), QStringList{});
+        QCOMPARE(desk.chosen(), QStringList{str("v1")});
+        hold(5);
+        desk.canvas.leaveGesture();
+        QCOMPARE(desk.take(), QStringList{str("move v1 by 0.5 0")});
+        hold(5);
+        desk.click({100, 50});
+        QCOMPARE(desk.take(), (QStringList{str("move v1 by 0.5 0"), str("select ")}));
+        desk.canvas.selectAll();
+        hold(5);
+        desk.canvas.hide();
+        QCOMPARE(desk.take(), (QStringList{str("select v1+v3+v4"), str("move v1+v3+v4 by 0.5 0")}));
+    }
+
+    // The marks go with the pointer at once, and stay there while the view catches up.
+    void showsWhatIsSelected() {
+        Desk desk(several());
+        const auto marked = [&](geom::Vec2 point) {
+            return hasMark(desk.canvas.grab().toImage(), desk.at(point));
+        };
+        const auto sharp = [&] { return QTest::qWaitFor([&] { return desk.canvas.isSharp(); }); };
+        QVERIFY(sharp());
+        QVERIFY(!marked({50, 50}));
+        desk.click({50, 50});
+        QVERIFY(!desk.canvas.isSharp());
+        QVERIFY(sharp());
+        QVERIFY(marked({50, 50}) && marked({150, 50}) && !marked({10, 20}) && !marked({100, 50}));
+
+        desk.obeys = false;
+        desk.press({50, 50});
+        desk.go({55, 50});
+        for (const double x : {60.0, 70.0, 65.0}) {
+            desk.go({x, 55});
+            // Without a wait for the painter.
+            QVERIFY(marked({x, 55}) && marked({x + 100, 55}) && !marked({50, 40}));
+            QVERIFY(hasRed(desk.canvas.grab().toImage(), desk.at({50, 40})));
+        }
+        QVERIFY(sharp());
+        QVERIFY(marked({65, 55}) && !marked({50, 40}));
+        desk.release({65, 55});
+        QCOMPARE(desk.take().last(), str("move v1 by 15 5"));
+        // The view follows later, and nothing jumps before.
+        QVERIFY(marked({65, 55}));
+        desk.move({str("v1")}, {15, 5});
+        QVERIFY(marked({65, 55}));
+        QVERIFY(sharp());
+        QVERIFY(marked({65, 55}) && !marked({50, 40}));
+        QVERIFY(!hasRed(desk.canvas.grab().toImage(), desk.at({50, 40})));
+
+        // Others selected before the picture of them is made: the old one stays where it was.
+        desk.press({65, 55});
+        desk.go({75, 55});
+        desk.go({85, 55});
+        QTest::keyClick(&desk.canvas, Qt::Key_Escape);
+        QVERIFY(marked({65, 55}) && !marked({85, 55}));
+        QVERIFY(sharp());
+        desk.click({100, 52});
+        QVERIFY(sharp());
+        QVERIFY(!marked({65, 55}));
     }
 
     // ---- Numbers

@@ -80,6 +80,9 @@ public:
     bool isUntitled() const;
     const QString& shownPath() const { return m_shown; }
     bool hasUnsaved() const;
+    // The newest revision that the window shows or has made itself, with nothing unknown
+    // before it.
+    std::int64_t seen() const { return m_seen; }
     // What project.open had to say, see its declaration. Empty if another program opened it.
     const QJsonArray& notes() const { return m_notes; }
     const QString& readOnly() const { return m_readOnly; }
@@ -91,7 +94,9 @@ public:
 
     // Commands run one after the other. They are only taken when the state is Ready. The reply
     // comes later, and never after the client has ended.
-    void command(const QString& name, const QJsonObject& args, Reply reply);
+    // `controls` gives the preconditions, once all commands before it have been answered.
+    using Controls = std::function<QJsonObject()>;
+    void command(const QString& name, const QJsonObject& args, Reply reply, Controls controls = {});
     // Refused if the project has changes that were not seen when it was called. Dropped
     // without a reply if a command before it is refused.
     void undo(Reply reply);
@@ -113,6 +118,8 @@ signals:
     void viewChanged();
     void fileChanged(); // path, name or unsaved changes
     void othersChanged();
+    // The host has another selection than before, since this revision.
+    void selectionAnnounced(qint64 generation, qint64 revision);
     void silentChanged();
     // Of the project being opened or of the oldest command. Below zero if it is not known.
     void progress(double fraction, const QString& message);
@@ -124,6 +131,7 @@ private:
         Reply reply;
         // For undo and redo: the revision that the person had seen.
         std::optional<std::int64_t> seen;
+        Controls controls;
     };
 
     void connected();
@@ -172,8 +180,6 @@ private:
     std::int64_t m_runningId = 0;
 
     proto::ViewReader m_reader;
-    // The newest revision that the window shows or has made itself, with nothing unknown
-    // before it.
     std::int64_t m_seen = 0;
 
     QString m_path;

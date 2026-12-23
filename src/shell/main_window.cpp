@@ -116,6 +116,13 @@ void MainWindow::makeMenus() {
     QMenu* edit = menuBar()->addMenu(tr("&Edit"));
     m_undo = add(edit, tr("&Undo"), QKeySequence::Undo, withProject(&ProjectTab::undo));
     m_redo = add(edit, tr("&Redo"), QKeySequence::Redo, withProject(&ProjectTab::redo));
+    edit->addSeparator();
+    m_delete = add(edit, tr("&Delete"), QKeySequence::Delete,
+                   withCanvas([](Canvas& canvas) { canvas.removeSelected(); }));
+    m_selectAll = add(edit, tr("Select &All"), QKeySequence::SelectAll,
+                      withCanvas([](Canvas& canvas) { canvas.selectAll(); }));
+    m_selectNone = add(edit, tr("Select &None"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_A),
+                       withCanvas([](Canvas& canvas) { canvas.selectNone(); }));
 
     QMenu* view = menuBar()->addMenu(tr("&View"));
     m_zoomIn = add(view, tr("Zoom &In"), QKeySequence::ZoomIn,
@@ -202,7 +209,7 @@ void MainWindow::remove(ProjectTab* tab) {
 void MainWindow::showCurrent() {
     const ProjectTab* tab = currentProject();
     const bool isReady = tab && tab->isReady();
-    for (QAction* action : {m_save, m_saveAs, m_undo, m_redo})
+    for (QAction* action : {m_save, m_saveAs, m_undo, m_redo, m_delete, m_selectAll, m_selectNone})
         action->setEnabled(isReady);
     for (QAction* action : {m_zoomIn, m_zoomOut, m_fit})
         action->setEnabled(isReady);

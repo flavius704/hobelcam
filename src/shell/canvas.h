@@ -7,18 +7,21 @@
 
 #include <map>
 #include <optional>
+#include <vector>
 
 namespace hobel::shell {
 
 // Shows one sheet of a project. The wheel zooms, the middle button or the space bar with the
-// left one moves the sheet.
+// left one moves the sheet. The left button selects and moves objects, the arrow keys move
+// them. The canvas changes nothing itself: it asks, and is then shown what came of it.
 class Canvas : public QWidget {
     Q_OBJECT
 public:
     explicit Canvas(QWidget* parent = nullptr);
 
-    // A sheet that was shown before comes back as it was left.
-    void show(proto::ViewPtr view, const doc::Id& sheet);
+    // A sheet that was shown before comes back as it was left. No selection means an empty
+    // one.
+    void show(proto::ViewPtr view, const doc::Id& sheet, const SelectionPtr& selection = {});
     const doc::Id& sheet() const { return m_scene.sheet; }
 
     const Camera& camera() const { return m_scene.camera; }
@@ -28,6 +31,16 @@ public:
     // False while the picture is an older one, moved to where the sheet is now.
     bool isSharp() const { return m_isSharp; }
 
+    const proto::ViewPtr& view() const { return m_scene.view; }
+    const IdSet& selection() const { return *m_scene.selection; }
+
+    void selectAll(); // of this sheet
+    void selectNone();
+    void removeSelected();
+    // Ends what the person is doing. What the arrow keys have done so far stays, a drag that
+    // is not finished does not.
+    void leaveGesture();
+
     QSize sizeHint() const override { return {900, 600}; }
 
 signals:
@@ -35,6 +48,13 @@ signals:
     void pointerLeft();
     void cameraChanged();
     void sharpened();
+
+    // Around everything that belongs to one movement of the mouse or one held key.
+    void gestureBegan();
+    void gestureEnded();
+    void selectAsked(const std::vector<hobel::doc::Id>& ids); // instead of what is selected
+    void moveAsked(const std::vector<hobel::doc::Id>& ids, hobel::geom::Vec2 by);
+    void removeAsked(const std::vector<hobel::doc::Id>& ids);
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -47,12 +67,38 @@ protected:
     void keyPressEvent(QKeyEvent* event) override;
     void keyReleaseEvent(QKeyEvent* event) override;
     void focusOutEvent(QFocusEvent* event) override;
+    void hideEvent(QHideEvent* event) override;
     bool event(QEvent* event) override;
 
 private:
+    void take(const Frame& frame);
+    // `travel` is how far, in mm, what is in the picture has gone since.
+    void paintFrame(QPainter& painter, const Frame& frame, geom::Vec2 travel) const;
+    void paintSelectionFrame(QPainter& painter) const;
+    bool hasBoth() const;
     void setCamera(const Camera& camera);
     void changed(); // paint what there is and ask for a sharp picture
     void showCursor();
+
+    enum class Gesture {
+        None,
+        Press, // the left button is down, and has not moved far enough to mean anything
+        Frame, // around objects to select
+        Move,  // of the selected objects
+        Nudge  // of them with the arrow keys
+    };
+    const SheetIndex& index();
+    double reach() const; // of the pointer, in mm
+    void press(const QMouseEvent& event);
+    void drag(const QMouseEvent& event);
+    void release(const QMouseEvent& event);
+    void click();
+    void takeFrame(QPointF to);
+    void finishMove();
+    void endGesture();
+    void setMoved(geom::Vec2 moved);
+    bool nudge(const QKeyEvent& event); // false if there is nothing to move
+    void ask(const std::vector<doc::Id>& ids);
 
     Scene m_scene;
     // Where the other sheets were left.
@@ -63,7 +109,29 @@ private:
     Qt::MouseButton m_dragButton = Qt::NoButton;
     bool m_hasSpace = false;
 
-    std::optional<Frame> m_frame;
+    Gesture m_gesture = Gesture::None;
+    struct {
+        geom::Vec2 from;            // in mm, as the sheet can move meanwhile
+        QPointF at;                 // the same on the canvas
+        QPointF to;                 // where the pointer is now
+        std::optional<doc::Id> hit; // the object there
+        bool isMove = false;        // it moves the selected objects if it goes on
+        bool isAdding = false;      // to what is selected
+    } m_press;
+    std::vector<doc::Id> m_moving;
+    QSet<int> m_arrows; // that are held
+    // Whole tenths of a mm, as many steps of 0.1 do not add up to a round number.
+    int m_nudgedX = 0;
+    int m_nudgedY = 0;
+    bool m_isOverSelected = false;
+
+    SheetIndex m_index;
+    bool m_isIndexed = false; // it is made when it is needed
+    // What travel was when the objects before these were selected no longer.
+    geom::Vec2 m_travelBefore;
+
+    std::optional<Frame> m_objects;
+    std::optional<Frame> m_marks;
     bool m_isSharp = false;
     FrameMaker m_maker;
 };

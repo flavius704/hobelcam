@@ -2,6 +2,7 @@
 #include "shell/project_tab.h"
 
 #include "shell/canvas.h"
+#include "shell/working_copy.h"
 
 #include <QFileDialog>
 #include <QFileInfo>
@@ -110,7 +111,7 @@ ProjectTab::ProjectTab(Hosts hosts, proto::ProjectPath path, proto::Mode mode, Q
     connect(m_leave, &QPushButton::clicked, this, &ProjectTab::close);
     connect(m_sheets, &QTabBar::currentChanged, this, [this](int index) {
         if (index >= 0)
-            m_canvas->show(m_client->view(), m_sheets->tabData(index).toString());
+            showSheet(m_sheets->tabData(index).toString());
     });
     start(m_mode);
 }
@@ -124,13 +125,27 @@ void ProjectTab::start(proto::Mode mode) {
     m_hasNotes = false;
     m_conflict.reset();
     m_tried = mode;
+    m_copy.reset();
     m_client.reset();
     m_client = std::make_unique<ProjectClient>(m_hosts.registry, m_path, mode, m_hosts.program,
                                                m_hosts.times);
     ProjectClient* client = m_client.get();
     connect(client, &ProjectClient::stateChanged, this, &ProjectTab::showState,
             Qt::QueuedConnection);
-    connect(client, &ProjectClient::viewChanged, this, &ProjectTab::showView);
+    m_copy = std::make_unique<WorkingCopy>(*client);
+    WorkingCopy* copy = m_copy.get();
+    connect(copy, &WorkingCopy::changed, this, [this] {
+        if (m_copy->view() != m_shown)
+            showView();
+        else
+            showSheet(m_canvas->sheet());
+    });
+    connect(copy, &WorkingCopy::refused, this, &ProjectTab::said);
+    connect(m_canvas, &Canvas::gestureBegan, copy, &WorkingCopy::begin);
+    connect(m_canvas, &Canvas::gestureEnded, copy, &WorkingCopy::end);
+    connect(m_canvas, &Canvas::selectAsked, copy, &WorkingCopy::select);
+    connect(m_canvas, &Canvas::moveAsked, copy, &WorkingCopy::move);
+    connect(m_canvas, &Canvas::removeAsked, copy, &WorkingCopy::remove);
     connect(client, &ProjectClient::fileChanged, this, [this] {
         // To find it again after a crash.
         if (!m_client->isUntitled())
@@ -285,7 +300,8 @@ void ProjectTab::showView() {
 }
 
 void ProjectTab::showSheets() {
-    const proto::ViewPtr& view = m_client->view();
+    m_shown = m_copy->view();
+    const proto::ViewPtr view = m_shown;
     QString current = m_canvas->sheet();
     {
         const QSignalBlocker blocker(m_sheets);
@@ -302,16 +318,28 @@ void ProjectTab::showSheets() {
         current = m_sheets->tabData(index).toString();
     }
     m_sheets->setVisible(m_sheets->count() > 1);
-    m_canvas->show(view, current);
+    showSheet(current);
+}
+
+void ProjectTab::showSheet(const doc::Id& sheet) {
+    // Before the view and the selection are read, as this can change both.
+    if (sheet != m_canvas->sheet())
+        m_canvas->leaveGesture();
+    m_canvas->show(m_copy->view(), sheet, m_copy->selection());
 }
 
 // ---- Undo
 
+// What the arrow keys are doing is part of the project from the person's side, so before each
+// of the following it is sent.
+
 void ProjectTab::undo() {
+    m_canvas->leaveGesture();
     m_client->undo([this](const auto& outcome) { historyReply(outcome, tr("Nothing to undo.")); });
 }
 
 void ProjectTab::redo() {
+    m_canvas->leaveGesture();
     m_client->redo([this](const auto& outcome) { historyReply(outcome, tr("Nothing to redo.")); });
 }
 
@@ -373,6 +401,7 @@ void ProjectTab::tell(const QString& what, const proto::RpcError& error) {
 void ProjectTab::save() {
     if (!isReady())
         return;
+    m_canvas->leaveGesture();
     if (m_client->isUntitled())
         askPath({});
     else
@@ -380,8 +409,10 @@ void ProjectTab::save() {
 }
 
 void ProjectTab::saveAs() {
-    if (isReady())
-        askPath({});
+    if (!isReady())
+        return;
+    m_canvas->leaveGesture();
+    askPath({});
 }
 
 void ProjectTab::askPath(Saved done) {
@@ -475,6 +506,7 @@ void ProjectTab::close() {
         QMetaObject::invokeMethod(this, &ProjectTab::closed, Qt::QueuedConnection);
         break;
     case ProjectClient::State::Ready:
+        m_canvas->leaveGesture();
         tryClose(false, false);
         break;
     default:

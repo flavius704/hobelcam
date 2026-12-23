@@ -140,6 +140,7 @@ add_test(NAME review_members COMMAND review_members)
 add_executable(review_offset unit/review_offset.cpp)
 target_link_libraries(review_offset PRIVATE hobel_flags hobel_geom)
 add_test(NAME review_offset COMMAND review_offset)
+hobel_test(tst_sheet_index SOURCES unit/tst_sheet_index.cpp DEPENDS hobel_shell)
 hobel_test(tst_canvas SOURCES unit/tst_canvas.cpp support/widget_test_main.h DEPENDS hobel_shell)
 if(UNIX) # hosts are stopped with signals
   hobel_test(tst_window SOURCES unit/tst_window.cpp support/peer.h support/widget_test_main.h

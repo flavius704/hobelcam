@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: EUPL-1.2
+#pragma once
+
+#include "shell/project_client.h"
+#include "shell/sheet_index.h"
+
+#include <QObject>
+
+#include <cstdint>
+#include <list>
+#include <memory>
+#include <optional>
+#include <vector>
+
+namespace hobel::shell {
+
+// What the window shows of a project: the view of the host, with the person's own edits on it
+// that are not in that view yet, and the selection (docs/protocol.md, "GUI selection" and
+// "Preconditions for edits"). So nothing a person does has to wait for the host. An edit that
+// the host refuses disappears again.
+class WorkingCopy : public QObject {
+    Q_OBJECT
+public:
+    // The client must live longer.
+    explicit WorkingCopy(ProjectClient& client, QObject* parent = nullptr);
+
+    // Null before the first one.
+    const proto::ViewPtr& view() const { return m_view; }
+    const SelectionPtr& selection() const { return m_shown->ids; }
+
+    // Around what a person does with the mouse or a key held down. The edits in it are about
+    // the project as it was seen at its beginning. What others select meanwhile shows after it.
+    void begin();
+    void end();
+
+    void select(const std::vector<doc::Id>& ids); // instead of what was
+    void move(const std::vector<doc::Id>& ids, geom::Vec2 by);
+    void remove(const std::vector<doc::Id>& ids);
+
+signals:
+    void changed(); // the view or the selection
+    // An edit was not carried out. The sentence says why.
+    void refused(const QString& message);
+
+private:
+    struct Edit {
+        std::vector<doc::Id> ids;
+        std::optional<geom::Vec2> by; // none if they are removed
+        // The one it made, once the host has said so.
+        std::optional<std::int64_t> revision;
+    };
+    struct Selected {
+        SelectionPtr ids;
+        // Under which the host knows exactly these. None before it has said so.
+        std::optional<std::int64_t> generation;
+    };
+
+    void takeView();
+    void edit(Edit edit);
+    void edited(std::list<Edit>::iterator edit, const ProjectClient::Outcome& outcome);
+    void build(); // m_view
+
+    void announced(qint64 generation, qint64 revision);
+    void wasSelected(const std::shared_ptr<Selected>& selected,
+                     const ProjectClient::Outcome& outcome);
+    void readSelection();
+    void readPage();
+    void showSelection();
+
+    ProjectClient& m_client;
+    proto::ViewPtr m_view;
+    std::list<Edit> m_edits; // oldest first
+    // The revision seen when the gesture began. None outside of one.
+    std::optional<std::int64_t> m_began;
+
+    std::shared_ptr<Selected> m_shown;
+    int m_selecting = 0;            // selections by the person that the host has not confirmed
+    std::int64_t m_known = 0;       // the generation that was read last
+    std::int64_t m_announced = 0;   // the newest one
+    std::int64_t m_announcedAt = 0; // its revision
+    // The selection by someone else that is being read, and then waits to be shown.
+    struct Reading {
+        IdSet ids;
+        std::optional<std::int64_t> generation;
+        bool isComplete = false;
+    };
+    std::shared_ptr<Reading> m_reading;
+};
+
+} // namespace hobel::shell
