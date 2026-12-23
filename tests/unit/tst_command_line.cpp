@@ -291,13 +291,13 @@ private slots:
             obj({{"id", "l1"}, {"name", "x"}}));
         const QString drawing = QDir::current().absoluteFilePath(str("-b.dxf"));
         row("import", {"import", "a.hbl", "--sheet", "s1", "--", "-b.dxf"},
-            obj({{"sheet", "s1"}, {"file", drawing}, {"same_layers", "merge"}}));
+            obj({{"sheet", "s1"}, {"file", drawing}}));
         row("import with the option", {"import", "--file=-b.dxf", "a.hbl", "--sheet", "s1"},
-            obj({{"sheet", "s1"}, {"file", drawing}, {"same_layers", "merge"}}));
+            obj({{"sheet", "s1"}, {"file", drawing}}));
         row("the whole name", {"project", "import", "a.hbl", "--sheet=s1", "--file=-b.dxf"},
-            obj({{"sheet", "s1"}, {"file", drawing}, {"same_layers", "merge"}}));
+            obj({{"sheet", "s1"}, {"file", drawing}}));
         row("export", {"export", "a.hbl", "--sheet", "s1", "--", "-b.dxf"},
-            obj({{"sheet", "s1"}, {"file", drawing}, {"overwrite", false}}));
+            obj({{"sheet", "s1"}, {"file", drawing}}));
         row("export to replace", {"export", "a.hbl", "--overwrite", "--sheet=s1", "--file=-b.dxf"},
             obj({{"sheet", "s1"}, {"file", drawing}, {"overwrite", true}}));
         row("negative", {"transform", "move", "a.hbl", "--objects", "v1", "--by", "-1,-2.5"},
@@ -549,18 +549,25 @@ private slots:
         QFile drawing(file("sign.svg"));
         QVERIFY(drawing.open(QIODevice::WriteOnly));
         drawing.write("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 50'>"
-                      "<g id='Holes'><circle cx='10' cy='10' r='4'/></g></svg>");
+                      "<g id='Holes'><circle cx='10' cy='10' r='4'/></g>"
+                      "<g id='Holes'><path d='M50,8h5h1e-13v5'/></g></svg>");
         drawing.close();
         const Ran refused = hobel(words({"import", "job.hbl", "sign.svg", "--sheet", "s1"}));
         QCOMPARE(refused.exit, 1);
         QVERIFY2(refused.err.contains("--units"), refused.err.constData());
         const QJsonObject done = ask(words({"import", "job.hbl", "sign.svg", "--sheet", "s1",
                                             "--units", "mm", "--at", "20,30"}));
-        QCOMPARE(done.value(str("created")), QJsonValue(QJsonArray{str("l2"), str("v1")}));
+        QCOMPARE(done.value(str("created")),
+                 QJsonValue(QJsonArray{str("l2"), str("v1"), str("v2")}));
+        QCOMPARE(done.value(str("notes"))[0][str("code")], QJsonValue(str("tiny_pieces")));
         // From the saved file.
         const QJsonObject bounds = ask(words({"query", "bounds", "job.hbl", "--objects", "v1"}));
         QCOMPARE(bounds.value(str("min")), QJsonValue(QJsonArray{20, 30}));
         QCOMPARE(bounds.value(str("max")), QJsonValue(QJsonArray{28, 38}));
+        // A piece shorter than the spacing of numbers at the new place could not be moved.
+        QCOMPARE(hobel(words({"transform", "move", "job.hbl", "--objects", "v2", "--by", "1000,0"}))
+                     .exit,
+                 0);
         QCOMPARE(hobel(words({"import", "job.hbl", "none.svg", "--sheet", "s1"})).exit, 1);
         QCOMPARE(hobel(words({"import", "--help"})).exit, 0);
     }

@@ -559,6 +559,37 @@ hobel project history <project.hbl>
 | `steps` | object | required, can be repeated | Oldest first: command and author. |
 | `cursor` | integer | required | How many steps are applied. Those after it can be redone. |
 
+### project.import
+
+Put the content of an SVG or DXF file on a sheet.
+
+```
+hobel project import <project.hbl>
+```
+
+The format is recognised by the content of the file. New layers come on top, in the order of the file, and have its colours and what is hidden and locked there. A layer that others are merged into stays as it is, so hidden objects can become visible. Objects on no layer come to one named after the file. Nothing is joined, closed or cleaned up. Refused with unknown_units if neither the file nor units says how large it is; the data of the error then has min and max in units of the file. A point is 1/72 inch and a pixel 1/96.
+
+| Argument | Type | Notes | |
+|---|---|---|---|
+| `sheet` | id | required | The sheet it goes on. |
+| `file` | file | required | The SVG or DXF file. |
+| `units` | mm\|cm\|m\|inch\|foot\|point\|pixel |  | What one unit of the file is. Counts before what the file says, and is needed if the file does not say it. |
+| `same_layers` | merge\|new | default merge | What to do with a layer whose name the sheet has already: merge its objects into that one, or make a new one. |
+| `at` | x,y | mm | Where the lower left corner of the content goes. Without it the content keeps the coordinates of the file. |
+
+| Result | Type | Notes | |
+|---|---|---|---|
+| `total` | integer | required | How many objects there are. |
+| `ids` | id | required, can be repeated | The first 1024 of the new objects. |
+| `layers` | object | required, can be repeated | The first 1024 layers of the file, bottom to top: id, name, new, and objects, the number of them. |
+| `layers_total` | integer | required | How many layers there are. |
+| `notes` | object | required, can be repeated | The first 1024 kinds of things that are not here as they were in the file: code, what, count and message. |
+| `notes_total` | integer | required | How many kinds there are. |
+| `min` | x,y | mm | Lower left corner, if there are any objects. |
+| `max` | x,y | mm | Upper right corner, if there are any objects. |
+
+Changes the document. One undo step.
+
 ### project.info
 
 Show the project, its sheets and their layers.
