@@ -142,6 +142,13 @@ add_test(NAME review_members COMMAND review_members)
 add_executable(review_offset unit/review_offset.cpp)
 target_link_libraries(review_offset PRIVATE hobel_flags hobel_geom)
 add_test(NAME review_offset COMMAND review_offset)
+hobel_test(tst_canvas SOURCES unit/tst_canvas.cpp support/widget_test_main.h DEPENDS hobel_shell)
+if(UNIX) # hosts are stopped with signals
+  hobel_test(tst_window SOURCES unit/tst_window.cpp support/peer.h support/widget_test_main.h
+      DEPENDS hobel_shell)
+  target_compile_definitions(tst_window PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>")
+  add_dependencies(tst_window hobel)
+endif()
 # Full of command names and arguments, so with plain string literals.
 hobel_test(review_preconditions SOURCES unit/review_preconditions.cpp unit/doc_samples.h DEPENDS hobel_doc)
 target_compile_options(review_preconditions PRIVATE -UQT_NO_CAST_FROM_ASCII)

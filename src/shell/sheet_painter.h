@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: EUPL-1.2
+#pragma once
+
+#include "doc/document.h"
+#include "proto/view.h"
+#include "shell/camera.h"
+
+#include <QRectF>
+
+#include <atomic>
+#include <memory>
+
+class QPainter;
+
+namespace hobel::shell {
+
+// Draws a sheet of a view. The only thing a canvas knows of how that is done, so that another
+// way, such as OpenGL, can take the place of this one. Used in one thread, any one.
+class SheetPainter {
+public:
+    SheetPainter() = default;
+    virtual ~SheetPainter() = default;
+    SheetPainter(const SheetPainter&) = delete;
+    SheetPainter& operator=(const SheetPainter&) = delete;
+
+    // Null for nothing. What it has made for objects that are in the new view too is kept.
+    virtual void show(proto::ViewPtr view, const doc::Id& sheet) = 0;
+    // `area` is the part of the canvas to paint, in the pixels of the camera. Gives up early,
+    // with a part of the picture, once `stop` is true.
+    virtual void paint(QPainter& painter, const Camera& camera, const QRectF& area,
+                       const std::atomic<bool>& stop) = 0;
+};
+
+std::unique_ptr<SheetPainter> makeSheetPainter();
+
+} // namespace hobel::shell
