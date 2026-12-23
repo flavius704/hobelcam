@@ -356,6 +356,18 @@ Segment Segment::reversed() const {
     return result;
 }
 
+Segment Segment::withEnds(Vec2 start, Vec2 end) const {
+    switch (m_kind) {
+    case Kind::Arc:
+        return arc(start, end, m_bulge);
+    case Kind::Cubic:
+        return cubic(start, m_control1 + (start - m_start), m_control2 + (end - m_end), end);
+    case Kind::Line:
+        break;
+    }
+    return line(start, end);
+}
+
 std::vector<Segment> Segment::transformed(const Transform& transform) const {
     std::vector<Segment> result;
     addTransformed(transform, result);
