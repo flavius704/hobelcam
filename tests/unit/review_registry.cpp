@@ -614,6 +614,32 @@ private slots:
         QCOMPARE(client->code(), QStringLiteral("busy"));
     }
 
+    // The same with one that hangs up each time without a word.
+    void hangsUpAfterAWhile() {
+        const ProjectPath path = project();
+        FakeHost host(registry(), path, [](QLocalSocket& socket, int) {
+            QTimer::singleShot(400, &socket, [&socket] { socket.disconnectFromServer(); });
+        });
+        QVERIFY(host.start());
+        const auto client = look(registry(), path, {.total = 1200ms});
+        QTRY_VERIFY_WITH_TIMEOUT(client->isDone(), 20000);
+        QVERIFY(host.connections > 1);
+        QCOMPARE(client->code(), QStringLiteral("busy"));
+    }
+
+    // It hung up once and hangs since then, for longer than a hello may take.
+    void silentAfterHangingUp() {
+        const ProjectPath path = project();
+        FakeHost host(registry(), path, [](QLocalSocket& socket, int count) {
+            if (count == 1)
+                socket.disconnectFromServer();
+        });
+        QVERIFY(host.start());
+        const auto client = look(registry(), path, {.total = 1500ms, .hello = 300ms});
+        QTRY_VERIFY_WITH_TIMEOUT(client->isDone(), 20000);
+        QCOMPARE(client->code(), QStringLiteral("host_silent"));
+    }
+
     // It answered once and hangs since then, for longer than a hello may take.
     void silentAfterAnAnswer() {
         const ProjectPath path = project();
