@@ -211,16 +211,17 @@ private slots:
         d.circle(100, 100, 10);
         const Project before = d.session.project();
         ACCEPTED(d.on(kName, "all"));
-        QCOMPARE(d.ids(), str("v1 v2 v4"));
-        QVERIFY(d.isLive("v1"));
-        QVERIFY(d.isLive("v4"));
+        QCOMPARE(d.ids(), str("v2 v3 v5"));
+        QVERIFY(d.isLive("v3"));
+        QVERIFY(d.isLive("v5"));
         QCOMPARE(d.made("ids"), QString());
-        QCOMPARE(d.made("gone"), str("v3 v5"));
+        QCOMPARE(d.made("gone"), str("v1 v4"));
         QCOMPARE(d.counts("removed shortened opened"), str("2 0 0"));
         QVERIFY(std::abs(d.value.value(str("length")).toDouble() - (120.0 + 62.831853)) < 1e-5);
         QCOMPARE(d.value.value(str("cuts")).toArray().size(), 2);
-        QVERIFY(d.cuts().startsWith(str("v3/0 ")));
-        QVERIFY(d.cuts().contains(str(" 120 gone; v5/0 ")));
+        QVERIFY(d.cuts().startsWith(str("v4/0 ")));
+        QVERIFY(d.cuts().contains(str(" gone; v1/0 ")));
+        QVERIFY(d.cuts().endsWith(str(" 120 gone")));
 
         // One contour that goes round twice stays closed.
         Drawing twice;
@@ -253,6 +254,14 @@ private slots:
         QCOMPARE(d.made("gone"), QString());
         QCOMPARE(d.counts("removed shortened opened"), str("0 1 0"));
         QCOMPARE(d.cuts(), str("v1/0 25,0 10"));
+
+        // Equally long: the upper one stays whole.
+        Drawing equal;
+        equal.line("20,0 50,0");
+        equal.line("0,0 30,0");
+        ACCEPTED(equal.on(kName, "all"));
+        QCOMPARE(equal.shape("v1"), str("30,0 50,0"));
+        QCOMPARE(equal.shape("v2"), str("0,0 30,0"));
     }
 
     // Two parts side by side with a common edge.
@@ -282,7 +291,8 @@ private slots:
         QCOMPARE(d.shape("v3"), str("30,0 60,0"));
     }
 
-    // The same line may be engraved on one layer and cut on another.
+    // The same line may be engraved on one layer and cut on another. If one has to go, it is the
+    // one that cannot be seen under the other.
     void layersAndSheets() {
         Drawing d;
         d.line("0,0 30,0");
@@ -292,9 +302,9 @@ private slots:
         ACCEPTED(d.on(kName, "all"));
         QCOMPARE(d.made("gone"), str("v4"));
         ACCEPTED(d.on(kName, "all", {{str("across_layers"), true}}));
-        QCOMPARE(d.made("gone"), str("v2"));
-        QCOMPARE(d.ids("l1"), str("v1"));
-        QCOMPARE(d.ids("l2"), QString());
+        QCOMPARE(d.made("gone"), str("v1"));
+        QCOMPARE(d.ids("l1"), QString());
+        QCOMPARE(d.ids("l2"), str("v2"));
         QCOMPARE(d.ids("l3"), str("v3"));
     }
 
@@ -306,30 +316,30 @@ private slots:
         ACCEPTED(d.on(kName, "v2"));
         QCOMPARE(d.made("gone"), QString());
         ACCEPTED(d.on(kName, "v3 v2"));
-        QCOMPARE(d.made("gone"), str("v3"));
-        QCOMPARE(d.ids(), str("v1 v2"));
+        QCOMPARE(d.made("gone"), str("v2"));
+        QCOMPARE(d.ids(), str("v1 v3"));
         QCOMPARE(d.on(kName, "v9"), str("not_found@objects"));
         ACCEPTED(d.run("layer.lock", {{str("id"), str("l1")}}));
-        QCOMPARE(d.on(kName, "v1 v2"), str("locked@objects"));
+        QCOMPARE(d.on(kName, "v1 v3"), str("locked@objects"));
     }
 
     // Paths within groups, also of the same object, and a group of which nothing is left.
     void groups() {
         Drawing d;
         d.line("0,0 30,0");
+        d.line("10,0 15,0");
+        d.line("0,0 30,0");
         d.line("50,0 50,9");
         d.line("0,0 30,0");
-        d.line("0,0 30,0");
-        d.line("10,0 15,0");
-        ACCEPTED(d.on("arrange.group", "v1 v2 v3"));
-        ACCEPTED(d.on("arrange.group", "v4 v5"));
-        QCOMPARE(d.ids(), str("v6(v1 v2 v3) v7(v4 v5)"));
+        ACCEPTED(d.on("arrange.group", "v1 v2"));
+        ACCEPTED(d.on("arrange.group", "v3 v4 v5"));
+        QCOMPARE(d.ids(), str("v6(v1 v2) v7(v3 v4 v5)"));
         ACCEPTED(d.on(kName, "all"));
-        QCOMPARE(d.ids(), str("v6(v1 v2)"));
-        QCOMPARE(d.made("ids"), str("v6"));
-        QCOMPARE(d.made("gone"), str("v7"));
+        QCOMPARE(d.ids(), str("v7(v4 v5)"));
+        QCOMPARE(d.made("ids"), str("v7"));
+        QCOMPARE(d.made("gone"), str("v6"));
         QCOMPARE(d.counts("removed shortened"), str("3 0"));
-        QVERIFY(d.cuts().contains(str("v5/0 ")));
+        QVERIFY(d.cuts().contains(str("v2/0 ")));
     }
 
     // The number of a contour is the one it had.

@@ -21,15 +21,19 @@ struct Heap {
     std::vector<std::pair<const Object*, std::size_t>> origins; // the path, and which in it
 };
 
+// The topmost come first, because the first stays: it is the one that is seen. Drawings from
+// other programs often have the filling of a shape on one layer and its outline on another above.
 Heap heapOf(const std::vector<ObjectPlace>& places, std::size_t begin, std::size_t end) {
-    Heap heap;
+    std::vector<std::pair<const Object*, const Path*>> paths;
     for (std::size_t i = begin; i < end; ++i)
-        eachPath(*places[i].object, [&](const Object& owner, const Path& path) {
-            for (std::size_t c = 0; c < path.contours.size(); ++c) {
-                heap.contours.push_back(&path.contours[c]);
-                heap.origins.push_back({&owner, c});
-            }
-        });
+        eachPath(*places[i].object,
+                 [&](const Object& owner, const Path& path) { paths.push_back({&owner, &path}); });
+    Heap heap;
+    for (auto it = paths.rbegin(); it != paths.rend(); ++it)
+        for (std::size_t c = 0; c < it->second->contours.size(); ++c) {
+            heap.contours.push_back(&it->second->contours[c]);
+            heap.origins.push_back({it->first, c});
+        }
     return heap;
 }
 
@@ -182,18 +186,18 @@ Command removeDoubledCommand() {
                  .many()
                  .require()},
             removeDoubled);
-    command.details =
-        QStringLiteral(
-            "Lines, arcs and curves count as one up to 0.001 mm apart. Of contours that are the "
-            "same the lowest stays. Of others that run along each other, closed ones stay before "
-            "open ones, then the longer ones. The other one loses the stretch they have in "
-            "common, and what is left of it stays in the same path as one or more open contours. "
-            "So two closed outlines with a common edge become one closed and one open; with "
-            "whole_only they stay. Stretches up to 0.01 mm stay doubled, and rests as short as "
-            "that go too. Only the chosen objects are compared, and sheets never with each other. "
-            "The same line on two layers can be meant, once to engrave and once to cut, so look "
-            "with dry_run before using across_layers. Live shapes and text that lose something "
-            "become ordinary paths. Refused with limit if there is too much to compare.");
+    command.details = QStringLiteral(
+        "Lines, arcs and curves count as one up to 0.001 mm apart. Of contours that are the "
+        "same the topmost stays. Of others that run along each other, closed ones stay before "
+        "open ones, then the longer ones, then the topmost. The other one loses the stretch they "
+        "have in "
+        "common, and what is left of it stays in the same path as one or more open contours. "
+        "So two closed outlines with a common edge become one closed and one open; with "
+        "whole_only they stay. Stretches up to 0.01 mm stay doubled, and rests as short as "
+        "that go too. Only the chosen objects are compared, and sheets never with each other. "
+        "The same line on two layers can be meant, once to engrave and once to cut, so look "
+        "with dry_run before using across_layers. Live shapes and text that lose something "
+        "become ordinary paths. Refused with limit if there is too much to compare.");
     return command;
 }
 
