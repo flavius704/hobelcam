@@ -33,16 +33,6 @@ QJsonObject boundsJson(const geom::Bounds& bounds) {
     return {{QStringLiteral("min"), point(bounds.min)}, {QStringLiteral("max"), point(bounds.max)}};
 }
 
-// Every path in an object, its children's included, in drawing order.
-void eachPath(const Object& object, const std::function<void(const Object&, const Path&)>& visit) {
-    if (const auto* group = std::get_if<Group>(&object.content)) {
-        for (const ObjectPtr& child : group->children)
-            eachPath(*child, visit);
-    } else {
-        visit(object, std::get<Path>(object.content));
-    }
-}
-
 struct Counts {
     std::size_t contours = 0;
     std::size_t open = 0;

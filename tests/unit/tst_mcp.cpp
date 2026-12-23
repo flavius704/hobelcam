@@ -482,7 +482,7 @@ private slots:
             QVERIFY2(!tool.onlyReads || tool.command->effect == doc::Command::Effect::Reads, name);
             size += QJsonDocument(described).toJson(QJsonDocument::Compact).size();
         }
-        QCOMPARE(names.size(), 24);
+        QCOMPARE(names.size(), 25);
         // An agent has this in its memory all the time.
         QVERIFY2(size < 32000, QByteArray::number(size));
         // Every tool that the texts name.

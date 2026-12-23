@@ -24,7 +24,7 @@ Project newProject(QString name, Size size);
 Size newProjectSize(const Arguments& arguments);
 // draw.* except draw.text, which needs fonts and comes from addTextCommands().
 Result<bool> addDrawCommands(Registry& registry);
-// query.*, the reads that take a selector.
+// query.*, the reads that take a selector, and project.check.
 Result<bool> addQueryCommands(Registry& registry);
 // selection.*: what is selected in the window. Refused with no_gui without one.
 Result<bool> addSelectionCommands(Registry& registry);

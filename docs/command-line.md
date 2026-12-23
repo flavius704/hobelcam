@@ -5,6 +5,7 @@ hobel project new job.hbl --size 2500x1250
 hobel draw circle job.hbl --on l1 --centre 50,50 --radius 5
 hobel draw text job.hbl --on l1 --at 10,10 --em 20 --family "Noto Sans" --text "Oak"
 hobel import job.hbl sign.dxf --sheet s1
+hobel check job.hbl
 hobel export job.hbl cut.dxf --sheet s1 --objects "layer=Cut"
 hobel query bounds job.hbl --objects "layer=l1" --json
 hobel batch job.hbl < steps.jsonl
@@ -29,7 +30,9 @@ projects. See [mcp.md](mcp.md).
 - After `--` nothing is an option any more, for a project whose name starts with a dash.
 - Files are looked for from the current directory.
 - `hobel import <project.hbl> <file>` is short for `hobel project import <project.hbl> --file <file>`,
-  and `export` for `project export` in the same way.
+  and `export` for `project export` in the same way. `hobel check <project.hbl>` is short for
+  `hobel project check <project.hbl>`. That it found something is no failure: the exit code is 0, and
+  `total` says how much there is.
 - Fonts are those of the computer. No display is needed. A font that is not installed, or that
   lacks a letter, is refused; another one is never taken instead.
 

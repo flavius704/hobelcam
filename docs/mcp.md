@@ -20,7 +20,7 @@ codex mcp add hobelcam -- /path/to/hobel mcp --root "$PWD"
 ```
 
 Other programs need the same command and arguments in their list of stdio servers. Then ask, for
-example: "Open sign.dxf in a new project, tell me which contours are not closed, and export the
+example: "Open sign.dxf in a new project, tell me what is wrong with it, and export the
 layer Cut."
 
 ## What it may touch
@@ -58,7 +58,7 @@ by itself is not bound by this server at all.
 
 ## Tools
 
-An agent gets 24 tools, which cover the usual work. `describe_commands` lists all other commands or
+An agent gets 25 tools, which cover the usual work. `describe_commands` lists all other commands or
 explains some of them, and `run_command` runs any. Both have the names and arguments of commands.md.
 
 - A result is a JSON object, the same in `structuredContent` and as text. For a command that changes

@@ -245,4 +245,13 @@ QJsonArray noteList(const std::vector<ImportNote>& notes) {
     return all;
 }
 
+void eachPath(const Object& object, const std::function<void(const Object&, const Path&)>& visit) {
+    if (const auto* group = std::get_if<Group>(&object.content)) {
+        for (const ObjectPtr& child : group->children)
+            eachPath(*child, visit);
+    } else {
+        visit(object, std::get<Path>(object.content));
+    }
+}
+
 } // namespace hobel::doc::detail

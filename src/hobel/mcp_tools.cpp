@@ -55,6 +55,7 @@ constexpr Row kRows[]{
     {"find_objects", "Find ids of objects", "query.find", Effect::Reads},
     {"get_segments", "Read coordinates", "query.segments", Effect::Reads},
     {"measure_objects", "Count and measure", "query.measure", Effect::Reads},
+    {"check_drawing", "Look for flaws", "project.check", Effect::Reads},
     {"get_bounds", "Box around objects", "query.bounds", Effect::Reads},
     {"get_selection", "What the person selected", "selection.get", Effect::Reads},
     {"add_layer", "Add a layer", "layer.add", Effect::Changes},

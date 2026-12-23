@@ -3,6 +3,7 @@ hobel_module(geom SOURCES
   boolean.cpp boolean.h
   bspline.cpp bspline.h
   bounds.h
+  check.cpp check.h
   corner.cpp corner.h
   fit.cpp fit.h
   contour.cpp contour.h
