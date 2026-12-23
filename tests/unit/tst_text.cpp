@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
+#include "doc/commands.h"
+#include "doc/session.h"
+#include "doc_samples.h"
 #include "geom/intersect.h"
 #include "geom/tolerance.h"
 #include "text/outline.h"
@@ -6,12 +9,16 @@
 #include <QFontDatabase>
 #include <QFontMetricsF>
 #include <QGuiApplication>
+#include <QJsonArray>
 #include <QPainterPath>
 #include <QRawFont>
 #include <QTest>
+#include <QThread>
 
 #include <algorithm>
 #include <cmath>
+#include <memory>
+#include <utility>
 #include <vector>
 
 using namespace hobel;
@@ -102,6 +109,72 @@ geom::Bounds boundsOf(const std::vector<Contour>& contours) {
     return box;
 }
 
+doc::TextShape shapeOf(const QString& family, const QString& text) {
+    doc::TextShape shape;
+    shape.text = text;
+    shape.family = family;
+    shape.em = 100.0;
+    return shape;
+}
+
+// From left to right, one box for each contour that runs round its letter. The letters
+// used for places have only one.
+std::vector<geom::Bounds> boxes(const doc::TextShape& shape) {
+    std::vector<geom::Bounds> all;
+    const auto made = text::outlineOf(shape);
+    if (!made) {
+        qWarning() << made.error().code << made.error().message;
+        return all;
+    }
+    for (const Contour& c : made.value())
+        if (c.signedArea() > 0.0)
+            all.push_back(c.bounds());
+    std::sort(all.begin(), all.end(),
+              [](const geom::Bounds& a, const geom::Bounds& b) { return a.min.x < b.min.x; });
+    return all;
+}
+
+// Whether the letters of `shape` have their origins at `places`, given from left to right.
+bool standsAt(const doc::TextShape& shape, const std::vector<std::pair<QString, Vec2>>& places) {
+    const auto found = boxes(shape);
+    if (found.size() != places.size()) {
+        qWarning() << found.size() << "letters instead of" << places.size();
+        return false;
+    }
+    for (std::size_t i = 0; i < found.size(); ++i) {
+        doc::TextShape alone = shapeOf(shape.family, places[i].first);
+        alone.style = shape.style;
+        const auto box = boxes(alone);
+        if (box.size() != 1)
+            return false;
+        const Vec2 off = found[i].min - box[0].min - places[i].second;
+        const Vec2 size = found[i].max - found[i].min - (box[0].max - box[0].min);
+        if (length(off) > geom::tol::kSamePoint || length(size) > geom::tol::kSamePoint) {
+            qWarning() << places[i].first << "is off by" << off.x << off.y;
+            return false;
+        }
+    }
+    return true;
+}
+
+// The advance the font gives a piece of text at 100 mm, kerning included.
+double advanceOf(const QString& family, const QString& text) {
+    QFont font(family);
+    font.setHintingPreference(QFont::PreferNoHinting);
+    font.setStyleStrategy(QFont::NoFontMerging);
+    const double units = QRawFont::fromFont(font).unitsPerEm();
+    font.setPixelSize(static_cast<int>(units));
+    return QFontMetricsF(font).horizontalAdvance(text) * 100.0 / units;
+}
+
+QString refusalOf(const doc::TextShape& shape) {
+    const auto made = text::outlineOf(shape);
+    return made ? QStringLiteral("accepted") : made.error().code + u' ' + made.error().argument;
+}
+
+// Asked before there is an application, which a test function cannot do.
+QString withoutApplication;
+
 } // namespace
 
 class TestText : public QObject {
@@ -118,6 +191,18 @@ private slots:
     void emptyText();
     void severalContoursPerLetter();
     void sameTwice();
+    void alignment();
+    void letterSpacing();
+    void lettersAreUnits();
+    void rightToLeft();
+    void styles();
+    void oneNameOfTwoMakers();
+    void whatNoFontSets();
+    void missingLetters();
+    void pictures();
+    void drawsText();
+    void onAnotherThread();
+    void needsAnApplication();
 };
 
 // The finding of M0-05: even-odd fill of the font's own contours leaves holes where
@@ -299,6 +384,377 @@ void TestText::sameTwice() {
     QVERIFY(first.value().contours == second.value().contours);
 }
 
+// From here on docs/hbl-format.md, "Text": every line stands by itself, at the left end,
+// the middle or the right end of the advances of its letters.
+void TestText::alignment() {
+    if (!installed(kNoto))
+        QSKIP("Noto Sans is not installed");
+    const QString h = QStringLiteral("H"), i = QStringLiteral("I");
+    const double wh = advanceOf(kNoto, h), wi = advanceOf(kNoto, i);
+    QVERIFY(wh > wi + 10.0);
+    doc::TextShape shape = shapeOf(kNoto, QStringLiteral("H\n\nI"));
+    shape.lineSpacing = 1.5;
+    QVERIFY(standsAt(shape, {{i, {0, -300}}, {h, {0, 0}}}) ||
+            standsAt(shape, {{h, {0, 0}}, {i, {0, -300}}}));
+    shape.align = doc::TextAlign::Center;
+    QVERIFY(standsAt(shape, {{h, {-wh / 2, 0}}, {i, {-wi / 2, -300}}}));
+    shape.align = doc::TextAlign::Right;
+    QVERIFY(standsAt(shape, {{h, {-wh, 0}}, {i, {-wi, -300}}}));
+
+    // Spaces are letters, at the end of a line too.
+    const double space = advanceOf(kNoto, QStringLiteral(" "));
+    QVERIFY(space > 10.0);
+    shape.text = QStringLiteral("H ");
+    QVERIFY(standsAt(shape, {{h, {-wh - space, 0}}}));
+
+    // x and y belong to the command.
+    shape = shapeOf(kNoto, h);
+    shape.x = 30.0;
+    shape.y = 40.0;
+    QVERIFY(standsAt(shape, {{h, {0, 0}}}));
+}
+
+void TestText::letterSpacing() {
+    if (!installed(kDejaVu))
+        QSKIP("DejaVu Sans is not installed");
+    const QString a = QStringLiteral("A"), v = QStringLiteral("V"), l = QStringLiteral("l");
+    const double pair = advanceOf(kDejaVu, QStringLiteral("AV"));
+    const double wa = advanceOf(kDejaVu, a), wv = advanceOf(kDejaVu, v);
+    const double wl = advanceOf(kDejaVu, l);
+    const double kerned = pair - wv;
+    QVERIFY(kerned < wa - 1.0);
+
+    // Added to the kerned distance, between the letters only.
+    doc::TextShape shape = shapeOf(kDejaVu, QStringLiteral("AVl"));
+    const double third = advanceOf(kDejaVu, shape.text) - wl;
+    shape.letterSpacing = 0.5;
+    QVERIFY(standsAt(shape, {{a, {0, 0}}, {v, {kerned + 50, 0}}, {l, {third + 100, 0}}}));
+    const double width = third + 100 + wl;
+    shape.align = doc::TextAlign::Right;
+    QVERIFY(standsAt(
+        shape, {{a, {-width, 0}}, {v, {kerned + 50 - width, 0}}, {l, {third + 100 - width, 0}}}));
+    // Every line counts its own letters.
+    shape.text = QStringLiteral("l\nll");
+    shape.lineSpacing = 1.0;
+    QVERIFY(standsAt(shape, {{l, {-2 * wl - 50, -100}}, {l, {-wl, 0}}, {l, {-wl, -100}}}) ||
+            standsAt(shape, {{l, {-2 * wl - 50, -100}}, {l, {-wl, -100}}, {l, {-wl, 0}}}));
+
+    // Beyond their advance the letters run backwards. The width is the range they cover.
+    shape = shapeOf(kDejaVu, QStringLiteral("Al"));
+    shape.letterSpacing = -1.0;
+    const double second = advanceOf(kDejaVu, shape.text) - wl - 100.0;
+    QVERIFY(second < -10.0);
+    QVERIFY(standsAt(shape, {{l, {0, 0}}, {a, {-second, 0}}}));
+    shape.align = doc::TextAlign::Right;
+    QVERIFY(standsAt(shape, {{l, {second - wa, 0}}, {a, {-wa, 0}}}));
+    shape.align = doc::TextAlign::Center;
+    const double middle = (second + wa) / 2;
+    QVERIFY(standsAt(shape, {{l, {second - middle, 0}}, {a, {-middle, 0}}}));
+}
+
+// A ligature and a letter with its accents count as one, and nothing comes between them.
+void TestText::lettersAreUnits() {
+    if (!installed(kDejaVu) || !installed(kNoto))
+        QSKIP("DejaVu Sans or Noto Sans is not installed");
+    const QString l = QStringLiteral("l"), fi = QStringLiteral("fi");
+    const double wl = advanceOf(kDejaVu, l), wfi = advanceOf(kDejaVu, fi);
+    doc::TextShape shape = shapeOf(kDejaVu, QStringLiteral("lfil"));
+    const auto ligature = text::outlineOf(shapeOf(kDejaVu, fi));
+    const auto apart = text::outlineOf(shapeOf(kDejaVu, QStringLiteral("f\u200Ci")));
+    QVERIFY(ligature && apart);
+    if (ligature.value().size() == apart.value().size())
+        QSKIP("This DejaVu Sans has no ligature fi");
+    shape.letterSpacing = 1.0;
+    const auto spaced = boxes(shape);
+    const auto tight = boxes(shapeOf(kDejaVu, fi));
+    QCOMPARE(spaced.size(), tight.size() + 2);
+    for (std::size_t i = 0; i < tight.size(); ++i)
+        QVERIFY(std::abs(spaced[i + 1].min.x - tight[i].min.x - wl - 100) < geom::tol::kSamePoint);
+    QVERIFY(std::abs(spaced.back().min.x - spaced.front().min.x - wl - wfi - 200) <
+            geom::tol::kSamePoint);
+
+    // The non-joiner keeps f and i apart, but is no letter of its own.
+    shape.text = QStringLiteral("l\u200Cl");
+    QVERIFY(standsAt(shape, {{l, {0, 0}}, {l, {wl + 100, 0}}}));
+
+    // An accent stands above its letter, however tall that is.
+    for (const QString& letter : {QStringLiteral("x"), QStringLiteral("H")}) {
+        const double top = boxes(shapeOf(kNoto, letter)).at(0).max.y;
+        auto both = boxes(shapeOf(kNoto, letter + u'\u030A'));
+        QCOMPARE(both.size(), std::size_t{2});
+        const double ring = std::max(both[0].min.y, both[1].min.y);
+        QVERIFY2(ring > top && ring < top + 15.0, qPrintable(letter));
+    }
+
+    // "q" with a ring has no letter of its own in Unicode.
+    const QString ring = QStringLiteral("q\u030A");
+    const auto one = boxes(shapeOf(kNoto, ring));
+    QCOMPARE(one.size(), std::size_t{2});
+    shape = shapeOf(kNoto, QStringLiteral("l") + ring + l);
+    shape.letterSpacing = 1.0;
+    const auto three = boxes(shape);
+    QCOMPARE(three.size(), std::size_t{4});
+    const double before = advanceOf(kNoto, l) + 100.0;
+    for (std::size_t i = 0; i < 2; ++i)
+        QVERIFY(std::abs(three[i + 1].min.x - one[i].min.x - before) < geom::tol::kSamePoint);
+    QVERIFY(std::abs(three[3].min.x - three[0].min.x - before - advanceOf(kNoto, ring) - 100) <
+            geom::tol::kSamePoint);
+}
+
+// Left and right are positions, and a number inside Hebrew reads from left to right.
+void TestText::rightToLeft() {
+    if (!installed(kDejaVu))
+        QSKIP("DejaVu Sans is not installed");
+    const QString dalet = QStringLiteral("\u05D3"), resh = QStringLiteral("\u05E8");
+    const QString one = QStringLiteral("1"), l = QStringLiteral("l");
+    const double wd = advanceOf(kDejaVu, dalet), wr = advanceOf(kDejaVu, resh);
+    const double w1 = advanceOf(kDejaVu, one);
+    const double wl = advanceOf(kDejaVu, l);
+    doc::TextShape shape = shapeOf(kDejaVu, dalet + resh);
+    QVERIFY(standsAt(shape, {{resh, {0, 0}}, {dalet, {wr, 0}}}));
+    shape.letterSpacing = 0.25;
+    QVERIFY(standsAt(shape, {{resh, {0, 0}}, {dalet, {wr + 25, 0}}}));
+    shape.align = doc::TextAlign::Right;
+    QVERIFY(standsAt(shape, {{resh, {-wd - 25 - wr, 0}}, {dalet, {-wd, 0}}}));
+
+    // The first letters of both inner runs stand next to each other.
+    shape = shapeOf(kDejaVu, l + dalet + one + l);
+    shape.letterSpacing = 0.25;
+    QVERIFY(standsAt(shape, {{l, {0, 0}},
+                             {one, {wl + 25, 0}},
+                             {dalet, {wl + w1 + 50, 0}},
+                             {l, {wl + w1 + wd + 75, 0}}}));
+    // Every line has its own direction: in the second one Latin letters go to the left.
+    shape = shapeOf(kDejaVu, l + u'\n' + dalet + one + l);
+    shape.lineSpacing = 1.0;
+    shape.align = doc::TextAlign::Right;
+    const double all = wd + w1 + wl;
+    const std::pair<QString, Vec2> first{l, {-wl, 0}}, last{dalet, {-wd, -100}};
+    QVERIFY(standsAt(shape, {{one, {-all, -100}}, {l, {w1 - all, -100}}, last, first}) ||
+            standsAt(shape, {{one, {-all, -100}}, {l, {w1 - all, -100}}, first, last}));
+}
+
+// A style name decides alone. Without one, weight and italic do, and what is not installed
+// is refused with a list of what is.
+void TestText::styles() {
+    if (!installed(kDejaVu))
+        QSKIP("DejaVu Sans is not installed");
+    const QStringList names = QFontDatabase::styles(kDejaVu);
+    const QString bold = QStringLiteral("Bold");
+    if (!names.contains(bold) || !names.contains(QStringLiteral("Book")))
+        QSKIP("This DejaVu Sans has other styles");
+    const auto widthOf = [](const QString& style, int weight, bool italic) {
+        doc::TextShape shape = shapeOf(kDejaVu, QStringLiteral("I"));
+        shape.style = style;
+        shape.weight = weight;
+        shape.italic = italic;
+        const auto found = boxes(shape);
+        return found.size() == 1 ? found[0].width() : 0.0;
+    };
+    const double regular = widthOf({}, 400, false), heavy = widthOf({}, 700, false);
+    QVERIFY(regular > 0.0 && heavy > 1.3 * regular);
+    QCOMPARE(widthOf(bold, 400, false), heavy);
+    QCOMPARE(widthOf(bold, 400, true), heavy);
+    QCOMPARE(widthOf(QStringLiteral("Book"), 700, false), regular);
+    if (names.contains(QStringLiteral("Oblique")))
+        QCOMPARE(widthOf({}, 400, true), widthOf(QStringLiteral("Oblique"), 400, false));
+
+    doc::TextShape shape = shapeOf(kDejaVu, QStringLiteral("I"));
+    shape.style = QStringLiteral("Bolder");
+    auto made = text::outlineOf(shape);
+    QVERIFY(!made);
+    QCOMPARE(refusalOf(shape), QStringLiteral("font_not_found style"));
+    // Plain names first, and those from light to heavy.
+    qsizetype before = 0;
+    for (const char* style :
+         {"ExtraLight (200)", "Book (400)", "Bold (700)", "Condensed Oblique (400)"}) {
+        const QString name = QLatin1String(style);
+        if (!names.contains(name.first(name.indexOf(QStringLiteral(" (")))))
+            continue;
+        const qsizetype at = made.error().hint.indexOf(u' ' + name);
+        QVERIFY2(at > before, qPrintable(made.error().hint));
+        before = at;
+    }
+    shape.style.clear();
+    for (const int weight : {399, 450, 900}) {
+        shape.weight = weight;
+        QCOMPARE(refusalOf(shape), QStringLiteral("font_not_found weight"));
+    }
+    if (installed(QStringLiteral("Noto Music"))) {
+        shape = shapeOf(QStringLiteral("Noto Music"), QStringLiteral("\U0001D11E"));
+        QCOMPARE(refusalOf(shape), QStringLiteral("accepted"));
+        shape.italic = true;
+        QCOMPARE(refusalOf(shape), QStringLiteral("font_not_found italic"));
+        shape.italic = false;
+        shape.weight = 700;
+        QCOMPARE(refusalOf(shape), QStringLiteral("font_not_found weight"));
+    }
+
+    // Neither one of several families nor what the system puts in its place.
+    for (const char* family : {"No Such Family 47, DejaVu Sans", "Monospace", "Helvetica"}) {
+        const QString name = QString::fromLatin1(family);
+        if (installed(name))
+            continue;
+        QCOMPARE(refusalOf(shapeOf(name, QStringLiteral("I"))),
+                 QStringLiteral("font_not_found family"));
+    }
+    QCOMPARE(refusalOf(shapeOf(kDejaVu.toLower(), QStringLiteral("I"))),
+             QStringLiteral("accepted"));
+
+    for (const double em : {0.0, -1.0, std::nan(""), std::numeric_limits<double>::infinity()}) {
+        shape = shapeOf(kDejaVu, QStringLiteral("I"));
+        shape.em = em;
+        QCOMPARE(refusalOf(shape), QStringLiteral("out_of_range em"));
+    }
+}
+
+// Qt names such a family "C059 [UKWN]" and never calls it an exact match of "C059".
+void TestText::oneNameOfTwoMakers() {
+    int tried = 0;
+    for (const QString& family : QFontDatabase::families()) {
+        const qsizetype maker = family.indexOf(QStringLiteral(" ["));
+        if (maker < 0 || tried == 3)
+            continue;
+        const QString bare = family.first(maker);
+        for (const QString& name : {bare, family}) {
+            for (const QString& style : QFontDatabase::styles(family)) {
+                doc::TextShape shape = shapeOf(name, QStringLiteral("A"));
+                shape.style = style;
+                const QString answer = refusalOf(shape);
+                QVERIFY2(answer == u"accepted" || answer == u"letters_missing text",
+                         qPrintable(name + u' ' + style + u' ' + answer));
+            }
+        }
+        ++tried;
+    }
+    if (tried == 0)
+        QSKIP("No family of two makers is installed");
+}
+
+void TestText::whatNoFontSets() {
+    if (!installed(kNoto))
+        QSKIP("Noto Sans is not installed");
+    for (const char16_t c : {u'\t', u'\r', u'\v', u'\0', u'\u0085', u'\u2028', u'\u2029'}) {
+        const auto made =
+            text::outlineOf(shapeOf(kNoto, QStringLiteral("a") + QChar(c) + QStringLiteral("b")));
+        QVERIFY(!made);
+        QCOMPARE(made.error().code, QStringLiteral("invalid_format"));
+        QCOMPARE(made.error().argument, QStringLiteral("text"));
+        QVERIFY2(made.error().message.contains(
+                     QStringLiteral("U+%1").arg(uint{c}, 4, 16, QLatin1Char('0')).toUpper()),
+                 qPrintable(made.error().message));
+    }
+    for (const QString& empty : {QString(), QStringLiteral("  "), QStringLiteral("\n")}) {
+        const auto made = text::outlineOf(shapeOf(kNoto, empty));
+        QVERIFY(made && made.value().empty());
+    }
+}
+
+void TestText::missingLetters() {
+    if (!installed(kNoto))
+        QSKIP("Noto Sans is not installed");
+    // On every line, each once, and not the soft hyphen that the font shares a place with.
+    const auto made = text::outlineOf(
+        shapeOf(kNoto, QStringLiteral("a\u6F22\u6F22\nb\u00AD\u5B57\nc\U0002070E")));
+    QVERIFY(!made);
+    QCOMPARE(made.error().code, QStringLiteral("letters_missing"));
+    QCOMPARE(made.error().argument, QStringLiteral("text"));
+    QVERIFY2(made.error().message.endsWith(QStringLiteral(" \u6F22, \u5B57, \U0002070E.")),
+             qPrintable(made.error().message));
+    // Unicode counts this sign as a format character, but it is drawn.
+    QCOMPARE(refusalOf(shapeOf(kNoto, QStringLiteral("a\u0600"))),
+             QStringLiteral("letters_missing text"));
+    // What only changes the look of a letter is not named with it.
+    const auto varied = text::outlineOf(shapeOf(kNoto, QStringLiteral("\u6F22\uFE00")));
+    QVERIFY(!varied);
+    QVERIFY2(varied.error().message.endsWith(QStringLiteral(" \u6F22.")),
+             qPrintable(varied.error().message));
+    // A joiner and a variation selector are requests, which a font may ignore.
+    for (const char16_t c : {u'\u200D', u'\uFE0F', u'\u00AD', u'\u200E'})
+        QCOMPARE(refusalOf(shapeOf(kNoto, QStringLiteral("a") + QChar(c) + QStringLiteral("b"))),
+                 QStringLiteral("accepted"));
+    // One that the font lacks leaves nothing behind.
+    const auto plain = boxes(shapeOf(kNoto, QStringLiteral("a")));
+    for (const QString& selector : {QStringLiteral("\uFE00"), QStringLiteral("\U000E0100")}) {
+        const auto ignored = boxes(shapeOf(kNoto, u'a' + selector));
+        QCOMPARE(ignored.size(), plain.size());
+        QVERIFY(std::abs(ignored[0].width() - plain[0].width()) < 1e-9);
+    }
+}
+
+void TestText::pictures() {
+    const QString emoji = QStringLiteral("Noto Color Emoji");
+    if (!installed(emoji))
+        QSKIP("Noto Color Emoji is not installed");
+    const QRawFont raw = QRawFont::fromFont(QFont(emoji));
+    if (raw.fontTable("CBDT").isEmpty() && raw.fontTable("sbix").isEmpty())
+        QSKIP("This Noto Color Emoji has outlines");
+    QCOMPARE(refusalOf(shapeOf(emoji, QStringLiteral("\U0001F600"))),
+             QStringLiteral("outline_failed family"));
+    // A space has no picture, and needs none. Asked second, because Qt then no longer knows
+    // the units of such a font.
+    if (raw.supportsCharacter(u' '))
+        QCOMPARE(refusalOf(shapeOf(emoji, QStringLiteral(" "))), QStringLiteral("accepted"));
+}
+
+// The command with real fonts, from the text to the object.
+void TestText::drawsText() {
+    if (!installed(kNoto))
+        QSKIP("Noto Sans is not installed");
+    doc::Registry registry;
+    QVERIFY(doc::addTextCommands(registry, text::outlineOf));
+    doc::Session session(registry, test::emptyProject());
+    const QJsonObject args{{QStringLiteral("on"), QStringLiteral("s1")},
+                           {QStringLiteral("text"), QStringLiteral("\u0104H\nI")},
+                           {QStringLiteral("family"), kNoto},
+                           {QStringLiteral("em"), 20},
+                           {QStringLiteral("align"), QStringLiteral("right")},
+                           {QStringLiteral("letter_spacing"), 0.1},
+                           {QStringLiteral("at"), QJsonArray{50, 60}}};
+    const auto done = session.run(QStringLiteral("draw.text"), args, doc::Author::Cli);
+    QVERIFY2(done, done ? "" : qPrintable(done.error().message));
+    const auto& objects = session.project().sheets.front()->layers.front()->objects;
+    QCOMPARE(objects.size(), std::size_t{1});
+    const auto* path = std::get_if<doc::Path>(&objects.front()->content);
+    QVERIFY(path);
+    const auto* shape = std::get_if<doc::TextShape>(&path->live);
+    QVERIFY(shape);
+    const auto expected = text::outlineOf(*shape);
+    QVERIFY(expected);
+    const geom::Bounds want = boundsOf(expected.value());
+    const geom::Bounds have = boundsOf(path->contours);
+    QVERIFY(distance(have.min, want.min + Vec2{50, 60}) < geom::tol::kSamePoint);
+    QVERIFY(distance(have.max, want.max + Vec2{50, 60}) < geom::tol::kSamePoint);
+    QVERIFY(have.max.x < 50.0 && have.min.y < 60.0 - 20.0);
+}
+
+// The host runs its commands on a thread of its own.
+void TestText::onAnotherThread() {
+    if (!installed(kNoto))
+        QSKIP("Noto Sans is not installed");
+    doc::TextShape shape = shapeOf(kNoto, kLithuanian);
+    shape.letterSpacing = 0.1;
+    const auto here = text::outlineOf(shape);
+    QVERIFY(here);
+    std::vector<std::vector<Contour>> made(2);
+    std::vector<std::unique_ptr<QThread>> threads;
+    for (auto& result : made)
+        threads.emplace_back(QThread::create([&result, &shape] {
+            if (auto outline = text::outlineOf(shape))
+                result = std::move(outline).value();
+        }));
+    for (const auto& thread : threads)
+        thread->start();
+    for (const auto& thread : threads)
+        QVERIFY(thread->wait());
+    QVERIFY(made[0] == here.value() && made[1] == here.value());
+}
+
+// Qt would end the whole program.
+void TestText::needsAnApplication() {
+    QCOMPARE(withoutApplication, QStringLiteral("internal_error family"));
+}
+
 // Fonts need a QGuiApplication, and the tests must run without a display.
 int main(int argc, char** argv) {
     std::vector<char*> arguments(argv, argv + argc);
@@ -307,6 +763,7 @@ int main(int argc, char** argv) {
     arguments.push_back(platform);
     arguments.push_back(offscreen);
     int count = static_cast<int>(arguments.size());
+    withoutApplication = refusalOf(shapeOf(kNoto, QStringLiteral("A")));
     QGuiApplication app(count, arguments.data());
     TestText test;
     return QTest::qExec(&test, argc, argv);
