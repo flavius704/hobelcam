@@ -191,6 +191,14 @@ private slots:
         QVERIFY(found);
         QVERIFY(geom::distance(found->centre, {-3, 1}) < 1e-12);
         QVERIFY(std::abs(found->radius - 7) < 1e-12);
+        // A short arc does not say exactly where the centre is, a long one does.
+        const auto uneven = wholeCircle(*geom::ContourBuilder(at(10))
+                                             .arcTo(at(10.01), bulge(0.01))
+                                             .arcTo(at(200), bulge(189.99))
+                                             .arcTo(at(10), bulge(170))
+                                             .close());
+        QVERIFY(uneven);
+        QVERIFY(geom::distance(uneven->centre, {-3, 1}) < 1e-12);
         // Twice around, and there and back.
         QVERIFY(!wholeCircle(*geom::ContourBuilder(at(0))
                                   .arcTo(at(180), 1)
