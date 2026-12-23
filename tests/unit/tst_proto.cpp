@@ -360,6 +360,11 @@ private slots:
         QCOMPARE(error.data, json("{\"code\":\"out_of_range\",\"field\":\"radius\",\"step\":0}"));
         QCOMPARE(error.hint(), QString());
 
+        refused.data = json("{\"ids\":[\"v6\"],\"total\":1}");
+        QCOMPARE(rpcError(refused).data,
+                 json("{\"code\":\"out_of_range\",\"field\":\"radius\",\"step\":0,"
+                      "\"ids\":[\"v6\"],\"total\":1}"));
+
         const RpcError limit =
             rpcError(str("limit"), str("Too much."), {}, json("{\"measured\":9,\"allowed\":8}"));
         QCOMPARE(limit.number, -32004);

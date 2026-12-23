@@ -53,6 +53,24 @@ struct History {
     std::int64_t revision = 0;
 };
 
+struct Reply;
+
+// What the host knows of a call while it runs, in another thread than the one that takes the
+// clients' messages (docs/protocol.md, "cancel" and "progress").
+class RunWatch {
+public:
+    virtual ~RunWatch() = default;
+
+    virtual bool isCancelled() const = 0;
+    // A fraction from 0 to 1, or nothing if it is not known.
+    virtual void progress(std::optional<double> fraction, const QString& message) = 0;
+    // Asked once for every call that has succeeded, when nothing but the commit is left to
+    // do. An error refuses the call, and nothing is committed. Without one it can no longer be
+    // cancelled. `reply` is what run() will return. `after` is the project it leads to, also
+    // for a dry run, or null if it changes nothing.
+    virtual std::optional<Error> admit(const Reply& reply, const Project* after) = 0;
+};
+
 // Given to a command handler. The handler reads and changes project(); the session
 // keeps or drops the result.
 class CommandContext {
@@ -81,6 +99,11 @@ public:
     // are top-level objects, each once.
     Result<std::int64_t> select(std::vector<Id> ids);
 
+    // For commands that can take longer than a moment, to call about ten times a second or
+    // more often. False if the call was cancelled: then return cancelled().
+    bool goesOn(std::optional<double> fraction = std::nullopt, const QString& message = {}) const;
+    static Error cancelled();
+
     // Runs the steps of project.batch on the same copy, each {"name", "args"}, and gives
     // the result of each. References to earlier steps are replaced by the ids they stand
     // for (docs/protocol.md, "References between batch steps"). The arguments are
@@ -106,7 +129,7 @@ private:
     Result<bool> move(int direction);
     friend class Session;
     CommandContext(const Registry& registry, const History& history, Author author, bool dryRun,
-                   const std::vector<Id>* selection, std::int64_t generation);
+                   const std::vector<Id>* selection, std::int64_t generation, RunWatch* watch);
 
     const Registry& m_registry;
     const History& m_history;
@@ -116,6 +139,7 @@ private:
     bool m_dryRun;
     const std::vector<Id>* m_selection;
     std::int64_t m_generation;
+    RunWatch* m_watch;                         // or null
     std::optional<std::vector<Id>> m_selected; // by select()
     int m_move = 0; // -1 undo, +1 redo
     int m_depth = 0;
@@ -150,9 +174,10 @@ public:
     // connection that asks, for the unchanged_ controls; 0 is fine if there is only one.
     // Refusals: those of Registry::check, "invalid_params" for unchanged_ controls that
     // make no sense, "revision_conflict" for an old if_revision, "items_changed" with
-    // ids and total in its data, and those of the command, with the document unchanged.
+    // ids and total in its data, those of the command, and those of `watch`, with the
+    // document unchanged.
     Result<Reply> run(const QString& name, const QJsonObject& given, Author author,
-                      ClientId client = 0);
+                      ClientId client = 0, RunWatch* watch = nullptr);
 
     // The commit the last successful run() made, for the journal. Empty after a read,
     // a dry run, a no-op or a refusal.
@@ -185,7 +210,7 @@ private:
     std::optional<Error> checkUnchanged(const Arguments& arguments, ClientId client) const;
     void dropVanished(const Delta& delta);
     Result<bool> replayOne(const Commit& commit);
-    void commitStep(Project project, const StepInfo& step);
+    void commitStep(ProjectPtr project, const StepInfo& step);
     void moveTo(std::size_t cursor, const NextIds& next);
 
     const Registry& m_registry;

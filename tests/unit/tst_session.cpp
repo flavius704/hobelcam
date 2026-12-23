@@ -114,6 +114,16 @@ Registry testCommands() {
                         return done.error();
                     return QJsonObject{};
                 }));
+    // Would take 100 rounds, and stops as soon as it is told to.
+    add(declare("test.long", kModifies, {},
+                [](CommandContext& ctx, const Arguments&) -> Result<QJsonObject> {
+                    const auto id = ctx.newId(IdKind::Object);
+                    insertObject(ctx.project(), str("l1"), 0, square(id.value(), 0, 0));
+                    for (int i = 0; i < 100; ++i)
+                        if (!ctx.goesOn(i / 100.0, str("Drilling")))
+                            return CommandContext::cancelled();
+                    return QJsonObject{};
+                }));
     // A step that tries to undo from inside a batch.
     add(declare("test.undo-inside", kModifies, {},
                 [](CommandContext& ctx, const Arguments&) -> Result<QJsonObject> {
@@ -200,6 +210,32 @@ QJsonObject step(const char* name, QJsonObject arguments = {}) {
     return QJsonObject{{str("name"), str(name)}, {str("args"), arguments}};
 }
 
+// Remembers what it was asked, and answers as it is told.
+struct Watch final : RunWatch {
+    bool cancelled = false;
+    std::optional<Error> refusal;
+
+    int asked = 0;
+    std::int64_t revision = -1;
+    QJsonObject value;
+    QString created;
+    std::optional<Project> after;
+    std::vector<std::pair<std::optional<double>, QString>> reports;
+
+    bool isCancelled() const override { return cancelled; }
+    void progress(std::optional<double> fraction, const QString& message) override {
+        reports.emplace_back(fraction, message);
+    }
+    std::optional<Error> admit(const Reply& reply, const Project* project) override {
+        ++asked;
+        revision = reply.revision;
+        value = reply.value;
+        created = list(reply.changes.created);
+        after = project ? std::optional(*project) : std::nullopt;
+        return refusal;
+    }
+};
+
 // Equal apart from the id counters, which undo leaves as they are.
 bool sameApartFromCounters(const Project& a, Project b) {
     b.next = a.next;
@@ -229,6 +265,11 @@ private slots:
     void replayRefusesWhatDoesNotFit();
     void replayKeepsCounters();
     void checkpoint();
+    void gateComesBeforeTheCommit();
+    void gateRefuses();
+    void gateForMoves();
+    void longCommandStops();
+    void batchStopsBetweenSteps();
     void randomSequences();
 
 private:
@@ -328,6 +369,151 @@ void TestSession::ifRevision() {
     QVERIFY(session.run(str("test.add"), args({{"into", str("l1")}, {"if_revision", 7}}),
                         Author::Mcp));
     QCOMPARE(session.revision(), 8);
+}
+
+void TestSession::gateComesBeforeTheCommit() {
+    Session session(m_registry, emptyProject());
+    Watch watch;
+    const auto run = [&](const char* name, const QJsonObject& given = {}) {
+        return session.run(str(name), given, Author::Mcp, 1, &watch);
+    };
+    auto reply = run("test.add", args({{"into", str("l1")}}));
+    QVERIFY(reply);
+    QCOMPARE(watch.asked, 1);
+    QCOMPARE(watch.revision, 1);
+    QCOMPARE(reply.value().revision, 1);
+    QCOMPARE(watch.value, reply.value().value);
+    QCOMPARE(watch.created, str("v1"));
+    QVERIFY(watch.after && sameContent(*watch.after, session.project()));
+
+    // What a preview leads to is known, but its revision never comes.
+    reply = run("test.add", args({{"into", str("l1")}, {"dry_run", true}}));
+    QVERIFY(reply);
+    QCOMPARE(watch.asked, 2);
+    QCOMPARE(watch.revision, 1);
+    QCOMPARE(watch.created, str("v2"));
+    QVERIFY(watch.after && !sameContent(*watch.after, session.project()));
+    QCOMPARE(session.revision(), 1);
+
+    QVERIFY(run("test.nothing"));
+    QCOMPARE(watch.asked, 3);
+    QCOMPARE(watch.revision, 1);
+    QVERIFY(!watch.after);
+    QVERIFY(run("test.count"));
+    QCOMPARE(watch.asked, 4);
+    QCOMPARE(watch.revision, 1);
+    QVERIFY(!watch.after);
+
+    // Nobody is asked about what does not come to an end.
+    QCOMPARE(code(run("test.add-then-fail")), str("planned"));
+    QCOMPARE(code(run("test.sneaky")), str("internal_error"));
+    QCOMPARE(code(run("test.none")), str("unknown_command"));
+    QCOMPARE(watch.asked, 4);
+}
+
+void TestSession::gateRefuses() {
+    Session session(m_registry, emptyProject());
+    QVERIFY(session.run(str("test.add"), args({{"into", str("l1")}}), Author::Cli));
+    QVERIFY(session.run(str("test.undo"), {}, Author::Cli));
+    const History before = session.history();
+    Watch watch;
+    watch.refusal = failure("limit");
+    watch.refusal->data = args({{"allowed", 8}});
+    for (const char* name : {"test.long", "test.nothing", "test.count", "test.redo"}) {
+        const auto refused = session.run(str(name), {}, Author::Cli, 1, &watch);
+        QVERIFY(!refused);
+        QCOMPARE(refused.error(), *watch.refusal);
+        QVERIFY(!session.lastCommit());
+        QCOMPARE(session.revision(), before.revision);
+        QCOMPARE(session.history().versions, before.versions);
+        QCOMPARE(session.history().steps, before.steps);
+        QCOMPARE(session.history().cursor, before.cursor);
+    }
+    QCOMPARE(watch.asked, 4);
+    // Not even the redo is lost, or the id.
+    QVERIFY(session.canRedo());
+    const auto next = session.run(str("test.add"), args({{"into", str("l1")}}), Author::Cli);
+    QVERIFY(next);
+    QCOMPARE(list(next.value().changes.created), str("v2"));
+}
+
+void TestSession::gateForMoves() {
+    Session session(m_registry, emptyProject());
+    QVERIFY(session.run(str("test.add"), args({{"into", str("l1")}}), Author::Cli));
+    Watch watch;
+    for (const char* name : {"test.undo", "test.redo"}) {
+        const std::int64_t before = session.revision();
+        const auto reply = session.run(str(name), {}, Author::Cli, 1, &watch);
+        QVERIFY(reply);
+        QCOMPARE(reply.value().revision, before + 1);
+        QCOMPARE(session.revision(), before + 1);
+        QCOMPARE(watch.revision, before + 1);
+        QVERIFY(watch.after && sameContent(*watch.after, session.project()));
+    }
+    // An undone step that changed nothing cannot exist, but a preview of undo can.
+    const auto preview =
+        session.run(str("test.undo"), args({{"dry_run", true}}), Author::Cli, 1, &watch);
+    QVERIFY(preview);
+    QCOMPARE(preview.value().revision, session.revision());
+    QCOMPARE(watch.revision, session.revision());
+    QVERIFY(watch.after && !sameContent(*watch.after, session.project()));
+}
+
+void TestSession::longCommandStops() {
+    Session session(m_registry, emptyProject());
+    Watch watch;
+    QVERIFY(session.run(str("test.long"), {}, Author::Cli, 1, &watch));
+    QCOMPARE(watch.reports.size(), std::size_t(100));
+    QCOMPARE(watch.reports[50].first, 0.5);
+    QCOMPARE(watch.reports[50].second, str("Drilling"));
+
+    // A batch tells its steps. Inside one its own fractions would mislead.
+    watch.reports.clear();
+    const auto batch = args({{"steps", QJsonArray{step("test.long"), step("test.long")}}});
+    QVERIFY(session.run(str("test.batch"), batch, Author::Cli, 1, &watch));
+    using Report = std::pair<std::optional<double>, QString>;
+    QCOMPARE(watch.reports, (std::vector<Report>{{0.0, str("Step 1 of 2: test.long")},
+                                                 {0.5, str("Step 2 of 2: test.long")}}));
+
+    watch.reports.clear();
+    watch.cancelled = true;
+    watch.asked = 0;
+    const Project before = session.project();
+    QCOMPARE(code(session.run(str("test.long"), {}, Author::Cli, 1, &watch)), str("cancelled"));
+    QCOMPARE(code(session.run(str("test.batch"), batch, Author::Cli, 1, &watch)), str("cancelled"));
+    QCOMPARE(watch.reports.size(), std::size_t(2));
+    QCOMPARE(watch.asked, 0);
+    QCOMPARE(session.revision(), 2);
+    QVERIFY(sameContent(session.project(), before));
+}
+
+// Also when no step ever asks whether to go on.
+void TestSession::batchStopsBetweenSteps() {
+    struct StopsAt final : RunWatch {
+        std::size_t at = 0;
+        std::size_t reports = 0;
+        bool isCancelled() const override { return reports > at; }
+        void progress(std::optional<double>, const QString&) override { ++reports; }
+        std::optional<Error> admit(const Reply&, const Project*) override { return {}; }
+    };
+    const QJsonObject add = step("test.add", args({{"into", str("l1")}}));
+    const auto batch = args({{"steps", QJsonArray{add, add, add}}});
+    for (std::size_t at = 0; at < 4; ++at) {
+        Session session(m_registry, emptyProject());
+        const Project before = session.project();
+        StopsAt watch;
+        watch.at = at;
+        const auto reply = session.run(str("test.batch"), batch, Author::Cli, 1, &watch);
+        QCOMPARE(watch.reports, std::min(at + 1, std::size_t(3)));
+        if (at == 3) {
+            QVERIFY(reply);
+            continue;
+        }
+        QCOMPARE(code(reply), str("cancelled"));
+        QVERIFY(!reply.error().step); // no step was refused
+        QCOMPARE(session.revision(), 0);
+        QVERIFY(sameContent(session.project(), before));
+    }
 }
 
 void TestSession::reads() {
