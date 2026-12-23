@@ -15,8 +15,10 @@
 #include <QSet>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTimer>
 
 #include <csignal>
+#include <functional>
 #include <memory>
 
 using namespace hobel;
@@ -74,6 +76,21 @@ QJsonObject step(const char* name, const QJsonObject& args) {
 const QJsonObject kModernMeta = obj({{"io.modelcontextprotocol/protocolVersion", "2026-07-28"},
                                      {"io.modelcontextprotocol/clientCapabilities", obj({})}});
 
+// As QTest::qWaitFor, which sleeps 10 ms between two looks. With a thousand answers one after
+// the other that is most of the time.
+bool arrives(const std::function<bool()>& condition) {
+    QTimer limit;
+    limit.setSingleShot(true);
+    limit.start(kLong);
+    while (!condition()) {
+        if (!limit.isActive())
+            return false;
+        QCoreApplication::processEvents(QEventLoop::WaitForMoreEvents);
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    }
+    return true;
+}
+
 // What an agent's program does: writes lines, and finds the answers by their ids.
 class Agent {
 public:
@@ -130,7 +147,7 @@ public:
             got, [&](const QJsonObject& m) { return m.value(str("id")) == QJsonValue(id); });
     }
     QJsonObject answer(int id) {
-        if (!QTest::qWaitFor([&] { return isAnswered(id); }, kLong))
+        if (!arrives([&] { return isAnswered(id); }))
             return {};
         return *std::ranges::find_if(
             got, [&](const QJsonObject& m) { return m.value(str("id")) == QJsonValue(id); });
