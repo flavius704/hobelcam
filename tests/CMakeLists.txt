@@ -14,6 +14,7 @@ hobel_test(tst_number SOURCES unit/tst_number.cpp DEPENDS hobel_geom)
 hobel_test(tst_geom SOURCES unit/tst_geom.cpp DEPENDS hobel_geom)
 hobel_test(tst_polynomial SOURCES unit/tst_polynomial.cpp DEPENDS hobel_geom)
 hobel_test(tst_fit SOURCES unit/tst_fit.cpp DEPENDS hobel_geom)
+hobel_test(tst_check SOURCES unit/tst_check.cpp DEPENDS hobel_geom)
 hobel_test(tst_shapes SOURCES unit/tst_shapes.cpp DEPENDS hobel_geom)
 hobel_test(tst_bspline SOURCES unit/tst_bspline.cpp DEPENDS hobel_geom)
 hobel_test(tst_fillet SOURCES unit/tst_fillet.cpp DEPENDS hobel_geom)
@@ -48,6 +49,8 @@ hobel_test(tst_doc_import SOURCES unit/tst_doc_import.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
 hobel_test(tst_file_reader SOURCES unit/tst_file_reader.cpp unit/doc_samples.h
     DEPENDS hobel_hobel)
+hobel_test(tst_doc_check SOURCES unit/tst_doc_check.cpp unit/doc_samples.h
+    DEPENDS hobel_doc)
 hobel_test(tst_doc_export SOURCES unit/tst_doc_export.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
 hobel_test(tst_file_writer SOURCES unit/tst_file_writer.cpp unit/doc_samples.h

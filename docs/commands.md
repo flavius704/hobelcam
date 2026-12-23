@@ -529,6 +529,31 @@ Each step sees the changes of the steps before it. If one is refused, nothing ch
 
 Changes the document. One undo step.
 
+### project.check
+
+Look for what would go wrong when the drawing is cut.
+
+```
+hobel project check <project.hbl>
+```
+
+Nothing is changed. open is a contour that is not closed; distance is between its ends. gap is two open ends that touch or nearly touch. duplicate is two contours that are the same up to 0.001 mm, the second above the first, whichever way they run. overlap is contours that run along each other, or one along itself, for the length given. self_crossing is a contour that crosses or touches itself, count times. tiny is a contour with count segments shorter than smallest; length is the shortest. outside is an object that reaches past the edge of its sheet, by the distance given, or is entirely off it. at is the place, or the first or worst of several. objects are what other commands take; contours say where in them it is, as query.segments counts them. Hidden and locked layers are looked at too, and each sheet by itself. Contours that cross each other are not told of.
+
+| Argument | Type | Notes | |
+|---|---|---|---|
+| `objects` | selector | default all | Only these objects: ids, selected, or filters such as "layer=Cut". |
+| `only` | open\|gap\|duplicate\|overlap\|self_crossing\|tiny\|outside | can be repeated | Look only for these kinds of findings. |
+| `gap` | number | mm, at least 0, default 0.01 | Open ends up to this far apart are a gap. |
+| `smallest` | number | mm, at least 0, default 0.01 | Segments shorter than this are tiny. |
+| `limit` | integer | at least 1 and at most 1024, default 100 | The most findings of each kind in the result. |
+
+| Result | Type | Notes | |
+|---|---|---|---|
+| `total` | integer | required | How many findings there are. |
+| `counts` | object | required | How many there are of each kind. |
+| `findings` | object | required, can be repeated | By kind, the first of each: kind, at, objects, and what the kind has. |
+| `complete` | true\|false | required | False if there was too much to look at everything. |
+
 ### project.close
 
 Close the project for everybody.

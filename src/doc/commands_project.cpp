@@ -187,7 +187,11 @@ Result<bool> addProgramCommands(Registry& registry, TextOutliner outliner, Drawi
 
 Result<bool> addDrawCommands(Registry& registry) { return addAll(registry, drawCommands()); }
 
-Result<bool> addQueryCommands(Registry& registry) { return addAll(registry, queryCommands()); }
+Result<bool> addQueryCommands(Registry& registry) {
+    auto all = queryCommands();
+    all.push_back(checkCommand());
+    return addAll(registry, std::move(all));
+}
 
 Result<bool> addSelectionCommands(Registry& registry) {
     return addAll(registry, selectionCommands());

@@ -12,6 +12,7 @@
 #include <QJsonObject>
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 
 namespace hobel::doc::detail {
@@ -82,6 +83,9 @@ template <typename T, typename Edit> std::shared_ptr<const T> edited(const T& it
     return copy;
 }
 
+// Every path in an object, its children's included, in drawing order.
+void eachPath(const Object& object, const std::function<void(const Object&, const Path&)>& visit);
+
 // What an object adds to a project, counting it and everything in it.
 struct Totals {
     std::int64_t objects = 0;
@@ -141,6 +145,7 @@ std::vector<Command> arrangeCommands();
 std::vector<Command> textCommands(TextOutliner outliner);
 Command importCommand(DrawingReader reader);
 Command exportCommand(DrawingWriter writer);
+Command checkCommand();
 // The first kMostPerPage of them as results.
 QJsonArray noteList(const std::vector<ImportNote>& notes);
 

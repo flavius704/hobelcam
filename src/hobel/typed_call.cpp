@@ -28,7 +28,8 @@ struct Short {
 };
 constexpr Short kShort[]{{"batch", "project.batch", nullptr},
                          {"import", "project.import", "file"},
-                         {"export", "project.export", "file"}};
+                         {"export", "project.export", "file"},
+                         {"check", "project.check", nullptr}};
 
 QString text(const char* ascii) {
     return QString::fromLatin1(ascii);
@@ -56,6 +57,7 @@ QString overview(const doc::Registry& commands) {
                 "       hobel batch <project.hbl> [options] < steps.jsonl\n"
                 "       hobel import <project.hbl> <file> --sheet <id> [options]\n"
                 "       hobel export <project.hbl> <file> --sheet <id> [options]\n"
+                "       hobel check <project.hbl> [options]\n"
                 "       hobel mcp --root <directory>\n"
                 "       hobel <group> <action> --help\n"
                 "       hobel reference\n"

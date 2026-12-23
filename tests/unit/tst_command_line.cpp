@@ -300,6 +300,9 @@ private slots:
             obj({{"sheet", "s1"}, {"file", drawing}}));
         row("export to replace", {"export", "a.hbl", "--overwrite", "--sheet=s1", "--file=-b.dxf"},
             obj({{"sheet", "s1"}, {"file", drawing}, {"overwrite", true}}));
+        row("check", {"check", "a.hbl"}, QJsonObject());
+        row("check for some", {"check", "a.hbl", "--only", "open", "--only=gap", "--gap", "0.5"},
+            obj({{"only", QJsonArray{str("open"), str("gap")}}, {"gap", 0.5}}));
         row("negative", {"transform", "move", "a.hbl", "--objects", "v1", "--by", "-1,-2.5"},
             obj({{"objects", "v1"}, {"by", QJsonArray{-1, -2.5}}}));
     }
@@ -570,6 +573,19 @@ private slots:
                  0);
         QCOMPARE(hobel(words({"import", "job.hbl", "none.svg", "--sheet", "s1"})).exit, 1);
         QCOMPARE(hobel(words({"import", "--help"})).exit, 0);
+    }
+
+    void checkDrawing() {
+        makeProject("job.hbl");
+        ask(words({"draw", "line", "job.hbl", "--on", "l1", "--from", "10,10", "--to", "20,10"}));
+        const QJsonObject done = ask(words({"check", "job.hbl"}));
+        QCOMPARE(done.value(str("total")), QJsonValue(1));
+        QCOMPARE(done.value(str("findings"))[0][str("kind")], QJsonValue(str("open")));
+        QCOMPARE(done.value(str("findings"))[0][str("objects")], QJsonValue(QJsonArray{str("v1")}));
+        // That something was found is a result, not a failure.
+        const Ran found = hobel(words({"check", "job.hbl"}));
+        QCOMPARE(found.exit, 0);
+        QVERIFY2(found.out.contains("open"), found.out.constData());
     }
 
     void exportDrawing() {
