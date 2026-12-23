@@ -3,6 +3,7 @@
 
 #include "geom/shapes.h"
 #include "geom/tolerance.h"
+#include "io/import_builder.h"
 
 #include <algorithm>
 #include <cmath>
@@ -265,54 +266,12 @@ DxfShape insert(Fields& fields) {
 
 // ---- Outlines
 
-bool isTiny(const Segment& segment) {
-    if (segment.kind() != Segment::Kind::Cubic)
-        return segment.length() < tol::kSamePoint;
-    // Never shorter than the curve, and quicker than its length.
-    return geom::distance(segment.start(), segment.control1()) +
-               geom::distance(segment.control1(), segment.control2()) +
-               geom::distance(segment.control2(), segment.end()) <
-           tol::kSamePoint;
-}
-
-bool isFinite(const Segment& segment) {
-    const geom::Bounds box = segment.bounds();
-    return std::isfinite(box.min.x) && std::isfinite(box.min.y) && std::isfinite(box.max.x) &&
-           std::isfinite(box.max.y);
-}
-
-// One contour of the segments, which belong to one object. Pieces too short to be moved
-// about are left out (tasks/M1-33). The next piece then starts where the last one that
-// stayed ends, so no point moves by more than kSamePoint however many go.
 void connect(const std::vector<Segment>& segments, bool closed, DxfDrawn& result) {
-    std::vector<Segment> kept;
-    kept.reserve(segments.size());
-    for (const Segment& segment : segments) {
-        if (!isFinite(segment)) {
-            result.fault = DxfDrawn::Fault::Invalid;
-            return;
-        }
-        const Segment next =
-            kept.empty() ? segment : segment.withEnds(kept.back().end(), segment.end());
-        if (isTiny(next))
-            ++result.tinyPieces;
-        else
-            kept.push_back(next);
-    }
-    while (closed && !kept.empty() && kept.back().end() != kept.front().start()) {
-        kept.back() = kept.back().withEnds(kept.back().start(), kept.front().start());
-        if (!isTiny(kept.back()))
-            break;
-        kept.pop_back();
-        ++result.tinyPieces;
-    }
-    if (kept.empty()) {
-        result.fault = DxfDrawn::Fault::Vanished;
-        return;
-    }
-    result.contour = geom::Contour::fromSegments(std::move(kept), closed);
+    CleanContour clean = cleanContour(segments, closed);
+    result.tinyPieces += clean.tinyPieces;
+    result.contour = std::move(clean.contour);
     if (!result.contour)
-        result.fault = DxfDrawn::Fault::Invalid;
+        result.fault = clean.vanished ? DxfDrawn::Fault::Vanished : DxfDrawn::Fault::Invalid;
 }
 
 // What the heights of the points of an object say.

@@ -20,6 +20,7 @@ struct ImportedObject {
 };
 
 struct ImportedLayer {
+    // Empty for objects the file has on no layer. The caller has to name that one.
     QString name;
     doc::Colour colour;
     bool visible = true;
