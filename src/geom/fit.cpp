@@ -245,14 +245,34 @@ double distanceTo(const Segment& s, Vec2 p) {
     return distance(p, s.pointAt(nearestParameter(s, p)));
 }
 
+// Whether p lies within the tolerance of the cubic. Nearly always a few steps from t, where the
+// last point was near, show that it does. Only when they do not is it worth looking for the
+// nearest point of the whole curve, which takes some thirty times as long.
+bool isNear(const Segment& cubic, Vec2 p, double tolerance, double& t) {
+    for (int step = 0; step < 4; ++step) {
+        const Vec2 off = p - cubic.pointAt(t);
+        if (length(off) <= tolerance)
+            return true;
+        const Vec2 along = cubic.derivativeAt(t);
+        const double squared = dot(along, along);
+        if (squared == 0.0)
+            break;
+        t = std::clamp(t + dot(off, along) / squared, 0.0, 1.0);
+    }
+    t = nearestParameter(cubic, p);
+    return distance(p, cubic.pointAt(t)) <= tolerance;
+}
+
 bool biarcFits(const Segment& cubic, const std::pair<Segment, Segment>& arcs, double tolerance) {
+    double nearFirst = 0.0;
+    double nearSecond = 0.5;
     for (int k = 0; k <= kSamples; ++k) {
         const double t = static_cast<double>(k) / kSamples;
         const Vec2 p = cubic.pointAt(t);
         if (std::min(distanceTo(arcs.first, p), distanceTo(arcs.second, p)) > tolerance)
             return false;
-        if (distanceTo(cubic, arcs.first.pointAt(t)) > tolerance ||
-            distanceTo(cubic, arcs.second.pointAt(t)) > tolerance)
+        if (!isNear(cubic, arcs.first.pointAt(t), tolerance, nearFirst) ||
+            !isNear(cubic, arcs.second.pointAt(t), tolerance, nearSecond))
             return false;
     }
     return true;
