@@ -88,8 +88,6 @@ bool DxfRecords::next(DxfRecord& record) {
 
 std::optional<double> dxfNumber(QByteArrayView value) {
     value = value.trimmed();
-    if (value.size() > 1 && value[0] == '+' && value[1] != '-')
-        value = value.sliced(1);
     return geom::parseNumber(
         std::string_view(value.data(), static_cast<std::size_t>(value.size())));
 }
