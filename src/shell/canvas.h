@@ -51,6 +51,11 @@ public:
     std::vector<doc::Id> selectedHere();
     // The same, and ends what the person is doing.
     std::vector<doc::Id> takeSelected();
+    // Whether what is moved snaps to what is there. A held Ctrl means the other.
+    void setSnapping(bool isSnapping) { m_isSnapping = isSnapping; }
+    bool isSnapping() const { return m_isSnapping; }
+    // Where it does so now.
+    const std::optional<Snap>& snap() const { return m_snap; }
     // Ends what the person is doing. What the arrow keys have done so far stays, a drag that
     // is not finished does not.
     void leaveGesture();
@@ -111,6 +116,8 @@ private:
     void takeFrame(QPointF to);
     void finishMove();
     void endGesture();
+    void moveTo(QPointF to, bool isOther); // than setSnapping() says
+    void setSnap(const std::optional<Snap>& snap);
     void setMoved(geom::Vec2 moved);
     bool nudge(const QKeyEvent& event); // false if there is nothing to move
     void ask(const std::vector<doc::Id>& ids);
@@ -134,6 +141,10 @@ private:
         bool isAdding = false;      // to what is selected
     } m_press;
     std::vector<doc::Id> m_moving;
+    IdSet m_held;                     // the same
+    std::optional<geom::Vec2> m_grip; // the place on them that snaps, before they were moved
+    std::optional<Snap> m_snap;
+    bool m_isSnapping = true;
     QSet<int> m_arrows; // that are held
     // Whole tenths of a mm, as many steps of 0.1 do not add up to a round number.
     int m_nudgedX = 0;

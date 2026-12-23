@@ -186,6 +186,16 @@ void MainWindow::makeMenus() {
                     withCanvas([](Canvas& canvas) { canvas.zoomBy(1.0 / kZoomStep); }));
     m_fit = add(view, tr("&Fit Sheet"), QKeySequence(Qt::CTRL | Qt::Key_0),
                 withCanvas([](Canvas& canvas) { canvas.fitSheet(); }));
+    view->addSeparator();
+    m_snap = view->addAction(tr("&Snap to Objects"));
+    m_snap->setShortcut(Qt::Key_F3);
+    m_snap->setCheckable(true);
+    m_snap->setChecked(QSettings().value(text("view/snap"), true).toBool());
+    connect(m_snap, &QAction::toggled, this, [this](bool isSnapping) {
+        QSettings().setValue(text("view/snap"), isSnapping);
+        for (int i = 0; i < projectCount(); ++i)
+            project(i)->canvas().setSnapping(isSnapping);
+    });
 }
 
 void MainWindow::listLayers() {
@@ -267,6 +277,7 @@ ProjectTab* MainWindow::add(proto::ProjectPath path, proto::Mode mode, QJsonObje
         m_position->setText(tr("X %1   Y %2 mm").arg(coordinate(point.x), coordinate(point.y)));
     });
     connect(&tab->canvas(), &Canvas::pointerLeft, m_position, &QLabel::clear);
+    tab->canvas().setSnapping(m_snap->isChecked());
     m_tabs->setCurrentIndex(m_tabs->addTab(tab, tab->title().replace(u'&', text("&&"))));
     showCurrent();
     return tab;

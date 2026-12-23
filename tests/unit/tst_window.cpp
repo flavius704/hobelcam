@@ -1259,6 +1259,42 @@ private slots:
     }
 
     // More than an edit may name.
+    // What the host is asked for is the exact place, and not that of the pointer.
+    void snaps() {
+        QSettings().remove(str("view/snap"));
+        Workshop shop(3);
+        QAction& snapping = *action(shop.window, "Snap to Objects");
+        QVERIFY(snapping.isCheckable() && snapping.isChecked());
+        const double pixel = 1.0 / shop.canvas().camera().scale();
+        // The lower left corner of v1 onto the upper right one of v2, each missed by two pixels.
+        const auto drag = [&](geom::Vec2 from) {
+            shop.press(from + geom::Vec2{2 * pixel, 0});
+            shop.go({100, 100});
+            shop.go({160 + 2 * pixel, 40 - 2 * pixel});
+            shop.release({160 + 2 * pixel, 40 - 2 * pixel});
+            return shop.settles();
+        };
+        QVERIFY(drag({10, 10}));
+        QCOMPARE(frameOf(shop, 0), str("160.00,40.00 210.00,70.00"));
+        shop.window.project(0)->canvas().leaveGesture();
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(until([&] { return frameOf(shop, 0) == u"10.00,10.00 60.00,40.00"; }));
+        // Switched off, in the projects that are open and in those to come.
+        snapping.trigger();
+        QCOMPARE(QSettings().value(str("view/snap")).toBool(), false);
+        QVERIFY(drag({10, 10}));
+        QVERIFY(frameOf(shop, 0) != u"160.00,40.00 210.00,70.00");
+        MainWindow second(hosts());
+        QVERIFY(!action(second, "Snap to Objects")->isChecked());
+        shop.window.newProject({600, 400});
+        QVERIFY(shows(shop.window, 1));
+        QVERIFY(!shop.window.project(1)->canvas().isSnapping());
+        snapping.trigger();
+        QVERIFY(shop.window.project(0)->canvas().isSnapping());
+        QVERIFY(shop.window.project(1)->canvas().isSnapping());
+        QCOMPARE(QSettings().value(str("view/snap")).toBool(), true);
+    }
+
     void movesVeryMany() {
         Workshop shop(1);
         QCOMPARE(run(shop.project(), "transform.array",
