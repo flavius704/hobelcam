@@ -242,6 +242,11 @@ int main() {
     const QString star =
         run("arrange.copy", on("v7", {{"by", at(0, 100)}}), "v7")["ids"][0].toString();
     run("path.simplify", {{"objects", star}, {"tolerance", 1.5}});
+    const QString twin = run("draw.line", {{"on", "l1"}, {"from", at(5, 95)}, {"to", at(9, 95)}},
+                             "-")["id"]
+                             .toString();
+    run("arrange.copy", on(qPrintable(twin), {{"by", at(1, 0)}}), "-");
+    run("path.remove-doubled", on("inside=0,90,99,110"));
     run("arrange.delete", on("inside=0,90,99,110"));
 
     run("transform.move", on("all", {{"by", at(3, 4)}}));

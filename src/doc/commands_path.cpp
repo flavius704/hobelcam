@@ -10,6 +10,46 @@
 #include <map>
 
 namespace hobel::doc::detail {
+
+Result<QJsonArray> putBack(CommandContext& context, const std::vector<ObjectPlace>& places,
+                           Results results) {
+    Totals more;
+    QJsonArray ids;
+    for (std::size_t i = 0; i < places.size(); ++i) {
+        if (results[i] == std::vector{places[i].object})
+            continue;
+        const Totals before = totals(*places[i].object);
+        more.objects -= before.objects;
+        more.segments -= before.segments;
+        for (const ObjectPtr& object : results[i]) {
+            const Totals after = totals(*object);
+            more.objects += after.objects;
+            more.segments += after.segments;
+            ids.append(object->id);
+        }
+    }
+    if (const auto room = roomFor(context.project(), more, "objects"); !room)
+        return room.error();
+    for (std::size_t i = 0; i < places.size();) {
+        const Layer& layer = *places[i].layer;
+        std::vector<ObjectPtr> objects;
+        bool changed = false;
+        for (std::size_t at = 0; at < layer.objects.size(); ++at) {
+            if (i < places.size() && places[i].layer == &layer && places[i].position == at) {
+                changed = changed || results[i] != std::vector{places[i].object};
+                std::ranges::move(results[i], std::back_inserter(objects));
+                ++i;
+            } else {
+                objects.push_back(layer.objects[at]);
+            }
+        }
+        if (changed)
+            replaceLayer(context.project(),
+                         edited(layer, [&](Layer& l) { l.objects = std::move(objects); }));
+    }
+    return ids;
+}
+
 namespace {
 
 using geom::Contour;
@@ -71,50 +111,6 @@ private:
     QJsonArray m_list;
     qint64 m_total = 0;
 };
-
-// What takes the place of each chosen object, lowest first. Itself if it did not change.
-using Results = std::vector<std::vector<ObjectPtr>>;
-
-// Puts them in, layer by layer, so that this takes no longer for many objects than for one.
-// Returns the ids of what is new or changed, in document order.
-Result<QJsonArray> putBack(CommandContext& context, const std::vector<ObjectPlace>& places,
-                           Results results) {
-    Totals more;
-    QJsonArray ids;
-    for (std::size_t i = 0; i < places.size(); ++i) {
-        if (results[i] == std::vector{places[i].object})
-            continue;
-        const Totals before = totals(*places[i].object);
-        more.objects -= before.objects;
-        more.segments -= before.segments;
-        for (const ObjectPtr& object : results[i]) {
-            const Totals after = totals(*object);
-            more.objects += after.objects;
-            more.segments += after.segments;
-            ids.append(object->id);
-        }
-    }
-    if (const auto room = roomFor(context.project(), more, "objects"); !room)
-        return room.error();
-    for (std::size_t i = 0; i < places.size();) {
-        const Layer& layer = *places[i].layer;
-        std::vector<ObjectPtr> objects;
-        bool changed = false;
-        for (std::size_t at = 0; at < layer.objects.size(); ++at) {
-            if (i < places.size() && places[i].layer == &layer && places[i].position == at) {
-                changed = changed || results[i] != std::vector{places[i].object};
-                std::ranges::move(results[i], std::back_inserter(objects));
-                ++i;
-            } else {
-                objects.push_back(layer.objects[at]);
-            }
-        }
-        if (changed)
-            replaceLayer(context.project(),
-                         edited(layer, [&](Layer& l) { l.objects = std::move(objects); }));
-    }
-    return ids;
-}
 
 // ---- Joining and closing
 

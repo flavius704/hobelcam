@@ -261,7 +261,7 @@ Command checkCommand() {
         "entirely off it. at is the place, or the first or worst of several. objects are what "
         "other commands take; contours say where in them it is, as query.segments counts them. "
         "Hidden and locked layers are looked at too, and each sheet by itself. Contours that "
-        "cross each other are not told of.");
+        "cross each other are not told of. path.remove-doubled removes duplicates and overlaps.");
     return command;
 }
 

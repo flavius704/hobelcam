@@ -2,13 +2,12 @@
 #include "geom/check.h"
 
 #include "geom/intersect.h"
+#include "geom/overlap.h"
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <cstdint>
 #include <limits>
-#include <numeric>
 #include <optional>
 #include <tuple>
 #include <utility>
@@ -17,160 +16,7 @@ namespace hobel::geom {
 
 namespace {
 
-// How far apart two lines may be to count as one.
-constexpr double kSame = tol::kCurve;
-
-Bounds grown(Bounds box, double by) {
-    return {box.min - Vec2{by, by}, box.max + Vec2{by, by}};
-}
-
-bool touch(const Bounds& a, const Bounds& b) {
-    return a.min.x <= b.max.x && b.min.x <= a.max.x && a.min.y <= b.max.y && b.min.y <= a.max.y;
-}
-
-double distanceTo(const Bounds& box, Vec2 p) {
-    return length({std::max({box.min.x - p.x, 0.0, p.x - box.max.x}),
-                   std::max({box.min.y - p.y, 0.0, p.y - box.max.y})});
-}
-
-// Finds the boxes at a place without looking at all of them: a binary tree, each half with
-// the boxes on one side of the middle.
-class BoxTree {
-public:
-    explicit BoxTree(std::vector<Bounds> boxes)
-        : m_boxes(std::move(boxes)), m_order(m_boxes.size()) {
-        std::iota(m_order.begin(), m_order.end(), std::uint32_t{0});
-        if (!m_order.empty())
-            build(0, std::uint32_t(m_order.size()));
-    }
-
-    const Bounds& box(std::size_t i) const { return m_boxes[i]; }
-
-    // visit(i) for every box that touches `where`, until it returns false.
-    template <typename Visit> void at(const Bounds& where, Visit visit) const {
-        descend([&](const Bounds& box) { return touch(box, where); }, visit);
-    }
-
-    // visit(i) for every box nearer to p than reach(), which may shrink meanwhile.
-    template <typename Reach, typename Visit> void near(Vec2 p, Reach reach, Visit visit) const {
-        descend([&](const Bounds& box) { return distanceTo(box, p) < reach(); },
-                [&](std::size_t i) {
-                    visit(i);
-                    return true;
-                });
-    }
-
-private:
-    static constexpr std::uint32_t kLeaf = 4;
-
-    struct Node {
-        Bounds box;
-        std::uint32_t begin;
-        std::uint32_t end;
-        std::uint32_t right; // The left child follows its parent. 0 for a leaf.
-    };
-
-    std::uint32_t build(std::uint32_t begin, std::uint32_t end) {
-        const auto self = std::uint32_t(m_nodes.size());
-        Bounds all;
-        Bounds middles;
-        for (std::uint32_t i = begin; i < end; ++i) {
-            const Bounds& box = m_boxes[m_order[i]];
-            all.include(box);
-            middles.include(midpoint(box.min, box.max));
-        }
-        m_nodes.push_back({all, begin, end, 0});
-        if (end - begin <= kLeaf)
-            return self;
-        const bool byX = middles.width() >= middles.height();
-        const auto middle = [&](std::uint32_t i) {
-            const Vec2 p = midpoint(m_boxes[i].min, m_boxes[i].max);
-            return std::pair(byX ? p.x : p.y, i); // the same on every system
-        };
-        const std::uint32_t half = begin + (end - begin) / 2;
-        std::nth_element(m_order.begin() + begin, m_order.begin() + half, m_order.begin() + end,
-                         [&](std::uint32_t a, std::uint32_t b) { return middle(a) < middle(b); });
-        build(begin, half);
-        const std::uint32_t right = build(half, end);
-        m_nodes[self].right = right;
-        return self;
-    }
-
-    template <typename Wanted, typename Visit> void descend(Wanted wanted, Visit visit) const {
-        if (m_nodes.empty())
-            return;
-        std::array<std::uint32_t, 64> open{0}; // deeper than 2^32 boxes make it
-        std::size_t count = 1;
-        while (count > 0) {
-            const Node& node = m_nodes[open[--count]];
-            if (!wanted(node.box))
-                continue;
-            if (node.right != 0) {
-                open[count++] = node.right;
-                open[count++] = std::uint32_t(&node - m_nodes.data()) + 1;
-                continue;
-            }
-            for (std::uint32_t i = node.begin; i < node.end; ++i)
-                if (wanted(m_boxes[m_order[i]]) && !visit(std::size_t(m_order[i])))
-                    return;
-        }
-    }
-
-    std::vector<Bounds> m_boxes;
-    std::vector<std::uint32_t> m_order;
-    std::vector<Node> m_nodes;
-};
-
-double distanceTo(const Segment& segment, Vec2 p) {
-    return distance(segment.pointAt(nearestParameter(segment, p)), p);
-}
-
-Segment part(const Segment& segment, double from, double to) {
-    Segment rest = to < 1.0 ? segment.split(to).first : segment;
-    return from > 0.0 ? rest.split(from / to).second : rest;
-}
-
-// The parameters 0 and 1 and some between them. Two curves of these kinds that are close at
-// all of them, and at both ends of the stretch they have in common, are close between them.
-constexpr std::array kSamples{0.0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1.0};
-
-struct Stretch {
-    double length = 0.0;
-    double longest = 0.0;
-    Vec2 middle; // of the longest
-};
-
-// Where a runs along b. Lines, arcs and cubics that are the same for any way at all are the
-// same until one of them ends. So only the stretches between ends need a look, and two curves
-// that merely touch are not taken for one.
-Stretch commonStretch(const Segment& a, const Segment& b) {
-    std::array<double, 4> cuts{0.0, nearestParameter(a, b.start()), nearestParameter(a, b.end()),
-                               1.0};
-    std::ranges::sort(cuts);
-    const bool areLines = a.kind() == Segment::Kind::Line && b.kind() == Segment::Kind::Line;
-    Stretch all;
-    for (std::size_t i = 0; i + 1 < cuts.size(); ++i) {
-        const double from = cuts[i];
-        const double to = cuts[i + 1];
-        if (!(to > from))
-            continue;
-        const auto isNear = [&](double sample) {
-            return distanceTo(b, a.pointAt(from + (to - from) * sample)) <= kSame;
-        };
-        if (!isNear(0.0) || !isNear(1.0) || (!areLines && !std::ranges::all_of(kSamples, isNear)))
-            continue;
-        const double size =
-            areLines ? distance(a.pointAt(from), a.pointAt(to)) : part(a, from, to).length();
-        if (size <= kSame) // b only ends here
-            continue;
-        all.length += size;
-        if (size > all.longest) {
-            all.longest = size;
-            all.middle = a.pointAt(0.5 * (from + to));
-        }
-    }
-    return all;
-}
+using namespace detail;
 
 // The two parameters at which a cubic is at the same place, if it makes a loop.
 std::optional<std::pair<double, double>> loopOf(const Segment& cubic) {
@@ -231,7 +77,9 @@ private:
     struct Overlapping {
         std::uint32_t first;
         std::uint32_t second;
-        Stretch stretch;
+        double length;
+        double longest;
+        Vec2 middle; // of the longest stretch
     };
     // Two places on one contour that are at the same point.
     struct Crossing {
@@ -474,11 +322,21 @@ private:
         const Owner a = m_owners[i];
         const Owner b = m_owners[k];
         const bool isOne = a.contour == b.contour;
-        const Stretch stretch =
-            canOverlap(i, k) ? commonStretch(segment(a), segment(b)) : Stretch{};
-        if (stretch.length > 0.0)
-            m_overlaps.push_back({a.contour, b.contour, stretch});
-        if (!isOne || stretch.length > 0.0)
+        if (canOverlap(segment(a), m_segments.box(i), segment(b), m_segments.box(k))) {
+            Overlapping both{a.contour, b.contour, 0.0, 0.0, {}};
+            for (const Stretch& stretch : commonStretches(segment(a), segment(b))) {
+                both.length += stretch.length;
+                if (stretch.length > both.longest) {
+                    both.longest = stretch.length;
+                    both.middle = segment(a).pointAt(0.5 * (stretch.from + stretch.to));
+                }
+            }
+            if (both.length > 0.0) {
+                m_overlaps.push_back(both);
+                return;
+            }
+        }
+        if (!isOne)
             return;
         const Contour& contour = *m_contours[a.contour];
         const bool follows = b.segment == a.segment + 1;
@@ -492,18 +350,6 @@ private:
                     {a.contour, a.segment, b.segment, meeting.ta, meeting.tb, meeting.point});
     }
 
-    // A stretch in common ends where one of the two does. So two of the four ends have to be at
-    // the other one, which rules out nearly all that cross.
-    bool canOverlap(std::size_t i, std::size_t k) const {
-        const auto endsIn = [&](std::size_t from, std::size_t in) {
-            const Bounds box = grown(m_segments.box(in), 2.0 * kSame);
-            const Segment& ends = segment(m_owners[from]);
-            return int(touch(box, {ends.start(), ends.start()})) +
-                   int(touch(box, {ends.end(), ends.end()}));
-        };
-        return endsIn(i, k) + endsIn(k, i) >= 2;
-    }
-
     void overlaps() {
         std::ranges::stable_sort(m_overlaps, {}, [](const Overlapping& each) {
             return std::pair(each.first, each.second);
@@ -515,11 +361,11 @@ private:
             for (; i < m_overlaps.size() && m_overlaps[i].first == all.first &&
                    m_overlaps[i].second == all.second;
                  ++i) {
-                const Stretch& stretch = m_overlaps[i].stretch;
-                all.size += stretch.length;
-                if (stretch.longest > longest) {
-                    longest = stretch.longest;
-                    all.at = stretch.middle;
+                const Overlapping& each = m_overlaps[i];
+                all.size += each.length;
+                if (each.longest > longest) {
+                    longest = each.longest;
+                    all.at = each.middle;
                 }
             }
             if (all.size > tol::kJoinGap)

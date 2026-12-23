@@ -209,7 +209,7 @@ Result<bool> addShapeCommands(Registry& registry) {
     for (auto* group : {booleanCommands, cornerCommands, pathCommands})
         if (const auto added = addAll(registry, group()); !added)
             return added;
-    return true;
+    return registry.add(removeDoubledCommand());
 }
 
 Result<bool> addTextCommands(Registry& registry, TextOutliner outliner) {
