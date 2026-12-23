@@ -3,9 +3,11 @@
 
 #include "doc/command.h"
 #include "doc/document.h"
+#include "doc/imported.h"
 #include "geom/contour.h"
 
 #include <functional>
+#include <optional>
 #include <vector>
 
 namespace hobel::doc {
@@ -40,7 +42,20 @@ using TextOutliner = std::function<Result<std::vector<geom::Contour>>(const Text
 
 // draw.text, which makes its outlines with this.
 Result<bool> addTextCommands(Registry& registry, TextOutliner outliner);
+
+struct ImportRequest {
+    QString file; // an absolute path
+    // Counts before what the file says about its units.
+    std::optional<double> millimetresPerUnit;
+};
+// Reads a drawing, and stops with cancelled() soon after context.goesOn() says so. Refusals
+// reach the caller unchanged. src/doc does not know files, so the program passes this in.
+using DrawingReader =
+    std::function<Result<ImportedDrawing>(const CommandContext& context, const ImportRequest&)>;
+// project.import, which reads files with this.
+Result<bool> addImportCommand(Registry& registry, DrawingReader reader);
+
 // All of these, which are the commands of the program.
-Result<bool> addProgramCommands(Registry& registry, TextOutliner outliner);
+Result<bool> addProgramCommands(Registry& registry, TextOutliner outliner, DrawingReader reader);
 
 } // namespace hobel::doc

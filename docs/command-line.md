@@ -4,6 +4,7 @@
 hobel project new job.hbl --size 2500x1250
 hobel draw circle job.hbl --on l1 --centre 50,50 --radius 5
 hobel draw text job.hbl --on l1 --at 10,10 --em 20 --family "Noto Sans" --text "Oak"
+hobel import job.hbl sign.dxf --sheet s1
 hobel query bounds job.hbl --objects "layer=l1" --json
 hobel batch job.hbl < steps.jsonl
 ```
@@ -23,6 +24,7 @@ them all; `hobel <group> <action> --help` explains one. The names there are thos
   `--size 2500x1250`.
 - After `--` nothing is an option any more, for a project whose name starts with a dash.
 - Files are looked for from the current directory.
+- `hobel import <project.hbl> <file>` is short for `hobel project import <project.hbl> --file <file>`.
 - Fonts are those of the computer. No display is needed. A font that is not installed, or that
   lacks a letter, is refused; another one is never taken instead.
 
