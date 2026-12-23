@@ -172,12 +172,14 @@ Result<bool> addFileCommands(Registry& registry) {
     return addAll(registry, fileCommands());
 }
 
-Result<bool> addProgramCommands(Registry& registry, TextOutliner outliner) {
+Result<bool> addProgramCommands(Registry& registry, TextOutliner outliner, DrawingReader reader) {
     for (auto* add : {addStructureCommands, addFileCommands, addDrawCommands, addQueryCommands,
                       addSelectionCommands, addTransformCommands, addArrangeCommands})
         if (const auto added = add(registry); !added)
             return added;
-    return addTextCommands(registry, std::move(outliner));
+    if (const auto added = addTextCommands(registry, std::move(outliner)); !added)
+        return added;
+    return addImportCommand(registry, std::move(reader));
 }
 
 Result<bool> addDrawCommands(Registry& registry) { return addAll(registry, drawCommands()); }
@@ -208,6 +210,12 @@ Result<bool> addTextCommands(Registry& registry, TextOutliner outliner) {
     if (!outliner)
         return refusal("internal_error", QStringLiteral("draw.text needs a text outliner."));
     return addAll(registry, textCommands(std::move(outliner)));
+}
+
+Result<bool> addImportCommand(Registry& registry, DrawingReader reader) {
+    if (!reader)
+        return refusal("internal_error", QStringLiteral("project.import needs a reader."));
+    return registry.add(importCommand(std::move(reader)));
 }
 
 } // namespace hobel::doc

@@ -166,9 +166,17 @@ int main() {
     const TextOutliner outliner = [](const TextShape&) -> Result<std::vector<Contour>> {
         return std::vector<Contour>{*rectangleOutline({0, 0}, 1, 1, 0)};
     };
+    const DrawingReader reader = [](const CommandContext&,
+                                    const ImportRequest&) -> Result<ImportedDrawing> {
+        ImportedDrawing drawing;
+        const ImportedObject object{{*rectangleOutline({0, 0}, 1, 1, 0)}};
+        drawing.layers = {{"Mine", {}, true, false, {object}}, {"Imported", {}, true, false, {object}}};
+        return drawing;
+    };
     if (!addStructureCommands(registry) || !addDrawCommands(registry) ||
         !addTransformCommands(registry) || !addArrangeCommands(registry) ||
-        !addShapeCommands(registry) || !addTextCommands(registry, outliner))
+        !addShapeCommands(registry) || !addTextCommands(registry, outliner) ||
+        !addImportCommand(registry, reader))
         return 2;
     if (!problems(sample()).isEmpty())
         return 2;
@@ -256,6 +264,8 @@ int main() {
     run("draw.polygon", {{"on", "l1"}, {"centre", at(0, 0)}, {"radius", 3}, {"vertices", 5}}, "-");
     run("draw.text", {{"on", "l1"}, {"text", "I"}, {"family", "F"}, {"em", 5}, {"at", at(0, 0)}},
         "-");
+    run("layer.rename", {{"id", "l2"}, {"name", "Mine"}});
+    run("project.import", {{"sheet", "s1"}, {"file", "/a.dxf"}}, "- - -");
     run("project.batch",
         {{"steps", QJsonArray{QJsonObject{{"name", "arrange.copy"}, {"args", on("v7")}},
                               QJsonObject{{"name", "transform.move"},

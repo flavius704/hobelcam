@@ -34,7 +34,11 @@ const doc::Registry& commands() {
         const auto noFonts = [](const doc::TextShape&) -> doc::Result<std::vector<geom::Contour>> {
             qFatal("Nothing here may draw text");
         };
-        if (!doc::addProgramCommands(all, noFonts))
+        const auto noFiles = [](const doc::CommandContext&,
+                                const doc::ImportRequest&) -> doc::Result<doc::ImportedDrawing> {
+            qFatal("Nothing here may read a drawing");
+        };
+        if (!doc::addProgramCommands(all, noFonts, noFiles))
             qFatal("The commands do not fit together");
         return all;
     }();
@@ -280,6 +284,13 @@ private slots:
             obj({{"id", "l1"}, {"name", "--id"}}));
         row("a dash ends nothing", {"layer", "rename", "--id", "l1", "--name", "x", "--", "a.hbl"},
             obj({{"id", "l1"}, {"name", "x"}}));
+        const QString drawing = QDir::current().absoluteFilePath(str("-b.dxf"));
+        row("import", {"import", "a.hbl", "--sheet", "s1", "--", "-b.dxf"},
+            obj({{"sheet", "s1"}, {"file", drawing}}));
+        row("import with the option", {"import", "--file=-b.dxf", "a.hbl", "--sheet", "s1"},
+            obj({{"sheet", "s1"}, {"file", drawing}}));
+        row("the whole name", {"project", "import", "a.hbl", "--sheet=s1", "--file=-b.dxf"},
+            obj({{"sheet", "s1"}, {"file", drawing}}));
         row("negative", {"transform", "move", "a.hbl", "--objects", "v1", "--by", "-1,-2.5"},
             obj({{"objects", "v1"}, {"by", QJsonArray{-1, -2.5}}}));
     }
@@ -321,6 +332,13 @@ private slots:
             "invalid_format");
         row("too large", {"project", "new", "a.hbl", "--size", "1e9x10"}, "out_of_range");
         row("a dry read", {"project", "info", "a.hbl", "--dry-run"}, "unknown_argument");
+        row("import nothing", {"import", "a.hbl", "--sheet", "s1"}, "missing_argument");
+        row("import two", {"import", "a.hbl", "b.dxf", "c.dxf", "--sheet", "s1"},
+            "unexpected_argument");
+        row("import twice", {"import", "a.hbl", "b.dxf", "--file", "b.dxf", "--sheet", "s1"},
+            "invalid_format");
+        row("import after the whole name", {"project", "import", "a.hbl", "b.dxf", "--sheet", "s1"},
+            "unexpected_argument");
         row("steps twice", {"batch", "a.hbl", "--steps", "{}"}, "unexpected_argument");
     }
     void typedWrong() {
@@ -509,6 +527,34 @@ private slots:
         const Ran wrong = hobel(words({"batch", "none.hbl", "--json"}), steps + "x\n");
         QCOMPARE(wrong.exit, 2);
         QCOMPARE(wrong.error().value(str("line")).toInt(), 4);
+    }
+
+    void importDrawing() {
+        makeProject("job.hbl");
+        QFile drawing(file("sign.svg"));
+        QVERIFY(drawing.open(QIODevice::WriteOnly));
+        drawing.write("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 50'>"
+                      "<g id='Holes'><circle cx='10' cy='10' r='4'/></g>"
+                      "<g id='Holes'><path d='M50,8h5h1e-13v5'/></g></svg>");
+        drawing.close();
+        const Ran refused = hobel(words({"import", "job.hbl", "sign.svg", "--sheet", "s1"}));
+        QCOMPARE(refused.exit, 1);
+        QVERIFY2(refused.err.contains("--units"), refused.err.constData());
+        const QJsonObject done = ask(words({"import", "job.hbl", "sign.svg", "--sheet", "s1",
+                                            "--units", "mm", "--at", "20,30"}));
+        QCOMPARE(done.value(str("created")),
+                 QJsonValue(QJsonArray{str("l2"), str("v1"), str("v2")}));
+        QCOMPARE(done.value(str("notes"))[0][str("code")], QJsonValue(str("tiny_pieces")));
+        // From the saved file.
+        const QJsonObject bounds = ask(words({"query", "bounds", "job.hbl", "--objects", "v1"}));
+        QCOMPARE(bounds.value(str("min")), QJsonValue(QJsonArray{20, 30}));
+        QCOMPARE(bounds.value(str("max")), QJsonValue(QJsonArray{28, 38}));
+        // A piece shorter than the spacing of numbers at the new place could not be moved.
+        QCOMPARE(hobel(words({"transform", "move", "job.hbl", "--objects", "v2", "--by", "1000,0"}))
+                     .exit,
+                 0);
+        QCOMPARE(hobel(words({"import", "job.hbl", "none.svg", "--sheet", "s1"})).exit, 1);
+        QCOMPARE(hobel(words({"import", "--help"})).exit, 0);
     }
 
     // Fonts without a display, whatever the desktop has set.

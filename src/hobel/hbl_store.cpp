@@ -2,6 +2,7 @@
 #include "hobel/hbl_store.h"
 
 #include "doc/commands.h"
+#include "hobel/file_error.h"
 #include "io/hbl_format.h"
 #include "io/hbl_read.h"
 #include "io/staged_file.h"
@@ -26,20 +27,6 @@ constexpr std::size_t kNamedObjects = 100; // of a note, which may be about all 
 
 QString text(const char* ascii) {
     return QString::fromLatin1(ascii);
-}
-
-Error asError(const FileError& error) {
-    QJsonObject data;
-    if (!error.entry.isEmpty())
-        data.insert(text("entry"), error.entry);
-    if (!error.object.isEmpty())
-        data.insert(text("object"), error.object);
-    for (const auto& [name, number] :
-         {std::pair("measured", error.measured), std::pair("allowed", error.allowed),
-          std::pair("offset", error.offset)})
-        if (number)
-            data.insert(text(name), *number);
-    return {error.code, error.message, {}, {}, std::nullopt, data};
 }
 
 Error cannotRead(const QString& why) {

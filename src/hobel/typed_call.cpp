@@ -18,8 +18,15 @@ using doc::Field;
 using doc::Result;
 using doc::ValueType;
 
-constexpr const char* kBatch = "project.batch";
 constexpr const char* kSteps = "steps";
+
+// Commands that can be typed in one word.
+struct Short {
+    const char* word;
+    const char* command;
+    const char* second; // the argument that a second word without an option is, or null
+};
+constexpr Short kShort[]{{"batch", "project.batch", nullptr}, {"import", "project.import", "file"}};
 
 QString text(const char* ascii) {
     return QString::fromLatin1(ascii);
@@ -45,6 +52,7 @@ QString commandList(const doc::Registry& commands, const QString& group) {
 QString overview(const doc::Registry& commands) {
     return text("Usage: hobel <group> <action> <project.hbl> [options]\n"
                 "       hobel batch <project.hbl> [options] < steps.jsonl\n"
+                "       hobel import <project.hbl> <file> --sheet <id> [options]\n"
                 "       hobel <group> <action> --help\n"
                 "       hobel reference\n"
                 "       hobel --version\n"
@@ -144,16 +152,22 @@ QJsonObject withAbsolutePaths(const doc::Registry& commands, const Command& comm
 
 class Reader {
 public:
-    Reader(const doc::Registry& commands, const Command& command)
-        : m_commands(commands), m_command(command), m_fields(command.allArguments()) {}
+    Reader(const doc::Registry& commands, const Command& command, const char* second)
+        : m_commands(commands), m_command(command), m_fields(command.allArguments()),
+          m_second(second) {}
 
     bool wantsHelp() const { return m_wantsHelp; }
 
     std::optional<Error> read(const QStringList& words) {
-        bool onlyProjects = false;
+        bool noOptions = false;
         for (qsizetype i = 0; i < words.size(); ++i) {
             const QString& word = words[i];
-            if (onlyProjects || !word.startsWith(u'-') || word == u"-") {
+            if (noOptions || !word.startsWith(u'-') || word == u"-") {
+                if (!m_project.isEmpty() && m_second) {
+                    if (const auto error = store(field(std::exchange(m_second, nullptr)), word))
+                        return error;
+                    continue;
+                }
                 if (!m_project.isEmpty())
                     return wrong("unexpected_argument",
                                  text("\"%1\" is one argument too many.").arg(word),
@@ -162,7 +176,7 @@ public:
                     return wrong("missing_argument", text("The path of the project is empty."));
                 m_project = word;
             } else if (word == u"--") {
-                onlyProjects = true;
+                noOptions = true;
             } else if (word == u"--json") {
                 // asksForJson() has seen it.
             } else if (isInformation(word)) {
@@ -218,6 +232,11 @@ private:
         return {text(code), message, hint.isEmpty() ? helpHint(m_command) : hint, argument};
     }
 
+    const Field& field(const char* name) const {
+        return *std::ranges::find_if(
+            m_fields, [&](const Field& each) { return each.name == QLatin1String(name); });
+    }
+
     // Moves `i` to the last word of the option.
     std::optional<Error> readOption(const QStringList& words, qsizetype& i) {
         const QString name = words[i].section(u'=', 0, 0);
@@ -267,6 +286,7 @@ private:
     const doc::Registry& m_commands;
     const Command& m_command;
     std::vector<Field> m_fields;
+    const char* m_second; // Short::second until that word has come
     QString m_project;
     QJsonObject m_given; // under the names of the registry, controls included
     bool m_wantsHelp = false;
@@ -297,9 +317,13 @@ readTyped(const doc::Registry& commands, const QStringList& words, const Input& 
     if (first.isEmpty() || first.startsWith(u'-'))
         return wrong("missing_argument", text("Which command?"), text("See hobel --help."));
 
-    const bool isBatch = first == u"batch";
-    QString name = text(kBatch);
-    if (!isBatch) {
+    const auto* const shortForm = std::ranges::find_if(
+        kShort, [&](const Short& each) { return first == QLatin1String(each.word); });
+    const bool isShort = shortForm != std::end(kShort);
+    QString name;
+    if (isShort) {
+        name = text(shortForm->command);
+    } else {
         const QString list = commandList(commands, first);
         const QString action = words.value(1);
         if (action.isEmpty() || action.startsWith(u'-') || isInformation(action)) {
@@ -325,12 +349,12 @@ readTyped(const doc::Registry& commands, const QStringList& words, const Input& 
         return TypedError{std::move(error), {}};
     }
 
-    Reader reader(commands, *found.value());
-    if (auto error = reader.read(words.mid(isBatch ? 1 : 2)))
+    Reader reader(commands, *found.value(), isShort ? shortForm->second : nullptr);
+    if (auto error = reader.read(words.mid(isShort ? 1 : 2)))
         return TypedError{std::move(*error), {}};
     if (reader.wantsHelp())
         return Information{doc::helpText(*found.value())};
-    auto call = reader.finish(isBatch ? &input : nullptr);
+    auto call = reader.finish(first == u"batch" ? &input : nullptr);
     if (auto* error = std::get_if<TypedError>(&call))
         return std::move(*error);
     return std::get<TypedCall>(std::move(call));

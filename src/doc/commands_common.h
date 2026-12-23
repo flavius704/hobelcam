@@ -159,5 +159,6 @@ std::vector<Command> arrangeCommands();
 std::vector<Command> booleanCommands();
 std::vector<Command> cornerCommands();
 std::vector<Command> textCommands(TextOutliner outliner);
+Command importCommand(DrawingReader reader);
 
 } // namespace hobel::doc::detail
