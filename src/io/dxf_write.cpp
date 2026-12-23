@@ -7,12 +7,12 @@
 #include "io/export_shapes.h"
 #include "io/hbl_format.h"
 
+#include <QHash>
 #include <QSet>
 
 #include <algorithm>
 #include <cmath>
 #include <map>
-#include <numbers>
 #include <utility>
 
 namespace hobel::io {
@@ -40,7 +40,9 @@ public:
     bool has(const QString& name) const { return m_taken.contains(name.toCaseFolded()); }
 
 private:
-    QSet<QString> m_taken; // case folded
+    // Both case folded.
+    QSet<QString> m_taken;
+    QHash<QString, int> m_nextNumbers; // for a name that comes again
 };
 
 // The same characters without the ones DXF does not allow in a name.
@@ -50,9 +52,11 @@ QString allowedName(const QString& name) {
     result.reserve(name.size());
     for (qsizetype i = 0; i < name.size(); ++i) {
         const QChar c = name[i];
+        // The format has codes of four digits only. Written as two of them, a character such as
+        // an emoji becomes two broken ones in LibreCAD and stops the importer of Inkscape.
         if (c.isHighSurrogate() && i + 1 < name.size() && name[i + 1].isLowSurrogate()) {
-            result += c;
-            result += name[++i];
+            result += u'_';
+            ++i;
         } else if (c.isSurrogate() || c.category() == QChar::Other_Control ||
                    forbidden.contains(c)) {
             result += u'_';
@@ -80,17 +84,20 @@ QByteArray encoded(QStringView name) {
 }
 
 LayerName LayerNames::add(const QString& name) {
-    const QString allowed = allowedName(name);
-    for (int number = 1;; ++number) {
+    // The rest would be cut off anyway, one character at a time.
+    const QString allowed = allowedName(name).left(kLongestName);
+    int& next = m_nextNumbers[allowed.toCaseFolded()];
+    for (int number = std::max(next, 1);; ++number) {
         const QString end = number == 1 ? QString() : u'_' + QString::number(number);
         QString start = allowed;
         while (encoded(start).size() + end.size() > kLongestName)
-            start.chop(start.back().isLowSurrogate() ? 2 : 1);
+            start.chop(1);
         const QString tried = start.trimmed() + end;
         const QString key = tried.toCaseFolded();
         if (m_taken.contains(key))
             continue;
         m_taken.insert(key);
+        next = number + 1;
         return {encoded(tried), tried != name};
     }
 }

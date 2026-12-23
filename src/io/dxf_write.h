@@ -16,7 +16,8 @@ namespace hobel::io {
 //   groups     groups, whose objects are in the file without the group
 //   curves     objects with curves that became arcs
 //   names      layers whose name had to change. DXF does not allow some characters, nor two
-//              names that differ only in upper and lower case
+//              names that differ only in upper and lower case, and other programs fail on
+//              those outside the first 65536, such as emoji
 //   colours    layers whose colour is only the nearest of the 255 that the file can hold
 Exported writeDxf(const doc::Sheet& sheet);
 

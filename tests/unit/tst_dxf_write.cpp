@@ -377,16 +377,27 @@ private slots:
                 geom::tol::kCurve + geom::tol::kSamePoint);
     }
 
-    // Straight, but not only the line between its ends: from 0 to 3 by way of -0.62 and 3.62.
-    void straightCurveBeyondItsEnds() {
+    // Straight, but not only the line between their ends, so more than that has to be written.
+    void curvesBeyondTheirEnds_data() {
+        QTest::addColumn<Vec2>("control1");
+        QTest::addColumn<Vec2>("control2");
+        QTest::addColumn<Vec2>("end");
+        QTest::newRow("both") << Vec2{-3, 0} << Vec2{6, 0} << Vec2{3, 0};
+        QTest::newRow("before the start") << Vec2{-3, 0} << Vec2{2, 0} << Vec2{3, 0};
+        QTest::newRow("after the end") << Vec2{1, 0} << Vec2{5, 0} << Vec2{3, 0};
+        QTest::newRow("a loop") << Vec2{4, 4} << Vec2{-4, 4} << Vec2{0, 0};
+    }
+    void curvesBeyondTheirEnds() {
+        QFETCH(const Vec2, control1);
+        QFETCH(const Vec2, control2);
+        QFETCH(const Vec2, end);
         const Contour contour =
-            *geom::ContourBuilder({0, 0}).cubicTo({-3, 0}, {6, 0}, {3, 0}).open();
+            *geom::ContourBuilder({0, 0}).cubicTo(control1, control2, end).open();
         const Exported result = written({layer(u"l1"_s, u"A"_s, {object(u"v1"_s, {contour})})});
         const Imported back = readDxf(result.bytes);
         const geom::Bounds box = back.layers.at(1).objects.at(0).contours.at(0).bounds();
         QVERIFY(geom::distance(box.min, contour.bounds().min) < geom::tol::kCurve);
         QVERIFY(geom::distance(box.max, contour.bounds().max) < geom::tol::kCurve);
-        QVERIFY(box.max.x > 3.6);
     }
 
     void layers() {
@@ -413,8 +424,10 @@ private slots:
         QTest::newRow("forbidden") << QStringList{u"a<b>c/d\\e\"f:g;h?i*j|k,l=m`n\to\x7f"_s}
                                    << QByteArrayList{"a_b_c_d_e_f_g_h_i_j_k_l_m_n_o_"} << 1;
         QTest::newRow("other alphabets")
-            << QStringList{u"Pjūvis"_s, u"\U0001F600"_s, u"\u00e9\u00ff"_s}
-            << QByteArrayList{"Pj\\U+016Bvis", "\\U+D83D\\U+DE00", "\\U+00E9\\U+00FF"} << 0;
+            << QStringList{u"Pjūvis"_s, u"\u00e9\u00ff"_s}
+            << QByteArrayList{"Pj\\U+016Bvis", "\\U+00E9\\U+00FF"} << 0;
+        // Other programs cannot read what the format has for it.
+        QTest::newRow("emoji") << QStringList{u"a\U0001F600b"_s} << QByteArrayList{"a_b"} << 1;
         QTest::newRow("half a character")
             << QStringList{u"a"_s + QChar(0xd83d) + u"b"_s + QChar(0xde00)}
             << QByteArrayList{"a_b_"} << 1;
@@ -432,14 +445,13 @@ private slots:
                                                     QByteArray(253, 'n') + "_2",
                                                     QByteArray(253, 'n') + "_3"}
                                   << 3;
-        // 36 characters take 252, and only pairs are left out whole.
+        QTest::newRow("too long with a space at the cut")
+            << QStringList{longName.first(254) + u" end"_s} << QByteArrayList{QByteArray(254, 'n')}
+            << 1;
+        // 36 characters take 252.
         QTest::newRow("too long in another alphabet")
-            << QStringList{QString(40, u'ж'), u"nn"_s + QString(u"\U0001F600"_s).repeated(18),
-                           u"nnnn"_s + QString(u"\U0001F600"_s).repeated(18)}
-            << QByteArrayList{QByteArray("\\U+0436").repeated(36),
-                              "nn" + QByteArray("\\U+D83D\\U+DE00").repeated(18),
-                              "nnnn" + QByteArray("\\U+D83D\\U+DE00").repeated(17)}
-            << 2;
+            << QStringList{QString(40, u'ж')} << QByteArrayList{QByteArray("\\U+0436").repeated(36)}
+            << 1;
     }
     void names() {
         QFETCH(const QStringList, names);
@@ -464,6 +476,16 @@ private slots:
             for (qsizetype i = 0; i < names.size(); ++i)
                 QCOMPARE(back.layers.at(static_cast<std::size_t>(i) + 1).name, names[i]);
         }
+    }
+
+    void manyNames() {
+        // Neither may take time by the square of the number.
+        std::vector<doc::LayerPtr> layers(20000, named(u"Cut"_s));
+        layers.push_back(named(QString(5000000, u'n')));
+        const QByteArrayList names = layersOf(written(layers).bytes);
+        QCOMPARE(names.size(), 20002);
+        QCOMPARE(names.at(20000), "Cut_20000 0 5");
+        QCOMPARE(names.last(), QByteArray(255, 'n') + " 0 5");
     }
 
     void colours() {
