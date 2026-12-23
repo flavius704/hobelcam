@@ -1,0 +1,813 @@
+// SPDX-License-Identifier: EUPL-1.2
+#include "io/pdf_read.h"
+#include "support/imported_text.h"
+#include "support/test_main.h"
+
+#include <QElapsedTimer>
+#include <QTest>
+
+#include <random>
+
+using namespace hobel;
+using namespace hobel::io;
+using namespace hobel::test;
+using namespace Qt::StringLiterals;
+
+namespace {
+
+// Writes files the way programs do, with a table of where the objects are.
+class Pdf {
+public:
+    explicit Pdf(const QByteArray& header = "%PDF-1.7\n") : bytes(header) {}
+
+    void object(int number, const QByteArray& text) {
+        places.push_back({number, bytes.size()});
+        bytes += QByteArray::number(number) + " 0 obj\n" + text + "\nendobj\n";
+    }
+    void stream(int number, const QByteArray& packed, const QByteArray& entries = {}) {
+        object(number, "<< /Length " + QByteArray::number(packed.size()) + " " + entries +
+                           " >>\nstream\n" + packed + "\nendstream");
+    }
+    QByteArray finish(const QByteArray& trailer = "/Root 1 0 R") {
+        const qsizetype at = bytes.size();
+        bytes += "xref\n0 1\n0000000000 65535 f \n";
+        for (const auto& [number, place] : places)
+            bytes += QByteArray::number(number) + " 1\n" +
+                     QByteArray::number(place).rightJustified(10, '0') + " 00000 n \n";
+        bytes += "trailer\n<< /Size 1000 " + trailer + " >>\nstartxref\n" + QByteArray::number(at) +
+                 "\n%%EOF\n";
+        return std::exchange(bytes, {});
+    }
+
+    QByteArray bytes;
+    std::vector<std::pair<int, qsizetype>> places;
+};
+
+// So that one unit is 1 mm.
+const QByteArray kPageSize = "/MediaBox [0 0 100 100] /UserUnit 2.834645669291339";
+
+struct Parts {
+    QByteArray resources = {};
+    QByteArray page = kPageSize;
+    QByteArray catalog = {};
+    std::vector<std::pair<int, QByteArray>> objects = {};              // from 10
+    std::vector<std::tuple<int, QByteArray, QByteArray>> streams = {}; // number, entries, bytes
+};
+
+// 1 is the catalogue, 2 the list of pages, 3 the page, 4 what is on it.
+QByteArray file(const QByteArray& content, const Parts& parts = {}) {
+    Pdf pdf;
+    pdf.object(1, "<< /Type /Catalog /Pages 2 0 R " + parts.catalog + " >>");
+    pdf.object(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    pdf.object(3, "<< /Type /Page /Parent 2 0 R /Contents 4 0 R " + parts.page + " /Resources << " +
+                      parts.resources + " >> >>");
+    pdf.stream(4, content);
+    for (const auto& [number, text] : parts.objects)
+        pdf.object(number, text);
+    for (const auto& [number, entries, text] : parts.streams)
+        pdf.stream(number, text, entries);
+    return pdf.finish();
+}
+
+// What is on the page, without the name of the one layer.
+QString drawn(const Imported& result) {
+    return shapes(result).remove(u"#000000: "_s).remove(u"#000000 filled: "_s);
+}
+
+QString drawn(const QByteArray& content, const Parts& parts = {}) {
+    return drawn(readPdf(file(content, parts)));
+}
+
+QString noted(const QByteArray& content, const Parts& parts = {}) {
+    return notes(readPdf(file(content, parts)));
+}
+
+// "cut #ff0000 1 hidden locked", with the number of objects.
+QString layers(const Imported& result) {
+    if (result.error)
+        return result.error->code;
+    QStringList found;
+    for (const ImportedLayer& layer : result.layers) {
+        QString one = layer.name + u" #";
+        for (const unsigned part : {layer.colour.red, layer.colour.green, layer.colour.blue})
+            one += QString::number(part, 16).rightJustified(2, u'0');
+        one += u' ' + QString::number(layer.objects.size());
+        if (!layer.visible)
+            one += u" hidden";
+        if (layer.locked)
+            one += u" locked";
+        found << one;
+    }
+    return found.join(u" | ");
+}
+
+QString layers(const QByteArray& content, const Parts& parts = {}) {
+    return layers(readPdf(file(content, parts)));
+}
+
+QByteArray flate(const QByteArray& bytes) {
+    return qCompress(bytes).sliced(4); // without the length Qt puts in front
+}
+
+QByteArray big(quint32 value, int bytes) {
+    QByteArray result;
+    for (int i = bytes - 1; i >= 0; --i)
+        result += static_cast<char>((value >> (8 * i)) & 0xffU);
+    return result;
+}
+
+const QByteArray kLine = "0 0 m 5 0 l S";
+
+} // namespace
+
+class TestPdf : public QObject {
+    Q_OBJECT
+private slots:
+    void paths_data() {
+        QTest::addColumn<QByteArray>("content");
+        QTest::addColumn<QString>("expected");
+        QTest::addColumn<QString>("notes");
+        const auto row = [](const char* name, const char* content, const char* expected,
+                            const char* notes = "") {
+            QTest::newRow(name) << QByteArray(content) << QString::fromLatin1(expected)
+                                << QString::fromLatin1(notes);
+        };
+        row("nothing", "", "");
+        row("line", "1 2 m 3 4 l S", "1,2 L3,4");
+        row("lines", "1 2 m 3 4 l 5 4 l S", "1,2 L3,4 L5,4");
+        row("closed", "0 0 m 5 0 l 5 5 l h S", "0,0 L5,0 L5,5 L0,0 z");
+        row("closed by the painting", "0 0 m 5 0 l 5 5 l s", "0,0 L5,0 L5,5 L0,0 z");
+        row("closed and filled", "0 0 m 5 0 l 5 5 l b", "0,0 L5,0 L5,5 L0,0 z");
+        row("closed and filled the other way", "0 0 m 5 0 l 5 5 l b*", "0,0 L5,0 L5,5 L0,0 z");
+        row("closed where it ends", "0 0 m 5 0 l 5 5 l 0 0 l h S", "0,0 L5,0 L5,5 L0,0 z");
+        // The fill closes it only for itself.
+        row("filled", "0 0 m 5 0 l 5 5 l f", "0,0 L5,0 L5,5");
+        row("filled the old way", "0 0 m 5 0 l 5 5 l F", "0,0 L5,0 L5,5");
+        row("filled the other way", "0 0 m 5 0 l 5 5 l f*", "0,0 L5,0 L5,5");
+        row("filled and drawn", "0 0 m 5 0 l 5 5 l B", "0,0 L5,0 L5,5");
+        row("filled and drawn the other way", "0 0 m 5 0 l 5 5 l B*", "0,0 L5,0 L5,5");
+        row("ends meet", "0 0 m 5 0 l 5 5 l 0 0 l S", "0,0 L5,0 L5,5 L0,0", "open_endsx1");
+        row("curve", "0 0 m 1 2 3 4 5 0 c S", "0,0 C(1,2 3,4)5,0");
+        row("curve from here", "0 0 m 3 4 5 0 v S", "0,0 C(0,0 3,4)5,0");
+        row("curve to the end", "0 0 m 1 2 5 0 y S", "0,0 C(1,2 5,0)5,0");
+        row("rectangle", "1 2 30 40 re S", "1,2 L31,2 L31,42 L1,42 L1,2 z");
+        row("rectangle backwards", "31 42 -30 -40 re S", "31,42 L1,42 L1,2 L31,2 L31,42 z");
+        row("two parts", "0 0 m 5 0 l 0 1 m 5 1 l S", "0,0 L5,0; 0,1 L5,1");
+        row("two rectangles", "0 0 1 1 re 2 0 1 1 re f",
+            "0,0 L1,0 L1,1 L0,1 L0,0 z; 2,0 L3,0 L3,1 L2,1 L2,0 z");
+        // After closing, the next line starts where the part began.
+        row("on after closing", "0 0 m 5 0 l 5 5 l h 0 9 l S", "0,0 L5,0 L5,5 L0,0 z; 0,0 L0,9");
+        row("on after a rectangle", "1 1 2 2 re 9 9 l S", "1,1 L3,1 L3,3 L1,3 L1,1 z; 1,1 L9,9");
+        row("closed twice", "0 0 m 5 0 l 5 5 l h h S", "0,0 L5,0 L5,5 L0,0 z");
+        row("moved twice", "7 7 m 0 0 m 5 0 l S", "0,0 L5,0");
+        row("moved at the end", "0 0 m 5 0 l 9 9 m S", "0,0 L5,0");
+        row("two paths", "0 0 m 5 0 l S 0 1 m 5 1 l S", "0,0 L5,0; 0,1 L5,1");
+        row("only a point", "0 0 m S", "", "vanished(path)x1");
+        row("no length", "3 3 m 3 3 l S", "", "vanished(path)x1");
+        row("flat rectangle", "1 1 5 0 re S", "1,1 L6,1 L1,1 z", "tiny_piecesx1");
+        row("not painted", "0 0 m 5 0 l n", "", "invisible(path)x1");
+        row("only a clip", "0 0 50 50 re W n", "");
+        row("never painted", "0 0 m 5 0 l", "");
+        row("no start", "5 0 l S", "", "instructionsx1");
+        row("nothing to paint", "S f B n", "");
+        // Numbers in all the ways that are allowed, and some that occur.
+        row("numbers", "+1 .5 m 4. 00.250 l S", "1,0.5 L4,0.25");
+        // Other readers take one sign for the other, too.
+        row("two signs", "1 2 m 3 --4 l S", "1,2 L3,-4", "clippedx1");
+        row("numbers side by side", "[]0 d 1 2 m/x gs 3 4 l S", "1,2 L3,4", "instructionsx1");
+        row("comments", "1 2 m % 9 9 l\n3 4 l S%", "1,2 L3,4");
+        row("too few numbers", "1 2 m 3 l 4 5 l S", "1,2 L4,5", "instructionsx1");
+        row("too many numbers", "9 1 2 m 3 4 l S", "1,2 L3,4");
+        row("no numbers", "1 2 m (a) (b) l 4 5 l S", "1,2 L4,5", "instructionsx1");
+        row("unknown", "1 2 m 3 4 l 5 hobel S", "1,2 L3,4", "instructionsx1");
+        row("rounds", "1 w 0 J 1 j 10 M 0.5 i /Perceptual ri 1 2 m 3 4 l S", "1,2 L3,4");
+        row("too far", "0 0 m 1e3 0 l S 0 0 m 99999999999999 0 l S", "", "");
+    }
+    void paths() {
+        QFETCH(QByteArray, content);
+        QFETCH(QString, expected);
+        QFETCH(QString, notes);
+        if (QByteArray(QTest::currentDataTag()) == "too far") {
+            // An exponent is no number here.
+            const ImportedPdf far = readPdf(file("0 0 m 99999999999999 0 l S 0 0 m 1 0 l S"));
+            QCOMPARE(drawn(far), u"0,0 L1,0"_s);
+            QCOMPARE(hobel::test::notes(far), u"too_far(path)x1"_s);
+            return;
+        }
+        const ImportedPdf result = readPdf(file(content));
+        QCOMPARE(drawn(result), expected);
+        QCOMPARE(hobel::test::notes(result), notes);
+        QCOMPARE(result.pages, 1);
+    }
+
+    void matrices() {
+        QCOMPARE(drawn("1 0 0 1 10 20 cm " + kLine), u"10,20 L15,20"_s);
+        // The later one comes first for the points.
+        QCOMPARE(drawn("2 0 0 2 0 0 cm 1 0 0 1 10 20 cm " + kLine), u"20,40 L30,40"_s);
+        QCOMPARE(drawn("0 1 -1 0 50 0 cm " + kLine), u"50,0 L50,5"_s);
+        QCOMPARE(drawn("q 2 0 0 2 0 0 cm " + kLine + " Q " + kLine), u"0,0 L10,0; 0,0 L5,0"_s);
+        // Points stay where the matrix was when they were given.
+        QCOMPARE(drawn("0 0 m 1 0 0 1 10 0 cm 5 0 l S"), u"0,0 L15,0"_s);
+        QCOMPARE(noted("Q " + kLine), u"instructionsx1"_s);
+        QCOMPARE(noted("1 0 0 cm " + kLine), u"instructionsx1"_s);
+        QCOMPARE(noted("0 0 0 0 0 0 cm " + kLine), u"vanished(path)x1"_s);
+
+        // Far more of them than any page needs, which cost no more memory than that.
+        const QByteArray deep = QByteArray("q ").repeated(5000) + "2 0 0 2 0 0 cm " +
+                                QByteArray("Q ").repeated(5000) + kLine;
+        QCOMPARE(noted(deep), QString());
+    }
+
+    void clips() {
+        const QByteArray inside = "10 10 m 20 20 l S";
+        QCOMPARE(noted("0 0 50 50 re W n " + inside), QString());
+        QCOMPARE(noted("0 0 50 50 re W* n " + inside), QString());
+        QCOMPARE(noted("0 0 15 50 re W n " + inside), u"clippedx1"_s);
+        QCOMPARE(drawn("0 0 15 50 re W n " + inside), u"10,10 L20,20"_s);
+        // Two that leave a box only together.
+        QCOMPARE(noted("0 0 15 50 re W n 12 0 50 50 re W n 13 9 m 14 9 l S"), QString());
+        QCOMPARE(noted("0 0 15 50 re W n 12 0 50 50 re W n 11 9 m 14 9 l S"), u"clippedx1"_s);
+        // Whatever is no box may cut off anything.
+        QCOMPARE(noted("0 0 m 50 0 l 50 50 l h W n " + inside), u"clippedx1"_s);
+        QCOMPARE(noted("0 0 50 50 re 1 1 2 2 re W n " + inside), u"clippedx1"_s);
+        QCOMPARE(noted("0 0 m 50 0 l 50 50 l 0 50 l W n " + inside), QString());
+        // The painting comes before the clip, which ends with the state.
+        QCOMPARE(noted("0 0 5 5 re 0 0 90 90 re W S"), QString());
+        QCOMPARE(noted("q 0 0 5 5 re W n Q " + inside), QString());
+        QCOMPARE(noted("q 0 0 5 5 re W n " + inside + " Q " + inside), u"clippedx1"_s);
+        // The page is one, too. Programs round, so a little more does not count.
+        QCOMPARE(noted("90 90 m 110 90 l S"), u"clippedx1"_s);
+        QCOMPARE(noted("90 90 m 100.009 90 l S"), QString());
+        QCOMPARE(noted("90 90 m 100.011 90 l S"), u"clippedx1"_s);
+        QCOMPARE(noted("0 0 50.009 50 re W n 0 0 50.018 50 re S"), QString());
+        // Turned, it is no box along the sheet any more, and turned by a right angle it is.
+        QCOMPARE(noted("0.8 0.6 -0.6 0.8 30 0 cm 0 0 50 50 re W n 20 20 m 21 21 l S"),
+                 u"clippedx1"_s);
+        QCOMPARE(noted("0 1 -1 0 50 0 cm 0 0 50 50 re W n " + inside), QString());
+    }
+
+    void dashes() {
+        QCOMPARE(noted("[3 2] 0 d " + kLine), u"dashedx1"_s);
+        QCOMPARE(noted("[3 2] 0 d [] 0 d " + kLine), QString());
+        QCOMPARE(noted("[0 0] 0 d " + kLine), QString());
+        QCOMPARE(noted("q [3 2] 0 d Q " + kLine), QString());
+        QCOMPARE(noted("[3 2] 0 d 0 0 5 5 re f"), QString());
+        QCOMPARE(noted("[3 2] 0 d 0 0 5 5 re B"), u"dashedx1"_s);
+        QCOMPARE(noted("3 0 d " + kLine), u"instructionsx1"_s);
+        const Parts settings{"/ExtGState << /on << /D [[3 2] 0] >> /off << /D [[] 0] >> "
+                             "/else << /LW 3 >> >>"};
+        QCOMPARE(noted("/on gs " + kLine, settings), u"dashedx1"_s);
+        QCOMPARE(noted("/on gs /off gs " + kLine, settings), QString());
+        QCOMPARE(noted("/on gs /else gs " + kLine, settings), u"dashedx1"_s);
+        QCOMPARE(noted("/missing gs " + kLine, settings), u"instructionsx1"_s);
+    }
+
+    void colours_data() {
+        QTest::addColumn<QByteArray>("content");
+        QTest::addColumn<QString>("expected");
+        const auto row = [](const char* name, const char* content, const char* expected) {
+            QTest::newRow(name) << QByteArray(content) << QString::fromLatin1(expected);
+        };
+        row("black at first", "", "#000000 #000000 1");
+        row("rgb", "1 0 0 RG", "#ff0000 #ff0000 1");
+        row("not that for filling", "1 0 0 rg", "#000000 #000000 1");
+        row("grey", "0.5 G", "#808080 #808080 1");
+        row("cmyk", "0 1 1 0 K", "#ff0000 #ff0000 1");
+        row("cmyk black", "0 0 0 1 K", "#000000 #000000 1");
+        row("named", "/DeviceRGB CS 0 1 0 SC", "#00ff00 #00ff00 1");
+        row("named, the newer way", "/DeviceCMYK CS 1 0 0 0 SCN", "#00ffff #00ffff 1");
+        row("by the page's name", "/rgb CS 0 0 1 SCN", "#0000ff #0000ff 1");
+        row("by a profile", "/icc CS 0 0 1 SCN", "#0000ff #0000ff 1");
+        row("too much", "3 -1 0 RG", "#ff0000 #ff0000 1");
+        row("ink", "/cut CS 1 SCN", "CutContour #ff00ff 1");
+        row("ink at first", "/cut CS", "CutContour #ff00ff 1");
+        row("half the ink", "/cut CS 0.5 SCN", "CutContour #ff80ff 1");
+        row("ink with a function in pieces", "/crease CS 0.75 SCN", "Crease #800000 1");
+        row("ink with a table", "/table CS 1 SCN", "Table #00ff00 1");
+        row("ink with a program", "/program CS 1 SCN", "Program #000000 1");
+        row("all inks", "/all CS 1 SCN", "#000000 #000000 1");
+        row("several inks", "/inks CS 1 1 SCN", "CutContour #ff0000 1");
+        row("one of several inks", "/inks CS 0 1 SCN", "#ff0000 #ff0000 1");
+        row("from a list", "/list CS 1 SCN", "#00ff00 #00ff00 1");
+        row("from a list in a stream", "/list2 CS 2 SCN", "#0000ff #0000ff 1");
+        row("lab", "/lab CS 100 0 0 SCN", "#ffffff #ffffff 1");
+        row("lab red", "/lab CS 53.24 80.09 67.2 SCN", "#ff0000 #ff0000 1");
+        row("unknown, by the number of values", "/what CS 1 0 0 SCN", "#ff0000 #ff0000 1");
+        row("restored", "q 1 0 0 RG Q", "#000000 #000000 1");
+    }
+    void colours() {
+        QFETCH(QByteArray, content);
+        QFETCH(QString, expected);
+        const Parts parts{
+            "/ColorSpace << /rgb /DeviceRGB /icc [/ICCBased 11 0 R] "
+            "/cut [/Separation /CutContour /DeviceCMYK "
+            "<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 1 0 0] /N 1 >>] "
+            "/crease [/Separation /Crease /DeviceRGB << /FunctionType 3 /Domain [0 1] "
+            "/Bounds [0.5] /Encode [0 1 0 1] /Functions ["
+            "<< /FunctionType 2 /Domain [0 1] /C0 [1 1 1] /C1 [1 0 0] /N 1 >> "
+            "<< /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 0] /N 1 >>] >>] "
+            "/table [/Separation /Table /DeviceRGB 12 0 R] "
+            "/program [/Separation /Program /DeviceRGB 13 0 R] "
+            "/all [/Separation /All /DeviceGray "
+            "<< /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1 >>] "
+            "/inks [/DeviceN [/CutContour /Black] /DeviceRGB 14 0 R] "
+            "/list [/Indexed /DeviceRGB 2 <ff0000 00ff00 0000ff>] "
+            "/list2 [/Indexed /DeviceRGB 2 15 0 R] "
+            "/lab [/Lab << /WhitePoint [0.9505 1 1.089] /Range [-128 127 -128 127] >>] "
+            "/what [/Hobel] >>",
+            kPageSize,
+            {},
+            {},
+            {{11, "/N 3", "no profile"},
+             {12, "/FunctionType 0 /Domain [0 1] /Range [0 1 0 1 0 1] /Size [2] /BitsPerSample 8",
+              QByteArray::fromHex("ffffff00ff00")},
+             {13, "/FunctionType 4 /Domain [0 1] /Range [0 1 0 1 0 1]", "{ dup dup }"},
+             {14,
+              "/FunctionType 0 /Domain [0 1 0 1] /Range [0 1 0 1 0 1] /Size [2 2] "
+              "/BitsPerSample 8",
+              QByteArray::fromHex("ffffff ffff00 ff0000 ff0000")},
+             {15, "", QByteArray::fromHex("ff000000ff000000ff")}}};
+        QCOMPARE(layers(content + " " + kLine, parts), expected);
+    }
+
+    void colourLayers() {
+        // A layer for each colour, where a line counts before a filling.
+        const QByteArray content = "1 0 0 RG 1 0 0 rg 0 0 5 5 re S 0 0 5 5 re f 0 0 5 5 re B "
+                                   "0 0 1 RG 0 0 5 5 re B 1 0 0 RG 0 0 5 5 re S";
+        QCOMPARE(layers(content),
+                 u"#ff0000 #ff0000 3 | #ff0000 filled #ff0000 1 | #0000ff #0000ff 1"_s);
+        QCOMPARE(noted(content), QString());
+
+        const Parts parts{"/ColorSpace << /none [/Separation /None /DeviceGray 11 0 R] "
+                          "/pattern /Pattern >> /Pattern << /P1 11 0 R >>",
+                          kPageSize,
+                          {},
+                          {},
+                          {{11, "/PatternType 1", "0 0 1 1 re f"}}};
+        // What leaves no mark is not there.
+        QCOMPARE(noted("/none CS 1 SCN " + kLine, parts), u"invisible(path)x1"_s);
+        QCOMPARE(layers("/none cs 1 scn 1 0 0 RG 0 0 5 5 re B", parts), u"#ff0000 #ff0000 1"_s);
+        const QByteArray pattern = "/Pattern cs /P1 scn 0 0 5 5 re f";
+        QCOMPARE(layers(pattern, parts), u"pattern filled #000000 1"_s);
+        QCOMPARE(noted(pattern, parts), u"patternsx1"_s);
+    }
+
+    void groups() {
+        const auto withOrder = [](const QByteArray& settings) {
+            return Parts{"/Properties << /cut 10 0 R /draw 11 0 R /empty 12 0 R /both 13 0 R "
+                         "/one 14 0 R /not 15 0 R >>",
+                         kPageSize,
+                         "/OCProperties << /OCGs [10 0 R 11 0 R 12 0 R] /D << " + settings +
+                             " >> >>",
+                         {{10, "<< /Type /OCG /Name (Cut) >>"},
+                          {11, "<< /Type /OCG /Name <feff017e> >>"}, // UTF-16
+                          {12, "<< /Type /OCG /Name (Empty) >>"},
+                          {13, "<< /Type /OCMD /OCGs [11 0 R 10 0 R] >>"},
+                          {14, "<< /Type /OCMD /OCGs 11 0 R >>"},
+                          {15, "<< /Type /OCMD /OCGs 11 0 R /P /AllOff >>"}}};
+        };
+        const Parts plain = withOrder("/Order [10 0 R 11 0 R 12 0 R]");
+        const QByteArray content = "1 0 0 RG /OC /cut BDC " + kLine +
+                                   " EMC 0 0 1 RG /OC /draw BDC " + kLine + " " + kLine + " EMC";
+        // The first in the list is on top.
+        QCOMPARE(layers(content, plain), u"Empty #000000 0 | \u017e #0000ff 2 | Cut #ff0000 1"_s);
+        QCOMPARE(noted(content, plain), QString());
+        // What is on no layer is on one without a name, below.
+        QCOMPARE(layers(kLine + " " + content, plain),
+                 u" #000000 1 | Empty #000000 0 | \u017e #0000ff 2 | Cut #ff0000 1"_s);
+        // A second colour is noted, and by colour each layer is taken apart.
+        const QByteArray two =
+            "/OC /cut BDC 1 0 0 RG " + kLine + " 0 1 0 RG " + kLine + " EMC " + kLine;
+        QCOMPARE(noted(two, plain), u"coloursx1"_s);
+        PdfOptions byColour;
+        byColour.layersByColour = true;
+        QCOMPARE(layers(readPdf(file(two, plain), byColour)),
+                 u"Cut #ff0000 #ff0000 1 | Cut #00ff00 #00ff00 1 | #00ff00 #00ff00 1"_s);
+        // Nothing on any layer of the file: by colour as well.
+        QCOMPARE(layers("1 0 0 RG " + kLine, plain), u"#ff0000 #ff0000 1"_s);
+
+        QCOMPARE(layers(content, withOrder("/OFF [10 0 R] /Locked [11 0 R]")),
+                 u"Cut #ff0000 1 hidden | \u017e #0000ff 2 locked | Empty #000000 0"_s);
+        QCOMPARE(layers(content, withOrder("/BaseState /OFF /ON [10 0 R]")),
+                 u"Cut #ff0000 1 | \u017e #0000ff 2 hidden | Empty #000000 0 hidden"_s);
+        // Titles and lists within lists.
+        QCOMPARE(layers(content, withOrder("/Order [(All) [12 0 R [(Mine) 10 0 R] 11 0 R]]")),
+                 u"\u017e #0000ff 2 | Cut #ff0000 1 | Empty #000000 0"_s);
+
+        // The innermost counts, unless one around it is hidden.
+        const QByteArray nested = "/OC /cut BDC /OC /draw BDC " + kLine + " EMC " + kLine + " EMC";
+        QCOMPARE(layers(nested, plain), u"Empty #000000 0 | \u017e #000000 1 | Cut #000000 1"_s);
+        QCOMPARE(layers(nested, withOrder("/OFF [10 0 R]")),
+                 u"Cut #000000 2 hidden | \u017e #000000 0 | Empty #000000 0"_s);
+        // Other marks change nothing, but have to be ended as well.
+        QCOMPARE(layers("/OC /cut BDC /Span << /Lang (en) >> BDC /P BMC " + kLine + " EMC EMC " +
+                            kLine + " EMC " + kLine,
+                        plain),
+                 u" #000000 1 | Empty #000000 0 | \u017e #000000 0 | Cut #000000 2"_s);
+        QCOMPARE(noted("EMC " + kLine, plain), u"instructionsx1"_s);
+
+        const QByteArray both = "/OC /both BDC " + kLine + " EMC";
+        QCOMPARE(layers(both, plain), u"Empty #000000 0 | \u017e #000000 1 | Cut #000000 0"_s);
+        QCOMPARE(noted(both, plain), u"layer_rulesx1"_s);
+        QCOMPARE(noted("/OC /one BDC " + kLine + " EMC", plain), QString());
+        QCOMPARE(noted("/OC /not BDC " + kLine + " EMC", plain), u"layer_rulesx1"_s);
+    }
+
+    void forms() {
+        const Parts parts{"/XObject << /F 10 0 R /in 11 0 R /self 12 0 R /image 13 0 R /ps 14 0 R "
+                          "/clip 15 0 R /old 16 0 R /layer 17 0 R /bad 18 0 R /gone 99 0 R >> "
+                          "/ColorSpace << /c /DeviceRGB >>",
+                          kPageSize,
+                          "/OCProperties << /OCGs [20 0 R] /D << >> >>",
+                          {{20, "<< /Type /OCG /Name (Cut) >>"}},
+                          {{10, "/Subtype /Form /BBox [0 0 99 99]", kLine},
+                           {11,
+                            "/Subtype /Form /BBox [0 0 99 99] /Matrix [2 0 0 2 0 0] "
+                            "/Resources << /XObject << /F 10 0 R >> >>",
+                            "1 0 0 1 3 0 cm /F Do"},
+                           {12, "/Subtype /Form /BBox [0 0 99 99]", kLine + " /self Do"},
+                           {13, "/Subtype /Image /Width 1 /Height 1", "x"},
+                           {14, "/Subtype /PS", "x"},
+                           {15, "/Subtype /Form /BBox [0 0 3 3]", kLine},
+                           {16, "/Subtype /Form /BBox [0 0 99 99]", "/c CS 1 0 0 SCN " + kLine},
+                           {17, "/Subtype /Form /BBox [0 0 99 99] /OC 20 0 R", kLine},
+                           {18, "/Subtype /Form /BBox [0 0 99 99] /Matrix [1 2]", kLine}}};
+        QCOMPARE(drawn("/F Do", parts), u"0,0 L5,0"_s);
+        QCOMPARE(noted("/F Do", parts), QString());
+        QCOMPARE(drawn("/F Do 1 0 0 1 0 7 cm /F Do", parts), u"0,0 L5,0; 0,7 L5,7"_s);
+        QCOMPARE(drawn("1 0 0 1 0 1 cm /in Do", parts), u"6,1 L16,1"_s);
+        // Colours go in, but do not come out again. Those it chooses it can take from the page.
+        QCOMPARE(layers("1 0 0 RG /F Do", parts), u"#ff0000 #ff0000 1"_s);
+        QCOMPARE(layers("/old Do " + kLine, parts), u"#ff0000 #ff0000 1 | #000000 #000000 1"_s);
+        // Also a path that was begun outside.
+        QCOMPARE(drawn("0 0 m /F Do 9 9 l S", parts), u"0,0 L5,0; 0,0 L9,9"_s);
+
+        QCOMPARE(drawn("/self Do", parts), u"0,0 L5,0"_s);
+        QCOMPARE(noted("/self Do", parts), u"recursive_form(self)x1"_s);
+        QCOMPARE(noted("/gone Do /gone Do /nothing Do", parts),
+                 u"missing_form(gone)x2 missing_form(nothing)x1"_s);
+        QCOMPARE(noted("/image Do /ps Do", parts), u"unsupported(PS)x1 unsupported(image)x1"_s);
+        QCOMPARE(noted("/clip Do", parts), u"clippedx1"_s);
+        QCOMPARE(noted("/bad Do", parts), u"invalid(form)x1"_s);
+        QCOMPARE(layers("/layer Do", parts), u"Cut #000000 1"_s);
+        QCOMPARE(layers("/layer Do " + kLine, parts), u" #000000 1 | Cut #000000 1"_s);
+    }
+
+    void leftOut() {
+        const Parts parts{"/Font << >>",
+                          kPageSize + " /Annots [10 0 R 11 0 R 12 0 R 13 0 R]",
+                          {},
+                          {{10, "<< /Subtype /Stamp /AP << /N 4 0 R >> >>"},
+                           {11, "<< /Subtype /Link >>"},
+                           {12, "<< /Subtype /Stamp /AP << /N 4 0 R >> /F 2 >>"},
+                           {13, "<< /Subtype /Popup /AP << /N 4 0 R >> >>"}}};
+        QCOMPARE(noted("BT /F1 12 Tf 1 0 0 1 9 9 Tm (Hello (you) \\) S) Tj "
+                       "[(a) -20 (b)] TJ (c) ' 1 2 (d) \" ET /Sh sh " +
+                           kLine,
+                       parts),
+                 u"unsupported(annotation)x1 unsupported(shading)x1 unsupported(text)x4"_s);
+        // The bytes of a picture look like the end, and like instructions.
+        const QByteArray image =
+            QByteArray("BI /W 2 /H 2 /BPC 8 /CS /G ID EI \x01\x02 1 1 m\n") + "xEI y EI " + kLine;
+        QCOMPARE(drawn(image), u"0,0 L5,0"_s);
+        QCOMPARE(noted(image), u"unsupported(image)x1"_s);
+        QCOMPARE(noted("BI /W 2 /H 2 ID abcd"), u"unsupported(image)x1"_s);
+        QCOMPARE(drawn("BI /W 1 ID x EI Q"), QString());
+    }
+
+    void pageBoxes_data() {
+        QTest::addColumn<QByteArray>("page");
+        QTest::addColumn<QString>("expected");
+        QTest::addColumn<QString>("notes");
+        const auto row = [](const char* name, const QByteArray& page, const char* expected,
+                            const char* notes = "") {
+            QTest::newRow(name) << page << QString::fromLatin1(expected)
+                                << QString::fromLatin1(notes);
+        };
+        // A line from 10,20 to 30,25 on a page of 100 by 50.
+        const QByteArray unit = " /UserUnit 2.834645669291339 ";
+        const QByteArray box = "/MediaBox [0 0 100 50]" + unit;
+        row("plain", box, "10,20 L30,25");
+        row("not at nought", "/MediaBox [5 7 105 57]" + unit, "5,13 L25,18");
+        row("other corners", "/MediaBox [105 7 5 57]" + unit, "5,13 L25,18");
+        row("cropped", box + "/CropBox [10 10 50 40]", "0,10 L20,15");
+        row("cropped by more than there is", box + "/CropBox [-10 10 500 400]", "10,10 L30,15");
+        row("cropped by nothing", box + "/CropBox [10 10 10 10]", "10,20 L30,25");
+        row("cropped elsewhere", box + "/CropBox [200 200 300 300]", "10,20 L30,25");
+        // Clockwise: what was at the left is at the top.
+        row("turned", box + "/Rotate 90", "20,90 L25,70");
+        row("turned twice", box + "/Rotate 180", "90,30 L70,25");
+        row("turned three times", box + "/Rotate 270", "30,10 L25,30");
+        row("turned back", box + "/Rotate -90", "30,10 L25,30");
+        row("turned round", box + "/Rotate 360", "10,20 L30,25");
+        row("turned and cropped", box + "/CropBox [10 10 50 40] /Rotate 90", "10,40 L15,20");
+        row("points", "/MediaBox [0 0 100 50]", "3.5278,7.0556 L10.5833,8.8194");
+        row("impossible unit", "/MediaBox [0 0 100 50] /UserUnit -1",
+            "3.5278,7.0556 L10.5833,8.8194");
+        row("no size", unit, "10,20 L30,25", "no_page_sizex1");
+        row("flat", "/MediaBox [0 0 100 0]" + unit, "10,20 L30,25", "no_page_sizex1");
+        row("only cropped", "/CropBox [10 10 50 40]" + unit, "0,10 L20,15");
+        row("A4", "/MediaBox [0 0 595 842]", "3.5278,7.0556 L10.5833,8.8194", "paper_size(A4)x1");
+        row("A3 lying", "/MediaBox [0 0 1190.55 841.89]", "3.5278,7.0556 L10.5833,8.8194",
+            "paper_size(A3)x1");
+        row("Letter turned", "/MediaBox [0 0 612 792] /Rotate 180",
+            "212.3722,272.3444 L205.3167,270.5806", "paper_size(Letter)x1");
+        row("nearly A4", "/MediaBox [0 0 600 842]", "3.5278,7.0556 L10.5833,8.8194");
+    }
+    void pageBoxes() {
+        QFETCH(QByteArray, page);
+        QFETCH(QString, expected);
+        QFETCH(QString, notes);
+        const ImportedPdf result = readPdf(file("10 20 m 30 25 l S", {{}, page}));
+        QCOMPARE(drawn(result), expected);
+        QCOMPARE(hobel::test::notes(result), notes);
+    }
+
+    void scale() {
+        PdfOptions options;
+        options.millimetresPerUnit = 10.0;
+        const ImportedPdf result =
+            readPdf(file("1 2 m 3 4 l S", {{}, "/MediaBox [0 0 595 842]"}), options);
+        QCOMPARE(drawn(result), u"10,20 L30,40"_s);
+        QCOMPARE(notes(result), u"other_units(points (1/72 in))x1"_s);
+        options.millimetresPerUnit = 25.4 / 72.0;
+        QCOMPARE(notes(readPdf(file(kLine, {{}, "/MediaBox [0 0 595 842]"}), options)), QString());
+    }
+
+    void severalPages() {
+        Pdf pdf;
+        pdf.object(1, "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [20 0 R 21 0 R] "
+                      "/D << >> >> >>");
+        // What the pages have in common is said once.
+        pdf.object(2, "<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 3 /MediaBox [0 0 100 100]"
+                      " /Resources << /Properties << /a 20 0 R >> >> /Rotate 90 >>");
+        pdf.object(3,
+                   "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /UserUnit 2.834645669291339 >>");
+        pdf.stream(4, "/OC /a BDC 10 0 m 20 0 l S EMC");
+        pdf.object(5, "<< /Type /Pages /Parent 2 0 R /Kids [6 0 R 7 0 R] /Count 2 /Rotate 0 >>");
+        pdf.object(
+            6, "<< /Type /Page /Parent 5 0 R /Contents [8 0 R 9 0 R] /UserUnit 2.834645669291339 "
+               "/Resources << /Properties << /b 21 0 R >> >> >>");
+        pdf.object(7, "<< /Type /Page /Parent 5 0 R >>");
+        pdf.stream(8, "/OC /b BDC 1 0 m");
+        pdf.stream(9, "2 0 l S EMC");
+        pdf.object(20, "<< /Type /OCG /Name (A) >>");
+        pdf.object(21, "<< /Type /OCG /Name (B) >>");
+        const QByteArray bytes = pdf.finish();
+        const auto page = [&](qint64 number) {
+            PdfOptions options;
+            options.page = number;
+            return readPdf(bytes, options);
+        };
+        QCOMPARE(page(1).pages, 3);
+        QCOMPARE(shapes(page(1)), u"A: 0,90 L0,80"_s);
+        QCOMPARE(layers(page(1)), u"A #000000 1"_s); // B is not on this page
+        QCOMPARE(shapes(page(2)), u"B: 1,0 L2,0"_s);
+        QCOMPARE(layers(page(3)), QString());
+        QCOMPARE(notes(page(3)), QString());
+        for (const qint64 number : {-1, 0, 4}) {
+            QCOMPARE(shapes(page(number)), u"error no_such_page"_s);
+            QCOMPARE(page(number).pages, 3);
+        }
+    }
+
+    void compressedFiles() {
+        // The newer way: objects in a stream, and the table as one, too.
+        const QByteArray catalog = "<< /Type /Catalog /Pages 2 0 R >>";
+        const QByteArray pages = "<< /Type /Pages /Kids [3 0 R] /Count 1 >>";
+        const QByteArray page = "<< /Type /Page /Parent 2 0 R /Contents 4 0 R " + kPageSize + " >>";
+        const QByteArray numbers = "1 0 2 " + QByteArray::number(catalog.size() + 1) + " 3 " +
+                                   QByteArray::number(catalog.size() + pages.size() + 2) + " ";
+        const QByteArray inside = numbers + catalog + "\n" + pages + "\n" + page;
+        for (const bool isDamaged : {false, true}) {
+            Pdf pdf;
+            pdf.stream(4, flate("1 2 m 3 4 l S"), "/Filter /FlateDecode");
+            pdf.stream(5, flate(inside),
+                       "/Type /ObjStm /N 3 /First " + QByteArray::number(numbers.size()) +
+                           " /Filter /FlateDecode");
+            const qsizetype at = pdf.bytes.size();
+            QByteArray table;
+            const auto entry = [&](int kind, qsizetype second, int third) {
+                table += big(quint32(kind), 1) + big(quint32(second), 3) + big(quint32(third), 1);
+            };
+            entry(0, 0, 0);
+            entry(2, 5, 0);
+            entry(2, 5, 1);
+            entry(2, 5, 2);
+            entry(1, pdf.places[0].second, 0);
+            entry(1, pdf.places[1].second, 0);
+            entry(1, at, 0);
+            // Each row with the difference to the one above, as programs write it.
+            QByteArray packed;
+            for (qsizetype row = 0; row < 7; ++row) {
+                packed += '\x02';
+                for (qsizetype i = 0; i < 5; ++i)
+                    packed += static_cast<char>(table[5 * row + i] -
+                                                (row > 0 ? table[5 * (row - 1) + i] : 0));
+            }
+            pdf.stream(6, flate(packed),
+                       "/Type /XRef /W [1 3 1] /Size 7 /Root 1 0 R /Filter /FlateDecode "
+                       "/DecodeParms << /Predictor 12 /Columns 5 >>");
+            pdf.bytes += "startxref\n" + QByteArray::number(isDamaged ? at + 9 : at) + "\n%%EOF";
+            const ImportedPdf result = readPdf(pdf.bytes);
+            QCOMPARE(drawn(result), u"1,2 L3,4"_s);
+            QCOMPARE(notes(result), isDamaged ? u"repairedx1"_s : QString());
+        }
+    }
+
+    void changedFiles() {
+        // A new version of an object is put at the end, with a table of its own.
+        const QByteArray old = file("1 2 m 3 4 l S");
+        const qsizetype table = old.lastIndexOf("xref\n0 1");
+        const auto changed = [&](const QByteArray& row, const QByteArray& extra = {}) {
+            QByteArray bytes = old;
+            const qsizetype at = bytes.size();
+            bytes += "4 0 obj\n<< /Length 13 >>\nstream\n5 6 m 7 8 l S\nendstream\nendobj\n";
+            const qsizetype next = bytes.size();
+            bytes += "xref\n4 1\n" +
+                     (row.isEmpty() ? QByteArray::number(at).rightJustified(10, '0') + " 00000 n \n"
+                                    : row) +
+                     "trailer\n<< /Size 9 /Root 1 0 R /Prev " + QByteArray::number(table) + extra +
+                     " >>\nstartxref\n" + QByteArray::number(next) + "\n%%EOF\n";
+            return bytes;
+        };
+        QCOMPARE(drawn(readPdf(changed({}))), u"5,6 L7,8"_s);
+        QCOMPARE(notes(readPdf(changed({}))), QString());
+        // Deleted, so that the old one does not count any more.
+        const ImportedPdf deleted = readPdf(changed("0000000000 00001 f \n"));
+        QCOMPARE(drawn(deleted), QString());
+        QCOMPARE(notes(deleted), u"damaged_partsx1"_s);
+    }
+
+    void damagedFiles() {
+        const QByteArray whole = file("1 2 m 3 4 l S");
+        const auto check = [](const QByteArray& bytes, const QString& expected = u"1,2 L3,4"_s) {
+            const ImportedPdf result = readPdf(bytes);
+            QCOMPARE(drawn(result), expected);
+            QCOMPARE(notes(result), u"repairedx1"_s);
+        };
+        check(whole.first(whole.lastIndexOf("xref\n0 1"))); // cut off
+        QByteArray moved = whole;
+        check(moved.insert(moved.indexOf("2 0 obj"), "% a line that a program put here\n"));
+        QByteArray wrong = whole;
+        check(wrong.replace("startxref\n", "startxref\n9"));
+        QByteArray length = whole;
+        length.replace("/Length 13", "/Length 99");
+        QCOMPARE(drawn(readPdf(length)), u"1,2 L3,4"_s);
+        length.replace("/Length 99", "/Length 3 ");
+        QCOMPARE(drawn(readPdf(length)), u"1,2 L3,4"_s);
+
+        // Something in front of the header, from which the places count.
+        const ImportedPdf later = readPdf("From: somebody\n\n" + whole);
+        QCOMPARE(drawn(later), u"1,2 L3,4"_s);
+        QCOMPARE(notes(later), QString());
+
+        // Damaged in the middle of the packed content: what comes before it is there.
+        QByteArray content;
+        for (int i = 0; i < 2000; ++i)
+            content +=
+                QByteArray::number(i % 97) + " " + QByteArray::number(i * 7 % 91) + " m 5 5 l S\n";
+        const QByteArray packed = flate(content);
+        Parts parts;
+        Pdf pdf;
+        pdf.object(1, "<< /Type /Catalog /Pages 2 0 R >>");
+        pdf.object(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+        pdf.object(3, "<< /Type /Page /Contents 4 0 R " + kPageSize + " >>");
+        pdf.stream(4, packed.first(packed.size() / 2), "/Filter /FlateDecode");
+        const ImportedPdf half = readPdf(pdf.finish());
+        QVERIFY(!half.error);
+        QVERIFY(half.layers.size() == 1);
+        QVERIFY(half.layers[0].objects.size() > 100 && half.layers[0].objects.size() < 1900);
+        QVERIFY(notes(half).contains(u"damaged_partsx1"));
+    }
+
+    void refused() {
+        const auto code = [](const QByteArray& bytes) { return shapes(readPdf(bytes)); };
+        QCOMPARE(code(""), u"error not_pdf"_s);
+        QCOMPARE(code("<svg/>"), u"error not_pdf"_s);
+        QCOMPARE(code("%PDF-1.7\n"), u"error damaged"_s);
+        Pdf empty;
+        empty.object(1, "<< /Type /Catalog /Pages 2 0 R >>");
+        empty.object(2, "<< /Type /Pages /Kids [] /Count 0 >>");
+        QCOMPARE(code(empty.finish()), u"error damaged"_s);
+        Pdf secret;
+        secret.object(1, "<< /Type /Catalog /Pages 2 0 R >>");
+        secret.object(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+        secret.object(3, "<< /Type /Page >>");
+        secret.object(9, "<< /Filter /Standard /V 1 /R 2 >>");
+        QCOMPARE(code(secret.finish("/Root 1 0 R /Encrypt 9 0 R")), u"error encrypted"_s);
+    }
+
+    void filters() {
+        const QByteArray content = "1 2 m 3 4 l S";
+        const auto packed = [](const QByteArray& filter, const QByteArray& bytes) {
+            Pdf pdf;
+            pdf.object(1, "<< /Type /Catalog /Pages 2 0 R >>");
+            pdf.object(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+            pdf.object(3, "<< /Type /Page /Contents 4 0 R " + kPageSize + " >>");
+            pdf.stream(4, bytes, "/Filter " + filter);
+            const ImportedPdf result = readPdf(pdf.finish());
+            return drawn(result) + u'|' + notes(result);
+        };
+        const QString good = u"1,2 L3,4|"_s;
+        QCOMPARE(packed("/FlateDecode", flate(content)), good);
+        QCOMPARE(packed("[/Fl]", flate(content)), good);
+        QCOMPARE(packed("/ASCIIHexDecode", content.toHex(' ') + ">"), good);
+        QCOMPARE(packed("[/AHx /Fl]", flate(content).toHex() + ">"), good);
+        QCOMPARE(packed("/RunLengthDecode", "\x0c" + content + "\x80"), good);
+        // From Python's base64 module.
+        QCOMPARE(packed("/ASCII85Decode", "0d&4oD'1VW1a$TW;Z~>"), good);
+        QCOMPARE(packed("/Crypt2", content), u"|damaged_partsx1"_s);
+        QCOMPARE(packed("/DCTDecode", content), u"|damaged_partsx1"_s);
+    }
+
+    void limits() {
+        const QByteArray bytes = file("0 0 m 1 0 l 2 0 l S 0 0 m 1 0 l S");
+        PdfOptions options;
+        options.mostBytes = bytes.size();
+        options.mostObjects = 2;
+        options.mostSegments = 3;
+        QCOMPARE(drawn(readPdf(bytes, options)), u"0,0 L1,0 L2,0; 0,0 L1,0"_s);
+        --options.mostBytes;
+        ImportedPdf result = readPdf(bytes, options);
+        QCOMPARE(shapes(result), u"error limit"_s);
+        QCOMPARE(result.error->measured, bytes.size());
+        QCOMPARE(result.error->allowed, bytes.size() - 1);
+        ++options.mostBytes;
+        --options.mostObjects;
+        QCOMPARE(shapes(readPdf(bytes, options)), u"error limit"_s);
+        ++options.mostObjects;
+        --options.mostSegments;
+        QCOMPARE(shapes(readPdf(bytes, options)), u"error limit"_s);
+
+        // Ten forms of ten uses each: small files can hold very large drawings.
+        Parts parts;
+        parts.resources = "/XObject << /F 10 0 R >>";
+        for (int i = 0; i < 10; ++i)
+            parts.streams.emplace_back(10 + i,
+                                       "/Subtype /Form /Resources << /XObject << /F " +
+                                           QByteArray::number(11 + i) + " 0 R >> >>",
+                                       i == 9 ? kLine : QByteArray("/F Do ").repeated(10));
+        QElapsedTimer timer;
+        timer.start();
+        QCOMPARE(shapes(readPdf(file("/F Do", parts))), u"error limit"_s);
+        QVERIFY2(timer.elapsed() < 60'000, qPrintable(QString::number(timer.elapsed())));
+        // And packed ones very much text.
+        PdfOptions small;
+        small.mostWork = 100'000;
+        Pdf pdf;
+        pdf.object(1, "<< /Type /Catalog /Pages 2 0 R >>");
+        pdf.object(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+        pdf.object(3, "<< /Type /Page /Contents 4 0 R " + kPageSize + " >>");
+        pdf.stream(4, flate(QByteArray(200'000, ' ')), "/Filter /FlateDecode");
+        QCOMPARE(shapes(readPdf(pdf.finish(), small)), u"error limit"_s);
+    }
+
+    void damagedCopies() {
+        const Parts parts{"/XObject << /F 10 0 R >> /Properties << /a 11 0 R >> "
+                          "/ColorSpace << /c [/Separation /Cut /DeviceRGB "
+                          "<< /FunctionType 2 /Domain [0 1] /C0 [1 1 1] /C1 [1 0 0] /N 1 >>] >>",
+                          kPageSize,
+                          "/OCProperties << /OCGs [11 0 R] /D << /Order [11 0 R] >> >>",
+                          {{11, "<< /Type /OCG /Name (A) >>"}},
+                          {{10, "/Subtype /Form /BBox [0 0 50 50]", "/c CS 1 SCN " + kLine}}};
+        const QByteArray whole = file(
+            "/OC /a BDC q 1 0 0 1 9 9 cm /F Do Q EMC 1 1 5 5 re W n [1 2] 0 d " + kLine, parts);
+        QVERIFY(!readPdf(whole).error);
+        for (qsizetype length = 0; length < whole.size(); ++length)
+            readPdf(whole.first(length));
+        std::mt19937 random(20261223);
+        const auto below = [&](qsizetype limit) {
+            return qsizetype(random() % static_cast<unsigned long>(limit));
+        };
+        PdfOptions options;
+        options.mostWork = 4 << 20;
+        for (int round = 0; round < 6000; ++round) {
+            QByteArray copy = whole;
+            for (qsizetype i = below(4); i >= 0; --i) {
+                const qsizetype at = below(copy.size());
+                switch (below(4)) {
+                case 0:
+                    copy[at] = static_cast<char>(random() & 0xffU);
+                    break;
+                case 1: // numbers stay numbers
+                    if (copy[at] >= '0' && copy[at] <= '9')
+                        copy[at] = static_cast<char>('0' + below(10));
+                    break;
+                case 2:
+                    copy.remove(at, below(30));
+                    break;
+                default:
+                    copy.insert(at, copy.sliced(below(at + 1))
+                                        .first(std::min<qsizetype>(30, copy.size() - at)));
+                    break;
+                }
+            }
+            const ImportedPdf result = readPdf(copy, options);
+            QVERIFY(!result.error || result.layers.empty());
+        }
+    }
+};
+
+HOBEL_TEST_MAIN(TestPdf)
+#include "tst_pdf.moc"
