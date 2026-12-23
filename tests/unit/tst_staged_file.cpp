@@ -148,8 +148,10 @@ private slots:
             std::optional<FileError> error;
             {
                 StagedFile staged(path());
-                error = isZip ? staged.write({{str("a"), noise(9'000'000)}}, goesOn)
-                              : staged.writeBytes(noise(9'000'000), goesOn);
+                if (isZip)
+                    error = staged.write({{str("a"), noise(9'000'000)}}, goesOn);
+                else
+                    error = staged.writeBytes(noise(9'000'000), goesOn);
             }
             limit.rlim_cur = was;
             QCOMPARE(setrlimit(RLIMIT_FSIZE, &limit), 0);

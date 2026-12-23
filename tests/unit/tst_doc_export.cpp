@@ -217,7 +217,7 @@ private slots:
         QTest::newRow("on all sheets") << objects("all") << u"wrong_sheet objects"_s;
         QTest::newRow("in a group") << objects("v2") << u"not_top_level objects"_s;
         QTest::newRow("format") << QJsonObject{{u"format"_s, u"dwg"_s}}
-                                << u"invalid_format format"_s;
+                                << u"invalid_choice format"_s;
     }
     void refused() {
         QFETCH(const QJsonObject, more);

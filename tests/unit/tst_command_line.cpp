@@ -353,7 +353,7 @@ private slots:
         row("export two", {"export", "a.hbl", "b.dxf", "c.dxf", "--sheet", "s1"},
             "unexpected_argument");
         row("export in another format",
-            {"export", "a.hbl", "b.pdf", "--sheet", "s1", "--format", "pdf"}, "invalid_format");
+            {"export", "a.hbl", "b.pdf", "--sheet", "s1", "--format", "pdf"}, "invalid_choice");
         row("steps twice", {"batch", "a.hbl", "--steps", "{}"}, "unexpected_argument");
     }
     void typedWrong() {

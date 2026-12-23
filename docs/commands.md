@@ -546,6 +546,32 @@ Only for the client that owns the session. Refused with clients_attached or unsa
 | `disconnect` | integer | at least 1, can be repeated, default  | Numbers of other clients that may be disconnected. |
 | `path` | file |  | With save: the path the project is believed to have, as for project.save. |
 
+### project.export
+
+Write a sheet as an SVG or DXF file for other programs.
+
+```
+hobel project export <project.hbl>
+```
+
+Sizes are in mm. Layers keep their names, order and colours, and what is hidden or locked, as far as the format can hold it. With objects, layers without any of them are left out. DXF has no curves here: they become arcs within 0.001 mm. The project does not change, and exporting is not saving. Refused with already_exists if there is a file and overwrite is not given.
+
+| Argument | Type | Notes | |
+|---|---|---|---|
+| `sheet` | id | required | The sheet. |
+| `file` | file | required | The file to write. |
+| `objects` | selector |  | Only these objects of the sheet: ids, selected, or filters such as "layer=Cut closed". |
+| `format` | svg\|dxf |  | Needed if the name of the file does not end with one of these. |
+| `overwrite` | true\|false | default false | Replace the file if it exists. Only if the person asked for it. |
+
+| Result | Type | Notes | |
+|---|---|---|---|
+| `file` | text | required | The file that was written. |
+| `format` | text | required | Its format. |
+| `total` | integer | required | How many objects are in it. Groups count as one. |
+| `notes` | object | required, can be repeated | The first 1024 kinds of things that the file holds in another way than the project: code, what, count and message. |
+| `notes_total` | integer | required | How many kinds there are. |
+
 ### project.history
 
 List the steps that undo and redo move over.
