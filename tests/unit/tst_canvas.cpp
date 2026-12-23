@@ -789,6 +789,33 @@ private slots:
         desk.click({100, 52});
         QVERIFY(sharp());
         QVERIFY(!marked({65, 55}));
+
+        // Another one is taken along at once. The marks of the first do not go with it.
+        desk.obeys = true;
+        desk.click({65, 55});
+        QVERIFY(sharp());
+        desk.press({10, 20});
+        desk.go({20, 20});
+        desk.go({40, 20});
+        QVERIFY(!marked({95, 55}));
+        desk.release({40, 20});
+        QCOMPARE(desk.take().last(), str("move v3 by 30 0"));
+        QVERIFY(sharp());
+        QVERIFY(marked({40, 20}) && !marked({65, 55}));
+
+        // What was outside when the marks were made gets them as it comes in.
+        const double edge = desk.canvas.camera().toSheet({0, 0}).x;
+        desk.press({165, 55});
+        desk.go({100, 55});
+        desk.go({edge + 5, 55}); // its right side is still to be seen
+        desk.release({edge + 5, 55});
+        QVERIFY(sharp());
+        desk.press({edge + 5, 55});
+        desk.go({100, 55});
+        desk.go({165, 55});
+        QVERIFY(sharp());
+        QVERIFY(marked({165, 55}) && marked({65, 55}));
+        desk.release({165, 55});
     }
 
     // ---- Numbers
