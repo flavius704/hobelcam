@@ -311,9 +311,13 @@ void Canvas::selectNone() {
 }
 
 void Canvas::removeSelected() {
-    leaveGesture();
-    if (const auto ids = index().among(*m_scene.selection); !ids.empty())
+    if (const auto ids = takeSelected(); !ids.empty())
         emit removeAsked(ids);
+}
+
+std::vector<doc::Id> Canvas::takeSelected() {
+    leaveGesture();
+    return index().among(*m_scene.selection);
 }
 
 void Canvas::press(const QMouseEvent& event) {

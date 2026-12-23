@@ -124,6 +124,30 @@ void MainWindow::makeMenus() {
     m_selectNone = add(edit, tr("Select &None"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_A),
                        withCanvas([](Canvas& canvas) { canvas.selectNone(); }));
 
+    // Not the bare keys: a list or a name that is being typed needs those itself.
+    QMenu* arrange = menuBar()->addMenu(tr("&Arrange"));
+    const auto reorder = [&](const QString& title, const QKeySequence& keys, const char* to) {
+        m_arrange.push_back(add(arrange, title, keys, [this, to] {
+            if (ProjectTab* tab = currentProject())
+                tab->reorderSelected(text(to));
+        }));
+    };
+    reorder(tr("Bring to &Front"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_PageUp), "front");
+    reorder(tr("Bring For&ward"), QKeySequence(Qt::CTRL | Qt::Key_PageUp), "up");
+    reorder(tr("Send Back&ward"), QKeySequence(Qt::CTRL | Qt::Key_PageDown), "down");
+    reorder(tr("Send to &Back"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_PageDown), "back");
+    arrange->addSeparator();
+    m_toLayer = arrange->addMenu(tr("Move to &Layer"));
+    m_toLayer->setObjectName(text("toLayer"));
+    connect(m_toLayer, &QMenu::aboutToShow, this, &MainWindow::listLayers);
+    m_arrange.push_back(m_toLayer->menuAction());
+    m_arrange.push_back(add(arrange, tr("Move to Layer &Above"),
+                            QKeySequence(Qt::SHIFT | Qt::Key_PageUp),
+                            withProject(&ProjectTab::moveSelectedUp)));
+    m_arrange.push_back(add(arrange, tr("Move to Layer B&elow"),
+                            QKeySequence(Qt::SHIFT | Qt::Key_PageDown),
+                            withProject(&ProjectTab::moveSelectedDown)));
+
     QMenu* view = menuBar()->addMenu(tr("&View"));
     m_zoomIn = add(view, tr("Zoom &In"), QKeySequence::ZoomIn,
                    withCanvas([](Canvas& canvas) { canvas.zoomBy(kZoomStep); }));
@@ -131,6 +155,25 @@ void MainWindow::makeMenus() {
                     withCanvas([](Canvas& canvas) { canvas.zoomBy(1.0 / kZoomStep); }));
     m_fit = add(view, tr("&Fit Sheet"), QKeySequence(Qt::CTRL | Qt::Key_0),
                 withCanvas([](Canvas& canvas) { canvas.fitSheet(); }));
+}
+
+void MainWindow::listLayers() {
+    m_toLayer->clear();
+    ProjectTab* tab = currentProject();
+    const proto::ViewSheet* sheet = tab ? tab->shownSheet() : nullptr;
+    if (!sheet)
+        return;
+    // As in the panel, topmost first.
+    for (auto layer = sheet->layers.rbegin(); layer != sheet->layers.rend(); ++layer) {
+        QString name = layer->name;
+        name.replace(u'&', text("&&"));
+        // Others may change the layers while the menu is open.
+        QAction* action =
+            m_toLayer->addAction(name, tab, [tab, id = layer->id, seen = tab->seen()] {
+                tab->moveSelectedTo(id, seen);
+            });
+        action->setEnabled(!layer->locked);
+    }
 }
 
 // ---- Tabs
@@ -213,6 +256,8 @@ void MainWindow::showCurrent() {
         action->setEnabled(isReady);
     for (QAction* action : {m_zoomIn, m_zoomOut, m_fit})
         action->setEnabled(isReady);
+    for (QAction* action : m_arrange)
+        action->setEnabled(tab && tab->hasSelection());
     m_close->setEnabled(tab != nullptr);
     m_pages->setCurrentIndex(tab ? 1 : 0);
     setWindowTitle(tab ? tr("%1 - HobelCAM").arg(tab->title()) : tr("HobelCAM"));

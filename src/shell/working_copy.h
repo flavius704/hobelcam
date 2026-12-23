@@ -36,6 +36,12 @@ public:
     void select(const std::vector<doc::Id>& ids); // instead of what was
     void move(const std::vector<doc::Id>& ids, geom::Vec2 by);
     void remove(const std::vector<doc::Id>& ids);
+    // Onto a layer of their sheet. `seen` is the revision in which the person chose the layer.
+    void moveToLayer(const std::vector<doc::Id>& ids, const doc::Id& layer, std::int64_t seen);
+    // `to` as arrange.reorder takes it. This one shows only once the host has done it.
+    void reorder(const std::vector<doc::Id>& ids, const QString& to);
+    // The revision that the person can have seen.
+    std::int64_t seen() const { return m_began.value_or(m_client.seen()); }
 
 signals:
     void changed(); // the view or the selection
@@ -45,9 +51,13 @@ signals:
 private:
     struct Edit {
         std::vector<doc::Id> ids;
-        std::optional<geom::Vec2> by; // none if they are removed
+        QString failed; // for when it is refused
+        // What is shown of it before the host's view has it.
+        std::optional<geom::Vec2> by;
+        bool isRemoval = false;
+        doc::Id layer = {}; // where they go, if not empty
         // The one it made, once the host has said so.
-        std::optional<std::int64_t> revision;
+        std::optional<std::int64_t> revision = {};
     };
     struct Selected {
         SelectionPtr ids;
@@ -56,7 +66,8 @@ private:
     };
 
     void takeView();
-    void edit(Edit edit);
+    void send(const QString& command, QJsonObject args, Edit edit, std::int64_t seen);
+    QString nameOf(const doc::Id& id) const; // as a person knows it
     void edited(std::list<Edit>::iterator edit, const ProjectClient::Outcome& outcome);
     void build(); // m_view
 

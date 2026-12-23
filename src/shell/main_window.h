@@ -5,7 +5,10 @@
 
 #include <QMainWindow>
 
+#include <vector>
+
 class QAction;
+class QMenu;
 class QStackedWidget;
 class QTabWidget;
 
@@ -35,6 +38,7 @@ private:
     void askNew();
     void askOpen();
     void showCurrent();
+    void listLayers();
     void closeNext();
 
     Hosts m_hosts;
@@ -48,6 +52,8 @@ private:
     QAction* m_delete = nullptr;
     QAction* m_selectAll = nullptr;
     QAction* m_selectNone = nullptr;
+    std::vector<QAction*> m_arrange; // they need a selection
+    QMenu* m_toLayer = nullptr;
     QAction* m_zoomIn = nullptr;
     QAction* m_zoomOut = nullptr;
     QAction* m_fit = nullptr;
