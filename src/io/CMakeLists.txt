@@ -3,5 +3,7 @@ hobel_module(io SOURCES code_pages.cpp code_pages.h dxf_colours.cpp dxf_colours.
     export_shapes.cpp export_shapes.h exported.h
     hbl_format.cpp hbl_format.h hbl_read.cpp hbl_read.h hbl_write.cpp hbl_write.h import_builder.cpp import_builder.h imported.h inflate.cpp inflate.h json.cpp json.h
     svg_path.cpp svg_path.h svg_read.cpp svg_read.h svg_style.cpp svg_style.h svg_tree.cpp svg_tree.h svg_values.cpp svg_values.h svg_write.cpp svg_write.h
+    pdf_colour.cpp pdf_colour.h pdf_content.cpp pdf_content.h pdf_file.cpp pdf_file.h pdf_filters.cpp pdf_filters.h
+    pdf_groups.cpp pdf_groups.h pdf_objects.cpp pdf_objects.h pdf_read.cpp pdf_read.h
     staged_file.cpp staged_file.h xml.cpp xml.h zip.cpp zip.h
     DEPENDS Qt6::Core hobel_doc hobel_geom hobel_json)
