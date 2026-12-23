@@ -9,6 +9,7 @@
 #include <cmath>
 #include <limits>
 #include <numbers>
+#include <random>
 
 using namespace hobel::geom;
 
@@ -148,6 +149,40 @@ private slots:
         QVERIFY(isCubic(s->front(), {0, 0}, {1, 5}, {7, 6}, {9, 1}));
     }
 
+    // Nearer to a quarter of a circle than anyone sees, but not one: arcs in its place would
+    // meet at corners.
+    void nearlyAnArc() {
+        const double k = 4.0 / 3.0 * std::tan(std::numbers::pi / 8);
+        // The same curve with a degree of 4.
+        const std::vector<Vec2> points{
+            {1, 0}, {1, 0.75 * k}, {(1 + k) / 2, (1 + k) / 2}, {0.75 * k, 1}, {0, 1}};
+        const std::vector<double> knots{0, 0, 0, 0, 0, 1, 1, 1, 1, 1};
+        for (const std::vector<double>& weights :
+             {std::vector<double>{}, std::vector<double>(5, 2.0)}) {
+            const auto s = segmentsOf({4, points, weights, knots}, kPlenty);
+            QVERIFY(s && s->size() == 1);
+            QVERIFY(isCubic(s->front(), {1, 0}, {1, k}, {k, 1}, {0, 1}));
+        }
+    }
+
+    // One piece begins with exactly the last digits the one before it ended with.
+    void piecesMeet() {
+        std::mt19937 random(7);
+        std::uniform_real_distribution<double> in(-100, 100);
+        for (int round = 0; round < 200; ++round) {
+            BSpline spline{3, {}, {}, {0, 0, 0, 0}};
+            for (int i = 0; i < 12; ++i)
+                spline.points.push_back({in(random), in(random)});
+            for (int i = 1; i <= 8; ++i)
+                spline.knots.push_back(i + in(random) / 300);
+            spline.knots.insert(spline.knots.end(), 4, 9.0);
+            const auto s = segmentsOf(spline, kPlenty);
+            QVERIFY(s && s->size() == 9);
+            for (std::size_t i = 1; i < s->size(); ++i)
+                QVERIFY((*s)[i].start() == (*s)[i - 1].end());
+        }
+    }
+
     void degreeFive() {
         const std::vector<Vec2> points{{0, 0}, {10, 80}, {40, -60}, {70, 90}, {90, -30}, {100, 20}};
         const auto s = segmentsOf({5, points, {}, {0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1}}, kPlenty);
@@ -200,6 +235,11 @@ private slots:
         QVERIFY(refuses([](BSpline& s) { s.degree = 4; }));
         QVERIFY(refuses([](BSpline& s) { s.degree = std::numeric_limits<int>::max(); }));
         QVERIFY(refuses([](BSpline& s) { s.points.pop_back(); }));
+        QVERIFY(refuses([](BSpline& s) {
+            s = {26, std::vector<Vec2>(27, Vec2{1, 1}), {}, std::vector<double>(27, 0.0)};
+            s.points.back() = {2, 3};
+            s.knots.insert(s.knots.end(), 27, 1.0);
+        }));
         QVERIFY(refuses([](BSpline& s) { s.points.clear(); }));
         QVERIFY(refuses([](BSpline& s) { s.weights.pop_back(); }));
         QVERIFY(refuses([](BSpline& s) { s.weights[1] = 0; }));
@@ -215,6 +255,10 @@ private slots:
     void mostSegments() {
         QVERIFY(segmentsOf(circle(), 4));
         QVERIFY(!segmentsOf(circle(), 3));
+        const BSpline cubics{
+            3, {{0, 0}, {1, 2}, {2, 2}, {3, 0}, {5, 0}}, {}, {0, 0, 0, 0, 1, 2, 2, 2, 2}};
+        QVERIFY(segmentsOf(cubics, 2));
+        QVERIFY(!segmentsOf(cubics, 1));
     }
 
     void otherEnds() {
