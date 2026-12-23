@@ -5,6 +5,7 @@
 #include "hobel/file_writer.h"
 #include "hobel/hbl_store.h"
 #include "hobel/run_host.h"
+#include "hobel/run_mcp.h"
 #include "proto/frame.h"
 #include "text/outline.h"
 
@@ -45,8 +46,8 @@ bool write(std::FILE* stream, const QByteArray& bytes) {
 
 } // namespace
 
-// `hobel host ...` is how the other parts of the program start a host. All else is the command
-// line.
+// `hobel host ...` is how the other parts of the program start a host, and `hobel mcp ...` serves
+// an agent. All else is the command line.
 int main(int argc, char** argv) {
     // In a locale such as C, which scripts like to set, Qt takes UTF-8 instead, as it should, and
     // warns. That would come between our own lines on stderr.
@@ -76,6 +77,9 @@ int main(int argc, char** argv) {
         return host::runHost(
             arguments.mid(1), registry,
             host::hblLoader(registry, {QStringLiteral("HobelCAM"), QStringLiteral(HOBEL_VERSION)}));
+
+    if (arguments.value(0) == u"mcp")
+        return mcp::runServer(arguments.mid(1), registry, QCoreApplication::applicationFilePath());
 
     const cli::Answer answer = cli::runCommandLine(
         registry, arguments, {QCoreApplication::applicationFilePath(), readInput, {}});

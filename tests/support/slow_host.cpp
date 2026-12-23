@@ -80,13 +80,17 @@ Registry commands(bool hasFiles) {
     }
     // Asks whether to go on, and draws a square at the end.
     check(r.add(declare("test.slow", kModifies,
-                        {Field::integer("ms", "How long it takes.").from(0).require()}, {},
-                        [](CommandContext& ctx, const Arguments& a) -> Result<QJsonObject> {
+                        {Field::integer("ms", "How long it takes.").from(0).require(),
+                         Field::boolean("endless", "Does not say how much is left.").orElse(false)},
+                        {}, [](CommandContext& ctx, const Arguments& a) -> Result<QJsonObject> {
                             QElapsedTimer timer;
                             timer.start();
                             const auto most = double(a.integer("ms"));
                             while (double(timer.elapsed()) < most) {
-                                if (!ctx.goesOn(double(timer.elapsed()) / most, str("Drilling")))
+                                std::optional<double> done;
+                                if (!a.boolean("endless"))
+                                    done = double(timer.elapsed()) / most;
+                                if (!ctx.goesOn(done, str("Drilling")))
                                     return CommandContext::cancelled();
                                 QThread::msleep(5);
                             }
