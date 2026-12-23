@@ -196,8 +196,8 @@ const Tool* Tools::find(const QString& name) const {
     return found == m_tools.end() ? nullptr : &*found;
 }
 
-QString instructions() {
-    return text(
+QString instructions(const QStringList& folders) {
+    const QString advice = text(
         "HobelCAM projects (.hbl) hold sheets with layers of vector shapes for CNC cutting. All "
         "lengths are in mm. The origin is the lower left corner of a sheet, and y points up.\n"
         "Start with project_open or project_new, then project_info for the ids of sheets (s1) and "
@@ -205,10 +205,15 @@ QString instructions() {
         "Where a tool takes \"objects\", give a selector: ids (\"v1 v2\"), all, selected, or "
         "filters that must all hold: sheet=s1, layer=Cut, layer=\"Cut 1\", kind=circle, open, "
         "closed, width<10, height>=5, size<10, inside=0,0,100,50 (example: \"layer=Cut closed "
-        "size<10\").\n"
+        "size<10\"). Everything imported is a path or a group, so kind=circle finds only circles "
+        "drawn here.\n"
         "Nothing is written to a file before project_save. Every change is one undo step; "
         "run_batch makes several one.\n"
-        "Lists are short. \"total\" says how many there are; offset and limit give the rest.");
+        "Lists are short. \"total\" says how many there are; offset and limit give the rest.\n"
+        "Files can only be in these directories and below them. Relative paths start at the "
+        "first:");
+    // Not with arg(): a name can have a % in it.
+    return advice + u'\n' + folders.join(u'\n');
 }
 
 doc::Result<QJsonObject> describeCommands(const doc::Registry& commands, const QJsonArray& names) {

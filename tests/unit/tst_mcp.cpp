@@ -351,7 +351,9 @@ private slots:
         QCOMPARE(begun.value(str("protocolVersion")), QJsonValue(str("2025-11-25")));
         QCOMPARE(begun.value(str("capabilities")), QJsonValue(obj({{"tools", obj({})}})));
         QCOMPARE(begun.value(str("serverInfo"))[str("name")], QJsonValue(str("hobelcam")));
-        QVERIFY(begun.value(str("instructions")).toString().contains(str("project_open")));
+        const QString advice = begun.value(str("instructions")).toString();
+        QVERIFY(advice.contains(str("project_open")));
+        QVERIFY(advice.endsWith(u'\n' + QFileInfo(file("w")).canonicalFilePath()));
         agent.notify("notifications/initialized");
         const QJsonObject listed =
             agent.answer(agent.send("tools/list")).value(str("result")).toObject();
@@ -378,7 +380,9 @@ private slots:
         const QJsonObject found = ask("server/discover").value(str("result")).toObject();
         QCOMPARE(found.value(str("supportedVersions")), QJsonValue(QJsonArray{str("2026-07-28")}));
         QVERIFY(found.value(str("capabilities")).toObject().contains(str("tools")));
-        QVERIFY(!found.value(str("instructions")).toString().isEmpty());
+        QVERIFY(found.value(str("instructions"))
+                    .toString()
+                    .endsWith(u'\n' + QFileInfo(file("w")).canonicalFilePath()));
         const QJsonObject listed = ask("tools/list").value(str("result")).toObject();
         for (const QJsonObject& result : {found, listed}) {
             QVERIFY(result.value(str("ttlMs")).toInt() > 0);
@@ -458,7 +462,8 @@ private slots:
         // An agent has this in its memory all the time.
         QVERIFY2(size < 32000, QByteArray::number(size));
         // Every tool that the texts name.
-        const QString advice = instructions();
+        const QString advice = instructions({str("/a%1"), str("/b")});
+        QVERIFY(advice.endsWith(str("\n/a%1\n/b")));
         for (const char* name :
              {"project_open", "project_new", "project_info", "run_batch", "project_save"})
             QVERIFY(advice.contains(str(name)) && names.contains(str(name)));
@@ -744,8 +749,9 @@ private slots:
                  str("clients_attached"));
         QCOMPARE(agent.tool("project_close", obj({{"project", second}})), obj({{"closed", false}}));
         QVERIFY(unknown(second));
-        QCOMPARE(codeOf(agent.tool("project_close", obj({{"project", first}}))),
-                 str("unsaved_changes"));
+        // The host can hear of this before it notices that the second has hung up.
+        QTRY_COMPARE(codeOf(agent.tool("project_close", obj({{"project", first}}))),
+                     str("unsaved_changes"));
         QCOMPARE(agent.tool("project_close", obj({{"project", first}, {"save", true}})),
                  obj({{"closed", true}}));
         QVERIFY(unknown(first));

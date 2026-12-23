@@ -47,7 +47,7 @@ private:
 };
 
 // Advice for a model that is about to use the tools.
-QString instructions();
+QString instructions(const QStringList& folders);
 
 // All commands with their summaries, or everything about those named.
 doc::Result<QJsonObject> describeCommands(const doc::Registry& commands, const QJsonArray& names);

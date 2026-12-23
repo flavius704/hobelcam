@@ -175,17 +175,18 @@ void Server::initialize(const Message& message) {
         return m_send(errorLine(message.id, kInvalidParams, text("protocolVersion is missing.")));
     m_isLegacy = true;
     // Whatever version was asked for. The client hangs up if it cannot do with this one.
-    m_send(resultLine(*message.id, {{text("protocolVersion"), text(kLegacy)},
-                                    {text("capabilities"), capabilities()},
-                                    {text("serverInfo"), serverInfo()},
-                                    {text("instructions"), instructions()}}));
+    m_send(
+        resultLine(*message.id, {{text("protocolVersion"), text(kLegacy)},
+                                 {text("capabilities"), capabilities()},
+                                 {text("serverInfo"), serverInfo()},
+                                 {text("instructions"), instructions(m_setup.roots.folders())}}));
 }
 
 QJsonObject Server::discovered() const {
     // Only versions to put into _meta.
     QJsonObject result{{text("supportedVersions"), QJsonArray{text(kModern)}},
                        {text("capabilities"), capabilities()},
-                       {text("instructions"), instructions()}};
+                       {text("instructions"), instructions(m_setup.roots.folders())}};
     allowKeeping(result);
     return result;
 }
