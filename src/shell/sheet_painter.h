@@ -4,7 +4,9 @@
 #include "doc/document.h"
 #include "proto/view.h"
 #include "shell/camera.h"
+#include "shell/sheet_index.h"
 
+#include <QColor>
 #include <QRectF>
 
 #include <atomic>
@@ -29,6 +31,18 @@ public:
     // with a part of the picture, once `stop` is true.
     virtual void paint(QPainter& painter, const Camera& camera, const QRectF& area,
                        const std::atomic<bool>& stop) = 0;
+
+    // The selected objects that the person can do something to, once more and in one colour,
+    // moved by so many mm.
+    struct Marks {
+        SelectionPtr ids;
+        geom::Vec2 moved;
+        QColor colour;
+    };
+    virtual void paintMarks(QPainter& painter, const Camera& camera, const QRectF& area,
+                            const Marks& marks, const std::atomic<bool>& stop) = 0;
+    // Around those objects, where they are before they are moved.
+    virtual geom::Bounds boundsOf(const IdSet& ids) const = 0;
 };
 
 std::unique_ptr<SheetPainter> makeSheetPainter();

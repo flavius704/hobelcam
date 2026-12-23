@@ -19,6 +19,8 @@ constexpr double kDeviation = 0.2;
 constexpr double kMostPieces = 20000.0;
 // An object smaller than this, in pixels, is drawn as a dot.
 constexpr double kDot = 1.0;
+// In pixels. Wide enough to cover the line under it.
+constexpr double kMarkWidth = 2.0;
 
 std::size_t pieces(double wanted) {
     return static_cast<std::size_t>(std::clamp(std::ceil(wanted), 1.0, kMostPieces));
@@ -99,8 +101,22 @@ public:
     void show(proto::ViewPtr view, const doc::Id& sheet) override;
     void paint(QPainter& painter, const Camera& camera, const QRectF& area,
                const std::atomic<bool>& stop) override;
+    void paintMarks(QPainter& painter, const Camera& camera, const QRectF& area, const Marks& marks,
+                    const std::atomic<bool>& stop) override;
+    geom::Bounds boundsOf(const IdSet& ids) const override;
 
 private:
+    struct Brushwork {
+        geom::Bounds shown;
+        double pixel = 1.0; // in mm
+        double deviation = 0.0;
+    };
+    static Brushwork begin(QPainter& painter, const Camera& camera, const QRectF& area,
+                           geom::Vec2 moved);
+    static void setPen(QPainter& painter, const QColor& colour, double width);
+    void draw(QPainter& painter, const Brushwork& work, const proto::DrawablePtr& drawable);
+    template <typename F> void forMarked(const IdSet& ids, F&& f) const;
+
     proto::ViewPtr m_view;
     const proto::ViewSheet* m_sheet = nullptr; // in m_view
     std::unordered_map<const proto::Drawable*, Lines> m_lines;
@@ -126,50 +142,97 @@ void LinePainter::show(proto::ViewPtr view, const doc::Id& sheet) {
     }
 }
 
+LinePainter::Brushwork LinePainter::begin(QPainter& painter, const Camera& camera,
+                                          const QRectF& area, geom::Vec2 moved) {
+    const double pixel = 1.0 / camera.scale();
+    // Two pixels more, as drawn lines have a width.
+    const geom::Vec2 more{2.0 * pixel, 2.0 * pixel};
+    Brushwork work;
+    work.shown.include(camera.toSheet(area.bottomLeft()) - more - moved);
+    work.shown.include(camera.toSheet(area.topRight()) + more - moved);
+    work.pixel = pixel;
+    // In steps of two, so that a little zooming does not make all lines anew.
+    work.deviation = std::exp2(std::floor(std::log2(kDeviation * pixel)));
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setTransform(camera.transform(), true);
+    painter.translate(moved.x, moved.y);
+    painter.setBrush(Qt::NoBrush);
+    return work;
+}
+
+void LinePainter::setPen(QPainter& painter, const QColor& colour, double width) {
+    QPen pen(colour);
+    pen.setCosmetic(true);
+    // Qt counts the width of such a pen in pixels of the screen, however small they are.
+    pen.setWidthF(width * painter.device()->devicePixelRatio());
+    painter.setPen(pen);
+}
+
+void LinePainter::draw(QPainter& painter, const Brushwork& work,
+                       const proto::DrawablePtr& drawable) {
+    Lines& lines = m_lines.at(drawable.get());
+    if (!overlaps(lines.bounds, work.shown))
+        return;
+    if (std::max(lines.bounds.width(), lines.bounds.height()) < kDot * work.pixel) {
+        painter.drawPoint(QPointF(lines.bounds.min.x, lines.bounds.min.y));
+        return;
+    }
+    for (Run& run : lines.runs) {
+        if (!overlaps(run.bounds, work.shown))
+            continue;
+        if (run.deviation != work.deviation)
+            makePoints(run, work.deviation);
+        painter.drawPolyline(run.points);
+    }
+}
+
 void LinePainter::paint(QPainter& painter, const Camera& camera, const QRectF& area,
                         const std::atomic<bool>& stop) {
     if (!m_sheet)
         return;
-    const double pixel = 1.0 / camera.scale();
-    // A pixel more, as drawn lines have a width.
-    geom::Bounds shown;
-    shown.include(camera.toSheet(area.bottomLeft()) - geom::Vec2{pixel, pixel});
-    shown.include(camera.toSheet(area.topRight()) + geom::Vec2{pixel, pixel});
-    // In steps of two, so that a little zooming does not make all lines anew.
-    const double deviation = std::exp2(std::floor(std::log2(kDeviation * pixel)));
-
     painter.save();
-    painter.setRenderHint(QPainter::Antialiasing);
-    painter.setTransform(camera.transform(), true);
-    painter.setBrush(Qt::NoBrush);
+    const Brushwork work = begin(painter, camera, area, {});
     for (const proto::ViewLayer& layer : m_sheet->layers) {
         if (!layer.visible)
             continue;
-        QPen pen(QColor(layer.colour.red, layer.colour.green, layer.colour.blue));
-        pen.setCosmetic(true);
-        // Qt counts the width of such a pen in pixels of the screen, however small they are.
-        pen.setWidthF(painter.device()->devicePixelRatio());
-        painter.setPen(pen);
+        setPen(painter, QColor(layer.colour.red, layer.colour.green, layer.colour.blue), 1.0);
         for (const proto::DrawablePtr& drawable : layer.drawables) {
             if (stop)
                 break;
-            Lines& lines = m_lines.at(drawable.get());
-            if (!overlaps(lines.bounds, shown))
-                continue;
-            if (std::max(lines.bounds.width(), lines.bounds.height()) < kDot * pixel) {
-                painter.drawPoint(QPointF(lines.bounds.min.x, lines.bounds.min.y));
-                continue;
-            }
-            for (Run& run : lines.runs) {
-                if (!overlaps(run.bounds, shown))
-                    continue;
-                if (run.deviation != deviation)
-                    makePoints(run, deviation);
-                painter.drawPolyline(run.points);
-            }
+            draw(painter, work, drawable);
         }
     }
     painter.restore();
+}
+
+template <typename F> void LinePainter::forMarked(const IdSet& ids, F&& f) const {
+    if (!m_sheet || ids.isEmpty())
+        return;
+    for (const proto::ViewLayer& layer : m_sheet->layers)
+        if (layer.visible && !layer.locked)
+            for (const proto::DrawablePtr& drawable : layer.drawables)
+                if (ids.contains(drawable->id))
+                    f(drawable);
+}
+
+void LinePainter::paintMarks(QPainter& painter, const Camera& camera, const QRectF& area,
+                             const Marks& marks, const std::atomic<bool>& stop) {
+    painter.save();
+    const Brushwork work = begin(painter, camera, area, marks.moved);
+    setPen(painter, marks.colour, kMarkWidth);
+    forMarked(*marks.ids, [&](const proto::DrawablePtr& drawable) {
+        if (!stop)
+            draw(painter, work, drawable);
+    });
+    painter.restore();
+}
+
+geom::Bounds LinePainter::boundsOf(const IdSet& ids) const {
+    geom::Bounds bounds;
+    forMarked(ids, [&](const proto::DrawablePtr& drawable) {
+        bounds.include(m_lines.at(drawable.get()).bounds);
+    });
+    return bounds;
 }
 
 } // namespace
