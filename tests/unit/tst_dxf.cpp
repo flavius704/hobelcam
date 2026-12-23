@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
-#include "geom/number.h"
 #include "io/code_pages.h"
 #include "io/dxf_read.h"
+#include "support/imported_text.h"
 #include "support/test_main.h"
 
 #include <QTest>
@@ -11,6 +11,7 @@
 
 using namespace hobel;
 using namespace hobel::io;
+using namespace hobel::test;
 using namespace Qt::StringLiterals;
 
 namespace {
@@ -40,60 +41,6 @@ QByteArray drawing(const QByteArray& entities, const QByteArray& blocks = {},
     return section("HEADER", header) +
            section("TABLES", "0=TABLE 2=LAYER 70=1 " + layers + " 0=ENDTAB") +
            section("BLOCKS", blocks) + section("ENTITIES", entities) + groups("0=EOF");
-}
-
-QString number(double value) {
-    const double rounded = std::round(value * 1e4) / 1e4;
-    return QString::fromStdString(geom::formatNumber(rounded == 0.0 ? 0.0 : rounded));
-}
-
-QString point(geom::Vec2 p) {
-    return number(p.x) + u',' + number(p.y);
-}
-
-// "0,0 L5,0 A(0.5)5,5 C(1,1 2,2)3,3", with a z at the end if it is closed.
-QString outline(const geom::Contour& contour) {
-    QString result = point(contour.start());
-    for (const geom::Segment& s : contour.segments()) {
-        switch (s.kind()) {
-        case geom::Segment::Kind::Line:
-            result += u" L";
-            break;
-        case geom::Segment::Kind::Arc:
-            result += u" A(" + number(s.bulge()) + u')';
-            break;
-        case geom::Segment::Kind::Cubic:
-            result += u" C(" + point(s.control1()) + u' ' + point(s.control2()) + u')';
-            break;
-        }
-        result += point(s.end());
-    }
-    return contour.closed() ? result + u" z" : result;
-}
-
-// All layers with something on them: "name: outline; outline".
-QString shapes(const Imported& result) {
-    if (result.error)
-        return u"error " + result.error->code;
-    QStringList layers;
-    for (const ImportedLayer& layer : result.layers) {
-        QStringList outlines;
-        for (const ImportedObject& object : layer.objects)
-            for (const geom::Contour& contour : object.contours)
-                outlines << outline(contour);
-        if (!outlines.isEmpty())
-            layers << layer.name + u": " + outlines.join(u"; ");
-    }
-    return layers.join(u" | ");
-}
-
-QString notes(const Imported& result) {
-    QStringList words;
-    for (const ImportNote& note : result.notes)
-        words << note.code + (note.what.isEmpty() ? QString() : u'(' + note.what + u')') + u'x' +
-                     QString::number(note.count);
-    words.sort();
-    return words.join(u' ');
 }
 
 } // namespace
