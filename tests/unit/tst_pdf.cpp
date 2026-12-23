@@ -245,6 +245,9 @@ private slots:
         // Two that leave a box only together.
         QCOMPARE(noted("0 0 15 50 re W n 12 0 50 50 re W n 13 9 m 14 9 l S"), QString());
         QCOMPARE(noted("0 0 15 50 re W n 12 0 50 50 re W n 11 9 m 14 9 l S"), u"clippedx1"_s);
+        QCOMPARE(noted("0 0 15 50 re W n 12 0 50 50 re W n 13 9 m 20 9 l S"), u"clippedx1"_s);
+        // Only the path before n is a clip.
+        QCOMPARE(noted("0 0 50 50 re W n " + inside + " 30 30 m 40 40 l S"), QString());
         // Whatever is no box may cut off anything.
         QCOMPARE(noted("0 0 m 50 0 l 50 50 l h W n " + inside), u"clippedx1"_s);
         QCOMPARE(noted("0 0 50 50 re 1 1 2 2 re W n " + inside), u"clippedx1"_s);
@@ -902,10 +905,15 @@ private slots:
         for (auto& [number, place] : pdf.places)
             if (number == 3)
                 place += 3;
-        const ImportedPdf second = readPdf(pdf.finish());
-        QCOMPARE(second.pages, 2);
-        QCOMPARE(drawn(second), u"5,6 L7,8"_s);
-        QCOMPARE(notes(second), u"repairedx1"_s);
+        const QByteArray misplaced = pdf.finish();
+        for (const auto& [page, expected] : {std::pair(1, u"5,6 L7,8"_s), {2, u"1,2 L3,4"_s}}) {
+            PdfOptions options;
+            options.page = page;
+            const ImportedPdf second = readPdf(misplaced, options);
+            QCOMPARE(second.pages, 2);
+            QCOMPARE(drawn(second), expected);
+            QCOMPARE(notes(second), u"repairedx1"_s);
+        }
         // And one that has another object where it should be.
         pdf = Pdf();
         Pdf other;
@@ -1047,6 +1055,11 @@ private slots:
         result = readPdf(several.finish(), small);
         QCOMPARE(shapes(result), u"error limit"_s);
         QVERIFY2(result.error->message.contains(u"unpacks"), qPrintable(result.error->message));
+        // Empty forms cost something, too.
+        const Parts empty{
+            "/XObject << /F 10 0 R >>", kPageSize, {}, {}, {{10, "/Subtype /Form", {}}}};
+        QCOMPARE(shapes(readPdf(file(QByteArray("/F Do ").repeated(1000), empty), small)),
+                 u"error limit"_s);
         // Objects take far more memory than their text.
         const Parts large{{}, kPageSize + " /Annots [" + QByteArray("0 ").repeated(10'000) + "]"};
         QCOMPARE(shapes(readPdf(file(kLine, large), small)), u"error limit"_s);
