@@ -13,6 +13,7 @@
 #include <QMessageBox>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QSettings>
 #include <QSplitter>
 #include <QStackedLayout>
@@ -503,6 +504,131 @@ void ProjectTab::showImported() {
     m_canvas->selectOnly(done.ids);
     m_canvas->reveal(done.bounds);
     m_canvas->setFocus();
+}
+
+// ---- Exporting
+
+void ProjectTab::exportSheet() {
+    const proto::ViewSheet* sheet = shownSheet();
+    if (!isReady() || !sheet)
+        return;
+    m_canvas->leaveGesture();
+    askExport({tr("Export Sheet"), {{text("sheet"), sheet->id}}}, nameToExport());
+}
+
+void ProjectTab::exportSelected() {
+    const proto::ViewSheet* sheet = shownSheet();
+    if (!isReady() || !sheet || !hasSelection())
+        return;
+    m_canvas->leaveGesture();
+    // What is hidden or locked too, as nothing happens to it. And now, not once the name is
+    // chosen: others can change what is selected meanwhile.
+    QStringList ids;
+    bool isAll = true;
+    for (const proto::ViewLayer& layer : sheet->layers)
+        for (const proto::DrawablePtr& drawable : layer.drawables)
+            if (m_copy->selection()->contains(drawable->id))
+                ids << drawable->id;
+            else
+                isAll = false;
+    if (ids.isEmpty()) {
+        emit said(tr("What is selected is on another sheet."));
+        return;
+    }
+    // Naming each of very many would not fit into one message.
+    const QString objects = isAll ? text("sheet=") + sheet->id : ids.join(u' ');
+    askExport({tr("Export Selected"), {{text("sheet"), sheet->id}, {text("objects"), objects}}},
+              nameToExport());
+}
+
+QString ProjectTab::nameToExport() const {
+    QString name = nameOfFile();
+    if (m_client->view()->sheets.size() > 1)
+        name += text(" - ") + shownSheet()->name;
+    // What some system does not take in the name of a file.
+    static const QRegularExpression kNotInNames(text("[\\x00-\\x1f/\\\\:*?\"<>|]"));
+    return name.replace(kNotInNames, text("_"));
+}
+
+void ProjectTab::askExport(Export wanted, const QString& name) {
+    const QString kFolder = text("export/folder");
+    const QString kFormat = text("export/format");
+    const QString svg = tr("SVG drawings (*.svg)");
+    const QString dxf = tr("DXF drawings (*.dxf)");
+    auto* dialog = new QFileDialog(this, wanted.what, QSettings().value(kFolder).toString());
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setAcceptMode(QFileDialog::AcceptSave);
+    dialog->setNameFilters({svg, dxf});
+    // The host knows for certain whether there is a file, and then this window asks.
+    dialog->setOption(QFileDialog::DontConfirmOverwrite);
+    if (QSettings().value(kFormat).toString() == u"dxf")
+        dialog->selectNameFilter(dxf);
+    dialog->selectFile(name);
+    connect(dialog, &QFileDialog::accepted, this, [=, this, wanted = std::move(wanted)] {
+        if (dialog->selectedFiles().isEmpty())
+            return;
+        QString path = dialog->selectedFiles().constFirst();
+        const auto endsWith = [&](const char* format) {
+            return path.endsWith(u'.' + text(format), Qt::CaseInsensitive);
+        };
+        // The name decides, and the list only for one that does not say it.
+        if (!endsWith("svg") && !endsWith("dxf"))
+            path += dialog->selectedNameFilter() == dxf ? text(".dxf") : text(".svg");
+        QSettings().setValue(kFolder, QFileInfo(path).absolutePath());
+        QSettings().setValue(kFormat, endsWith("dxf") ? text("dxf") : text("svg"));
+        exportTo(path, false, wanted);
+    });
+    dialog->open();
+}
+
+void ProjectTab::exportTo(const QString& path, bool overwrite, const Export& wanted) {
+    QJsonObject args = wanted.args;
+    args.insert(text("file"), path);
+    args.insert(text("overwrite"), overwrite);
+    const QString name = QFileInfo(path).fileName();
+    emit said(tr("Exporting %1...").arg(name));
+    m_client->command(text("project.export"), args, [=, this](const auto& outcome) {
+        const auto* error = std::get_if<proto::RpcError>(&outcome);
+        if (!error) {
+            exported(path, std::get<QJsonObject>(outcome).value(text("value")).toObject());
+        } else if (error->code() == u"already_exists") {
+            ask(tr("There is a file named %1 already.").arg(name),
+                {tr("Choose Another Name..."), tr("Overwrite")},
+                [=, this](std::optional<qsizetype> answer) {
+                    if (answer == 0)
+                        askExport(wanted, QFileInfo(path).completeBaseName());
+                    else if (answer)
+                        exportTo(path, true, wanted);
+                });
+        } else {
+            tell(tr("%1 was not exported.").arg(name), *error);
+        }
+    });
+}
+
+void ProjectTab::exported(const QString& path, const QJsonObject& value) {
+    const QString done = tr("%n object(s) exported to %1.", nullptr,
+                            static_cast<int>(value.value(text("total")).toInteger()))
+                             .arg(QFileInfo(path).fileName());
+    emit said(done);
+    const QJsonArray notes = value.value(text("notes")).toArray();
+    if (notes.isEmpty())
+        return;
+    // A box with more would be higher than the screen.
+    constexpr qsizetype kMostLines = 12;
+    QStringList lines;
+    for (qsizetype i = 0; i < std::min(notes.size(), kMostLines); ++i)
+        lines << notes[i][text("message")].toString();
+    if (const qint64 more = value.value(text("notes_total")).toInteger() - lines.size(); more > 0)
+        lines << tr("And %1 more.").arg(more);
+    auto* box =
+        new QMessageBox(QMessageBox::Information, tr("HobelCAM"), {}, QMessageBox::Ok, this);
+    box->setAttribute(Qt::WA_DeleteOnClose);
+    // The names of kinds of objects in it come from a file.
+    box->setTextFormat(Qt::PlainText);
+    box->setText(done + text("\n\n") + tr("Not exactly as in the project:") + u'\n' +
+                 lines.join(u'\n'));
+    box->open();
 }
 
 // ---- Undo

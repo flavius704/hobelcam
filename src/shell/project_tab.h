@@ -52,6 +52,9 @@ public:
     void save();   // asks for a path if it has none
     void saveAs(); // always asks
     void importFile(); // asks which one
+    // Of the sheet that is shown. Both ask where to.
+    void exportSheet();
+    void exportSelected();
     void undo();
     void redo();
     // Null while there is no picture.
@@ -91,6 +94,13 @@ private:
     void showEnd();
     void askImport(const QString& path);
     void showImported();
+    struct Export {
+        QString what; // for the person
+        QJsonObject args;
+    };
+    void askExport(Export wanted, const QString& name);
+    void exportTo(const QString& path, bool overwrite, const Export& wanted);
+    void exported(const QString& path, const QJsonObject& value);
     void showNotes();
     void historyReply(const ProjectClient::Outcome& outcome, const QString& nothing);
     void askPath(Saved done);
@@ -106,6 +116,7 @@ private:
     QMessageBox* ask(const QString& question, const QStringList& buttons, Answered answered);
     void tell(const QString& what, const proto::RpcError& error);
     QString nameOfFile() const;
+    QString nameToExport() const; // without the ending
 
     Hosts m_hosts;
     // How to open it when there is nothing to recover.

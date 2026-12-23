@@ -191,8 +191,8 @@ hobel_test(tst_side_panel SOURCES unit/tst_side_panel.cpp support/peer.h support
     DEPENDS hobel_shell)
 if(UNIX) # hosts are stopped with signals
   hobel_test(tst_window SOURCES unit/tst_window.cpp support/peer.h support/small_pdf.h
-      support/widget_test_main.h
-      DEPENDS hobel_shell)
+      support/widget_test_main.h unit/doc_samples.h
+      DEPENDS hobel_shell hobel_io)
   target_compile_definitions(tst_window PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>"
       HOBEL_SLOW_HOST="$<TARGET_FILE:slow_host>")
   add_dependencies(tst_window hobel slow_host)
