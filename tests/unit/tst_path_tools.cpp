@@ -7,6 +7,7 @@
 #include "support/widget_test_main.h"
 
 #include <QJsonArray>
+#include <QKeySequence>
 #include <QTest>
 
 using namespace hobel;
@@ -21,58 +22,110 @@ class PathToolsTest : public QObject {
         return obj({{"reason", str(reason)}, {"at", QJsonArray{x, 2.5}}});
     }
 
+    static const PathTool* toolFor(const QString& command) {
+        for (const auto tools : {pathTools(), shapeTools(), transformTools(), arrangeTools()})
+            for (const PathTool& tool : tools)
+                if (command == str(tool.command))
+                    return &tool;
+        return nullptr;
+    }
+
 private slots:
     void init() { QLocale::setDefault(QLocale::c()); }
 
     void tellsWhatChanged_data() {
+        QTest::addColumn<QString>("command");
         QTest::addColumn<QJsonObject>("value");
         QTest::addColumn<QString>("said");
         const QJsonArray one{str("v1")};
-        QTest::newRow("nothing") << obj({{"ids", QJsonArray{}}, {"joined", 0}, {"open", 3}})
-                                 << QString();
-        QTest::newRow("joined") << obj({{"ids", one}, {"joined", 45}, {"closed", 10}, {"open", 3}})
-                                << str("Pairs of ends joined: 45. Outlines closed: 10. "
-                                       "Outlines that are open: 3.");
-        QTest::newRow("all closed")
-            << obj({{"ids", one}, {"joined", 1}, {"closed", 0}, {"open", 0}})
-            << str("Pairs of ends joined: 1. Outlines that are open: 0.");
-        QTest::newRow("closed") << obj({{"ids", one}, {"closed", 2}}) << str("Outlines closed: 2.");
-        QTest::newRow("all gone") << obj({{"ids", QJsonArray{}},
-                                          {"gone", one},
-                                          {"removed", 1},
-                                          {"shortened", 0},
-                                          {"opened", 0},
-                                          {"length", 160.004}})
-                                  << str("Outlines removed: 1. Less to cut: 160 mm.");
-        QTest::newRow("shortened") << obj({{"ids", one},
-                                           {"gone", QJsonArray{}},
-                                           {"removed", 0},
-                                           {"shortened", 3},
-                                           {"opened", 2},
-                                           {"length", 12.346}})
-                                   << str("Outlines shortened: 3. Of these, no longer closed: 2. "
-                                          "Less to cut: 12.35 mm.");
-        QTest::newRow("simpler") << obj({{"ids", one}, {"before", 200}, {"after", 12}})
-                                 << str("Lines and curves: 200 before, 12 after.");
-        QTest::newRow("broken") << obj({{"ids", QJsonArray{str("v1"), str("v2")}}})
-                                << str("Objects from it: 2.");
-        QTest::newRow("united") << obj({{"id", str("v1")}}) << str("They are one path now.");
-        QTest::newRow("cut") << obj({{"cut", 3}, {"removed", 0}}) << str("Objects cut: 3.");
-        QTest::newRow("cut away") << obj({{"cut", 3}, {"removed", 2}})
-                                  << str("Objects cut: 3. Objects of which nothing is left: 2.");
-        QTest::newRow("all cut away")
-            << obj({{"cut", 0}, {"removed", 2}}) << str("Objects of which nothing is left: 2.");
-        QTest::newRow("not cut") << obj({{"cut", 0}, {"removed", 0}}) << QString();
-        QTest::newRow("corners") << obj({{"treated", 8}, {"skipped_total", 1}})
-                                 << str("Corners changed: 8.");
-        QTest::newRow("no corners") << obj({{"treated", 0}, {"skipped_total", 4}}) << QString();
-        QTest::newRow("around") << obj({{"ids", one}, {"vanished", QJsonArray{}}})
-                                << str("New outlines: 1.");
-        QTest::newRow("too narrow") << obj({{"ids", QJsonArray{}}, {"vanished", one}}) << QString();
+        const auto row = [](const char* name, const char* command, const QJsonObject& value,
+                            const char* said) {
+            QTest::newRow(name) << str(command) << value << str(said);
+        };
+        row("nothing", "path.join", obj({{"ids", QJsonArray{}}, {"joined", 0}, {"open", 3}}), "");
+        row("joined", "path.join", obj({{"ids", one}, {"joined", 45}, {"closed", 10}, {"open", 3}}),
+            "Pairs of ends joined: 45. Outlines closed: 10. Outlines that are open: 3.");
+        row("all closed", "path.join",
+            obj({{"ids", one}, {"joined", 1}, {"closed", 0}, {"open", 0}}),
+            "Pairs of ends joined: 1. Outlines that are open: 0.");
+        row("closed", "path.close", obj({{"ids", one}, {"closed", 2}}), "Outlines closed: 2.");
+        row("all gone", "path.remove-doubled",
+            obj({{"ids", QJsonArray{}},
+                 {"gone", one},
+                 {"removed", 1},
+                 {"shortened", 0},
+                 {"opened", 0},
+                 {"length", 160.004}}),
+            "Outlines removed: 1. Less to cut: 160 mm.");
+        row("shortened", "path.remove-doubled",
+            obj({{"ids", one},
+                 {"gone", QJsonArray{}},
+                 {"removed", 0},
+                 {"shortened", 3},
+                 {"opened", 2},
+                 {"length", 12.346}}),
+            "Outlines shortened: 3. Of these, no longer closed: 2. Less to cut: 12.35 mm.");
+        row("simpler", "path.simplify", obj({{"ids", one}, {"before", 200}, {"after", 12}}),
+            "Lines and curves: 200 before, 12 after.");
+        const QJsonArray two{str("v1"), str("v2")};
+        row("broken", "path.break-apart", obj({{"ids", two}}), "Objects from it: 2.");
+        row("united", "boolean.union", obj({{"id", str("v1")}}), "They are one path now.");
+        row("in common", "boolean.intersect", obj({{"id", str("v1")}}), "They are one path now.");
+        row("cut", "boolean.subtract", obj({{"cut", 3}, {"removed", 0}}), "Objects cut: 3.");
+        row("cut away", "boolean.subtract", obj({{"cut", 3}, {"removed", 2}}),
+            "Objects cut: 3. Objects of which nothing is left: 2.");
+        row("all cut away", "boolean.subtract", obj({{"cut", 0}, {"removed", 2}}),
+            "Objects of which nothing is left: 2.");
+        row("not cut", "boolean.subtract", obj({{"cut", 0}, {"removed", 0}}), "");
+        row("corners", "corner.fillet", obj({{"treated", 8}, {"skipped_total", 1}}),
+            "Corners changed: 8.");
+        row("no corners", "corner.fillet", obj({{"treated", 0}, {"skipped_total", 4}}), "");
+        row("around", "path.offset", obj({{"ids", one}, {"vanished", QJsonArray{}}}),
+            "New outlines: 1.");
+        row("too narrow", "path.offset", obj({{"ids", QJsonArray{}}, {"vanished", one}}), "");
+        // That it was turned can be seen.
+        row("turned", "transform.rotate", {}, "");
+        row("copied", "arrange.copy", obj({{"ids", two}}), "New objects: 2.");
+        row("in a grid", "transform.array", obj({{"ids", one}}), "New objects: 1.");
+        row("grouped", "arrange.group", obj({{"id", str("v3")}}), "They are one group now.");
+        row("ungrouped", "arrange.ungroup", obj({{"ids", two}}), "Objects from it: 2.");
+        row("made paths", "arrange.convert-to-path", obj({{"converted", 3}}),
+            "Shapes and texts made into paths: 3.");
+        row("were paths", "arrange.convert-to-path", obj({{"converted", 0}}), "");
     }
     void tellsWhatChanged() {
+        QFETCH(QString, command);
         QFETCH(QJsonObject, value);
-        QTEST(pathResult(value), "said");
+        const PathTool* tool = toolFor(command);
+        QVERIFY(tool);
+        QTEST(pathResult(*tool, obj({{"value", value}})), "said");
+    }
+
+    void measures() {
+        const PathTool& turn = *toolFor(str("transform.rotate"));
+        const PathTool& align = *toolFor(str("transform.align"));
+        const QJsonObject args = obj({{"objects", str("v1 v2")}, {"angle", 30}});
+        const PathPreview plain = pathPreview(align, args);
+        QCOMPARE(plain.command, str("transform.align"));
+        QCOMPARE(plain.args, args);
+        const QJsonObject untouched = obj({{"value", obj({{"results", 1}})}});
+        QCOMPARE(previewed(align, untouched), untouched);
+
+        const PathPreview both = pathPreview(turn, args);
+        QCOMPARE(both.command, str("project.batch"));
+        const QJsonObject first = obj({{"name", str("transform.rotate")}, {"args", args}});
+        const QJsonObject second =
+            obj({{"name", str("query.bounds")}, {"args", obj({{"objects", str("v1 v2")}})}});
+        QCOMPARE(both.args, obj({{"steps", QJsonArray{first, second}}}));
+        const QJsonObject box =
+            obj({{"count", 2}, {"min", QJsonArray{-10, 5}}, {"max", QJsonArray{110.004, 7.5}}});
+        const auto answer = [&](const QJsonArray& changed) {
+            return obj({{"changed", changed},
+                        {"value", obj({{"results", QJsonArray{QJsonObject(), box}}})}});
+        };
+        QCOMPARE(pathResult(turn, previewed(turn, answer({str("v1")}))),
+                 str("Together they will measure 120 \xd7 2.5 mm."));
+        QCOMPARE(pathResult(turn, previewed(turn, answer({}))), QString());
     }
 
     void tellsWhatItLeft() {
@@ -116,23 +169,35 @@ private slots:
     void toolsAreComplete() {
         QCOMPARE(pathTools().size(), std::size_t(7));
         QCOMPARE(shapeTools().size(), std::size_t(8));
+        QCOMPARE(transformTools().size(), std::size_t(9));
+        QCOMPARE(arrangeTools().size(), std::size_t(6));
         doc::Registry registry;
         QVERIFY(doc::addShapeCommands(registry));
-        for (const auto tools : {pathTools(), shapeTools()})
+        QVERIFY(doc::addTransformCommands(registry));
+        QVERIFY(doc::addArrangeCommands(registry));
+        for (const auto tools : {pathTools(), shapeTools(), transformTools(), arrangeTools()})
             for (const PathTool& tool : tools) {
                 QVERIFY(tool.title && tool.command && tool.failed && tool.nothing);
                 const doc::Command* command = registry.find(str(tool.command));
                 QVERIFY2(command, tool.command);
-                QJsonObject args;
-                if (tool.into)
-                    args.insert(str("into"), str(tool.into));
+                QJsonObject args = fixedArguments(tool);
+                QCOMPARE(args.isEmpty(), tool.fixed == nullptr);
+                QCOMPARE(QKeySequence::fromString(str(tool.keys)).isEmpty(), tool.keys == nullptr);
                 for (const PathField& field : tool.fields) {
                     QVERIFY(field.name && field.label);
                     const QString name = str(field.argument);
                     if (field.kind == PathField::Kind::Flag)
                         args.insert(name, true);
-                    else if (field.kind == PathField::Kind::Number)
-                        args.insert(name, field.usual);
+                    else if (field.kind != PathField::Kind::Choice) {
+                        if (field.range == PathField::Range::Between)
+                            QVERIFY(field.least < field.most);
+                        QJsonArray point = args.value(name).toArray();
+                        point.append(field.usual);
+                        if (field.part != PathField::Part::Whole)
+                            args.insert(name, point);
+                        else if (!field.isOptional)
+                            args.insert(name, field.usual);
+                    }
                     for (const PathChoice& choice : field.choices) {
                         args.insert(name, str(choice.value));
                         const auto all = pathArguments(args, {str("v1"), str("v2")});
@@ -143,6 +208,14 @@ private slots:
                 }
                 const auto all = pathArguments(args, {str("v1"), str("v2")});
                 QVERIFY2(all && registry.check(*command, *all), tool.command);
+                // The ends of what may be typed are values that the command takes.
+                for (const PathField& field : tool.fields)
+                    if (field.range == PathField::Range::Between)
+                        for (const double end : {field.least, field.most}) {
+                            QJsonObject typed = *all;
+                            typed.insert(str(field.argument), end);
+                            QVERIFY2(registry.check(*command, typed), field.name);
+                        }
             }
     }
 

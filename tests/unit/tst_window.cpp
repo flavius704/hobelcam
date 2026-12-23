@@ -2476,6 +2476,323 @@ private slots:
         QVERIFY(until([&] { return objectsIn(shop.project()) == 2; }));
     }
 
+    void turnsAtOnce_data() {
+        QTest::addColumn<QString>("title");
+        QTest::addColumn<QString>("frame");
+        QTest::newRow("left") << str("Rotate a Quarter to the Left")
+                              << str("110.00,-10.00 140.00,40.00");
+        QTest::newRow("right") << str("Rotate a Quarter to the Right")
+                               << str("30.00,90.00 60.00,140.00");
+        QTest::newRow("sideways") << str("Mirror Left and Right")
+                                  << str("110.00,10.00 160.00,40.00");
+        QTest::newRow("over") << str("Mirror Top and Bottom") << str("10.00,90.00 60.00,120.00");
+    }
+    // About the centre of everything selected.
+    void turnsAtOnce() {
+        QFETCH(QString, title);
+        Workshop shop(2);
+        rectangleAt(shop, {10, 100}, 20, 20);
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, title.toLatin1().constData())->trigger();
+        QVERIFY(shop.settles());
+        QTEST(frameOf(shop, 0), "frame");
+        QCOMPARE(shop.messages, QStringList());
+        QCOMPARE(shop.selected().size(), 3);
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(until([&] { return frameOf(shop, 0) == str("10.00,10.00 60.00,40.00"); }));
+        QCOMPARE(frameOf(shop, 2), str("10.00,100.00 30.00,120.00"));
+    }
+
+    void rotates() {
+        Workshop shop(2);
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Rotate...")->trigger();
+        const Below panel{shop};
+        QCOMPARE(panel.number().text(), str("45"));
+        panel.number().setText(str("90"));
+        QVERIFY(panel.says("Together they will measure 30 \xd7 150 mm."));
+        panel.number().setText(str("361"));
+        QVERIFY(panel.says("This needs a number from -360 to 360."));
+        QVERIFY(!panel.apply().isEnabled());
+        panel.number().setText({});
+        QVERIFY(panel.says("This needs a number from -360 to 360."));
+        panel.number().setText(str("0"));
+        QVERIFY(panel.says("Nothing changes at this angle."));
+        QVERIFY(!panel.apply().isEnabled());
+        panel.number().setText(str("-90,0"));
+        QVERIFY(panel.says("Together they will measure 30 \xd7 150 mm."));
+        QTest::keyClick(&panel.number(), Qt::Key_Return);
+        QVERIFY(shop.settles());
+        QCOMPARE(frameOf(shop, 0), str("70.00,50.00 100.00,100.00"));
+        QCOMPARE(shop.messages, QStringList());
+        QCOMPARE(shop.selected(), (QStringList{str("v1"), str("v2")}));
+        action(shop.window, "Rotate...")->trigger();
+        QCOMPARE(panel.number().text(), str("-90"));
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(until([&] { return frameOf(shop, 0) == str("10.00,10.00 60.00,40.00"); }));
+    }
+
+    void scales() {
+        Workshop shop(2);
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Scale...")->trigger();
+        const Below panel{shop};
+        auto& height = panel.part<QLineEdit>("height");
+        QCOMPARE(panel.number().text(), str("100"));
+        QCOMPARE(height.text(), QString());
+        QVERIFY(panel.says("Nothing changes at this size."));
+        panel.number().setText(str("200"));
+        QVERIFY(panel.says("Together they will measure 300 \xd7 60 mm."));
+        height.setText(str("0"));
+        QVERIFY(panel.says("Height: This needs a number above 0."));
+        height.setText(str("50"));
+        QVERIFY(panel.says("Together they will measure 300 \xd7 15 mm."));
+        panel.apply().click();
+        QVERIFY(shop.settles());
+        QCOMPARE(frameOf(shop, 0), str("-65.00,17.50 35.00,32.50"));
+        // It would be wrong for most of what comes next.
+        action(shop.window, "Scale...")->trigger();
+        QCOMPARE(panel.number().text(), str("100"));
+        QCOMPARE(panel.part<QLineEdit>("height").text(), QString());
+        panel.number().setText(str("50"));
+        QVERIFY(panel.says("Together they will measure 150 \xd7 7.5 mm.") ||
+                panel.says("Together they will measure 150 \xd7 7,5 mm."));
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(until([&] { return frameOf(shop, 0) == str("10.00,10.00 60.00,40.00"); }));
+    }
+
+    void slants() {
+        Workshop shop(2);
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Slant...")->trigger();
+        const Below panel{shop};
+        panel.number().setText(str("90"));
+        QVERIFY(panel.says("Vertical lines, to the right: This needs a number from -85 to 85."));
+        panel.number().setText(str("45"));
+        QVERIFY(panel.says("Together they will measure 180 \xd7 30 mm."));
+        panel.apply().click();
+        QVERIFY(shop.settles());
+        // The upper edge goes to the right.
+        QCOMPARE(frameOf(shop, 0), str("-5.00,10.00 75.00,40.00"));
+        QCOMPARE(contoursOf(shop, 0)[0].segments().size(), std::size_t(4));
+        action(shop.window, "Slant...")->trigger();
+        panel.number().setText(str("0"));
+        QVERIFY(panel.says("Nothing changes at these angles."));
+        panel.part<QLineEdit>("upwards").setText(str("45"));
+        QVERIFY(panel.says("Together they will measure 180 \xd7 210 mm."));
+    }
+
+    void aligns() {
+        Workshop shop(2);
+        rectangleAt(shop, {10, 100}, 20, 20);
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Align...")->trigger();
+        const Below panel{shop};
+        QVERIFY(panel.says(""));
+        QVERIFY(panel.apply().isEnabled());
+        panel.apply().click();
+        QVERIFY(shop.settles());
+        QCOMPARE(frameOf(shop, 1), str("10.00,10.00 60.00,40.00"));
+        action(shop.window, "Align...")->trigger();
+        QVERIFY(panel.says("They are lined up like this already."));
+        QVERIFY(!panel.apply().isEnabled());
+        panel.part<QComboBox>("edge").setCurrentIndex(5);
+        panel.part<QComboBox>("to").setCurrentIndex(1);
+        QVERIFY(panel.says(""));
+        panel.apply().click();
+        QVERIFY(shop.settles());
+        QCOMPARE(frameOf(shop, 0), str("10.00,370.00 60.00,400.00"));
+        QCOMPARE(frameOf(shop, 2), str("10.00,380.00 30.00,400.00"));
+        action(shop.window, "Align...")->trigger();
+        QCOMPARE(panel.part<QComboBox>("edge").currentIndex(), 5);
+        QCOMPARE(panel.part<QComboBox>("to").currentIndex(), 1);
+    }
+
+    void distributes() {
+        Workshop shop(2);
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Distribute...")->trigger();
+        const Below panel{shop};
+        QVERIFY(panel.says("Nothing has to move. The first and the last stay, so it takes three."));
+        QVERIFY(!panel.apply().isEnabled());
+        rectangleAt(shop, {260, 10}, 100, 30);
+        action(shop.window, "Select All")->trigger();
+        QVERIFY(panel.says(""));
+        panel.apply().click();
+        QVERIFY(shop.settles());
+        QCOMPARE(frameOf(shop, 1), str("147.50,10.00 197.50,40.00"));
+        action(shop.window, "Distribute...")->trigger();
+        panel.part<QComboBox>("by").setCurrentIndex(1);
+        QVERIFY(panel.says(""));
+        panel.apply().click();
+        QVERIFY(shop.settles());
+        QCOMPARE(frameOf(shop, 1), str("135.00,10.00 185.00,40.00"));
+    }
+
+    // Everything new that is selected, from the lower left to the upper right corner.
+    static QString selectedFrame(Workshop& shop) {
+        geom::Bounds all;
+        const QStringList ids = shop.selected();
+        for (const auto& one : shop.project().view()->sheets[0].layers[0].drawables)
+            if (ids.contains(one->id))
+                for (const geom::Contour& contour : one->contours)
+                    all.include(contour.bounds());
+        return str("%1,%2 %3,%4").arg(all.min.x).arg(all.min.y).arg(all.max.x).arg(all.max.y);
+    }
+
+    void duplicates() {
+        Workshop shop(2);
+        shop.click({10, 25});
+        action(shop.window, "Duplicate")->trigger();
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(3));
+        QCOMPARE(shop.messages, QStringList{str("New objects: 1.")});
+        QVERIFY(until([&] { return shop.selected() == QStringList{str("v3")}; }));
+        QCOMPARE(selectedFrame(shop), str("20,20 70,50"));
+        // Again, from the copy.
+        action(shop.window, "Duplicate")->trigger();
+        QVERIFY(until([&] { return shop.selected() == QStringList{str("v4")}; }));
+        QCOMPARE(selectedFrame(shop), str("30,30 80,60"));
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(until([&] { return objectsIn(shop.project()) == 3; }));
+    }
+
+    void copiesInAGrid() {
+        Workshop shop(2);
+        shop.click({10, 25});
+        action(shop.window, "Copies in a Grid...")->trigger();
+        const Below panel{shop};
+        QVERIFY(panel.says("New objects: 1."));
+        auto& columns = panel.part<QLineEdit>("columns");
+        columns.setText(str("1.5"));
+        QVERIFY(panel.says("Columns: This needs a whole number from 1 to 10001."));
+        columns.setText(str("0"));
+        QVERIFY(panel.says("Columns: This needs a whole number from 1 to 10001."));
+        columns.setText(str("1"));
+        QVERIFY(panel.says("One column and one row are what is there already."));
+        QVERIFY(!panel.apply().isEnabled());
+        columns.setText(str("2"));
+        panel.part<QLineEdit>("rows").setText(str("3"));
+        panel.part<QLineEdit>("right").setText(str("60"));
+        panel.part<QLineEdit>("up").setText(str("-40"));
+        QVERIFY(panel.says("New objects: 5."));
+        panel.apply().click();
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(7));
+        // With the first one.
+        QVERIFY(until([&] { return shop.selected().size() == 6; }));
+        QVERIFY(shop.selected().contains(str("v1")));
+        QCOMPARE(selectedFrame(shop), str("10,-70 120,40"));
+        action(shop.window, "Copies in a Grid...")->trigger();
+        QCOMPARE(panel.part<QLineEdit>("rows").text(), str("3"));
+        QCOMPARE(panel.part<QLineEdit>("right").text(), str("60"));
+        QCOMPARE(panel.part<QLineEdit>("up").text(), str("-40"));
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(until([&] { return objectsIn(shop.project()) == 2; }));
+    }
+
+    void copiesInACircle() {
+        Workshop shop(1);
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Copies in a Circle...")->trigger();
+        const Below panel{shop};
+        QVERIFY(panel.says("New objects: 5."));
+        panel.part<QLineEdit>("count").setText(str("1"));
+        QVERIFY(panel.says("How many, with the first: This needs a whole number from 2 to 10001."));
+        panel.part<QLineEdit>("count").setText(str("2"));
+        panel.part<QLineEdit>("centreX").setText(str("100"));
+        panel.part<QLineEdit>("centreY").setText(str("120"));
+        panel.part<QLineEdit>("step").setText(str("400"));
+        QVERIFY(panel.says("Angle between them: This needs a number from -360 to 360."));
+        panel.part<QLineEdit>("step").setText(str("90"));
+        QVERIFY(panel.part<QCheckBox>("turn").isChecked());
+        QVERIFY(panel.says("New objects: 1."));
+        panel.apply().click();
+        QVERIFY(shop.settles());
+        QCOMPARE(frameOf(shop, 1), str("180.00,30.00 210.00,80.00"));
+        QVERIFY(until([&] { return shop.selected() == (QStringList{str("v1"), str("v2")}); }));
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(until([&] { return objectsIn(shop.project()) == 1; }));
+
+        action(shop.window, "Copies in a Circle...")->trigger();
+        QCOMPARE(panel.part<QLineEdit>("centreX").text(), str("100"));
+        QCOMPARE(panel.part<QLineEdit>("centreY").text(), str("120"));
+        // A full turn again.
+        QCOMPARE(panel.part<QLineEdit>("step").text(), QString());
+        panel.part<QCheckBox>("turn").setChecked(false);
+        QVERIFY(panel.says("New objects: 1."));
+        panel.apply().click();
+        QVERIFY(shop.settles());
+        QCOMPARE(frameOf(shop, 1), str("140.00,200.00 190.00,230.00"));
+        action(shop.window, "Copies in a Circle...")->trigger();
+        QVERIFY(!panel.part<QCheckBox>("turn").isChecked());
+    }
+
+    void groups() {
+        Workshop shop(3);
+        shop.click({10, 25});
+        shop.click({110, 25}, Qt::ShiftModifier);
+        action(shop.window, "Group")->trigger();
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(2));
+        QVERIFY(until([&] { return shop.selected() == QStringList{str("v4")}; }));
+        action(shop.window, "Ungroup")->trigger();
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(3));
+        QVERIFY(until([&] { return shop.selected() == (QStringList{str("v1"), str("v2")}); }));
+        QCOMPARE(shop.messages,
+                 (QStringList{str("They are one group now."), str("Objects from it: 2.")}));
+        action(shop.window, "Ungroup")->trigger();
+        QVERIFY(until([&] { return shop.messages.size() == 3; }));
+        QCOMPARE(shop.messages.back(), str("Object v1 is not a group. Nothing was ungrouped."));
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(until([&] { return objectsIn(shop.project()) == 2; }));
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(until([&] { return objectsIn(shop.project()) == 3; }));
+    }
+
+    void makesPaths() {
+        Workshop shop(2);
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Turn into Paths")->trigger();
+        QVERIFY(shop.settles());
+        QCOMPARE(frameOf(shop, 0), str("10.00,10.00 60.00,40.00"));
+        action(shop.window, "Turn into Paths")->trigger();
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.messages, (QStringList{str("Shapes and texts made into paths: 2."),
+                                             str("They are paths already.")}));
+        QCOMPARE(shop.selected().size(), 2);
+    }
+
+    void turnsNothingThatChanged() {
+        Workshop shop(2);
+        action(shop.window, "Select All")->trigger();
+        QVERIFY(shop.settles());
+        QVERIFY(shop.isDoneUnseen("transform.move",
+                                  obj({{"objects", str("v1")}, {"by", QJsonArray{5, 0}}})));
+        action(shop.window, "Rotate a Quarter to the Left")->trigger();
+        QVERIFY(until([&] { return !shop.messages.isEmpty(); }));
+        QCOMPARE(shop.messages, QStringList{str("Another program changed this meanwhile: v1. "
+                                                "Nothing was turned.")});
+        QVERIFY(until([&] { return frameOf(shop, 0) == str("15.00,10.00 65.00,40.00"); }));
+    }
+
+    void turnsByKeys() {
+        Workshop shop(2);
+        QVERIFY(QTest::qWaitForWindowActive(&shop.window));
+        action(shop.window, "Select All")->trigger();
+        shop.key(Qt::Key_L, Qt::ControlModifier);
+        QVERIFY(until([&] { return frameOf(shop, 0) == str("70.00,-50.00 100.00,0.00"); }));
+        shop.key(Qt::Key_R, Qt::ControlModifier);
+        QVERIFY(until([&] { return frameOf(shop, 0) == str("10.00,10.00 60.00,40.00"); }));
+        shop.key(Qt::Key_D, Qt::ControlModifier);
+        QVERIFY(until([&] { return shop.selected() == (QStringList{str("v3"), str("v4")}); }));
+        shop.key(Qt::Key_G, Qt::ControlModifier);
+        QVERIFY(until([&] { return shop.selected() == QStringList{str("v5")}; }));
+        shop.key(Qt::Key_G, Qt::ControlModifier | Qt::ShiftModifier);
+        QVERIFY(until([&] { return shop.selected() == (QStringList{str("v3"), str("v4")}); }));
+    }
+
     void cutsCorners_data() {
         QTest::addColumn<QString>("title");
         QTest::addColumn<QString>("frame");
@@ -2727,6 +3044,17 @@ private slots:
         QCOMPARE(shop.canvas().places().size(), std::size_t(1));
         QVERIFY(press(shop.window.findChild<CheckPanel*>(), "Close"));
         QVERIFY(shop.canvas().places().empty());
+    }
+
+    void panelsFitSmallScreens() {
+        const auto client = ready(ProjectPath::untitled(), Mode::New);
+        for (const auto tools : {pathTools(), shapeTools(), transformTools(), arrangeTools()})
+            for (const PathTool& tool : tools) {
+                const PathPanel panel(*client, tool);
+                const int width = panel.minimumSizeHint().width();
+                QVERIFY2(width > 0 && width <= 1000,
+                         qPrintable(str("%1: %2").arg(QLatin1String(tool.title)).arg(width)));
+            }
     }
 
     void previewRefused() {

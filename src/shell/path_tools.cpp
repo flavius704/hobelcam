@@ -6,6 +6,7 @@
 
 #include <QCoreApplication>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QStringList>
 
 #include <iterator>
@@ -23,6 +24,7 @@ struct Say {
 
 using Kind = PathField::Kind;
 using Range = PathField::Range;
+using Unit = PathField::Unit;
 using Selects = PathTool::Selects;
 
 constexpr PathField kJoinGap[] = {
@@ -78,16 +80,18 @@ constexpr PathTool kPathTools[] = {
      .nothing = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "There is nothing to close.")},
     {.title = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Break Apart into &Outlines"),
      .command = "path.break-apart",
-     .into = "contours",
+     .fixed = "{\"into\":\"contours\"}",
      .selects = Selects::PiecesToo,
      .failed = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Nothing was broken apart."),
-     .nothing = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "There is nothing to break apart.")},
+     .nothing = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "There is nothing to break apart."),
+     .made = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Objects from it: %1.")},
     {.title = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "&Break Apart into Lines and Curves"),
      .command = "path.break-apart",
-     .into = "segments",
+     .fixed = "{\"into\":\"segments\"}",
      .selects = Selects::PiecesToo,
      .failed = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Nothing was broken apart."),
-     .nothing = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "There is nothing to break apart.")},
+     .nothing = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "There is nothing to break apart."),
+     .made = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Objects from it: %1.")},
     {.title = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "&Remove Doubled..."),
      .command = "path.remove-doubled",
      .fields = kDoubled,
@@ -203,7 +207,8 @@ constexpr PathTool kShapeTools[] = {
     {.title = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "&Unite"),
      .command = "boolean.union",
      .failed = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Nothing was united."),
-     .nothing = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "There is nothing to unite.")},
+     .nothing = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "There is nothing to unite."),
+     .made = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "They are one path now.")},
     {.title = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "&Subtract..."),
      .command = "boolean.subtract",
      .fields = kSubtract,
@@ -213,13 +218,15 @@ constexpr PathTool kShapeTools[] = {
     {.title = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "&Intersect"),
      .command = "boolean.intersect",
      .failed = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Nothing was changed."),
-     .nothing = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "There is nothing in common.")},
+     .nothing = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "There is nothing in common."),
+     .made = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "They are one path now.")},
     {.title = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "&Offset..."),
      .command = "path.offset",
      .fields = kOffset,
      .selects = Selects::OnlyWhatIsNew,
      .failed = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "No outline was drawn."),
-     .nothing = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Nothing is left at this distance.")},
+     .nothing = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Nothing is left at this distance."),
+     .made = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "New outlines: %1.")},
     {.title = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "&Round Corners..."),
      .command = "corner.fillet",
      .fields = kRadius,
@@ -244,6 +251,289 @@ constexpr PathTool kShapeTools[] = {
          QT_TRANSLATE_NOOP("hobel::shell::PathTool", "There is no corner that the cutter leaves.")},
 };
 
+// ---- Transform
+
+constexpr PathField kRotate[] = {
+    {.kind = Kind::Number,
+     .name = "number",
+     .argument = "angle",
+     .label = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Angle:"),
+     .tip = QT_TRANSLATE_NOOP("hobel::shell::PathTool",
+                              "Counter-clockwise. An angle below 0 is clockwise."),
+     .unit = Unit::Degrees,
+     .range = Range::Between,
+     .least = -360.0,
+     .most = 360.0,
+     .usual = 45.0},
+};
+constexpr PathField kScale[] = {
+    {.kind = Kind::Number,
+     .name = "number",
+     .argument = "x",
+     .label = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Width:"),
+     .unit = Unit::Percent,
+     .range = Range::Positive,
+     .usual = 100.0,
+     .isRemembered = false},
+    {.kind = Kind::Number,
+     .name = "height",
+     .argument = "y",
+     .label = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Height:"),
+     .tip = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "The same as the width if it is left out."),
+     .unit = Unit::Percent,
+     .range = Range::Positive,
+     .isRemembered = false,
+     .isOptional = true},
+};
+constexpr PathField kSlant[] = {
+    {.kind = Kind::Number,
+     .name = "number",
+     .argument = "x",
+     .label = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Vertical lines, to the right:"),
+     .unit = Unit::Degrees,
+     .range = Range::Between,
+     .least = -85.0,
+     .most = 85.0,
+     .usual = 15.0},
+    {.kind = Kind::Number,
+     .name = "upwards",
+     .argument = "y",
+     .label = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Horizontal lines, upwards:"),
+     .unit = Unit::Degrees,
+     .range = Range::Between,
+     .least = -85.0,
+     .most = 85.0,
+     .usual = 0.0},
+};
+constexpr PathChoice kLinedUp[] = {
+    {"left", QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Left edges")},
+    {"centre-x", QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Centres, from left to right")},
+    {"right", QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Right edges")},
+    {"bottom", QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Lower edges")},
+    {"centre-y", QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Centres, from bottom to top")},
+    {"top", QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Upper edges")},
+};
+constexpr PathChoice kLineUpWith[] = {
+    {"together", QT_TRANSLATE_NOOP("hobel::shell::PathTool", "The box around all of them")},
+    {"sheet", QT_TRANSLATE_NOOP("hobel::shell::PathTool", "The sheet")},
+};
+constexpr PathField kAlign[] = {
+    {.kind = Kind::Choice,
+     .name = "edge",
+     .argument = "edge",
+     .label = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Line up:"),
+     .choices = kLinedUp},
+    {.kind = Kind::Choice,
+     .name = "to",
+     .argument = "to",
+     .label = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "With:"),
+     .choices = kLineUpWith},
+};
+constexpr PathChoice kAxes[] = {
+    {"x", QT_TRANSLATE_NOOP("hobel::shell::PathTool", "From left to right")},
+    {"y", QT_TRANSLATE_NOOP("hobel::shell::PathTool", "From bottom to top")},
+};
+constexpr PathChoice kEvenly[] = {
+    {"centres", QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Centres")},
+    {"gaps", QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Gaps")},
+};
+constexpr PathField kDistribute[] = {
+    {.kind = Kind::Choice,
+     .name = "axis",
+     .argument = "axis",
+     .label = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Direction:"),
+     .choices = kAxes},
+    {.kind = Kind::Choice,
+     .name = "by",
+     .argument = "by",
+     .label = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Space evenly:"),
+     .choices = kEvenly},
+};
+constexpr PathTool kTransformTools[] = {
+    {.title = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "&Rotate..."),
+     .command = "transform.rotate",
+     .fields = kRotate,
+     .measures = true,
+     .failed = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Nothing was turned."),
+     .nothing = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Nothing changes at this angle.")},
+    {.title = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Rotate a Quarter to the &Left"),
+     .command = "transform.rotate",
+     .fixed = "{\"angle\":90}",
+     .failed = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Nothing was turned."),
+     .nothing = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Nothing changes."),
+     .keys = "Ctrl+L"},
+    {.title = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Rotate a Quarter to the Ri&ght"),
+     .command = "transform.rotate",
+     .fixed = "{\"angle\":-90}",
+     .failed = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Nothing was turned."),
+     .nothing = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Nothing changes."),
+     .keys = "Ctrl+R"},
+    {.title = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Mirror Left and Rig&ht"),
+     .command = "transform.mirror",
+     .fixed = "{\"angle\":90}",
+     .failed = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Nothing was mirrored."),
+     .nothing = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Nothing changes.")},
+    {.title = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Mirror &Top and Bottom"),
+     .command = "transform.mirror",
+     .fixed = "{\"angle\":0}",
+     .failed = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Nothing was mirrored."),
+     .nothing = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Nothing changes.")},
+    {.title = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "&Scale..."),
+     .command = "transform.scale",
+     .fields = kScale,
+     .measures = true,
+     .failed = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Nothing was scaled."),
+     .nothing = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Nothing changes at this size.")},
+    {.title = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Sla&nt..."),
+     .command = "transform.skew",
+     .fields = kSlant,
+     .measures = true,
+     .failed = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Nothing was slanted."),
+     .nothing = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Nothing changes at these angles.")},
+    {.title = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "&Align..."),
+     .command = "transform.align",
+     .fields = kAlign,
+     .failed = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Nothing was moved."),
+     .nothing =
+         QT_TRANSLATE_NOOP("hobel::shell::PathTool", "They are lined up like this already.")},
+    {.title = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "&Distribute..."),
+     .command = "transform.distribute",
+     .fields = kDistribute,
+     .failed = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Nothing was moved."),
+     .nothing =
+         QT_TRANSLATE_NOOP("hobel::shell::PathTool",
+                           "Nothing has to move. The first and the last stay, so it takes three.")},
+};
+
+// ---- Arrange
+
+constexpr PathField kGrid[] = {
+    {.kind = Kind::Whole,
+     .name = "columns",
+     .argument = "columns",
+     .label = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Columns:"),
+     .unit = Unit::None,
+     .range = Range::Between,
+     .least = 1.0,
+     .most = 10001.0,
+     .usual = 2.0},
+    {.kind = Kind::Whole,
+     .name = "rows",
+     .argument = "rows",
+     .label = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Rows:"),
+     .unit = Unit::None,
+     .range = Range::Between,
+     .least = 1.0,
+     .most = 10001.0,
+     .usual = 1.0},
+    {.kind = Kind::Number,
+     .name = "right",
+     .argument = "spacing",
+     .label = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "One to the next, to the right:"),
+     .range = Range::Any,
+     .usual = 100.0,
+     .part = PathField::Part::X},
+    {.kind = Kind::Number,
+     .name = "up",
+     .argument = "spacing",
+     .label = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Upwards:"),
+     .tip = QT_TRANSLATE_NOOP("hobel::shell::PathTool",
+                              "From one copy to the next. Below 0 is to the left or downwards."),
+     .range = Range::Any,
+     .usual = 100.0,
+     .part = PathField::Part::Y},
+};
+constexpr PathField kCircle[] = {
+    {.kind = Kind::Whole,
+     .name = "count",
+     .argument = "count",
+     .label = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "How many, with the first:"),
+     .unit = Unit::None,
+     .range = Range::Between,
+     .least = 2.0,
+     .most = 10001.0,
+     .usual = 6.0},
+    {.kind = Kind::Number,
+     .name = "centreX",
+     .argument = "centre",
+     .label = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Centre, from the left:"),
+     .range = Range::Any,
+     .usual = 0.0,
+     .part = PathField::Part::X},
+    {.kind = Kind::Number,
+     .name = "centreY",
+     .argument = "centre",
+     .label = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "From the bottom:"),
+     .range = Range::Any,
+     .usual = 0.0,
+     .part = PathField::Part::Y},
+    {.kind = Kind::Number,
+     .name = "step",
+     .argument = "step",
+     .label = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Angle between them:"),
+     .tip =
+         QT_TRANSLATE_NOOP("hobel::shell::PathTool", "They share a full turn if it is left out."),
+     .unit = Unit::Degrees,
+     .range = Range::Between,
+     .least = -360.0,
+     .most = 360.0,
+     .isRemembered = false,
+     .isOptional = true},
+    {.kind = Kind::Flag,
+     .name = "turn",
+     .argument = "turn",
+     .label = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "&Turn them too"),
+     .usual = 1.0},
+};
+constexpr PathTool kArrangeTools[] = {
+    {.title = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "&Duplicate"),
+     .command = "arrange.copy",
+     .fixed = "{\"by\":[10,10]}",
+     .selects = Selects::OnlyWhatIsNew,
+     .failed = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Nothing was copied."),
+     .nothing = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "There is nothing to copy."),
+     .made = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "New objects: %1."),
+     .keys = "Ctrl+D"},
+    {.title = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Copies in a Gr&id..."),
+     .command = "transform.array",
+     .fixed = "{\"kind\":\"grid\"}",
+     .fields = kGrid,
+     .selects = Selects::PiecesToo,
+     .failed = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Nothing was copied."),
+     .nothing = QT_TRANSLATE_NOOP("hobel::shell::PathTool",
+                                  "One column and one row are what is there already."),
+     .made = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "New objects: %1.")},
+    {.title = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Copies in a &Circle..."),
+     .command = "transform.array",
+     .fixed = "{\"kind\":\"circle\"}",
+     .fields = kCircle,
+     .selects = Selects::PiecesToo,
+     .failed = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Nothing was copied."),
+     .nothing = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "There is nothing to copy."),
+     .made = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "New objects: %1.")},
+    {.title = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "&Group"),
+     .command = "arrange.group",
+     .selects = Selects::OnlyWhatIsNew,
+     .failed = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Nothing was grouped."),
+     .nothing = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "There is nothing to group."),
+     .made = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "They are one group now."),
+     .keys = "Ctrl+G"},
+    {.title = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "&Ungroup"),
+     .command = "arrange.ungroup",
+     .selects = Selects::OnlyWhatIsNew,
+     .failed = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Nothing was ungrouped."),
+     .nothing = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "There is nothing in the group."),
+     .made = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Objects from it: %1."),
+     .keys = "Ctrl+Shift+G"},
+    {.title = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Turn into &Paths"),
+     .command = "arrange.convert-to-path",
+     .failed = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Nothing was changed."),
+     .nothing = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "They are paths already.")},
+};
+
+// A preview of a tool that measures is a batch of the command and this.
+constexpr const char* kMeasure = "query.bounds";
+
 } // namespace
 
 std::span<const PathTool> pathTools() {
@@ -252,6 +542,39 @@ std::span<const PathTool> pathTools() {
 
 std::span<const PathTool> shapeTools() {
     return kShapeTools;
+}
+
+std::span<const PathTool> transformTools() {
+    return kTransformTools;
+}
+
+std::span<const PathTool> arrangeTools() {
+    return kArrangeTools;
+}
+
+QJsonObject fixedArguments(const PathTool& tool) {
+    return QJsonDocument::fromJson(QByteArray(tool.fixed)).object();
+}
+
+PathPreview pathPreview(const PathTool& tool, const QJsonObject& args) {
+    if (!tool.measures)
+        return {text(tool.command), args};
+    const auto step = [](const char* name, const QJsonObject& given) {
+        return QJsonObject{{text("name"), text(name)}, {text("args"), given}};
+    };
+    const QJsonObject all{{text("objects"), args.value(text("objects"))}};
+    return {text("project.batch"),
+            {{text("steps"), QJsonArray{step(tool.command, args), step(kMeasure, all)}}}};
+}
+
+QJsonObject previewed(const PathTool& tool, QJsonObject result) {
+    if (!tool.measures)
+        return result;
+    const QJsonArray steps = result.value(text("value")).toObject()[text("results")].toArray();
+    QJsonObject value = steps.at(0).toObject();
+    value.insert(text("bounds"), steps.at(1));
+    result.insert(text("value"), value);
+    return result;
 }
 
 std::optional<QJsonObject> pathArguments(QJsonObject chosen, const std::vector<doc::Id>& objects) {
@@ -270,10 +593,29 @@ std::optional<QJsonObject> pathArguments(QJsonObject chosen, const std::vector<d
 
 // With the few differences below no two commands use one name for different things, so this need
 // not know which it was.
-QString pathResult(const QJsonObject& value) {
+QString pathResult(const PathTool& tool, const QJsonObject& result) {
+    const QJsonObject value = result.value(text("value")).toObject();
+    if (value.contains(text("bounds"))) {
+        const QJsonValue bounds = value.value(text("bounds"));
+        if (result.value(text("changed")).toArray().isEmpty())
+            return {};
+        const auto side = [&](int i) {
+            return lengthText(bounds[text("max")][i].toDouble() -
+                              bounds[text("min")][i].toDouble());
+        };
+        return Say::tr("Together they will measure %1 \u00d7 %2 mm.").arg(side(0), side(1));
+    }
+    const auto made = [&](qsizetype count) {
+        const QString sentence = Say::tr(tool.made);
+        return sentence.contains(text("%1")) ? sentence.arg(count) : sentence;
+    };
     const auto number = [&](const char* name) { return value.value(text(name)).toInteger(); };
     if (value.contains(text("id")))
-        return Say::tr("They are one path now.");
+        return made(1);
+    if (value.contains(text("converted")))
+        return number("converted") > 0
+                   ? Say::tr("Shapes and texts made into paths: %1.").arg(number("converted"))
+                   : QString();
     if (value.contains(text("treated")))
         return number("treated") > 0 ? Say::tr("Corners changed: %1.").arg(number("treated"))
                                      : QString();
@@ -306,10 +648,8 @@ QString pathResult(const QJsonObject& value) {
         said << Say::tr("Lines and curves: %1 before, %2 after.")
                     .arg(before.toInteger())
                     .arg(value.value(text("after")).toInteger());
-    if (said.isEmpty())
-        said << (value.contains(text("vanished")) ? Say::tr("New outlines: %1.")
-                                                  : Say::tr("Objects from it: %1."))
-                    .arg(value.value(text("ids")).toArray().size());
+    if (said.isEmpty() && tool.made)
+        said << made(value.value(text("ids")).toArray().size());
     return said.join(u' ');
 }
 

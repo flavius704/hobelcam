@@ -24,7 +24,8 @@ namespace hobel::shell {
 class PathPanel : public QFrame {
     Q_OBJECT
 public:
-    // Does nothing more once the client is gone. `tool` is one of pathTools().
+    // Does nothing more once the client is gone. `tool` is one of those in
+    // path_tools.h.
     PathPanel(ProjectClient& client, const PathTool& tool, QWidget* parent = nullptr);
     ~PathPanel() override;
 
@@ -50,7 +51,7 @@ private:
     void add(const PathField& field, QBoxLayout& row);
     // Nothing, and why, while something that is typed is not as it has to be.
     std::optional<QJsonObject> args(QString* why = nullptr) const;
-    static QString whatItNeeds(PathField::Range range);
+    static QString whatItNeeds(const PathField& field);
     void look();                             // soon
     void lookNow();
     void looked(const ProjectClient::Outcome& outcome);

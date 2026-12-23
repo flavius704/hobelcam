@@ -3,11 +3,13 @@
 
 #include "geom/tolerance.h"
 #include "shell/number_text.h"
+#include "shell/working_copy.h"
 
 #include <QCheckBox>
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QHBoxLayout>
+#include <QJsonArray>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
@@ -17,6 +19,7 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <cmath>
 #include <utility>
 
 namespace hobel::shell {
@@ -35,19 +38,43 @@ QString toolText(const char* source) {
 
 // Each tool remembers its own.
 QString settingOf(const PathTool& tool, const PathField& field) {
-    return text(tool.command).replace(u'.', u'/') + u'-' + text(field.argument);
+    QString name = text(tool.command).replace(u'.', u'/') + u'-' + text(field.argument);
+    if (field.part != PathField::Part::Whole)
+        name += field.part == PathField::Part::X ? u"-x" : u"-y";
+    return name;
 }
 
-bool isWithin(double value, PathField::Range range) {
-    switch (range) {
+bool isWithin(double value, const PathField& field) {
+    if (field.kind == PathField::Kind::Whole && value != std::floor(value))
+        return false;
+    switch (field.range) {
     case PathField::Range::NotNegative:
         return value >= 0.0;
     case PathField::Range::Positive:
         return value > geom::tol::kSamePoint;
+    case PathField::Range::Between:
+        return value >= field.least && value <= field.most;
     case PathField::Range::Any:
         break;
     }
     return true;
+}
+
+// Has the numbers of a point one after the other.
+void insert(QJsonObject& args, const PathField& field, double value) {
+    const QString name = text(field.argument);
+    if (field.unit == PathField::Unit::Percent)
+        value /= 100.0;
+    QJsonValue given = value;
+    if (field.kind == PathField::Kind::Whole)
+        given = static_cast<qint64>(value);
+    if (field.part == PathField::Part::Whole) {
+        args.insert(name, given);
+        return;
+    }
+    QJsonArray point = args.value(name).toArray();
+    point.append(given);
+    args.insert(name, point);
 }
 
 QLabel* plainLabel(const char* name) {
@@ -108,11 +135,14 @@ void PathPanel::add(const PathField& field, QBoxLayout& row) {
     QWidget* widget = nullptr;
     if (field.kind == PathField::Kind::Flag) {
         auto* box = new QCheckBox(toolText(field.label));
+        box->setChecked(last.isValid() ? last.toBool() : field.usual != 0.0);
         connect(box, &QCheckBox::toggled, this, &PathPanel::look);
         widget = box;
     } else {
-        if (field.kind == PathField::Kind::Number) {
-            auto* line = new QLineEdit(numberText(last.isValid() ? last.toDouble() : field.usual));
+        if (field.kind != PathField::Kind::Choice) {
+            auto* line = new QLineEdit;
+            if (last.isValid() || !field.isOptional)
+                line->setText(numberText(last.isValid() ? last.toDouble() : field.usual));
             line->setMaximumWidth(120);
             connect(line, &QLineEdit::textChanged, this, &PathPanel::look);
             connect(line, &QLineEdit::returnPressed, this, &PathPanel::apply);
@@ -133,17 +163,25 @@ void PathPanel::add(const PathField& field, QBoxLayout& row) {
     if (field.tip)
         widget->setToolTip(toolText(field.tip));
     row.addWidget(widget);
-    if (field.kind == PathField::Kind::Number)
-        row.addWidget(new QLabel(tr("mm")));
+    if (field.kind == PathField::Kind::Number && field.unit != PathField::Unit::None)
+        row.addWidget(new QLabel(field.unit == PathField::Unit::Degrees   ? tr("\u00b0")
+                                 : field.unit == PathField::Unit::Percent ? tr("%")
+                                                                          : tr("mm")));
+    row.addSpacing(8); // so that the next label isn't taken for a part of this unit
     m_parts.push_back({&field, widget});
 }
 
-QString PathPanel::whatItNeeds(PathField::Range range) {
-    switch (range) {
+QString PathPanel::whatItNeeds(const PathField& field) {
+    switch (field.range) {
     case PathField::Range::NotNegative:
         return tr("This needs a number that is not below 0.");
     case PathField::Range::Positive:
         return tr("This needs a number above 0.");
+    case PathField::Range::Between:
+        return (field.kind == PathField::Kind::Whole
+                    ? tr("This needs a whole number from %1 to %2.")
+                    : tr("This needs a number from %1 to %2."))
+            .arg(numberText(field.least), numberText(field.most));
     case PathField::Range::Any:
         break;
     }
@@ -172,7 +210,7 @@ void PathPanel::take(std::vector<doc::Id> objects) {
 }
 
 std::optional<QJsonObject> PathPanel::args(QString* why) const {
-    QJsonObject args;
+    QJsonObject args = fixedArguments(m_tool);
     for (const auto& [field, widget] : m_parts) {
         const QString name = text(field->argument);
         if (const auto* box = qobject_cast<QCheckBox*>(widget)) {
@@ -180,13 +218,16 @@ std::optional<QJsonObject> PathPanel::args(QString* why) const {
         } else if (const auto* list = qobject_cast<QComboBox*>(widget)) {
             args.insert(name, list->currentData().toString());
         } else {
-            const auto value = readNumber(qobject_cast<QLineEdit*>(widget)->text());
-            if (value && isWithin(*value, field->range)) {
-                args.insert(name, *value);
+            const QString typed = qobject_cast<QLineEdit*>(widget)->text();
+            if (field->isOptional && typed.trimmed().isEmpty())
+                continue;
+            const auto value = readNumber(typed);
+            if (value && isWithin(*value, *field)) {
+                insert(args, *field, *value);
                 continue;
             }
             if (why) {
-                *why = whatItNeeds(field->range);
+                *why = whatItNeeds(*field);
                 if (m_parts.size() > 1)
                     *why = toolText(field->label) + u' ' + *why;
             }
@@ -224,7 +265,8 @@ void PathPanel::lookNow() {
     const auto all = chosen ? pathArguments(*chosen, m_objects) : std::nullopt;
     if (!all || !m_client)
         return;
-    m_ticket = m_client->preview(text(m_tool.command), *all,
+    const PathPreview preview = pathPreview(m_tool, *all);
+    m_ticket = m_client->preview(preview.command, preview.args,
                                  [self = QPointer(this), round = m_round](const auto& outcome) {
                                      if (self && self->m_round == round)
                                          self->looked(outcome);
@@ -236,10 +278,11 @@ void PathPanel::looked(const ProjectClient::Outcome& outcome) {
         showResult(error->message, {}, false);
         return;
     }
-    const QJsonObject value = std::get<QJsonObject>(outcome).value(text("value")).toObject();
-    const QString result = pathResult(value);
-    showResult(result.isEmpty() ? toolText(m_tool.nothing) : result, pathLeft(value),
-               !result.isEmpty());
+    const QJsonObject all = previewed(m_tool, std::get<QJsonObject>(outcome));
+    const QJsonObject value = all.value(text("value")).toObject();
+    const bool isChange = changedAnything(all);
+    const QString result = pathResult(m_tool, all);
+    showResult(isChange ? result : toolText(m_tool.nothing), pathLeft(value), isChange);
     emit placesFound(pathPlaces(value));
 }
 
@@ -254,10 +297,15 @@ void PathPanel::apply() {
     const std::optional<QJsonObject> chosen = args();
     if (!chosen || !m_apply->isEnabled())
         return;
-    for (const Part& part : m_parts)
-        if (part.field->isRemembered)
-            QSettings().setValue(settingOf(m_tool, *part.field),
-                                 chosen->value(text(part.field->argument)).toVariant());
+    for (const auto& [field, widget] : m_parts) {
+        if (!field->isRemembered)
+            continue;
+        // As it was typed, which need not be how the command takes it.
+        QVariant value = chosen->value(text(field->argument)).toVariant();
+        if (const auto* line = qobject_cast<QLineEdit*>(widget))
+            value = readNumber(line->text()).value_or(field->usual);
+        QSettings().setValue(settingOf(m_tool, *field), value);
+    }
     emit applied(*chosen);
 }
 

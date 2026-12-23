@@ -457,7 +457,7 @@ void ProjectTab::usePathTool(const PathTool& tool) {
     if (takeSelected().empty())
         return;
     if (tool.fields.empty()) {
-        runPathTool(tool, tool.into ? QJsonObject{{text("into"), text(tool.into)}} : QJsonObject());
+        runPathTool(tool, fixedArguments(tool));
         return;
     }
     closePathPanel();
@@ -499,13 +499,17 @@ void ProjectTab::runPathTool(const PathTool& tool, QJsonObject args) {
 
 void ProjectTab::pathDone(const PathTool& tool, const IdSet& before, const QJsonObject& result) {
     const QJsonObject value = result.value(text("value")).toObject();
-    QString message = pathResult(value);
-    if (message.isEmpty())
+    QString message = pathResult(tool, result);
+    if (!changedAnything(result))
         message = QCoreApplication::translate("hobel::shell::PathTool", tool.nothing);
     if (const QString left = pathLeft(value); !left.isEmpty())
         message += u' ' + left;
-    emit said(message);
-    const QJsonArray made = value.value(text("ids")).toArray();
+    // That something was turned can be seen.
+    if (!message.isEmpty())
+        emit said(message);
+    QJsonArray made = value.value(text("ids")).toArray();
+    if (value.contains(text("id")))
+        made.append(value.value(text("id")));
     if (tool.selects == PathTool::Selects::TheSame || made.isEmpty())
         return;
     Broken broken{result.value(text("revision")).toInteger(), before, before};

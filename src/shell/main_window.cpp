@@ -106,6 +106,17 @@ void MainWindow::makeMenus() {
         };
     };
 
+    const auto addTools = [&](QMenu* menu, std::span<const PathTool> tools) {
+        for (const PathTool& tool : tools) {
+            const QString title = QCoreApplication::translate("hobel::shell::PathTool", tool.title);
+            const auto keys = QKeySequence::fromString(QLatin1String(tool.keys));
+            m_path.push_back(add(menu, title, keys, [this, &tool] {
+                if (ProjectTab* tab = currentProject())
+                    tab->usePathTool(tool);
+            }));
+        }
+    };
+
     QMenu* file = menuBar()->addMenu(tr("&File"));
     add(file, tr("&New Project..."), QKeySequence::New, [this] { askNew(); });
     add(file, tr("&Open Project..."), QKeySequence::Open, [this] { askOpen(); });
@@ -159,15 +170,9 @@ void MainWindow::makeMenus() {
                             QKeySequence(Qt::SHIFT | Qt::Key_PageDown),
                             withProject(&ProjectTab::moveSelectedDown)));
 
-    const auto addTools = [&](QMenu* menu, std::span<const PathTool> tools) {
-        for (const PathTool& tool : tools) {
-            const QString title = QCoreApplication::translate("hobel::shell::PathTool", tool.title);
-            m_path.push_back(add(menu, title, {}, [this, &tool] {
-                if (ProjectTab* tab = currentProject())
-                    tab->usePathTool(tool);
-            }));
-        }
-    };
+    arrange->addSeparator();
+    addTools(arrange, arrangeTools());
+    addTools(menuBar()->addMenu(tr("&Transform")), transformTools());
     addTools(menuBar()->addMenu(tr("&Shape")), shapeTools());
     QMenu* path = menuBar()->addMenu(tr("&Path"));
     addTools(path, pathTools());

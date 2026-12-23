@@ -20,24 +20,33 @@ struct PathChoice {
 
 // One thing that a tool needs to know.
 struct PathField {
-    enum class Kind { Number, Flag, Choice };
-    enum class Range { Any, NotNegative, Positive };
+    enum class Kind { Number, Whole, Flag, Choice };
+    enum class Unit { Millimetres, Degrees, Percent, None };
+    enum class Range { Any, NotNegative, Positive, Between };
+    // Two numbers can be one point.
+    enum class Part { Whole, X, Y };
     Kind kind;
     const char* name;     // of the widget
     const char* argument; // of the command
     const char* label;
     const char* tip = nullptr;
-    // Of a number, in mm.
+    // Of a number, as a person types it. The command takes a factor instead of percent.
+    Unit unit = Unit::Millimetres;
     Range range = Range::Positive;
-    double usual = 0.0;
+    double least = 0.0; // these two with Between
+    double most = 0.0;
+    double usual = 0.0; // a flag is set if it is not 0
     // The first one is the usual one.
     std::span<const PathChoice> choices = {};
     // Whether the next time begins with what was used the last time.
     bool isRemembered = true;
+    // Whether a number may be left out, as it usually is.
+    bool isOptional = false;
+    Part part = Part::Whole;
 };
 
-// What the menus Path and Shape do with the selected objects. Each is one command of the
-// project, and all that the window knows about it is here.
+// What the menus Path, Shape and Transform and a part of Arrange do with the selected objects.
+// Each is one command of the project, and all that the window knows about it is here.
 struct PathTool {
     enum class Selects {
         TheSame,      // what is left of the objects
@@ -46,15 +55,22 @@ struct PathTool {
     };
     const char* title; // in the menu
     const char* command;
-    const char* into = nullptr;             // the argument of that name, if it has one
+    const char* fixed = nullptr;            // arguments that are always the same, as JSON
     std::span<const PathField> fields = {}; // without any it is done at once
     Selects selects = Selects::TheSame;
+    bool measures = false;         // shows how large everything will be together
     const char* failed = nullptr;  // said after a reason
     const char* nothing = nullptr; // when there is nothing for it to do
+    const char* made = nullptr;    // of what is new, with the number, if the command counts nothing
+    const char* keys = nullptr;
 };
 
 std::span<const PathTool> pathTools();
 std::span<const PathTool> shapeTools();
+std::span<const PathTool> transformTools();
+std::span<const PathTool> arrangeTools();
+
+QJsonObject fixedArguments(const PathTool& tool);
 
 // The argument `cutters` is not a list of objects in a field, but one of these.
 inline constexpr const char* kTopmost = "topmost";
@@ -63,9 +79,19 @@ inline constexpr const char* kAllButLowest = "all_but_lowest";
 // Nothing if one of them is to cut and no other is left to be cut.
 std::optional<QJsonObject> pathArguments(QJsonObject chosen, const std::vector<doc::Id>& objects);
 
-// About the value of the command, for a preview as well as for what was done: one sentence for
-// each thing that it says. Empty if it changes nothing.
-QString pathResult(const QJsonObject& value);
+// What a preview runs: the command, and for one that measures also the measuring after it.
+struct PathPreview {
+    QString command;
+    QJsonObject args;
+};
+PathPreview pathPreview(const PathTool& tool, const QJsonObject& args);
+// The result that the command itself would have had.
+QJsonObject previewed(const PathTool& tool, QJsonObject result);
+
+// About the result of the command, for a preview as well as for what was done: one sentence for
+// each thing that it says. Empty if it changes nothing, and also if there is no more to say than
+// that it is done.
+QString pathResult(const PathTool& tool, const QJsonObject& result);
 // What it left as it was, and why. Empty if there is nothing of that kind.
 QString pathLeft(const QJsonObject& value);
 // Places to look at: what was left alone, or what goes.
