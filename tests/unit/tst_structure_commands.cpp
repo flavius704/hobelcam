@@ -161,7 +161,8 @@ private slots:
             QCOMPARE(declarationProblems(*c).join(u'\n'), QString());
             QVERIFY(!c->allowedInBatch);
             QCOMPARE(c->effect, Command::Effect::Reads);
-            const bool isFirst = c->name == u"project.open" || c->name == u"project.new";
+            const bool isFirst = c->name == u"project.open" || c->name == u"project.new" ||
+                                 c->name == u"project.recover";
             QCOMPARE(c->scope, isFirst ? Command::Scope::Program : Command::Scope::Project);
             const QJsonObject args = c->name == u"project.save-as"
                                          ? QJsonObject{{str("path"), str("/tmp/a.hbl")}}
@@ -169,7 +170,8 @@ private slots:
             QCOMPARE(code(session.run(c->name, args, Author::Gui)), str("not_allowed"));
         }
         QCOMPARE(names.join(u' '),
-                 str("project.close project.new project.open project.save project.save-as"));
+                 str("project.close project.new project.open project.recover project.save "
+                     "project.save-as"));
         QCOMPARE(session.revision(), 0);
     }
 
