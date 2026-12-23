@@ -14,8 +14,7 @@
 #include <vector>
 
 // From the words typed after `hobel` to a call that has passed the registry, or to a text that
-// was asked for. Nothing here knows any command but the two with a short form, project.batch and
-// project.import.
+// was asked for. Nothing here knows any command but those with a short form, such as project.batch.
 namespace hobel::cli {
 
 struct TypedCall {

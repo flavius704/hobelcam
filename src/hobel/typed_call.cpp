@@ -26,7 +26,9 @@ struct Short {
     const char* command;
     const char* second; // the argument that a second word without an option is, or null
 };
-constexpr Short kShort[]{{"batch", "project.batch", nullptr}, {"import", "project.import", "file"}};
+constexpr Short kShort[]{{"batch", "project.batch", nullptr},
+                         {"import", "project.import", "file"},
+                         {"export", "project.export", "file"}};
 
 QString text(const char* ascii) {
     return QString::fromLatin1(ascii);
@@ -53,6 +55,7 @@ QString overview(const doc::Registry& commands) {
     return text("Usage: hobel <group> <action> <project.hbl> [options]\n"
                 "       hobel batch <project.hbl> [options] < steps.jsonl\n"
                 "       hobel import <project.hbl> <file> --sheet <id> [options]\n"
+                "       hobel export <project.hbl> <file> --sheet <id> [options]\n"
                 "       hobel <group> <action> --help\n"
                 "       hobel reference\n"
                 "       hobel --version\n"

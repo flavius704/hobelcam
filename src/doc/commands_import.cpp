@@ -53,16 +53,6 @@ std::size_t layerNamed(const Sheet& before, const QString& name) {
     return i > 0 ? i - 1 : before.layers.size();
 }
 
-QJsonArray noteList(const std::vector<ImportNote>& notes) {
-    QJsonArray all;
-    for (std::size_t i = 0; i < std::min(notes.size(), std::size_t(kMostPerPage)); ++i)
-        all.append(QJsonObject{{QStringLiteral("code"), notes[i].code},
-                               {QStringLiteral("what"), notes[i].what},
-                               {QStringLiteral("count"), notes[i].count},
-                               {QStringLiteral("message"), notes[i].message}});
-    return all;
-}
-
 // Puts the objects of a drawing on a sheet.
 class Placer {
 public:

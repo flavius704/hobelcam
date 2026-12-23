@@ -235,4 +235,14 @@ int groupDepth(const Object& object) {
     return deepest + 1;
 }
 
+QJsonArray noteList(const std::vector<ImportNote>& notes) {
+    QJsonArray all;
+    for (std::size_t i = 0; i < std::min(notes.size(), std::size_t(kMostPerPage)); ++i)
+        all.append(QJsonObject{{QStringLiteral("code"), notes[i].code},
+                               {QStringLiteral("what"), notes[i].what},
+                               {QStringLiteral("count"), notes[i].count},
+                               {QStringLiteral("message"), notes[i].message}});
+    return all;
+}
+
 } // namespace hobel::doc::detail

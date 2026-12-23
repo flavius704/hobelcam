@@ -2,6 +2,7 @@
 #include "doc/commands.h"
 #include "hobel/command_line.h"
 #include "hobel/file_reader.h"
+#include "hobel/file_writer.h"
 #include "hobel/hbl_store.h"
 #include "hobel/run_host.h"
 #include "proto/frame.h"
@@ -65,7 +66,9 @@ int main(int argc, char** argv) {
     QGuiApplication app(count, argv);
     qInstallMessageHandler(usual);
     doc::Registry registry;
-    if (const auto added = doc::addProgramCommands(registry, text::outlineOf, host::readDrawing); !added) {
+    if (const auto added = doc::addProgramCommands(registry, text::outlineOf, host::readDrawing,
+                                                   host::writeDrawing);
+        !added) {
         write(stderr, added.error().message.toUtf8() + '\n');
         return int(cli::Exit::Internal);
     }

@@ -80,6 +80,33 @@ private slots:
         QCOMPARE(files(), QStringList{str("job.hbl")});
     }
 
+    // More than one block, exactly one, and nothing at all.
+    void plainBytes() {
+        for (const qsizetype size : {qsizetype(9'000'000), qsizetype(4) << 20, qsizetype(0)}) {
+            const QByteArray bytes = noise(size);
+            StagedFile staged(path());
+            QVERIFY(!staged.writeBytes(bytes, goesOn));
+            QVERIFY(bytesOf(path()) != bytes);
+            QVERIFY(!staged.replace());
+            QVERIFY(bytesOf(path()) == bytes);
+            QCOMPARE(staged.hash(), contentHash(bytes));
+            QCOMPARE(files(), QStringList{str("job.hbl")});
+        }
+    }
+
+    void plainBytesCancelled() {
+        {
+            StagedFile staged(path());
+            int asked = 0;
+            const auto error = staged.writeBytes(noise(20'000'000), [&] { return ++asked > 2; });
+            QVERIFY(error);
+            QCOMPARE(error->code, str("write_failed"));
+            QCOMPARE(asked, 3);
+        }
+        QCOMPARE(bytesOf(path()), "old");
+        QCOMPARE(files(), QStringList{str("job.hbl")});
+    }
+
     void abandoned() {
         {
             StagedFile staged(path());
@@ -112,13 +139,17 @@ private slots:
         rlimit limit{};
         QCOMPARE(getrlimit(RLIMIT_FSIZE, &limit), 0);
         const rlim_t was = limit.rlim_cur;
-        for (const rlim_t most : {rlim_t(0), rlim_t(1'000), rlim_t(6'000'000)}) {
+        for (const auto& [most, isZip] :
+             {std::pair(rlim_t(0), true), std::pair(rlim_t(1'000), true),
+              std::pair(rlim_t(6'000'000), true), std::pair(rlim_t(0), false),
+              std::pair(rlim_t(1'000), false), std::pair(rlim_t(6'000'000), false)}) {
             limit.rlim_cur = most;
             QCOMPARE(setrlimit(RLIMIT_FSIZE, &limit), 0);
             std::optional<FileError> error;
             {
                 StagedFile staged(path());
-                error = staged.write({{str("a"), noise(9'000'000)}}, goesOn);
+                error = isZip ? staged.write({{str("a"), noise(9'000'000)}}, goesOn)
+                              : staged.writeBytes(noise(9'000'000), goesOn);
             }
             limit.rlim_cur = was;
             QCOMPARE(setrlimit(RLIMIT_FSIZE, &limit), 0);
