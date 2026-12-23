@@ -159,8 +159,8 @@ Each object keeps its id and its place, and groups stay groups. One the cutters 
 
 | Result | Type | Notes | |
 |---|---|---|---|
-| `cut` | integer | required | How many top-level objects lost a part. |
-| `removed` | integer | required | How many of them went, with nothing left. |
+| `cut` | integer | required | How many top-level objects lost only a part. |
+| `removed` | integer | required | How many others went, with nothing left. |
 
 Changes the document. One undo step.
 
