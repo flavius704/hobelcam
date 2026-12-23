@@ -86,7 +86,10 @@ private:
     void take(const proto::Frame& frame);
     void ping();
     void lost();
-    void finish(const proto::RpcError& why);
+    // Whether a host that was started here has to end now, or may go on with a window.
+    enum class Host { MayGoOn, MustEnd };
+    void finish(const proto::RpcError& why, Host host = Host::MayGoOn);
+    void letGo();
     void hostGone();
 
     proto::Registry m_registry;
