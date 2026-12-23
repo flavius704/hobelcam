@@ -15,6 +15,10 @@
 
 namespace hobel::shell {
 
+// Whether the command with this result did, or in a dry run would do, anything to the project.
+// What is new is on a layer that changed.
+bool changedAnything(const QJsonObject& result);
+
 // What the window shows of a project: the view of the host, with the person's own edits on it
 // that are not in that view yet, and the selection (docs/protocol.md, "GUI selection" and
 // "Preconditions for edits"). So nothing a person does has to wait for the host. An edit that

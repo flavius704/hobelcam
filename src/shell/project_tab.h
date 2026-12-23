@@ -71,7 +71,7 @@ public:
     // The next layer above all that hold one of them, or below.
     void moveSelectedUp();
     void moveSelectedDown();
-    // One of pathTools(), with the selected objects. Most ask something first.
+    // One of those in path_tools.h, with the selected objects. Most ask something first.
     void usePathTool(const PathTool& tool);
     void checkSheet();
     // Asks what has to be asked. Then closed(), or closeRefused() if the person changed

@@ -35,13 +35,12 @@ QJsonObject valueOf(const ProjectClient::Outcome& outcome) {
     return std::get<QJsonObject>(outcome).value(text("value")).toObject();
 }
 
-bool changedAnything(const ProjectClient::Outcome& outcome) {
-    const auto& result = std::get<QJsonObject>(outcome);
+} // namespace
+
+bool changedAnything(const QJsonObject& result) {
     return !result.value(text("changed")).toArray().isEmpty() ||
            !result.value(text("deleted")).toArray().isEmpty();
 }
-
-} // namespace
 
 WorkingCopy::WorkingCopy(ProjectClient& client, QObject* parent)
     : QObject(parent), m_client(client),
@@ -210,7 +209,7 @@ void WorkingCopy::edited(std::list<Edit>::iterator edit, const ProjectClient::Ou
     const proto::RpcError* error = refusal(outcome);
     if (const Done done = std::exchange(edit->done, {}); done && !error)
         done(std::get<QJsonObject>(outcome));
-    if (!error && changedAnything(outcome)) {
+    if (!error && changedAnything(std::get<QJsonObject>(outcome))) {
         // The view with it comes later than the reply.
         edit->revision = std::get<QJsonObject>(outcome).value(text("revision")).toInteger();
         if (m_client.view()->revision < *edit->revision)
