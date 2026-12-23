@@ -65,7 +65,8 @@ int main(int argc, char** argv) {
     QGuiApplication app(count, argv);
     qInstallMessageHandler(usual);
     doc::Registry registry;
-    if (const auto added = doc::addProgramCommands(registry, text::outlineOf, host::readDrawing); !added) {
+    if (const auto added = doc::addProgramCommands(registry, text::outlineOf, host::readDrawing);
+        !added) {
         write(stderr, added.error().message.toUtf8() + '\n');
         return int(cli::Exit::Internal);
     }

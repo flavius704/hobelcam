@@ -311,6 +311,9 @@ private slots:
         QCOMPARE(reply.value().value.value(u"total"_s).toInt(-1), 0);
         QVERIFY(!reply.value().value.contains(u"min"_s));
         QCOMPARE(layersOf(session), u"l1 Cut: v1; l2 Holes: ");
+        // Nor is there anything to undo.
+        QVERIFY(reply.value().changes.changed.empty());
+        QCOMPARE(reply.value().revision, 0);
     }
 
     void units_data() {
@@ -411,8 +414,10 @@ private slots:
         QCOMPARE(result[u"notes_total"_s].toInt(), 1025);
         const auto& placed = session.project().sheets[0]->layers;
         QCOMPARE(placed.size(), std::size_t(1032));
-        for (const std::size_t i : {std::size_t(2), std::size_t(1031)})
-            QCOMPARE(std::get<Path>(placed[i]->objects[0]->content).contours[0].bounds().min.y, 7.0);
+        for (const std::size_t i : {std::size_t(2), std::size_t(1031)}) {
+            const auto& path = std::get<Path>(placed[i]->objects[0]->content);
+            QCOMPARE(path.contours[0].bounds().min.y, 7.0);
+        }
     }
 
     void cancelled() {
