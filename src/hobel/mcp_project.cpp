@@ -40,7 +40,8 @@ Project::Project(proto::Registry registry, proto::ProjectPath path, proto::Mode 
         if (m_socket && m_socket->waitForReadyRead(0) && m_patience.isActive())
             return;
         finish(proto::rpcError(text("host_silent"), text("The project's process does not answer."),
-                               lookFirst()));
+                               lookFirst()),
+               Host::MustEnd);
     });
 }
 
@@ -48,6 +49,8 @@ Project::~Project() {
     // They would call back.
     if (m_socket)
         m_socket->disconnect(this);
+    if (!m_isOwner)
+        letGo();
     if (m_process)
         m_process->disconnect(this);
 }
@@ -86,13 +89,10 @@ void Project::connected() {
 
     if (!found.hello.isReady) {
         sendCommand(m_running->call);
-    } else if (m_mode == proto::Mode::Open) {
+    } else {
+        // Not for a new project: the finder refuses one that is open already.
         answered(QJsonObject{{text("revision"), qint64(found.hello.revision)},
                              {text("value"), QJsonObject{{text("already_open"), true}}}});
-    } else {
-        return finish(proto::rpcError(text("already_open"),
-                                      text("Another program has the project open."),
-                                      text("Use project_open to work on it there.")));
     }
     readSocket();
     if (m_socket && m_socket->state() != QLocalSocket::ConnectedState)
@@ -278,7 +278,8 @@ void Project::take(const proto::Frame& frame) {
         finish(m_isClosing ? closedHere()
                            : proto::rpcError(text("project_closed"),
                                              text("The project was closed by another program."),
-                                             text("Open it again with project_open.")));
+                                             text("Open it again with project_open.")),
+               Host::MustEnd);
     }
     // Others are about what an agent does not follow, or of a later version.
 }
@@ -303,14 +304,15 @@ void Project::lost() {
     readSocket();
     finish(m_isClosing ? closedHere()
                        : proto::rpcError(text("host_lost"),
-                                         text("The project's process has ended."), lookFirst()));
+                                         text("The project's process has ended."), lookFirst()),
+           Host::MustEnd);
 }
 
 void Project::leave(const RpcError& why) {
     finish(why);
 }
 
-void Project::finish(const RpcError& why) {
+void Project::finish(const RpcError& why, Host host) {
     if (m_over)
         return;
     m_over = why;
@@ -330,16 +332,34 @@ void Project::finish(const RpcError& why) {
         if (waiting.call.reply)
             waiting.call.reply(why);
 
+    if (!m_isOwner)
+        letGo();
     // Opening it again has to wait until the host has let go of the file.
     if (!m_process || m_process->state() == QProcess::NotRunning) {
         QMetaObject::invokeMethod(this, &Project::hostGone, Qt::QueuedConnection);
         return;
     }
     connect(m_process.get(), &QProcess::finished, this, &Project::hostGone, Qt::QueuedConnection);
-    QTimer::singleShot(m_times.exit, this, [this] {
-        if (m_process)
-            m_process->kill();
+    QTimer::singleShot(m_times.exit, this, [this, host] {
+        if (!m_process)
+            return;
+        if (host == Host::MustEnd)
+            return m_process->kill();
+        // A window can have taken over just before this end hung up, and it has the changes.
+        letGo();
+        QMetaObject::invokeMethod(this, &Project::hostGone, Qt::QueuedConnection);
     });
+}
+
+// The project belongs to a window now, and its host must not end with this program. A QProcess
+// kills what it has started, so this one stays until the host ends, or for ever.
+void Project::letGo() {
+    if (!m_process || m_process->state() == QProcess::NotRunning)
+        return;
+    QProcess* const left = m_process.release();
+    left->disconnect(this);
+    left->closeReadChannel(QProcess::StandardError);
+    connect(left, &QProcess::finished, left, &QObject::deleteLater);
 }
 
 void Project::hostGone() {

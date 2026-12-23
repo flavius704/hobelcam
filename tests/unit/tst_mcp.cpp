@@ -7,6 +7,7 @@
 #include "support/test_main.h"
 
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QJsonDocument>
 #include <QProcess>
@@ -52,6 +53,9 @@ const doc::Registry& commands() {
             slow.summary = str("For the tests.");
             slow.effect = doc::Command::Effect::Modifies;
             slow.arguments = {doc::Field::integer("ms", "How long it takes.").require()};
+            if (slow.name == u"test.slow")
+                slow.arguments.push_back(
+                    doc::Field::boolean("endless", "Does not say how much is left.").orElse(false));
             slow.run = [](doc::CommandContext&, const doc::Arguments&) -> doc::Result<QJsonObject> {
                 return QJsonObject{};
             };
@@ -454,6 +458,9 @@ private slots:
                              (field.name == u"path" &&
                               (tool.name == u"project_save" || tool.name == u"project_close")),
                          qPrintable(tool.name + u' ' + field.name));
+            // The page that an agent gets if it does not say.
+            if (taken.contains(str("limit")))
+                QCOMPARE(taken[str("limit")][str("default")], QJsonValue(kShortList));
             // A tool that says it only reads must do so.
             QVERIFY2(!tool.onlyReads || tool.command->effect == doc::Command::Effect::Reads, name);
             size += QJsonDocument(described).toJson(QJsonDocument::Compact).size();
@@ -721,6 +728,29 @@ private slots:
         QCOMPARE(revisionOf(gui->command("project.info")), 0);
     }
 
+    // The agent saves what it knows as job.hbl, and by then it is something else.
+    void savedElsewhereMeanwhile() {
+        const QString path = makeProject("w/job.hbl");
+        const auto gui = window(path, HOBEL_SLOW_HOST);
+        QVERIFY(gui);
+        const auto other = window(path, HOBEL_SLOW_HOST, Role::Mcp);
+        QVERIFY(other);
+        Agent agent(root(), HOBEL_SLOW_HOST);
+        agent.begin();
+        const QJsonObject handle = obj({{"project", agent.open(path)}});
+        // Both wait behind this one, in the order in which they come.
+        gui->sendCommand("test.slow", obj({{"ms", 2000}}));
+        QVERIFY(gui->next("progress"));
+        other->sendCommand("project.save-as", obj({{"path", file("w/other.hbl")}}));
+        QTest::qWait(500);
+        const int saving = agent.sendTool("project_save", handle);
+        QVERIFY(gui->until([&] { return agent.isAnswered(saving); }));
+        QCOMPARE(codeOf(agent.valueOf(saving)), str("path_changed"));
+        const int again = agent.sendTool("project_save", handle);
+        QVERIFY(gui->until([&] { return agent.isAnswered(again); }));
+        QVERIFY(agent.valueOf(again).value(str("path")).toString().endsWith(str("/w/other.hbl")));
+    }
+
     // ---- Handles
 
     void handles() {
@@ -749,6 +779,14 @@ private slots:
                  str("clients_attached"));
         QCOMPARE(agent.tool("project_close", obj({{"project", second}})), obj({{"closed", false}}));
         QVERIFY(unknown(second));
+        // It says why, as an agent may have forgotten that it closed this one.
+        const auto messageFor = [&](const QString& project) {
+            return agent.tool("project_info", obj({{"project", project}}))
+                .value(str("message"))
+                .toString();
+        };
+        QVERIFY(messageFor(second).startsWith(str("This handle is not valid any more. ")));
+        QVERIFY(messageFor(str("made up")).startsWith(str("There is no project")));
         // The host can hear of this before it notices that the second has hung up.
         QTRY_COMPARE(codeOf(agent.tool("project_close", obj({{"project", first}}))),
                      str("unsaved_changes"));
@@ -837,6 +875,47 @@ private slots:
         // It was saved.
         QCOMPARE(agent.tool("find_objects", every(agent.open(path))).value(str("total")),
                  QJsonValue(2));
+    }
+
+    // The agent opened it, and it belongs to the window that comes later.
+    void aWindowTakesOver_data() {
+        QTest::addColumn<bool>("ends");
+        QTest::newRow("the handle is closed") << false;
+        QTest::newRow("the server ends") << true;
+    }
+    void aWindowTakesOver() {
+        QFETCH(bool, ends);
+        const QString path = makeProject("w/job.hbl");
+        cli::CallTimes times;
+        times.exit = std::chrono::milliseconds(2000);
+        Agent agent(root(), HOBEL_PROGRAM, times);
+        agent.begin();
+        const QJsonObject handle = obj({{"project", agent.open(path)}});
+        const auto gui = window(path);
+        QVERIFY(gui);
+        QVERIFY(!gui->process);
+        QCOMPARE(doneAt(gui->command("layer.add", obj({{"sheet", "s1"}, {"name", "New"}}))), 1);
+        if (ends) {
+            agent.server().end();
+            QTRY_COMPARE_WITH_TIMEOUT(agent.ended, 1, kLong);
+        } else {
+            QCOMPARE(agent.tool("project_close", handle), obj({{"closed", false}}));
+            // It goes on in the window, so there is no end to wait for.
+            QElapsedTimer timer;
+            timer.start();
+            const QString again = agent.open(path);
+            QVERIFY(!again.isEmpty());
+            QVERIFY(timer.elapsed() < 1500);
+            QCOMPARE(agent.tool("project_close", obj({{"project", again}})),
+                     obj({{"closed", false}}));
+        }
+        // Longer than a host has for its own end.
+        QTest::qWait(2300);
+        QCOMPARE(doneAt(gui->command("project.info")), 1);
+        QCOMPARE(codeOf(gui->command("project.close", obj({{"save", true}}))), QString());
+        QTRY_COMPARE(sockets(), QStringList());
+        if (!ends)
+            QVERIFY(!agent.open(path).isEmpty());
     }
 
     // ---- Several at once
@@ -1010,6 +1089,30 @@ private slots:
         }
     }
 
+    // Nobody knows how much is left, but the number still has to grow.
+    void progressWithoutEnd() {
+        const QString path = makeProject("w/job.hbl");
+        Agent agent(root(), HOBEL_SLOW_HOST);
+        agent.begin();
+        const QString project = agent.open(path);
+        agent.got.clear();
+        const int id = agent.sendTool("run_command",
+                                      obj({{"command", "test.slow"},
+                                           {"project", project},
+                                           {"args", obj({{"ms", 4500}, {"endless", true}})}}),
+                                      obj({{"progressToken", "t"}}));
+        QVERIFY2(doneAt(agent.valueOf(id)) == 1, QJsonDocument(agent.valueOf(id)).toJson());
+        QVERIFY2(agent.got.size() > 2, QByteArray::number(agent.got.size()));
+        double last = 0;
+        for (std::size_t i = 0; i + 1 < agent.got.size(); ++i) {
+            const QJsonValue params = agent.got[i].value(str("params"));
+            QVERIFY(params[str("progress")].toDouble() > last);
+            last = params[str("progress")].toDouble();
+            QVERIFY(last < 1);
+            QVERIFY(params[str("total")].isUndefined());
+        }
+    }
+
     // ---- Long results
 
     void longLists() {
@@ -1110,6 +1213,66 @@ private slots:
         QVERIFY(!agent.open(path).isEmpty());
     }
 
+    // One that this server has started must not stay behind, or nobody could open the file.
+    void hungHostOfItsOwn() {
+        const QString path = makeProject("w/job.hbl");
+        cli::CallTimes times;
+        times.ping = std::chrono::milliseconds(100);
+        times.silent = std::chrono::milliseconds(500);
+        times.exit = std::chrono::milliseconds(300);
+        Agent agent(root(), HOBEL_PROGRAM, times);
+        agent.begin();
+        const QString project = agent.open(path);
+        QCOMPARE(sockets().size(), 1);
+        QFile record(file("run/hobelcam/") + sockets().front());
+        QVERIFY(record.open(QIODevice::ReadOnly));
+        const auto pid = static_cast<pid_t>(
+            QJsonDocument::fromJson(record.readAll()).object().value(str("pid")).toInteger());
+        QVERIFY(pid > 1);
+        QCOMPARE(::kill(pid, SIGSTOP), 0);
+        QCOMPARE(codeOf(agent.tool("project_info", obj({{"project", project}}))),
+                 str("host_silent"));
+        const bool isGone = QTest::qWaitFor([&] { return ::kill(pid, 0) != 0; }, 5000);
+        if (!isGone)
+            ::kill(pid, SIGKILL);
+        QVERIFY(isGone);
+        QVERIFY(!agent.open(path).isEmpty());
+    }
+
+    // While the file of a new project is not written yet, only its host knows of it.
+    void newWhereOneIsOpen() {
+        makeProject("w/job.hbl"); // for the directory
+        const QJsonObject path = obj({{"path", "new.hbl"}});
+        Agent first(root());
+        first.begin();
+        const QJsonObject made = first.tool("project_new", path);
+        const QJsonObject handle = obj({{"project", made.value(str("project"))}});
+        QVERIFY(!made.value(str("project")).toString().isEmpty());
+        Agent second(root());
+        second.begin();
+        // Every one that failed is let go, so they never add up to the limit.
+        for (int i = 0; i <= kMostProjects; ++i)
+            QCOMPARE(codeOf(second.tool("project_new", path)), str("already_exists"));
+        QCOMPARE(first.tool("project_info", handle).value(str("name")), QJsonValue(str("new")));
+    }
+
+    // The host is there and answers, but the file is not a project.
+    void openingFails() {
+        const QString path = makeProject("w/job.hbl");
+        const QString bad = QFileInfo(path).path() + str("/bad.hbl");
+        QFile file(bad);
+        QVERIFY(file.open(QIODevice::WriteOnly) && file.write("not a project") > 0);
+        file.close();
+        Agent agent(root());
+        agent.begin();
+        const QString code = codeOf(agent.tool("project_open", obj({{"path", bad}})));
+        QVERIFY(!code.isEmpty());
+        // Its host ends, and a try leaves nothing that counts.
+        QTRY_COMPARE_WITH_TIMEOUT(sockets(), QStringList(), kLong);
+        QCOMPARE(codeOf(agent.tool("project_open", obj({{"path", bad}}))), code);
+        QVERIFY(!agent.open(path).isEmpty());
+    }
+
     void endsItsHosts() {
         const QString path = makeProject("w/job.hbl");
         {
@@ -1175,6 +1338,58 @@ private slots:
         QCOMPARE(process.readAllStandardOutput(), QByteArray());
         QCOMPARE(process.readAllStandardError(), QByteArray());
         QCOMPARE(sockets(), QStringList());
+    }
+
+    // The program that started the host is gone, and the window goes on in it.
+    void programAndAWindow_data() {
+        QTest::addColumn<int>("signal");
+        QTest::newRow("the input ends") << 0;
+        QTest::newRow("killed") << SIGKILL;
+        QTest::newRow("interrupted") << SIGINT; // with all that belong to its terminal
+        // It learns of the window only when it is to end already, or never.
+        QTest::newRow("at the same moment") << SIGSTOP;
+    }
+    void programAndAWindow() {
+        QFETCH(int, signal);
+        const QString path = makeProject("w/job.hbl");
+        QProcess process;
+        process.setUnixProcessParameters(QProcess::UnixProcessFlag::CreateNewSession);
+        process.start(str(HOBEL_PROGRAM), {str("mcp"), str("--root"), file("w")});
+        const auto ask = [&](const QJsonObject& request) {
+            process.write(QJsonDocument(request).toJson(QJsonDocument::Compact) + '\n');
+            return QTest::qWaitFor([&] { return process.canReadLine(); }, kLong)
+                       ? process.readLine()
+                       : QByteArray();
+        };
+        QVERIFY(!ask(obj({{"jsonrpc", "2.0"},
+                          {"id", 1},
+                          {"method", "initialize"},
+                          {"params", obj({{"protocolVersion", "2025-11-25"}})}}))
+                     .isEmpty());
+        const QByteArray opened = ask(
+            obj({{"jsonrpc", "2.0"},
+                 {"id", 2},
+                 {"method", "tools/call"},
+                 {"params",
+                  obj({{"name", "project_open"}, {"arguments", obj({{"path", "job.hbl"}})}})}}));
+        QVERIFY2(opened.contains("\"isError\":false"), opened.constData());
+        const auto pid = static_cast<pid_t>(process.processId());
+        if (signal == SIGSTOP)
+            QCOMPARE(::kill(pid, SIGSTOP), 0);
+        const auto gui = window(path);
+        QVERIFY(gui);
+        QCOMPARE(doneAt(gui->command("layer.add", obj({{"sheet", "s1"}, {"name", "New"}}))), 1);
+        if (signal == SIGSTOP || signal == 0)
+            process.closeWriteChannel();
+        if (signal != 0)
+            QCOMPARE(::kill(signal == SIGINT ? -pid : pid, signal == SIGSTOP ? SIGCONT : signal),
+                     0);
+        QVERIFY(process.state() == QProcess::NotRunning || process.waitForFinished(kLong));
+        QCOMPARE(process.readAllStandardError(), QByteArray());
+        QTest::qWait(300);
+        QCOMPARE(doneAt(gui->command("project.info")), 1);
+        QCOMPARE(codeOf(gui->command("project.close", obj({{"save", true}}))), QString());
+        QTRY_COMPARE(sockets(), QStringList());
     }
 
     // The client is gone, but its end of the input is still open somewhere.
