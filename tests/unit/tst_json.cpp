@@ -74,18 +74,18 @@ QByteArray copied(const JsonValue& value) {
     return writer.take().value_or("refused");
 }
 
-QJsonValue toQt(const JsonValue& value) {
+QJsonValue asQt(const JsonValue& value) {
     switch (value.kind()) {
     case Kind::Object: {
         QJsonObject object;
         for (const auto& [name, inner] : value.members())
-            object.insert(name, toQt(inner));
+            object.insert(name, asQt(inner));
         return object;
     }
     case Kind::Array: {
         QJsonArray array;
         for (const JsonValue& inner : value.items())
-            array.append(toQt(inner));
+            array.append(asQt(inner));
         return array;
     }
     case Kind::String:
@@ -523,7 +523,7 @@ private slots:
             }
             ++accepted;
             QVERIFY2(error.error == QJsonParseError::NoError, text);
-            QVERIFY2(qt.array().size() == 1 && qt.array().at(0) == toQt(result.root), text);
+            QVERIFY2(qt.array().size() == 1 && qt.array().at(0) == asQt(result.root), text);
             const QByteArray again = copied(result.root);
             QCOMPARE(copied(parsed(again)), again);
         }

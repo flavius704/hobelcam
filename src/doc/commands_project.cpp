@@ -172,6 +172,14 @@ Result<bool> addFileCommands(Registry& registry) {
     return addAll(registry, fileCommands());
 }
 
+Result<bool> addProgramCommands(Registry& registry) {
+    for (auto* add : {addStructureCommands, addFileCommands, addDrawCommands, addQueryCommands,
+                      addSelectionCommands, addTransformCommands, addArrangeCommands})
+        if (const auto added = add(registry); !added)
+            return added;
+    return true;
+}
+
 Result<bool> addDrawCommands(Registry& registry) { return addAll(registry, drawCommands()); }
 
 Result<bool> addQueryCommands(Registry& registry) { return addAll(registry, queryCommands()); }

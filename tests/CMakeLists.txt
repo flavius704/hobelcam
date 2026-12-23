@@ -71,6 +71,13 @@ hobel_test(tst_host_files SOURCES unit/tst_host_files.cpp support/peer.h
     DEPENDS hobel_io hobel_proto)
 target_compile_definitions(tst_host_files PRIVATE HOBEL_SLOW_HOST="$<TARGET_FILE:slow_host>")
 add_dependencies(tst_host_files slow_host)
+if(UNIX) # hosts are stopped with signals
+  hobel_test(tst_command_line SOURCES unit/tst_command_line.cpp support/peer.h
+      DEPENDS hobel_hobel)
+  target_compile_definitions(tst_command_line PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>"
+      HOBEL_SLOW_HOST="$<TARGET_FILE:slow_host>" HOBEL_DOCS="${PROJECT_SOURCE_DIR}/docs")
+  add_dependencies(tst_command_line hobel slow_host)
+endif()
 hobel_test(tst_staged_file SOURCES unit/tst_staged_file.cpp DEPENDS hobel_io)
 hobel_test(review_registry SOURCES unit/review_registry.cpp DEPENDS hobel_proto)
 target_compile_definitions(review_registry PRIVATE HOBEL_STUB_HOST="$<TARGET_FILE:stub_host>")

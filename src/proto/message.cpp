@@ -6,7 +6,6 @@
 #include "json/json.h"
 
 #include <QJsonArray>
-#include <QJsonDocument>
 
 #include <algorithm>
 #include <array>
@@ -36,33 +35,6 @@ constexpr std::array kKnown{Known{"parse_error", -32700},       Known{"invalid_r
                             Known{"items_changed", -32007},     Known{"not_allowed", -32008}};
 constexpr int kRegistryFailure = -32010; // every other code
 
-bool isInteger(const JsonValue& number) {
-    const QByteArrayView text = number.text();
-    return !text.contains('.') && !text.contains('e') && !text.contains('E');
-}
-
-// The first number in the value that a double cannot hold as it is meant, or null.
-std::optional<JsonValue> badNumber(const JsonValue& value) {
-    switch (value.kind()) {
-    case JsonValue::Kind::Number:
-        if (isInteger(value) ? !value.integer() : !value.number())
-            return value;
-        return std::nullopt;
-    case JsonValue::Kind::Array:
-        for (const JsonValue& item : value.items())
-            if (auto bad = badNumber(item))
-                return bad;
-        return std::nullopt;
-    case JsonValue::Kind::Object:
-        for (const auto& [name, member] : value.members())
-            if (auto bad = badNumber(member))
-                return bad;
-        return std::nullopt;
-    default:
-        return std::nullopt;
-    }
-}
-
 struct Envelope {
     QString problem; // the rest is empty if there is one
     std::vector<std::pair<QString, JsonValue>> members;
@@ -80,7 +52,7 @@ Envelope readEnvelope(const QByteArray& payload) {
     if (parsed.error) {
         envelope.problem = QStringLiteral("%1 (byte %2)")
                                .arg(parsed.error->message, QString::number(parsed.error->offset));
-    } else if (const auto bad = badNumber(parsed.root)) {
+    } else if (const auto bad = strictjson::unusableNumber(parsed.root)) {
         envelope.problem =
             QStringLiteral("The number at byte %1 is too large or too small.").arg(bad->offset());
     } else {
@@ -88,16 +60,6 @@ Envelope readEnvelope(const QByteArray& payload) {
         envelope.members = parsed.root.members();
     }
     return envelope;
-}
-
-// Of an object that passed parseJson(). Qt reads large objects much faster than they can be
-// put together member by member.
-QJsonObject toQt(const JsonValue& object) {
-    // Qt takes U+FEFF at the start of a string for a byte order mark and drops it, unless
-    // it is escaped. A mark right after a quote is always in a string, so it can be.
-    QByteArray text = object.text().toByteArray();
-    text.replace("\"\xEF\xBB\xBF", "\"\\ufeff");
-    return QJsonDocument::fromJson(text).object();
 }
 
 // The start of a name of any length, for a message.
@@ -258,7 +220,7 @@ std::variant<Request, BadRequest> readRequest(const QByteArray& payload, std::in
         if (params->kind() != JsonValue::Kind::Object)
             return BadRequest{id, rpcError(QStringLiteral("invalid_params"),
                                            QStringLiteral("The parameters must be an object."))};
-        request.params = toQt(*params);
+        request.params = strictjson::toQt(*params);
     }
     return request;
 }
@@ -279,7 +241,7 @@ std::variant<Response, Notification, BadMessage> readFromHost(const QByteArray& 
         if (!method || method->kind() != JsonValue::Kind::String || result || error ||
             (params && params->kind() != JsonValue::Kind::Object))
             return BadMessage{QStringLiteral("The host sent a malformed notification.")};
-        return Notification{*method->string(), params ? toQt(*params) : QJsonObject()};
+        return Notification{*method->string(), params ? strictjson::toQt(*params) : QJsonObject()};
     }
 
     const BadMessage malformed{QStringLiteral("The host sent a malformed reply.")};
@@ -289,12 +251,12 @@ std::variant<Response, Notification, BadMessage> readFromHost(const QByteArray& 
     if (result) {
         if (!response.id || result->kind() != JsonValue::Kind::Object)
             return malformed;
-        response.outcome = toQt(*result);
+        response.outcome = strictjson::toQt(*result);
         return response;
     }
     if (error->kind() != JsonValue::Kind::Object)
         return malformed;
-    const QJsonObject members = toQt(*error);
+    const QJsonObject members = strictjson::toQt(*error);
     const QJsonValue number = members.value(u"code");
     const RpcError read{number.toInt(), members.value(u"message").toString(),
                         members.value(u"data").toObject()};
