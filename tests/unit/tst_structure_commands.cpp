@@ -136,8 +136,9 @@ private slots:
             QCOMPARE(declarationProblems(*c).join(u'\n'), QString());
         }
         QCOMPARE(names.join(u' '),
-                 str("layer.add layer.colour layer.lock layer.merge layer.remove layer.rename "
-                     "layer.reorder layer.set-active layer.show project.batch project.history "
+                 str("layer.add layer.colour layer.lock layer.merge layer.move-objects "
+                     "layer.remove layer.rename layer.reorder layer.set-active layer.show "
+                     "project.batch project.history "
                      "project.info project.redo project.undo sheet.add sheet.duplicate "
                      "sheet.remove sheet.rename sheet.reorder sheet.resize"));
         // History moves and listings are whole-session actions, not parts of a change.

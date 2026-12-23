@@ -10,6 +10,7 @@
 #include <QJsonArray>
 #include <QTest>
 
+#include <algorithm>
 #include <cmath>
 #include <numbers>
 
@@ -161,7 +162,8 @@ private slots:
     void declarations() {
         QStringList names;
         for (const Command* c : registry().all())
-            if (c->name.startsWith(str("arrange.")) || c->name == u"transform.array") {
+            if (c->name.startsWith(str("arrange.")) || c->name == u"transform.array" ||
+                c->name == u"layer.move-objects") {
                 names << c->name;
                 QCOMPARE(c->effect, Command::Effect::Modifies);
                 QCOMPARE(c->arguments.front().name, str("objects"));
@@ -169,7 +171,7 @@ private slots:
             }
         names.sort();
         QCOMPARE(names, list("arrange.convert-to-path arrange.copy arrange.delete arrange.group "
-                             "arrange.ungroup transform.array"));
+                             "arrange.reorder arrange.ungroup layer.move-objects transform.array"));
     }
 
     void copy() {
@@ -389,6 +391,166 @@ private slots:
         QVERIFY(near(corners(contourOf(session, "v13"))[1], {c, s}));
     }
 
+    void moveToAnotherLayer() {
+        Session session(registry(), sample());
+        const Run run{session};
+        QVERIFY(run("layer.add", {{str("sheet"), str("s1")}}));                              // l4
+        QVERIFY(run("arrange.copy", {{str("objects"), str("v1")}, {str("to"), str("l4")}})); // v8
+        const Project before = session.project();
+
+        // On top of what is there, in document order, whatever order they are named in. v8 is
+        // there already.
+        const auto moved =
+            run("layer.move-objects", {{str("objects"), str("v5 v8 v1")}, {str("to"), str("l4")}});
+        QVERIFY(moved);
+        QCOMPARE(moved.value().value, (QJsonObject{{str("moved"), 2}}));
+        QCOMPARE(onLayer(session, "l1"), list("v2"));
+        QCOMPARE(onLayer(session, "l4"), list("v8 v1 v5"));
+        QCOMPARE(findObject(session.project(), str("v5"))->object,
+                 findObject(before, str("v5"))->object);
+        QVERIFY(moved.value().changes.created.empty() && moved.value().changes.deleted.empty());
+        for (const char* id : {"l1", "l4", "v1", "v5"})
+            QVERIFY2(std::ranges::count(moved.value().changes.changed, str(id)) == 1, id);
+        QVERIFY(!std::ranges::count(moved.value().changes.changed, str("v8")));
+        QCOMPARE(findLayer(session.project(), str("l1"))->sheet->activeLayer, str("l1"));
+
+        // A group goes as a whole.
+        QVERIFY(run("layer.move-objects", {{str("objects"), str("v2")}, {str("to"), str("l4")}}));
+        QCOMPARE(onLayer(session, "l1"), QStringList());
+        QCOMPARE(inGroup(session, "v2"), list("v3 v4"));
+        QCOMPARE(findObject(session.project(), str("v3"))->layer->id, str("l4"));
+
+        QVERIFY(run("project.undo"));
+        QVERIFY(run("project.undo"));
+        QVERIFY(sameContent(session.project(), before));
+
+        // From several layers at once, and from a hidden one.
+        QVERIFY(run("layer.show", {{str("id"), str("l1")}, {str("visible"), false}}));
+        QVERIFY(run("layer.lock", {{str("id"), str("l2")}, {str("locked"), false}}));
+        QVERIFY(
+            run("layer.move-objects", {{str("objects"), str("v6 v8 v2")}, {str("to"), str("l2")}}));
+        QCOMPARE(onLayer(session, "l1"), list("v1 v5"));
+        QCOMPARE(onLayer(session, "l2"), list("v6 v2 v8"));
+        QCOMPARE(onLayer(session, "l4"), QStringList());
+    }
+
+    // Nothing to do makes no step to undo.
+    void nothingToMove() {
+        Session session(registry(), sample());
+        const Run run{session};
+        const std::vector<std::pair<const char*, QJsonObject>> idle{
+            {"layer.move-objects", {{str("objects"), str("v5 v1")}, {str("to"), str("l1")}}},
+            {"layer.move-objects",
+             {{str("objects"), str("layer=l3 kind=group")}, {str("to"), str("l2")}}},
+            {"arrange.reorder", {{str("objects"), str("v5")}, {str("to"), str("front")}}},
+            {"arrange.reorder", {{str("objects"), str("v5 v2")}, {str("to"), str("up")}}},
+            {"arrange.reorder", {{str("objects"), str("v1 v7")}, {str("to"), str("back")}}},
+            {"arrange.reorder", {{str("objects"), str("v1 v2 v5")}, {str("to"), str("down")}}},
+        };
+        for (const auto& [name, args] : idle) {
+            const auto reply = run(name, args);
+            QVERIFY2(reply, name);
+            QCOMPARE(reply.value().value, (QJsonObject{{str("moved"), 0}}));
+            QCOMPARE(session.revision(), 0);
+            QCOMPARE(session.history().versions.size(), std::size_t{1});
+        }
+    }
+
+    // Every choice among up to six objects, against the rule as the details of the command put it.
+    void reorder() {
+        for (int count = 1; count <= 6; ++count) {
+            QStringList ids;
+            std::vector<ObjectPtr> objects;
+            for (int i = 1; i <= count; ++i) {
+                ids << QStringLiteral("v%1").arg(i);
+                objects.push_back(square(ids.back(), i, 0));
+            }
+            Project p;
+            p.name = str("Order");
+            p.defaultSize = {600.0, 400.0};
+            p.next = {2, 2, count + 1};
+            p.sheets = {sheet(str("s1"), str("Front"), {layer(str("l1"), str("Cut"), objects)})};
+            for (int bits = 1; bits < 1 << count; ++bits)
+                for (const QString& to : list("front up down back")) {
+                    QStringList chosen, others;
+                    for (int i = 0; i < count; ++i)
+                        (bits >> i & 1 ? chosen : others) << ids[i];
+                    QStringList expected = ids;
+                    if (to == u"front") {
+                        expected = others + chosen;
+                    } else if (to == u"back") {
+                        expected = chosen + others;
+                    } else {
+                        // One place on for each that has one of the others ahead. The others fill
+                        // what is left, in their order.
+                        const int step = to == u"up" ? 1 : -1;
+                        expected.fill(QString());
+                        for (int i = 0; i < count; ++i) {
+                            bool passes = false;
+                            for (int k = i; k >= 0 && k < count; k += step)
+                                passes = passes || !(bits >> k & 1);
+                            if (bits >> i & 1)
+                                expected[passes ? i + step : i] = ids[i];
+                        }
+                        for (QString& place : expected)
+                            if (place.isEmpty())
+                                place = others.takeFirst();
+                    }
+                    int moved = 0;
+                    for (const QString& id : chosen)
+                        moved += expected.indexOf(id) != ids.indexOf(id);
+                    Session session(registry(), p);
+                    const auto reply = Run{session}(
+                        "arrange.reorder", {{str("objects"), chosen.join(u' ')}, {str("to"), to}});
+                    QVERIFY(reply);
+                    const QByteArray what = chosen.join(u' ').toLatin1() + " of " +
+                                            QByteArray::number(count) + ' ' + to.toLatin1();
+                    QVERIFY2(onLayer(session, "l1") == expected, what);
+                    QVERIFY2(reply.value().value == (QJsonObject{{str("moved"), moved}}), what);
+                }
+        }
+    }
+
+    // Each layer on its own, also on several sheets.
+    void reorderOnSeveralLayers() {
+        Session session(registry(), sample());
+        const Run run{session};
+        QVERIFY(run("arrange.copy", {{str("objects"), str("v7")}})); // v8
+        const Project before = session.project();
+        const auto moved =
+            run("arrange.reorder", {{str("objects"), str("v7 v2 v1")}, {str("to"), str("front")}});
+        QVERIFY(moved);
+        QCOMPARE(moved.value().value, (QJsonObject{{str("moved"), 3}}));
+        QCOMPARE(onLayer(session, "l1"), list("v5 v1 v2"));
+        QCOMPARE(onLayer(session, "l3"), list("v8 v7"));
+        QCOMPARE(moved.value().changes.changed, (std::vector<Id>{str("l1"), str("l3")}));
+        QVERIFY(run("project.undo"));
+        QVERIFY(sameContent(session.project(), before));
+    }
+
+    // In a batch the layers an earlier step made belong to nobody else.
+    void moveAndReorderInABatch() {
+        Session session(registry(), sample());
+        const auto step = [](const char* name, const QJsonObject& args) {
+            return QJsonObject{{str("name"), str(name)}, {str("args"), args}};
+        };
+        QVERIFY(Run{session}(
+            "project.batch",
+            {{str("steps"),
+              QJsonArray{step("layer.add", {{str("sheet"), str("s1")}}),
+                         step("arrange.copy", {{str("objects"), str("v1 v7")}}),
+                         step("layer.move-objects",
+                              {{str("objects"), str("v1 v2 v8")}, {str("to"), str("$0.id")}}),
+                         step("arrange.reorder",
+                              {{str("objects"), str("layer=l3 v1 v9")}, {str("to"), str("up")}}),
+                         step("arrange.reorder",
+                              {{str("objects"), str("v7 v2")}, {str("to"), str("back")}})}}}));
+        QCOMPARE(onLayer(session, "l1"), list("v5"));
+        QCOMPARE(onLayer(session, "l4"), list("v2 v1 v8"));
+        QCOMPARE(onLayer(session, "l3"), list("v7 v9"));
+        QCOMPARE(session.history().versions.size(), std::size_t{2});
+    }
+
     void refusedCallsChangeNothing() {
         Session session(registry(), sample());
         const Run run{session};
@@ -405,27 +567,50 @@ private slots:
             {"arrange.group", {{str("objects"), str("layer=l3 kind=group")}}},
             {"arrange.ungroup", {{str("objects"), str("v2 v1")}}},
             {"arrange.convert-to-path", {{str("objects"), str("v5 v6")}}},
-            {"transform.array", {{str("objects"), str("v1")}, {str("kind"), str("grid")}, {str("columns"), 2}}},
+            {"transform.array",
+             {{str("objects"), str("v1")}, {str("kind"), str("grid")}, {str("columns"), 2}}},
             {"transform.array", {{str("objects"), str("v1")}, {str("kind"), str("circle")}}},
             {"transform.array",
-             {{str("objects"), str("v1")}, {str("kind"), str("circle")}, {str("centre"), xy(2e9, 0)}}},
+             {{str("objects"), str("v1")},
+              {str("kind"), str("circle")},
+              {str("centre"), xy(2e9, 0)}}},
             {"transform.array",
-             {{str("objects"), str("v1")}, {str("kind"), str("grid")}, {str("columns"), 10001},
-              {str("rows"), 10001}, {str("spacing"), xy(1, 1)}}},
+             {{str("objects"), str("v1")},
+              {str("kind"), str("grid")},
+              {str("columns"), 10001},
+              {str("rows"), 10001},
+              {str("spacing"), xy(1, 1)}}},
             {"transform.array",
-             {{str("objects"), str("v1 v7")}, {str("kind"), str("circle")}, {str("count"), 6000},
+             {{str("objects"), str("v1 v7")},
+              {str("kind"), str("circle")},
+              {str("count"), 6000},
               {str("centre"), xy(0, 0)}}},
             {"transform.array",
-             {{str("objects"), str("v1")}, {str("kind"), str("grid")}, {str("columns"), 2},
+             {{str("objects"), str("v1")},
+              {str("kind"), str("grid")},
+              {str("columns"), 2},
               {str("spacing"), xy(1e9, 0)}}},
             {"transform.array", {{str("objects"), str("v6")}, {str("kind"), str("grid")}}},
+            {"layer.move-objects", {{str("objects"), str("v1")}, {str("to"), str("l2")}}},
+            {"layer.move-objects", {{str("objects"), str("v6")}, {str("to"), str("l1")}}},
+            {"layer.move-objects", {{str("objects"), str("v1")}, {str("to"), str("l3")}}},
+            {"layer.move-objects", {{str("objects"), str("v3")}, {str("to"), str("l1")}}},
+            {"layer.move-objects", {{str("objects"), str("v1")}, {str("to"), str("s1")}}},
+            {"layer.move-objects", {{str("objects"), str("v1")}}},
+            {"arrange.reorder", {{str("objects"), str("v1 v6")}, {str("to"), str("front")}}},
+            {"arrange.reorder", {{str("objects"), str("v3")}, {str("to"), str("front")}}},
+            {"arrange.reorder", {{str("objects"), str("v1")}, {str("to"), str("top")}}},
+            {"arrange.reorder", {{str("objects"), str("v1")}}},
         };
         const QStringList codes =
             list("locked@objects locked@to not_found@to out_of_range@by locked@objects "
                  "not_top_level@objects other_layer@objects locked@objects not_found@objects "
                  "not_a_group@objects locked@objects missing_argument@spacing "
                  "missing_argument@centre out_of_range@centre out_of_range@columns "
-                 "out_of_range@objects out_of_range@objects locked@objects");
+                 "out_of_range@objects out_of_range@objects locked@objects "
+                 "locked@to locked@objects other_sheet@objects not_top_level@objects "
+                 "not_found@to missing_argument@to locked@objects not_top_level@objects "
+                 "invalid_choice@to missing_argument@to");
         QStringList got;
         for (const auto& [name, args] : refused) {
             const auto reply = run(name, args);

@@ -5,6 +5,7 @@
 #include "geom/transform.h"
 
 #include <QByteArray>
+#include <QHash>
 #include <QString>
 #include <QStringList>
 
@@ -239,6 +240,9 @@ QStringList problems(const Project& project);
 IdKind kindOf(const Id& id); // by its letter; the id must be well formed
 bool isId(const QString& text); // "v12" yes; "v0", "v012", "x1", "v" no
 std::optional<std::int64_t> idNumber(const QString& text); // 12 for "v12"; none if not an id
+// Another number for each id, in their ASCII order, never 0. Faster than the text where
+// there are many. The id must be well formed.
+std::uint64_t idKey(const Id& id);
 
 const Sheet* findSheet(const Project& project, const Id& id);
 // With the sheet it is on.
@@ -265,6 +269,13 @@ std::optional<ObjectPlace> findObject(const Project& project, const Id& id);
 bool replaceSheet(Project& project, SheetPtr sheet);
 bool replaceLayer(Project& project, LayerPtr layer);   // keeps its objects' place
 bool replaceObject(Project& project, ObjectPtr object); // the same id, the same place
+
+// What takes the place of each object: itself changed, itself and others, or nothing.
+using Replacements = QHash<Id, std::vector<ObjectPtr>>;
+// Many at once, at any depth, copying each container once. All of them, or none and false if
+// one is not there. What is in a replaced object is not looked at.
+bool replaceObjects(Project& project, const Replacements& by);
+
 // `into` is a layer or a group id; position is clamped to the end.
 bool insertObject(Project& project, const Id& into, std::size_t position, ObjectPtr object);
 // Removes a sheet, layer or object with everything in it.

@@ -64,6 +64,8 @@ public:
     // Those become cubics that stay within tol::kCurve. The transform must not
     // flatten the plane.
     std::vector<Segment> transformed(const Transform& transform) const;
+    // Puts the same segments at the end of a list, which saves a list for each segment.
+    void addTransformed(const Transform& transform, std::vector<Segment>& to) const;
 
     friend bool operator==(const Segment&, const Segment&) = default;
 
