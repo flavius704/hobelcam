@@ -439,6 +439,14 @@ private slots:
         }
     }
 
+    void sizesAreForPeople() {
+        const Imported result = readDxf(
+            drawing("0=LINE 8=0 10=0.1 20=0 11=0.4 21=12345.678901", {}, {}, "9=$INSUNITS 70=0"));
+        QVERIFY(result.error);
+        QVERIFY2(result.error->message.contains(u"is 0.3 by 12345.7 of"),
+                 qPrintable(result.error->message));
+    }
+
     void emptyNeedsNoUnits() {
         const Imported result = readDxf(drawing("0=TEXT 8=0 1=x", {}, {}, "9=$ACADVER 1=AC1009"));
         QVERIFY(!result.error);

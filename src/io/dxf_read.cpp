@@ -111,8 +111,9 @@ std::optional<doc::Colour> colourOf(const DxfColour& colour) {
     return std::nullopt;
 }
 
+// A length for people, who need no more digits than these.
 QString text(double value) {
-    return QString::fromStdString(geom::formatNumber(value));
+    return QString::fromStdString(geom::formatNumber(QString::number(value, 'g', 6).toDouble()));
 }
 
 struct Text {
