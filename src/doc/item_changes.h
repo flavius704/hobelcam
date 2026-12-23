@@ -39,8 +39,8 @@ private:
         std::int64_t byAnother = -1; // the last by any client but that one; -1 for none
     };
     // Deleted items stay, since undo can bring them back.
-    using Items = QHash<Id, Last>;
-    static void note(Items& items, const Id& id, std::int64_t revision, ClientId client);
+    using Items = QHash<std::uint64_t, Last>; // by idKey()
+    static void note(Items& items, std::uint64_t key, std::int64_t revision, ClientId client);
     static bool changed(const Items& items, const Id& id, std::int64_t since, ClientId client);
 
     Items m_items;    // objects and layers

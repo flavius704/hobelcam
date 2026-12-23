@@ -8,49 +8,90 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <iterator>
+#include <unordered_set>
 
 namespace hobel::doc {
 
 namespace {
 
-template <typename P> std::vector<Id> idsOf(const std::vector<P>& items) {
-    std::vector<Id> ids;
-    ids.reserve(items.size());
-    for (const auto& item : items)
-        ids.push_back(item ? item->id : Id());
-    return ids;
+// The same ids in the same order. Items without one, which only an unsound project has, count
+// as having an empty one.
+template <typename P> bool sameIds(const std::vector<P>& a, const std::vector<P>& b) {
+    const auto idOf = [](const P& item) { return item ? item->id : Id(); };
+    return std::equal(a.begin(), a.end(), b.begin(), b.end(),
+                      [&](const P& x, const P& y) { return x == y || idOf(x) == idOf(y); });
 }
 
 const Group* asGroup(const Object& object) { return std::get_if<Group>(&object.content); }
 
-// ---- Indexes for comparing versions
+// ---- Comparing versions
 
-struct Entry {
-    IdKind kind = IdKind::Object;
-    const void* pointer = nullptr;
-    Id parent;
+// An item with where it is. Only one that is not in both versions gets one.
+template <typename P> struct Placed {
+    std::uint64_t key = 0;
+    std::uint64_t parent = 0; // 0 for a sheet
+    P item;
 };
+template <typename P> using PlacedList = std::vector<Placed<P>>;
 
-using Index = QHash<Id, Entry>;
-
-void indexObjects(const std::vector<ObjectPtr>& objects, const Id& parent, Index& index) {
+void addObjects(const std::vector<ObjectPtr>& objects, std::uint64_t parent,
+                PlacedList<ObjectPtr>& to) {
     for (const ObjectPtr& object : objects) {
-        index.insert(object->id, {IdKind::Object, object.get(), parent});
+        const std::uint64_t key = idKey(object->id);
+        to.push_back({key, parent, object});
         if (const Group* group = asGroup(*object))
-            indexObjects(group->children, object->id, index);
+            addObjects(group->children, key, to);
     }
 }
 
-Index indexOf(const Project& project) {
-    Index index;
-    for (const SheetPtr& sheet : project.sheets) {
-        index.insert(sheet->id, {IdKind::Sheet, sheet.get(), Id()});
-        for (const LayerPtr& layer : sheet->layers) {
-            index.insert(layer->id, {IdKind::Layer, layer.get(), sheet->id});
-            indexObjects(layer->objects, layer->id, index);
+// Adds what differs to the delta, all in the order of the ids: both lists are sorted, so that
+// they can be gone through side by side.
+template <typename P>
+void compareItems(PlacedList<P>& old, PlacedList<P>& now, std::vector<P>& records, Delta& delta) {
+    for (PlacedList<P>* list : {&old, &now})
+        if (const auto less = [](const auto& a, const auto& b) { return a.key < b.key; };
+            !std::is_sorted(list->begin(), list->end(), less))
+            std::sort(list->begin(), list->end(), less);
+    auto was = old.begin();
+    for (const Placed<P>& is : now) {
+        for (; was != old.end() && was->key < is.key; ++was)
+            delta.deleted.push_back(was->item->id);
+        if (was == old.end() || was->key != is.key) {
+            delta.created.push_back(is.item->id);
+            records.push_back(is.item);
+            continue;
         }
+        // New, moved, or its own data changed.
+        if (was->parent != is.parent ||
+            (was->item != is.item && !sameOwnData(*was->item, *is.item)))
+            records.push_back(is.item);
+        ++was;
     }
-    return index;
+    for (; was != old.end(); ++was)
+        delta.deleted.push_back(was->item->id);
+}
+
+// The objects of one list that are not in the other one too. Nothing about the shared ones
+// can differ, not even in them, since an object never changes once it is made.
+std::pair<std::vector<ObjectPtr>, std::vector<ObjectPtr>>
+withoutShared(const std::vector<ObjectPtr>& a, const std::vector<ObjectPtr>& b) {
+    // Mostly all but a few are the same, and then no set is needed.
+    const auto [firstA, firstB] = std::mismatch(a.begin(), a.end(), b.begin(), b.end());
+    const auto [lastA, lastB] = std::mismatch(a.rbegin(), std::make_reverse_iterator(firstA),
+                                              b.rbegin(), std::make_reverse_iterator(firstB));
+    const auto rest = [](auto first, auto last, auto otherFirst, auto otherLast) {
+        std::unordered_set<const Object*> others;
+        others.reserve(static_cast<std::size_t>(otherLast - otherFirst));
+        for (auto it = otherFirst; it != otherLast; ++it)
+            others.insert(it->get());
+        std::vector<ObjectPtr> found;
+        std::copy_if(first, last, std::back_inserter(found),
+                     [&](const ObjectPtr& object) { return !others.contains(object.get()); });
+        return found;
+    };
+    return {rest(firstA, lastA.base(), firstB, lastB.base()),
+            rest(firstB, lastB.base(), firstA, lastA.base())};
 }
 
 // ---- Editing along a path of positions
@@ -69,38 +110,43 @@ bool pathTo(const std::vector<ObjectPtr>& objects, const Id& id, std::vector<std
     return false;
 }
 
-using ListEdit = std::function<void(std::vector<ObjectPtr>& list, std::size_t position)>;
-
-// Copies the lists and groups along the path, and lets `edit` change the innermost
-// list at the last position.
-void editAlong(std::vector<ObjectPtr>& list, const std::vector<std::size_t>& path,
-               std::size_t depth, const ListEdit& edit) {
-    const std::size_t at = path[depth];
-    if (depth + 1 == path.size()) {
-        edit(list, at);
-        return;
-    }
-    auto copy = std::make_shared<Object>(*list[at]);
-    editAlong(std::get<Group>(copy->content).children, path, depth + 1, edit);
-    list[at] = std::move(copy);
-}
-
-// Finds the object with the id on any layer and edits the list it is in.
-bool editObjectList(Project& project, const Id& id, const ListEdit& edit) {
-    for (SheetPtr& sheet : project.sheets) {
-        for (std::size_t l = 0; l < sheet->layers.size(); ++l) {
-            std::vector<std::size_t> path;
-            if (!pathTo(sheet->layers[l]->objects, id, path))
-                continue;
-            auto layer = std::make_shared<Layer>(*sheet->layers[l]);
-            editAlong(layer->objects, path, 0, edit);
-            auto newSheet = std::make_shared<Sheet>(*sheet);
-            newSheet->layers[l] = std::move(layer);
-            sheet = std::move(newSheet);
-            return true;
+// The list with the replacements made in it and in its groups, or nothing if it needs none.
+// Takes the replacements it made off `left`, to stop looking after the last one.
+std::optional<std::vector<ObjectPtr>> replacedIn(const std::vector<ObjectPtr>& list,
+                                                 const Replacements& by, qsizetype& left) {
+    std::optional<std::vector<ObjectPtr>> made;
+    for (std::size_t i = 0; i < list.size(); ++i) {
+        if (left == 0) {
+            if (made)
+                made->insert(made->end(), list.begin() + static_cast<std::ptrdiff_t>(i),
+                             list.end());
+            return made;
         }
+        const ObjectPtr& object = list[i];
+        const auto start = [&] {
+            if (made)
+                return;
+            made.emplace();
+            made->reserve(list.size());
+            made->assign(list.begin(), list.begin() + static_cast<std::ptrdiff_t>(i));
+        };
+        if (const auto it = by.constFind(object->id); it != by.constEnd()) {
+            --left;
+            start();
+            made->insert(made->end(), it->begin(), it->end());
+            continue;
+        }
+        if (const Group* group = asGroup(*object))
+            if (auto children = replacedIn(group->children, by, left)) {
+                start();
+                made->push_back(std::make_shared<const Object>(
+                    Object{object->id, Group{*std::move(children)}, object->unknown}));
+                continue;
+            }
+        if (made)
+            made->push_back(object);
     }
-    return false;
+    return made;
 }
 
 bool editLayer(Project& project, const Id& id,
@@ -132,10 +178,6 @@ bool sameObjectContent(const Object& a, const Object& b) {
         return false;
     const Group* ga = asGroup(a);
     return !ga || sameObjectLists(ga->children, asGroup(b)->children);
-}
-
-template <typename P> void sortById(std::vector<P>& items) {
-    std::sort(items.begin(), items.end(), [](const P& x, const P& y) { return x->id < y->id; });
 }
 
 } // namespace
@@ -179,6 +221,14 @@ std::optional<std::int64_t> idNumber(const QString& text) {
     return number;
 }
 
+std::uint64_t idKey(const Id& id) {
+    Q_ASSERT(isId(id));
+    std::uint64_t key = 0;
+    for (qsizetype i = 1; i <= 16; ++i) // up to 16 digits, and none counts less than 0
+        key = key * 11 + (i < id.size() ? std::uint64_t(id[i].unicode()) - u'0' + 1 : 0);
+    return key | std::uint64_t(id[0].unicode()) << 56;
+}
+
 // ---- Comparing
 
 bool sameOwnData(const Object& a, const Object& b) {
@@ -186,26 +236,26 @@ bool sameOwnData(const Object& a, const Object& b) {
         return false;
     if (const Path* pa = std::get_if<Path>(&a.content))
         return *pa == std::get<Path>(b.content);
-    return idsOf(asGroup(a)->children) == idsOf(asGroup(b)->children);
+    return sameIds(asGroup(a)->children, asGroup(b)->children);
 }
 
 bool sameOwnData(const Layer& a, const Layer& b) {
     return a.id == b.id && a.name == b.name && a.colour == b.colour && a.visible == b.visible &&
            a.locked == b.locked && a.unknown == b.unknown &&
-           a.unknownAttributes == b.unknownAttributes && idsOf(a.objects) == idsOf(b.objects);
+           a.unknownAttributes == b.unknownAttributes && sameIds(a.objects, b.objects);
 }
 
 bool sameOwnData(const Sheet& a, const Sheet& b) {
     return a.id == b.id && a.name == b.name && a.size == b.size && a.activeLayer == b.activeLayer &&
            a.unknown == b.unknown && a.rootAttributes == b.rootAttributes &&
-           a.wrapperAttributes == b.wrapperAttributes && idsOf(a.layers) == idsOf(b.layers);
+           a.wrapperAttributes == b.wrapperAttributes && sameIds(a.layers, b.layers);
 }
 
 bool sameOwnData(const Project& a, const Project& b) {
     return a.name == b.name && a.units == b.units && a.defaultSize == b.defaultSize &&
            a.minorVersion == b.minorVersion && a.unknown == b.unknown &&
            a.unknownNext == b.unknownNext && a.unknownManifest == b.unknownManifest &&
-           a.extensions == b.extensions && idsOf(a.sheets) == idsOf(b.sheets);
+           a.extensions == b.extensions && sameIds(a.sheets, b.sheets);
 }
 
 bool sameContent(const Project& a, const Project& b) {
@@ -371,9 +421,31 @@ bool replaceLayer(Project& project, LayerPtr layer) {
 
 bool replaceObject(Project& project, ObjectPtr object) {
     const Id id = object->id;
-    return editObjectList(project, id, [&](std::vector<ObjectPtr>& list, std::size_t at) {
-        list[at] = std::move(object);
-    });
+    return replaceObjects(project, {{id, {std::move(object)}}});
+}
+
+bool replaceObjects(Project& project, const Replacements& by) {
+    qsizetype left = by.size();
+    std::vector<SheetPtr> sheets = project.sheets;
+    for (SheetPtr& sheet : sheets) {
+        std::shared_ptr<Sheet> newSheet;
+        for (std::size_t l = 0; left > 0 && l < sheet->layers.size(); ++l) {
+            auto objects = replacedIn(sheet->layers[l]->objects, by, left);
+            if (!objects)
+                continue;
+            auto layer = std::make_shared<Layer>(*sheet->layers[l]);
+            layer->objects = *std::move(objects);
+            if (!newSheet)
+                newSheet = std::make_shared<Sheet>(*sheet);
+            newSheet->layers[l] = std::move(layer);
+        }
+        if (newSheet)
+            sheet = std::move(newSheet);
+    }
+    if (left > 0)
+        return false;
+    project.sheets = std::move(sheets);
+    return true;
 }
 
 bool insertObject(Project& project, const Id& into, std::size_t position, ObjectPtr object) {
@@ -392,11 +464,9 @@ bool insertObject(Project& project, const Id& into, std::size_t position, Object
     const auto place = findObject(project, into);
     if (!place || !asGroup(*place->object))
         return false;
-    return editObjectList(project, into, [&](std::vector<ObjectPtr>& list, std::size_t at) {
-        auto copy = std::make_shared<Object>(*list[at]);
-        insert(std::get<Group>(copy->content).children);
-        list[at] = std::move(copy);
-    });
+    auto copy = std::make_shared<Object>(*place->object);
+    insert(std::get<Group>(copy->content).children);
+    return replaceObject(project, std::move(copy));
 }
 
 bool removeItem(Project& project, const Id& id) {
@@ -416,9 +486,7 @@ bool removeItem(Project& project, const Id& id) {
             layers.erase(layers.begin() + static_cast<std::ptrdiff_t>(at));
         });
     case IdKind::Object:
-        return editObjectList(project, id, [](std::vector<ObjectPtr>& list, std::size_t at) {
-            list.erase(list.begin() + static_cast<std::ptrdiff_t>(at));
-        });
+        return replaceObjects(project, {{id, {}}});
     }
     return false;
 }
@@ -437,53 +505,39 @@ Delta difference(const Project& before, const Project& after) {
     if (before.sheets == after.sheets)
         return delta;
 
-    const Index old = indexOf(before);
-    QSet<Id> present;
-    // True if the item is new, moved, or its own data changed.
-    const auto differs = [&](const Id& id, const void* pointer, const Id& parent,
-                             const auto& same) {
-        present.insert(id);
-        const auto it = old.constFind(id);
-        if (it == old.constEnd()) {
-            delta.created.push_back(id);
-            return true;
+    // Only what the two versions do not share, so that the time depends on what changed. An
+    // object is looked for among the objects of the layer with the same id: one that went to
+    // another layer is not shared.
+    PlacedList<SheetPtr> sheets[2];
+    PlacedList<LayerPtr> layers[2];
+    PlacedList<ObjectPtr> objects[2];
+    const Project* const versions[] = {&before, &after};
+    for (std::size_t v = 0; v < 2; ++v)
+        for (const SheetPtr& sheet : versions[v]->sheets) {
+            const std::uint64_t key = idKey(sheet->id);
+            sheets[v].push_back({key, 0, sheet});
+            for (const LayerPtr& layer : sheet->layers)
+                layers[v].push_back({idKey(layer->id), key, layer});
         }
-        if (it->parent != parent)
-            return true;
-        return it->pointer != pointer && !same(it->pointer);
-    };
-    std::function<void(const std::vector<ObjectPtr>&, const Id&)> walk =
-        [&](const std::vector<ObjectPtr>& objects, const Id& parent) {
-            for (const ObjectPtr& object : objects) {
-                if (differs(object->id, object.get(), parent, [&](const void* p) {
-                        return sameOwnData(*static_cast<const Object*>(p), *object);
-                    }))
-                    delta.objects.push_back(object);
-                if (const Group* group = asGroup(*object))
-                    walk(group->children, object->id);
-            }
-        };
-    for (const SheetPtr& sheet : after.sheets) {
-        if (differs(sheet->id, sheet.get(), Id(), [&](const void* p) {
-                return sameOwnData(*static_cast<const Sheet*>(p), *sheet);
-            }))
-            delta.sheets.push_back(sheet);
-        for (const LayerPtr& layer : sheet->layers) {
-            if (differs(layer->id, layer.get(), sheet->id, [&](const void* p) {
-                    return sameOwnData(*static_cast<const Layer*>(p), *layer);
-                }))
-                delta.layers.push_back(layer);
-            walk(layer->objects, layer->id);
+    QHash<std::uint64_t, const Layer*> oldLayers;
+    for (const auto& layer : layers[0])
+        oldLayers.insert(layer.key, layer.item.get());
+    for (const auto& now : layers[1]) {
+        const Layer* const was = oldLayers.take(now.key);
+        if (!was) {
+            addObjects(now.item->objects, now.key, objects[1]);
+        } else if (was != now.item.get()) {
+            const auto [gone, come] = withoutShared(was->objects, now.item->objects);
+            addObjects(gone, now.key, objects[0]);
+            addObjects(come, now.key, objects[1]);
         }
     }
-    for (auto it = old.constBegin(); it != old.constEnd(); ++it)
-        if (!present.contains(it.key()))
-            delta.deleted.push_back(it.key());
-    sortById(delta.sheets);
-    sortById(delta.layers);
-    sortById(delta.objects);
-    std::sort(delta.created.begin(), delta.created.end());
-    std::sort(delta.deleted.begin(), delta.deleted.end());
+    for (auto it = oldLayers.constBegin(); it != oldLayers.constEnd(); ++it)
+        addObjects(it.value()->objects, it.key(), objects[0]);
+    // l, s, v: the lists of ids are in ASCII order.
+    compareItems(layers[0], layers[1], delta.layers, delta);
+    compareItems(sheets[0], sheets[1], delta.sheets, delta);
+    compareItems(objects[0], objects[1], delta.objects, delta);
     return delta;
 }
 
@@ -629,23 +683,22 @@ std::optional<Project> apply(const Project& before, const Delta& delta) {
 }
 
 ChangedIds changedIds(const Delta& delta) {
-    ChangedIds ids;
-    ids.created = delta.created;
-    const QSet<Id> created(delta.created.begin(), delta.created.end());
-    const auto add = [&](const Id& id) {
-        if (!created.contains(id))
-            ids.changed.push_back(id);
+    ChangedIds ids{delta.created, {}, delta.deleted};
+    std::vector<Id> records;
+    records.reserve(delta.layers.size() + delta.sheets.size() + delta.objects.size());
+    const auto add = [&](const auto& items) {
+        for (const auto& item : items)
+            records.push_back(item->id);
     };
-    for (const SheetPtr& s : delta.sheets)
-        add(s->id);
-    for (const LayerPtr& l : delta.layers)
-        add(l->id);
-    for (const ObjectPtr& o : delta.objects)
-        add(o->id);
-    ids.deleted = delta.deleted;
-    std::sort(ids.created.begin(), ids.created.end());
-    std::sort(ids.changed.begin(), ids.changed.end());
-    std::sort(ids.deleted.begin(), ids.deleted.end());
+    add(delta.layers);
+    add(delta.sheets);
+    add(delta.objects);
+    // They mostly are, and looking is cheap.
+    for (std::vector<Id>* list : {&ids.created, &records, &ids.deleted})
+        if (!std::is_sorted(list->begin(), list->end()))
+            std::sort(list->begin(), list->end());
+    std::set_difference(records.begin(), records.end(), ids.created.begin(), ids.created.end(),
+                        std::back_inserter(ids.changed));
     return ids;
 }
 

@@ -348,31 +348,40 @@ Segment Segment::reversed() const {
 }
 
 std::vector<Segment> Segment::transformed(const Transform& transform) const {
+    std::vector<Segment> result;
+    addTransformed(transform, result);
+    return result;
+}
+
+void Segment::addTransformed(const Transform& transform, std::vector<Segment>& to) const {
     const Vec2 start = transform(m_start);
     const Vec2 end = transform(m_end);
-    if (m_kind == Kind::Line)
-        return {line(start, end)};
-    if (m_kind == Kind::Cubic)
-        return {cubic(start, transform(m_control1), transform(m_control2), end)};
-    if (transform.keepsCircles())
-        return {arc(start, end, transform.determinant() < 0.0 ? -m_bulge : m_bulge)};
+    if (m_kind == Kind::Line) {
+        to.push_back(line(start, end));
+        return;
+    }
+    if (m_kind == Kind::Cubic) {
+        to.push_back(cubic(start, transform(m_control1), transform(m_control2), end));
+        return;
+    }
+    if (transform.keepsCircles()) {
+        to.push_back(arc(start, end, transform.determinant() < 0.0 ? -m_bulge : m_bulge));
+        return;
+    }
 
     const int count = cubicsForArc(sweep(), radius(), transform.largestScale());
     // Handle length of the cubic for one piece, relative to the derivative of
     // the whole arc: (4/3) tan(angle/4) r, and the derivative has length sweep r.
     const double handle = 4.0 / 3.0 * std::tan(0.25 * sweep() / count) / sweep();
-    std::vector<Segment> result;
-    result.reserve(static_cast<std::size_t>(count));
     double t0 = 0.0;
     for (int i = 1; i <= count; ++i) {
         const double t1 = static_cast<double>(i) / count;
         const Vec2 p0 = pointAt(t0);
         const Vec2 p3 = pointAt(t1);
-        result.push_back(cubic(transform(p0), transform(p0 + derivativeAt(t0) * handle),
-                               transform(p3 - derivativeAt(t1) * handle), transform(p3)));
+        to.push_back(cubic(transform(p0), transform(p0 + derivativeAt(t0) * handle),
+                           transform(p3 - derivativeAt(t1) * handle), transform(p3)));
         t0 = t1;
     }
-    return result;
 }
 
 } // namespace hobel::geom
