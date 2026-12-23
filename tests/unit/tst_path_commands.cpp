@@ -315,6 +315,28 @@ private slots:
         QCOMPARE(d.counts("joined closed open"), str("2 0 2"));
     }
 
+    void joinLeavesOtherGroupsAlone() {
+        Drawing d;
+        d.line("0,0 10,0");
+        d.line("50,0 60,0");
+        ACCEPTED(d.on("arrange.group", "v1 v2")); // v3
+        d.line("0,20 10,20");
+        d.line("10,20 20,20");
+        ACCEPTED(d.on("path.join", "all"));
+        QCOMPARE(d.ids(), str("v3(v1 v2) v4"));
+        QCOMPARE(d.made(), str("v4"));
+    }
+
+    // Its two ends are an unambiguous pair, too.
+    void joinClosesOneAlone() {
+        Drawing d;
+        d.line("0,0 10,0 10,10 0,0.008");
+        ACCEPTED(d.on("path.join", "all"));
+        QCOMPARE(d.shape("v1"), str("0,0.004 10,0 10,10 z"));
+        QCOMPARE(d.made(), str("v1"));
+        QCOMPARE(d.counts("joined closed open"), str("1 1 0"));
+    }
+
     void joinStaysOnItsLayer() {
         Drawing d;
         d.line("0,0 10,0");
@@ -363,7 +385,7 @@ private slots:
         d.line("0,0 10,0");
         d.line("0,5 10,5 0,5");
         d.line("0,9 -5,9 20,9.0005 10,9");
-        d.line("0,20 10,20 5,20.1");
+        d.line("0,20 10,20 5,20.01");
         ACCEPTED(d.on("path.close", "v1 v2 v3"));
         QCOMPARE(d.skipped(), str("v1 0,0 straight; v2 0,5 straight; v3 0,9 straight"));
         QCOMPARE(d.counts("closed"), str("0"));
@@ -378,6 +400,25 @@ private slots:
                                     {str("sweep"), -180}}));
         ACCEPTED(d.on("path.close", "v5"));
         QCOMPARE(d.shape("v5"), str("0,0 ~10,0 z"));
+    }
+
+    // The list has an end, the count has not.
+    void manySkipped() {
+        std::vector<Contour> lines;
+        for (int i = 0; i < 1030; ++i)
+            lines.push_back(open({{0, double(i)}, {10, double(i)}}));
+        Drawing d{Session{registry(), withPath(std::move(lines))}, {}};
+        ACCEPTED(d.on("path.close", "all"));
+        QCOMPARE(d.value.value(str("skipped")).toArray().size(), 1024);
+        QCOMPARE(d.counts("skipped_total"), str("1030"));
+    }
+
+    // The farthest place tells the direction, and not the end.
+    void closeNothingThatRunsBack() {
+        Drawing d;
+        d.line("0,0 10,0 0.0005,0.0005");
+        ACCEPTED(d.on("path.close", "v1"));
+        QCOMPARE(d.skipped(), str("v1 0,0 straight"));
     }
 
     // ---- Taking apart
@@ -399,6 +440,17 @@ private slots:
         ACCEPTED(d.on("path.break-apart", "all"));
         QCOMPARE(d.ids().count(u' '), 2);
         QCOMPARE(d.ids().section(u'(', 0, 0), d.made());
+    }
+
+    void breakApartWhatIsWhole() {
+        Drawing d;
+        d.line("0,0 10,0");
+        d.line("20,0 30,0");
+        ACCEPTED(d.on("arrange.group", "v1 v2")); // v3
+        const auto revision = d.session.revision();
+        ACCEPTED(d.on("path.break-apart", "all"));
+        QCOMPARE(d.made(), QString());
+        QCOMPARE(d.session.revision(), revision);
     }
 
     void breakIntoSegments() {
@@ -464,6 +516,14 @@ private slots:
         QCOMPARE(d.ids(), str("v3(v1 v4 v2)"));
         QCOMPARE(d.shape("v1"), str("0,0 10,0 10,10 0,10 z | 20,0 25,0 | 20,5 30,5"));
         QCOMPARE(d.shape("v4"), str("25,0 30,0"));
+    }
+
+    void splitCutsTheNearest() {
+        Drawing d{Session{registry(), withPath({open({{0, 0}, {10, 0}}), open({{0, 1}, {10, 1}})})},
+                  {}};
+        ACCEPTED(d.run("path.split", with(atPoints("v1", {{5, 0.2}}), "radius", 5)));
+        QCOMPARE(d.shape("v1"), str("0,0 5,0 | 0,1 10,1"));
+        QCOMPARE(d.shape("v2"), str("5,0 10,0"));
     }
 
     void splitRefusals() {
@@ -570,6 +630,40 @@ private slots:
         ACCEPTED(d.run("path.trim", with(atPoint("sheet", "s1", 20, 5), "radius", 5)));
         QCOMPARE(d.made(), str("v1"));
         QCOMPARE(d.run("path.trim", atPoint("object", "v3", 20, 0.2)), str("locked@object"));
+    }
+
+    // The point is in the box of the upper line, but nearer to the lower one.
+    void trimPicksTheNearest() {
+        Drawing d;
+        d.line("0,0 30,0");
+        d.line("10,-5 10,5");
+        d.line("18,-3 25,4"); // crosses the first at 21,0
+        ACCEPTED(d.run("path.trim", with(atPoint("sheet", "s1", 20, 0), "radius", 5)));
+        QCOMPARE(d.made(), str("v1 v4"));
+        QCOMPARE(d.shape("v4"), str("21,0 30,0"));
+    }
+
+    void trimPicksNothingHidden() {
+        Drawing d;
+        d.line("0,0 30,0");
+        d.line("0,0.2 30,0.2", false, "l2");
+        d.line("10,-5 10,5");
+        ACCEPTED(d.run("layer.show", {{str("id"), str("l2")}, {str("visible"), false}}));
+        ACCEPTED(d.run("path.trim", atPoint("sheet", "s1", 20, 0.2)));
+        QCOMPARE(d.made(), str("v1"));
+        QCOMPARE(d.shape("v1"), str("0,0 10,0"));
+    }
+
+    // One that ends on the line, from each side.
+    void trimWhereOthersEnd() {
+        Drawing d;
+        d.line("0,0 30,0");
+        d.line("10,0 10,5");
+        d.line("20,0 20,-5");
+        ACCEPTED(d.run("path.trim", atPoint("object", "v1", 15, 0)));
+        QCOMPARE(d.made(), str("v1 v4"));
+        QCOMPARE(d.shape("v1"), str("0,0 10,0"));
+        QCOMPARE(d.shape("v4"), str("20,0 30,0"));
     }
 
     void trimRefusals() {

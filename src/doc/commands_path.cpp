@@ -91,8 +91,7 @@ Result<QJsonArray> putBack(CommandContext& context, const std::vector<ObjectPlac
             const Totals after = totals(*object);
             more.objects += after.objects;
             more.segments += after.segments;
-            if (object != places[i].object)
-                ids.append(object->id);
+            ids.append(object->id);
         }
     }
     if (const auto room = roomFor(context.project(), more, "objects"); !room)
