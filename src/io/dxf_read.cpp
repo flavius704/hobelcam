@@ -168,6 +168,21 @@ struct Block {
     std::vector<DxfObject> objects;
 };
 
+bool isInReach(geom::Vec2 p) {
+    return std::abs(p.x) <= doc::kLargestCoordinate && std::abs(p.y) <= doc::kLargestCoordinate;
+}
+
+// The control points count as well: a project file holds them, and numbers too large to
+// reckon with can make the box of a curve look small.
+bool isInReach(const geom::Contour& contour) {
+    const geom::Bounds box = contour.bounds();
+    return isInReach(box.min) && isInReach(box.max) &&
+           std::ranges::all_of(contour.segments(), [](const geom::Segment& s) {
+               return s.kind() != geom::Segment::Kind::Cubic ||
+                      (isInReach(s.control1()) && isInReach(s.control2()));
+           });
+}
+
 class Reader {
 public:
     Reader(QByteArrayView file, const DxfOptions& options) : m_file(file), m_options(options) {}
@@ -535,9 +550,7 @@ bool Reader::draw(const DxfObject& object, const Placement& place, const QByteAr
     }
     geom::Contour& contour = *result.contour;
     const geom::Bounds box = contour.bounds();
-    const double farthest = std::max(
-        {std::abs(box.min.x), std::abs(box.min.y), std::abs(box.max.x), std::abs(box.max.y)});
-    if (!(farthest <= doc::kLargestCoordinate)) {
+    if (!isInReach(contour)) {
         note("too_far", kind);
         return true;
     }
