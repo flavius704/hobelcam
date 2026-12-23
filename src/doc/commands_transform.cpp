@@ -199,8 +199,8 @@ Result<bool> checkResult(const Object& before, const Object& after) {
 } // namespace
 
 Result<std::vector<ObjectPlace>> editableObjects(const CommandContext& context,
-                                                 const Arguments& arguments) {
-    auto places = chosenObjects(context, arguments);
+                                                 const Arguments& arguments, const char* name) {
+    auto places = chosenObjects(context, arguments, name);
     if (!places)
         return places;
     for (const ObjectPlace& place : places.value()) {
@@ -211,7 +211,7 @@ Result<std::vector<ObjectPlace>> editableObjects(const CommandContext& context,
                                .arg(place.object->id, place.layer->id),
                            QStringLiteral("Unlock the layer with layer.lock, or leave its "
                                           "objects out of the selector."),
-                           "objects");
+                           name);
     }
     return places;
 }

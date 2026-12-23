@@ -1,4 +1,4 @@
 # SPDX-License-Identifier: EUPL-1.2
 hobel_module(doc
-    SOURCES command.cpp command.h commands.h commands_arrange.cpp commands_common.cpp commands_common.h commands_draw.cpp commands_layer.cpp commands_project.cpp commands_query.cpp commands_selection.cpp commands_sheet.cpp commands_text.cpp commands_transform.cpp document.cpp document.h item_changes.cpp item_changes.h references.cpp references.h result.h selector.cpp selector.h session.cpp session.h
+    SOURCES command.cpp command.h commands.h commands_arrange.cpp commands_boolean.cpp commands_common.cpp commands_common.h commands_corner.cpp commands_draw.cpp commands_layer.cpp commands_project.cpp commands_query.cpp commands_selection.cpp commands_sheet.cpp commands_text.cpp commands_transform.cpp document.cpp document.h item_changes.cpp item_changes.h references.cpp references.h result.h selector.cpp selector.h session.cpp session.h
     DEPENDS hobel_geom Qt6::Core)
