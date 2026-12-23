@@ -1,0 +1,328 @@
+// SPDX-License-Identifier: EUPL-1.2
+#include "proto/registry.h"
+#include "support/test_main.h"
+
+#include <QCryptographicHash>
+#include <QDir>
+#include <QFile>
+#include <QTemporaryDir>
+#include <QTest>
+
+#include <memory>
+
+using namespace hobel;
+using namespace hobel::proto;
+using For = ProjectPath::For;
+
+namespace {
+
+QString u8(const char* text) {
+    return QString::fromUtf8(text);
+}
+
+const QString kId = QStringLiteral("0123456789abcdef0123456789abcdef");
+
+} // namespace
+
+class RegistryTest : public QObject {
+    Q_OBJECT
+
+    std::unique_ptr<QTemporaryDir> m_dir;
+
+    QString file(const QString& name) const { return m_dir->path() + u'/' + name; }
+    QString folder() const { return file(QStringLiteral("registry")); }
+    Registry registry() const { return Registry::open(folder(), socketRules()).value(); }
+
+    void write(const QString& path, const QByteArray& bytes = {}) const {
+        QFile out(path);
+        QVERIFY(out.open(QIODevice::WriteOnly));
+        QCOMPARE(out.write(bytes), bytes.size());
+        out.close();
+        QVERIFY(QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner));
+    }
+    ProjectPath project(const QString& name) const {
+        write(file(name));
+        return ProjectPath::of(file(name), For::Existing).value();
+    }
+    QString recordFile(const ProjectPath& path) const {
+        return folder() + u'/' + path.key() + QStringLiteral(".json");
+    }
+
+private slots:
+    void init() {
+        m_dir = std::make_unique<QTemporaryDir>();
+        QVERIFY(m_dir->isValid());
+    }
+
+    void records() {
+        const QString path = QStringLiteral("/work/job.hbl");
+        const HostRecord record{path, kId, 2071, 1};
+        // The example of the protocol, with its members in any order.
+        const QByteArray example =
+            "{\"path\":\"/work/job.hbl\",\"socket\":\"hc-0123456789abcdef0123456789abcdef\","
+            "\"instance\":\"0123456789abcdef0123456789abcdef\",\"pid\":2071,\"major\":1}";
+        QCOMPARE(readRecord(example, path), record);
+        QCOMPARE(readRecord(recordBytes(record), path), record);
+        const HostRecord other{u8("/darbas/Ąžuolas \"1\"\n.hbl"), kId, 1, 3};
+        QCOMPARE(readRecord(recordBytes(other), other.path), other);
+
+        QVERIFY(!readRecord(example, QStringLiteral("/work/Job.hbl")));
+        for (const auto& [from, to] : std::initializer_list<std::pair<const char*, const char*>>{
+                 {"hc-0", "hc-1"},
+                 {"\"hc-", "\"/tmp/hc-"},
+                 {"\"instance\":\"0", "\"instance\":\"1"},
+                 {"2071", "0"},
+                 {"2071", "-5"},
+                 {"2071", "2071.5"},
+                 {"2071", "\"2071\""},
+                 {"\"major\":1", "\"major\":0"},
+                 {"\"major\":1", "\"minor\":1"},
+                 {"\"major\":1", "\"major\":1,\"major\":1"},
+                 {"}", ""},
+                 {"}", "}x"}}) {
+            QByteArray bad = example;
+            bad.replace(from, to);
+            QVERIFY(bad != example);
+            QVERIFY2(!readRecord(bad, path), bad.constData());
+        }
+        // Capital digits, in both places alike.
+        QVERIFY(!readRecord(QByteArray(example).replace("abcdef", "ABCDEF"), path));
+        QVERIFY(!readRecord({}, path));
+        QVERIFY(!readRecord("[]", path));
+    }
+
+    void randomIds() {
+        const QString one = randomId();
+        QVERIFY(isRandomId(one));
+        QVERIFY(one != randomId());
+        QVERIFY(!isRandomId(one.first(31)));
+        QVERIFY(!isRandomId(one + u'0'));
+        QVERIFY(!isRandomId(one.first(31) + u'g'));
+        QVERIFY(!isRandomId(one.first(31) + u'A'));
+        const ProjectPath untitled = ProjectPath::untitled();
+        QVERIFY(untitled.isUntitled());
+        QCOMPARE(ProjectPath::readUntitled(untitled.toPass()), untitled);
+        QVERIFY(!ProjectPath::readUntitled(QStringLiteral("untitled:1")));
+        QVERIFY(!ProjectPath::readUntitled(QStringLiteral("Untitled:") + kId));
+        QVERIFY(!ProjectPath::readUntitled(kId));
+    }
+
+    void paths() {
+        const ProjectPath path = project(u8("Ąžuolas.hbl"));
+        QVERIFY(!path.isUntitled());
+        QVERIFY(path.file().endsWith(u8("/Ąžuolas.hbl")));
+        QCOMPARE(path.key(),
+                 QString::fromLatin1(
+                     QCryptographicHash::hash(path.shared().toUtf8(), QCryptographicHash::Sha256)
+                         .toHex()));
+        const auto code = [&](const QString& text, For use) {
+            const auto made = ProjectPath::of(text, use);
+            return made ? QString() : made.error().code;
+        };
+        QCOMPARE(code({}, For::Existing), QStringLiteral("invalid_path"));
+        QCOMPARE(code(file(QStringLiteral("a")) + QChar(0), For::New),
+                 QStringLiteral("invalid_path"));
+        QCOMPARE(code(file(QStringLiteral("a")) + QChar(0xd800), For::New),
+                 QStringLiteral("invalid_path"));
+        QCOMPARE(code(file(QStringLiteral("no.hbl")), For::Existing), QStringLiteral("not_found"));
+        QCOMPARE(code(m_dir->path(), For::Existing), QStringLiteral("not_a_file"));
+        QCOMPARE(code(file(QStringLiteral("no/new.hbl")), For::New), QStringLiteral("not_found"));
+        QCOMPARE(code(file(u8("Ąžuolas.hbl")), For::New), QStringLiteral("already_exists"));
+        QCOMPARE(code(file(QStringLiteral("new.hbl")), For::New), QString());
+    }
+
+    // The path does not change when the file is created.
+    void newThenExisting() {
+        const QString name = file(u8("Nauja lenta.hbl"));
+        const ProjectPath before = ProjectPath::of(name, For::New).value();
+        write(name);
+        QCOMPARE(ProjectPath::of(name, For::Existing).value(), before);
+        QCOMPARE(QDir(m_dir->path()).entryList(QDir::Files), QStringList{u8("Nauja lenta.hbl")});
+    }
+
+    void locks() {
+        const ProjectPath path = project(QStringLiteral("a.hbl"));
+        auto held = std::make_optional(PathLock::take(registry(), path).value());
+        const auto second = PathLock::take(registry(), path);
+        QVERIFY(!second);
+        QCOMPARE(second.error().code, QStringLiteral("busy"));
+        QVERIFY(PathLock::take(registry(), project(QStringLiteral("b.hbl"))));
+        held.reset();
+        QVERIFY(PathLock::take(registry(), path));
+        QVERIFY(QFile::exists(folder() + u'/' + path.key() + QStringLiteral(".lock")));
+    }
+
+    void registration() {
+        const ProjectPath path = project(QStringLiteral("a.hbl"));
+        {
+            Registration host(PathLock::take(registry(), path).value());
+            QVERIFY(!registry().find(path).value());
+            QVERIFY(!host.publish());
+            QCOMPARE(*registry().find(path).value(), host.record());
+            QVERIFY(isRandomId(host.record().instance));
+            Registration moved(std::move(host));
+            QVERIFY(registry().find(path).value());
+        }
+        QVERIFY(!registry().find(path).value());
+        QVERIFY(PathLock::take(registry(), path));
+    }
+
+    void saveAs() {
+        const ProjectPath from = project(QStringLiteral("a.hbl"));
+        const ProjectPath to = project(QStringLiteral("b.hbl"));
+        Registration host(PathLock::take(registry(), from).value());
+        QVERIFY(!host.publish());
+        const HostRecord before = host.record();
+        QVERIFY(!host.moveTo(PathLock::take(registry(), to).value()));
+        QCOMPARE(host.path(), to);
+        QVERIFY(!registry().find(from).value());
+        const HostRecord after = *registry().find(to).value();
+        QCOMPARE(after.instance, before.instance);
+        QCOMPARE(after.path, to.shared());
+        QVERIFY(PathLock::take(registry(), from));
+        QCOMPARE(PathLock::take(registry(), to).error().code, QStringLiteral("busy"));
+    }
+
+    void removesOnlyWhatIsLeftBehind() {
+        const ProjectPath path = project(QStringLiteral("a.hbl"));
+        const HostRecord old{path.shared(), kId, 1, 1};
+        registry();
+        write(recordFile(path), recordBytes(old));
+        // Not a socket, though it has the name of one.
+        write(folder() + u'/' + old.socket(), "keep");
+        const auto lock = PathLock::take(registry(), path);
+#ifdef Q_OS_UNIX
+        QVERIFY(!lock);
+        QCOMPARE(lock.error().code, QStringLiteral("unsafe_runtime_dir"));
+        QVERIFY(QFile::exists(folder() + u'/' + old.socket()));
+#endif
+    }
+
+    void recordTooLarge() {
+        const ProjectPath path = project(QStringLiteral("a.hbl"));
+        registry();
+        write(recordFile(path), QByteArray(64 * 1024 + 1, ' '));
+        QVERIFY(!registry().find(path).value());
+        QVERIFY(PathLock::take(registry(), path));
+    }
+
+#ifdef Q_OS_UNIX
+    void links() {
+        const ProjectPath path = project(QStringLiteral("a.hbl"));
+        QVERIFY(QFile::link(file(QStringLiteral("a.hbl")), file(QStringLiteral("l.hbl"))));
+        QCOMPARE(ProjectPath::of(file(QStringLiteral("l.hbl")), For::Existing).value(), path);
+        // Saving would go to where the link leads.
+        QVERIFY(QFile::link(file(QStringLiteral("none")), file(QStringLiteral("dangling"))));
+        QCOMPARE(ProjectPath::of(file(QStringLiteral("dangling")), For::New).error().code,
+                 QStringLiteral("already_exists"));
+        std::filesystem::create_hard_link(file(QStringLiteral("a.hbl")).toStdString(),
+                                          file(QStringLiteral("h.hbl")).toStdString());
+        QCOMPARE(ProjectPath::of(file(QStringLiteral("a.hbl")), For::Existing).error().code,
+                 QStringLiteral("several_names"));
+    }
+
+    // On a disk that tells them apart, as here, these are two projects.
+    void caseMatters() {
+        write(file(QStringLiteral("a.hbl")));
+        if (QFile::exists(file(QStringLiteral("A.hbl"))))
+            QSKIP("this disk ignores case");
+        const ProjectPath lower = project(QStringLiteral("a.hbl"));
+        const ProjectPath upper = project(QStringLiteral("A.hbl"));
+        QVERIFY(lower.key() != upper.key());
+        const ProjectPath composed = project(QString(QChar(0xe9)));
+        const ProjectPath two = project(QString(u'e') + QChar(0x301));
+        QVERIFY(composed.key() != two.key());
+    }
+
+    void unsafeFolders_data() {
+        QTest::addColumn<int>("mode");
+        QTest::newRow("private") << 0700;
+        QTest::newRow("others may read") << 0744;
+        QTest::newRow("the group may enter") << 0710;
+        QTest::newRow("all may write") << 0777;
+    }
+    void unsafeFolders() {
+        QFETCH(int, mode);
+        QVERIFY(QDir().mkdir(folder()));
+        std::filesystem::permissions(folder().toStdString(), std::filesystem::perms(mode));
+        const auto opened = Registry::open(folder(), socketRules());
+        QCOMPARE(bool(opened), mode == 0700);
+        if (!opened)
+            QCOMPARE(opened.error().code, QStringLiteral("unsafe_runtime_dir"));
+    }
+
+    void linkedFolder() {
+        QVERIFY(QDir().mkdir(file(QStringLiteral("real"))));
+        std::filesystem::permissions(file(QStringLiteral("real")).toStdString(),
+                                     std::filesystem::perms(0700));
+        QVERIFY(QFile::link(file(QStringLiteral("real")), folder()));
+        QCOMPARE(Registry::open(folder(), socketRules()).error().code,
+                 QStringLiteral("unsafe_runtime_dir"));
+        // Nor the folder of another user.
+        QCOMPARE(Registry::open(QStringLiteral("/etc"), socketRules()).error().code,
+                 QStringLiteral("unsafe_runtime_dir"));
+        QVERIFY(QFile::remove(folder()));
+        write(folder());
+        QVERIFY(!Registry::open(folder(), socketRules()));
+    }
+
+    void unsafeEntries() {
+        const ProjectPath path = project(QStringLiteral("a.hbl"));
+        const HostRecord record{path.shared(), kId, 1, 1};
+        registry();
+        write(file(QStringLiteral("elsewhere")), recordBytes(record));
+        QVERIFY(QFile::link(file(QStringLiteral("elsewhere")), recordFile(path)));
+        QCOMPARE(registry().find(path).error().code, QStringLiteral("unsafe_runtime_dir"));
+        QVERIFY(QFile::remove(recordFile(path)));
+        write(recordFile(path), recordBytes(record));
+        QVERIFY(registry().find(path).value());
+        QVERIFY(QFile::setPermissions(recordFile(path),
+                                      QFile::ReadOwner | QFile::WriteOwner | QFile::WriteOther));
+        QCOMPARE(registry().find(path).error().code, QStringLiteral("unsafe_runtime_dir"));
+
+        const QString lock = folder() + u'/' + path.key() + QStringLiteral(".lock");
+        QVERIFY(QFile::link(file(QStringLiteral("elsewhere")), lock));
+        QCOMPARE(PathLock::take(registry(), path).error().code,
+                 QStringLiteral("unsafe_runtime_dir"));
+    }
+
+    // A folder that takes the place of the checked one is not used.
+    void folderReplaced() {
+        const ProjectPath path = project(QStringLiteral("a.hbl"));
+        const Registry before = registry();
+        QVERIFY(QDir().rename(folder(), file(QStringLiteral("moved"))));
+        QVERIFY(QDir().mkdir(folder()));
+        Registration host(PathLock::take(before, path).value());
+        QVERIFY(!host.publish());
+        QVERIFY(QDir(folder()).isEmpty());
+    }
+
+    void socketPaths() {
+        const HostRecord record{QStringLiteral("/a"), kId, 1, 1};
+        registry();
+        SocketRules rules = socketRules();
+        const std::size_t needed = std::size_t(QFile::encodeName(folder()).size()) + 1 + 35;
+        rules.shortFolder = file(QStringLiteral("s")).toStdString();
+        rules.longest = needed;
+        QCOMPARE(Registry::open(folder(), rules).value().address(record).value(),
+                 folder() + u'/' + record.socket());
+        QVERIFY(!QFile::exists(file(QStringLiteral("s"))));
+        rules.longest = needed - 1;
+        QCOMPARE(Registry::open(folder(), rules).value().address(record).value(),
+                 file(QStringLiteral("s/")) + record.socket());
+        QCOMPARE(QFile::permissions(file(QStringLiteral("s"))) & QFile::Permissions(0x0077), 0);
+        rules.longest = 40;
+        const auto refused = Registry::open(folder(), rules).value().address(record);
+        QCOMPARE(refused.error().code, QStringLiteral("socket_path_too_long"));
+        QVERIFY(refused.error().message.contains(QStringLiteral("40")));
+        rules.longest = needed - 1;
+        std::filesystem::permissions(file(QStringLiteral("s")).toStdString(),
+                                     std::filesystem::perms(0755));
+        QCOMPARE(Registry::open(folder(), rules).value().address(record).error().code,
+                 QStringLiteral("unsafe_runtime_dir"));
+    }
+#endif
+};
+
+HOBEL_TEST_MAIN(RegistryTest)
+#include "tst_registry.moc"
