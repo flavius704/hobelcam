@@ -308,7 +308,9 @@ private slots:
             grid.push_back(polyline({{0, i * 0.1}, {300, i * 0.1}}));
             grid.push_back(polyline({{i * 0.1, 0.05}, {i * 0.1, 300}}));
         }
-        const QJsonObject result = look(projectOf({{path("v1", std::move(grid))}}));
+        // The sheet after it is no excuse.
+        const QJsonObject result =
+            look(projectOf({{path("v1", std::move(grid))}, {square(str("v2"), 0, 0, 10)}}));
         QCOMPARE(result.value(str("complete")), QJsonValue(false));
         QCOMPARE(result.value(str("counts"))[str("open")], QJsonValue(4800));
     }

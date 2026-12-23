@@ -341,6 +341,12 @@ bool HostFinder::startCandidate() {
     m_candidate->setStandardOutputFile(QProcess::nullDevice());
     // It lives longer than this program's interest in where it was started.
     m_candidate->setWorkingDirectory(QDir::rootPath());
+#ifdef Q_OS_UNIX
+    // It can outlive this program, when a window takes over the project of an agent. Neither what
+    // ends this program from its terminal, nor that nobody reads its errors any more, may end it.
+    m_candidate->setUnixProcessParameters(QProcess::UnixProcessFlag::CreateNewSession |
+                                          QProcess::UnixProcessFlag::IgnoreSigPipe);
+#endif
     m_candidate->start(m_program, {QStringLiteral("host"), QStringLiteral("--path"),
                                    m_path.toPass(), QStringLiteral("--mode"), modeName(m_mode),
                                    QStringLiteral("--starter"), m_starter});
