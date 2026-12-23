@@ -361,6 +361,10 @@ class WindowTest : public QObject {
         if (!out.open(QFile::WriteOnly) || out.write(bytes) != bytes.size())
             qFatal("%s was not written", name);
     }
+    QByteArray contentOf(const char* name) const {
+        QFile in(file(name));
+        return in.open(QFile::ReadOnly) ? in.readAll() : QByteArray();
+    }
     // Lines, each with its layer. $INSUNITS as given, 4 for mm and 0 for unknown.
     static QByteArray dxf(int units, const QList<std::pair<QByteArray, QLineF>>& lines) {
         QByteArray all = "0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n" + QByteArray::number(units) +
@@ -1766,6 +1770,165 @@ private slots:
             QVERIFY(!import.dialog);
             QVERIFY(!action(shop.window, "Import...")->isEnabled());
         }
+    }
+
+    void exportsTheSheet_data() {
+        QTest::addColumn<QString>("typed");
+        QTest::addColumn<QString>("filter");
+        QTest::addColumn<QString>("name");
+        QTest::newRow("svg") << str("a.svg") << str("SVG drawings (*.svg)") << str("a.svg");
+        QTest::newRow("dxf") << str("a.dxf") << str("DXF drawings (*.dxf)") << str("a.dxf");
+        QTest::newRow("the name decides")
+            << str("a.DXF") << str("SVG drawings (*.svg)") << str("a.DXF");
+        QTest::newRow("no ending, svg") << str("a") << str("SVG drawings (*.svg)") << str("a.svg");
+        QTest::newRow("no ending, dxf") << str("a") << str("DXF drawings (*.dxf)") << str("a.dxf");
+        QTest::newRow("another ending")
+            << str("a.2") << str("DXF drawings (*.dxf)") << str("a.2.dxf");
+        QTest::newRow("a project")
+            << str("a.hbl") << str("SVG drawings (*.svg)") << str("a.hbl.svg");
+    }
+    void exportsTheSheet() {
+        QFETCH(QString, typed);
+        QFETCH(QString, filter);
+        QFETCH(QString, name);
+        Workshop shop(2);
+        const auto revision = shop.project().view()->revision;
+        action(shop.window, "Export Sheet...")->trigger();
+        auto* dialog = shop.window.findChild<QFileDialog*>();
+        QVERIFY(dialog);
+        QCOMPARE(dialog->windowTitle(), str("Export Sheet"));
+        dialog->selectNameFilter(filter);
+        QVERIFY(chooseFile(shop.window, file(qPrintable(typed))));
+        QVERIFY(until([&] { return shop.messages.size() == 2; }));
+        QCOMPARE(shop.messages, (QStringList{str("Exporting ") + name + str("..."),
+                                             str("2 object(s) exported to ") + name + u'.'}));
+        const QByteArray content = contentOf(qPrintable(name));
+        QVERIFY(content.contains(name.endsWith(u"svg") ? "<svg" : "ENTITIES"));
+        QCOMPARE(QDir(m_dir->path()).entryList(QDir::Files), QStringList{name});
+        QVERIFY(!shop.window.findChild<QMessageBox*>());
+        QCOMPARE(shop.project().view()->revision, revision);
+
+        // The next time it begins with the same folder and format.
+        action(shop.window, "Export Sheet...")->trigger();
+        dialog = shop.window.findChild<QFileDialog*>();
+        QVERIFY(dialog);
+        QCOMPARE(dialog->directory().canonicalPath(), QDir(m_dir->path()).canonicalPath());
+        QCOMPARE(dialog->selectedNameFilter(),
+                 name.endsWith(u"svg") ? str("SVG drawings (*.svg)") : str("DXF drawings (*.dxf)"));
+        dialog->reject();
+    }
+
+    void exportsWhatIsSelected() {
+        Workshop shop(3);
+        QVERIFY(!action(shop.window, "Export Selected...")->isEnabled());
+        const auto exported = [&](const char* name) {
+            const qsizetype before = shop.messages.size();
+            action(shop.window, "Export Selected...")->trigger();
+            return chooseFile(shop.window, file(name)) &&
+                   until([&] { return shop.messages.size() == before + 2; });
+        };
+        shop.click({10, 25});
+        shop.click({210, 25}, Qt::ShiftModifier);
+        QCOMPARE(shop.selected(), (QStringList{str("v1"), str("v3")}));
+        QVERIFY(action(shop.window, "Export Selected...")->isEnabled());
+        QVERIFY(exported("two.svg"));
+        QCOMPARE(contentOf("two.svg").count("<path") + contentOf("two.svg").count("<rect"), 2);
+        QCOMPARE(shop.messages.last(), str("2 object(s) exported to two.svg."));
+
+        // What is locked can be exported, though not changed.
+        QCOMPARE(run(shop.project(), "layer.lock", obj({{"id", layerIds(shop)[0]}})), QString());
+        QVERIFY(until([&] { return shop.project().view()->sheets[0].layers[0].locked; }));
+        QVERIFY(exported("locked.svg"));
+        QCOMPARE(shop.messages.last(), str("2 object(s) exported to locked.svg."));
+        QCOMPARE(
+            run(shop.project(), "layer.lock", obj({{"id", layerIds(shop)[0]}, {"locked", false}})),
+            QString());
+        QVERIFY(until([&] { return !shop.project().view()->sheets[0].layers[0].locked; }));
+
+        // All of the sheet, but not what is on another one.
+        action(shop.window, "Select All")->trigger();
+        QCOMPARE(run(shop.project(), "sheet.duplicate", obj({{"id", "s1"}})), QString());
+        QVERIFY(until([&] { return shop.project().view()->sheets.size() == 2; }));
+        QVERIFY(exported("all.svg"));
+        QCOMPARE(shop.messages.last(), str("3 object(s) exported to all.svg."));
+    }
+
+    // Each sheet has its name in that of the file, without what a file cannot be called.
+    void proposesAName() {
+        Workshop shop(1);
+        const auto proposed = [&] {
+            action(shop.window, "Export Sheet...")->trigger();
+            auto* dialog = shop.window.findChild<QFileDialog*>();
+            if (!dialog || dialog->selectedFiles().isEmpty())
+                return QString();
+            const QString name = QFileInfo(dialog->selectedFiles().constFirst()).fileName();
+            dialog->reject();
+            (void)until([&] { return !shop.window.findChild<QFileDialog*>(); });
+            return name;
+        };
+        QCOMPARE(proposed(), str("Untitled"));
+        QCOMPARE(run(shop.project(), "sheet.rename", obj({{"id", "s1"}, {"name", "Top 1/2: a"}})),
+                 QString());
+        QCOMPARE(run(shop.project(), "sheet.add", obj({{"name", "Other"}})), QString());
+        QVERIFY(until([&] { return shop.project().view()->sheets.size() == 2; }));
+        QCOMPARE(proposed(), str("Untitled - Top 1_2_ a"));
+    }
+
+    void exportAsksBeforeItReplaces() {
+        write("a.svg", "mine");
+        write("b.svg", "mine too");
+        Workshop shop(1);
+        const auto begin = [&] {
+            action(shop.window, "Export Sheet...")->trigger();
+            return chooseFile(shop.window, file("a.svg"));
+        };
+        QVERIFY(begin());
+        QMessageBox* box = question(shop.window);
+        QVERIFY(box);
+        QCOMPARE(box->text(), str("There is a file named a.svg already."));
+        QVERIFY(press(box, "Cancel"));
+        QVERIFY(shop.settles());
+        QCOMPARE(contentOf("a.svg"), QByteArray("mine"));
+
+        QVERIFY(begin());
+        QVERIFY(press(question(shop.window), "Choose Another Name..."));
+        QVERIFY(chooseFile(shop.window, file("b.svg")));
+        box = question(shop.window);
+        QVERIFY(box && box->text().contains(u"b.svg"));
+        QVERIFY(press(box, "Overwrite"));
+        QVERIFY(until([&] { return contentOf("b.svg").contains("<svg"); }));
+        QCOMPARE(contentOf("a.svg"), QByteArray("mine"));
+    }
+
+    void exportSaysWhatChanged() {
+        Workshop shop(1);
+        QCOMPARE(run(shop.project(), "draw.curve",
+                     obj({{"on", layerIds(shop)[0]},
+                          {"points", QJsonArray{QJsonArray{0, 100}, QJsonArray{30, 150},
+                                                QJsonArray{60, 50}, QJsonArray{90, 100}}}})),
+                 QString());
+        action(shop.window, "Export Sheet...")->trigger();
+        QVERIFY(chooseFile(shop.window, file("a.dxf")));
+        QMessageBox* box = question(shop.window);
+        QVERIFY(box);
+        QCOMPARE(box->text(), str("2 object(s) exported to a.dxf.\n\n"
+                                  "Not exactly as in the project:\n"
+                                  "Curves are in the file as arcs, within 0.001 mm."));
+        QVERIFY(contentOf("a.dxf").contains("ENTITIES"));
+        QVERIFY(press(box, "OK"));
+
+        // A folder that is not there.
+        shop.messages.clear();
+        QVERIFY(QDir(m_dir->path()).mkdir(str("gone")));
+        action(shop.window, "Export Sheet...")->trigger();
+        auto* dialog = shop.window.findChild<QFileDialog*>();
+        QVERIFY(dialog);
+        connect(dialog, &QFileDialog::accepted, this,
+                [this] { QDir(m_dir->path()).rmdir(str("gone")); });
+        QVERIFY(chooseFile(shop.window, file("gone/a.dxf")));
+        box = question(shop.window);
+        QVERIFY(box && box->text().startsWith(u"a.dxf was not exported."));
+        QCOMPARE(shop.messages, QStringList{str("Exporting a.dxf...")});
     }
 
     // With the layer they are one more than an edit may name.

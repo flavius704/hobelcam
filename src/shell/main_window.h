@@ -47,6 +47,8 @@ private:
     QAction* m_save = nullptr;
     QAction* m_saveAs = nullptr;
     QAction* m_import = nullptr;
+    QAction* m_export = nullptr;
+    QAction* m_exportSelected = nullptr;
     QAction* m_close = nullptr;
     QAction* m_undo = nullptr;
     QAction* m_redo = nullptr;
