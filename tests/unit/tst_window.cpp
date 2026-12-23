@@ -3780,6 +3780,170 @@ private slots:
                      qPrintable(str("%1: %2").arg(QLatin1String(tool.title)).arg(width)));
         }
     }
+
+    // ---- Drawing, from the review of M5-03
+
+    // How much of the picture has the colour of what is being drawn, or is selected.
+    static int marked(Workshop& shop) {
+        const QImage image = shop.canvas().grab().toImage();
+        int n = 0;
+        for (int y = 0; y < image.height(); ++y)
+            for (int x = 0; x < image.width(); ++x) {
+                const QColor c = image.pixelColor(x, y);
+                n += c.blue() > 200 && c.red() < 120;
+            }
+        return n;
+    }
+
+    // The host stops with a shape on its way to it, and nobody will ever answer for that.
+    void leavesNoTraceAfterACrash() {
+        Workshop shop(0);
+        QVERIFY(shop.settles());
+        QCOMPARE(marked(shop), 0);
+        action(shop.window, "Rectangle")->trigger();
+        const auto pid = static_cast<pid_t>(pidOf(shop.project().path()));
+        QCOMPARE(::kill(pid, SIGSTOP), 0);
+        shop.press({200, 200});
+        shop.go({250, 250});
+        shop.release({250, 250});
+        QVERIFY(marked(shop) > 0);
+        ProjectTab* tab = shop.window.project(0);
+        QVERIFY(killHost(tab));
+        QVERIFY(press(tab, "Reopen"));
+        QVERIFY(shows(shop.window, 0));
+        QVERIFY(until([&] { return shop.canvas().isSharp(); }));
+        QCOMPARE(objectsIn(tab->client()), std::size_t(0));
+        QCOMPARE(marked(shop), 0);
+    }
+
+    // Unlocked again, the same numbers are as good as before.
+    void drawsTheSameNumbersOnceItCan() {
+        Workshop shop(1);
+        action(shop.window, "Circle")->trigger();
+        const Strip strip{shop};
+        strip.type(str("x 200 y 100 diameter 40"));
+        QVERIFY(shop.settles());
+        QVERIFY(shop.isDoneUnseen("layer.lock", obj({{"id", "l1"}})));
+        strip.enter("diameter");
+        QVERIFY(until([&] { return !shop.messages.isEmpty(); }));
+        QVERIFY(doneAt(shop.agent->command("layer.lock", obj({{"id", "l1"}, {"locked", false}}))) >
+                0);
+        QVERIFY(shop.settles());
+        QVERIFY(strip.button("finish").isEnabled());
+        strip.enter("diameter");
+        QVERIFY(hasObjects(shop, 2));
+    }
+
+    // A number that is shown already is typed as well as any other.
+    void typesWhatIsShown() {
+        Workshop shop(0);
+        shop.canvas().setSnapping(false);
+        action(shop.window, "Circle")->trigger();
+        const Strip strip{shop};
+        strip.type(str("x 200 y 100 diameter 5"));
+        strip.enter("diameter");
+        QVERIFY(hasObjects(shop, 1));
+        QCOMPARE(strip.number("diameter").text(), str("5"));
+        shop.key(Qt::Key_5);
+        QVERIFY(strip.number("diameter").hasFocus());
+        QVERIFY(shop.canvas().drawing()->isTyped(2));
+        shop.click({300, 200});
+        QVERIFY(hasObjects(shop, 2));
+        const geom::Bounds all = contoursOf(shop, 1)[0].bounds();
+        QVERIFY(std::abs(all.max.x - all.min.x - 5.0) < 1e-6);
+    }
+
+    // The same with a hand that is not quite still between the digits.
+    void typesOnWhileTheMouseMoves() {
+        Workshop shop(0);
+        shop.canvas().setSnapping(false);
+        action(shop.window, "Rectangle")->trigger();
+        const Strip strip{shop};
+        // A pixel is a mm.
+        shop.canvas().zoomBy(1.0 / shop.canvas().camera().scale());
+        const QPoint from = shop.at({200, 200});
+        QTest::mouseClick(&shop.canvas(), Qt::LeftButton, {}, from);
+        QTest::mouseMove(&shop.canvas(), from + QPoint(5, 30));
+        const QString shown = strip.number("width").text();
+        QCOMPARE(shown, str("5"));
+        QTest::keyClicks(&shop.canvas(), shown);
+        QTest::mouseMove(&shop.canvas(), from + QPoint(6, 30));
+        QTest::keyClicks(QApplication::focusWidget(), str("0"));
+        QCOMPARE(strip.number("width").text(), shown + u'0');
+    }
+
+    // The buttons of the strip leave the keyboard where it is of use.
+    void buttonsKeepTheKeyboard_data() {
+        QTest::addColumn<QString>("button");
+        QTest::newRow("draw") << str("finish");
+        QTest::newRow("point") << str("point");
+    }
+    void buttonsKeepTheKeyboard() {
+        QFETCH(QString, button);
+        Workshop shop(0);
+        const bool isPoint = button == u"point";
+        action(shop.window, isPoint ? "Line" : "Circle")->trigger();
+        const Strip strip{shop};
+        strip.type(isPoint ? str("x 100 y 100") : str("x 200 y 100 diameter 40"));
+        QPushButton& pressed = strip.button(button.toLatin1());
+        QTest::mouseClick(&pressed, Qt::LeftButton);
+        QVERIFY(!pressed.isEnabled());
+        QVERIFY(QApplication::focusWidget());
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_Space);
+        QVERIFY(strip.panel()); // as it is on Close otherwise
+    }
+
+    // Right after a shape was made by numbers, Ctrl+Z is about the shape.
+    void undoesWhatWasTyped() {
+        Workshop shop(0);
+        action(shop.window, "Circle")->trigger();
+        const Strip strip{shop};
+        strip.type(str("x 200 y 100 diameter 40"));
+        strip.enter("diameter");
+        QVERIFY(hasObjects(shop, 1));
+        QVERIFY(shop.settles());
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_Z, Qt::ControlModifier);
+        QVERIFY(hasObjects(shop, 0));
+    }
+
+    // While a line is drawn, Delete and the arrows are not about the object made before it.
+    void keysLeaveTheLastOneAlone_data() {
+        QTest::addColumn<Qt::Key>("key");
+        QTest::newRow("arrow") << Qt::Key_Right;
+        QTest::newRow("delete") << Qt::Key_Delete;
+    }
+    void keysLeaveTheLastOneAlone() {
+        QFETCH(Qt::Key, key);
+        Workshop shop(0);
+        shop.canvas().setSnapping(false);
+        action(shop.window, "Line")->trigger();
+        shop.click({100, 100});
+        shop.click({200, 100});
+        shop.key(Qt::Key_Return);
+        QVERIFY(hasObjects(shop, 1));
+        QVERIFY(isSelected(shop, {shop.project().view()->sheets[0].layers[0].drawables[0]->id}));
+        const QString frame = frameOf(shop, 0);
+        shop.click({100, 200});
+        shop.click({200, 200});
+        shop.key(key);
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(1));
+        QCOMPARE(frameOf(shop, 0), frame);
+        QVERIFY(shop.canvas().drawing()->isBegun());
+    }
+
+    // A line that the project refuses is still there to be put right.
+    void refusedLineIsKept() {
+        Workshop shop(1);
+        action(shop.window, "Line")->trigger();
+        QVERIFY(shop.settles());
+        for (const geom::Vec2 at : {geom::Vec2{200, 200}, {250, 200}, {250, 250}})
+            shop.click(at);
+        QVERIFY(shop.isDoneUnseen("layer.lock", obj({{"id", "l1"}})));
+        shop.key(Qt::Key_Return);
+        QVERIFY(until([&] { return !shop.messages.isEmpty(); }));
+        QVERIFY(shop.canvas().drawing()->isBegun());
+    }
 };
 
 HOBEL_WIDGET_TEST_MAIN(WindowTest)

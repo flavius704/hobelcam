@@ -1385,6 +1385,56 @@ private slots:
         QVERIFY(canCreate());
         QCOMPARE(dialog.workArea(), (doc::Size{1000.25, 1250.5}));
     }
+
+    // The keys of the menu zoom about the middle, so another place comes under the pointer.
+    void showsWhatAClickWillMakeAfterZooming() {
+        Desk desk(sample());
+        const Pen pen(desk, DrawTool::Shape::Rectangle);
+        desk.canvas.setSnapping(false);
+        desk.click({20, 20});
+        const QPoint still = desk.at({60, 50});
+        QTest::mouseMove(&desk.canvas, still);
+        desk.canvas.zoomBy(2.0);
+        const auto shown = desk.canvas.drawing()->outline();
+        QVERIFY(shown);
+        const geom::Bounds before = shown->bounds();
+        QTest::mouseClick(&desk.canvas, Qt::LeftButton, {}, still);
+        const QStringList made = pen.take();
+        QCOMPARE(made.size(), 1);
+        QCOMPARE(made[0], str("draw.rectangle %1,%2 %3,%4")
+                              .arg(std::round(before.min.x * 100) / 100)
+                              .arg(std::round(before.min.y * 100) / 100)
+                              .arg(std::round(before.max.x * 100) / 100)
+                              .arg(std::round(before.max.y * 100) / 100));
+    }
+
+    // Numbers that are wrong and far too large are painted as fast as others.
+    void paintsAbsurdNumbers_data() {
+        QTest::addColumn<double>("number");
+        QTest::newRow("1e9") << 1e9;
+        QTest::newRow("1e15") << 1e15;
+        QTest::newRow("1e300") << 1e300;
+    }
+    void paintsAbsurdNumbers() {
+        QFETCH(double, number);
+        for (const DrawTool& tool : drawTools()) {
+            Desk desk(sample());
+            const Pen pen(desk, tool.shape);
+            for (std::size_t i = 0; i < tool.fields.size(); ++i) {
+                desk.click({20, 20});
+                desk.go({60, 50});
+                QElapsedTimer timer;
+                timer.start();
+                desk.canvas.typeNumber(i, number);
+                (void)desk.canvas.grab();
+                QVERIFY2(timer.elapsed() < 2000,
+                         qPrintable(str("%1 %2: %3 ms")
+                                        .arg(str(tool.title), str(tool.fields[i].name))
+                                        .arg(timer.elapsed())));
+                desk.canvas.escapeDrawing();
+            }
+        }
+    }
 };
 
 HOBEL_WIDGET_TEST_MAIN(CanvasTest)

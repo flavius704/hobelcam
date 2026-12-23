@@ -516,6 +516,28 @@ private slots:
         QSettings().setValue(str("draw/rectangle-radius"), 5);
         QCOMPARE(rememberedNumbers(rectangle), (std::vector<double>{0, 0, 30, 40, 0}));
     }
+
+    // With a wrong number there is no new point, so a drag has nothing to bend.
+    void bendsNoOtherPoint() {
+        Drawing curve = start(Shape::Curve);
+        QVERIFY(!curve.press({{10, 10}, 10}));
+        curve.moveTo({{50, 10}, 10});
+        type(curve, "x", std::nullopt);
+        QVERIFY(!curve.press({{50, 10}, 10}));
+        curve.pull({{60, 30}, 10});
+        QVERIFY(!curve.handle());
+    }
+
+    // What the button would make is in sight, also with a size from the last time.
+    void makesNothingUnseen() {
+        const DrawTool& tool = toolOf(Shape::Circle);
+        Drawing circle(tool, {0.0, 0.0, 35.0});
+        QVERIFY(circle.outline().has_value() == circle.call().has_value());
+        circle.type(0, 100.0);
+        QVERIFY(circle.outline() && circle.call());
+        QVERIFY(circle.giveUp());
+        QVERIFY(circle.outline().has_value() == circle.call().has_value());
+    }
 };
 
 HOBEL_WIDGET_TEST_MAIN(DrawToolTest)
