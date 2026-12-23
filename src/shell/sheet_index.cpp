@@ -2,10 +2,13 @@
 #include "shell/sheet_index.h"
 
 #include "geom/intersect.h"
+#include "geom/tolerance.h"
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <limits>
+#include <numbers>
 #include <utility>
 
 namespace hobel::shell {
@@ -15,6 +18,12 @@ constexpr std::size_t kLongestRun = 32;
 // Two outlines count as lying on each other if their distances from the pointer differ by less
 // than this part of the reach. That cannot be seen.
 constexpr double kSameDistance = 0.1;
+// An arc has a centre worth snapping to from this angle on. A curve made of many short arcs would
+// have one for each.
+constexpr double kWideArc = std::numbers::pi / 3.0;
+// Crossings are looked for between so many of the nearest segments. Where more are within reach
+// nobody can point at one of them.
+constexpr std::size_t kMostCrossed = 24;
 
 bool overlap(const geom::Bounds& a, const geom::Bounds& b) {
     return a.min.x <= b.max.x && a.max.x >= b.min.x && a.min.y <= b.max.y && a.max.y >= b.min.y;
@@ -47,7 +56,93 @@ bool anySegment(const proto::Drawable& drawable, const std::vector<geom::Bounds>
     return false;
 }
 
+void findCentres(const geom::Contour& contour, std::vector<geom::Vec2>& centres) {
+    std::optional<geom::Vec2> centre;
+    double sweep = 0.0;
+    const auto take = [&] {
+        if (centre && std::abs(sweep) >= kWideArc)
+            centres.push_back(*centre);
+        centre.reset();
+        sweep = 0.0;
+    };
+    for (const geom::Segment& segment : contour.segments()) {
+        const bool isArc = segment.kind() == geom::Segment::Kind::Arc;
+        if (!isArc || (centre && geom::distance(*centre, segment.centre()) > geom::tol::kCurve))
+            take();
+        if (!isArc)
+            continue;
+        centre = segment.centre();
+        sweep += segment.sweep();
+    }
+    take();
+}
+
 } // namespace
+
+// Collects what there is within reach of a point.
+class SheetIndex::Nearest {
+public:
+    Nearest(geom::Vec2 point, double reach)
+        : m_point(point), m_reach(reach),
+          m_box{point - geom::Vec2{reach, reach}, point + geom::Vec2{reach, reach}} {}
+
+    const geom::Bounds& box() const { return m_box; }
+
+    void offer(Snap::Kind kind, geom::Vec2 at) {
+        const double distance = geom::distance(at, m_point);
+        if (distance > m_reach)
+            return;
+        // The kind decides only what the distance does not.
+        const double cost = distance + kSameDistance * m_reach * static_cast<double>(kind);
+        if (kind == Snap::Kind::Outline ? distance < m_outlineCost : cost < m_cost) {
+            (kind == Snap::Kind::Outline ? m_outline : m_place) = Snap{kind, at};
+            (kind == Snap::Kind::Outline ? m_outlineCost : m_cost) = cost;
+        }
+    }
+
+    void offer(const geom::Segment& segment) {
+        offer(Snap::Kind::End, segment.start());
+        offer(Snap::Kind::End, segment.end());
+        // That of a cubic is not where its parameter is, and nobody knows it by sight.
+        if (segment.kind() != geom::Segment::Kind::Cubic)
+            offer(Snap::Kind::Middle, segment.pointAt(0.5));
+        const geom::Vec2 near = segment.pointAt(geom::nearestParameter(segment, m_point));
+        const double distance = geom::distance(near, m_point);
+        if (distance > m_reach)
+            return;
+        offer(Snap::Kind::Outline, near);
+        m_near.push_back({distance, segment});
+    }
+
+    void cross() {
+        const std::size_t many = std::min(m_near.size(), kMostCrossed);
+        std::ranges::partial_sort(m_near, m_near.begin() + static_cast<std::ptrdiff_t>(many), {},
+                                  &Near::distance);
+        for (std::size_t i = 0; i < many; ++i)
+            for (std::size_t j = i + 1; j < many; ++j)
+                for (const geom::Meeting& meeting :
+                     geom::meetings(m_near[i].segment, m_near[j].segment))
+                    offer(Snap::Kind::Crossing, meeting.point);
+    }
+
+    std::optional<Snap> place() const { return m_place; }
+    std::optional<Snap> any() const { return m_place ? m_place : m_outline; }
+
+private:
+    struct Near {
+        double distance;
+        geom::Segment segment;
+    };
+
+    geom::Vec2 m_point;
+    double m_reach;
+    geom::Bounds m_box;
+    std::optional<Snap> m_place;
+    std::optional<Snap> m_outline;
+    double m_cost = std::numeric_limits<double>::infinity();
+    double m_outlineCost = std::numeric_limits<double>::infinity();
+    std::vector<Near> m_near;
+};
 
 std::shared_ptr<const SheetIndex::Shape> SheetIndex::shapeOf(const proto::DrawablePtr& drawable) {
     auto shape = std::make_shared<Shape>();
@@ -61,25 +156,32 @@ std::shared_ptr<const SheetIndex::Shape> SheetIndex::shapeOf(const proto::Drawab
             shape->bounds.include(run);
             shape->runs.push_back(run);
         }
+        findCentres(contour, shape->centres);
     }
+    if (std::ranges::any_of(drawable->contours, &geom::Contour::closed))
+        shape->centres.push_back(geom::midpoint(shape->bounds.min, shape->bounds.max));
     return shape;
 }
 
 void SheetIndex::show(const proto::ViewPtr& view, const doc::Id& sheet) {
     m_shapes.clear();
+    m_locked.clear();
+    m_sheet.reset();
     const auto before = std::exchange(m_known, {});
     if (!view)
         return;
     const auto found = std::ranges::find(view->sheets, sheet, &proto::ViewSheet::id);
     if (found == view->sheets.end())
         return;
+    m_sheet = found->size;
     for (const proto::ViewLayer& layer : found->layers) {
-        if (!layer.visible || layer.locked)
+        if (!layer.visible)
             continue;
+        auto& shapes = layer.locked ? m_locked : m_shapes;
         for (const proto::DrawablePtr& drawable : layer.drawables) {
             const auto known = before.find(drawable.get());
-            m_shapes.push_back(known == before.end() ? shapeOf(drawable) : known->second);
-            m_known.emplace(drawable.get(), m_shapes.back());
+            shapes.push_back(known == before.end() ? shapeOf(drawable) : known->second);
+            m_known.emplace(drawable.get(), shapes.back());
         }
     }
 }
@@ -146,6 +248,44 @@ std::vector<doc::Id> SheetIndex::among(const IdSet& ids) const {
         if (ids.contains(shape->drawable->id))
             found.push_back(shape->drawable->id);
     return found;
+}
+
+template <typename Wanted> void SheetIndex::look(Nearest& nearest, Wanted&& isWanted) const {
+    for (const auto* shapes : {&m_shapes, &m_locked})
+        for (const auto& shape : *shapes) {
+            if (!isWanted(shape->drawable->id))
+                continue;
+            for (const geom::Vec2 centre : shape->centres)
+                nearest.offer(Snap::Kind::Centre, centre);
+            if (!overlap(shape->bounds, nearest.box()))
+                continue;
+            anySegment(*shape->drawable, shape->runs, nearest.box(),
+                       [&](const geom::Segment& segment) {
+                           nearest.offer(segment);
+                           return false;
+                       });
+        }
+}
+
+std::optional<Snap> SheetIndex::snap(geom::Vec2 point, double reach, const IdSet* without) const {
+    Nearest nearest(point, reach);
+    look(nearest, [&](const doc::Id& id) { return !without || !without->contains(id); });
+    if (m_sheet) {
+        const geom::Vec2 far{m_sheet->width, m_sheet->height};
+        const std::array<geom::Vec2, 4> corners{{{}, {far.x, 0.0}, far, {0.0, far.y}}};
+        for (std::size_t i = 0; i < corners.size(); ++i)
+            nearest.offer(geom::Segment::line(corners[i], corners[(i + 1) % corners.size()]));
+        nearest.offer(Snap::Kind::Centre, 0.5 * far);
+    }
+    nearest.cross();
+    return nearest.any();
+}
+
+std::optional<Snap> SheetIndex::grip(geom::Vec2 point, double reach, const IdSet& of) const {
+    Nearest nearest(point, reach);
+    look(nearest, [&](const doc::Id& id) { return of.contains(id); });
+    nearest.cross();
+    return nearest.place();
 }
 
 } // namespace hobel::shell

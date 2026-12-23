@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "shell/canvas.h"
 
+#include "shell/snap_mark.h"
+
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QNativeGestureEvent>
@@ -146,6 +148,8 @@ void Canvas::paintEvent(QPaintEvent* /*event*/) {
     paintPlaces(painter);
     if (m_gesture == Gesture::Frame)
         paintSelectionFrame(painter);
+    if (m_snap)
+        paintSnapMark(painter, m_scene.camera.toCanvas(m_snap->point), m_snap->kind);
 }
 
 void Canvas::paintPlaces(QPainter& painter) const {
@@ -247,7 +251,7 @@ void Canvas::mouseMoveEvent(QMouseEvent* event) {
         setCamera(camera);
     }
     drag(*event);
-    emit pointerMoved(m_scene.camera.toSheet(event->position()));
+    emit pointerMoved(m_snap ? m_snap->point : m_scene.camera.toSheet(event->position()));
 }
 
 void Canvas::mouseReleaseEvent(QMouseEvent* event) {
@@ -271,6 +275,8 @@ void Canvas::keyPressEvent(QKeyEvent* event) {
         setMoved({});
         return endGesture();
     }
+    if (event->key() == Qt::Key_Control && m_gesture == Gesture::Move)
+        return moveTo(m_press.to, true);
     if (nudge(*event))
         return;
     if (event->key() != Qt::Key_Space)
@@ -283,6 +289,8 @@ void Canvas::keyReleaseEvent(QKeyEvent* event) {
     if (m_gesture == Gesture::Nudge && !event->isAutoRepeat() && m_arrows.remove(event->key()) &&
         m_arrows.isEmpty())
         return leaveGesture();
+    if (event->key() == Qt::Key_Control && m_gesture == Gesture::Move)
+        return moveTo(m_press.to, false);
     if (event->key() != Qt::Key_Space)
         return QWidget::keyReleaseEvent(event);
     if (!event->isAutoRepeat())
@@ -424,11 +432,15 @@ void Canvas::drag(const QMouseEvent& event) {
             return;
         m_moving = m_press.isMove ? index().among(*m_scene.selection) : std::vector<doc::Id>();
         m_gesture = m_moving.empty() ? Gesture::Frame : Gesture::Move;
+        if (m_gesture == Gesture::Move) {
+            m_held = IdSet(m_moving.begin(), m_moving.end());
+            if (const auto grip = index().grip(m_press.from, reach(), m_held))
+                m_grip = grip->point;
+        }
         showCursor();
     }
     if (m_gesture == Gesture::Move)
-        setMoved(rounded(m_scene.camera.toSheet(event.position()) - m_press.from,
-                         m_scene.camera.scale()));
+        moveTo(event.position(), event.modifiers().testFlag(Qt::ControlModifier));
     else
         update();
 }
@@ -475,6 +487,22 @@ void Canvas::takeFrame(QPointF to) {
     ask({ids.begin(), ids.end()});
 }
 
+void Canvas::moveTo(QPointF to, bool isOther) {
+    const geom::Vec2 by = m_scene.camera.toSheet(to) - m_press.from;
+    std::optional<Snap> snap;
+    if (m_grip && m_isSnapping != isOther)
+        snap = index().snap(*m_grip + by, reach(), &m_held);
+    setSnap(snap);
+    setMoved(snap ? snap->point - *m_grip : rounded(by, m_scene.camera.scale()));
+}
+
+void Canvas::setSnap(const std::optional<Snap>& snap) {
+    if (snap == m_snap)
+        return;
+    m_snap = snap;
+    update();
+}
+
 void Canvas::setMoved(geom::Vec2 moved) {
     if (moved == m_scene.moved)
         return;
@@ -504,6 +532,9 @@ void Canvas::endGesture() {
     const bool wasFrame = m_gesture == Gesture::Frame;
     m_gesture = Gesture::None;
     m_moving.clear();
+    m_held.clear();
+    m_grip.reset();
+    setSnap({});
     m_arrows.clear();
     showCursor();
     if (wasFrame)

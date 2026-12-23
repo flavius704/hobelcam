@@ -62,6 +62,7 @@ private:
     QAction* m_zoomIn = nullptr;
     QAction* m_zoomOut = nullptr;
     QAction* m_fit = nullptr;
+    QAction* m_snap = nullptr;
     QLabel* m_position;
     // The window closes once every project has agreed.
     bool m_isLeaving = false;

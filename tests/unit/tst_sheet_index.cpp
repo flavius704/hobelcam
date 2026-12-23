@@ -10,6 +10,7 @@
 #include <cmath>
 #include <limits>
 #include <memory>
+#include <numbers>
 #include <optional>
 #include <random>
 #include <vector>
@@ -66,6 +67,17 @@ std::shared_ptr<proto::View> view(std::vector<proto::ViewLayer> layers) {
     return made;
 }
 
+using Kind = Snap::Kind;
+
+std::optional<Snap> snapped(Kind kind, geom::Vec2 at) {
+    return Snap{kind, at};
+}
+
+// The same to the last bits, as a crossing is computed.
+bool isAt(const std::optional<Snap>& snap, Kind kind, geom::Vec2 at) {
+    return snap && snap->kind == kind && geom::distance(snap->point, at) < 1e-9;
+}
+
 std::optional<doc::Id> id(const char* text) {
     return str(text);
 }
@@ -101,6 +113,152 @@ private slots:
         const IdSet first{str("v1")};
         QCOMPARE(index.at({21, 20}, 20, &first), id("v1"));
         QVERIFY(!index.at({21, 20}, 2, &first));
+    }
+
+    // ---- Snapping. Within reach of 2 mm each kind costs 0.2 mm more than the one before.
+
+    void snapsToABox() {
+        SheetIndex index;
+        QVERIFY(!index.snap({0, 0}, 2));
+        index.show(view({layer("l1", {drawable("v1", {box({20, 20}, 40, 30)})})}), str("s1"));
+        QCOMPARE(index.snap({21, 21}, 2), snapped(Kind::End, {20, 20}));
+        QCOMPARE(index.snap({61, 49}, 2), snapped(Kind::End, {60, 50}));
+        QCOMPARE(index.snap({41, 19}, 2), snapped(Kind::Middle, {40, 20}));
+        QCOMPARE(index.snap({20, 36}, 2), snapped(Kind::Middle, {20, 35}));
+        QCOMPARE(index.snap({41, 36}, 2), snapped(Kind::Centre, {40, 35}));
+        QVERIFY(isAt(index.snap({30, 21}, 2), Kind::Outline, {30, 20}));
+        QVERIFY(!index.snap({30, 23}, 2) && !index.snap({30, 17}, 2));
+        // The outline is nearer, but the corner is within reach.
+        QCOMPARE(index.snap({21.9, 20}, 2), snapped(Kind::End, {20, 20}));
+        QVERIFY(isAt(index.snap({22.1, 20.5}, 2), Kind::Outline, {22.1, 20}));
+        // At just its reach.
+        QCOMPARE(index.snap({18, 20}, 2), snapped(Kind::End, {20, 20}));
+        QVERIFY(!index.snap({17.99, 20}, 2));
+    }
+
+    void snapsToTheSheet() {
+        SheetIndex index;
+        index.show(view({}), str("s1"));
+        QCOMPARE(index.snap({1, -1}, 2), snapped(Kind::End, {0, 0}));
+        QCOMPARE(index.snap({199, 1}, 2), snapped(Kind::End, {200, 0}));
+        QCOMPARE(index.snap({201, 101}, 2), snapped(Kind::End, {200, 100}));
+        QCOMPARE(index.snap({0, 99}, 2), snapped(Kind::End, {0, 100}));
+        QCOMPARE(index.snap({100, 101}, 2), snapped(Kind::Middle, {100, 100}));
+        QCOMPARE(index.snap({101, 50}, 2), snapped(Kind::Centre, {100, 50}));
+        QVERIFY(isAt(index.snap({201, 30}, 2), Kind::Outline, {200, 30}));
+        QVERIFY(!index.snap({150, 30}, 2));
+        index.show(view({}), str("s2"));
+        QVERIFY(!index.snap({0, 0}, 2));
+    }
+
+    void snapsToCrossings() {
+        const auto line = [](geom::Vec2 a, geom::Vec2 b) {
+            return std::vector{*geom::ContourBuilder(a).lineTo(b).open()};
+        };
+        SheetIndex index;
+        index.show(view({layer("l1", {drawable("v1", line({10, 10}, {50, 50})),
+                                      drawable("v2", line({10, 40}, {60, 40}))})}),
+                   str("s1"));
+        QVERIFY(isAt(index.snap({41, 41}, 2), Kind::Crossing, {40, 40}));
+        QVERIFY(isAt(index.grip({41, 41}, 2, {str("v1"), str("v2")}), Kind::Crossing, {40, 40}));
+        // One alone crosses nothing.
+        const IdSet second{str("v2")};
+        QVERIFY(isAt(index.snap({41, 41}, 2, &second), Kind::Outline, {41, 41}));
+        QVERIFY(!index.grip({41, 41}, 2, second));
+        QCOMPARE(index.snap({35, 40.5}, 2), snapped(Kind::Middle, {35, 40}));
+    }
+
+    // What wins when two are within reach: the nearer, and the better if they are about as near.
+    void theBetterOfTwo() {
+        const auto line = [](geom::Vec2 a, geom::Vec2 b) {
+            return std::vector{*geom::ContourBuilder(a).lineTo(b).open()};
+        };
+        SheetIndex index;
+        // An end at (30, 50), and a middle at (32, 50).
+        index.show(view({layer("l1", {drawable("v1", line({30, 50}, {30, 90})),
+                                      drawable("v2", line({32, 40}, {32, 60}))})}),
+                   str("s1"));
+        // The middle costs 0.4 mm more.
+        QCOMPARE(index.snap({31.1, 50}, 2), snapped(Kind::End, {30, 50}));
+        QCOMPARE(index.snap({31.3, 50}, 2), snapped(Kind::Middle, {32, 50}));
+    }
+
+    void snapsToCurves() {
+        const auto circle = *geom::ellipseOutline({50, 50}, 20, 20);
+        // Its handles make it lopsided, so that its middle is not where t is a half.
+        const auto curve =
+            *geom::ContourBuilder({100, 20}).cubicTo({100, 60}, {110, 60}, {180, 20}).open();
+        const auto quarter = *geom::arcPath({150, 80}, 10, 0, 90);
+        const auto sliver = *geom::arcPath({30, 90}, 10, 0, 50);
+        SheetIndex index;
+        index.show(view({layer("l1", {drawable("v1", {circle}), drawable("v2", {curve}),
+                                      drawable("v3", {quarter}), drawable("v4", {sliver})})}),
+                   str("s1"));
+        QVERIFY(isAt(index.snap({51, 50}, 2), Kind::Centre, {50, 50}));
+        QVERIFY(isAt(index.snap({150, 81}, 2), Kind::Centre, {150, 80}));
+        const double half = 10 * std::sqrt(0.5);
+        QVERIFY(
+            isAt(index.snap({150 + half, 80 + half}, 1), Kind::Middle, {150 + half, 80 + half}));
+        QVERIFY(!index.snap({30, 90}, 2)); // too short to have one
+        const geom::Vec2 there = curve.segments()[0].pointAt(0.5);
+        const auto on = index.snap(there, 1);
+        QVERIFY(on && on->kind == Kind::Outline);
+        QCOMPARE(index.snap({101, 20}, 2), snapped(Kind::End, {100, 20}));
+    }
+
+    // Of an arc in several pieces, and of an outline made of many short ones.
+    void centresOfPieces() {
+        const auto arcs = [](geom::Vec2 centre, double each, int many) {
+            const auto at = [&](int i) {
+                const double angle = each * i * std::numbers::pi / 180.0;
+                return centre + 10.0 * geom::Vec2{std::cos(angle), std::sin(angle)};
+            };
+            geom::ContourBuilder builder(at(0));
+            for (int i = 1; i <= many; ++i)
+                builder.arcTo(at(i), std::tan(each * std::numbers::pi / 720.0));
+            return std::vector{*builder.open()};
+        };
+        SheetIndex index;
+        index.show(view({layer("l1", {drawable("v1", arcs({50, 30}, 20, 4)),
+                                      drawable("v2", arcs({150, 30}, 20, 2))})}),
+                   str("s1"));
+        QVERIFY(isAt(index.snap({50, 31}, 2), Kind::Centre, {50, 30}));
+        QVERIFY(!index.snap({150, 31}, 2));
+    }
+
+    void snapsToLockedButNotHidden() {
+        auto hidden = layer("l2", {drawable("v2", {box({20, 60}, 10, 10)})});
+        hidden.visible = false;
+        auto locked = layer("l3", {drawable("v3", {box({60, 60}, 10, 10)})});
+        locked.locked = true;
+        const auto first = layer("l1", {drawable("v1", {box({20, 20}, 10, 10)})});
+        SheetIndex index;
+        index.show(view({first, hidden, locked}), str("s1"));
+        QCOMPARE(index.snap({60, 61}, 2), snapped(Kind::End, {60, 60}));
+        QVERIFY(!index.snap({20, 60}, 2));
+        const IdSet both{str("v1"), str("v3")};
+        QVERIFY(!index.snap({60, 60}, 2, &both) && !index.snap({20, 20}, 2, &both));
+        const IdSet one{str("v1")};
+        QCOMPARE(index.snap({60, 60}, 2, &one), snapped(Kind::End, {60, 60}));
+        // Unlocked it is the same one.
+        locked.locked = false;
+        index.show(view({first, hidden, locked}), str("s1"));
+        QCOMPARE(index.snap({60, 61}, 2), snapped(Kind::End, {60, 60}));
+        QCOMPARE(index.at({60, 61}, 2), id("v3"));
+    }
+
+    // What is taken hold of: never a mere outline, and nothing of others or of the sheet.
+    void grips() {
+        SheetIndex index;
+        index.show(view({layer("l1", {drawable("v1", {box({0, 0}, 40, 30)}),
+                                      drawable("v2", {box({1, 1}, 10, 10)})})}),
+                   str("s1"));
+        const IdSet second{str("v2")};
+        QCOMPARE(index.grip({0, 0}, 2, second), snapped(Kind::End, {1, 1}));
+        QCOMPARE(index.grip({6, 6}, 2, second), snapped(Kind::Centre, {6, 6}));
+        QCOMPARE(index.grip({6, 0}, 2, second), snapped(Kind::Middle, {6, 1}));
+        QVERIFY(!index.grip({4, 1}, 1, second));
+        QVERIFY(!index.grip({40, 30}, 2, second) && !index.grip({0, 0}, 2, {}));
     }
 
     // Two outlines on each other, where only the last bits decide which is nearer.

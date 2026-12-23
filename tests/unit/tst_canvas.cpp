@@ -579,6 +579,21 @@ private slots:
         QCOMPARE(selection->size(), 1);
         std::ranges::sort(steps);
         qInfo("A click %.1f ms, at most %.1f ms", steps[steps.size() / 2], steps.back());
+        // By a corner, or a circle's quarter, to where snapping has most to look at.
+        QVERIFY(QTest::qWaitFor(sharp, 60000));
+        steps.clear();
+        int snapped = 0;
+        const QPoint corner = canvas.camera().toCanvas({10.0, isRound ? 15.0 : 10.0}).toPoint();
+        QTest::mousePress(&canvas, Qt::LeftButton, {}, corner);
+        for (int i = 1; i <= 60; ++i) {
+            step([&] { QTest::mouseMove(&canvas, corner + QPoint(5 * i, -2 * i)); });
+            snapped += canvas.snap().has_value();
+        }
+        QTest::mouseRelease(&canvas, Qt::LeftButton, {}, corner + QPoint(300, -120));
+        QVERIFY(snapped > 30);
+        std::ranges::sort(steps);
+        qInfo("A step of a drag that snaps %.1f ms, at most %.1f ms", steps[steps.size() / 2],
+              steps.back());
         for (const bool isAll : {false, true}) {
             if (isAll)
                 canvas.selectAll();
@@ -742,6 +757,117 @@ private slots:
         QCOMPARE(desk.take(), (QStringList{str("select v1+v3+v4"), str("remove v1+v3+v4")}));
     }
 
+    // A pixel is a quarter of a mm, and the reach 5 of them. v1 is taken hold of at its lower left
+    // corner, (50, 20), and v3 has corners at (10, 10) and (30, 30).
+    void snapsWhatIsMoved() {
+        Desk desk(several());
+        std::vector<geom::Vec2> moves;
+        connect(&desk.canvas, &Canvas::moveAsked, this,
+                [&](const std::vector<doc::Id>&, geom::Vec2 by) { moves.push_back(by); });
+        std::vector<geom::Vec2> told;
+        connect(&desk.canvas, &Canvas::pointerMoved, this,
+                [&](geom::Vec2 point) { told.push_back(point); });
+        const auto snap = [&] { return desk.canvas.snap(); };
+        desk.obeys = false;
+        // Not hit exactly, neither here nor there.
+        desk.press({50.5, 20});
+        QVERIFY(!snap());
+        desk.go({40, 40});
+        QVERIFY(!snap());
+        desk.go({31, 30.5});
+        QCOMPARE(snap(), (std::optional{Snap{Snap::Kind::End, {30, 30}}}));
+        QCOMPARE(told.back(), (geom::Vec2{30, 30}));
+        desk.release({31, 30.5});
+        QCOMPARE(moves, std::vector{(geom::Vec2{-20, 10})});
+        QVERIFY(!snap());
+        // The place it came from is not one, as it goes along itself.
+        moves.clear();
+        desk.press({50, 20});
+        desk.go({40, 40});
+        desk.go({50.5, 20.75});
+        QVERIFY(!snap());
+        QTest::keyClick(&desk.canvas, Qt::Key_Escape);
+        desk.release({50.5, 20.75});
+        // Taken hold of where nothing is, it moves as far as the pointer.
+        desk.press({60, 20});
+        desk.go({45, 30});
+        desk.go({30, 30});
+        QVERIFY(!snap());
+        desk.release({30, 30});
+        QCOMPARE(moves, std::vector{(geom::Vec2{-30, 10})});
+        // Nor does a frame snap.
+        desk.press({40, 5});
+        desk.go({35, 20});
+        desk.go({30, 30});
+        QVERIFY(!snap());
+        desk.release({30, 30});
+        // The locked one is as good.
+        moves.clear();
+        desk.press({50, 20});
+        desk.go({40, 40});
+        desk.go({30.5, 70.5});
+        QCOMPARE(snap(), (std::optional{Snap{Snap::Kind::End, {30, 70}}}));
+        desk.release({30.5, 70.5});
+        QCOMPARE(moves, std::vector{(geom::Vec2{-20, 50})});
+    }
+
+    void snapsUnlessToldNotTo() {
+        Desk desk(several());
+        std::vector<geom::Vec2> moves;
+        connect(&desk.canvas, &Canvas::moveAsked, this,
+                [&](const std::vector<doc::Id>&, geom::Vec2 by) { moves.push_back(by); });
+        desk.obeys = false;
+        const geom::Vec2 near{30.5, 30.5};
+        const auto drag = [&](Qt::KeyboardModifiers keys) {
+            moves.clear();
+            desk.press({50, 20});
+            desk.go({40, 40});
+            QTest::mouseEvent(QTest::MouseMove, &desk.canvas, Qt::NoButton, keys, desk.at(near));
+            const bool isSnapped = desk.canvas.snap().has_value();
+            desk.release(near);
+            return isSnapped;
+        };
+        QVERIFY(drag({}));
+        QCOMPARE(moves, std::vector{(geom::Vec2{-20, 10})});
+        QVERIFY(!drag(Qt::ControlModifier));
+        QCOMPARE(moves, std::vector{(geom::Vec2{-19.5, 10.5})});
+        desk.canvas.setSnapping(false);
+        QVERIFY(!drag({}));
+        QCOMPARE(moves, std::vector{(geom::Vec2{-19.5, 10.5})});
+        QVERIFY(drag(Qt::ControlModifier));
+
+        // Without a movement of the mouse.
+        desk.canvas.setSnapping(true);
+        moves.clear();
+        desk.press({50, 20});
+        desk.go({40, 40});
+        desk.go(near);
+        QVERIFY(desk.canvas.snap());
+        QTest::keyPress(&desk.canvas, Qt::Key_Control);
+        QVERIFY(!desk.canvas.snap());
+        QTest::keyRelease(&desk.canvas, Qt::Key_Control);
+        QVERIFY(desk.canvas.snap());
+        desk.canvas.leaveGesture();
+        QVERIFY(!desk.canvas.snap());
+        desk.release(near);
+        QCOMPARE(moves, std::vector<geom::Vec2>{});
+    }
+
+    void marksWhereItSnaps() {
+        Desk desk(several());
+        const auto green = [&](geom::Vec2 point, QPoint beside) {
+            const QColor c = desk.canvas.grab().toImage().pixelColor(desk.at(point) + beside);
+            return c.green() > c.red() + 60 && c.green() > c.blue() + 40;
+        };
+        desk.press({50, 20});
+        desk.go({40, 40});
+        QVERIFY(!green({30, 30}, {6, 3}));
+        desk.go({30.5, 30.5});
+        QVERIFY(green({30, 30}, {6, 3}) && green({30, 30}, {-6, 3}));
+        desk.release({30.5, 30.5});
+        QVERIFY(!green({30, 30}, {6, 3}));
+    }
+
     // Numbers that a person would have typed, however far it is zoomed in or out.
     void movesByRoundNumbers() {
         Desk desk(sample());
@@ -826,6 +952,7 @@ private slots:
     // The marks go with the pointer at once, and stay there while the view catches up.
     void showsWhatIsSelected() {
         Desk desk(several());
+        desk.canvas.setSnapping(false); // the places below are those of the pointer
         const auto marked = [&](geom::Vec2 point) {
             return hasMark(desk.canvas.grab().toImage(), desk.at(point));
         };
