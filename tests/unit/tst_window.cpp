@@ -1060,7 +1060,7 @@ private slots:
             const auto change = column == 3 ? Qt::Unchecked : Qt::Checked;
             shown()->setCheckState(column, change);
             QVERIFY(shop.settles());
-            const auto& layer = lists.sheets().front().layers[1];
+            const auto layer = lists.sheets().front().layers[1];
             QVERIFY(column == 3 ? !layer.visible : layer.locked);
             shop.click({10, 25});
             QVERIFY(shop.selected().isEmpty());
