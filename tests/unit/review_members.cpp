@@ -257,6 +257,8 @@ int main() {
                               QJsonObject{{"name", "transform.move"},
                                           {"args", on("v7", {{"by", at(5, 5)}})}}}}},
         "v7");
+    run("arrange.reorder", on("v4", {{"to", "front"}}));
+    run("layer.move-objects", on("v3 v4", {{"to", "l2"}}));
     run("layer.merge", {{"id", "l1"}, {"into", "l2"}});
     run("arrange.delete", on("v4"));
     run("layer.remove", {{"id", "l2"}, {"with_objects", true}});
