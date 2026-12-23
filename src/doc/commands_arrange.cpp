@@ -2,6 +2,8 @@
 #include "doc/commands_common.h"
 
 #include <algorithm>
+#include <iterator>
+#include <utility>
 
 namespace hobel::doc::detail {
 
@@ -166,6 +168,63 @@ Result<QJsonObject> ungroup(CommandContext& context, const Arguments& arguments)
     return QJsonObject{{QStringLiteral("ids"), ids}};
 }
 
+// `chosen` says for each place in `objects` whether what is there moves.
+void toOneEnd(std::vector<ObjectPtr>& objects, const std::vector<bool>& chosen, bool front) {
+    std::vector<ObjectPtr> first, last;
+    for (std::size_t i = 0; i < objects.size(); ++i)
+        (chosen[i] == front ? last : first).push_back(std::move(objects[i]));
+    std::move(last.begin(), last.end(), std::back_inserter(first));
+    objects = std::move(first);
+}
+
+// From the end they move towards, so that neighbours move together, and those already at that
+// end stay and hold up the ones next to them.
+void oneStep(std::vector<ObjectPtr>& objects, std::vector<bool> chosen, bool up) {
+    const std::size_t count = objects.size();
+    const auto place = [&](std::size_t i) { return up ? count - 1 - i : i; };
+    for (std::size_t i = 1; i < count; ++i) {
+        const std::size_t from = place(i);
+        const std::size_t to = place(i - 1);
+        if (!chosen[from] || chosen[to])
+            continue;
+        std::swap(objects[from], objects[to]);
+        chosen[from] = false; // the one that came back is passed by the next
+    }
+}
+
+Result<QJsonObject> reorder(CommandContext& context, const Arguments& arguments) {
+    const auto places = editableObjects(context, arguments);
+    if (!places)
+        return places.error();
+    const QString to = arguments.text("to");
+    const bool up = to == u"front" || to == u"up";
+    const bool isStep = to == u"up" || to == u"down";
+
+    qint64 moved = 0;
+    const std::vector<ObjectPlace>& all = places.value();
+    // Those of one layer follow each other in document order.
+    for (std::size_t begin = 0, end = 0; begin < all.size(); begin = end) {
+        const Layer& layer = *all[begin].layer;
+        std::vector<bool> chosen(layer.objects.size(), false);
+        for (; end < all.size() && all[end].layer == &layer; ++end)
+            chosen[all[end].position] = true;
+        std::vector<ObjectPtr> objects = layer.objects;
+        if (isStep)
+            oneStep(objects, chosen, up);
+        else
+            toOneEnd(objects, chosen, up);
+        QHash<const Object*, std::size_t> now;
+        now.reserve(qsizetype(objects.size()));
+        for (std::size_t i = 0; i < objects.size(); ++i)
+            now.insert(objects[i].get(), i);
+        for (std::size_t i = begin; i < end; ++i)
+            moved += now.value(all[i].object.get()) != all[i].position;
+        replaceLayer(context.project(),
+                     edited(layer, [&objects](Layer& l) { l.objects = std::move(objects); }));
+    }
+    return QJsonObject{{QStringLiteral("moved"), moved}};
+}
+
 // The object with every live shape and text in it made an ordinary path, or itself
 // when there is none. `count` grows by the number converted.
 ObjectPtr plain(const ObjectPtr& object, qint64& count) {
@@ -258,6 +317,21 @@ std::vector<Command> arrangeCommands() {
         "Each keeps the contours it has now and loses its parameters, so it can be node "
         "edited, and a text no longer needs its font. Paths stay as they are. Refused with "
         "locked if an object is on a locked layer."));
+    all.push_back(withDetails(
+        declare(
+            "arrange.reorder", "Move objects in front of or behind others on their layer.",
+            kModifies,
+            {objectsField(),
+             Field::choice("to", "The front or the back of the layer, or one place up or down.",
+                           {QStringLiteral("front"), QStringLiteral("up"), QStringLiteral("down"),
+                            QStringLiteral("back")})
+                 .require()},
+            {Field::integer("moved", "How many top-level objects changed their place.").require()},
+            reorder),
+        "Each layer's objects are ordered on their own and keep their order among themselves. "
+        "up and down pass one object that is not chosen, whether or not the two overlap, and "
+        "one that has none to pass stays. Refused with locked if an object is on a locked "
+        "layer."));
     return all;
 }
 
