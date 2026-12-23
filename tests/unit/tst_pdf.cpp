@@ -1035,7 +1035,11 @@ private slots:
                                        i == 9 ? kLine : QByteArray("/F Do ").repeated(10));
         QElapsedTimer timer;
         timer.start();
-        QCOMPARE(shapes(readPdf(file("/F Do", parts))), u"error limit"_s);
+        PdfOptions work;
+#ifdef __SANITIZE_ADDRESS__
+        work.mostWork /= 16; // All of it takes more than four minutes there.
+#endif
+        QCOMPARE(shapes(readPdf(file("/F Do", parts), work)), u"error limit"_s);
         QVERIFY2(timer.elapsed() < 60'000, qPrintable(QString::number(timer.elapsed())));
         // And packed ones very much text.
         PdfOptions small;

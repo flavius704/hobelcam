@@ -62,7 +62,11 @@ using State = ProjectClient::State;
 using End = ProjectClient::End;
 
 constexpr auto kAll = QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner;
+#ifdef __SANITIZE_ADDRESS__
+constexpr int kLong = 120000; // Reading 200,000 lines takes more than 20 s there.
+#else
 constexpr int kLong = 20000;
+#endif
 
 template <typename Condition> bool until(Condition condition) {
     return QTest::qWaitFor(condition, kLong);
