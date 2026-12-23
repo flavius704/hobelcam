@@ -10,6 +10,7 @@
 #include <QFile>
 #include <QJsonDocument>
 #include <QProcess>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QTest>
 
@@ -29,7 +30,11 @@ constexpr int kLong = 60000;
 const doc::Registry& commands() {
     static const doc::Registry registry = [] {
         doc::Registry all;
-        if (!doc::addProgramCommands(all))
+        // Texts are drawn by the program itself, never in here.
+        const auto noFonts = [](const doc::TextShape&) -> doc::Result<std::vector<geom::Contour>> {
+            qFatal("Nothing here may draw text");
+        };
+        if (!doc::addProgramCommands(all, noFonts))
             qFatal("The commands do not fit together");
         return all;
     }();
@@ -504,6 +509,62 @@ private slots:
         const Ran wrong = hobel(words({"batch", "none.hbl", "--json"}), steps + "x\n");
         QCOMPARE(wrong.exit, 2);
         QCOMPARE(wrong.error().value(str("line")).toInt(), 4);
+    }
+
+    // Fonts without a display, whatever the desktop has set.
+    void text() {
+        makeProject("job.hbl");
+        qunsetenv("DISPLAY");
+        qunsetenv("WAYLAND_DISPLAY");
+        qputenv("QT_QPA_PLATFORM", "xcb");
+        qputenv("QT_QPA_PLATFORMTHEME", "gtk3");
+        const auto forget = qScopeGuard([] {
+            qunsetenv("QT_QPA_PLATFORM");
+            qunsetenv("QT_QPA_PLATFORMTHEME");
+        });
+        const auto typed = [](const QString& family, const char* text) {
+            return words({"draw", "text", "job.hbl", "--on", "l1", "--at", "10,20", "--em", "10",
+                          "--text", text, "--family"})
+                   << family;
+        };
+        const Ran none = hobel(typed(str("No such font"), "I") << str("--json"));
+        QCOMPARE(none.exit, 1);
+        QCOMPARE(none.error().value(str("code")).toString(), str("font_not_found"));
+        QCOMPARE(none.error().value(str("field")).toString(), str("family"));
+
+        QString family;
+        for (const char* name : {"Noto Sans", "DejaVu Sans", "Liberation Sans", "Arial"})
+            if (family.isEmpty() && hobel(typed(str(name), "I") << str("--dry-run")).exit == 0)
+                family = str(name);
+        if (family.isEmpty())
+            QSKIP("None of the fonts is installed");
+        // A window's program would take this text for an option of its own.
+        Ran ran = hobel(typed(family, "-platform"));
+        QCOMPARE(ran.exit, 0);
+        QCOMPARE(ran.err, QByteArray());
+        const QJsonObject drawn = ask(words({"query", "get", "job.hbl", "--object", "v1"}));
+        QVERIFY2(QJsonDocument(drawn).toJson().contains("\"-platform\""),
+                 QJsonDocument(drawn).toJson().constData());
+        const QJsonArray min = ask(words({"query", "bounds", "job.hbl", "--objects", "v1"}))
+                                   .value(str("min"))
+                                   .toArray();
+        QVERIFY(min.size() == 2 && min[0].toDouble() > 10 && min[0].toDouble() < 12);
+        QVERIFY(min[1].toDouble() < 20 && min[1].toDouble() > 15);
+
+        // The same in a host that a window has started.
+        const auto gui = opened("job.hbl");
+        QVERIFY(gui);
+        QJsonObject args = obj({{"on", "l1"},
+                                {"text", QString::fromUtf8("Ą\nI")},
+                                {"family", family},
+                                {"em", 10},
+                                {"at", QJsonArray{0, 0}}});
+        const QJsonObject done = gui->command("draw.text", args);
+        QVERIFY2(doneAt(done) > 0, QJsonDocument(done).toJson().constData());
+        QCOMPARE(textsOf(done.value(str("created"))), QStringList{str("v2")});
+        args.insert(str("family"), str("No such font"));
+        QCOMPARE(codeOf(gui->command("draw.text", args)), str("font_not_found"));
+        QVERIFY(gui->isConnected());
     }
 
     // The host's reply has the first 1024 only.

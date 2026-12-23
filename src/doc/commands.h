@@ -32,8 +32,6 @@ Result<bool> addTransformCommands(Registry& registry);
 Result<bool> addArrangeCommands(Registry& registry);
 // boolean.*, path.offset and corner.*: what makes new outlines from old ones.
 Result<bool> addShapeCommands(Registry& registry);
-// All of these, which are the commands of the program.
-Result<bool> addProgramCommands(Registry& registry);
 
 // Makes the contours of a text from its parameters, ignoring x and y: the first
 // baseline lies on y = 0, align puts each line by x = 0, y points up, and every next line
@@ -45,5 +43,7 @@ using TextOutliner = std::function<Result<std::vector<geom::Contour>>(const Text
 
 // draw.text, which makes its outlines with this.
 Result<bool> addTextCommands(Registry& registry, TextOutliner outliner);
+// All of these, which are the commands of the program.
+Result<bool> addProgramCommands(Registry& registry, TextOutliner outliner);
 
 } // namespace hobel::doc

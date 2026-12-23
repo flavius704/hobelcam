@@ -4,11 +4,14 @@
 #include "hobel/hbl_store.h"
 #include "hobel/run_host.h"
 #include "proto/frame.h"
+#include "text/outline.h"
 
-#include <QCoreApplication>
 #include <QFile>
+#include <QGuiApplication>
 
+#include <algorithm>
 #include <cstdio>
+#include <memory>
 
 namespace {
 
@@ -47,11 +50,21 @@ int main(int argc, char** argv) {
     // warns. That would come between our own lines on stderr.
     const QtMessageHandler usual =
         qInstallMessageHandler([](QtMsgType, const QMessageLogContext&, const QString&) {});
-    QCoreApplication app(argc, argv);
+    // QGuiApplication takes options such as -platform for itself and would drop them from what was
+    // typed, so it does not see our arguments. This object only reads them.
+    const QStringList arguments =
+        std::make_unique<QCoreApplication>(argc, argv)->arguments().mid(1);
+    // draw.text needs fonts, which come with QGuiApplication, but never a display or anything
+    // else of a desktop.
+    qputenv("QT_QPA_PLATFORM", "offscreen");
+    for (const char* name :
+         {"QT_QPA_PLATFORMTHEME", "QT_QPA_GENERIC_PLUGINS", "QT_IM_MODULE", "QT_IM_MODULES"})
+        qunsetenv(name);
+    int count = std::min(argc, 1);
+    QGuiApplication app(count, argv);
     qInstallMessageHandler(usual);
-    const QStringList arguments = QCoreApplication::arguments().mid(1);
     doc::Registry registry;
-    if (const auto added = doc::addProgramCommands(registry); !added) {
+    if (const auto added = doc::addProgramCommands(registry, text::outlineOf); !added) {
         write(stderr, added.error().message.toUtf8() + '\n');
         return int(cli::Exit::Internal);
     }
