@@ -149,3 +149,19 @@ hobel_test(tst_recovery SOURCES unit/tst_recovery.cpp support/peer.h
     DEPENDS hobel_io hobel_proto hobel_hobel)
 target_compile_definitions(tst_recovery PRIVATE HOBEL_SLOW_HOST="$<TARGET_FILE:slow_host>")
 add_dependencies(tst_recovery slow_host)
+# Kills hosts at random moments. HOBEL_KILLING_PROJECTS makes it longer.
+hobel_test(killing_recovery
+    SOURCES unit/killing_recovery.cpp support/peer.h support/project_model.h
+    DEPENDS hobel_io hobel_proto)
+target_compile_definitions(killing_recovery PRIVATE HOBEL_SLOW_HOST="$<TARGET_FILE:slow_host>")
+add_dependencies(killing_recovery slow_host)
+# Kills itself at a given write, which needs functions in front of those of the C library.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(dying_host support/slow_host.cpp support/dying_calls.cpp)
+    set_target_properties(dying_host PROPERTIES ENABLE_EXPORTS ON)
+    target_include_directories(dying_host PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(dying_host PRIVATE hobel_hobel hobel_flags)
+    target_compile_definitions(killing_recovery
+        PRIVATE HOBEL_DYING_HOST="$<TARGET_FILE:dying_host>")
+    add_dependencies(killing_recovery dying_host)
+endif()
