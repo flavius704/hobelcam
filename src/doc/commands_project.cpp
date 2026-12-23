@@ -172,17 +172,18 @@ Result<bool> addFileCommands(Registry& registry) {
     return addAll(registry, fileCommands());
 }
 
-Result<bool> addProgramCommands(Registry& registry, TextOutliner outliner, DrawingReader reader,
-                                DrawingWriter writer) {
+Result<bool> addProgramCommands(Registry& registry, ProgramParts parts) {
     for (auto* add : {addStructureCommands, addFileCommands, addDrawCommands, addQueryCommands,
                       addSelectionCommands, addTransformCommands, addArrangeCommands})
         if (const auto added = add(registry); !added)
             return added;
-    if (const auto added = addTextCommands(registry, std::move(outliner)); !added)
+    if (const auto added = addTextCommands(registry, std::move(parts.outliner)); !added)
         return added;
-    if (const auto added = addImportCommand(registry, std::move(reader)); !added)
+    if (const auto added = addImportCommand(registry, std::move(parts.reader)); !added)
         return added;
-    return addExportCommand(registry, std::move(writer));
+    if (const auto added = addExportCommand(registry, std::move(parts.writer)); !added)
+        return added;
+    return addViewCommands(registry, std::move(parts.painter), std::move(parts.files));
 }
 
 Result<bool> addDrawCommands(Registry& registry) { return addAll(registry, drawCommands()); }
@@ -229,6 +230,13 @@ Result<bool> addExportCommand(Registry& registry, DrawingWriter writer) {
     if (!writer)
         return refusal("internal_error", QStringLiteral("project.export needs a writer."));
     return registry.add(exportCommand(std::move(writer)));
+}
+
+Result<bool> addViewCommands(Registry& registry, SheetPainter painter, FileWriter files) {
+    if (!painter || !files)
+        return refusal("internal_error",
+                       QStringLiteral("view.render needs a painter and a writer."));
+    return registry.add(renderCommand(std::move(painter), std::move(files)));
 }
 
 } // namespace hobel::doc

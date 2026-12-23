@@ -115,6 +115,37 @@ private slots:
         }
     }
 
+    // What view.render writes, under the same rules.
+    void wholeFile() {
+        Registry registry;
+        const auto painter = [](const CommandContext&, const Sheet&,
+                                const PictureRequest&) -> Result<SheetPicture> {
+            return SheetPicture{"picture", 1, 1, {}, 0};
+        };
+        QVERIFY(addViewCommands(registry, painter, host::writeWholeFile));
+        const auto draw = [&](const QString& file, bool mayOverwrite, RunWatch* watch = nullptr) {
+            Session session(registry, sample());
+            return refusal(session.run(
+                u"view.render"_s,
+                {{u"sheet"_s, u"s1"_s}, {u"file"_s, file}, {u"overwrite"_s, mayOverwrite}},
+                Author::Mcp, 0, watch));
+        };
+        QCOMPARE(draw(path(u"new.png"_s), false), QString());
+        QCOMPARE(content(path(u"new.png"_s)), "picture");
+        const QString old = write(u"old.png"_s, "old");
+        QCOMPARE(draw(old, false), u"already_exists file");
+        QCOMPARE(content(old), "old");
+        Watch watch;
+        watch.stopAfter = 0;
+        QCOMPARE(draw(old, true, &watch), CommandContext::cancelled().code + u' ');
+        QCOMPARE(content(old), "old");
+        QCOMPARE(draw(old, true), QString());
+        QCOMPARE(content(old), "picture");
+        QCOMPARE(draw(u"a.png"_s, false), u"invalid_format file");
+        QCOMPARE(draw(path(u"none/a.png"_s), false), u"write_failed file");
+        QCOMPARE(names(), (QStringList{u"new.png"_s, u"old.png"_s}));
+    }
+
     void existingFile() {
         const QString file = write(u"sign.svg"_s, "old");
         QCOMPARE(refusal(run(file)), u"already_exists file");

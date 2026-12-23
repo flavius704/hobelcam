@@ -1205,3 +1205,37 @@ Both at once: a point moves right by its height above the fixed point times tan(
 | `about` | x,y | mm | The fixed point. Left out, the centre of the box around the objects. |
 
 Changes the document. One undo step.
+
+## view
+
+### view.render
+
+Draw a sheet, or a part of it, as a PNG picture.
+
+```
+hobel view render <project.hbl>
+```
+
+Contours are lines in the colours of their layers, and hidden layers are left out. Objects smaller than a pixel are dots. Members of groups have no labels. For a closer look, show a smaller part. The project does not change.
+
+| Argument | Type | Notes | |
+|---|---|---|---|
+| `sheet` | id | required | The sheet. |
+| `around` | selector |  | Show only the part of the sheet where these objects are: ids, selected, or filters such as "layer=Cut". |
+| `min` | x,y | mm | Show only a part of the sheet: its lower left corner. Needs max. |
+| `max` | x,y | mm | The upper right corner of that part. |
+| `pixels` | integer | at least 64 and at most 4096, default 1024 | The longer side of the picture. |
+| `labels` | true\|false | default false | Write the ids beside the objects. |
+| `grid` | true\|false | default false | Draw a grid with coordinates in mm. |
+| `file` | file |  | The .png file to write. Without it the picture is in the result. |
+| `overwrite` | true\|false | default false | Replace the file if it exists. Only if the person asked for it. |
+
+| Result | Type | Notes | |
+|---|---|---|---|
+| `file` | text |  | The file that was written. |
+| `image` | text |  | The PNG file as Base64, if none was written. |
+| `width` | integer | required | Of the picture, in pixels. |
+| `height` | integer | required | Of the picture, in pixels. |
+| `min` | x,y | required, mm | The place at the lower left corner of the picture. |
+| `max` | x,y | required, mm | The place at its upper right corner. |
+| `labels_left_out` | integer | required | How many ids had no room. |

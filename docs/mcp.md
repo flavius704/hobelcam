@@ -33,7 +33,7 @@ layer Cut."
 - A relative path starts from the first directory.
 - If somebody saves the project outside these directories while the agent works on it, the agent
   loses its handle and is told why.
-- An existing file is only replaced by an export or a save elsewhere if the agent asks for it with
+- An existing file is only replaced by an export, a picture or a save elsewhere if the agent asks for it with
   `overwrite`.
 
 This keeps a mistaken agent within its bounds. It is no wall against another program on the same
@@ -58,7 +58,7 @@ by itself is not bound by this server at all.
 
 ## Tools
 
-An agent gets 25 tools, which cover the usual work. `describe_commands` lists all other commands or
+An agent gets 26 tools, which cover the usual work. `describe_commands` lists all other commands or
 explains some of them, and `run_command` runs any. Both have the names and arguments of commands.md.
 
 - A result is a JSON object, the same in `structuredContent` and as text. For a command that changes
@@ -71,6 +71,9 @@ explains some of them, and `run_command` runs any. Both have the names and argum
 - `dry_run` shows what a command would do. `if_revision` refuses it if anybody changed the project
   since. An agent that shares a project with others should use it, also if the others are agents
   behind the same server: for a project they are one.
+- `view_sheet` shows a sheet, or a part of it, as a picture: an image block beside the text, which
+  says which place is at which corner. With `labels` the ids stand beside the objects, and with
+  `grid` there are coordinates.
 - `run_batch` makes one undo step of many commands, all or nothing.
 
 ## For those who write clients

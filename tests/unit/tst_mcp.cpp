@@ -15,6 +15,7 @@
 #include <QSet>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QtEndian>
 #include <QTimer>
 
 #include <csignal>
@@ -46,7 +47,15 @@ const doc::Registry& commands() {
                const doc::ExportRequest&) -> doc::Result<std::vector<doc::ImportNote>> {
             qFatal("Nothing here may write a drawing");
         };
-        if (!doc::addProgramCommands(all, noFonts, noFiles, noWriting))
+        const auto noPictures = [](const doc::CommandContext&, const doc::Sheet&,
+                                   const doc::PictureRequest&) -> doc::Result<doc::SheetPicture> {
+            qFatal("Nothing here may draw a picture");
+        };
+        const auto noSaving = [](const doc::CommandContext&, const QByteArray&,
+                                 const doc::FileRequest&) -> doc::Result<bool> {
+            qFatal("Nothing here may write a file");
+        };
+        if (!doc::addProgramCommands(all, {noFonts, noFiles, noWriting, noPictures, noSaving}))
             qFatal("The commands do not fit together");
         // Only the slow host knows them.
         for (const char* name : {"test.slow", "test.deaf"}) {
@@ -473,7 +482,9 @@ private slots:
             for (const doc::Field& field : tool.command->arguments)
                 QVERIFY2(taken.contains(field.name) ||
                              (field.name == u"path" &&
-                              (tool.name == u"project_save" || tool.name == u"project_close")),
+                              (tool.name == u"project_save" || tool.name == u"project_close")) ||
+                             (tool.name == u"view_sheet" &&
+                              (field.name == u"file" || field.name == u"overwrite")),
                          qPrintable(tool.name + u' ' + field.name));
             // The page that an agent gets if it does not say.
             if (taken.contains(str("limit")))
@@ -482,7 +493,7 @@ private slots:
             QVERIFY2(!tool.onlyReads || tool.command->effect == doc::Command::Effect::Reads, name);
             size += QJsonDocument(described).toJson(QJsonDocument::Compact).size();
         }
-        QCOMPARE(names.size(), 25);
+        QCOMPARE(names.size(), 26);
         // An agent has this in its memory all the time.
         QVERIFY2(size < 32000, QByteArray::number(size));
         // Every tool that the texts name.
@@ -616,6 +627,49 @@ private slots:
         QCOMPARE(codeOf(agent.command("layer.rename", opened.value(str("project")).toString(),
                                       obj({{"id", "l1"}, {"name", 7}}))),
                  str("wrong_type"));
+    }
+
+    void picture() {
+        const QString path = makeProject("w/a.hbl");
+        Agent agent(root());
+        agent.begin();
+        const QString project = agent.open(path);
+        const QJsonObject asked =
+            obj({{"project", project}, {"sheet", "s1"}, {"pixels", 200}, {"labels", true}});
+        const int id = agent.sendTool("view_sheet", asked);
+        const QJsonObject value = agent.valueOf(id);
+        QVERIFY2(codeOf(value).isEmpty(), QJsonDocument(value).toJson());
+        QCOMPARE(value.value(str("width")), QJsonValue(200));
+        // The picture comes as one, and its letters nowhere else.
+        QVERIFY(!value.contains(str("image")));
+        const QJsonArray content = agent.answer(id)[str("result")][str("content")].toArray();
+        QCOMPARE(content.size(), 2);
+        QCOMPARE(content[1][str("type")], QJsonValue(str("image")));
+        QCOMPARE(content[1][str("mimeType")], QJsonValue(str("image/png")));
+        const auto widthOf = [](const QByteArray& png) {
+            return png.startsWith("\x89PNG\r\n") ? qFromBigEndian<quint32>(png.constData() + 16)
+                                                 : 0;
+        };
+        const QByteArray png =
+            QByteArray::fromBase64(content[1][str("data")].toString().toLatin1());
+        QCOMPARE(widthOf(png), 200u);
+        // A refusal has none.
+        const int refused =
+            agent.sendTool("view_sheet", obj({{"project", project}, {"sheet", "s9"}}));
+        QCOMPARE(codeOf(agent.valueOf(refused)), str("not_found"));
+        QCOMPARE(agent.answer(refused)[str("result")][str("content")].toArray().size(), 1);
+
+        // The command itself can also write a file, where the agent may.
+        QCOMPARE(codeOf(agent.command("view.render", project,
+                                      obj({{"sheet", "s1"}, {"file", file("wide/a.png")}}))),
+                 str("outside_roots"));
+        QVERIFY(!QFileInfo::exists(file("wide/a.png")));
+        const QJsonObject written = agent.command(
+            "view.render", project, obj({{"sheet", "s1"}, {"pixels", 100}, {"file", "a.png"}}));
+        QVERIFY2(codeOf(written).isEmpty(), QJsonDocument(written).toJson());
+        QFile made(file("w/a.png"));
+        QVERIFY(made.open(QIODevice::ReadOnly));
+        QCOMPARE(widthOf(made.readAll()), 100u);
     }
 
     // ---- Directories

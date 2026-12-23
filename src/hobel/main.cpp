@@ -7,6 +7,7 @@
 #include "hobel/run_host.h"
 #include "hobel/run_mcp.h"
 #include "proto/frame.h"
+#include "render/picture.h"
 #include "text/outline.h"
 
 #include <QFile>
@@ -67,8 +68,9 @@ int main(int argc, char** argv) {
     QGuiApplication app(count, argv);
     qInstallMessageHandler(usual);
     doc::Registry registry;
-    if (const auto added = doc::addProgramCommands(registry, text::outlineOf, host::readDrawing,
-                                                   host::writeDrawing);
+    if (const auto added = doc::addProgramCommands(registry, {text::outlineOf, host::readDrawing,
+                                                              host::writeDrawing, render::drawSheet,
+                                                              host::writeWholeFile});
         !added) {
         write(stderr, added.error().message.toUtf8() + '\n');
         return int(cli::Exit::Internal);
@@ -76,7 +78,10 @@ int main(int argc, char** argv) {
     if (arguments.value(0) == u"host")
         return host::runHost(
             arguments.mid(1), registry,
-            host::hblLoader(registry, {QStringLiteral("HobelCAM"), QStringLiteral(HOBEL_VERSION)}));
+            host::hblLoader(registry, {QStringLiteral("HobelCAM"), QStringLiteral(HOBEL_VERSION)},
+                            [](const doc::Project& project, const std::function<bool()>& goesOn) {
+                                return render::previewOf(project, goesOn);
+                            }));
 
     if (arguments.value(0) == u"mcp")
         return mcp::runServer(arguments.mid(1), registry, QCoreApplication::applicationFilePath());

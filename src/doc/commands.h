@@ -70,8 +70,42 @@ using DrawingWriter = std::function<Result<std::vector<ImportNote>>(
 // project.export, which writes files with this.
 Result<bool> addExportCommand(Registry& registry, DrawingWriter writer);
 
+struct PictureRequest {
+    geom::Bounds area;      // of the sheet, neither side zero
+    int longSide = 1024;    // in pixels
+    bool hasLabels = false; // the ids of top-level objects
+    bool hasGrid = false;
+    int mostMs = 30000; // refused with "limit" if drawing takes longer
+};
+struct SheetPicture {
+    QByteArray png;
+    int width = 0;
+    int height = 0;
+    geom::Bounds shown; // the places at the corners of the picture
+    std::int64_t labelsLeftOut = 0;
+};
+// Draws a sheet, and stops with cancelled() like a reader. src/doc has no QtGui.
+using SheetPainter = std::function<Result<SheetPicture>(const CommandContext& context,
+                                                        const Sheet& sheet, const PictureRequest&)>;
+struct FileRequest {
+    QString file; // an absolute path
+    bool mayOverwrite = false;
+};
+// Writes a whole file, with refusals like those of a DrawingWriter.
+using FileWriter = std::function<Result<bool>(const CommandContext& context,
+                                              const QByteArray& bytes, const FileRequest&)>;
+// view.render, which works with these.
+Result<bool> addViewCommands(Registry& registry, SheetPainter painter, FileWriter files);
+
+// What the commands need of the program beyond src/doc.
+struct ProgramParts {
+    TextOutliner outliner;
+    DrawingReader reader;
+    DrawingWriter writer;
+    SheetPainter painter;
+    FileWriter files;
+};
 // All of these, which are the commands of the program.
-Result<bool> addProgramCommands(Registry& registry, TextOutliner outliner, DrawingReader reader,
-                                DrawingWriter writer);
+Result<bool> addProgramCommands(Registry& registry, ProgramParts parts);
 
 } // namespace hobel::doc

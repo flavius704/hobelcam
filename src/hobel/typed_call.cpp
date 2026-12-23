@@ -29,7 +29,8 @@ struct Short {
 constexpr Short kShort[]{{"batch", "project.batch", nullptr},
                          {"import", "project.import", "file"},
                          {"export", "project.export", "file"},
-                         {"check", "project.check", nullptr}};
+                         {"check", "project.check", nullptr},
+                         {"render", "view.render", "file"}};
 
 QString text(const char* ascii) {
     return QString::fromLatin1(ascii);
@@ -58,6 +59,7 @@ QString overview(const doc::Registry& commands) {
                 "       hobel import <project.hbl> <file> --sheet <id> [options]\n"
                 "       hobel export <project.hbl> <file> --sheet <id> [options]\n"
                 "       hobel check <project.hbl> [options]\n"
+                "       hobel render <project.hbl> <file.png> --sheet <id> [options]\n"
                 "       hobel mcp --root <directory>\n"
                 "       hobel <group> <action> --help\n"
                 "       hobel reference\n"
@@ -363,7 +365,13 @@ readTyped(const doc::Registry& commands, const QStringList& words, const Input& 
     auto call = reader.finish(first == u"batch" ? &input : nullptr);
     if (auto* error = std::get_if<TypedError>(&call))
         return std::move(*error);
-    return std::get<TypedCall>(std::move(call));
+    TypedCall typed = std::get<TypedCall>(std::move(call));
+    // A program can use a picture in the result. For a person it would be pages of letters.
+    if (name == u"view.render" && !asksForJson(words) && !typed.args.contains(u"file"))
+        return TypedError{{text("missing_argument"), text("Which file should have the picture?"),
+                           text("Name one that ends with .png."), text("file")},
+                          {}};
+    return typed;
 }
 
 } // namespace hobel::cli
