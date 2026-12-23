@@ -46,6 +46,8 @@ hobel_test(tst_query_commands SOURCES unit/tst_query_commands.cpp unit/doc_sampl
     DEPENDS hobel_doc)
 hobel_test(tst_doc_arrange SOURCES unit/tst_doc_arrange.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
+hobel_test(tst_path_commands SOURCES unit/tst_path_commands.cpp unit/doc_samples.h
+    DEPENDS hobel_doc)
 hobel_test(tst_shape_commands SOURCES unit/tst_shape_commands.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
 hobel_test(tst_doc_text SOURCES unit/tst_doc_text.cpp unit/doc_samples.h

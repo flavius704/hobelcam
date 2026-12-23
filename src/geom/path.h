@@ -70,6 +70,16 @@ enum class ContourEnd { Start, End };
 // becomes a full circle.
 PathOutcome extend(const Contour& contour, ContourEnd end, const std::vector<Contour>& boundaries);
 
+// Which ends join() joins, of those that are near each other.
+enum class JoinRule {
+    // Each end with the nearest one that is still free.
+    NearestFirst,
+    // Only two ends that have no third one near either of them, so that nobody has to guess
+    // which was meant, and that do not run back along each other from there, as doubled lines
+    // do.
+    OnlyPairs,
+};
+
 struct JoinOutcome {
     // Every input appears in exactly one entry: joined ones together, the others
     // unchanged. Ordered by the lowest input index each was made from; each keeps
@@ -77,6 +87,10 @@ struct JoinOutcome {
     std::vector<Contour> contours;
     // For each contour, the inputs it was made from, in order along it.
     std::vector<std::vector<std::size_t>> sources;
+    // Where OnlyPairs left ends apart: a place with more than two near each other, given once,
+    // by one of them; and one between two ends that run back along each other.
+    std::vector<Vec2> crowded;
+    std::vector<Vec2> doubled;
 };
 
 // Joins open contours end to end where their ends lie within `gap`, or within
@@ -92,8 +106,14 @@ struct JoinOutcome {
 // together in the same way. If moving would leave a
 // segment's ends within tol::kSamePoint of each other, a line bridges the gap
 // instead. A `gap` that is not finite or below 0 counts as 0. Closed inputs pass
-// through unchanged.
-JoinOutcome join(const std::vector<Contour>& contours, double gap);
+// through unchanged. With JoinRule::OnlyPairs the pairs are chosen as said there.
+JoinOutcome join(const std::vector<Contour>& contours, double gap,
+                 JoinRule rule = JoinRule::NearestFirst);
+
+// Whether `after`, which starts where `before` ends, runs back along it: the middle of the
+// shorter one lies within `width` of the other, or within an eighth of its length if that is
+// less.
+bool runsBack(const Segment& before, const Segment& after, double width);
 
 // Closes an open contour: if its ends lie within `gap` (or tol::kSamePoint), as
 // join() closes a chain; otherwise with a line from its end to its start.

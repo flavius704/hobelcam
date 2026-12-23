@@ -224,6 +224,26 @@ int main() {
     };
     const auto at = [](double x, double y) { return QJsonArray{x, y}; };
 
+    // A path keeps its data when it is cut; what becomes a path of its own starts without any.
+    const QString cut =
+        run("arrange.copy", on("v1", {{"by", at(0, 100)}}), "v1")["ids"][0].toString();
+    const auto cutAt = [&](const QJsonArray& p) { return QJsonObject{{"object", cut}, {"at", p}}; };
+    run("path.break-apart", {{"objects", cut}, {"into", "segments"}}, "- - - - - - -");
+    run("path.join", on("all"));
+    run("path.split", cutAt({QJsonValue(at(2, 100))}));
+    run("path.close", {{"objects", cut}});
+    run("path.split", cutAt({at(1, 100), at(3, 102)}), "-");
+    run("path.join", on("all"));
+    run("draw.line", {{"on", "l1"}, {"from", at(2, 90)}, {"to", at(2, 110)}}, "-");
+    run("path.trim", cutAt(at(4, 101)));
+    run("draw.line", {{"on", "l1"}, {"from", at(3, 90)}, {"to", at(3, 110)}}, "-");
+    run("path.extend", cutAt(at(2, 100)));
+    run("path.fit-arcs", {{"objects", cut}, {"tolerance", 1}});
+    const QString star =
+        run("arrange.copy", on("v7", {{"by", at(0, 100)}}), "v7")["ids"][0].toString();
+    run("path.simplify", {{"objects", star}, {"tolerance", 1.5}});
+    run("arrange.delete", on("inside=0,90,99,110"));
+
     run("transform.move", on("all", {{"by", at(3, 4)}}));
     run("transform.rotate", on("v1 v2", {{"angle", 30}}));
     run("transform.scale", on("v2 v6 v8", {{"x", 2}, {"y", 0.5}}));

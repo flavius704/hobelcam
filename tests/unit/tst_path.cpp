@@ -656,6 +656,121 @@ private slots:
                     .closed());
     }
 
+    // A corner of two is joined; where a third end is near, nobody guesses.
+    void joinOnlyPairs() {
+        const auto only = [](const std::vector<Contour>& contours, double gap = 0.01) {
+            return join(contours, gap, JoinRule::OnlyPairs);
+        };
+        const Contour a = polyline({{0, 0}, {10, 0}});
+        const Contour b = polyline({{10, 0.005}, {10, 10}});
+        const Contour c = polyline({{0, 10}, {10, 10}});
+        const Contour d = polyline({{0, 10}, {0, 0}});
+        const JoinOutcome square = only({a, b, c, d});
+        QCOMPARE(square.contours.size(), std::size_t{1});
+        QVERIFY(square.contours[0].closed());
+        QCOMPARE(square.contours[0].segments().size(), std::size_t{4});
+        QVERIFY(square.crowded.empty() && square.doubled.empty());
+
+        // A tee at (10, 0): the other corners are still joined.
+        const Contour tee = polyline({{10, 0}, {20, 0}});
+        const JoinOutcome open = only({a, b, c, d, tee});
+        QCOMPARE(open.contours.size(), std::size_t{2});
+        QVERIFY(!open.contours[0].closed());
+        QCOMPARE(open.contours[0].segments().size(), std::size_t{4});
+        QCOMPARE(open.sources[1], std::vector<std::size_t>{4});
+        QCOMPARE(open.crowded.size(), std::size_t{1});
+        QVERIFY(distance(open.crowded[0], {10, 0}) < 0.01);
+
+        // In a row the middle one has two near it, and the outer ones only the middle one.
+        const JoinOutcome row = only({polyline({{0, 0}, {0, 9}}), polyline({{0.008, 0}, {5, -9}}),
+                                      polyline({{0.016, 0}, {9, 0}})});
+        QCOMPARE(row.contours.size(), std::size_t{3});
+        QCOMPARE(row.crowded.size(), std::size_t{1});
+        QVERIFY(near(row.crowded[0], {0.008, 0}));
+
+        // Closed contours have no ends, and nothing is near without a gap.
+        QCOMPARE(only({a, polygon({{10, 0}, {12, 0}, {12, 3}}), b}).contours.size(),
+                 std::size_t{2});
+        QCOMPARE(only({a, b}, 0.0).contours.size(), std::size_t{2});
+        // Its own two ends are near each other, and the next one's too.
+        const JoinOutcome crumb =
+            only({polyline({{0, 0}, {0.004, 0}}), polyline({{0, 0}, {9, 0}})});
+        QCOMPARE(crumb.contours.size(), std::size_t{2});
+        QCOMPARE(crumb.crowded.size(), std::size_t{1});
+        QVERIFY(!only({polyline({{0, 0}, {0.004, 0}})}).contours[0].closed());
+    }
+
+    // Also far out and across the borders of whatever the ends are sorted into.
+    void joinOnlyPairsAnywhere() {
+        std::mt19937 random(5);
+        std::uniform_real_distribution<double> place(-1.0, 1.0);
+        for (const double size : {1.0, 1000.0, 1e8})
+            for (int round = 0; round < 200; ++round) {
+                const Vec2 p{place(random) * size, place(random) * size};
+                const double angle = place(random) * pi;
+                const Vec2 q = p + 0.0099 * Vec2{std::cos(angle), std::sin(angle)};
+                const Vec2 r = p + 0.0102 * Vec2{std::cos(angle), std::sin(angle)};
+                const Contour first = polyline({p + Vec2{0, 7}, p});
+                QCOMPARE(join({first, polyline({q, q + Vec2{7, 0}})}, 0.01, JoinRule::OnlyPairs)
+                             .contours.size(),
+                         std::size_t{1});
+                QCOMPARE(join({first, polyline({r, r + Vec2{7, 0}})}, 0.01, JoinRule::OnlyPairs)
+                             .contours.size(),
+                         std::size_t{2});
+            }
+    }
+
+    // Two of the same on top of each other would make a contour without area.
+    void joinOnlyPairsLeavesDoubledLines() {
+        const auto only = [](const std::vector<Contour>& contours) {
+            return join(contours, 0.01, JoinRule::OnlyPairs);
+        };
+        const Contour line = polyline({{0, 0}, {10, 0}});
+        const Contour halves = polyline({{10, 0.002}, {5, 0.002}, {0, 0.002}});
+        const Contour arc = *Contour::fromSegments({Segment::arc({0, 0}, {10, 0}, 0.4)}, false);
+        const Contour cubic =
+            *Contour::fromSegments({Segment::cubic({0, 0}, {3, 4}, {7, 4}, {10, 0})}, false);
+        for (const auto& [x, y] : {std::pair{line, line},
+                                   {line, line.reversed()},
+                                   {line, halves},
+                                   {halves, line},
+                                   {arc, arc},
+                                   {arc, arc.reversed()},
+                                   {cubic, cubic},
+                                   {cubic.reversed(), cubic}}) {
+            const JoinOutcome out = only({x, y});
+            QCOMPARE(out.contours.size(), std::size_t{2});
+            QCOMPARE(out.contours[0], x);
+            QCOMPARE(out.contours[1], y);
+            QCOMPARE(out.doubled.size(), std::size_t{2});
+            QVERIFY(out.crowded.empty());
+        }
+        // One line partly over the other, from the same end.
+        const JoinOutcome part =
+            only({line, polyline({{0, 0}, {-3, 0}}), polyline({{10, 0}, {4, 0}})});
+        QCOMPARE(part.contours.size(), std::size_t{2});
+        QCOMPARE(part.sources[0], (std::vector<std::size_t>{1, 0}));
+        QCOMPARE(part.doubled.size(), std::size_t{1});
+        QVERIFY(near(part.doubled[0], {10, 0}));
+
+        // What only looks like it: an arc and its chord, a sharp corner, a straight run, short
+        // pieces, and a loop of one segment.
+        QVERIFY(only({arc, line}).contours[0].closed());
+        QVERIFY(only({cubic, line}).contours[0].closed());
+        QCOMPARE(only({line, polyline({{10, 0}, {0, 0.5}})}).contours.size(), std::size_t{1});
+        QCOMPARE(only({line, polyline({{10, 0}, {25, 0}})}).contours.size(), std::size_t{1});
+        QCOMPARE(only({line, polyline({{10, 0}, {10, 0.015}})}).contours.size(), std::size_t{1});
+        QCOMPARE(only({polyline({{0, 0}, {0.012, 0}}), polyline({{0.012, 0}, {0.024, 0}})})
+                     .contours.size(),
+                 std::size_t{1});
+        const Contour loop =
+            *Contour::fromSegments({Segment::cubic({0, 0}, {30, 20}, {-30, 20}, {0, 0})}, false);
+        QVERIFY(only({loop}).contours[0].closed());
+        QVERIFY(only({*Contour::fromSegments({Segment::arc({0, 0}, {0, 0.004}, 5000.0)}, false)})
+                    .contours[0]
+                    .closed());
+    }
+
     void closeWithinAndBeyondTheGap() {
         const Contour almost = polyline({{0, 0}, {10, 0}, {10, 10}, {0, 10}, {0, 0.004}});
         const PathOutcome within = close(almost, 0.01);

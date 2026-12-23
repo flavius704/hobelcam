@@ -173,7 +173,7 @@ private slots:
         QStringList names;
         for (const Command* c : registry().all()) {
             if (!c->name.startsWith(str("boolean.")) && !c->name.startsWith(str("corner.")) &&
-                !c->name.startsWith(str("path.")))
+                c->name != str("path.offset"))
                 continue;
             names << c->name;
             QCOMPARE(declarationProblems(*c), QStringList());
