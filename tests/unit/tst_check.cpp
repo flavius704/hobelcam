@@ -422,6 +422,139 @@ private slots:
     }
 
     // They take nearly all of the time, so that who does not need them can leave them out.
+    // Same ends and same corners, but another way between them.
+    void otherCurveBetween() {
+        const auto withLast = [](const Segment& last) {
+            return *Contour::fromSegments(
+                {Segment::line({0, 0}, {0, 40}), Segment::line({0, 40}, {100, 40}), last}, false);
+        };
+        const QStringList expected = lines({"overlap 0 1 at 50.0000,40.0000 size 140.0000"});
+        QCOMPARE(told(look({withLast(Segment::arc({100, 40}, {60, 20}, -0.3)),
+                            withLast(Segment::arc({100, 40}, {60, 20}, -0.31))}),
+                      kNoEnds),
+                 expected);
+        const auto cubic = [&](Vec2 first, Vec2 second) {
+            return withLast(Segment::cubic({100, 40}, first, second, {60, 20}));
+        };
+        const Contour curve = cubic({90, 30}, {70, 30});
+        QCOMPARE(told(look({curve, cubic({90, 28}, {70, 30})}), kNoEnds), expected);
+        QCOMPARE(told(look({curve, cubic({90, 30}, {70, 28})}), kNoEnds), expected);
+    }
+
+    // The third is near enough to the second, but not to the first, which is what stays.
+    void copyOfACopy() {
+        QCOMPARE(told(look({square(0, 0, 10), square(0, 0.0008, 10), square(0, 0.0016, 10)}),
+                      {QStringLiteral("overlap")}),
+                 lines({"duplicate 0 1 at 0.0000,0.0000 size 0.0000"}));
+    }
+
+    void inOrder() {
+        QCOMPARE(
+            told(look({square(0, 0, 10), square(50, 0, 10), square(50, 0, 10), square(0, 0, 10)})),
+            lines({"duplicate 0 3 at 0.0000,0.0000 size 0.0000",
+                   "duplicate 1 2 at 50.0000,0.0000 size 0.0000"}));
+    }
+
+    // One covers all of the other, but goes on elsewhere or ends elsewhere. The slit starts and
+    // ends at the same place of its contour, which counts as a crossing.
+    void coveredIsNotTheSame() {
+        const Contour plain = square(0, 0, 10);
+        const Contour slit =
+            through({{0, 0}, {10, 0}, {10, 10}, {5, 10}, {5, 5}, {5, 10}, {0, 10}}, true);
+        QCOMPARE(told(look({plain, slit})), lines({"overlap 0 1 at 5.0000,0.0000 size 40.0000",
+                                                   "overlap 1 1 at 5.0000,7.5000 size 5.0000",
+                                                   "crossing 1 1 at 5.0000,10.0000 size 0.0000"}));
+        QCOMPARE(told(look({slit, plain})), lines({"overlap 0 0 at 5.0000,7.5000 size 5.0000",
+                                                   "overlap 0 1 at 5.0000,0.0000 size 40.0000",
+                                                   "crossing 0 0 at 5.0000,10.0000 size 0.0000"}));
+        QCOMPARE(
+            told(look({through({{0, 0}, {10, 0}}), through({{0, 0}, {10, 0}, {4, 0}})}), kNoEnds),
+            lines({"overlap 0 1 at 5.0000,0.0000 size 16.0000",
+                   "overlap 1 1 at 7.0000,0.0000 size 6.0000"}));
+    }
+
+    void placeOfTheLongest() {
+        // Two arcs of one circle that share 30 degrees at one end and 60 at the other.
+        const auto arc = [](double from, double sweep) {
+            const auto at = [](double degrees) {
+                return Vec2{10 * std::cos(degrees * pi / 180), 10 * std::sin(degrees * pi / 180)};
+            };
+            return one(Segment::arc(at(from), at(from + sweep), std::tan(sweep * pi / 720)));
+        };
+        QCOMPARE(told(look({arc(0, 300), arc(240, 150)}), kNoEnds),
+                 lines({"overlap 0 1 at 0.0000,-10.0000 size 15.7080"}));
+        // Of several segments.
+        QCOMPARE(
+            told(look({through({{0, 0}, {30, 0}}),
+                       through(
+                           {{0, 0}, {2, 0}, {5, 5}, {10, 0}, {18, 0}, {20, 5}, {25, 0}, {28, 0}})}),
+                 kNoEnds),
+            lines({"overlap 0 1 at 14.0000,0.0000 size 13.0000"}));
+    }
+
+    // It starts and ends where another part of it passes: one place, not two.
+    void crossingAtTheStart() {
+        QCOMPARE(told(look({through({{0, 0}, {10, 0}, {10, 10}, {-10, -10}, {-10, 0}}, true)})),
+                 lines({"crossing 0 0 at 0.0000,0.0000 size 0.0000"}));
+    }
+
+    void threeAtOnePlace() {
+        QCOMPARE(told(look({through({{-10, 0}, {10, 0}, {10, 10}, {-10, -10}, {0, -10}, {0, 10}})}),
+                      kNoEnds),
+                 lines({"crossing 0 0 at 0.0000,0.0000 size 0.0000 x3"}));
+    }
+
+    // An end that is almost on the end of another runs along it for less than counts.
+    void crossingNextToAnEnd() {
+        QCOMPARE(told(look({through({{0, 0}, {10, 0}, {20, 5}, {10, 5}, {9.9995, 0}})}), kNoEnds),
+                 lines({"crossing 0 0 at 9.9995,0.0000 size 0.0000"}));
+    }
+
+    // Before and after a tiny segment the contour is at the same place, not at two.
+    void noCrossingAroundATinyOne() {
+        QCOMPARE(told(look({through({{0, 0}, {10, 0}, {10.00005, 0.00025}, {0, -10}})}), kNoEnds),
+                 lines({"tiny 0 0 at 10.0000,0.0000 size 0.0003"}));
+        // This curve is slow at its start: a small part of its length takes much more of t.
+        const Vec2 start{10.00005, 0.00025};
+        const auto slow =
+            Contour::fromSegments({Segment::line({0, 0}, {10, 0}), Segment::line({10, 0}, start),
+                                   Segment::cubic(start, start, {5, -5}, {0, -10})},
+                                  false);
+        QCOMPARE(told(look({*slow}), kNoEnds), lines({"tiny 0 0 at 10.0000,0.0000 size 0.0003"}));
+    }
+
+    void tinyIsBelowTheLimit() {
+        CheckOptions options;
+        options.smallest = 5.0;
+        QCOMPARE(told(look({through({{0, 0}, {3, 4}, {20, 4}})}, options), kNoEnds), QStringList());
+        QCOMPARE(told(look({through({{0, 0}, {3, 3.9}, {20, 4}})}, options), kNoEnds),
+                 lines({"tiny 0 0 at 0.0000,0.0000 size 4.9204"}));
+    }
+
+    void loopOfACopy() {
+        const Contour loop = one(Segment::cubic({0, 0}, {30, 20}, {-20, 20}, {10, 0}));
+        const QStringList both = told(look({loop, loop}), kNoEnds);
+        QCOMPARE(both.size(), 2);
+        QCOMPARE(both[0], QStringLiteral("duplicate 0 1 at 0.0000,0.0000 size 0.0000"));
+        QVERIFY(both[1].startsWith(u"crossing 0 0 "));
+    }
+
+    // One segment with thousands of others at it asks, too.
+    void stopsWithinASegment() {
+        std::vector<Contour> comb{through({{0, 0}, {5000, 0}})};
+        for (int i = 0; i < 5000; ++i)
+            comb.push_back(through({{i + 0.5, -1}, {i + 0.5, 1}}));
+        std::vector<const Contour*> all;
+        for (const Contour& contour : comb)
+            all.push_back(&contour);
+        int asked = 0;
+        QVERIFY(check(all, {}, [&](double part) {
+                    asked += part == 0.35 ? 1 : 0; // where the pairs of the first segment are
+                    return true;
+                }).isComplete);
+        QVERIFY2(asked >= 5000 / 256, QByteArray::number(asked));
+    }
+
     void withoutPairs() {
         CheckOptions few;
         few.overlapsAndCrossings = false;
