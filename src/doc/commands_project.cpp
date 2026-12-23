@@ -185,7 +185,7 @@ Result<bool> addArrangeCommands(Registry& registry) {
 }
 
 Result<bool> addShapeCommands(Registry& registry) {
-    for (auto* group : {booleanCommands, cornerCommands})
+    for (auto* group : {booleanCommands, cornerCommands, pathCommands})
         if (const auto added = addAll(registry, group()); !added)
             return added;
     return true;

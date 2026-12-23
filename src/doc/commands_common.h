@@ -157,6 +157,7 @@ std::vector<Command> transformCommands();
 std::vector<Command> arrangeCommands();
 std::vector<Command> booleanCommands();
 std::vector<Command> cornerCommands();
+std::vector<Command> pathCommands();
 std::vector<Command> textCommands(TextOutliner outliner);
 
 } // namespace hobel::doc::detail
