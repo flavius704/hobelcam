@@ -2,6 +2,7 @@
 #include "shell/project_tab.h"
 
 #include "shell/canvas.h"
+#include "shell/import_dialog.h"
 #include "shell/side_panel.h"
 #include "shell/working_copy.h"
 
@@ -12,6 +13,7 @@
 #include <QMessageBox>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QSettings>
 #include <QSplitter>
 #include <QStackedLayout>
 #include <QVBoxLayout>
@@ -130,6 +132,7 @@ void ProjectTab::start(proto::Mode mode) {
     m_isLeaving = false;
     m_hasNotes = false;
     m_conflict.reset();
+    m_imported.reset();
     m_nextSheet.clear();
     m_tried = mode;
     m_copy.reset();
@@ -208,6 +211,7 @@ void ProjectTab::showState() {
         break;
     case State::Ended:
         delete m_question;
+        delete m_importing;
         showEnd();
         break;
     }
@@ -302,6 +306,8 @@ void ProjectTab::showView() {
         m_conflict.reset();
         emit said(tr("Someone else changed the project meanwhile. Look at it, then try again."));
     }
+    if (m_imported && m_client->view()->revision >= m_imported->revision)
+        showImported();
     if (m_hadSelection != hasSelection()) {
         m_hadSelection = !m_hadSelection;
         emit changed();
@@ -429,6 +435,74 @@ void ProjectTab::moveSelectedBy(int layers) {
     }
     const doc::Id layer = all[static_cast<std::size_t>(next)].id;
     m_copy->moveToLayer(ids, layer, seen());
+}
+
+// ---- Importing
+
+void ProjectTab::importFile() {
+    if (!isReady())
+        return;
+    m_canvas->leaveGesture();
+    const QString folder = text("import/folder");
+    auto* dialog = new QFileDialog(this, tr("Import"), QSettings().value(folder).toString());
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setFileMode(QFileDialog::ExistingFile);
+    dialog->setNameFilters({tr("Drawings (*.svg *.dxf *.pdf *.ai)"), tr("All files (*)")});
+    connect(dialog, &QFileDialog::fileSelected, this, [this, folder](const QString& path) {
+        QSettings().setValue(folder, QFileInfo(path).absolutePath());
+        askImport(path);
+    });
+    dialog->open();
+}
+
+void ProjectTab::askImport(const QString& path) {
+    const proto::ViewSheet* sheet = shownSheet();
+    if (!sheet)
+        return;
+    delete m_importing;
+    m_importing = new ImportDialog(*m_client, path, sheet->id, sheet->size, this);
+    m_importing->setAttribute(Qt::WA_DeleteOnClose);
+    connect(m_importing, &ImportDialog::imported, this,
+            [this](const QJsonObject& result, const proto::ViewPtr& before) {
+                const QJsonObject value = result.value(text("value")).toObject();
+                Imported imported;
+                imported.revision = result.value(text("revision")).toInteger();
+                imported.total = value.value(text("total")).toInteger();
+                imported.before = before;
+                for (const QJsonValue& id : value.value(text("ids")).toArray())
+                    imported.ids.insert(id.toString());
+                for (const char* corner : {"min", "max"})
+                    if (const QJsonArray at = value.value(text(corner)).toArray(); at.size() == 2)
+                        imported.bounds.include(geom::Vec2{at[0].toDouble(), at[1].toDouble()});
+                m_imported = std::move(imported);
+                emit said(
+                    tr("%n object(s) imported.", nullptr, static_cast<int>(m_imported->total)));
+                // The view with them comes later than the reply, or was here first.
+                if (m_client->view())
+                    showView();
+            });
+    m_importing->open();
+}
+
+void ProjectTab::showImported() {
+    // What follows leads to showView() again.
+    Imported done = *std::exchange(m_imported, std::nullopt);
+    if (std::cmp_greater(done.total, done.ids.size())) {
+        // The rest is what was not there before.
+        IdSet known;
+        for (const proto::ViewSheet& sheet : done.before->sheets)
+            for (const proto::ViewLayer& layer : sheet.layers)
+                for (const proto::DrawablePtr& drawable : layer.drawables)
+                    known.insert(drawable->id);
+        if (const proto::ViewSheet* sheet = shownSheet())
+            for (const proto::ViewLayer& layer : sheet->layers)
+                for (const proto::DrawablePtr& drawable : layer.drawables)
+                    if (!known.contains(drawable->id))
+                        done.ids.insert(drawable->id);
+    }
+    m_canvas->selectOnly(done.ids);
+    m_canvas->reveal(done.bounds);
+    m_canvas->setFocus();
 }
 
 // ---- Undo
@@ -604,6 +678,8 @@ void ProjectTab::close() {
         return;
     m_isLeaving = true;
     m_disconnect = {};
+    if (m_importing)
+        m_importing->close();
     switch (m_client->state()) {
     case ProjectClient::State::Ended:
         QMetaObject::invokeMethod(this, &ProjectTab::closed, Qt::QueuedConnection);

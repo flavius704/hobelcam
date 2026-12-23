@@ -315,6 +315,23 @@ void Canvas::removeSelected() {
         emit removeAsked(ids);
 }
 
+void Canvas::selectOnly(const IdSet& ids) {
+    leaveGesture();
+    ask(index().among(ids));
+}
+
+void Canvas::reveal(const geom::Bounds& area) {
+    if (area.empty())
+        return;
+    const geom::Vec2 low = m_scene.camera.toSheet({0.0, double(height())});
+    const geom::Vec2 high = m_scene.camera.toSheet({double(width()), 0.0});
+    if (area.min.x >= low.x && area.min.y >= low.y && area.max.x <= high.x && area.max.y <= high.y)
+        return;
+    Camera camera = m_scene.camera;
+    camera.fitArea(area, size());
+    setCamera(camera);
+}
+
 std::vector<doc::Id> Canvas::takeSelected() {
     leaveGesture();
     return index().among(*m_scene.selection);

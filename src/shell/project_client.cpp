@@ -168,9 +168,22 @@ void ProjectClient::subscribe() {
 
 // ---- Commands
 
-void ProjectClient::command(const QString& name, const QJsonObject& args, Reply reply,
-                            Controls controls) {
-    add({name, args, std::move(reply), {}, std::move(controls)});
+std::int64_t ProjectClient::command(const QString& name, const QJsonObject& args, Reply reply,
+                                    Controls controls) {
+    return add({name, args, std::move(reply), {}, std::move(controls)});
+}
+
+std::int64_t ProjectClient::preview(const QString& name, const QJsonObject& args, Reply reply) {
+    return add({name, args, std::move(reply), {}, {}, true});
+}
+
+void ProjectClient::cancel(std::int64_t command) {
+    if (state() != State::Ready)
+        return;
+    if (m_running && m_running->number == command)
+        send(text("cancel"), {{text("id"), qint64(m_runningId)}}, [](const Outcome&) {});
+    else
+        std::erase_if(m_waiting, [&](const Waiting& w) { return w.number == command; });
 }
 
 void ProjectClient::undo(Reply reply) {
@@ -181,11 +194,14 @@ void ProjectClient::redo(Reply reply) {
     add({text("project.redo"), {}, std::move(reply), m_seen, {}});
 }
 
-void ProjectClient::add(Waiting waiting) {
+std::int64_t ProjectClient::add(Waiting waiting) {
     if (state() != State::Ready)
-        return;
+        return 0;
+    const std::int64_t number = ++m_lastCommand;
+    waiting.number = number;
     m_waiting.push_back(std::move(waiting));
     sendNext();
+    return number;
 }
 
 void ProjectClient::sendNext() {
@@ -199,6 +215,8 @@ void ProjectClient::sendNext() {
     params.insert(text("args"), m_running->args);
     if (m_running->seen)
         params.insert(text("if_revision"), qint64(*m_running->seen));
+    if (m_running->isPreview)
+        params.insert(text("dry_run"), true);
     m_runningId =
         send(text("command"), params, [this](const Outcome& outcome) { finished(outcome); });
 }
@@ -211,8 +229,8 @@ void ProjectClient::finished(const Outcome& outcome) {
         for (const char* list : {"created", "changed", "deleted"})
             hasIds = hasIds || !result->value(text(list)).toArray().isEmpty();
         // If this was the next revision, nobody else made one in between, and nothing unseen
-        // is in it.
-        if (hasIds) {
+        // is in it. A preview makes none: its revision may be one by somebody else.
+        if (hasIds && !done.isPreview) {
             if (revision == m_seen + 1)
                 see(revision);
             for (Waiting& waiting : m_waiting)

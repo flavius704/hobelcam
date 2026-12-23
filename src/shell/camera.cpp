@@ -35,12 +35,21 @@ void Camera::zoom(double factor, QPointF at) {
 }
 
 void Camera::fit(doc::Size sheet, QSizeF canvas) {
+    geom::Bounds area;
+    area.include(geom::Vec2{});
+    area.include(geom::Vec2{sheet.width, sheet.height});
+    fitArea(area, canvas);
+}
+
+void Camera::fitArea(const geom::Bounds& area, QSizeF canvas) {
     const double width = std::max(canvas.width() - 2.0 * kMargin, 1.0);
     const double height = std::max(canvas.height() - 2.0 * kMargin, 1.0);
-    m_scale = std::clamp(std::min(width / sheet.width, height / sheet.height), kSmallestScale,
-                         kLargestScale);
-    m_origin = {0.5 * (canvas.width() - sheet.width * m_scale),
-                0.5 * (canvas.height() + sheet.height * m_scale)};
+    // A straight line has no height, which is no reason to divide by zero.
+    m_scale = std::clamp(std::min(width / std::max(area.width(), geom::tol::kCurve),
+                                  height / std::max(area.height(), geom::tol::kCurve)),
+                         kSmallestScale, kLargestScale);
+    m_origin = {0.5 * canvas.width() - 0.5 * (area.min.x + area.max.x) * m_scale,
+                0.5 * canvas.height() + 0.5 * (area.min.y + area.max.y) * m_scale};
 }
 
 } // namespace hobel::shell
