@@ -3,6 +3,7 @@
 #include "proto/registry.h"
 #include "shell/canvas.h"
 #include "shell/main_window.h"
+#include "shell/working_copy.h"
 #include "support/peer.h"
 #include "support/widget_test_main.h"
 
@@ -761,6 +762,33 @@ private slots:
         action(shop.window, "Select None")->trigger();
         QVERIFY(shop.selected().isEmpty());
         QCOMPARE(shop.messages, QStringList{});
+    }
+
+    // The reply comes before the view with the edit. Nothing jumps back in between.
+    void staysWhereItWasPut() {
+        auto c = ready(ProjectPath::untitled(), Mode::New);
+        WorkingCopy copy(*c);
+        QCOMPARE(run(*c, "draw.rectangle", rectangle()), QString());
+        QVERIFY(until([&] { return objectsIn(*c) == 1 && copy.view() == c->view(); }));
+        int changes = 0;
+        QStringList places;
+        connect(&copy, &WorkingCopy::changed, c.get(), [&] {
+            const auto place = placeOf(copy.view(), "v1");
+            places << (place ? QString::number(place->x) : str("none"));
+            ++changes;
+        });
+        for (int i = 1; i <= 3; ++i) {
+            copy.move({str("v1")}, {5, 0});
+            QVERIFY(until([&] { return isAt(c->view(), "v1", {10.0 + 5 * i, 10}); }));
+            places.removeDuplicates();
+            QCOMPARE(places, QStringList{QString::number(10 + 5 * i)});
+            places.clear();
+        }
+        QVERIFY(changes >= 6); // at once, and with the view
+        copy.remove({str("v1")});
+        QVERIFY(until([&] { return objectsIn(*c) == 0; }));
+        places.removeDuplicates();
+        QCOMPARE(places, QStringList{str("none")});
     }
 
     void showsWhatAnotherSelects() {
