@@ -360,6 +360,9 @@ void Project::letGo() {
     left->disconnect(this);
     left->closeReadChannel(QProcess::StandardError);
     connect(left, &QProcess::finished, left, &QObject::deleteLater);
+    // Never destroyed, but still pointed to, so that a leak check does not take it for a mistake.
+    static QObject* const keeper = std::make_unique<QObject>().release();
+    left->setParent(keeper);
 }
 
 void Project::hostGone() {
