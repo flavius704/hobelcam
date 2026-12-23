@@ -536,6 +536,58 @@ constexpr const char* kMeasure = "query.bounds";
 
 } // namespace
 
+QString toolText(const char* source) {
+    return QCoreApplication::translate("hobel::shell::PathTool", source);
+}
+
+bool fits(double value, const PathField& field) {
+    if (field.kind == Kind::Whole && value != std::floor(value))
+        return false;
+    switch (field.range) {
+    case Range::NotNegative:
+        return value >= 0.0;
+    case Range::Positive:
+        return value > geom::tol::kSamePoint;
+    case Range::Between:
+        return value >= field.least && value <= field.most;
+    case Range::Any:
+        break;
+    }
+    return true;
+}
+
+QString whatItNeeds(const PathField& field) {
+    switch (field.range) {
+    case Range::NotNegative:
+        return Say::tr("This needs a number that is not below 0.");
+    case Range::Positive:
+        return Say::tr("This needs a number above 0.");
+    case Range::Between:
+        return (field.kind == Kind::Whole ? Say::tr("This needs a whole number from %1 to %2.")
+                                          : Say::tr("This needs a number from %1 to %2."))
+            .arg(numberText(field.least), numberText(field.most));
+    case Range::Any:
+        break;
+    }
+    return Say::tr("This needs a number.");
+}
+
+QString unitOf(const PathField& field) {
+    if (field.kind != Kind::Number)
+        return {};
+    switch (field.unit) {
+    case Unit::Millimetres:
+        return Say::tr("mm");
+    case Unit::Degrees:
+        return Say::tr("\u00b0");
+    case Unit::Percent:
+        return Say::tr("%");
+    case Unit::None:
+        break;
+    }
+    return {};
+}
+
 std::span<const PathTool> pathTools() {
     return kPathTools;
 }

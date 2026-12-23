@@ -4,6 +4,7 @@
 #include "geom/tolerance.h"
 
 #include <algorithm>
+#include <cmath>
 
 namespace hobel::shell {
 namespace {
@@ -50,6 +51,20 @@ void Camera::fitArea(const geom::Bounds& area, QSizeF canvas) {
                          kSmallestScale, kLargestScale);
     m_origin = {0.5 * canvas.width() - 0.5 * (area.min.x + area.max.x) * m_scale,
                 0.5 * canvas.height() + 0.5 * (area.min.y + area.max.y) * m_scale};
+}
+
+double Camera::stepsPerMm() const {
+    return std::pow(10.0, std::ceil(std::log10(m_scale)));
+}
+
+double roundedTo(double value, double perMm) {
+    if (perMm == 0.0)
+        return value;
+    // Divided by a whole number either way, or 0.1 does not come out as 0.1.
+    if (perMm >= 1.0)
+        return std::round(value * perMm) / perMm;
+    const double step = std::round(1.0 / perMm);
+    return std::round(value / step) * step;
 }
 
 } // namespace hobel::shell

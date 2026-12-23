@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "shell/path_panel.h"
 
-#include "geom/tolerance.h"
 #include "shell/number_text.h"
 #include "shell/working_copy.h"
 
@@ -32,32 +31,12 @@ QString text(const char* latin1) {
     return QString::fromLatin1(latin1);
 }
 
-QString toolText(const char* source) {
-    return QCoreApplication::translate("hobel::shell::PathTool", source);
-}
-
 // Each tool remembers its own.
 QString settingOf(const PathTool& tool, const PathField& field) {
     QString name = text(tool.command).replace(u'.', u'/') + u'-' + text(field.argument);
     if (field.part != PathField::Part::Whole)
         name += field.part == PathField::Part::X ? u"-x" : u"-y";
     return name;
-}
-
-bool isWithin(double value, const PathField& field) {
-    if (field.kind == PathField::Kind::Whole && value != std::floor(value))
-        return false;
-    switch (field.range) {
-    case PathField::Range::NotNegative:
-        return value >= 0.0;
-    case PathField::Range::Positive:
-        return value > geom::tol::kSamePoint;
-    case PathField::Range::Between:
-        return value >= field.least && value <= field.most;
-    case PathField::Range::Any:
-        break;
-    }
-    return true;
 }
 
 // Has the numbers of a point one after the other.
@@ -163,29 +142,10 @@ void PathPanel::add(const PathField& field, QBoxLayout& row) {
     if (field.tip)
         widget->setToolTip(toolText(field.tip));
     row.addWidget(widget);
-    if (field.kind == PathField::Kind::Number && field.unit != PathField::Unit::None)
-        row.addWidget(new QLabel(field.unit == PathField::Unit::Degrees   ? tr("\u00b0")
-                                 : field.unit == PathField::Unit::Percent ? tr("%")
-                                                                          : tr("mm")));
+    if (const QString unit = unitOf(field); !unit.isEmpty())
+        row.addWidget(new QLabel(unit));
     row.addSpacing(8); // so that the next label isn't taken for a part of this unit
     m_parts.push_back({&field, widget});
-}
-
-QString PathPanel::whatItNeeds(const PathField& field) {
-    switch (field.range) {
-    case PathField::Range::NotNegative:
-        return tr("This needs a number that is not below 0.");
-    case PathField::Range::Positive:
-        return tr("This needs a number above 0.");
-    case PathField::Range::Between:
-        return (field.kind == PathField::Kind::Whole
-                    ? tr("This needs a whole number from %1 to %2.")
-                    : tr("This needs a number from %1 to %2."))
-            .arg(numberText(field.least), numberText(field.most));
-    case PathField::Range::Any:
-        break;
-    }
-    return tr("This needs a number.");
 }
 
 PathPanel::~PathPanel() {
@@ -222,7 +182,7 @@ std::optional<QJsonObject> PathPanel::args(QString* why) const {
             if (field->isOptional && typed.trimmed().isEmpty())
                 continue;
             const auto value = readNumber(typed);
-            if (value && isWithin(*value, *field)) {
+            if (value && fits(*value, *field)) {
                 insert(args, *field, *value);
                 continue;
             }

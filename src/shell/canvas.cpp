@@ -33,15 +33,13 @@ constexpr double kPlaceRadius = 9.0;
 constexpr QColor kPlaceColour(220, 0, 90);
 constexpr double kLookAround = 10.0;
 
-// To a power of ten below the size of a pixel. The hand is not more exact than that, and the
-// numbers stay ones that a person can read.
-geom::Vec2 rounded(geom::Vec2 by, double scale) {
-    const double perMm = std::pow(10.0, std::ceil(std::log10(scale)));
-    // Divided by a whole number either way, or 0.1 does not come out as 0.1.
-    if (perMm >= 1.0)
-        return {std::round(by.x * perMm) / perMm, std::round(by.y * perMm) / perMm};
-    const double step = std::round(1.0 / perMm);
-    return {std::round(by.x / step) * step, std::round(by.y / step) * step};
+constexpr double kPointMark = 3.5; // half the side
+// Of the size from the pointer.
+constexpr QPointF kLabelFrom(16.0, 20.0);
+constexpr double kLabelMargin = 3.0;
+
+geom::Vec2 rounded(geom::Vec2 by, double perMm) {
+    return {roundedTo(by.x, perMm), roundedTo(by.y, perMm)};
 }
 
 } // namespace
@@ -57,6 +55,7 @@ Canvas::Canvas(QWidget* parent) : QWidget(parent), m_maker(makeSheetPainter()) {
 void Canvas::take(const Frame& frame) {
     (frame.kind == Frame::Kind::Objects ? m_objects : m_marks) = frame;
     const bool wasSharp = std::exchange(m_isSharp, hasBoth());
+    forgetSent();
     update();
     if (m_isSharp && !wasSharp)
         emit sharpened();
@@ -78,6 +77,10 @@ void Canvas::show(proto::ViewPtr view, const doc::Id& sheet, const SelectionPtr&
         m_travelBefore = m_scene.travel;
     }
     if (sheet != m_scene.sheet) {
+        m_sent.clear();
+        m_drawnFrom.reset();
+        if (m_drawing && m_drawing->giveUp())
+            drawingMoved();
         if (!m_scene.sheet.isEmpty() && !m_isFitted)
             m_cameras[m_scene.sheet] = m_scene.camera;
         m_scene.sheet = sheet;
@@ -148,6 +151,7 @@ void Canvas::paintEvent(QPaintEvent* /*event*/) {
     paintPlaces(painter);
     if (m_gesture == Gesture::Frame)
         paintSelectionFrame(painter);
+    paintDrawing(painter);
     if (m_snap)
         paintSnapMark(painter, m_scene.camera.toCanvas(m_snap->point), m_snap->kind);
 }
@@ -161,6 +165,49 @@ void Canvas::paintPlaces(QPainter& painter) const {
         painter.setPen(pen);
         for (const geom::Vec2 place : m_places)
             painter.drawEllipse(m_scene.camera.toCanvas(place), kPlaceRadius, kPlaceRadius);
+    }
+    painter.restore();
+}
+
+void Canvas::paintDrawing(QPainter& painter) const {
+    const Camera& camera = m_scene.camera;
+    const QColor& colour = m_scene.colours.mark;
+    for (const Sent& sent : m_sent)
+        paintOutline(painter, camera, sent.outline, colour);
+    if (!m_drawing)
+        return;
+    if (const auto outline = m_drawing->outline())
+        paintOutline(painter, camera, *outline, colour);
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(QPen(colour, 1.0));
+    if (const auto handle = m_drawing->handle()) {
+        const QPointF ends[] = {camera.toCanvas(handle->first), camera.toCanvas(handle->second)};
+        painter.drawLine(ends[0], ends[1]);
+        painter.setBrush(Qt::white);
+        for (const QPointF end : ends)
+            painter.drawEllipse(end, kPointMark, kPointMark);
+    }
+    if (const auto first = m_drawing->firstPoint()) {
+        // Filled once a click there closes it.
+        painter.setBrush(m_drawing->closesAt() ? QBrush(colour) : QBrush(Qt::white));
+        const QPointF half(kPointMark, kPointMark);
+        painter.drawRect(QRectF(camera.toCanvas(*first) - half, camera.toCanvas(*first) + half));
+    }
+    const QString size = m_drawing->isBegun() ? m_drawing->sizeText() : QString();
+    if (!size.isEmpty()) {
+        const QFontMetricsF metrics(font());
+        QRectF box(m_drawAt + kLabelFrom, metrics.size(Qt::TextSingleLine, size));
+        box.adjust(-kLabelMargin, -kLabelMargin, kLabelMargin, kLabelMargin);
+        // On the other side of the pointer where there is no room.
+        if (box.right() > width())
+            box.moveRight(m_drawAt.x() - kLabelFrom.x());
+        if (box.bottom() > height())
+            box.moveBottom(m_drawAt.y() - kLabelFrom.y());
+        painter.setPen(QPen(palette().color(QPalette::ToolTipText), 1.0));
+        painter.setBrush(palette().color(QPalette::ToolTipBase));
+        painter.drawRect(box);
+        painter.drawText(box, Qt::AlignCenter, size);
     }
     painter.restore();
 }
@@ -226,7 +273,8 @@ void Canvas::showCursor() {
         setCursor(Qt::ClosedHandCursor);
     else if (m_hasSpace)
         setCursor(Qt::OpenHandCursor);
-    else if (m_gesture == Gesture::Move || (m_gesture == Gesture::None && m_isOverSelected))
+    else if (m_gesture == Gesture::Move ||
+             (m_gesture == Gesture::None && m_isOverSelected && !m_drawing))
         setCursor(Qt::SizeAllCursor);
     else
         setCursor(Qt::CrossCursor);
@@ -236,7 +284,7 @@ void Canvas::mousePressEvent(QMouseEvent* event) {
     const bool moves =
         event->button() == Qt::MiddleButton || (event->button() == Qt::LeftButton && m_hasSpace);
     if (!moves && event->button() == Qt::LeftButton)
-        return press(*event);
+        return m_drawing ? drawPress(*event) : press(*event);
     if (m_dragged || !moves)
         return;
     m_dragged = event->position();
@@ -250,24 +298,41 @@ void Canvas::mouseMoveEvent(QMouseEvent* event) {
         camera.pan(event->position() - *std::exchange(m_dragged, event->position()));
         setCamera(camera);
     }
-    drag(*event);
+    if (m_drawing)
+        drawTo(event->position(), event->modifiers().testFlag(Qt::ControlModifier));
+    else
+        drag(*event);
     emit pointerMoved(m_snap ? m_snap->point : m_scene.camera.toSheet(event->position()));
 }
 
 void Canvas::mouseReleaseEvent(QMouseEvent* event) {
     if (event->button() == Qt::LeftButton && !(m_dragged && m_dragButton == Qt::LeftButton))
-        return release(*event);
+        return m_drawing ? drawRelease(*event) : release(*event);
     if (!m_dragged || event->button() != m_dragButton)
         return;
     m_dragged.reset();
     showCursor();
 }
 
+void Canvas::mouseDoubleClickEvent(QMouseEvent* event) {
+    if (!m_drawing || m_hasSpace || event->button() != Qt::LeftButton)
+        return mousePressEvent(event);
+    // Its first click has done what one click does, and may have finished it.
+    if (m_drawing->isBegun() && m_drawing->tool().hasPoints())
+        finishDrawing();
+    else if (m_drawing->isBegun())
+        drawPress(*event);
+}
+
 void Canvas::leaveEvent(QEvent* /*event*/) {
+    if (m_drawing)
+        setSnap({});
     emit pointerLeft();
 }
 
 void Canvas::keyPressEvent(QKeyEvent* event) {
+    if (m_drawing && m_gesture == Gesture::None && drawKey(*event))
+        return;
     if (event->key() == Qt::Key_Escape) {
         if (m_gesture == Gesture::None)
             return selectNone();
@@ -289,6 +354,8 @@ void Canvas::keyReleaseEvent(QKeyEvent* event) {
     if (m_gesture == Gesture::Nudge && !event->isAutoRepeat() && m_arrows.remove(event->key()) &&
         m_arrows.isEmpty())
         return leaveGesture();
+    if (event->key() == Qt::Key_Control && m_drawing)
+        return drawTo(m_drawAt, false);
     if (event->key() == Qt::Key_Control && m_gesture == Gesture::Move)
         return moveTo(m_press.to, false);
     if (event->key() != Qt::Key_Space)
@@ -301,6 +368,7 @@ void Canvas::keyReleaseEvent(QKeyEvent* event) {
 void Canvas::focusOutEvent(QFocusEvent* event) {
     // The release of the key goes to someone else.
     m_hasSpace = false;
+    m_drawnFrom.reset();
     leaveGesture();
     showCursor();
     QWidget::focusOutEvent(event);
@@ -493,7 +561,7 @@ void Canvas::moveTo(QPointF to, bool isOther) {
     if (m_grip && m_isSnapping != isOther)
         snap = index().snap(*m_grip + by, reach(), &m_held);
     setSnap(snap);
-    setMoved(snap ? snap->point - *m_grip : rounded(by, m_scene.camera.scale()));
+    setMoved(snap ? snap->point - *m_grip : rounded(by, m_scene.camera.stepsPerMm()));
 }
 
 void Canvas::setSnap(const std::optional<Snap>& snap) {
@@ -582,6 +650,181 @@ bool Canvas::nudge(const QKeyEvent& event) {
     m_nudgedY += y * tenths;
     setMoved({double(m_nudgedX) / kTenths, double(m_nudgedY) / kTenths});
     return true;
+}
+
+// ---- Drawing
+
+void Canvas::setDrawTool(const DrawTool* tool, std::vector<double> numbers) {
+    leaveGesture();
+    setSnap({});
+    m_drawnFrom.reset();
+    if (tool)
+        m_drawing.emplace(*tool, std::move(numbers));
+    else
+        m_drawing.reset();
+    showCursor();
+    drawingMoved();
+}
+
+void Canvas::drawingMoved() {
+    update();
+    emit drawingChanged();
+}
+
+Drawing::Pointer Canvas::pointAt(QPointF at, bool isOther) {
+    const geom::Vec2 point = m_scene.camera.toSheet(at);
+    std::optional<Snap> snap;
+    // The first point first, as closing it takes the very same place.
+    if (const auto first = m_drawing->closesAt(); first && geom::distance(*first, point) <= reach())
+        snap = Snap{Snap::Kind::End, *first};
+    else if (m_isSnapping != isOther)
+        snap = index().snap(point, reach());
+    setSnap(snap);
+    if (snap)
+        return {snap->point};
+    return {point, m_scene.camera.stepsPerMm()};
+}
+
+void Canvas::drawPress(const QMouseEvent& event) {
+    leaveGesture();
+    if (!m_canDraw) {
+        emit drawBlocked();
+        return;
+    }
+    m_drawAt = event.position();
+    m_drawnFrom = m_drawAt;
+    m_isPulled = false;
+    if (m_drawing->press(pointAt(m_drawAt, event.modifiers().testFlag(Qt::ControlModifier))))
+        finishDrawing();
+    drawingMoved();
+}
+
+void Canvas::drawTo(QPointF to, bool isOther) {
+    m_drawAt = to;
+    const Drawing::Pointer pointer = pointAt(to, isOther);
+    if (m_drawnFrom) {
+        const QPointF way = to - *m_drawnFrom;
+        m_isPulled = m_isPulled || std::hypot(way.x(), way.y()) >= kDragFrom;
+    }
+    if (!m_drawing->isBegun())
+        return;
+    if (m_drawnFrom && m_drawing->tool().shape == DrawTool::Shape::Curve) {
+        if (m_isPulled)
+            m_drawing->pull(pointer);
+    } else {
+        m_drawing->moveTo(pointer);
+    }
+    drawingMoved();
+}
+
+void Canvas::drawRelease(const QMouseEvent& event) {
+    if (!m_drawnFrom)
+        return;
+    drawTo(event.position(), event.modifiers().testFlag(Qt::ControlModifier));
+    m_drawnFrom.reset();
+    // Otherwise it was a click, and another one gives the other end.
+    if (!m_isPulled || !m_drawing->isBegun() || m_drawing->tool().shape == DrawTool::Shape::Curve)
+        return;
+    if (m_drawing->press(
+            pointAt(event.position(), event.modifiers().testFlag(Qt::ControlModifier))))
+        finishDrawing();
+    drawingMoved();
+}
+
+bool Canvas::drawKey(const QKeyEvent& event) {
+    switch (event.key()) {
+    case Qt::Key_Escape:
+        escapeDrawing();
+        return true;
+    case Qt::Key_Return:
+    case Qt::Key_Enter:
+        if (m_drawing->isBegun())
+            finishDrawing();
+        return true;
+    case Qt::Key_Backspace:
+        takeBackPoint();
+        return true;
+    case Qt::Key_Control:
+        drawTo(m_drawAt, true);
+        return true;
+    default:
+        break;
+    }
+    const QString typed = event.text();
+    if (typed.size() != 1 || !QStringLiteral("0123456789-.,").contains(typed))
+        return false;
+    emit numberBegun(typed);
+    return true;
+}
+
+void Canvas::typeNumber(std::size_t field, std::optional<double> number) {
+    if (!m_drawing)
+        return;
+    m_drawing->type(field, number);
+    drawingMoved();
+}
+
+void Canvas::addPoint() {
+    if (!m_drawing)
+        return;
+    if (!m_canDraw)
+        emit drawBlocked();
+    else if (m_drawing->addPoint())
+        finishDrawing();
+    drawingMoved();
+}
+
+void Canvas::finishDrawing() {
+    const auto call = m_drawing ? m_drawing->call() : std::nullopt;
+    if (!call)
+        return;
+    if (!m_canDraw) {
+        emit drawBlocked();
+        return;
+    }
+    m_drawnFrom.reset();
+    m_sent.push_back({++m_lastSent, call->outline, std::nullopt});
+    m_drawing->made();
+    drawingMoved();
+    emit drawAsked(*call, m_lastSent);
+}
+
+bool Canvas::takeBackPoint() {
+    if (!m_drawing || !m_drawing->takeBackPoint())
+        return false;
+    m_drawnFrom.reset();
+    drawingMoved();
+    return true;
+}
+
+void Canvas::escapeDrawing() {
+    if (!m_drawing)
+        return;
+    m_drawnFrom.reset();
+    if (m_drawing->giveUp())
+        drawingMoved();
+    else
+        emit drawingLeft();
+}
+
+void Canvas::drawn(int number, std::optional<std::int64_t> revision) {
+    const auto sent = std::ranges::find(m_sent, number, &Sent::number);
+    if (sent == m_sent.end())
+        return;
+    if (revision)
+        sent->revision = revision;
+    else
+        m_sent.erase(sent);
+    forgetSent();
+    update();
+}
+
+void Canvas::forgetSent() {
+    if (!m_objects || !m_objects->scene.view)
+        return;
+    const std::int64_t shown = m_objects->scene.view->revision;
+    std::erase_if(m_sent,
+                  [&](const Sent& sent) { return sent.revision && *sent.revision <= shown; });
 }
 
 } // namespace hobel::shell

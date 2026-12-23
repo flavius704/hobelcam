@@ -20,6 +20,9 @@ public:
     QPointF toCanvas(geom::Vec2 point) const;
     geom::Vec2 toSheet(QPointF point) const;
     QTransform transform() const; // toCanvas() for a painter
+    // For roundedTo(): steps of a power of ten below the size of a pixel. The hand is not more
+    // exact than that, and the numbers stay ones that a person can read.
+    double stepsPerMm() const;
 
     // The drawing follows the pointer.
     void pan(QPointF by) { m_origin += by; }
@@ -39,5 +42,8 @@ private:
     double m_scale = 1.0;
     QPointF m_origin; // where the canvas has the origin of the sheet
 };
+
+// To so many steps in a mm, which can be less than one. As it is for 0.
+double roundedTo(double value, double perMm);
 
 } // namespace hobel::shell

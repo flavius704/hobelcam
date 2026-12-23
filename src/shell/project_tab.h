@@ -25,9 +25,12 @@ namespace hobel::shell {
 
 class Canvas;
 class CheckPanel;
+class DrawPanel;
 class ImportDialog;
 class PathPanel;
 class SidePanel;
+struct DrawCall;
+struct DrawTool;
 struct PanelEdit;
 struct PathTool;
 class WorkingCopy;
@@ -74,6 +77,9 @@ public:
     // One of those in path_tools.h, with the selected objects. Most ask something first.
     void usePathTool(const PathTool& tool);
     void checkSheet();
+    // Null to select and move.
+    void useDrawTool(const DrawTool* tool);
+    const DrawTool* drawTool() const;
     // Asks what has to be asked. Then closed(), or closeRefused() if the person changed
     // their mind or it could not be saved.
     void close();
@@ -110,6 +116,11 @@ private:
     void exported(const QString& path, const QJsonObject& value);
     void runPathTool(const PathTool& tool, QJsonObject args);
     void pathDone(const PathTool& tool, const IdSet& before, const QJsonObject& result);
+    void draw(const DrawCall& call, int number);
+    const proto::ViewLayer* activeLayer() const; // or null
+    QString whyNotDrawn() const;                 // empty if it can be
+    void showDrawing();
+    void closeDrawPanel();
     void showBroken();
     void showPanels(); // what the panels below the picture need to know of it
     void closePathPanel();
@@ -159,6 +170,7 @@ private:
     QPointer<PathPanel> m_pathPanel;
     std::vector<doc::Id> m_pathObjects; // that it knows
     std::int64_t m_pathSeen = 0;        // in this revision
+    QPointer<DrawPanel> m_drawPanel;
     QPointer<CheckPanel> m_checkPanel;
     doc::Id m_checkedSheet;
     // Objects that came from others, to be selected with them once the window shows them.

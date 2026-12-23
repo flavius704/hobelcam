@@ -45,6 +45,13 @@ struct PathField {
     Part part = Part::Whole;
 };
 
+// Titles, labels and tips in the language of the person.
+QString toolText(const char* source);
+bool fits(double value, const PathField& field);
+// Said to the person if it does not.
+QString whatItNeeds(const PathField& field);
+QString unitOf(const PathField& field); // empty if it has none
+
 // What the menus Path, Shape and Transform and a part of Arrange do with the selected objects.
 // Each is one command of the project, and all that the window knows about it is here.
 struct PathTool {

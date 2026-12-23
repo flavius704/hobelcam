@@ -2,11 +2,14 @@
 #include "shell/main_window.h"
 
 #include "shell/canvas.h"
+#include "shell/draw_tool.h"
 #include "shell/new_project_dialog.h"
 #include "shell/number_text.h"
 #include "shell/path_tools.h"
+#include "shell/tool_icon.h"
 
 #include <QAction>
+#include <QActionGroup>
 #include <QCloseEvent>
 #include <QCoreApplication>
 #include <QFileDialog>
@@ -19,6 +22,7 @@
 #include <QStackedWidget>
 #include <QStatusBar>
 #include <QTabWidget>
+#include <QToolBar>
 #include <QVBoxLayout>
 
 #include <cmath>
@@ -146,6 +150,8 @@ void MainWindow::makeMenus() {
     m_selectNone = add(edit, tr("Select &None"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_A),
                        withCanvas([](Canvas& canvas) { canvas.selectNone(); }));
 
+    addDrawTools();
+
     // Not the bare keys: a list or a name that is being typed needs those itself.
     QMenu* arrange = menuBar()->addMenu(tr("&Arrange"));
     const auto reorder = [&](const QString& title, const QKeySequence& keys, const char* to) {
@@ -196,6 +202,43 @@ void MainWindow::makeMenus() {
         for (int i = 0; i < projectCount(); ++i)
             project(i)->canvas().setSnapping(isSnapping);
     });
+}
+
+void MainWindow::addDrawTools() {
+    QMenu* menu = menuBar()->addMenu(tr("&Draw"));
+    auto* bar = new QToolBar(tr("Tools"));
+    bar->setObjectName(text("tools"));
+    bar->setMovable(false);
+    // It has a menu to hide the bar, and there is none to bring it back.
+    bar->setContextMenuPolicy(Qt::PreventContextMenu);
+    addToolBar(Qt::LeftToolBarArea, bar);
+    auto* group = new QActionGroup(this);
+    const auto add = [&](const QString& title, const DrawTool* tool) {
+        QAction* action = menu->addAction(title, this, [this, tool] {
+            if (ProjectTab* tab = currentProject())
+                tab->useDrawTool(tool);
+        });
+        action->setCheckable(true);
+        group->addAction(action);
+        bar->addAction(action);
+        m_tools.push_back({action, tool});
+    };
+    add(tr("&Select"), nullptr);
+    menu->addSeparator();
+    for (const DrawTool& tool : drawTools())
+        add(QCoreApplication::translate("hobel::shell::Drawing", tool.title), &tool);
+    paintToolIcons();
+}
+
+void MainWindow::paintToolIcons() {
+    for (const auto& [action, tool] : m_tools)
+        action->setIcon(toolIcon(tool, palette().color(QPalette::ButtonText)));
+}
+
+void MainWindow::changeEvent(QEvent* event) {
+    if (event->type() == QEvent::PaletteChange)
+        paintToolIcons();
+    QMainWindow::changeEvent(event);
 }
 
 void MainWindow::listLayers() {
@@ -299,6 +342,10 @@ void MainWindow::showCurrent() {
         action->setEnabled(isReady);
     for (QAction* action : {m_zoomIn, m_zoomOut, m_fit})
         action->setEnabled(isReady);
+    for (const auto& [action, tool] : m_tools) {
+        action->setEnabled(isReady);
+        action->setChecked(tool == (tab ? tab->drawTool() : nullptr));
+    }
     m_exportSelected->setEnabled(tab && tab->hasSelection());
     for (const auto& actions : {m_arrange, m_path})
         for (QAction* action : actions)

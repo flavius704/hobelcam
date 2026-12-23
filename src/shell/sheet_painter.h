@@ -47,4 +47,8 @@ public:
 
 std::unique_ptr<SheetPainter> makeSheetPainter();
 
+// One that is not in the view, looking like the selected ones.
+void paintOutline(QPainter& painter, const Camera& camera, const geom::Contour& outline,
+                  const QColor& colour);
+
 } // namespace hobel::shell

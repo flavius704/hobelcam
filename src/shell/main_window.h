@@ -29,10 +29,13 @@ public:
     ProjectTab* currentProject() const; // or null
 
 protected:
+    void changeEvent(QEvent* event) override;
     void closeEvent(QCloseEvent* event) override;
 
 private:
     void makeMenus();
+    void addDrawTools();
+    void paintToolIcons();
     ProjectTab* add(proto::ProjectPath path, proto::Mode mode, QJsonObject args);
     void remove(ProjectTab* tab);
     void askNew();
@@ -58,6 +61,12 @@ private:
     std::vector<QAction*> m_arrange; // they need a selection
     std::vector<QAction*> m_path;    // these too
     QAction* m_check = nullptr;
+    // What the left button does.
+    struct Tool {
+        QAction* action;
+        const DrawTool* tool; // null for selecting
+    };
+    std::vector<Tool> m_tools;
     QMenu* m_toLayer = nullptr;
     QAction* m_zoomIn = nullptr;
     QAction* m_zoomOut = nullptr;

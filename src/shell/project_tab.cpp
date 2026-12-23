@@ -3,6 +3,7 @@
 
 #include "shell/canvas.h"
 #include "shell/check_panel.h"
+#include "shell/draw_panel.h"
 #include "shell/import_dialog.h"
 #include "shell/path_panel.h"
 #include "shell/path_tools.h"
@@ -127,6 +128,14 @@ ProjectTab::ProjectTab(Hosts hosts, proto::ProjectPath path, proto::Mode mode, Q
     connect(m_leave, &QPushButton::clicked, this, &ProjectTab::close);
     connect(m_panel, &SidePanel::sheetAsked, this, &ProjectTab::showSheet);
     connect(m_panel, &SidePanel::editAsked, this, &ProjectTab::edit);
+    connect(m_canvas, &Canvas::drawingChanged, this, &ProjectTab::showDrawing);
+    connect(m_canvas, &Canvas::drawAsked, this, &ProjectTab::draw);
+    connect(m_canvas, &Canvas::drawBlocked, this, [this] { emit said(whyNotDrawn()); });
+    connect(m_canvas, &Canvas::drawingLeft, this, [this] { useDrawTool(nullptr); });
+    connect(m_canvas, &Canvas::numberBegun, this, [this](const QString& typed) {
+        if (m_drawPanel)
+            m_drawPanel->beginNumber(typed);
+    });
     start(m_mode);
 }
 
@@ -142,6 +151,7 @@ void ProjectTab::start(proto::Mode mode) {
     m_broken.reset();
     closePathPanel();
     closeCheckPanel();
+    closeDrawPanel();
     m_nextSheet.clear();
     m_tried = mode;
     m_copy.reset();
@@ -223,6 +233,7 @@ void ProjectTab::showState() {
         delete m_importing;
         delete m_pathPanel;
         delete m_checkPanel;
+        closeDrawPanel();
         showEnd();
         break;
     }
@@ -460,6 +471,7 @@ void ProjectTab::usePathTool(const PathTool& tool) {
         runPathTool(tool, fixedArguments(tool));
         return;
     }
+    useDrawTool(nullptr);
     closePathPanel();
     m_pathPanel = new PathPanel(*m_client, tool);
     m_pathPanel->setObjectName(text("pathPanel"));
@@ -540,6 +552,7 @@ void ProjectTab::closePathPanel() {
 }
 
 void ProjectTab::showPanels() {
+    showDrawing();
     if (m_checkPanel) {
         if (m_canvas->sheet() != m_checkedSheet)
             closeCheckPanel();
@@ -556,6 +569,106 @@ void ProjectTab::showPanels() {
     m_pathObjects = ids;
     m_pathSeen = revision;
     m_pathPanel->take(std::move(ids));
+}
+
+// ---- Drawing
+
+const DrawTool* ProjectTab::drawTool() const {
+    const Drawing* drawing = m_canvas->drawing();
+    return drawing ? &drawing->tool() : nullptr;
+}
+
+void ProjectTab::useDrawTool(const DrawTool* tool) {
+    if (tool == drawTool() || (tool && !isReady()))
+        return;
+    closeDrawPanel();
+    if (tool) {
+        closePathPanel();
+        m_drawPanel = new DrawPanel(*tool);
+        m_drawPanel->setObjectName(text("drawPanel"));
+        m_below->insertWidget(0, m_drawPanel);
+        connect(m_drawPanel, &DrawPanel::typed, m_canvas, &Canvas::typeNumber);
+        connect(m_drawPanel, &DrawPanel::pointAsked, m_canvas, &Canvas::addPoint);
+        connect(m_drawPanel, &DrawPanel::finishAsked, m_canvas, &Canvas::finishDrawing);
+        connect(m_drawPanel, &DrawPanel::escaped, this, [this] {
+            m_canvas->setFocus();
+            m_canvas->escapeDrawing();
+        });
+        connect(m_drawPanel, &DrawPanel::closed, this, [this] { useDrawTool(nullptr); });
+        m_canvas->setDrawTool(tool, rememberedNumbers(*tool));
+        m_drawPanel->show(); // now, so that it can have the keyboard
+    }
+    m_canvas->setFocus();
+    emit changed();
+}
+
+void ProjectTab::closeDrawPanel() {
+    m_canvas->setDrawTool(nullptr);
+    if (!m_drawPanel)
+        return;
+    // Later, as it may be the one that asks for it.
+    m_drawPanel->hide();
+    m_drawPanel->disconnect(this);
+    m_drawPanel->disconnect(m_canvas);
+    m_drawPanel->deleteLater();
+    m_drawPanel = nullptr;
+}
+
+const proto::ViewLayer* ProjectTab::activeLayer() const {
+    const proto::ViewSheet* sheet = shownSheet();
+    if (!sheet)
+        return nullptr;
+    const auto layer = std::ranges::find(sheet->layers, sheet->activeLayer, &proto::ViewLayer::id);
+    return layer == sheet->layers.end() ? nullptr : &*layer;
+}
+
+QString ProjectTab::whyNotDrawn() const {
+    const proto::ViewLayer* layer = activeLayer();
+    if (!layer)
+        return tr("There is no layer to draw on.");
+    if (layer->locked)
+        return tr("The layer %1 is locked. Unlock it or choose another one.").arg(layer->name);
+    if (!layer->visible)
+        return tr("The layer %1 is hidden. Show it or choose another one.").arg(layer->name);
+    return {};
+}
+
+void ProjectTab::showDrawing() {
+    if (!m_drawPanel || !m_canvas->drawing())
+        return;
+    const QString blocked = whyNotDrawn();
+    m_canvas->setCanDraw(blocked.isEmpty());
+    m_drawPanel->take(*m_canvas->drawing(), blocked);
+}
+
+void ProjectTab::draw(const DrawCall& call, int number) {
+    const proto::ViewLayer* layer = activeLayer();
+    if (!layer) {
+        m_canvas->drawn(number, std::nullopt);
+        return;
+    }
+    const Drawing& drawing = *m_canvas->drawing();
+    rememberNumbers(drawing.tool(), drawing.numbers());
+    QJsonObject args = call.args;
+    args.insert(text("on"), layer->id);
+    m_client->command(call.command, args, [this, number](const auto& outcome) {
+        if (const auto* error = refusal(outcome)) {
+            m_canvas->drawn(number, std::nullopt);
+            emit said(error->message + u' ' + tr("Nothing was drawn."));
+            return;
+        }
+        const QJsonObject& result = std::get<QJsonObject>(outcome);
+        const std::int64_t revision = result.value(text("revision")).toInteger();
+        m_canvas->drawn(number, revision);
+        // One that was drawn before and is not selected yet no longer has to be.
+        const IdSet before = m_broken ? m_broken->before : *m_copy->selection();
+        m_broken = Broken{revision,
+                          {result.value(text("value")).toObject().value(text("id")).toString()},
+                          before};
+        // The view with it comes later than the reply, or was here first.
+        if (m_client->view())
+            showView();
+    });
 }
 
 void ProjectTab::checkSheet() {
@@ -797,6 +910,9 @@ void ProjectTab::exported(const QString& path, const QJsonObject& value) {
 // of the following it is sent.
 
 void ProjectTab::undo() {
+    // To the person the last point is what was done last.
+    if (m_canvas->takeBackPoint())
+        return;
     m_canvas->leaveGesture();
     m_client->undo([this](const auto& outcome) { historyReply(outcome, tr("Nothing to undo.")); });
 }
