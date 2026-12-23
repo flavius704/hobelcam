@@ -173,6 +173,7 @@ private slots:
         row("max alone", {{u"max"_s, a}}, "missing_argument min");
         row("wrong way round", {{u"min"_s, b}, {u"max"_s, a}}, "out_of_range max");
         row("no height", {{u"min"_s, a}, {u"max"_s, QJsonArray{30, 20}}}, "out_of_range max");
+        row("no width", {{u"min"_s, a}, {u"max"_s, QJsonArray{10, 50}}}, "out_of_range max");
         row("too far", {{u"min"_s, a}, {u"max"_s, QJsonArray{2e9, 50}}}, "out_of_range max");
         row("too far down", {{u"min"_s, QJsonArray{0, -2e9}}, {u"max"_s, b}}, "out_of_range min");
         row("both ways", {{u"min"_s, a}, {u"max"_s, b}, {u"around"_s, u"v1"_s}},

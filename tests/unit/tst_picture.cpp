@@ -168,6 +168,22 @@ int differences(const QImage& a, const QImage& b, const QRect& within) {
     return count;
 }
 
+// The first and last dark column of each number below the drawing.
+std::vector<std::pair<int, int>> numbersBelow(const QImage& image) {
+    std::vector<std::pair<int, int>> all;
+    for (int x = 0; x < image.width(); ++x) {
+        bool isDark = false;
+        for (int y = image.height() - 14; y < image.height(); ++y)
+            isDark = isDark || image.pixelColor(x, y).lightness() < 128;
+        if (!isDark)
+            continue;
+        if (all.empty() || x - all.back().second > 8)
+            all.emplace_back(x, x);
+        all.back().second = x;
+    }
+    return all;
+}
+
 } // namespace
 
 class TestPicture : public QObject {
@@ -352,6 +368,67 @@ private slots:
         QVERIFY(!p.has({100, 200}, kBlue));
     }
 
+    // A dot is wider than a line, but what comes after it is not.
+    void sizeOfDots() {
+        const Picture p = drawn(projectOf(
+            {coloured(u"l1"_s, kRed,
+                      {square(u"v1"_s, 300, 200, 0.001), line(u"v2"_s, {100, 50}, {100, 350})})}));
+        const auto columns = [&](Vec2 at) {
+            int count = 0;
+            for (int dx = -6; dx <= 6; ++dx)
+                count += p.colour(at + Vec2{dx * p.pixel(), 0}) != QColor(Qt::white);
+            return count;
+        };
+        const int ofTheLine = columns({100, 200});
+        QVERIFY(ofTheLine >= 1 && ofTheLine <= 3);
+        QVERIFY(columns({300, 200}) > ofTheLine);
+    }
+
+    // Leaves the picture at the right and comes back at the left.
+    void outAndInAgain() {
+        const auto outline = geom::ContourBuilder({150, 150})
+                                 .lineTo({250, 150})
+                                 .lineTo({250, 350})
+                                 .lineTo({50, 350})
+                                 .lineTo({50, 180})
+                                 .lineTo({150, 180})
+                                 .open();
+        QVERIFY(outline);
+        const Picture p = drawn(projectOf({coloured(u"l1"_s, kRed, {path(u"v1"_s, {*outline})})}),
+                                part({100, 100}, {200, 200}));
+        QVERIFY(p.has({180, 150}, kRed));
+        QVERIFY(p.has({120, 180}, kRed));
+        for (double x = 100.5; x < 200; x += 0.5)
+            QVERIFY(!p.has({x, 165}, kRed));
+    }
+
+    // Both ends and the line between them are beside the picture.
+    void curveThatReachesIn() {
+        const auto curve =
+            geom::ContourBuilder({50, 100}).cubicTo({200, 100}, {200, 200}, {50, 200}).open();
+        QVERIFY(curve);
+        const Picture p = drawn(projectOf({coloured(u"l1"_s, kRed, {path(u"v1"_s, {*curve})})}),
+                                part({100, 100}, {200, 200}));
+        QVERIFY(p.has({162.5, 150}, kRed));
+    }
+
+    // Millions of millions of pixels, which is more than Qt can do.
+    void farAwayFromNearby() {
+        const Picture p = drawn(projectOf({coloured(u"l1"_s, kRed,
+                                                    {line(u"v1"_s, {300.5 - 9e8, 200.5 - 9e8},
+                                                          {300.5 + 9e8, 200.5 + 9e8})})}),
+                                part({300, 200}, {301, 201}));
+        const Picture near =
+            drawn(projectOf({coloured(u"l1"_s, kRed, {line(u"v1"_s, {299, 199}, {302, 202})})}),
+                  part({300, 200}, {301, 201}));
+        int count = 0;
+        for (int y = 0; y < p.image.height(); ++y)
+            for (int x = 0; x < p.image.width(); ++x)
+                count += std::abs(p.image.pixelColor(x, y).green() -
+                                  near.image.pixelColor(x, y).green()) > 40;
+        QCOMPARE(count, 0);
+    }
+
     void labels() {
         const Project project =
             projectOf({coloured(u"l1"_s, kRed,
@@ -435,6 +512,171 @@ private slots:
         QVERIFY(darkIn(QRect(1, int(p.at({0, 200}).y()) - 7, 20, 14)) > 10);
     }
 
+    // Twenty, as ten is too close and fifty farther apart than needed.
+    void stepsOfTwo() {
+        const Picture p = drawn(projectOf({coloured(u"l1"_s, kRed, {})}),
+                                part({100, 100}, {300, 300}, {{u"grid"_s, true}}));
+        const auto isLine = [&](double x) {
+            for (int dx = -1; dx <= 1; ++dx)
+                if (p.colour(Vec2{x + dx * p.pixel(), 170}) != QColor(Qt::white))
+                    return true;
+            return false;
+        };
+        for (const double x : {140.0, 160.0, 220.0, 280.0})
+            QVERIFY(isLine(x));
+        for (const double x : {130.0, 150.0, 210.0, 250.0})
+            QVERIFY(!isLine(x));
+    }
+
+    // Shorter numbers would be wrong, and longer ones take more room.
+    void numbersWithFractions() {
+        const auto roomForNumbers = [](Vec2 max) {
+            const Picture p = drawn(projectOf({coloured(u"l1"_s, kRed, {})}),
+                                    part({100, 100}, max, {{u"grid"_s, true}}));
+            // The line beside them goes all the way up.
+            for (int x = 0; x < p.image.width(); ++x) {
+                bool isLine = true;
+                for (int y = 0; y < p.image.height() / 2; ++y)
+                    isLine = isLine && p.image.pixelColor(x, y).lightness() < 200;
+                // What was asked for begins there, with a little room.
+                if (isLine)
+                    return std::abs(p.at({100, 100}).x() - x) < 0.05 * p.image.width() ? x : -2;
+            }
+            return -1;
+        };
+        const int whole = roomForNumbers({200, 200});
+        QVERIFY(whole > 10);
+        QVERIFY(roomForNumbers({101, 101}) >= whole + 8);
+    }
+
+    // What was asked for is in the middle of the room beside the numbers.
+    void centredBesideTheNumbers() {
+        const Picture p = drawn(projectOf({coloured(u"l1"_s, kRed, {})}),
+                                part({100, 100}, {200, 200}, {{u"grid"_s, true}}));
+        const double before = p.at({100, 100}).x();
+        const double after = p.image.width() - p.at({200, 200}).x();
+        // The numbers have three digits, and nothing else is on that side.
+        QVERIFY(before - after > 15);
+        QVERIFY(before - after < 60);
+    }
+
+    void longNumbersStayApart() {
+        for (int pixels = 400; pixels <= 1000; pixels += 50) {
+            const Picture p = drawn(projectOf({coloured(u"l1"_s, kRed, {})}),
+                                    part({9e8, 9e8}, {9e8 + 0.02, 9e8 + 0.02},
+                                         {{u"grid"_s, true}, {u"pixels"_s, pixels}}));
+            const auto numbers = numbersBelow(p.image);
+            QVERIFY(!numbers.empty());
+            for (const auto& [first, last] : numbers)
+                QVERIFY2(last - first < 130, qPrintable(QString::number(pixels)));
+        }
+    }
+
+    // One that would be cut off by the side of the picture is left out.
+    void numbersAreWhole() {
+        for (int shift = 0; shift < 40; ++shift) {
+            const double x = 1234000.0 + 5.0 * shift;
+            const Picture p = drawn(projectOf({coloured(u"l1"_s, kRed, {})}),
+                                    part({x, 5.0 * shift}, {x + 900, 5.0 * shift + 900},
+                                         {{u"grid"_s, true}, {u"pixels"_s, 500}}));
+            // Those at the left are all as high as each other.
+            std::vector<int> heights;
+            for (int y = 0, height = 0; y < p.image.height() - 20; ++y) {
+                bool isDark = false;
+                for (int column = 0; column < 20; ++column)
+                    isDark = isDark || p.image.pixelColor(column, y).lightness() < 128;
+                height = isDark ? height + 1 : 0;
+                if (height == 1)
+                    heights.push_back(1);
+                else if (isDark)
+                    heights.back() = height;
+            }
+            QVERIFY(heights.size() > 2);
+            QVERIFY2(heights.front() >= heights[1] - 1, qPrintable(QString::number(shift)));
+            const auto numbers = numbersBelow(p.image);
+            QVERIFY(!numbers.empty());
+            QVERIFY2(numbers.front().first > 0 && numbers.back().second < p.image.width() - 1,
+                     qPrintable(QString::number(shift)));
+            // They are as long as each other, up to the width of a digit 1.
+            for (const auto& [first, last] : numbers)
+                QVERIFY(last - first > 35);
+        }
+    }
+
+    // The same for those at the left, when they have no room.
+    // Much wider ones below than beside the drawing, so that half of one does not fit there.
+    void firstNumberBelowIsWhole() {
+        for (const double from : {123456001.0, 123456000.99, 123456000.9}) {
+            const Picture p =
+                drawn(projectOf({coloured(u"l1"_s, kRed, {})}),
+                      part({from, 0}, {from + 9, 9}, {{u"grid"_s, true}, {u"pixels"_s, 1024}}));
+            const auto numbers = numbersBelow(p.image);
+            QVERIFY(!numbers.empty());
+            QVERIFY2(numbers.front().first > 0, qPrintable(QString::number(from, 'f', 2)));
+        }
+    }
+
+    void noLabelsForWhatNumbersHide() {
+        const Project project = projectOf({coloured(u"l1"_s, kRed, {square(u"v1"_s, 98, 150, 1)})});
+        const auto shown = [&](bool labels) {
+            return drawn(project,
+                         part({100, 100}, {200, 200}, {{u"grid"_s, true}, {u"labels"_s, labels}}));
+        };
+        const Picture p = shown(true);
+        QVERIFY(p.min.x < 98);
+        QCOMPARE(p.leftOut, 0);
+        QVERIFY(p.image == shown(false).image);
+    }
+
+    void numbersWithoutRoom() {
+        for (int pixels = 64; pixels <= 200; pixels += 4) {
+            const Picture p = drawn(projectOf({coloured(u"l1"_s, kRed, {})}),
+                                    part({9e8, 9e8}, {9e8 + 0.02, 9e8 + 0.02},
+                                         {{u"grid"_s, true}, {u"pixels"_s, pixels}}));
+            // They leave half of the picture for the drawing.
+            QVERIFY2(0.02 / p.pixel() > pixels / 2.0 - 1.0, qPrintable(QString::number(pixels)));
+            for (int y = 0; y < p.image.height() - 20; ++y)
+                QVERIFY2(p.image.pixelColor(0, y).lightness() >= 128,
+                         qPrintable(QString::number(pixels)));
+        }
+    }
+
+    void aroundSomethingTiny() {
+        const Picture p = drawn(
+            projectOf({coloured(u"l1"_s, kRed, {line(u"v1"_s, {100, 100}, {100.00001, 100})})}),
+            {{u"around"_s, u"v1"_s}});
+        QVERIFY(p.max.x - p.min.x >= 0.01 && p.max.y - p.min.y >= 0.01);
+        QVERIFY(p.has({100, 100}, kRed));
+    }
+
+    void zeroHasNoSign() {
+        const Picture p = drawn(projectOf({coloured(u"l1"_s, kRed, {})}),
+                                part({-20, -20}, {180, 180}, {{u"grid"_s, true}}));
+        const double zero = p.at({0, 0}).x();
+        bool isFound = false;
+        for (const auto& [first, last] : numbersBelow(p.image)) {
+            if (first > zero + 5 || last < zero - 5)
+                continue;
+            isFound = true;
+            QVERIFY(last - first < 9);
+        }
+        QVERIFY(isFound);
+    }
+
+    // There, the halves of a curve soon have the same ends as the whole.
+    void curveBetweenTheLastDigits() {
+        const double far = 9e8;
+        const Picture p = drawn(
+            projectOf({coloured(
+                u"l1"_s, kRed,
+                {path(u"v1"_s, {*geom::ContourBuilder({far, far})
+                                     .cubicTo({far + 0.013, far + 0.001},
+                                              {far - 0.003, far + 0.009}, {far + 0.01, far + 0.01})
+                                     .open()})})}),
+            part({far, far}, {far + 0.01, far + 0.01}, {{u"pixels"_s, 4096}}));
+        QVERIFY(!p.image.isNull());
+    }
+
     void gridHidesNothingOfTheDrawing() {
         const Project project =
             projectOf({coloured(u"l1"_s, kRed, {line(u"v1"_s, {100, 50}, {100, 350})})});
@@ -499,6 +741,38 @@ private slots:
         QCOMPARE(reply.error().code, CommandContext::cancelled().code);
     }
 
+    void stopsWithinAnObject() {
+        geom::ContourBuilder zigzag({0, 0});
+        for (int n = 1; n <= 6000; ++n)
+            zigzag.lineTo({n / 12.0, n % 2 * 300.0});
+        const Project project =
+            projectOf({coloured(u"l1"_s, kRed, {path(u"v1"_s, {*zigzag.open()})})});
+        const auto noFiles = [](const CommandContext&, const QByteArray&,
+                                const FileRequest&) -> Result<bool> { return true; };
+        const auto timeWith = [&](int mostMs) {
+            Registry limited;
+            const auto painter = [mostMs](const CommandContext& context, const Sheet& sheet,
+                                          PictureRequest request) {
+                request.mostMs = mostMs;
+                return render::drawSheet(context, sheet, request);
+            };
+            if (!addViewCommands(limited, painter, noFiles))
+                qFatal("The command does not fit");
+            Session session(limited, project);
+            QElapsedTimer timer;
+            timer.start();
+            const auto reply = session.run(u"view.render"_s, {{u"sheet"_s, u"s1"_s}}, Author::Mcp);
+            const qint64 elapsed = timer.elapsed();
+            return std::pair(bool(reply), elapsed);
+        };
+        const auto [isWhole, whole] = timeWith(1000000);
+        const auto [isStopped, stopped] = timeWith(1);
+        QVERIFY(isWhole);
+        QVERIFY(!isStopped);
+        qInfo("%lld ms, stopped after %lld ms", whole, stopped);
+        QVERIFY(stopped < whole / 2);
+    }
+
     void takesNoLongerThanAllowed() {
         std::vector<ObjectPtr> many;
         for (int n = 0; n < 40000; ++n)
@@ -538,6 +812,14 @@ private slots:
             many.push_back(square(u"v%1"_s.arg(n + 10), n % 200, n / 200.0, 0.8));
         QVERIFY(render::previewOf(
                     projectOf({coloured(u"l1"_s, kRed, many)}), [] { return true; }, 1)
+                    .isEmpty());
+        // Nor half of a single object.
+        std::vector<geom::Contour> parts;
+        for (int n = 0; n < 100000; ++n)
+            parts.push_back(*geom::rectangleOutline({n % 200 * 1.0, n / 500.0}, 0.8, 0.8, 0.2));
+        QVERIFY(render::previewOf(
+                    projectOf({coloured(u"l1"_s, kRed, {path(u"v1"_s, std::move(parts))})}),
+                    [] { return true; }, 1)
                     .isEmpty());
         project.sheets.clear();
         QVERIFY(render::previewOf(project, [] { return true; }).isEmpty());

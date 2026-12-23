@@ -265,7 +265,7 @@ template <typename F> void eachLine(const Step& step, double from, double to, F&
     const double size = step.size();
     const double last = std::floor(to / size);
     for (double n = std::ceil(from / size); n <= last; n += 1.0)
-        draw(n * size + 0.0); // which is 0 for -0
+        draw(n * size);
 }
 
 void drawGrid(QPainter& painter, const Layout& layout) {
