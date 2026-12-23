@@ -3,6 +3,7 @@
 
 #include "geom/segment.h"
 
+#include <optional>
 #include <vector>
 
 namespace hobel::geom {
@@ -28,7 +29,13 @@ struct Meeting {
 // Two crossings with a sliver between them are both reported if the sliver is wider
 // than kSamePoint. If it is narrower they can become one touch.
 // The point lies exactly on a, unless it is an end of b.
-// A cubic that crosses itself is not looked for.
+// A cubic that crosses itself is a matter for selfMeeting().
 std::vector<Meeting> meetings(const Segment& a, const Segment& b);
+
+// Where a cubic crosses or touches itself, with ta < tb. That can be its own two ends.
+// It has one such place at most, and lines and arcs have none. Not reported if the
+// curve between the two is no longer than tol::kSamePoint, or if the whole cubic lies
+// on a line.
+std::optional<Meeting> selfMeeting(const Segment& segment);
 
 } // namespace hobel::geom

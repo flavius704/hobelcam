@@ -16,6 +16,8 @@ hobel_test(tst_polynomial SOURCES unit/tst_polynomial.cpp DEPENDS hobel_geom)
 hobel_test(tst_shapes SOURCES unit/tst_shapes.cpp DEPENDS hobel_geom)
 hobel_test(tst_fillet SOURCES unit/tst_fillet.cpp DEPENDS hobel_geom)
 hobel_test(tst_intersect SOURCES unit/tst_intersect.cpp DEPENDS hobel_geom)
+hobel_test(tst_path SOURCES unit/tst_path.cpp DEPENDS hobel_geom)
+hobel_test(review_path SOURCES unit/review_path.cpp DEPENDS hobel_geom)
 hobel_test(tst_boolean SOURCES unit/tst_boolean.cpp oracle/oracle.cpp DEPENDS hobel_geom)
 # Unoptimized, with sanitizers, the oracle's sampling took most of tst_boolean's
 # time limit (M1-21). It stays sanitized; tst_oracle, in its own directory, keeps
