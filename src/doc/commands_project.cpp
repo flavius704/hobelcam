@@ -172,12 +172,12 @@ Result<bool> addFileCommands(Registry& registry) {
     return addAll(registry, fileCommands());
 }
 
-Result<bool> addProgramCommands(Registry& registry) {
+Result<bool> addProgramCommands(Registry& registry, TextOutliner outliner) {
     for (auto* add : {addStructureCommands, addFileCommands, addDrawCommands, addQueryCommands,
                       addSelectionCommands, addTransformCommands, addArrangeCommands})
         if (const auto added = add(registry); !added)
             return added;
-    return true;
+    return addTextCommands(registry, std::move(outliner));
 }
 
 Result<bool> addDrawCommands(Registry& registry) { return addAll(registry, drawCommands()); }
