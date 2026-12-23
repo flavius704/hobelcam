@@ -160,5 +160,8 @@ std::vector<Command> booleanCommands();
 std::vector<Command> cornerCommands();
 std::vector<Command> textCommands(TextOutliner outliner);
 Command importCommand(DrawingReader reader);
+Command exportCommand(DrawingWriter writer);
+// The first kMostPerPage of them as results.
+QJsonArray noteList(const std::vector<ImportNote>& notes);
 
 } // namespace hobel::doc::detail

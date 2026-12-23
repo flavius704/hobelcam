@@ -38,7 +38,12 @@ const doc::Registry& commands() {
                                 const doc::ImportRequest&) -> doc::Result<doc::ImportedDrawing> {
             qFatal("Nothing here may read a drawing");
         };
-        if (!doc::addProgramCommands(all, noFonts, noFiles))
+        const auto noWriting =
+            [](const doc::CommandContext&, const doc::Sheet&,
+               const doc::ExportRequest&) -> doc::Result<std::vector<doc::ImportNote>> {
+            qFatal("Nothing here may write a drawing");
+        };
+        if (!doc::addProgramCommands(all, noFonts, noFiles, noWriting))
             qFatal("The commands do not fit together");
         return all;
     }();
@@ -291,6 +296,10 @@ private slots:
             obj({{"sheet", "s1"}, {"file", drawing}}));
         row("the whole name", {"project", "import", "a.hbl", "--sheet=s1", "--file=-b.dxf"},
             obj({{"sheet", "s1"}, {"file", drawing}}));
+        row("export", {"export", "a.hbl", "--sheet", "s1", "--", "-b.dxf"},
+            obj({{"sheet", "s1"}, {"file", drawing}}));
+        row("export to replace", {"export", "a.hbl", "--overwrite", "--sheet=s1", "--file=-b.dxf"},
+            obj({{"sheet", "s1"}, {"file", drawing}, {"overwrite", true}}));
         row("negative", {"transform", "move", "a.hbl", "--objects", "v1", "--by", "-1,-2.5"},
             obj({{"objects", "v1"}, {"by", QJsonArray{-1, -2.5}}}));
     }
@@ -339,6 +348,12 @@ private slots:
             "invalid_format");
         row("import after the whole name", {"project", "import", "a.hbl", "b.dxf", "--sheet", "s1"},
             "unexpected_argument");
+        row("export nothing", {"export", "a.hbl", "--sheet", "s1"}, "missing_argument");
+        row("export without a sheet", {"export", "a.hbl", "b.dxf"}, "missing_argument");
+        row("export two", {"export", "a.hbl", "b.dxf", "c.dxf", "--sheet", "s1"},
+            "unexpected_argument");
+        row("export in another format",
+            {"export", "a.hbl", "b.pdf", "--sheet", "s1", "--format", "pdf"}, "invalid_choice");
         row("steps twice", {"batch", "a.hbl", "--steps", "{}"}, "unexpected_argument");
     }
     void typedWrong() {
@@ -555,6 +570,41 @@ private slots:
                  0);
         QCOMPARE(hobel(words({"import", "job.hbl", "none.svg", "--sheet", "s1"})).exit, 1);
         QCOMPARE(hobel(words({"import", "--help"})).exit, 0);
+    }
+
+    void exportDrawing() {
+        makeProject("job.hbl");
+        ask(words(
+            {"draw", "circle", "job.hbl", "--on", "l1", "--centre", "50,60", "--radius", "7.5"}));
+        const auto contentOf = [&](const char* name) {
+            QFile opened(file(name));
+            return opened.open(QIODevice::ReadOnly) ? opened.readAll() : QByteArray();
+        };
+        const QByteArray project = contentOf("job.hbl");
+        const QJsonObject done = ask(words({"export", "job.hbl", "sign.dxf", "--sheet", "s1"}));
+        QCOMPARE(done.value(str("format")), QJsonValue(str("dxf")));
+        QCOMPARE(done.value(str("total")), QJsonValue(1));
+        QVERIFY(contentOf("sign.dxf").contains("\r\nCIRCLE\r\n"));
+        // A command that only reads leaves the project alone.
+        QVERIFY(contentOf("job.hbl") == project);
+
+        const Ran refused = hobel(words({"export", "job.hbl", "sign.dxf", "--sheet", "s1"}));
+        QCOMPARE(refused.exit, 1);
+        QVERIFY2(refused.err.contains("already exists"), refused.err.constData());
+        QCOMPARE(
+            hobel(words({"export", "job.hbl", "sign.dxf", "--sheet", "s1", "--overwrite"})).exit,
+            0);
+        QCOMPARE(hobel(words({"export", "job.hbl", "sign.svg", "--sheet", "s1", "--objects",
+                              "kind=text"}))
+                     .exit,
+                 1);
+        QCOMPARE(contentOf("sign.svg"), QByteArray());
+
+        ask(words({"import", "job.hbl", "sign.dxf", "--sheet", "s1"}));
+        const QJsonObject bounds = ask(words({"query", "bounds", "job.hbl", "--objects", "v2"}));
+        QCOMPARE(bounds.value(str("min")), QJsonValue(QJsonArray{42.5, 52.5}));
+        QCOMPARE(bounds.value(str("max")), QJsonValue(QJsonArray{57.5, 67.5}));
+        QCOMPARE(hobel(words({"export", "--help"})).exit, 0);
     }
 
     // Fonts without a display, whatever the desktop has set.

@@ -71,15 +71,39 @@ StagedFile::StagedFile(QString destination)
 
 StagedFile::~StagedFile() = default;
 
-std::optional<FileError> StagedFile::write(const std::vector<ZipEntry>& entries,
-                                           const std::function<bool()>& isCancelled) {
+std::optional<FileError> StagedFile::begin(const std::function<bool()>& isCancelled) {
     QSaveFile& file = m_device->file;
     if (!file.open(QIODevice::WriteOnly))
         return writeFailed(file.errorString());
     m_device->isCancelled = isCancelled;
     m_device->open(QIODevice::WriteOnly | QIODevice::Unbuffered);
+    return std::nullopt;
+}
+
+std::optional<FileError> StagedFile::write(const std::vector<ZipEntry>& entries,
+                                           const std::function<bool()>& isCancelled) {
+    if (auto error = begin(isCancelled))
+        return error;
     if (auto error = writeZip(*m_device, entries, hblLimits()))
         return error;
+    return finish();
+}
+
+std::optional<FileError> StagedFile::writeBytes(QByteArrayView bytes,
+                                                const std::function<bool()>& isCancelled) {
+    if (auto error = begin(isCancelled))
+        return error;
+    while (!bytes.isEmpty()) {
+        const qint64 done = m_device->write(bytes.data(), bytes.size());
+        if (done <= 0)
+            return writeFailed(m_device->errorString());
+        bytes = bytes.sliced(done);
+    }
+    return finish();
+}
+
+std::optional<FileError> StagedFile::finish() {
+    QSaveFile& file = m_device->file;
     // Here and not only in commit(), so that nothing slow lies between the last look at the old
     // file and its replacement.
     if (!file.flush())

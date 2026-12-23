@@ -58,7 +58,20 @@ using DrawingReader =
 // project.import, which reads files with this.
 Result<bool> addImportCommand(Registry& registry, DrawingReader reader);
 
+struct ExportRequest {
+    QString file;   // an absolute path
+    QString format; // "svg" or "dxf"
+    bool mayOverwrite = false;
+};
+// Writes a sheet and gives back what the file holds in another way. It stops with cancelled()
+// like a reader, and then or if refused has left the file as it was.
+using DrawingWriter = std::function<Result<std::vector<ImportNote>>(
+    const CommandContext& context, const Sheet& sheet, const ExportRequest&)>;
+// project.export, which writes files with this.
+Result<bool> addExportCommand(Registry& registry, DrawingWriter writer);
+
 // All of these, which are the commands of the program.
-Result<bool> addProgramCommands(Registry& registry, TextOutliner outliner, DrawingReader reader);
+Result<bool> addProgramCommands(Registry& registry, TextOutliner outliner, DrawingReader reader,
+                                DrawingWriter writer);
 
 } // namespace hobel::doc
