@@ -2077,9 +2077,11 @@ private slots:
         QVERIFY(!panel.part<QLabel>("left").isVisible());
         QTest::keyClick(&panel.number(), Qt::Key_Return);
         QVERIFY(panel.path());
-        // The same again is nothing to look at.
-        shop.click({125, 100});
+        // Moved, but the host does not know yet, so there is nothing new to ask it.
+        shop.key(Qt::Key_Up);
         QCOMPARE(panel.part<QLabel>("result").text(), str("There are no ends to join."));
+        shop.key(Qt::Key_Down);
+        QVERIFY(shop.settles());
         shop.click({150, 125}, Qt::ShiftModifier);
         QVERIFY(panel.says("Pairs of ends joined: 1. Outlines that are open: 1."));
         QVERIFY(panel.apply().isEnabled());
