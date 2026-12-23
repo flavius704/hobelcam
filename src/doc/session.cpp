@@ -482,19 +482,22 @@ Result<Reply> Session::run(const QString& name, const QJsonObject& given, Author
     if (!commits)
         return reply;
 
-    if (moves) {
-        const NextIds next = after.next;
-        moveTo(cursor, next);
-        m_lastCommit = Commit{context.m_move < 0 ? Commit::Kind::Undo : Commit::Kind::Redo,
-                              {},
-                              {},
-                              m_history.revision,
-                              next};
-    } else {
-        const StepInfo step{name, author};
-        commitStep(std::make_shared<const Project>(std::move(after)), step);
-        m_lastCommit = Commit{Commit::Kind::Step, step, delta, m_history.revision, delta.next};
-    }
+    // All that could run out of memory comes first. Once the commit is recorded it must follow.
+    Commit commit{moves ? (context.m_move < 0 ? Commit::Kind::Undo : Commit::Kind::Redo)
+                        : Commit::Kind::Step,
+                  moves ? StepInfo() : StepInfo{name, author}, moves ? Delta() : delta,
+                  reply.revision, after.next};
+    ProjectPtr version = moves ? withNext(m_history.versions[cursor], after.next)
+                               : std::make_shared<const Project>(std::move(after));
+    makeRoom();
+    if (watch)
+        if (auto error = watch->record(commit))
+            return std::move(*error);
+    if (moves)
+        moveTo(cursor, std::move(version));
+    else
+        commitStep(std::move(version), commit.step);
+    m_lastCommit = std::move(commit);
     m_changes.record(m_history.revision, client, before, project(), delta);
     dropVanished(delta);
     return reply;
@@ -550,6 +553,7 @@ Result<bool> Session::replayOne(const Commit& commit) {
         auto after = apply(project(), commit.delta);
         if (!after)
             return doesNotFit();
+        makeRoom();
         commitStep(std::make_shared<const Project>(std::move(*after)), commit.step);
         return true;
     }
@@ -558,23 +562,25 @@ Result<bool> Session::replayOne(const Commit& commit) {
             return refusal("journal_mismatch", QStringLiteral("The journal undoes too much."));
         if (commit.next != now)
             return doesNotFit();
-        moveTo(m_history.cursor - 1, now);
+        moveTo(m_history.cursor - 1, withNext(m_history.versions[m_history.cursor - 1], now));
         return true;
     case Commit::Kind::Redo:
         if (!canRedo())
             return refusal("journal_mismatch", QStringLiteral("The journal redoes too much."));
         if (commit.next != now)
             return doesNotFit();
-        moveTo(m_history.cursor + 1, now);
+        moveTo(m_history.cursor + 1, withNext(m_history.versions[m_history.cursor + 1], now));
         return true;
     }
     return false;
 }
 
-void Session::commitStep(ProjectPtr project, const StepInfo& step) {
-    // If memory runs out here, the history must still be sound.
+void Session::makeRoom() {
     m_history.versions.reserve(m_history.cursor + 2);
     m_history.steps.reserve(m_history.cursor + 1);
+}
+
+void Session::commitStep(ProjectPtr project, const StepInfo& step) {
     StepInfo kept = step;
     // A new step drops what could have been redone.
     m_history.versions.resize(m_history.cursor + 1);
@@ -585,9 +591,9 @@ void Session::commitStep(ProjectPtr project, const StepInfo& step) {
     ++m_history.revision;
 }
 
-void Session::moveTo(std::size_t cursor, const NextIds& next) {
+void Session::moveTo(std::size_t cursor, ProjectPtr project) {
     m_history.cursor = cursor;
-    m_history.versions[cursor] = withNext(m_history.versions[cursor], next);
+    m_history.versions[cursor] = std::move(project);
     ++m_history.revision;
 }
 

@@ -27,9 +27,12 @@ std::optional<proto::Mode> readMode(const QString& text) {
 doc::Result<proto::ProjectPath> pathOf(const QString& text, proto::Mode mode) {
     if (const auto untitled = proto::ProjectPath::readUntitled(text))
         return *untitled;
-    return proto::ProjectPath::of(text, mode == proto::Mode::New
-                                            ? proto::ProjectPath::For::New
-                                            : proto::ProjectPath::For::Existing);
+    using For = proto::ProjectPath::For;
+    auto path = proto::ProjectPath::of(text, mode == proto::Mode::New ? For::New : For::Existing);
+    // What was never saved can be recovered, and what somebody deleted since.
+    if (!path && path.error().code == u"not_found" && mode == proto::Mode::Recover)
+        path = proto::ProjectPath::of(text, For::New);
+    return path;
 }
 
 } // namespace
@@ -62,7 +65,7 @@ int runHost(const QStringList& arguments, const doc::Registry& commands, Loader 
         return fail(QStringLiteral("The project was moved while it was being opened."));
 
     Host host(proto::Registration(std::move(lock).value()), commands,
-              {*mode, starter, std::move(load), times});
+              {*mode, starter, std::move(load), JournalFolder::ofUser(), times});
     QObject::connect(&host, &Host::ended, QCoreApplication::instance(), &QCoreApplication::exit,
                      Qt::QueuedConnection);
     if (const auto error = host.open())
