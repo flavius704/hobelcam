@@ -1052,6 +1052,10 @@ private slots:
         desk.go({149.5, 79.5});
         QTest::keyPress(&desk.canvas, Qt::Key_Control);
         QCOMPARE(desk.canvas.drawing()->numbers()[2], 80.0);
+        // And it still holds when the sheet moves away under the pointer.
+        desk.canvas.zoomBy(1.001);
+        QCOMPARE(desk.canvas.drawing()->numbers()[2], 80.0);
+        desk.canvas.zoomBy(1.0 / 1.001);
         QTest::keyRelease(&desk.canvas, Qt::Key_Control);
         QCOMPARE(desk.canvas.drawing()->numbers()[2], 79.5);
         desk.release({149.5, 79.5});

@@ -3901,9 +3901,11 @@ private slots:
         const Strip strip{shop};
         strip.type(isPoint ? str("x 100 y 100") : str("x 200 y 100 diameter 40"));
         QPushButton& pressed = strip.button(button.toLatin1());
+        QWidget* before = QApplication::focusWidget();
+        QVERIFY(before);
         QTest::mouseClick(&pressed, Qt::LeftButton);
         QVERIFY(!pressed.isEnabled());
-        QVERIFY(QApplication::focusWidget());
+        QCOMPARE(QApplication::focusWidget(), before); // a click leaves it there
         QTest::keyClick(QApplication::focusWidget(), Qt::Key_Space);
         QVERIFY(strip.panel()); // as it is on Close otherwise
 
