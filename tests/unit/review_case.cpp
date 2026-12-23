@@ -164,6 +164,31 @@ private slots:
         }
     }
 
+    // However often it is saved, the search ends, and with the same path.
+    void savedAllTheTime() {
+        disk = Disk::EveryLetter;
+        const QTemporaryDir dir;
+        const QString name = dir.filePath(QStringLiteral("Job.hbl"));
+        int saves = 0;
+        const auto save = [&] {
+            // Kept, so that no file gets the number of an earlier one.
+            const QString old = dir.filePath(QStringLiteral("old%1").arg(++saves));
+            QFile::rename(name, old);
+            QFile file(name);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+        };
+        save();
+        const auto before = ProjectPath::of(name, For::Existing);
+        QVERIFY(before);
+        afterFacts = save;
+        const auto made = ProjectPath::of(name, For::Existing);
+        afterFacts = nullptr;
+        QVERIFY(made);
+        QCOMPARE(made.value(), before.value());
+        QVERIFY(saves > 20);
+        QVERIFY(saves < 500);
+    }
+
     void savedMeanwhile_data() {
         QTest::addColumn<bool>("isNew");
         QTest::addColumn<QString>("saved");

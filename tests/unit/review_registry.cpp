@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: EUPL-1.2
-// The reviewer's tests of M1-36. Expected failures are findings of the second review.
+// The reviewer's tests of M1-36.
 #include "proto/host_finder.h"
 #include "proto/message.h"
 #include "proto/registry.h"
@@ -613,6 +613,88 @@ private slots:
         QVERIFY(host.connections > 1);
         QCOMPARE(client->code(), QStringLiteral("busy"));
     }
+
+    // It answered once and hangs since then, for longer than a hello may take.
+    void silentAfterAnAnswer() {
+        const ProjectPath path = project();
+        FakeHost host(registry(), path, [](QLocalSocket& socket, int count) {
+            if (count == 1) {
+                socket.write(FakeHost::refusal("busy"));
+                socket.disconnectFromServer();
+            }
+        });
+        QVERIFY(host.start());
+        const auto client = look(registry(), path, {.total = 1500ms, .hello = 300ms});
+        QTRY_VERIFY_WITH_TIMEOUT(client->isDone(), 20000);
+        QCOMPARE(client->code(), QStringLiteral("host_silent"));
+    }
+
+#ifdef Q_OS_UNIX
+    void unwantedProcess_data() {
+        QTest::addColumn<QByteArray>("script");
+        QTest::addColumn<QString>("how");
+        const QByteArray itself = "trap '' TERM HUP INT\nexec /bin/sleep 30\n";
+        // What it started keeps the error output open, and is not killed with it.
+        const QByteArray child = "/bin/sleep 4\nexit 3\n";
+        const QByteArray stopped = "kill -STOP $$\n";
+        const QByteArray talks = "while :; do echo talk >&2; done\n";
+        for (const char* how : {"found", "failed", "deleted"}) {
+            const QString end = QString::fromLatin1(how);
+            QTest::addRow("%s, ignores signals", how) << itself << end;
+            QTest::addRow("%s, has a child", how) << child << end;
+            QTest::addRow("%s, is stopped", how) << stopped << end;
+            QTest::addRow("%s, talks", how) << talks << end;
+        }
+    }
+    // A process that is not wanted any more is gone at once, without a complaint, and the
+    // program does not stand still for it.
+    void unwantedProcess() {
+        QFETCH(QByteArray, script);
+        QFETCH(QString, how);
+        QTest::failOnWarning();
+        const ProjectPath path = project();
+        std::optional<FakeHost> host;
+        host.emplace(registry(), path,
+                     [&](QLocalSocket& socket, int) { socket.write(host->welcome()); });
+        QVERIFY(host->listen());
+        const QString program = file(QStringLiteral("program"));
+        const QString number = file(QStringLiteral("number"));
+        write(program, "#!/bin/sh\necho $$ > '" + QFile::encodeName(number) + "'\n" + script);
+        QVERIFY(
+            QFile::setPermissions(program, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        const auto client = look(registry(), path, {.total = 1500ms}, Mode::Open, program);
+        const auto readNumber = [&] {
+            QFile in(number);
+            return in.open(QIODevice::ReadOnly) ? in.readAll().trimmed().toInt() : 0;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(readNumber() > 0, 10000);
+        QTest::qWait(100);
+
+        // The longest time without a turn of the event loop.
+        QElapsedTimer clock;
+        clock.start();
+        qint64 longest = 0;
+        QTimer turns;
+        connect(&turns, &QTimer::timeout, &turns,
+                [&] { longest = std::max(longest, clock.restart()); });
+        turns.start(1);
+        if (how == u"deleted") {
+            clock.restart();
+            client->finder.reset();
+            longest = clock.elapsed();
+        } else {
+            if (how == u"found")
+                QVERIFY(!host->registration->publish());
+            QTRY_VERIFY_WITH_TIMEOUT(client->isDone(), 20000);
+            QCOMPARE(client->code(), how == u"found" ? how : QStringLiteral("busy"));
+            QTest::qWait(20);
+            QVERIFY(!client->connection || !client->connection->process);
+        }
+        // Ended, and nothing of it is left in the table of processes.
+        QCOMPARE(::kill(pid_t(readNumber()), 0), -1);
+        QVERIFY2(longest < 700, qPrintable(QString::number(longest)));
+    }
+#endif
 
 #ifdef Q_OS_UNIX
     // docs/protocol.md: "The GUI keeps its own launched child handle only when that child won
