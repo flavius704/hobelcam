@@ -225,8 +225,6 @@ private slots:
             for (std::size_t k = 1; k < out.contours.size(); ++k)
                 differing += out.contours[k - 1].end() != out.contours[k].start();
         }
-        QEXPECT_FAIL("", "a middle piece is cut twice, so its start is rounded differently",
-                     Continue);
         QCOMPARE(differing, 0);
     }
 
@@ -269,8 +267,6 @@ private slots:
         QCOMPARE(next.contours[0].segments().size(), std::size_t{2});
         const PathOutcome end = split(path, {{1, 1.0}});
         QCOMPARE(end.contours.size(), std::size_t{2});
-        QEXPECT_FAIL("", "position() takes the end for the start and cuts before the drop",
-                     Continue);
         QCOMPARE(end.contours[0].segments().size(), std::size_t{2});
     }
 
@@ -285,7 +281,6 @@ private slots:
         const Contour loop = *ContourBuilder({0, 0}).cubicTo(p1, p2, p3).open();
         QVERIFY(length(loop.segments()[0].pointAt(t)) < 1e-9);
         const PathOutcome out = split(loop, {{0, t}});
-        QEXPECT_FAIL("", "the place is taken for the start, 25 mm of curve away", Continue);
         QCOMPARE(out.result, R::Done);
         // The same in trim, with a line leading in. The cutter crosses the curve at
         // (0, 0) both times, so a point on the loop takes off the loop only.
@@ -293,7 +288,6 @@ private slots:
         const PathOutcome rest =
             trim(path, {polyline({{-1, 1}, {1, -1}})}, loop.segments()[0].pointAt(0.4));
         QCOMPARE(rest.result, R::Done);
-        QEXPECT_FAIL("", "the 38 mm of curve after the loop are removed as well", Continue);
         QCOMPARE(rest.contours.size(), std::size_t{2});
     }
 
@@ -359,8 +353,6 @@ private slots:
     void trimTheLoopOfOneCubic() {
         const Contour loop = *ContourBuilder({0, 0}).cubicTo({30, 20}, {-20, 20}, {10, 0}).open();
         const PathOutcome out = trim(loop, {}, {5, 15});
-        QEXPECT_FAIL("", "a cubic's crossing with itself is not looked for, nor said so in path.h",
-                     Continue);
         QCOMPARE(out.result, R::Done);
     }
 
@@ -462,7 +454,6 @@ private slots:
             const Vec2 p = arc.segments()[0].pointAt(k / 256.0);
             worst = std::max(worst, distanceTo(out.contours[0], p));
         }
-        QEXPECT_FAIL("", "0.22 mm off with a gap of 0.01 mm", Continue);
         QVERIFY(worst < tol::kJoinGap);
     }
 
@@ -477,7 +468,6 @@ private slots:
             const Vec2 p = arc.segments()[0].pointAt(k / 256.0);
             worst = std::max(worst, distanceTo(out.contours[0], p));
         }
-        QEXPECT_FAIL("", "0.9 mm off after a snap of 1e-6 mm", Continue);
         QVERIFY(worst < tol::kJoinGap);
     }
 
@@ -486,11 +476,9 @@ private slots:
     void joinDoesNotCloseATinyLineOntoItself() {
         const Contour tiny = polyline({{10.008, 0}, {10.013, 0}});
         const JoinOutcome alone = join({tiny}, tol::kJoinGap);
-        QEXPECT_FAIL("", "its own two ends are within the gap, so it is closed", Continue);
         QVERIFY(!alone.contours[0].closed());
         const JoinOutcome chain = join(
             {polyline({{0, 0}, {10, 0}}), tiny, polyline({{10.021, 0}, {20, 0}})}, tol::kJoinGap);
-        QEXPECT_FAIL("", "the tiny line closes and the chain falls apart", Continue);
         QCOMPARE(chain.contours.size(), std::size_t{1});
     }
 

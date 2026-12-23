@@ -47,7 +47,8 @@ struct PathOutcome {
 
 // Cuts the contour at `places`, given in any order. Places at the ends of an open
 // contour, and places within tol::kSamePoint of one already used, are skipped; a
-// place within tol::kSamePoint of a vertex cuts at the vertex. An open contour
+// place within tol::kSamePoint of a vertex cuts at the vertex. All these distances are
+// along the contour. An open contour
 // cut at k places gives k + 1 open contours; a closed one gives k, the first
 // starting at the first place along it.
 PathOutcome split(const Contour& contour, const std::vector<ContourPlace>& places);
@@ -82,10 +83,13 @@ struct JoinOutcome {
 // tol::kSamePoint whatever `gap` is, reversing contours where needed. Pairs are
 // taken nearest first; exact ties go to the pair whose midpoint is further
 // left, then lower, then to the lower input indices. Each end joins at most
-// once, and a chain whose own two ends are paired is closed. A gap is closed by
-// moving both ends to their midpoint: a line's end moves, an arc keeps its bulge
-// and a cubic's end control point moves with its end, so segments keep their
-// kind. Ends within tol::kSamePoint are snapped together. If moving would leave a
+// once, and a chain whose own two ends are paired is closed. That does not happen if
+// the whole chain is no longer than the gap, as its ends are then always near each
+// other. A gap is closed by moving both ends to their midpoint: a line's end moves, an
+// arc keeps its bulge and a cubic's end control point moves with its end, so segments
+// keep their kind. An arc of more than half a circle is cut in the middle first, or its
+// size would change by far more than the gap. Ends within tol::kSamePoint are snapped
+// together in the same way. If moving would leave a
 // segment's ends within tol::kSamePoint of each other, a line bridges the gap
 // instead. A `gap` that is not finite or below 0 counts as 0. Closed inputs pass
 // through unchanged.

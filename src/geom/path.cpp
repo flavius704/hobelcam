@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <cstddef>
 #include <limits>
 #include <numbers>
 #include <optional>
@@ -26,6 +27,18 @@ bool apart(const Bounds& a, const Bounds& b) {
            b.max.y + gap < a.min.y;
 }
 
+Segment withStart(const Segment& s, Vec2 p) {
+    switch (s.kind()) {
+    case Segment::Kind::Line:
+        return Segment::line(p, s.end());
+    case Segment::Kind::Arc:
+        return Segment::arc(p, s.end(), s.bulge());
+    case Segment::Kind::Cubic:
+        break;
+    }
+    return Segment::cubic(p, s.control1() + (p - s.start()), s.control2(), s.end());
+}
+
 // A position along a contour. Always t < 1: the end of segment i is (i + 1, 0),
 // and the end of an open contour is (n, 0). On a closed one (n, 0) is (0, 0).
 struct Position {
@@ -42,14 +55,17 @@ public:
     bool closed() const { return m_contour.closed(); }
     Position end() const { return {closed() ? 0 : count(), 0.0}; }
 
-    // A place moved onto the vertex it is within kSamePoint of, so no cut leaves a
-    // sliver of a segment.
+    // A place moved onto the vertex it is within kSamePoint of along the contour, so no
+    // cut leaves a sliver of a segment. A cubic can also come back to its ends.
     Position position(std::size_t segment, double t) const {
         const Segment& s = m_segments[segment];
         const Vec2 p = s.pointAt(t);
-        if (t <= 0.0 || samePlace(p, s.start()))
+        const auto isShort = [&](double a, double b) {
+            return part(s, a, b).length() <= tol::kSamePoint;
+        };
+        if (t <= 0.0 || (t < 1.0 && samePlace(p, s.start()) && isShort(0.0, t)))
             return {segment, 0.0};
-        if (t >= 1.0 || samePlace(p, s.end()))
+        if (t >= 1.0 || (samePlace(p, s.end()) && isShort(t, 1.0)))
             return segment + 1 == count() && closed() ? Position{0, 0.0}
                                                       : Position{segment + 1, 0.0};
         return {segment, t};
@@ -59,15 +75,15 @@ public:
         return p.segment == count() ? m_contour.end() : m_segments[p.segment].pointAt(p.t);
     }
 
-    // The part of segment i from parameter a to b, sharing its own end points
-    // exactly where a or b is an end.
+    // The part of a segment from parameter a to b. It starts and ends exactly at
+    // pointAt(), so the parts on both sides of a cut share a point.
     static Segment part(const Segment& s, double a, double b) {
         if (a <= 0.0 && b >= 1.0)
             return s;
         if (b >= 1.0)
             return s.split(a).second;
         const Segment first = s.split(b).first;
-        return a <= 0.0 ? first : first.split(a / b).second;
+        return a <= 0.0 ? first : withStart(first.split(a / b).second, s.pointAt(a));
     }
 
     // The segments from a forward to b. On a closed contour it wraps past the
@@ -112,15 +128,17 @@ public:
         return closed() && lengthBetween(b, a) <= tol::kSamePoint;
     }
 
-    // Sorted, with positions that are one place kept once. Two places that are one
-    // across the start of a closed contour are both within kSamePoint of its first
-    // vertex, so position() has already made them both (0, 0).
+    // Sorted, with positions that are one place kept once.
     std::vector<Position> distinct(std::vector<Position> positions) const {
         std::sort(positions.begin(), positions.end());
         std::vector<Position> result;
         for (const Position p : positions)
             if (result.empty() || !samePosition(result.back(), p))
                 result.push_back(p);
+        // Across the start of a closed contour, with a segment there that is a sliver
+        // itself.
+        while (closed() && result.size() > 1 && samePosition(result.front(), result.back()))
+            result.pop_back();
         return result;
     }
 
@@ -160,6 +178,12 @@ std::vector<Position> meetingsOn(const Contour& contour, const std::vector<Conto
                     result.push_back(walk.position(i, m.ta));
             }
         }
+        // The ends of a contour that is one closed cubic are its only vertex.
+        if (const auto m = selfMeeting(s);
+            m && !(contour.closed() && n == 1 && m->ta <= 0.0 && m->tb >= 1.0)) {
+            result.push_back(walk.position(i, m->ta));
+            result.push_back(walk.position(i, m->tb));
+        }
         for (std::size_t j = i + 1; j < n; ++j) {
             const Segment& other = segments[j];
             if (apart(box, other.bounds()))
@@ -178,69 +202,87 @@ std::vector<Position> meetingsOn(const Contour& contour, const std::vector<Conto
     return result;
 }
 
-Segment withStart(const Segment& s, Vec2 p) {
-    switch (s.kind()) {
-    case Segment::Kind::Line:
-        return Segment::line(p, s.end());
-    case Segment::Kind::Arc:
-        return Segment::arc(p, s.end(), s.bulge());
-    case Segment::Kind::Cubic:
-        break;
+// The segment with its start moved to p, or nothing if that would collapse it. The size
+// of an arc follows from its chord. That is short for much more than half a circle, and
+// a small move then changes the size a lot. So such an arc is cut in the middle first.
+std::optional<std::vector<Segment>> movedStart(const Segment& s, Vec2 p) {
+    if (p == s.start())
+        return std::vector{s};
+    std::vector<Segment> parts{s};
+    if (s.kind() == Segment::Kind::Arc && std::abs(s.bulge()) > 1.0) {
+        const auto [first, second] = s.split(0.5);
+        parts = {first, second};
     }
-    return Segment::cubic(p, s.control1() + (p - s.start()), s.control2(), s.end());
+    parts.front() = withStart(parts.front(), p);
+    if (samePlace(parts.front().start(), parts.front().end()))
+        return std::nullopt;
+    return parts;
 }
 
-Segment withEnd(const Segment& s, Vec2 p) {
-    return withStart(s.reversed(), p).reversed();
+std::optional<std::vector<Segment>> movedEnd(const Segment& s, Vec2 p) {
+    auto parts = movedStart(s.reversed(), p);
+    if (parts) {
+        std::reverse(parts->begin(), parts->end());
+        for (Segment& part : *parts)
+            part = part.reversed();
+    }
+    return parts;
 }
 
-// Makes the end of `before` and the start of `after` one point. Gives the line
-// that bridges them when moving the ends would collapse a segment.
-std::optional<Segment> link(Segment& before, Segment& after) {
+// What takes the place of two segments so that the first ends where the second starts.
+struct Link {
+    std::vector<Segment> before;
+    std::vector<Segment> after;
+};
+
+Link link(const Segment& before, const Segment& after) {
     const Vec2 a = before.end();
     const Vec2 b = after.start();
     if (samePlace(a, b)) {
-        if (const Segment moved = withStart(after, a); !samePlace(moved.start(), moved.end())) {
-            after = moved;
-            return std::nullopt;
-        }
-        if (const Segment moved = withEnd(before, b); !samePlace(moved.start(), moved.end())) {
-            before = moved;
-            return std::nullopt;
-        }
-        // Both segments are slivers already; a third one keeps the contour connected.
-        return Segment::line(a, b);
+        if (auto moved = movedStart(after, a))
+            return {{before}, *std::move(moved)};
+        if (auto moved = movedEnd(before, b))
+            return {*std::move(moved), {after}};
+    } else {
+        const Vec2 m = midpoint(a, b);
+        auto newBefore = movedEnd(before, m);
+        auto newAfter = movedStart(after, m);
+        if (newBefore && newAfter)
+            return {*std::move(newBefore), *std::move(newAfter)};
     }
-    const Vec2 m = midpoint(a, b);
-    const Segment newBefore = withEnd(before, m);
-    const Segment newAfter = withStart(after, m);
-    if (samePlace(newBefore.start(), newBefore.end()) ||
-        samePlace(newAfter.start(), newAfter.end()))
-        return Segment::line(a, b);
-    before = newBefore;
-    after = newAfter;
-    return std::nullopt;
+    // Moving the ends would collapse a segment.
+    return {{before, Segment::line(a, b)}, {after}};
 }
 
 // Joins the pieces in order, and the last to the first if `closed`.
-Contour chain(std::vector<std::vector<Segment>> pieces, bool closed) {
-    if (closed && pieces.size() == 1 && pieces.front().size() == 1) {
-        // Both ends of one segment would move, which could collapse it.
-        const auto halves = pieces.front().front().split(0.5);
-        pieces.front() = {halves.first, halves.second};
-    }
+Contour chain(const std::vector<std::vector<Segment>>& pieces, bool closed) {
     std::vector<Segment> result;
-    for (std::size_t k = 0; k < pieces.size(); ++k) {
-        if (k > 0) {
-            if (const auto bridge = link(result.back(), pieces[k].front()))
-                result.push_back(*bridge);
+    const auto add = [&](const std::vector<Segment>& segments, std::size_t from = 0) {
+        result.insert(result.end(), segments.begin() + static_cast<std::ptrdiff_t>(from),
+                      segments.end());
+    };
+    for (const std::vector<Segment>& piece : pieces) {
+        if (result.empty()) {
+            add(piece);
+            continue;
         }
-        for (const Segment& s : pieces[k])
-            result.push_back(s);
+        const Link joint = link(result.back(), piece.front());
+        result.pop_back();
+        add(joint.before);
+        add(joint.after);
+        add(piece, 1);
     }
     if (closed) {
-        if (const auto bridge = link(result.back(), result.front()))
-            result.push_back(*bridge);
+        if (result.size() == 1) {
+            // Both ends of one segment would move, which could collapse it.
+            const auto halves = result.front().split(0.5);
+            result = {halves.first, halves.second};
+        }
+        const Link joint = link(result.back(), result.front());
+        const std::vector<Segment> middle(result.begin() + 1, result.end() - 1);
+        result = joint.after;
+        add(middle);
+        add(joint.before);
     }
     return contourOf(std::move(result), closed);
 }
@@ -457,8 +499,11 @@ JoinOutcome join(const std::vector<Contour>& contours, double gap) {
     constexpr std::size_t kNone = static_cast<std::size_t>(-1);
     std::vector<std::size_t> linked(2 * contours.size(), kNone);
     std::vector<std::size_t> group(contours.size());
-    for (std::size_t i = 0; i < group.size(); ++i)
+    std::vector<double> lengths(contours.size()); // of the chain, at its root
+    for (std::size_t i = 0; i < group.size(); ++i) {
         group[i] = i;
+        lengths[i] = contours[i].length();
+    }
     const auto root = [&](std::size_t i) {
         while (group[i] != i)
             i = group[i] = group[group[i]];
@@ -467,10 +512,18 @@ JoinOutcome join(const std::vector<Contour>& contours, double gap) {
     for (const Pair& pair : pairs) {
         if (linked[pair.a] != kNone || linked[pair.b] != kNone)
             continue;
-        // Within one chain the only free ends are its own two, so this closes it.
+        const std::size_t from = root(pair.a / 2);
+        const std::size_t to = root(pair.b / 2);
+        if (from != to) {
+            group[from] = to;
+            lengths[to] += lengths[from];
+        } else if (lengths[to] <= reach) {
+            // Within one chain the only free ends are its own two, so this would close it.
+            // These are near each other only because the whole chain is that short.
+            continue;
+        }
         linked[pair.a] = pair.b;
         linked[pair.b] = pair.a;
-        group[root(pair.a / 2)] = root(pair.b / 2);
     }
 
     JoinOutcome outcome;
