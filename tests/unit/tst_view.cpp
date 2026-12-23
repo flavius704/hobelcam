@@ -375,6 +375,17 @@ private slots:
         QVERIFY(give(reader, sentBy(full(project, 6))) == Step::Applied);
     }
 
+    void fullViewsGoForward() {
+        const doc::Project project = withObjects({square(str("v1"), 0, 0)});
+        for (const int next : {4, 5, 6}) {
+            ViewReader reader;
+            QVERIFY(give(reader, sentBy(full(project, 5))) == Step::Applied);
+            reader.restart();
+            QVERIFY(give(reader, sentBy(full(project, next))) ==
+                    (next < 5 ? Step::Malformed : Step::Applied));
+        }
+    }
+
     void badBegin_data() {
         QTest::addColumn<QString>("member");
         QTest::addColumn<QJsonValue>("value");
