@@ -176,10 +176,13 @@ template <class S> void fields(S& s, Is<QString> auto& value) {
         if (bytes.size() % 2 != 0)
             return s.fail();
         value = QString(bytes.size() / 2, Qt::Uninitialized);
-        qFromLittleEndian<char16_t>(bytes.data(), value.size(), value.data());
+        // An empty view may have no address, which not even a copy of nothing may be given.
+        if (!bytes.isEmpty())
+            qFromLittleEndian<char16_t>(bytes.data(), value.size(), value.data());
     } else {
         QByteArray bytes(value.size() * 2, Qt::Uninitialized);
-        qToLittleEndian<char16_t>(value.constData(), value.size(), bytes.data());
+        if (!bytes.isEmpty())
+            qToLittleEndian<char16_t>(value.constData(), value.size(), bytes.data());
         s(std::as_const(bytes));
     }
 }
