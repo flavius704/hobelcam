@@ -8,10 +8,13 @@
 #include <cassert>
 #include <cmath>
 #include <cstddef>
+#include <functional>
 #include <limits>
 #include <numbers>
 #include <optional>
 #include <tuple>
+#include <unordered_map>
+#include <utility>
 
 namespace hobel::geom {
 
@@ -457,8 +460,56 @@ PathOutcome extend(const Contour& contour, ContourEnd end, const std::vector<Con
     return {PathResult::NoBoundary, {}};
 }
 
-JoinOutcome join(const std::vector<Contour>& contours, double gap) {
+bool runsBack(const Segment& before, const Segment& after, double width) {
+    const bool beforeIsShorter = before.length() <= after.length();
+    const Segment& shorter = beforeIsShorter ? before : after;
+    const Segment& longer = beforeIsShorter ? after : before;
+    const Vec2 middle = shorter.pointAt(0.5);
+    // Near where they meet everything is close, so a short one has to be closer.
+    width = std::min(width, shorter.length() / 8.0);
+    return distance(longer.pointAt(nearestParameter(longer, middle)), middle) <= width;
+}
+
+namespace {
+
+// Finds points near a point without looking at all of them.
+class Places {
+public:
+    explicit Places(double reach) : m_reach(reach) {}
+    void add(Vec2 p, std::size_t value) { m_cells[cell(p)].push_back({p, value}); }
+    // visit(value) for those within the distance, until it returns false.
+    template <typename F> void near(Vec2 p, F&& visit) const {
+        const Cell middle = cell(p);
+        for (const double dx : {0.0, -1.0, 1.0})
+            for (const double dy : {0.0, -1.0, 1.0}) {
+                const auto found = m_cells.find({middle.first + dx, middle.second + dy});
+                if (found == m_cells.end())
+                    continue;
+                for (const auto& [q, value] : found->second)
+                    if (withinGap(p, q, m_reach) && !visit(value))
+                        return;
+            }
+    }
+
+private:
+    // Whole numbers, exact for every coordinate a project can store.
+    using Cell = std::pair<double, double>;
+    struct Hash {
+        std::size_t operator()(const Cell& c) const {
+            return std::hash<double>()(c.first) * 31 + std::hash<double>()(c.second);
+        }
+    };
+    Cell cell(Vec2 p) const { return {std::floor(p.x / m_reach), std::floor(p.y / m_reach)}; }
+
+    double m_reach;
+    std::unordered_map<Cell, std::vector<std::pair<Vec2, std::size_t>>, Hash> m_cells;
+};
+
+} // namespace
+
+JoinOutcome join(const std::vector<Contour>& contours, double gap, JoinRule rule) {
     gap = effectiveGap(gap);
+    JoinOutcome outcome;
     const double reach = std::max(gap, tol::kSamePoint);
     // End e is the start of contour e / 2 if e is even, its end if odd.
     const auto endPoint = [&](std::size_t e) {
@@ -472,8 +523,6 @@ JoinOutcome join(const std::vector<Contour>& contours, double gap) {
             ends.push_back(2 * i + 1);
         }
     }
-    std::sort(ends.begin(), ends.end(),
-              [&](std::size_t a, std::size_t b) { return endPoint(a).x < endPoint(b).x; });
 
     struct Pair {
         double distance;
@@ -481,15 +530,61 @@ JoinOutcome join(const std::vector<Contour>& contours, double gap) {
         std::size_t a, b;
     };
     std::vector<Pair> pairs;
-    for (std::size_t i = 0; i < ends.size(); ++i) {
-        const Vec2 p = endPoint(ends[i]);
-        for (std::size_t j = i + 1; j < ends.size() && endPoint(ends[j]).x - p.x <= reach; ++j) {
-            const Vec2 q = endPoint(ends[j]);
-            if (!withinGap(p, q, gap))
+    const auto addPair = [&](std::size_t a, std::size_t b) {
+        const Vec2 p = endPoint(a);
+        const Vec2 q = endPoint(b);
+        pairs.push_back({distance(p, q), midpoint(p, q), std::min(a, b), std::max(a, b)});
+    };
+    if (rule == JoinRule::OnlyPairs) {
+        Places places(reach);
+        for (const std::size_t e : ends)
+            places.add(endPoint(e), e);
+        Places reported(reach);
+        constexpr std::size_t kNobody = static_cast<std::size_t>(-1);
+        std::vector<std::size_t> only(2 * contours.size(), kNobody);
+        for (const std::size_t e : ends) {
+            std::size_t others = 0;
+            places.near(endPoint(e), [&](std::size_t other) {
+                if (other != e) {
+                    ++others;
+                    only[e] = other;
+                }
+                return others < 2;
+            });
+            if (others < 2)
                 continue;
-            pairs.push_back({distance(p, q), midpoint(p, q), std::min(ends[i], ends[j]),
-                             std::max(ends[i], ends[j])});
+            only[e] = kNobody;
+            bool isNew = true;
+            reported.near(endPoint(e), [&](std::size_t) { return isNew = false; });
+            if (isNew) {
+                reported.add(endPoint(e), e);
+                outcome.crowded.push_back(endPoint(e));
+            }
         }
+        // The segment at an end, towards it.
+        const auto last = [&](std::size_t e) {
+            const auto& segments = contours[e / 2].segments();
+            return e % 2 == 0 ? segments.front().reversed() : segments.back();
+        };
+        for (const std::size_t e : ends) {
+            if (only[e] == kNobody || only[e] < e || only[only[e]] != e)
+                continue;
+            // One segment whose own ends meet is a loop.
+            const bool isLoop = only[e] / 2 == e / 2 && contours[e / 2].segments().size() == 1;
+            if (!isLoop &&
+                runsBack(last(e), last(only[e]).reversed(), std::max(reach, tol::kCurve)))
+                outcome.doubled.push_back(midpoint(endPoint(e), endPoint(only[e])));
+            else
+                addPair(e, only[e]);
+        }
+    } else {
+        std::sort(ends.begin(), ends.end(),
+                  [&](std::size_t a, std::size_t b) { return endPoint(a).x < endPoint(b).x; });
+        for (std::size_t i = 0; i < ends.size(); ++i)
+            for (std::size_t j = i + 1;
+                 j < ends.size() && endPoint(ends[j]).x - endPoint(ends[i]).x <= reach; ++j)
+                if (withinGap(endPoint(ends[i]), endPoint(ends[j]), gap))
+                    addPair(ends[i], ends[j]);
     }
     std::sort(pairs.begin(), pairs.end(), [](const Pair& x, const Pair& y) {
         return std::tie(x.distance, x.middle.x, x.middle.y, x.a, x.b) <
@@ -526,7 +621,6 @@ JoinOutcome join(const std::vector<Contour>& contours, double gap) {
         linked[pair.b] = pair.a;
     }
 
-    JoinOutcome outcome;
     std::vector<bool> used(contours.size(), false);
     for (std::size_t i = 0; i < contours.size(); ++i) {
         if (used[i])
