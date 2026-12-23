@@ -15,10 +15,13 @@ hobel_test(tst_geom SOURCES unit/tst_geom.cpp DEPENDS hobel_geom)
 hobel_test(tst_polynomial SOURCES unit/tst_polynomial.cpp DEPENDS hobel_geom)
 hobel_test(tst_fit SOURCES unit/tst_fit.cpp DEPENDS hobel_geom)
 hobel_test(tst_check SOURCES unit/tst_check.cpp DEPENDS hobel_geom)
+hobel_test(tst_doubled SOURCES unit/tst_doubled.cpp DEPENDS hobel_geom)
 hobel_test(tst_shapes SOURCES unit/tst_shapes.cpp DEPENDS hobel_geom)
 hobel_test(tst_bspline SOURCES unit/tst_bspline.cpp DEPENDS hobel_geom)
 hobel_test(tst_fillet SOURCES unit/tst_fillet.cpp DEPENDS hobel_geom)
 hobel_test(tst_intersect SOURCES unit/tst_intersect.cpp DEPENDS hobel_geom)
+hobel_test(tst_path SOURCES unit/tst_path.cpp DEPENDS hobel_geom)
+hobel_test(review_path SOURCES unit/review_path.cpp DEPENDS hobel_geom)
 hobel_test(tst_boolean SOURCES unit/tst_boolean.cpp oracle/oracle.cpp DEPENDS hobel_geom)
 # Unoptimized, with sanitizers, the oracle's sampling took most of tst_boolean's
 # time limit (M1-21). It stays sanitized; tst_oracle, in its own directory, keeps
@@ -43,6 +46,12 @@ hobel_test(tst_selector SOURCES unit/tst_selector.cpp unit/doc_samples.h DEPENDS
 hobel_test(tst_query_commands SOURCES unit/tst_query_commands.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
 hobel_test(tst_doc_arrange SOURCES unit/tst_doc_arrange.cpp unit/doc_samples.h
+    DEPENDS hobel_doc)
+hobel_test(tst_path_commands SOURCES unit/tst_path_commands.cpp unit/doc_samples.h
+    DEPENDS hobel_doc)
+hobel_test(tst_doubled_commands SOURCES unit/tst_doubled_commands.cpp unit/doc_samples.h
+    DEPENDS hobel_doc)
+hobel_test(tst_shape_commands SOURCES unit/tst_shape_commands.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
 hobel_test(tst_doc_text SOURCES unit/tst_doc_text.cpp unit/doc_samples.h
     DEPENDS hobel_doc)

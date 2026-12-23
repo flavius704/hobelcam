@@ -32,6 +32,9 @@ Result<bool> addSelectionCommands(Registry& registry);
 Result<bool> addTransformCommands(Registry& registry);
 // arrange.*: copy, delete, group, ungroup, convert-to-path.
 Result<bool> addArrangeCommands(Registry& registry);
+// boolean.*, path.offset and corner.*: what makes new outlines from old ones.
+Result<bool> addShapeCommands(Registry& registry);
+
 // Makes the contours of a text from its parameters, ignoring x and y: the first
 // baseline lies on y = 0, align puts each line by x = 0, y points up, and every next line
 // is lineSpacing * em lower. docs/hbl-format.md, "Text", has the exact meaning.

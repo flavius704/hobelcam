@@ -558,6 +558,8 @@ private slots:
              obj({{"steps",
                    QJsonArray{step("layer.rename", obj({{"id", "l1"}, {"name", "Oak"}}))}}})},
             {str("layer.add"), obj({{"sheet", "s1"}, {"name", "New"}})},
+            {str("path.trim"), obj({{"object", "v1"}, {"at", QJsonArray{0, 0}}, {"radius", 1}})},
+            {str("path.extend"), obj({{"object", "v1"}, {"at", QJsonArray{0, 0}}, {"radius", 1}})},
             {str("transform.move"), obj({{"objects", "v1"}, {"by", QJsonArray{1, 2}}})}};
         int done = 0;
         for (const doc::Command* command : commands().all()) {
