@@ -4,6 +4,7 @@
 #include "doc/session.h"
 #include "doc_samples.h"
 #include "hobel/file_reader.h"
+#include "support/small_pdf.h"
 #include "support/test_main.h"
 
 #include <QDir>
@@ -19,6 +20,7 @@
 
 using namespace hobel;
 using namespace hobel::doc;
+using hobel::test::smallPdf;
 using namespace Qt::StringLiterals;
 
 namespace {
@@ -57,10 +59,14 @@ class TestFileReader : public QObject {
     }
     Result<Reply> import(const QString& path, const QString& units = {},
                          RunWatch* watch = nullptr) const {
+        return importWith(path, units.isEmpty() ? QJsonObject() : QJsonObject{{u"units"_s, units}},
+                          watch);
+    }
+    Result<Reply> importWith(const QString& path, QJsonObject args,
+                             RunWatch* watch = nullptr) const {
         Session session(m_registry, hobel::test::emptyProject());
-        QJsonObject args{{u"sheet"_s, u"s1"_s}, {u"file"_s, path}};
-        if (!units.isEmpty())
-            args.insert(u"units"_s, units);
+        args.insert(u"sheet"_s, u"s1"_s);
+        args.insert(u"file"_s, path);
         return session.run(u"project.import"_s, args, Author::Mcp, 0, watch);
     }
     // "code argument", or the names of the layers and the corners.
@@ -107,6 +113,10 @@ private slots:
         QTest::newRow("dxf in inches") << dxf("Cut", 1) << u"Cut 25.4,50.8 101.6,152.4"_s;
         QTest::newRow("dxf on layer 0") << dxf("0", 4) << u"0 1,2 4,6"_s;
         QTest::newRow("dxf after spaces") << "  " + dxf("Cut", 4) << u"Cut 1,2 4,6"_s;
+        const QByteArray pdf = smallPdf({"1 0 0 RG 1 2 m 4 6 l S"});
+        QTest::newRow("pdf") << pdf << u"#ff0000 1,2 4,6"_s;
+        QTest::newRow("pdf in a letter") << "Dear customer,\n\n" + pdf << u"#ff0000 1,2 4,6"_s;
+        QTest::newRow("pdf without a page") << QByteArray("%PDF-1.7\n") << u"damaged file"_s;
         QTest::newRow("empty") << QByteArray() << u"unknown_format file"_s;
         QTest::newRow("spaces") << QByteArray("  \n") << u"unknown_format file"_s;
         QTest::newRow("text") << QByteArray("Dear customer,\n") << u"unknown_format file"_s;
@@ -137,6 +147,83 @@ private slots:
         };
         QCOMPARE(summary(import(write(u"a.dxf"_s, table("Cut")))), u"Unused|Cut 1,2 4,6");
         QCOMPARE(summary(import(write(u"b.dxf"_s, table("0")))), u"0|Unused|Cut 1,2 4,6");
+    }
+
+    // Codes and counts of the notes, and the number of pages.
+    static QString about(const Result<Reply>& reply) {
+        if (!reply)
+            return summary(reply);
+        QString text;
+        for (const QJsonValue& note : reply.value().value.value(u"notes"_s).toArray())
+            text += u"%1 %2; "_s.arg(note[u"code"_s].toString()).arg(note[u"count"_s].toInt());
+        return text + QString::number(reply.value().value.value(u"pages"_s).toInt(-1));
+    }
+
+    void pages() {
+        const QString one = write(u"one.pdf"_s, smallPdf({"1 1 m 2 2 l S"}));
+        QCOMPARE(about(import(one)), u"1");
+        const QString three = write(
+            u"three.pdf"_s, smallPdf({"1 1 m 2 2 l S", "3 3 m 4 4 l S", "BT ET 5 5 m 6 6 l S"}));
+        const auto first = import(three);
+        QCOMPARE(summary(first), u"#000000 1,1 2,2");
+        QCOMPARE(about(first), u"other_pages 2; 3");
+        QCOMPARE(first.value().value.value(u"notes"_s)[0][u"message"_s].toString(),
+                 u"The file has 3 pages. This is the first. Pass page for another.");
+        // Before all others, of which only the first ones are shown.
+        const QString text =
+            write(u"text.pdf"_s, smallPdf({"BT /F 9 Tf (x) Tj ET 1 1 m 2 2 l S", "3 3 m 4 4 l S"}));
+        QCOMPARE(about(import(text)), u"other_pages 1; unsupported 1; 2");
+        // Whoever chose one knows.
+        QCOMPARE(about(importWith(three, {{u"page"_s, 1}})), u"3");
+        QCOMPARE(summary(importWith(three, {{u"page"_s, 2}})), u"#000000 3,3 4,4");
+        QCOMPARE(summary(importWith(three, {{u"page"_s, 3}})), u"#000000 5,5 6,6");
+        const auto none = importWith(three, {{u"page"_s, 4}});
+        QCOMPARE(summary(none), u"no_such_page page");
+        QCOMPARE(none.error().data.value(u"pages"_s), QJsonValue(3));
+        QCOMPARE(about(import(write(u"a.svg"_s, kSvg))), u"-1");
+    }
+
+    void unitsOfPdf() {
+        const QString path = write(u"a.pdf"_s, smallPdf({"1 1 m 2 3 l S"}));
+        const auto larger = import(path, u"cm"_s);
+        QCOMPARE(summary(larger), u"#000000 10,10 20,30");
+        QCOMPARE(about(larger), u"other_units 1; 1");
+    }
+
+    void layersByColour() {
+        // One layer of the file with two colours.
+        QByteArray bytes = smallPdf({"/OC /a BDC 1 0 0 RG 1 1 m 2 2 l S 0 1 0 RG 3 3 m 4 4 l S "
+                                     "EMC"});
+        // Without moving anything, so the table stays right.
+        const QByteArray empty = "/Resources << >> >>";
+        QCOMPARE(bytes.count(empty), 1);
+        bytes.replace(empty, "/Resources 90 0 R >>");
+        const qsizetype at = bytes.indexOf("xref");
+        bytes.insert(at, "90 0 obj\n<< /Properties << /a 91 0 R >> >>\nendobj\n"
+                         "91 0 obj\n<< /Type /OCG /Name (Cut) >>\nendobj\n");
+        bytes.replace("/Type /Catalog",
+                      "/Type /Catalog /OCProperties << /OCGs [91 0 R] /D << >> >>");
+        const QString path = write(u"layers.pdf"_s, bytes);
+        QCOMPARE(summary(import(path)), u"Cut 1,1 4,4");
+        QCOMPARE(summary(importWith(path, {{u"layers_by"_s, u"file"_s}})), u"Cut 1,1 4,4");
+        QCOMPARE(summary(importWith(path, {{u"layers_by"_s, u"colour"_s}})),
+                 u"Cut #ff0000|Cut #00ff00 1,1 4,4");
+    }
+
+    void optionsOfOtherFormats() {
+        for (const QString& path : {write(u"o.svg"_s, kSvg), write(u"o.dxf"_s, dxf("Cut", 4))}) {
+            const auto page = importWith(path, {{u"page"_s, 1}});
+            QCOMPARE(summary(page), u"unsupported_option page");
+            QVERIFY(page.error().message.startsWith(path.endsWith(u"svg") ? u"SVG"_s : u"DXF"_s));
+            QCOMPARE(page.error().hint, u"Leave out page.");
+            QCOMPARE(summary(importWith(path, {{u"layers_by"_s, u"colour"_s}})),
+                     u"unsupported_option layers_by");
+            QVERIFY(importWith(path, {{u"layers_by"_s, u"file"_s}}));
+        }
+        // What is wrong with the file comes first.
+        const auto other = importWith(write(u"o.txt"_s, "Hello"), {{u"page"_s, 1}});
+        QCOMPARE(summary(other), u"unknown_format file");
+        QCOMPARE(other.error().message, u"This is not an SVG, DXF or PDF file.");
     }
 
     void unknownUnits() {

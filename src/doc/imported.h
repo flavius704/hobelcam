@@ -7,6 +7,7 @@
 
 #include <QString>
 
+#include <optional>
 #include <vector>
 
 // What project.import gets from the reader of a file. Objects come as the file has them:
@@ -39,6 +40,7 @@ struct ImportedDrawing {
     std::vector<ImportedLayer> layers; // bottom to top, empty ones too. In mm, y up
     std::vector<ImportNote> notes;
     geom::Bounds bounds; // of all objects, also those on hidden layers
+    std::optional<qint64> pageCount; // of the file, for formats with pages
 };
 
 } // namespace hobel::doc

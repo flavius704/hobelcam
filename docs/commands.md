@@ -1022,19 +1022,21 @@ hobel project history <project.hbl>
 
 ### project.import
 
-Put the content of an SVG or DXF file on a sheet.
+Put the content of an SVG, DXF or PDF file on a sheet.
 
 ```
 hobel project import <project.hbl>
 ```
 
-The format is recognised by the content of the file. New layers come on top, in the order of the file, and have its colours and what is hidden and locked there. A layer that others are merged into stays as it is, so hidden objects can become visible. Objects on no layer come to one named after the file. Nothing is joined, closed or cleaned up. Refused with unknown_units if neither the file nor units says how large it is; the data of the error then has min and max in units of the file. A point is 1/72 inch and a pixel 1/96.
+The format is recognised by the content of the file. New layers come on top, in the order of the file, and have its colours and what is hidden and locked there. A layer that others are merged into stays as it is, so hidden objects can become visible. Objects on no layer come to one named after the file. Nothing is joined, closed or cleaned up. Refused with unknown_units if neither the file nor units says how large it is; the data of the error then has min and max in units of the file. A point is 1/72 inch and a pixel 1/96. The lower left corner of a PDF page comes to 0,0. If the drawing on it is not at full size, use transform.scale afterwards. AI files can be read if they were saved with PDF content.
 
 | Argument | Type | Notes | |
 |---|---|---|---|
 | `sheet` | id | required | The sheet it goes on. |
-| `file` | file | required | The SVG or DXF file. |
+| `file` | file | required | The SVG, DXF, PDF or AI file. |
 | `units` | mm\|cm\|m\|inch\|foot\|point\|pixel |  | What one unit of the file is. Counts before what the file says, and is needed if the file does not say it. |
+| `page` | integer | at least 1 | Which page of a PDF file. Without it the first. |
+| `layers_by` | file\|colour | default file | What makes the layers of a PDF file: those of the file, or one for each colour of lines and fillings. Pages without layers are always sorted by colour. |
 | `same_layers` | merge\|new | default merge | What to do with a layer whose name the sheet has already: merge its objects into that one, or make a new one. |
 | `at` | x,y | mm | Where the lower left corner of the content goes. Without it the content keeps the coordinates of the file. |
 
@@ -1048,6 +1050,7 @@ The format is recognised by the content of the file. New layers come on top, in 
 | `notes_total` | integer | required | How many kinds there are. |
 | `min` | x,y | mm | Lower left corner, if there are any objects. |
 | `max` | x,y | mm | Upper right corner, if there are any objects. |
+| `pages` | integer |  | How many pages a PDF file has. |
 
 Changes the document. One undo step.
 

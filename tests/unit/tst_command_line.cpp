@@ -4,6 +4,7 @@
 #include "hobel/command_line.h"
 #include "hobel/typed_call.h"
 #include "support/peer.h"
+#include "support/small_pdf.h"
 #include "support/test_main.h"
 
 #include <QDir>
@@ -580,6 +581,20 @@ private slots:
                      .exit,
                  0);
         QCOMPARE(hobel(words({"import", "job.hbl", "none.svg", "--sheet", "s1"})).exit, 1);
+        QCOMPARE(hobel(words({"import", "job.hbl", "sign.svg", "--sheet", "s1", "--units", "mm",
+                              "--page", "1"}))
+                     .exit,
+                 1);
+
+        QFile pages(file("sign.pdf"));
+        QVERIFY(pages.open(QIODevice::WriteOnly));
+        pages.write(hobel::test::smallPdf({"1 1 m 2 2 l S", "3 3 m 5 6 l S"}));
+        pages.close();
+        const QJsonObject second =
+            ask(words({"import", "job.hbl", "sign.pdf", "--sheet", "s1", "--page", "2"}));
+        QCOMPARE(second.value(str("pages")), QJsonValue(2));
+        QCOMPARE(second.value(str("notes")), QJsonValue(QJsonArray()));
+        QCOMPARE(second.value(str("max")), QJsonValue(QJsonArray{5, 6}));
         QCOMPARE(hobel(words({"import", "--help"})).exit, 0);
     }
 

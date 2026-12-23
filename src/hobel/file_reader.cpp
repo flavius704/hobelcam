@@ -4,6 +4,7 @@
 #include "doc/session.h"
 #include "hobel/file_error.h"
 #include "io/dxf_read.h"
+#include "io/pdf_read.h"
 #include "io/svg_read.h"
 
 #include <QDir>
@@ -106,30 +107,81 @@ Error refused(const io::Imported& drawing) {
     return error;
 }
 
+// Whoever asks for a page of a file without pages means another file, or another format.
+std::optional<Error> refusedOption(const doc::ImportRequest& request, const QString& format) {
+    const auto unsupported = [&](const char* argument, const QString& message) {
+        return Error{QStringLiteral("unsupported_option"), message,
+                     QStringLiteral("Leave out %1.").arg(QLatin1String(argument)),
+                     QString::fromLatin1(argument)};
+    };
+    if (request.page)
+        return unsupported("page", QStringLiteral("%1 files have no pages.").arg(format));
+    if (request.layersByColour)
+        return unsupported("layers_by",
+                           QStringLiteral("%1 files cannot be sorted by colour.").arg(format));
+    return std::nullopt;
+}
+
+Result<doc::ImportedDrawing> asResult(io::ImportedPdf read, const doc::ImportRequest& request) {
+    if (read.error) {
+        Error error = refused(read);
+        if (error.code == u"no_such_page") {
+            error.argument = QStringLiteral("page");
+            error.data.insert(QStringLiteral("pages"), read.pages);
+        }
+        return error;
+    }
+    const qint64 pages = read.pages;
+    doc::ImportedDrawing drawing(std::move(read));
+    drawing.pageCount = pages;
+    if (!request.page && pages > 1)
+        drawing.notes.insert(
+            drawing.notes.begin(),
+            {QStringLiteral("other_pages"),
+             {},
+             pages - 1,
+             QStringLiteral("The file has %1 pages. This is the first. Pass page for another.")
+                 .arg(pages)});
+    return drawing;
+}
+
 } // namespace
 
 Result<doc::ImportedDrawing> readDrawing(const doc::CommandContext& context,
                                          const doc::ImportRequest& request) {
     io::DxfOptions dxf;
     io::SvgOptions svg;
-    dxf.millimetresPerUnit = svg.millimetresPerUnit = request.millimetresPerUnit;
-    const auto bytes = contentOf(context, request.file, std::max(dxf.mostBytes, svg.mostBytes));
+    io::PdfOptions pdf;
+    dxf.millimetresPerUnit = svg.millimetresPerUnit = pdf.millimetresPerUnit =
+        request.millimetresPerUnit;
+    pdf.page = request.page.value_or(1);
+    pdf.layersByColour = request.layersByColour;
+    const auto bytes =
+        contentOf(context, request.file, std::max({dxf.mostBytes, svg.mostBytes, pdf.mostBytes}));
     if (!bytes)
         return bytes.error();
     if (!context.goesOn(std::nullopt, QStringLiteral("Reading the drawing")))
         return doc::CommandContext::cancelled();
     const bool isSvg = looksLikeSvg(bytes.value());
+    if (!isSvg) {
+        // Its reader knows best where a PDF file may start, and is quick to say that it is none.
+        io::ImportedPdf read = io::readPdf(bytes.value(), pdf);
+        if (!read.error || read.error->code != u"not_pdf")
+            return asResult(std::move(read), request);
+    }
     io::Imported drawing =
         isSvg ? io::readSvg(bytes.value(), svg) : io::readDxf(bytes.value(), dxf);
     if (!drawing.error) {
+        if (auto unsupported =
+                refusedOption(request, isSvg ? QStringLiteral("SVG") : QStringLiteral("DXF")))
+            return std::move(*unsupported);
         if (!isSvg)
             dropUnusedZero(drawing);
         return doc::ImportedDrawing(std::move(drawing));
     }
     // The reader of DXF got everything that is not SVG. A DWG file has its own message.
     if (drawing.error->code == u"not_dxf" && !bytes.value().startsWith("AC10"))
-        return aboutFile("unknown_format",
-                         QStringLiteral("This is neither an SVG nor a DXF file."));
+        return aboutFile("unknown_format", QStringLiteral("This is not an SVG, DXF or PDF file."));
     return refused(drawing);
 }
 

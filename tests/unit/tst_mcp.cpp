@@ -4,6 +4,7 @@
 #include "doc/commands.h"
 #include "hobel/mcp_server.h"
 #include "support/peer.h"
+#include "support/small_pdf.h"
 #include "support/test_main.h"
 
 #include <QDir>
@@ -712,6 +713,26 @@ private slots:
         QCOMPARE(Roots::of({file("wide/there")}).error().code, str("not_found"));
         QCOMPARE(Roots::of({str("/")}).value().inside(str("etc/x")).value().endsWith(str("/x")),
                  true);
+    }
+
+    void pagesOfPdf() {
+        makeProject("w/job.hbl");
+        QVERIFY(write(file("w/a.pdf"), test::smallPdf({"1 1 m 2 2 l S", "3 3 m 5 6 l S"})));
+        Agent agent(root());
+        agent.begin();
+        const QString project = agent.open(str("job.hbl"));
+        const auto import = [&](QJsonObject arguments) {
+            arguments.insert(str("project"), project);
+            arguments.insert(str("sheet"), str("s1"));
+            arguments.insert(str("file"), str("a.pdf"));
+            return agent.tool("import_file", arguments);
+        };
+        const QJsonObject first = import({});
+        QCOMPARE(first.value(str("pages")), QJsonValue(2));
+        QCOMPARE(first.value(str("notes"))[0][str("code")], QJsonValue(str("other_pages")));
+        const QJsonObject second = import(obj({{"page", 2}}));
+        QCOMPARE(second.value(str("min")), QJsonValue(QJsonArray{3, 3}));
+        QCOMPARE(codeOf(import(obj({{"page", 3}}))), str("no_such_page"));
     }
 
     void onlyInside() {
