@@ -378,6 +378,28 @@ class WindowTest : public QObject {
         }
     };
 
+    static void rectangleAt(Workshop& shop, geom::Vec2 corner, double width, double height) {
+        const std::size_t before = objectsIn(shop.project());
+        QCOMPARE(run(shop.project(), "draw.rectangle",
+                     obj({{"on", layerIds(shop)[0]},
+                          {"corner", QJsonArray{corner.x, corner.y}},
+                          {"size", QJsonArray{width, height}}})),
+                 QString());
+        QVERIFY(until([&] { return objectsIn(shop.project()) == before + 1; }));
+    }
+    static const std::vector<geom::Contour>& contoursOf(Workshop& shop, std::size_t i) {
+        return shop.project().view()->sheets[0].layers[0].drawables.at(i)->contours;
+    }
+    // From the lower left to the upper right corner.
+    static QString frameOf(Workshop& shop, std::size_t i) {
+        geom::Bounds all;
+        for (const geom::Contour& contour : contoursOf(shop, i))
+            all.include(contour.bounds());
+        return str("%1,%2 %3,%4")
+            .arg(QString::number(all.min.x, 'f', 2), QString::number(all.min.y, 'f', 2),
+                 QString::number(all.max.x, 'f', 2), QString::number(all.max.y, 'f', 2));
+    }
+
     // What the strip above the picture says, if it is there.
     static QString noteOf(const ProjectTab* tab) {
         const auto* strip = tab->findChild<QWidget*>(str("notes"));
@@ -2310,6 +2332,203 @@ private slots:
         QCOMPARE(shop.messages,
                  QStringList{objects == 4 ? str("Objects from it: 4.")
                                           : str("There is nothing to break apart.")});
+    }
+
+    // ---- Shapes
+
+    void unites() {
+        Workshop shop(0);
+        rectangleAt(shop, {10, 10}, 50, 30);
+        rectangleAt(shop, {40, 20}, 50, 30);
+        QVERIFY(!action(shop.window, "Unite")->isEnabled());
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Unite")->trigger();
+        QVERIFY(!shop.window.findChild<PathPanel*>());
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(1));
+        QCOMPARE(contoursOf(shop, 0).size(), std::size_t(1));
+        QCOMPARE(frameOf(shop, 0), str("10.00,10.00 90.00,50.00"));
+        QCOMPARE(shop.messages, QStringList{str("They are one path now.")});
+        QVERIFY(until([&] { return shop.selected() == QStringList{str("v1")}; }));
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(until([&] { return objectsIn(shop.project()) == 2; }));
+    }
+
+    void intersects() {
+        Workshop shop(0);
+        rectangleAt(shop, {10, 10}, 50, 30);
+        rectangleAt(shop, {40, 20}, 50, 30);
+        rectangleAt(shop, {200, 10}, 50, 30);
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Intersect")->trigger();
+        QVERIFY(until([&] { return shop.messages.size() == 1; }));
+        QVERIFY2(shop.messages[0].endsWith(u"Nothing was changed."), qPrintable(shop.messages[0]));
+        QCOMPARE(objectsIn(shop.project()), std::size_t(3));
+        shop.click({200, 25});
+        action(shop.window, "Delete")->trigger();
+        QVERIFY(shop.settles());
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Intersect")->trigger();
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(1));
+        QCOMPARE(frameOf(shop, 0), str("40.00,20.00 60.00,40.00"));
+    }
+
+    void subtracts() {
+        Workshop shop(0);
+        rectangleAt(shop, {10, 10}, 200, 100); // a board and two holes
+        rectangleAt(shop, {20, 20}, 10, 10);
+        rectangleAt(shop, {150, 50}, 10, 10);
+        shop.click({10, 60});
+        action(shop.window, "Subtract...")->trigger();
+        const Below panel{shop};
+        QVERIFY(panel.says("Select what is to be cut as well as what cuts it."));
+        QVERIFY(!panel.apply().isEnabled());
+        action(shop.window, "Select All")->trigger();
+        QVERIFY(panel.says("Objects cut: 1."));
+        panel.apply().click();
+        QVERIFY(shop.settles());
+        QCOMPARE(order(shop.project().view()), QStringList{str("v1 v2")});
+        QCOMPARE(contoursOf(shop, 0).size(), std::size_t(2));
+        QCOMPARE(shop.messages, QStringList{str("Objects cut: 1.")});
+        QVERIFY(until([&] { return shop.selected() == (QStringList{str("v1"), str("v2")}); }));
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(until([&] { return objectsIn(shop.project()) == 3; }));
+
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Subtract...")->trigger();
+        auto& cutters = panel.part<QComboBox>("cutters");
+        QCOMPARE(cutters.currentIndex(), 0);
+        cutters.setCurrentIndex(1);
+        panel.part<QCheckBox>("keepCutters").setChecked(true);
+        QVERIFY(panel.says("Objects cut: 1."));
+        panel.apply().click();
+        QVERIFY(shop.settles());
+        QCOMPARE(order(shop.project().view()), QStringList{str("v1 v2 v3")});
+        QCOMPARE(contoursOf(shop, 0).size(), std::size_t(3));
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(until([&] { return contoursOf(shop, 0).size() == 1; }));
+
+        // What decides is what lies on top, and neither choice is kept.
+        shop.click({10, 60});
+        action(shop.window, "Bring to Front")->trigger();
+        QVERIFY(shop.settles());
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Subtract...")->trigger();
+        QCOMPARE(panel.part<QComboBox>("cutters").currentIndex(), 0);
+        QVERIFY(!panel.part<QCheckBox>("keepCutters").isChecked());
+        QVERIFY(panel.says("Objects of which nothing is left: 2."));
+        QVERIFY(panel.apply().isEnabled());
+        panel.part<QComboBox>("cutters").setCurrentIndex(1);
+        QVERIFY(panel.says("Objects of which nothing is left: 1."));
+    }
+
+    // More than an edit may name.
+    void subtractsVeryMany() {
+        Workshop shop(0);
+        rectangleAt(shop, {5, 5}, 590, 390);
+        rectangleAt(shop, {10, 10}, 4, 4);
+        QCOMPARE(run(shop.project(), "transform.array",
+                     obj({{"objects", "v2"},
+                          {"kind", "grid"},
+                          {"columns", 50},
+                          {"rows", 22},
+                          {"spacing", QJsonArray{10, 10}}})),
+                 QString());
+        QVERIFY(until([&] { return objectsIn(shop.project()) == 1101; }));
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Subtract...")->trigger();
+        const Below panel{shop};
+        panel.part<QComboBox>("cutters").setCurrentIndex(1);
+        QVERIFY(panel.says("Objects cut: 1."));
+        panel.apply().click();
+        QVERIFY(until([&] { return objectsIn(shop.project()) == 1; }));
+        QCOMPARE(contoursOf(shop, 0).size(), std::size_t(1101));
+        QVERIFY(until([&] { return shop.selected() == QStringList{str("v1")}; }));
+    }
+
+    void offsets() {
+        Workshop shop(2);
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Offset...")->trigger();
+        const Below panel{shop};
+        QVERIFY(panel.says("New outlines: 2."));
+        panel.number().setText(str("x"));
+        QVERIFY(panel.says("This needs a number."));
+        panel.number().setText(str("-20"));
+        QVERIFY(panel.says("Nothing is left at this distance."));
+        QVERIFY(!panel.apply().isEnabled());
+        panel.number().setText(numberText(-2.5));
+        QVERIFY(panel.says("New outlines: 2."));
+        QTest::keyClick(&panel.number(), Qt::Key_Return);
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(4));
+        QCOMPARE(frameOf(shop, 1), str("12.50,12.50 57.50,37.50"));
+        // Those that are new, to go on with.
+        const auto& now = shop.project().view()->sheets[0].layers[0].drawables;
+        QStringList made{now[1]->id, now[3]->id};
+        made.sort();
+        QVERIFY(until([&] { return shop.selected() == made; }));
+        action(shop.window, "Offset...")->trigger();
+        QCOMPARE(panel.number().text(), numberText(-2.5));
+        QTest::keyClick(&panel.number(), Qt::Key_Escape);
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(until([&] { return objectsIn(shop.project()) == 2; }));
+    }
+
+    void cutsCorners_data() {
+        QTest::addColumn<QString>("title");
+        QTest::addColumn<QString>("frame");
+        QTest::addColumn<int>("segments");
+        QTest::newRow("round") << str("Round Corners...") << str("10.00,10.00 60.00,40.00") << 8;
+        QTest::newRow("bevel") << str("Bevel Corners...") << str("10.00,10.00 60.00,40.00") << 8;
+        // The centre of the cutter is 3 mm from the corner, on the bisector and on the longer edge.
+        // An arc of a dogbone has the old corner in its middle, where it is parted.
+        QTest::newRow("dogbone") << str("Dogbones...") << str("9.12,9.12 60.88,40.88") << 12;
+        QTest::newRow("t-bone") << str("T-Bones...") << str("10.00,7.00 60.00,43.00") << 8;
+    }
+    void cutsCorners() {
+        QFETCH(QString, title);
+        QFETCH(QString, frame);
+        QFETCH(int, segments);
+        Workshop shop(2);
+        shop.click({10, 25});
+        action(shop.window, qPrintable(title))->trigger();
+        const Below panel{shop};
+        const bool isBone = title.contains(str("Bones")) || title.contains(str("bones"));
+        if (isBone) {
+            // Around a part the cutter reaches each corner.
+            QVERIFY(panel.says("There is no corner that the cutter leaves."));
+            panel.part<QComboBox>("side").setCurrentIndex(1);
+        }
+        QVERIFY(panel.says("Corners changed: 4."));
+        panel.number().setText(str("60"));
+        QVERIFY(panel.becomes("left", "Corners left alone, as an edge is too short: 4."));
+        QVERIFY(!panel.apply().isEnabled());
+        panel.number().setText(str("0"));
+        QVERIFY(panel.says(isBone ? "Radius of the cutter: This needs a number above 0."
+                                  : "This needs a number above 0."));
+        panel.number().setText(str("3"));
+        if (isBone) {
+            panel.part<QLineEdit>("clearance").setText(str("-1"));
+            QVERIFY(panel.says("Added to it: This needs a number that is not below 0."));
+            panel.part<QLineEdit>("clearance").setText(str("0"));
+        }
+        QVERIFY(panel.says("Corners changed: 4."));
+        panel.apply().click();
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.messages, QStringList{str("Corners changed: 4.")});
+        QCOMPARE(contoursOf(shop, 0)[0].segments().size(), std::size_t(segments));
+        QCOMPARE(frameOf(shop, 0), frame);
+        QCOMPARE(shop.selected(), QStringList{str("v1")});
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(until([&] { return contoursOf(shop, 0)[0].segments().size() == 4; }));
+
+        // The cutter is the same the next time.
+        action(shop.window, qPrintable(title))->trigger();
+        QCOMPARE(panel.number().text(), str("3"));
+        if (isBone)
+            QCOMPARE(panel.part<QComboBox>("side").currentIndex(), 1);
     }
 
     // Whoever goes on meanwhile keeps what they selected.

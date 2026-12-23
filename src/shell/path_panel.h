@@ -12,9 +12,8 @@
 #include <cstdint>
 #include <vector>
 
-class QCheckBox;
+class QBoxLayout;
 class QLabel;
-class QLineEdit;
 class QPushButton;
 
 namespace hobel::shell {
@@ -29,7 +28,7 @@ public:
     PathPanel(ProjectClient& client, const PathTool& tool, QWidget* parent = nullptr);
     ~PathPanel() override;
 
-    // The objects that it is about, which can be none.
+    // The objects that it is about, from the back, which can be none.
     void take(std::vector<doc::Id> objects);
     void setFocusToFirst();
 
@@ -43,7 +42,15 @@ protected:
     void keyPressEvent(QKeyEvent* event) override;
 
 private:
-    std::optional<QJsonObject> args() const; // none while what is typed is no number
+    // One of the fields of the tool, with the widget for it.
+    struct Part {
+        const PathField* field;
+        QWidget* widget;
+    };
+    void add(const PathField& field, QBoxLayout& row);
+    // Nothing, and why, while something that is typed is not as it has to be.
+    std::optional<QJsonObject> args(QString* why = nullptr) const;
+    static QString whatItNeeds(PathField::Range range);
     void look();                             // soon
     void lookNow();
     void looked(const ProjectClient::Outcome& outcome);
@@ -57,9 +64,7 @@ private:
     std::int64_t m_ticket = 0; // of the command on its way
     int m_round = 0;           // replies to earlier ones are of no interest
 
-    QLineEdit* m_number = nullptr;
-    QCheckBox* m_wholeOnly = nullptr;
-    QCheckBox* m_acrossLayers = nullptr;
+    std::vector<Part> m_parts;
     QLabel* m_result;
     QLabel* m_left;
     QPushButton* m_apply;

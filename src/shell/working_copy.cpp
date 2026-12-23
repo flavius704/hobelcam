@@ -169,12 +169,15 @@ void WorkingCopy::send(const QString& command, QJsonObject args, Edit edit, std:
         return;
     QJsonObject controls{{text("unchanged_since"), qint64(seen)}};
     ProjectClient::Controls later;
+    // Some of them have another part in it than the others, and all are guarded alike.
+    const bool isShared = args.contains(text("objects"));
     // The layer they go to counts too: it may have become another one meanwhile.
     QJsonArray unchanged;
     if (!edit.layer.isEmpty())
         unchanged.append(edit.layer);
     if (edit.ids.size() + static_cast<std::size_t>(unchanged.size()) <= kMostNamed) {
-        args.insert(text("objects"), QStringList(edit.ids.begin(), edit.ids.end()).join(u' '));
+        if (!isShared)
+            args.insert(text("objects"), QStringList(edit.ids.begin(), edit.ids.end()).join(u' '));
         for (const doc::Id& id : edit.ids)
             unchanged.append(id);
         controls.insert(text("unchanged_ids"), unchanged);
@@ -183,7 +186,8 @@ void WorkingCopy::send(const QString& command, QJsonObject args, Edit edit, std:
         // Some of what is selected may be on another sheet, or locked.
         if (IdSet(edit.ids.begin(), edit.ids.end()) != *m_shown->ids)
             select(edit.ids);
-        args.insert(text("objects"), text("selected"));
+        if (!isShared)
+            args.insert(text("objects"), text("selected"));
         if (!unchanged.isEmpty())
             controls.insert(text("unchanged_ids"), unchanged);
         // The host has answered to the selection before it gets this. If it knows another one
