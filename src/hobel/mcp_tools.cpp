@@ -27,7 +27,7 @@ struct Row {
     Effect effect;
     // Instead of what the registry says, where it is different for an agent.
     const char* description = nullptr;
-    // An argument that this server knows better.
+    // Arguments that this server knows better, with spaces between them.
     const char* without = nullptr;
 };
 
@@ -56,6 +56,12 @@ constexpr Row kRows[]{
     {"get_segments", "Read coordinates", "query.segments", Effect::Reads},
     {"measure_objects", "Count and measure", "query.measure", Effect::Reads},
     {"check_drawing", "Look for flaws", "project.check", Effect::Reads},
+    {"view_sheet", "Look at a sheet", "view.render", Effect::Reads,
+     "Get a picture of a sheet, or of a part of it, to see what you have done. Contours are lines "
+     "in the colours of their layers, and hidden layers are left out. Turn on labels for the ids "
+     "of the objects, and grid for coordinates in mm. For a closer look, show a smaller part with "
+     "around, or with min and max.",
+     "file overwrite"},
     {"get_bounds", "Box around objects", "query.bounds", Effect::Reads},
     {"get_selection", "What the person selected", "selection.get", Effect::Reads},
     {"add_layer", "Add a layer", "layer.add", Effect::Changes},
@@ -88,8 +94,9 @@ Tool toolFor(const Row& row, const Command& command) {
     std::vector<Field> arguments{command.scope == Command::Scope::Program
                                      ? pathField().require()
                                      : projectField().require()};
+    const QStringList without = QString::fromLatin1(row.without).split(u' ');
     for (const Field& field : command.arguments) {
-        if (row.without && field.name == QLatin1String(row.without))
+        if (without.contains(field.name))
             continue;
         arguments.push_back(field.name == u"limit" && field.type == ValueType::Integer
                                 ? field.orElse(kShortList)

@@ -23,7 +23,14 @@ Error aboutFile(const char* code, const QString& message, const QString& hint = 
 }
 
 // Why the file must stay as it is, if it must.
-std::optional<Error> checkDestination(const doc::ExportRequest& request) {
+std::optional<Error> checkDestination(const doc::FileRequest& request) {
+    // The host has a directory of its own, which the caller does not know.
+    if (!QDir::isAbsolutePath(request.file))
+        return aboutFile("invalid_format", QStringLiteral("The path must be absolute."));
+    // Somebody may have that project open, and would lose it.
+    if (request.file.endsWith(u".hbl", Qt::CaseInsensitive))
+        return aboutFile("not_allowed", QStringLiteral("Files called .hbl are projects."),
+                         QStringLiteral("Choose another name, or use project.save-as."));
     const QFileInfo there(request.file);
     // A link is not followed, since the caller cannot see what it would replace.
     if (there.isDir() || there.isSymLink() || (there.exists() && !there.isFile()))
@@ -40,22 +47,10 @@ std::optional<Error> checkDestination(const doc::ExportRequest& request) {
 
 } // namespace
 
-doc::Result<std::vector<doc::ImportNote>> writeDrawing(const doc::CommandContext& context,
-                                                       const doc::Sheet& sheet,
-                                                       const doc::ExportRequest& request) {
-    // The host has a directory of its own, which the caller does not know.
-    if (!QDir::isAbsolutePath(request.file))
-        return aboutFile("invalid_format", QStringLiteral("The path must be absolute."));
-    // Somebody may have that project open, and would lose it.
-    if (request.file.endsWith(u".hbl", Qt::CaseInsensitive))
-        return aboutFile("not_allowed", QStringLiteral("Files called .hbl are projects."),
-                         QStringLiteral("Choose another name, or use project.save-as."));
+doc::Result<bool> writeWholeFile(const doc::CommandContext& context, const QByteArray& bytes,
+                                 const doc::FileRequest& request) {
     if (auto error = checkDestination(request))
         return std::move(*error);
-    if (!context.goesOn(std::nullopt, QStringLiteral("Writing the drawing")))
-        return doc::CommandContext::cancelled();
-    io::Exported made = request.format == u"svg" ? io::writeSvg(sheet) : io::writeDxf(sheet);
-
     bool isCancelled = false;
     const auto stops = [&] {
         isCancelled =
@@ -65,7 +60,7 @@ doc::Result<std::vector<doc::ImportNote>> writeDrawing(const doc::CommandContext
     if (stops())
         return doc::CommandContext::cancelled();
     io::StagedFile staged(request.file);
-    if (const auto failed = staged.writeBytes(made.bytes, stops)) {
+    if (const auto failed = staged.writeBytes(bytes, stops)) {
         if (isCancelled)
             return doc::CommandContext::cancelled();
         Error error = asError(*failed);
@@ -80,6 +75,21 @@ doc::Result<std::vector<doc::ImportNote>> writeDrawing(const doc::CommandContext
         error.argument = QStringLiteral("file");
         return error;
     }
+    return true;
+}
+
+doc::Result<std::vector<doc::ImportNote>> writeDrawing(const doc::CommandContext& context,
+                                                       const doc::Sheet& sheet,
+                                                       const doc::ExportRequest& request) {
+    const doc::FileRequest to{request.file, request.mayOverwrite};
+    // Before the work, too.
+    if (auto error = checkDestination(to))
+        return std::move(*error);
+    if (!context.goesOn(std::nullopt, QStringLiteral("Writing the drawing")))
+        return doc::CommandContext::cancelled();
+    io::Exported made = request.format == u"svg" ? io::writeSvg(sheet) : io::writeDxf(sheet);
+    if (const auto written = writeWholeFile(context, made.bytes, to); !written)
+        return written.error();
     return std::move(made.notes);
 }
 

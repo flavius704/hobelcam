@@ -43,7 +43,15 @@ const doc::Registry& commands() {
                const doc::ExportRequest&) -> doc::Result<std::vector<doc::ImportNote>> {
             qFatal("Nothing here may write a drawing");
         };
-        if (!doc::addProgramCommands(all, noFonts, noFiles, noWriting))
+        const auto noPictures = [](const doc::CommandContext&, const doc::Sheet&,
+                                   const doc::PictureRequest&) -> doc::Result<doc::SheetPicture> {
+            qFatal("Nothing here may draw a picture");
+        };
+        const auto noSaving = [](const doc::CommandContext&, const QByteArray&,
+                                 const doc::FileRequest&) -> doc::Result<bool> {
+            qFatal("Nothing here may write a file");
+        };
+        if (!doc::addProgramCommands(all, {noFonts, noFiles, noWriting, noPictures, noSaving}))
             qFatal("The commands do not fit together");
         return all;
     }();
@@ -621,6 +629,40 @@ private slots:
         QCOMPARE(bounds.value(str("min")), QJsonValue(QJsonArray{42.5, 52.5}));
         QCOMPARE(bounds.value(str("max")), QJsonValue(QJsonArray{57.5, 67.5}));
         QCOMPARE(hobel(words({"export", "--help"})).exit, 0);
+    }
+
+    void renderSheet() {
+        makeProject("job.hbl");
+        ask(words(
+            {"draw", "circle", "job.hbl", "--on", "l1", "--centre", "50,60", "--radius", "7.5"}));
+        const auto contentOf = [&](const char* name) {
+            QFile opened(file(name));
+            return opened.open(QIODevice::ReadOnly) ? opened.readAll() : QByteArray();
+        };
+        const QByteArray project = contentOf("job.hbl");
+        const QByteArray png = "\x89PNG\r\n";
+        // A small one is in every project file.
+        QVERIFY(project.contains("preview.png") && project.contains(png));
+
+        const QJsonObject done = ask(words(
+            {"render", "job.hbl", "a.png", "--sheet", "s1", "--around", "v1", "--pixels", "300"}));
+        QCOMPARE(done.value(str("width")), QJsonValue(300));
+        QCOMPARE(done.value(str("min")), QJsonValue(QJsonArray{41, 51}));
+        QCOMPARE(done.value(str("max")), QJsonValue(QJsonArray{59, 69}));
+        QVERIFY(!done.contains(str("image")));
+        QVERIFY(contentOf("a.png").startsWith(png));
+        QVERIFY(contentOf("job.hbl") == project);
+        const Ran again = hobel(words({"render", "job.hbl", "a.png", "--sheet", "s1"}));
+        QCOMPARE(again.exit, 1);
+        QVERIFY2(again.err.contains("already exists"), again.err.constData());
+
+        // Pages of letters are for programs only.
+        const Ran bare = hobel(words({"render", "job.hbl", "--sheet", "s1"}));
+        QCOMPARE(bare.exit, 2);
+        QVERIFY2(bare.err.startsWith("Error: --file: "), bare.err.constData());
+        const QJsonObject inResult = ask(words({"view", "render", "job.hbl", "--sheet", "s1"}));
+        QVERIFY(QByteArray::fromBase64(inResult.value(str("image")).toString().toLatin1())
+                    .startsWith(png));
     }
 
     // Fonts without a display, whatever the desktop has set.

@@ -75,7 +75,8 @@ QJsonObject noteJson(const io::HblNote& note) {
 // What saving needs to know about the project's file. Lives as long as the project.
 class Store {
 public:
-    explicit Store(io::WriterInfo writer) : m_writer(std::move(writer)) {}
+    Store(io::WriterInfo writer, PreviewMaker previewOf)
+        : m_writer(std::move(writer)), m_previewOf(std::move(previewOf)) {}
 
     Result<Loaded> open(const doc::Registry& commands, const QString& path, doc::RunWatch& watch);
     std::optional<Error> check(const doc::Project& project);
@@ -86,6 +87,7 @@ private:
     std::optional<Error> checkDestination(const SaveTo& to) const;
 
     io::WriterInfo m_writer;
+    PreviewMaker m_previewOf;
     io::HblSizes m_sizes;
     std::optional<QByteArray> m_hash; // of the file last opened or saved
     std::optional<Error> m_readOnly;
@@ -195,7 +197,11 @@ std::optional<Error> Store::save(const SaveTo& to, const doc::Project& project,
                      text("Remove the link, or save under another name."),
                      {}};
     watch.progress(std::nullopt, text("Writing the project"));
-    io::HblEntries made = io::hblEntries(project, m_writer, {}, m_sizes);
+    const QByteArray preview =
+        m_previewOf ? m_previewOf(project, [&] { return !watch.isCancelled(); }) : QByteArray();
+    if (watch.isCancelled())
+        return doc::CommandContext::cancelled();
+    io::HblEntries made = io::hblEntries(project, m_writer, preview, m_sizes);
     if (made.error)
         return asError(*made.error);
     if (watch.isCancelled())
@@ -225,11 +231,11 @@ std::optional<Error> Store::save(const SaveTo& to, const doc::Project& project,
 
 } // namespace
 
-Loader hblLoader(const doc::Registry& commands, io::WriterInfo writer) {
-    return [&commands, writer = std::move(writer)](const Source& source,
-                                                   const doc::Arguments& arguments,
-                                                   doc::RunWatch& watch) -> Result<Loaded> {
-        const auto store = std::make_shared<Store>(writer);
+Loader hblLoader(const doc::Registry& commands, io::WriterInfo writer, PreviewMaker previewOf) {
+    return [&commands, writer = std::move(writer),
+            previewOf = std::move(previewOf)](const Source& source, const doc::Arguments& arguments,
+                                              doc::RunWatch& watch) -> Result<Loaded> {
+        const auto store = std::make_shared<Store>(writer, previewOf);
         Loaded loaded;
         if (source.mode == proto::Mode::Open) {
             auto opened = store->open(commands, source.path.file(), watch);

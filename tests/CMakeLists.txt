@@ -53,6 +53,10 @@ hobel_test(tst_doc_check SOURCES unit/tst_doc_check.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
 hobel_test(tst_doc_export SOURCES unit/tst_doc_export.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
+hobel_test(tst_doc_view SOURCES unit/tst_doc_view.cpp unit/doc_samples.h
+    DEPENDS hobel_doc)
+hobel_test(tst_picture SOURCES unit/tst_picture.cpp unit/doc_samples.h
+    DEPENDS hobel_doc hobel_render)
 hobel_test(tst_file_writer SOURCES unit/tst_file_writer.cpp unit/doc_samples.h
     DEPENDS hobel_hobel)
 hobel_test(tst_doc_transform SOURCES unit/tst_doc_transform.cpp unit/doc_samples.h

@@ -145,6 +145,7 @@ std::vector<Command> arrangeCommands();
 std::vector<Command> textCommands(TextOutliner outliner);
 Command importCommand(DrawingReader reader);
 Command exportCommand(DrawingWriter writer);
+Command renderCommand(SheetPainter painter, FileWriter files);
 Command checkCommand();
 // The first kMostPerPage of them as results.
 QJsonArray noteList(const std::vector<ImportNote>& notes);

@@ -7,6 +7,7 @@ hobel draw text job.hbl --on l1 --at 10,10 --em 20 --family "Noto Sans" --text "
 hobel import job.hbl sign.dxf --sheet s1
 hobel check job.hbl
 hobel export job.hbl cut.dxf --sheet s1 --objects "layer=Cut"
+hobel render job.hbl cut.png --sheet s1 --labels --grid
 hobel query bounds job.hbl --objects "layer=l1" --json
 hobel batch job.hbl < steps.jsonl
 ```
@@ -33,6 +34,9 @@ projects. See [mcp.md](mcp.md).
   and `export` for `project export` in the same way. `hobel check <project.hbl>` is short for
   `hobel project check <project.hbl>`. That it found something is no failure: the exit code is 0, and
   `total` says how much there is.
+- `hobel render <project.hbl> <file.png>` is short for
+  `hobel view render <project.hbl> --file <file.png>`. Without a file the picture is in the result,
+  which only `--json` prints.
 - Fonts are those of the computer. No display is needed. A font that is not installed, or that
   lacks a letter, is refused; another one is never taken instead.
 

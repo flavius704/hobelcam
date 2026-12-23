@@ -54,13 +54,19 @@ void allowKeeping(QJsonObject& result) {
 }
 
 // Models read the text, programs the object.
-QJsonObject toolResult(const QJsonObject& value, bool isError) {
+QJsonObject toolResult(QJsonObject value, bool isError) {
+    // Of view.render. Models see a picture only if it comes as one.
+    const QString image = value.take(u"image").toString();
     const QJsonObject block{
         {text("type"), text("text")},
         {text("text"), QString::fromUtf8(QJsonDocument(value).toJson(QJsonDocument::Compact))}};
-    return {{text("content"), QJsonArray{block}},
-            {text("structuredContent"), value},
-            {text("isError"), isError}};
+    QJsonArray content{block};
+    if (!image.isEmpty())
+        content.append(QJsonObject{{text("type"), text("image")},
+                                   {text("data"), image},
+                                   {text("mimeType"), text("image/png")}});
+    return {
+        {text("content"), content}, {text("structuredContent"), value}, {text("isError"), isError}};
 }
 
 bool isControl(const QString& name) {

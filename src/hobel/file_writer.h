@@ -12,4 +12,8 @@ doc::Result<std::vector<doc::ImportNote>> writeDrawing(const doc::CommandContext
                                                        const doc::Sheet& sheet,
                                                        const doc::ExportRequest& request);
 
+// The same for bytes that are there already: a doc::FileWriter.
+doc::Result<bool> writeWholeFile(const doc::CommandContext& context, const QByteArray& bytes,
+                                 const doc::FileRequest& request);
+
 } // namespace hobel::host
