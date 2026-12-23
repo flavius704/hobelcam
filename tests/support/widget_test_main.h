@@ -21,6 +21,7 @@
         QApplication::setApplicationName(QStringLiteral("HobelCAM tests"));                        \
         if (!hobel::test::applyTestLocale())                                                       \
             return 1;                                                                              \
+        const hobel::test::PrivateState state;                                                     \
         Test test;                                                                                 \
         return QTest::qExec(&test, argc, argv);                                                    \
     }

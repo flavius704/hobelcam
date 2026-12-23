@@ -168,6 +168,20 @@ class WindowTest : public QObject {
                until([&] { return objectsIn(c) == before + 1; });
     }
 
+    static bool killHost(ProjectTab* tab) {
+        const auto pid = static_cast<pid_t>(pidOf(tab->client().path()));
+        return ::kill(pid, SIGKILL) == 0 &&
+               until([&] { return tab->client().state() == State::Ended; }) && until([&] {
+                   return tab->findChild<QLabel*>(str("message"))->text() ==
+                          str("This project stopped working.");
+               });
+    }
+    // What the strip above the picture says, if it is there.
+    static QString noteOf(const ProjectTab* tab) {
+        const auto* strip = tab->findChild<QWidget*>(str("notes"));
+        return strip->isHidden() ? QString() : strip->findChild<QLabel*>()->text();
+    }
+
 private slots:
     void init() {
         m_dir = std::make_unique<QTemporaryDir>();
@@ -175,6 +189,7 @@ private slots:
         QVERIFY(QDir(m_dir->path()).mkdir(str("run")));
         QVERIFY(QFile::setPermissions(file("run"), kAll));
         qputenv("XDG_RUNTIME_DIR", file("run").toUtf8());
+        qputenv("HOBEL_TEST_FILES", "1"); // the slow host then works as the real one
     }
 
     // ---- One project
@@ -380,13 +395,123 @@ private slots:
         action(window, "Save")->trigger();
         QVERIFY(until([&] { return window.project(1)->title() == u"b"; }));
 
-        // And the first one comes back as it was saved.
+        // And the first one comes back with what was not saved.
         QVERIFY(press(dead, "Reopen"));
         QVERIFY(shows(window, 0));
-        QCOMPARE(objectsIn(dead->client()), std::size_t(1));
-        QCOMPARE(dead->title(), str("a"));
+        QCOMPARE(objectsIn(dead->client()), std::size_t(2));
+        QCOMPARE(dead->title(), str("a*"));
+        QVERIFY(noteOf(dead).contains(str("are back")));
+        window.findChild<QTabWidget*>()->setCurrentIndex(0);
+        action(window, "Save")->trigger();
+        QVERIFY(until([&] { return dead->title() == u"a"; }));
         window.close();
         QVERIFY(until([&] { return window.projectCount() == 0 && !window.isVisible(); }));
+    }
+
+    // Neither a file nor a word from the person: only the journal has it.
+    void neverSavedAndKilled() {
+        MainWindow window(hosts());
+        window.show();
+        window.newProject({600, 400});
+        QVERIFY(shows(window, 0));
+        ProjectTab* tab = window.project(0);
+        // Before the first change there is no journal, and the same empty project comes again.
+        QVERIFY(killHost(tab));
+        QVERIFY(press(tab, "Reopen"));
+        QVERIFY(shows(window, 0));
+        QCOMPARE(tab->client().view()->sheets.front().size, (doc::Size{600, 400}));
+        QCOMPARE(noteOf(tab), QString());
+
+        QVERIFY(draw(window, 0) && draw(window, 0, 100));
+        for (int round = 0; round < 2; ++round) {
+            QVERIFY(killHost(tab));
+            QVERIFY(press(tab, "Reopen"));
+            QVERIFY(shows(window, 0));
+            QCOMPARE(objectsIn(tab->client()), std::size_t(2));
+            QCOMPARE(tab->title(), str("Untitled*"));
+        }
+        action(window, "Undo")->trigger();
+        QVERIFY(until([&] { return objectsIn(tab->client()) == 1; }));
+        action(window, "Save")->trigger();
+        QVERIFY(chooseFile(window, file("saved.hbl")));
+        QVERIFY(until([&] { return tab->title() == u"saved"; }));
+        // Now it is found under its file, and nothing in it is unsaved.
+        QVERIFY(killHost(tab));
+        QVERIFY(press(tab, "Reopen"));
+        QVERIFY(shows(window, 0));
+        QCOMPARE(tab->title(), str("saved"));
+        QCOMPARE(objectsIn(tab->client()), std::size_t(1));
+        QCOMPARE(noteOf(tab), QString());
+    }
+
+    void namesWhatWasRunning() {
+        Hosts slow = hosts();
+        slow.program = str(HOBEL_SLOW_HOST);
+        MainWindow window(slow);
+        window.show();
+        window.newProject({600, 400});
+        QVERIFY(shows(window, 0) && draw(window, 0));
+        ProjectTab* tab = window.project(0);
+        auto& c = const_cast<ProjectClient&>(tab->client());
+        QSignalSpy progress(&c, &ProjectClient::progress);
+        c.command(str("test.slow"), obj({{"ms", 60000}}), {});
+        QVERIFY(until([&] { return !progress.isEmpty(); }));
+        QVERIFY(killHost(tab));
+        QVERIFY(press(tab, "Reopen"));
+        QVERIFY(shows(window, 0));
+        QVERIFY(noteOf(tab).contains(str("test.slow was running")));
+        QCOMPARE(objectsIn(tab->client()), std::size_t(1));
+    }
+
+    // As after a crash of the window, or of the computer.
+    void opensWhatACrashLeft_data() {
+        QTest::addColumn<bool>("isDamaged");
+        QTest::newRow("whole") << false;
+        QTest::newRow("damaged") << true;
+    }
+    void opensWhatACrashLeft() {
+        QFETCH(bool, isDamaged);
+        makeFile("a.hbl");
+        {
+            MainWindow window(hosts());
+            window.openProject(file("a.hbl"));
+            QVERIFY(shows(window, 0) && draw(window, 0));
+            QVERIFY(killHost(window.project(0)));
+        }
+        if (isDamaged) {
+            const QDir folder(qEnvironmentVariable("XDG_STATE_HOME") + str("/hobelcam/recovery"));
+            const auto journals = folder.entryList({str("*.journal")}, QDir::Files, QDir::Time);
+            QVERIFY(!journals.isEmpty());
+            QFile journal(folder.filePath(journals.front()));
+            QVERIFY(journal.open(QIODevice::ReadWrite) && journal.seek(journal.size() / 2));
+            char byte = 0;
+            QVERIFY(journal.peek(&byte, 1) == 1);
+            byte = char(byte ^ 1);
+            QVERIFY(journal.write(&byte, 1) == 1);
+        }
+        MainWindow window(hosts());
+        window.show();
+        window.openProject(file("a.hbl"));
+        ProjectTab* tab = window.project(0);
+        const auto* message = tab->findChild<QLabel*>(str("message"));
+        QVERIFY(until([&] { return message->text().contains(str("before a crash")); }));
+        QVERIFY(press(tab, "Recover"));
+        if (isDamaged) {
+            QVERIFY(until([&] { return message->text().contains(str("not be recovered")); }));
+            QVERIFY(press(tab, "Open the Saved File"));
+        }
+        QVERIFY(shows(window, 0));
+        QCOMPARE(objectsIn(tab->client()), std::size_t(isDamaged ? 1 : 2));
+        QCOMPARE(tab->title(), isDamaged ? str("a") : str("a*"));
+        if (isDamaged)
+            return;
+        // Given up, as the page said.
+        action(window, "Close Project")->trigger();
+        QVERIFY(press(question(window), "Don't Save"));
+        QVERIFY(until([&] { return window.projectCount() == 0; }));
+        window.openProject(file("a.hbl"));
+        QVERIFY(shows(window, 0));
+        QCOMPARE(objectsIn(window.project(0)->client()), std::size_t(1));
     }
 
     void savesAs() {

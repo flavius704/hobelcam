@@ -146,8 +146,9 @@ hobel_test(tst_canvas SOURCES unit/tst_canvas.cpp support/widget_test_main.h DEP
 if(UNIX) # hosts are stopped with signals
   hobel_test(tst_window SOURCES unit/tst_window.cpp support/peer.h support/widget_test_main.h
       DEPENDS hobel_shell)
-  target_compile_definitions(tst_window PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>")
-  add_dependencies(tst_window hobel)
+  target_compile_definitions(tst_window PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>"
+      HOBEL_SLOW_HOST="$<TARGET_FILE:slow_host>")
+  add_dependencies(tst_window hobel slow_host)
 endif()
 # Full of command names and arguments, so with plain string literals.
 hobel_test(review_preconditions SOURCES unit/review_preconditions.cpp unit/doc_samples.h DEPENDS hobel_doc)

@@ -13,6 +13,18 @@ QString text(const char* latin1) {
     return QString::fromLatin1(latin1);
 }
 
+QString loader(proto::Mode mode) {
+    switch (mode) {
+    case proto::Mode::Open:
+        return text("project.open");
+    case proto::Mode::New:
+        return text("project.new");
+    case proto::Mode::Recover:
+        break;
+    }
+    return text("project.recover");
+}
+
 bool isHistory(const QString& name) {
     return name == u"project.undo" || name == u"project.redo";
 }
@@ -115,7 +127,7 @@ void ProjectClient::connected() {
 }
 
 void ProjectClient::load() {
-    const QString name = m_mode == proto::Mode::New ? text("project.new") : text("project.open");
+    const QString name = loader(m_mode);
     m_running = Waiting{name,
                         m_startArgs,
                         [this](const Outcome& outcome) {
@@ -131,6 +143,8 @@ void ProjectClient::load() {
                                 std::get<QJsonObject>(outcome).value(text("value")).toObject();
                             m_notes = value.value(text("notes")).toArray();
                             m_readOnly = value.value(text("read_only")).toString();
+                            m_isRecovered = m_mode == proto::Mode::Recover;
+                            m_interrupted = value.value(text("interrupted")).toString();
                             loaded();
                         },
                         {}};
