@@ -49,6 +49,18 @@ hobel_test(tst_text SOURCES unit/tst_text.cpp DEPENDS hobel_text)
 hobel_test(tst_inflate SOURCES unit/tst_inflate.cpp DEPENDS hobel_io)
 hobel_test(tst_json SOURCES unit/tst_json.cpp DEPENDS hobel_io)
 hobel_test(tst_proto SOURCES unit/tst_proto.cpp DEPENDS hobel_proto)
+hobel_test(tst_registry SOURCES unit/tst_registry.cpp DEPENDS hobel_proto)
+# A process of its own, since locks end with a process and races need several.
+add_executable(stub_host support/stub_host.cpp)
+target_link_libraries(stub_host PRIVATE hobel_proto hobel_flags)
+hobel_test(tst_host_finder SOURCES unit/tst_host_finder.cpp DEPENDS hobel_proto)
+target_compile_definitions(tst_host_finder PRIVATE HOBEL_STUB_HOST="$<TARGET_FILE:stub_host>")
+add_dependencies(tst_host_finder stub_host)
+hobel_test(review_registry SOURCES unit/review_registry.cpp DEPENDS hobel_proto)
+target_compile_definitions(review_registry PRIVATE HOBEL_STUB_HOST="$<TARGET_FILE:stub_host>")
+add_dependencies(review_registry stub_host)
+hobel_test(review_case SOURCES unit/review_case.cpp DEPENDS hobel_proto)
+hobel_test(tst_view SOURCES unit/tst_view.cpp DEPENDS hobel_proto)
 hobel_test(tst_proto_large SOURCES unit/tst_proto_large.cpp DEPENDS hobel_proto
     CASES largestMessages:numbers largestMessages:arrays largestMessages:strings manyMembers)
 hobel_test(tst_zip SOURCES unit/tst_zip.cpp DEPENDS hobel_io)
@@ -69,6 +81,7 @@ hobel_test(review_text_align SOURCES unit/review_text_align.cpp unit/doc_samples
 hobel_test(review_proto SOURCES unit/review_proto.cpp DEPENDS hobel_proto)
 hobel_test(review_references SOURCES unit/review_references.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
+hobel_test(review_view SOURCES unit/review_view.cpp DEPENDS hobel_proto)
 
 # Written by the reviewer of a task, without QtTest.
 add_executable(review_geom unit/review_geom.cpp)

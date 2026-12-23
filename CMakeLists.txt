@@ -14,7 +14,7 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(HobelTargets)
 
 if(NOT HOBEL_GEOM_ONLY)
-  find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Test)
+  find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Network Test)
 endif()
 
 add_subdirectory(src/geom)
