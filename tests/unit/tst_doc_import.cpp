@@ -370,6 +370,8 @@ private slots:
         Project p = sample();
         // One object in many places, which only takes the memory of one.
         const auto object = std::make_shared<const Object>(Object{u"v1"_s, std::move(path), {}});
+        // Exactly full, so what is imported makes the difference.
+        p.sheets[0] = sheet(u"s1"_s, u"Front"_s, {layer(u"l1"_s, u"Cut"_s)});
         p.sheets[1] = sheet(u"s2"_s, u"Back"_s,
                             {layer(u"l3"_s, u"Pocket"_s,
                                    std::vector<ObjectPtr>(std::size_t(kMostSegments / 2000),
