@@ -20,6 +20,7 @@
 #include <QColorDialog>
 #include <QComboBox>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -2074,6 +2075,11 @@ private slots:
         QVERIFY(panel.says("There are no ends to join."));
         QVERIFY(!panel.apply().isEnabled());
         QVERIFY(!panel.part<QLabel>("left").isVisible());
+        QTest::keyClick(&panel.number(), Qt::Key_Return);
+        QVERIFY(panel.path());
+        // The same again is nothing to look at.
+        shop.click({125, 100});
+        QCOMPARE(panel.part<QLabel>("result").text(), str("There are no ends to join."));
         shop.click({150, 125}, Qt::ShiftModifier);
         QVERIFY(panel.says("Pairs of ends joined: 1. Outlines that are open: 1."));
         QVERIFY(panel.apply().isEnabled());
@@ -2084,10 +2090,32 @@ private slots:
                  str("Places left alone, as more than two ends meet: 1."));
         QVERIFY(panel.part<QLabel>("left").isVisible());
         QCOMPARE(shop.canvas().places(), (std::vector<geom::Vec2>{{150, 100}}));
+        panel.number().setText(str("a"));
+        QCOMPARE(shop.canvas().places(), std::vector<geom::Vec2>{});
+        panel.number().setText(str("0"));
+        QVERIFY(panel.says("There are no ends to join."));
         // What others do counts too.
         QVERIFY(doneAt(shop.agent->command("arrange.delete", obj({{"objects", "v3"}}))) > 0);
         QVERIFY(panel.says("Pairs of ends joined: 1. Outlines that are open: 1."));
         QCOMPARE(shop.canvas().places(), std::vector<geom::Vec2>{});
+        const auto move = [&](double x) {
+            return doneAt(shop.agent->command(
+                       "transform.move", obj({{"objects", "v2"}, {"by", QJsonArray{x, 0}}}))) > 0;
+        };
+        QVERIFY(move(10));
+        QVERIFY(panel.says("There are no ends to join."));
+        QVERIFY(move(-10));
+        QVERIFY(panel.says("Pairs of ends joined: 1. Outlines that are open: 1."));
+
+        // An answer that comes too late. The timer that asks runs out while this program reads
+        // nothing, and the number changes before it does.
+        panel.number().setText(str("0.02"));
+        QTest::qSleep(300);
+        QCoreApplication::processEvents(QEventLoop::ExcludeSocketNotifiers);
+        panel.number().setText(str("a"));
+        QVERIFY(shop.settles());
+        QCOMPARE(panel.part<QLabel>("result").text(),
+                 str("This needs a number that is not below 0."));
 
         for (const char* wrong : {"", "a", "-1"}) {
             panel.number().setText(str(wrong));
@@ -2178,6 +2206,51 @@ private slots:
                                           : str("There is nothing to break apart.")});
     }
 
+    // Whoever goes on meanwhile keeps what they selected.
+    void selectsOthersMeanwhile() {
+        Workshop shop(2);
+        shop.click({10, 25});
+        action(shop.window, "Break Apart into Lines and Curves")->trigger();
+        shop.click({110, 25});
+        QVERIFY(shop.settles());
+        QVERIFY(until([&] { return shop.messages.size() == 1; }));
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(5));
+        QCOMPARE(shop.selected(), QStringList{str("v2")});
+    }
+
+    void saysWhatIsLeft() {
+        Workshop shop(0);
+        line(shop, {100, 100}, {150, 100});
+        line(shop, {150, 100}, {150, 150});
+        line(shop, {150, 100}, {200, 100});
+        line(shop, {300, 100}, {350, 100});
+        line(shop, {350, 100}, {400, 100});
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Join...")->trigger();
+        const Below panel{shop};
+        QVERIFY(panel.says("Pairs of ends joined: 1. Outlines that are open: 4."));
+        panel.apply().click();
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.messages,
+                 QStringList{str("Pairs of ends joined: 1. Outlines that are open: 4. "
+                                 "Places left alone, as more than two ends meet: 1.")});
+    }
+
+    // A move that has not ended counts as well.
+    void checksWhatIsMoving() {
+        Workshop shop(1);
+        action(shop.window, "Select All")->trigger();
+        QTest::keyPress(&shop.canvas(), Qt::Key_Up);
+        action(shop.window, "Check Sheet")->trigger();
+        QTest::keyRelease(&shop.canvas(), Qt::Key_Up);
+        const Below panel{shop};
+        QVERIFY(panel.finds("Nothing was found that would go wrong."));
+        QVERIFY(shop.settles());
+        QVERIFY(isAt(shop.project().view(), "v1", {10, 11}));
+        QVERIFY(panel.part<QLabel>("old").isHidden());
+    }
+
     void simplifies() {
         Workshop shop(0);
         QCOMPARE(run(shop.project(), "draw.polyline",
@@ -2251,6 +2324,17 @@ private slots:
         const double scale = shop.canvas().camera().scale();
         emit panel.findings().itemDoubleClicked(list.topLevelItem(2)->child(0), 0);
         QVERIFY(shop.canvas().camera().scale() > 5.0 * scale);
+        // The next one is outside of what is shown now.
+        const auto isShown = [&](geom::Vec2 place) {
+            return shop.canvas().rect().contains(shop.canvas().camera().toCanvas(place).toPoint());
+        };
+        QVERIFY(!isShown({620, 50}));
+        panel.findings().clearSelection();
+        list.topLevelItem(0)->child(0)->setSelected(true);
+        QCOMPARE(shop.canvas().places().size(), std::size_t(1));
+        QVERIFY(isShown(shop.canvas().places()[0]));
+        panel.findings().clearSelection();
+        list.topLevelItem(2)->setSelected(true);
 
         // It is about the project as it was.
         QVERIFY(panel.part<QLabel>("old").isHidden());
@@ -2275,17 +2359,136 @@ private slots:
         QVERIFY(until([&] { return !shop.window.findChild<CheckPanel*>(); }));
     }
 
+    void panelsAndKeys() {
+        Workshop shop(1);
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Check Sheet")->trigger();
+        const Below panel{shop};
+        QVERIFY(panel.finds("Nothing was found that would go wrong."));
+        action(shop.window, "Remove Doubled...")->trigger();
+        QVERIFY(press(shop.window.findChild<PathPanel*>(), "Cancel"));
+        QVERIFY(shop.canvas().hasFocus());
+        QTest::keyClick(&panel.findings(), Qt::Key_Escape);
+        QVERIFY(until([&] { return !shop.window.findChild<CheckPanel*>(); }));
+
+        // Nothing of what is selected can be changed.
+        QVERIFY(doneAt(shop.agent->command("layer.lock", obj({{"id", "l1"}}))) > 0);
+        QVERIFY(shop.settles());
+        QVERIFY(until([&] { return !shop.window.findChild<PathPanel*>(); }));
+        QVERIFY(action(shop.window, "Join...")->isEnabled());
+        action(shop.window, "Join...")->trigger();
+        QVERIFY(!shop.window.findChild<PathPanel*>());
+        QCOMPARE(shop.messages.size(), 1);
+    }
+
+    // The answer to an earlier look is there when the next is asked for.
+    void lateCheck() {
+        Workshop shop(0);
+        line(shop, {300, 200}, {350, 200});
+        line(shop, {700, 200}, {750, 200});
+        action(shop.window, "Check Sheet")->trigger();
+        const Below panel{shop};
+        QVERIFY(panel.finds("Found: 3. Click to select, double-click to look closer."));
+        QVERIFY(press(shop.window.findChild<CheckPanel*>(), "Check Again"));
+        QCoreApplication::processEvents();
+        QTest::qSleep(300);
+        QVERIFY(press(shop.window.findChild<CheckPanel*>(), "Check Again"));
+        QVERIFY(shop.settles());
+        QVERIFY(panel.finds("Found: 3. Click to select, double-click to look closer."));
+        QCOMPARE(panel.findings().topLevelItemCount(), 2);
+        QVERIFY(panel.findings().isEnabled());
+        QCOMPARE(panel.findings().topLevelItem(0)->child(0)->text(1), str("all of it"));
+        panel.findings().topLevelItem(0)->child(0)->setSelected(true);
+        QCOMPARE(shop.canvas().places().size(), std::size_t(1));
+        QVERIFY(press(shop.window.findChild<CheckPanel*>(), "Close"));
+        QVERIFY(shop.canvas().places().empty());
+    }
+
+    void previewRefused() {
+        const auto client = ready(ProjectPath::untitled(), Mode::New);
+        PathPanel panel(*client, pathTools()[0]);
+        const auto* result = panel.findChild<QLabel*>(str("result"));
+        const auto* apply = panel.findChild<QPushButton*>(str("apply"));
+        panel.take({str("v99")});
+        QCOMPARE(result->text(), str("Looking..."));
+        QVERIFY(apply->isEnabled());
+        QVERIFY(until([&] { return result->text() != str("Looking..."); }));
+        QVERIFY2(result->text().contains(u"v99"), qPrintable(result->text()));
+        QVERIFY(!apply->isEnabled());
+    }
+
+    void checkRefused() {
+        const auto client = ready(ProjectPath::untitled(), Mode::New);
+        CheckPanel panel(*client);
+        const auto* found = panel.findChild<QLabel*>(str("found"));
+        panel.check(str("s99"));
+        QCOMPARE(found->text(), str("Checking..."));
+        QVERIFY(until([&] { return found->text() != str("Checking..."); }));
+        QVERIFY2(found->text().contains(u"s99"), qPrintable(found->text()));
+        QVERIFY(!panel.findChild<QTreeWidget*>()->isEnabled());
+    }
+
+    // More than is looked at and listed. Whoever closes the panel does not wait for it.
+    void looksAtVeryMany() {
+        QList<std::pair<QByteArray, QLineF>> lines;
+        for (int i = 0; i < 3300; ++i) // every box meets every other
+            lines.append({"L", QLineF(10, 10 + 0.012 * i, 590, 350 + 0.012 * i)});
+        write("long.dxf", dxf(4, lines));
+        Workshop shop(0);
+        QCOMPARE(run(shop.project(), "project.import",
+                     obj({{"sheet", "s1"}, {"file", file("long.dxf")}})),
+                 QString());
+        QVERIFY(shop.settles());
+
+        QElapsedTimer time;
+        time.start();
+        action(shop.window, "Check Sheet")->trigger();
+        const Below panel{shop};
+        QVERIFY(panel.finds("Found: 3300. Click to select, double-click to look closer. There was "
+                            "too much to look at everything."));
+        const qint64 check = time.elapsed();
+        const auto& open = *panel.findings().topLevelItem(0);
+        QCOMPARE(open.childCount(), 1025);
+        QCOMPARE(open.child(1024)->text(0), str("And 2276 more"));
+        QVERIFY(press(shop.window.findChild<CheckPanel*>(), "Check Again"));
+        QTest::qWait(20); // It is on its way.
+        time.start();
+        QVERIFY(press(shop.window.findChild<CheckPanel*>(), "Close"));
+        QVERIFY(shop.settles());
+        QVERIFY2(time.elapsed() < check / 2,
+                 qPrintable(str("%1 of %2 ms").arg(time.elapsed()).arg(check)));
+
+        action(shop.window, "Select All")->trigger();
+        time.start();
+        action(shop.window, "Remove Doubled...")->trigger();
+        QVERIFY(until([&] { return panel.part<QLabel>("result").text() != str("Looking..."); }));
+        const qint64 preview = time.elapsed();
+        QVERIFY(press(shop.window.findChild<PathPanel*>(), "Cancel"));
+        QVERIFY(until([&] { return !shop.window.findChild<PathPanel*>(); }));
+        action(shop.window, "Remove Doubled...")->trigger();
+        QTest::qWait(200);
+        time.start();
+        QVERIFY(press(shop.window.findChild<PathPanel*>(), "Cancel"));
+        QVERIFY(shop.settles());
+        QVERIFY2(time.elapsed() < preview / 2,
+                 qPrintable(str("%1 of %2 ms").arg(time.elapsed()).arg(preview)));
+    }
+
     // The list goes with its sheet, and both panels with the project.
     void panelsGo() {
         Workshop shop(1);
         QCOMPARE(run(shop.project(), "sheet.add", obj({{"name", "Other"}})), QString());
+        line(shop, {300, 200}, {350, 200});
         QVERIFY(until([&] { return shop.project().view()->sheets.size() == 2; }));
         action(shop.window, "Check Sheet")->trigger();
         const Below panel{shop};
-        QVERIFY(panel.finds("Nothing was found that would go wrong."));
+        QVERIFY(panel.finds("Found: 1. Click to select, double-click to look closer."));
         const Lists lists{shop};
         lists.choose("sheets", 1);
         QVERIFY(until([&] { return !shop.window.findChild<CheckPanel*>(); }));
+        // Only the sheet that is shown.
+        action(shop.window, "Check Sheet")->trigger();
+        QVERIFY(panel.finds("Nothing was found that would go wrong."));
 
         lists.choose("sheets", 0);
         action(shop.window, "Select All")->trigger();

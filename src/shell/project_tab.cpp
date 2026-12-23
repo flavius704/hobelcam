@@ -483,11 +483,15 @@ void ProjectTab::usePathTool(const PathTool& tool) {
 void ProjectTab::runPathTool(const PathTool& tool, QJsonObject args) {
     const std::vector<doc::Id> ids = takeSelected();
     const QString failed = QCoreApplication::translate("hobel::shell::PathTool", tool.failed);
-    m_copy->change(ids, text(tool.command), args, failed,
-                   [this, &tool](const QJsonObject& result) { pathDone(tool, result); });
+    const auto before = std::make_shared<IdSet>();
+    m_copy->change(
+        ids, text(tool.command), args, failed,
+        [this, &tool, before](const QJsonObject& result) { pathDone(tool, *before, result); });
+    // Only now, as very many are selected first. The answer comes later than this.
+    *before = *m_copy->selection();
 }
 
-void ProjectTab::pathDone(const PathTool& tool, const QJsonObject& result) {
+void ProjectTab::pathDone(const PathTool& tool, const IdSet& before, const QJsonObject& result) {
     const QJsonObject value = result.value(text("value")).toObject();
     QString message = pathResult(value);
     if (message.isEmpty())
@@ -498,8 +502,7 @@ void ProjectTab::pathDone(const PathTool& tool, const QJsonObject& result) {
     // The other tools make no objects, and what they leave stays selected.
     if (tool.asks != PathTool::Asks::Nothing)
         return;
-    Broken broken{result.value(text("revision")).toInteger(), *m_copy->selection(),
-                  *m_copy->selection()};
+    Broken broken{result.value(text("revision")).toInteger(), before, before};
     for (const QJsonValue& id : value.value(text("ids")).toArray())
         broken.ids.insert(id.toString());
     m_broken = std::move(broken);

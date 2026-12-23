@@ -109,7 +109,7 @@ private:
     void exportTo(const QString& path, bool overwrite, const Export& wanted);
     void exported(const QString& path, const QJsonObject& value);
     void runPathTool(const PathTool& tool, QJsonObject args);
-    void pathDone(const PathTool& tool, const QJsonObject& result);
+    void pathDone(const PathTool& tool, const IdSet& before, const QJsonObject& result);
     void showBroken();
     void showPanels(); // what the panels below the picture need to know of it
     void closePathPanel();
