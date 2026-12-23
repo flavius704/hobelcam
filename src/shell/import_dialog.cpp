@@ -179,8 +179,6 @@ QJsonObject ImportDialog::args() const {
 }
 
 void ImportDialog::look() {
-    if (m_state == State::Importing)
-        return;
     m_client.cancel(m_ticket);
     setState(State::Reading);
     m_ticket = m_client.preview(text("project.import"), args(),
@@ -191,6 +189,9 @@ void ImportDialog::look() {
 }
 
 void ImportDialog::import() {
+    // A page that was typed is only taken when the cursor leaves it, and not every system moves the
+    // cursor to a button that is pressed. It has to be seen first.
+    m_page->interpretText();
     if (m_state != State::Shown)
         return;
     setState(State::Importing);
@@ -320,7 +321,7 @@ void ImportDialog::showRefusal(const proto::RpcError& error) {
     m_size->clear();
     setState(State::Failed);
     const QString code = error.code();
-    // The hints are for those who type the command.
+    // Hints are for those who type the command.
     if (code == u"unknown_units") {
         showUnits(error.data);
         m_warning->setText(tr("The file does not say how large it is. Choose what one unit of it "
@@ -330,8 +331,7 @@ void ImportDialog::showRefusal(const proto::RpcError& error) {
         m_warning->setText(error.message + u' ' +
                            tr("Unlock it first, or do not use the layers of the sheet."));
     } else {
-        m_warning->setText(error.hint().isEmpty() ? error.message
-                                                  : error.message + u'\n' + error.hint());
+        m_warning->setText(error.message);
     }
 }
 

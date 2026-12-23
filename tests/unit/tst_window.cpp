@@ -17,6 +17,7 @@
 #include <QColorDialog>
 #include <QComboBox>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -135,6 +136,10 @@ class WindowTest : public QObject {
 
     static bool shows(const MainWindow& window, int index) {
         return until([&] { return window.project(index)->client().view() != nullptr; });
+    }
+    // As the window writes numbers, with the comma of the person's language.
+    static QString typed(const char* text) {
+        return str(text).replace(u'.', QLocale().decimalPoint());
     }
     static QAction* action(const MainWindow& window, const char* title) {
         for (QAction* a : window.findChildren<QAction*>())
@@ -516,6 +521,58 @@ private slots:
         QVERIFY(until([&] { return isDone && objectsIn(*c) == 2; }));
         agent.reset();
         QVERIFY(until([&] { return c->others().empty(); }));
+    }
+
+    // A preview comes back with the project's revision, which may be somebody else's change.
+    void previewsShowNoChanges() {
+        makeFile("a.hbl");
+        const auto path = ProjectPath::of(file("a.hbl"), ProjectPath::For::Existing).value();
+        auto c = ready(path, Mode::Open);
+        auto agent = join(path);
+        QVERIFY(agent);
+        QCOMPARE(run(*c, "draw.rectangle", rectangle(100)), QString());
+        QVERIFY(until([&] { return objectsIn(*c) == 2; }));
+
+        const std::int64_t id = agent->sendCommand("draw.rectangle", rectangle(200));
+        QVERIFY(agent->socket().waitForReadyRead(kLong));
+        bool isShown = false;
+        c->preview(str("draw.rectangle"), rectangle(300), [&](const auto& outcome) {
+            isShown = std::holds_alternative<QJsonObject>(outcome);
+        });
+        QString code;
+        c->undo([&](const ProjectClient::Outcome& outcome) {
+            const auto* error = std::get_if<proto::RpcError>(&outcome);
+            code = error ? error->code() : str("done");
+        });
+        QVERIFY(until([&] { return !code.isEmpty(); }));
+        QVERIFY(isShown);
+        QCOMPARE(code, str("revision_conflict"));
+        QVERIFY(std::holds_alternative<QJsonObject>(agent->reply(id).outcome));
+        QVERIFY(until([&] { return objectsIn(*c) == 3; }));
+    }
+
+    void cancelsOnlyWhatIsMeant() {
+        write("many.dxf", manyLines(20000));
+        makeFile("a.hbl");
+        const auto path = ProjectPath::of(file("a.hbl"), ProjectPath::For::Existing).value();
+        auto c = ready(path, Mode::Open);
+        QStringList ended;
+        const auto as = [&](const char* name) {
+            return [&ended, name](const ProjectClient::Outcome& outcome) {
+                ended << str(name) + (std::holds_alternative<QJsonObject>(outcome) ? u"" : u"!");
+            };
+        };
+        c->command(str("project.import"),
+                   obj({{"sheet", "s1"}, {"file", QJsonValue(file("many.dxf"))}}), as("import"));
+        const auto second = c->command(str("draw.rectangle"), rectangle(100), as("second"));
+        c->command(str("draw.rectangle"), rectangle(200), as("third"));
+        c->cancel(second);
+        QVERIFY(until([&] { return ended.size() == 2; }));
+        QCOMPARE(ended, (QStringList{str("import"), str("third")}));
+        QVERIFY(until([&] { return objectsIn(*c) == 20002; }));
+        c->cancel(second);
+        QCOMPARE(run(*c, "draw.rectangle", rectangle(300)), QString());
+        QCOMPARE(ended.size(), 2);
     }
 
     void silentAndStopped() {
@@ -1568,6 +1625,7 @@ private slots:
              {std::tuple{"file", geom::Vec2{700, 10}, "All of it is outside the sheet."},
               {"corner", geom::Vec2{0, 0}, ""},
               {"centre", geom::Vec2{250, 175}, ""}}) {
+            shop.window.findChild<QTreeWidget*>(str("sheets"))->setFocus();
             Import import(shop, file("a.dxf"));
             QVERIFY(import.isShown());
             import.choose("place", chosen);
@@ -1583,6 +1641,8 @@ private slots:
             QVERIFY(shop.canvas().camera() != camera);
             QVERIFY(shop.canvas().rect().contains(shop.at(at)));
         }
+        // The keys are for what is new, wherever they went before.
+        QVERIFY(shop.window.focusWidget() == &shop.canvas());
         Import large(shop, file("large.dxf"));
         QVERIFY(large.isShown());
         QCOMPARE(large.warning(), str("It is larger than the sheet, which has 600 \xd7 400 mm."));
@@ -1590,11 +1650,33 @@ private slots:
         QVERIFY(until([&] { return !large.dialog; }));
         QVERIFY(shop.settles());
         QCOMPARE(objectsIn(shop.project()), std::size_t(3));
+    }
 
-        write("part.dxf", dxf(4, {{"0", {-10, 10, 50, 60}}}));
-        Import part(shop, file("part.dxf"));
-        QVERIFY(part.isShown());
-        QCOMPARE(part.warning(), str("Part of it is outside the sheet."));
+    void importSaysWhereItLands_data() {
+        QTest::addColumn<QLineF>("line");
+        QTest::addColumn<QString>("warning");
+        const QString all = str("All of it is outside the sheet.");
+        const QString part = str("Part of it is outside the sheet.");
+        const QString larger = str("It is larger than the sheet, which has 600 \xd7 400 mm.");
+        QTest::newRow("just fits") << QLineF(0, 0, 600, 400) << QString();
+        QTest::newRow("too high") << QLineF(0, 0, 60, 500) << larger;
+        QTest::newRow("left") << QLineF(-30, 10, -20, 60) << all;
+        QTest::newRow("below") << QLineF(10, -60, 20, -50) << all;
+        QTest::newRow("above") << QLineF(10, 410, 20, 460) << all;
+        QTest::newRow("part left") << QLineF(-10, 10, 50, 60) << part;
+        QTest::newRow("part below") << QLineF(10, -10, 20, 60) << part;
+        QTest::newRow("part right") << QLineF(590, 10, 610, 60) << part;
+        QTest::newRow("part above") << QLineF(10, 390, 20, 410) << part;
+    }
+    void importSaysWhereItLands() {
+        QFETCH(QLineF, line);
+        QFETCH(QString, warning);
+        write("a.dxf", dxf(4, {{"0", line}}));
+        Workshop shop(0);
+        Import import(shop, file("a.dxf"));
+        QVERIFY(import.isShown());
+        QCOMPARE(import.warning(), warning);
+        import.dialog->reject();
     }
 
     void importAsksForUnits() {
@@ -1605,15 +1687,26 @@ private slots:
         QVERIFY(import.warning().startsWith(u"The file does not say how large it is."));
         const auto& units = import.part<QComboBox>("units");
         QCOMPARE(units.itemText(units.findData(str("mm"))), str("Millimetres: 10 \xd7 4 mm"));
-        QCOMPARE(units.itemText(units.findData(str("inch"))), str("Inches: 254 \xd7 101.6 mm"));
+        QCOMPARE(units.itemText(units.findData(str("inch"))), typed("Inches: 254 \xd7 101.6 mm"));
+        QCOMPARE(units.itemText(units.findData(str("point"))),
+                 typed("Points (1/72 inch): 3.53 \xd7 1.41 mm"));
         import.choose("units", "inch");
+        QCOMPARE(import.warning(), QString()); // which is not about this choice
         QVERIFY(import.isShown());
-        QCOMPARE(import.size(), str("254 \xd7 101.6 mm"));
+        QCOMPARE(import.size(), typed("254 \xd7 101.6 mm"));
         QCOMPARE(import.warning(), QString());
         import.choose("units", "cm");
         QVERIFY(!import.button().isEnabled());
         QVERIFY(import.isShown());
         QCOMPARE(import.size(), str("100 \xd7 40 mm"));
+
+        // The answer to an earlier choice is there when the next is made.
+        import.choose("units", "foot");
+        QCoreApplication::processEvents(QEventLoop::ExcludeSocketNotifiers);
+        QTest::qSleep(300);
+        import.choose("units", "mm");
+        QVERIFY(import.isShown());
+        QCOMPARE(import.size(), str("10 \xd7 4 mm"));
         QVERIFY(import.isDone());
         QVERIFY(until([&] { return shop.selected().size() == 1; }));
     }
@@ -1635,8 +1728,18 @@ private slots:
         auto& page = import.part<QSpinBox>("page");
         QVERIFY(page.isVisible() && page.maximum() == 3);
         QCOMPARE(import.size(), str("10 \xd7 10 mm"));
+        // The repair is told, but the other pages are no news.
+        const QString notes = import.part<QPlainTextEdit>("notes").toPlainText();
+        QVERIFY(!notes.isEmpty() && !notes.contains(str("pages")));
+        // One that was typed is not taken yet, and has to be seen before it is imported.
+        page.selectAll();
+        QTest::keyClicks(&page, str("3"));
+        QCOMPARE(page.value(), 1);
+        import.button().click();
+        QVERIFY(import.isShown());
+        QCOMPARE(import.size(), str("30 \xd7 10 mm"));
         // The first answers come too late to count.
-        page.setValue(3);
+        page.setValue(1);
         page.setValue(2);
         QVERIFY(import.isShown());
         QCOMPARE(import.size(), str("20 \xd7 10 mm"));
@@ -1674,6 +1777,7 @@ private slots:
         QCOMPARE(run(shop.project(), "layer.lock", obj({{"id", cut}})), QString());
         Import import(shop, file("a.dxf"));
         QVERIFY(import.isRefused());
+        QVERIFY(import.part<QCheckBox>("merge").isVisible());
         QVERIFY2(
             import.warning().endsWith(u"Unlock it first, or do not use the layers of the sheet."),
             qPrintable(import.warning()));
@@ -1702,6 +1806,11 @@ private slots:
         import.button().click();
         QVERIFY(import.isRefused());
         QVERIFY(!import.warning().isEmpty() && !notes.isVisible());
+        // Names from the file must not be read as HTML.
+        for (const char* label : {"warning", "size"})
+            QCOMPARE(import.part<QLabel>(label).textFormat(), Qt::PlainText);
+        QCOMPARE(import.size(), QString());
+        QVERIFY(!import.part<QCheckBox>("merge").isVisible());
         QCOMPARE(import.layers(), QStringList{});
         import.dialog->reject();
 
@@ -1716,6 +1825,20 @@ private slots:
         QCOMPARE(shop.messages, QStringList{});
     }
 
+    void importsVeryManyLayers() {
+        QList<std::pair<QByteArray, QLineF>> lines;
+        for (int i = 0; i < 1030; ++i)
+            lines.append({"L" + QByteArray::number(i), QLineF(0, i, 10, i)});
+        write("layers.dxf", dxf(4, lines));
+        Workshop shop(0);
+        Import import(shop, file("layers.dxf"));
+        QVERIFY(import.isShown());
+        QCOMPARE(import.layers().size(), 1025);
+        QVERIFY2(import.layers().last().startsWith(u"And 6 more"),
+                 qPrintable(import.layers().last()));
+        import.dialog->reject();
+    }
+
     // More than the host names, and none of it in the picture.
     void importsVeryMany() {
         write("many.dxf", manyLines(3000));
@@ -1727,6 +1850,24 @@ private slots:
         QVERIFY(until([&] { return shop.selected().size() == 3000; }));
         QVERIFY(!shop.selected().contains(str("v1")));
         QVERIFY(shop.canvas().rect().contains(shop.at({1050, 15})));
+    }
+
+    // What nobody waits for any more is not read.
+    void importReadsTheLastChoice() {
+        write("many.dxf", manyLines(100000));
+        Workshop shop(0);
+        QElapsedTimer time;
+        time.start();
+        Import import(shop, file("many.dxf"));
+        QVERIFY(import.isShown());
+        const qint64 once = time.restart();
+        for (const char* unit : {"cm", "m", "inch", "foot", "point", "pixel", "mm"})
+            import.choose("units", unit);
+        QVERIFY(import.isShown());
+        QCOMPARE(import.layers(), QStringList{str("Many|100000|new")});
+        QVERIFY2(time.elapsed() < 4 * once,
+                 qPrintable(str("%1 and %2 ms").arg(once).arg(time.elapsed())));
+        import.dialog->reject();
     }
 
     void importCanBeStopped() {
@@ -1750,6 +1891,16 @@ private slots:
         QVERIFY(shop.settles());
         QCOMPARE(objectsIn(shop.project()), std::size_t(2));
         QCOMPARE(shop.messages, QStringList{});
+    }
+
+    void importEndsWithTheProject() {
+        write("a.dxf", dxf(4, {{"0", {0, 0, 10, 4}}}));
+        Workshop shop(1);
+        Import import(shop, file("a.dxf"));
+        QVERIFY(import.isShown());
+        shop.window.project(0)->close();
+        QVERIFY(until([&] { return !import.dialog; }));
+        QVERIFY(question(shop.window)); // whether to save the rectangle
     }
 
     void importEndsWithTheHost() {
