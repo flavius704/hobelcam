@@ -152,6 +152,7 @@ void ProjectTab::start(proto::Mode mode) {
     closePathPanel();
     closeCheckPanel();
     closeDrawPanel();
+    m_canvas->forgetDrawn();
     m_nextSheet.clear();
     m_tried = mode;
     m_copy.reset();
@@ -633,7 +634,15 @@ QString ProjectTab::whyNotDrawn() const {
     return {};
 }
 
+bool ProjectTab::isDrawing() const {
+    return m_canvas->drawing() && m_canvas->drawing()->isBegun();
+}
+
 void ProjectTab::showDrawing() {
+    if (m_wasDrawing != isDrawing()) {
+        m_wasDrawing = !m_wasDrawing;
+        emit changed();
+    }
     if (!m_drawPanel || !m_canvas->drawing())
         return;
     const QString blocked = whyNotDrawn();

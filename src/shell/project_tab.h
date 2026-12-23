@@ -67,6 +67,7 @@ public:
     // Null while there is no picture.
     const proto::ViewSheet* shownSheet() const;
     bool hasSelection() const;
+    bool isDrawing() const; // something is begun and not finished yet
     // The selected objects of the sheet that is shown. `to` as arrange.reorder takes it.
     void reorderSelected(const QString& to);
     void moveSelectedTo(const doc::Id& layer, std::int64_t seen);
@@ -153,6 +154,7 @@ private:
     std::unique_ptr<WorkingCopy> m_copy; // of the client
     doc::Id m_nextSheet;                 // to be shown as soon as it is there
     bool m_hadSelection = false;         // when changed() was sent
+    bool m_wasDrawing = false;           // then too
     bool m_isLeaving = false;            // close() has begun
     bool m_hasNotes = false;  // they have been shown
     QJsonArray m_disconnect;  // clients that the person has agreed to disconnect by that

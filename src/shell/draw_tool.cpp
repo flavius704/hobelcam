@@ -230,7 +230,6 @@ bool Drawing::isOfUse(std::size_t field) const {
 }
 
 void Drawing::type(std::size_t field, std::optional<double> number) {
-    m_isMade = false;
     m_held[field] = number && fits(*number, m_tool->fields[field]) ? Held::Typed : Held::Wrong;
     if (m_held[field] == Held::Typed)
         m_numbers[field] = *number;
@@ -268,7 +267,6 @@ void Drawing::moveTo(const Pointer& pointer) {
 }
 
 void Drawing::begin(const Pointer& pointer) {
-    m_isMade = false;
     m_before = m_numbers;
     const double x = number(0, roundedTo(pointer.at.x, pointer.perMm));
     const double y = number(1, roundedTo(pointer.at.y, pointer.perMm));
@@ -344,6 +342,7 @@ void Drawing::followPoint() {
 
 bool Drawing::press(const Pointer& pointer) {
     m_pointer = pointer;
+    m_canBend = false;
     if (m_tool->hasPoints()) {
         if (m_nodes.empty())
             m_before = m_numbers;
@@ -373,7 +372,6 @@ bool Drawing::addPoint() {
 }
 
 bool Drawing::add(geom::Vec2 point) {
-    m_isMade = false;
     if (has(Held::Wrong))
         return false;
     if (!m_nodes.empty() && isSame(point, m_nodes.front().at)) {
@@ -382,6 +380,7 @@ bool Drawing::add(geom::Vec2 point) {
         m_isClosed = m_isClosed && call();
         return m_isClosed;
     }
+    m_canBend = true;
     if (!m_nodes.empty() && isSame(point, m_nodes.back().at))
         return false;
     m_nodes.push_back({point, {}});
@@ -396,7 +395,7 @@ bool Drawing::canClose() const {
 }
 
 void Drawing::pull(const Pointer& pointer) {
-    if (m_tool->shape != Shape::Curve || m_nodes.empty())
+    if (m_tool->shape != Shape::Curve || m_nodes.empty() || !m_canBend)
         return;
     const geom::Vec2 way = pointer.at - m_nodes.back().at;
     m_nodes.back().handle = {roundedTo(way.x, pointer.perMm), roundedTo(way.y, pointer.perMm)};
@@ -413,15 +412,13 @@ bool Drawing::takeBackPoint() {
 }
 
 bool Drawing::giveUp() {
-    const bool wasTyped = has(Held::Typed) || has(Held::Wrong);
-    if (!isBegun() && !wasTyped)
+    if (!isBegun() && !isAnyTyped())
         return false;
     if (isBegun())
         m_numbers = m_before;
     release();
     m_anchor.reset();
     m_nodes.clear();
-    m_isMade = false;
     return true;
 }
 
@@ -534,7 +531,7 @@ QString Drawing::why() const {
 }
 
 std::optional<DrawCall> Drawing::call() const {
-    if (m_isMade || !why().isEmpty())
+    if ((!isBegun() && !has(Held::Typed)) || !why().isEmpty())
         return std::nullopt;
     const std::vector<double>& n = m_numbers;
     if (m_tool->hasPoints()) {
@@ -603,11 +600,18 @@ std::optional<DrawCall> Drawing::call() const {
 }
 
 void Drawing::made() {
-    m_isMade = true;
     m_isClosed = false;
     m_anchor.reset();
     m_nodes.clear();
     release();
+}
+
+std::optional<Drawing> Drawing::ifRefused() const {
+    if (m_anchor)
+        return std::nullopt;
+    Drawing again = *this;
+    again.m_isClosed = false; // a click on the first point closes it again
+    return again;
 }
 
 } // namespace hobel::shell

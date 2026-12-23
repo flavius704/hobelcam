@@ -1386,6 +1386,70 @@ private slots:
         QCOMPARE(dialog.workArea(), (doc::Size{1000.25, 1250.5}));
     }
 
+    void goesOnAfterARefusal() {
+        Desk desk(sample());
+        const Pen pen(desk, DrawTool::Shape::Line);
+        desk.canvas.setSnapping(false);
+        const auto draw = [&] {
+            desk.click({20, 20});
+            desk.click({60, 20});
+            QTest::keyClick(&desk.canvas, Qt::Key_Return);
+        };
+        draw();
+        QCOMPARE(pen.take(), QStringList{str("draw.line 20,20 60,20")});
+        QVERIFY(!desk.canvas.drawing()->isBegun());
+        desk.canvas.drawn(pen.last, std::nullopt);
+        QVERIFY(desk.canvas.drawing()->isBegun());
+        QTest::keyClick(&desk.canvas, Qt::Key_Return);
+        QCOMPARE(pen.take(), QStringList{str("draw.line 20,20 60,20")});
+        // Not over what was begun, or typed, since.
+        desk.click({100, 50});
+        desk.canvas.drawn(pen.last, std::nullopt);
+        QCOMPARE(desk.canvas.drawing()->firstPoint(),
+                 std::optional(desk.canvas.camera().toSheet(desk.at({100, 50}))));
+        desk.canvas.escapeDrawing();
+        draw();
+        desk.canvas.typeNumber(0, 5.0);
+        desk.canvas.drawn(pen.last, std::nullopt);
+        QVERIFY(!desk.canvas.drawing()->isBegun() && desk.canvas.drawing()->isTyped(0));
+        // Nor into another tool.
+        desk.canvas.escapeDrawing();
+        draw();
+        const Pen other(desk, DrawTool::Shape::Curve);
+        desk.canvas.drawn(pen.last, std::nullopt);
+        QVERIFY(!desk.canvas.drawing()->isBegun());
+        // A shape that was dragged is dragged again, and is not left at the mouse.
+        const Pen shape(desk, DrawTool::Shape::Rectangle);
+        desk.drag({20, 20}, {60, 50});
+        desk.canvas.drawn(shape.last, std::nullopt);
+        QVERIFY(!desk.canvas.drawing()->isBegun() && !desk.canvas.drawing()->outline());
+    }
+
+    void fitsWhileItDraws() {
+        Desk desk(sample());
+        const Pen pen(desk, DrawTool::Shape::Rectangle);
+        desk.canvas.setSnapping(false);
+        desk.canvas.zoomBy(2.0);
+        desk.click({100, 50});
+        const QPoint still = desk.at({110, 60});
+        QTest::mouseMove(&desk.canvas, still);
+        const double width = desk.canvas.drawing()->numbers()[2];
+        desk.canvas.fitSheet();
+        QVERIFY(std::abs(desk.canvas.drawing()->numbers()[2] - width) > 1.0);
+        const geom::Bounds shown = desk.canvas.drawing()->outline()->bounds();
+        const geom::Vec2 at = desk.canvas.camera().toSheet(still);
+        QVERIFY(std::abs(shown.min.x - at.x) < 0.3 || std::abs(shown.max.x - at.x) < 0.3);
+
+        // Only numbers: there is no pointer that anything could follow.
+        const Pen line(desk, DrawTool::Shape::Line);
+        desk.canvas.typeNumber(0, 30.0);
+        desk.canvas.typeNumber(1, 30.0);
+        desk.canvas.addPoint();
+        QVERIFY(desk.canvas.drawing()->isBegun());
+        desk.canvas.zoomBy(2.0);
+        QVERIFY(!desk.canvas.drawing()->outline());
+    }
+
     // The keys of the menu zoom about the middle, so another place comes under the pointer.
     void showsWhatAClickWillMakeAfterZooming() {
         Desk desk(sample());

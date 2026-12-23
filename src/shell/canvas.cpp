@@ -97,6 +97,7 @@ void Canvas::show(proto::ViewPtr view, const doc::Id& sheet, const SelectionPtr&
 }
 
 void Canvas::fitSheet() {
+    const Camera before = m_scene.camera;
     m_isFitted = true;
     m_cameras.erase(m_scene.sheet);
     if (m_scene.view) {
@@ -105,6 +106,7 @@ void Canvas::fitSheet() {
         if (sheet != m_scene.view->sheets.end())
             m_scene.camera.fit(sheet->size, size());
     }
+    followCamera(before);
     changed();
     emit cameraChanged();
 }
@@ -112,8 +114,9 @@ void Canvas::fitSheet() {
 void Canvas::setCamera(const Camera& camera) {
     if (camera == m_scene.camera)
         return;
-    m_scene.camera = camera;
+    const Camera before = std::exchange(m_scene.camera, camera);
     m_isFitted = false;
+    followCamera(before);
     changed();
     emit cameraChanged();
 }
@@ -692,15 +695,23 @@ void Canvas::drawPress(const QMouseEvent& event) {
         return;
     }
     m_drawAt = event.position();
+    m_isDrawnOther = event.modifiers().testFlag(Qt::ControlModifier);
     m_drawnFrom = m_drawAt;
     m_isPulled = false;
-    if (m_drawing->press(pointAt(m_drawAt, event.modifiers().testFlag(Qt::ControlModifier))))
+    if (m_drawing->press(pointAt(m_drawAt, m_isDrawnOther)))
         finishDrawing();
     drawingMoved();
 }
 
+void Canvas::followCamera(const Camera& before) {
+    // The pointer stays, so it is over another place now. Without one there are only numbers.
+    if (m_scene.camera != before && m_drawing && m_drawing->isBegun() && m_drawing->hasPointer())
+        drawTo(m_drawAt, m_isDrawnOther);
+}
+
 void Canvas::drawTo(QPointF to, bool isOther) {
     m_drawAt = to;
+    m_isDrawnOther = isOther;
     const Drawing::Pointer pointer = pointAt(to, isOther);
     if (m_drawnFrom) {
         const QPointF way = to - *m_drawnFrom;
@@ -747,6 +758,12 @@ bool Canvas::drawKey(const QKeyEvent& event) {
     case Qt::Key_Control:
         drawTo(m_drawAt, true);
         return true;
+    case Qt::Key_Left:
+    case Qt::Key_Right:
+    case Qt::Key_Up:
+    case Qt::Key_Down:
+        // What is selected is the object from before, and nobody has that in mind now.
+        return m_drawing->isBegun();
     default:
         break;
     }
@@ -783,7 +800,7 @@ void Canvas::finishDrawing() {
         return;
     }
     m_drawnFrom.reset();
-    m_sent.push_back({++m_lastSent, call->outline, std::nullopt});
+    m_sent.push_back({++m_lastSent, call->outline, std::nullopt, m_drawing->ifRefused()});
     m_drawing->made();
     drawingMoved();
     emit drawAsked(*call, m_lastSent);
@@ -811,11 +828,24 @@ void Canvas::drawn(int number, std::optional<std::int64_t> revision) {
     const auto sent = std::ranges::find(m_sent, number, &Sent::number);
     if (sent == m_sent.end())
         return;
-    if (revision)
+    if (revision) {
         sent->revision = revision;
-    else
+    } else {
+        const std::optional<Drawing> before = std::move(sent->ifRefused);
         m_sent.erase(sent);
+        // Unless there is something new already.
+        if (before && m_drawing && &m_drawing->tool() == &before->tool() && !m_drawing->isBegun() &&
+            !m_drawing->isAnyTyped()) {
+            m_drawing = before;
+            drawingMoved();
+        }
+    }
     forgetSent();
+    update();
+}
+
+void Canvas::forgetDrawn() {
+    m_sent.clear();
     update();
 }
 

@@ -3853,6 +3853,21 @@ private slots:
         QVERIFY(std::abs(all.max.x - all.min.x - 5.0) < 1e-6);
     }
 
+    // And in the field, in place of the number that stands there.
+    void typesTheSameInAField() {
+        Workshop shop(0);
+        action(shop.window, "Circle")->trigger();
+        const Strip strip{shop};
+        strip.type(str("x 200 y 100 diameter 5"));
+        strip.enter("diameter");
+        QVERIFY(hasObjects(shop, 1));
+        QVERIFY(!strip.button("finish").isEnabled()); // the same once more has to be meant
+        strip.type(str("diameter 5"));
+        QVERIFY(strip.button("finish").isEnabled());
+        strip.enter("diameter");
+        QVERIFY(hasObjects(shop, 2));
+    }
+
     // The same with a hand that is not quite still between the digits.
     void typesOnWhileTheMouseMoves() {
         Workshop shop(0);
@@ -3891,6 +3906,15 @@ private slots:
         QVERIFY(QApplication::focusWidget());
         QTest::keyClick(QApplication::focusWidget(), Qt::Key_Space);
         QVERIFY(strip.panel()); // as it is on Close otherwise
+
+        // Pressed with the keyboard, it goes on to the next number.
+        strip.type(isPoint ? str("x 150 y 100") : str("x 250 y 100 diameter 40"));
+        pressed.setFocus(Qt::TabFocusReason);
+        QVERIFY(pressed.hasFocus());
+        QTest::keyClick(&pressed, Qt::Key_Space);
+        QVERIFY(!pressed.isEnabled());
+        QVERIFY(strip.number("x").hasFocus());
+        QVERIFY(strip.number("x").hasSelectedText());
     }
 
     // Right after a shape was made by numbers, Ctrl+Z is about the shape.
@@ -3904,6 +3928,12 @@ private slots:
         QVERIFY(shop.settles());
         QTest::keyClick(QApplication::focusWidget(), Qt::Key_Z, Qt::ControlModifier);
         QVERIFY(hasObjects(shop, 0));
+        // While something is typed it is about that.
+        strip.type(str("diameter 60"));
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_Z, Qt::ControlModifier);
+        QVERIFY(strip.number("diameter").text() != str("60"));
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(0));
     }
 
     // While a line is drawn, Delete and the arrows are not about the object made before it.
@@ -3930,6 +3960,12 @@ private slots:
         QCOMPARE(objectsIn(shop.project()), std::size_t(1));
         QCOMPARE(frameOf(shop, 0), frame);
         QVERIFY(shop.canvas().drawing()->isBegun());
+        // Neither from the menu, until it is done.
+        QVERIFY(!action(shop.window, "Delete")->isEnabled());
+        shop.key(Qt::Key_Escape);
+        QVERIFY(action(shop.window, "Delete")->isEnabled());
+        shop.key(key);
+        QVERIFY(until([&] { return objectsIn(shop.project()) == 0 || frameOf(shop, 0) != frame; }));
     }
 
     // A line that the project refuses is still there to be put right.

@@ -54,6 +54,7 @@ public:
     const std::vector<double>& numbers() const { return m_numbers; }
     // The number is as the person typed it, and must stay so.
     bool isTyped(std::size_t field) const { return m_held[field] != Held::No; }
+    bool isAnyTyped() const { return has(Held::Typed) || has(Held::Wrong); }
     // Length and angle mean nothing before there is a point to go on from.
     bool isOfUse(std::size_t field) const;
     // Nothing if what was typed is not what the field needs.
@@ -70,7 +71,8 @@ public:
     // These two say whether the object is complete now.
     bool press(const Pointer& pointer);
     bool addPoint(); // the one that the numbers say
-    // Bends the curve at the last point.
+    bool hasPointer() const { return m_pointer.has_value(); }
+    // Bends the curve at the point that was pressed, if it is the last one now.
     void pull(const Pointer& pointer);
     // False if there is none.
     bool takeBackPoint();
@@ -83,19 +85,22 @@ public:
     // Whether something typed waits to become a point.
     bool hasTypedPoint() const;
 
-    // What there would be if it ended here. Nothing if that is nothing, or if nobody has begun.
+    // What there would be if it ended here. Nothing if that is nothing, or if nobody has begun or
+    // typed anything: a size from the last time alone is not meant to become an object.
     std::optional<geom::Contour> outline() const;
     // The line from the last point of a curve along which it is bent there.
     std::optional<std::pair<geom::Vec2, geom::Vec2>> handle() const;
     QString sizeText() const;
 
-    // Nothing if it is not complete or not possible. Why is empty if there is only something
-    // missing yet.
+    // Nothing if it is not complete or not possible, or if outline() shows nothing. Why is empty if
+    // there is only something missing yet.
     std::optional<DrawCall> call() const;
     QString why() const;
-    // It was made. The numbers stay, but the same is not made again before one is changed.
+    // It is made. The numbers stay for the next one, but no longer hold.
     void made();
-    bool isMade() const { return m_isMade; }
+    // Before made(): where to go on if that is refused, so that no point and no typed number is
+    // lost. Nothing if it is easily done again: a shape that was dragged.
+    std::optional<Drawing> ifRefused() const;
 
 private:
     enum class Held { No, Typed, Wrong };
@@ -125,7 +130,7 @@ private:
     std::optional<Pointer> m_pointer;
     std::vector<Node> m_nodes;
     bool m_isClosed = false;
-    bool m_isMade = false;
+    bool m_canBend = false; // the last press was on the last point
 };
 
 } // namespace hobel::shell

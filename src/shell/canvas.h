@@ -77,6 +77,7 @@ public:
     void escapeDrawing();
     // About drawAsked(): it is there in this revision, or not at all.
     void drawn(int number, std::optional<std::int64_t> revision);
+    void forgetDrawn(); // nobody will say so any more
 
     QSize sizeHint() const override { return {900, 600}; }
 
@@ -154,6 +155,7 @@ private:
     void drawRelease(const QMouseEvent& event);
     bool drawKey(const QKeyEvent& event); // false if it means nothing for it
     void drawingMoved();                  // paint and tell
+    void followCamera(const Camera& before);
     void forgetSent();
 
     Scene m_scene;
@@ -190,6 +192,7 @@ private:
     std::optional<Drawing> m_drawing;
     bool m_canDraw = true;
     QPointF m_drawAt;                   // where the pointer is
+    bool m_isDrawnOther = false;        // Ctrl was held there
     std::optional<QPointF> m_drawnFrom; // where the button went down that is still down
     bool m_isPulled = false;            // far enough for a drag since
     // What was drawn stays in sight until the picture has it.
@@ -197,6 +200,7 @@ private:
         int number;
         geom::Contour outline;
         std::optional<std::int64_t> revision;
+        std::optional<Drawing> ifRefused;
     };
     std::vector<Sent> m_sent;
     int m_lastSent = 0;

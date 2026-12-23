@@ -26,7 +26,7 @@ public:
     void take(const Drawing& drawing, const QString& blocked);
     // Begins a number with what was typed over the picture: that of the size, or of the place if
     // there is no size yet.
-    void beginNumber(const QString& typed);
+    void beginNumber(const QString& first);
 
 signals:
     void typed(std::size_t field, std::optional<double> number);
@@ -36,11 +36,13 @@ signals:
     void closed();
 
 protected:
+    bool eventFilter(QObject* watched, QEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
 
 private:
     void add(const PathField& field, QBoxLayout& row);
     void returnPressed();
+    void enable(QPushButton& button, bool isEnabled);
 
     const DrawTool& m_tool;
     std::vector<QLineEdit*> m_lines;

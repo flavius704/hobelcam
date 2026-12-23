@@ -53,6 +53,10 @@ DrawPanel::DrawPanel(const DrawTool& tool, QWidget* parent)
     top->addWidget(m_finish);
     auto* close = new QPushButton(tr("Close"));
     top->addWidget(close);
+    // A click leaves the keyboard where it is, over the picture or in a number.
+    for (QPushButton* button : {m_point, m_finish, close})
+        if (button)
+            button->setFocusPolicy(Qt::TabFocus);
     auto* row = new QHBoxLayout;
     for (const PathField& field : tool.fields)
         add(field, *row);
@@ -79,6 +83,7 @@ void DrawPanel::add(const PathField& field, QBoxLayout& row) {
     row.addSpacing(8); // so that the next label isn't taken for a part of this unit
     connect(line, &QLineEdit::textChanged, this,
             [this, i = m_lines.size()](const QString& now) { emit typed(i, readNumber(now)); });
+    line->installEventFilter(this);
     connect(line, &QLineEdit::returnPressed, this, &DrawPanel::returnPressed);
     m_lines.push_back(line);
 }
@@ -94,7 +99,8 @@ void DrawPanel::take(const Drawing& drawing, const QString& blocked) {
         if (drawing.isTyped(i))
             continue;
         const QString now = numberText(roundedTo(drawing.numbers()[i], kShownPerMm) + 0.0);
-        if (now != line.text()) {
+        // Also for the sake of what was typed here before, which is not to come back with Undo.
+        if (now != line.text() || line.isUndoAvailable()) {
             const QSignalBlocker blocker(line);
             line.setText(now);
         }
@@ -106,16 +112,30 @@ void DrawPanel::take(const Drawing& drawing, const QString& blocked) {
     const QString why = blocked.isEmpty() ? drawing.why() : blocked;
     m_hint->setText(
         why.isEmpty() ? QCoreApplication::translate("hobel::shell::Drawing", m_tool.hint) : why);
-    m_finish->setEnabled(blocked.isEmpty() && drawing.call());
+    enable(*m_finish, blocked.isEmpty() && drawing.call());
     if (m_point)
-        m_point->setEnabled(why.isEmpty() && (m_hasTypedPoint || !drawing.isBegun()));
+        enable(*m_point, why.isEmpty() && (m_hasTypedPoint || !drawing.isBegun()));
 }
 
-void DrawPanel::beginNumber(const QString& typed) {
+void DrawPanel::enable(QPushButton& button, bool isEnabled) {
+    // Or the keyboard would go to Close.
+    if (button.hasFocus() && !isEnabled) {
+        m_lines.front()->setFocus();
+        m_lines.front()->selectAll();
+    }
+    button.setEnabled(isEnabled);
+}
+
+void DrawPanel::beginNumber(const QString& first) {
     // The mouse says where, so what is typed is more likely to be how large.
-    QLineEdit& line = *m_lines[m_lines[2]->isEnabled() ? 2 : 0];
-    line.setFocus();
-    line.setText(typed);
+    const std::size_t i = m_lines[2]->isEnabled() ? 2 : 0;
+    m_lines[i]->setFocus();
+    {
+        // It would say nothing about a digit that is there already.
+        const QSignalBlocker blocker(m_lines[i]);
+        m_lines[i]->setText(first);
+    }
+    emit typed(i, readNumber(first));
 }
 
 void DrawPanel::returnPressed() {
@@ -123,6 +143,21 @@ void DrawPanel::returnPressed() {
         emit pointAsked();
     else
         emit finishAsked();
+}
+
+bool DrawPanel::eventFilter(QObject* watched, QEvent* event) {
+    // A field keeps Undo for itself even when it has nothing to take back. Then it is about the
+    // drawing.
+    if (event->type() == QEvent::ShortcutOverride) {
+        const auto* line = qobject_cast<const QLineEdit*>(watched);
+        const auto* key = static_cast<const QKeyEvent*>(event);
+        if (line && ((key->matches(QKeySequence::Undo) && !line->isUndoAvailable()) ||
+                     (key->matches(QKeySequence::Redo) && !line->isRedoAvailable()))) {
+            event->ignore();
+            return true;
+        }
+    }
+    return QFrame::eventFilter(watched, event);
 }
 
 void DrawPanel::keyPressEvent(QKeyEvent* event) {

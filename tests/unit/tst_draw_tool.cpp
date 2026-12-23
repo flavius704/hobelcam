@@ -526,6 +526,40 @@ private slots:
         QVERIFY(!curve.press({{50, 10}, 10}));
         curve.pull({{60, 30}, 10});
         QVERIFY(!curve.handle());
+        // Nor does one on the first point, as long as two straight pieces would be all.
+        QVERIFY(curve.giveUp());
+        curve.press({{0, 0}});
+        curve.press({{30, 0}});
+        QVERIFY(!curve.press({{0, 0}}));
+        curve.pull({{0, 20}});
+        QVERIFY(!curve.handle());
+        // On the last point once more is how to bend it later.
+        QVERIFY(!curve.press({{30, 0}}));
+        curve.pull({{30, 20}});
+        QVERIFY(curve.handle());
+    }
+
+    void goesOnIfRefused() {
+        Drawing line = start(Shape::Line);
+        for (const geom::Vec2 at : {geom::Vec2{0, 0}, {10, 0}, {10, 10}})
+            line.press({at});
+        QVERIFY(line.press({{0, 0}}));
+        const auto again = line.ifRefused();
+        line.made();
+        QVERIFY(!line.isBegun());
+        // Open again, so that it can be changed, and closed with another click.
+        QVERIFY(again && again->isBegun());
+        QCOMPARE(madeBy(*again),
+                 str(R"(draw.polyline {"closed":false,"points":[[0,0],[10,0],[10,10]]})"));
+        QVERIFY(Drawing(*again).press({{0, 0}}));
+
+        Drawing typed = start(Shape::Circle);
+        type(typed, "x", 100);
+        QVERIFY(typed.ifRefused()->isTyped(0));
+        QCOMPARE(madeBy(*typed.ifRefused()), madeBy(typed));
+        // One that was dragged would only stick to the mouse.
+        typed.press({{0, 0}});
+        QVERIFY(!typed.ifRefused());
     }
 
     // What the button would make is in sight, also with a size from the last time.

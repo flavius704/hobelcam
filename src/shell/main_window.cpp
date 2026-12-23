@@ -337,9 +337,11 @@ void MainWindow::remove(ProjectTab* tab) {
 void MainWindow::showCurrent() {
     const ProjectTab* tab = currentProject();
     const bool isReady = tab && tab->isReady();
-    for (QAction* action : {m_save, m_saveAs, m_import, m_export, m_undo, m_redo, m_delete,
-                            m_selectAll, m_selectNone, m_check})
+    for (QAction* action :
+         {m_save, m_saveAs, m_import, m_export, m_undo, m_redo, m_selectAll, m_selectNone, m_check})
         action->setEnabled(isReady);
+    // What is selected is the object from before, and nobody has that in mind now.
+    m_delete->setEnabled(isReady && !tab->isDrawing());
     for (QAction* action : {m_zoomIn, m_zoomOut, m_fit})
         action->setEnabled(isReady);
     for (const auto& [action, tool] : m_tools) {
