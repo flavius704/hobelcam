@@ -4,6 +4,7 @@ hobel_module(geom SOURCES
   bspline.cpp bspline.h
   bounds.h
   corner.cpp corner.h
+  fit.cpp fit.h
   contour.cpp contour.h
   intersect.cpp intersect.h
   number.cpp number.h
