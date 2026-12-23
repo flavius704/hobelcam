@@ -43,8 +43,6 @@ std::optional<double> numberFrom(QByteArrayView text) {
             hasDigit = true;
         } else if (c == '.' && !hasPoint) {
             hasPoint = true;
-            if (!hasDigit)
-                plain += '0';
         } else if (c == '-' && hasDigit) {
             break;
         } else {
@@ -54,8 +52,6 @@ std::optional<double> numberFrom(QByteArrayView text) {
     }
     if (!hasDigit)
         return {};
-    if (plain.back() == '.')
-        plain.pop_back();
     return geom::parseNumber(plain);
 }
 
