@@ -1200,6 +1200,16 @@ private slots:
         QVERIFY(marked({10, 40}) && marked({40, 40}) && marked({25, 60}));
         // Its size, beside the pointer.
         const QImage image = desk.canvas.grab().toImage();
+        const QColor behind = desk.canvas.palette().color(QPalette::ToolTipBase);
+        const auto labelled = [&](const QImage& in) {
+            const QPoint at = desk.at({40, 60});
+            int n = 0;
+            for (int y = at.y(); y < at.y() + 40; ++y)
+                for (int x = at.x(); x < at.x() + 60; ++x)
+                    n += in.rect().contains(x, y) && in.pixelColor(x, y).rgb() == behind.rgb();
+            return n > 100;
+        };
+        QVERIFY(labelled(image));
         desk.go({45, 60});
         QVERIFY(desk.canvas.grab().toImage() != image);
         QCOMPARE(desk.canvas.drawing()->sizeText(), QStringLiteral("35 \u00d7 50 mm"));
@@ -1253,6 +1263,14 @@ private slots:
         QCOMPARE(pen.take(), QStringList{});
         desk.click({50, 60});
         QCOMPARE(pen.take(), QStringList{str("draw.rectangle 10,10 50,60")});
+
+        // Nor does the mouse bend a curve any more.
+        const Pen curve(desk, DrawTool::Shape::Curve);
+        desk.press({10, 10});
+        QApplication::sendEvent(&desk.canvas, &out);
+        desk.go({30, 30});
+        QVERIFY(desk.canvas.drawing()->isBegun());
+        QVERIFY(!desk.canvas.drawing()->handle());
     }
 
     // The marks go with the pointer at once, and stay there while the view catches up.

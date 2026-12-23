@@ -222,6 +222,15 @@ private slots:
         type(drawing, "y", 40);
         QCOMPARE(madeBy(drawing), str(R"(draw.circle {"centre":[100,40],"radius":6})"));
 
+        // A corner that is typed while the other one is dragged: the size goes from there.
+        Drawing dragged = start(Shape::Rectangle);
+        dragged.press({{10, 20}});
+        dragged.moveTo({{40, 60}});
+        type(dragged, "x", 0);
+        QVERIFY(isFrom(dragged.outline(), {0, 20}, {40, 60}));
+        type(dragged, "y", 30);
+        QVERIFY(isFrom(dragged.outline(), {0, 30}, {40, 60}));
+
         // With the whole size typed, a click says where.
         Drawing rectangle = start(Shape::Rectangle);
         type(rectangle, "width", 60);
@@ -248,6 +257,7 @@ private slots:
         QVERIFY(!drawing.outline());
         type(drawing, "width", 0);
         QVERIFY(drawing.why().startsWith(str("Width:")));
+        QCOMPARE(number(drawing, "width"), 100.0); // the last one that was right
         type(drawing, "width", 60);
         QCOMPARE(drawing.why(), QString());
         type(drawing, "radius", -1);
@@ -273,6 +283,17 @@ private slots:
             type(star, "inner", wrong);
             QVERIFY(star.why().startsWith(str("Inner radius:")));
         }
+    }
+
+    void tooSmallIsNothing() {
+        // Above zero, but no size that anybody could type.
+        Drawing drawing = start(Shape::Rectangle);
+        drawing.press({{10, 20}});
+        drawing.moveTo({{40, 20 + 1e-9}});
+        QVERIFY(number(drawing, "height") > 0.0);
+        QCOMPARE(madeBy(drawing), str("nothing"));
+        drawing.moveTo({{40, 21}});
+        QVERIFY(madeBy(drawing).startsWith(str("draw.rectangle")));
     }
 
     void givesUp() {
@@ -392,6 +413,21 @@ private slots:
         QVERIFY(drawing.call()->outline.closed());
     }
 
+    void numbersAfterTheMouse() {
+        // Where the mouse was left says nothing about the next point.
+        Drawing drawing = start(Shape::Line);
+        drawing.press({{0, 0}});
+        drawing.moveTo({{30, 40}});
+        type(drawing, "length", 10);
+        type(drawing, "angle", 0);
+        drawing.addPoint();
+        QVERIFY(isFrom(drawing.outline(), {0, 0}, {10, 0}));
+        type(drawing, "length", 5);
+        QCOMPARE(number(drawing, "angle"), 0.0);
+        drawing.addPoint();
+        QVERIFY(isNear(drawing.call()->outline.end(), {15, 0}));
+    }
+
     void lengthWithTheMouse() {
         Drawing drawing = start(Shape::Line);
         drawing.press({{0, 0}});
@@ -476,6 +512,8 @@ private slots:
         // A corner radius is not kept.
         const DrawTool& rectangle = toolOf(Shape::Rectangle);
         rememberNumbers(rectangle, {1, 2, 30, 40, 5});
+        QCOMPARE(rememberedNumbers(rectangle), (std::vector<double>{0, 0, 30, 40, 0}));
+        QSettings().setValue(str("draw/rectangle-radius"), 5);
         QCOMPARE(rememberedNumbers(rectangle), (std::vector<double>{0, 0, 30, 40, 0}));
     }
 };
