@@ -157,6 +157,13 @@ void WorkingCopy::reorder(const std::vector<doc::Id>& ids, const QString& to) {
          seen());
 }
 
+void WorkingCopy::change(const std::vector<doc::Id>& ids, const QString& command,
+                         const QJsonObject& args, const QString& failed, Done done) {
+    Edit edit{ids, failed, {}};
+    edit.done = std::move(done);
+    send(command, args, std::move(edit), seen());
+}
+
 void WorkingCopy::send(const QString& command, QJsonObject args, Edit edit, std::int64_t seen) {
     if (edit.ids.empty() || m_client.state() != ProjectClient::State::Ready)
         return;
@@ -197,6 +204,8 @@ void WorkingCopy::send(const QString& command, QJsonObject args, Edit edit, std:
 
 void WorkingCopy::edited(std::list<Edit>::iterator edit, const ProjectClient::Outcome& outcome) {
     const proto::RpcError* error = refusal(outcome);
+    if (const Done done = std::exchange(edit->done, {}); done && !error)
+        done(std::get<QJsonObject>(outcome));
     if (!error && changedAnything(outcome)) {
         // The view with it comes later than the reply.
         edit->revision = std::get<QJsonObject>(outcome).value(text("revision")).toInteger();

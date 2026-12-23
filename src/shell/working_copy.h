@@ -7,6 +7,7 @@
 #include <QObject>
 
 #include <cstdint>
+#include <functional>
 #include <list>
 #include <memory>
 #include <optional>
@@ -40,6 +41,11 @@ public:
     void moveToLayer(const std::vector<doc::Id>& ids, const doc::Id& layer, std::int64_t seen);
     // `to` as arrange.reorder takes it. This one shows only once the host has done it.
     void reorder(const std::vector<doc::Id>& ids, const QString& to);
+    // Any other command with the argument objects. It shows only once the host has done it too.
+    // `failed` follows the reason if it is refused, and `done` gets the whole result if not.
+    using Done = std::function<void(const QJsonObject& result)>;
+    void change(const std::vector<doc::Id>& ids, const QString& command, const QJsonObject& args,
+                const QString& failed, Done done);
     // The revision that the person can have seen.
     std::int64_t seen() const { return m_began.value_or(m_client.seen()); }
 
@@ -56,6 +62,7 @@ private:
         std::optional<geom::Vec2> by;
         bool isRemoval = false;
         doc::Id layer = {}; // where they go, if not empty
+        Done done = {};
         // The one it made, once the host has said so.
         std::optional<std::int64_t> revision = {};
     };

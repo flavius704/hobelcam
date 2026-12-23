@@ -292,6 +292,38 @@ private slots:
         }
     }
 
+    void showsPlaces() {
+        Canvas canvas;
+        canvas.resize(848, 448);
+        canvas.show(sample(), str("s1"));
+        canvas.QWidget::show();
+        const Camera before = canvas.camera();
+        // The colour of the circle, which nothing else here has.
+        const auto isCircled = [&](geom::Vec2 place) {
+            const QImage image = canvas.grab().toImage();
+            const QPointF side = canvas.camera().toCanvas(place) + QPointF(9, 0);
+            const QColor there = image.pixelColor((side * image.devicePixelRatio()).toPoint());
+            return there.red() > 180 && there.green() < 90 && there.blue() < 150;
+        };
+        canvas.setPlaces({{50, 50}, {120, 20}});
+        QVERIFY(isCircled({50, 50}) && isCircled({120, 20}) && !isCircled({150, 60}));
+        canvas.show(geom::Vec2{50, 50});
+        QVERIFY(canvas.camera() == before);
+        // It moves no further than it must, and does not zoom.
+        canvas.show(geom::Vec2{500, 50});
+        QCOMPARE(canvas.camera().scale(), before.scale());
+        QVERIFY(isNear(canvas.camera().toSheet(QRectF(canvas.rect()).center()), {500, 50}));
+        canvas.lookCloser({50, 50});
+        QVERIFY(canvas.camera().scale() > before.scale());
+        QVERIFY(isNear(canvas.camera().toSheet(QRectF(canvas.rect()).center()), {50, 50}));
+        QVERIFY(isCircled({50, 50}));
+        // Another sheet has other places.
+        canvas.show(sample(), str("s1"));
+        QCOMPARE(canvas.places().size(), std::size_t(2));
+        canvas.show(sample(), str("s2"));
+        QVERIFY(canvas.places().empty());
+    }
+
     void zoomKeepsThePlace() {
         Camera camera;
         camera.fit({200, 100}, {848, 1000});

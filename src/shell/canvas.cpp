@@ -25,6 +25,11 @@ constexpr double kReach = 5.0;
 constexpr double kDragFrom = 4.0;
 constexpr int kFrameOpacity = 30; // of 255
 constexpr int kTenths = 10;       // in a mm
+// The circles around places to look at, in pixels, and how much is seen around one on each side
+// when looking closer, in mm.
+constexpr double kPlaceRadius = 9.0;
+constexpr QColor kPlaceColour(220, 0, 90);
+constexpr double kLookAround = 10.0;
 
 // To a power of ten below the size of a pixel. The hand is not more exact than that, and the
 // numbers stay ones that a person can read.
@@ -74,6 +79,7 @@ void Canvas::show(proto::ViewPtr view, const doc::Id& sheet, const SelectionPtr&
         if (!m_scene.sheet.isEmpty() && !m_isFitted)
             m_cameras[m_scene.sheet] = m_scene.camera;
         m_scene.sheet = sheet;
+        m_places.clear();
         const auto known = m_cameras.find(sheet);
         m_isFitted = known == m_cameras.end();
         if (!m_isFitted)
@@ -137,8 +143,22 @@ void Canvas::paintEvent(QPaintEvent* /*event*/) {
             painter, *m_marks,
             (m_marks->scene.selection == m_scene.selection ? m_scene.travel : m_travelBefore) -
                 m_marks->scene.travel);
+    paintPlaces(painter);
     if (m_gesture == Gesture::Frame)
         paintSelectionFrame(painter);
+}
+
+void Canvas::paintPlaces(QPainter& painter) const {
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setBrush(Qt::NoBrush);
+    // On a light edge, as what is below can have any colour.
+    for (const QPen& pen : {QPen(Qt::white, 5.0), QPen(kPlaceColour, 2.0)}) {
+        painter.setPen(pen);
+        for (const geom::Vec2 place : m_places)
+            painter.drawEllipse(m_scene.camera.toCanvas(place), kPlaceRadius, kPlaceRadius);
+    }
+    painter.restore();
 }
 
 void Canvas::paintFrame(QPainter& painter, const Frame& frame, geom::Vec2 travel) const {
@@ -332,9 +352,39 @@ void Canvas::reveal(const geom::Bounds& area) {
     setCamera(camera);
 }
 
+void Canvas::show(geom::Vec2 place) {
+    const QPointF at = m_scene.camera.toCanvas(place);
+    // Not at the very edge, where its circle would be cut off.
+    constexpr double kEdge = 2.0 * kPlaceRadius;
+    if (QRectF(rect()).adjusted(kEdge, kEdge, -kEdge, -kEdge).contains(at))
+        return;
+    Camera camera = m_scene.camera;
+    camera.pan(QRectF(rect()).center() - at);
+    setCamera(camera);
+}
+
+void Canvas::lookCloser(geom::Vec2 place) {
+    const geom::Vec2 around{kLookAround, kLookAround};
+    geom::Bounds area;
+    area.include(place - around);
+    area.include(place + around);
+    Camera camera = m_scene.camera;
+    camera.fitArea(area, size());
+    setCamera(camera);
+}
+
+void Canvas::setPlaces(std::vector<geom::Vec2> places) {
+    m_places = std::move(places);
+    update();
+}
+
+std::vector<doc::Id> Canvas::selectedHere() {
+    return index().among(*m_scene.selection);
+}
+
 std::vector<doc::Id> Canvas::takeSelected() {
     leaveGesture();
-    return index().among(*m_scene.selection);
+    return selectedHere();
 }
 
 void Canvas::press(const QMouseEvent& event) {

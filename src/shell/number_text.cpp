@@ -22,4 +22,10 @@ QString numberText(double value) {
         .replace(u'.', QLocale().decimalPoint());
 }
 
+QString lengthText(double value) {
+    if (std::abs(value) >= 0.1)
+        return numberText(std::round(value * 100.0) / 100.0);
+    return numberText(QString::number(value, 'g', 2).toDouble() + 0.0);
+}
+
 } // namespace hobel::shell

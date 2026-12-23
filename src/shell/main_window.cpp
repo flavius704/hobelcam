@@ -4,9 +4,11 @@
 #include "shell/canvas.h"
 #include "shell/new_project_dialog.h"
 #include "shell/number_text.h"
+#include "shell/path_tools.h"
 
 #include <QAction>
 #include <QCloseEvent>
+#include <QCoreApplication>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QLabel>
@@ -156,6 +158,17 @@ void MainWindow::makeMenus() {
                             QKeySequence(Qt::SHIFT | Qt::Key_PageDown),
                             withProject(&ProjectTab::moveSelectedDown)));
 
+    QMenu* path = menuBar()->addMenu(tr("&Path"));
+    for (const PathTool& tool : pathTools()) {
+        const QString title = QCoreApplication::translate("hobel::shell::PathTool", tool.title);
+        m_path.push_back(add(path, title, {}, [this, &tool] {
+            if (ProjectTab* tab = currentProject())
+                tab->usePathTool(tool);
+        }));
+    }
+    path->addSeparator();
+    m_check = add(path, tr("C&heck Sheet"), {}, withProject(&ProjectTab::checkSheet));
+
     QMenu* view = menuBar()->addMenu(tr("&View"));
     m_zoomIn = add(view, tr("Zoom &In"), QKeySequence::ZoomIn,
                    withCanvas([](Canvas& canvas) { canvas.zoomBy(kZoomStep); }));
@@ -261,13 +274,14 @@ void MainWindow::showCurrent() {
     const ProjectTab* tab = currentProject();
     const bool isReady = tab && tab->isReady();
     for (QAction* action : {m_save, m_saveAs, m_import, m_export, m_undo, m_redo, m_delete,
-                            m_selectAll, m_selectNone})
+                            m_selectAll, m_selectNone, m_check})
         action->setEnabled(isReady);
     for (QAction* action : {m_zoomIn, m_zoomOut, m_fit})
         action->setEnabled(isReady);
     m_exportSelected->setEnabled(tab && tab->hasSelection());
-    for (QAction* action : m_arrange)
-        action->setEnabled(tab && tab->hasSelection());
+    for (const auto& actions : {m_arrange, m_path})
+        for (QAction* action : actions)
+            action->setEnabled(tab && tab->hasSelection());
     m_close->setEnabled(tab != nullptr);
     m_pages->setCurrentIndex(tab ? 1 : 0);
     setWindowTitle(tab ? tr("%1 - HobelCAM").arg(tab->title()) : tr("HobelCAM"));

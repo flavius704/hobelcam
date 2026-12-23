@@ -12,5 +12,7 @@ namespace hobel::shell {
 std::optional<double> readNumber(const QString& typed);
 // As few digits as say it, with the decimal sign of the system.
 QString numberText(double value);
+// A length in mm to look at: to a hundredth, and a small one to two digits.
+QString lengthText(double value);
 
 } // namespace hobel::shell

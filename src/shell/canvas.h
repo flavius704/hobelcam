@@ -41,7 +41,15 @@ public:
     void selectOnly(const IdSet& ids);
     // Leaves the picture as it is if all of the area is in it.
     void reveal(const geom::Bounds& area);
-    // The selected objects of this sheet that can be changed. Ends what the person is doing.
+    // The same scale with this place in the middle, unless it is in the picture already.
+    void show(geom::Vec2 place);
+    void lookCloser(geom::Vec2 place);
+    // Circles around places that the person is to look at. Gone when another sheet is shown.
+    void setPlaces(std::vector<geom::Vec2> places);
+    const std::vector<geom::Vec2>& places() const { return m_places; }
+    // The selected objects of this sheet that can be changed.
+    std::vector<doc::Id> selectedHere();
+    // The same, and ends what the person is doing.
     std::vector<doc::Id> takeSelected();
     // Ends what the person is doing. What the arrow keys have done so far stays, a drag that
     // is not finished does not.
@@ -81,6 +89,7 @@ private:
     // `travel` is how far, in mm, what is in the picture has gone since.
     void paintFrame(QPainter& painter, const Frame& frame, geom::Vec2 travel) const;
     void paintSelectionFrame(QPainter& painter) const;
+    void paintPlaces(QPainter& painter) const;
     bool hasBoth() const;
     void setCamera(const Camera& camera);
     void changed(); // paint what there is and ask for a sharp picture
@@ -130,6 +139,8 @@ private:
     int m_nudgedX = 0;
     int m_nudgedY = 0;
     bool m_isOverSelected = false;
+
+    std::vector<geom::Vec2> m_places;
 
     SheetIndex m_index;
     bool m_isIndexed = false; // it is made when it is needed
