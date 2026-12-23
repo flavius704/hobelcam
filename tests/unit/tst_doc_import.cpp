@@ -340,6 +340,35 @@ private slots:
         QVERIFY(!Run{session}({{u"units"_s, u"yard"_s}}));
     }
 
+    void pages() {
+        prepare({fileLayer(u"A"_s, {box(0, 0)})});
+        Session session(registry(), sample());
+        const auto plain = Run{session}();
+        QVERIFY(plain);
+        QVERIFY(!plain.value().value.contains(u"pages"_s));
+        QVERIFY(!file().asked.page);
+        QVERIFY(!file().asked.layersByColour);
+
+        file().drawing.pageCount = 12;
+        const auto reply = Run{session}({{u"page"_s, 7}, {u"layers_by"_s, u"colour"_s}});
+        QVERIFY(reply);
+        QCOMPARE(reply.value().value.value(u"pages"_s), QJsonValue(12));
+        QCOMPARE(file().asked.page, std::optional<qint64>(7));
+        QVERIFY(file().asked.layersByColour);
+        QVERIFY(Run{session}({{u"layers_by"_s, u"file"_s}}));
+        QVERIFY(!file().asked.layersByColour);
+
+        const int calls = file().calls;
+        const auto refused = [&](const QString& name, const QJsonValue& value) {
+            const auto answer = Run{session}({{name, value}});
+            return answer ? u"done"_s : answer.error().code + u' ' + answer.error().argument;
+        };
+        QCOMPARE(refused(u"page"_s, 0), u"out_of_range page");
+        QCOMPARE(refused(u"page"_s, 1.5), u"wrong_type page");
+        QCOMPARE(refused(u"layers_by"_s, u"width"_s), u"invalid_choice layers_by");
+        QCOMPARE(file().calls, calls);
+    }
+
     void refusals() {
         prepare({});
         Session session(registry(), sample());

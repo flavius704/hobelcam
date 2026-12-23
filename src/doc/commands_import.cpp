@@ -26,6 +26,9 @@ constexpr std::array kUnits{NamedUnit{"mm", 1.0},         NamedUnit{"cm", 10.0},
 const char* const kMerge = "merge";
 const char* const kNew = "new";
 
+const char* const kByFile = "file";
+const char* const kByColour = "colour";
+
 // How many objects are placed between two questions whether to go on.
 constexpr std::int64_t kObjectsAtATime = 4096;
 
@@ -112,13 +115,17 @@ Result<QJsonObject> importFile(CommandContext& context, const Arguments& argumen
                                       [](const auto& s) { return s->id; }) -
                     context.project().sheets.begin());
 
-    ImportRequest request{arguments.text("file"), std::nullopt};
+    ImportRequest request;
+    request.file = arguments.text("file");
     if (arguments.has("units")) {
         const QString units = arguments.text("units");
         request.millimetresPerUnit = std::ranges::find_if(kUnits, [&](const NamedUnit& unit) {
                                          return units == QLatin1String(unit.name);
                                      })->millimetres;
     }
+    if (arguments.has("page"))
+        request.page = arguments.integer("page");
+    request.layersByColour = arguments.text("layers_by") == QLatin1String(kByColour);
     auto read = reader(context, request);
     if (!read)
         return read.error();
@@ -211,6 +218,8 @@ Result<QJsonObject> importFile(CommandContext& context, const Arguments& argumen
         result.insert(QStringLiteral("min"), QJsonArray{min.x, min.y});
         result.insert(QStringLiteral("max"), QJsonArray{max.x, max.y});
     }
+    if (drawing.pageCount)
+        result.insert(QStringLiteral("pages"), *drawing.pageCount);
     return result;
 }
 
@@ -221,14 +230,21 @@ Command importCommand(DrawingReader reader) {
     for (const NamedUnit& unit : kUnits)
         units << QString::fromLatin1(unit.name);
     Command command = declare(
-        "project.import", "Put the content of an SVG or DXF file on a sheet.",
+        "project.import", "Put the content of an SVG, DXF or PDF file on a sheet.",
         Command::Effect::Modifies,
         {Field::of(ValueType::Id, "sheet", "The sheet it goes on.").require(),
-         Field::of(ValueType::InputFile, "file", "The SVG or DXF file.").require(),
+         Field::of(ValueType::InputFile, "file", "The SVG, DXF, PDF or AI file.").require(),
          Field::choice("units",
                        "What one unit of the file is. Counts before what the file says, and is "
                        "needed if the file does not say it.",
                        units),
+         Field::integer("page", "Which page of a PDF file. Without it the first.").from(1),
+         Field::choice("layers_by",
+                       "What makes the layers of a PDF file: those of the file, or one for each "
+                       "colour of lines and fillings. Pages without layers are always sorted by "
+                       "colour.",
+                       {QString::fromLatin1(kByFile), QString::fromLatin1(kByColour)})
+             .orElse(QString::fromLatin1(kByFile)),
          Field::choice("same_layers",
                        "What to do with a layer whose name the sheet has already: merge its "
                        "objects into that one, or make a new one.",
@@ -253,7 +269,8 @@ Command importCommand(DrawingReader reader) {
              .require(),
          Field::integer("notes_total", "How many kinds there are.").require(),
          Field::of(ValueType::Point, "min", "Lower left corner, if there are any objects.").mm(),
-         Field::of(ValueType::Point, "max", "Upper right corner, if there are any objects.").mm()},
+         Field::of(ValueType::Point, "max", "Upper right corner, if there are any objects.").mm(),
+         Field::integer("pages", "How many pages a PDF file has.")},
         [reader = std::move(reader)](CommandContext& context, const Arguments& arguments) {
             return importFile(context, arguments, reader);
         });
@@ -264,7 +281,10 @@ Command importCommand(DrawingReader reader) {
         "Objects on no layer come to one named after the file. Nothing is joined, closed or "
         "cleaned up. Refused with unknown_units if neither the file nor units says how large it "
         "is; the data of the error then has min and max in units of the file. A point is 1/72 "
-        "inch and a pixel 1/96.");
+        "inch and a pixel 1/96. The lower left corner of a PDF page comes to 0,0. If the drawing "
+        "on "
+        "it is not at full size, use transform.scale afterwards. AI files can be read if they were "
+        "saved with PDF content.");
     return command;
 }
 

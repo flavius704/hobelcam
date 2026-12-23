@@ -47,6 +47,9 @@ struct ImportRequest {
     QString file; // an absolute path
     // Counts before what the file says about its units.
     std::optional<double> millimetresPerUnit;
+    // Readers refuse these two for files that have no pages or cannot be sorted by colour.
+    std::optional<qint64> page;  // from 1. Without it the first
+    bool layersByColour = false; // and not by the layers of the file
 };
 // Reads a drawing, and stops with cancelled() soon after context.goesOn() says so. Refusals
 // reach the caller unchanged. src/doc does not know files, so the program passes this in.
