@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: EUPL-1.2
 // The window and its projects, with the real host program.
+#include "doc_samples.h"
+#include "io/hbl_format.h"
+#include "io/hbl_write.h"
 #include "proto/registry.h"
 #include "shell/canvas.h"
 #include "shell/check_panel.h"
@@ -15,6 +18,7 @@
 
 #include <QAbstractButton>
 #include <QAction>
+#include <QBuffer>
 #include <QCheckBox>
 #include <QCloseEvent>
 #include <QColorDialog>
@@ -176,6 +180,9 @@ class WindowTest : public QObject {
         });
         if (!dialog)
             return false;
+        // A name with the cursor in it is left as it is.
+        if (QWidget* name = dialog->focusWidget())
+            name->clearFocus();
         dialog->selectFile(path);
         QMetaObject::invokeMethod(dialog, "accept");
         return until([&] { return !window.findChild<QFileDialog*>(); });
@@ -639,12 +646,14 @@ private slots:
                 .contains(tab->client().error().message);
         }));
         QVERIFY(!action(window, "Save")->isEnabled());
+        QVERIFY(!action(window, "Export Sheet...")->isEnabled());
         // It may be another file by now.
         makeFile("good.hbl");
         QVERIFY(QFile::remove(file("bad.hbl")) && QFile::rename(file("good.hbl"), file("bad.hbl")));
         QVERIFY(press(tab, "Try Again"));
         QVERIFY(shows(window, 0));
         QVERIFY(action(window, "Save")->isEnabled());
+        QVERIFY(action(window, "Export Sheet...")->isEnabled());
         tab->close();
         QVERIFY(until([&] { return window.projectCount() == 0; }));
 
@@ -1900,6 +1909,91 @@ private slots:
         QVERIFY(until([&] { return shop.project().view()->sheets.size() == 2; }));
         QVERIFY(exported("all.svg"));
         QCOMPARE(shop.messages.last(), str("3 object(s) exported to all.svg."));
+
+        // All means the sheet, with what is drawn on it while the name is chosen.
+        const qsizetype before = shop.messages.size();
+        action(shop.window, "Export Selected...")->trigger();
+        QCOMPARE(run(shop.project(), "draw.rectangle", rectangle(200)), QString());
+        QVERIFY(chooseFile(shop.window, file("more.svg")));
+        QVERIFY(until([&] { return shop.messages.size() == before + 2; }));
+        QCOMPARE(shop.messages.last(), str("4 object(s) exported to more.svg."));
+
+        Lists{shop}.choose("sheets", 1);
+        action(shop.window, "Export Selected...")->trigger();
+        QCOMPARE(shop.messages.last(), str("What is selected is on another sheet."));
+        QVERIFY(!shop.window.findChild<QFileDialog*>());
+    }
+
+    // A held arrow key has moved them before they are exported.
+    void exportsAfterTheNudge() {
+        Workshop shop(1);
+        shop.click({10, 25});
+        double y = 10;
+        for (const char* title : {"Export Sheet...", "Export Selected..."}) {
+            QTest::keyPress(&shop.canvas(), Qt::Key_Up);
+            QVERIFY(isAt(shop.canvas().view(), "v1", {10, y}));
+            action(shop.window, title)->trigger();
+            QVERIFY(isAt(shop.canvas().view(), "v1", {10, ++y}));
+            QTest::keyRelease(&shop.canvas(), Qt::Key_Up);
+            shop.window.findChild<QFileDialog*>()->reject();
+            QVERIFY(until([&] { return !shop.window.findChild<QFileDialog*>(); }));
+            shop.canvas().setFocus();
+        }
+        QVERIFY(shop.settles());
+    }
+
+    // Kinds of a newer version, whose names nobody here has chosen.
+    void exportNamesTwelveKinds() {
+        doc::Project project = hobel::test::emptyProject();
+        std::vector<doc::ObjectPtr> objects;
+        for (int i = 0; i < 15; ++i) {
+            const doc::Id id = hobel::test::nextId(project, doc::IdKind::Object);
+            doc::Object object = *hobel::test::square(id, 10 * i, 0, 5);
+            doc::UnknownShape shape;
+            shape.kind = str("<b>%1</b>").arg(i, 2, 10, QLatin1Char('0'));
+            std::get<doc::Path>(object.content).live = shape;
+            objects.push_back(std::make_shared<const doc::Object>(std::move(object)));
+        }
+        project.sheets = {hobel::test::sheet(
+            str("s1"), str("S"), {hobel::test::layer(str("l1"), str("L"), std::move(objects))})};
+        const io::HblEntries entries = io::hblEntries(project, {str("Newer"), str("9")});
+        QVERIFY2(!entries.error, qPrintable(entries.error ? entries.error->message : QString()));
+        QBuffer bytes;
+        QVERIFY(bytes.open(QIODevice::WriteOnly));
+        QVERIFY(!io::writeZip(bytes, entries.entries, io::hblLimits()));
+        write("newer.hbl", bytes.data());
+
+        MainWindow window(hosts());
+        window.show();
+        window.openProject(file("newer.hbl"));
+        QVERIFY(shows(window, 0));
+        action(window, "Export Sheet...")->trigger();
+        QVERIFY(chooseFile(window, file("a.dxf")));
+        QMessageBox* box = question(window);
+        QVERIFY(box);
+        QCOMPARE(box->textFormat(), Qt::PlainText);
+        const QStringList lines = box->text().split(u'\n');
+        QCOMPARE(lines.size(), 3 + 12 + 1);
+        QCOMPARE(lines[3], str("Objects of the kind \"<b>00</b>\" are in the file as outlines."));
+        QVERIFY(lines[14].contains(u"<b>11</b>"));
+        QCOMPARE(lines[15], str("And 3 more."));
+    }
+
+    void exportRemembersTheFolder() {
+        Workshop shop(1);
+        for (const char* folder : {"one", "two"}) {
+            QVERIFY(QDir(m_dir->path()).mkdir(str(folder)));
+            action(shop.window, "Export Sheet...")->trigger();
+            QVERIFY(chooseFile(shop.window, file(folder) + str("/a.svg")));
+            QCOMPARE(QSettings().value(str("export/folder")).toString(), file(folder));
+        }
+        // Qt has its own idea of the last one.
+        QSettings().setValue(str("export/folder"), file("one"));
+        action(shop.window, "Export Sheet...")->trigger();
+        const auto* dialog = shop.window.findChild<QFileDialog*>();
+        QVERIFY(dialog);
+        QCOMPARE(dialog->directory().absolutePath(), file("one"));
+        QVERIFY(shop.settles());
     }
 
     // Each sheet has its name in that of the file, without what a file cannot be called.
@@ -1926,7 +2020,7 @@ private slots:
     void exportAsksBeforeItReplaces() {
         write("a.svg", "mine");
         write("b.svg", "mine too");
-        Workshop shop(1);
+        Workshop shop(2);
         const auto begin = [&] {
             action(shop.window, "Export Sheet...")->trigger();
             return chooseFile(shop.window, file("a.svg"));
@@ -1941,12 +2035,22 @@ private slots:
 
         QVERIFY(begin());
         QVERIFY(press(question(shop.window), "Choose Another Name..."));
+        QCOMPARE(shop.window.findChild<QFileDialog*>()->selectedFiles(), QStringList{file("a")});
         QVERIFY(chooseFile(shop.window, file("b.svg")));
         box = question(shop.window);
         QVERIFY(box && box->text().contains(u"b.svg"));
         QVERIFY(press(box, "Overwrite"));
         QVERIFY(until([&] { return contentOf("b.svg").contains("<svg"); }));
         QCOMPARE(contentOf("a.svg"), QByteArray("mine"));
+
+        // Another name does not mean other objects.
+        shop.click({10, 25});
+        action(shop.window, "Export Selected...")->trigger();
+        QVERIFY(chooseFile(shop.window, file("a.svg")));
+        QVERIFY(press(question(shop.window), "Choose Another Name..."));
+        QVERIFY(chooseFile(shop.window, file("c.svg")));
+        QVERIFY(
+            until([&] { return shop.messages.last() == str("1 object(s) exported to c.svg."); }));
     }
 
     void exportSaysWhatChanged() {

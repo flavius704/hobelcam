@@ -120,6 +120,7 @@ hobel_test(tst_svg SOURCES unit/tst_svg.cpp support/imported_text.h DEPENDS hobe
 hobel_test(tst_svg_write SOURCES unit/tst_svg_write.cpp support/imported_text.h DEPENDS hobel_io)
 hobel_test(tst_dxf_write SOURCES unit/tst_dxf_write.cpp support/imported_text.h DEPENDS hobel_io)
 hobel_test(tst_pdf SOURCES unit/tst_pdf.cpp support/imported_text.h DEPENDS hobel_io)
+hobel_test(tst_pdf_parts SOURCES unit/tst_pdf_parts.cpp DEPENDS hobel_io)
 hobel_test(tst_hbl_read SOURCES unit/tst_hbl_read.cpp unit/doc_samples.h DEPENDS hobel_io)
 target_compile_definitions(tst_hbl_read PRIVATE
   HOBEL_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data")
@@ -192,8 +193,8 @@ hobel_test(tst_side_panel SOURCES unit/tst_side_panel.cpp support/peer.h support
     DEPENDS hobel_shell)
 if(UNIX) # hosts are stopped with signals
   hobel_test(tst_window SOURCES unit/tst_window.cpp support/peer.h support/small_pdf.h
-      support/widget_test_main.h
-      DEPENDS hobel_shell)
+      support/widget_test_main.h unit/doc_samples.h
+      DEPENDS hobel_shell hobel_io)
   target_compile_definitions(tst_window PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>"
       HOBEL_SLOW_HOST="$<TARGET_FILE:slow_host>")
   add_dependencies(tst_window hobel slow_host)

@@ -772,7 +772,7 @@ void ProjectTab::exported(const QString& path, const QJsonObject& value) {
     auto* box =
         new QMessageBox(QMessageBox::Information, tr("HobelCAM"), {}, QMessageBox::Ok, this);
     box->setAttribute(Qt::WA_DeleteOnClose);
-    // Names of layers can be among it.
+    // The names of kinds of objects in it come from a file.
     box->setTextFormat(Qt::PlainText);
     box->setText(done + text("\n\n") + tr("Not exactly as in the project:") + u'\n' +
                  lines.join(u'\n'));
