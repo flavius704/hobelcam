@@ -110,6 +110,9 @@ void MainWindow::makeMenus() {
     m_save = add(file, tr("&Save"), QKeySequence::Save, withProject(&ProjectTab::save));
     m_saveAs = add(file, tr("Save &As..."), QKeySequence::SaveAs, withProject(&ProjectTab::saveAs));
     file->addSeparator();
+    m_import = add(file, tr("&Import..."), QKeySequence(Qt::CTRL | Qt::Key_I),
+                   withProject(&ProjectTab::importFile));
+    file->addSeparator();
     m_close = add(file, tr("&Close Project"), QKeySequence::Close, withProject(&ProjectTab::close));
     add(file, tr("&Quit"), QKeySequence::Quit, [this] { close(); })->setMenuRole(QAction::QuitRole);
 
@@ -252,7 +255,8 @@ void MainWindow::remove(ProjectTab* tab) {
 void MainWindow::showCurrent() {
     const ProjectTab* tab = currentProject();
     const bool isReady = tab && tab->isReady();
-    for (QAction* action : {m_save, m_saveAs, m_undo, m_redo, m_delete, m_selectAll, m_selectNone})
+    for (QAction* action :
+         {m_save, m_saveAs, m_import, m_undo, m_redo, m_delete, m_selectAll, m_selectNone})
         action->setEnabled(isReady);
     for (QAction* action : {m_zoomIn, m_zoomOut, m_fit})
         action->setEnabled(isReady);

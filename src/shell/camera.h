@@ -2,6 +2,7 @@
 #pragma once
 
 #include "doc/document.h"
+#include "geom/bounds.h"
 #include "geom/vec2.h"
 
 #include <QPointF>
@@ -26,6 +27,7 @@ public:
     void zoom(double factor, QPointF at);
     // The whole sheet in the middle, with a margin.
     void fit(doc::Size sheet, QSizeF canvas);
+    void fitArea(const geom::Bounds& area, QSizeF canvas);
 
     friend bool operator==(const Camera& a, const Camera& b) {
         // Not that of QPointF, which takes points that are close for equal.

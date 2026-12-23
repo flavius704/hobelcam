@@ -37,6 +37,10 @@ public:
     void selectAll(); // of this sheet
     void selectNone();
     void removeSelected();
+    // Those of them that can be selected, instead of what is.
+    void selectOnly(const IdSet& ids);
+    // Leaves the picture as it is if all of the area is in it.
+    void reveal(const geom::Bounds& area);
     // The selected objects of this sheet that can be changed. Ends what the person is doing.
     std::vector<doc::Id> takeSelected();
     // Ends what the person is doing. What the arrow keys have done so far stays, a drag that

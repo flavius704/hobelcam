@@ -2,17 +2,22 @@
 // The window and its projects, with the real host program.
 #include "proto/registry.h"
 #include "shell/canvas.h"
+#include "shell/import_dialog.h"
 #include "shell/main_window.h"
 #include "shell/new_project_dialog.h"
 #include "shell/working_copy.h"
 #include "support/peer.h"
+#include "support/small_pdf.h"
 #include "support/widget_test_main.h"
 
 #include <QAbstractButton>
 #include <QAction>
+#include <QCheckBox>
 #include <QCloseEvent>
 #include <QColorDialog>
+#include <QComboBox>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -20,8 +25,12 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QMessageBox>
+#include <QPlainTextEdit>
 #include <QProcess>
+#include <QPushButton>
+#include <QSettings>
 #include <QSignalSpy>
+#include <QSpinBox>
 #include <QTest>
 #include <QTimer>
 #include <QTreeWidget>
@@ -127,6 +136,10 @@ class WindowTest : public QObject {
 
     static bool shows(const MainWindow& window, int index) {
         return until([&] { return window.project(index)->client().view() != nullptr; });
+    }
+    // As the window writes numbers, with the comma of the person's language.
+    static QString typed(const char* text) {
+        return str(text).replace(u'.', QLocale().decimalPoint());
     }
     static QAction* action(const MainWindow& window, const char* title) {
         for (QAction* a : window.findChildren<QAction*>())
@@ -346,6 +359,77 @@ class WindowTest : public QObject {
         return ids;
     }
 
+    // ---- Importing
+
+    void write(const char* name, const QByteArray& bytes) const {
+        QFile out(file(name));
+        if (!out.open(QFile::WriteOnly) || out.write(bytes) != bytes.size())
+            qFatal("%s was not written", name);
+    }
+    // Lines, each with its layer. $INSUNITS as given, 4 for mm and 0 for unknown.
+    static QByteArray dxf(int units, const QList<std::pair<QByteArray, QLineF>>& lines) {
+        QByteArray all = "0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n" + QByteArray::number(units) +
+                         "\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n";
+        for (const auto& [layer, line] : lines)
+            all += "0\nLINE\n8\n" + layer + "\n10\n" + QByteArray::number(line.x1()) + "\n20\n" +
+                   QByteArray::number(line.y1()) + "\n11\n" + QByteArray::number(line.x2()) +
+                   "\n21\n" + QByteArray::number(line.y2()) + "\n";
+        return all + "0\nENDSEC\n0\nEOF\n";
+    }
+    static QByteArray manyLines(int n) {
+        QList<std::pair<QByteArray, QLineF>> lines;
+        for (int i = 0; i < n; ++i)
+            lines.append({"Many", QLineF(1000 + i % 100, i / 100, 1000.5 + i % 100, i / 100)});
+        return dxf(4, lines);
+    }
+
+    // The dialog, from the menu on, and what a person sees of it.
+    struct Import {
+        QPointer<ImportDialog> dialog;
+
+        Import(Workshop& shop, const QString& path) {
+            action(shop.window, "Import...")->trigger();
+            if (chooseFile(shop.window, path))
+                dialog = shop.window.findChild<ImportDialog*>();
+        }
+        template <typename Widget> Widget& part(const char* name) const {
+            return *dialog->findChild<Widget*>(str(name));
+        }
+        QString size() const { return part<QLabel>("size").text(); }
+        QString warning() const { return part<QLabel>("warning").text(); }
+        QPushButton& button() const {
+            for (QPushButton* one : dialog->findChildren<QPushButton*>())
+                if (one->text().remove(u'&') == str("Import"))
+                    return *one;
+            qFatal("no button");
+        }
+        // Whether there is something to import now.
+        bool isShown() const {
+            return until([&] { return !dialog || button().isEnabled(); }) && dialog;
+        }
+        bool isRefused() const {
+            return until([&] { return !dialog || !warning().isEmpty(); }) && dialog &&
+                   !button().isEnabled();
+        }
+        QStringList layers() const {
+            QStringList rows;
+            const auto& list = part<QTreeWidget>("layers");
+            for (int i = 0; i < list.topLevelItemCount(); ++i) {
+                const QTreeWidgetItem& row = *list.topLevelItem(i);
+                rows << row.text(0) + u'|' + row.text(1) + u'|' + row.text(2);
+            }
+            return rows;
+        }
+        void choose(const char* name, const char* data) const {
+            auto& box = part<QComboBox>(name);
+            box.setCurrentIndex(box.findData(str(data)));
+        }
+        bool isDone() const {
+            button().click();
+            return until([&] { return !dialog; });
+        }
+    };
+
 private slots:
     void init() {
         m_dir = std::make_unique<QTemporaryDir>();
@@ -437,6 +521,58 @@ private slots:
         QVERIFY(until([&] { return isDone && objectsIn(*c) == 2; }));
         agent.reset();
         QVERIFY(until([&] { return c->others().empty(); }));
+    }
+
+    // A preview comes back with the project's revision, which may be somebody else's change.
+    void previewsShowNoChanges() {
+        makeFile("a.hbl");
+        const auto path = ProjectPath::of(file("a.hbl"), ProjectPath::For::Existing).value();
+        auto c = ready(path, Mode::Open);
+        auto agent = join(path);
+        QVERIFY(agent);
+        QCOMPARE(run(*c, "draw.rectangle", rectangle(100)), QString());
+        QVERIFY(until([&] { return objectsIn(*c) == 2; }));
+
+        const std::int64_t id = agent->sendCommand("draw.rectangle", rectangle(200));
+        QVERIFY(agent->socket().waitForReadyRead(kLong));
+        bool isShown = false;
+        c->preview(str("draw.rectangle"), rectangle(300), [&](const auto& outcome) {
+            isShown = std::holds_alternative<QJsonObject>(outcome);
+        });
+        QString code;
+        c->undo([&](const ProjectClient::Outcome& outcome) {
+            const auto* error = std::get_if<proto::RpcError>(&outcome);
+            code = error ? error->code() : str("done");
+        });
+        QVERIFY(until([&] { return !code.isEmpty(); }));
+        QVERIFY(isShown);
+        QCOMPARE(code, str("revision_conflict"));
+        QVERIFY(std::holds_alternative<QJsonObject>(agent->reply(id).outcome));
+        QVERIFY(until([&] { return objectsIn(*c) == 3; }));
+    }
+
+    void cancelsOnlyWhatIsMeant() {
+        write("many.dxf", manyLines(20000));
+        makeFile("a.hbl");
+        const auto path = ProjectPath::of(file("a.hbl"), ProjectPath::For::Existing).value();
+        auto c = ready(path, Mode::Open);
+        QStringList ended;
+        const auto as = [&](const char* name) {
+            return [&ended, name](const ProjectClient::Outcome& outcome) {
+                ended << str(name) + (std::holds_alternative<QJsonObject>(outcome) ? u"" : u"!");
+            };
+        };
+        c->command(str("project.import"),
+                   obj({{"sheet", "s1"}, {"file", QJsonValue(file("many.dxf"))}}), as("import"));
+        const auto second = c->command(str("draw.rectangle"), rectangle(100), as("second"));
+        c->command(str("draw.rectangle"), rectangle(200), as("third"));
+        c->cancel(second);
+        QVERIFY(until([&] { return ended.size() == 2; }));
+        QCOMPARE(ended, (QStringList{str("import"), str("third")}));
+        QVERIFY(until([&] { return objectsIn(*c) == 20002; }));
+        c->cancel(second);
+        QCOMPARE(run(*c, "draw.rectangle", rectangle(300)), QString());
+        QCOMPARE(ended.size(), 2);
     }
 
     void silentAndStopped() {
@@ -1421,6 +1557,366 @@ private slots:
         QVERIFY(is("v2 v3 v4 v1"));
         QCOMPARE(shop.messages, QStringList{str("Another program changed this meanwhile: v1. "
                                                 "The order was not changed.")});
+    }
+
+    void importsDrawings_data() {
+        QTest::addColumn<QString>("name");
+        QTest::addColumn<QByteArray>("bytes");
+        QTest::newRow("svg") << str("a.svg")
+                             << QByteArray("<svg xmlns='http://www.w3.org/2000/svg' width='100mm' "
+                                           "height='100mm' viewBox='0 0 100 100'>"
+                                           "<path d='M10 90H40V70'/></svg>");
+        QTest::newRow("dxf") << str("a.dxf")
+                             << dxf(4, {{"0", {10, 10, 40, 10}}, {"0", {40, 10, 40, 30}}});
+        QTest::newRow("pdf") << str("a.pdf")
+                             << hobel::test::smallPdf({"10 10 m 40 10 l 40 30 l S"});
+        QTest::newRow("ai") << str("a.ai") << hobel::test::smallPdf({"10 10 m 40 10 l 40 30 l S"});
+    }
+    void importsDrawings() {
+        QFETCH(QString, name);
+        QFETCH(QByteArray, bytes);
+        write(qPrintable(name), bytes);
+        Workshop shop(1);
+        const Camera camera = shop.canvas().camera();
+        shop.click({10, 25});
+        QCOMPARE(shop.selected(), QStringList{str("v1")});
+        const auto revision = shop.project().view()->revision;
+
+        Import import(shop, file(qPrintable(name)));
+        QVERIFY(import.isShown());
+        QCOMPARE(import.dialog->windowTitle(), str("Import ") + name);
+        QCOMPARE(import.size(), str("30 \xd7 20 mm"));
+        QCOMPARE(import.warning(), QString());
+        QVERIFY(!import.part<QSpinBox>("page").isVisible());
+        QCOMPARE(import.part<QComboBox>("layersBy").isVisible(),
+                 name.endsWith(u"pdf") || name.endsWith(u"ai"));
+        // Until then nothing has changed.
+        QCOMPARE(shop.project().view()->revision, revision);
+        QCOMPARE(objectsIn(shop.project()), std::size_t(1));
+        QVERIFY(import.isDone());
+
+        const std::size_t made = name.endsWith(u"dxf") ? 2 : 1; // which nobody joined
+        QVERIFY(until([&] { return shop.selected().size() == qsizetype(made); }));
+        QVERIFY(!shop.selected().contains(str("v1")));
+        QCOMPARE(objectsIn(shop.project()), 1 + made);
+        QCOMPARE(shop.messages,
+                 QStringList{str(made == 1 ? "1 object(s) imported." : "2 object(s) imported.")});
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.known().size(), qsizetype(made));
+        // All of it was in the picture.
+        QVERIFY(shop.canvas().camera() == camera);
+        QCOMPARE(QSettings().value(str("import/folder")).toString(), m_dir->path());
+
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(until([&] { return objectsIn(shop.project()) == 1; }));
+    }
+
+    void importsWherePeopleWant() {
+        write("a.dxf", dxf(4, {{"0", {700, 10, 800, 60}}}));
+        write("large.dxf", dxf(4, {{"0", {0, 0, 700, 60}}}));
+        Workshop shop(0);
+        const auto place = [&] {
+            const QStringList ids = shop.selected();
+            return ids.size() == 1 ? placeOf(shop.project().view(), qPrintable(ids[0]))
+                                   : std::nullopt;
+        };
+        const Camera camera = shop.canvas().camera();
+        for (const auto& [chosen, at, warning] :
+             {std::tuple{"file", geom::Vec2{700, 10}, "All of it is outside the sheet."},
+              {"corner", geom::Vec2{0, 0}, ""},
+              {"centre", geom::Vec2{250, 175}, ""}}) {
+            shop.window.findChild<QTreeWidget*>(str("sheets"))->setFocus();
+            Import import(shop, file("a.dxf"));
+            QVERIFY(import.isShown());
+            import.choose("place", chosen);
+            // Without reading again.
+            QVERIFY(import.button().isEnabled());
+            QCOMPARE(import.warning(), str(warning));
+            QVERIFY(import.isDone());
+            QVERIFY(until([&] {
+                const auto is = place();
+                return is && std::hypot(is->x - at.x, is->y - at.y) < 1e-6;
+            }));
+            // The first one was not to be seen where the picture was.
+            QVERIFY(shop.canvas().camera() != camera);
+            QVERIFY(shop.canvas().rect().contains(shop.at(at)));
+        }
+        // The keys are for what is new, wherever they went before.
+        QVERIFY(shop.window.focusWidget() == &shop.canvas());
+        Import large(shop, file("large.dxf"));
+        QVERIFY(large.isShown());
+        QCOMPARE(large.warning(), str("It is larger than the sheet, which has 600 \xd7 400 mm."));
+        large.dialog->reject();
+        QVERIFY(until([&] { return !large.dialog; }));
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(3));
+    }
+
+    void importSaysWhereItLands_data() {
+        QTest::addColumn<QLineF>("line");
+        QTest::addColumn<QString>("warning");
+        const QString all = str("All of it is outside the sheet.");
+        const QString part = str("Part of it is outside the sheet.");
+        const QString larger = str("It is larger than the sheet, which has 600 \xd7 400 mm.");
+        QTest::newRow("just fits") << QLineF(0, 0, 600, 400) << QString();
+        QTest::newRow("too high") << QLineF(0, 0, 60, 500) << larger;
+        QTest::newRow("left") << QLineF(-30, 10, -20, 60) << all;
+        QTest::newRow("below") << QLineF(10, -60, 20, -50) << all;
+        QTest::newRow("above") << QLineF(10, 410, 20, 460) << all;
+        QTest::newRow("part left") << QLineF(-10, 10, 50, 60) << part;
+        QTest::newRow("part below") << QLineF(10, -10, 20, 60) << part;
+        QTest::newRow("part right") << QLineF(590, 10, 610, 60) << part;
+        QTest::newRow("part above") << QLineF(10, 390, 20, 410) << part;
+    }
+    void importSaysWhereItLands() {
+        QFETCH(QLineF, line);
+        QFETCH(QString, warning);
+        write("a.dxf", dxf(4, {{"0", line}}));
+        Workshop shop(0);
+        Import import(shop, file("a.dxf"));
+        QVERIFY(import.isShown());
+        QCOMPARE(import.warning(), warning);
+        import.dialog->reject();
+    }
+
+    void importAsksForUnits() {
+        write("a.dxf", dxf(0, {{"0", {0, 0, 10, 4}}}));
+        Workshop shop(0);
+        Import import(shop, file("a.dxf"));
+        QVERIFY(import.isRefused());
+        QVERIFY(import.warning().startsWith(u"The file does not say how large it is."));
+        const auto& units = import.part<QComboBox>("units");
+        QCOMPARE(units.itemText(units.findData(str("mm"))), str("Millimetres: 10 \xd7 4 mm"));
+        QCOMPARE(units.itemText(units.findData(str("inch"))), typed("Inches: 254 \xd7 101.6 mm"));
+        QCOMPARE(units.itemText(units.findData(str("point"))),
+                 typed("Points (1/72 inch): 3.53 \xd7 1.41 mm"));
+        import.choose("units", "inch");
+        QCOMPARE(import.warning(), QString()); // which is not about this choice
+        QVERIFY(import.isShown());
+        QCOMPARE(import.size(), typed("254 \xd7 101.6 mm"));
+        QCOMPARE(import.warning(), QString());
+        import.choose("units", "cm");
+        QVERIFY(!import.button().isEnabled());
+        QVERIFY(import.isShown());
+        QCOMPARE(import.size(), str("100 \xd7 40 mm"));
+
+        // The answer to an earlier choice is there when the next is made.
+        import.choose("units", "foot");
+        QCoreApplication::processEvents(QEventLoop::ExcludeSocketNotifiers);
+        QTest::qSleep(300);
+        import.choose("units", "mm");
+        QVERIFY(import.isShown());
+        QCOMPARE(import.size(), str("10 \xd7 4 mm"));
+        QVERIFY(import.isDone());
+        QVERIFY(until([&] { return shop.selected().size() == 1; }));
+    }
+
+    void importsAPage() {
+        QByteArray pdf = hobel::test::smallPdf({"0 0 m 10 10 l S",
+                                                "/OC /A BDC 1 0 0 RG 0 0 m 20 10 l S "
+                                                "0 0 1 RG 0 0 m 5 5 l S EMC",
+                                                "0 0 m 30 10 l S"});
+        // With a layer. That nothing is where the table says is repaired.
+        pdf.replace("/Resources << >>", "/Resources << /Properties << /A 90 0 R >> >>");
+        pdf.replace("/Type /Catalog", "/Type /Catalog /OCProperties << /OCGs [90 0 R] "
+                                      "/D << /Order [90 0 R] >> >>");
+        pdf.replace("xref\n0 ", "90 0 obj\n<< /Type /OCG /Name (Panel) >>\nendobj\nxref\n0 ");
+        write("a.pdf", pdf);
+        Workshop shop(0);
+        Import import(shop, file("a.pdf"));
+        QVERIFY(import.isShown());
+        auto& page = import.part<QSpinBox>("page");
+        QVERIFY(page.isVisible() && page.maximum() == 3);
+        QCOMPARE(import.size(), str("10 \xd7 10 mm"));
+        // The repair is told, but the other pages are no news.
+        const QString notes = import.part<QPlainTextEdit>("notes").toPlainText();
+        QVERIFY(!notes.isEmpty() && !notes.contains(str("pages")));
+        // One that was typed is not taken yet, and has to be seen before it is imported.
+        page.selectAll();
+        QTest::keyClicks(&page, str("3"));
+        QCOMPARE(page.value(), 1);
+        import.button().click();
+        QVERIFY(import.isShown());
+        QCOMPARE(import.size(), str("30 \xd7 10 mm"));
+        // The first answers come too late to count.
+        page.setValue(1);
+        page.setValue(2);
+        QVERIFY(import.isShown());
+        QCOMPARE(import.size(), str("20 \xd7 10 mm"));
+        QCOMPARE(import.layers(), QStringList{str("Panel|2|new")});
+        import.choose("layersBy", "colour");
+        QVERIFY(import.isShown());
+        QCOMPARE(import.layers().size(), 2);
+        QVERIFY(import.isDone());
+        QVERIFY(until([&] { return shop.selected().size() == 2; }));
+        QCOMPARE(shop.project().view()->sheets[0].layers.size(), std::size_t(3));
+    }
+
+    void importsToLayers() {
+        write("a.dxf", dxf(4, {{"Cut", {0, 0, 10, 0}},
+                               {"Cut", {0, 5, 10, 5}},
+                               {"<b>Drill</b>", {0, 9, 9, 9}}}));
+        Workshop shop(0);
+        QCOMPARE(run(shop.project(), "layer.add", obj({{"sheet", "s1"}, {"name", "Cut"}})),
+                 QString());
+        QVERIFY(until([&] { return layerIds(shop).size() == 2; }));
+        const QString cut = layerIds(shop)[1];
+        {
+            Import import(shop, file("a.dxf"));
+            QVERIFY(import.isShown());
+            QCOMPARE(import.layers(),
+                     (QStringList{str("Cut|2|already on the sheet"), str("<b>Drill</b>|1|new")}));
+            auto& merge = import.part<QCheckBox>("merge");
+            QVERIFY(merge.isVisible() && merge.isChecked());
+            merge.click();
+            QVERIFY(import.isShown());
+            QVERIFY(merge.isVisible());
+            QCOMPARE(import.layers().filter(str("|new")).size(), 2);
+            import.dialog->reject();
+        }
+        QCOMPARE(run(shop.project(), "layer.lock", obj({{"id", cut}})), QString());
+        Import import(shop, file("a.dxf"));
+        QVERIFY(import.isRefused());
+        QVERIFY(import.part<QCheckBox>("merge").isVisible());
+        QVERIFY2(
+            import.warning().endsWith(u"Unlock it first, or do not use the layers of the sheet."),
+            qPrintable(import.warning()));
+        import.part<QCheckBox>("merge").click();
+        QVERIFY(import.isShown());
+        QVERIFY(import.isDone());
+        QVERIFY(until([&] { return shop.selected().size() == 3; }));
+        QCOMPARE(layerIds(shop).size(), 4);
+    }
+
+    void importSaysWhatIsMissing() {
+        write("a.svg", "<svg xmlns='http://www.w3.org/2000/svg' width='100mm' height='100mm' "
+                       "viewBox='0 0 100 100'><path d='M0 0H9'/><text>Hello</text></svg>");
+        write("empty.svg", "<svg xmlns='http://www.w3.org/2000/svg' width='9mm' height='9mm' "
+                           "viewBox='0 0 9 9'/>");
+        write("bad.pdf", "%PDF-1.7\nnothing");
+        write("other.txt", "Dear customer");
+        Workshop shop(0);
+        Import import(shop, file("a.svg"));
+        QVERIFY(import.isShown());
+        const auto& notes = import.part<QPlainTextEdit>("notes");
+        QVERIFY2(notes.isVisible() && notes.toPlainText().contains(u"text"),
+                 qPrintable(notes.toPlainText()));
+        // It goes before it is imported.
+        QVERIFY(QFile::remove(file("a.svg")));
+        import.button().click();
+        QVERIFY(import.isRefused());
+        QVERIFY(!import.warning().isEmpty() && !notes.isVisible());
+        // Names from the file must not be read as HTML.
+        for (const char* label : {"warning", "size"})
+            QCOMPARE(import.part<QLabel>(label).textFormat(), Qt::PlainText);
+        QCOMPARE(import.size(), QString());
+        QVERIFY(!import.part<QCheckBox>("merge").isVisible());
+        QCOMPARE(import.layers(), QStringList{});
+        import.dialog->reject();
+
+        for (const char* name : {"empty.svg", "bad.pdf", "other.txt"}) {
+            Import other(shop, file(name));
+            QVERIFY2(other.isRefused(), name);
+            QCOMPARE(other.size(), QString());
+            other.dialog->reject();
+        }
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(0));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    void importsVeryManyLayers() {
+        QList<std::pair<QByteArray, QLineF>> lines;
+        for (int i = 0; i < 1030; ++i)
+            lines.append({"L" + QByteArray::number(i), QLineF(0, i, 10, i)});
+        write("layers.dxf", dxf(4, lines));
+        Workshop shop(0);
+        Import import(shop, file("layers.dxf"));
+        QVERIFY(import.isShown());
+        QCOMPARE(import.layers().size(), 1025);
+        QVERIFY2(import.layers().last().startsWith(u"And 6 more"),
+                 qPrintable(import.layers().last()));
+        import.dialog->reject();
+    }
+
+    // More than the host names, and none of it in the picture.
+    void importsVeryMany() {
+        write("many.dxf", manyLines(3000));
+        Workshop shop(1);
+        Import import(shop, file("many.dxf"));
+        QVERIFY(import.isShown());
+        QCOMPARE(import.layers(), QStringList{str("Many|3000|new")});
+        QVERIFY(import.isDone());
+        QVERIFY(until([&] { return shop.selected().size() == 3000; }));
+        QVERIFY(!shop.selected().contains(str("v1")));
+        QVERIFY(shop.canvas().rect().contains(shop.at({1050, 15})));
+    }
+
+    // What nobody waits for any more is not read.
+    void importReadsTheLastChoice() {
+        write("many.dxf", manyLines(100000));
+        Workshop shop(0);
+        QElapsedTimer time;
+        time.start();
+        Import import(shop, file("many.dxf"));
+        QVERIFY(import.isShown());
+        const qint64 once = time.restart();
+        for (const char* unit : {"cm", "m", "inch", "foot", "point", "pixel", "mm"})
+            import.choose("units", unit);
+        QVERIFY(import.isShown());
+        QCOMPARE(import.layers(), QStringList{str("Many|100000|new")});
+        QVERIFY2(time.elapsed() < 4 * once,
+                 qPrintable(str("%1 and %2 ms").arg(once).arg(time.elapsed())));
+        import.dialog->reject();
+    }
+
+    void importCanBeStopped() {
+        write("many.dxf", manyLines(200000));
+        Workshop shop(1);
+        {
+            // While it is read to be shown. The window goes on meanwhile.
+            Import import(shop, file("many.dxf"));
+            QVERIFY(import.dialog && !import.button().isEnabled());
+            import.dialog->reject();
+            QVERIFY(until([&] { return !import.dialog; }));
+            QVERIFY(draw(shop.window, 0, 200));
+        }
+        Import import(shop, file("many.dxf"));
+        QVERIFY(import.isShown());
+        import.button().click();
+        QVERIFY(!import.part<QComboBox>("place").isEnabled());
+        import.dialog->reject();
+        QVERIFY(import.dialog && import.dialog->isVisible()); // until the host has stopped
+        QVERIFY(until([&] { return !import.dialog; }));
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(2));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    void importEndsWithTheProject() {
+        write("a.dxf", dxf(4, {{"0", {0, 0, 10, 4}}}));
+        Workshop shop(1);
+        Import import(shop, file("a.dxf"));
+        QVERIFY(import.isShown());
+        shop.window.project(0)->close();
+        QVERIFY(until([&] { return !import.dialog; }));
+        QVERIFY(question(shop.window)); // whether to save the rectangle
+    }
+
+    void importEndsWithTheHost() {
+        write("many.dxf", manyLines(100000));
+        for (const bool isImporting : {false, true}) {
+            Workshop shop(0);
+            Import import(shop, file("many.dxf"));
+            if (isImporting) {
+                QVERIFY(import.isShown());
+                import.button().click();
+            }
+            QVERIFY(import.dialog);
+            QVERIFY(killHost(shop.window.project(0)));
+            QVERIFY(!import.dialog);
+            QVERIFY(!action(shop.window, "Import...")->isEnabled());
+        }
     }
 
     // With the layer they are one more than an edit may name.

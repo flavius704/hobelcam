@@ -96,7 +96,14 @@ public:
     // comes later, and never after the client has ended.
     // `controls` gives the preconditions, once all commands before it have been answered.
     using Controls = std::function<QJsonObject()>;
-    void command(const QString& name, const QJsonObject& args, Reply reply, Controls controls = {});
+    // The number is for cancel().
+    std::int64_t command(const QString& name, const QJsonObject& args, Reply reply,
+                         Controls controls = {});
+    // The same without changing the project: the reply says what the command would do.
+    std::int64_t preview(const QString& name, const QJsonObject& args, Reply reply);
+    // Asks the host to stop it, and the reply says whether that came in time. One that still
+    // waits here is dropped without a reply. Nothing happens if it was answered already.
+    void cancel(std::int64_t command);
     // Refused if the project has changes that were not seen when it was called. Dropped
     // without a reply if a command before it is refused.
     void undo(Reply reply);
@@ -132,6 +139,8 @@ private:
         // For undo and redo: the revision that the person had seen.
         std::optional<std::int64_t> seen;
         Controls controls;
+        bool isPreview = false;
+        std::int64_t number = 0;
     };
 
     void connected();
@@ -139,7 +148,7 @@ private:
     void loaded();
     void subscribe();
     std::int64_t send(const QString& method, const QJsonObject& params, Reply reply);
-    void add(Waiting waiting);
+    std::int64_t add(Waiting waiting);
     void sendNext();
     void finished(const Outcome& outcome);
     void readSocket();
@@ -178,6 +187,7 @@ private:
     std::deque<Waiting> m_waiting;
     std::optional<Waiting> m_running;
     std::int64_t m_runningId = 0;
+    std::int64_t m_lastCommand = 0;
 
     proto::ViewReader m_reader;
     std::int64_t m_seen = 0;

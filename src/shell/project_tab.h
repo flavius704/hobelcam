@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: EUPL-1.2
 #pragma once
 
+#include "geom/bounds.h"
 #include "shell/project_client.h"
+#include "shell/sheet_index.h"
 
 #include <QPointer>
 #include <QWidget>
@@ -21,6 +23,7 @@ class QStackedLayout;
 namespace hobel::shell {
 
 class Canvas;
+class ImportDialog;
 class SidePanel;
 struct PanelEdit;
 class WorkingCopy;
@@ -48,6 +51,7 @@ public:
 
     void save();   // asks for a path if it has none
     void saveAs(); // always asks
+    void importFile(); // asks which one
     void undo();
     void redo();
     // Null while there is no picture.
@@ -85,6 +89,8 @@ private:
     void edit(const PanelEdit& edit);
     void send(const PanelEdit& edit);
     void showEnd();
+    void askImport(const QString& path);
+    void showImported();
     void showNotes();
     void historyReply(const ProjectClient::Outcome& outcome, const QString& nothing);
     void askPath(Saved done);
@@ -116,6 +122,16 @@ private:
     bool m_hasNotes = false;  // they have been shown
     QJsonArray m_disconnect;  // clients that the person has agreed to disconnect by that
     QPointer<QMessageBox> m_question;
+    QPointer<ImportDialog> m_importing;
+    // To be selected once the window shows them.
+    struct Imported {
+        std::int64_t revision = 0;
+        std::int64_t total = 0;
+        IdSet ids; // the first ones
+        proto::ViewPtr before;
+        geom::Bounds bounds;
+    };
+    std::optional<Imported> m_imported;
     // Said once the window shows this revision.
     std::optional<std::int64_t> m_conflict;
 

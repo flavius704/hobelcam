@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: EUPL-1.2
 hobel_module(shell SOURCES camera.cpp camera.h canvas.cpp canvas.h frame_maker.cpp frame_maker.h
+    import_dialog.cpp import_dialog.h
     main_window.cpp main_window.h named_list.cpp named_list.h
     new_project_dialog.cpp new_project_dialog.h
     number_text.cpp number_text.h project_client.cpp project_client.h project_tab.cpp project_tab.h

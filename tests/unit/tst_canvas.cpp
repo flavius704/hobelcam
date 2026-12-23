@@ -245,6 +245,53 @@ private slots:
         }
     }
 
+    void fitsAnArea() {
+        geom::Bounds area;
+        area.include(geom::Vec2{1000, -50});
+        area.include(geom::Vec2{1200, 50});
+        Camera camera;
+        camera.fitArea(area, {848, 1000});
+        QCOMPARE(camera.scale(), 4.0);
+        QCOMPARE(camera.toCanvas({1000, -50}), QPointF(24, 700));
+        QCOMPARE(camera.toCanvas({1200, 50}), QPointF(824, 300));
+        // A line and a point.
+        geom::Bounds flat;
+        flat.include(geom::Vec2{7, 5});
+        camera.fitArea(flat, {848, 1000});
+        QVERIFY(std::isfinite(camera.scale()) && isNear(camera.toSheet({424, 500}), {7, 5}));
+        flat.include(geom::Vec2{207, 5});
+        camera.fitArea(flat, {848, 1000});
+        QCOMPARE(camera.scale(), 4.0);
+    }
+
+    void reveals() {
+        Canvas canvas;
+        canvas.resize(848, 448);
+        canvas.show(sample(), str("s1"));
+        canvas.QWidget::show();
+        const auto area = [](geom::Vec2 low, geom::Vec2 high) {
+            geom::Bounds bounds;
+            bounds.include(low);
+            bounds.include(high);
+            return bounds;
+        };
+        const Camera before = canvas.camera();
+        canvas.reveal({});
+        canvas.reveal(area({10, 10}, {190, 90}));
+        QVERIFY(canvas.camera() == before);
+        // On each side a little is not to be seen.
+        for (const geom::Bounds& hidden : {area({-50, 10}, {20, 20}), area({180, 10}, {250, 20}),
+                                           area({10, -50}, {20, 20}), area({10, 80}, {20, 150})}) {
+            canvas.fitSheet();
+            QVERIFY(canvas.camera() == before);
+            canvas.reveal(hidden);
+            QVERIFY(canvas.camera() != before);
+            const QRectF seen = QRectF(canvas.camera().toCanvas({hidden.min.x, hidden.max.y}),
+                                       canvas.camera().toCanvas({hidden.max.x, hidden.min.y}));
+            QVERIFY(QRectF(canvas.rect()).contains(seen));
+        }
+    }
+
     void zoomKeepsThePlace() {
         Camera camera;
         camera.fit({200, 100}, {848, 1000});
