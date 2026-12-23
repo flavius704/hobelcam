@@ -3,23 +3,26 @@
 #include "proto/registry.h"
 #include "shell/canvas.h"
 #include "shell/main_window.h"
+#include "shell/new_project_dialog.h"
 #include "support/peer.h"
 #include "support/widget_test_main.h"
 
 #include <QAbstractButton>
 #include <QAction>
 #include <QCloseEvent>
+#include <QColorDialog>
 #include <QDir>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMessageBox>
 #include <QProcess>
 #include <QSignalSpy>
-#include <QTabBar>
 #include <QTest>
 #include <QTimer>
+#include <QTreeWidget>
 
 #include <signal.h>
 
@@ -125,7 +128,7 @@ class WindowTest : public QObject {
     }
     static QAction* action(const MainWindow& window, const char* title) {
         for (QAction* a : window.findChildren<QAction*>())
-            if (a->text().remove(u'&') == str(title))
+            if (a->text().section(u'\t', 0, 0).remove(u'&') == str(title))
                 return a;
         qFatal("There is no %s", title);
     }
@@ -262,6 +265,43 @@ class WindowTest : public QObject {
                        return project().view()->revision == project().seen();
                    });
         }
+    };
+
+    // The panel beside the picture.
+    struct Lists {
+        Workshop& shop;
+
+        QTreeWidget& list(const char* name) const {
+            return *shop.window.project(0)->findChild<QTreeWidget*>(str(name));
+        }
+        QStringList names(const char* which) const {
+            QStringList all;
+            for (int row = 0; row < list(which).topLevelItemCount(); ++row)
+                all << list(which).topLevelItem(row)->text(0);
+            return all;
+        }
+        bool become(const char* which, const QStringList& wanted) const {
+            const bool are = until([&] {
+                shop.agent->pump();
+                return names(which) == wanted;
+            });
+            if (!are)
+                qWarning() << which << names(which);
+            return are;
+        }
+        void choose(const char* which, int row) const {
+            list(which).setCurrentItem(list(which).topLevelItem(row));
+        }
+        void type(const char* which, const char* name, bool isDone = true) const {
+            QLineEdit* editor = list(which).findChild<QLineEdit*>();
+            QVERIFY(editor);
+            QTest::keyClicks(editor, str(name));
+            if (!isDone)
+                return;
+            QTest::keyClick(editor, Qt::Key_Return);
+            QVERIFY(until([&] { return !list(which).findChild<QLineEdit*>(); }));
+        }
+        std::vector<proto::ViewSheet> sheets() const { return shop.project().view()->sheets; }
     };
 
     // What the strip above the picture says, if it is there.
@@ -693,20 +733,22 @@ private slots:
         window.show();
         window.newProject({600, 400});
         QVERIFY(shows(window, 0));
-        auto* bar = window.project(0)->findChild<QTabBar*>();
-        QVERIFY(bar && !bar->isVisible());
+        auto* list = window.project(0)->findChild<QTreeWidget*>(str("sheets"));
+        QVERIFY(list && list->isVisible() && list->topLevelItemCount() == 1);
         auto& c = const_cast<ProjectClient&>(window.project(0)->client());
         QCOMPARE(run(c, "sheet.duplicate", obj({{"id", str("s1")}})), QString());
-        QVERIFY(until([&] { return bar->count() == 2 && bar->isVisible(); }));
+        QVERIFY(until([&] { return list->topLevelItemCount() == 2; }));
         QCOMPARE(window.project(0)->canvas().sheet(), str("s1"));
-        bar->setCurrentIndex(1);
-        QCOMPARE(window.project(0)->canvas().sheet(), bar->tabData(1).toString());
+        list->setCurrentItem(list->topLevelItem(1));
+        const doc::Id second = window.project(0)->canvas().sheet();
+        QVERIFY(second != str("s1"));
         // Stays there when something changes, and moves when its sheet goes.
         QVERIFY(draw(window, 0));
-        QCOMPARE(bar->currentIndex(), 1);
+        QCOMPARE(window.project(0)->canvas().sheet(), second);
+        QCOMPARE(list->indexOfTopLevelItem(list->currentItem()), 1);
         action(window, "Undo")->trigger();
         action(window, "Undo")->trigger();
-        QVERIFY(until([&] { return bar->count() == 1; }));
+        QVERIFY(until([&] { return list->topLevelItemCount() == 1; }));
         QCOMPARE(window.project(0)->canvas().sheet(), str("s1"));
     }
 
@@ -976,6 +1018,179 @@ private slots:
         QVERIFY(shop.settles());
         QCOMPARE(objectsIn(shop.project()), std::size_t(0));
         QCOMPARE(shop.messages, QStringList{});
+    }
+
+    // ---- Sheets and layers
+
+    void changesLayers() {
+        Workshop shop(1);
+        const Lists lists{shop};
+        const QString first = lists.names("layers").value(0);
+        QCOMPARE(lists.names("layers").size(), 1);
+
+        // A new one is above and active, and is one step to undo.
+        action(shop.window, "Add Layer")->trigger();
+        QVERIFY(until([&] { return lists.names("layers").size() == 2; }));
+        QVERIFY(shop.settles());
+        auto sheet = lists.sheets().front();
+        QCOMPARE(sheet.activeLayer, sheet.layers[1].id);
+        auto onSheet = rectangle(110);
+        onSheet.insert(str("on"), str("s1"));
+        QCOMPARE(run(shop.project(), "draw.rectangle", onSheet), QString());
+        QVERIFY(shop.settles());
+        QCOMPARE(lists.sheets().front().layers[1].drawables.size(), std::size_t(1));
+        action(shop.window, "Undo")->trigger();
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(lists.become("layers", {first}));
+        action(shop.window, "Redo")->trigger();
+        QVERIFY(until([&] { return lists.names("layers").size() == 2; }));
+
+        lists.choose("layers", 0);
+        action(shop.window, "Rename Layer")->trigger();
+        lists.type("layers", "Kerf");
+        QVERIFY(shop.settles());
+        QCOMPARE(lists.sheets().front().layers[1].name, str("Kerf"));
+        QTest::keyClick(&lists.list("layers"), Qt::Key_Down, Qt::AltModifier);
+        QVERIFY(lists.become("layers", {first, str("Kerf")}));
+
+        // What is hidden or locked cannot be picked.
+        lists.choose("layers", 0);
+        const auto shown = [&] { return lists.list("layers").topLevelItem(0); };
+        for (const int column : {3, 4}) {
+            const auto change = column == 3 ? Qt::Unchecked : Qt::Checked;
+            shown()->setCheckState(column, change);
+            QVERIFY(shop.settles());
+            const auto& layer = lists.sheets().front().layers[1];
+            QVERIFY(column == 3 ? !layer.visible : layer.locked);
+            shop.click({10, 25});
+            QVERIFY(shop.selected().isEmpty());
+            shown()->setCheckState(column, change == Qt::Checked ? Qt::Unchecked : Qt::Checked);
+            QVERIFY(shop.settles());
+        }
+        shop.click({10, 25});
+        QCOMPARE(shop.selected(), QStringList{str("v1")});
+
+        lists.choose("layers", 1);
+        action(shop.window, "Colour...")->trigger();
+        auto* colours = shop.window.findChild<QColorDialog*>();
+        QVERIFY(colours);
+        colours->setCurrentColor(QColor(1, 2, 255));
+        colours->accept();
+        QTest::keyClick(&lists.list("layers"), Qt::Key_Return);
+        QVERIFY(shop.settles());
+        QVERIFY(lists.sheets().front().layers[0].colour == (doc::Colour{1, 2, 255}));
+        QCOMPARE(lists.sheets().front().activeLayer, lists.sheets().front().layers[0].id);
+        lists.choose("layers", 0);
+        action(shop.window, "Merge into the One Below")->trigger();
+        QVERIFY(lists.become("layers", {str("Kerf")}));
+        QCOMPARE(lists.sheets().front().layers[0].drawables.size(), std::size_t(1));
+        QCOMPARE(shop.messages, QStringList());
+    }
+
+    void layersOfTwo() {
+        Workshop shop(1);
+        const Lists lists{shop};
+        const doc::Id id = lists.sheets().front().layers[0].id;
+        QVERIFY(!shop.agent->command("layer.add", obj({{"sheet", "s1"}, {"name", "Upper"}}))
+                     .contains(str("code")));
+        const QString first = lists.names("layers").constLast();
+        QVERIFY(lists.become("layers", {str("Upper"), first}));
+
+        // Both name the same layer. The name of the one who was first stays.
+        lists.choose("layers", 1);
+        action(shop.window, "Rename Layer")->trigger();
+        lists.type("layers", "Mi", false);
+        (void)shop.agent->command("layer.rename", obj({{"id", id}, {"name", "Theirs"}}));
+        (void)shop.agent->command("sheet.rename", obj({{"id", "s1"}, {"name", "Plate"}}));
+        QVERIFY(lists.become("sheets", {str("Plate")}));
+        lists.type("layers", "ne");
+        QVERIFY(until([&] {
+            shop.agent->pump();
+            return shop.messages.size() == 1;
+        }));
+        QVERIFY2(shop.messages[0].startsWith(u"Another program changed this meanwhile."),
+                 qPrintable(shop.messages[0]));
+        QVERIFY(lists.become("layers", {str("Upper"), str("Theirs")}));
+
+        // A check box shows what the host has, also after a refusal: the window has not read yet
+        // that the layer is locked.
+        shop.messages.clear();
+        (void)shop.agent->sendCommand("layer.lock", obj({{"id", id}, {"locked", true}}));
+        lists.list("layers").topLevelItem(1)->setCheckState(4, Qt::Checked);
+        QVERIFY(shop.settles());
+        QCOMPARE(lists.list("layers").topLevelItem(1)->checkState(4), Qt::Checked);
+        QVERIFY(shop.messages.size() <= 1); // whoever was first
+
+        // Not what came onto it after the question.
+        lists.choose("layers", 1);
+        (void)shop.agent->command("layer.lock", obj({{"id", id}, {"locked", false}}));
+        QVERIFY(shop.settles());
+        shop.messages.clear();
+        action(shop.window, "Remove Layer")->trigger();
+        auto* box = question(shop.window);
+        QVERIFY(box && box->text().contains(u"Theirs"));
+        const auto circle = obj({{"on", id}, {"centre", QJsonArray{300, 200}}, {"radius", 20}});
+        QVERIFY(!shop.agent->command("draw.circle", circle).contains(str("code")));
+        QVERIFY(shop.settles());
+        QVERIFY(press(box, "Remove"));
+        QVERIFY(until([&] {
+            shop.agent->pump();
+            return shop.messages.size() == 1;
+        }));
+        QCOMPARE(lists.sheets().front().layers.size(), std::size_t(2));
+        action(shop.window, "Remove Layer")->trigger();
+        QVERIFY(press(question(shop.window), "Remove"));
+        QVERIFY(lists.become("layers", {str("Upper")}));
+        QCOMPARE(objectsIn(shop.project()), std::size_t(0));
+        QCOMPARE(shop.messages.size(), 1);
+    }
+
+    void changesSheets() {
+        Workshop shop(1);
+        const Lists lists{shop};
+        const auto shown = [&] { return shop.canvas().sheet(); };
+        const QString first = lists.names("sheets").value(0);
+        // Goes to the one it made.
+        action(shop.window, "Duplicate Sheet")->trigger();
+        QVERIFY(until([&] { return shown() != str("s1"); }));
+        const doc::Id second = shown();
+        QCOMPARE(lists.sheets()[1].id, second);
+        QCOMPARE(objectsIn(shop.project()), std::size_t(2));
+        action(shop.window, "Rename Sheet")->trigger();
+        lists.type("sheets", "Back");
+        QVERIFY(lists.become("sheets", {first, str("Back")}));
+        action(shop.window, "Move Sheet Up")->trigger();
+        QVERIFY(lists.become("sheets", {str("Back"), first}));
+        QCOMPARE(shown(), second);
+
+        // A layer that came after the question.
+        action(shop.window, "Remove Sheet")->trigger();
+        auto* box = question(shop.window);
+        QVERIFY(box);
+        QVERIFY(!shop.agent->command("layer.add", obj({{"sheet", second}})).contains(str("code")));
+        QVERIFY(shop.settles());
+        QVERIFY(press(box, "Remove"));
+        QCOMPARE(shop.messages.size(), 1);
+        QVERIFY(shop.settles());
+        QCOMPARE(lists.sheets().size(), std::size_t(2));
+        action(shop.window, "Remove Sheet")->trigger();
+        QVERIFY(press(question(shop.window), "Remove"));
+        QVERIFY(lists.become("sheets", {first}));
+        QCOMPARE(shown(), str("s1"));
+        QCOMPARE(shop.messages.size(), 1);
+
+        action(shop.window, "Add Sheet")->trigger();
+        QVERIFY(until([&] { return shown() != str("s1"); }));
+        action(shop.window, "Sheet Size...")->trigger();
+        auto* dialog = shop.window.findChild<SizeDialog*>();
+        QVERIFY(dialog);
+        dialog->findChild<QLineEdit*>(str("width"))->setText(str("120.5"));
+        dialog->accept();
+        QVERIFY(shop.settles());
+        QCOMPARE(lists.sheets()[1].size.width, 120.5);
+        QCOMPARE(lists.sheets()[0].size.width, 600.0);
+        QTest::keyClick(&lists.list("sheets"), Qt::Key_Up);
+        QCOMPARE(shown(), str("s1"));
     }
 };
 
