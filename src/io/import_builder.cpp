@@ -159,7 +159,7 @@ ImportBuilder::Added ImportBuilder::add(ImportedLayer& layer, const QString& kin
         note("colours");
     note("tiny_pieces", {}, tinyPieces);
     for (const geom::Contour& contour : contours)
-        if (!contour.closed() && contour.segments().size() > 1 &&
+        if (!contour.closed() &&
             geom::distance(contour.start(), contour.end()) <= geom::tol::kSamePoint)
             note("open_ends");
     m_result.bounds.include(box);
