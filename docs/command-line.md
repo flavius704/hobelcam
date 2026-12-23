@@ -1,0 +1,86 @@
+# The command line
+
+```
+hobel project new job.hbl --size 2500x1250
+hobel draw circle job.hbl --on l1 --centre 50,50 --radius 5
+hobel draw text job.hbl --on l1 --at 10,10 --em 20 --family "Noto Sans" --text "Oak"
+hobel import job.hbl sign.dxf --sheet s1
+hobel check job.hbl
+hobel export job.hbl cut.dxf --sheet s1 --objects "layer=Cut"
+hobel render job.hbl cut.png --sheet s1 --labels --grid
+hobel query bounds job.hbl --objects "layer=l1" --json
+hobel batch job.hbl < steps.jsonl
+```
+
+`hobel <group> <action> <project.hbl> [options]` runs one command. [commands.md](commands.md) lists
+them all; `hobel <group> <action> --help` explains one. The names there are those of the protocol:
+`layer.rename` becomes `layer rename`, and `corner_radius` becomes `--corner-radius`.
+
+`hobel mcp --root <directory>` is something else: a server through which an AI agent works on
+projects. See [mcp.md](mcp.md).
+
+## What is typed
+
+- Options and the project can stand in any order. `--option value` and `--option=value` mean the same.
+- An option that is true or false can stand alone and means true then: `--dry-run`. For false
+  write `--visible false`.
+- Give an option several times for a list. For an empty list write `--option=`. In a list of
+  texts that is one empty text.
+- Numbers have a decimal point, whatever the language of the computer: `--by 10.5,-3`,
+  `--size 2500x1250`.
+- After `--` nothing is an option any more, for a project whose name starts with a dash.
+- Files are looked for from the current directory.
+- `hobel import <project.hbl> <file>` is short for `hobel project import <project.hbl> --file <file>`,
+  and `export` for `project export` in the same way. `hobel check <project.hbl>` is short for
+  `hobel project check <project.hbl>`. That it found something is no failure: the exit code is 0, and
+  `total` says how much there is.
+- `hobel render <project.hbl> <file.png>` is short for
+  `hobel view render <project.hbl> --file <file.png>`. Without a file the picture is in the result,
+  which only `--json` prints.
+- Fonts are those of the computer. No display is needed. A font that is not installed, or that
+  lacks a letter, is refused; another one is never taken instead.
+
+## When it is saved
+
+- If no other program has the project open, `hobel` opens the file, runs the command and saves
+  what changed. If anything fails, the file stays as it was. A command that only reads, or that
+  has `--dry-run`, never writes.
+- If another program has it open, the command runs there. The window shows it at once and can
+  undo it. It is **not** saved then, and `hobel` says so. `hobel project save job.hbl` saves it.
+- A file that another program changed meanwhile is not overwritten.
+
+## What is printed
+
+The result goes to stdout, everything else to stderr. Without `--json` it is text for people, and
+its form may change. With `--json`:
+
+- stdout has one line with a JSON object: the results that commands.md lists. For a command that
+  changes the document also `revision`, `created`, `changed` and `deleted`, always complete.
+- stderr has a JSON object on each line: `{"note":{"code":...,"message":...}}` for what one should
+  know, and `{"error":{"code":...,"message":...}}` if it failed. An error can also have `hint`,
+  `field` (the argument), `step` (of a batch, counted from 0) and `line` (of its input, counted from 1).
+- If the command failed, stdout is empty.
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Done. |
+| 1 | Refused: by the document, the file or a program that has it open. |
+| 2 | The command line, or the input of `hobel batch`, is wrong. Nothing was opened. |
+| 3 | A converter that the command needs is missing. |
+| 4 | Internal error, or the project's process ended or did not answer. The command may have been carried out: look at the project first. |
+
+## Many commands at once
+
+`hobel batch <project.hbl>` reads one step from each line of its input, at most 8 MiB:
+
+```
+{"name":"layer.add","args":{"sheet":"s1","name":"Holes"}}
+{"name":"draw.circle","args":{"on":"$0.id","centre":[20,20],"radius":3}}
+{"name":"transform.array","args":{"objects":"$1.id","kind":"grid","columns":4,"rows":1,"spacing":[10,10]}}
+```
+
+Names and arguments are those of the protocol. Empty lines are skipped. `$0.id` is the result `id` of
+the first step ([protocol.md](protocol.md), "References between batch steps"). Either all steps are done
+or none, and they are undone together.

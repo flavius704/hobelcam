@@ -13,7 +13,10 @@ add_subdirectory(oracle)
 hobel_test(tst_number SOURCES unit/tst_number.cpp DEPENDS hobel_geom)
 hobel_test(tst_geom SOURCES unit/tst_geom.cpp DEPENDS hobel_geom)
 hobel_test(tst_polynomial SOURCES unit/tst_polynomial.cpp DEPENDS hobel_geom)
+hobel_test(tst_fit SOURCES unit/tst_fit.cpp DEPENDS hobel_geom)
+hobel_test(tst_check SOURCES unit/tst_check.cpp DEPENDS hobel_geom)
 hobel_test(tst_shapes SOURCES unit/tst_shapes.cpp DEPENDS hobel_geom)
+hobel_test(tst_bspline SOURCES unit/tst_bspline.cpp DEPENDS hobel_geom)
 hobel_test(tst_fillet SOURCES unit/tst_fillet.cpp DEPENDS hobel_geom)
 hobel_test(tst_intersect SOURCES unit/tst_intersect.cpp DEPENDS hobel_geom)
 hobel_test(tst_boolean SOURCES unit/tst_boolean.cpp oracle/oracle.cpp DEPENDS hobel_geom)
@@ -43,9 +46,23 @@ hobel_test(tst_doc_arrange SOURCES unit/tst_doc_arrange.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
 hobel_test(tst_doc_text SOURCES unit/tst_doc_text.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
+hobel_test(tst_doc_import SOURCES unit/tst_doc_import.cpp unit/doc_samples.h
+    DEPENDS hobel_doc)
+hobel_test(tst_file_reader SOURCES unit/tst_file_reader.cpp unit/doc_samples.h
+    DEPENDS hobel_hobel)
+hobel_test(tst_doc_check SOURCES unit/tst_doc_check.cpp unit/doc_samples.h
+    DEPENDS hobel_doc)
+hobel_test(tst_doc_export SOURCES unit/tst_doc_export.cpp unit/doc_samples.h
+    DEPENDS hobel_doc)
+hobel_test(tst_doc_view SOURCES unit/tst_doc_view.cpp unit/doc_samples.h
+    DEPENDS hobel_doc)
+hobel_test(tst_picture SOURCES unit/tst_picture.cpp unit/doc_samples.h
+    DEPENDS hobel_doc hobel_render)
+hobel_test(tst_file_writer SOURCES unit/tst_file_writer.cpp unit/doc_samples.h
+    DEPENDS hobel_hobel)
 hobel_test(tst_doc_transform SOURCES unit/tst_doc_transform.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
-hobel_test(tst_text SOURCES unit/tst_text.cpp DEPENDS hobel_text)
+hobel_test(tst_text SOURCES unit/tst_text.cpp unit/doc_samples.h DEPENDS hobel_text)
 hobel_test(tst_inflate SOURCES unit/tst_inflate.cpp DEPENDS hobel_io)
 hobel_test(tst_json SOURCES unit/tst_json.cpp DEPENDS hobel_io)
 hobel_test(tst_proto SOURCES unit/tst_proto.cpp DEPENDS hobel_proto)
@@ -66,6 +83,17 @@ hobel_test(tst_host_files SOURCES unit/tst_host_files.cpp support/peer.h
     DEPENDS hobel_io hobel_proto)
 target_compile_definitions(tst_host_files PRIVATE HOBEL_SLOW_HOST="$<TARGET_FILE:slow_host>")
 add_dependencies(tst_host_files slow_host)
+if(UNIX) # hosts are stopped with signals
+  hobel_test(tst_command_line SOURCES unit/tst_command_line.cpp support/peer.h
+      DEPENDS hobel_hobel)
+  target_compile_definitions(tst_command_line PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>"
+      HOBEL_SLOW_HOST="$<TARGET_FILE:slow_host>" HOBEL_DOCS="${PROJECT_SOURCE_DIR}/docs")
+  add_dependencies(tst_command_line hobel slow_host)
+  hobel_test(tst_mcp SOURCES unit/tst_mcp.cpp support/peer.h DEPENDS hobel_hobel)
+  target_compile_definitions(tst_mcp PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>"
+      HOBEL_SLOW_HOST="$<TARGET_FILE:slow_host>")
+  add_dependencies(tst_mcp hobel slow_host)
+endif()
 hobel_test(tst_staged_file SOURCES unit/tst_staged_file.cpp DEPENDS hobel_io)
 hobel_test(review_registry SOURCES unit/review_registry.cpp DEPENDS hobel_proto)
 target_compile_definitions(review_registry PRIVATE HOBEL_STUB_HOST="$<TARGET_FILE:stub_host>")
@@ -78,6 +106,11 @@ hobel_test(tst_zip SOURCES unit/tst_zip.cpp DEPENDS hobel_io)
 target_compile_definitions(tst_zip PRIVATE
   HOBEL_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data")
 hobel_test(tst_xml SOURCES unit/tst_xml.cpp DEPENDS hobel_io)
+hobel_test(tst_dxf SOURCES unit/tst_dxf.cpp support/imported_text.h DEPENDS hobel_io)
+hobel_test(tst_svg SOURCES unit/tst_svg.cpp support/imported_text.h DEPENDS hobel_io)
+hobel_test(tst_svg_write SOURCES unit/tst_svg_write.cpp support/imported_text.h DEPENDS hobel_io)
+hobel_test(tst_dxf_write SOURCES unit/tst_dxf_write.cpp support/imported_text.h DEPENDS hobel_io)
+hobel_test(tst_pdf SOURCES unit/tst_pdf.cpp support/imported_text.h DEPENDS hobel_io)
 hobel_test(tst_hbl_read SOURCES unit/tst_hbl_read.cpp unit/doc_samples.h DEPENDS hobel_io)
 target_compile_definitions(tst_hbl_read PRIVATE
   HOBEL_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data")

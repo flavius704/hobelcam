@@ -1,8 +1,11 @@
 # SPDX-License-Identifier: EUPL-1.2
 hobel_module(geom SOURCES
   boolean.cpp boolean.h
+  bspline.cpp bspline.h
   bounds.h
+  check.cpp check.h
   corner.cpp corner.h
+  fit.cpp fit.h
   contour.cpp contour.h
   intersect.cpp intersect.h
   number.cpp number.h

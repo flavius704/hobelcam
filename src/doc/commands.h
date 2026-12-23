@@ -3,9 +3,11 @@
 
 #include "doc/command.h"
 #include "doc/document.h"
+#include "doc/imported.h"
 #include "geom/contour.h"
 
 #include <functional>
+#include <optional>
 #include <vector>
 
 namespace hobel::doc {
@@ -22,7 +24,7 @@ Project newProject(QString name, Size size);
 Size newProjectSize(const Arguments& arguments);
 // draw.* except draw.text, which needs fonts and comes from addTextCommands().
 Result<bool> addDrawCommands(Registry& registry);
-// query.*, the reads that take a selector.
+// query.*, the reads that take a selector, and project.check.
 Result<bool> addQueryCommands(Registry& registry);
 // selection.*: what is selected in the window. Refused with no_gui without one.
 Result<bool> addSelectionCommands(Registry& registry);
@@ -30,7 +32,6 @@ Result<bool> addSelectionCommands(Registry& registry);
 Result<bool> addTransformCommands(Registry& registry);
 // arrange.*: copy, delete, group, ungroup, convert-to-path.
 Result<bool> addArrangeCommands(Registry& registry);
-
 // Makes the contours of a text from its parameters, ignoring x and y: the first
 // baseline lies on y = 0, align puts each line by x = 0, y points up, and every next line
 // is lineSpacing * em lower. docs/hbl-format.md, "Text", has the exact meaning.
@@ -41,5 +42,70 @@ using TextOutliner = std::function<Result<std::vector<geom::Contour>>(const Text
 
 // draw.text, which makes its outlines with this.
 Result<bool> addTextCommands(Registry& registry, TextOutliner outliner);
+
+struct ImportRequest {
+    QString file; // an absolute path
+    // Counts before what the file says about its units.
+    std::optional<double> millimetresPerUnit;
+    // Readers refuse these two for files that have no pages or cannot be sorted by colour.
+    std::optional<qint64> page;  // from 1. Without it the first
+    bool layersByColour = false; // and not by the layers of the file
+};
+// Reads a drawing, and stops with cancelled() soon after context.goesOn() says so. Refusals
+// reach the caller unchanged. src/doc does not know files, so the program passes this in.
+using DrawingReader =
+    std::function<Result<ImportedDrawing>(const CommandContext& context, const ImportRequest&)>;
+// project.import, which reads files with this.
+Result<bool> addImportCommand(Registry& registry, DrawingReader reader);
+
+struct ExportRequest {
+    QString file;   // an absolute path
+    QString format; // "svg" or "dxf"
+    bool mayOverwrite = false;
+};
+// Writes a sheet and gives back what the file holds in another way. It stops with cancelled()
+// like a reader, and then or if refused has left the file as it was.
+using DrawingWriter = std::function<Result<std::vector<ImportNote>>(
+    const CommandContext& context, const Sheet& sheet, const ExportRequest&)>;
+// project.export, which writes files with this.
+Result<bool> addExportCommand(Registry& registry, DrawingWriter writer);
+
+struct PictureRequest {
+    geom::Bounds area;      // of the sheet, neither side zero
+    int longSide = 1024;    // in pixels
+    bool hasLabels = false; // the ids of top-level objects
+    bool hasGrid = false;
+    int mostMs = 30000; // refused with "limit" if drawing takes longer
+};
+struct SheetPicture {
+    QByteArray png;
+    int width = 0;
+    int height = 0;
+    geom::Bounds shown; // the places at the corners of the picture
+    std::int64_t labelsLeftOut = 0;
+};
+// Draws a sheet, and stops with cancelled() like a reader. src/doc has no QtGui.
+using SheetPainter = std::function<Result<SheetPicture>(const CommandContext& context,
+                                                        const Sheet& sheet, const PictureRequest&)>;
+struct FileRequest {
+    QString file; // an absolute path
+    bool mayOverwrite = false;
+};
+// Writes a whole file, with refusals like those of a DrawingWriter.
+using FileWriter = std::function<Result<bool>(const CommandContext& context,
+                                              const QByteArray& bytes, const FileRequest&)>;
+// view.render, which works with these.
+Result<bool> addViewCommands(Registry& registry, SheetPainter painter, FileWriter files);
+
+// What the commands need of the program beyond src/doc.
+struct ProgramParts {
+    TextOutliner outliner;
+    DrawingReader reader;
+    DrawingWriter writer;
+    SheetPainter painter;
+    FileWriter files;
+};
+// All of these, which are the commands of the program.
+Result<bool> addProgramCommands(Registry& registry, ProgramParts parts);
 
 } // namespace hobel::doc

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #pragma once
 
+#include "doc/document.h"
 #include "doc/result.h"
 #include "geom/contour.h"
 
@@ -28,10 +29,16 @@ struct Outline {
     double width = 0.0;
 };
 
-// Needs a QGuiApplication. Refuses rather than replaces anything: "font_not_found"
-// if the family or style is not installed, "letters_missing" if the font lacks a
-// letter, "out_of_range" for a size that is not a positive finite number, and
-// "outline_failed" if the contours cannot be united.
+// Needs a QGuiApplication, on any thread. Refuses rather than replaces anything:
+// "font_not_found" if the family or style is not installed, "letters_missing" if the
+// font lacks a letter, "invalid_format" for a control character other than LF,
+// "out_of_range" for a size that is not a positive finite number, and "outline_failed" if
+// the font has pictures instead of outlines or the contours cannot be united.
 doc::Result<Outline> outline(const QString& text, const Style& style);
+
+// A doc::TextOutliner: the outline of a text object before x, y and the matrix.
+// docs/hbl-format.md, "Text", says where every letter stands. A style name wins over
+// weight and italic, which choose only if there is none.
+doc::Result<std::vector<geom::Contour>> outlineOf(const doc::TextShape& shape);
 
 } // namespace hobel::text
