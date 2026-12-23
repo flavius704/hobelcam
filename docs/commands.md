@@ -99,6 +99,27 @@ The objects keep their order inside the group, and the group goes where the topm
 
 Changes the document. One undo step.
 
+### arrange.reorder
+
+Move objects in front of or behind others on their layer.
+
+```
+hobel arrange reorder <project.hbl>
+```
+
+Each layer's objects are ordered on their own and keep their order among themselves. up and down pass one object that is not chosen, whether or not the two overlap, and one that has none to pass stays. Refused with locked if an object is on a locked layer.
+
+| Argument | Type | Notes | |
+|---|---|---|---|
+| `objects` | selector | required | Which objects: ids, selected, or filters such as "layer=Cut closed size<10". |
+| `to` | front\|up\|down\|back | required | The front or the back of the layer, or one place up or down. |
+
+| Result | Type | Notes | |
+|---|---|---|---|
+| `moved` | integer | required | How many top-level objects changed their place. |
+
+Changes the document. One undo step.
+
 ### arrange.ungroup
 
 Put the objects of groups back on their layer.
@@ -601,6 +622,27 @@ The objects keep their ids and order and go on top of those already there. If th
 
 Changes the document. One undo step.
 
+### layer.move-objects
+
+Move objects onto another layer of their sheet.
+
+```
+hobel layer move-objects <project.hbl>
+```
+
+The objects keep their ids and go on top of those already there, in document order. One that is on the layer already stays where it is. Refused with other_sheet if an object is on another sheet, and with locked if an object is on a locked layer or would join one.
+
+| Argument | Type | Notes | |
+|---|---|---|---|
+| `objects` | selector | required | Which objects: ids, selected, or filters such as "layer=Cut closed size<10". |
+| `to` | id | required | The layer on the same sheet that gets the objects. |
+
+| Result | Type | Notes | |
+|---|---|---|---|
+| `moved` | integer | required | How many top-level objects changed their layer. |
+
+Changes the document. One undo step.
+
 ### layer.remove
 
 Remove a layer. The last one on a sheet stays.
@@ -1095,6 +1137,20 @@ hobel project open <project.hbl>
 |---|---|---|---|
 | `notes` | object | required, can be repeated | What the person should know about the file: code, message, entry, the first objects it is about, their total, and whether it was repaired. |
 | `read_only` | text |  | Why this project cannot be saved or changed. Absent if it can. |
+
+### project.recover
+
+Open a project with the changes that a crash left unsaved.
+
+```
+hobel project recover <project.hbl>
+```
+
+With its undo history. The file is not touched before project.save. Needed if project.open is refused with recovery_required. To give the changes up, close the project with discard. Refused with not_found if there is nothing to recover, and with damaged if what is there cannot be read. After that project.open works again.
+
+| Result | Type | Notes | |
+|---|---|---|---|
+| `interrupted` | text |  | The command that was running when the program ended. It changed nothing. |
 
 ### project.redo
 

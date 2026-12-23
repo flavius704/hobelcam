@@ -22,6 +22,7 @@
 #include <QVBoxLayout>
 
 #include <cmath>
+#include <span>
 #include <utility>
 
 namespace hobel::shell {
@@ -158,14 +159,18 @@ void MainWindow::makeMenus() {
                             QKeySequence(Qt::SHIFT | Qt::Key_PageDown),
                             withProject(&ProjectTab::moveSelectedDown)));
 
+    const auto addTools = [&](QMenu* menu, std::span<const PathTool> tools) {
+        for (const PathTool& tool : tools) {
+            const QString title = QCoreApplication::translate("hobel::shell::PathTool", tool.title);
+            m_path.push_back(add(menu, title, {}, [this, &tool] {
+                if (ProjectTab* tab = currentProject())
+                    tab->usePathTool(tool);
+            }));
+        }
+    };
+    addTools(menuBar()->addMenu(tr("&Shape")), shapeTools());
     QMenu* path = menuBar()->addMenu(tr("&Path"));
-    for (const PathTool& tool : pathTools()) {
-        const QString title = QCoreApplication::translate("hobel::shell::PathTool", tool.title);
-        m_path.push_back(add(path, title, {}, [this, &tool] {
-            if (ProjectTab* tab = currentProject())
-                tab->usePathTool(tool);
-        }));
-    }
+    addTools(path, pathTools());
     path->addSeparator();
     m_check = add(path, tr("C&heck Sheet"), {}, withProject(&ProjectTab::checkSheet));
 

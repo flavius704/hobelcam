@@ -5,6 +5,7 @@
 #include "shell/number_text.h"
 
 #include <QCheckBox>
+#include <QComboBox>
 #include <QCoreApplication>
 #include <QHBoxLayout>
 #include <QKeyEvent>
@@ -15,6 +16,7 @@
 #include <QSettings>
 #include <QVBoxLayout>
 
+#include <algorithm>
 #include <utility>
 
 namespace hobel::shell {
@@ -31,9 +33,21 @@ QString toolText(const char* source) {
     return QCoreApplication::translate("hobel::shell::PathTool", source);
 }
 
-// Each tool remembers its number.
-QString settingOf(const PathTool& tool) {
-    return text(tool.command).replace(u'.', u'/') + u'-' + text(tool.number);
+// Each tool remembers its own.
+QString settingOf(const PathTool& tool, const PathField& field) {
+    return text(tool.command).replace(u'.', u'/') + u'-' + text(field.argument);
+}
+
+bool isWithin(double value, PathField::Range range) {
+    switch (range) {
+    case PathField::Range::NotNegative:
+        return value >= 0.0;
+    case PathField::Range::Positive:
+        return value > geom::tol::kSamePoint;
+    case PathField::Range::Any:
+        break;
+    }
+    return true;
 }
 
 QLabel* plainLabel(const char* name) {
@@ -61,32 +75,10 @@ PathPanel::PathPanel(ProjectClient& client, const PathTool& tool, QWidget* paren
     auto* choices = new QHBoxLayout;
     choices->addWidget(name);
     choices->addSpacing(16);
-    if (tool.asks == PathTool::Asks::Number) {
-        const double last = QSettings().value(settingOf(tool), tool.usual).toDouble();
-        m_number = new QLineEdit(numberText(last));
-        m_number->setObjectName(text("number"));
-        m_number->setMaximumWidth(120);
-        auto* label = new QLabel(toolText(tool.label));
-        label->setBuddy(m_number);
-        choices->addWidget(label);
-        choices->addWidget(m_number);
-        choices->addWidget(new QLabel(tr("mm")));
-        connect(m_number, &QLineEdit::textChanged, this, &PathPanel::look);
-        connect(m_number, &QLineEdit::returnPressed, this, &PathPanel::apply);
-    } else if (tool.asks == PathTool::Asks::WhatIsDoubled) {
-        m_wholeOnly = new QCheckBox(tr("Only &whole outlines"));
-        m_wholeOnly->setObjectName(text("wholeOnly"));
-        m_wholeOnly->setToolTip(tr("Outlines that run along others for a part of their length "
-                                   "stay as they are."));
-        // Not remembered: one line on two layers is often meant, to engrave and to cut.
-        m_acrossLayers = new QCheckBox(tr("&Between layers too"));
-        m_acrossLayers->setObjectName(text("acrossLayers"));
-        m_acrossLayers->setToolTip(tr("Otherwise only what is on the same layer is compared."));
-        for (QCheckBox* box : {m_wholeOnly, m_acrossLayers}) {
-            choices->addWidget(box);
-            connect(box, &QCheckBox::toggled, this, &PathPanel::look);
-        }
-    }
+    // More than two would make the window wide.
+    auto* row = tool.fields.size() > 2 ? new QHBoxLayout : choices;
+    for (const PathField& field : tool.fields)
+        add(field, *row);
     choices->addStretch();
     m_apply->setText(title);
     m_apply->setObjectName(text("apply"));
@@ -96,6 +88,10 @@ PathPanel::PathPanel(ProjectClient& client, const PathTool& tool, QWidget* paren
 
     auto* column = new QVBoxLayout(this);
     column->addLayout(choices);
+    if (row != choices) {
+        row->addStretch();
+        column->addLayout(row);
+    }
     column->addWidget(m_result);
     column->addWidget(m_left);
     connect(m_apply, &QPushButton::clicked, this, &PathPanel::apply);
@@ -106,6 +102,54 @@ PathPanel::PathPanel(ProjectClient& client, const PathTool& tool, QWidget* paren
     look();
 }
 
+void PathPanel::add(const PathField& field, QBoxLayout& row) {
+    const QVariant last =
+        field.isRemembered ? QSettings().value(settingOf(m_tool, field)) : QVariant();
+    QWidget* widget = nullptr;
+    if (field.kind == PathField::Kind::Flag) {
+        auto* box = new QCheckBox(toolText(field.label));
+        connect(box, &QCheckBox::toggled, this, &PathPanel::look);
+        widget = box;
+    } else {
+        if (field.kind == PathField::Kind::Number) {
+            auto* line = new QLineEdit(numberText(last.isValid() ? last.toDouble() : field.usual));
+            line->setMaximumWidth(120);
+            connect(line, &QLineEdit::textChanged, this, &PathPanel::look);
+            connect(line, &QLineEdit::returnPressed, this, &PathPanel::apply);
+            widget = line;
+        } else {
+            auto* list = new QComboBox;
+            for (const PathChoice& choice : field.choices)
+                list->addItem(toolText(choice.title), text(choice.value));
+            list->setCurrentIndex(std::max(0, list->findData(last)));
+            connect(list, &QComboBox::currentIndexChanged, this, &PathPanel::look);
+            widget = list;
+        }
+        auto* label = new QLabel(toolText(field.label));
+        label->setBuddy(widget);
+        row.addWidget(label);
+    }
+    widget->setObjectName(text(field.name));
+    if (field.tip)
+        widget->setToolTip(toolText(field.tip));
+    row.addWidget(widget);
+    if (field.kind == PathField::Kind::Number)
+        row.addWidget(new QLabel(tr("mm")));
+    m_parts.push_back({&field, widget});
+}
+
+QString PathPanel::whatItNeeds(PathField::Range range) {
+    switch (range) {
+    case PathField::Range::NotNegative:
+        return tr("This needs a number that is not below 0.");
+    case PathField::Range::Positive:
+        return tr("This needs a number above 0.");
+    case PathField::Range::Any:
+        break;
+    }
+    return tr("This needs a number.");
+}
+
 PathPanel::~PathPanel() {
     // The next command need not wait for what nobody looks at.
     if (m_client)
@@ -113,9 +157,10 @@ PathPanel::~PathPanel() {
 }
 
 void PathPanel::setFocusToFirst() {
-    if (m_number) {
-        m_number->setFocus();
-        m_number->selectAll();
+    auto* line = m_parts.empty() ? nullptr : qobject_cast<QLineEdit*>(m_parts.front().widget);
+    if (line) {
+        line->setFocus();
+        line->selectAll();
     } else {
         m_apply->setFocus();
     }
@@ -126,17 +171,27 @@ void PathPanel::take(std::vector<doc::Id> objects) {
     look();
 }
 
-std::optional<QJsonObject> PathPanel::args() const {
+std::optional<QJsonObject> PathPanel::args(QString* why) const {
     QJsonObject args;
-    if (m_number) {
-        const std::optional<double> value = readNumber(m_number->text());
-        if (!value || (m_tool.canBeZero ? *value < 0.0 : *value <= geom::tol::kSamePoint))
+    for (const auto& [field, widget] : m_parts) {
+        const QString name = text(field->argument);
+        if (const auto* box = qobject_cast<QCheckBox*>(widget)) {
+            args.insert(name, box->isChecked());
+        } else if (const auto* list = qobject_cast<QComboBox*>(widget)) {
+            args.insert(name, list->currentData().toString());
+        } else {
+            const auto value = readNumber(qobject_cast<QLineEdit*>(widget)->text());
+            if (value && isWithin(*value, field->range)) {
+                args.insert(name, *value);
+                continue;
+            }
+            if (why) {
+                *why = whatItNeeds(field->range);
+                if (m_parts.size() > 1)
+                    *why = toolText(field->label) + u' ' + *why;
+            }
             return std::nullopt;
-        args.insert(text(m_tool.number), *value);
-    }
-    if (m_wholeOnly) {
-        args.insert(text("whole_only"), m_wholeOnly->isChecked());
-        args.insert(text("across_layers"), m_acrossLayers->isChecked());
+        }
     }
     return args;
 }
@@ -146,14 +201,17 @@ void PathPanel::look() {
         m_client->cancel(m_ticket);
     ++m_round;
     emit placesFound({});
-    if (!args()) {
+    QString why;
+    const auto chosen = args(&why);
+    if (!chosen) {
         m_soon.stop();
-        showResult(m_tool.canBeZero ? tr("This needs a number that is not below 0.")
-                                    : tr("This needs a number above 0."),
-                   {}, false);
+        showResult(why, {}, false);
     } else if (m_objects.empty()) {
         m_soon.stop();
         showResult(tr("Select what it should be done with."), {}, false);
+    } else if (!pathArguments(*chosen, m_objects)) {
+        m_soon.stop();
+        showResult(tr("Select what is to be cut as well as what cuts it."), {}, false);
     } else {
         // Whoever knows what will happen need not wait for it to be shown.
         showResult(tr("Looking..."), {}, true);
@@ -162,10 +220,10 @@ void PathPanel::look() {
 }
 
 void PathPanel::lookNow() {
-    std::optional<QJsonObject> all = args();
+    const auto chosen = args();
+    const auto all = chosen ? pathArguments(*chosen, m_objects) : std::nullopt;
     if (!all || !m_client)
         return;
-    all->insert(text("objects"), QStringList(m_objects.begin(), m_objects.end()).join(u' '));
     m_ticket = m_client->preview(text(m_tool.command), *all,
                                  [self = QPointer(this), round = m_round](const auto& outcome) {
                                      if (self && self->m_round == round)
@@ -196,8 +254,10 @@ void PathPanel::apply() {
     const std::optional<QJsonObject> chosen = args();
     if (!chosen || !m_apply->isEnabled())
         return;
-    if (m_number)
-        QSettings().setValue(settingOf(m_tool), chosen->value(text(m_tool.number)).toDouble());
+    for (const Part& part : m_parts)
+        if (part.field->isRemembered)
+            QSettings().setValue(settingOf(m_tool, *part.field),
+                                 chosen->value(text(part.field->argument)).toVariant());
     emit applied(*chosen);
 }
 

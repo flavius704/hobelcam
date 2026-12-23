@@ -42,7 +42,8 @@ public:
     // `to` as arrange.reorder takes it. This one shows only once the host has done it.
     void reorder(const std::vector<doc::Id>& ids, const QString& to);
     // Any other command with the argument objects. It shows only once the host has done it too.
-    // `failed` follows the reason if it is refused, and `done` gets the whole result if not.
+    // If `args` has objects already, `ids` are all that it needs unchanged. `failed` follows the
+    // reason if it is refused, and `done` gets the whole result if not.
     using Done = std::function<void(const QJsonObject& result)>;
     void change(const std::vector<doc::Id>& ids, const QString& command, const QJsonObject& args,
                 const QString& failed, Done done);

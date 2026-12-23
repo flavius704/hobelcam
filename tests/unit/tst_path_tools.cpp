@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: EUPL-1.2
 // What the window says about the result of a path command.
-#include "geom/tolerance.h"
+#include "doc/commands.h"
 #include "shell/number_text.h"
 #include "shell/path_tools.h"
 #include "support/peer.h"
@@ -56,6 +56,19 @@ private slots:
                                  << str("Lines and curves: 200 before, 12 after.");
         QTest::newRow("broken") << obj({{"ids", QJsonArray{str("v1"), str("v2")}}})
                                 << str("Objects from it: 2.");
+        QTest::newRow("united") << obj({{"id", str("v1")}}) << str("They are one path now.");
+        QTest::newRow("cut") << obj({{"cut", 3}, {"removed", 0}}) << str("Objects cut: 3.");
+        QTest::newRow("cut away") << obj({{"cut", 3}, {"removed", 2}})
+                                  << str("Objects cut: 3. Objects of which nothing is left: 2.");
+        QTest::newRow("all cut away")
+            << obj({{"cut", 0}, {"removed", 2}}) << str("Objects of which nothing is left: 2.");
+        QTest::newRow("not cut") << obj({{"cut", 0}, {"removed", 0}}) << QString();
+        QTest::newRow("corners") << obj({{"treated", 8}, {"skipped_total", 1}})
+                                 << str("Corners changed: 8.");
+        QTest::newRow("no corners") << obj({{"treated", 0}, {"skipped_total", 4}}) << QString();
+        QTest::newRow("around") << obj({{"ids", one}, {"vanished", QJsonArray{}}})
+                                << str("New outlines: 1.");
+        QTest::newRow("too narrow") << obj({{"ids", QJsonArray{}}, {"vanished", one}}) << QString();
     }
     void tellsWhatChanged() {
         QFETCH(QJsonObject, value);
@@ -76,6 +89,19 @@ private slots:
         QCOMPARE(pathLeft(obj({{"skipped", other}, {"skipped_total", 1500}})),
                  str("Left open, as they would enclose nothing: 1. "
                      "Left as they were besides these: 1499."));
+        const QJsonArray corners{skipped("edge_too_short", 1),  skipped("cuts_contour", 2),
+                                 skipped("no_fit", 3),          skipped("cubic_edge", 4),
+                                 skipped("not_right_angle", 5), skipped("unclear_side", 6)};
+        QCOMPARE(pathLeft(obj({{"skipped", corners}, {"skipped_total", 6}})),
+                 str("Corners left alone, as an edge is too short: 1. "
+                     "Corners left alone, as the cut would meet another part: 1. "
+                     "Corners left alone, as no such arc fits: 1. "
+                     "Corners left alone, as a free curve ends there: 1. "
+                     "Corners left alone, as they are not at a right angle: 1. "
+                     "Outlines left alone, as others cross them: 1."));
+        QCOMPARE(
+            pathLeft(obj({{"ids", QJsonArray{}}, {"vanished", QJsonArray{str("v1"), str("v2")}}})),
+            str("Too narrow for this distance: 2."));
     }
 
     void findsThePlaces() {
@@ -86,15 +112,50 @@ private slots:
         QCOMPARE(places, (std::vector<geom::Vec2>{{1, 2.5}, {7, 8}}));
     }
 
-    // A tool that asks for a number begins with one that the command takes.
+    // Each is a command of the project, with arguments that it has, and the usual ones are taken.
     void toolsAreComplete() {
         QCOMPARE(pathTools().size(), std::size_t(7));
-        for (const PathTool& tool : pathTools()) {
-            QVERIFY(tool.title && tool.command && tool.failed && tool.nothing);
-            QCOMPARE(tool.asks == PathTool::Asks::Number, tool.number && tool.label);
-            QCOMPARE(tool.asks == PathTool::Asks::Nothing, tool.into != nullptr);
-            QVERIFY(tool.asks != PathTool::Asks::Number || tool.usual > geom::tol::kSamePoint);
-        }
+        QCOMPARE(shapeTools().size(), std::size_t(8));
+        doc::Registry registry;
+        QVERIFY(doc::addShapeCommands(registry));
+        for (const auto tools : {pathTools(), shapeTools()})
+            for (const PathTool& tool : tools) {
+                QVERIFY(tool.title && tool.command && tool.failed && tool.nothing);
+                const doc::Command* command = registry.find(str(tool.command));
+                QVERIFY2(command, tool.command);
+                QJsonObject args;
+                if (tool.into)
+                    args.insert(str("into"), str(tool.into));
+                for (const PathField& field : tool.fields) {
+                    QVERIFY(field.name && field.label);
+                    const QString name = str(field.argument);
+                    if (field.kind == PathField::Kind::Flag)
+                        args.insert(name, true);
+                    else if (field.kind == PathField::Kind::Number)
+                        args.insert(name, field.usual);
+                    for (const PathChoice& choice : field.choices) {
+                        args.insert(name, str(choice.value));
+                        const auto all = pathArguments(args, {str("v1"), str("v2")});
+                        // The choices that follow in the tool have no value yet.
+                        if (&field == &tool.fields.back())
+                            QVERIFY2(registry.check(*command, *all), choice.value);
+                    }
+                }
+                const auto all = pathArguments(args, {str("v1"), str("v2")});
+                QVERIFY2(all && registry.check(*command, *all), tool.command);
+            }
+    }
+
+    void sharesOut() {
+        const std::vector<doc::Id> three{str("v3"), str("v1"), str("v2")};
+        QCOMPARE(pathArguments(obj({{"gap", 1}}), three),
+                 obj({{"gap", 1}, {"objects", str("v3 v1 v2")}}));
+        QCOMPARE(pathArguments(obj({{"cutters", str(kTopmost)}}), three),
+                 obj({{"objects", str("v3 v1")}, {"cutters", str("v2")}}));
+        QCOMPARE(pathArguments(obj({{"cutters", str(kAllButLowest)}}), three),
+                 obj({{"objects", str("v3")}, {"cutters", str("v1 v2")}}));
+        QVERIFY(!pathArguments(obj({{"cutters", str(kTopmost)}}), {str("v1")}));
+        QVERIFY(!pathArguments(obj({{"cutters", str(kAllButLowest)}}), {}));
     }
 
     void writesLengths() {

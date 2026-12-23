@@ -456,8 +456,8 @@ void ProjectTab::moveSelectedBy(int layers) {
 void ProjectTab::usePathTool(const PathTool& tool) {
     if (takeSelected().empty())
         return;
-    if (tool.asks == PathTool::Asks::Nothing) {
-        runPathTool(tool, {{text("into"), text(tool.into)}});
+    if (tool.fields.empty()) {
+        runPathTool(tool, tool.into ? QJsonObject{{text("into"), text(tool.into)}} : QJsonObject());
         return;
     }
     closePathPanel();
@@ -483,6 +483,12 @@ void ProjectTab::usePathTool(const PathTool& tool) {
 void ProjectTab::runPathTool(const PathTool& tool, QJsonObject args) {
     const std::vector<doc::Id> ids = takeSelected();
     const QString failed = QCoreApplication::translate("hobel::shell::PathTool", tool.failed);
+    if (args.contains(text("cutters"))) {
+        const auto shared = pathArguments(args, ids);
+        if (!shared)
+            return;
+        args = *shared;
+    }
     const auto before = std::make_shared<IdSet>();
     m_copy->change(
         ids, text(tool.command), args, failed,
@@ -499,11 +505,13 @@ void ProjectTab::pathDone(const PathTool& tool, const IdSet& before, const QJson
     if (const QString left = pathLeft(value); !left.isEmpty())
         message += u' ' + left;
     emit said(message);
-    // The other tools make no objects, and what they leave stays selected.
-    if (tool.asks != PathTool::Asks::Nothing)
+    const QJsonArray made = value.value(text("ids")).toArray();
+    if (tool.selects == PathTool::Selects::TheSame || made.isEmpty())
         return;
     Broken broken{result.value(text("revision")).toInteger(), before, before};
-    for (const QJsonValue& id : value.value(text("ids")).toArray())
+    if (tool.selects == PathTool::Selects::OnlyWhatIsNew)
+        broken.ids.clear();
+    for (const QJsonValue& id : made)
         broken.ids.insert(id.toString());
     m_broken = std::move(broken);
 }
