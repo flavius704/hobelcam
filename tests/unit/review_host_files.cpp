@@ -1,0 +1,707 @@
+// SPDX-License-Identifier: EUPL-1.2
+// Review of M1-38: ways to lose a job file, tried against the real host.
+#include "io/hbl_format.h"
+#include "io/hbl_read.h"
+#include "io/zip.h"
+#include "proto/host_finder.h"
+#include "support/peer.h"
+#include "support/test_main.h"
+
+#include <QDir>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QFileInfo>
+#include <QTemporaryDir>
+#include <QTest>
+
+#include <memory>
+
+#ifdef Q_OS_LINUX
+#include <csignal>
+#include <sys/resource.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
+using namespace hobel;
+using namespace hobel::proto;
+using namespace hobel::test;
+
+namespace {
+
+constexpr auto kAll = QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner;
+constexpr auto kExtension = "of-another-program.bin";
+
+QByteArray bytesOf(const QString& path) {
+    QFile f(path);
+    return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray("cannot be read");
+}
+
+void write(const QString& path, const QByteArray& bytes) {
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly) || f.write(bytes) != bytes.size())
+        qFatal("cannot write");
+}
+
+// The objects in the file, or -1 if it is not a whole project.
+qsizetype objectsIn(const QString& path) {
+    const io::Unzipped unzipped = io::readZip(bytesOf(path), io::hblLimits());
+    if (unzipped.error)
+        return -1;
+    const io::HblRead read = io::readHbl(unzipped.entries, {});
+    if (read.error || !read.notes.empty())
+        return -1;
+    qsizetype n = 0;
+    for (const auto& sheet : read.project.sheets)
+        for (const auto& layer : sheet->layers)
+            n += qsizetype(layer->objects.size());
+    return n;
+}
+
+} // namespace
+
+class ReviewHostFiles : public QObject {
+    Q_OBJECT
+
+    std::unique_ptr<QTemporaryDir> m_dir;
+
+    QString file(const QString& name) const { return m_dir->path() + u'/' + name; }
+    QString file(const char* name) const { return file(str(name)); }
+    QStringList files(const QString& folder = {}) const {
+        return QDir(folder.isEmpty() ? m_dir->path() : folder)
+            .entryList(QDir::Files | QDir::Hidden | QDir::System, QDir::Name);
+    }
+    ProjectPath existing(const QString& name) const {
+        return ProjectPath::of(file(name), ProjectPath::For::Existing).value();
+    }
+    ProjectPath fresh(const QString& name) const {
+        return ProjectPath::of(file(name), ProjectPath::For::New).value();
+    }
+
+    static std::unique_ptr<Peer> connectTo(const ProjectPath& path, Role role, Mode mode,
+                                           bool mayStart, int ms = 10000) {
+        FindTimes times;
+        times.total = std::chrono::milliseconds(ms);
+        HostFinder finder(Registry::open().value(), path, role, mode,
+                          mayStart ? str(HOBEL_SLOW_HOST) : QString(), times);
+        std::unique_ptr<Peer> peer;
+        bool hasFailed = false;
+        connect(&finder, &HostFinder::found, &finder,
+                [&] { peer = std::make_unique<Peer>(finder.take()); });
+        connect(&finder, &HostFinder::failed, &finder, [&] { hasFailed = true; });
+        finder.start();
+        (void)QTest::qWaitFor([&] { return peer || hasFailed; }, 20000);
+        return peer;
+    }
+    static std::unique_ptr<Peer> start(const ProjectPath& path, Mode mode, Role role = Role::Gui) {
+        auto peer = connectTo(path, role, mode, true);
+        if (!peer || !peer->hello.isOwner || peer->hello.isReady)
+            return nullptr;
+        const QJsonObject loaded =
+            peer->command(mode == Mode::New ? "project.new" : "project.open");
+        return doneAt(loaded) == 0 ? std::move(peer) : nullptr;
+    }
+    static std::unique_ptr<Peer> untitled() { return start(ProjectPath::untitled(), Mode::New); }
+    static std::unique_ptr<Peer> join(const ProjectPath& path, Role role = Role::Mcp) {
+        return connectTo(path, role, Mode::Open, false, 5000);
+    }
+
+    static QJsonObject draw(Peer& peer) {
+        return peer.command(
+            "draw.rectangle",
+            obj({{"on", "l1"}, {"corner", QJsonArray{10, 10}}, {"size", QJsonArray{50, 30}}}));
+    }
+    static QJsonObject save(Peer& peer, bool overwrite = false) {
+        return peer.command("project.save", obj({{"overwrite", overwrite}}));
+    }
+    QJsonObject saveAsArgs(const QString& name, bool overwrite = false) const {
+        return obj({{"path", file(name)}, {"overwrite", overwrite}});
+    }
+    QJsonObject saveAs(Peer& peer, const QString& name, bool overwrite = false) const {
+        return peer.command("project.save-as", saveAsArgs(name, overwrite));
+    }
+    // job.hbl with one object, open and saved, and one more object that is not.
+    std::unique_ptr<Peer> edited() const {
+        auto gui = start(fresh(str("job.hbl")), Mode::New);
+        if (!gui || doneAt(draw(*gui)) != 1 || doneAt(save(*gui)) != 1 || doneAt(draw(*gui)) != 2)
+            return nullptr;
+        gui->notifications.clear();
+        return gui;
+    }
+    // The same at revision 1, with an entry that takes some time to write.
+    std::unique_ptr<Peer> editedLarge(qsizetype megabytes = 32) const {
+        (void)QFile::remove(file("job.hbl"));
+        {
+            auto gui = start(fresh(str("job.hbl")), Mode::New);
+            if (!gui || doneAt(draw(*gui)) != 1 || doneAt(save(*gui)) != 1)
+                return nullptr;
+        }
+        auto entries = io::readZip(bytesOf(file("job.hbl")), io::hblLimits()).entries;
+        entries.push_back({str(kExtension), QByteArray(megabytes << 20, 'x')});
+        {
+            QFile f(file("job.hbl"));
+            if (!f.open(QIODevice::WriteOnly) || io::writeZip(f, entries) || !f.flush())
+                return nullptr;
+        }
+        auto gui = start(existing(str("job.hbl")), Mode::Open);
+        if (!gui || doneAt(draw(*gui)) != 1)
+            return nullptr;
+        gui->notifications.clear();
+        return gui;
+    }
+    // Whether the host has a file open in this folder besides its lock and socket. On Linux the
+    // file that is being written may have no name until it is whole.
+    bool hasOpenFile(const Peer& peer) const {
+        const QDir open(str("/proc/%1/fd").arg(peer.process->processId()));
+        for (const QString& entry : open.entryList(QDir::Files | QDir::System)) {
+            const QString target = QFile::symLinkTarget(open.filePath(entry));
+            if (target.startsWith(m_dir->path()) && !target.startsWith(file("run")))
+                return true;
+        }
+        return false;
+    }
+    // False if it came to its end before that was seen.
+    bool isWriting(Peer& peer, std::int64_t id) const {
+        while (!peer.replies.contains(id)) {
+            if (hasOpenFile(peer))
+                return true;
+            QTest::qWait(1);
+            peer.pump();
+        }
+        return false;
+    }
+    static bool ends(QProcess& process) {
+        return QTest::qWaitFor([&] { return process.state() == QProcess::NotRunning; }, 20000);
+    }
+    static QString lockedCode(const ProjectPath& path) {
+        const auto lock = PathLock::take(Registry::open().value(), path);
+        return lock ? QString() : lock.error().code;
+    }
+
+private slots:
+    void init() {
+        m_dir = std::make_unique<QTemporaryDir>();
+        QVERIFY(m_dir->isValid());
+        QVERIFY(QDir(m_dir->path()).mkdir(str("run")));
+        QVERIFY(QFile::setPermissions(file("run"), kAll));
+        qputenv("XDG_RUNTIME_DIR", file("run").toUtf8());
+        qputenv("HOBEL_TEST_FILES", "1");
+    }
+
+    // ---- Writes that fail
+
+    // The largest file that the host may write stands in for the end of the disk.
+    void diskIsFull_data() {
+        QTest::addColumn<int>("most");
+        for (const int most : {0, 1, 100, 1000})
+            QTest::addRow("%d", most) << most;
+    }
+    void diskIsFull() {
+#ifndef Q_OS_LINUX
+        QSKIP("Nobody can limit another process here.");
+#else
+        QFETCH(int, most);
+        // Inherited by the host, which otherwise is killed by it.
+        const auto before = std::signal(SIGXFSZ, SIG_IGN);
+        auto gui = edited();
+        (void)std::signal(SIGXFSZ, before);
+        QVERIFY(gui);
+        const auto limitTo = [&](rlim_t size) {
+            const rlimit limit{size, RLIM_INFINITY};
+            return prlimit(pid_t(gui->process->processId()), RLIMIT_FSIZE, &limit, nullptr) == 0;
+        };
+        write(file("other.hbl"), "of somebody else");
+        const QByteArray old = bytesOf(file("job.hbl"));
+        const QStringList there = files();
+        QVERIFY(limitTo(rlim_t(most)));
+        for (const bool overwrite : {false, true}) {
+            QCOMPARE(codeOf(save(*gui, overwrite)), str("write_failed"));
+            QVERIFY(!codeOf(saveAs(*gui, str("new.hbl"), overwrite)).isEmpty());
+            QVERIFY(!codeOf(saveAs(*gui, str("other.hbl"), overwrite)).isEmpty());
+        }
+        QCOMPARE(codeOf(gui->command("project.close", obj({{"save", true}}))), str("write_failed"));
+        QCOMPARE(files(), there);
+        QCOMPARE(bytesOf(file("job.hbl")), old);
+        QCOMPARE(bytesOf(file("other.hbl")), "of somebody else");
+        QVERIFY(!gui->has("session.file") && !gui->has("session.closing"));
+        QCOMPARE(codeOf(gui->command("project.close")), str("unsaved_changes"));
+        QCOMPARE(lockedCode(fresh(str("new.hbl"))), QString());
+
+        QVERIFY(limitTo(RLIM_INFINITY));
+        QCOMPARE(doneAt(save(*gui)), 2);
+        QCOMPARE(objectsIn(file("job.hbl")), 2);
+        QCOMPARE(doneAt(saveAs(*gui, str("other.hbl"), true)), 2);
+        QCOMPARE(objectsIn(file("other.hbl")), 2);
+#endif
+    }
+
+    // The last step before the replacement of a save-as.
+    void pathCannotBeClaimed_data() {
+        QTest::addColumn<bool>("exists");
+        QTest::newRow("new") << false;
+        QTest::newRow("existing") << true;
+    }
+    void pathCannotBeClaimed() {
+        QFETCH(bool, exists);
+        auto gui = edited();
+        QVERIFY(gui);
+        const QByteArray old = bytesOf(file("job.hbl"));
+        const ProjectPath to = fresh(str("to.hbl"));
+        if (exists)
+            write(file("to.hbl"), "of somebody else");
+        const QStringList there = files();
+        const QString draft = file("run/hobelcam/") + to.key() + str(".json.new");
+        QVERIFY(QDir().mkpath(draft + str("/x")));
+        QCOMPARE(codeOf(saveAs(*gui, str("to.hbl"), true)), str("runtime_dir_failed"));
+        QCOMPARE(files(), there);
+        QCOMPARE(bytesOf(file("job.hbl")), old);
+        QCOMPARE(lockedCode(to), QString());
+        QVERIFY(!gui->has("session.file"));
+        QCOMPARE(doneAt(save(*gui)), 2);
+        QCOMPARE(objectsIn(file("job.hbl")), 2);
+        QVERIFY(QDir(draft).removeRecursively());
+        QCOMPARE(doneAt(saveAs(*gui, str("to.hbl"), true)), 2);
+        QCOMPARE(objectsIn(file("to.hbl")), 2);
+    }
+
+    // Everything went well until the rename itself: the destination has become a folder.
+    void renameFails_data() {
+        QTest::addColumn<QString>("name");
+        QTest::newRow("save") << str("job.hbl");
+        QTest::newRow("save as") << str("to.hbl");
+    }
+    void renameFails() {
+        QFETCH(QString, name);
+        auto gui = editedLarge();
+        QVERIFY(gui);
+        const bool isOther = name != u"job.hbl";
+        QString code;
+        for (int tries = 0; code.isEmpty(); ++tries) {
+            QVERIFY(tries < 10);
+            if (tries > 0) { // the file was already replaced
+                QVERIFY(QDir(file(name)).removeRecursively());
+                QVERIFY(QFile::remove(file("moved.hbl")));
+                gui.reset();
+                gui = editedLarge();
+                QVERIFY(gui);
+            }
+            if (isOther)
+                write(file(name), "of somebody else");
+            const auto id = gui->sendCommand("project.save-as", saveAsArgs(name, true));
+            const bool isSeen = isWriting(*gui, id);
+            QVERIFY(QFile::rename(file(name), file("moved.hbl")));
+            QVERIFY(QDir().mkpath(file(name) + str("/x")));
+            code = codeOf(Peer::content(gui->reply(id)));
+            if (!isSeen)
+                code.clear();
+        }
+        QCOMPARE(code, str("write_failed"));
+        QCOMPARE(files().size(), isOther ? 2 : 1); // nothing temporary
+        QVERIFY(!gui->has("session.file"));
+        if (isOther)
+            QCOMPARE(lockedCode(existing(str("moved.hbl"))), QString());
+        QVERIFY(QDir(file(name)).removeRecursively());
+        QCOMPARE(lockedCode(fresh(str("to.hbl"))), QString());
+        QVERIFY(QFile::rename(file("moved.hbl"), file(name)));
+        if (isOther)
+            QVERIFY(join(existing(str("job.hbl"))));
+        QCOMPARE(doneAt(save(*gui)), 1);
+        QCOMPARE(objectsIn(file("job.hbl")), 2);
+    }
+
+    void permissions() {
+        auto gui = edited();
+        QVERIFY(gui);
+        for (const auto mode : {QFile::ReadOwner | QFile::WriteOwner,
+                                QFile::ReadOwner | QFile::WriteOwner | QFile::ReadGroup}) {
+            QVERIFY(QFile::setPermissions(file("job.hbl"), mode));
+            QCOMPARE(doneAt(save(*gui)), 2);
+            const auto now = QFile::permissions(file("job.hbl"));
+            QCOMPARE(now & (kAll | QFile::ReadGroup | QFile::WriteGroup | QFile::ReadOther), mode);
+        }
+        QCOMPARE(doneAt(draw(*gui)), 3);
+        QVERIFY(QFile::setPermissions(file("job.hbl"), QFile::ReadOwner));
+        if (QFile(file("job.hbl")).open(QIODevice::ReadWrite))
+            QSKIP("This account may write everything.");
+        const QByteArray old = bytesOf(file("job.hbl"));
+        for (const bool overwrite : {false, true}) {
+            QCOMPARE(codeOf(save(*gui, overwrite)), str("write_failed"));
+            QCOMPARE(codeOf(saveAs(*gui, str("job.hbl"), overwrite)), str("write_failed"));
+        }
+        QCOMPARE(bytesOf(file("job.hbl")), old);
+        QCOMPARE(files(), QStringList{str("job.hbl")});
+    }
+
+    // ---- Others at the same time
+
+    // The look at the old file comes after everything slow.
+    void changedWhileWriting_data() {
+        QTest::addColumn<bool>("isOther");
+        QTest::newRow("save") << false;
+        QTest::newRow("save as") << true;
+    }
+    void changedWhileWriting() {
+        QFETCH(bool, isOther);
+        auto gui = editedLarge();
+        QVERIFY(gui);
+        const QString name = str(isOther ? "to.hbl" : "job.hbl");
+        const auto id = isOther ? gui->sendCommand("project.save-as", saveAsArgs(name))
+                                : gui->sendCommand("project.save");
+        if (!isWriting(*gui, id))
+            QSKIP("It was too fast.");
+        const QString theirs = file("theirs");
+        write(theirs, "of somebody else");
+        QVERIFY(!isOther || !QFile::exists(file(name)));
+        QVERIFY(isOther || QFile::remove(file(name)));
+        QVERIFY(QFile::rename(theirs, file(name)));
+        QCOMPARE(codeOf(Peer::content(gui->reply(id))),
+                 str(isOther ? "already_exists" : "file_changed"));
+        QCOMPARE(bytesOf(file(name)), "of somebody else");
+        QCOMPARE(files().size(), isOther ? 2 : 1);
+    }
+
+    void twoHostsOnePath() {
+        auto a = untitled();
+        auto b = untitled();
+        QVERIFY(a && b);
+        QVERIFY(doneAt(draw(*a)) == 1 && doneAt(draw(*b)) == 1 && doneAt(draw(*b)) == 2);
+        for (int i = 0; i < 25; ++i) {
+            const QString name = str("job%1.hbl").arg(i);
+            Peer& first = i % 2 ? *a : *b;
+            Peer& second = i % 2 ? *b : *a;
+            const auto one = first.sendCommand("project.save-as", saveAsArgs(name, true));
+            const auto two = second.sendCommand("project.save-as", saveAsArgs(name, true));
+            const QString codeOne = codeOf(Peer::content(first.reply(one)));
+            const QString codeTwo = codeOf(Peer::content(second.reply(two)));
+            QVERIFY2(codeOne.isEmpty() != codeTwo.isEmpty(),
+                     qPrintable(codeOne + u' ' + codeTwo));
+            QCOMPARE(codeOne + codeTwo, str("busy"));
+            const Peer& winner = codeOne.isEmpty() ? first : second;
+            QCOMPARE(objectsIn(file(name)), &winner == a.get() ? 1 : 2);
+            QCOMPARE(Registry::open().value().find(existing(name)).value()->instance,
+                     winner.record.instance);
+        }
+        for (const QString& name : files())
+            QVERIFY2(name.startsWith(u"job"), qPrintable(name));
+    }
+
+    // Whoever looks for the new path while it is taken gets there in the end.
+    void lookedForWhileMoving() {
+        auto gui = untitled();
+        QVERIFY(gui && doneAt(draw(*gui)) == 1);
+        for (int i = 0; i < 10; ++i) {
+            const QString name = str("job%1.hbl").arg(i);
+            const ProjectPath to = fresh(name);
+            HostFinder finder(Registry::open().value(), to, Role::Mcp, Mode::Open, {}, {});
+            std::unique_ptr<Peer> mcp;
+            connect(&finder, &HostFinder::found, &finder,
+                    [&] { mcp = std::make_unique<Peer>(finder.take()); });
+            finder.start();
+            QTest::qWait(i * 13);
+            QCOMPARE(doneAt(saveAs(*gui, name)), 1);
+            QVERIFY(gui->until([&] { return mcp != nullptr; }));
+            const auto told = mcp->next("session.file");
+            QVERIFY(told);
+            QCOMPARE(told->value(str("path")), to.shared());
+            QCOMPARE(told->value(str("saved_revision")), 1);
+        }
+    }
+
+    // ---- Interrupted
+
+    void cancelled_data() {
+        QTest::addColumn<QString>("command");
+        for (const char* name : {"project.save", "project.save-as", "project.close"})
+            QTest::newRow(name) << str(name);
+    }
+    // Accepted means that nothing has happened, and the other way round.
+    void cancelled() {
+        QFETCH(QString, command);
+        auto gui = editedLarge();
+        QVERIFY(gui);
+        const QByteArray old = bytesOf(file("job.hbl"));
+        int accepted = 0;
+        for (int i = 0; i < 6; ++i) {
+            const QString to = str("to%1.hbl").arg(i);
+            const bool isAs = command == u"project.save-as";
+            const bool isClose = command == u"project.close";
+            const auto id = gui->sendCommand(qPrintable(command), isAs      ? saveAsArgs(to)
+                                                                  : isClose ? obj({{"save", true}})
+                                                                            : QJsonObject());
+            QTest::qWait(i * 10);
+            const bool isAccepted =
+                gui->call("cancel", obj({{"id", id}})).value(str("accepted")).toBool();
+            const QString code = codeOf(Peer::content(gui->reply(id)));
+            QCOMPARE(code, isAccepted ? str("cancelled") : QString());
+            if (!isAccepted)
+                break;
+            ++accepted;
+            QCOMPARE(files(), QStringList{str("job.hbl")});
+            QVERIFY(bytesOf(file("job.hbl")) == old);
+            QCOMPARE(lockedCode(fresh(to)), QString());
+            QVERIFY(!gui->has("session.file") && !gui->has("session.closing"));
+        }
+        QVERIFY(accepted > 0);
+        if (gui->isConnected() && command != u"project.close") {
+            QCOMPARE(doneAt(save(*gui)), 1);
+            QVERIFY(files().contains(str("job.hbl")));
+        }
+    }
+
+    void ownerLostWhileWriting() {
+        auto gui = editedLarge();
+        QVERIFY(gui);
+        const QByteArray old = bytesOf(file("job.hbl"));
+        const auto id = gui->sendCommand("project.save");
+        QVERIFY(isWriting(*gui, id));
+        const auto process = std::move(gui->process);
+        gui.reset();
+        QVERIFY(ends(*process));
+        QCOMPARE(process->exitCode(), 0);
+        QCOMPARE(files(), QStringList{str("job.hbl")});
+        QVERIFY(bytesOf(file("job.hbl")) == old || objectsIn(file("job.hbl")) == 2);
+    }
+
+    // The old file is whole, and the next host opens it.
+    void killedWhileWriting() {
+        auto gui = editedLarge();
+        QVERIFY(gui);
+        const QByteArray old = bytesOf(file("job.hbl"));
+        const auto id = gui->sendCommand("project.save");
+        QVERIFY(isWriting(*gui, id));
+        gui->process->kill();
+        QVERIFY(ends(*gui->process));
+        QVERIFY(bytesOf(file("job.hbl")) == old || objectsIn(file("job.hbl")) == 2);
+        gui = start(existing(str("job.hbl")), Mode::Open);
+        QVERIFY(gui);
+        QCOMPARE(doneAt(draw(*gui)), 1);
+        QCOMPARE(doneAt(save(*gui)), 1);
+    }
+
+    // ---- What is said about the state
+
+    void savedAndUndone() {
+        auto gui = edited();
+        auto mcp = join(existing(str("job.hbl")));
+        QVERIFY(gui && mcp);
+        QCOMPARE(mcp->next("session.file")->value(str("saved_revision")), 1);
+        QCOMPARE(doneAt(gui->command("project.undo")), 3);
+        // docs/protocol.md goes by the revision alone.
+        const QJsonObject refused =
+            gui->command("project.close", obj({{"disconnect", QJsonArray{2}}}));
+        QCOMPARE(codeOf(refused), str("unsaved_changes"));
+        QCOMPARE(doneAt(save(*mcp)), 3);
+        for (Peer* peer : {gui.get(), mcp.get()})
+            QCOMPARE(peer->next("session.file")->value(str("saved_revision")), 3);
+        QCOMPARE(objectsIn(file("job.hbl")), 1);
+        // Undone past the save.
+        QCOMPARE(doneAt(gui->command("project.undo")), 4);
+        QCOMPARE(codeOf(gui->command("project.close", obj({{"disconnect", QJsonArray{2}}}))),
+                 str("unsaved_changes"));
+        QCOMPARE(doneAt(save(*gui)), 4);
+        QCOMPARE(objectsIn(file("job.hbl")), 0);
+        QCOMPARE(codeOf(gui->command("project.close", obj({{"disconnect", QJsonArray{2}}}))),
+                 QString());
+        QVERIFY(mcp->isClosed() && ends(*gui->process));
+    }
+
+    // A save waits for what came before it, and what comes after it is not in the file.
+    void savedInOrder() {
+        auto gui = start(fresh(str("job.hbl")), Mode::New);
+        auto mcp = join(fresh(str("job.hbl")));
+        QVERIFY(gui && mcp);
+        const auto slow = mcp->sendCommand("test.slow", obj({{"ms", 400}}));
+        QVERIFY(gui->next("activity.started"));
+        const auto saving = gui->sendCommand("project.save");
+        QTest::qWait(50);
+        QCOMPARE(files(), QStringList());
+        QCOMPARE(doneAt(Peer::content(mcp->reply(slow))), 1);
+        const auto after = mcp->sendCommand("test.slow", obj({{"ms", 0}}));
+        QCOMPARE(doneAt(Peer::content(gui->reply(saving))), 1);
+        QCOMPARE(doneAt(Peer::content(mcp->reply(after))), 2);
+        QCOMPARE(objectsIn(file("job.hbl")), 1);
+        QCOMPARE(codeOf(gui->command(
+                     "project.batch",
+                     obj({{"steps", QJsonArray{obj({{"name", "project.save"}})}}}))),
+                 str("not_in_batch"));
+    }
+
+    // A close that is refused by its save leaves everybody as they were.
+    void refusedCloseGoesOn() {
+        auto gui = edited();
+        auto mcp = join(existing(str("job.hbl")));
+        QVERIFY(gui && mcp);
+        write(file("job.hbl"), "of somebody else");
+        const QJsonObject args = obj({{"save", true}, {"disconnect", QJsonArray{2}}});
+        for (int i = 0; i < 2; ++i)
+            QCOMPARE(codeOf(gui->command("project.close", args)), str("file_changed"));
+        QCOMPARE(doneAt(draw(*mcp)), 3);
+        QVERIFY(!mcp->has("session.closing"));
+        QVERIFY(join(existing(str("job.hbl"))));
+        QCOMPARE(doneAt(saveAs(*mcp, str("mine.hbl"))), 3);
+        QCOMPARE(gui->next("session.file")->value(str("shown")), file("mine.hbl"));
+        QCOMPARE(codeOf(gui->command("project.close", args)), QString());
+        QCOMPARE(objectsIn(file("mine.hbl")), 3);
+        QCOMPARE(bytesOf(file("job.hbl")), "of somebody else");
+    }
+
+    // ---- Paths
+
+    void names_data() {
+        QTest::addColumn<QString>("name");
+        QTest::newRow("Lithuanian") << QString::fromUtf8("Ąžuolinės durys, ėjimas №2.hbl");
+        QTest::newRow("decomposed") << QString::fromUtf8("a\u0328z\u030c.hbl");
+        QTest::newRow("emoji") << QString::fromUtf8("\U0001FA9A.hbl");
+        QTest::newRow("line break") << str("a\nb\t.hbl");
+        QTest::newRow("quotes") << str("\"it's\" $HOME `x` \\ %1 %s.hbl");
+        QTest::newRow("dash") << str("--mode");
+        QTest::newRow("spaces") << str(" . ");
+        QTest::newRow("placeholder") << str("jobXXXXXX.hbl");
+        QTest::newRow("hidden") << str(".hbl");
+        QTest::newRow("untitled") << str("untitled:0123456789abcdef0123456789abcdef");
+        QTest::newRow("long") << QString(240, u'x');
+        QTest::newRow("longest") << QString(255, u'x');
+    }
+    void names() {
+        QFETCH(QString, name);
+        auto gui = start(fresh(name), Mode::New);
+        QVERIFY(gui && doneAt(draw(*gui)) == 1);
+        const QString code = codeOf(save(*gui));
+        QCOMPARE(code, QString());
+        QCOMPARE(files(), QStringList{name});
+        QCOMPARE(doneAt(saveAs(*gui, str("copy.hbl"))), 1);
+        gui = start(existing(name), Mode::Open);
+        QVERIFY(gui && doneAt(draw(*gui)) == 1);
+        const QString again = codeOf(save(*gui));
+        QVERIFY(objectsIn(file(name)) == (again.isEmpty() ? 2 : 1));
+        if (name.size() > 248)
+            QEXPECT_FAIL("", "Before it replaces a file the new one has a longer name.", Abort);
+        QCOMPARE(again, QString());
+        QCOMPARE(objectsIn(file(name)), 2);
+    }
+
+    void links() {
+        auto gui = edited();
+        QVERIFY(gui && QDir(m_dir->path()).mkdir(str("jobs")));
+        QVERIFY(QFile::link(file("jobs"), file("folder")));
+        QCOMPARE(doneAt(saveAs(*gui, str("folder/a.hbl"))), 2);
+        QCOMPARE(gui->next("session.file")->value(str("path")), file("jobs/a.hbl"));
+
+        // Leads nowhere, and to a file of somebody else.
+        QVERIFY(QFile::link(file("nowhere"), file("dangling")));
+        QCOMPARE(codeOf(saveAs(*gui, str("dangling"), true)), str("already_exists"));
+        write(file("theirs"), "of somebody else");
+        QVERIFY(QFile::link(file("theirs"), file("link")));
+        QCOMPARE(codeOf(saveAs(*gui, str("link"))), str("already_exists"));
+        QCOMPARE(bytesOf(file("theirs")), "of somebody else");
+        auto other = start(existing(str("job.hbl")), Mode::Open);
+        QVERIFY(other && QFile::link(file("job.hbl"), file("open")));
+        const QByteArray open = bytesOf(file("job.hbl"));
+        QCOMPARE(codeOf(saveAs(*gui, str("open"), true)), str("busy"));
+        QCOMPARE(bytesOf(file("job.hbl")), open);
+        QCOMPARE(doneAt(saveAs(*gui, str("link"), true)), 2);
+        QCOMPARE(gui->next("session.file")->value(str("path")), file("theirs"));
+        QVERIFY(QFileInfo(file("link")).isSymLink());
+        QCOMPARE(objectsIn(file("theirs")), 2);
+    }
+
+    // "For the project's own path it does what project.save with the same overwrite does."
+    void ownPathWithTwoNames() {
+#ifndef Q_OS_LINUX
+        QSKIP("Only tried on Linux.");
+#else
+        auto gui = edited();
+        QVERIFY(gui);
+        const QByteArray old = bytesOf(file("job.hbl"));
+        QCOMPARE(::link(QFile::encodeName(file("job.hbl")).constData(),
+                        QFile::encodeName(file("backup.hbl")).constData()),
+                 0);
+        const QString code = codeOf(saveAs(*gui, str("job.hbl")));
+        QCOMPARE(doneAt(save(*gui)), 2);
+        QCOMPARE(bytesOf(file("backup.hbl")), old);
+        QEXPECT_FAIL("", "save-as looks at the path before it sees that it is its own.", Continue);
+        QCOMPARE(code, QString());
+#endif
+    }
+
+    // Reading something that is no file may take for ever, and nothing can be cancelled then.
+    void pathBecomesAPipe() {
+#ifndef Q_OS_LINUX
+        QSKIP("Only tried on Linux.");
+#else
+        auto gui = edited();
+        QVERIFY(gui && QFile::remove(file("job.hbl")));
+        const QByteArray name = QFile::encodeName(file("job.hbl"));
+        QCOMPARE(::mkfifo(name.constData(), 0600), 0);
+        const auto id = gui->sendCommand("project.save");
+        const bool isAnswered = gui->until([&] { return gui->replies.contains(id); }, 3000);
+        if (!isAnswered) {
+            QFile end(file("job.hbl")); // lets the host go on
+            QVERIFY(end.open(QIODevice::ReadWrite | QIODevice::ExistingOnly));
+        }
+        QCOMPARE(codeOf(Peer::content(gui->reply(id))), str("file_changed"));
+        QCOMPARE(doneAt(saveAs(*gui, str("new.hbl"))), 2);
+        QEXPECT_FAIL("", "The host waits until somebody writes into the pipe.", Continue);
+        QVERIFY(isAnswered);
+#endif
+    }
+
+    // Someone moves the jobs to another disk and leaves a link. The path then belongs to another
+    // lock, and a second host may have the file.
+    void folderBecomesALink() {
+        QVERIFY(QDir(m_dir->path()).mkdir(str("jobs")));
+        auto gui = start(fresh(str("jobs/job.hbl")), Mode::New);
+        QVERIFY(gui && doneAt(draw(*gui)) == 1 && doneAt(save(*gui)) == 1);
+        QVERIFY(QFile::rename(file("jobs"), file("moved")) &&
+                QFile::link(file("moved"), file("jobs")));
+        auto other = start(existing(str("jobs/job.hbl")), Mode::Open);
+        QVERIFY(other && other->record.instance != gui->record.instance);
+        // Whoever saves second is told, so nothing gets lost without a question.
+        QCOMPARE(doneAt(draw(*other)), 1);
+        QCOMPARE(doneAt(save(*other)), 1);
+        QCOMPARE(doneAt(draw(*gui)), 2);
+        QCOMPARE(codeOf(save(*gui)), str("file_changed"));
+        QCOMPARE(objectsIn(file("moved/job.hbl")), 2);
+    }
+
+    // As "Remove it while no project is open" says, or the system at the end of a login. An
+    // untitled project has no other way to a file than save-as.
+    void registryFolderIsNew() {
+        auto gui = untitled();
+        QVERIFY(gui && doneAt(draw(*gui)) == 1);
+        QVERIFY(QDir(file("run/hobelcam")).removeRecursively());
+        QVERIFY(Registry::open());
+        const QString code = codeOf(saveAs(*gui, str("job.hbl")));
+        QCOMPARE(files(), code.isEmpty() ? QStringList{str("job.hbl")} : QStringList());
+        QEXPECT_FAIL("", "The lock is taken in the folder that no longer exists.", Continue);
+        QCOMPARE(code, QString());
+    }
+
+    void tooLarge() {
+        QFile f(file("job.hbl"));
+        QVERIFY(f.open(QIODevice::WriteOnly) && f.resize((qint64(512) << 20) + 1));
+        f.close();
+        auto gui = connectTo(existing(str("job.hbl")), Role::Gui, Mode::Open, true);
+        QVERIFY(gui);
+        const QJsonObject refused = gui->command("project.open");
+        QCOMPARE(codeOf(refused), str("limit"));
+        QCOMPARE(refused.value(str("measured")), (qint64(512) << 20) + 1);
+        QVERIFY(gui->isClosed() && ends(*gui->process));
+    }
+
+    // Entries of others go along, and the bytes are the same wherever they are written.
+    void extensionsSurvive() {
+        auto gui = editedLarge(1);
+        QVERIFY(gui);
+        QCOMPARE(doneAt(saveAs(*gui, str("a.hbl"))), 1);
+        QCOMPARE(doneAt(saveAs(*gui, str("b.hbl"))), 1);
+        QCOMPARE(bytesOf(file("a.hbl")), bytesOf(file("b.hbl")));
+        const auto entries = io::readZip(bytesOf(file("b.hbl")), io::hblLimits()).entries;
+        QCOMPARE(entries.back().name, str(kExtension));
+        QCOMPARE(entries.back().bytes, QByteArray(1 << 20, 'x'));
+        QCOMPARE(objectsIn(file("b.hbl")), 2);
+    }
+};
+
+HOBEL_TEST_MAIN(ReviewHostFiles)
+#include "review_host_files.moc"
