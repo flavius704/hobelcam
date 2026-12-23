@@ -300,6 +300,7 @@ private slots:
                                       QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
         qputenv("XDG_RUNTIME_DIR", file("run").toUtf8());
         qunsetenv("HOBEL_TEST_LIMIT");
+        qunsetenv("HOBEL_TEST_GOODBYE");
     }
 
     // ---- Hello and loading
@@ -386,6 +387,7 @@ private slots:
         QFETCH(QJsonObject, change);
         QFETCH(int, number);
         QFETCH(QString, code);
+        qputenv("HOBEL_TEST_GOODBYE", "300");
         auto gui = open(Role::Gui);
         QVERIFY(gui);
         auto socket = connectRaw(gui->record);
@@ -732,6 +734,7 @@ private slots:
     }
 
     void brokenMessages() {
+        qputenv("HOBEL_TEST_GOODBYE", "300");
         auto gui = open(Role::Gui);
         QVERIFY(gui);
         for (const QByteArray& payload :

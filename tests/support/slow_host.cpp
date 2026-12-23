@@ -164,6 +164,9 @@ int main(int argc, char** argv) {
         times.connection.hello = times.starter;
         times.connection.partial = times.starter;
     }
+    // For how long the host waits for a client it has sent away to hang up.
+    if (const int ms = qEnvironmentVariableIntValue("HOBEL_TEST_GOODBYE"); ms > 0)
+        times.connection.goodbye = std::chrono::milliseconds(ms);
     return host::runHost(
         app.arguments().mid(2), registry,
         [&](const Arguments& a, RunWatch& watch) { return load(registry, a, watch); }, times);
