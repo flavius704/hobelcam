@@ -21,30 +21,6 @@ QString translated(const char* text) {
     return QCoreApplication::translate("Protocol", text);
 }
 
-QString roleName(Role role) {
-    switch (role) {
-    case Role::Gui:
-        return QStringLiteral("gui");
-    case Role::Cli:
-        return QStringLiteral("cli");
-    case Role::Mcp:
-        break;
-    }
-    return QStringLiteral("mcp");
-}
-
-QString modeName(Mode mode) {
-    switch (mode) {
-    case Mode::Open:
-        return QStringLiteral("open");
-    case Mode::New:
-        return QStringLiteral("new");
-    case Mode::Recover:
-        break;
-    }
-    return QStringLiteral("recover");
-}
-
 doc::Error busy() {
     return {QStringLiteral("busy"),
             translated("Another program is using the project."),
@@ -101,6 +77,30 @@ std::optional<Greeted> readHello(const QJsonObject& result) {
 }
 
 } // namespace
+
+QString roleName(Role role) {
+    switch (role) {
+    case Role::Gui:
+        return QStringLiteral("gui");
+    case Role::Cli:
+        return QStringLiteral("cli");
+    case Role::Mcp:
+        break;
+    }
+    return QStringLiteral("mcp");
+}
+
+QString modeName(Mode mode) {
+    switch (mode) {
+    case Mode::Open:
+        return QStringLiteral("open");
+    case Mode::New:
+        return QStringLiteral("new");
+    case Mode::Recover:
+        break;
+    }
+    return QStringLiteral("recover");
+}
 
 HostFinder::HostFinder(Registry registry, ProjectPath path, Role role, Mode mode, QString program,
                        FindTimes times, QObject* parent)

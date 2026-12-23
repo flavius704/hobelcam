@@ -1,0 +1,698 @@
+// SPDX-License-Identifier: EUPL-1.2
+// docs/command-line.md: what is typed, what is printed, the exit codes, and real files.
+#include "doc/commands.h"
+#include "hobel/command_line.h"
+#include "hobel/typed_call.h"
+#include "support/peer.h"
+#include "support/test_main.h"
+
+#include <QDir>
+#include <QFile>
+#include <QJsonDocument>
+#include <QProcess>
+#include <QScopeGuard>
+#include <QTemporaryDir>
+#include <QTest>
+
+#include <csignal>
+#include <memory>
+#include <thread>
+
+using namespace hobel;
+using namespace hobel::cli;
+using namespace hobel::test;
+
+namespace {
+
+constexpr auto kAll = QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner;
+constexpr int kLong = 60000;
+
+const doc::Registry& commands() {
+    static const doc::Registry registry = [] {
+        doc::Registry all;
+        // Texts are drawn by the program itself, never in here.
+        const auto noFonts = [](const doc::TextShape&) -> doc::Result<std::vector<geom::Contour>> {
+            qFatal("Nothing here may draw text");
+        };
+        const auto noFiles = [](const doc::CommandContext&,
+                                const doc::ImportRequest&) -> doc::Result<doc::ImportedDrawing> {
+            qFatal("Nothing here may read a drawing");
+        };
+        if (!doc::addProgramCommands(all, noFonts, noFiles))
+            qFatal("The commands do not fit together");
+        return all;
+    }();
+    return registry;
+}
+
+QStringList words(std::initializer_list<const char*> typed) {
+    QStringList all;
+    for (const char* word : typed)
+        all << QString::fromUtf8(word);
+    return all;
+}
+
+Input lines(const QByteArray& input) {
+    return [input] { return doc::Result<QByteArray>(input); };
+}
+doc::Result<QByteArray> noInput() {
+    qFatal("Nothing here may read the input");
+}
+
+// A value that fits the declaration, as it is typed and as JSON.
+struct Example {
+    QString typed;
+    QJsonValue json;
+};
+Example exampleOf(const doc::Field& field) {
+    using doc::ValueType;
+    switch (field.type) {
+    case ValueType::Boolean:
+        return {str("true"), true};
+    case ValueType::Integer:
+        return {str("3"), 3};
+    case ValueType::Number:
+        return {str("0.5"), 0.5};
+    case ValueType::Text:
+        return {str("two words"), str("two words")};
+    case ValueType::Choice:
+        return {field.choices.last(), field.choices.last()};
+    case ValueType::Point:
+        return {str("-10.5,20"), QJsonArray{-10.5, 20}};
+    case ValueType::Size:
+        return {str("30.5x20"), QJsonArray{30.5, 20}};
+    case ValueType::Colour:
+        return {str("#102030"), str("#102030")};
+    case ValueType::Id:
+        return {str("v12"), str("v12")};
+    case ValueType::Selector:
+        return {str("v12"), str("v12")};
+    case ValueType::InputFile:
+    case ValueType::OutputFile:
+        return {str("sub/out.hbl"), QDir::current().absoluteFilePath(str("sub/out.hbl"))};
+    case ValueType::Call:
+        return {str(R"({"name":"layer.rename","args":{"id":"l1","name":"Oak"}})"),
+                obj({{"name", "layer.rename"}, {"args", obj({{"id", "l1"}, {"name", "Oak"}})}})};
+    case ValueType::Object:
+        break;
+    }
+    qFatal("An argument cannot be free JSON");
+}
+
+struct Ran {
+    int exit = -1;
+    QByteArray out;
+    QByteArray err;
+
+    QJsonObject json() const { return QJsonDocument::fromJson(out).object(); }
+    // The members of {"error": ...}, the last line of stderr.
+    QJsonObject error() const {
+        return QJsonDocument::fromJson(err.trimmed().split('\n').last())
+            .object()
+            .value(str("error"))
+            .toObject();
+    }
+};
+
+} // namespace
+
+class CommandLineTest : public QObject {
+    Q_OBJECT
+
+    std::unique_ptr<QTemporaryDir> m_dir;
+
+    QString file(const char* name) const { return m_dir->path() + u'/' + str(name); }
+
+    QStringList files() const {
+        return QDir(m_dir->path()).entryList(QDir::Files | QDir::Hidden, QDir::Name);
+    }
+
+    // `hobel` as a shell starts it, in the directory with the files.
+    Ran hobel(const QStringList& typed, const QByteArray& input = {}) const {
+        QProcess process;
+        process.setWorkingDirectory(m_dir->path());
+        process.start(str(HOBEL_PROGRAM), typed);
+        process.write(input);
+        process.closeWriteChannel();
+        if (!process.waitForFinished(kLong) || process.exitStatus() != QProcess::NormalExit)
+            return {};
+        return {process.exitCode(), process.readAllStandardOutput(),
+                process.readAllStandardError()};
+    }
+    // The same with --json. Its result, or an empty object with the reason in the log.
+    QJsonObject ask(QStringList typed, const QByteArray& input = {}) const {
+        const Ran ran = hobel(typed << str("--json"), input);
+        if (ran.exit != 0)
+            qWarning("Exit code %d: %s", ran.exit, ran.err.constData());
+        return ran.exit == 0 ? ran.json() : QJsonObject();
+    }
+    void makeProject(const char* name) const {
+        QCOMPARE(hobel(words({"project", "new", name, "--size", "200x100"})).exit, 0);
+    }
+
+    std::unique_ptr<Peer> opened(const char* name, const char* program = HOBEL_PROGRAM) const {
+        HostFinder finder(Registry::open().value(),
+                          ProjectPath::of(file(name), ProjectPath::For::Existing).value(),
+                          Role::Gui, Mode::Open, str(program));
+        std::unique_ptr<Peer> peer;
+        connect(&finder, &HostFinder::found, &finder,
+                [&] { peer = std::make_unique<Peer>(finder.take()); });
+        finder.start();
+        if (!QTest::qWaitFor([&] { return peer != nullptr; }, kLong) ||
+            doneAt(peer->command("project.open")) != 0)
+            return nullptr;
+        return peer;
+    }
+
+private slots:
+    void init() {
+        m_dir = std::make_unique<QTemporaryDir>();
+        QVERIFY(m_dir->isValid());
+        QVERIFY(QDir(m_dir->path()).mkdir(str("run")));
+        QVERIFY(QFile::setPermissions(file("run"), kAll));
+        qputenv("XDG_RUNTIME_DIR", file("run").toUtf8());
+        qputenv("HOBEL_TEST_FILES", "1");
+    }
+
+    // ---- What is typed
+
+    // Each with all its arguments, in both forms, and with --help.
+    void everyCommand_data() {
+        QTest::addColumn<QString>("name");
+        for (const doc::Command* command : commands().all())
+            QTest::newRow(qPrintable(command->name)) << command->name;
+    }
+    void everyCommand() {
+        QFETCH(QString, name);
+        const doc::Command& command = *commands().find(name);
+        const QStringList start = name.split(u'.');
+        QJsonObject given;
+        QStringList apart = start;
+        QStringList joined = start;
+        for (const doc::Field& field : command.allArguments()) {
+            const Example example = exampleOf(field);
+            const QString option = optionFor(field.name);
+            QVERIFY2(!option.contains(u'_'), qPrintable(option));
+            const auto times = std::max<qsizetype>(field.list ? 2 : 1, field.leastItems);
+            QJsonArray items;
+            for (qsizetype i = 0; i < times; ++i) {
+                items.append(example.json);
+                apart << option << example.typed;
+                joined << option + u'=' + example.typed;
+            }
+            given.insert(field.name, field.list ? QJsonValue(items) : example.json);
+        }
+        // Not every argument goes with every other, but the command line has to say the same
+        // as the registry.
+        const auto expected = commands().check(command, given);
+        for (QStringList typed : {apart << str("job.hbl"), joined << str("job.hbl")}) {
+            const auto read = readTyped(commands(), typed, noInput);
+            if (!expected) {
+                const auto* error = std::get_if<TypedError>(&read);
+                QVERIFY(error);
+                QCOMPARE(error->error.message, expected.error().message);
+                continue;
+            }
+            const auto* call = std::get_if<TypedCall>(&read);
+            QVERIFY(call);
+            QCOMPARE(call->command, &command);
+            QCOMPARE(call->project, str("job.hbl"));
+            QJsonObject all = call->args;
+            for (auto it = call->controls.begin(); it != call->controls.end(); ++it) {
+                QVERIFY(!all.contains(it.key()));
+                all.insert(it.key(), it.value());
+            }
+            QCOMPARE(all, given);
+            QCOMPARE(call->controls.size(), command.effect == doc::Command::Effect::Modifies
+                                                ? qsizetype(doc::controlFields().size())
+                                                : 0);
+        }
+        const auto help = readTyped(commands(), start + words({"--help"}), noInput);
+        const auto* shown = std::get_if<Information>(&help);
+        QVERIFY(shown);
+        QVERIFY(shown->text.contains(str("hobel ") + start.join(u' ') + str(" <project.hbl>")));
+        for (const doc::Field& field : command.allArguments())
+            QVERIFY(shown->text.contains(optionFor(field.name)));
+    }
+
+    void information() {
+        const auto textOf = [](const QStringList& typed) {
+            const auto read = readTyped(commands(), typed, noInput);
+            const auto* shown = std::get_if<Information>(&read);
+            return shown ? shown->text : QString();
+        };
+        for (const char* help : {"--help", "-h", "help"}) {
+            const QString all = textOf({str(help)});
+            for (const doc::Command* command : commands().all())
+                QVERIFY(all.contains(QString(command->name).replace(u'.', u' ')));
+        }
+        const QString layers = textOf(words({"layer", "--help"}));
+        QVERIFY(layers.contains(str("layer rename")) && !layers.contains(str("sheet add")));
+        QVERIFY(textOf({str("--version")}).startsWith(str("HobelCAM ")));
+        QVERIFY(textOf(words({"batch", "--help"})).contains(str("--dry-run")));
+        QCOMPARE(textOf({str("reference")}), doc::referencePage(commands()));
+    }
+
+    void referencePageIsCurrent() {
+        QFile page(str(HOBEL_DOCS "/commands.md"));
+        QVERIFY(page.open(QIODevice::ReadOnly));
+        QVERIFY2(QString::fromUtf8(page.readAll()) == doc::referencePage(commands()),
+                 "Make it again with: hobel reference > docs/commands.md");
+    }
+
+    void typedWords_data() {
+        QTest::addColumn<QStringList>("typed");
+        QTest::addColumn<QJsonObject>("args");
+        QTest::addColumn<QJsonObject>("controls");
+        const auto row = [](const char* name, std::initializer_list<const char*> typed,
+                            const QJsonObject& args, const QJsonObject& controls = {}) {
+            QTest::newRow(name) << words(typed) << args << controls;
+        };
+        row("alone is true", {"layer", "show", "a.hbl", "--id", "l1", "--visible"},
+            obj({{"id", "l1"}, {"visible", true}}));
+        row("then the project", {"layer", "show", "--id", "l1", "--visible", "a.hbl"},
+            obj({{"id", "l1"}, {"visible", true}}));
+        row("false", {"layer", "show", "a.hbl", "--id", "l1", "--visible", "false"},
+            obj({{"id", "l1"}, {"visible", false}}));
+        row("=false", {"layer", "show", "a.hbl", "--id", "l1", "--visible=false"},
+            obj({{"id", "l1"}, {"visible", false}}));
+        row("dry run", {"layer", "rename", "--dry-run", "a.hbl", "--id", "l1", "--name", "Oak"},
+            obj({{"id", "l1"}, {"name", "Oak"}}), obj({{"dry_run", true}}));
+        row("text with =", {"layer", "rename", "a.hbl", "--id=l1", "--name=a=b"},
+            obj({{"id", "l1"}, {"name", "a=b"}}));
+        row("text like an option", {"layer", "rename", "a.hbl", "--id", "l1", "--name", "--id"},
+            obj({{"id", "l1"}, {"name", "--id"}}));
+        row("a dash ends nothing", {"layer", "rename", "--id", "l1", "--name", "x", "--", "a.hbl"},
+            obj({{"id", "l1"}, {"name", "x"}}));
+        const QString drawing = QDir::current().absoluteFilePath(str("-b.dxf"));
+        row("import", {"import", "a.hbl", "--sheet", "s1", "--", "-b.dxf"},
+            obj({{"sheet", "s1"}, {"file", drawing}, {"same_layers", "merge"}}));
+        row("import with the option", {"import", "--file=-b.dxf", "a.hbl", "--sheet", "s1"},
+            obj({{"sheet", "s1"}, {"file", drawing}, {"same_layers", "merge"}}));
+        row("the whole name", {"project", "import", "a.hbl", "--sheet=s1", "--file=-b.dxf"},
+            obj({{"sheet", "s1"}, {"file", drawing}, {"same_layers", "merge"}}));
+        row("negative", {"transform", "move", "a.hbl", "--objects", "v1", "--by", "-1,-2.5"},
+            obj({{"objects", "v1"}, {"by", QJsonArray{-1, -2.5}}}));
+    }
+    void typedWords() {
+        QFETCH(QStringList, typed);
+        const auto read = readTyped(commands(), typed, noInput);
+        const auto* call = std::get_if<TypedCall>(&read);
+        QVERIFY(call);
+        QCOMPARE(call->project, str("a.hbl"));
+        QTEST(call->args, "args");
+        QTEST(call->controls, "controls");
+    }
+
+    void typedWrong_data() {
+        QTest::addColumn<QStringList>("typed");
+        QTest::addColumn<QString>("code");
+        const auto row = [](const char* name, std::initializer_list<const char*> typed,
+                            const char* code) { QTest::newRow(name) << words(typed) << str(code); };
+        row("nothing", {}, "missing_argument");
+        row("only an option", {"--json"}, "missing_argument");
+        row("no group", {"paint", "a.hbl"}, "unknown_command");
+        row("no action", {"layer"}, "missing_argument");
+        row("no such action", {"layer", "renam", "a.hbl"}, "unknown_command");
+        row("the name of the protocol", {"layer.rename", "a.hbl"}, "unknown_command");
+        row("no project", {"project", "info"}, "missing_argument");
+        row("empty project", {"project", "info", ""}, "missing_argument");
+        row("two projects", {"project", "info", "a.hbl", "b.hbl"}, "unexpected_argument");
+        row("no such option", {"project", "info", "a.hbl", "--fast"}, "unknown_argument");
+        row("the name in the protocol",
+            {"layer", "rename", "a.hbl", "--id", "l1", "--name", "x", "--dry_run"},
+            "unknown_argument");
+        row("no value", {"layer", "rename", "a.hbl", "--id"}, "missing_argument");
+        row("left out", {"layer", "rename", "a.hbl", "--id", "l1"}, "missing_argument");
+        row("twice", {"layer", "rename", "a.hbl", "--id", "l1", "--id", "l2", "--name", "x"},
+            "invalid_format");
+        row("not yes or no", {"layer", "show", "a.hbl", "--id", "l1", "--visible=1"},
+            "invalid_format");
+        row("decimal comma", {"transform", "rotate", "a.hbl", "--objects", "v1", "--angle", "1,5"},
+            "invalid_format");
+        row("too large", {"project", "new", "a.hbl", "--size", "1e9x10"}, "out_of_range");
+        row("a dry read", {"project", "info", "a.hbl", "--dry-run"}, "unknown_argument");
+        row("import nothing", {"import", "a.hbl", "--sheet", "s1"}, "missing_argument");
+        row("import two", {"import", "a.hbl", "b.dxf", "c.dxf", "--sheet", "s1"},
+            "unexpected_argument");
+        row("import twice", {"import", "a.hbl", "b.dxf", "--file", "b.dxf", "--sheet", "s1"},
+            "invalid_format");
+        row("import after the whole name", {"project", "import", "a.hbl", "b.dxf", "--sheet", "s1"},
+            "unexpected_argument");
+        row("steps twice", {"batch", "a.hbl", "--steps", "{}"}, "unexpected_argument");
+    }
+    void typedWrong() {
+        QFETCH(QStringList, typed);
+        const auto read = readTyped(commands(), typed, noInput);
+        const auto* error = std::get_if<TypedError>(&read);
+        QVERIFY(error);
+        QTEST(error->error.code, "code");
+        QVERIFY(!error->error.message.isEmpty() && !error->error.hint.isEmpty());
+    }
+
+    void batchLines() {
+        const auto read = [](const QByteArray& input) {
+            return readTyped(commands(), words({"batch", "a.hbl", "--dry-run"}), lines(input));
+        };
+        const QByteArray one = R"({"name":"layer.rename","args":{"id":"l1","name":"Oak"}})";
+        // Empty lines, the line ends of Windows, and no end of the last line.
+        const auto good = read("\n" + one + "\r\n\n  \n" + one);
+        const auto* call = std::get_if<TypedCall>(&good);
+        QVERIFY(call);
+        QCOMPARE(call->command->name, str("project.batch"));
+        QCOMPARE(call->args.value(str("steps")).toArray().size(), 2);
+        QCOMPARE(call->lines, (std::vector{2, 5}));
+        QCOMPARE(call->controls, obj({{"dry_run", true}}));
+
+        const auto wrongAt = [&](const QByteArray& input) {
+            const auto bad = read(input);
+            const auto* error = std::get_if<TypedError>(&bad);
+            return error ? error->line.value_or(0) : -1;
+        };
+        QCOMPARE(wrongAt(one + "\n\n{"), 3);
+        QCOMPARE(wrongAt(one + "\n[]"), 2);
+        QCOMPARE(wrongAt(one + "\n" + one + one), 2);
+        QCOMPARE(wrongAt(R"({"name":"a","name":"b"})"), 1);
+        QCOMPARE(wrongAt("\n" + one + "\n{\"name\":\"layer.renam\",\"args\":{}}"), 3);
+        QCOMPARE(wrongAt("\n" + one + "\n{\"name\":\"project.save\",\"args\":{}}"), 3);
+        QCOMPARE(wrongAt(R"({"name":"transform.rotate","args":{"objects":"v1","angle":1e999}})"),
+                 1);
+        // No single line is at fault if there is none.
+        QCOMPARE(wrongAt("\n\n"), 0);
+    }
+
+    // ---- What is printed
+
+    void readableText() {
+        const std::vector<doc::Field> fields{
+            doc::Field::text("name", "N."), doc::Field::number("size", "S."),
+            doc::Field::of(doc::ValueType::Id, "ids", "I.").many(),
+            doc::Field::of(doc::ValueType::Id, "created", "C.").many(),
+            doc::Field::of(doc::ValueType::Object, "layers", "L.").many()};
+        QCOMPARE(readable(fields, obj({{"name", "Two words"},
+                                       {"size", 0.1},
+                                       {"ids", QJsonArray{str("v1"), str("v2")}},
+                                       {"created", QJsonArray()},
+                                       {"layers", QJsonArray{obj({{"colour", "#102030"},
+                                                                  {"id", "l1"},
+                                                                  {"name", "Two \"words\""}})}}})),
+                 str("name: Two words\nsize: 0.1\nids: v1 v2\nlayers:\n"
+                     "  id=l1 name=\"Two \\\"words\\\"\" colour=#102030\n"));
+        QCOMPARE(readable(fields, obj({{"ids", QJsonArray()}})), str("ids: none\n"));
+        // Orders to the terminal, a second line, and text that turns around.
+        const QString bad = QString::fromUtf8("a\x1b[2Jb\nc\xc2\x9b\xe2\x80\xae");
+        for (const QJsonObject& result : {obj({{"name", bad}}), obj({{"ids", QJsonArray{bad}}}),
+                                          obj({{"layers", QJsonArray{obj({{"name", bad}})}}})}) {
+            const QString shown = readable(fields, result);
+            QVERIFY2(shown.contains(str("a\\u001b[2Jb\\u000ac\\u009b\\u202e")), qPrintable(shown));
+            QVERIFY(!shown.contains(QChar(0x1b)));
+        }
+    }
+
+    // ---- Real files
+
+    void newEditAndLook() {
+        const Ran made = hobel(words({"project", "new", "job.hbl", "--size", "200x100.5"}));
+        QCOMPARE(made.exit, 0);
+        QCOMPARE(made.err, QByteArray());
+        QCOMPARE(files(), QStringList{str("job.hbl")});
+
+        const Ran drawn = hobel(words({"draw", "rectangle", "job.hbl", "--on", "l1", "--corner",
+                                       "10.5,10", "--size", "50x30"}));
+        QCOMPARE(drawn.exit, 0);
+        QCOMPARE(drawn.err, QByteArray());
+        QVERIFY2(drawn.out.contains("created: v1\n"), drawn.out.constData());
+        // From another start, so from the file.
+        const QJsonObject bounds = ask(words({"query", "bounds", "job.hbl", "--objects", "v1"}));
+        QCOMPARE(bounds.value(str("min")), QJsonValue(QJsonArray{10.5, 10}));
+        QCOMPARE(bounds.value(str("max")), QJsonValue(QJsonArray{60.5, 40}));
+        const Ran shown = hobel(words({"query", "bounds", "job.hbl", "--objects", "v1"}));
+        QVERIFY2(shown.out.contains("min: 10.5,10\n"), shown.out.constData());
+        QCOMPARE(files(), QStringList{str("job.hbl")});
+        QVERIFY(QDir(file("run"))
+                    .entryList(QDir::Files | QDir::System | QDir::NoDotAndDotDot)
+                    .filter(str(".sock"))
+                    .isEmpty());
+    }
+
+    void writesOnlyChanges() {
+        makeProject("job.hbl");
+        const auto bytes = [&] {
+            QFile f(file("job.hbl"));
+            return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+        };
+        const auto writtenAt = [&] { return QFileInfo(file("job.hbl")).lastModified(); };
+        const QByteArray before = bytes();
+        const QDateTime then = writtenAt();
+        QVERIFY(!before.isEmpty());
+        const auto draw = words(
+            {"draw", "circle", "job.hbl", "--on", "l1", "--centre", "50,50", "--radius", "5"});
+        QCOMPARE(ask(draw + words({"--dry-run"})).value(str("created")),
+                 QJsonValue(QJsonArray{str("v1")}));
+        QVERIFY(!ask(words({"project", "info", "job.hbl"})).isEmpty());
+        QVERIFY(bytes() == before && writtenAt() == then);
+        QVERIFY(!ask(draw).isEmpty());
+        QVERIFY(bytes() != before);
+    }
+
+    void namesOutsideAscii() {
+        makeProject("\u0160onas.hbl");
+        QCOMPARE(files(), words({"\u0160onas.hbl"}));
+        const Ran renamed = hobel(words({"layer", "rename", "\u0160onas.hbl", "--id", "l1",
+                                         "--name", "\u0104\u017euolas \U0001fab5"}));
+        QCOMPARE(renamed.exit, 0);
+        QCOMPARE(renamed.err, QByteArray());
+        const Ran shown = hobel(words({"project", "info", "\u0160onas.hbl"}));
+        QCOMPARE(shown.err, QByteArray());
+        QVERIFY2(shown.out.contains("\u0104\u017euolas \U0001fab5"), shown.out.constData());
+    }
+
+    void exitCodes() {
+        makeProject("job.hbl");
+        const auto json = [&](std::initializer_list<const char*> typed) {
+            return hobel(words(typed) << str("--json"));
+        };
+        // Refused by the document, and nothing of it is saved.
+        Ran ran = json({"layer", "rename", "job.hbl", "--id", "l7", "--name", "x"});
+        QCOMPARE(ran.exit, 1);
+        QCOMPARE(ran.out, QByteArray());
+        QVERIFY(!ran.error().value(str("code")).toString().isEmpty());
+        // By the files.
+        ran = json({"project", "info", "none.hbl"});
+        QCOMPARE(ran.exit, 1);
+        QCOMPARE(ran.out, QByteArray());
+        ran = json({"project", "new", "job.hbl"});
+        QCOMPARE(ran.exit, 1);
+        QFile bad(file("bad.hbl"));
+        QVERIFY(bad.open(QIODevice::WriteOnly) && bad.write("not a project") > 0);
+        bad.close();
+        QCOMPARE(json({"project", "info", "bad.hbl"}).exit, 1);
+        // Typed wrong. Without --json it is text.
+        ran = json({"layer", "rename", "job.hbl", "--id", "l1"});
+        QCOMPARE(ran.exit, 2);
+        QCOMPARE(ran.error().value(str("code")).toString(), str("missing_argument"));
+        ran = hobel(words({"layer", "rename", "job.hbl", "--id", "l1"}));
+        QCOMPARE(ran.exit, 2);
+        QCOMPARE(ran.out, QByteArray());
+        QVERIFY2(ran.err.startsWith("Error: --name: "), ran.err.constData());
+        QCOMPARE(hobel({}).exit, 2);
+        QCOMPARE(hobel(words({"--help"})).exit, 0);
+        QCOMPARE(files(), words({"bad.hbl", "job.hbl"}));
+    }
+
+    void batch() {
+        makeProject("job.hbl");
+        const QByteArray steps =
+            "{\"name\":\"draw.circle\",\"args\":{\"on\":\"l1\",\"centre\":[50,50],\"radius\":5}}\n"
+            "\n"
+            "{\"name\":\"transform.move\",\"args\":{\"objects\":\"$0.id\",\"by\":[1,0]}}\n";
+        const QJsonObject done = ask(words({"batch", "job.hbl"}), steps);
+        QCOMPARE(done.value(str("created")), QJsonValue(QJsonArray{str("v1")}));
+        QCOMPARE(done.value(str("results")).toArray().size(), 2);
+        QCOMPARE(ask(words({"query", "bounds", "job.hbl", "--objects", "v1"})).value(str("min")),
+                 QJsonValue(QJsonArray{46, 45}));
+
+        // The document refuses the step on the fourth line, and all of it is taken back.
+        const Ran refused =
+            hobel(words({"batch", "job.hbl"}),
+                  steps + "{\"name\":\"layer.rename\",\"args\":{\"id\":\"l7\",\"name\":\"x\"}}\n");
+        QCOMPARE(refused.exit, 1);
+        QVERIFY2(refused.err.startsWith("Error: Line 4: "), refused.err.constData());
+        QCOMPARE(ask(words({"query", "find", "job.hbl", "--objects", "layer=l1"}))
+                     .value(str("ids"))
+                     .toArray()
+                     .size(),
+                 1);
+        // Typed wrong, so nothing was opened.
+        const Ran wrong = hobel(words({"batch", "none.hbl", "--json"}), steps + "x\n");
+        QCOMPARE(wrong.exit, 2);
+        QCOMPARE(wrong.error().value(str("line")).toInt(), 4);
+    }
+
+    void importDrawing() {
+        makeProject("job.hbl");
+        QFile drawing(file("sign.svg"));
+        QVERIFY(drawing.open(QIODevice::WriteOnly));
+        drawing.write("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 50'>"
+                      "<g id='Holes'><circle cx='10' cy='10' r='4'/></g></svg>");
+        drawing.close();
+        const Ran refused = hobel(words({"import", "job.hbl", "sign.svg", "--sheet", "s1"}));
+        QCOMPARE(refused.exit, 1);
+        QVERIFY2(refused.err.contains("--units"), refused.err.constData());
+        const QJsonObject done = ask(words({"import", "job.hbl", "sign.svg", "--sheet", "s1",
+                                            "--units", "mm", "--at", "20,30"}));
+        QCOMPARE(done.value(str("created")), QJsonValue(QJsonArray{str("l2"), str("v1")}));
+        // From the saved file.
+        const QJsonObject bounds = ask(words({"query", "bounds", "job.hbl", "--objects", "v1"}));
+        QCOMPARE(bounds.value(str("min")), QJsonValue(QJsonArray{20, 30}));
+        QCOMPARE(bounds.value(str("max")), QJsonValue(QJsonArray{28, 38}));
+        QCOMPARE(hobel(words({"import", "job.hbl", "none.svg", "--sheet", "s1"})).exit, 1);
+        QCOMPARE(hobel(words({"import", "--help"})).exit, 0);
+    }
+
+    // Fonts without a display, whatever the desktop has set.
+    void text() {
+        makeProject("job.hbl");
+        qunsetenv("DISPLAY");
+        qunsetenv("WAYLAND_DISPLAY");
+        qputenv("QT_QPA_PLATFORM", "xcb");
+        qputenv("QT_QPA_PLATFORMTHEME", "gtk3");
+        const auto forget = qScopeGuard([] {
+            qunsetenv("QT_QPA_PLATFORM");
+            qunsetenv("QT_QPA_PLATFORMTHEME");
+        });
+        const auto typed = [](const QString& family, const char* text) {
+            return words({"draw", "text", "job.hbl", "--on", "l1", "--at", "10,20", "--em", "10",
+                          "--text", text, "--family"})
+                   << family;
+        };
+        const Ran none = hobel(typed(str("No such font"), "I") << str("--json"));
+        QCOMPARE(none.exit, 1);
+        QCOMPARE(none.error().value(str("code")).toString(), str("font_not_found"));
+        QCOMPARE(none.error().value(str("field")).toString(), str("family"));
+
+        QString family;
+        for (const char* name : {"Noto Sans", "DejaVu Sans", "Liberation Sans", "Arial"})
+            if (family.isEmpty() && hobel(typed(str(name), "I") << str("--dry-run")).exit == 0)
+                family = str(name);
+        if (family.isEmpty())
+            QSKIP("None of the fonts is installed");
+        // A window's program would take this text for an option of its own.
+        Ran ran = hobel(typed(family, "-platform"));
+        QCOMPARE(ran.exit, 0);
+        QCOMPARE(ran.err, QByteArray());
+        const QJsonObject drawn = ask(words({"query", "get", "job.hbl", "--object", "v1"}));
+        QVERIFY2(QJsonDocument(drawn).toJson().contains("\"-platform\""),
+                 QJsonDocument(drawn).toJson().constData());
+        const QJsonArray min = ask(words({"query", "bounds", "job.hbl", "--objects", "v1"}))
+                                   .value(str("min"))
+                                   .toArray();
+        QVERIFY(min.size() == 2 && min[0].toDouble() > 10 && min[0].toDouble() < 12);
+        QVERIFY(min[1].toDouble() < 20 && min[1].toDouble() > 15);
+
+        // The same in a host that a window has started.
+        const auto gui = opened("job.hbl");
+        QVERIFY(gui);
+        QJsonObject args = obj({{"on", "l1"},
+                                {"text", QString::fromUtf8("Ą\nI")},
+                                {"family", family},
+                                {"em", 10},
+                                {"at", QJsonArray{0, 0}}});
+        const QJsonObject done = gui->command("draw.text", args);
+        QVERIFY2(doneAt(done) > 0, QJsonDocument(done).toJson().constData());
+        QCOMPARE(textsOf(done.value(str("created"))), QStringList{str("v2")});
+        args.insert(str("family"), str("No such font"));
+        QCOMPARE(codeOf(gui->command("draw.text", args)), str("font_not_found"));
+        QVERIFY(gui->isConnected());
+    }
+
+    // The host's reply has the first 1024 only.
+    void allIds() {
+        makeProject("job.hbl");
+        QVERIFY(!ask(words({"draw", "circle", "job.hbl", "--on", "l1", "--centre", "5,5",
+                            "--radius", "0.5"}))
+                     .isEmpty());
+        const QJsonObject done =
+            ask(words({"transform", "array", "job.hbl", "--objects", "v1", "--kind", "grid",
+                       "--columns", "60", "--rows", "50", "--spacing", "3,1.5"}));
+        const QStringList ids = textsOf(done.value(str("created")));
+        QCOMPARE(ids.size(), 2999);
+        QCOMPARE(QSet<QString>(ids.begin(), ids.end()).size(), 2999);
+    }
+
+    // ---- With another program
+
+    void openElsewhere() {
+        makeProject("job.hbl");
+        const auto gui = opened("job.hbl");
+        QVERIFY(gui);
+        const auto rename =
+            words({"layer", "rename", "job.hbl", "--id", "l1", "--name", "Oak", "--json"});
+        // The window goes on reading meanwhile.
+        Ran ran;
+        std::thread other([&] { ran = hobel(rename); });
+        const bool isTold = gui->next("activity.ended", kLong).has_value();
+        other.join();
+        QVERIFY(isTold);
+        QCOMPARE(ran.exit, 0);
+        QVERIFY2(ran.err.contains("\"code\":\"not_saved\""), ran.err.constData());
+        QCOMPARE(revisionOf(gui->command("project.info")),
+                 ran.json().value(str("revision")).toInteger(-1));
+        // It cannot be opened a second time.
+        ran = hobel(words({"project", "open", "job.hbl", "--json"}));
+        QCOMPARE(ran.exit, 1);
+        QCOMPARE(ran.error().value(str("code")).toString(), str("already_open"));
+        // The file is as it was until someone saves.
+        ran = hobel(words({"project", "save", "job.hbl", "--json"}));
+        QCOMPARE(ran.exit, 0);
+        QCOMPARE(ran.err, QByteArray());
+        QCOMPARE(ran.json().value(str("path")).toString(),
+                 QFileInfo(file("job.hbl")).canonicalFilePath());
+        QVERIFY(gui->isConnected());
+    }
+
+    void hostGivesUp_data() {
+        QTest::addColumn<int>("signal");
+        QTest::addColumn<QString>("code");
+        QTest::newRow("silent") << SIGSTOP << str("host_silent");
+        QTest::newRow("gone") << SIGKILL << str("host_lost");
+    }
+    void hostGivesUp() {
+        QFETCH(int, signal);
+        makeProject("job.hbl");
+        const auto gui = opened("job.hbl", HOBEL_SLOW_HOST);
+        QVERIFY(gui);
+        // Only the slow host knows it.
+        doc::Registry all = commands();
+        doc::Command slow;
+        slow.name = str("test.slow");
+        slow.summary = str("For the tests.");
+        slow.effect = doc::Command::Effect::Modifies;
+        slow.arguments = {doc::Field::integer("ms", "How long it takes.").require()};
+        slow.run = [](doc::CommandContext&, const doc::Arguments&) -> doc::Result<QJsonObject> {
+            return QJsonObject{};
+        };
+        QVERIFY(all.add(slow));
+        Setup setup{str(HOBEL_SLOW_HOST), noInput, {}};
+        setup.times.ping = std::chrono::milliseconds(100);
+        setup.times.silent = std::chrono::milliseconds(1000);
+        Answer answer;
+        std::thread other([&] {
+            answer = runCommandLine(
+                all, {str("test"), str("slow"), file("job.hbl"), str("--ms=50000"), str("--json")},
+                setup);
+        });
+        const bool hasStarted = gui->next("activity.started", kLong).has_value();
+        const auto pid = static_cast<pid_t>(gui->process->processId());
+        const bool isHit = ::kill(pid, hasStarted ? signal : SIGKILL) == 0;
+        other.join();
+        ::kill(pid, SIGKILL);
+        QVERIFY(hasStarted && isHit);
+        QCOMPARE(int(answer.exit), 4);
+        QCOMPARE(answer.output, QByteArray());
+        QTEST((Ran{4, {}, answer.messages}.error().value(str("code")).toString()), "code");
+    }
+};
+
+HOBEL_TEST_MAIN(CommandLineTest)
+#include "tst_command_line.moc"

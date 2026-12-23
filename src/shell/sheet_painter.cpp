@@ -1,0 +1,181 @@
+// SPDX-License-Identifier: EUPL-1.2
+#include "shell/sheet_painter.h"
+
+#include <QPainter>
+#include <QPolygonF>
+
+#include <algorithm>
+#include <cmath>
+#include <numbers>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+namespace hobel::shell {
+namespace {
+
+// How far a drawn curve may be from the true one, in pixels. Less cannot be seen.
+constexpr double kDeviation = 0.2;
+constexpr double kMostPieces = 20000.0;
+// An object smaller than this, in pixels, is drawn as a dot.
+constexpr double kDot = 1.0;
+
+std::size_t pieces(double wanted) {
+    return static_cast<std::size_t>(std::clamp(std::ceil(wanted), 1.0, kMostPieces));
+}
+
+std::size_t piecesOf(const geom::Segment& segment, double deviation) {
+    if (segment.kind() == geom::Segment::Kind::Arc) {
+        const double radius = segment.radius();
+        if (radius <= deviation)
+            return pieces(std::abs(segment.sweep()) / (0.5 * std::numbers::pi));
+        // The height of an arc over its chord is r (1 - cos(angle / 2)).
+        const double angle = 2.0 * std::acos(1.0 - deviation / radius);
+        return pieces(std::abs(segment.sweep()) / angle);
+    }
+    // A chord over 1/n of the parameter is at most max|B''| / (8 n^2) away, and B'' of a cubic
+    // is between 6 times these two differences.
+    const geom::Vec2 a = segment.start() - 2.0 * segment.control1() + segment.control2();
+    const geom::Vec2 b = segment.control1() - 2.0 * segment.control2() + segment.end();
+    return pieces(std::sqrt(0.75 * std::max(geom::length(a), geom::length(b)) / deviation));
+}
+
+// A few segments of a contour as lines, in mm. Of a long contour only those runs are made and
+// drawn that show.
+struct Run {
+    const geom::Contour* contour;
+    std::size_t first;
+    std::size_t last; // one past it
+    geom::Bounds bounds;
+    double deviation = 0.0; // the lines were made for this. Zero before that
+    QPolygonF points;
+};
+constexpr std::size_t kLongestRun = 32;
+
+struct Lines {
+    proto::DrawablePtr drawable; // also keeps the address, by which it is found, in use
+    geom::Bounds bounds;
+    std::vector<Run> runs;
+};
+
+Lines linesOf(const proto::DrawablePtr& drawable) {
+    Lines lines{drawable, {}, {}};
+    for (const geom::Contour& contour : drawable->contours) {
+        const std::size_t size = contour.segments().size();
+        for (std::size_t first = 0; first < size; first += kLongestRun) {
+            Run run{&contour, first, std::min(first + kLongestRun, size), {}, 0.0, {}};
+            for (std::size_t i = run.first; i < run.last; ++i)
+                run.bounds.include(contour.segments()[i].bounds());
+            lines.bounds.include(run.bounds);
+            lines.runs.push_back(std::move(run));
+        }
+    }
+    return lines;
+}
+
+void makePoints(Run& run, double deviation) {
+    const auto at = [](geom::Vec2 p) { return QPointF(p.x, p.y); };
+    const std::vector<geom::Segment>& segments = run.contour->segments();
+    run.deviation = deviation;
+    run.points.clear();
+    run.points << at(segments[run.first].start());
+    for (std::size_t s = run.first; s < run.last; ++s) {
+        const geom::Segment& segment = segments[s];
+        if (segment.kind() != geom::Segment::Kind::Line) {
+            const std::size_t n = piecesOf(segment, deviation);
+            for (std::size_t i = 1; i < n; ++i)
+                run.points << at(segment.pointAt(static_cast<double>(i) / static_cast<double>(n)));
+        }
+        run.points << at(segment.end());
+    }
+}
+
+bool overlaps(const geom::Bounds& a, const geom::Bounds& b) {
+    return a.min.x <= b.max.x && a.max.x >= b.min.x && a.min.y <= b.max.y && a.max.y >= b.min.y;
+}
+
+class LinePainter : public SheetPainter {
+public:
+    void show(proto::ViewPtr view, const doc::Id& sheet) override;
+    void paint(QPainter& painter, const Camera& camera, const QRectF& area,
+               const std::atomic<bool>& stop) override;
+
+private:
+    proto::ViewPtr m_view;
+    const proto::ViewSheet* m_sheet = nullptr; // in m_view
+    std::unordered_map<const proto::Drawable*, Lines> m_lines;
+};
+
+void LinePainter::show(proto::ViewPtr view, const doc::Id& sheet) {
+    m_view = std::move(view);
+    m_sheet = nullptr;
+    std::unordered_map<const proto::Drawable*, Lines> before = std::exchange(m_lines, {});
+    if (!m_view)
+        return;
+    const auto found = std::ranges::find(m_view->sheets, sheet, &proto::ViewSheet::id);
+    if (found == m_view->sheets.end())
+        return;
+    m_sheet = &*found;
+    for (const proto::ViewLayer& layer : m_sheet->layers) {
+        for (const proto::DrawablePtr& drawable : layer.drawables) {
+            if (auto known = before.extract(drawable.get()))
+                m_lines.insert(std::move(known));
+            else
+                m_lines.emplace(drawable.get(), linesOf(drawable));
+        }
+    }
+}
+
+void LinePainter::paint(QPainter& painter, const Camera& camera, const QRectF& area,
+                        const std::atomic<bool>& stop) {
+    if (!m_sheet)
+        return;
+    const double pixel = 1.0 / camera.scale();
+    // A pixel more, as drawn lines have a width.
+    geom::Bounds shown;
+    shown.include(camera.toSheet(area.bottomLeft()) - geom::Vec2{pixel, pixel});
+    shown.include(camera.toSheet(area.topRight()) + geom::Vec2{pixel, pixel});
+    // In steps of two, so that a little zooming does not make all lines anew.
+    const double deviation = std::exp2(std::floor(std::log2(kDeviation * pixel)));
+
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setTransform(camera.transform(), true);
+    painter.setBrush(Qt::NoBrush);
+    for (const proto::ViewLayer& layer : m_sheet->layers) {
+        if (!layer.visible)
+            continue;
+        QPen pen(QColor(layer.colour.red, layer.colour.green, layer.colour.blue));
+        pen.setCosmetic(true);
+        // Qt counts the width of such a pen in pixels of the screen, however small they are.
+        pen.setWidthF(painter.device()->devicePixelRatio());
+        painter.setPen(pen);
+        for (const proto::DrawablePtr& drawable : layer.drawables) {
+            if (stop)
+                break;
+            Lines& lines = m_lines.at(drawable.get());
+            if (!overlaps(lines.bounds, shown))
+                continue;
+            if (std::max(lines.bounds.width(), lines.bounds.height()) < kDot * pixel) {
+                painter.drawPoint(QPointF(lines.bounds.min.x, lines.bounds.min.y));
+                continue;
+            }
+            for (Run& run : lines.runs) {
+                if (!overlaps(run.bounds, shown))
+                    continue;
+                if (run.deviation != deviation)
+                    makePoints(run, deviation);
+                painter.drawPolyline(run.points);
+            }
+        }
+    }
+    painter.restore();
+}
+
+} // namespace
+
+std::unique_ptr<SheetPainter> makeSheetPainter() {
+    return std::make_unique<LinePainter>();
+}
+
+} // namespace hobel::shell

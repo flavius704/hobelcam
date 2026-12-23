@@ -390,7 +390,7 @@ private slots:
             QVERIFY(lock);
             // Nothing can be written or renamed onto a folder with something in it.
             QVERIFY(QDir().mkpath(recordFile(to) + way + QStringLiteral("/x")));
-            const auto error = host->moveTo(std::move(lock).value());
+            const auto error = host->startMove(std::move(lock).value());
             QVERIFY(error);
             QCOMPARE(error->code, QStringLiteral("runtime_dir_failed"));
             QCOMPARE(host->path(), from);
@@ -402,7 +402,8 @@ private slots:
             QVERIFY(PathLock::take(registry(), to));
         }
         // And it still works after that.
-        QVERIFY(!host->moveTo(PathLock::take(registry(), to).value()));
+        QVERIFY(!host->startMove(PathLock::take(registry(), to).value()));
+        host->finishMove();
         host.reset();
         QVERIFY(!registry().find(to).value());
         QVERIFY(PathLock::take(registry(), to));
@@ -425,7 +426,7 @@ private slots:
         }
     }
 
-    // As above, but the host lives: removing its old record failed, which moveTo() ignores. The
+    // As above, but the host lives: removing its old record failed, which finishMove() ignores. The
     // next holder of the old path's lock then finds a record that names a living host.
     void livingSocketStays() {
         const ProjectPath from = project(QStringLiteral("a.hbl"));
@@ -433,7 +434,8 @@ private slots:
         FakeHost host(registry(), from, [&](QLocalSocket&, int) {});
         QVERIFY(host.start());
         const QByteArray old = recordBytes(host.registration->record());
-        QVERIFY(!host.registration->moveTo(PathLock::take(registry(), to).value()));
+        QVERIFY(!host.registration->startMove(PathLock::take(registry(), to).value()));
+        host.registration->finishMove();
         write(recordFile(from), old);
         const QString socket = host.registration->address().value();
         QVERIFY(QFile::exists(socket));

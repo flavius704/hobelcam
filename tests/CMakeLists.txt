@@ -44,9 +44,13 @@ hobel_test(tst_doc_arrange SOURCES unit/tst_doc_arrange.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
 hobel_test(tst_doc_text SOURCES unit/tst_doc_text.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
+hobel_test(tst_doc_import SOURCES unit/tst_doc_import.cpp unit/doc_samples.h
+    DEPENDS hobel_doc)
+hobel_test(tst_file_reader SOURCES unit/tst_file_reader.cpp unit/doc_samples.h
+    DEPENDS hobel_hobel)
 hobel_test(tst_doc_transform SOURCES unit/tst_doc_transform.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
-hobel_test(tst_text SOURCES unit/tst_text.cpp DEPENDS hobel_text)
+hobel_test(tst_text SOURCES unit/tst_text.cpp unit/doc_samples.h DEPENDS hobel_text)
 hobel_test(tst_inflate SOURCES unit/tst_inflate.cpp DEPENDS hobel_io)
 hobel_test(tst_json SOURCES unit/tst_json.cpp DEPENDS hobel_io)
 hobel_test(tst_proto SOURCES unit/tst_proto.cpp DEPENDS hobel_proto)
@@ -57,6 +61,24 @@ target_link_libraries(stub_host PRIVATE hobel_proto hobel_flags)
 hobel_test(tst_host_finder SOURCES unit/tst_host_finder.cpp DEPENDS hobel_proto)
 target_compile_definitions(tst_host_finder PRIVATE HOBEL_STUB_HOST="$<TARGET_FILE:stub_host>")
 add_dependencies(tst_host_finder stub_host)
+add_executable(slow_host support/slow_host.cpp)
+target_include_directories(slow_host PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(slow_host PRIVATE hobel_hobel hobel_flags)
+hobel_test(tst_host SOURCES unit/tst_host.cpp support/peer.h DEPENDS hobel_proto)
+target_compile_definitions(tst_host PRIVATE HOBEL_SLOW_HOST="$<TARGET_FILE:slow_host>")
+add_dependencies(tst_host slow_host)
+hobel_test(tst_host_files SOURCES unit/tst_host_files.cpp support/peer.h
+    DEPENDS hobel_io hobel_proto)
+target_compile_definitions(tst_host_files PRIVATE HOBEL_SLOW_HOST="$<TARGET_FILE:slow_host>")
+add_dependencies(tst_host_files slow_host)
+if(UNIX) # hosts are stopped with signals
+  hobel_test(tst_command_line SOURCES unit/tst_command_line.cpp support/peer.h
+      DEPENDS hobel_hobel)
+  target_compile_definitions(tst_command_line PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>"
+      HOBEL_SLOW_HOST="$<TARGET_FILE:slow_host>" HOBEL_DOCS="${PROJECT_SOURCE_DIR}/docs")
+  add_dependencies(tst_command_line hobel slow_host)
+endif()
+hobel_test(tst_staged_file SOURCES unit/tst_staged_file.cpp DEPENDS hobel_io)
 hobel_test(review_registry SOURCES unit/review_registry.cpp DEPENDS hobel_proto)
 target_compile_definitions(review_registry PRIVATE HOBEL_STUB_HOST="$<TARGET_FILE:stub_host>")
 add_dependencies(review_registry stub_host)
@@ -136,6 +158,13 @@ add_test(NAME review_members COMMAND review_members)
 add_executable(review_offset unit/review_offset.cpp)
 target_link_libraries(review_offset PRIVATE hobel_flags hobel_geom)
 add_test(NAME review_offset COMMAND review_offset)
+hobel_test(tst_canvas SOURCES unit/tst_canvas.cpp support/widget_test_main.h DEPENDS hobel_shell)
+if(UNIX) # hosts are stopped with signals
+  hobel_test(tst_window SOURCES unit/tst_window.cpp support/peer.h support/widget_test_main.h
+      DEPENDS hobel_shell)
+  target_compile_definitions(tst_window PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>")
+  add_dependencies(tst_window hobel)
+endif()
 # Full of command names and arguments, so with plain string literals.
 hobel_test(review_preconditions SOURCES unit/review_preconditions.cpp unit/doc_samples.h DEPENDS hobel_doc)
 target_compile_options(review_preconditions PRIVATE -UQT_NO_CAST_FROM_ASCII)

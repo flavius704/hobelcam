@@ -130,6 +130,7 @@ Result<QJsonObject> putOnTop(CommandContext& context, const Arguments& arguments
                              const char* shapeArgument);
 
 std::vector<Command> projectCommands();
+std::vector<Command> fileCommands();
 std::vector<Command> sheetCommands();
 std::vector<Command> layerCommands();
 std::vector<Command> drawCommands();
@@ -138,5 +139,6 @@ std::vector<Command> selectionCommands();
 std::vector<Command> transformCommands();
 std::vector<Command> arrangeCommands();
 std::vector<Command> textCommands(TextOutliner outliner);
+Command importCommand(DrawingReader reader);
 
 } // namespace hobel::doc::detail

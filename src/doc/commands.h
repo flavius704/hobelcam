@@ -3,9 +3,11 @@
 
 #include "doc/command.h"
 #include "doc/document.h"
+#include "doc/imported.h"
 #include "geom/contour.h"
 
 #include <functional>
+#include <optional>
 #include <vector>
 
 namespace hobel::doc {
@@ -15,6 +17,11 @@ namespace hobel::doc {
 
 // project.info, history, undo, redo and batch; sheet.* and layer.*.
 Result<bool> addStructureCommands(Registry& registry);
+// project.open, new, save, save-as and close, which only a host can run.
+Result<bool> addFileCommands(Registry& registry);
+// What project.new makes: one sheet with one layer. `size` is newProjectSize().
+Project newProject(QString name, Size size);
+Size newProjectSize(const Arguments& arguments);
 // draw.* except draw.text, which needs fonts and comes from addTextCommands().
 Result<bool> addDrawCommands(Registry& registry);
 // query.*, the reads that take a selector.
@@ -25,7 +32,6 @@ Result<bool> addSelectionCommands(Registry& registry);
 Result<bool> addTransformCommands(Registry& registry);
 // arrange.*: copy, delete, group, ungroup, convert-to-path.
 Result<bool> addArrangeCommands(Registry& registry);
-
 // Makes the contours of a text from its parameters, ignoring x and y: the first
 // baseline lies on y = 0, align puts each line by x = 0, y points up, and every next line
 // is lineSpacing * em lower. docs/hbl-format.md, "Text", has the exact meaning.
@@ -36,5 +42,20 @@ using TextOutliner = std::function<Result<std::vector<geom::Contour>>(const Text
 
 // draw.text, which makes its outlines with this.
 Result<bool> addTextCommands(Registry& registry, TextOutliner outliner);
+
+struct ImportRequest {
+    QString file; // an absolute path
+    // Counts before what the file says about its units.
+    std::optional<double> millimetresPerUnit;
+};
+// Reads a drawing, and stops with cancelled() soon after context.goesOn() says so. Refusals
+// reach the caller unchanged. src/doc does not know files, so the program passes this in.
+using DrawingReader =
+    std::function<Result<ImportedDrawing>(const CommandContext& context, const ImportRequest&)>;
+// project.import, which reads files with this.
+Result<bool> addImportCommand(Registry& registry, DrawingReader reader);
+
+// All of these, which are the commands of the program.
+Result<bool> addProgramCommands(Registry& registry, TextOutliner outliner, DrawingReader reader);
 
 } // namespace hobel::doc

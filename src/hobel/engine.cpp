@@ -1,0 +1,383 @@
+// SPDX-License-Identifier: EUPL-1.2
+#include "hobel/engine.h"
+
+#include "proto/frame.h"
+
+#include <QDir>
+#include <QJsonArray>
+
+#include <algorithm>
+#include <exception>
+#include <utility>
+
+namespace hobel::host {
+namespace {
+
+using proto::rpcError;
+using proto::RpcError;
+
+constexpr qint64 kLargestValue = 7 * 1024 * 1024;
+constexpr std::size_t kListedIds = 1024;
+constexpr uint kStack = 8 * 1024 * 1024; // some systems give threads much less than this
+
+doc::Author authorOf(proto::Role role) {
+    switch (role) {
+    case proto::Role::Gui:
+        return doc::Author::Gui;
+    case proto::Role::Cli:
+        return doc::Author::Cli;
+    case proto::Role::Mcp:
+        break;
+    }
+    return doc::Author::Mcp;
+}
+
+RpcError invalidParams(const QString& message, const QString& field) {
+    return rpcError(QStringLiteral("invalid_params"), message, {},
+                    {{QStringLiteral("field"), field}});
+}
+
+RpcError internalError(const QString& message) {
+    return rpcError(QStringLiteral("internal_error"), message);
+}
+
+// Where project.save-as shall write. The file may exist or not.
+doc::Result<proto::ProjectPath> destination(const QString& path) {
+    using proto::ProjectPath;
+    // The folder a host runs in means nothing to anybody.
+    if (!QDir::isAbsolutePath(path))
+        return doc::Error{QStringLiteral("invalid_path"),
+                          QStringLiteral("The path must be absolute."),
+                          {},
+                          QStringLiteral("path")};
+    auto found = ProjectPath::of(path, ProjectPath::For::Existing);
+    if (!found && found.error().code == u"not_found")
+        found = ProjectPath::of(path, ProjectPath::For::New);
+    return found;
+}
+
+// Takes a move back that has not been finished, whatever the reason.
+class Move {
+public:
+    explicit Move(proto::Registration& registration) : m_registration(registration) {}
+    ~Move() { m_registration.cancelMove(); }
+    Move(const Move&) = delete;
+    Move& operator=(const Move&) = delete;
+
+private:
+    proto::Registration& m_registration;
+};
+
+} // namespace
+
+std::optional<RpcError> checkRead(const QJsonObject& controls, std::int64_t revision) {
+    for (auto it = controls.begin(); it != controls.end(); ++it) {
+        const QJsonValue value = it.value();
+        if (it.key() == u"if_revision") {
+            const qint64 wanted = value.toInteger(-1);
+            if (!value.isDouble() || wanted < 0)
+                return invalidParams(QStringLiteral("if_revision must be a revision number."),
+                                     it.key());
+            if (wanted != revision)
+                return rpcError(
+                    QStringLiteral("revision_conflict"),
+                    QStringLiteral("The project has changed: it is at revision %1.").arg(revision),
+                    QStringLiteral("Read project.info and reconsider the call."));
+        } else if (it.key() != u"dry_run") {
+            return invalidParams(
+                QStringLiteral("This command changes nothing, so it has no %1.").arg(it.key()),
+                it.key());
+        } else if (!value.isBool()) {
+            return invalidParams(QStringLiteral("dry_run must be true or false."), it.key());
+        } else if (value.toBool()) {
+            return invalidParams(
+                QStringLiteral("This command changes nothing, so there is nothing to preview."),
+                it.key());
+        }
+    }
+    return std::nullopt;
+}
+
+RpcError cancelledError(proto::Role by) {
+    return rpcError(QStringLiteral("cancelled"), QStringLiteral("The command was cancelled."), {},
+                    {{QStringLiteral("by"), proto::roleName(by)}});
+}
+
+// Turns the reply into bytes before the commit, since a reply that is too large must refuse
+// the command and not follow it.
+class Engine::Watch final : public doc::RunWatch {
+public:
+    Watch(Job& job, const Loaded& loaded) : m_job(job), m_loaded(loaded) {}
+
+    bool isCancelled() const override { return m_job.cancelledBy().has_value(); }
+    void progress(std::optional<double> fraction, const QString& message) override {
+        m_job.report(fraction, message);
+    }
+    std::optional<doc::Error> admit(const doc::Reply& reply, const doc::Project* after) override;
+
+    QByteArray payload;
+    doc::ChangedIds changes;
+    std::int64_t revision = 0;
+
+private:
+    Job& m_job;
+    const Loaded& m_loaded;
+};
+
+std::optional<doc::Error> Engine::Watch::admit(const doc::Reply& reply, const doc::Project* after) {
+    if (after && m_loaded.check)
+        if (auto error = m_loaded.check(*after))
+            return error;
+
+    QJsonObject result{{QStringLiteral("revision"), qint64(reply.revision)},
+                       {QStringLiteral("value"), QJsonObject()}};
+    QJsonObject counts;
+    bool truncated = false;
+    const auto addList = [&](const QString& name, const std::vector<doc::Id>& ids) {
+        QJsonArray first;
+        for (std::size_t i = 0; i < std::min(ids.size(), kListedIds); ++i)
+            first.append(ids[i]);
+        result.insert(name, first);
+        counts.insert(name, qint64(ids.size()));
+        truncated = truncated || ids.size() > kListedIds;
+    };
+    addList(QStringLiteral("created"), reply.changes.created);
+    addList(QStringLiteral("changed"), reply.changes.changed);
+    addList(QStringLiteral("deleted"), reply.changes.deleted);
+    if (truncated) {
+        result.insert(QStringLiteral("truncated"), true);
+        result.insert(QStringLiteral("counts"), counts);
+    }
+
+    const auto without = proto::resultPayload(m_job.call().request, result);
+    result.insert(QStringLiteral("value"), reply.value);
+    auto whole = proto::resultPayload(m_job.call().request, result);
+    if (!without || !whole)
+        return doc::Error{QStringLiteral("internal_error"),
+                          QStringLiteral("The result of %1 cannot be sent.").arg(m_job.call().name),
+                          {},
+                          {}};
+    // 2 for the {} that stands for the value in `without`.
+    if (const qint64 size = whole->size() - without->size() + 2;
+        size > kLargestValue || whole->size() > proto::kLargestMessage)
+        return doc::Error{
+            QStringLiteral("limit"),
+            QStringLiteral("The result is too large to send."),
+            QStringLiteral("Ask for fewer objects, or for a page if the command has offset and "
+                           "limit."),
+            {},
+            std::nullopt,
+            {{QStringLiteral("measured"), size}, {QStringLiteral("allowed"), kLargestValue}}};
+    payload = *std::move(whole);
+    changes = reply.changes;
+    revision = reply.revision;
+    // Last, so that it can be cancelled during all of the above.
+    if (!m_job.close())
+        return doc::CommandContext::cancelled();
+    return std::nullopt;
+}
+
+Engine::Engine(const doc::Registry& commands, proto::Registration& registration, proto::Mode mode,
+               Loader load, std::function<void(Done)> deliver)
+    : m_commands(commands), m_registration(registration), m_mode(mode), m_load(std::move(load)),
+      m_deliver(std::move(deliver)), m_inThread(std::make_unique<QObject>()) {
+    m_thread.setObjectName(QStringLiteral("commands"));
+    m_thread.setStackSize(kStack);
+    m_inThread->moveToThread(&m_thread);
+    m_thread.start();
+}
+
+Engine::~Engine() {
+    m_thread.quit();
+    m_thread.wait();
+}
+
+void Engine::run(std::shared_ptr<Job> job) {
+    QMetaObject::invokeMethod(
+        m_inThread.get(), [this, given = std::move(job)] { execute(given); }, Qt::QueuedConnection);
+}
+
+void Engine::setWindow(std::int64_t window) {
+    QMetaObject::invokeMethod(
+        m_inThread.get(),
+        [this, window] {
+            m_window = window;
+            clearSelection();
+        },
+        Qt::QueuedConnection);
+}
+
+void Engine::clearSelection() {
+    if (m_loaded.session)
+        m_loaded.session->setSelection(m_window != 0 ? std::optional(std::vector<doc::Id>())
+                                                     : std::nullopt);
+}
+
+void Engine::execute(std::shared_ptr<Job> job) {
+    Done done;
+    done.job = job;
+    Watch watch(*job, m_loaded);
+    std::optional<RpcError> error;
+    try {
+        error = attempt(*job, watch);
+    } catch (const std::exception& e) {
+        // Most likely the memory. Session changes nothing before all is ready for it.
+        error = internalError(QStringLiteral("%1 failed: %2")
+                                  .arg(job->call().name, QString::fromLocal8Bit(e.what())));
+    }
+    job->close();
+    const doc::Session* session = m_loaded.session.get();
+    const std::int64_t revision = session ? session->revision() : 0;
+    if (const auto by = job->cancelledBy()) {
+        done.outcome = Done::Outcome::Cancelled;
+        error = cancelledError(*by);
+    } else if (!error) {
+        done.outcome = Done::Outcome::Done;
+        done.reply = std::move(watch.payload);
+        done.changes = std::move(watch.changes);
+        done.revision = watch.revision;
+        if (job->call().kind != Job::Kind::Command) {
+            done.path = m_registration.path();
+            done.savedRevision = m_loaded.savedRevision;
+        }
+    }
+    if (error)
+        done.reply = proto::errorPayload(job->call().request, *error, revision);
+    if (session) {
+        done.current = {revision, session->version()};
+        done.window = m_window;
+        done.generation = session->selectionGeneration();
+        done.selected = session->selection() ? qint64(session->selection()->size()) : 0;
+    }
+    m_deliver(std::move(done));
+}
+
+std::optional<RpcError> Engine::attempt(const Job& job, Watch& watch) {
+    const Job::Call& call = job.call();
+    if (watch.isCancelled())
+        return std::nullopt; // execute() sees it
+    const auto command = m_commands.lookUp(call.name);
+    if (!command)
+        return rpcError(command.error());
+    if (call.kind == Job::Kind::Load)
+        return loadProject(job, *command.value(), watch);
+    if (!m_loaded.session)
+        return internalError(QStringLiteral("There is no project yet."));
+    if (call.kind != Job::Kind::Command)
+        return saveProject(job, *command.value(), watch);
+
+    QJsonObject given = call.args;
+    if (command.value()->effect == doc::Command::Effect::Modifies) {
+        for (auto it = call.controls.begin(); it != call.controls.end(); ++it)
+            given.insert(it.key(), it.value());
+    } else if (auto error = checkRead(call.controls, m_loaded.session->revision())) {
+        return error;
+    }
+    const auto reply =
+        m_loaded.session->run(call.name, given, authorOf(call.role), call.client, &watch);
+    if (!reply) {
+        // To the registry the controls are arguments, to the protocol they are parameters.
+        doc::Error error = reply.error();
+        if (call.controls.contains(error.argument) &&
+            (error.code == u"wrong_type" || error.code == u"out_of_range" ||
+             error.code == u"invalid_format"))
+            error.code = QStringLiteral("invalid_params");
+        return rpcError(error);
+    }
+    return std::nullopt;
+}
+
+std::optional<RpcError> Engine::loadProject(const Job& job, const doc::Command& command,
+                                            Watch& watch) {
+    if (auto error = checkRead(job.call().controls, 0))
+        return error;
+    const auto arguments = m_commands.check(command, job.call().args);
+    if (!arguments)
+        return rpcError(arguments.error());
+    auto loaded = m_load({m_mode, m_registration.path()}, arguments.value(), watch);
+    if (!loaded)
+        return rpcError(loaded.error());
+    Loaded project = std::move(loaded).value();
+    if (const auto error =
+            watch.admit({project.value, project.session->revision(), false, {}}, nullptr))
+        return rpcError(*error);
+    m_loaded = std::move(project);
+    clearSelection();
+    return std::nullopt;
+}
+
+std::optional<RpcError> Engine::saveProject(const Job& job, const doc::Command& command,
+                                            Watch& watch) {
+    using proto::ProjectPath;
+    const Job::Call& call = job.call();
+    if (auto error = checkRead(call.controls, m_loaded.session->revision()))
+        return error;
+    const auto checked = m_commands.check(command, call.args);
+    if (!checked)
+        return rpcError(checked.error());
+    const doc::Arguments& arguments = checked.value();
+    const bool mayOverwrite = arguments.has("overwrite") && arguments.boolean("overwrite");
+
+    const ProjectPath current = m_registration.path();
+    ProjectPath target = current;
+    std::optional<proto::PathLock> lock;
+    if (call.name == u"project.save-as") {
+        const auto given = destination(arguments.text("path"));
+        if (!given)
+            return rpcError(given.error());
+        target = given.value();
+        if (!(target == current)) {
+            auto taken = proto::PathLock::take(m_registration.registry(), target);
+            if (!taken)
+                return rpcError(taken.error());
+            lock.emplace(std::move(taken).value());
+            // Before it was locked, it could have become another name for some other file.
+            const auto again = destination(arguments.text("path"));
+            if (!again)
+                return rpcError(again.error());
+            if (!(again.value() == target))
+                return rpcError(QStringLiteral("busy"),
+                                QStringLiteral("The file was moved while it was being locked."),
+                                QStringLiteral("Try again."));
+        }
+    } else {
+        if (arguments.has("path"))
+            if (const QString believed = arguments.text("path");
+                believed != current.shared() && believed != current.toPass())
+                return rpcError(QStringLiteral("path_changed"),
+                                QStringLiteral("The project has another path now."),
+                                QStringLiteral("Make sure that it is meant to be written there."),
+                                {{QStringLiteral("path"), current.shared()}});
+        if (current.isUntitled())
+            return rpcError(QStringLiteral("no_path"),
+                            QStringLiteral("The project has no file yet."),
+                            QStringLiteral("Use project.save-as."));
+    }
+    if (!m_loaded.save)
+        return internalError(QStringLiteral("This project cannot be saved."));
+
+    // project.close promises no value.
+    const QJsonObject value = call.kind == Job::Kind::Close
+                                  ? QJsonObject()
+                                  : QJsonObject{{QStringLiteral("path"), target.toPass()}};
+    const std::int64_t revision = m_loaded.session->revision();
+    const bool isMoving = lock.has_value();
+    const Move move(m_registration);
+    if (const auto error =
+            m_loaded.save({target.file(), isMoving, mayOverwrite}, m_loaded.session->project(),
+                          watch, [&]() -> std::optional<doc::Error> {
+                              // Before the file is there: nobody may open it as a project of its
+                              // own.
+                              if (isMoving)
+                                  if (auto refused = m_registration.startMove(*std::move(lock)))
+                                      return refused;
+                              return watch.admit({value, revision, false, {}}, nullptr);
+                          }))
+        return rpcError(*error);
+    if (isMoving)
+        m_registration.finishMove();
+    m_loaded.savedRevision = revision;
+    return std::nullopt;
+}
+
+} // namespace hobel::host
