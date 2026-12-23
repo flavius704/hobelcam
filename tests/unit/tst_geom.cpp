@@ -93,6 +93,7 @@ private slots:
     void cubicDirectionsWithCoincidentControls();
     void cubicMatchesSampling();
     void lengthOfSharpTurns();
+    void lengthOfHugeCurves();
     void almostFullArcs();
     void splitKeepsShape();
     void reverseKeepsShape();
@@ -278,6 +279,40 @@ void TestGeom::lengthOfSharpTurns() {
                                 .arg(turn)
                                 .arg(width)
                                 .arg(s.length() - exact)));
+    }
+}
+
+void TestGeom::lengthOfHugeCurves() {
+    // As above, up to the largest coordinates a document can hold and beyond. Asking for
+    // more than rounding allows took seconds for a single curve.
+    const auto integral = [](double u, double width) {
+        return 0.5 * (u * std::hypot(u, width) + width * width * std::asinh(u / width));
+    };
+    Random r;
+    for (int i = 0; i < 20000; ++i) {
+        const double k = std::pow(10.0, r.between(4, 12));
+        const double turn = r.between(-0.1, 1.1);
+        const double width = k * std::pow(10.0, r.between(-9, 0));
+        const Vec2 p1{-k * turn / 3, width / 3};
+        const Vec2 p2{p1.x * 2 + k / 6, width * 2 / 3};
+        const Segment s = Segment::cubic({0, 0}, p1, p2, {k / 2 - k * turn, width});
+        const double exact = (integral(k * (1 - turn), width) - integral(-k * turn, width)) / k;
+        QVERIFY2(near(s.length(), exact, tol::kLength + 3e-14 * k),
+                 qPrintable(QStringLiteral("size %1 turn %2 width %3 error %4")
+                                .arg(k)
+                                .arg(turn)
+                                .arg(width)
+                                .arg(s.length() - exact)));
+    }
+    // Straight, but with uneven speed.
+    QVERIFY(near(Segment::cubic({0, 0}, {1e8, 0}, {2e8, 0}, {1e9, 0}).length(), 1e9, 1e-4));
+
+    // Numbers this large give no length, but must not take forever.
+    const double infinity = std::numeric_limits<double>::infinity();
+    for (const double size : {1e155, 1e200, 1e307, infinity, std::nan("")}) {
+        const double length =
+            Segment::cubic({0, 0}, {size, -size}, {-size, size}, {size, 1}).length();
+        QVERIFY(!(length < 1e155));
     }
 }
 
