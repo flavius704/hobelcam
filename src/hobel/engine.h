@@ -3,7 +3,10 @@
 
 #include "doc/session.h"
 #include "hobel/job.h"
+#include "proto/host_finder.h"
 #include "proto/message.h"
+#include "proto/project_path.h"
+#include "proto/registry.h"
 #include "proto/view.h"
 
 #include <QByteArray>
@@ -18,6 +21,23 @@
 // Runs the commands in a thread of their own, so that the host can answer pings meanwhile.
 namespace hobel::host {
 
+// What the host was started for.
+struct Source {
+    proto::Mode mode = proto::Mode::Open;
+    proto::ProjectPath path;
+};
+
+struct SaveTo {
+    QString file;
+    bool isOther = false;      // not the project's own file
+    bool mayOverwrite = false; // also what another program has written
+};
+// Writes the project, and calls `commit` when nothing is left but to replace the file. If that
+// refuses, or anything before or after it, the old file is as it was and the reason is given.
+using Saver = std::function<std::optional<doc::Error>(
+    const SaveTo& to, const doc::Project& project, doc::RunWatch& watch,
+    const std::function<std::optional<doc::Error>()>& commit)>;
+
 // What opening, creating or recovering a project gives.
 struct Loaded {
     std::unique_ptr<doc::Session> session;
@@ -27,9 +47,15 @@ struct Loaded {
     // Why the format could not hold this project, or nothing. Asked before every change, so
     // that nobody works on what cannot be saved. May be empty.
     std::function<std::optional<doc::Error>(const doc::Project&)> check;
+    Saver save; // may be empty if the registry has no command that saves
 };
 // Called in the thread of the engine, with arguments that passed the registry.
-using Loader = std::function<doc::Result<Loaded>(const doc::Arguments&, doc::RunWatch&)>;
+using Loader =
+    std::function<doc::Result<Loaded>(const Source&, const doc::Arguments&, doc::RunWatch&)>;
+
+// Why these controls are wrong for a command that only reads, or nothing. The registry knows
+// them only for commands that modify.
+std::optional<proto::RpcError> checkRead(const QJsonObject& controls, std::int64_t revision);
 
 // The reply to a command that was cancelled.
 proto::RpcError cancelledError(proto::Role by);
@@ -47,7 +73,9 @@ struct Done {
 
     // As it is now. The project is null as long as none is loaded.
     proto::ProjectRevision current;
-    std::optional<std::int64_t> savedRevision; // after loading
+    // Of the file. Only set after loading and saving.
+    std::optional<proto::ProjectPath> path;
+    std::optional<std::int64_t> savedRevision;
 
     // The selection now, and to which window it belongs.
     std::int64_t window = 0;
@@ -57,8 +85,10 @@ struct Done {
 
 class Engine {
 public:
-    // `deliver` is called in the thread of the engine.
-    Engine(const doc::Registry& commands, Loader load, std::function<void(Done)> deliver);
+    // `deliver` is called in the thread of the engine. From the first run() until the end of
+    // the engine nobody else may use the registration, which follows the project's path.
+    Engine(const doc::Registry& commands, proto::Registration& registration, proto::Mode mode,
+           Loader load, std::function<void(Done)> deliver);
     // Waits for the command that is running.
     ~Engine();
     Engine(const Engine&) = delete;
@@ -77,9 +107,13 @@ private:
     std::optional<proto::RpcError> attempt(const Job& job, Watch& watch);
     std::optional<proto::RpcError> loadProject(const Job& job, const doc::Command& command,
                                                Watch& watch);
+    std::optional<proto::RpcError> saveProject(const Job& job, const doc::Command& command,
+                                               Watch& watch);
     void clearSelection();
 
     const doc::Registry& m_commands;
+    proto::Registration& m_registration;
+    proto::Mode m_mode;
     Loader m_load;
     std::function<void(Done)> m_deliver;
     Loaded m_loaded;

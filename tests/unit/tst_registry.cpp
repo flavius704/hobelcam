@@ -173,7 +173,14 @@ private slots:
         Registration host(PathLock::take(registry(), from).value());
         QVERIFY(!host.publish());
         const HostRecord before = host.record();
-        QVERIFY(!host.moveTo(PathLock::take(registry(), to).value()));
+        // While the file is replaced, both paths lead here.
+        QVERIFY(!host.startMove(PathLock::take(registry(), to).value()));
+        QCOMPARE(host.path(), from);
+        QCOMPARE(registry().find(from).value()->instance, before.instance);
+        QCOMPARE(registry().find(to).value()->instance, before.instance);
+        QCOMPARE(PathLock::take(registry(), from).error().code, QStringLiteral("busy"));
+        QCOMPARE(PathLock::take(registry(), to).error().code, QStringLiteral("busy"));
+        host.finishMove();
         QCOMPARE(host.path(), to);
         QVERIFY(!registry().find(from).value());
         const HostRecord after = *registry().find(to).value();
@@ -181,6 +188,27 @@ private slots:
         QCOMPARE(after.path, to.shared());
         QVERIFY(PathLock::take(registry(), from));
         QCOMPARE(PathLock::take(registry(), to).error().code, QStringLiteral("busy"));
+    }
+
+    void saveAsRefused() {
+        const ProjectPath from = project(QStringLiteral("a.hbl"));
+        const ProjectPath to = project(QStringLiteral("b.hbl"));
+        std::optional<Registration> host(std::in_place, PathLock::take(registry(), from).value());
+        QVERIFY(!host->publish());
+        const HostRecord before = host->record();
+        QVERIFY(!host->startMove(PathLock::take(registry(), to).value()));
+        host->cancelMove();
+        QCOMPARE(host->path(), from);
+        QCOMPARE(registry().find(from).value(), std::optional(before));
+        QVERIFY(!registry().find(to).value());
+        QVERIFY(PathLock::take(registry(), to));
+        // Again, and the host ends before the move does.
+        QVERIFY(!host->startMove(PathLock::take(registry(), to).value()));
+        host.reset();
+        for (const ProjectPath& path : {from, to}) {
+            QVERIFY(!registry().find(path).value());
+            QVERIFY(PathLock::take(registry(), path));
+        }
     }
 
     void removesOnlyWhatIsLeftBehind() {

@@ -15,6 +15,11 @@ namespace hobel::doc {
 
 // project.info, history, undo, redo and batch; sheet.* and layer.*.
 Result<bool> addStructureCommands(Registry& registry);
+// project.open, new, save, save-as and close, which only a host can run.
+Result<bool> addFileCommands(Registry& registry);
+// What project.new makes: one sheet with one layer. `size` is newProjectSize().
+Project newProject(QString name, Size size);
+Size newProjectSize(const Arguments& arguments);
 // draw.* except draw.text, which needs fonts and comes from addTextCommands().
 Result<bool> addDrawCommands(Registry& registry);
 // query.*, the reads that take a selector.

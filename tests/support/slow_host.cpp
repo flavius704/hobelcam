@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: EUPL-1.2
 // The real host with all commands of the program and a few more that take long, answer too
-// much or fail, for tst_host. It makes its projects itself instead of reading files.
+// much or fail. For tst_host it makes its projects itself, and with HOBEL_TEST_FILES, for
+// tst_host_files, it opens and saves files as the program does.
 #include "doc/commands.h"
+#include "hobel/hbl_store.h"
 #include "hobel/run_host.h"
 #include "unit/doc_samples.h"
 
@@ -47,7 +49,7 @@ QJsonObject big(const Arguments& a) {
     return {{str("text"), QString(a.integer("size"), u'x')}};
 }
 
-Registry commands() {
+Registry commands(bool hasFiles) {
     Registry r;
     const auto check = [](const Result<bool>& added) {
         if (!added)
@@ -60,7 +62,11 @@ Registry commands() {
     check(addTransformCommands(r));
     check(addArrangeCommands(r));
 
-    for (const char* name : {"project.open", "project.new", "project.recover"}) {
+    if (hasFiles)
+        check(addFileCommands(r));
+    for (const char* name : hasFiles
+                                ? std::vector<const char*>{}
+                                : std::vector{"project.open", "project.new", "project.recover"}) {
         Command c = declare(name, kReads,
                             {Field::integer("rows", "Rows of 100 squares.").from(0).orElse(0),
                              Field::integer("ms", "How long it takes.").from(0).orElse(0),
@@ -156,7 +162,8 @@ int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     if (app.arguments().value(1) != u"host")
         return 1;
-    const Registry registry = commands();
+    const bool hasFiles = qEnvironmentVariableIsSet("HOBEL_TEST_FILES");
+    const Registry registry = commands(hasFiles);
     host::HostTimes times;
     // Tests that wait for a limit do not have ten seconds for each.
     if (const int ms = qEnvironmentVariableIntValue("HOBEL_TEST_LIMIT"); ms > 0) {
@@ -167,7 +174,13 @@ int main(int argc, char** argv) {
     // For how long the host waits for a client it has sent away to hang up.
     if (const int ms = qEnvironmentVariableIntValue("HOBEL_TEST_GOODBYE"); ms > 0)
         times.connection.goodbye = std::chrono::milliseconds(ms);
+    if (hasFiles)
+        return host::runHost(app.arguments().mid(2), registry,
+                             host::hblLoader(registry, {str("HobelCAM"), str("0.1.0")}), times);
     return host::runHost(
         app.arguments().mid(2), registry,
-        [&](const Arguments& a, RunWatch& watch) { return load(registry, a, watch); }, times);
+        [&](const host::Source&, const Arguments& a, RunWatch& watch) {
+            return load(registry, a, watch);
+        },
+        times);
 }

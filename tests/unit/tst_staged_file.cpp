@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: EUPL-1.2
+#include "io/hbl_format.h"
+#include "io/staged_file.h"
+#include "support/test_main.h"
+
+#include <QCryptographicHash>
+#include <QDir>
+#include <QFile>
+#include <QTemporaryDir>
+#include <QTest>
+
+#include <random>
+
+#ifndef Q_OS_WIN
+#include <csignal>
+#include <sys/resource.h>
+#endif
+
+using namespace hobel::io;
+
+namespace {
+
+QString str(const char* text) {
+    return QString::fromLatin1(text);
+}
+
+QByteArray bytesOf(const QString& path) {
+    QFile f(path);
+    return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray("cannot be read");
+}
+
+// Does not get smaller by compression.
+QByteArray noise(qsizetype size) {
+    std::mt19937 random(5);
+    QByteArray bytes(size, Qt::Uninitialized);
+    for (char& c : bytes)
+        c = static_cast<char>(random() & 0xffU);
+    return bytes;
+}
+
+bool goesOn() {
+    return false;
+}
+
+} // namespace
+
+class StagedFileTest : public QObject {
+    Q_OBJECT
+
+    std::unique_ptr<QTemporaryDir> m_dir;
+    QString path() const { return m_dir->filePath(str("job.hbl")); }
+    QStringList files() const {
+        return QDir(m_dir->path()).entryList(QDir::Files | QDir::Hidden, QDir::Name);
+    }
+
+private slots:
+    void init() {
+        m_dir = std::make_unique<QTemporaryDir>();
+        QVERIFY(m_dir->isValid());
+        QFile old(path());
+        QVERIFY(old.open(QIODevice::WriteOnly) && old.write("old") == 3);
+    }
+
+    void replaces() {
+        const std::vector<ZipEntry> entries{{str("a"), noise(9'000'000)}, {str("b"), "text"}};
+        {
+            StagedFile staged(path());
+            QVERIFY(!staged.write(entries, goesOn));
+            QCOMPARE(bytesOf(path()), "old");
+            QVERIFY(!staged.replace());
+            const QByteArray bytes = bytesOf(path());
+            QCOMPARE(staged.hash(), QCryptographicHash::hash(bytes, QCryptographicHash::Sha256));
+            QCOMPARE(contentHash(bytes), staged.hash());
+            QCOMPARE(fileHash(path()), staged.hash());
+        }
+        const Unzipped read = readZip(bytesOf(path()), hblLimits());
+        QVERIFY(!read.error);
+        QCOMPARE(read.entries.size(), std::size_t(2));
+        QCOMPARE(read.entries[0].bytes, entries[0].bytes);
+        QCOMPARE(files(), QStringList{str("job.hbl")});
+    }
+
+    void abandoned() {
+        {
+            StagedFile staged(path());
+            QVERIFY(!staged.write({{str("a"), "text"}}, goesOn));
+        }
+        QCOMPARE(bytesOf(path()), "old");
+        QCOMPARE(files(), QStringList{str("job.hbl")});
+    }
+
+    void isCancelled() {
+        {
+            StagedFile staged(path());
+            int asked = 0;
+            const auto error =
+                staged.write({{str("a"), noise(20'000'000)}}, [&] { return ++asked > 2; });
+            QVERIFY(error);
+            QCOMPARE(error->code, str("write_failed"));
+            QCOMPARE(asked, 3);
+        }
+        QCOMPARE(bytesOf(path()), "old");
+        QCOMPARE(files(), QStringList{str("job.hbl")});
+    }
+
+    // The limit for the size of one file stands in for the end of the disk.
+    void diskIsFull() {
+#ifdef Q_OS_WIN
+        QSKIP("There is no such limit.");
+#else
+        const auto before = std::signal(SIGXFSZ, SIG_IGN);
+        rlimit limit{};
+        QCOMPARE(getrlimit(RLIMIT_FSIZE, &limit), 0);
+        const rlim_t was = limit.rlim_cur;
+        for (const rlim_t most : {rlim_t(0), rlim_t(1'000), rlim_t(6'000'000)}) {
+            limit.rlim_cur = most;
+            QCOMPARE(setrlimit(RLIMIT_FSIZE, &limit), 0);
+            std::optional<FileError> error;
+            {
+                StagedFile staged(path());
+                error = staged.write({{str("a"), noise(9'000'000)}}, goesOn);
+            }
+            limit.rlim_cur = was;
+            QCOMPARE(setrlimit(RLIMIT_FSIZE, &limit), 0);
+            QVERIFY(error);
+            QCOMPARE(error->code, str("write_failed"));
+            QCOMPARE(bytesOf(path()), "old");
+            QCOMPARE(files(), QStringList{str("job.hbl")});
+        }
+        (void)std::signal(SIGXFSZ, before);
+#endif
+    }
+
+    void noFolder() {
+        StagedFile staged(m_dir->filePath(str("nowhere/job.hbl")));
+        const auto error = staged.write({{str("a"), "text"}}, goesOn);
+        QVERIFY(error);
+        QCOMPARE(error->code, str("write_failed"));
+        QVERIFY(!fileHash(m_dir->filePath(str("nowhere/job.hbl"))));
+        QVERIFY(!fileHash(m_dir->path()));
+    }
+};
+
+HOBEL_TEST_MAIN(StagedFileTest)
+#include "tst_staged_file.moc"

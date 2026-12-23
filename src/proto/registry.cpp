@@ -192,6 +192,7 @@ Registration::~Registration() {
     // Moved from.
     if (!m_lock || !m_lock->m_lock)
         return;
+    cancelMove();
     const Registry& registry = m_lock->m_registry;
     if (m_isPublished)
         registry.m_folder->remove(recordName(m_lock->path()));
@@ -208,20 +209,32 @@ std::optional<doc::Error> Registration::publish() {
     return std::nullopt;
 }
 
-std::optional<doc::Error> Registration::moveTo(PathLock lock) {
+std::optional<doc::Error> Registration::startMove(PathLock lock) {
     HostRecord moved = m_record;
     moved.path = lock.path().shared();
     const Registry& registry = lock.m_registry;
     if (const auto error =
             registry.m_folder->replace(recordName(lock.path()), recordBytes(moved).toStdString()))
         return errorFor(*error, registry.m_path);
+    m_next.emplace(std::move(lock));
+    return std::nullopt;
+}
+
+void Registration::finishMove() {
     // If the old record stays, it leads here, and hello refuses its path.
     if (m_isPublished)
         m_lock->m_registry.m_folder->remove(recordName(m_lock->path()));
-    m_record = moved;
+    m_record.path = m_next->path().shared();
     m_isPublished = true;
-    m_lock.emplace(std::move(lock));
-    return std::nullopt;
+    m_lock.emplace(*std::move(m_next));
+    m_next.reset();
+}
+
+void Registration::cancelMove() {
+    if (!m_next)
+        return;
+    m_next->m_registry.m_folder->remove(recordName(m_next->path()));
+    m_next.reset();
 }
 
 } // namespace hobel::proto
