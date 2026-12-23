@@ -60,6 +60,9 @@ public:
     // The two parts share the point exactly. t must lie between 0 and 1, exclusive.
     std::pair<Segment, Segment> split(double t) const;
     Segment reversed() const;
+    // With its ends at other points, a little way off: for closing the gaps that rounding
+    // leaves. An arc keeps its bulge, and each handle of a cubic moves with its end.
+    Segment withEnds(Vec2 start, Vec2 end) const;
     // One segment, except for arcs under a transform that does not keep circles.
     // Those become cubics that stay within tol::kCurve. The transform must not
     // flatten the plane.
