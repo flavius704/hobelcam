@@ -34,8 +34,9 @@ QByteArray dxf(const char* layerName, int units) {
 }
 
 struct Watch final : RunWatch {
-    bool stops = false;
-    bool isCancelled() const override { return stops; }
+    int stopsAt = 0; // the question that is answered with yes, or never
+    mutable int asked = 0;
+    bool isCancelled() const override { return ++asked >= stopsAt && stopsAt > 0; }
     void progress(std::optional<double>, const QString&) override {}
     std::optional<Error> admit(const Reply&, const Project*) override { return std::nullopt; }
 };
@@ -154,7 +155,9 @@ private slots:
     void paths() {
         QCOMPARE(summary(import(u"sign.dxf"_s)), u"invalid_format file");
         QCOMPARE(summary(import(m_dir.filePath(u"none.dxf"_s))), u"not_found file");
-        QCOMPARE(summary(import(m_dir.path())), u"not_a_file file");
+        const auto folder = import(m_dir.path());
+        QCOMPARE(summary(folder), u"not_a_file file");
+        QVERIFY(folder.error().message.endsWith(u"is a folder."));
         const QString name = u"\u0160onas \U0001fab5.svg"_s;
         QCOMPARE(summary(import(write(name, kSvg))), u"\u0160onas \U0001fab5 10,40 30,40");
 #ifdef Q_OS_UNIX
@@ -173,10 +176,11 @@ private slots:
     // Refused by its size, before any of it is in memory.
     void tooLarge() {
         const QString path = write(u"large.dxf"_s, {});
-        QVERIFY(QFile::resize(path, (qint64(256) << 20) + 1));
+        const qint64 size = qint64(1) << 30; // takes no room on most disks
+        QVERIFY(QFile::resize(path, size));
         const auto refused = import(path);
         QCOMPARE(summary(refused), u"limit file");
-        QCOMPARE(refused.error().data.value(u"measured"_s).toInteger(), (qint64(256) << 20) + 1);
+        QCOMPARE(refused.error().data.value(u"measured"_s).toInteger(), size);
         QCOMPARE(refused.error().data.value(u"allowed"_s).toInteger(), qint64(256) << 20);
     }
 
@@ -184,8 +188,13 @@ private slots:
         const QString path = write(u"a.svg"_s, kSvg);
         Watch watch;
         QVERIFY(import(path, {}, &watch));
-        watch.stops = true;
+        watch.stopsAt = 1;
         QCOMPARE(summary(import(path, {}, &watch)), CommandContext::cancelled().code + u' ');
+        // Between two blocks, so the rest of the file is not read.
+        const QString large = write(u"large.svg"_s, QByteArray(qsizetype(20) << 20, ' ') + kSvg);
+        watch.stopsAt = watch.asked + 3;
+        QCOMPARE(summary(import(large, {}, &watch)), CommandContext::cancelled().code + u' ');
+        QCOMPARE(watch.asked, watch.stopsAt);
     }
 };
 
