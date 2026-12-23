@@ -14,6 +14,9 @@ hobel batch job.hbl < steps.jsonl
 them all; `hobel <group> <action> --help` explains one. The names there are those of the protocol:
 `layer.rename` becomes `layer rename`, and `corner_radius` becomes `--corner-radius`.
 
+`hobel mcp --root <directory>` is something else: a server through which an AI agent works on
+projects. See [mcp.md](mcp.md).
+
 ## What is typed
 
 - Options and the project can stand in any order. `--option value` and `--option=value` mean the same.

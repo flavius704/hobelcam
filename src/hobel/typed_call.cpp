@@ -56,6 +56,7 @@ QString overview(const doc::Registry& commands) {
                 "       hobel batch <project.hbl> [options] < steps.jsonl\n"
                 "       hobel import <project.hbl> <file> --sheet <id> [options]\n"
                 "       hobel export <project.hbl> <file> --sheet <id> [options]\n"
+                "       hobel mcp --root <directory>\n"
                 "       hobel <group> <action> --help\n"
                 "       hobel reference\n"
                 "       hobel --version\n"
