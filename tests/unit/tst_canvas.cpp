@@ -7,6 +7,7 @@
 #include "support/widget_test_main.h"
 
 #include <QElapsedTimer>
+#include <QFocusEvent>
 #include <QImage>
 #include <QLineEdit>
 #include <QLocale>
@@ -221,6 +222,41 @@ std::shared_ptr<proto::View> several() {
     layers.push_back(locked);
     return view;
 }
+
+// A tool in the hand of someone at the desk, and what is asked of the host with it.
+struct Pen {
+    std::shared_ptr<QStringList> asked = std::make_shared<QStringList>();
+    int last = 0;
+
+    Pen(Desk& desk, DrawTool::Shape shape) {
+        const auto tools = drawTools();
+        const auto tool = std::ranges::find(tools, shape, &DrawTool::shape);
+        std::vector<double> numbers;
+        for (const PathField& field : tool->fields)
+            numbers.push_back(field.usual);
+        desk.canvas.setDrawTool(&*tool, numbers);
+        QObject::connect(&desk.canvas, &Canvas::drawAsked, &desk.canvas,
+                         [this](const DrawCall& call, int number) {
+                             last = number;
+                             *asked << text(call);
+                         });
+    }
+    Pen(const Pen&) = delete;
+    Pen& operator=(const Pen&) = delete;
+    // With the frame around it.
+    static QString text(const DrawCall& call) {
+        const auto rounded = [](double v) { return std::round(v * 100.0) / 100.0; };
+        const geom::Bounds all = call.outline.bounds();
+        return str("%1 %2,%3 %4,%5%6")
+            .arg(call.command)
+            .arg(rounded(all.min.x))
+            .arg(rounded(all.min.y))
+            .arg(rounded(all.max.x))
+            .arg(rounded(all.max.y))
+            .arg(call.args.value(str("closed")).toBool() ? str(" closed") : QString());
+    }
+    QStringList take() const { return std::exchange(*asked, {}); }
+};
 
 } // namespace
 
@@ -947,6 +983,276 @@ private slots:
         hold(5);
         desk.canvas.hide();
         QCOMPARE(desk.take(), (QStringList{str("select v1+v3+v4"), str("move v1+v3+v4 by 0.5 0")}));
+    }
+
+    // ---- Drawing
+
+    void drawsWithTheMouse() {
+        Desk desk(several());
+        const Pen pen(desk, DrawTool::Shape::Rectangle);
+        desk.canvas.setSnapping(false);
+        // From corner to corner, over an object, which stays where it is.
+        desk.drag({40, 30}, {70, 50});
+        QCOMPARE(pen.take(), QStringList{str("draw.rectangle 40,30 70,50")});
+        // With two clicks as well, and what is between them is shown.
+        desk.click({40, 30});
+        desk.go({60, 40});
+        QCOMPARE(pen.take(), QStringList{});
+        QVERIFY(desk.canvas.drawing()->isBegun());
+        desk.click({70, 50});
+        QCOMPARE(pen.take(), QStringList{str("draw.rectangle 40,30 70,50")});
+        QVERIFY(!desk.canvas.drawing()->isBegun());
+        // A hand that shakes a little has clicked.
+        desk.press({40, 30});
+        desk.go({40.5, 30});
+        desk.release({40.5, 30});
+        QCOMPARE(pen.take(), QStringList{});
+        desk.click({70, 50});
+        QCOMPARE(pen.take(), QStringList{str("draw.rectangle 40,30 70,50")});
+        // Twice on one place is nothing yet.
+        desk.click({40, 30});
+        desk.click({40, 30});
+        QTest::mouseDClick(&desk.canvas, Qt::LeftButton, {}, desk.at({40, 30}));
+        QCOMPARE(pen.take(), QStringList{});
+        desk.click({70, 50});
+        QCOMPARE(pen.take(), QStringList{str("draw.rectangle 40,30 70,50")});
+        // The other buttons draw nothing.
+        QTest::mouseClick(&desk.canvas, Qt::RightButton, {}, desk.at({50, 50}));
+        QTest::mouseClick(&desk.canvas, Qt::MiddleButton, {}, desk.at({50, 50}));
+        QVERIFY(!desk.canvas.drawing()->isBegun());
+        // None of this was meant for the objects.
+        QCOMPARE(desk.asked, QStringList{});
+        desk.canvas.setDrawTool(nullptr);
+        QVERIFY(!desk.canvas.drawing());
+        desk.click({50, 50});
+        QCOMPARE(desk.take(), QStringList{str("select v1")});
+    }
+
+    void drawingSnaps() {
+        Desk desk(several());
+        const Pen pen(desk, DrawTool::Shape::Rectangle);
+        // Both near corners, one of them on a locked layer. A mm is 4 pixels.
+        desk.go({49.5, 20.5});
+        QCOMPARE(desk.canvas.snap(), (Snap{Snap::Kind::End, {50, 20}})); // before there is a click
+        desk.drag({49.5, 20.5}, {10.5, 70.5});
+        QCOMPARE(pen.take(), QStringList{str("draw.rectangle 10,20 50,70")});
+        // Ctrl is the other way.
+        desk.press({49.5, 20.5}, Qt::ControlModifier);
+        QCOMPARE(desk.canvas.snap(), std::nullopt);
+        desk.go({100, 45});
+        desk.release({100, 45});
+        QCOMPARE(pen.take(), QStringList{str("draw.rectangle 49.5,20.5 100,45")});
+        desk.canvas.setSnapping(false);
+        desk.press({49.5, 20.5}, Qt::ControlModifier);
+        desk.go({100, 45});
+        desk.release({100, 45});
+        QCOMPARE(pen.take(), QStringList{str("draw.rectangle 50,20 100,45")});
+        // Without a move of the mouse.
+        desk.press({70, 40});
+        desk.go({149.5, 79.5});
+        QTest::keyPress(&desk.canvas, Qt::Key_Control);
+        QCOMPARE(desk.canvas.drawing()->numbers()[2], 80.0);
+        QTest::keyRelease(&desk.canvas, Qt::Key_Control);
+        QCOMPARE(desk.canvas.drawing()->numbers()[2], 79.5);
+        desk.release({149.5, 79.5});
+        QCOMPARE(pen.take(), QStringList{str("draw.rectangle 70,40 149.5,79.5")});
+    }
+
+    void drawsPointAfterPoint() {
+        Desk desk(sample());
+        const Pen pen(desk, DrawTool::Shape::Line);
+        desk.canvas.setSnapping(false);
+        const auto key = [&](Qt::Key which) { QTest::keyClick(&desk.canvas, which); };
+        const auto points = [&](std::initializer_list<geom::Vec2> all) {
+            for (const geom::Vec2 at : all)
+                desk.click(at);
+        };
+        points({{10, 10}, {20, 10}, {20, 30}});
+        QCOMPARE(pen.take(), QStringList{});
+        key(Qt::Key_Return);
+        QCOMPARE(pen.take(), QStringList{str("draw.polyline 10,10 20,30")});
+        // The place under the pointer is no point of it.
+        points({{10, 10}, {20, 10}});
+        desk.go({90, 90});
+        key(Qt::Key_Enter);
+        QCOMPARE(pen.take(), QStringList{str("draw.line 10,10 20,10")});
+        // The first click of a double click is a point.
+        points({{10, 10}, {20, 10}, {20, 30}});
+        QTest::mouseDClick(&desk.canvas, Qt::LeftButton, {}, desk.at({20, 30}));
+        QCOMPARE(pen.take(), QStringList{str("draw.polyline 10,10 20,30")});
+        QVERIFY(!desk.canvas.drawing()->isBegun());
+        // Near the first point closes it, also without snapping.
+        points({{10, 10}, {20, 10}, {20, 30}, {10.5, 10.5}});
+        QCOMPARE(pen.take(), QStringList{str("draw.polyline 10,10 20,30 closed")});
+        // While there are only two, a third one there is a point as any other.
+        points({{10, 10}, {20, 10}, {10.5, 10.5}});
+        QCOMPARE(pen.take(), QStringList{});
+        key(Qt::Key_Return);
+        QCOMPARE(pen.take(), QStringList{str("draw.polyline 10,10 20,10.5")});
+        // One point is nothing, and Return leaves it.
+        points({{10, 10}});
+        key(Qt::Key_Return);
+        QCOMPARE(pen.take(), QStringList{});
+        QVERIFY(desk.canvas.drawing()->isBegun());
+        points({{30, 10}, {60, 60}});
+        key(Qt::Key_Backspace);
+        key(Qt::Key_Return);
+        QCOMPARE(pen.take(), QStringList{str("draw.line 10,10 30,10")});
+        QCOMPARE(desk.asked, QStringList{}); // Backspace has deleted nothing either
+        // Zoomed in the middle of it.
+        points({{10, 10}, {20, 10}});
+        turnWheel(desk.canvas, desk.at({20, 10}), 2);
+        points({{20, 30}});
+        key(Qt::Key_Return);
+        QCOMPARE(pen.take(), QStringList{str("draw.polyline 10,10 20,30")});
+    }
+
+    void bendsWithADrag() {
+        Desk desk(sample());
+        const Pen pen(desk, DrawTool::Shape::Curve);
+        desk.canvas.setSnapping(false);
+        desk.drag({20, 20}, {20, 40});
+        desk.click({80, 20});
+        QTest::keyClick(&desk.canvas, Qt::Key_Return);
+        // From (20, 20) over (20, 40) and (80, 20) to (80, 20): 20 * 4/9 above it.
+        QCOMPARE(pen.take(), QStringList{str("draw.curve 20,20 80,28.89")});
+    }
+
+    void leavesWithEscape() {
+        Desk desk(several());
+        const Pen pen(desk, DrawTool::Shape::Rectangle);
+        int left = 0;
+        connect(&desk.canvas, &Canvas::drawingLeft, &desk.canvas, [&] { ++left; });
+        desk.press({40, 40});
+        desk.go({60, 60});
+        QTest::keyClick(&desk.canvas, Qt::Key_Escape);
+        QVERIFY(!desk.canvas.drawing()->isBegun());
+        // The button is still down, and that is not a start.
+        desk.go({80, 80});
+        desk.release({80, 80});
+        QVERIFY(!desk.canvas.drawing()->isBegun());
+        QCOMPARE(pen.take(), QStringList{});
+        desk.canvas.typeNumber(2, 25.0);
+        QTest::keyClick(&desk.canvas, Qt::Key_Escape);
+        QVERIFY(!desk.canvas.drawing()->isTyped(2));
+        QCOMPARE(left, 0);
+        QTest::keyClick(&desk.canvas, Qt::Key_Escape);
+        QCOMPARE(left, 1);
+        QCOMPARE(desk.asked, QStringList{});
+    }
+
+    void typesOverThePicture() {
+        Desk desk(sample());
+        const Pen pen(desk, DrawTool::Shape::Circle);
+        QStringList begun;
+        connect(&desk.canvas, &Canvas::numberBegun, &desk.canvas,
+                [&](const QString& typed) { begun << typed; });
+        QTest::keyClicks(&desk.canvas, str("5-,.x"));
+        QCOMPARE(begun, (QStringList{str("5"), str("-"), str(","), str(".")}));
+        desk.canvas.setDrawTool(nullptr);
+        QTest::keyClicks(&desk.canvas, str("5"));
+        QCOMPARE(begun.size(), 4);
+        // Nobody has a tool.
+        desk.canvas.typeNumber(2, 1.0);
+        desk.canvas.addPoint();
+        desk.canvas.finishDrawing();
+        desk.canvas.escapeDrawing();
+        QVERIFY(!desk.canvas.takeBackPoint());
+        QCOMPARE(pen.take(), QStringList{});
+    }
+
+    void drawsNothingWhereItCannot() {
+        Desk desk(sample());
+        const Pen pen(desk, DrawTool::Shape::Line);
+        int blocked = 0;
+        connect(&desk.canvas, &Canvas::drawBlocked, &desk.canvas, [&] { ++blocked; });
+        desk.canvas.setCanDraw(false);
+        desk.click({10, 10});
+        QCOMPARE(blocked, 1);
+        desk.canvas.addPoint();
+        QCOMPARE(blocked, 2);
+        QVERIFY(!desk.canvas.drawing()->isBegun());
+        // Someone locks the layer in the middle of it. Nothing is lost.
+        desk.canvas.setCanDraw(true);
+        desk.click({10, 10});
+        desk.click({30, 10});
+        desk.canvas.setCanDraw(false);
+        QTest::keyClick(&desk.canvas, Qt::Key_Return);
+        QCOMPARE(blocked, 3);
+        QCOMPARE(pen.take(), QStringList{});
+        desk.canvas.setCanDraw(true);
+        QTest::keyClick(&desk.canvas, Qt::Key_Return);
+        QCOMPARE(pen.take(), QStringList{str("draw.line 10,10 30,10")});
+    }
+
+    // It stays in sight until the picture itself has it.
+    void showsWhatIsDrawn() {
+        Desk desk(sample());
+        Pen pen(desk, DrawTool::Shape::Rectangle);
+        desk.canvas.setSnapping(false);
+        const auto sharp = [&] { return QTest::qWaitFor([&] { return desk.canvas.isSharp(); }); };
+        const auto marked = [&](geom::Vec2 at) {
+            return hasMark(desk.canvas.grab().toImage(), desk.at(at));
+        };
+        QVERIFY(sharp());
+        desk.press({10, 10});
+        desk.go({40, 60});
+        QVERIFY(marked({10, 40}) && marked({40, 40}) && marked({25, 60}));
+        // Its size, beside the pointer.
+        const QImage image = desk.canvas.grab().toImage();
+        desk.go({45, 60});
+        QVERIFY(desk.canvas.grab().toImage() != image);
+        QCOMPARE(desk.canvas.drawing()->sizeText(), QStringLiteral("35 \u00d7 50 mm"));
+        desk.go({40, 60});
+        desk.release({40, 60});
+        QVERIFY(marked({10, 40}));
+        // The host has done it, and the window has the view with it but not its picture yet.
+        desk.canvas.drawn(pen.last, 2);
+        QVERIFY(marked({10, 40}));
+        desk.view = std::make_shared<proto::View>(*desk.view);
+        desk.view->revision = 2;
+        desk.view->sheets[0].layers[0].drawables.push_back(drawable("v9", box({10, 10}, 30, 50)));
+        desk.show();
+        QVERIFY(marked({10, 40}));
+        QVERIFY(sharp());
+        QVERIFY(!marked({10, 40}));
+        QVERIFY(hasRed(desk.canvas.grab().toImage(), desk.at({10, 40})));
+
+        // The picture was first.
+        desk.drag({160, 10}, {180, 60});
+        QVERIFY(marked({160, 40}));
+        desk.canvas.drawn(pen.last, 2);
+        QVERIFY(!marked({160, 40}));
+        // Refused. The other one waits on.
+        desk.drag({160, 10}, {180, 60});
+        const int first = pen.last;
+        desk.drag({20, 70}, {40, 90});
+        desk.canvas.drawn(first, std::nullopt);
+        QVERIFY(!marked({160, 40}) && marked({20, 80}));
+        desk.canvas.drawn(first, 7); // twice is no harm
+        // Another sheet has none of it.
+        desk.press({160, 10});
+        desk.go({180, 60});
+        desk.canvas.show(desk.view, str("s2"), desk.selection);
+        QVERIFY(!marked({160, 40}) && !marked({20, 80}));
+        QVERIFY(!desk.canvas.drawing()->isBegun());
+        QCOMPARE(pen.take().size(), 4);
+    }
+
+    void drawingWaitsForTheKeyboard() {
+        Desk desk(sample());
+        const Pen pen(desk, DrawTool::Shape::Rectangle);
+        desk.canvas.setSnapping(false);
+        desk.press({10, 10});
+        desk.go({30, 30});
+        QFocusEvent out(QEvent::FocusOut);
+        QApplication::sendEvent(&desk.canvas, &out);
+        QVERIFY(desk.canvas.drawing()->isBegun());
+        // The release went elsewhere, so the next click gives the other end.
+        desk.go({40, 40});
+        QCOMPARE(pen.take(), QStringList{});
+        desk.click({50, 60});
+        QCOMPARE(pen.take(), QStringList{str("draw.rectangle 10,10 50,60")});
     }
 
     // The marks go with the pointer at once, and stay there while the view catches up.

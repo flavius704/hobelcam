@@ -6,6 +6,7 @@
 #include "proto/registry.h"
 #include "shell/canvas.h"
 #include "shell/check_panel.h"
+#include "shell/draw_panel.h"
 #include "shell/import_dialog.h"
 #include "shell/main_window.h"
 #include "shell/new_project_dialog.h"
@@ -514,6 +515,73 @@ class WindowTest : public QObject {
             return until([&] { return !dialog; });
         }
     };
+
+    // The strip of a drawing tool.
+    struct Strip {
+        Workshop& shop;
+
+        DrawPanel* panel() const {
+            const auto all = shop.window.findChildren<DrawPanel*>();
+            for (DrawPanel* one : all)
+                if (!one->isHidden())
+                    return one;
+            return nullptr;
+        }
+        QLineEdit& number(const char* name) const {
+            QLineEdit* line = panel() ? panel()->findChild<QLineEdit*>(str(name)) : nullptr;
+            if (!line)
+                qFatal("no %s", name);
+            return *line;
+        }
+        QPushButton& button(const char* name) const {
+            return *panel()->findChild<QPushButton*>(str(name));
+        }
+        QString hint() const { return panel()->findChild<QLabel*>(str("hint"))->text(); }
+        // Like "x 10 width 20.5".
+        void type(const QString& numbers) const {
+            const QStringList all = numbers.split(u' ');
+            for (qsizetype i = 0; i + 1 < all.size(); i += 2) {
+                QLineEdit& line = number(all[i].toLatin1());
+                line.setFocus();
+                line.selectAll();
+                QTest::keyClicks(&line, typed(all[i + 1].toLatin1()));
+            }
+        }
+        void enter(const char* in) const { QTest::keyClick(&number(in), Qt::Key_Return); }
+    };
+    static bool hasObjects(Workshop& shop, std::size_t n) {
+        const bool has = until([&] {
+            shop.agent->pump();
+            return objectsIn(shop.project()) == n;
+        });
+        if (!has)
+            qWarning() << objectsIn(shop.project()) << "objects," << shop.messages;
+        return has;
+    }
+    static bool isSelected(Workshop& shop, const QStringList& ids) {
+        const bool is = until([&] {
+            shop.agent->pump();
+            return shop.selected() == ids;
+        });
+        if (!is)
+            qWarning() << shop.selected();
+        return is;
+    }
+    // The third object of the first layer is new, has this frame, is selected, and is one step.
+    static void isDrawn(Workshop& shop, std::int64_t before, const QString& frame) {
+        QVERIFY(hasObjects(shop, 3));
+        QCOMPARE(frameOf(shop, 2), frame);
+        QCOMPARE(shop.project().view()->revision, before + 1);
+        const doc::Id id = shop.project().view()->sheets[0].layers[0].drawables[2]->id;
+        QVERIFY(isSelected(shop, {id}));
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.known(), QStringList{id});
+        QCOMPARE(shop.messages, QStringList{});
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(hasObjects(shop, 2));
+        action(shop.window, "Redo")->trigger();
+        QVERIFY(hasObjects(shop, 3));
+    }
 
 private slots:
     void init() {
@@ -3344,6 +3412,373 @@ private slots:
             return !shop.window.findChild<CheckPanel*>() && !shop.window.findChild<PathPanel*>();
         }));
         QVERIFY(!action(shop.window, "Check Sheet")->isEnabled());
+    }
+
+    // ---- Drawing
+
+    // From the corner of one rectangle at (60, 40) to one of the other, to which it snaps.
+    void drawsByMouse_data() {
+        QTest::addColumn<QString>("tool");
+        QTest::addColumn<double>("y");
+        QTest::addColumn<QString>("frame");
+        const auto row = [](const char* tool, double y, const char* frame) {
+            QTest::newRow(tool) << str(tool) << y << str(frame);
+        };
+        row("Rectangle", 10, "60.00,10.00 110.00,40.00");
+        row("Circle", 40, "10.00,-10.00 110.00,90.00");
+        row("Ellipse", 10, "10.00,10.00 110.00,70.00");
+        row("Polygon", 40, "16.70,-10.00 103.30,90.00");
+        row("Star", 40, "12.45,-0.45 107.55,90.00");
+        row("Line", 10, "60.00,10.00 110.00,40.00");
+        row("Curve", 10, "60.00,10.00 110.00,40.00");
+    }
+    void drawsByMouse() {
+        QFETCH(QString, tool);
+        QFETCH(double, y);
+        QFETCH(QString, frame);
+        Workshop shop(2);
+        QVERIFY(shop.settles());
+        const auto before = shop.project().view()->revision;
+        action(shop.window, tool.toLatin1())->trigger();
+        const Strip strip{shop};
+        QVERIFY(strip.panel());
+        QVERIFY(shop.canvas().hasFocus());
+        QVERIFY(action(shop.window, tool.toLatin1())->isChecked());
+        if (shop.canvas().drawing()->tool().hasPoints()) {
+            shop.click({60, 40});
+            shop.click({110, y});
+            shop.key(Qt::Key_Return);
+        } else {
+            shop.press({60, 40});
+            shop.go({80, 30});
+            shop.go({110, y});
+            shop.release({110, y});
+        }
+        isDrawn(shop, before, frame);
+        // The tool stays in the hand.
+        QVERIFY(strip.panel());
+        QVERIFY(shop.canvas().drawing());
+    }
+
+    void drawsByNumbers_data() {
+        QTest::addColumn<QString>("tool");
+        QTest::addColumn<QString>("numbers");
+        QTest::addColumn<QString>("last");
+        QTest::addColumn<QString>("frame");
+        const auto row = [](const char* tool, const char* numbers, const char* last,
+                            const char* frame) {
+            QTest::newRow(tool) << str(tool) << str(numbers) << str(last) << str(frame);
+        };
+        row("Rectangle", "x 200.5 y 100 width 60.25 height 30 radius 5", "radius",
+            "200.50,100.00 260.75,130.00");
+        row("Circle", "x 200 y 100 diameter 35.5", "diameter", "182.25,82.25 217.75,117.75");
+        row("Ellipse", "x 200 y 100 width 60 height 10", "height", "170.00,95.00 230.00,105.00");
+        row("Polygon", "x 200 y 100 radius 50 vertices 4 angle 0", "angle",
+            "150.00,50.00 250.00,150.00");
+        row("Star", "x 200 y 100 radius 50 inner 50 tips 4 angle 0", "angle",
+            "150.00,50.00 250.00,150.00");
+    }
+    void drawsByNumbers() {
+        QFETCH(QString, tool);
+        QFETCH(QString, numbers);
+        QFETCH(QString, last);
+        QFETCH(QString, frame);
+        Workshop shop(2);
+        QVERIFY(shop.settles());
+        const auto before = shop.project().view()->revision;
+        action(shop.window, tool.toLatin1())->trigger();
+        const Strip strip{shop};
+        strip.type(numbers);
+        QVERIFY(strip.button("finish").isEnabled());
+        QVERIFY(shop.canvas().drawing()->outline());
+        strip.enter(last.toLatin1());
+        isDrawn(shop, before, frame);
+        // Return again makes no second one on top of it.
+        QVERIFY(!strip.button("finish").isEnabled());
+        strip.enter(last.toLatin1());
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(3));
+        // Only a number has to change, and the button is as good.
+        strip.type(str("x 300"));
+        strip.button("finish").click();
+        QVERIFY(hasObjects(shop, 4));
+    }
+
+    void linesByNumbers() {
+        Workshop shop(2);
+        QVERIFY(shop.settles());
+        const auto before = shop.project().view()->revision;
+        action(shop.window, "Line")->trigger();
+        const Strip strip{shop};
+        QVERIFY(!strip.number("length").isEnabled() && !strip.button("finish").isEnabled());
+        strip.type(str("x 200 y 100"));
+        strip.enter("y");
+        QVERIFY(strip.number("length").isEnabled());
+        strip.type(str("length 50.5 angle 0"));
+        QCOMPARE(strip.number("x").text(), numberText(250.5));
+        strip.enter("angle");
+        strip.type(str("length 30 angle 90"));
+        strip.button("point").click();
+        QCOMPARE(shop.project().view()->revision, before);
+        // Nothing is typed, so now it means the whole.
+        strip.enter("angle");
+        isDrawn(shop, before, str("200.00,100.00 250.50,130.00"));
+        QCOMPARE(contoursOf(shop, 2)[0].segments().size(), std::size_t(2));
+
+        // By hand and by numbers in turn, and closed with a click.
+        action(shop.window, "Curve")->trigger();
+        shop.click({60, 40});
+        strip.type(str("length 100 angle 90"));
+        strip.enter("angle");
+        shop.click({110, 40});
+        shop.click({60, 40});
+        QVERIFY(hasObjects(shop, 4));
+        QCOMPARE(frameOf(shop, 3), str("60.00,40.00 110.00,140.00"));
+        QVERIFY(contoursOf(shop, 3)[0].closed());
+    }
+
+    void takesBackBeforeItUndoes() {
+        Workshop shop(2);
+        action(shop.window, "Line")->trigger();
+        for (const geom::Vec2 at : {geom::Vec2{60, 40}, {110, 40}, {110, 10}})
+            shop.click(at);
+        action(shop.window, "Undo")->trigger();
+        shop.key(Qt::Key_Return);
+        QVERIFY(hasObjects(shop, 3));
+        QCOMPARE(frameOf(shop, 2), str("60.00,40.00 110.00,40.00"));
+        // Now it is what was drawn.
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(hasObjects(shop, 2));
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    void drawsFastAndSelectsTheLast() {
+        Workshop shop(2);
+        shop.click({10, 20});
+        QCOMPARE(shop.selected(), QStringList{str("v1")});
+        QVERIFY(shop.settles());
+        action(shop.window, "Rectangle")->trigger();
+        QCOMPARE(shop.selected(), QStringList{str("v1")});
+        // Nothing is read from the host in between.
+        for (const double x : {200.0, 300.0, 400.0}) {
+            shop.press({x, 200});
+            shop.go({x + 30, 230});
+            shop.release({x + 30, 230});
+        }
+        QCOMPARE(objectsIn(shop.project()), std::size_t(2));
+        QVERIFY(hasObjects(shop, 5));
+        QVERIFY(shop.settles());
+        const auto& all = shop.project().view()->sheets[0].layers[0].drawables;
+        QVERIFY(isSelected(shop, {all[4]->id}));
+        QVERIFY(placeOf(shop.project().view(), all[4]->id.toLatin1())->x > 350);
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.selected(), QStringList{all[4]->id});
+        QCOMPARE(shop.known(), QStringList{all[4]->id});
+    }
+
+    void drawsOnTheActiveLayer() {
+        Workshop shop(0);
+        QCOMPARE(run(shop.project(), "layer.add", obj({{"sheet", "s1"}, {"name", "Upper"}})),
+                 QString());
+        QVERIFY(until([&] { return shop.project().view()->sheets[0].layers.size() == 2; }));
+        const doc::Id upper = layerIds(shop)[1];
+        const doc::Id lower = layerIds(shop)[0];
+        const auto isActive = [&](const doc::Id& id) {
+            return run(shop.project(), "layer.set-active", obj({{"id", id}})).isEmpty() &&
+                   until([&] { return shop.project().view()->sheets[0].activeLayer == id; });
+        };
+        const auto inUpper = [&] {
+            return shop.project().view()->sheets[0].layers[1].drawables.size();
+        };
+        QVERIFY(isActive(upper));
+        action(shop.window, "Circle")->trigger();
+        const Strip strip{shop};
+        const QString usual = strip.hint();
+        strip.type(str("x 100 y 100 diameter 40"));
+        strip.enter("x");
+        QVERIFY(hasObjects(shop, 1));
+        QCOMPARE(inUpper(), std::size_t(1));
+
+        // Locked, or hidden: it says so before anybody tries, and again when they do.
+        struct Way {
+            const char* command;
+            const char* argument;
+            bool value;
+            QString says;
+        };
+        for (const Way& way :
+             {Way{"layer.lock", "locked", true,
+                  str("The layer Upper is locked. Unlock it or choose another one.")},
+              Way{"layer.show", "visible", false,
+                  str("The layer Upper is hidden. Show it or choose another one.")}}) {
+            shop.messages.clear();
+            const auto set = [&](bool value) {
+                return run(shop.project(), way.command,
+                           obj({{"id", upper}, {way.argument, value}}));
+            };
+            QCOMPARE(set(way.value), QString());
+            QVERIFY(until([&] { return strip.hint() == way.says; }));
+            strip.type(str("x 150"));
+            QVERIFY(!strip.button("finish").isEnabled());
+            strip.enter("x");
+            QCOMPARE(shop.messages, QStringList{way.says});
+            shop.key(Qt::Key_Escape); // what was typed
+            shop.press({200, 200});
+            shop.go({230, 230});
+            shop.release({230, 230});
+            QVERIFY(shop.messages.size() >= 2);
+            QCOMPARE(shop.messages.back(), way.says);
+            QVERIFY(shop.settles());
+            QCOMPARE(objectsIn(shop.project()), std::size_t(1));
+            // Another layer will do.
+            QVERIFY(isActive(lower));
+            QVERIFY(until([&] { return strip.hint() == usual; }));
+            QVERIFY(isActive(upper));
+            QVERIFY(until([&] { return strip.hint() == way.says; }));
+            QCOMPARE(set(!way.value), QString());
+            QVERIFY(until([&] { return strip.hint() == usual; }));
+        }
+        strip.type(str("x 150"));
+        strip.enter("x");
+        QVERIFY(hasObjects(shop, 2));
+        QCOMPARE(inUpper(), std::size_t(2));
+    }
+
+    // The window does not know yet that the layer is locked, or gone.
+    void drawingIsRefused() {
+        Workshop shop(1);
+        action(shop.window, "Rectangle")->trigger();
+        QVERIFY(shop.settles());
+        QVERIFY(shop.isDoneUnseen("layer.lock", obj({{"id", "l1"}})));
+        shop.press({200, 200});
+        shop.go({230, 230});
+        shop.release({230, 230});
+        QCOMPARE(shop.messages, QStringList{});
+        QVERIFY(until([&] { return !shop.messages.isEmpty(); }));
+        QVERIFY2(shop.messages[0].endsWith(str(" Nothing was drawn.")),
+                 qPrintable(shop.messages[0]));
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(1));
+        // It can be drawn once it is unlocked, and there is no trace of the refused one.
+        QVERIFY(doneAt(shop.agent->command("layer.lock", obj({{"id", "l1"}, {"locked", false}}))) >
+                0);
+        QVERIFY(shop.settles());
+        shop.press({300, 200});
+        shop.go({330, 230});
+        shop.release({330, 230});
+        QVERIFY(hasObjects(shop, 2));
+    }
+
+    void leavesTheTools() {
+        MainWindow window(hosts());
+        window.show();
+        QVERIFY(!action(window, "Rectangle")->isEnabled());
+        QVERIFY(!action(window, "Select")->isEnabled());
+
+        Workshop shop(1);
+        const Strip strip{shop};
+        QVERIFY(action(shop.window, "Select")->isChecked());
+        QVERIFY(!strip.panel());
+        action(shop.window, "Rectangle")->trigger();
+        QVERIFY(!action(shop.window, "Select")->isChecked());
+        // Escape first gives up what is typed, wherever the keyboard is, and then the tool.
+        strip.type(str("width 33"));
+        QTest::keyClick(&strip.number("width"), Qt::Key_Escape);
+        QVERIFY(strip.panel());
+        QVERIFY(shop.canvas().hasFocus());
+        shop.press({200, 200});
+        shop.go({230, 230});
+        shop.key(Qt::Key_Escape);
+        QVERIFY(strip.panel());
+        shop.release({230, 230});
+        shop.key(Qt::Key_Escape);
+        QVERIFY(!strip.panel());
+        QVERIFY(action(shop.window, "Select")->isChecked());
+        QVERIFY(!shop.canvas().drawing());
+        // One tool for the other, the button on the strip, and Select.
+        action(shop.window, "Star")->trigger();
+        action(shop.window, "Circle")->trigger();
+        QVERIFY(&strip.number("diameter"));
+        QVERIFY(until([&] { return shop.window.findChildren<DrawPanel*>().size() == 1; }));
+        QVERIFY(press(strip.panel(), "Close"));
+        QVERIFY(!strip.panel() && !shop.canvas().drawing());
+        action(shop.window, "Circle")->trigger();
+        action(shop.window, "Select")->trigger();
+        QVERIFY(!strip.panel() && !shop.canvas().drawing());
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(1));
+
+        // There is room for one strip that asks for numbers.
+        action(shop.window, "Select All")->trigger();
+        const Below panel{shop};
+        action(shop.window, "Join...")->trigger();
+        QVERIFY(panel.path());
+        action(shop.window, "Circle")->trigger();
+        QVERIFY(!panel.path() && strip.panel());
+        action(shop.window, "Join...")->trigger();
+        QVERIFY(panel.path() && !strip.panel());
+        QVERIFY(action(shop.window, "Select")->isChecked());
+
+        // And it goes with the project.
+        action(shop.window, "Line")->trigger();
+        shop.click({200, 200});
+        QVERIFY(killHost(shop.window.project(0)));
+        QVERIFY(!strip.panel() && !shop.canvas().drawing());
+        QVERIFY(!action(shop.window, "Line")->isEnabled());
+        QVERIFY(action(shop.window, "Select")->isChecked());
+    }
+
+    void typesWhileDragging() {
+        Workshop shop(0);
+        shop.canvas().setSnapping(false);
+        action(shop.window, "Rectangle")->trigger();
+        const Strip strip{shop};
+        shop.click({200, 200});
+        shop.go({250, 250});
+        shop.key(Qt::Key_6);
+        QVERIFY(strip.number("width").hasFocus());
+        QTest::keyClicks(&strip.number("width"), typed("0.5"));
+        QCOMPARE(strip.number("width").text(), typed("60.5"));
+        // The mouse goes on, and changes the height only.
+        const QString height = strip.number("height").text();
+        shop.go({250, 300});
+        QCOMPARE(strip.number("width").text(), typed("60.5"));
+        QVERIFY(strip.number("height").text() != height);
+        strip.type(str("height 20"));
+        strip.enter("height");
+        QVERIFY(hasObjects(shop, 1));
+        const geom::Bounds all = contoursOf(shop, 0)[0].bounds();
+        QVERIFY(std::abs(all.max.x - all.min.x - 60.5) < 1e-9);
+        QVERIFY(std::abs(all.max.y - all.min.y - 20.0) < 1e-9);
+
+        // What it needs is said while it is typed.
+        strip.type(str("radius 11"));
+        QCOMPARE(strip.hint(), str("The corner radius can be at most half of the shorter side."));
+        QVERIFY(!strip.button("finish").isEnabled());
+        strip.type(str("radius -"));
+        QVERIFY(strip.hint().startsWith(str("Corner radius:")));
+        strip.type(str("radius 10"));
+        QVERIFY(strip.button("finish").isEnabled());
+
+        // The size is there again the next time, the place and the corners are not.
+        strip.enter("radius");
+        QVERIFY(hasObjects(shop, 2));
+        action(shop.window, "Select")->trigger();
+        action(shop.window, "Rectangle")->trigger();
+        QCOMPARE(strip.number("width").text(), typed("60.5"));
+        QCOMPARE(strip.number("height").text(), str("20"));
+        QCOMPARE(strip.number("radius").text(), str("0"));
+        QCOMPARE(strip.number("x").text(), str("0"));
+    }
+
+    void drawStripsFitSmallScreens() {
+        for (const DrawTool& tool : drawTools()) {
+            const DrawPanel panel(tool);
+            const int width = panel.minimumSizeHint().width();
+            QVERIFY2(width > 0 && width <= 1000,
+                     qPrintable(str("%1: %2").arg(QLatin1String(tool.title)).arg(width)));
+        }
     }
 };
 
