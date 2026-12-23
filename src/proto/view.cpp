@@ -473,7 +473,9 @@ ViewReader::Step ViewReader::begin(const QJsonObject& params) {
     const QJsonValue remove = params.value(u"remove");
     if (!revision || (!base && !baseValue.isNull()) || (base && *base >= *revision) || !chunks ||
         *chunks > m_limits.chunks || !sheets.isArray() || !remove.isArray() ||
-        (!base && !remove.toArray().isEmpty()))
+        (!base && !remove.toArray().isEmpty()) ||
+        // Also a new subscription is to the same session, whose revisions only grow.
+        (!base && m_view && *revision < m_view->revision))
         return malformed(QStringLiteral("The start of a view is malformed."));
 
     auto next = std::make_shared<View>();
@@ -573,7 +575,14 @@ std::optional<ViewPtr> ViewReader::apply() {
     QHash<doc::Id, Places> layers;
     for (ViewSheet& sheet : m_next->sheets)
         for (ViewLayer& layer : sheet.layers)
-            layers.insert(layer.id, {&layer, records.size()});
+            layers.insert(layer.id, {&layer});
+    // Counted for each layer, or a small update could ask for records times layers.
+    for (const ReadRecord& record : records) {
+        const auto place = layers.find(record.layer);
+        if (place == layers.end())
+            return std::nullopt;
+        ++place->most;
+    }
 
     // The drawables that stay keep their places. The others leave holes.
     if (!m_full)
@@ -598,7 +607,7 @@ std::optional<ViewPtr> ViewReader::apply() {
 
     for (ReadRecord& record : records) {
         const Places on = layers.value(record.layer);
-        if (!on.layer || record.order >= on.most)
+        if (record.order >= on.most)
             return std::nullopt;
         auto& places = on.layer->drawables;
         if (record.order >= places.size())
