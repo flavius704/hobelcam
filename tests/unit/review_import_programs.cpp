@@ -86,6 +86,15 @@ class ReviewImportPrograms : public QObject {
         return all.join(u' ');
     }
 
+    static QString noteCodes(const Result<Reply>& reply) {
+        QStringList all;
+        if (reply)
+            for (const QJsonValue& note : reply.value().value.value(u"notes"_s).toArray())
+                all << note[u"code"_s].toString();
+        all.sort();
+        return all.join(u' ');
+    }
+
 private slots:
     void initTestCase() { QVERIFY(addImportCommand(m_registry, host::readDrawing)); }
     void init() {
@@ -233,6 +242,135 @@ private slots:
                             std::min(nearest, geom::distance(contour.start(),
                                                              geom::Vec2{10.123, 20.456} * kPoint));
         QVERIFY2(nearest < 0.0025, qPrintable(QString::number(nearest) + u" mm"));
+    }
+
+    // The same however it asks, and with what its page does by itself.
+    void oddPageSettings_data() {
+        QTest::addColumn<QByteArray>("before");
+        QTest::addColumn<QString>("box");
+        const auto row = [](const char* name, const char* before,
+                            const QString& box = u"10 20 60 80"_s) {
+            QTest::newRow(name) << QByteArray(before) << box;
+        };
+        row("page of a typesetter", "statusdict begin 612 792 30 1 setpageparams end");
+        row("margin of a typesetter", "statusdict begin 30 setpagemargin end");
+        row("margins of a typesetter", "statusdict begin 20 30 setmargins end");
+        row("if there is one",
+            "/setpagedevice where { pop << /Orientation 1 >> setpagedevice } if");
+        row("cannot be changed", "<< /Orientation 3 >> readonly setpagedevice");
+        row("as it was", "currentpagedevice setpagedevice");
+        row("others stay", "<< /Orientation 1 /Install { 2 2 scale } >> setpagedevice",
+            u"20 40 120 160"_s);
+        row("turned by itself", "<< /Install { 90 rotate } >> setpagedevice", u"-80 10 -20 60"_s);
+        row("for each page", "<< /BeginPage { pop 2 2 scale } >> setpagedevice",
+            u"20 40 120 160"_s);
+        row("own file dictionary", "<< /Orientation 1 >> dup setpagedevice /Orientation get 1 ne "
+                                   "{ 5 5 translate } if");
+        row("no dictionary", "{ 5 setpagedevice } stopped { 5 ne { 9 9 translate } if } if");
+        row("wrong values", "{ << /PageSize [1 (a)] >> setpagedevice } stopped { type /dicttype ne "
+                            "{ 9 9 translate } if } if count 0 ne { 9 9 translate } if");
+        row("saved and back", "save << /Orientation 1 >> setpagedevice restore");
+    }
+    void oddPageSettings() {
+        if (QStandardPaths::findExecutable(u"gs"_s).isEmpty())
+            QSKIP("Ghostscript is not installed");
+        QFETCH(const QByteArray, before);
+        QFETCH(const QString, box);
+        QCOMPARE(boxOf(import("%!PS-Adobe-3.0\n" + before + kDrawing + "showpage\n")), box);
+    }
+
+    // Paint on the whole page is left out with a note, whatever paper was asked for, and does not
+    // change where the drawing is.
+    void paintedPapers_data() { paperOfPostScript_data(); }
+    void paintedPapers() {
+        if (QStandardPaths::findExecutable(u"gs"_s).isEmpty())
+            QSKIP("Ghostscript is not installed");
+        QFETCH(const QByteArray, before);
+        const auto reply =
+            import("%!PS-Adobe-3.0\n" + before + " gsave clippath 1 setgray fill grestore" +
+                   kDrawing + "showpage\n");
+        QCOMPARE(boxOf(reply), u"10 20 60 80"_s);
+        QCOMPARE(reply.value().value.value(u"total"_s).toInt(), 1);
+        QCOMPARE(noteCodes(reply), u"whole_page"_s);
+    }
+    void onlyPaint() {
+        if (QStandardPaths::findExecutable(u"gs"_s).isEmpty())
+            QSKIP("Ghostscript is not installed");
+        const auto reply = import("%!PS-Adobe-3.0\nclippath fill showpage\n");
+        QVERIFY(reply);
+        QCOMPARE(reply.value().value.value(u"total"_s).toInt(), 0);
+        QCOMPARE(noteCodes(reply), u"whole_page"_s);
+    }
+
+    // A rectangle around everything, which is a sheet to be cut out, is no page.
+    void ownRectangles_data() {
+        QTest::addColumn<QByteArray>("rectangle");
+        QTest::addColumn<QString>("box");
+        const auto row = [](const char* rectangle, const QString& box) {
+            QTest::newRow(rectangle) << QByteArray(rectangle) << box;
+        };
+        row("0 0 595 842", u"0 0 595 842"_s);
+        row("0.99 0.01 100.02 50.98", u"0.99 0.01 101.01 50.99"_s);
+        row("-0.5 -0.5 1 1", u"-0.5 -0.5 0.5 0.5"_s);
+        row("0 0 14400 14400", u"0 0 14400 14400"_s);
+        row("-30000 -20000 90000 70000", u"-30000 -20000 60000 50000"_s);
+    }
+    void ownRectangles() {
+        if (QStandardPaths::findExecutable(u"gs"_s).isEmpty())
+            QSKIP("Ghostscript is not installed");
+        QFETCH(const QByteArray, rectangle);
+        QFETCH(const QString, box);
+        for (const char* const paint : {"rectstroke", "rectfill"}) {
+            // Alone, and on a page that is painted first and cut to it.
+            QCOMPARE(boxOf(import("%!PS-Adobe-3.0\n" + rectangle + ' ' + paint + " showpage\n")),
+                     box);
+            QCOMPARE(
+                boxOf(import("%!PS-Adobe-3.0\ngsave clippath 1 setgray fill grestore " + rectangle +
+                             " rectclip " + rectangle + ' ' + paint + " showpage\n")),
+                box);
+        }
+        QCOMPARE(
+            boxOf(import("%!PS-Adobe-3.0\n" + rectangle + " rectclip clippath fill showpage\n")),
+            box);
+    }
+
+    // It ends by itself in the very moment that it is stopped, again and again. Whoever gets that
+    // wrong ends this program, waits without an end, or gives an error of its own.
+    void endsWhenStopped() {
+#ifdef Q_OS_UNIX
+        QElapsedTimer clock;
+        clock.start();
+        int stopped = 0;
+        for (int i = 0; i < 150; ++i) {
+            const auto result = run("echo x\nsleep 0.0" + QByteArray::number(i % 10) + "\n",
+                                    {.milliseconds = 30 + i % 40, .mostPrinted = i % 3});
+            if (!result) {
+                ++stopped;
+                QVERIFY2(textOf(result).endsWith(u"it had too much to say."_s) ||
+                             textOf(result).contains(u"it took longer than"_s),
+                         qPrintable(textOf(result)));
+            } else {
+                QCOMPARE(result.value(), QByteArray("x\n"));
+            }
+        }
+        QVERIFY(stopped > 0 && stopped < 150);
+        QVERIFY2(clock.elapsed() < 60'000, qPrintable(QString::number(clock.elapsed())));
+#else
+        QSKIP("Needs a shell");
+#endif
+    }
+
+    // What it leaves behind keeps the output open, which is no reason to wait for that.
+    void leavesSomethingBehind() {
+#ifdef Q_OS_UNIX
+        QElapsedTimer clock;
+        clock.start();
+        const auto result = run("sleep 5 &\necho x\n", {});
+        QCOMPARE(textOf(result), u"printed 2 bytes"_s);
+        QVERIFY2(clock.elapsed() < 4000, qPrintable(QString::number(clock.elapsed())));
+#else
+        QSKIP("Needs a shell");
+#endif
     }
 
     // A file may end itself. What was drawn before is there, or somebody says that it is not.

@@ -271,6 +271,70 @@ private slots:
                  qPrintable(shapes(result) + u" / " + codes(result)));
     }
 
+    // All around is still only a line.
+    void arcAllAround() {
+        const QByteArray around = order(0x0817, {95, 50, 95, 60, 100, 10, 90, 0});
+        const QByteArray blue = order(0x02FC, {0, 0, 255, 0});
+        const Imported line = readWmf(wmf(pen(0, 255, 0, 0) + blue + use(0) + use(1) + around));
+        QCOMPARE(line.layers.size(), std::size_t(1));
+        const ImportedObject& object = line.layers[0].objects.at(0);
+        QVERIFY(object.contours.at(0).closed());
+        QVERIFY(shapes(line).startsWith(u"#ff0000"));
+        QVERIFY2(!shapes(line).contains(u"filled"), qPrintable(shapes(line)));
+        // A pie and a chord of the same points have an area.
+        for (const int number : {0x081A, 0x0830}) {
+            const Imported area = readWmf(wmf(kNoPen + blue + use(0) + use(1) +
+                                              order(number, {95, 50, 95, 60, 100, 10, 90, 0})));
+            QVERIFY2(shapes(area).contains(u"filled"), qPrintable(shapes(area)));
+        }
+    }
+
+    // A mask in a mask, one in several parts and one that is painted too.
+    void masksInMasks() {
+        const auto box = [](int left, int right) {
+            return "%1 0 m %2 0 L %2 10 L %1 10 L h "_ba.replace("%1", QByteArray::number(left))
+                .replace("%2", QByteArray::number(right));
+        };
+        const auto line = [](int left, int right) {
+            return QByteArray::number(left) + " 1 m " + QByteArray::number(right) + " 9 L S ";
+        };
+        const QByteArray two = "*u " + box(5, 8) + "W n " + box(20, 30) + "W n *U ";
+        const QByteArray in = "q " + box(0, 10) + "W n q " + two;
+        QCOMPARE(codes(ai(in + line(6, 9) + "Q Q")), u"");
+        QCOMPARE(codes(ai(in + line(6, 12) + "Q Q")), u"clipped");
+        // The outer one alone holds again after the inner one, and none after both.
+        QCOMPARE(codes(ai(in + "Q " + line(1, 9) + "Q")), u"");
+        QCOMPARE(codes(ai(in + "Q " + line(1, 12) + "Q")), u"clipped");
+        QCOMPARE(codes(ai(in + "Q Q " + line(1, 90))), u"");
+        // The other way round, with a compound path that is none after it.
+        const QByteArray other = "q " + two + "q " + box(0, 10) + "W n ";
+        QCOMPARE(codes(ai(other + "*u " + line(6, 7) + line(8, 9) + "*U Q Q")), u"");
+        QCOMPARE(codes(ai(other + line(6, 12) + "Q Q")), u"clipped");
+        // Its own line does not cut a mask.
+        const Imported painted = ai("q *u " + box(0, 10) + "W s " + box(20, 30) + "W s *U Q");
+        QCOMPARE(codes(painted), u"");
+        QCOMPARE(painted.layers.at(0).objects.at(0).contours.size(), std::size_t(2));
+        // Compound in compound.
+        QCOMPARE(codes(ai("q *u *u " + box(0, 3) + "W n *U " + box(6, 9) + "W n *U " + line(1, 8))),
+                 u"");
+    }
+
+    void exponentsOfAnyForm() {
+        QCOMPARE(shapes(ai("1E+1 -2.5e-1 m .5e1 5.e0 L S")), u"#000000: 10,-0.25 L5,5");
+        QCOMPARE(shapes(ai("+1e0 --2e0 m 3 4e00 L S")), u"#000000: 1,-2 L3,4");
+        // Those that only begin like one do not become a word that paints or cuts.
+        for (const QByteArray odd : {"1e", "1e+", "1ee1", "1e1e1", "e1", "1e5S", "1e99999"})
+            QCOMPARE(unsound(ai("1 2 m " + odd + " 4 L S 5 6 m 7 8 L S")), QString());
+    }
+
+    // The word that ends the text can come after a part that is not read.
+    void textAroundAPart() {
+        const Imported result =
+            ai("0 To (a) Tx\n%AI5_BeginRaster\nTO 9 9 m\n%AI5_EndRaster\nTO 5 6 m 7 8 L S");
+        QCOMPARE(shapes(result), u"#000000: 5,6 L7,8");
+        QVERIFY2(!codes(result).contains(u"cut_short"), qPrintable(codes(result)));
+    }
+
     void damagedAi() {
         const QByteArray whole =
             "%AI5_BeginLayer\n1 1 1 1 0 0 0 79 128 255 Lb\n(Cut) Ln\n"
