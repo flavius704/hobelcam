@@ -111,7 +111,9 @@ private:
     // What is there under path() is ours, also if it could not be removed.
     bool m_isNameOurs = false;
 
-    QByteArray m_begin; // of the command that is running, if any
+    // Of the command that is running, if any. After find() that is the interrupted one, until
+    // ended() says that somebody has been told.
+    QByteArray m_begin;
     // To see when most of it is about steps that nobody can reach any more.
     std::vector<qint64> m_steps; // the size of each in the history
     qint64 m_waste = 0;

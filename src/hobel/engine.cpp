@@ -366,6 +366,7 @@ doc::Result<Loaded> Engine::recover(const doc::Arguments& arguments, Watch& watc
     project.savedRevision = file.revision;
     if (!found.interrupted.isEmpty())
         project.value.insert(QStringLiteral("interrupted"), found.interrupted);
+    found.journal->ended(); // or the next crash would name the same command again
     journal = std::move(found.journal);
     return project;
 }

@@ -78,6 +78,7 @@ public:
 private:
     explicit RecordFile(const QString& path);
     bool isFollowedByRecord();
+    bool isWhole(qint64 at, qint64 size, quint32 sum);
     void flushNowAndThen();
     bool reopen();
 

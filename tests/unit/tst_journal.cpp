@@ -237,6 +237,51 @@ private slots:
         }
     }
 
+    // What is behind a gap is not where it was written, but it must be seen all the same.
+    void missingOrTwice() {
+        const QByteArray whole = threeRecords(file("a"));
+        const qsizetype first = 24 + body(1).size();
+        const qsizetype second = 24 + body(2).size();
+        const auto read = [&](const QByteArray& bytes) {
+            write(file("a"), bytes);
+            const auto records = openRecords(file("a"));
+            return readThree(*records);
+        };
+        const QByteArray twice = whole.first(first) + whole;
+        QCOMPARE(read(twice), std::pair(1, RecordFile::Read::Damaged));
+        QCOMPARE(read(whole.sliced(1)), std::pair(0, RecordFile::Read::Damaged));
+        for (qsizetype n = 1; n < second; ++n) {
+            const QByteArray shorter = whole.first(first) + whole.sliced(first + n);
+            QCOMPARE(read(shorter), std::pair(1, RecordFile::Read::Damaged));
+        }
+        // The last one alone cannot be told from one that a crash has cut off, and what is
+        // inside a record that was cut off is not a record.
+        QCOMPARE(read(whole + whole.sliced(first + second)), std::pair(3, RecordFile::Read::Torn));
+        QCOMPARE(read(whole + whole.sliced(first + second).chopped(1)),
+                 std::pair(3, RecordFile::Read::Torn));
+    }
+
+    // The bytes behind the gap are more than are read at once.
+    void largeBehindAGap() {
+        const QByteArray large((qsizetype(9) << 20) + 5, 'x');
+        {
+            auto made = RecordFile::create(file("a"));
+            QVERIFY(made.index() == 0);
+            QVERIFY(!std::get<0>(made)->append(1, body(1)));
+            QVERIFY(!std::get<0>(made)->append(2, large));
+        }
+        QByteArray bytes = bytesOf(file("a")).sliced(1);
+        for (const bool isWhole : {true, false}) {
+            if (!isWhole)
+                bytes.back() = 'y';
+            write(file("a"), bytes);
+            const auto records = openRecords(file("a"));
+            FileRecord record;
+            QCOMPARE(records->read(record),
+                     isWhole ? RecordFile::Read::Damaged : RecordFile::Read::Torn);
+        }
+    }
+
     void movesAndGoes() {
         auto made = RecordFile::create(file("a"));
         QVERIFY(made.index() == 0);
@@ -442,6 +487,22 @@ private slots:
         QCOMPARE(again.random(2), QString());
         again.journal.reset();
         QCOMPARE(find("a.hbl").value()->interrupted, QString());
+    }
+
+    // Until it has been told, and not again after that.
+    void interruptedOnce() {
+        Open open(m_registry, folder(), {path("a.hbl"), {}, {}});
+        QCOMPARE(open.random(1), QString());
+        open.journal->begin(str("layer.rename"), {{str("id"), str("l1")}});
+        open.journal.reset();
+        QCOMPARE(find("a.hbl").value()->interrupted, str("layer.rename"));
+        auto found = find("a.hbl");
+        auto told = std::move(found).value();
+        QCOMPARE(told->interrupted, str("layer.rename"));
+        told->journal->ended();
+        told->journal.reset();
+        QCOMPARE(find("a.hbl").value()->interrupted, QString());
+        QCOMPARE(find("a.hbl").value()->session->revision(), 1);
     }
 
     // ---- Around a save

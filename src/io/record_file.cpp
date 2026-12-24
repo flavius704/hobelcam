@@ -24,7 +24,7 @@ namespace {
 
 // In front of the bytes of each record, all in little-endian order: kMagic, kind (4 bytes
 // each), size (8), the checksum of the bytes, and that of this header with the place of the
-// record in the file. So nothing that is copied or left from another file counts as a record.
+// record in the file. So nothing that is copied or left from another file is read as a record.
 constexpr quint32 kMagic = 0x4c4a4248; // "HBJL"
 constexpr qint64 kHeader = 24;
 constexpr qint64 kBlock = qint64(4) << 20;
@@ -52,13 +52,19 @@ std::array<char, kHeader> headerBytes(const Header& header, qint64 place) {
     return bytes;
 }
 
-std::optional<Header> readHeader(const char* bytes, qint64 place) {
-    if (qFromLittleEndian<quint32>(bytes) != kMagic ||
-        qFromLittleEndian<quint32>(bytes + 20) != headerSum(bytes, place))
+// Of a record that need not be at its place in the file.
+std::optional<Header> readMovedHeader(const char* bytes) {
+    if (qFromLittleEndian<quint32>(bytes) != kMagic)
         return std::nullopt;
     const Header header{qFromLittleEndian<quint32>(bytes + 4), qFromLittleEndian<qint64>(bytes + 8),
                         qFromLittleEndian<quint32>(bytes + 16)};
     return header.size >= 0 ? std::optional(header) : std::nullopt;
+}
+
+std::optional<Header> readHeader(const char* bytes, qint64 place) {
+    return qFromLittleEndian<quint32>(bytes + 20) == headerSum(bytes, place)
+               ? readMovedHeader(bytes)
+               : std::nullopt;
 }
 
 // For the life of this process. False if another one has it. A file system without locks
@@ -148,7 +154,23 @@ RecordFile::Read RecordFile::read(FileRecord& record) {
     return Read::Record;
 }
 
-// Whether the header of a record is anywhere behind the place where the next one should be.
+// Whether these are the bytes that the checksum in the header is of.
+bool RecordFile::isWhole(qint64 at, qint64 size, quint32 sum) {
+    if (size > m_file.size() - at || !m_file.seek(at))
+        return false;
+    quint32 found = 0;
+    while (size > 0) {
+        const QByteArray block = m_file.read(std::min(size, kBlock));
+        if (block.isEmpty())
+            return false;
+        found = crc32(block, found);
+        size -= block.size();
+    }
+    return found == sum;
+}
+
+// Whether anything behind the place where the next record should be is the header of one, or
+// a whole one that is not where it was written: then something before it is missing or doubled.
 bool RecordFile::isFollowedByRecord() {
     std::array<char, 4> magic{};
     qToLittleEndian(kMagic, magic.data());
@@ -158,9 +180,15 @@ bool RecordFile::isFollowedByRecord() {
         const QByteArray block = m_file.read(kBlock);
         if (block.size() < kHeader)
             return false;
-        for (qsizetype i = 0; (i = block.indexOf(wanted, i)) >= 0; ++i)
-            if (i + kHeader <= block.size() && readHeader(block.constData() + i, at + i))
+        for (qsizetype i = 0; (i = block.indexOf(wanted, i)) >= 0; ++i) {
+            if (i + kHeader > block.size())
+                break;
+            const char* bytes = block.constData() + i;
+            const auto moved = readMovedHeader(bytes);
+            if (readHeader(bytes, at + i) ||
+                (moved && isWhole(at + i + kHeader, moved->size, moved->sum)))
                 return true;
+        }
         at += block.size() - kHeader + 1; // a header may lie across the end of the block
     }
     return false;

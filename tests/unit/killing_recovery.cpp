@@ -1684,8 +1684,6 @@ private slots:
             const QJsonObject result = askToRecover(r.path);
             const QString outcome =
                 codeOf(result).isEmpty() ? str("revision %1").arg(doneAt(result)) : codeOf(result);
-            if (what.startsWith(u"record"))
-                QEXPECT_FAIL("", "The later ones are dropped without a word, M1-39", Continue);
             QCOMPARE(outcome, str("damaged"));
         });
     }
@@ -1844,7 +1842,6 @@ private slots:
             m_gui.reset();
             const QJsonObject again = askToRecover(r.path);
             QCOMPARE(doneAt(again), 1);
-            QEXPECT_FAIL("", "The first crash is told again after the second, M1-39", Continue);
             QCOMPARE(interrupted(again), QString());
         });
     }
