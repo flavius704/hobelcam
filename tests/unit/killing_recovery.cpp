@@ -32,6 +32,10 @@
 #include <set>
 #include <utility>
 
+#ifdef Q_OS_UNIX
+#include <csignal>
+#endif
+
 using namespace hobel;
 using namespace hobel::proto;
 using namespace hobel::test;
@@ -1920,6 +1924,182 @@ private slots:
         }
         QCOMPARE(authors, first == 2 ? QStringList({str("cli"), str("gui")})
                                      : QStringList(calls[std::size_t(first)].author));
+    }
+
+    // Who can have made the step of revision 6, by the replies: "y" lists a change, "n" lists
+    // nothing, "-" never came. One letter for each client, all of which sent the same.
+    void whoseStep_data() {
+        QTest::addColumn<QByteArray>("name");
+        QTest::addColumn<QByteArray>("told");
+        QTest::addColumn<QStringList>("authors");
+        const auto row = [](const char* name, const char* told, const char* authors) {
+            QTest::addRow("%s %s", name, told) << QByteArray(name) << QByteArray(told)
+                                               << str(authors).split(u' ', Qt::SkipEmptyParts);
+        };
+        row("layer.lock", "ny", "gui");
+        row("layer.lock", "nny", "mcp");
+        row("layer.lock", "yy", "");
+        row("layer.lock", "nn", "");
+        row("layer.lock", "n-", "gui");
+        row("layer.lock", "-n", "cli");
+        row("layer.lock", "y-", "cli");
+        row("layer.lock", "nn-", "mcp");
+        row("sheet.reorder", "nnn", "cli gui mcp");
+        row("sheet.reorder", "n-", "cli gui");
+    }
+    void whoseStep() {
+        QFETCH(const QByteArray, name);
+        QFETCH(const QByteArray, told);
+        QFETCH(const QStringList, authors);
+        const auto from = std::make_shared<const State>();
+        const auto to = std::make_shared<const State>();
+        World before(ProjectPath::untitled());
+        before.states = {from};
+        before.revision = 5;
+        const Action action{name.constData(), {}, [=](const StatePtr&, Draft&) { return to; }};
+        const QString clients[] = {str("cli"), str("gui"), str("mcp")};
+        std::vector<Call> calls;
+        std::set<std::size_t> left;
+        for (std::size_t i = 0; i < std::size_t(told.size()); ++i) {
+            Call call{action, clients[i], {}, {}};
+            if (told[qsizetype(i)] != '-')
+                call.reply = obj({{"revision", 6},
+                                  {"changed", told[qsizetype(i)] == 'y' ? QJsonArray{str("l1")}
+                                                                        : QJsonArray{}}});
+            calls.push_back(call);
+            left.insert(i);
+        }
+        std::vector<World> worlds;
+        Stuck stuck;
+        become(before, calls, left, worlds, stuck);
+        std::set<QString> found;
+        for (const World& w : worlds) {
+            QCOMPARE(w.revision, 6);
+            QCOMPARE(w.steps.size(), std::size_t{1});
+            found.insert(w.steps[0].author);
+        }
+        QCOMPARE(QStringList(found.begin(), found.end()), authors);
+    }
+
+    // The same with the real host: whose step it is follows from the replies, in the history of the
+    // living host and after a crash. sheet.reorder is the command whose replies do not tell.
+    void sameCommandOnHost() {
+        guarded([&] {
+            freshFolder();
+            const ProjectPath path =
+                ProjectPath::of(file("job.hbl"), ProjectPath::For::New).value();
+            m_gui = start(path, Mode::New);
+            startAnew(path, m_gui->command("project.new"));
+            joinGuests();
+            need(doneAt(m_gui->command("sheet.add")) == 1, str("no second sheet"));
+            const auto history = [&] {
+                return m_gui->command("project.history")
+                    .value(str("value"))[str("steps")]
+                    .toArray();
+            };
+            QStringList authors{str("gui")};
+            Random random(1);
+            const int rounds = 40;
+            int turned = 0;
+            for (int i = 0; i < rounds; ++i) {
+                const bool isLock = i % 4 != 3;
+                const char* const name = isLock ? "layer.lock" : "sheet.reorder";
+                const QJsonObject args =
+                    isLock ? obj({{"id", "l1"}, {"locked", i % 2 == 0}})
+                           : obj({{"id", "s1"}, {"position", i % 8 == 3 ? 1 : 0}});
+                QStringList order{str("gui"), str("cli")};
+                if (random.chance(50))
+                    order.swapItemsAt(0, 1);
+#ifdef Q_OS_UNIX
+                // So that it finds both at once and does not simply take the first one first.
+                const auto pid = pid_t(m_gui->process->processId());
+                need(::kill(pid, SIGSTOP) == 0, str("cannot stop the host"));
+#endif
+                for (const QString& author : order)
+                    (void)client(author).sendCommand(name, args);
+#ifdef Q_OS_UNIX
+                need(::kill(pid, SIGCONT) == 0, str("cannot wake the host"));
+#endif
+                QStringList tellers;
+                for (const QString& author : order) {
+                    Peer& peer = client(author);
+                    const QJsonObject reply = Peer::content(peer.reply(peer.lastId()));
+                    const std::int64_t at = doneAt(reply);
+                    need(at == authors.size() + 1 || at == authors.size(),
+                         str("unexpected reply ") + text(reply));
+                    if (tellsOfAChange(reply))
+                        tellers << author;
+                }
+                const QJsonArray steps = history();
+                if (steps.size() == authors.size()) {
+                    need(tellers.isEmpty(), str("told of a change that made no step"));
+                    continue;
+                }
+                need(steps.size() == authors.size() + 1, str("two steps of one change"));
+                const QString author = steps.last()[str("author")].toString();
+                if (isLock)
+                    need(tellers == QStringList(author),
+                         str("the step is of %1, told: %2").arg(author, tellers.join(u' ')));
+                else
+                    need(tellers.isEmpty(), str("sheet.reorder lists something"));
+                turned += author != order[0];
+                authors << author;
+            }
+            qInfo("%lld steps, %d of them by the one who sent second", qint64(authors.size()),
+                  turned);
+            const QJsonArray before = history();
+            kill(*m_gui);
+            for (auto& guest : m_guests)
+                guest.reset();
+            need(doneAt(askToRecover(path)) == authors.size(), str("another revision"));
+            QCOMPARE(history(), before);
+        });
+    }
+
+    // The reply that tells of the change waits behind a long view when the host dies, while
+    // the other client already knows that its own command changed nothing.
+    void lostReplyOnHost() {
+        guarded([&] {
+            freshFolder();
+            const ProjectPath path =
+                ProjectPath::of(file("job.hbl"), ProjectPath::For::New).value();
+            m_random = std::make_unique<Random>(1);
+            m_gui = start(path, Mode::New);
+            startAnew(path, m_gui->command("project.new"));
+            joinGuests();
+            for (int i = 0; i < 6; ++i)
+                (void)doOne(Actions(*m_random).large(*m_world->now()));
+            Action lock{"layer.lock", obj({{"id", "l1"}, {"locked", true}}),
+                        [](const StatePtr& before, Draft&) -> StatePtr {
+                            if (before->sheets[0].layers[0].locked)
+                                return before;
+                            State next = *before;
+                            next.sheets[0].layers[0].locked = true;
+                            return share(std::move(next));
+                        }};
+            m_gui->socket().setReadBufferSize(1); // so that it does not read the view
+            (void)m_gui->send("view.subscribe");
+            QTest::qWait(100);
+            (void)send(lock, str("gui"));
+            QTest::qWait(100);
+            const std::size_t second = send(lock, str("cli"));
+            Peer& cli = client(str("cli"));
+            answer(second, cli.reply(cli.lastId()));
+            need(doneAt(*m_calls[second].reply) == m_world->revision + 1 &&
+                     !tellsOfAChange(*m_calls[second].reply),
+                 str("the second one made the step"));
+            kill(*m_gui);
+            m_gui->socket().setReadBufferSize(0);
+            drain();
+            need(!m_calls[0].reply, str("the first reply came"));
+            std::vector<World> worlds = possible();
+            m_gui.reset();
+            for (auto& guest : m_guests)
+                guest.reset();
+            recover(path, {}, worlds);
+            QCOMPARE(m_world->steps.back().author, str("gui"));
+            kill(*m_gui);
+        });
     }
 
     void damagedJournal() {
