@@ -341,7 +341,9 @@ std::pair<Segment, Segment> Segment::split(double t) const {
     case Kind::Cubic:
         break;
     }
-    const auto between = [t](Vec2 a, Vec2 b) { return a * (1.0 - t) + b * t; };
+    // A control point at its end has to stay exactly there, or rounding would give the piece a
+    // direction of its own.
+    const auto between = [t](Vec2 a, Vec2 b) { return a == b ? a : a * (1.0 - t) + b * t; };
     const Vec2 a = between(m_start, m_control1);
     const Vec2 b = between(m_control1, m_control2);
     const Vec2 c = between(m_control2, m_end);

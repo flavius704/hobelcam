@@ -46,7 +46,8 @@ std::optional<Contour> moveNodes(const Contour& contour, const Chosen& chosen, V
 
 // Puts a handle at `to`. If the node is smooth, it stays so: the other handle turns with this one
 // and keeps its length, or gets the same length if the node is symmetric. Next to a line or an
-// arc, which cannot turn, this handle goes to the nearest place that keeps the direction. With
+// arc, which cannot turn, this handle goes to the nearest place that keeps the direction. It never
+// goes quite to the node, where it would have no direction. With
 // `alone` nothing else changes, and the handle goes exactly to `to`. Nothing if there is no such
 // handle, or if a segment that comes back to where it starts would become a point.
 std::optional<Contour> moveHandle(const Contour& contour, std::size_t node, NodeSide side, Vec2 to,
@@ -56,13 +57,15 @@ struct TypeOutcome {
     Contour contour;
     std::vector<std::size_t> ends; // nodes left alone because they are ends of an open contour
     // Nodes left alone because the segments beside them have no handles that could be changed,
-    // or, for a corner, because one comes back to its start and would be nothing without them.
+    // because one of these segments has no length, or, for a corner, because one comes back to its
+    // start and would be nothing without them.
     std::vector<std::size_t> fixed;
 };
 
 // Nodes that have the type already stay as they are, and a symmetric one counts as smooth.
 //
 // Corner: both handles go to the node, and a cubic with both handles at its ends becomes a line.
+// Two lines there and back become one open line.
 // Smooth: a handle next to a line or an arc turns to its direction. Otherwise both turn to the
 // direction between theirs and keep their lengths. Between two lines, both become cubics, and
 // between a line and an arc the line does.
@@ -82,8 +85,9 @@ std::optional<AddedNode> addNode(const Contour& contour, const ContourPlace& pla
 // Each run of segments between nodes that stay becomes one segment: a line if it was of lines, an
 // arc if it was of arcs of one circle and is not all of it, and otherwise a cubic that keeps the
 // directions at both ends of the run and is fitted to its shape. Without an end node, an open
-// contour ends at the next one. Nothing if fewer than two nodes are left. Two lines there and
-// back become one open line.
+// contour ends at the next one. Two lines there and back become one open line. With one node left,
+// a closed contour becomes one cubic from it back to it, unless the run was of lines. If the node
+// is smooth, that one encloses nothing. Nothing if that leaves nothing.
 std::optional<Contour> removeNodes(const Contour& contour, const Chosen& chosen);
 
 // The pieces that are left without the chosen segments, which stay exactly as they are and have the

@@ -28,10 +28,10 @@ bool samePlace(Vec2 p, Vec2 q) {
     return distance(p, q) <= tol::kSamePoint;
 }
 
-bool isPoint(const Segment& s) {
-    return samePlace(s.start(), s.end()) &&
-           (s.kind() != Kind::Cubic ||
-            (samePlace(s.start(), s.control1()) && samePlace(s.start(), s.control2())));
+bool isPoint(const Segment& s, double within = tol::kSamePoint) {
+    const auto isNear = [&](Vec2 p) { return distance(s.start(), p) <= within; };
+    return isNear(s.end()) &&
+           (s.kind() != Kind::Cubic || (isNear(s.control1()) && isNear(s.control2())));
 }
 
 // The segment on that side of a node, which the end of an open contour does not have.
@@ -92,7 +92,9 @@ Node nodeAt(const Contour& contour, std::size_t i) {
     }
     const Vec2 arriving = segments[*before].endDirection();
     const Vec2 leaving = segments[*after].startDirection();
-    if (std::abs(std::atan2(cross(arriving, leaving), dot(arriving, leaving))) > tol::kSmooth)
+    // A segment without length has no direction to go on in.
+    if (arriving == Vec2{} || leaving == Vec2{} ||
+        std::abs(std::atan2(cross(arriving, leaving), dot(arriving, leaving))) > tol::kSmooth)
         return node;
     node.type = NodeType::Smooth;
     if (node.in && node.out) {
@@ -184,10 +186,20 @@ std::optional<Segment> leastSquares(const std::vector<Sample>& samples, Vec2 sta
         return std::nullopt;
     const double first = (ar * bb - br * ab) / determinant;
     const double second = (br * aa - ar * ab) / determinant;
-    const auto isUsable = [&](double reach) { return reach > tol::kSamePoint && reach < longest; };
+    const auto isUsable = [&](double reach) { return reach > -tol::kSamePoint && reach < longest; };
     if (!isUsable(first) || !isUsable(second))
         return std::nullopt;
-    return Segment::cubic(start, start + leaving * first, end - arriving * second, end);
+    // The run may come from a cubic with a handle at its node, which is right only if the other one
+    // gives the direction.
+    const auto handle = [](double reach) { return reach > tol::kSamePoint ? reach : 0.0; };
+    const Segment cubic = Segment::cubic(start, start + leaving * handle(first),
+                                         end - arriving * handle(second), end);
+    const auto isAlong = [](Vec2 a, Vec2 b) {
+        return dot(a, b) > 0.0 && std::abs(cross(a, b)) <= tol::kSmooth;
+    };
+    if (!isAlong(cubic.startDirection(), leaving) || !isAlong(cubic.endDirection(), arriving))
+        return std::nullopt;
+    return cubic;
 }
 
 // How the parameter of one cubic runs through the run, if the run came from cutting it: then
@@ -281,13 +293,17 @@ Segment inPlaceOf(std::span<const Segment> run) {
     return fitted(run);
 }
 
-// The arc through both ends and the middle, or a line where there is none.
-Segment arcThroughMiddle(const Segment& segment) {
+// The arc through both ends and the middle, if there is one.
+std::optional<Segment> arcThroughMiddle(const Segment& segment) {
     const Vec2 first = segment.pointAt(0.5) - segment.start();
     const Vec2 second = segment.end() - segment.pointAt(0.5);
     // Half the sweep is the angle by which the chord to the middle turns there.
     const double half = std::atan2(cross(first, second), dot(first, second));
-    return Segment::arc(segment.start(), segment.end(), std::tan(0.5 * half));
+    // In line with the ends but not between them: the circle would have no end.
+    if (std::abs(half) > std::numbers::pi - 0.5 * tol::kFullTurn)
+        return std::nullopt;
+    const Segment arc = Segment::arc(segment.start(), segment.end(), std::tan(0.5 * half));
+    return arc.kind() == Kind::Arc ? std::optional(arc) : std::nullopt;
 }
 
 } // namespace
@@ -329,25 +345,32 @@ std::optional<Contour> moveHandle(const Contour& contour, std::size_t node, Node
     if (!own || segments[*own].kind() != Kind::Cubic)
         return std::nullopt;
     const NodeSide opposite = side == NodeSide::In ? NodeSide::Out : NodeSide::In;
+    // At the node a handle would have no direction, and the node would become a corner.
+    constexpr double kLeast = 2.0 * tol::kSamePoint;
     const Node now = nodeAt(contour, node);
     const bool isSymmetric = now.type == NodeType::Symmetric;
     if (!alone && (isSymmetric || now.type == NodeType::Smooth)) {
         const std::size_t other = *beside(contour, node, opposite);
-        const Vec2 way = to - now.at;
+        Vec2 way = to - now.at;
+        if (length(way) < kLeast)
+            way = (side == NodeSide::Out ? segments[*own].startDirection()
+                                         : -segments[*own].endDirection()) *
+                  kLeast;
         if (segments[other].kind() != Kind::Cubic) {
             const Vec2 along = side == NodeSide::Out ? segments[other].endDirection()
                                                      : -segments[other].startDirection();
-            to = now.at + along * std::max(dot(way, along), 0.0);
+            way = along * std::max(dot(way, along), kLeast);
         } else if (isSymmetric) {
             segments[other] = withHandle(segments[other], opposite, now.at - way);
-        } else if (!samePlace(to, now.at)) {
+        } else {
             const double reach = reachOf(segments[other], opposite);
             segments[other] = withHandle(segments[other], opposite, now.at - unit(way) * reach);
         }
+        to = now.at + way;
     }
     segments[*own] = withHandle(segments[*own], side, to);
     const auto next = beside(contour, node, opposite);
-    if (isPoint(segments[*own]) || (next && isPoint(segments[*next])))
+    if (isPoint(segments[*own], 2.0 * kLeast) || (next && isPoint(segments[*next], 2.0 * kLeast)))
         return std::nullopt;
     return Contour::fromSegments(std::move(segments), contour.closed());
 }
@@ -377,10 +400,13 @@ TypeOutcome setNodeType(const Contour& contour, const Chosen& chosen, NodeType t
         };
         // Of a segment that comes back to where it starts nothing would be left without handles.
         const auto isLoop = [&](std::size_t s) { return samePlace(old[s].start(), old[s].end()); };
+        // One without length has no direction that a handle beside it could turn to.
+        const auto isNothing = [&](std::size_t s) { return old[s].startDirection() == Vec2{}; };
         const bool cannot =
             type == NodeType::Corner
                 ? count(Kind::Cubic) == 0 || isLoop(place.before) || isLoop(place.after)
-                : count(Kind::Arc) > (type == NodeType::Smooth ? 1 : 0);
+                : count(Kind::Arc) > (type == NodeType::Smooth ? 1 : 0) ||
+                      isNothing(place.before) || isNothing(place.after);
         if (cannot) {
             outcome.fixed.push_back(i);
             continue;
@@ -421,7 +447,8 @@ TypeOutcome setNodeType(const Contour& contour, const Chosen& chosen, NodeType t
             if (const Segment& s = segments[i];
                 s != old[i] && s.control1() == s.start() && s.control2() == s.end())
                 segments[i] = Segment::line(s.start(), s.end());
-    outcome.contour = *Contour::fromSegments(std::move(segments), contour.closed());
+    if (!places.empty())
+        outcome.contour = *without(segments, Chosen(segments.size(), false), contour.closed());
     return outcome;
 }
 
@@ -447,7 +474,7 @@ std::optional<Contour> removeNodes(const Contour& contour, const Chosen& chosen)
             kept.push_back(i);
     if (kept.size() == chosen.size())
         return contour;
-    if (kept.size() < 2)
+    if (kept.empty() || (kept.size() == 1 && !contour.closed()))
         return std::nullopt;
     Segments segments = contour.segments();
     if (contour.closed()) {
@@ -502,12 +529,11 @@ KindOutcome setSegmentKind(const Contour& contour, const Chosen& segments, Segme
             result.push_back(Segment::line(s.start(), s.end()));
         } else if (kind == Kind::Cubic) {
             std::ranges::move(s.asCubics(), std::back_inserter(result));
-        } else if (const Segment arc = arcThroughMiddle(s);
-                   samePlace(s.start(), s.end()) || arc.kind() != Kind::Arc) {
+        } else if (const auto arc = arcThroughMiddle(s); samePlace(s.start(), s.end()) || !arc) {
             outcome.notArcs.push_back(i);
             result.push_back(s);
         } else {
-            result.push_back(arc);
+            result.push_back(*arc);
         }
         gone.resize(result.size(), false);
         gone.back() =
