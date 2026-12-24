@@ -519,7 +519,11 @@ private slots:
 
     void manyCurvesTakeNoTime() {
         ContourBuilder build({0, 0});
+#ifdef __SANITIZE_ADDRESS__
+        constexpr int kWaves = 500; // with the sanitizers 5000 take minutes
+#else
         constexpr int kWaves = 5000;
+#endif
         for (int i = 0; i < kWaves; ++i)
             build.cubicTo({10.0 * i + 2, 6}, {10.0 * i + 8, 6}, {10.0 * i + 10, 0});
         const Contour waves = *build.open();

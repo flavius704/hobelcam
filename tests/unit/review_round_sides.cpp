@@ -174,10 +174,10 @@ void noHandle(Random& random, int count) {
     tally.report();
 }
 
-// A short edge at a circle or a curve that bends little. Where the edge ends before the two are
-// clearly apart, rounding says the side. No cut was seen to come of it: no disc fits there.
+// A short edge at a circle or a curve that bends little. The edge ends before the two are clearly
+// apart, and its far end has to say the side.
 void shortEdges(Random& random, int count, bool isArc) {
-    Tally tally{isArc ? "short lines at an arc" : "short lines at a curve", true};
+    Tally tally{isArc ? "short lines at an arc" : "short lines at a curve"};
     for (int i = 0; i < count; ++i) {
         const double r = inLog(random, 1, 1e4);
         // Over this length the two get this far apart, well over what counts as the same place.
