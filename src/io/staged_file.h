@@ -17,7 +17,7 @@ namespace hobel::io {
 
 // SHA-256, by which a file is recognized as the one last opened or saved.
 QByteArray contentHash(QByteArrayView bytes);
-// Nothing if it cannot be read.
+// Nothing if it is not a file or cannot be read.
 std::optional<QByteArray> fileHash(const QString& path);
 
 // A new file beside the one it is meant for, gone again unless replace() has worked.
