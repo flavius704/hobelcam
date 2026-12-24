@@ -202,14 +202,19 @@ private slots:
         // Which then stays one.
         QCOMPARE(*nodesOf(*moveHandle(corner, 1, NodeSide::Out, {12, 5}, false))[1].in,
                  (Vec2{7, 0}));
-        // To its node: there is no direction to turn to.
+        // To its node: the direction stays, and the handle just off the node.
         const Contour drawn = *moveHandle(wave(), 1, NodeSide::Out, {10, 0}, false);
         QCOMPARE(*nodesOf(drawn)[1].in, (Vec2{7, 0}));
+        QVERIFY(distance(*nodesOf(drawn)[1].out, {10, 0}) < 3 * tol::kSamePoint);
+        QCOMPARE(nodesOf(drawn)[1].type, T::Smooth);
 
         // Symmetric: the same length as well.
         const Contour even = setNodeType(wave(), only(wave(), {1}), T::Symmetric).contour;
         const Contour pulled = *moveHandle(even, 1, NodeSide::Out, {11, 2}, false);
         QVERIFY(isNear(*nodesOf(pulled)[1].in, {9, -2}));
+        const Contour shut = *moveHandle(even, 1, NodeSide::In, {10, 0}, false);
+        QCOMPARE(nodesOf(shut)[1].type, T::Symmetric);
+        QVERIFY(distance(*nodesOf(shut)[1].out, {10, 0}) < 3 * tol::kSamePoint);
 
         // The two handles of a loop are on one segment.
         const Contour loop =
@@ -229,7 +234,9 @@ private slots:
             return *nodesOf(*moveHandle(contour, 1, NodeSide::Out, to, false))[1].out;
         };
         QVERIFY(isNear(out({15, 4}), {15, 0}));
-        QVERIFY(isNear(out({4, 4}), {10, 0})); // no further back than the node
+        // No further back than the node, and not onto it.
+        QVERIFY(distance(out({4, 4}), {10, 0}) < 3 * tol::kSamePoint);
+        QVERIFY(out({4, 4}).x > 10 + tol::kSamePoint);
         const Contour in = *moveHandle(contour, 2, NodeSide::In, {17, 3}, false);
         QVERIFY(isNear(*nodesOf(in)[2].in, {20, 3}));
         QCOMPARE(*nodesOf(*moveHandle(contour, 2, NodeSide::In, {17, 3}, true))[2].in,
@@ -473,9 +480,15 @@ private slots:
         QCOMPARE(one.segments().size(), 1u);
         QCOMPARE(one.segments()[0].kind(), Kind::Arc);
         QVERIFY(std::abs(one.segments()[0].bulge() - std::tan(3.0 * pi / 8.0)) < kSlack);
-        // Closed to a circle, no node of the two that are left can be one arc's both ends.
+        // No arc has both ends at one node, but a curve can.
         const Contour circle = *ContourBuilder({5, 0}).arcTo({-5, 0}, 1).arcTo({5, 0}, 1).close();
-        QVERIFY(!removeNodes(circle, only(circle, {1})));
+        const Contour loop = *removeNodes(circle, only(circle, {1}));
+        QVERIFY(loop.closed());
+        QCOMPARE(loop.segments().size(), 1u);
+        QVERIFY(isNear(loop.segments()[0].startDirection(), {0, 1}));
+        QVERIFY(isNear(loop.segments()[0].endDirection(), {0, 1}));
+        QVERIFY(!removeNodes(circle, only(circle, {0, 1})));
+        QVERIFY(!removeNodes(loop, {true}));
 
         // More than once around is no arc, least of all one that runs the other way.
         const auto on = [](double degrees) { return rotated({5, 0}, degrees * pi / 180.0); };
