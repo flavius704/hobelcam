@@ -272,6 +272,7 @@ int main() {
     run("transform.mirror", on("v2 v7", {{"angle", 90}}));
     run("transform.skew", on("v1 v2", {{"x", 10}}));
     run("transform.align", on("v1 v2 v6", {{"edge", "left"}}));
+    run("transform.align", on("v1 v2 v6", {{"edge", "centre"}, {"to", "sheet"}, {"as", "group"}}));
     run("transform.move", on("v6", {{"by", at(50, 0)}}));
     run("transform.distribute", on("v1 v2 v6", {{"axis", "x"}}));
     run("transform.array",

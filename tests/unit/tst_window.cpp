@@ -3211,6 +3211,32 @@ private slots:
         QCOMPARE(panel.part<QComboBox>("to").currentIndex(), 1);
     }
 
+    // The sheet is 600 by 400 mm. What is selected keeps its places in relation to each other.
+    void centresOnTheSheet() {
+        Workshop shop(2);
+        rectangleAt(shop, {10, 100}, 20, 20);
+        action(shop.window, "Select All")->trigger();
+        QAction* centre = action(shop.window, "Centre on Sheet");
+        QCOMPARE(centre->shortcut(), QKeySequence(Qt::Key_F9));
+        QTest::keyClick(&shop.window, Qt::Key_F9);
+        QVERIFY(shop.settles());
+        // The box around all three was from 10, 10 to 160, 120.
+        QCOMPARE(frameOf(shop, 0), str("225.00,145.00 275.00,175.00"));
+        QCOMPARE(frameOf(shop, 1), str("325.00,145.00 375.00,175.00"));
+        QCOMPARE(frameOf(shop, 2), str("225.00,235.00 245.00,255.00"));
+        QCOMPARE(shop.selected().size(), 3);
+        QCOMPARE(shop.messages, QStringList());
+
+        const auto revision = shop.project().view()->revision;
+        centre->trigger();
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.project().view()->revision, revision);
+
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(until([&] { return frameOf(shop, 0) == str("10.00,10.00 60.00,40.00"); }));
+        QCOMPARE(frameOf(shop, 2), str("10.00,100.00 30.00,120.00"));
+    }
+
     void distributes() {
         Workshop shop(2);
         action(shop.window, "Select All")->trigger();

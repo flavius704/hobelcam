@@ -353,6 +353,56 @@ private slots:
                  boundsOf(session, "v5").min.y + boundsOf(session, "v5").max.y);
     }
 
+    void centreOnTheSheet() {
+        Session session(registry(), sample());
+        const Run run{session};
+        const auto middle = [&](const char* id) {
+            const Bounds box = boundsOf(session, id);
+            return Vec2{(box.min.x + box.max.x) / 2.0, (box.min.y + box.max.y) / 2.0};
+        };
+        const auto centred = [&](const char* objects, const char* as) {
+            return run("transform.align", {{str("objects"), str(objects)},
+                                           {str("edge"), str("centre")},
+                                           {str("to"), str("sheet")},
+                                           {str("as"), str(as)}});
+        };
+        // The box around v1, v2 and v5 runs from (0, 0) to (22, 12). v7 is alone on its sheet.
+        const Vec2 moved{300.0 - 11.0, 200.0 - 6.0};
+        const std::vector<const char*> ids{"v1", "v3", "v4", "v5"};
+        std::vector<Vec2> before;
+        for (const char* id : ids)
+            before.push_back(middle(id));
+        const auto first = centred("v1 v2 v5 v7", "group");
+        QVERIFY(first);
+        for (std::size_t i = 0; i < ids.size(); ++i)
+            QVERIFY2(near(middle(ids[i]), before[i] + moved), ids[i]);
+        QVERIFY(near(middle("v7"), {300.0, 200.0}));
+
+        // Once more is nothing to undo.
+        const auto again = centred("v1 v2 v5 v7", "group");
+        QVERIFY(again);
+        QCOMPARE(again.value().revision, first.value().revision);
+
+        // A group moves with everything in it.
+        QVERIFY(centred("v2", "group"));
+        QVERIFY(near(middle("v2"), {300.0, 200.0}));
+        QVERIFY(near(middle("v4") - middle("v3"), before[2] - before[1]));
+
+        // Each by itself.
+        QVERIFY(centred("v1 v5", "each"));
+        QVERIFY(near(middle("v1"), {300.0, 200.0}));
+        QVERIFY(near(middle("v5"), {300.0, 200.0}));
+
+        // As a group along one axis only.
+        QVERIFY(run("transform.align", {{str("objects"), str("v1 v2")},
+                                        {str("edge"), str("left")},
+                                        {str("to"), str("sheet")},
+                                        {str("as"), str("group")}}));
+        QCOMPARE(std::min(boundsOf(session, "v1").min.x, boundsOf(session, "v2").min.x), 0.0);
+        QVERIFY(near(middle("v1") - middle("v2"), {0.0, 0.0}));
+        QCOMPARE(code(centred("v1 v6", "group")), str("locked"));
+    }
+
     void distributeCentresAndGaps() {
         Project p = test::emptyProject();
         // Sizes 1, 3, 1, 2 at uneven places, given out of order.

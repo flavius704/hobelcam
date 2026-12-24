@@ -1800,13 +1800,14 @@ Line up an edge or the centre of each object.
 hobel transform align <project.hbl>
 ```
 
-Each object moves along one axis only, by the box around its contours. An object without contours stays where it is. Groups move with everything in them. A live shape or text keeps its parameters and the transform goes into its matrix. Refused with locked if an object is on a locked layer, with out_of_range if a coordinate would end beyond 1e9 mm, and with degenerate if a contour would shrink to a point.
+What moves goes by the box around its contours, and along one axis only, except with centre. Together is the box around the objects of all sheets. An object without contours stays where it is if it moves by itself. So does what is there already, to a millionth of a millimetre. Groups move with everything in them. A live shape or text keeps its parameters and the transform goes into its matrix. Refused with locked if an object is on a locked layer, with out_of_range if a coordinate would end beyond 1e9 mm, and with degenerate if a contour would shrink to a point.
 
 | Argument | Type | Notes | |
 |---|---|---|---|
 | `objects` | selector | required | Which objects: ids, selected, or filters such as "layer=Cut closed size<10". |
-| `edge` | left\|centre-x\|right\|bottom\|centre-y\|top | required | Which edge or centre. |
+| `edge` | left\|centre-x\|right\|bottom\|centre-y\|top\|centre | required | Which edge or centre. centre is both ways at once. |
 | `to` | together\|sheet | default together | With the box around all the objects, or with each one's sheet. |
+| `as` | each\|group | default each | Each object by itself, or all those on one sheet as a group, which keeps their places in relation to each other. |
 
 Changes the document. One undo step.
 
