@@ -6,6 +6,7 @@
 #include "geom/tolerance.h"
 
 #include <algorithm>
+#include <array>
 #include <limits>
 #include <map>
 #include <numeric>
@@ -154,7 +155,8 @@ public:
 
         geom::JoinOutcome outcome = geom::join(open, m_gap, m_rule, m_bridge);
         for (const Vec2 at : outcome.crowded)
-            m_skipped.add(at, "several_ends");
+            m_skipped.add(at,
+                          m_rule == geom::JoinRule::NearestOfTwo ? "equally_near" : "several_ends");
         for (const Vec2 at : outcome.doubled)
             m_skipped.add(at, "doubled");
         for (const Vec2 at : outcome.straight)
@@ -287,6 +289,26 @@ bool isStraight(const Contour& contour) {
     });
 }
 
+// Whether `after` is the way back along `before`.
+bool isWayBack(const geom::Segment& before, const geom::Segment& after) {
+    // Of short ones that follow each other all places are close.
+    const double width = std::min(geom::tol::kCurve, before.length() / 8.0);
+    return std::ranges::all_of(std::array{0.0, 0.25, 0.5, 0.75, 1.0}, [&](double t) {
+        return geom::distance(before.pointAt(t), after.pointAt(1.0 - t)) <= width;
+    });
+}
+
+// Whether a closed contour runs along a straight line, or back over every segment it is made of.
+bool enclosesNothing(const Contour& contour) {
+    std::vector<const geom::Segment*> outward;
+    for (const geom::Segment& s : contour.segments())
+        if (!outward.empty() && isWayBack(*outward.back(), s))
+            outward.pop_back();
+        else
+            outward.push_back(&s);
+    return outward.empty() || isStraight(contour);
+}
+
 // Edits every chosen object by itself. `make` is as for withPaths().
 Result<QJsonArray> editEach(CommandContext& context, const Arguments& arguments,
                             const PathEdit& make) {
@@ -330,8 +352,9 @@ Result<QJsonObject> close(CommandContext& context, const Arguments& arguments) {
                                     skipped.add(contour.start(), "no_curve", object.id);
                                     continue;
                                 }
-                                // Two edges whose far ends are moved together fall on each other.
-                                if (isStraight(made.contours.front())) {
+                                // Two edges whose far ends are moved together can fall on each
+                                // other.
+                                if (enclosesNothing(made.contours.front())) {
                                     skipped.add(contour.start(), "straight", object.id);
                                     continue;
                                 }
@@ -831,7 +854,7 @@ std::vector<Command> pathCommands() {
             "other are always moved. Two ends that run along one line without pointing at each "
             "other have no such curve and stay apart, with the reason no_curve. With nearest, two "
             "pairs of ends can be equally near, as with two parallel lines: then the one further "
-            "left is joined, or the lower one, but none with the reason several_ends if one end "
+            "left is joined, or the lower one, but none with the reason equally_near if one end "
             "belongs to both. Refused with not_two if there are not two open contours, and with "
             "not_together if they are not on one layer and in one group. Contours are "
             "joined with others on the same layer, and in a group only with others of that group. "
@@ -854,11 +877,10 @@ std::vector<Command> pathCommands() {
                        "line from its end to its start, or with a curve that goes on in the "
                        "direction of both. With none, only ends within gap are closed and the "
                        "others stay open, with the reason too_far. One that would enclose nothing, "
-                       "as it runs along a "
-                       "straight line, stays open, with the reason straight. So does one whose "
-                       "ends run along one line without pointing at each other, if a curve is "
-                       "asked for, with the reason no_curve. To join contours with each other, use "
-                       "path.join.") +
+                       "as it runs along a straight line or back over each of its segments, stays "
+                       "open, with the reason straight. So does one whose ends run along one line "
+                       "without pointing at each other, if a curve is asked for, with the reason "
+                       "no_curve. To join contours with each other, use path.join.") +
             common));
     all.push_back(withDetails(
         declare(
