@@ -67,6 +67,8 @@ public:
     // Those become cubics that stay within tol::kCurve. The transform must not
     // flatten the plane.
     std::vector<Segment> transformed(const Transform& transform) const;
+    // The same shape as cubics: one, or for an arc as many as tol::kCurve asks for.
+    std::vector<Segment> asCubics() const;
     // Puts the same segments at the end of a list, which saves a list for each segment.
     void addTransformed(const Transform& transform, std::vector<Segment>& to) const;
 
@@ -74,6 +76,8 @@ public:
 
 private:
     Segment(Kind kind, Vec2 start, Vec2 end) : m_kind(kind), m_start(start), m_end(end) {}
+
+    void addArcAsCubics(const Transform& transform, std::vector<Segment>& to) const;
 
     Kind m_kind;
     Vec2 m_start;
