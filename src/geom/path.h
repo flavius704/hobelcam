@@ -108,8 +108,7 @@ enum class JoinRule {
     // to each other, whatever the gap is. Of two such pairs at the same distance the one further
     // left, then lower. If one end has two others at the same distance, that would change the
     // shape, so nothing is joined and the place is `crowded`. Ends that run back along each
-    // other count as in OnlyPairs, but only if they meet. If the other two ends meet as well, they
-    // are joined too.
+    // other count as in OnlyPairs. If the other two ends meet as well, they are joined too.
     NearestOfTwo,
 };
 

@@ -697,8 +697,7 @@ JoinOutcome join(const std::vector<Contour>& contours, double gap, JoinRule rule
                 ways, [&](const Way& w) { return (w.a == first.a) != (w.b == first.b); });
             if (isShared) {
                 outcome.crowded.push_back(first.middle);
-            } else if (meet(endPoint(first.a), endPoint(first.b)) &&
-                       runsBack(last(first.a), last(first.b).reversed(), tol::kJoinGap)) {
+            } else if (runsBack(last(first.a), last(first.b).reversed(), tol::kJoinGap)) {
                 outcome.doubled.push_back(first.middle);
             } else {
                 addPair(first.a, first.b);

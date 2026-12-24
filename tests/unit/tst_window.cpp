@@ -2572,6 +2572,8 @@ private slots:
         action(shop.window, "Join...")->trigger();
         const Below panel{shop};
         panel.number().setText(numberText(6));
+        // Moved unless something else is chosen, as it always was.
+        QCOMPARE(panel.part<QComboBox>("with").currentText(), str("Moving both ends"));
         panel.part<QComboBox>("with").setCurrentIndex(1);
         QVERIFY(panel.says("Pairs of ends joined: 1. Outlines that are open: 1."));
         QTest::keyClick(&panel.number(), Qt::Key_Return);
