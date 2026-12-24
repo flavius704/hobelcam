@@ -4096,6 +4096,39 @@ private slots:
         QVERIFY(strip.number("width").text() != str("7"));
         QVERIFY(shop.canvas().drawing()->numbers()[2] != 7.0);
     }
+
+    // With several digits, too, and over a number that was typed before.
+    void undoesAllDigitsOverThePicture() {
+        Workshop shop(1);
+        shop.canvas().setSnapping(false);
+        action(shop.window, "Rectangle")->trigger();
+        const Strip strip{shop};
+        shop.click({200, 200});
+        shop.go({240, 230});
+        shop.go({250, 240});
+        const double width = shop.canvas().drawing()->numbers()[2];
+        QVERIFY(width > 0.0);
+        const auto undo = [&] {
+            QTest::keyClick(QApplication::focusWidget(), Qt::Key_Z, Qt::ControlModifier);
+        };
+        QTest::keyClicks(&shop.canvas(), str("7"));
+        QTest::keyClicks(QApplication::focusWidget(), str("5"));
+        QCOMPARE(shop.canvas().drawing()->numbers()[2], 75.0);
+        for (int i = 0; i < 2 && strip.number("width").isUndoAvailable(); ++i)
+            undo();
+        QCOMPARE(shop.canvas().drawing()->numbers()[2], width);
+        QVERIFY(shop.canvas().drawing()->isBegun());
+
+        strip.type(str("width 60"));
+        shop.canvas().setFocus();
+        QTest::keyClicks(&shop.canvas(), str("8"));
+        QCOMPARE(shop.canvas().drawing()->numbers()[2], 8.0);
+        undo();
+        QCOMPARE(shop.canvas().drawing()->numbers()[2], 60.0);
+        QVERIFY(shop.canvas().drawing()->isBegun());
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(1));
+    }
 };
 
 HOBEL_WIDGET_TEST_MAIN(WindowTest)
