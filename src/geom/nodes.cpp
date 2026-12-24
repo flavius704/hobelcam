@@ -346,6 +346,9 @@ std::optional<Contour> moveHandle(const Contour& contour, std::size_t node, Node
         }
     }
     segments[*own] = withHandle(segments[*own], side, to);
+    const auto next = beside(contour, node, opposite);
+    if (isPoint(segments[*own]) || (next && isPoint(segments[*next])))
+        return std::nullopt;
     return Contour::fromSegments(std::move(segments), contour.closed());
 }
 

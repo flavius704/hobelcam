@@ -48,7 +48,7 @@ std::optional<Contour> moveNodes(const Contour& contour, const Chosen& chosen, V
 // and keeps its length, or gets the same length if the node is symmetric. Next to a line or an
 // arc, which cannot turn, this handle goes to the nearest place that keeps the direction. With
 // `alone` nothing else changes, and the handle goes exactly to `to`. Nothing if there is no such
-// handle.
+// handle, or if a segment that comes back to where it starts would become a point.
 std::optional<Contour> moveHandle(const Contour& contour, std::size_t node, NodeSide side, Vec2 to,
                                   bool alone);
 

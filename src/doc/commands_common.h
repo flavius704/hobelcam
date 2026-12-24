@@ -87,6 +87,16 @@ template <typename T, typename Edit> std::shared_ptr<const T> edited(const T& it
     return copy;
 }
 
+// The path the argument "object" names, on a layer or in a group. Refused with not_found, and
+// with not_a_path for a group.
+Result<ObjectPlace> namedPath(const Project& project, const Arguments& arguments);
+// namedPath(), refused with locked if it is on a locked layer.
+Result<ObjectPlace> editablePath(const Project& project, const Arguments& arguments);
+// Of an object that is a path.
+const std::vector<geom::Contour>& contoursOf(const Object& path);
+// [x, y]
+QJsonArray json(geom::Vec2 p);
+
 // Every path in an object, its children's included, in drawing order.
 void eachPath(const Object& object, const std::function<void(const Object&, const Path&)>& visit);
 
@@ -106,7 +116,7 @@ Result<bool> roomFor(const Project& project, Totals made, const char* argument);
 // Every path in the object, groups opened, back to front.
 void collectPaths(const ObjectPtr& object, std::vector<ObjectPtr>& paths);
 // Refused with out_of_range, naming "objects", if a contour of the new geometry of object
-// `id` reaches beyond kLargestCoordinate.
+// `id`, or a control point of it, is beyond kLargestCoordinate.
 Result<bool> storableContours(const std::vector<geom::Contour>& contours, const Id& id);
 // The object with each path in it, itself included, given the contours `make` returns, as an
 // ordinary path. nullopt leaves a path as it is. No contours remove it, and with it every
@@ -169,6 +179,7 @@ std::vector<Command> arrangeCommands();
 std::vector<Command> booleanCommands();
 std::vector<Command> cornerCommands();
 std::vector<Command> pathCommands();
+std::vector<Command> nodeCommands();
 Command removeDoubledCommand();
 std::vector<Command> textCommands(TextOutliner outliner);
 Command importCommand(DrawingReader reader);
