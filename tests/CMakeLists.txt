@@ -242,3 +242,7 @@ add_test(NAME review_round_curves COMMAND review_round_curves)
 add_executable(review_round_handles unit/review_round_handles.cpp)
 target_link_libraries(review_round_handles PRIVATE hobel_flags hobel_geom)
 add_test(NAME review_round_handles COMMAND review_round_handles)
+# Reviewer's checks for the side of a corner at a curve, for outlines whose side is known.
+add_executable(review_round_sides unit/review_round_sides.cpp)
+target_link_libraries(review_round_sides PRIVATE hobel_flags hobel_geom)
+add_test(NAME review_round_sides COMMAND review_round_sides)
