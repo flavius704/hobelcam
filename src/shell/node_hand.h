@@ -29,6 +29,8 @@ public:
     // As those of the editor. What was asked for while it waited is done after it.
     void take(proto::DrawablePtr object);
     void setWaiting(bool isWaiting);
+    bool hasNext() const { return !m_next.empty(); } // something that waits
+    bool takeBackNext();                             // the last of it. False if nothing waits
 
     void act(NodeAction action);
     void moveTo(std::optional<double> x, std::optional<double> y);

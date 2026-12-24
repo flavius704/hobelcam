@@ -47,6 +47,11 @@ WorkingCopy::WorkingCopy(ProjectClient& client, QObject* parent)
       m_shown(std::make_shared<Selected>(std::make_shared<IdSet>(), 0)) {
     connect(&client, &ProjectClient::viewChanged, this, &WorkingCopy::takeView);
     connect(&client, &ProjectClient::selectionAnnounced, this, &WorkingCopy::announced);
+    // Somebody may be waiting for the picture to catch up with it.
+    connect(&client, &ProjectClient::historyDropped, this, [this] {
+        if (!isBehind())
+            emit changed();
+    });
 }
 
 void WorkingCopy::begin() {

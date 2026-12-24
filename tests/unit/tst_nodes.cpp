@@ -109,6 +109,11 @@ private slots:
                                   .cubicTo({10, 0}, {16, -4}, {20, -4})
                                   .open();
         QCOMPARE(nodesOf(bare)[1].type, T::Corner);
+        const Contour drawnIn = *ContourBuilder({0, 0})
+                                     .cubicTo({0, 4}, {10, 0}, {10, 0})
+                                     .cubicTo({10, 0}, {20, -4}, {20, -9})
+                                     .open();
+        QCOMPARE(nodesOf(drawnIn)[1].type, T::Smooth);
 
         // A closed contour of one segment meets itself.
         const Contour loop =
@@ -159,6 +164,9 @@ private slots:
         const Contour near = *moveNodes(square(), only(square(), {1}), {-10 + 5e-7, 0});
         QCOMPARE(near.segments().size(), 3u);
         QCOMPARE(near.start(), near.end());
+        // The same between two that stay.
+        const Contour inner = *moveNodes(square(), only(square(), {2}), {0, -10 + 5e-7});
+        QCOMPARE(inner, *ContourBuilder({0, 0}).lineTo({10, 0}).lineTo({0, 10}).close());
 
         // Two sides there and back are one line, and one onto its other end is nothing.
         const Contour line = *moveNodes(triangle, only(triangle, {1}), {-10, 0});
@@ -292,6 +300,13 @@ private slots:
         QCOMPARE(setNodeType(wave(), only(wave(), {1}), T::Smooth).contour, wave());
         const Contour even = setNodeType(wave(), only(wave(), {1}), T::Symmetric).contour;
         QCOMPARE(setNodeType(even, only(even, {1}), T::Smooth).contour, even);
+        // Exactly, also where the handles are not quite in one line.
+        const Contour off = *ContourBuilder({0, 0})
+                                 .cubicTo({0, 4}, {7, 0}, {10, 0})
+                                 .cubicTo({13, 1.5 * tol::kSmooth}, {20, 5}, {20, 10})
+                                 .open();
+        QCOMPARE(nodesOf(off)[1].type, T::Symmetric);
+        QCOMPARE(setNodeType(off, only(off, {1}), T::Smooth).contour, off);
     }
 
     void smoothBesideLinesAndArcs() {
@@ -359,6 +374,11 @@ private slots:
         const Node node = nodesOf(setNodeType(spike, only(spike, {1}), T::Smooth).contour)[1];
         QVERIFY(isNear(*node.in, {10, -3}));
         QVERIFY(isNear(*node.out, {10, 6}));
+        // Or downwards.
+        const Contour below = spike.transformed(Transform::scaling(1, -1));
+        const Node other = nodesOf(setNodeType(below, only(below, {1}), T::Smooth).contour)[1];
+        QVERIFY(isNear(*other.in, {10, 3}));
+        QVERIFY(isNear(*other.out, {10, -6}));
         // A handle that was at its node gets a third of the length of its curve.
         const Contour bare = *ContourBuilder({0, 0})
                                   .cubicTo({0, 0}, {10, 0}, {10, 0})
@@ -431,6 +451,15 @@ private slots:
                                     .open();
         QCOMPARE(*removeNodes(detour, only(detour, {2})),
                  *ContourBuilder({0, 0}).lineTo({10, 0}).lineTo({20, 0}).open());
+
+        // One that was tiny before stays, but nothing can be closed with it alone.
+        ContourBuilder tiny({0, 0});
+        tiny.lineTo({1e-7, 0}).lineTo({5, 0});
+        const Contour ring = *ContourBuilder(tiny).close();
+        QCOMPARE(ring.segments().size(), 3u);
+        QVERIFY(!removeNodes(ring, only(ring, {2})));
+        const Contour open = *tiny.lineTo({9, 0}).open();
+        QCOMPARE(removeNodes(open, only(open, {2}))->segments().size(), 2u);
     }
 
     void removesBetweenArcs() {
@@ -447,6 +476,15 @@ private slots:
         // Closed to a circle, no node of the two that are left can be one arc's both ends.
         const Contour circle = *ContourBuilder({5, 0}).arcTo({-5, 0}, 1).arcTo({5, 0}, 1).close();
         QVERIFY(!removeNodes(circle, only(circle, {1})));
+
+        // More than once around is no arc, least of all one that runs the other way.
+        const auto on = [](double degrees) { return rotated({5, 0}, degrees * pi / 180.0); };
+        const double most = std::tan(185.0 / 4.0 * pi / 180.0);
+        const Contour wound =
+            *ContourBuilder(on(0)).arcTo(on(185), most).arcTo(on(10), most).open();
+        const Segment unwound = removeNodes(wound, only(wound, {1}))->segments()[0];
+        QCOMPARE(unwound.kind(), Kind::Cubic);
+        QVERIFY(isNear(unwound.startDirection(), {0, 1}));
 
         // Not of one circle, or the other way round: a curve with the same ends and directions.
         for (const double bulge : {0.2, -kQuarter}) {
@@ -474,6 +512,21 @@ private slots:
         const Contour one = *removeNodes(contour, only(contour, {1, 2, 3, 4, 5, 6, 7, 8, 9}));
         QCOMPARE(one.segments().size(), 1u);
         QVERIFY(apart(one, contour) < 3e-3);
+    }
+
+    void oneCurveWhereOneStops() {
+        // The last piece has its handle at its start, so there the speeds say nothing.
+        std::vector<Segment> pieces;
+        const auto on = [](int i) { return rotated({10, 0}, i * pi / 20.0); };
+        for (int i = 0; i < 9; ++i)
+            pieces.push_back(Segment::line(on(i), on(i + 1)));
+        pieces.push_back(Segment::cubic(on(9), on(9), on(10), on(10)));
+        const Contour contour = *Contour::fromSegments(pieces, false);
+        const Contour one = *removeNodes(contour, only(contour, {1, 2, 3, 4, 5, 6, 7, 8, 9}));
+        QCOMPARE(one.segments().size(), 1u);
+        // Its ends run along the outer lines, 4.5 degrees off the circle, so it comes no nearer
+        // than 0.08. With handles of a third of the length it would be 0.38.
+        QVERIFY(apart(one, contour) < 0.1);
     }
 
     void setsKinds() {

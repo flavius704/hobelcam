@@ -67,6 +67,13 @@ void NodeHand::setWaiting(bool isWaiting) {
     }
 }
 
+bool NodeHand::takeBackNext() {
+    if (m_next.empty())
+        return false;
+    m_next.pop_back();
+    return true;
+}
+
 void NodeHand::inTurn(std::function<void()> what) {
     leave();
     m_isWaiting ? m_next.push_back(std::move(what)) : what();
