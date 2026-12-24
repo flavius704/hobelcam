@@ -676,11 +676,11 @@ CornerPicker::Look ProjectTab::showCorner(std::optional<geom::Vec2> point) {
 void ProjectTab::pickCorner(geom::Vec2 point) {
     if (!isAtCorners())
         return;
+    m_nextClick.reset();
     const CornerPicker::Look look = showCorner(point);
     if (!m_copy->isBehind())
         return carryOut(look, point);
     // As with the scissors.
-    m_nextClick.reset();
     if (look.kind == CornerPicker::Look::Kind::Side ||
         look.kind == CornerPicker::Look::Kind::Corner)
         m_nextClick = NextClick{m_canvas->sheet(), point, look.cut};
@@ -892,9 +892,9 @@ Scissors::Cut ProjectTab::showCut(geom::Vec2 point) {
 void ProjectTab::cut(geom::Vec2 point) {
     if (!m_cutPanel || !isReady())
         return;
+    m_nextClick.reset();
     if (!m_copy->isBehind())
         return carryOut(showCut(point), point);
-    m_nextClick.reset();
     // What was clicked before stays marked, so this one is not.
     if (const Scissors::Cut next = cutAt(point); next.piece)
         m_nextClick = NextClick{m_canvas->sheet(), point, *next.piece};
@@ -1173,11 +1173,22 @@ void ProjectTab::undo() {
     // To the person the last point is what was done last.
     if (m_canvas->takeBackPoint())
         return;
+    // Or the click that waits, which the host does not know of yet.
+    if (std::exchange(m_nextClick, std::nullopt))
+        return;
+    // Or the first side for a corner.
+    if (m_corners.kept())
+        return letGoOfSide();
     m_canvas->leaveGesture();
     m_copy->undo([this](const auto& outcome) { historyReply(outcome, tr("Nothing to undo.")); });
 }
 
 void ProjectTab::redo() {
+    // As after every other edit, also if it is one that still waits. Keeping a side is none.
+    if (m_nextClick && m_nextClick->piece) {
+        emit said(tr("Nothing to redo."));
+        return;
+    }
     m_canvas->leaveGesture();
     m_copy->redo([this](const auto& outcome) { historyReply(outcome, tr("Nothing to redo.")); });
 }
