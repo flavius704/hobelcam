@@ -334,6 +334,46 @@ private slots:
             box);
     }
 
+    // Ways past the replaced setpagedevice. To refuse them is honest too.
+    void pagesPastTheRepair_data() {
+        QTest::addColumn<QByteArray>("before");
+        QTest::newRow("system dictionary first")
+            << QByteArray("systemdict begin << /Orientation 1 >> setpagedevice end");
+        QTest::newRow("from the system dictionary")
+            << QByteArray("<< /PageOffset [0 0] >> systemdict /setpagedevice get exec");
+    }
+    void pagesPastTheRepair() {
+        if (QStandardPaths::findExecutable(u"gs"_s).isEmpty())
+            QSKIP("Ghostscript is not installed");
+        QFETCH(const QByteArray, before);
+        const auto reply = import("%!PS-Adobe-3.0\n" + before + kDrawing + "showpage\n");
+        QVERIFY2(!reply || boxOf(reply) == u"10 20 60 80", qPrintable(boxOf(reply)));
+    }
+
+    // A dictionary of local memory can be used while new things go into global memory. Only a copy
+    // of it cannot be there. Without the replaced setpagedevice this file is read.
+    void localPageInGlobalMemory() {
+        if (QStandardPaths::findExecutable(u"gs"_s).isEmpty())
+            QSKIP("Ghostscript is not installed");
+        QCOMPARE(boxOf(import("%!PS-Adobe-3.0\n<< /PageSize [595 842] >> true setglobal "
+                              "setpagedevice false setglobal" +
+                              kDrawing + "showpage\n")),
+                 u"10 20 60 80"_s);
+    }
+
+    // It asks how large the page is, and paints that. The answer has to be its own size, or
+    // somebody has to say that the drawing got coarse.
+    void paintedBySize() {
+        if (QStandardPaths::findExecutable(u"gs"_s).isEmpty())
+            QSKIP("Ghostscript is not installed");
+        const auto reply = import("%!PS-Adobe-3.0\n<< /PageSize [595 842] >> setpagedevice\n"
+                                  "1 setgray 0 0 currentpagedevice /PageSize get aload pop "
+                                  "rectfill 0 setgray" +
+                                  kDrawing + "showpage\n");
+        QVERIFY2(boxOf(reply) == u"0 0 595 842" || !noteCodes(reply).isEmpty(),
+                 qPrintable(boxOf(reply)));
+    }
+
     // It ends by itself in the very moment that it is stopped, again and again. Whoever gets that
     // wrong ends this program, waits without an end, or gives an error of its own.
     void endsWhenStopped() {

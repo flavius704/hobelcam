@@ -289,6 +289,15 @@ private slots:
         }
     }
 
+    // From right to left, x is counted from the other side, so the drawing is a mirror image.
+    // Nobody has to read it so, but then there has to be a word about it.
+    void wmfFromRightToLeft() {
+        const Imported result = readWmf(wmf(order(0x0149, {1, 0}) + kStroke));
+        QVERIFY2(shapes(result) != u"#000000: 0,0 L5,0" || !codes(result).isEmpty(),
+                 qPrintable(shapes(result)));
+        QCOMPARE(shapes(readWmf(wmf(order(0x0149, {0, 0}) + kStroke))), u"#000000: 0,0 L5,0");
+    }
+
     // A mask in a mask, one in several parts and one that is painted too.
     void masksInMasks() {
         const auto box = [](int left, int right) {
