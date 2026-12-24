@@ -1953,6 +1953,12 @@ private slots:
         QTest::newRow("pdf") << str("a.pdf")
                              << hobel::test::smallPdf({"10 10 m 40 10 l 40 30 l S"});
         QTest::newRow("ai") << str("a.ai") << hobel::test::smallPdf({"10 10 m 40 10 l 40 30 l S"});
+        // 85.04 and 56.69 points are 30 and 20 mm.
+        QTest::newRow("old ai") << str("old.ai")
+                                << QByteArray("%!PS-Adobe-2.0 EPSF-1.2\n"
+                                              "%%Creator: Adobe Illustrator 88(TM)\n%%EndSetup\n"
+                                              "0 0 m 85.03937 0 L 85.03937 56.69291 L S\n"
+                                              "%%Trailer\n%%EOF\n");
     }
     void importsDrawings() {
         QFETCH(QString, name);
@@ -1971,7 +1977,7 @@ private slots:
         QCOMPARE(import.warning(), QString());
         QVERIFY(!import.part<QSpinBox>("page").isVisible());
         QCOMPARE(import.part<QComboBox>("layersBy").isVisible(),
-                 name.endsWith(u"pdf") || name.endsWith(u"ai"));
+                 name.endsWith(u"pdf") || name == u"a.ai");
         // Until then nothing has changed.
         QCOMPARE(shop.project().view()->revision, revision);
         QCOMPARE(objectsIn(shop.project()), std::size_t(1));
@@ -1991,6 +1997,18 @@ private slots:
 
         action(shop.window, "Undo")->trigger();
         QVERIFY(until([&] { return objectsIn(shop.project()) == 1; }));
+    }
+
+    void offersAllKindsOfFiles() {
+        Workshop shop(0);
+        action(shop.window, "Import...")->trigger();
+        auto* dialog = shop.window.findChild<QFileDialog*>();
+        QVERIFY(dialog);
+        QString filter = dialog->nameFilters().constFirst();
+        const QStringList kinds = filter.remove(u')').section(u'(', 1).split(u' ');
+        for (const char* kind : {"svg", "dxf", "dwg", "pdf", "ai", "eps", "ps", "cdr", "wmf"})
+            QVERIFY2(kinds.contains(str("*.") + str(kind)), kind);
+        dialog->reject();
     }
 
     void importsWherePeopleWant() {
