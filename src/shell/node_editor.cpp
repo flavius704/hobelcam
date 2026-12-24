@@ -121,6 +121,9 @@ void follow(const Part& before, Part& after) {
             after.isSegment[(*isBack + 2 * nodes - i - 1) % nodes] = before.isSegment[i];
         return;
     }
+    // They moved on by some places, and one end is another node now.
+    if (!isClosed && most(onward).value_or(0) != 0)
+        return;
     const std::size_t by = isOnward.value_or(0);
     for (std::size_t i = 0; i < nodes; ++i)
         after.isNode[(i + by) % nodes] = before.isNode[i];
@@ -196,8 +199,31 @@ bool NodeEditor::take(proto::DrawablePtr object) {
     };
     if (!isSame || !std::ranges::equal(before, m_parts, isLike))
         return true;
+    // A contour that is found where another one was has only changed its number.
+    std::map<std::pair<double, double>, std::size_t> starts;
+    const auto stayed = [&](std::size_t i) { return m_parts[i].contour == before[i].contour; };
+    const auto startOf = [](const Part& part) {
+        return std::pair(part.contour.start().x, part.contour.start().y);
+    };
     for (std::size_t i = 0; i < m_parts.size(); ++i)
-        follow(before[i], m_parts[i]);
+        if (!stayed(i))
+            starts.emplace(startOf(m_parts[i]), i);
+    std::vector<std::size_t> now(m_parts.size());
+    std::vector<bool> isTaken(m_parts.size(), false);
+    for (std::size_t i = 0; i < m_parts.size(); ++i) {
+        now[i] = i;
+        if (stayed(i))
+            continue;
+        const auto found = starts.find(startOf(before[i]));
+        if (found == starts.end() || m_parts[found->second].contour != before[i].contour)
+            continue;
+        now[i] = found->second;
+        isTaken[found->second] = true;
+        starts.erase(found);
+    }
+    for (std::size_t i = 0; i < m_parts.size(); ++i)
+        if (now[i] != i || !isTaken[i])
+            follow(before[i], m_parts[now[i]]);
     return true;
 }
 
@@ -588,9 +614,10 @@ bool NodeEditor::can(NodeAction action) const {
     case NodeAction::Remove:
         return chosenNodes() > 0;
     case NodeAction::Start:
-        return chosenNodes() == 1 && std::ranges::any_of(m_parts, [](const Part& part) {
-                   return part.contour.closed() && isAny(part.isNode) && !part.isNode.front();
-               });
+        return chosenNodes() == 1 &&
+               (startsAtOtherEnd() || std::ranges::any_of(m_parts, [](const Part& part) {
+                    return part.contour.closed() && isAny(part.isNode) && !part.isNode.front();
+                }));
     case NodeAction::Reverse:
         return true;
     }
@@ -668,23 +695,7 @@ std::optional<NodeEdit> NodeEditor::addAt(const Spot& spot) {
     if (spot.kind != Spot::Kind::Segment)
         return std::nullopt;
     const auto [p, index] = segmentPlace(spot.number);
-    const Vec2 at = m_parts[p].contour.segments()[index].pointAt(spot.t);
-    // As the command does it: the nearest place to a point, so that both cut at the same one.
-    std::size_t nearest = 0;
-    geom::ContourPlace place;
-    double least = std::numeric_limits<double>::infinity();
-    for (std::size_t i = 0; i < m_parts.size(); ++i) {
-        const Contour& contour = m_parts[i].contour;
-        const geom::ContourPlace here = geom::nearestPlace(contour, at);
-        const double distance =
-            geom::distance(contour.segments()[here.segment].pointAt(here.t), at);
-        if (distance < least) {
-            least = distance;
-            nearest = i;
-            place = here;
-        }
-    }
-    auto added = geom::addNode(m_parts[nearest].contour, place);
+    auto added = geom::addNode(m_parts[p].contour, {index, spot.t});
     if (!added)
         return std::nullopt;
     std::vector<Part> parts = m_parts;
@@ -692,9 +703,10 @@ std::optional<NodeEdit> NodeEditor::addAt(const Spot& spot) {
         part.isNode.assign(part.isNode.size(), false);
         part.isSegment.assign(part.isSegment.size(), false);
     }
-    parts[nearest] = Part(std::move(added->contour));
-    parts[nearest].isNode[added->node] = true;
-    return made("node.add", {{text("at"), json(at)}}, std::move(parts));
+    parts[p] = Part(std::move(added->contour));
+    parts[p].isNode[added->node] = true;
+    return made("node.add", {{text("segment"), qint64(spot.number)}, {text("t"), spot.t}},
+                std::move(parts));
 }
 
 std::optional<NodeEdit> NodeEditor::moveTo(std::optional<double> x, std::optional<double> y) {
@@ -719,7 +731,15 @@ std::optional<NodeEdit> NodeEditor::remove() {
     return made("node.remove", {{text("nodes"), numbers(nodes)}}, std::move(parts));
 }
 
+// The command turns all contours round, so there must be no other.
+bool NodeEditor::startsAtOtherEnd() const {
+    return m_parts.size() == 1 && !m_parts.front().contour.closed() &&
+           m_parts.front().isNode.back();
+}
+
 std::optional<NodeEdit> NodeEditor::start() {
+    if (startsAtOtherEnd())
+        return reverse();
     std::vector<Part> parts = m_parts;
     qint64 number = 0;
     for (Part& part : parts) {

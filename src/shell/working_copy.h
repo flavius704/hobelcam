@@ -95,6 +95,7 @@ private:
         Done done = {};
         // The one it made, once the host has said so.
         std::optional<std::int64_t> revision = {};
+        std::int64_t number = 0; // of the command
     };
     struct Selected {
         SelectionPtr ids;
@@ -111,6 +112,7 @@ private:
     QString nameOf(const doc::Id& id) const; // as a person knows it
     QString reasonOf(const proto::RpcError& error) const;
     void edited(std::list<Edit>::iterator edit, const ProjectClient::Outcome& outcome);
+    void dropAfter(std::list<Edit>::iterator refused);
     void build(); // m_view
 
     void announced(qint64 generation, qint64 revision);

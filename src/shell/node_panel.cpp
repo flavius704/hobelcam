@@ -87,8 +87,8 @@ NodePanel::NodePanel(QWidget* parent)
            tr("Remove the chosen nodes and keep the shape as far as it goes."));
     m_cut = button("cut", tr("Cut"), tr("Cut the outline at the chosen nodes."), Qt::Key_C);
     connect(m_cut, &QToolButton::clicked, this, &NodePanel::cutAsked);
-    action(NodeAction::Start, "start", tr("Start Here"),
-           tr("Let the closed outline start at the chosen node."));
+    action(NodeAction::Start, "start", tr("Make Start Node"),
+           tr("Let the outline start at the chosen node. An open one can only start at an end."));
     action(NodeAction::Reverse, "reverse", tr("Reverse"),
            tr("Let the outline go the other way round."));
     row->addSpacing(10);
@@ -124,11 +124,10 @@ void NodePanel::refresh(const NodeEditor& editor, const QString& why) {
     enable(m_cut, editor.chosenNodes() > 0);
     const auto place = editor.place();
     // What a person is typing for a node that has not moved stays.
-    if (place != m_place || !place) {
-        m_x->showText(place ? shown(place->x) : QString());
-        m_y->showText(place ? shown(place->y) : QString());
-    }
+    const bool isElsewhere = place != m_place || !place;
     m_place = place;
+    if (isElsewhere)
+        showPlace();
     enable(m_x, place.has_value());
     enable(m_y, place.has_value());
 
@@ -148,6 +147,16 @@ void NodePanel::refresh(const NodeEditor& editor, const QString& why) {
     else
         m_hint->setText(tr("Click a node or a segment, or drag a frame around nodes. A double "
                            "click on the outline adds a node."));
+}
+
+void NodePanel::showPlace() {
+    m_x->showText(m_place ? shown(m_place->x) : QString());
+    m_y->showText(m_place ? shown(m_place->y) : QString());
+}
+
+void NodePanel::takeBack() {
+    showPlace();
+    m_hint->setText(tr("The node cannot go there."));
 }
 
 void NodePanel::askMove() {

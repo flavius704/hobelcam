@@ -5,6 +5,7 @@
 #include "shell/hand.h"
 #include "shell/node_editor.h"
 
+#include <QJsonArray>
 #include <QObject>
 #include <QPointF>
 #include <QSet>
@@ -66,7 +67,8 @@ signals:
     // What is chosen, or where it is.
     void changed();
     void edited(const hobel::shell::NodeEdit& edit);
-    void cutAsked(const std::vector<hobel::geom::Vec2>& places);
+    void cutAsked(const QJsonArray& nodes); // at these, by their numbers
+    void notMoved();                        // to the place that moveTo() got, as it cannot be there
     void left();
     // By an order whose turn it was, as there was nothing left to change.
     void cameToNothing();

@@ -1199,16 +1199,14 @@ void ProjectTab::beginToEditNodes() {
     connect(hand, &NodeHand::edited, copy, [copy](const NodeEdit& edit) {
         copy->reshape(edit.shape, edit.command, edit.args, tr("The nodes were not changed."));
     });
-    connect(hand, &NodeHand::cutAsked, copy, [copy, hand](const std::vector<geom::Vec2>& places) {
+    connect(hand, &NodeHand::cutAsked, copy, [copy, hand](const QJsonArray& nodes) {
         const doc::Id id = hand->editor().object()->id;
-        QJsonArray at;
-        for (const geom::Vec2& place : places)
-            at.append(QJsonArray{place.x, place.y});
-        copy->changeAt({id}, text("path.split"), {{text("object"), id}, {text("at"), at}},
+        copy->changeAt({id}, text("path.split"), {{text("object"), id}, {text("nodes"), nodes}},
                        tr("Nothing was cut."));
     });
     connect(hand, &NodeHand::left, this, [this] { useTool({}); });
     connect(hand, &NodeHand::cameToNothing, this, &ProjectTab::cameToNothing);
+    connect(hand, &NodeHand::notMoved, m_nodePanel, &NodePanel::takeBack);
     connect(m_nodePanel, &NodePanel::asked, hand, &NodeHand::act);
     connect(m_nodePanel, &NodePanel::moveAsked, hand, &NodeHand::moveTo);
     connect(m_nodePanel, &NodePanel::cutAsked, hand, &NodeHand::cut);
@@ -1260,7 +1258,13 @@ void ProjectTab::askWhetherPath(const doc::Id& object) {
                       [this, object](const ProjectClient::Outcome& outcome) {
                           if (m_asked.object != object)
                               return;
-                          m_asked.isPath = !refusal(outcome);
+                          const proto::RpcError* error = refusal(outcome);
+                          if (error && error->code() != u"not_a_path") {
+                              // Gone, for one. If it is ever shown again, it is asked about again.
+                              m_asked = {};
+                              return;
+                          }
+                          m_asked.isPath = !error;
                           showNodes();
                       });
 }

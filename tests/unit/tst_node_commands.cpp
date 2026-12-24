@@ -414,6 +414,24 @@ private slots:
         QCOMPARE(d.run("node.add", "v2", {{str("at"), at(5, 0)}}), str("not_a_path@object"));
     }
 
+    // A point does not say which of several segments at one place is meant.
+    void addsToASegment() {
+        Drawing d;
+        ACCEPTED(d.run("node.add", "v1", {{str("segment"), 6}}));
+        QCOMPARE(d.value[str("node")].toInt(), 8);
+        QCOMPARE(d.value[str("at")].toArray(), at(45, 0));
+        ACCEPTED(d.run("node.add", "v1", {{str("segment"), 0}, {str("t"), 0.25}}));
+        QCOMPARE(d.value[str("node")].toInt(), 1);
+        QCOMPARE(d.value[str("at")].toArray(), at(2.5, 0));
+        const auto add = [&](const QJsonObject& how) { return d.run("node.add", "v1", how); };
+        QCOMPARE(add({{str("segment"), 0}, {str("t"), 0}}), str("node_there@t"));
+        QCOMPARE(add({{str("segment"), 0}, {str("t"), 1}}), str("node_there@t"));
+        QCOMPARE(add({{str("segment"), 0}, {str("t"), 1.1}}), str("out_of_range@t"));
+        QCOMPARE(add({{str("segment"), 100}}), str("out_of_range@segment"));
+        QCOMPARE(add({}), str("missing_argument@at"));
+        QCOMPARE(add({{str("segment"), 0}, {str("at"), at(5, 0)}}), str("invalid_format@segment"));
+    }
+
     void removes() {
         Drawing d;
         const Project before = d.session.project();

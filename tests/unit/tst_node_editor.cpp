@@ -315,9 +315,10 @@ private slots:
         e.segment(0, true);
         e.take(drawable({line({30, 20, 10, 0})}));
         QCOMPARE(e.chosen(), str("2 | 2"));
-        // Moved by one side along itself.
+        // Moved by one side along itself, or without its last node and with a new first one, which
+        // looks the same. The chosen node may be gone, so none is.
         e.take(drawable({line({40, 30, 20, 10})}));
-        QCOMPARE(e.chosen(), str("2 | 2"));
+        QCOMPARE(e.chosen(), str(" | "));
         // Most are where others were, but the other way round and with a new end.
         Editing other({line({0, 10, 20, 30})});
         other.node(0);
@@ -522,7 +523,7 @@ private slots:
         e.segment(0);
         edit = e.act(Action::Add);
         QCOMPARE(edit->command, str("node.add"));
-        QCOMPARE(args(*edit), (QJsonObject{{str("at"), QJsonArray{5, 0}}}));
+        QCOMPARE(args(*edit), (QJsonObject{{str("segment"), 0}, {str("t"), 0.5}}));
         QCOMPARE(e.chosen(), str("1 | "));
         edit = e.act(Action::Start);
         QCOMPARE(edit->command, str("node.set-start"));
@@ -551,7 +552,9 @@ private slots:
     void addsAndMoves() {
         Editing e({square(), wave()});
         const auto edit = e.addAt({Kind::Segment, 1, 0.2});
-        QCOMPARE(edit->args[str("at")].toArray(), (QJsonArray{10, 2}));
+        QCOMPARE(edit->command, str("node.add"));
+        QCOMPARE(edit->args[str("segment")].toInt(), 1);
+        QCOMPARE(edit->args[str("t")].toDouble(), 0.2);
         QCOMPARE(e.chosen(), str("2 | "));
         QVERIFY(!e.addAt({Kind::Node, 1}));
         const auto moved = e.moveTo(14, 3);
@@ -651,6 +654,25 @@ private slots:
     }
 
     // ---- Review of e55ff8d
+
+    void startsAnOpenOneAtItsOtherEnd() {
+        const Contour open = *ContourBuilder({0, 0}).lineTo({10, 0}).lineTo({10, 10}).open();
+        Editing e({open});
+        e.node(0);
+        QVERIFY(!e.can(Action::Start));
+        e.node(1);
+        QVERIFY(!e.can(Action::Start));
+        e.node(2);
+        QVERIFY(e.can(Action::Start));
+        const auto edit = e.act(Action::Start);
+        QCOMPARE(edit->command, str("node.reverse"));
+        QCOMPARE(e.object()->contours[0].start(), (Vec2{10, 10}));
+        QCOMPARE(e.chosen(), str("0 | "));
+        // With others it would turn them round as well.
+        Editing two({open, square()});
+        two.node(2);
+        QVERIFY(!two.can(Action::Start));
+    }
 
     // The two long sides cross in their middle, which is where a node is added.
     void addsToTheChosenOfTwoThatCross() {

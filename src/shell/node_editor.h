@@ -127,6 +127,7 @@ private:
     std::optional<NodeEdit> setType(geom::NodeType type, const char* name);
     std::optional<NodeEdit> remove();
     std::optional<NodeEdit> start();
+    bool startsAtOtherEnd() const;
     std::optional<NodeEdit> reverse();
 
     proto::DrawablePtr m_object;
