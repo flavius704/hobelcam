@@ -5689,6 +5689,7 @@ private slots:
         numbers.type("byX", "0");
         QVERIFY(!numbers.can("copyBy")); // it would lie on the first
         numbers.type("byX", "100");
+        numbers.type("byY", ""); // as good as 0
         numbers.press("copyBy");
         QVERIFY(until([&] { return hasObjects(shop, 2) && shop.selected() != first; }));
         QVERIFY(shop.settles());
@@ -5767,6 +5768,50 @@ private slots:
     }
 
     // What the person selected since stays selected.
+    // The window sees only what is left after several steps.
+    void copiesUndoneTogether() {
+        Workshop shop(1);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        const auto first = shop.selected();
+        numbers.type("byX", "40");
+        for (std::size_t i = 2; i < 5; ++i) {
+            numbers.press("copyBy");
+            QVERIFY(until([&] { return hasObjects(shop, i); }));
+            QVERIFY(shop.settles());
+        }
+        const auto last = shop.selected();
+        for (int i = 0; i < 3; ++i)
+            QVERIFY(shop.isDoneUnseen("project.undo", {}));
+        QVERIFY(until([&] { return hasObjects(shop, 1); }));
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.selected(), first);
+        QVERIFY(numbers.isAt({10, 10}));
+        for (int i = 0; i < 3; ++i)
+            QVERIFY(shop.isDoneUnseen("project.redo", {}));
+        QVERIFY(until([&] { return hasObjects(shop, 4); }));
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.selected(), last);
+        QVERIFY(numbers.isAt({130, 10}));
+        // One made instead of those that were undone, by another way.
+        for (int i = 0; i < 3; ++i)
+            QVERIFY(shop.isDoneUnseen("project.undo", {}));
+        QVERIFY(until([&] { return hasObjects(shop, 1); }));
+        QVERIFY(shop.settles());
+        numbers.type("byX", "25");
+        numbers.press("copyBy");
+        QVERIFY(until([&] { return hasObjects(shop, 2); }));
+        QVERIFY(shop.settles());
+        QVERIFY(shop.selected() != first);
+        QVERIFY(numbers.isAt({35, 10}));
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(until([&] { return hasObjects(shop, 1); }));
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.selected(), first);
+        QVERIFY(numbers.isAt({10, 10}));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
     void copiesLeaveOtherSelectionsAlone() {
         Workshop shop(2);
         takeTool(shop);
@@ -5805,6 +5850,12 @@ private slots:
         QVERIFY(numbers.brings("10.00,10.00 60.00,40.00"));
         direction.setCurrentIndex(1);
         numbers.press("turn");
+        QVERIFY(numbers.brings("10.00,-40.00 40.00,10.00"));
+        // Only turns have a direction.
+        numbers.type("byX", "40");
+        numbers.press("moveBy");
+        QVERIFY(numbers.brings("50.00,-40.00 80.00,10.00"));
+        action(shop.window, "Undo")->trigger();
         QVERIFY(numbers.brings("10.00,-40.00 40.00,10.00"));
         // Below 0 it is the other way.
         numbers.enter("angle", "-90");
@@ -6462,6 +6513,22 @@ private slots:
         QVERIFY(nodes.says("Click the outline"));
         action(shop.window, "Undo")->trigger();
         QVERIFY(hasObjects(shop, 1));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    // Whether Delete is about nodes or segments is known only when it is its turn.
+    void removesWhatWasChosenLast() {
+        Workshop shop(1);
+        takeNodes(shop);
+        shop.click({60, 40});
+        shop.key(Qt::Key_Right);
+        QVERIFY(shop.settles());
+        action(shop.window, "Undo")->trigger();
+        shop.click({35, 10});
+        shop.key(Qt::Key_Delete);
+        settleAll(shop);
+        QCOMPARE(Nodes::of(shop.project().view(), 0), str("60,10 60,40 10,40 10,10"));
+        QVERIFY(!contoursOf(shop, 0)[0].closed());
         QCOMPARE(shop.messages, QStringList{});
     }
 

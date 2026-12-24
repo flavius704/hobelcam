@@ -279,6 +279,9 @@ private slots:
         QVERIFY(!transformer.anchor());
         transformer.follow({}, {1, 1});
         QVERIFY(transformer.isEmpty() && !transformer.point());
+        // Then there is no point that could go along.
+        transformer.follow(two(), {1, 1});
+        QVERIFY(isAt(transformer.point(), {10, 20}));
     }
 
     // Neither side of the box may go beyond the largest coordinate.

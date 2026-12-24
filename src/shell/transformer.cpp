@@ -85,7 +85,8 @@ bool Transformer::take(std::vector<SheetIndex::Object> objects) {
 void Transformer::follow(std::vector<SheetIndex::Object> objects, geom::Vec2 by) {
     const std::optional<Anchor> on = anchor();
     set(std::move(objects));
-    if (isEmpty())
+    // Without a point there is none that could go along.
+    if (isEmpty() || !m_point)
         return choose(m_anchor);
     moveAlong(on, by);
 }
