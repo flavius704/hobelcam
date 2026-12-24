@@ -526,6 +526,24 @@ double curvature(const Segment& s, bool atEnd) {
     return 2.0 / 3.0 * (across / size) / (size * size);
 }
 
+// Where the edge first is this far from the corner, which is at its end or at its start.
+std::optional<Vec2> pointAway(const Segment& s, bool atEnd, double away) {
+    const Vec2 corner = atEnd ? s.end() : s.start();
+    const auto at = [&](double t) { return s.pointAt(atEnd ? 1.0 - t : t); };
+    double high = 1.0 / double(1ULL << 40U);
+    while (distance(at(high), corner) < away) {
+        if (high >= 1.0)
+            return {};
+        high *= 2.0;
+    }
+    double low = 0.0;
+    for (int k = 0; k < std::numeric_limits<double>::digits; ++k) {
+        const double middle = 0.5 * (low + high);
+        (distance(at(middle), corner) < away ? low : high) = middle;
+    }
+    return at(high);
+}
+
 // The turn from one edge to the next, to the left if positive.
 double turnBetween(const Segment& in, const Segment& out) {
     const Vec2 dIn = in.endDirection();
@@ -533,11 +551,19 @@ double turnBetween(const Segment& in, const Segment& out) {
     const double turn = std::atan2(cross(dIn, dOut), dot(dIn, dOut));
     // Close to 180 degrees, as between a circle and its tangent, rounding may give
     // the wrong side. The edges leave the corner `open` apart in direction and bend
-    // toward the other side by `bend`, so they cross again, and until then they are
-    // at most open² / (2 bend) apart. If that is nothing, the bend says the side.
+    // toward the other side by `bend`, so they should cross again, and until then
+    // they are at most open² / (2 bend) apart. If that is nothing, the side is the one
+    // they are on after it.
     const double open = std::numbers::pi - std::abs(turn);
     const double bend = -(curvature(in, true) + curvature(out, false)); // for a turn to the left
-    if (turn * bend < 0.0 && open * open < 2.0 * std::abs(bend) * tol::kSamePoint)
+    if (turn * bend >= 0.0 || open * open >= 2.0 * std::abs(bend) * tol::kSamePoint)
+        return turn;
+    // A curve with a short handle bends sharply, but not for long, and may never cross. So
+    // look where they are: here they are more than kSamePoint apart if they went on like that.
+    const double away = 4.0 * std::sqrt(tol::kSamePoint / std::abs(bend));
+    const auto back = pointAway(in, true, away);
+    const auto on = pointAway(out, false, away);
+    if (back && on && turn * cross(*back - in.end(), *on - out.start()) > 0.0)
         return -turn;
     return turn;
 }
