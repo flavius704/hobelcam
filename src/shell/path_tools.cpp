@@ -772,6 +772,9 @@ QString pathLeft(const QJsonObject& value) {
     static constexpr Reason kReasons[] = {
         {"several_ends", QT_TRANSLATE_NOOP("hobel::shell::PathTool",
                                            "Places left alone, as more than two ends meet: %1.")},
+        {"equally_near",
+         QT_TRANSLATE_NOOP("hobel::shell::PathTool",
+                           "Left apart, as an end has two others equally near: %1.")},
         {"doubled",
          QT_TRANSLATE_NOOP("hobel::shell::PathTool",
                            "Places left alone, as a line seems to be drawn twice: %1. Remove what "

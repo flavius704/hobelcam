@@ -8,6 +8,7 @@
 #include "support/test_main.h"
 
 #include <QJsonArray>
+#include <QJsonObject>
 #include <QTest>
 
 #include <cmath>
@@ -228,6 +229,59 @@ private slots:
         QVERIFY(!transformer.call({Kind::MoveTo, 10.0, 20.0}));
         QVERIFY(!transformer.call({Kind::MoveTo}));
         QVERIFY(!transformer.call({Kind::MoveBy, 0.0, 0.0}));
+    }
+
+    void copies() {
+        Transformer transformer;
+        QVERIFY(!transformer.call({Kind::CopyBy, 3.0, 4.0}));
+        transformer.take(two());
+        const auto call = transformer.call({Kind::CopyBy, 3.0, std::nullopt});
+        QVERIFY(call);
+        QCOMPARE(call->command, str("arrange.copy"));
+        QCOMPARE(call->args, (QJsonObject{{str("by"), QJsonArray{3.0, 0.0}}}));
+        // The ones that are there stay where they are.
+        QVERIFY(!call->by);
+        // Or it would lie on what it is of.
+        QVERIFY(!transformer.call({Kind::CopyBy, 0.0, 0.0}));
+        QVERIFY(!transformer.call({Kind::CopyBy}));
+        const double most = doc::kLargestCoordinate;
+        QVERIFY(transformer.call({Kind::CopyBy, most - 70, 0.0}));
+        QVERIFY(!transformer.call({Kind::CopyBy, most - 69, 0.0}));
+        QVERIFY(transformer.isTooFar({Kind::CopyBy, most - 69, 0.0}));
+    }
+
+    void followsItsCopies() {
+        const auto copies = [](Vec2 by) {
+            Objects all = two(by);
+            auto first = std::make_shared<proto::Drawable>(*all[0].drawable);
+            auto second = std::make_shared<proto::Drawable>(*all[1].drawable);
+            first->id = str("x");
+            second->id = str("y");
+            all[0].drawable = first;
+            all[1].drawable = second;
+            return all;
+        };
+        Transformer transformer;
+        transformer.take(two());
+        transformer.choose(Anchor::LowerLeft);
+        transformer.follow(copies({5, -3}), {5, -3});
+        QVERIFY(isAt(transformer.point(), {15, 17}));
+        QCOMPARE(transformer.anchor(), std::optional(Anchor::LowerLeft));
+        // They are what it is about from now on.
+        QVERIFY(!transformer.take(copies({6, -3})));
+        QVERIFY(isAt(transformer.point(), {16, 17}));
+        // A place elsewhere goes along too, and comes back.
+        transformer.put({100, 100});
+        transformer.follow(copies({16, -3}), {10, 0});
+        QVERIFY(isAt(transformer.point(), {110, 100}));
+        transformer.follow(two({6, -3}), {-10, 0});
+        QVERIFY(isAt(transformer.point(), {100, 100}));
+        QVERIFY(!transformer.anchor());
+        transformer.follow({}, {1, 1});
+        QVERIFY(transformer.isEmpty() && !transformer.point());
+        // Then there is no point that could go along.
+        transformer.follow(two(), {1, 1});
+        QVERIFY(isAt(transformer.point(), {10, 20}));
     }
 
     // Neither side of the box may go beyond the largest coordinate.

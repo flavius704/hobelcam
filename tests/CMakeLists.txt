@@ -21,8 +21,10 @@ hobel_test(tst_bspline SOURCES unit/tst_bspline.cpp DEPENDS hobel_geom)
 hobel_test(tst_fillet SOURCES unit/tst_fillet.cpp DEPENDS hobel_geom)
 hobel_test(tst_intersect SOURCES unit/tst_intersect.cpp DEPENDS hobel_geom)
 hobel_test(tst_nodes SOURCES unit/tst_nodes.cpp DEPENDS hobel_geom)
+hobel_test(review_nodes SOURCES unit/review_nodes.cpp DEPENDS hobel_geom)
 hobel_test(tst_path SOURCES unit/tst_path.cpp DEPENDS hobel_geom)
 hobel_test(review_path SOURCES unit/review_path.cpp DEPENDS hobel_geom)
+hobel_test(review_join SOURCES unit/review_join.cpp DEPENDS hobel_geom)
 hobel_test(tst_boolean SOURCES unit/tst_boolean.cpp oracle/oracle.cpp DEPENDS hobel_geom)
 # Unoptimized, with sanitizers, the oracle's sampling took most of tst_boolean's
 # time limit (M1-21). It stays sanitized; tst_oracle, in its own directory, keeps
@@ -50,6 +52,9 @@ hobel_test(tst_doc_arrange SOURCES unit/tst_doc_arrange.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
 hobel_test(tst_path_commands SOURCES unit/tst_path_commands.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
+hobel_test(review_node_commands SOURCES unit/review_node_commands.cpp unit/doc_samples.h
+    DEPENDS hobel_doc)
+target_compile_options(review_node_commands PRIVATE -UQT_NO_CAST_FROM_ASCII)
 hobel_test(tst_node_commands SOURCES unit/tst_node_commands.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
 hobel_test(tst_doubled_commands SOURCES unit/tst_doubled_commands.cpp unit/doc_samples.h

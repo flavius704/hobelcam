@@ -807,7 +807,7 @@ Put a handle of a node at a point.
 hobel node move-handle <project.hbl>
 ```
 
-A smooth node stays smooth: the other handle turns and keeps its length, or gets the same length if the node is symmetric. Next to a line or an arc, the handle goes to the nearest place that keeps the direction. Refused with no_handle if there is no curve on that side, and with degenerate if the curve would become a point. A path that changes keeps its id and becomes an ordinary path. Refused with locked if it is on a locked layer, and with out_of_range if there is no such number.
+A smooth node stays smooth: the other handle turns and keeps its length, or gets the same length if the node is symmetric. Next to a line or an arc, the handle goes to the nearest place that keeps the direction, and never quite to the node. Refused with no_handle if there is no curve on that side, and with degenerate if the curve would become a point. A path that changes keeps its id and becomes an ordinary path. Refused with locked if it is on a locked layer, and with out_of_range if there is no such number.
 
 | Argument | Type | Notes | |
 |---|---|---|---|
@@ -832,7 +832,7 @@ Remove nodes from a path.
 hobel node remove <project.hbl>
 ```
 
-The nodes on both sides are joined by one segment: a line in place of lines, an arc in place of arcs of one circle, and otherwise a curve that keeps close to the old shape. Without its end, an open contour ends at the next node. A contour with fewer than two nodes left goes, and so does a path without contours: nodes is 0 then. The numbers of other nodes and segments can change; read them again before the next step. A path that changes keeps its id and becomes an ordinary path. Refused with locked if it is on a locked layer, and with out_of_range if there is no such number.
+The nodes on both sides are joined by one segment: a line in place of lines, an arc in place of arcs of one circle, and otherwise a curve that keeps close to the old shape. Without its end, an open contour ends at the next node, and goes if there is only one left. A closed contour with one node left becomes one curve from it back to it, but goes if it was of lines. If that node is smooth, the curve is flat and encloses nothing. A path without contours goes too: nodes is 0 then. The numbers of other nodes and segments can change; read them again before the next step. A path that changes keeps its id and becomes an ordinary path. Refused with locked if it is on a locked layer, and with out_of_range if there is no such number.
 
 | Argument | Type | Notes | |
 |---|---|---|---|
@@ -944,7 +944,7 @@ Make nodes corners, smooth or symmetric.
 hobel node set-type <project.hbl>
 ```
 
-The type is not stored, but follows from the shape. A smooth node that becomes a corner loses both handles, and a curve without any becomes a line. For smooth, handles turn to a line or an arc beside them, or both to the middle between their directions; two lines both become curves. Symmetric makes both equally long, and lines beside it always become curves. Left out are ends of open contours, with the reason end, and nodes whose neighbours cannot change that way, with the reason no_handles: smooth between two arcs, symmetric beside an arc, or a corner without a curve. A path that changes keeps its id and becomes an ordinary path. Refused with locked if it is on a locked layer, and with out_of_range if there is no such number.
+The type is not stored, but follows from the shape. A smooth node that becomes a corner loses both handles, and a curve without any becomes a line. Two lines there and back become one open line. For smooth, handles turn to a line or an arc beside them, or both to the middle between their directions; two lines both become curves. Symmetric makes both equally long, and lines beside it always become curves. Left out are ends of open contours, with the reason end, and nodes whose neighbours cannot change that way, with the reason no_handles: smooth between two arcs, symmetric beside an arc, either beside a line of no length, or a corner without a curve. The numbers of other nodes and segments can change; read them again before the next step. A path that changes keeps its id and becomes an ordinary path. Refused with locked if it is on a locked layer, and with out_of_range if there is no such number.
 
 | Argument | Type | Notes | |
 |---|---|---|---|
@@ -992,7 +992,7 @@ Close open contours.
 hobel path close <project.hbl>
 ```
 
-Each by itself: by moving both ends to the middle between them, with a line from its end to its start, or with a curve that goes on in the direction of both. With none, only ends within gap are closed and the others stay open, with the reason too_far. One that would enclose nothing, as it runs along a straight line, stays open, with the reason straight. So does one whose ends run along one line without pointing at each other, if a curve is asked for, with the reason no_curve. To join contours with each other, use path.join. Objects keep their ids; one that changes becomes an ordinary path. Refused with locked if an object is on a locked layer.
+Each by itself: by moving both ends to the middle between them, with a line from its end to its start, or with a curve that goes on in the direction of both. With none, only ends within gap are closed and the others stay open, with the reason too_far. One that would enclose nothing, as it runs along a straight line or back over each of its segments, stays open, with the reason straight. So does one whose ends run along one line without pointing at each other, if a curve is asked for, with the reason no_curve. To join contours with each other, use path.join. Objects keep their ids; one that changes becomes an ordinary path. Refused with locked if an object is on a locked layer.
 
 | Argument | Type | Notes | |
 |---|---|---|---|
@@ -1065,7 +1065,7 @@ Join open contours whose ends meet.
 hobel path join <project.hbl>
 ```
 
-Two ends are joined only if no third one is near either of them, so that nothing is guessed. Where more meet, all stay apart, with the reason several_ends. Two that run back along each other from where they meet stay apart too, with the reason doubled, as they are most often the same line drawn twice. Remove what is doubled and join again. A gap is closed by moving both ends to its middle, with a line, or with a curve that goes on in the direction of both ends. Ends within 0.01 mm of each other are always moved. Two ends that run along one line without pointing at each other have no such curve and stay apart, with the reason no_curve. With nearest, two pairs of ends can be equally near, as with two parallel lines: then the one further left is joined, or the lower one, but none with the reason several_ends if one end belongs to both. Refused with not_two if there are not two open contours, and with not_together if they are not on one layer and in one group. Contours are joined with others on the same layer, and in a group only with others of that group. The joined contour belongs to the lowest of the objects, and objects with nothing left go. Objects keep their ids; one that changes becomes an ordinary path. Refused with locked if an object is on a locked layer.
+Two ends are joined only if no third one is near either of them, so that nothing is guessed. Where more meet, all stay apart, with the reason several_ends. Two that run back along each other from where they meet stay apart too, with the reason doubled, as they are most often the same line drawn twice. Remove what is doubled and join again. A gap is closed by moving both ends to its middle, with a line, or with a curve that goes on in the direction of both ends. Ends within 0.01 mm of each other are always moved. Two ends that run along one line without pointing at each other have no such curve and stay apart, with the reason no_curve. With nearest, two pairs of ends can be equally near, as with two parallel lines: then the one further left is joined, or the lower one, but none with the reason equally_near if one end belongs to both. Refused with not_two if there are not two open contours, and with not_together if they are not on one layer and in one group. Contours are joined with others on the same layer, and in a group only with others of that group. The joined contour belongs to the lowest of the objects, and objects with nothing left go. Objects keep their ids; one that changes becomes an ordinary path. Refused with locked if an object is on a locked layer.
 
 | Argument | Type | Notes | |
 |---|---|---|---|

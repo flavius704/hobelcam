@@ -10,6 +10,7 @@
 #include <QSet>
 
 #include <functional>
+#include <memory>
 #include <optional>
 #include <vector>
 
@@ -24,12 +25,16 @@ public:
     // this hand goes.
     using InTurn = std::function<void(std::function<void()> what)>;
 
+    // Does something behind the orders that wait, but does not wait for the picture. An order is
+    // about what was chosen when it was given.
+    using AfterOrders = InTurn;
+
     // Whether the picture is older than what the next command will find. The numbers of nodes
     // could mean others by then.
     using IsBehind = std::function<bool()>;
 
     // Of this canvas from now on. It must live longer.
-    NodeHand(Canvas& canvas, InTurn inTurn, IsBehind isBehind);
+    NodeHand(Canvas& canvas, InTurn inTurn, AfterOrders afterOrders, IsBehind isBehind);
     ~NodeHand() override;
 
     const NodeEditor& editor() const { return m_editor; }
@@ -83,7 +88,6 @@ private:
     void dragTo(QPointF at);
     void done(Doing what, QPointF at);
     void click();
-    bool choosePressed(); // false if it is chosen already, or if there is nothing
     bool isFarFromPress(QPointF at) const;
     void addAt(geom::Vec2 point);
     void nudge(const QKeyEvent& event);
@@ -96,16 +100,20 @@ private:
     Canvas& m_canvas;
     NodeEditor m_editor;
     InTurn m_inTurn;
+    AfterOrders m_afterOrders;
     IsBehind m_isBehind;
 
     Doing m_doing = Doing::Nothing;
-    struct {
+    struct Press {
         QPointF at; // on the canvas
         geom::Vec2 from;
         NodeEditor::Spot spot;
         bool isAdding = false;  // to what is chosen
         bool wasChosen = false; // the spot
-    } m_press;
+        bool hadItsTurn = false;
+    };
+    void choosePressed(Press& press);
+    std::shared_ptr<Press> m_press = std::make_shared<Press>(); // the last one
     QPointF m_to;           // where the pointer is in a drag
     bool m_isOther = false; // Ctrl is held: it snaps if it would not, and the other way round
     bool m_isAlone = false; // Shift is

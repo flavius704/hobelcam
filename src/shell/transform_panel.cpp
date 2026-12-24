@@ -64,7 +64,7 @@ constexpr PathField kFields[] = {
            QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Upwards, or downwards below 0."),
            Unit::Millimetres, Range::Any),
     number("angle", QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Turn by:"),
-           QT_TRANSLATE_NOOP("hobel::shell::PathTool", "To the left, or to the right below 0."),
+           QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Below 0 it turns the other way."),
            Unit::Degrees, Range::Between, 360.0),
     number("width", QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Width:"), nullptr, Unit::None,
            Range::Positive),
@@ -92,6 +92,7 @@ std::span<const std::size_t> partsOf(TransformOrder::Kind kind) {
     case Kind::MoveTo:
         return kTo;
     case Kind::MoveBy:
+    case Kind::CopyBy:
         return kBy;
     case Kind::Turn:
         return kAngle;
@@ -135,8 +136,8 @@ QString setting(const char* name) {
 
 TransformPanel::TransformPanel(const Transformer& transformer, QWidget* parent)
     : QFrame(parent), m_transformer(transformer), m_pick(new QPushButton(tr("Pick"))),
-      m_unit(new QComboBox), m_isProportional(new QCheckBox(tr("Keep proportions"))),
-      m_hint(new QLabel) {
+      m_unit(new QComboBox), m_direction(new QComboBox),
+      m_isProportional(new QCheckBox(tr("Keep proportions"))), m_hint(new QLabel) {
     setFrameShape(QFrame::StyledPanel);
     setAutoFillBackground(true);
     auto* name = new QLabel(tr("Transform"));
@@ -198,6 +199,8 @@ TransformPanel::TransformPanel(const Transformer& transformer, QWidget* parent)
     add(ByX, *moves);
     add(ByY, *moves);
     addButton(Kind::MoveBy, tr("Move"), "moveBy", *moves);
+    addButton(Kind::CopyBy, tr("Copy and Move"), "copyBy", *moves)
+        ->setToolTip(tr("Move a copy and select it. Once more makes a row of them."));
     moves->addStretch();
 
     auto* sizes = new QHBoxLayout;
@@ -211,18 +214,23 @@ TransformPanel::TransformPanel(const Transformer& transformer, QWidget* parent)
     m_isProportional->setChecked(QSettings().value(setting("proportional"), true).toBool());
     sizes->addWidget(m_isProportional);
     addButton(Kind::Size, tr("Resize"), "resize", *sizes);
+    addButton(Kind::MirrorSides, tr("Mirror \u2194"), "mirrorSides", *sizes)
+        ->setToolTip(tr("Swap left and right."));
+    addButton(Kind::MirrorHeights, tr("Mirror \u2195"), "mirrorHeights", *sizes)
+        ->setToolTip(tr("Swap top and bottom."));
     sizes->addStretch();
 
     auto* turns = new QHBoxLayout;
     add(Angle, *turns);
+    m_direction->setObjectName(text("direction"));
+    m_direction->setAccessibleName(tr("Direction"));
+    m_direction->addItems({tr("counter-clockwise"), tr("clockwise")});
+    m_direction->setCurrentIndex(QSettings().value(setting("clockwise"), false).toBool() ? 1 : 0);
+    turns->addWidget(m_direction);
     addButton(Kind::Turn, tr("Turn"), "turn", *turns);
     add(SlantX, *turns);
     add(SlantY, *turns);
     addButton(Kind::Slant, tr("Slant"), "slant", *turns);
-    addButton(Kind::MirrorSides, tr("Mirror \u2194"), "mirrorSides", *turns)
-        ->setToolTip(tr("Swap left and right."));
-    addButton(Kind::MirrorHeights, tr("Mirror \u2195"), "mirrorHeights", *turns)
-        ->setToolTip(tr("Swap top and bottom."));
     turns->addStretch();
 
     auto* right = new QVBoxLayout;
@@ -244,6 +252,10 @@ TransformPanel::TransformPanel(const Transformer& transformer, QWidget* parent)
         for (const std::size_t part : {Width, Height})
             m_parts[part].state = State::Shown;
         refresh(false);
+    });
+    connect(m_direction, &QComboBox::currentIndexChanged, this, [this](int index) {
+        QSettings().setValue(setting("clockwise"), index == 1);
+        look();
     });
     connect(m_isProportional, &QCheckBox::toggled, this, [this](bool isChecked) {
         QSettings().setValue(setting("proportional"), isChecked);
@@ -363,6 +375,10 @@ void TransformPanel::typed(std::size_t part) {
     look();
 }
 
+bool TransformPanel::isClockwise() const {
+    return m_direction->currentIndex() == 1;
+}
+
 void TransformPanel::showOther() {
     for (const std::size_t part : {Width, Height}) {
         const std::size_t other = part == Width ? Height : Width;
@@ -392,13 +408,17 @@ std::optional<TransformOrder> TransformPanel::order(Kind kind, QString* why) con
         const auto value = readNumber(typed);
         if (!value || !fits(*value, *part.field)) {
             // Nothing is as good as 0 there.
-            if (typed.trimmed().isEmpty() && (kind == Kind::MoveBy || kind == Kind::Slant))
+            if (typed.trimmed().isEmpty() &&
+                (kind == Kind::MoveBy || kind == Kind::CopyBy || kind == Kind::Slant))
                 continue;
             if (why)
                 *why = toolText(part.field->label) + u' ' + whatItNeeds(*part.field);
             return std::nullopt;
         }
-        (i == ToY || i == ByY || i == Height || i == SlantY ? order.y : order.x) = value;
+        if (i == Angle && isClockwise())
+            order.x = -*value;
+        else
+            (i == ToY || i == ByY || i == Height || i == SlantY ? order.y : order.x) = value;
     }
     return order;
 }
@@ -443,7 +463,7 @@ void TransformPanel::ask(Kind kind) {
         part.line->showText(part.line->text());
     }
     if (kind == Kind::Turn)
-        QSettings().setValue(setting("angle"), *wanted->x);
+        QSettings().setValue(setting("angle"), isClockwise() ? -*wanted->x : *wanted->x);
     look();
     emit asked(*wanted);
 }

@@ -39,8 +39,9 @@ constexpr int kTenths = 10; // in a mm
 
 } // namespace
 
-NodeHand::NodeHand(Canvas& canvas, InTurn inTurn, IsBehind isBehind)
-    : m_canvas(canvas), m_inTurn(std::move(inTurn)), m_isBehind(std::move(isBehind)) {
+NodeHand::NodeHand(Canvas& canvas, InTurn inTurn, AfterOrders afterOrders, IsBehind isBehind)
+    : m_canvas(canvas), m_inTurn(std::move(inTurn)), m_afterOrders(std::move(afterOrders)),
+      m_isBehind(std::move(isBehind)) {
     m_canvas.setHand(this);
 }
 
@@ -49,11 +50,9 @@ NodeHand::~NodeHand() {
 }
 
 void NodeHand::take(proto::DrawablePtr object) {
-    if (m_editor.take(std::move(object)) && m_doing == Doing::Press) {
-        // What was pressed can have another number now, or be gone.
-        m_press.spot = m_editor.spotAt(m_press.from, m_canvas.reach());
-        choosePressed();
-    }
+    // What was pressed can have another number now, or be gone.
+    if (m_editor.take(std::move(object)) && m_doing == Doing::Press && m_press->hadItsTurn)
+        choosePressed(*m_press);
     if (m_pointer)
         look(*m_pointer);
     m_canvas.update();
@@ -86,10 +85,13 @@ void NodeHand::carryOut(const std::optional<NodeEdit>& edit) {
 }
 
 void NodeHand::act(NodeAction action) {
-    inTurn([this, action] {
-        // A new node goes where the pointer is, if that is on the outline.
-        if (action == NodeAction::Add && !m_editor.can(action) && m_pointer)
-            addAt(m_canvas.camera().toSheet(*m_pointer));
+    std::optional<Vec2> pointer;
+    if (m_pointer)
+        pointer = m_canvas.camera().toSheet(*m_pointer);
+    inTurn([this, action, pointer] {
+        // A new node goes where the pointer was, if that is on the outline.
+        if (action == NodeAction::Add && !m_editor.can(action) && pointer)
+            addAt(*pointer);
         else
             carryOut(m_editor.act(action));
     });
@@ -127,14 +129,18 @@ void NodeHand::cut() {
 
 void NodeHand::selectAll() {
     leave();
-    m_editor.chooseAll();
-    showChange();
+    m_afterOrders([this] {
+        m_editor.chooseAll();
+        showChange();
+    });
 }
 
 void NodeHand::selectNone() {
     leave();
-    m_editor.chooseNone();
-    showChange();
+    m_afterOrders([this] {
+        m_editor.chooseNone();
+        showChange();
+    });
 }
 
 void NodeHand::removeSelected() {
@@ -156,23 +162,28 @@ void NodeHand::press(const QMouseEvent& event) {
     leave();
     m_pointer = event.position();
     const Vec2 point = m_canvas.camera().toSheet(event.position());
-    m_press.at = event.position();
-    m_press.from = point;
-    m_press.spot = m_editor.spotAt(point, m_canvas.reach());
-    m_press.isAdding = event.modifiers().testFlag(Qt::ShiftModifier);
-    m_press.wasChosen = m_editor.isChosen(m_press.spot);
+    // A new one, as what the one before is to choose can still wait.
+    m_press =
+        std::make_shared<Press>(Press{.at = event.position(),
+                                      .from = point,
+                                      .spot = m_editor.spotAt(point, m_canvas.reach()),
+                                      .isAdding = event.modifiers().testFlag(Qt::ShiftModifier)});
     m_doing = Doing::Press;
     emit began();
-    if (choosePressed())
+    m_afterOrders([this, press = m_press] {
+        press->hadItsTurn = true;
+        press->wasChosen = true; // unless it has to be chosen now
+        choosePressed(*press);
         showChange();
+    });
 }
 
-bool NodeHand::choosePressed() {
-    if (m_press.spot.kind == Kind::None || m_editor.isChosen(m_press.spot))
-        return false;
-    m_press.wasChosen = false;
-    m_editor.choose(m_press.spot, m_press.isAdding);
-    return true;
+void NodeHand::choosePressed(Press& press) {
+    press.spot = m_editor.spotAt(press.from, m_canvas.reach());
+    if (press.spot.kind == Kind::None || m_editor.isChosen(press.spot))
+        return;
+    press.wasChosen = false;
+    m_editor.choose(press.spot, press.isAdding);
 }
 
 void NodeHand::move(const QMouseEvent& event) {
@@ -185,9 +196,9 @@ void NodeHand::move(const QMouseEvent& event) {
         if (!isFarFromPress(event.position()))
             return;
         // It goes along once the picture has caught up.
-        if (m_press.spot.kind != Kind::None && m_isBehind())
+        if (m_press->spot.kind != Kind::None && (m_isBehind() || !m_press->hadItsTurn))
             return;
-        m_doing = m_editor.grab(m_press.spot, m_press.from) ? Doing::Drag : Doing::Frame;
+        m_doing = m_editor.grab(m_press->spot, m_press->from) ? Doing::Drag : Doing::Frame;
         m_canvas.showCursor();
     }
     dragTo(event.position());
@@ -197,7 +208,7 @@ void NodeHand::dragTo(QPointF at) {
     m_to = at;
     if (m_doing == Doing::Drag && m_editor.isGrabbed()) {
         const Camera& camera = m_canvas.camera();
-        const Vec2 to = m_editor.grip() + (camera.toSheet(at) - m_press.from);
+        const Vec2 to = m_editor.grip() + (camera.toSheet(at) - m_press->from);
         std::optional<Snap> snap;
         // The end of a handle is no place on the object.
         if (m_canvas.isSnapping() != m_isOther && !m_editor.isHandleGrabbed()) {
@@ -236,30 +247,35 @@ void NodeHand::done(Doing what, QPointF at) {
     if (what == Doing::Drag)
         return finish(m_editor.drop());
     geom::Bounds frame;
-    frame.include(m_press.from);
+    frame.include(m_press->from);
     frame.include(m_canvas.camera().toSheet(at));
-    m_editor.chooseIn(frame, m_press.isAdding);
-    showChange();
+    m_afterOrders([this, frame, isAdding = m_press->isAdding] {
+        m_editor.chooseIn(frame, isAdding);
+        showChange();
+    });
 }
 
 bool NodeHand::isFarFromPress(QPointF at) const {
-    const QPointF way = at - m_press.at;
+    const QPointF way = at - m_press->at;
     return std::hypot(way.x(), way.y()) >= Canvas::kDragFrom;
 }
 
 void NodeHand::click() {
-    if (m_press.spot.kind == Kind::None) {
-        if (m_press.isAdding)
-            return;
+    if (m_press->spot.kind == Kind::None && !m_press->isAdding)
         // Something else that is there is edited next.
-        if (const auto hit = m_canvas.index().at(m_press.from, m_canvas.reach()))
+        if (const auto hit = m_canvas.index().at(m_press->from, m_canvas.reach()))
             return m_canvas.selectOnly({*hit});
-        m_editor.chooseNone();
-    } else if (m_press.wasChosen) {
-        // Not before, as all of them could have been dragged. With Shift this one goes.
-        m_editor.choose(m_press.spot, m_press.isAdding);
-    }
-    showChange();
+    m_afterOrders([this, press = m_press] {
+        const NodeEditor::Spot spot = m_editor.spotAt(press->from, m_canvas.reach());
+        if (spot.kind == Kind::None) {
+            if (!press->isAdding)
+                m_editor.chooseNone();
+        } else if (press->wasChosen) {
+            // Not before, as all of them could have been dragged. With Shift this one goes.
+            m_editor.choose(spot, press->isAdding);
+        }
+        showChange();
+    });
 }
 
 void NodeHand::doubleClick(const QMouseEvent& event) {
@@ -411,7 +427,7 @@ void NodeHand::paint(QPainter& painter) const {
     inside.setAlpha(kFrameOpacity);
     painter.setPen(QPen(kChosen, 1.0));
     painter.setBrush(inside);
-    painter.drawRect(QRectF(m_canvas.camera().toCanvas(m_press.from), m_to).normalized());
+    painter.drawRect(QRectF(m_canvas.camera().toCanvas(m_press->from), m_to).normalized());
 }
 
 void NodeHand::paintSegments(QPainter& painter) const {
