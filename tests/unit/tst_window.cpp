@@ -4729,6 +4729,48 @@ private slots:
         QCOMPARE(shop.messages, QStringList{str("Nothing to redo.")});
     }
 
+    // The second undo takes back the click that was sent. Both can be clicked again.
+    void undoesBothClicks() {
+        Workshop shop(0);
+        line(shop, {10, 100}, {200, 100});
+        line(shop, {80, 50}, {80, 150});
+        line(shop, {120, 50}, {120, 150});
+        action(shop.window, "Scissors")->trigger();
+        const double before = lengthOf(shop);
+        shop.click({40, 100});
+        shop.click({120, 140}); // waits
+        action(shop.window, "Undo")->trigger();
+        action(shop.window, "Undo")->trigger();
+        for (int i = 0; i < 3; ++i)
+            QVERIFY(shop.settles());
+        QCOMPARE(lengthOf(shop), before);
+        QCOMPARE(shop.messages, QStringList{});
+        shop.click({40, 100});
+        shop.click({120, 140});
+        for (int i = 0; i < 3; ++i)
+            QVERIFY(shop.settles());
+        QCOMPARE(lengthOf(shop), before - 70.0 - 50.0);
+    }
+
+    // As with a save that is refused, but here it is an export, because the name exists.
+    void clickAfterARefusedExport() {
+        write("a.svg", "mine");
+        Workshop shop(0);
+        line(shop, {10, 100}, {200, 100});
+        line(shop, {80, 50}, {80, 150});
+        line(shop, {250, 50}, {250, 150});
+        const double before = lengthOf(shop);
+        action(shop.window, "Export Sheet...")->trigger();
+        QVERIFY(chooseFile(shop.window, file("a.svg")));
+        action(shop.window, "Scissors")->trigger();
+        action(shop.window, "Undo")->trigger();
+        shop.click({40, 100});
+        QVERIFY(press(question(shop.window), "Cancel"));
+        for (int i = 0; i < 3; ++i)
+            QVERIFY(shop.settles());
+        QCOMPARE(lengthOf(shop), before - 70.0);
+    }
+
     // Nothing of the project that died keeps the reopened one waiting.
     void cutsAfterReopening() {
         Workshop shop(0);
