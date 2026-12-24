@@ -309,7 +309,6 @@ private slots:
         gui = start(path("job.hbl"), Mode::Recover);
         QVERIFY(gui.peer);
         QCOMPARE(doneAt(gui.loaded), 10);
-        QEXPECT_FAIL("", "Nobody is told what was running, M1-39", Continue);
         QCOMPARE(gui.loaded.value(str("value")), obj({{"interrupted", "test.slow"}}));
     }
 

@@ -235,7 +235,12 @@ private slots:
             QVERIFY(records);
             const auto [count, end] = readThree(*records);
             QCOMPARE(count, i < 24 + body(1).size() ? 0 : i < last ? 1 : 2);
-            QCOMPARE(end, i < last ? RecordFile::Read::Damaged : RecordFile::Read::Torn);
+            // The last one cannot be told from one that was cut off if its size, the checksum of
+            // its bytes or these have changed. If its kind or the header's own checksum has, it
+            // is still whole. A kind that is too large is none.
+            const qsizetype in = i - last;
+            const bool isSeen = in < 0 || in == 4 || (in >= 20 && in < 24);
+            QCOMPARE(end, isSeen ? RecordFile::Read::Damaged : RecordFile::Read::Torn);
         }
     }
 
@@ -256,9 +261,9 @@ private slots:
             const QByteArray shorter = whole.first(first) + whole.sliced(first + n);
             QCOMPARE(read(shorter), std::pair(1, RecordFile::Read::Damaged));
         }
-        // The last one alone cannot be told from one that a crash has cut off, and what is
-        // inside a record that was cut off is not a record.
-        QCOMPARE(read(whole + whole.sliced(first + second)), std::pair(3, RecordFile::Read::Torn));
+        // The last one twice. If it is cut off, it is not a record, nor is what is inside it.
+        QCOMPARE(read(whole + whole.sliced(first + second)),
+                 std::pair(3, RecordFile::Read::Damaged));
         QCOMPARE(read(whole + whole.sliced(first + second).chopped(1)),
                  std::pair(3, RecordFile::Read::Torn));
     }
@@ -272,7 +277,6 @@ private slots:
         {
             const auto records = openRecords(file("a"));
             const auto found = readThree(*records);
-            QEXPECT_FAIL("", "The last one is dropped without a word, M1-39", Continue);
             QCOMPARE(found, std::pair(1, RecordFile::Read::Damaged));
         }
 
@@ -288,7 +292,6 @@ private slots:
         QByteArray bytes = bytesOf(journalOf("a.hbl"));
         QVERIFY(to > from && bytes.size() > to);
         write(journalOf("a.hbl"), bytes.remove(from, to - from));
-        QEXPECT_FAIL("", "Revision 2 is dropped without a word, M1-39", Continue);
         QCOMPARE(codeOfFind("a.hbl"), str("damaged"));
     }
 
@@ -307,7 +310,6 @@ private slots:
         write(file("a"), bytesOf(file("a")).chopped(1));
         const auto records = openRecords(file("a"));
         const auto found = readThree(*records);
-        QEXPECT_FAIL("", "Three numbers are taken for a record without bytes, M1-39", Continue);
         QCOMPARE(found, std::pair(1, RecordFile::Read::Torn));
     }
 
@@ -489,10 +491,14 @@ private slots:
             bytes[i] = char(bytes[i] ^ 1);
             write(journalOf("a.hbl"), bytes);
             const auto found = find("a.hbl");
-            if (i < last)
+            // As in damagedAnywhere.
+            const qsizetype in = i - last;
+            if (in < 0 || in == 4 || (in >= 20 && in < 24)) {
                 QVERIFY(!found && found.error().code == u"damaged");
-            else
+            } else {
+                QVERIFY(found);
                 QCOMPARE(found.value()->session->revision(), history.revision - 1);
+            }
         }
         // Out of the way, but there.
         write(journalOf("a.hbl"), whole.sliced(1));

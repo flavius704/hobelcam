@@ -333,7 +333,9 @@ std::optional<RpcError> Engine::loadProject(const Job& job, const doc::Command& 
     if (const auto error =
             watch.admit({project.value, project.session->revision(), false, {}}, nullptr))
         return rpcError(*error);
-    if (!journal)
+    if (journal)
+        journal->ended(); // it is told now, and the next crash must not name the same command
+    else
         journal = std::make_unique<Journal>(
             m_journals, SavedFile{m_registration.path(), project.hash, project.savedRevision});
     m_journal = std::move(journal);
@@ -382,7 +384,6 @@ doc::Result<Loaded> Engine::recover(const doc::Arguments& arguments, Watch& watc
     project.savedRevision = file.revision;
     if (!found.interrupted.isEmpty())
         project.value.insert(QStringLiteral("interrupted"), found.interrupted);
-    found.journal->ended(); // or the next crash would name the same command again
     journal = std::move(found.journal);
     return project;
 }

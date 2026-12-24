@@ -19,7 +19,7 @@
 namespace hobel::io {
 
 struct FileRecord {
-    quint32 kind = 0;
+    quint32 kind = 0; // at most RecordFile::kMostKind
     QByteArray bytes;
 };
 
@@ -74,6 +74,8 @@ public:
     bool remove();
 
     static constexpr std::chrono::milliseconds kFlushed{800}; // at least once a second
+    // Kinds are small, so that numbers in the bytes of a record hardly ever look like a header.
+    static constexpr quint32 kMostKind = 255;
 
 private:
     explicit RecordFile(const QString& path);

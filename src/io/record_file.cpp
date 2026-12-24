@@ -58,7 +58,8 @@ std::optional<Header> readMovedHeader(const char* bytes) {
         return std::nullopt;
     const Header header{qFromLittleEndian<quint32>(bytes + 4), qFromLittleEndian<qint64>(bytes + 8),
                         qFromLittleEndian<quint32>(bytes + 16)};
-    return header.size >= 0 ? std::optional(header) : std::nullopt;
+    return header.size >= 0 && header.kind <= RecordFile::kMostKind ? std::optional(header)
+                                                                    : std::nullopt;
 }
 
 std::optional<Header> readHeader(const char* bytes, qint64 place) {
@@ -171,11 +172,12 @@ bool RecordFile::isWhole(qint64 at, qint64 size, quint32 sum) {
 
 // Whether anything behind the place where the next record should be is the header of one, or
 // a whole one that is not where it was written: then something before it is missing or doubled.
+// That can be at the very place too. What a crash has cut off there is not whole.
 bool RecordFile::isFollowedByRecord() {
     std::array<char, 4> magic{};
     qToLittleEndian(kMagic, magic.data());
     const QByteArrayView wanted(magic);
-    qint64 at = m_end + 1;
+    qint64 at = m_end;
     while (m_file.seek(at)) {
         const QByteArray block = m_file.read(kBlock);
         if (block.size() < kHeader)
@@ -185,7 +187,7 @@ bool RecordFile::isFollowedByRecord() {
                 break;
             const char* bytes = block.constData() + i;
             const auto moved = readMovedHeader(bytes);
-            if (readHeader(bytes, at + i) ||
+            if ((at + i > m_end && readHeader(bytes, at + i)) ||
                 (moved && isWhole(at + i + kHeader, moved->size, moved->sum)))
                 return true;
         }
@@ -200,6 +202,7 @@ bool RecordFile::cut() {
 }
 
 std::optional<QString> RecordFile::append(quint32 kind, QByteArrayView bytes) {
+    Q_ASSERT(kind <= kMostKind);
     if (!m_isSound)
         return QStringLiteral("The disk reported an error.");
     if (!m_flusher.joinable())
