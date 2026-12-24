@@ -70,13 +70,18 @@ public:
     // Whether something that the person did is on its way that view() does not show yet.
     bool isBehind() const;
     // The revision that the person can have seen.
-    std::int64_t seen() const { return m_began.value_or(m_client.seen()); }
+    std::int64_t seen() const { return m_asSeen.value_or(m_began.value_or(m_client.seen())); }
+    // Runs `act`, whose edits are about the project as it was seen in this revision.
+    void asSeen(std::int64_t revision, const std::function<void()>& act);
 
 signals:
     void changed(); // the view or the selection
     void fellBehind(); // isBehind() may have become true. That it ended is told by changed()
-    // An edit was not carried out. The sentence says why.
+    // An edit was not carried out. The sentence says why. This and the next one come before
+    // changed(), so that whoever waits for that knows what became of it.
     void refused(const QString& message);
+    // The same for run(), undo() and redo(). What the host said goes to their reply, after this.
+    void stepRefused();
 
 private:
     struct Edit {
@@ -105,6 +110,7 @@ private:
     void takeView();
     void send(const QString& command, QJsonObject args, Edit edit, std::int64_t seen);
     QString nameOf(const doc::Id& id) const; // as a person knows it
+    QString reasonOf(const proto::RpcError& error) const;
     void edited(std::list<Edit>::iterator edit, const ProjectClient::Outcome& outcome);
     void build(); // m_view
 
@@ -122,6 +128,7 @@ private:
     std::int64_t m_stepped = 0; // the newest revision that one of them made
     // The revision seen when the gesture began. None outside of one.
     std::optional<std::int64_t> m_began;
+    std::optional<std::int64_t> m_asSeen;
 
     std::shared_ptr<Selected> m_shown;
     int m_selecting = 0;            // selections by the person that the host has not confirmed

@@ -9,7 +9,6 @@
 #include <QPointF>
 #include <QSet>
 
-#include <deque>
 #include <functional>
 #include <optional>
 #include <vector>
@@ -21,16 +20,18 @@ namespace hobel::shell {
 class NodeHand : public QObject, public Hand {
     Q_OBJECT
 public:
+    // Does something now, or once what is still on its way is there. Nothing of it may be left when
+    // this hand goes.
+    using InTurn = std::function<void(std::function<void()> what)>;
+
     // Of this canvas from now on. It must live longer.
-    explicit NodeHand(Canvas& canvas);
+    NodeHand(Canvas& canvas, InTurn inTurn);
     ~NodeHand() override;
 
     const NodeEditor& editor() const { return m_editor; }
-    // As those of the editor. What was asked for while it waited is done after it.
+    // As those of the editor.
     void take(proto::DrawablePtr object);
-    void setWaiting(bool isWaiting);
-    bool hasNext() const { return !m_next.empty(); } // something that waits
-    bool takeBackNext();                             // the last of it. False if nothing waits
+    void setWaiting(bool isWaiting) { m_editor.setWaiting(isWaiting); }
 
     void act(NodeAction action);
     void moveTo(std::optional<double> x, std::optional<double> y);
@@ -68,7 +69,7 @@ private:
         Drag,
         Nudge // with the arrow keys
     };
-    // Now, or once it does not wait any more.
+    // After what the hand is doing.
     void inTurn(std::function<void()> what);
     void finish(const std::optional<NodeEdit>& edit);
     void dragTo(QPointF at);
@@ -84,8 +85,7 @@ private:
 
     Canvas& m_canvas;
     NodeEditor m_editor;
-    bool m_isWaiting = false;
-    std::deque<std::function<void()>> m_next;
+    InTurn m_inTurn;
 
     Doing m_doing = Doing::Nothing;
     struct {

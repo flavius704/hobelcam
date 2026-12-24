@@ -110,10 +110,12 @@ private:
     // Empty, and the person told why, if there is none that can be changed.
     std::vector<doc::Id> takeSelected();
     void moveSelectedBy(int layers);
+    void moveBy(const std::vector<doc::Id>& ids, int layers, const doc::Id& sheet);
     void edit(const PanelEdit& edit);
     void send(const PanelEdit& edit);
     void showEnd();
     void askImport(const QString& path);
+    void openImport(const QString& path);
     void showImported();
     struct Export {
         QString what; // for the person
@@ -142,6 +144,7 @@ private:
     void showNodes(); // of the selected object, if it has any to change
     void showNodePanel();
     void askWhetherPath(const doc::Id& object);
+    void carryOut(const TransformOrder& order);
     // For the strip of a tool that a single corner can be clicked for.
     bool isAtCorners() const;
     CornerPicker::Look showCorner(std::optional<geom::Vec2> point); // the pointer is there
@@ -151,6 +154,28 @@ private:
     struct NextClick;
     void cutNext(const NextClick& next);
     void pickNext(const NextClick& next);
+    // What the person does while something before it still has to be worked out waits for that, and
+    // is then done in the order it was asked for.
+    struct Waiting {
+        enum class Kind {
+            Order,   // of a tool, about what comes of the one before it
+            Click,   // of a tool, about something in the picture
+            Edit,    // any other one
+            History, // undo or redo
+            File,    // saves or reads and changes nothing that Undo is about
+            Close
+        };
+        Kind kind;
+        std::function<void()> act;
+        std::function<void()> giveUp = {}; // called if Undo takes it back
+    };
+    void inTurn(Waiting next);            // at once if nothing is in its way
+    bool mustWait() const;                // what is about the picture
+    void carryOutWaiting();               // as far as it can be
+    bool dropWaiting(Waiting::Kind kind); // whether there was one
+    void dropLastClick();
+    void leaveOut(); // what cannot follow something that was refused
+    void sayRefused(const QString& message);
     void showBroken();
     void showPanels(); // what the panels below the picture need to know of it
     void closePathPanel();
@@ -210,15 +235,12 @@ private:
     struct NextClick {
         doc::Id sheet;
         geom::Vec2 point;
-        std::optional<geom::Contour> piece; // that goes, or that comes in place of the corner
+        geom::Contour piece;                  // that goes, or that comes in place of the corner
+        std::optional<geom::Vec2> first = {}; // where the first side of the corner was clicked
     };
-    std::optional<NextClick> m_nextClick;
     CornerPicker m_corners;
     Transformer m_transformer;
     QPointer<TransformPanel> m_transformPanel;
-    // Given while an edit was still on its way. They are about what comes of that, and of the
-    // ones before them.
-    std::deque<TransformOrder> m_orders;
     std::unique_ptr<NodeHand> m_nodeHand;
     QPointer<NodePanel> m_nodePanel;
     QString m_noNodes; // why there are none
@@ -228,6 +250,9 @@ private:
         std::optional<bool> isPath; // once it has answered
     };
     Asked m_asked;
+    std::deque<Waiting> m_waiting;
+    bool m_isCarryingOut = false; // one of them
+    bool m_hasLeftOut = false;    // some of them, which the person has not been told yet
     QPointer<CheckPanel> m_checkPanel;
     doc::Id m_checkedSheet;
     // Objects that came from others, to be selected with them once the window shows them.

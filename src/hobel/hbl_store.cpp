@@ -34,6 +34,9 @@ Error cannotRead(const QString& why) {
 }
 
 Result<QByteArray> readFile(const QString& path, doc::RunWatch& watch) {
+    // Opening a pipe waits until somebody writes into it.
+    if (const QFileInfo there(path); there.exists() && !there.isFile())
+        return cannotRead(text("it is not a file."));
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly))
         return cannotRead(file.errorString());

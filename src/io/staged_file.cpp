@@ -58,6 +58,9 @@ QByteArray contentHash(QByteArrayView bytes) {
 }
 
 std::optional<QByteArray> fileHash(const QString& path) {
+    // Opening a pipe waits until somebody writes into it.
+    if (!QFileInfo(path).isFile())
+        return std::nullopt;
     QFile file(path);
     QCryptographicHash sum(kHash);
     if (!file.open(QIODevice::ReadOnly) || !sum.addData(&file) ||

@@ -39,7 +39,7 @@ constexpr int kTenths = 10; // in a mm
 
 } // namespace
 
-NodeHand::NodeHand(Canvas& canvas) : m_canvas(canvas) {
+NodeHand::NodeHand(Canvas& canvas, InTurn inTurn) : m_canvas(canvas), m_inTurn(std::move(inTurn)) {
     m_canvas.setHand(this);
 }
 
@@ -48,35 +48,15 @@ NodeHand::~NodeHand() {
 }
 
 void NodeHand::take(proto::DrawablePtr object) {
-    const doc::Id before = m_editor.object() ? m_editor.object()->id : doc::Id();
     m_editor.take(std::move(object));
-    if (!m_editor.object() || m_editor.object()->id != before)
-        m_next.clear();
     if (m_pointer)
         look(*m_pointer);
     m_canvas.update();
 }
 
-void NodeHand::setWaiting(bool isWaiting) {
-    m_isWaiting = isWaiting;
-    m_editor.setWaiting(isWaiting);
-    while (!m_isWaiting && !m_next.empty()) {
-        const auto next = m_next.front();
-        m_next.pop_front();
-        next();
-    }
-}
-
-bool NodeHand::takeBackNext() {
-    if (m_next.empty())
-        return false;
-    m_next.pop_back();
-    return true;
-}
-
 void NodeHand::inTurn(std::function<void()> what) {
     leave();
-    m_isWaiting ? m_next.push_back(std::move(what)) : what();
+    m_inTurn(std::move(what));
 }
 
 // ---- Edits

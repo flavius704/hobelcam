@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "shell/transform_panel.h"
 
+#include "doc/document.h"
 #include "shell/camera.h"
 #include "shell/number_line.h"
 #include "shell/number_text.h"
@@ -246,6 +247,9 @@ TransformPanel::TransformPanel(const Transformer& transformer, QWidget* parent)
     });
     connect(m_isProportional, &QCheckBox::toggled, this, [this](bool isChecked) {
         QSettings().setValue(setting("proportional"), isChecked);
+        // Only one of them counts from now on, and the other one has to say so.
+        if (isChecked && m_parts[Width].state != State::Shown)
+            m_parts[Height].state = State::Shown;
         showOther();
         look();
     });
@@ -261,6 +265,11 @@ Anchor TransformPanel::remembered() {
     constexpr int kCentre = static_cast<int>(Anchor::Centre);
     const int last = QSettings().value(setting("anchor"), kCentre).toInt();
     return static_cast<Anchor>(last >= 0 && last < kAnchors ? last : kCentre);
+}
+
+QString TransformPanel::whyTooFar() {
+    return tr("That is too far away. Coordinates reach to %1 mm.")
+        .arg(numberText(doc::kLargestCoordinate));
 }
 
 void TransformPanel::add(std::size_t part, QBoxLayout& row) {
@@ -320,6 +329,9 @@ void TransformPanel::refresh(bool areOthers) {
         Part& part = m_parts[i];
         const bool canBe = (i != Width || isPercent || m_transformer.hasWidth()) &&
                            (i != Height || isPercent || m_transformer.hasHeight());
+        // Or the keyboard would go on to a list or a button, and change that.
+        if (!canBe && part.line->hasFocus())
+            setFocusToFirst();
         part.line->setEnabled(!m_transformer.isEmpty() && canBe);
         // What a person is typing stays as it is, for example a comma with nothing after it.
         if (!showsWhatIs(i) || (part.state == State::Typed && !areOthers))
@@ -339,8 +351,9 @@ void TransformPanel::refresh(bool areOthers) {
 }
 
 void TransformPanel::typed(std::size_t part) {
+    // What was typed and taken back again was not typed.
     if (showsWhatIs(part))
-        m_parts[part].state = State::Typed;
+        m_parts[part].state = m_parts[part].line->isUndoAvailable() ? State::Typed : State::Shown;
     // The last one that was typed says how large it becomes.
     if ((part == Width || part == Height) && m_isProportional->isChecked())
         m_parts[part == Width ? Height : Width].state = State::Shown;
@@ -393,6 +406,8 @@ void TransformPanel::look() {
     for (std::size_t i = 0; i < m_buttons.size(); ++i) {
         const Kind kind = static_cast<Kind>(i);
         const auto wanted = order(kind, why.isEmpty() ? &why : nullptr);
+        if (wanted && why.isEmpty() && m_transformer.isTooFar(*wanted))
+            why = whyTooFar();
         const bool isEnabled = wanted && m_transformer.call(*wanted);
         // Or the keyboard would go to the next button.
         if (m_buttons[i]->hasFocus() && !isEnabled && !partsOf(kind).empty())
@@ -410,7 +425,11 @@ void TransformPanel::look() {
 
 void TransformPanel::ask(Kind kind) {
     const auto wanted = order(kind);
-    if (!wanted || !m_buttons[static_cast<std::size_t>(kind)]->isEnabled())
+    // Whether those two change anything the picture says, and it may be older than what was asked
+    // for before this.
+    const bool isAboutThePicture = kind == Kind::MoveTo || kind == Kind::Size;
+    if (!wanted || m_transformer.isTooFar(*wanted) ||
+        !(isAboutThePicture || m_buttons[static_cast<std::size_t>(kind)]->isEnabled()))
         return;
     for (const std::size_t i : partsOf(kind)) {
         Part& part = m_parts[i];
