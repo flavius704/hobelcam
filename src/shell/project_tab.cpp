@@ -8,6 +8,7 @@
 #include "shell/path_panel.h"
 #include "shell/path_tools.h"
 #include "shell/side_panel.h"
+#include "shell/transform_panel.h"
 #include "shell/working_copy.h"
 
 #include <QCoreApplication>
@@ -167,10 +168,20 @@ ProjectTab::ProjectTab(Hosts hosts, proto::ProjectPath path, proto::Mode mode, Q
         else if (isAtCorners())
             showCorner({});
     });
-    connect(m_canvas, &Canvas::picked, this,
-            [this](geom::Vec2 point) { m_cutPanel ? cut(point) : pickCorner(point); });
-    connect(m_canvas, &Canvas::pickingLeft, this,
-            [this] { m_cutPanel ? useTool({}) : letGoOfSide(); });
+    connect(m_canvas, &Canvas::picked, this, [this](geom::Vec2 point) {
+        if (m_transformPanel) {
+            m_transformer.put(point);
+            pickReference(false);
+        } else {
+            m_cutPanel ? cut(point) : pickCorner(point);
+        }
+    });
+    connect(m_canvas, &Canvas::pickingLeft, this, [this] {
+        if (m_transformPanel)
+            pickReference(false);
+        else
+            m_cutPanel ? useTool({}) : letGoOfSide();
+    });
     connect(m_canvas, &Canvas::numberBegun, this, [this](const QString& typed) {
         if (m_drawPanel)
             m_drawPanel->beginNumber(typed);
@@ -380,6 +391,12 @@ void ProjectTab::showView() {
         if (const NextClick next = *std::exchange(m_nextClick, std::nullopt);
             next.sheet == m_canvas->sheet())
             m_cutPanel ? cut(next.point) : pickCorner(next.point);
+    // One that only moves shows at once and leads to here again.
+    while (!m_orders.empty() && !m_copy->isBehind()) {
+        const TransformOrder next = m_orders.front();
+        m_orders.pop_front();
+        transform(next);
+    }
 }
 
 void ProjectTab::showSheet(const doc::Id& sheet) {
@@ -619,6 +636,7 @@ void ProjectTab::showPanels() {
         else
             m_checkPanel->setShown(m_client->view()->revision);
     }
+    showTransformer();
     if (!m_pathPanel)
         return;
     // Only a change of these can change what it would do.
@@ -713,6 +731,8 @@ void ProjectTab::letGoOfSide() {
 // ---- Drawing
 
 Tool ProjectTab::tool() const {
+    if (m_transformPanel)
+        return {Tool::Kind::Transform};
     if (m_canvas->isPicking())
         return {Tool::Kind::Cut};
     const Drawing* drawing = m_canvas->drawing();
@@ -720,6 +740,8 @@ Tool ProjectTab::tool() const {
 }
 
 void ProjectTab::useTool(const Tool& tool) {
+    if (m_transformPanel && tool.kind == Tool::Kind::Transform)
+        m_transformPanel->setFocusToFirst();
     if (tool == this->tool() || (tool != Tool{} && !isReady()))
         return;
     leaveTool();
@@ -727,6 +749,8 @@ void ProjectTab::useTool(const Tool& tool) {
         closePathPanel();
     if (tool.kind == Tool::Kind::Cut) {
         beginToCut();
+    } else if (tool.kind == Tool::Kind::Transform) {
+        beginToTransform();
     } else if (tool.kind == Tool::Kind::Draw) {
         m_drawPanel = new DrawPanel(*tool.draw);
         m_drawPanel->setObjectName(text("drawPanel"));
@@ -743,6 +767,8 @@ void ProjectTab::useTool(const Tool& tool) {
         m_drawPanel->show(); // now, so that it can have the keyboard
     }
     m_canvas->setFocus();
+    if (m_transformPanel && !m_transformer.isEmpty())
+        m_transformPanel->setFocusToFirst();
     emit changed();
 }
 
@@ -756,6 +782,15 @@ void ProjectTab::leaveTool() {
         m_cutPanel->hide();
         m_cutPanel->deleteLater();
         m_cutPanel = nullptr;
+    }
+    if (m_transformPanel) {
+        m_transformPanel->hide();
+        m_transformPanel->disconnect(this);
+        m_transformPanel->deleteLater();
+        m_transformPanel = nullptr;
+        m_transformer = {};
+        m_orders.clear();
+        m_canvas->setReference({});
     }
     if (!m_drawPanel)
         return;
@@ -877,6 +912,73 @@ void ProjectTab::cut(geom::Vec2 point) {
                       {text("at"), QJsonArray{point.x, point.y}},
                       {text("radius"), m_canvas->reach()}},
                      tr("Nothing was cut."));
+}
+
+// ---- Moving, turning and sizing by numbers
+
+void ProjectTab::beginToTransform() {
+    m_transformer = {};
+    m_transformer.choose(TransformPanel::remembered());
+    m_transformPanel = new TransformPanel(m_transformer);
+    m_transformPanel->setObjectName(text("transformPanel"));
+    m_below->insertWidget(0, m_transformPanel);
+    m_transformPanel->show(); // now, so that it can have the keyboard
+    connect(m_transformPanel, &TransformPanel::asked, this, &ProjectTab::transform);
+    connect(m_transformPanel, &TransformPanel::pickAsked, this, &ProjectTab::pickReference);
+    connect(m_transformPanel, &TransformPanel::anchorAsked, this, [this](Anchor anchor) {
+        m_transformer.choose(anchor);
+        pickReference(false);
+    });
+    connect(m_transformPanel, &TransformPanel::escaped, this,
+            [this] { m_canvas->isPicking() ? pickReference(false) : useTool({}); });
+    connect(m_transformPanel, &TransformPanel::closed, this, [this] { useTool({}); });
+    showTransformer();
+}
+
+void ProjectTab::showTransformer() {
+    if (!m_transformPanel)
+        return;
+    const std::vector<doc::Id> ids = m_canvas->selectedHere();
+    const bool areOthers =
+        m_transformer.take(m_canvas->index().objects(IdSet(ids.begin(), ids.end())));
+    if (areOthers)
+        m_orders.clear();
+    m_canvas->setReference(m_transformer.point());
+    m_transformPanel->refresh(areOthers);
+    if (m_transformer.isEmpty() && m_canvas->isPicking())
+        pickReference(false);
+}
+
+void ProjectTab::pickReference(bool isPicking) {
+    m_canvas->setPicking(isPicking, true);
+    m_canvas->setReference(m_transformer.point());
+    m_transformPanel->setPicking(isPicking);
+    m_transformPanel->refresh(false);
+}
+
+void ProjectTab::transform(const TransformOrder& order) {
+    if (!isReady())
+        return;
+    // What the arrow keys did comes first.
+    const std::vector<doc::Id> ids = takeSelected();
+    if (ids.empty())
+        return;
+    if (m_copy->isBehind()) {
+        m_orders.push_back(order);
+        return;
+    }
+    const auto call = m_transformer.call(order);
+    if (!call)
+        return;
+    if (call->by)
+        return m_copy->move(ids, *call->by);
+    const PathTool& tool = *std::ranges::find(
+        transformTools(), call->command, [](const PathTool& each) { return text(each.command); });
+    m_copy->change(ids, call->command, call->args,
+                   QCoreApplication::translate("hobel::shell::PathTool", tool.failed),
+                   [this, &tool, before = *m_copy->selection()](const QJsonObject& result) {
+                       pathDone(tool, before, result);
+                   });
 }
 
 void ProjectTab::checkSheet() {

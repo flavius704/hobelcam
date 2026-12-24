@@ -79,6 +79,11 @@ public:
 
     std::vector<doc::Id> all() const;
     std::vector<doc::Id> among(const IdSet& ids) const;
+    struct Object {
+        proto::DrawablePtr drawable;
+        geom::Bounds bounds;
+    };
+    std::vector<Object> objects(const IdSet& ids) const; // the same ones
 
     // The best place within reach on the visible objects, also the locked ones, but none of
     // `without`, and on the sheet itself.

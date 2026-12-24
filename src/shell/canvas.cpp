@@ -35,6 +35,8 @@ constexpr double kLookAround = 10.0;
 constexpr QColor kPieceColour(230, 40, 0);
 constexpr QColor kSideColour(0, 140, 60);
 constexpr double kCornerMark = 5.0; // the radius
+constexpr QColor kReferenceColour(200, 0, 160);
+constexpr double kReferenceMark = 5.0;
 
 constexpr double kPointMark = 3.5; // half the side
 // Of the size from the pointer.
@@ -172,6 +174,7 @@ void Canvas::paintEvent(QPaintEvent* /*event*/) {
         painter.drawEllipse(m_scene.camera.toCanvas(*m_pointed.corner), kCornerMark, kCornerMark);
         painter.restore();
     }
+    paintReference(painter);
     if (m_snap)
         paintSnapMark(painter, m_scene.camera.toCanvas(m_snap->point), m_snap->kind);
 }
@@ -185,6 +188,23 @@ void Canvas::paintPlaces(QPainter& painter) const {
         painter.setPen(pen);
         for (const geom::Vec2 place : m_places)
             painter.drawEllipse(m_scene.camera.toCanvas(place), kPlaceRadius, kPlaceRadius);
+    }
+    painter.restore();
+}
+
+void Canvas::paintReference(QPainter& painter) const {
+    if (!m_reference)
+        return;
+    const QPointF at = m_scene.camera.toCanvas(*m_reference + m_scene.moved);
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setBrush(Qt::NoBrush);
+    // Light below, as it often lies on an outline.
+    for (const QPen& pen : {QPen(Qt::white, 3.5), QPen(kReferenceColour, 1.5)}) {
+        painter.setPen(pen);
+        painter.drawEllipse(at, kReferenceMark, kReferenceMark);
+        for (const QPointF way : {QPointF(1, 0), QPointF(0, 1)})
+            painter.drawLine(at - 1.6 * kReferenceMark * way, at + 1.6 * kReferenceMark * way);
     }
     painter.restore();
 }
@@ -307,7 +327,7 @@ void Canvas::mousePressEvent(QMouseEvent* event) {
         event->button() == Qt::MiddleButton || (event->button() == Qt::LeftButton && m_hasSpace);
     if (!moves && event->button() == Qt::LeftButton) {
         if (m_isPicking)
-            return pick(event->position());
+            return pick(event->position(), event->modifiers().testFlag(Qt::ControlModifier));
         m_wasTaken = false;
         if (m_isPointing && !event->modifiers().testFlag(Qt::ShiftModifier)) {
             // What the arrow keys did comes first.
@@ -335,6 +355,7 @@ void Canvas::mouseMoveEvent(QMouseEvent* event) {
     }
     if (m_isPicking) {
         m_pointer = event->position();
+        m_isPickOther = event->modifiers().testFlag(Qt::ControlModifier);
         pointAgain();
     } else if (m_drawing) {
         drawTo(event->position(), event->modifiers().testFlag(Qt::ControlModifier));
@@ -374,7 +395,7 @@ void Canvas::mouseDoubleClickEvent(QMouseEvent* event) {
 }
 
 void Canvas::leaveEvent(QEvent* /*event*/) {
-    if (m_drawing)
+    if (m_drawing || m_isPicking)
         setSnap({});
     m_pointer.reset();
     if (m_isPicking || m_isPointing)
@@ -397,6 +418,10 @@ void Canvas::keyPressEvent(QKeyEvent* event) {
         setMoved({});
         return endGesture();
     }
+    if (event->key() == Qt::Key_Control && m_isPicking) {
+        m_isPickOther = true;
+        return pointAgain();
+    }
     if (event->key() == Qt::Key_Control && m_gesture == Gesture::Move)
         return moveTo(m_press.to, true);
     if (nudge(*event))
@@ -411,6 +436,10 @@ void Canvas::keyReleaseEvent(QKeyEvent* event) {
     if (m_gesture == Gesture::Nudge && !event->isAutoRepeat() && m_arrows.remove(event->key()) &&
         m_arrows.isEmpty())
         return leaveGesture();
+    if (event->key() == Qt::Key_Control && m_isPicking) {
+        m_isPickOther = false;
+        return pointAgain();
+    }
     if (event->key() == Qt::Key_Control && m_drawing)
         return drawTo(m_drawAt, false);
     if (event->key() == Qt::Key_Control && m_gesture == Gesture::Move)
@@ -728,14 +757,20 @@ void Canvas::drawingMoved() {
     emit drawingChanged();
 }
 
+std::optional<Snap> Canvas::snapFor(geom::Vec2 point, bool isOther) {
+    if (m_isSnapping == isOther)
+        return std::nullopt;
+    return index().snap(point, reach());
+}
+
 Drawing::Pointer Canvas::pointAt(QPointF at, bool isOther) {
     const geom::Vec2 point = m_scene.camera.toSheet(at);
     std::optional<Snap> snap;
     // The first point first, as closing it takes the very same place.
     if (const auto first = m_drawing->closesAt(); first && geom::distance(*first, point) <= reach())
         snap = Snap{Snap::Kind::End, *first};
-    else if (m_isSnapping != isOther)
-        snap = index().snap(point, reach());
+    else
+        snap = snapFor(point, isOther);
     setSnap(snap);
     if (snap)
         return {snap->point};
@@ -772,8 +807,12 @@ void Canvas::pointAgain() {
         return;
     }
     if (m_isPicking) {
-        if (m_pointer)
-            emit pointedAt(m_scene.camera.toSheet(*m_pointer));
+        if (!m_pointer)
+            return;
+        const geom::Vec2 point = m_scene.camera.toSheet(*m_pointer);
+        if (m_picksSnap)
+            setSnap(snapFor(point, m_isPickOther));
+        emit pointedAt(point);
         return;
     }
     // Without a pointer there are only numbers.
@@ -932,9 +971,14 @@ void Canvas::forgetSent() {
 
 // ---- Picking
 
-void Canvas::setPicking(bool isPicking) {
+void Canvas::setPicking(bool isPicking, bool snaps) {
     leaveGesture();
+    // Not one of a drawing.
+    if (m_isPicking)
+        setSnap({});
     m_isPicking = isPicking;
+    m_picksSnap = snaps;
+    m_isPickOther = false;
     m_pointer.reset();
     setPiece({});
     showCursor();
@@ -962,10 +1006,23 @@ void Canvas::setMarks(Marks marks) {
     update();
 }
 
-void Canvas::pick(QPointF at) {
+void Canvas::setReference(std::optional<geom::Vec2> point) {
+    if (point == m_reference)
+        return;
+    m_reference = point;
+    update();
+}
+
+void Canvas::pick(QPointF at, bool isOther) {
     leaveGesture();
     m_pointer = at;
-    emit picked(m_scene.camera.toSheet(at));
+    const geom::Vec2 point = m_scene.camera.toSheet(at);
+    if (!m_isPicking || !m_picksSnap) {
+        emit picked(point);
+        return;
+    }
+    const auto snap = snapFor(point, isOther);
+    emit picked(snap ? snap->point : rounded(point, m_scene.camera.stepsPerMm()));
 }
 
 void Canvas::setPiece(std::optional<geom::Contour> piece) {

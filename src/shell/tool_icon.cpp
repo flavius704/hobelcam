@@ -42,6 +42,14 @@ void paintScissors(QPainter& painter) {
     painter.drawEllipse(QPointF(17.5, 17.5), 3.2, 3.2);
 }
 
+// The box around something, with its corners and its centre.
+void paintBox(QPainter& painter) {
+    painter.drawRect(QRectF(5, 5, 14, 14));
+    painter.drawLine(QPointF(12, 9), QPointF(12, 15));
+    painter.drawLine(QPointF(9, 12), QPointF(15, 12));
+    paintPoints(painter, QPolygonF({{5, 5}, {19, 5}, {5, 19}, {19, 19}}));
+}
+
 void paintShape(QPainter& painter, const DrawTool& tool) {
     const geom::Vec2 middle{12.0, 11.0};
     switch (tool.shape) {
@@ -82,6 +90,8 @@ void paintIcon(QPainter& painter, const Tool& tool) {
         return paintArrow(painter);
     case Tool::Kind::Cut:
         return paintScissors(painter);
+    case Tool::Kind::Transform:
+        return paintBox(painter);
     case Tool::Kind::Draw:
         return paintShape(painter, *tool.draw);
     }

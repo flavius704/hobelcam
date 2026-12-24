@@ -12,6 +12,7 @@
 #include "shell/new_project_dialog.h"
 #include "shell/number_text.h"
 #include "shell/path_panel.h"
+#include "shell/transform_panel.h"
 #include "shell/working_copy.h"
 #include "support/peer.h"
 #include "support/small_pdf.h"
@@ -41,6 +42,7 @@
 #include <QSpinBox>
 #include <QTest>
 #include <QTimer>
+#include <QToolButton>
 #include <QTreeWidget>
 
 #include <signal.h>
@@ -4659,6 +4661,394 @@ private slots:
             cuts += piece.has_value();
         }
         QVERIFY(cuts > 20);
+    }
+
+    // ---- Moving, turning and sizing by numbers
+
+    // The strip of the transform tool.
+    struct Numbers {
+        Workshop& shop;
+
+        TransformPanel* panel() const {
+            const auto all = shop.window.findChildren<TransformPanel*>();
+            for (TransformPanel* one : all)
+                if (!one->isHidden())
+                    return one;
+            return nullptr;
+        }
+        template <typename Widget> Widget& part(const char* name) const {
+            return *panel()->findChild<Widget*>(str(name));
+        }
+        QLineEdit& field(const char* name) const { return part<QLineEdit>(name); }
+        QString shows(const char* name) const { return field(name).text(); }
+        QString hint() const { return part<QLabel>("hint").text(); }
+        bool can(const char* button) const { return part<QPushButton>(button).isEnabled(); }
+        // As a person does, with the comma of their language.
+        void type(const char* name, const char* number) const {
+            field(name).setFocus();
+            field(name).selectAll();
+            QTest::keyClicks(&field(name), local(number));
+        }
+        void enter(const char* name, const char* number) const {
+            type(name, number);
+            QTest::keyClick(&field(name), Qt::Key_Return);
+        }
+        void press(const char* button) const {
+            QVERIFY2(can(button), button);
+            QTest::mouseClick(&part<QPushButton>(button), Qt::LeftButton);
+        }
+        void anchor(Anchor place) const {
+            QTest::mouseClick(
+                &part<QToolButton>(qPrintable(str("anchor%1").arg(static_cast<int>(place)))),
+                Qt::LeftButton);
+        }
+        // Of the first object.
+        bool brings(const char* frame) const {
+            const bool does = until([&] {
+                shop.agent->pump();
+                return frameOf(shop, 0) == str(frame);
+            });
+            if (!does)
+                qWarning() << frameOf(shop, 0) << shop.messages;
+            return does && shop.settles();
+        }
+        bool isAt(geom::Vec2 point) const {
+            const auto& at = shop.canvas().reference();
+            const bool is = at && geom::distance(*at, point) < 1e-9;
+            if (!is && at)
+                qWarning() << at->x << at->y;
+            return is && shows("toX") == shown(point.x) && shows("toY") == shown(point.y);
+        }
+        static QString shown(double value) { return numberText(roundedTo(value, 1000.0)); }
+        static QString local(const char* number) {
+            return str(number).replace(u'.', QLocale().decimalPoint());
+        }
+    };
+    // With one rectangle from (10, 10) to (60, 40) that is selected.
+    static void takeTool(Workshop& shop) {
+        shop.click({10, 25});
+        QVERIFY(isSelected(shop, {str("v1")}));
+        action(shop.window, "Transform Tool")->trigger();
+        const Numbers numbers{shop};
+        QVERIFY(numbers.panel());
+        numbers.anchor(Anchor::LowerLeft);
+        QVERIFY(numbers.isAt({10, 10}));
+    }
+
+    void movesByNumbers() {
+        Workshop shop(1);
+        const Numbers numbers{shop};
+        QSettings().remove(str("transformTool"));
+        shop.click({10, 25});
+        action(shop.window, "Transform Tool")->trigger();
+        QVERIFY(numbers.panel() && action(shop.window, "Transform Tool")->isChecked());
+        QVERIFY(!action(shop.window, "Select")->isChecked());
+        QVERIFY(numbers.field("toX").hasFocus());
+        QVERIFY(numbers.isAt({35, 25})); // the centre at first
+        QVERIFY(!numbers.can("moveTo") && !numbers.can("moveBy"));
+        numbers.anchor(Anchor::LowerLeft);
+        QVERIFY(numbers.isAt({10, 10}));
+
+        numbers.enter("toX", "100.5");
+        QVERIFY(numbers.brings("100.50,10.00 150.50,40.00"));
+        QVERIFY(numbers.isAt({100.5, 10}));
+        // Both at once.
+        numbers.type("toX", "0");
+        numbers.type("toY", "-5");
+        QVERIFY(numbers.can("moveTo"));
+        numbers.press("moveTo");
+        QVERIFY(numbers.brings("0.00,-5.00 50.00,25.00"));
+        QVERIFY(!numbers.can("moveTo"));
+        // By some way, and once more with the same key.
+        numbers.enter("byX", "20.25");
+        QVERIFY(numbers.brings("20.25,-5.00 70.25,25.00"));
+        QCOMPARE(numbers.shows("byX"), Numbers::local("20.25"));
+        QTest::keyClick(&numbers.field("byX"), Qt::Key_Return);
+        QVERIFY(numbers.brings("40.50,-5.00 90.50,25.00"));
+        QVERIFY(numbers.isAt({40.5, -5}));
+        QVERIFY(shop.canvas().reference() == geom::Vec2(40.5, -5));
+        // Each is one step, also with the keyboard in the field.
+        QTest::keyClick(&numbers.field("byX"), Qt::Key_Z, Qt::ControlModifier);
+        QVERIFY(numbers.brings("20.25,-5.00 70.25,25.00"));
+        QVERIFY(numbers.isAt({20.25, -5}));
+        for (int i = 0; i < 3; ++i)
+            action(shop.window, "Undo")->trigger();
+        QVERIFY(numbers.brings("10.00,10.00 60.00,40.00"));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    void turnsByNumbers() {
+        Workshop shop(1);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        const auto revision = shop.project().view()->revision;
+        numbers.enter("angle", "90");
+        QVERIFY(numbers.brings("-20.00,10.00 10.00,60.00"));
+        QCOMPARE(shop.project().view()->revision, revision + 1);
+        // About the same point again, though it is another corner of the box now.
+        QVERIFY(numbers.isAt({10, 10}));
+        for (const Anchor each : {Anchor::LowerLeft, Anchor::LowerRight})
+            QVERIFY(
+                !numbers.part<QToolButton>(qPrintable(str("anchor%1").arg(static_cast<int>(each))))
+                     .isChecked());
+        QTest::keyClick(&numbers.field("angle"), Qt::Key_Return);
+        QVERIFY(numbers.brings("-40.00,-20.00 10.00,10.00"));
+        action(shop.window, "Undo")->trigger();
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(numbers.brings("10.00,10.00 60.00,40.00"));
+        QVERIFY(numbers.isAt({10, 10}));
+
+        numbers.press("mirrorSides");
+        QVERIFY(numbers.brings("-40.00,10.00 10.00,40.00"));
+        numbers.press("mirrorHeights");
+        QVERIFY(numbers.brings("-40.00,-20.00 10.00,10.00"));
+        numbers.press("mirrorHeights");
+        numbers.press("mirrorSides");
+        QVERIFY(numbers.brings("10.00,10.00 60.00,40.00"));
+        numbers.enter("slantX", "45");
+        QVERIFY(numbers.brings("10.00,10.00 90.00,40.00"));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    // Faster than the host answers. Each is about what the one before made.
+    void ordersThatWait() {
+        Workshop shop(1);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        numbers.anchor(Anchor::Centre);
+        QVERIFY(numbers.isAt({35, 25}));
+        numbers.enter("angle", "90"); // 20,0 50,50
+        numbers.enter("byX", "10");   // 30,0 60,50, about (45, 25)
+        numbers.enter("angle", "90"); // 20,10 70,40
+        numbers.enter("toX", "100");  // 75,10 125,40
+        QVERIFY(numbers.brings("75.00,10.00 125.00,40.00"));
+        QVERIFY(numbers.isAt({100, 25}));
+        for (int i = 0; i < 4; ++i)
+            action(shop.window, "Undo")->trigger();
+        QVERIFY(numbers.brings("10.00,10.00 60.00,40.00"));
+        // Not for other objects.
+        rectangleAt(shop, {200, 100}, 20, 20);
+        numbers.enter("angle", "90");
+        numbers.enter("byX", "10");
+        shop.click({200, 110});
+        QVERIFY(numbers.brings("20.00,0.00 50.00,50.00"));
+        QCOMPARE(frameOf(shop, 1), str("200.00,100.00 220.00,120.00"));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    void sizesByNumbers() {
+        Workshop shop(1);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        auto& proportional = numbers.part<QCheckBox>("proportional");
+        auto& unit = numbers.part<QComboBox>("unit");
+        proportional.setChecked(true);
+        unit.setCurrentIndex(0);
+        QCOMPARE(numbers.shows("width"), str("50"));
+        QCOMPARE(numbers.shows("height"), str("30"));
+        QVERIFY(!numbers.can("resize"));
+        numbers.type("width", "75");
+        QCOMPARE(numbers.shows("height"), str("45"));
+        numbers.type("height", "60"); // now this one counts
+        QCOMPARE(numbers.shows("width"), str("100"));
+        numbers.press("resize");
+        QVERIFY(numbers.brings("10.00,10.00 110.00,70.00"));
+        QCOMPARE(numbers.shows("width"), str("100"));
+        proportional.setChecked(false);
+        numbers.enter("height", "30.5");
+        QVERIFY(numbers.brings("10.00,10.00 110.00,40.50"));
+        numbers.type("width", "60");
+        numbers.type("height", "20");
+        numbers.press("resize");
+        QVERIFY(numbers.brings("10.00,10.00 70.00,30.00"));
+        // In percent.
+        unit.setCurrentIndex(1);
+        QCOMPARE(numbers.shows("width"), str("100"));
+        QCOMPARE(numbers.shows("height"), str("100"));
+        numbers.enter("width", "50");
+        QVERIFY(numbers.brings("10.00,10.00 40.00,30.00"));
+        QCOMPARE(numbers.shows("width"), str("100"));
+        proportional.setChecked(true);
+        numbers.type("height", "200");
+        QCOMPARE(numbers.shows("width"), str("200"));
+        QTest::keyClick(&numbers.field("height"), Qt::Key_Return);
+        QVERIFY(numbers.brings("10.00,10.00 70.00,50.00"));
+        // What will not do is said, and not done.
+        numbers.type("width", "0");
+        QVERIFY(!numbers.can("resize"));
+        QVERIFY(numbers.hint().startsWith(str("Width:")));
+        numbers.type("width", "");
+        QVERIFY(!numbers.can("resize"));
+        QTest::keyClick(&numbers.field("width"), Qt::Key_Return);
+        QVERIFY(shop.settles());
+        QCOMPARE(frameOf(shop, 0), str("10.00,10.00 70.00,50.00"));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    // A circle that is made larger as a whole stays one.
+    void circlesStay() {
+        Workshop shop(0);
+        QCOMPARE(
+            run(shop.project(), "draw.circle",
+                obj({{"on", layerIds(shop)[0]}, {"center", QJsonArray{50, 50}}, {"radius", 20}})),
+            QString());
+        QVERIFY(until([&] { return objectsIn(shop.project()) == 1; }));
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Transform Tool")->trigger();
+        const Numbers numbers{shop};
+        numbers.anchor(Anchor::Centre);
+        numbers.part<QCheckBox>("proportional").setChecked(true);
+        numbers.part<QComboBox>("unit").setCurrentIndex(0);
+        numbers.enter("width", "60");
+        QVERIFY(numbers.brings("20.00,20.00 80.00,80.00"));
+        for (const geom::Segment& segment : contoursOf(shop, 0)[0].segments())
+            QCOMPARE(segment.kind(), geom::Segment::Kind::Arc);
+    }
+
+    void picksTheReference() {
+        Workshop shop(1);
+        rectangleAt(shop, {200, 100}, 20, 20);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        auto& pick = numbers.part<QPushButton>("pick");
+        numbers.press("pick");
+        QVERIFY(pick.isChecked() && shop.canvas().isPicking());
+        QVERIFY(action(shop.window, "Transform Tool")->isChecked());
+        shop.go({200.5, 100.5});
+        shop.click({200.5, 100.5}); // the corner of another one
+        QVERIFY(!pick.isChecked() && !shop.canvas().isPicking());
+        QVERIFY(numbers.isAt({200, 100}));
+        QCOMPARE(shop.selected(), QStringList{str("v1")});
+        // So a place on it can be put on a place of something else, and it goes along.
+        numbers.enter("toX", "100");
+        QVERIFY(numbers.brings("-90.00,10.00 -40.00,40.00"));
+        QVERIFY(numbers.isAt({100, 100}));
+        numbers.enter("angle", "180");
+        QVERIFY(numbers.brings("240.00,160.00 290.00,190.00"));
+        QVERIFY(numbers.isAt({100, 100}));
+        // Given up, with the keyboard here or there.
+        numbers.press("pick");
+        shop.key(Qt::Key_Escape);
+        QVERIFY(numbers.panel() && !pick.isChecked() && !shop.canvas().isPicking());
+        numbers.press("pick");
+        QTest::keyClick(&numbers.field("toX"), Qt::Key_Escape);
+        QVERIFY(numbers.panel() && !pick.isChecked() && !shop.canvas().isPicking());
+        numbers.press("pick");
+        numbers.press("pick");
+        QVERIFY(!shop.canvas().isPicking());
+        // Another selection begins on its own box.
+        shop.click({200, 110});
+        QVERIFY(isSelected(shop, {str("v2")}));
+        QVERIFY(numbers.isAt({200, 100}));
+        numbers.press("pick");
+        shop.click({150, 50});
+        QVERIFY(!shop.canvas().isPicking());
+        shop.key(Qt::Key_Escape); // selects nothing
+        QVERIFY(!shop.canvas().reference());
+        QVERIFY(!numbers.field("toX").isEnabled() && !pick.isEnabled());
+        QCOMPARE(numbers.shows("toX"), QString());
+        QCOMPARE(numbers.hint(), str("Select what is to be moved, turned or sized."));
+    }
+
+    // The mouse and the arrow keys go on working, and the numbers follow.
+    void movesByHandToo() {
+        Workshop shop(1);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        shop.canvas().setFocus();
+        shop.key(Qt::Key_Right);
+        QTest::keyRelease(&shop.canvas(), Qt::Key_Right);
+        QVERIFY(numbers.isAt({11, 10}));
+        shop.press({11, 25}, Qt::ControlModifier);
+        shop.go({40, 45});
+        shop.go({61, 55});
+        QTest::mouseRelease(&shop.canvas(), Qt::LeftButton, Qt::ControlModifier, shop.at({61, 55}));
+        QVERIFY(shop.settles());
+        const auto at = contoursOf(shop, 0)[0].bounds().min;
+        QVERIFY(at.x > 50);
+        QVERIFY(numbers.isAt(at));
+        // Others too.
+        QVERIFY(shop.isDoneUnseen(
+            "transform.move",
+            obj({{"objects", QJsonArray{str("v1")}}, {"by", QJsonArray{10 - at.x, 10 - at.y}}})));
+        QVERIFY(numbers.brings("10.00,10.00 60.00,40.00"));
+        QVERIFY(numbers.isAt({10, 10}));
+        // What is being typed stays meanwhile.
+        numbers.type("toX", "77");
+        QCOMPARE(run(shop.project(), "transform.move",
+                     obj({{"objects", QJsonArray{str("v1")}}, {"by", QJsonArray{0, 5}}})),
+                 QString());
+        QVERIFY(numbers.brings("10.00,15.00 60.00,45.00"));
+        QCOMPARE(numbers.shows("toX"), str("77"));
+        QCOMPARE(numbers.shows("toY"), str("15"));
+        QTest::keyClick(&numbers.field("toX"), Qt::Key_Return);
+        QVERIFY(numbers.brings("77.00,15.00 127.00,45.00"));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    // Someone else was faster.
+    void refusesNumbers() {
+        Workshop shop(1);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        QVERIFY(shop.isDoneUnseen("transform.move", obj({{"objects", QJsonArray{str("v1")}},
+                                                         {"by", QJsonArray{100, 0}}})));
+        numbers.enter("width", "10");
+        QVERIFY(until([&] {
+            shop.agent->pump();
+            return !shop.messages.isEmpty();
+        }));
+        QVERIFY(shop.settles());
+        QCOMPARE(frameOf(shop, 0), str("110.00,10.00 160.00,40.00"));
+        QVERIFY(numbers.isAt({110, 10}));
+        QCOMPARE(numbers.shows("width"), str("50"));
+        QCOMPARE(shop.messages.size(), 1);
+    }
+
+    void leavesTheNumbers() {
+        Workshop shop(1);
+        const Numbers numbers{shop};
+        QAction* tool = action(shop.window, "Transform Tool");
+        // It may be taken before anything is selected.
+        tool->trigger();
+        QVERIFY(numbers.panel() && shop.canvas().hasFocus());
+        QVERIFY(numbers.panel()->minimumSizeHint().width() < 1000);
+        shop.click({10, 25});
+        QVERIFY(isSelected(shop, {str("v1")}));
+        QVERIFY(numbers.field("toX").isEnabled());
+        tool->trigger();
+        QVERIFY(numbers.field("toX").hasFocus());
+        numbers.anchor(Anchor::UpperRight);
+        QTest::keyClick(&numbers.field("toX"), Qt::Key_Escape);
+        const auto isLeft = [&] {
+            return !numbers.panel() && !shop.canvas().reference() && !shop.canvas().isPicking();
+        };
+        QVERIFY(isLeft() && action(shop.window, "Select")->isChecked());
+        QVERIFY(shop.canvas().hasFocus());
+        // The next time it begins where the point was the last time.
+        tool->trigger();
+        QVERIFY(numbers.isAt({60, 40}));
+        numbers.press("pick");
+        action(shop.window, "Scissors")->trigger();
+        QVERIFY(!numbers.panel() && cutStrip(shop) && !shop.canvas().reference());
+        shop.go({30, 10});
+        QVERIFY(!shop.canvas().snap()); // these take the very place
+        tool->trigger();
+        QVERIFY(!cutStrip(shop) && numbers.panel() && !shop.canvas().isPicking());
+        // A tool without questions of its own leaves it open, others do not.
+        action(shop.window, "Rotate a Quarter to the Left")->trigger();
+        QVERIFY(shop.settles());
+        QVERIFY(numbers.panel());
+        action(shop.window, "Rotate...")->trigger();
+        const Below below{shop};
+        QVERIFY(isLeft() && below.path());
+        tool->trigger();
+        QVERIFY(!below.path() && numbers.panel());
+        QVERIFY(press(numbers.panel(), "Close"));
+        QVERIFY(isLeft());
+        tool->trigger();
+        QVERIFY(killHost(shop.window.project(0)));
+        QVERIFY(isLeft() && !tool->isEnabled());
     }
 };
 

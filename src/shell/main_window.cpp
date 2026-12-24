@@ -179,7 +179,11 @@ void MainWindow::makeMenus() {
 
     arrange->addSeparator();
     addTools(arrange, arrangeTools());
-    addTools(menuBar()->addMenu(tr("&Transform")), transformTools());
+    QMenu* transform = menuBar()->addMenu(tr("&Transform"));
+    // The bar has it too.
+    transform->addAction(m_transform);
+    transform->addSeparator();
+    addTools(transform, transformTools());
     addTools(menuBar()->addMenu(tr("&Shape")), shapeTools());
     QMenu* path = menuBar()->addMenu(tr("&Path"));
     addTools(path, pathTools());
@@ -214,8 +218,11 @@ void MainWindow::addDrawTools() {
     bar->setContextMenuPolicy(Qt::PreventContextMenu);
     addToolBar(Qt::LeftToolBarArea, bar);
     auto* group = new QActionGroup(this);
-    const auto add = [&](const QString& title, const Tool& tool) {
-        QAction* action = menu->addAction(title, this, [this, tool] {
+    const auto add = [&](const QString& title, const Tool& tool, QMenu* in) {
+        auto* action = new QAction(title, this);
+        if (in)
+            in->addAction(action);
+        connect(action, &QAction::triggered, this, [this, tool] {
             if (ProjectTab* tab = currentProject())
                 tab->useTool(tool);
         });
@@ -223,15 +230,18 @@ void MainWindow::addDrawTools() {
         group->addAction(action);
         bar->addAction(action);
         m_tools.push_back({action, tool});
+        return action;
     };
-    add(tr("&Select"), {});
+    add(tr("&Select"), {}, menu);
     menu->addSeparator();
     for (const DrawTool& tool : drawTools())
         add(QCoreApplication::translate("hobel::shell::Drawing", tool.title),
-            {Tool::Kind::Draw, &tool});
+            {Tool::Kind::Draw, &tool}, menu);
     menu->addSeparator();
     bar->addSeparator();
-    add(tr("Scissor&s"), {Tool::Kind::Cut});
+    add(tr("Scissor&s"), {Tool::Kind::Cut}, menu);
+    m_transform = add(tr("Transform T&ool"), {Tool::Kind::Transform}, nullptr);
+    m_transform->setShortcut(Qt::CTRL | Qt::Key_T);
     paintToolIcons();
 }
 

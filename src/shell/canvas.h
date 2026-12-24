@@ -80,8 +80,9 @@ public:
     void forgetDrawn(); // nobody will say so any more
 
     // While this is on, the left button says a place and selects and moves nothing. Not together
-    // with a tool that draws.
-    void setPicking(bool isPicking);
+    // with a tool that draws. A place that snaps is one of what is there, if setSnapping() says
+    // so, and a round one otherwise. One that does not is the very place of the pointer.
+    void setPicking(bool isPicking, bool snaps = false);
     bool isPicking() const { return m_isPicking; }
     // What a click there would take away. Nothing to show nothing.
     void setPiece(std::optional<geom::Contour> piece);
@@ -103,6 +104,9 @@ public:
     };
     void setMarks(Marks marks);
     const Marks& marks() const { return m_pointed; }
+    // The point that numbers about the selected objects refer to. It goes along with a drag.
+    void setReference(std::optional<geom::Vec2> point);
+    const std::optional<geom::Vec2>& reference() const { return m_reference; }
 
     const SheetIndex& index(); // of what is shown
     double reach() const;      // of the pointer, in mm
@@ -156,6 +160,7 @@ private:
     void paintSelectionFrame(QPainter& painter) const;
     void paintPlaces(QPainter& painter) const;
     void paintDrawing(QPainter& painter) const;
+    void paintReference(QPainter& painter) const;
     bool hasBoth() const;
     void setCamera(const Camera& camera);
     void changed(); // paint what there is and ask for a sharp picture
@@ -187,7 +192,8 @@ private:
     void drawRelease(const QMouseEvent& event);
     bool drawKey(const QKeyEvent& event); // false if it means nothing for it
     void drawingMoved();                  // paint and tell
-    void pick(QPointF at);
+    void pick(QPointF at, bool isOther = false);
+    std::optional<Snap> snapFor(geom::Vec2 point, bool isOther); // if there is something
     void followCamera(const Camera& before);
     void forgetSent();
 
@@ -239,12 +245,15 @@ private:
     int m_lastSent = 0;
 
     bool m_isPicking = false;
+    bool m_picksSnap = false;
+    bool m_isPickOther = false; // Ctrl is held
     bool m_isPointing = false;
     bool m_takesClick = false;
     bool m_isHolding = false;
     bool m_wasTaken = false;          // the last click
     std::optional<QPointF> m_pointer; // while it is over the canvas and picks or points
     Marks m_pointed;
+    std::optional<geom::Vec2> m_reference;
     std::optional<geom::Contour> m_piece;
 
     SheetIndex m_index;

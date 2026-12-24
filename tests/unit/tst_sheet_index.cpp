@@ -90,6 +90,21 @@ class SheetIndexTest : public QObject {
     Q_OBJECT
 
 private slots:
+    void objectsWithTheirSize() {
+        SheetIndex index;
+        const auto shown =
+            view({layer("l1", {drawable("a", {box({10, 10}, 20, 5)}),
+                               drawable("b", {box({0, 0}, 1, 1), box({40, 50}, 2, 2)})}),
+                  layer("l2", {drawable("c", {box({5, 5}, 5, 5)})})});
+        index.show(shown, str("s1"));
+        const auto found = index.objects({str("c"), str("b"), str("z")});
+        QCOMPARE(found.size(), std::size_t(2));
+        QCOMPARE(found[0].drawable, shown->sheets[0].layers[0].drawables[1]);
+        QCOMPARE(found[0].bounds, frame({0, 0}, {42, 52}));
+        QCOMPARE(found[1].drawable->id, str("c"));
+        QVERIFY(index.objects({}).empty());
+    }
+
     void nothing() {
         SheetIndex index;
         QVERIFY(!index.at({0, 0}, 1) && index.all().empty());

@@ -1,0 +1,176 @@
+// SPDX-License-Identifier: EUPL-1.2
+#include "shell/transformer.h"
+
+#include "geom/tolerance.h"
+
+#include <QJsonArray>
+
+#include <algorithm>
+#include <cmath>
+#include <numeric>
+#include <utility>
+
+namespace hobel::shell {
+namespace {
+
+constexpr double kPercent = 100.0;
+
+QString text(const char* latin1) {
+    return QString::fromLatin1(latin1);
+}
+
+bool isSame(geom::Vec2 a, geom::Vec2 b) {
+    return geom::distance(a, b) <= geom::tol::kSamePoint;
+}
+
+bool areSame(const std::vector<SheetIndex::Object>& a, const std::vector<SheetIndex::Object>& b) {
+    return std::ranges::equal(
+        a, b, {}, [](const auto& object) { return object.drawable->id; },
+        [](const auto& object) { return object.drawable->id; });
+}
+
+bool isMovedBy(geom::Vec2 by, const SheetIndex::Object& before, const SheetIndex::Object& after) {
+    if (before.drawable == after.drawable)
+        return isSame(by, {});
+    const auto& old = before.drawable->contours;
+    const auto& now = after.drawable->contours;
+    // The boxes too, as a circle can start at the very point that it was sized about.
+    return isSame(before.bounds.min + by, after.bounds.min) &&
+           isSame(before.bounds.max + by, after.bounds.max) &&
+           std::ranges::equal(old, now, [&](const geom::Contour& a, const geom::Contour& b) {
+               return std::ranges::equal(a.segments(), b.segments(),
+                                         [&](const geom::Segment& one, const geom::Segment& other) {
+                                             return isSame(one.start() + by, other.start()) &&
+                                                    isSame(one.end() + by, other.end());
+                                         });
+           });
+}
+
+// How far all of them went, if that is the same for each.
+std::optional<geom::Vec2> wayOf(const std::vector<SheetIndex::Object>& before,
+                                const std::vector<SheetIndex::Object>& after) {
+    if (before.empty())
+        return std::nullopt;
+    const geom::Vec2 by = after.front().bounds.min - before.front().bounds.min;
+    for (std::size_t i = 0; i < before.size(); ++i)
+        if (!isMovedBy(by, before[i], after[i]))
+            return std::nullopt;
+    return by;
+}
+
+} // namespace
+
+geom::Vec2 placeOf(Anchor anchor, const geom::Bounds& box) {
+    const auto along = [](int step, double low, double high) {
+        return step == 0 ? low : step == 1 ? std::midpoint(low, high) : high;
+    };
+    const int place = static_cast<int>(anchor);
+    return {along(place % 3, box.min.x, box.max.x), along(place / 3, box.min.y, box.max.y)};
+}
+
+bool Transformer::take(std::vector<SheetIndex::Object> objects) {
+    std::ranges::sort(objects, {}, [](const auto& object) { return object.drawable->id; });
+    const std::vector<SheetIndex::Object> before = std::exchange(m_objects, std::move(objects));
+    const std::optional<Anchor> on = anchor();
+    m_box = {};
+    for (const SheetIndex::Object& object : m_objects)
+        m_box.include(object.bounds);
+    if (!areSame(before, m_objects)) {
+        choose(m_anchor);
+        return true;
+    }
+    // From the box if it can be, so that many small moves do not add up to an error.
+    if (const auto by = wayOf(before, m_objects); m_point && by)
+        m_point = on ? placeOf(*on, m_box) : *m_point + *by;
+    return false;
+}
+
+void Transformer::choose(Anchor anchor) {
+    m_anchor = anchor;
+    m_isPut = false;
+    m_point.reset();
+    if (!m_box.empty())
+        m_point = placeOf(anchor, m_box);
+}
+
+void Transformer::put(geom::Vec2 point) {
+    if (isEmpty())
+        return;
+    m_isPut = true;
+    m_point = point;
+}
+
+bool Transformer::hasWidth() const {
+    return m_box.width() > geom::tol::kSamePoint;
+}
+
+bool Transformer::hasHeight() const {
+    return m_box.height() > geom::tol::kSamePoint;
+}
+
+std::optional<Anchor> Transformer::anchor() const {
+    if (!m_point || m_isPut || !isSame(*m_point, placeOf(m_anchor, m_box)))
+        return std::nullopt;
+    return m_anchor;
+}
+
+std::optional<Transformer::Call> Transformer::size(const TransformOrder& order) const {
+    const auto factor = [&](std::optional<double> wanted, double now,
+                            bool canBe) -> std::optional<double> {
+        if (!wanted)
+            return 1.0;
+        if (order.isPercent)
+            return *wanted / kPercent;
+        return canBe ? std::optional(*wanted / now) : std::nullopt;
+    };
+    auto x = factor(order.x, m_box.width(), hasWidth());
+    auto y = factor(order.y, m_box.height(), hasHeight());
+    if (order.isProportional)
+        (order.x ? y : x) = order.x ? x : y;
+    if (!x || !y || (*x == 1.0 && *y == 1.0))
+        return std::nullopt;
+    return Call{text("transform.scale"), {{text("x"), *x}, {text("y"), *y}}, {}};
+}
+
+std::optional<Transformer::Call> Transformer::call(const TransformOrder& order) const {
+    using Kind = TransformOrder::Kind;
+    if (!m_point)
+        return std::nullopt;
+    std::optional<Call> call;
+    switch (order.kind) {
+    case Kind::MoveTo:
+    case Kind::MoveBy: {
+        const bool isTo = order.kind == Kind::MoveTo;
+        const geom::Vec2 by{order.x ? *order.x - (isTo ? m_point->x : 0.0) : 0.0,
+                            order.y ? *order.y - (isTo ? m_point->y : 0.0) : 0.0};
+        if (by == geom::Vec2{})
+            return std::nullopt;
+        return Call{text("transform.move"), {{text("by"), QJsonArray{by.x, by.y}}}, by};
+    }
+    case Kind::Turn:
+        // A whole turn is none.
+        if (std::fmod(order.x.value_or(0.0), 360.0) != 0.0)
+            call = Call{text("transform.rotate"), {{text("angle"), *order.x}}, {}};
+        break;
+    case Kind::Size:
+        call = size(order);
+        break;
+    case Kind::Slant:
+        if (order.x.value_or(0.0) != 0.0 || order.y.value_or(0.0) != 0.0)
+            call = Call{text("transform.skew"),
+                        {{text("x"), order.x.value_or(0.0)}, {text("y"), order.y.value_or(0.0)}},
+                        {}};
+        break;
+    case Kind::MirrorSides:
+        call = Call{text("transform.mirror"), {{text("angle"), 90}}, {}};
+        break;
+    case Kind::MirrorHeights:
+        call = Call{text("transform.mirror"), {{text("angle"), 0}}, {}};
+        break;
+    }
+    if (call)
+        call->args.insert(text("about"), QJsonArray{m_point->x, m_point->y});
+    return call;
+}
+
+} // namespace hobel::shell
