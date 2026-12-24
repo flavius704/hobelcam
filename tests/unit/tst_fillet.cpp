@@ -500,15 +500,14 @@ private slots:
 
     // An ellipse and a star tip in one outline, as the owner drew it.
     void starOnAnEllipse() {
-        const Contour shape =
-            *ContourBuilder({573.4256523188737, 724.3383680983732})
-                 .lineTo({881.4084783698615, 691.7483102604838})
-                 .lineTo({572.4475895390659, 904.9406997559093})
-                 .lineTo({529.1810647450995, 761.9288416868653})
-                 .cubicTo({428.6, 804.0}, {166, 720}, {166, 552})
-                 .cubicTo({166, 300}, {640, 280}, {640, 552})
-                 .cubicTo({640, 616}, {616, 678}, {573.4256523188737, 724.3383680983732})
-                 .close();
+        const Contour shape = *ContourBuilder({570, 720})
+                                   .lineTo({880, 690})
+                                   .lineTo({575, 900})
+                                   .lineTo({530, 760})
+                                   .cubicTo({430, 800}, {170, 720}, {170, 550})
+                                   .cubicTo({170, 300}, {640, 280}, {640, 550})
+                                   .cubicTo({640, 615}, {615, 675}, {570, 720})
+                                   .close();
         for (const double radius : {1.0, 5.0, 20.0}) {
             const CornerOutcome out = fillet(shape, radius, {0, 3});
             QCOMPARE(out.corners, reports({{0, R::Treated}, {3, R::Treated}}));
