@@ -163,7 +163,6 @@ private:
         std::function<void()> giveUp = {}; // called if Undo takes it back
     };
     void inTurn(Waiting next);            // at once if nothing is in its way
-    bool mustWait() const;                // what is about the picture
     void carryOutWaiting();               // as far as it can be
     bool dropWaiting(Waiting::Kind kind); // whether there was one
     void dropLastClick();

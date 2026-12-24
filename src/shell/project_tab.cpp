@@ -437,10 +437,6 @@ void ProjectTab::showSheet(const doc::Id& sheet) {
 
 // ---- What waits
 
-bool ProjectTab::mustWait() const {
-    return !m_waiting.empty() || m_isCarryingOut || m_copy->isBehind();
-}
-
 void ProjectTab::inTurn(Waiting next) {
     using Kind = Waiting::Kind;
     if (m_waiting.empty() && !m_isCarryingOut && !(needsPicture(next.kind) && m_copy->isBehind()))
@@ -794,7 +790,7 @@ void ProjectTab::pickCorner(geom::Vec2 point) {
         return carryOut(look, point);
     }
     dropLastClick();
-    if (!mustWait())
+    if (!m_copy->isBehind())
         return carryOut(look, point);
     const NextClick next{m_canvas->sheet(), point, *look.cut, m_corners.keptAt()};
     inTurn({Waiting::Kind::Click, [this, next] { pickNext(next); }});
@@ -1035,7 +1031,7 @@ void ProjectTab::cut(geom::Vec2 point) {
     if (!m_cutPanel || !isReady())
         return;
     dropLastClick();
-    if (!mustWait())
+    if (!m_copy->isBehind())
         return carryOut(showCut(point), point);
     // What was clicked before stays marked, so this one is not.
     if (const Scissors::Cut cut = cutAt(point); cut.piece)
