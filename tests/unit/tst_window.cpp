@@ -3394,9 +3394,11 @@ private slots:
         QVERIFY(shop.canvas().piece());
         action(shop.window, "Undo")->trigger();
         shop.click({60, 40});
+        shop.go({200, 200});
         QVERIFY(shop.settles());
         QVERIFY(shop.settles());
         QCOMPARE(std::exchange(shop.messages, {}), QStringList{changed});
+        QVERIFY(!shop.canvas().marks().corner);
         QCOMPARE(lengthOf(shop), before);
 
         // Nothing stays marked on another sheet, or when the pointer has left.
@@ -3592,6 +3594,25 @@ private slots:
         QCOMPARE(frameOf(shop, 1), str("110.00,10.00 160.00,43.00"));
         action(shop.window, "Undo")->trigger();
         QVERIFY(until([&] { return segmentsOf(shop, 1) == 4; }));
+    }
+
+    // Of the clicks that wait only the last one counts, also if it is one that cuts nothing.
+    void lastClickCuts() {
+        Workshop shop(2);
+        action(shop.window, "T-Bones...")->trigger();
+        Below{shop}.number().setText(str("3"));
+        const auto revision = shop.project().view()->revision;
+        shop.click({30, 40});
+        shop.click({60, 25}); // is sent
+        shop.click({30, 10});
+        shop.click({10, 25}); // waits
+        shop.click({130, 40});
+        const bool isWaiting = shop.project().view()->revision == revision;
+        shop.click({130, 10}); // makes no corner with it
+        for (int i = 0; i < 3; ++i)
+            QVERIFY(shop.settles());
+        QCOMPARE(shop.project().view()->revision, revision + (isWaiting ? 1 : 2));
+        QCOMPARE(frameOf(shop, 1), str("110.00,10.00 160.00,40.00"));
     }
 
     // If the first side has gone meanwhile, the window says so.

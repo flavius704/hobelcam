@@ -699,7 +699,6 @@ void ProjectTab::pickNext(const NextClick& next) {
         return;
     // The first side of the next corner may have been clicked since.
     CornerPicker since = m_corners;
-    m_corners.letGo();
     if (next.first)
         m_corners.keep(m_canvas->index(), *next.first, m_canvas->reach());
     const CornerPicker::Look now = showCorner(next.point);
