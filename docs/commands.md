@@ -747,6 +747,31 @@ The shape stays the same. Refused with not_found if the path is farther away tha
 
 Changes the document. One undo step.
 
+### node.bend
+
+Pull a segment through a point.
+
+```
+hobel node bend <project.hbl>
+```
+
+A line or an arc becomes the arc through the point, or a line if the point is between its ends. A curve keeps its ends and gets there with both handles, close to an end only partly. Smooth nodes stay smooth, as with node.move-handle, which can also keep the curve from getting all the way. Refused with degenerate if there is no such arc. A path that changes keeps its id and becomes an ordinary path. Refused with locked if it is on a locked layer, and with out_of_range if there is no such number.
+
+| Argument | Type | Notes | |
+|---|---|---|---|
+| `object` | id | required | A path. One in a group can be named too. |
+| `segment` | integer | required, at least 0 | The number of a segment, as query.segments gives it. |
+| `t` | number | at least 0 and at most 1, default 0.5 | The place on a curve to pull at, from 0 at its start to 1 at its end. |
+| `to` | x,y | required, mm | Where to. |
+| `alone` | true\|false | default false | Leave the handles on the far sides of its ends as they are, also if the nodes were smooth. |
+
+| Result | Type | Notes | |
+|---|---|---|---|
+| `id` | id | required | The path. |
+| `nodes` | integer | required | How many nodes it has now. |
+
+Changes the document. One undo step.
+
 ### node.move
 
 Move nodes of a path.

@@ -188,10 +188,12 @@ void WorkingCopy::reshape(const proto::DrawablePtr& shape, const QString& comman
 
 void WorkingCopy::undo(ProjectClient::Reply reply) {
     m_client.undo(step(std::move(reply)));
+    emit changed(); // it is behind now
 }
 
 void WorkingCopy::redo(ProjectClient::Reply reply) {
     m_client.redo(step(std::move(reply)));
+    emit changed();
 }
 
 ProjectClient::Reply WorkingCopy::step(ProjectClient::Reply reply) {

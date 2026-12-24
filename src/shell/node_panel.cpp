@@ -70,7 +70,8 @@ NodePanel::NodePanel(QWidget* parent)
         m_actions[static_cast<std::size_t>(what)] = made;
     };
     action(NodeAction::Line, "line", tr("Line"), tr("Make the chosen segments straight."));
-    action(NodeAction::Arc, "arc", tr("Arc"), tr("Make the chosen segments arcs."));
+    action(NodeAction::Arc, "arc", tr("Arc"),
+           tr("Make the chosen curves arcs. A line becomes one when it is dragged."));
     action(NodeAction::Curve, "curve", tr("Curve"),
            tr("Make the chosen segments curves with handles."));
     row->addSpacing(10);
@@ -110,11 +111,17 @@ NodePanel::NodePanel(QWidget* parent)
 }
 
 void NodePanel::refresh(const NodeEditor& editor, const QString& why) {
+    // Otherwise Qt would pass the keyboard on to whatever comes next.
+    const auto enable = [this](QWidget* widget, bool isEnabled) {
+        if (!isEnabled && widget->hasFocus())
+            emit keyboardLeft();
+        widget->setEnabled(isEnabled);
+    };
     for (std::size_t i = 0; i < kNodeActions; ++i)
         // While something is dragged they stay as they were, instead of flickering.
         if (!editor.isGrabbed())
-            m_actions[i]->setEnabled(editor.can(static_cast<NodeAction>(i)));
-    m_cut->setEnabled(editor.chosenNodes() > 0);
+            enable(m_actions[i], editor.can(static_cast<NodeAction>(i)));
+    enable(m_cut, editor.chosenNodes() > 0);
     const auto place = editor.place();
     // What a person is typing for a node that has not moved stays.
     if (place != m_place || !place) {
@@ -122,8 +129,8 @@ void NodePanel::refresh(const NodeEditor& editor, const QString& why) {
         m_y->showText(place ? shown(place->y) : QString());
     }
     m_place = place;
-    m_x->setEnabled(place.has_value());
-    m_y->setEnabled(place.has_value());
+    enable(m_x, place.has_value());
+    enable(m_y, place.has_value());
 
     const auto nodes = static_cast<int>(editor.chosenNodes());
     const auto segments = static_cast<int>(editor.chosenSegments());
@@ -147,23 +154,22 @@ void NodePanel::askMove() {
     if (!m_place)
         return;
     // A number that was not changed stays exactly as it is, however it is shown.
-    const auto value = [](const NumberLine& line, double now) {
-        return line.text() == shown(now) ? std::optional(now) : readNumber(line.text());
-    };
-    const auto x = value(*m_x, m_place->x);
-    const auto y = value(*m_y, m_place->y);
-    if (!x || !y) {
+    const bool isX = m_x->text() != shown(m_place->x);
+    const bool isY = m_y->text() != shown(m_place->y);
+    const auto x = isX ? readNumber(m_x->text()) : std::nullopt;
+    const auto y = isY ? readNumber(m_y->text()) : std::nullopt;
+    if ((isX && !x) || (isY && !y)) {
         m_hint->setText(tr("Type a number for both X and Y."));
         return;
     }
-    emit moveAsked({*x, *y});
+    emit moveAsked(x, y);
 }
 
 void NodePanel::keyPressEvent(QKeyEvent* event) {
-    if (event->key() == Qt::Key_Escape)
-        emit escaped();
-    else
-        QFrame::keyPressEvent(event);
+    if (event->key() != Qt::Key_Escape)
+        return QFrame::keyPressEvent(event);
+    m_place.reset(); // so that the numbers there are shown again instead of what was typed
+    emit escaped();
 }
 
 } // namespace hobel::shell

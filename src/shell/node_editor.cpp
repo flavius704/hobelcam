@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <map>
 #include <utility>
 
 namespace hobel::shell {
@@ -79,6 +80,54 @@ Chosen followed(const Part& before, const Contour& after) {
     return next == now.size() ? chosen : Chosen(now.size(), false);
 }
 
+// Chooses in `after` what is chosen in `before`, which has as many nodes. The same nodes can have
+// other numbers, as after undoing that a contour got another start or another direction. They are
+// taken for the same if more than half of the nodes are found where they were in that way.
+void follow(const Part& before, Part& after) {
+    const std::size_t nodes = before.nodes.size();
+    const std::size_t segments = before.isSegment.size();
+    std::size_t still = 0;
+    std::map<std::pair<double, double>, std::size_t> places;
+    for (std::size_t i = 0; i < nodes; ++i) {
+        const Vec2 at = after.nodes[i].at;
+        if (at == before.nodes[i].at)
+            ++still;
+        places.emplace(std::pair(at.x, at.y), i);
+    }
+    // For each way the numbers can have changed, how many nodes speak for it: node i is node
+    // i + n now, or node n - i, in both cases going round.
+    std::vector<std::size_t> onward(nodes, 0);
+    std::vector<std::size_t> back(nodes, 0);
+    if (2 * still <= nodes)
+        for (std::size_t i = 0; i < nodes; ++i) {
+            const Vec2 at = before.nodes[i].at;
+            const auto found = places.find({at.x, at.y});
+            if (found == places.end())
+                continue;
+            ++onward[(found->second + nodes - i) % nodes];
+            ++back[(found->second + i) % nodes];
+        }
+    const auto most = [&](const std::vector<std::size_t>& votes) -> std::optional<std::size_t> {
+        const auto best = std::ranges::max_element(votes);
+        return 2 * *best > nodes ? std::optional(std::size_t(best - votes.begin())) : std::nullopt;
+    };
+    const bool isClosed = after.contour.closed();
+    const auto isOnward = isClosed ? most(onward) : std::nullopt;
+    const auto isBack = isOnward ? std::nullopt : most(back);
+    if (isBack && (isClosed || *isBack == nodes - 1)) {
+        for (std::size_t i = 0; i < nodes; ++i)
+            after.isNode[(*isBack + nodes - i) % nodes] = before.isNode[i];
+        for (std::size_t i = 0; i < segments; ++i)
+            after.isSegment[(*isBack + 2 * nodes - i - 1) % nodes] = before.isSegment[i];
+        return;
+    }
+    const std::size_t by = isOnward.value_or(0);
+    for (std::size_t i = 0; i < nodes; ++i)
+        after.isNode[(i + by) % nodes] = before.isNode[i];
+    for (std::size_t i = 0; i < segments; ++i)
+        after.isSegment[(i + by) % nodes] = before.isSegment[i];
+}
+
 } // namespace
 
 Qt::Key keyOf(NodeAction action) {
@@ -147,10 +196,8 @@ void NodeEditor::take(proto::DrawablePtr object) {
     };
     if (!isSame || !std::ranges::equal(before, m_parts, isLike))
         return;
-    for (std::size_t i = 0; i < m_parts.size(); ++i) {
-        m_parts[i].isNode = before[i].isNode;
-        m_parts[i].isSegment = before[i].isSegment;
-    }
+    for (std::size_t i = 0; i < m_parts.size(); ++i)
+        follow(before[i], m_parts[i]);
 }
 
 // ---- What is where
@@ -500,6 +547,14 @@ bool NodeEditor::can(NodeAction action) const {
                     return true;
         return false;
     };
+    const auto isCurve = [&] {
+        const std::vector<Chosen> meant = segmentsMeant();
+        for (std::size_t p = 0; p < m_parts.size(); ++p)
+            for (std::size_t i = 0; i < meant[p].size(); ++i)
+                if (meant[p][i] && m_parts[p].contour.segments()[i].kind() == Segment::Kind::Cubic)
+                    return true;
+        return false;
+    };
     const auto isAnyNode = [&](NodeType type) {
         return std::ranges::any_of(m_parts, [&](const Part& part) {
             for (std::size_t i = 0; i < part.nodes.size(); ++i)
@@ -513,7 +568,8 @@ bool NodeEditor::can(NodeAction action) const {
     case NodeAction::Line:
         return isAnySegment(Segment::Kind::Line);
     case NodeAction::Arc:
-        return isAnySegment(Segment::Kind::Arc);
+        // Nothing says which way a line would bend, and how far.
+        return isCurve();
     case NodeAction::Curve:
         return isAnySegment(Segment::Kind::Cubic);
     case NodeAction::Corner:
@@ -640,10 +696,11 @@ std::optional<NodeEdit> NodeEditor::addAt(const Spot& spot) {
     return made("node.add", {{text("at"), json(at)}}, std::move(parts));
 }
 
-std::optional<NodeEdit> NodeEditor::moveTo(Vec2 to) {
+std::optional<NodeEdit> NodeEditor::moveTo(std::optional<double> x, std::optional<double> y) {
     const auto from = place();
     if (!from || !grabChosen())
         return std::nullopt;
+    const Vec2 to{x.value_or(from->x), y.value_or(from->y)};
     dragTo(m_grabbed->from + (to - *from), false);
     return drop();
 }

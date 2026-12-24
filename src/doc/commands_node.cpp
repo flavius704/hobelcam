@@ -268,6 +268,27 @@ Result<QJsonObject> moveHandle(CommandContext& context, const Arguments& argumen
     return replaceContours(context, path.value(), contours, "to");
 }
 
+Result<QJsonObject> bend(CommandContext& context, const Arguments& arguments) {
+    const auto path = editablePath(context.project(), arguments);
+    if (!path)
+        return path.error();
+    const Object& object = *path.value().object;
+    const auto place = segmentsIn(object).place(arguments.integer("segment"), "segment");
+    if (!place)
+        return place.error();
+    const auto [index, segment] = place.value();
+    std::vector<Contour> contours = contoursOf(object);
+    auto bent = geom::bendSegment(contours[index], segment, arguments.number("t"),
+                                  arguments.pair("to"), arguments.boolean("alone"));
+    if (!bent)
+        return refusal(
+            "degenerate",
+            QStringLiteral("No line, arc or curve goes there from one end to the other."), {},
+            "to");
+    contours[index] = *std::move(bent);
+    return replaceContours(context, path.value(), contours, "to");
+}
+
 // Nodes or segments left as they were.
 class LeftAlone {
 public:
@@ -525,6 +546,31 @@ std::vector<Command> nodeCommands() {
             "same length if the node is symmetric. Next to a line or an arc, the handle goes to "
             "the nearest place that keeps the direction. Refused with no_handle if there is no "
             "curve on that side, and with degenerate if the curve would become a point.") +
+            common));
+    all.push_back(withDetails(
+        declare(
+            "node.bend", "Pull a segment through a point.", kModifies,
+            {object,
+             Field::integer("segment", "The number of a segment, as query.segments gives it.")
+                 .from(0)
+                 .require(),
+             Field::number("t", "The place on a curve to pull at, from 0 at its start to 1 at its "
+                                "end.")
+                 .from(0)
+                 .upTo(1)
+                 .orElse(0.5),
+             Field::of(ValueType::Point, "to", "Where to.").mm().require(),
+             Field::boolean("alone",
+                            "Leave the handles on the far sides of its ends as they are, also "
+                            "if the nodes were smooth.")
+                 .orElse(false)},
+            {id, count}, bend),
+        QStringLiteral(
+            "A line or an arc becomes the arc through the point, or a line if the point is between "
+            "its ends. A curve keeps its ends and gets there with both handles, close to an end "
+            "only partly. Smooth nodes stay smooth, as with node.move-handle, which can also keep "
+            "the curve from getting all the way. Refused with degenerate if there is no such "
+            "arc.") +
             common));
     all.push_back(withDetails(
         declare("node.set-type", "Make nodes corners, smooth or symmetric.", kModifies,

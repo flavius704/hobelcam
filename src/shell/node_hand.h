@@ -10,6 +10,7 @@
 #include <QSet>
 
 #include <deque>
+#include <functional>
 #include <optional>
 #include <vector>
 
@@ -30,7 +31,7 @@ public:
     void setWaiting(bool isWaiting);
 
     void act(NodeAction action);
-    void moveTo(geom::Vec2 place);
+    void moveTo(std::optional<double> x, std::optional<double> y);
     void cut(); // the outline, at the chosen nodes
 
     void press(const QMouseEvent& event) override;
@@ -65,11 +66,13 @@ private:
         Drag,
         Nudge // with the arrow keys
     };
+    // Now, or once it does not wait any more.
+    void inTurn(std::function<void()> what);
     void finish(const std::optional<NodeEdit>& edit);
     void dragTo(QPointF at);
     void done(Doing what, QPointF at);
     void click();
-    void addAt(QPointF at);
+    void addAt(geom::Vec2 point);
     void nudge(const QKeyEvent& event);
     void look(QPointF at); // what the pointer is over
     void showChange();
@@ -80,7 +83,7 @@ private:
     Canvas& m_canvas;
     NodeEditor m_editor;
     bool m_isWaiting = false;
-    std::deque<std::optional<NodeAction>> m_next; // nothing for a cut
+    std::deque<std::function<void()>> m_next;
 
     Doing m_doing = Doing::Nothing;
     struct {

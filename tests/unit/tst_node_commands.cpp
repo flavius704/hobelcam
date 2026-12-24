@@ -204,9 +204,9 @@ private slots:
             QCOMPARE(declarationProblems(*c), QStringList());
             QVERIFY(canBeStep(*c));
         }
-        QCOMPARE(names.join(u' '),
-                 str("node.add node.move node.move-handle node.remove node.reverse node.set-kind "
-                     "node.set-start node.set-type query.nodes"));
+        QCOMPARE(names.join(u' '), str("node.add node.bend node.move node.move-handle node.remove "
+                                       "node.reverse node.set-kind "
+                                       "node.set-start node.set-type query.nodes"));
     }
 
     void lists() {
@@ -337,6 +337,46 @@ private slots:
         ACCEPTED(d.run("node.move-handle", "v7", handle(0, "out", 0, 0)));
         QCOMPARE(d.run("node.move-handle", "v7", handle(0, "in", 0, 0)), str("degenerate@to"));
         QCOMPARE(d.node("v7", 0), str("0 corner 0,0 in 0,5 out 0,0 >0"));
+    }
+
+    void bends() {
+        Drawing d;
+        const auto pull = [](int segment, double x, double y, QJsonObject more = {}) {
+            more[str("segment")] = segment;
+            more[str("to")] = at(x, y);
+            return more;
+        };
+        ACCEPTED(d.run("node.bend", "v1", pull(6, 45, -5)));
+        QCOMPARE(d.shape("v1"),
+                 str("0,0 10,0 10,10 0,10 z | 20,0 30,0 ~35,5 | 40,0 ~50,0 50,10 40,10 z"));
+        QVERIFY(std::abs(d.path("v1").contours[2].segments()[0].bulge() - 1.0) < 1e-12);
+        QCOMPARE(d.count(), 11);
+        QCOMPARE(d.value[str("changed")].toArray(), QJsonArray{str("v1")});
+
+        const auto reaches = [&](double t, Vec2 to) {
+            return geom::distance(d.path("v6").contours[0].segments()[0].pointAt(t), to) < 1e-9;
+        };
+        // In the middle, and with the curve beyond the smooth node.
+        ACCEPTED(d.run("node.bend", "v6", pull(0, 5, 7)));
+        QVERIFY(reaches(0.5, {5, 7}));
+        QVERIFY(d.node("v6", 1).startsWith(str("1 smooth ")));
+        const auto beyond = d.path("v6").contours[0].segments()[1];
+        ACCEPTED(d.run("node.bend", "v6", pull(0, 8, 3, {{str("t"), 0.75}, {str("alone"), true}})));
+        QVERIFY(reaches(0.75, {8, 3}));
+        QCOMPARE(d.path("v6").contours[0].segments()[1], beyond);
+
+        // Where a side is already it is not changed, and the shape stays a live one.
+        const auto revision = d.session.revision();
+        ACCEPTED(d.run("node.bend", "v5", pull(0, 65, 0)));
+        QVERIFY(d.isLive("v5"));
+        QCOMPARE(d.session.revision(), revision);
+        ACCEPTED(d.run("node.bend", "v5", pull(0, 65, 1)));
+        QVERIFY(!d.isLive("v5"));
+
+        QCOMPARE(d.run("node.bend", "v1", pull(1, 10, 12)), str("degenerate@to"));
+        QCOMPARE(d.run("node.bend", "v1", pull(10, 1, 1)), str("out_of_range@segment"));
+        QCOMPARE(d.run("node.bend", "v1", pull(1, 1, 1, {{str("t"), 1.5}})), str("out_of_range@t"));
+        QCOMPARE(d.run("node.bend", "v2", pull(0, 1, 1)), str("not_a_path@object"));
     }
 
     void setsTypes() {

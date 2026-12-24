@@ -249,6 +249,7 @@ int main() {
     run("node.move", node({{"nodes", QJsonArray{0}}, {"by", at(0, 1)}}));
     run("node.set-kind", node({{"segments", QJsonArray{0}}, {"kind", "curve"}}));
     run("node.move-handle", node({{"node", 0}, {"side", "out"}, {"to", at(33, 111)}}));
+    run("node.bend", node({{"segment", 0}, {"to", at(34, 112)}}));
     run("node.set-type", node({{"nodes", QJsonArray{1}}, {"type", "smooth"}}));
     run("node.add", node({{"at", at(30.3, 108)}, {"radius", 5}}));
     run("node.remove", node({{"nodes", QJsonArray{1}}}));

@@ -46,8 +46,8 @@ Qt::Key keyOf(NodeAction action);
 class NodeEditor {
 public:
     // The object as the window shows it now, or null for none. Of the same object the same nodes
-    // stay chosen if every contour has as many as before, and what is being dragged goes on if
-    // nothing has changed.
+    // stay chosen if every contour has as many as before, also where they have other numbers, and
+    // what is being dragged goes on if nothing has changed.
     void take(proto::DrawablePtr object);
     const proto::DrawablePtr& object() const { return m_object; }
     // While this is on nothing can be changed: what the window shows is not what the next
@@ -95,7 +95,8 @@ public:
     bool can(NodeAction action) const;
     std::optional<NodeEdit> act(NodeAction action);
     std::optional<NodeEdit> addAt(const Spot& spot);  // a node, on a segment
-    std::optional<NodeEdit> moveTo(geom::Vec2 place); // the one that place() is of
+    // The one that place() is of. What is not given stays.
+    std::optional<NodeEdit> moveTo(std::optional<double> x, std::optional<double> y);
 
     // One contour of the object, for the picture. With what is being dragged.
     struct Part {

@@ -1029,6 +1029,7 @@ void ProjectTab::beginToEditNodes() {
         m_canvas->setFocus();
         showNodePanel();
     });
+    connect(m_nodePanel, &NodePanel::keyboardLeft, m_canvas, qOverload<>(&QWidget::setFocus));
     connect(m_nodePanel, &NodePanel::closed, this, [this] { useTool({}); });
     showNodes();
 }

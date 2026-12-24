@@ -21,8 +21,7 @@ namespace {
 constexpr double kBeyond = 0.2;
 constexpr double kNotch = 120.0; // of a wheel, in the units of Qt
 constexpr double kZoomPerNotch = 1.25;
-// How near to a line the pointer has to be, and how far it has to go before a click becomes a
-// drag. In pixels.
+// How near to a line the pointer has to be, in pixels.
 constexpr double kReach = 5.0;
 constexpr int kFrameOpacity = 30; // of 255
 constexpr int kTenths = 10;       // in a mm

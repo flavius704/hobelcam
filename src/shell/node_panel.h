@@ -27,9 +27,11 @@ public:
 
 signals:
     void asked(hobel::shell::NodeAction action);
-    void moveAsked(hobel::geom::Vec2 to);
+    // Only what was typed: the node can be elsewhere by the time that its turn comes.
+    void moveAsked(std::optional<double> x, std::optional<double> y);
     void cutAsked();
     void escaped();
+    void keyboardLeft(); // what had it can do nothing now
     void closed();
 
 protected:

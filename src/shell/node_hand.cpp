@@ -63,8 +63,13 @@ void NodeHand::setWaiting(bool isWaiting) {
     while (!m_isWaiting && !m_next.empty()) {
         const auto next = m_next.front();
         m_next.pop_front();
-        next ? act(*next) : cut();
+        next();
     }
+}
+
+void NodeHand::inTurn(std::function<void()> what) {
+    leave();
+    m_isWaiting ? m_next.push_back(std::move(what)) : what();
 }
 
 // ---- Edits
@@ -83,39 +88,33 @@ void NodeHand::finish(const std::optional<NodeEdit>& edit) {
 }
 
 void NodeHand::act(NodeAction action) {
-    leave();
-    if (m_isWaiting) {
-        m_next.push_back(action);
-        return;
-    }
-    // A new node goes where the pointer is, if that is on the outline.
-    if (action == NodeAction::Add && !m_editor.can(action) && m_pointer)
-        return addAt(*m_pointer);
-    finish(m_editor.act(action));
+    inTurn([this, action] {
+        // A new node goes where the pointer is, if that is on the outline.
+        if (action == NodeAction::Add && !m_editor.can(action) && m_pointer)
+            addAt(m_canvas.camera().toSheet(*m_pointer));
+        else
+            finish(m_editor.act(action));
+    });
 }
 
-void NodeHand::addAt(QPointF at) {
-    finish(m_editor.addAt(m_editor.spotAt(m_canvas.camera().toSheet(at), m_canvas.reach())));
+void NodeHand::addAt(Vec2 point) {
+    finish(m_editor.addAt(m_editor.spotAt(point, m_canvas.reach())));
 }
 
-void NodeHand::moveTo(Vec2 place) {
-    leave();
-    finish(m_editor.moveTo(place));
+void NodeHand::moveTo(std::optional<double> x, std::optional<double> y) {
+    inTurn([this, x, y] { finish(m_editor.moveTo(x, y)); });
 }
 
 void NodeHand::cut() {
-    leave();
-    if (m_isWaiting) {
-        m_next.push_back(std::nullopt);
-        return;
-    }
-    std::vector<Vec2> places;
-    for (const NodeEditor::Part& part : m_editor.parts())
-        for (std::size_t i = 0; i < part.nodes.size(); ++i)
-            if (part.isNode[i])
-                places.push_back(part.nodes[i].at);
-    if (!places.empty())
-        emit cutAsked(places);
+    inTurn([this] {
+        std::vector<Vec2> places;
+        for (const NodeEditor::Part& part : m_editor.parts())
+            for (std::size_t i = 0; i < part.nodes.size(); ++i)
+                if (part.isNode[i])
+                    places.push_back(part.nodes[i].at);
+        if (!places.empty())
+            emit cutAsked(places);
+    });
 }
 
 void NodeHand::selectAll() {
@@ -244,8 +243,7 @@ void NodeHand::doubleClick(const QMouseEvent& event) {
     const Vec2 point = m_canvas.camera().toSheet(event.position());
     if (m_editor.spotAt(point, m_canvas.reach()).kind != Kind::Segment)
         return press(event);
-    leave();
-    addAt(event.position());
+    inTurn([this, point] { addAt(point); });
 }
 
 void NodeHand::pointerLeft() {
