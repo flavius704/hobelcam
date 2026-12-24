@@ -49,7 +49,7 @@ constexpr Row kRows[]{
      "is refused with unsaved_changes unless save or discard is given, and with clients_attached "
      "if others are connected.",
      "path"},
-    {"import_file", "Import SVG, DXF, DWG, PDF, EPS, CDR or WMF", "project.import",
+    {"import_file", "Import SVG, DXF, DWG, PDF, AI, EPS, CDR or WMF", "project.import",
      Effect::Changes},
     {"export_file", "Export SVG or DXF", "project.export", Effect::Destroys},
     {"list_objects", "Describe objects", "query.list", Effect::Reads},

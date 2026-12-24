@@ -45,6 +45,7 @@ projects. See [mcp.md](mcp.md).
 Some files are read with programs of their own, which have to be installed:
 
 - EPS and PostScript with [Ghostscript](https://ghostscript.com)
+  (not those of Illustrator up to version 8, which `hobel` reads itself)
 - DWG with `dwg2dxf` of [LibreDWG](https://www.gnu.org/software/libredwg/)
 - CDR of CorelDRAW with `cdr2xhtml` of [libcdr](https://wiki.documentfoundation.org/DLP/Libraries/libcdr),
   or with [Inkscape](https://inkscape.org), which reads only the first page

@@ -35,6 +35,15 @@ QByteArray dxf(const char* layerName, int units) {
            "\n10\n1\n20\n2\n11\n4\n21\n6\n0\nENDSEC\n0\nEOF\n";
 }
 
+// Of Illustrator up to version 8, which no other program explains.
+QByteArray oldAi(const char* beforeTheEnd = "") {
+    return QByteArray("%!PS-Adobe-3.0 EPSF-3.0\n%%Creator: Adobe Illustrator(TM) 7.0\n"
+                      "%%EndComments\n%%EndProlog\n%%EndSetup\n"
+                      "%AI5_BeginLayer\n1 1 1 1 0 0 0 0 0 0 Lb\n(Cut) Ln\n"
+                      "1 0 0 XA 0 72 m 144 0 L S\nLB\n%AI5_EndLayer--\n") +
+           beforeTheEnd + "%%PageTrailer\n%%Trailer\n%%EOF\n";
+}
+
 // A line on a page of 2 by 2 inches, from the middle of its lower edge to that of the right one.
 QByteArray smallWmf() {
     return QByteArray::fromHex("D7CDC69A"
@@ -145,6 +154,7 @@ private slots:
         QTest::newRow("pdf in a letter") << "Dear customer,\n\n" + pdf << u"#ff0000 1,2 4,6"_s;
         QTest::newRow("pdf without a page") << QByteArray("%PDF-1.7\n") << u"damaged file"_s;
         QTest::newRow("wmf") << smallWmf() << u"#000000 25.4,0 50.8,25.4"_s;
+        QTest::newRow("old ai") << oldAi() << u"Cut 0,0 50.8,25.4"_s;
         QTest::newRow("empty") << QByteArray() << u"unknown_format file"_s;
         QTest::newRow("spaces") << QByteArray("  \n") << u"unknown_format file"_s;
         QTest::newRow("text") << QByteArray("Dear customer,\n") << u"unknown_format file"_s;
@@ -254,11 +264,19 @@ private slots:
         QCOMPARE(page.error().message, u"WMF files have no pages.");
         for (const QString& by : {u"file"_s, u"colour"_s})
             QCOMPARE(summary(importWith(wmf, {{u"layers_by"_s, by}})), u"#000000 25.4,0 50.8,25.4");
+        const QString ai = write(u"o.ai"_s, oldAi());
+        const auto pageOfAi = importWith(ai, {{u"page"_s, 1}});
+        QCOMPARE(summary(pageOfAi), u"unsupported_option page");
+        QCOMPARE(pageOfAi.error().message, u"Old Illustrator files have no pages.");
+        QCOMPARE(summary(importWith(ai, {{u"layers_by"_s, u"file"_s}})), u"Cut 0,0 50.8,25.4");
+        QCOMPARE(summary(importWith(ai, {{u"layers_by"_s, u"colour"_s}})),
+                 u"Cut #ff0000 0,0 50.8,25.4");
+        QCOMPARE(summary(importWith(ai, {{u"units"_s, u"mm"_s}})), u"Cut 0,0 144,72");
         // What is wrong with the file comes first.
         const auto other = importWith(write(u"o.txt"_s, "Hello"), {{u"page"_s, 1}});
         QCOMPARE(summary(other), u"unknown_format file");
         QCOMPARE(other.error().message,
-                 u"This is not an SVG, DXF, DWG, PDF, EPS, CDR or WMF file.");
+                 u"This is not an SVG, DXF, DWG, PDF, AI, EPS, CDR or WMF file.");
     }
 
     void unknownUnits() {

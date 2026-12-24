@@ -6,6 +6,7 @@
 #include "hobel/dwg.h"
 #include "hobel/file_error.h"
 #include "hobel/ghostscript.h"
+#include "io/ai_read.h"
 #include "io/dxf_read.h"
 #include "io/pdf_read.h"
 #include "io/svg_read.h"
@@ -232,10 +233,11 @@ Result<doc::ImportedDrawing> readDrawing(const doc::CommandContext& context,
     io::SvgOptions svg;
     io::PdfOptions pdf;
     io::WmfOptions wmf;
+    io::AiOptions ai;
     dxf.millimetresPerUnit = svg.millimetresPerUnit = pdf.millimetresPerUnit =
-        wmf.millimetresPerUnit = request.millimetresPerUnit;
+        wmf.millimetresPerUnit = ai.millimetresPerUnit = request.millimetresPerUnit;
     pdf.page = request.page.value_or(1);
-    pdf.layersByColour = request.layersByColour;
+    pdf.layersByColour = ai.layersByColour = request.layersByColour;
     const auto bytes =
         contentOf(context, request.file, std::max({dxf.mostBytes, svg.mostBytes, pdf.mostBytes}));
     if (!bytes)
@@ -254,6 +256,16 @@ Result<doc::ImportedDrawing> readDrawing(const doc::CommandContext& context,
         doc::ImportRequest uncoloured = request;
         uncoloured.layersByColour = false;
         if (auto unsupported = refusedOption(uncoloured, QStringLiteral("WMF")))
+            return std::move(*unsupported);
+        return doc::ImportedDrawing(std::move(drawing));
+    }
+    if (io::looksLikeOldAi(bytes.value())) {
+        io::Imported drawing = io::readOldAi(bytes.value(), ai);
+        if (drawing.error)
+            return refused(drawing);
+        doc::ImportRequest uncoloured = request;
+        uncoloured.layersByColour = false;
+        if (auto unsupported = refusedOption(uncoloured, QStringLiteral("Old Illustrator")))
             return std::move(*unsupported);
         return doc::ImportedDrawing(std::move(drawing));
     }
@@ -281,7 +293,7 @@ Result<doc::ImportedDrawing> readDrawing(const doc::CommandContext& context,
     if (drawing.error->code == u"not_dxf")
         return aboutFile(
             "unknown_format",
-            QStringLiteral("This is not an SVG, DXF, DWG, PDF, EPS, CDR or WMF file."));
+            QStringLiteral("This is not an SVG, DXF, DWG, PDF, AI, EPS, CDR or WMF file."));
     return refused(drawing);
 }
 

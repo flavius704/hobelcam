@@ -49,6 +49,7 @@ struct ImportedPdf : Imported {
 //   encrypted
 //   damaged        no page was found
 //   no_such_page
+//   no_pdf_content only text on a page of Illustrator, which it writes if it leaves out the drawing
 //   limit          with what was measured and allowed, if that is known
 //
 // Codes of notes, and what `what` is:

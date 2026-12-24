@@ -245,11 +245,12 @@ Command importCommand(DrawingReader reader) {
          Field::integer("page",
                         "Which page of a PDF, PostScript or CDR file. Without it the first.")
              .from(1),
-         Field::choice("layers_by",
-                       "What makes the layers of a PDF file: those of the file, or one for each "
-                       "colour of lines and fillings. Pages without layers are always sorted by "
-                       "colour.",
-                       {QString::fromLatin1(kByFile), QString::fromLatin1(kByColour)})
+         Field::choice(
+             "layers_by",
+             "What makes the layers of a PDF or AI file: those of the file, or one for each "
+             "colour of lines and fillings. Pages without layers are always sorted by "
+             "colour.",
+             {QString::fromLatin1(kByFile), QString::fromLatin1(kByColour)})
              .orElse(QString::fromLatin1(kByFile)),
          Field::choice("same_layers",
                        "What to do with a layer whose name the sheet has already: merge its "
@@ -288,8 +289,10 @@ Command importCommand(DrawingReader reader) {
         "cleaned up. Refused with unknown_units if neither the file nor units says how large it "
         "is; the data of the error then has min and max in units of the file. A point is 1/72 "
         "inch and a pixel 1/96. The lower left corner of a PDF page comes to 0,0. If the drawing "
-        "on it is not at full size, use transform.scale afterwards. AI files can be read if they "
-        "were saved with PDF content. EPS and "
+        "on it is not at full size, use transform.scale afterwards. AI files of "
+        "Illustrator 9 and later can be read if they were saved with PDF content, and are refused "
+        "with no_pdf_content otherwise. Older ones are read too, and keep the coordinates of the "
+        "file. EPS and "
         "PostScript files need Ghostscript: without it they are refused with missing_converter. "
         "They "
         "keep the coordinates of the file, and count as PDF files for page and layers_by. DWG "

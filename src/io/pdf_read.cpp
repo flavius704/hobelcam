@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "io/pdf_read.h"
 
+#include "io/layer_sorter.h"
 #include "io/pdf_content.h"
 #include "io/pdf_file.h"
 #include "io/pdf_groups.h"
 
-#include <QHash>
 #include <QSet>
 
 #include <algorithm>
@@ -143,116 +143,6 @@ const char* paperOf(const geom::Bounds& box) {
     return nullptr;
 }
 
-// Puts what a page paints on layers.
-class Sorter {
-public:
-    Sorter(const pdf::Groups& groups, ImportBuilder& builder, bool byColour, bool closesFilled)
-        : m_groups(groups), m_builder(builder), m_byColour(byColour), m_closesFilled(closesFilled) {
-        if (byColour)
-            return;
-        builder.layers().emplace_back();
-        for (const pdf::Group& group : groups.all()) {
-            ImportedLayer& layer = builder.layers().emplace_back();
-            layer.name = group.name;
-            layer.visible = group.visible;
-            layer.locked = group.locked;
-        }
-        m_hasColour.resize(builder.layers().size());
-    }
-
-    bool add(pdf::PaintedPath&& path);
-    bool hasUsedGroups() const { return m_hasUsedGroups; }
-
-private:
-    std::size_t layerFor(const pdf::PaintedPath& path, const pdf::Paint& paint);
-
-    const pdf::Groups& m_groups;
-    ImportBuilder& m_builder;
-    bool m_byColour;
-    bool m_closesFilled;
-    bool m_hasUsedGroups = false;
-    std::vector<char> m_hasColour;
-    QHash<std::pair<qint64, QString>, std::size_t> m_byName;
-};
-
-std::size_t Sorter::layerFor(const pdf::PaintedPath& path, const pdf::Paint& paint) {
-    if (!m_byColour)
-        return path.group ? *path.group + 1 : 0;
-    QString name = paint.spot.isEmpty() ? colourName(paint.colour) : paint.spot;
-    if (paint.isPattern)
-        name = QStringLiteral("pattern");
-    if (!path.stroke)
-        name += QStringLiteral(" filled");
-    const std::pair key(path.group ? qint64(*path.group) : qint64(-1), name);
-    if (const auto known = m_byName.constFind(key); known != m_byName.cend())
-        return *known;
-    ImportedLayer& layer = m_builder.layers().emplace_back();
-    layer.name = name;
-    if (path.group) {
-        const pdf::Group& group = m_groups.all()[*path.group];
-        if (!group.name.isEmpty())
-            layer.name = group.name + QLatin1Char(' ') + name;
-        layer.visible = group.visible;
-        layer.locked = group.locked;
-    }
-    m_hasColour.push_back(0);
-    m_byName.insert(key, m_builder.layers().size() - 1);
-    return m_builder.layers().size() - 1;
-}
-
-bool Sorter::add(pdf::PaintedPath&& path) {
-    const QString kind = QStringLiteral("path");
-    std::vector<geom::Contour> contours;
-    qint64 tinyPieces = 0;
-    bool isInvalid = false;
-    for (pdf::Subpath& subpath : path.subpaths) {
-        if (m_closesFilled && !path.stroke && !subpath.closed && !subpath.segments.empty()) {
-            const Vec2 start = subpath.segments.front().start();
-            const Vec2 end = subpath.segments.back().end();
-            if (start != end)
-                subpath.segments.push_back(geom::Segment::line(end, start));
-            subpath.closed = true;
-        }
-        CleanContour clean = cleanContour(subpath.segments, subpath.closed);
-        tinyPieces += clean.tinyPieces;
-        isInvalid = isInvalid || (!clean.contour && !clean.vanished);
-        if (clean.contour)
-            contours.push_back(std::move(*clean.contour));
-    }
-    if (isInvalid || contours.empty()) {
-        m_builder.note(isInvalid ? "invalid" : "vanished", kind);
-        return true;
-    }
-    const pdf::Paint& paint = path.stroke ? *path.stroke : *path.fill;
-    const std::size_t which = layerFor(path, paint);
-    ImportedLayer& layer = m_builder.layers()[which];
-    const std::optional<doc::Colour> colour =
-        paint.isPattern ? std::nullopt : std::optional(paint.colour);
-    const bool isFirst = colour && !m_hasColour[which];
-    const doc::Colour before = layer.colour;
-    if (isFirst)
-        layer.colour = *colour;
-    switch (m_builder.add(layer, kind, std::move(contours), tinyPieces, colour)) {
-    case ImportBuilder::Added::Stopped:
-        return false;
-    case ImportBuilder::Added::LeftOut:
-        layer.colour = before;
-        return true;
-    case ImportBuilder::Added::Yes:
-        break;
-    }
-    if (isFirst)
-        m_hasColour[which] = 1;
-    m_hasUsedGroups = m_hasUsedGroups || path.group;
-    if (path.isClipped)
-        m_builder.note("clipped");
-    if (path.isDashed)
-        m_builder.note("dashed");
-    if ((path.stroke && path.stroke->isPattern) || (path.fill && path.fill->isPattern))
-        m_builder.note("patterns");
-    return true;
-}
-
 // Notes, stamps and fields of forms, which lie on the page and are no part of it.
 void noteAnnotations(pdf::File& file, const pdf::Page& page, ImportBuilder& builder) {
     const pdf::Value list = file.resolved(*page.dictionary, "Annots");
@@ -310,7 +200,9 @@ Imported readPage(pdf::File& file, const PdfOptions& options, bool byColour, boo
         builder.note("paper_size", QString::fromLatin1(paper));
     }
 
-    Sorter sorter(groups, builder, byColour, options.closesFilled);
+    LayerSorter sorter(builder, byColour, options.closesFilled);
+    for (const pdf::Group& group : groups.all())
+        sorter.addLayer(group);
     const bool isDone =
         pdf::drawPage(file, page, groups, {sheet.toSheet, sheet.box, options.mostWork}, builder,
                       [&](pdf::PaintedPath&& path) { return sorter.add(std::move(path)); });
@@ -322,7 +214,7 @@ Imported readPage(pdf::File& file, const PdfOptions& options, bool byColour, boo
         builder.fail(
             "limit",
             QStringLiteral("The file unpacks to more than %1 bytes.").arg(options.mostWork));
-    hasGroups = sorter.hasUsedGroups();
+    hasGroups = sorter.hasUsedLayers();
     Imported result = builder.take();
     if (byColour || result.error)
         return result;
@@ -338,6 +230,28 @@ Imported readPage(pdf::File& file, const PdfOptions& options, bool byColour, boo
     }
     result.layers = std::move(layers);
     return result;
+}
+
+// Illustrator can save its files without PDF content. The page then only says so, in words. It
+// looks the same if all of the drawing is text, and the way out is the same too.
+bool isOnlyTextOfIllustrator(pdf::File& file, const PdfOptions& options, const Imported& result) {
+    const pdf::Page& page = file.pages()[static_cast<std::size_t>(options.page - 1)];
+    const pdf::Value pieces = file.resolved(*page.dictionary, "PieceInfo");
+    const pdf::Dictionary* const programs = pieces.dictionary();
+    if (!programs || !programs->contains("Illustrator"))
+        return false;
+    if (std::ranges::any_of(result.layers,
+                            [](const auto& layer) { return !layer.objects.empty(); }))
+        return false;
+    bool hasText = false;
+    for (const ImportNote& note : result.notes) {
+        if (note.code != u"unsupported")
+            continue;
+        if (note.what != u"text")
+            return false;
+        hasText = true;
+    }
+    return hasText;
 }
 
 ImportedPdf failure(const char* code, const QString& message, qint64 pages = 0) {
@@ -395,6 +309,14 @@ ImportedPdf readPdf(QByteArrayView bytes, const PdfOptions& options) {
             byColour = true;
             continue;
         }
+        if (!result.error && isOnlyTextOfIllustrator(file, options, result))
+            return failure(
+                "no_pdf_content",
+                QStringLiteral("There is only text on the page. Either this Illustrator file was "
+                               "saved without PDF content, or its text was not turned into "
+                               "outlines. In Illustrator, turn on \"Create PDF Compatible "
+                               "File\" when saving."),
+                pages);
         return {std::move(result), static_cast<qint64>(file.pages().size())};
     }
 }

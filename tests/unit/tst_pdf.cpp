@@ -140,6 +140,29 @@ const QByteArray kLine = "0 0 m 5 0 l S";
 class TestPdf : public QObject {
     Q_OBJECT
 private slots:
+    void illustratorWithoutPdfContent() {
+        const QByteArray text = "BT /F1 12 Tf (This is saved without PDF Content.) Tj ET ";
+        const QByteArray line = "1 2 m 3 4 l S ";
+        const QByteArray pieces = kPageSize + " /PieceInfo << /Illustrator 10 0 R >>";
+        const auto read = [&](const QByteArray& content, const QByteArray& page) {
+            return readPdf(
+                file(content, {.page = page, .objects = {{10, "<< /Private 11 0 R >>"}}}));
+        };
+        const auto refused = read(text, pieces);
+        QVERIFY(refused.error);
+        QCOMPARE(refused.error->code, u"no_pdf_content");
+        QCOMPARE(refused.pages, 1);
+        // The page is often a sheet of paper, which has a note of its own.
+        QCOMPARE(shapes(read(text, "/MediaBox [0 0 612 792] /PieceInfo << /Illustrator 10 0 R >>")),
+                 u"error no_pdf_content");
+        QVERIFY(!read(text + line, pieces).error);
+        QVERIFY(!read(line, pieces).error);
+        QVERIFY(!read("", pieces).error);
+        QVERIFY(!read(text + "/Sh1 sh BI /W 1 /H 1 /BPC 8 /CS /G ID x EI", pieces).error);
+        QVERIFY(!read(text, kPageSize).error);
+        QVERIFY(!read(text, kPageSize + " /PieceInfo << /Other 10 0 R >>").error);
+        QVERIFY(!read(text, kPageSize + " /PieceInfo 12").error);
+    }
     void paths_data() {
         QTest::addColumn<QByteArray>("content");
         QTest::addColumn<QString>("expected");
