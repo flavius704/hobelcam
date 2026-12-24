@@ -356,6 +356,74 @@ private slots:
         QCOMPARE(trim(square(), {polyline({{10, 5}, {20, 5}})}, {0, 5}).result, R::WouldVanish);
     }
 
+    // What goes and what is left are the whole contour, each running from end to end of the other.
+    void trimmerShowsWhatGoes() {
+        const auto fits = [](const Contour& target, const std::vector<Contour>& cutters, Vec2 at) {
+            const Trimmer trimmer(target, cutters);
+            const PathOutcome left = trimmer.left(at);
+            const PathOutcome removed = trimmer.removed(at);
+            QCOMPARE(removed.result, left.result);
+            QCOMPARE(trim(target, cutters, at).result, left.result);
+            if (left.result != R::Done) {
+                QCOMPARE(removed.contours.size(), std::size_t(left.result == R::WouldVanish));
+                QVERIFY(left.contours.empty());
+                return;
+            }
+            QCOMPARE(removed.contours.size(), std::size_t{1});
+            const Contour& piece = removed.contours[0];
+            QVERIFY(!piece.closed());
+            double length = piece.length();
+            for (const Contour& one : left.contours)
+                length += one.length();
+            QVERIFY(near(length, target.length()));
+            const auto placeOn = [](const Contour& c, Vec2 p) {
+                const ContourPlace place = nearestPlace(c, p);
+                return c.segments()[place.segment].pointAt(place.t);
+            };
+            QVERIFY(near(placeOn(piece, at), placeOn(target, at)));
+            if (target.closed()) {
+                QVERIFY(near(piece.start(), left.contours[0].end()));
+                QVERIFY(near(piece.end(), left.contours[0].start()));
+            } else {
+                const bool hasBefore = near(left.contours[0].start(), target.start()) &&
+                                       !near(piece.start(), target.start());
+                QVERIFY(near(piece.start(), hasBefore ? left.contours[0].end() : target.start()));
+                const bool hasAfter = left.contours.size() > std::size_t(hasBefore);
+                QVERIFY(near(piece.end(), hasAfter ? left.contours.back().start() : target.end()));
+            }
+        };
+        const std::vector<Contour> cutters{polyline({{3, -5}, {3, 15}}),
+                                           polyline({{-5, 6}, {15, 7}}), circle({5, 5}, 4)};
+        const std::vector<Contour> targets{
+            square(), circle({4, 4}, 5), polyline({{0, 0}, {10, 0}}),
+            polyline({{0, 0}, {10, 0}, {10, 5}, {5, 5}, {5, -5}}),
+            *ContourBuilder({0, 0}).cubicTo({20, 10}, {-10, 10}, {10, 0}).open(),
+            // Begins and ends where it meets something.
+            polyline({{3, 0}, {8, 0}, {8, 9}, {3, 9}})};
+        std::mt19937 random(5);
+        std::uniform_real_distribution<double> place(-6.0, 16.0);
+        for (const Contour& target : targets)
+            for (int i = 0; i < 200; ++i) {
+                const Vec2 at{place(random), place(random)};
+                fits(target, cutters, at);
+                fits(target, {cutters[0]}, at);
+                fits(target, {}, at);
+                if (QTest::currentTestFailed())
+                    return;
+            }
+
+        const Contour line = polyline({{0, 0}, {10, 0}});
+        const Trimmer trimmer(line, {polyline({{3, -1}, {3, 1}}), polyline({{7, -1}, {7, 1}})});
+        QVERIFY(runs(trimmer.removed({5, 1}).contours[0], {3, 0}, {7, 0}, 4));
+        QVERIFY(runs(trimmer.removed({1, 1}).contours[0], {0, 0}, {3, 0}, 3));
+        QVERIFY(runs(trimmer.removed({9, 1}).contours[0], {7, 0}, {10, 0}, 3));
+        QCOMPARE(trimmer.removed({NAN, 1}).result, R::BadPlace);
+        QCOMPARE(trimmer.removed({3, 1}).result, R::AtIntersection);
+        // Across the start of a closed one.
+        const Trimmer closed(square(), {polyline({{5, -5}, {5, 15}})});
+        QVERIFY(runs(closed.removed({0, 5}).contours[0], {5, 10}, {5, 0}, 20));
+    }
+
     void trimAlongACoincidentEdge() {
         const Contour line = polyline({{0, 0}, {10, 0}});
         const PathOutcome out = trim(line, {polyline({{4, 0}, {6, 0}})}, {5, 0});

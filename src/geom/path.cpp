@@ -2,6 +2,7 @@
 #include "geom/path.h"
 
 #include "geom/intersect.h"
+#include "geom/overlap.h"
 #include "geom/tolerance.h"
 
 #include <algorithm>
@@ -150,6 +151,10 @@ private:
     const Contour& m_contour;
 };
 
+Position positionOf(const ContourPlace& place) {
+    return {place.segment, place.t};
+}
+
 Contour contourOf(std::vector<Segment> segments, bool closed) {
     // The parts come from splits that share their points exactly, so this holds.
     auto contour = Contour::fromSegments(std::move(segments), closed);
@@ -162,45 +167,59 @@ bool validPlace(const Contour& contour, const ContourPlace& place) {
            place.t <= 1.0;
 }
 
+detail::BoxTree treeOf(const std::vector<const Segment*>& segments) {
+    std::vector<Bounds> boxes;
+    boxes.reserve(segments.size());
+    for (const Segment* s : segments)
+        boxes.push_back(s->bounds());
+    return detail::BoxTree(std::move(boxes));
+}
+
 // Parameters on `contour` where it meets the cutters or itself.
 std::vector<Position> meetingsOn(const Contour& contour, const std::vector<Contour>& cutters,
                                  const Walk& walk) {
     const auto& segments = contour.segments();
     const std::size_t n = segments.size();
+    std::vector<const Segment*> own;
+    for (const Segment& s : segments)
+        own.push_back(&s);
+    std::vector<const Segment*> others;
+    for (const Contour& cutter : cutters)
+        if (!apart(contour.bounds(), cutter.bounds()))
+            for (const Segment& s : cutter.segments())
+                others.push_back(&s);
+    const detail::BoxTree ownTree = treeOf(own);
+    const detail::BoxTree otherTree = treeOf(others);
+
     std::vector<Position> result;
     for (std::size_t i = 0; i < n; ++i) {
         const Segment& s = segments[i];
-        const Bounds box = s.bounds();
-        for (const Contour& cutter : cutters) {
-            if (apart(box, cutter.bounds()))
-                continue;
-            for (const Segment& other : cutter.segments()) {
-                if (apart(box, other.bounds()))
-                    continue;
-                for (const Meeting& m : meetings(s, other))
-                    result.push_back(walk.position(i, m.ta));
-            }
-        }
+        const Bounds box = detail::grown(ownTree.box(i), tol::kSamePoint);
+        otherTree.at(box, [&](std::size_t j) {
+            for (const Meeting& m : meetings(s, *others[j]))
+                result.push_back(walk.position(i, m.ta));
+            return true;
+        });
         // The ends of a contour that is one closed cubic are its only vertex.
         if (const auto m = selfMeeting(s);
             m && !(contour.closed() && n == 1 && m->ta <= 0.0 && m->tb >= 1.0)) {
             result.push_back(walk.position(i, m->ta));
             result.push_back(walk.position(i, m->tb));
         }
-        for (std::size_t j = i + 1; j < n; ++j) {
-            const Segment& other = segments[j];
-            if (apart(box, other.bounds()))
-                continue;
+        ownTree.at(box, [&](std::size_t j) {
+            if (j <= i)
+                return true;
             const bool next = j == i + 1;
             const bool wraps = contour.closed() && i == 0 && j == n - 1;
-            for (const Meeting& m : meetings(s, other)) {
+            for (const Meeting& m : meetings(s, segments[j])) {
                 if ((next && samePlace(m.point, s.end())) ||
                     (wraps && samePlace(m.point, s.start())))
                     continue;
                 result.push_back(walk.position(i, m.ta));
                 result.push_back(walk.position(j, m.tb));
             }
-        }
+            return true;
+        });
     }
     return result;
 }
@@ -346,39 +365,72 @@ PathOutcome split(const Contour& contour, const std::vector<ContourPlace>& place
     return outcome;
 }
 
-PathOutcome trim(const Contour& target, const std::vector<Contour>& cutters, Vec2 near) {
-    if (!std::isfinite(near.x) || !std::isfinite(near.y))
-        return {PathResult::BadPlace, {}};
-    const Walk walk(target);
-    const std::vector<Position> found = walk.distinct(meetingsOn(target, cutters, walk));
-    if (found.empty())
-        return {PathResult::NoIntersection, {}};
-    const ContourPlace nearest = nearestPlace(target, near);
-    const Position at = walk.position(nearest.segment, nearest.t);
-    for (const Position p : found)
-        if (samePlace(walk.point(p), walk.point(at)))
-            return {PathResult::AtIntersection, {}};
+Trimmer::Trimmer(Contour target, const std::vector<Contour>& cutters)
+    : m_target(std::move(target)) {
+    const Walk walk(m_target);
+    for (const Position p : walk.distinct(meetingsOn(m_target, cutters, walk)))
+        m_met.push_back({p.segment, p.t});
+}
 
-    const auto after = std::upper_bound(found.begin(), found.end(), at);
-    PathOutcome outcome;
-    if (target.closed()) {
-        if (found.size() == 1)
-            return {PathResult::WouldVanish, {}};
-        const Position next = after == found.end() ? found.front() : *after;
-        const Position previous = after == found.begin() ? found.back() : *(after - 1);
-        outcome.contours.push_back(contourOf(walk.between(next, previous), false));
+Trimmer::Piece Trimmer::pieceAt(Vec2 near) const {
+    if (!std::isfinite(near.x) || !std::isfinite(near.y))
+        return {PathResult::BadPlace, {}, {}};
+    if (m_met.empty())
+        return {PathResult::NoIntersection, {}, {}};
+    const Walk walk(m_target);
+    const ContourPlace nearest = nearestPlace(m_target, near);
+    const Position at = walk.position(nearest.segment, nearest.t);
+    for (const ContourPlace& met : m_met)
+        if (samePlace(walk.point(positionOf(met)), walk.point(at)))
+            return {PathResult::AtIntersection, {}, {}};
+
+    const auto after =
+        std::upper_bound(m_met.begin(), m_met.end(), at,
+                         [](Position p, const ContourPlace& met) { return p < positionOf(met); });
+    const bool isFirst = after == m_met.begin();
+    const bool isLast = after == m_met.end();
+    if (m_target.closed())
+        return {m_met.size() == 1 ? PathResult::WouldVanish : PathResult::Done,
+                isFirst ? m_met.back() : *(after - 1), isLast ? m_met.front() : *after};
+    const ContourPlace start{0, 0.0};
+    const ContourPlace end{walk.count(), 0.0};
+    const ContourPlace from = isFirst ? start : *(after - 1);
+    const ContourPlace to = isLast ? end : *after;
+    return {from == start && to == end ? PathResult::WouldVanish : PathResult::Done, from, to};
+}
+
+PathOutcome Trimmer::left(Vec2 near) const {
+    const Piece piece = pieceAt(near);
+    PathOutcome outcome{piece.result, {}};
+    if (piece.result != PathResult::Done)
+        return outcome;
+    const Walk walk(m_target);
+    const Position from = positionOf(piece.from);
+    const Position to = positionOf(piece.to);
+    if (m_target.closed()) {
+        outcome.contours.push_back(contourOf(walk.between(to, from), false));
         return outcome;
     }
-    if (after != found.begin()) {
-        const Position previous = *(after - 1);
-        if (previous != Position{0, 0.0})
-            outcome.contours.push_back(contourOf(walk.between({0, 0.0}, previous), false));
-    }
-    if (after != found.end() && *after != walk.end())
-        outcome.contours.push_back(contourOf(walk.between(*after, walk.end()), false));
-    if (outcome.contours.empty())
-        return {PathResult::WouldVanish, {}};
+    if (from != Position{0, 0.0})
+        outcome.contours.push_back(contourOf(walk.between({0, 0.0}, from), false));
+    if (to != walk.end())
+        outcome.contours.push_back(contourOf(walk.between(to, walk.end()), false));
     return outcome;
+}
+
+PathOutcome Trimmer::removed(Vec2 near) const {
+    const Piece piece = pieceAt(near);
+    PathOutcome outcome{piece.result, {}};
+    if (piece.result == PathResult::WouldVanish)
+        outcome.contours.push_back(m_target);
+    else if (piece.result == PathResult::Done)
+        outcome.contours.push_back(
+            contourOf(Walk(m_target).between(positionOf(piece.from), positionOf(piece.to)), false));
+    return outcome;
+}
+
+PathOutcome trim(const Contour& target, const std::vector<Contour>& cutters, Vec2 near) {
+    return Trimmer(target, cutters).left(near);
 }
 
 PathOutcome extend(const Contour& contour, ContourEnd end, const std::vector<Contour>& boundaries) {

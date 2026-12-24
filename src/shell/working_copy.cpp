@@ -47,6 +47,11 @@ WorkingCopy::WorkingCopy(ProjectClient& client, QObject* parent)
       m_shown(std::make_shared<Selected>(std::make_shared<IdSet>(), 0)) {
     connect(&client, &ProjectClient::viewChanged, this, &WorkingCopy::takeView);
     connect(&client, &ProjectClient::selectionAnnounced, this, &WorkingCopy::announced);
+    // Somebody may be waiting for the picture to catch up with it.
+    connect(&client, &ProjectClient::historyDropped, this, [this] {
+        if (!isBehind())
+            emit changed();
+    });
 }
 
 void WorkingCopy::begin() {
@@ -80,7 +85,7 @@ void WorkingCopy::build() {
     };
     QHash<doc::Id, Change> changes;
     for (const Edit& edit : m_edits) {
-        if (!edit.by && !edit.isRemoval && edit.layer.isEmpty())
+        if (!isShown(edit))
             continue;
         for (const doc::Id& id : edit.ids) {
             Change& change = changes[id];
@@ -163,13 +168,68 @@ void WorkingCopy::change(const std::vector<doc::Id>& ids, const QString& command
     send(command, args, std::move(edit), seen());
 }
 
+void WorkingCopy::changeAt(const std::vector<doc::Id>& ids, const QString& command,
+                           const QJsonObject& args, const QString& failed) {
+    Edit edit{ids, failed, {}};
+    if (edit.ids.size() > kMostNamed)
+        edit.ids.resize(kMostNamed);
+    edit.isAtPlace = true;
+    send(command, args, std::move(edit), seen());
+}
+
+void WorkingCopy::run(const QString& command, const QJsonObject& args, ProjectClient::Reply reply,
+                      ProjectClient::Controls controls) {
+    m_client.command(command, args, step(std::move(reply)), std::move(controls));
+}
+
+void WorkingCopy::wasRun(std::int64_t revision) {
+    m_stepped = std::max(m_stepped, revision);
+}
+
+void WorkingCopy::undo(ProjectClient::Reply reply) {
+    m_client.undo(step(std::move(reply)));
+}
+
+void WorkingCopy::redo(ProjectClient::Reply reply) {
+    m_client.redo(step(std::move(reply)));
+}
+
+ProjectClient::Reply WorkingCopy::step(ProjectClient::Reply reply) {
+    const Step isWaiting = std::make_shared<bool>(true);
+    std::erase_if(m_steps, [](const auto& each) { return each.expired(); });
+    m_steps.push_back(isWaiting);
+    return [this, isWaiting, reply = std::move(reply)](const ProjectClient::Outcome& outcome) {
+        *isWaiting = false;
+        if (!refusal(outcome))
+            wasRun(std::get<QJsonObject>(outcome).value(text("revision")).toInteger());
+        reply(outcome);
+        // The view with it comes later than the reply, and says so itself.
+        if (!isBehind())
+            emit changed();
+    };
+}
+
+bool WorkingCopy::isBehind() const {
+    const auto isWaiting = [](const std::weak_ptr<bool>& each) {
+        const Step step = each.lock();
+        return step && *step;
+    };
+    return std::ranges::any_of(m_edits, [](const Edit& edit) { return !isShown(edit); }) ||
+           std::ranges::any_of(m_steps, isWaiting) ||
+           (m_client.view() && m_client.view()->revision < m_stepped);
+}
+
+bool WorkingCopy::isShown(const Edit& edit) {
+    return edit.by || edit.isRemoval || !edit.layer.isEmpty();
+}
+
 void WorkingCopy::send(const QString& command, QJsonObject args, Edit edit, std::int64_t seen) {
     if (edit.ids.empty() || m_client.state() != ProjectClient::State::Ready)
         return;
     QJsonObject controls{{text("unchanged_since"), qint64(seen)}};
     ProjectClient::Controls later;
     // Some of them have another part in it than the others, and all are guarded alike.
-    const bool isShared = args.contains(text("objects"));
+    const bool isShared = edit.isAtPlace || args.contains(text("objects"));
     // The layer they go to counts too: it may have become another one meanwhile.
     QJsonArray unchanged;
     if (!edit.layer.isEmpty())

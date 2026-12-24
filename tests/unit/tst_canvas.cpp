@@ -1547,6 +1547,102 @@ private slots:
         QVERIFY(outline);
         QVERIFY(isNear(outline->end(), desk.canvas.camera().toSheet(desk.at({60, 70}))));
     }
+
+    // ---- Picking places
+
+    void picksPlaces() {
+        Desk desk(several());
+        QStringList said;
+        const auto note = [&](const char* what) {
+            return [&said, what](geom::Vec2 p) {
+                said << str("%1 %2 %3").arg(str(what)).arg(p.x, 0, 'f', 1).arg(p.y, 0, 'f', 1);
+            };
+        };
+        QObject::connect(&desk.canvas, &Canvas::pointedAt, note("at"));
+        QObject::connect(&desk.canvas, &Canvas::picked, note("picked"));
+        QObject::connect(&desk.canvas, &Canvas::pointedNowhere, [&] { said << str("nowhere"); });
+        QObject::connect(&desk.canvas, &Canvas::pickingLeft, [&] { said << str("left"); });
+        const auto take = [&] { return std::exchange(said, {}); };
+
+        desk.click({50, 50});
+        desk.go({60, 50});
+        QCOMPARE(desk.take(), QStringList{str("select v1")});
+        QCOMPARE(take(), QStringList{});
+        desk.go({50, 50});
+        QCOMPARE(desk.canvas.cursor().shape(), Qt::SizeAllCursor);
+
+        desk.canvas.setPicking(true);
+        QCOMPARE(desk.canvas.cursor().shape(), Qt::CrossCursor);
+        desk.go({50, 40});
+        QCOMPARE(take(), QStringList{str("at 50.0 40.0")});
+        QCOMPARE(desk.canvas.cursor().shape(), Qt::CrossCursor); // it moves nothing
+        // It selects and moves nothing, and draws no frame.
+        desk.press({50, 40});
+        QCOMPARE(take(), QStringList{str("picked 50.0 40.0")});
+        desk.go({60, 40});
+        desk.release({60, 40});
+        desk.click({100, 50});
+        QCOMPARE(take(), (QStringList{str("at 60.0 40.0"), str("picked 100.0 50.0")}));
+        QCOMPARE(desk.take(), QStringList{});
+        QCOMPARE(desk.chosen(), QStringList{str("v1")});
+        // The second press of a double click is not one more click.
+        desk.click({100, 50});
+        QTest::mouseDClick(&desk.canvas, Qt::LeftButton, {}, desk.at({100, 50}));
+        QCOMPARE(take().count(str("picked 100.0 50.0")), 1);
+
+        // Something else is there once the project or the camera has changed.
+        desk.go({100, 40});
+        take();
+        desk.show();
+        QCOMPARE(take(), QStringList{str("at 100.0 40.0")});
+        desk.canvas.zoomBy(2.0);
+        QCOMPARE(take().size(), 1);
+        desk.canvas.fitSheet();
+        take();
+        // With the space bar or the middle button it moves the picture only.
+        QTest::keyPress(&desk.canvas, Qt::Key_Space);
+        const QPointF before = desk.canvas.camera().toCanvas({0, 0});
+        const QPoint from = desk.at({100, 40});
+        QTest::mousePress(&desk.canvas, Qt::LeftButton, {}, from);
+        QTest::mouseMove(&desk.canvas, from + QPoint(40, 0));
+        QTest::mouseRelease(&desk.canvas, Qt::LeftButton, {}, from + QPoint(40, 0));
+        QTest::keyRelease(&desk.canvas, Qt::Key_Space);
+        QCOMPARE(desk.canvas.camera().toCanvas({0, 0}), before + QPointF(40, 0));
+        QVERIFY(!said.isEmpty() && said.filter(str("picked")).isEmpty());
+        take();
+
+        QEvent leave(QEvent::Leave);
+        QApplication::sendEvent(&desk.canvas, &leave);
+        QCOMPARE(take(), QStringList{str("nowhere")});
+        desk.show();
+        QCOMPARE(take(), QStringList{});
+        // Escape gives up the tool, not the selection.
+        QTest::keyClick(&desk.canvas, Qt::Key_Escape);
+        QCOMPARE(take(), QStringList{str("left")});
+        QCOMPARE(desk.take(), QStringList{});
+
+        desk.canvas.setPicking(false);
+        desk.go({10, 50});
+        desk.click({10, 20});
+        QCOMPARE(take(), QStringList{});
+        QCOMPARE(desk.take(), QStringList{str("select v3")});
+    }
+
+    void marksThePiece() {
+        Desk desk(std::make_shared<proto::View>(*sample()));
+        desk.view->sheets[0].layers[0].colour = {0, 0, 0};
+        desk.show();
+        const auto image = [&] { return desk.canvas.grab().toImage(); };
+        const QPointF on = desk.at({100, 20});
+        desk.canvas.setPicking(true);
+        QTRY_VERIFY(!hasRed(image(), on));
+        desk.canvas.setPiece(*geom::ContourBuilder({80, 20}).lineTo({120, 20}).open());
+        QVERIFY(hasRed(image(), on));
+        QVERIFY(!hasRed(image(), desk.at({60, 20})));
+        desk.canvas.setPicking(false);
+        QVERIFY(!desk.canvas.piece());
+        QVERIFY(!hasRed(image(), on));
+    }
 };
 
 HOBEL_WIDGET_TEST_MAIN(CanvasTest)

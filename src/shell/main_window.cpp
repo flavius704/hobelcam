@@ -213,20 +213,24 @@ void MainWindow::addDrawTools() {
     bar->setContextMenuPolicy(Qt::PreventContextMenu);
     addToolBar(Qt::LeftToolBarArea, bar);
     auto* group = new QActionGroup(this);
-    const auto add = [&](const QString& title, const DrawTool* tool) {
+    const auto add = [&](const QString& title, const Tool& tool) {
         QAction* action = menu->addAction(title, this, [this, tool] {
             if (ProjectTab* tab = currentProject())
-                tab->useDrawTool(tool);
+                tab->useTool(tool);
         });
         action->setCheckable(true);
         group->addAction(action);
         bar->addAction(action);
         m_tools.push_back({action, tool});
     };
-    add(tr("&Select"), nullptr);
+    add(tr("&Select"), {});
     menu->addSeparator();
     for (const DrawTool& tool : drawTools())
-        add(QCoreApplication::translate("hobel::shell::Drawing", tool.title), &tool);
+        add(QCoreApplication::translate("hobel::shell::Drawing", tool.title),
+            {Tool::Kind::Draw, &tool});
+    menu->addSeparator();
+    bar->addSeparator();
+    add(tr("Scissor&s"), {Tool::Kind::Cut});
     paintToolIcons();
 }
 
@@ -346,7 +350,7 @@ void MainWindow::showCurrent() {
         action->setEnabled(isReady);
     for (const auto& [action, tool] : m_tools) {
         action->setEnabled(isReady);
-        action->setChecked(tool == (tab ? tab->drawTool() : nullptr));
+        action->setChecked(tool == (tab ? tab->tool() : Tool()));
     }
     m_exportSelected->setEnabled(tab && tab->hasSelection());
     for (const auto& actions : {m_arrange, m_path})

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: EUPL-1.2
 #pragma once
 
-// Finding segments that run along each other. For check.cpp and doubled.cpp only.
+// Finding segments that run along each other, and those near a place. For check.cpp, doubled.cpp
+// and path.cpp only.
 
 #include "geom/segment.h"
 #include "geom/tolerance.h"

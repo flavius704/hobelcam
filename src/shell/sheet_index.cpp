@@ -2,6 +2,7 @@
 #include "shell/sheet_index.h"
 
 #include "geom/intersect.h"
+#include "geom/path.h"
 #include "geom/tolerance.h"
 
 #include <algorithm>
@@ -207,6 +208,61 @@ std::optional<doc::Id> SheetIndex::at(geom::Vec2 point, double reach, const IdSe
         }
     }
     return best ? std::optional(best->drawable->id) : std::nullopt;
+}
+
+std::optional<SheetIndex::Outline>
+SheetIndex::nearestOf(const std::vector<std::shared_ptr<const Shape>>& shapes, geom::Vec2 point,
+                      double reach) {
+    const geom::Vec2 around{reach, reach};
+    const geom::Bounds box{point - around, point + around};
+    std::optional<Outline> best;
+    double least = reach;
+    for (const auto& shape : shapes) {
+        if (!overlap(shape->bounds, box))
+            continue;
+        const std::vector<geom::Contour>& contours = shape->drawable->contours;
+        auto run = shape->runs.begin();
+        for (std::size_t i = 0; i < contours.size(); ++i) {
+            const auto runs = std::ptrdiff_t((contours[i].segments().size() - 1) / kLongestRun + 1);
+            const auto first = std::exchange(run, run + runs);
+            if (std::none_of(first, run, [&](const geom::Bounds& b) { return overlap(b, box); }))
+                continue;
+            const geom::ContourPlace place = geom::nearestPlace(contours[i], point);
+            const double distance =
+                geom::distance(contours[i].segments()[place.segment].pointAt(place.t), point);
+            // Of equally near ones the last, which is the one in front.
+            if (distance <= least) {
+                least = distance;
+                best = Outline{shape->drawable, i};
+            }
+        }
+    }
+    return best;
+}
+
+std::optional<SheetIndex::Outline> SheetIndex::outlineAt(geom::Vec2 point, double reach) const {
+    return nearestOf(m_shapes, point, reach);
+}
+
+bool SheetIndex::isLockedAt(geom::Vec2 point, double reach) const {
+    return nearestOf(m_locked, point, reach).has_value();
+}
+
+std::vector<SheetIndex::Outline> SheetIndex::around(const Outline& outline) const {
+    const geom::Vec2 margin{geom::tol::kCurve, geom::tol::kCurve};
+    const geom::Bounds own = (*outline).bounds();
+    const geom::Bounds box{own.min - margin, own.max + margin};
+    std::vector<Outline> found;
+    for (const auto* shapes : {&m_shapes, &m_locked})
+        for (const auto& shape : *shapes) {
+            if (!overlap(shape->bounds, box))
+                continue;
+            for (std::size_t i = 0; i < shape->drawable->contours.size(); ++i)
+                if (const Outline other{shape->drawable, i};
+                    other != outline && overlap((*other).bounds(), box))
+                    found.push_back(other);
+        }
+    return found;
 }
 
 bool SheetIndex::touches(const Shape& shape, const geom::Bounds& frame) {

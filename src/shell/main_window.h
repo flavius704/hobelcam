@@ -62,11 +62,11 @@ private:
     std::vector<QAction*> m_path;    // these too
     QAction* m_check = nullptr;
     // What the left button does.
-    struct Tool {
+    struct ToolAction {
         QAction* action;
-        const DrawTool* tool; // null for selecting
+        Tool tool;
     };
-    std::vector<Tool> m_tools;
+    std::vector<ToolAction> m_tools;
     QMenu* m_toLayer = nullptr;
     QAction* m_zoomIn = nullptr;
     QAction* m_zoomOut = nullptr;

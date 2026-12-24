@@ -79,6 +79,17 @@ public:
     void drawn(int number, std::optional<std::int64_t> revision);
     void forgetDrawn(); // nobody will say so any more
 
+    // While this is on, the left button says a place and selects and moves nothing. Not together
+    // with a tool that draws.
+    void setPicking(bool isPicking);
+    bool isPicking() const { return m_isPicking; }
+    // What a click there would take away. Nothing to show nothing.
+    void setPiece(std::optional<geom::Contour> piece);
+    const std::optional<geom::Contour>& piece() const { return m_piece; }
+
+    const SheetIndex& index(); // of what is shown
+    double reach() const;      // of the pointer, in mm
+
     QSize sizeHint() const override { return {900, 600}; }
 
 signals:
@@ -99,6 +110,12 @@ signals:
     void drawBlocked();                     // someone tried
     void numberBegun(const QString& typed); // over the picture
     void drawingLeft();
+
+    // The pointer is there, or what is there has changed. Exact, without snapping.
+    void pointedAt(hobel::geom::Vec2 point);
+    void pointedNowhere();
+    void picked(hobel::geom::Vec2 point);
+    void pickingLeft();
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -134,8 +151,6 @@ private:
         Move,  // of the selected objects
         Nudge  // of them with the arrow keys
     };
-    const SheetIndex& index();
-    double reach() const; // of the pointer, in mm
     void press(const QMouseEvent& event);
     void drag(const QMouseEvent& event);
     void release(const QMouseEvent& event);
@@ -155,8 +170,9 @@ private:
     void drawRelease(const QMouseEvent& event);
     bool drawKey(const QKeyEvent& event); // false if it means nothing for it
     void drawingMoved();                  // paint and tell
+    void pick(QPointF at);
     void followCamera(const Camera& before);
-    void pointAgain(); // what is begun goes to where the pointer is now
+    void pointAgain(); // something else may be under the pointer now
     void forgetSent();
 
     Scene m_scene;
@@ -205,6 +221,10 @@ private:
     };
     std::vector<Sent> m_sent;
     int m_lastSent = 0;
+
+    bool m_isPicking = false;
+    std::optional<QPointF> m_pointer; // while it is over the canvas and picks
+    std::optional<geom::Contour> m_piece;
 
     SheetIndex m_index;
     bool m_isIndexed = false; // it is made when it is needed

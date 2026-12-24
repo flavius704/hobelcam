@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "shell/project_tab.h"
 
+#include "geom/tolerance.h"
 #include "shell/canvas.h"
 #include "shell/check_panel.h"
 #include "shell/draw_panel.h"
@@ -25,6 +26,7 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <cmath>
 #include <utility>
 
 namespace hobel::shell {
@@ -63,6 +65,37 @@ const proto::RpcError* refusal(const ProjectClient::Outcome& outcome) {
 
 bool hasSheet(const proto::View& view, const doc::Id& id) {
     return std::ranges::find(view.sheets, id, &proto::ViewSheet::id) != view.sheets.end();
+}
+
+QString cutHint(Scissors::Cut::Kind kind) {
+    using Kind = Scissors::Cut::Kind;
+    switch (kind) {
+    case Kind::Locked:
+        return ProjectTab::tr("This outline is on a locked layer.");
+    case Kind::NoMeeting:
+        return ProjectTab::tr("This outline meets nothing, so there is no piece to cut off.");
+    case Kind::AtMeeting:
+        return ProjectTab::tr("Outlines meet here. Point at the piece that is to go.");
+    case Kind::Object:
+        return ProjectTab::tr("This outline meets others at its ends only, so all of it goes.");
+    case Kind::Contour:
+        return ProjectTab::tr("Nothing would be left of this outline. Break the object apart into "
+                              "outlines to remove one of them.");
+    case Kind::Nothing:
+    case Kind::Piece:
+        break;
+    }
+    return ProjectTab::tr("Click the piece of an outline that is to go. It reaches to where the "
+                          "outline meets something on both sides.");
+}
+
+// Worked out from two views, so not to the last bit.
+bool isSamePiece(const geom::Contour& a, const geom::Contour& b) {
+    const geom::Bounds in = a.bounds();
+    const geom::Bounds out = b.bounds();
+    return geom::distance(in.min, out.min) <= geom::tol::kSamePoint &&
+           geom::distance(in.max, out.max) <= geom::tol::kSamePoint &&
+           std::abs(a.length() - b.length()) <= geom::tol::kSamePoint;
 }
 
 } // namespace
@@ -131,7 +164,18 @@ ProjectTab::ProjectTab(Hosts hosts, proto::ProjectPath path, proto::Mode mode, Q
     connect(m_canvas, &Canvas::drawingChanged, this, &ProjectTab::showDrawing);
     connect(m_canvas, &Canvas::drawAsked, this, &ProjectTab::draw);
     connect(m_canvas, &Canvas::drawBlocked, this, [this] { emit said(whyNotDrawn()); });
-    connect(m_canvas, &Canvas::drawingLeft, this, [this] { useDrawTool(nullptr); });
+    connect(m_canvas, &Canvas::drawingLeft, this, [this] { useTool({}); });
+    connect(m_canvas, &Canvas::pointedAt, this, [this](geom::Vec2 point) {
+        // What was clicked stays marked until it is gone.
+        if (m_cutPanel && isReady() && !m_copy->isBehind())
+            showCut(point);
+    });
+    connect(m_canvas, &Canvas::pointedNowhere, this, [this] {
+        if (m_cutPanel && !m_copy->isBehind())
+            m_canvas->setPiece({});
+    });
+    connect(m_canvas, &Canvas::picked, this, &ProjectTab::cut);
+    connect(m_canvas, &Canvas::pickingLeft, this, [this] { useTool({}); });
     connect(m_canvas, &Canvas::numberBegun, this, [this](const QString& typed) {
         if (m_drawPanel)
             m_drawPanel->beginNumber(typed);
@@ -151,7 +195,7 @@ void ProjectTab::start(proto::Mode mode) {
     m_broken.reset();
     closePathPanel();
     closeCheckPanel();
-    closeDrawPanel();
+    leaveTool();
     m_canvas->forgetDrawn();
     m_nextSheet.clear();
     m_tried = mode;
@@ -234,7 +278,7 @@ void ProjectTab::showState() {
         delete m_importing;
         delete m_pathPanel;
         delete m_checkPanel;
-        closeDrawPanel();
+        leaveTool();
         showEnd();
         break;
     }
@@ -337,6 +381,10 @@ void ProjectTab::showView() {
         m_hadSelection = !m_hadSelection;
         emit changed();
     }
+    if (m_nextCut && !m_copy->isBehind())
+        if (const NextCut next = *std::exchange(m_nextCut, std::nullopt);
+            next.sheet == m_canvas->sheet())
+            cutNext(next);
 }
 
 void ProjectTab::showSheet(const doc::Id& sheet) {
@@ -369,7 +417,7 @@ void ProjectTab::edit(const PanelEdit& edit) {
 
 void ProjectTab::send(const PanelEdit& edit) {
     m_canvas->leaveGesture();
-    m_client->command(
+    m_copy->run(
         edit.command, edit.args,
         [this, edit](const auto& outcome) {
             if (const auto* error = refusal(outcome)) {
@@ -472,7 +520,7 @@ void ProjectTab::usePathTool(const PathTool& tool) {
         runPathTool(tool, fixedArguments(tool));
         return;
     }
-    useDrawTool(nullptr);
+    useTool({});
     closePathPanel();
     m_pathPanel = new PathPanel(*m_client, tool);
     m_pathPanel->setObjectName(text("pathPanel"));
@@ -574,18 +622,23 @@ void ProjectTab::showPanels() {
 
 // ---- Drawing
 
-const DrawTool* ProjectTab::drawTool() const {
+Tool ProjectTab::tool() const {
+    if (m_canvas->isPicking())
+        return {Tool::Kind::Cut};
     const Drawing* drawing = m_canvas->drawing();
-    return drawing ? &drawing->tool() : nullptr;
+    return drawing ? Tool{Tool::Kind::Draw, &drawing->tool()} : Tool{};
 }
 
-void ProjectTab::useDrawTool(const DrawTool* tool) {
-    if (tool == drawTool() || (tool && !isReady()))
+void ProjectTab::useTool(const Tool& tool) {
+    if (tool == this->tool() || (tool != Tool{} && !isReady()))
         return;
-    closeDrawPanel();
-    if (tool) {
+    leaveTool();
+    if (tool != Tool{})
         closePathPanel();
-        m_drawPanel = new DrawPanel(*tool);
+    if (tool.kind == Tool::Kind::Cut) {
+        beginToCut();
+    } else if (tool.kind == Tool::Kind::Draw) {
+        m_drawPanel = new DrawPanel(*tool.draw);
         m_drawPanel->setObjectName(text("drawPanel"));
         m_below->insertWidget(0, m_drawPanel);
         connect(m_drawPanel, &DrawPanel::typed, m_canvas, &Canvas::typeNumber);
@@ -595,19 +648,27 @@ void ProjectTab::useDrawTool(const DrawTool* tool) {
             m_canvas->setFocus();
             m_canvas->escapeDrawing();
         });
-        connect(m_drawPanel, &DrawPanel::closed, this, [this] { useDrawTool(nullptr); });
-        m_canvas->setDrawTool(tool, rememberedNumbers(*tool));
+        connect(m_drawPanel, &DrawPanel::closed, this, [this] { useTool({}); });
+        m_canvas->setDrawTool(tool.draw, rememberedNumbers(*tool.draw));
         m_drawPanel->show(); // now, so that it can have the keyboard
     }
     m_canvas->setFocus();
     emit changed();
 }
 
-void ProjectTab::closeDrawPanel() {
+void ProjectTab::leaveTool() {
     m_canvas->setDrawTool(nullptr);
+    m_canvas->setPicking(false);
+    m_nextCut.reset();
+    m_scissors = {}; // it keeps a view
+    // Later, as it may be the one that asks for it.
+    if (m_cutPanel) {
+        m_cutPanel->hide();
+        m_cutPanel->deleteLater();
+        m_cutPanel = nullptr;
+    }
     if (!m_drawPanel)
         return;
-    // Later, as it may be the one that asks for it.
     m_drawPanel->hide();
     m_drawPanel->disconnect(this);
     m_drawPanel->disconnect(m_canvas);
@@ -660,7 +721,7 @@ void ProjectTab::draw(const DrawCall& call, int number) {
     rememberNumbers(drawing.tool(), drawing.numbers());
     QJsonObject args = call.args;
     args.insert(text("on"), layer->id);
-    m_client->command(call.command, args, [this, number](const auto& outcome) {
+    m_copy->run(call.command, args, [this, number](const auto& outcome) {
         if (const auto* error = refusal(outcome)) {
             m_canvas->drawn(number, std::nullopt);
             emit said(error->message + u' ' + tr("Nothing was drawn."));
@@ -678,6 +739,75 @@ void ProjectTab::draw(const DrawCall& call, int number) {
         if (m_client->view())
             showView();
     });
+}
+
+// ---- Cutting pieces off
+
+void ProjectTab::beginToCut() {
+    m_cutHint = plainLabel();
+    m_cutHint->setObjectName(text("hint"));
+    m_cutHint->setText(cutHint(Scissors::Cut::Kind::Nothing));
+    auto* close = new QPushButton(tr("Close"));
+    // A click leaves the keyboard over the picture.
+    close->setFocusPolicy(Qt::TabFocus);
+    connect(close, &QPushButton::clicked, this, [this] { useTool({}); });
+    m_cutPanel = strip(m_cutHint, {close});
+    m_cutPanel->setObjectName(text("cutPanel"));
+    m_below->insertWidget(0, m_cutPanel);
+    m_cutPanel->show();
+    m_canvas->setPicking(true);
+}
+
+Scissors::Cut ProjectTab::cutAt(geom::Vec2 point) {
+    return m_scissors.at(m_canvas->view(), m_canvas->index(), point, m_canvas->reach());
+}
+
+Scissors::Cut ProjectTab::showCut(geom::Vec2 point) {
+    Scissors::Cut cut = cutAt(point);
+    m_cutHint->setText(cutHint(cut.kind));
+    m_canvas->setPiece(cut.piece);
+    return cut;
+}
+
+void ProjectTab::cut(geom::Vec2 point) {
+    if (!m_cutPanel || !isReady())
+        return;
+    m_nextCut.reset();
+    if (!m_copy->isBehind())
+        return carryOut(showCut(point), point);
+    // What was clicked before stays marked, so this one is not.
+    if (const Scissors::Cut next = cutAt(point); next.piece)
+        m_nextCut = NextCut{m_canvas->sheet(), point, *next.piece};
+    else
+        carryOut(next, point);
+}
+
+void ProjectTab::cutNext(const NextCut& next) {
+    const Scissors::Cut now = showCut(next.point);
+    if (now.piece && isSamePiece(*now.piece, next.piece))
+        carryOut(now, next.point);
+    else
+        emit said(tr("What was clicked has changed meanwhile. Nothing was cut."));
+}
+
+void ProjectTab::carryOut(const Scissors::Cut& cut, geom::Vec2 point) {
+    using Kind = Scissors::Cut::Kind;
+    if (cut.kind == Kind::Object)
+        return m_copy->remove({cut.objects.front()});
+    if (cut.kind != Kind::Piece) {
+        emit said(cut.kind == Kind::Nothing ? tr("There is no outline here.") : cutHint(cut.kind));
+        return;
+    }
+    // The command looks for the outline once more, by the same rule. What is locked or hidden
+    // decides about that too, so the layers count, next after what is cut.
+    std::vector<doc::Id> counted = cut.objects;
+    for (const proto::ViewLayer& layer : shownSheet()->layers)
+        counted.insert(counted.begin() + 1, layer.id);
+    m_copy->changeAt(counted, text("path.trim"),
+                     {{text("sheet"), m_canvas->sheet()},
+                      {text("at"), QJsonArray{point.x, point.y}},
+                      {text("radius"), m_canvas->reach()}},
+                     tr("Nothing was cut."));
 }
 
 void ProjectTab::checkSheet() {
@@ -750,6 +880,7 @@ void ProjectTab::askImport(const QString& path) {
                 const QJsonObject value = result.value(text("value")).toObject();
                 Imported imported;
                 imported.revision = result.value(text("revision")).toInteger();
+                m_copy->wasRun(imported.revision);
                 imported.total = value.value(text("total")).toInteger();
                 imported.before = before;
                 for (const QJsonValue& id : value.value(text("ids")).toArray())
@@ -922,13 +1053,21 @@ void ProjectTab::undo() {
     // To the person the last point is what was done last.
     if (m_canvas->takeBackPoint())
         return;
+    // Or the click that waits, which the host does not know of yet.
+    if (std::exchange(m_nextCut, std::nullopt))
+        return;
     m_canvas->leaveGesture();
-    m_client->undo([this](const auto& outcome) { historyReply(outcome, tr("Nothing to undo.")); });
+    m_copy->undo([this](const auto& outcome) { historyReply(outcome, tr("Nothing to undo.")); });
 }
 
 void ProjectTab::redo() {
+    // As after every other edit, also if it is one that still waits.
+    if (m_nextCut) {
+        emit said(tr("Nothing to redo."));
+        return;
+    }
     m_canvas->leaveGesture();
-    m_client->redo([this](const auto& outcome) { historyReply(outcome, tr("Nothing to redo.")); });
+    m_copy->redo([this](const auto& outcome) { historyReply(outcome, tr("Nothing to redo.")); });
 }
 
 void ProjectTab::historyReply(const ProjectClient::Outcome& outcome, const QString& nothing) {
