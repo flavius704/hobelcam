@@ -233,3 +233,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         PRIVATE HOBEL_DYING_HOST="$<TARGET_FILE:dying_host>")
     add_dependencies(killing_recovery dying_host)
 endif()
+
+# Reviewer's checks for fillets at corners with a cubic, against a disc rolled by sampling.
+add_executable(review_round_curves unit/review_round_curves.cpp)
+target_link_libraries(review_round_curves PRIVATE hobel_flags hobel_geom)
+add_test(NAME review_round_curves COMMAND review_round_curves)
