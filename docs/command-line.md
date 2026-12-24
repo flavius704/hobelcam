@@ -40,6 +40,16 @@ projects. See [mcp.md](mcp.md).
 - Fonts are those of the computer. No display is needed. A font that is not installed, or that
   lacks a letter, is refused; another one is never taken instead.
 
+## Converters
+
+EPS and PostScript files are read with [Ghostscript](https://ghostscript.com), a program of its own
+that has to be installed. `hobel` looks for it in the folders that the environment variable
+`HOBEL_CONVERTERS` lists (separated as in `PATH`), then in `PATH`, then where installers usually put
+it. If it is missing, nothing is imported and the exit code is 3. If the project is open in a window,
+the environment of the window counts.
+
+What such a file draws more than 1.4 km from its 0, 0 is missing.
+
 ## When it is saved
 
 - If no other program has the project open, `hobel` opens the file, runs the command and saves

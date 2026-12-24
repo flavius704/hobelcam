@@ -7,8 +7,10 @@ namespace hobel::host {
 
 // The reader for project.import: any file that io can read, recognised by its content.
 // Beside the errors of the readers there are not_found, not_a_file, cannot_read, limit,
-// unknown_format, and unsupported_option for what the format does not have. Those about the
-// file name the argument "file". Beside the notes of the readers there is other_pages.
+// unknown_format, and unsupported_option for what the format does not have. EPS and PostScript
+// files go through Ghostscript, which adds missing_converter, converter_failed and cannot_write.
+// Errors about the file name the argument "file". Beside the notes of the readers there is
+// other_pages.
 doc::Result<doc::ImportedDrawing> readDrawing(const doc::CommandContext& context,
                                               const doc::ImportRequest& request);
 

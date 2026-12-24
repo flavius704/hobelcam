@@ -60,6 +60,16 @@ hobel_test(tst_doc_import SOURCES unit/tst_doc_import.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
 hobel_test(tst_file_reader SOURCES unit/tst_file_reader.cpp unit/doc_samples.h
     DEPENDS hobel_hobel)
+# Without hobel_flags: AddressSanitizer cannot start under a limit on memory.
+add_executable(stub_converter support/stub_converter.cpp)
+target_compile_options(stub_converter PRIVATE -Wall -Wextra -Wpedantic -Werror)
+hobel_test(tst_converter SOURCES unit/tst_converter.cpp unit/doc_samples.h
+    DEPENDS hobel_hobel)
+target_compile_definitions(tst_converter
+    PRIVATE HOBEL_STUB_CONVERTER="$<TARGET_FILE:stub_converter>")
+add_dependencies(tst_converter stub_converter)
+hobel_test(tst_ghostscript SOURCES unit/tst_ghostscript.cpp unit/doc_samples.h
+    DEPENDS hobel_hobel)
 hobel_test(tst_doc_check SOURCES unit/tst_doc_check.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
 hobel_test(tst_doc_export SOURCES unit/tst_doc_export.cpp unit/doc_samples.h

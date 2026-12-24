@@ -230,15 +230,17 @@ Command importCommand(DrawingReader reader) {
     for (const NamedUnit& unit : kUnits)
         units << QString::fromLatin1(unit.name);
     Command command = declare(
-        "project.import", "Put the content of an SVG, DXF or PDF file on a sheet.",
+        "project.import", "Put the content of a drawing file on a sheet: SVG, DXF, PDF, AI or EPS.",
         Command::Effect::Modifies,
         {Field::of(ValueType::Id, "sheet", "The sheet it goes on.").require(),
-         Field::of(ValueType::InputFile, "file", "The SVG, DXF, PDF or AI file.").require(),
+         Field::of(ValueType::InputFile, "file", "The SVG, DXF, PDF, AI, EPS or PostScript file.")
+             .require(),
          Field::choice("units",
                        "What one unit of the file is. Counts before what the file says, and is "
                        "needed if the file does not say it.",
                        units),
-         Field::integer("page", "Which page of a PDF file. Without it the first.").from(1),
+         Field::integer("page", "Which page of a PDF or PostScript file. Without it the first.")
+             .from(1),
          Field::choice("layers_by",
                        "What makes the layers of a PDF file: those of the file, or one for each "
                        "colour of lines and fillings. Pages without layers are always sorted by "
@@ -270,7 +272,7 @@ Command importCommand(DrawingReader reader) {
          Field::integer("notes_total", "How many kinds there are.").require(),
          Field::of(ValueType::Point, "min", "Lower left corner, if there are any objects.").mm(),
          Field::of(ValueType::Point, "max", "Upper right corner, if there are any objects.").mm(),
-         Field::integer("pages", "How many pages a PDF file has.")},
+         Field::integer("pages", "How many pages a PDF or PostScript file has.")},
         [reader = std::move(reader)](CommandContext& context, const Arguments& arguments) {
             return importFile(context, arguments, reader);
         });
@@ -283,7 +285,10 @@ Command importCommand(DrawingReader reader) {
         "is; the data of the error then has min and max in units of the file. A point is 1/72 "
         "inch and a pixel 1/96. The lower left corner of a PDF page comes to 0,0. If the drawing "
         "on it is not at full size, use transform.scale afterwards. AI files can be read if they "
-        "were saved with PDF content.");
+        "were saved with PDF content. EPS and "
+        "PostScript files need Ghostscript: without it they are refused with missing_converter. "
+        "They "
+        "keep the coordinates of the file, and count as PDF files for page and layers_by.");
     return command;
 }
 

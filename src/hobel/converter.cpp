@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: EUPL-1.2
+#include "hobel/converter.h"
+
+#include <QDir>
+#include <QElapsedTimer>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QProcess>
+#include <QStandardPaths>
+
+#include <algorithm>
+
+#ifdef Q_OS_UNIX
+#include <sys/resource.h>
+#endif
+
+namespace hobel::host {
+namespace {
+
+using doc::Error;
+using doc::Result;
+
+// How long a cancelled command goes on at most.
+constexpr int kWaitMs = 50;
+constexpr qsizetype kLongestReason = 300;
+
+QStringList givenFolders() {
+    QStringList folders =
+        qEnvironmentVariable("HOBEL_CONVERTERS").split(QDir::listSeparator(), Qt::SkipEmptyParts);
+    // The host has a directory of its own, which nobody means.
+    folders.removeIf([](const QString& folder) { return !QDir::isAbsolutePath(folder); });
+    return folders;
+}
+
+// Programs with a window do not get the PATH of the terminal on macOS.
+QStringList usualFolders([[maybe_unused]] const Converter& converter) {
+#if defined(Q_OS_WIN)
+    QStringList folders;
+    for (const char* variable : {"ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"}) {
+        const QString programs = qEnvironmentVariable(variable);
+        if (programs.isEmpty() || converter.windowsFolder.isEmpty())
+            continue;
+        const QDir all(programs + u'/' + converter.windowsFolder);
+        // One for each version, and the newest one first.
+        for (const QFileInfo& one :
+             all.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Time))
+            folders << one.filePath() + u'/' + converter.inside;
+    }
+    return folders;
+#elif defined(Q_OS_MACOS)
+    return {QStringLiteral("/opt/homebrew/bin"), QStringLiteral("/usr/local/bin"),
+            QStringLiteral("/opt/local/bin")};
+#else
+    return {QStringLiteral("/usr/local/bin"), QStringLiteral("/usr/bin")};
+#endif
+}
+
+QProcessEnvironment environmentFor(const ConverterRun& run) {
+    QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+    // Ghostscript would take more options from here, also such that let a file do more.
+    environment.remove(QStringLiteral("GS_OPTIONS"));
+    environment.remove(QStringLiteral("GS_DEVICE"));
+    // What it leaves behind goes away with the folder.
+    for (const char* name : {"TMPDIR", "TEMP", "TMP"})
+        environment.insert(QString::fromLatin1(name), QDir::toNativeSeparators(run.folder));
+    environment.insert(QStringLiteral("LC_ALL"), QStringLiteral("C"));
+    return environment;
+}
+
+#ifdef Q_OS_UNIX
+void allowAtMost(decltype(RLIMIT_CPU) what, qint64 most) {
+    rlimit limit{};
+    if (::getrlimit(what, &limit) != 0)
+        return;
+    // Somebody may have set less already.
+    limit.rlim_cur = std::min(limit.rlim_max, rlim_t(most));
+    limit.rlim_max = limit.rlim_cur;
+    (void)::setrlimit(what, &limit);
+}
+#endif
+
+// The limits also hold if this process is killed and nobody waits for the converter any more.
+void limit([[maybe_unused]] QProcess& process, [[maybe_unused]] const ConverterLimits& limits) {
+#ifdef Q_OS_UNIX
+    process.setChildProcessModifier([limits] {
+        allowAtMost(RLIMIT_CPU, limits.milliseconds / 1000 + 1);
+        allowAtMost(RLIMIT_FSIZE, limits.mostWritten);
+        allowAtMost(RLIMIT_AS, limits.mostMemory);
+        allowAtMost(RLIMIT_CORE, 0);
+    });
+#endif
+}
+
+// The line that says what was wrong, if there is one, or else the first.
+QString reasonFrom(const QByteArray& printed) {
+    QString first;
+    for (const QByteArray& bytes : printed.split('\n')) {
+        const QString line = QString::fromUtf8(bytes).simplified();
+        if (line.contains(u"error", Qt::CaseInsensitive))
+            return line.left(kLongestReason);
+        if (first.isEmpty())
+            first = line;
+    }
+    return first.left(kLongestReason);
+}
+
+} // namespace
+
+Error converterFailed(const Converter& converter, const QString& why) {
+    return {QStringLiteral("converter_failed"),
+            QStringLiteral("%1 could not convert the file: %2").arg(converter.name, why),
+            {},
+            QStringLiteral("file")};
+}
+
+Result<QString> findConverter(const Converter& converter) {
+    const auto lookIn = [&](const QStringList& folders) {
+        for (const QString& program : converter.programs)
+            if (const QString path = QStandardPaths::findExecutable(program, folders);
+                !path.isEmpty())
+                return path;
+        return QString();
+    };
+    // Without folders it would look on the PATH, but that comes second.
+    const QStringList given = givenFolders();
+    QString path = given.isEmpty() ? QString() : lookIn(given);
+    if (path.isEmpty())
+        path = lookIn({});
+    if (path.isEmpty())
+        path = lookIn(usualFolders(converter));
+    if (!path.isEmpty())
+        return path;
+    Error error{
+        QStringLiteral("missing_converter"),
+        QStringLiteral("This kind of file needs %1, which was not found.").arg(converter.name),
+        QStringLiteral("%1 If it is installed, put its folder into HOBEL_CONVERTERS.")
+            .arg(converter.howToInstall),
+        QStringLiteral("file")};
+    error.data = {{QStringLiteral("programs"), QJsonArray::fromStringList(converter.programs)}};
+    return error;
+}
+
+Result<QByteArray> runConverter(const doc::CommandContext& context, const Converter& converter,
+                                const ConverterRun& run) {
+    const QString doing = QStringLiteral("Converting the file with %1").arg(converter.name);
+    if (!context.goesOn(std::nullopt, doing))
+        return doc::CommandContext::cancelled();
+    QProcess process;
+    process.setWorkingDirectory(run.folder);
+    process.setProcessEnvironment(environmentFor(run));
+    process.setStandardInputFile(QProcess::nullDevice());
+    process.setProcessChannelMode(QProcess::MergedChannels);
+    limit(process, run.limits);
+    process.start(run.program, run.arguments, QIODevice::ReadOnly);
+
+    const auto stop = [&] {
+        process.kill();
+        process.waitForFinished(-1);
+    };
+    QElapsedTimer clock;
+    clock.start();
+    QByteArray printed;
+    while (process.state() != QProcess::NotRunning) {
+        (void)process.waitForFinished(kWaitMs);
+        printed += process.readAll();
+        if (process.state() == QProcess::NotRunning)
+            break;
+        if (!context.goesOn(std::nullopt, doing)) {
+            stop();
+            return doc::CommandContext::cancelled();
+        }
+        if (clock.elapsed() > run.limits.milliseconds) {
+            stop();
+            return converterFailed(converter, QStringLiteral("it took longer than %1 seconds.")
+                                                  .arg(run.limits.milliseconds / 1000));
+        }
+        if (printed.size() > run.limits.mostPrinted) {
+            stop();
+            return converterFailed(converter, QStringLiteral("it had too much to say."));
+        }
+    }
+    if (process.error() == QProcess::FailedToStart)
+        return converterFailed(converter, process.errorString());
+    if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0) {
+        const QString reason = reasonFrom(printed);
+        return converterFailed(converter, !reason.isEmpty() ? reason
+                                          : process.exitStatus() != QProcess::NormalExit
+                                              ? QStringLiteral("it ended too early.")
+                                              : QStringLiteral("it gave no reason."));
+    }
+    return printed;
+}
+
+} // namespace hobel::host

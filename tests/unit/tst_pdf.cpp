@@ -649,6 +649,40 @@ private slots:
         QCOMPARE(notes(readPdf(file(kLine, {{}, "/MediaBox [0 0 595 842]"}), options)), QString());
     }
 
+    // The page was made around the drawing, so its size and corner mean nothing.
+    void origin() {
+        PdfOptions options;
+        options.millimetresPerUnit = 10.0;
+        options.origin = geom::Vec2{100.0, -7.0};
+        QCOMPARE(
+            drawn(readPdf(file("101 2 m 103 4 l S", {{}, "/MediaBox [0 0 200 200]"}), options)),
+            u"10,90 L30,110"_s);
+        options.millimetresPerUnit = {};
+        QCOMPARE(notes(readPdf(file(kLine, {{}, "/MediaBox [0 0 595 842]"}), options)), QString());
+    }
+
+    // Only what has no line, and only if asked to.
+    void closesFilled() {
+        const QByteArray open = "1 1 m 5 1 l 5 4 l ";
+        const auto shape = [&](const QByteArray& end, bool closes) {
+            PdfOptions options;
+            options.closesFilled = closes;
+            const ImportedPdf read = readPdf(file(open + end), options);
+            if (read.error || read.layers.empty())
+                return u"nothing"_s;
+            const auto& contours = read.layers.front().objects.front().contours;
+            return u"%1 %2"_s.arg(contours.front().segments().size())
+                .arg(contours.front().closed() ? u"closed"_s : u"open"_s);
+        };
+        QCOMPARE(shape("f", false), u"2 open"_s);
+        QCOMPARE(shape("f", true), u"3 closed"_s);
+        QCOMPARE(shape("f*", true), u"3 closed"_s);
+        QCOMPARE(shape("1 1 l f", true), u"3 closed"_s);
+        QCOMPARE(shape("h f", true), u"3 closed"_s);
+        QCOMPARE(shape("S", true), u"2 open"_s);
+        QCOMPARE(shape("B", true), u"2 open"_s);
+    }
+
     void severalPages() {
         Pdf pdf;
         pdf.object(1, "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [20 0 R 21 0 R] "

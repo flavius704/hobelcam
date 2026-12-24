@@ -95,7 +95,7 @@ struct Sheet {
 };
 
 // What a viewer shows of the page, turned as it says.
-Sheet sheetOf(pdf::File& file, const pdf::Page& page, double scale) {
+Sheet sheetOf(pdf::File& file, const pdf::Page& page, double scale, Vec2 origin) {
     const auto media = boxFrom(file, page.mediaBox);
     const auto crop = boxFrom(file, page.cropBox);
     geom::Bounds box = media.value_or(crop.value_or(geom::Bounds{{0.0, 0.0}, {612.0, 792.0}}));
@@ -125,7 +125,8 @@ Sheet sheetOf(pdf::File& file, const pdf::Page& page, double scale) {
     }
     const Transform toCorner = Transform::translation({-box.min.x, -box.min.y});
     Sheet result;
-    result.toSheet = compose(Transform::scaling(scale, scale), compose(turn, toCorner));
+    result.toSheet = compose(Transform::scaling(scale, scale),
+                             compose(Transform::translation(-origin), compose(turn, toCorner)));
     result.box.include(result.toSheet(box.min));
     result.box.include(result.toSheet(box.max));
     result.isSizeKnown = media || crop;
@@ -152,8 +153,8 @@ QString hexText(doc::Colour colour) {
 // Puts what a page paints on layers.
 class Sorter {
 public:
-    Sorter(const pdf::Groups& groups, ImportBuilder& builder, bool byColour)
-        : m_groups(groups), m_builder(builder), m_byColour(byColour) {
+    Sorter(const pdf::Groups& groups, ImportBuilder& builder, bool byColour, bool closesFilled)
+        : m_groups(groups), m_builder(builder), m_byColour(byColour), m_closesFilled(closesFilled) {
         if (byColour)
             return;
         builder.layers().emplace_back();
@@ -175,6 +176,7 @@ private:
     const pdf::Groups& m_groups;
     ImportBuilder& m_builder;
     bool m_byColour;
+    bool m_closesFilled;
     bool m_hasUsedGroups = false;
     std::vector<char> m_hasColour;
     QHash<std::pair<qint64, QString>, std::size_t> m_byName;
@@ -210,7 +212,14 @@ bool Sorter::add(pdf::PaintedPath&& path) {
     std::vector<geom::Contour> contours;
     qint64 tinyPieces = 0;
     bool isInvalid = false;
-    for (const pdf::Subpath& subpath : path.subpaths) {
+    for (pdf::Subpath& subpath : path.subpaths) {
+        if (m_closesFilled && !path.stroke && !subpath.closed && !subpath.segments.empty()) {
+            const Vec2 start = subpath.segments.front().start();
+            const Vec2 end = subpath.segments.back().end();
+            if (start != end)
+                subpath.segments.push_back(geom::Segment::line(end, start));
+            subpath.closed = true;
+        }
         CleanContour clean = cleanContour(subpath.segments, subpath.closed);
         tinyPieces += clean.tinyPieces;
         isInvalid = isInvalid || (!clean.contour && !clean.vanished);
@@ -295,18 +304,20 @@ Imported readPage(pdf::File& file, const PdfOptions& options, bool byColour, boo
     if (!(unit > 0.0 && std::isfinite(unit)))
         unit = 1.0;
     const double own = unit * kPoint;
-    const Sheet sheet = sheetOf(file, page, options.millimetresPerUnit.value_or(own));
+    const Sheet sheet = sheetOf(file, page, options.millimetresPerUnit.value_or(own),
+                                options.origin.value_or(Vec2{}));
     if (!sheet.isSizeKnown)
         builder.note("no_page_size");
     if (options.millimetresPerUnit) {
         if (*options.millimetresPerUnit != own)
             builder.note("other_units", unit == 1.0 ? QStringLiteral("points (1/72 in)")
                                                     : roundedText(own) + QStringLiteral(" mm"));
-    } else if (const char* const paper = sheet.isSizeKnown ? paperOf(sheet.box) : nullptr) {
+    } else if (const char* const paper =
+                   sheet.isSizeKnown && !options.origin ? paperOf(sheet.box) : nullptr) {
         builder.note("paper_size", QString::fromLatin1(paper));
     }
 
-    Sorter sorter(groups, builder, byColour);
+    Sorter sorter(groups, builder, byColour, options.closesFilled);
     const bool isDone =
         pdf::drawPage(file, page, groups, {sheet.toSheet, sheet.box, options.mostWork}, builder,
                       [&](pdf::PaintedPath&& path) { return sorter.add(std::move(path)); });

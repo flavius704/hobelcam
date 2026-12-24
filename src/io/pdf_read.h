@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #pragma once
 
+#include "geom/vec2.h"
 #include "io/imported.h"
 
 #include <QByteArrayView>
@@ -16,6 +17,12 @@ struct PdfOptions {
     std::optional<double> millimetresPerUnit;
     // One layer for each colour even if the file has layers. Without any, that is always so.
     bool layersByColour = false;
+    // Where 0, 0 is on the page, in its units, instead of the lower left corner. For pages that
+    // were made around a drawing, so their size means nothing.
+    std::optional<geom::Vec2> origin;
+    // What is only filled gets its last side and is closed. For files from Ghostscript, which
+    // leaves out the closing there, as filling an area means the same without it.
+    bool closesFilled = false;
     qint64 mostBytes = qint64(256) << 20;
     qint64 mostObjects = doc::kMostObjects;
     qint64 mostSegments = doc::kMostSegments;

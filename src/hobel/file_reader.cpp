@@ -3,6 +3,7 @@
 
 #include "doc/session.h"
 #include "hobel/file_error.h"
+#include "hobel/ghostscript.h"
 #include "io/dxf_read.h"
 #include "io/pdf_read.h"
 #include "io/svg_read.h"
@@ -145,6 +146,29 @@ Result<doc::ImportedDrawing> asResult(io::ImportedPdf read, const doc::ImportReq
     return drawing;
 }
 
+Result<doc::ImportedDrawing> readPostScript(const doc::CommandContext& context,
+                                            const QByteArray& file, io::PdfOptions options,
+                                            const doc::ImportRequest& request) {
+    const auto measure = [&](const ConvertedPostScript& rough) -> Result<geom::Bounds> {
+        io::PdfOptions inPoints = options;
+        inPoints.millimetresPerUnit = 1.0;
+        inPoints.origin = rough.origin;
+        io::ImportedPdf read = io::readPdf(rough.pdf, inPoints);
+        const geom::Bounds bounds = read.bounds;
+        if (read.error)
+            return asResult(std::move(read), request).error();
+        return bounds;
+    };
+    const auto converted = pdfFromPostScript(context, file, measure);
+    if (!converted)
+        return converted.error();
+    if (!context.goesOn(std::nullopt, QStringLiteral("Reading the drawing")))
+        return doc::CommandContext::cancelled();
+    options.origin = converted.value().origin;
+    options.closesFilled = true;
+    return asResult(io::readPdf(converted.value().pdf, options), request);
+}
+
 } // namespace
 
 Result<doc::ImportedDrawing> readDrawing(const doc::CommandContext& context,
@@ -166,6 +190,9 @@ Result<doc::ImportedDrawing> readDrawing(const doc::CommandContext& context,
     if (!isSvg) {
         // Its reader knows best where a PDF file may start, and is quick to say that it is none.
         io::ImportedPdf read = io::readPdf(bytes.value(), pdf);
+        // Old PDF files can start like PostScript, so that comes second.
+        if (read.error && looksLikePostScript(bytes.value()))
+            return readPostScript(context, bytes.value(), pdf, request);
         if (!read.error || read.error->code != u"not_pdf")
             return asResult(std::move(read), request);
     }
@@ -181,7 +208,8 @@ Result<doc::ImportedDrawing> readDrawing(const doc::CommandContext& context,
     }
     // The reader of DXF got everything that is not SVG. A DWG file has its own message.
     if (drawing.error->code == u"not_dxf" && !bytes.value().startsWith("AC10"))
-        return aboutFile("unknown_format", QStringLiteral("This is not an SVG, DXF or PDF file."));
+        return aboutFile("unknown_format",
+                         QStringLiteral("This is not an SVG, DXF, PDF or EPS file."));
     return refused(drawing);
 }
 
