@@ -214,6 +214,10 @@ TransformPanel::TransformPanel(const Transformer& transformer, QWidget* parent)
     m_isProportional->setChecked(QSettings().value(setting("proportional"), true).toBool());
     sizes->addWidget(m_isProportional);
     addButton(Kind::Size, tr("Resize"), "resize", *sizes);
+    addButton(Kind::MirrorSides, tr("Mirror \u2194"), "mirrorSides", *sizes)
+        ->setToolTip(tr("Swap left and right."));
+    addButton(Kind::MirrorHeights, tr("Mirror \u2195"), "mirrorHeights", *sizes)
+        ->setToolTip(tr("Swap top and bottom."));
     sizes->addStretch();
 
     auto* turns = new QHBoxLayout;
@@ -227,10 +231,6 @@ TransformPanel::TransformPanel(const Transformer& transformer, QWidget* parent)
     add(SlantX, *turns);
     add(SlantY, *turns);
     addButton(Kind::Slant, tr("Slant"), "slant", *turns);
-    addButton(Kind::MirrorSides, tr("Mirror \u2194"), "mirrorSides", *turns)
-        ->setToolTip(tr("Swap left and right."));
-    addButton(Kind::MirrorHeights, tr("Mirror \u2195"), "mirrorHeights", *turns)
-        ->setToolTip(tr("Swap top and bottom."));
     turns->addStretch();
 
     auto* right = new QVBoxLayout;
