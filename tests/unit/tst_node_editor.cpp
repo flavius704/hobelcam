@@ -430,6 +430,25 @@ private slots:
                                           {str("t"), 0.25},
                                           {str("to"), QJsonArray{3, 5}},
                                           {str("alone"), true}}));
+
+        // Back to where it was taken is nothing, though that is beside the line.
+        QVERIFY(e.grab({Kind::Segment, 0, 0.3}, {3, 0.2}));
+        e.dragTo({3, 4}, false);
+        e.dragTo({3, 0.2}, false);
+        QVERIFY(!e.drop());
+        QCOMPARE(e.object(), edit->shape);
+    }
+
+    // An edit that would change nothing is none, and is not sent.
+    void changesNothing() {
+        // Two arcs that meet at a corner cannot do so smoothly.
+        Editing e(
+            {*ContourBuilder({0, 0}).arcTo({10, 0}, kQuarter).arcTo({20, 0}, kQuarter).open()});
+        const auto before = e.object();
+        e.node(1);
+        QVERIFY(e.can(NodeAction::Smooth));
+        QVERIFY(!e.act(NodeAction::Smooth));
+        QCOMPARE(e.object(), before);
     }
 
     void snapsToOtherNodes() {

@@ -688,15 +688,15 @@ class WindowTest : public QObject {
             QTest::keyClicks(&field(name), Numbers::local(number));
             QTest::keyClick(&field(name), Qt::Key_Return);
         }
-        // Of the first object: the nodes, and behind each the kind of what goes on from there.
-        static QString of(const proto::ViewPtr& view) {
+        // Of one object: the nodes, and behind each the kind of what goes on from there.
+        static QString of(const proto::ViewPtr& view, std::size_t object = 0) {
             using Kind = geom::Segment::Kind;
             QStringList all;
             const auto number = [](double value) {
                 return QString::number(roundedTo(value, 10.0) + 0.0);
             };
             for (const geom::Contour& contour :
-                 view->sheets[0].layers[0].drawables.front()->contours) {
+                 view->sheets[0].layers[0].drawables[object]->contours) {
                 const auto nodes = geom::nodesOf(contour);
                 for (std::size_t i = 0; i < nodes.size(); ++i) {
                     QString one = number(nodes[i].at.x) + u',' + number(nodes[i].at.y);
@@ -5862,6 +5862,21 @@ private slots:
         nodes.enter("y", "50");
         QVERIFY(nodes.shows("70,40 10,40 10,10 60,10"));
         QVERIFY(nodes.brings("10,10 10,40 65,50 60,10"));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    // What waits is for the object that was edited then, not for the one that is taken next.
+    void nodesOfWhatIsLeft() {
+        Workshop shop(2);
+        takeNodes(shop);
+        shop.click({60, 40});
+        shop.key(Qt::Key_Right);
+        shop.key(Qt::Key_R);
+        shop.click({110, 25});
+        QCOMPARE(shop.selected(), QStringList{str("v2")});
+        for (int i = 0; i < 3; ++i)
+            QVERIFY(shop.settles());
+        QCOMPARE(Nodes::of(shop.project().view(), 1), str("110,10 160,10 160,40 110,40"));
         QCOMPARE(shop.messages, QStringList{});
     }
 
