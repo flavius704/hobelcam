@@ -47,12 +47,9 @@ class NodeEditor {
 public:
     // The object as the window shows it now, or null for none. Of the same object the same nodes
     // stay chosen if every contour has as many as before, also where they have other numbers, and
-    // what is being dragged goes on if nothing has changed.
-    void take(proto::DrawablePtr object);
+    // what is being dragged goes on if nothing has changed. False if it is the same shape.
+    bool take(proto::DrawablePtr object);
     const proto::DrawablePtr& object() const { return m_object; }
-    // While this is on nothing can be changed: what the window shows is not what the next
-    // command will find, so the numbers could mean others.
-    void setWaiting(bool isWaiting) { m_isWaiting = isWaiting; }
 
     struct Spot {
         enum class Kind { None, Node, In, Out, Segment }; // the handles of a node between
@@ -134,7 +131,6 @@ private:
 
     proto::DrawablePtr m_object;
     std::vector<Part> m_parts;
-    bool m_isWaiting = false;
 
     struct Grabbed {
         Spot spot; // a node stands for all that move

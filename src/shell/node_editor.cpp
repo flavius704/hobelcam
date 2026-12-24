@@ -174,19 +174,19 @@ Part NodeEditor::changed(const Part& before, Contour contour) {
     return part;
 }
 
-void NodeEditor::take(proto::DrawablePtr object) {
+bool NodeEditor::take(proto::DrawablePtr object) {
     if (object == m_object)
-        return;
+        return false;
     const bool isSame = object && m_object && object->id == m_object->id;
     if (isSame && object->contours == m_object->contours) {
         m_object = std::move(object);
-        return;
+        return false;
     }
     letGo();
     m_object = std::move(object);
     const std::vector<Part> before = std::exchange(m_parts, {});
     if (!m_object)
-        return;
+        return true;
     const std::vector<Contour>& contours = m_object->contours;
     m_parts.reserve(contours.size());
     for (const Contour& contour : contours)
@@ -195,9 +195,10 @@ void NodeEditor::take(proto::DrawablePtr object) {
         return a.nodes.size() == b.nodes.size() && a.contour.closed() == b.contour.closed();
     };
     if (!isSame || !std::ranges::equal(before, m_parts, isLike))
-        return;
+        return true;
     for (std::size_t i = 0; i < m_parts.size(); ++i)
         follow(before[i], m_parts[i]);
+    return true;
 }
 
 // ---- What is where
@@ -398,7 +399,7 @@ std::vector<Chosen> NodeEditor::segmentsMeant() const {
 bool NodeEditor::grab(const Spot& spot, Vec2 at) {
     using Kind = Spot::Kind;
     letGo();
-    if (m_isWaiting || spot.kind == Kind::None)
+    if (spot.kind == Kind::None)
         return false;
     if (spot.kind == Kind::Segment) {
         m_grabbed = Grabbed{spot, at};
@@ -420,7 +421,7 @@ bool NodeEditor::grab(const Spot& spot, Vec2 at) {
 bool NodeEditor::grabChosen() {
     letGo();
     std::vector<Chosen> nodes = movable();
-    if (m_isWaiting || std::ranges::none_of(nodes, isAny))
+    if (std::ranges::none_of(nodes, isAny))
         return false;
     m_grabbed = Grabbed{{Spot::Kind::Node, 0}, {}};
     m_grabbed->nodes = std::move(nodes);
@@ -597,7 +598,7 @@ bool NodeEditor::can(NodeAction action) const {
 }
 
 std::optional<NodeEdit> NodeEditor::act(NodeAction action) {
-    if (m_isWaiting || !can(action))
+    if (!can(action))
         return std::nullopt;
     switch (action) {
     case NodeAction::Line:
@@ -664,7 +665,7 @@ std::optional<NodeEdit> NodeEditor::setType(NodeType type, const char* name) {
 }
 
 std::optional<NodeEdit> NodeEditor::addAt(const Spot& spot) {
-    if (m_isWaiting || spot.kind != Spot::Kind::Segment)
+    if (spot.kind != Spot::Kind::Segment)
         return std::nullopt;
     const auto [p, index] = segmentPlace(spot.number);
     const Vec2 at = m_parts[p].contour.segments()[index].pointAt(spot.t);

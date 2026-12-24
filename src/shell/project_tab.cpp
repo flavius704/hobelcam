@@ -1171,16 +1171,16 @@ void ProjectTab::carryOut(const TransformOrder& order) {
 
 void ProjectTab::beginToEditNodes() {
     m_asked = {};
-    m_nodeHand = std::make_unique<NodeHand>(*m_canvas, [this](std::function<void()> what) {
-        inTurn({Waiting::Kind::Order, std::move(what)});
-    });
+    WorkingCopy* copy = m_copy.get();
+    m_nodeHand = std::make_unique<NodeHand>(
+        *m_canvas,
+        [this](std::function<void()> what) { inTurn({Waiting::Kind::Order, std::move(what)}); },
+        [copy] { return copy->isBehind(); });
     m_nodePanel = new NodePanel;
     m_nodePanel->setObjectName(text("nodePanel"));
     m_below->insertWidget(0, m_nodePanel);
     m_nodePanel->show();
     NodeHand* hand = m_nodeHand.get();
-    WorkingCopy* copy = m_copy.get();
-    connect(copy, &WorkingCopy::fellBehind, hand, [hand] { hand->setWaiting(true); });
     connect(hand, &NodeHand::began, copy, &WorkingCopy::begin);
     connect(hand, &NodeHand::ended, copy, &WorkingCopy::end);
     connect(hand, &NodeHand::changed, this, &ProjectTab::showNodePanel);
@@ -1231,7 +1231,6 @@ void ProjectTab::showNodes() {
     if (!object || object->id != idOf(m_nodeHand->editor().object()))
         dropWaiting(Waiting::Kind::Order);
     m_nodeHand->take(std::move(object));
-    m_nodeHand->setWaiting(m_copy->isBehind());
     showNodePanel();
 }
 

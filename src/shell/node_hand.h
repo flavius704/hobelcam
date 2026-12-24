@@ -24,14 +24,17 @@ public:
     // this hand goes.
     using InTurn = std::function<void(std::function<void()> what)>;
 
+    // Whether the picture is older than what the next command will find. The numbers of nodes
+    // could mean others by then.
+    using IsBehind = std::function<bool()>;
+
     // Of this canvas from now on. It must live longer.
-    NodeHand(Canvas& canvas, InTurn inTurn);
+    NodeHand(Canvas& canvas, InTurn inTurn, IsBehind isBehind);
     ~NodeHand() override;
 
     const NodeEditor& editor() const { return m_editor; }
     // As those of the editor.
     void take(proto::DrawablePtr object);
-    void setWaiting(bool isWaiting) { m_editor.setWaiting(isWaiting); }
 
     void act(NodeAction action);
     void moveTo(std::optional<double> x, std::optional<double> y);
@@ -75,6 +78,8 @@ private:
     void dragTo(QPointF at);
     void done(Doing what, QPointF at);
     void click();
+    bool choosePressed(); // false if it is chosen already, or if there is nothing
+    bool isFarFromPress(QPointF at) const;
     void addAt(geom::Vec2 point);
     void nudge(const QKeyEvent& event);
     void look(QPointF at); // what the pointer is over
@@ -86,6 +91,7 @@ private:
     Canvas& m_canvas;
     NodeEditor m_editor;
     InTurn m_inTurn;
+    IsBehind m_isBehind;
 
     Doing m_doing = Doing::Nothing;
     struct {

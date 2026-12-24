@@ -76,7 +76,6 @@ public:
 
 signals:
     void changed(); // the view or the selection
-    void fellBehind(); // isBehind() may have become true. That it ended is told by changed()
     // An edit was not carried out. The sentence says why. This and the next one come before
     // changed(), so that whoever waits for that knows what became of it.
     void refused(const QString& message);

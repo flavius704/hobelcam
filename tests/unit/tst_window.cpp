@@ -1323,6 +1323,25 @@ private slots:
         QCOMPARE(places, QStringList{str("none")});
     }
 
+    // A new shape has the moves before it in it.
+    void showsTheLastShape() {
+        auto c = ready(ProjectPath::untitled(), Mode::New);
+        WorkingCopy copy(*c);
+        QCOMPARE(run(*c, "draw.rectangle", rectangle()), QString());
+        QVERIFY(until([&] { return objectsIn(*c) == 1 && copy.view() == c->view(); }));
+        copy.move({str("v1")}, {5, 0});
+        const auto shape = [&] { return copy.view()->sheets[0].layers[0].drawables.at(0); };
+        copy.reshape(shape(), str("node.reverse"), obj({{"objects", "v1"}}), {});
+        QVERIFY(isAt(copy.view(), "v1", {15, 10}));
+        QVERIFY(until([&] { return isAt(c->view(), "v1", {15, 10}) && !copy.isBehind(); }));
+        // One without any outline is gone.
+        const auto none = std::make_shared<proto::Drawable>(proto::Drawable{str("v1"), {}});
+        copy.reshape(none, str("node.remove"),
+                     obj({{"object", "v1"}, {"nodes", QJsonArray{0, 1, 2, 3}}}), {});
+        QVERIFY(copy.view()->sheets[0].layers[0].drawables.empty());
+        QVERIFY(until([&] { return objectsIn(*c) == 0; }));
+    }
+
     void showsWhatAnotherSelects() {
         Workshop shop(3);
         QVERIFY(shop.agent->command("selection.set", obj({{"select", "v2 v3"}}))
@@ -6670,6 +6689,218 @@ private slots:
         shop.click({110, 25});
         QVERIFY(shop.settles());
         QVERIFY(nodes.says("Click the outline"));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    static bool isNodeNear(Workshop& shop, std::size_t node, geom::Vec2 point) {
+        const geom::Vec2 is = geom::nodesOf(contoursOf(shop, 0)[0]).at(node).at;
+        if (geom::distance(is, point) < 1.0) // the pointer is on whole pixels, of about half a mm
+            return true;
+        qWarning() << node << is.x << is.y;
+        return false;
+    }
+
+    // The numbers of the nodes in the picture are not those the host has by then.
+    void nodesPressedTooEarly() {
+        Workshop shop(1);
+        takeNodes(shop);
+        const Nodes nodes{shop};
+        shop.click({60, 40});
+        shop.key(Qt::Key_P);
+        QVERIFY(nodes.brings("60,40 10,40 10,10 60,10"));
+        action(shop.window, "Undo")->trigger();
+        shop.press({60, 10});
+        shop.go({75, 15});
+        shop.go({80, 20});
+        QVERIFY(nodes.shows("60,40 10,40 10,10 60,10"));
+        QVERIFY(shop.settles());
+        shop.go({85, 25});
+        shop.release({85, 25});
+        QVERIFY(shop.settles());
+        QVERIFY(isNodeNear(shop, 0, {10, 10}) && isNodeNear(shop, 1, {85, 25}));
+        QVERIFY(isNodeNear(shop, 2, {60, 40}) && isNodeNear(shop, 3, {10, 40}));
+        // Also if the pointer only rests from then on.
+        action(shop.window, "Undo")->trigger();
+        shop.press({60, 40});
+        shop.go({75, 55});
+        QVERIFY(shop.settles());
+        shop.release({75, 55});
+        QVERIFY(shop.settles());
+        QVERIFY(isNodeNear(shop, 1, {60, 10}) && isNodeNear(shop, 2, {75, 55}));
+        // Released before that it was nothing.
+        action(shop.window, "Undo")->trigger();
+        shop.press({10, 10});
+        shop.go({25, 25});
+        shop.release({25, 25});
+        QVERIFY(nodes.brings("10,10 60,10 60,40 10,40"));
+        QVERIFY(nodes.says("1 node(s)"));
+        // Nor are the arrow keys for a node that may be another one.
+        shop.click({60, 40});
+        shop.key(Qt::Key_P);
+        QVERIFY(shop.settles());
+        action(shop.window, "Undo")->trigger();
+        shop.key(Qt::Key_Right);
+        QVERIFY(nodes.brings("10,10 60,10 60,40 10,40"));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    // Choosing changes nothing, so a frame does not wait. Nor does a drag that was too early count
+    // as a click, which would leave one of the two.
+    void choosesWhileAnEditIsOnItsWay() {
+        Workshop shop(1);
+        takeNodes(shop);
+        const Nodes nodes{shop};
+        const auto chosen = [&] { return nodes.hint().section(u' ', 0, 0); };
+        shop.click({60, 40});
+        shop.key(Qt::Key_P);
+        QVERIFY(shop.settles());
+        action(shop.window, "Undo")->trigger();
+        shop.press({50, 0});
+        shop.go({60, 25});
+        shop.go({70, 50});
+        shop.release({70, 50});
+        QCOMPARE(chosen(), str("2"));
+        shop.press({60, 40});
+        shop.go({75, 55});
+        shop.release({75, 55});
+        QCOMPARE(chosen(), str("2"));
+        // All of that was before the host had answered.
+        QVERIFY(nodes.shows("60,40 10,40 10,10 60,10"));
+        QVERIFY(nodes.brings("10,10 60,10 60,40 10,40"));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    // Under the pointer there is another node by the time it goes along.
+    void pressedNodeBecomesAnother() {
+        Workshop shop(1);
+        takeNodes(shop);
+        const Nodes nodes{shop};
+        shop.click({60, 40});
+        nodes.enter("x", "30");
+        nodes.enter("y", "20");
+        QVERIFY(shop.settles());
+        shop.click({10, 40});
+        nodes.enter("x", "60");
+        QVERIFY(nodes.brings("10,10 60,10 30,20 60,40"));
+        for (int i = 0; i < 3; ++i)
+            action(shop.window, "Undo")->trigger();
+        shop.press({60, 40});
+        QVERIFY(shop.settles());
+        QVERIFY(nodes.shows("10,10 60,10 60,40 10,40"));
+        shop.go({75, 55});
+        shop.go({80, 60});
+        shop.release({80, 60});
+        QVERIFY(shop.settles());
+        QVERIFY(isNodeNear(shop, 2, {80, 60}) && isNodeNear(shop, 3, {10, 40}));
+        QVERIFY(nodes.says("1 node(s)"));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    // Its handle shows once it is pressed, and is nearer to the pointer then.
+    void pressedNodeStaysTheOne() {
+        Workshop shop(2);
+        (void)shop.agent->command(
+            "node.set-kind",
+            obj({{"object", "v1"}, {"segments", QJsonArray{0}}, {"kind", "curve"}}));
+        QVERIFY(doneAt(shop.agent->command("node.move-handle", obj({{"object", "v1"},
+                                                                    {"node", 0},
+                                                                    {"side", "out"},
+                                                                    {"to", QJsonArray{12, 10}}}))) >
+                0);
+        QVERIFY(shop.settles());
+        takeNodes(shop);
+        shop.press({11.5, 10});
+        QVERIFY(Nodes{shop}.says("1 node(s)"));
+        QVERIFY(doneAt(shop.agent->command(
+                    "transform.move", obj({{"objects", "v2"}, {"by", QJsonArray{0, 50}}}))) > 0);
+        QVERIFY(shop.settles());
+        shop.go({21.5, 20});
+        shop.go({31.5, 30});
+        shop.release({31.5, 30});
+        QVERIFY(shop.settles());
+        QVERIFY(isNodeNear(shop, 0, {30, 30}));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    // A key that is still held is done before what is asked for next.
+    void nodeOrderEndsAHeldKey() {
+        Workshop shop(1);
+        takeNodes(shop);
+        const Nodes nodes{shop};
+        shop.click({60, 40});
+        QTest::keyPress(&shop.canvas(), Qt::Key_Right);
+        shop.key(Qt::Key_P);
+        QTest::keyRelease(&shop.canvas(), Qt::Key_Right);
+        QVERIFY(nodes.brings("61,40 10,40 10,10 60,10"));
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(nodes.brings("10,10 60,10 61,40 10,40"));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    void typesThePlaceOfANode() {
+        Workshop shop(2);
+        takeNodes(shop);
+        const Nodes nodes{shop};
+        shop.click({60, 10});
+        // What is typed stays while others work on something else.
+        nodes.field("x").setFocus();
+        nodes.field("x").selectAll();
+        QTest::keyClicks(&nodes.field("x"), str("7"));
+        const auto agent = [&](const char* command, const QJsonObject& args) {
+            return doneAt(shop.agent->command(command, args)) > 0 && shop.settles();
+        };
+        QVERIFY(agent("transform.move", obj({{"objects", "v2"}, {"by", QJsonArray{0, 50}}})));
+        QCOMPARE(nodes.field("x").text(), str("7"));
+        QTest::keyClick(&nodes.field("x"), Qt::Key_Escape);
+        // The one that was not typed stays as it is, not as it is shown.
+        QVERIFY(agent(
+            "node.move",
+            obj({{"object", "v1"}, {"nodes", QJsonArray{1}}, {"by", QJsonArray{0, 0.00004}}})));
+        const auto place = [&] { return geom::nodesOf(contoursOf(shop, 0)[0])[1].at; };
+        const double y = place().y;
+        QVERIFY(y != 10.0 && nodes.isAt("60", "10"));
+        nodes.enter("x", "70");
+        QVERIFY(shop.settles());
+        QCOMPARE(place(), geom::Vec2(70, y));
+        // The keyboard goes back to the picture when there is nothing to type a place for.
+        nodes.field("x").setFocus();
+        QVERIFY(agent("node.add", obj({{"object", "v1"}, {"at", QJsonArray{35, 10}}})));
+        QVERIFY(!nodes.field("x").isEnabled());
+        QVERIFY(shop.canvas().hasFocus());
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    void nodesLookLikeNodes() {
+        Workshop shop(1);
+        takeNodes(shop);
+        const auto colour = [&](geom::Vec2 point) {
+            return shop.canvas().grab().toImage().pixelColor(shop.at(point));
+        };
+        QCOMPARE(colour({60, 40}), QColor(Qt::white));
+        shop.click({60, 40});
+        QVERIFY(colour({60, 40}) != QColor(Qt::white));
+        QCOMPARE(colour({10, 40}), QColor(Qt::white));
+    }
+
+    // What others select meanwhile counts after the drag.
+    void selectionWaitsForANodeDrag() {
+        Workshop shop(2);
+        takeNodes(shop);
+        QVERIFY(shop.settles());
+        shop.press({60, 40});
+        shop.go({70, 50});
+        shop.go({75, 55});
+        QVERIFY(
+            shop.agent->command("selection.set", obj({{"select", "v2"}})).contains(str("value")));
+        QVERIFY(shop.settles() && shop.settles());
+        QCOMPARE(shop.selected(), QStringList{str("v1")});
+        shop.release({75, 55});
+        QVERIFY(until([&] {
+            shop.agent->pump();
+            return shop.selected() == QStringList{str("v2")};
+        }));
+        QVERIFY(shop.settles());
+        QVERIFY(isNodeNear(shop, 2, {75, 55}));
         QCOMPARE(shop.messages, QStringList{});
     }
 

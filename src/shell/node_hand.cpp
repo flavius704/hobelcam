@@ -39,7 +39,8 @@ constexpr int kTenths = 10; // in a mm
 
 } // namespace
 
-NodeHand::NodeHand(Canvas& canvas, InTurn inTurn) : m_canvas(canvas), m_inTurn(std::move(inTurn)) {
+NodeHand::NodeHand(Canvas& canvas, InTurn inTurn, IsBehind isBehind)
+    : m_canvas(canvas), m_inTurn(std::move(inTurn)), m_isBehind(std::move(isBehind)) {
     m_canvas.setHand(this);
 }
 
@@ -48,7 +49,11 @@ NodeHand::~NodeHand() {
 }
 
 void NodeHand::take(proto::DrawablePtr object) {
-    m_editor.take(std::move(object));
+    if (m_editor.take(std::move(object)) && m_doing == Doing::Press) {
+        // What was pressed can have another number now, or be gone.
+        m_press.spot = m_editor.spotAt(m_press.from, m_canvas.reach());
+        choosePressed();
+    }
     if (m_pointer)
         look(*m_pointer);
     m_canvas.update();
@@ -142,10 +147,16 @@ void NodeHand::press(const QMouseEvent& event) {
     m_press.wasChosen = m_editor.isChosen(m_press.spot);
     m_doing = Doing::Press;
     emit began();
-    if (m_press.spot.kind != Kind::None && !m_press.wasChosen) {
-        m_editor.choose(m_press.spot, m_press.isAdding);
+    if (choosePressed())
         showChange();
-    }
+}
+
+bool NodeHand::choosePressed() {
+    if (m_press.spot.kind == Kind::None || m_editor.isChosen(m_press.spot))
+        return false;
+    m_press.wasChosen = false;
+    m_editor.choose(m_press.spot, m_press.isAdding);
+    return true;
 }
 
 void NodeHand::move(const QMouseEvent& event) {
@@ -155,8 +166,10 @@ void NodeHand::move(const QMouseEvent& event) {
     m_isOther = event.modifiers().testFlag(Qt::ControlModifier);
     m_isAlone = event.modifiers().testFlag(Qt::ShiftModifier);
     if (m_doing == Doing::Press) {
-        const QPointF way = event.position() - m_press.at;
-        if (std::hypot(way.x(), way.y()) < Canvas::kDragFrom)
+        if (!isFarFromPress(event.position()))
+            return;
+        // It goes along once the picture has caught up.
+        if (m_press.spot.kind != Kind::None && m_isBehind())
             return;
         m_doing = m_editor.grab(m_press.spot, m_press.from) ? Doing::Drag : Doing::Frame;
         m_canvas.showCursor();
@@ -190,6 +203,8 @@ void NodeHand::dragTo(QPointF at) {
 void NodeHand::release(const QMouseEvent& event) {
     if (m_doing == Doing::Nothing || m_doing == Doing::Nudge)
         return;
+    if (m_doing == Doing::Press)
+        move(event); // it can have waited until now
     if (m_doing != Doing::Press)
         dragTo(event.position());
     const Doing what = std::exchange(m_doing, Doing::Nothing);
@@ -201,7 +216,7 @@ void NodeHand::release(const QMouseEvent& event) {
 
 void NodeHand::done(Doing what, QPointF at) {
     if (what == Doing::Press)
-        return click();
+        return isFarFromPress(at) ? void() : click();
     if (what == Doing::Drag)
         return finish(m_editor.drop());
     geom::Bounds frame;
@@ -209,6 +224,11 @@ void NodeHand::done(Doing what, QPointF at) {
     frame.include(m_canvas.camera().toSheet(at));
     m_editor.chooseIn(frame, m_press.isAdding);
     showChange();
+}
+
+bool NodeHand::isFarFromPress(QPointF at) const {
+    const QPointF way = at - m_press.at;
+    return std::hypot(way.x(), way.y()) >= Canvas::kDragFrom;
 }
 
 void NodeHand::click() {
@@ -326,7 +346,7 @@ bool NodeHand::keyRelease(const QKeyEvent& event) {
 
 void NodeHand::nudge(const QKeyEvent& event) {
     if (m_doing == Doing::Nothing) {
-        if (!m_editor.grabChosen())
+        if (m_isBehind() || !m_editor.grabChosen())
             return;
         m_doing = Doing::Nudge;
         emit began();

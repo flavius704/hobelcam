@@ -205,8 +205,6 @@ void WorkingCopy::run(const QString& command, const QJsonObject& args, ProjectCl
 
 void WorkingCopy::wasRun(std::int64_t revision) {
     m_stepped = std::max(m_stepped, revision);
-    if (isBehind())
-        emit fellBehind();
 }
 
 void WorkingCopy::undo(ProjectClient::Reply reply) {
@@ -221,7 +219,6 @@ ProjectClient::Reply WorkingCopy::step(ProjectClient::Reply reply) {
     const Step isWaiting = std::make_shared<bool>(true);
     std::erase_if(m_steps, [](const auto& each) { return each.expired(); });
     m_steps.push_back(isWaiting);
-    emit fellBehind();
     return [this, isWaiting, reply = std::move(reply)](const ProjectClient::Outcome& outcome) {
         *isWaiting = false;
         if (!refusal(outcome))

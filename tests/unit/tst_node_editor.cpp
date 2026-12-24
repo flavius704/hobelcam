@@ -317,6 +317,12 @@ private slots:
         // Moved by one side along itself.
         e.take(drawable({line({40, 30, 20, 10})}));
         QCOMPARE(e.chosen(), str("2 | 2"));
+        // Most are where others were, but the other way round and with a new end.
+        Editing other({line({0, 10, 20, 30})});
+        other.node(0);
+        other.segment(2, true);
+        other.take(drawable({line({20, 10, 0, 40})}));
+        QCOMPARE(other.chosen(), str("0 | 2"));
         // A square moved by one side: two nodes are where others were, and that is not enough.
         Editing moved({square()});
         moved.node(1);
@@ -571,20 +577,6 @@ private slots:
         for (std::size_t i = 0; i + 1 < e.object()->contours[1].segments().size(); ++i)
             all << QString::number(4 + i);
         QCOMPARE(e.chosen(), str(" | ") + all.join(u' '));
-    }
-
-    void waits() {
-        Editing e({square()});
-        e.node(1);
-        e.setWaiting(true);
-        QVERIFY(!e.grab({Kind::Node, 1}, {10, 0}));
-        QVERIFY(!e.grabChosen());
-        QVERIFY(!e.act(Action::Remove));
-        QVERIFY(!e.addAt({Kind::Segment, 1, 0.2}));
-        QVERIFY(!e.moveTo(1, 1));
-        QCOMPARE(e.able(), str("SYDPR")); // it will be done afterwards
-        e.setWaiting(false);
-        QVERIFY(e.act(Action::Remove));
     }
 
     void keysDiffer() {
