@@ -367,6 +367,15 @@ private slots:
         QCOMPARE(d.shape("v3"), str("0,50 15,50 30,50"));
     }
 
+    void joinTheNearestEquallyNear() {
+        Drawing d;
+        d.line("0,0 10,0");
+        d.line("15,5 40,0 15,-5");
+        ACCEPTED(d.on("path.join", "all", {{str("nearest"), true}, {str("with"), str("line")}}));
+        QCOMPARE(d.counts("joined skipped_total"), str("0 1"));
+        QCOMPARE(d.value[str("skipped")][0][str("reason")].toString(), str("equally_near"));
+    }
+
     void joinWithNoCurve() {
         Drawing d;
         d.line("0,0 10,0");
@@ -374,6 +383,18 @@ private slots:
         ACCEPTED(d.on("path.join", "all", {{str("nearest"), true}, {str("with"), str("curve")}}));
         QCOMPARE(d.skipped(), str("8.5,0 no_curve"));
         QCOMPARE(d.counts("joined closed open skipped_total"), str("0 0 2 1"));
+    }
+
+    // The first gap is closed by moving, and that puts the second line onto the third.
+    void joinWithACurveThatIsGone() {
+        Drawing d;
+        d.line("0,-10 0,-0.005");
+        d.line("0,0.005 10,0");
+        d.line("7,0 30,0");
+        ACCEPTED(d.on("path.join", "all", {{str("gap"), 3.5}, {str("with"), str("curve")}}));
+        QCOMPARE(d.counts("joined closed open"), str("1 0 2"));
+        QCOMPARE(d.skipped(), str("8.5,0 no_curve"));
+        QCOMPARE(d.shape("v1"), str("0,-10 0,0 10,0"));
     }
 
     void joinStaysInItsGroup() {
@@ -517,6 +538,48 @@ private slots:
         d.line("0,0 5,0 5,10 -5,10 -5,0 -2,0 3,0");
         ACCEPTED(d.on("path.close", "v4", {{str("with"), str("curve")}}));
         QCOMPARE(d.skipped(), str("v4 0,0 no_curve"));
+    }
+
+    // There and back over the same way, which no straight line shows.
+    void closeNothingFolded() {
+        const auto closedByMoving = [](Contour contour) {
+            Drawing d{Session{registry(), withPath({std::move(contour)})}, {}};
+            const QString reply = d.on("path.close", "all", {{str("with"), str("move")}});
+            return reply == str("accepted") ? d.counts("closed skipped_total") : reply;
+        };
+        using Build = geom::ContourBuilder;
+        QCOMPARE(closedByMoving(*Build({0, 0}).arcTo({5, 5}, 0.4).arcTo({10, 0}, -0.4).open()),
+                 str("0 1"));
+        QCOMPARE(closedByMoving(*Build({0, 0})
+                                     .arcTo({5, 5}, 0.4)
+                                     .lineTo({5, 9})
+                                     .lineTo({5, 5})
+                                     .arcTo({10, 0}, -0.4)
+                                     .open()),
+                 str("0 1"));
+        // Straight only once its ends are moved, and it does not go back over whole segments.
+        QCOMPARE(
+            closedByMoving(*Build({0, 1}).lineTo({10, 0}).lineTo({3, 0}).lineTo({0, -1}).open()),
+            str("0 1"));
+        // One that only has such a part does enclose something.
+        QCOMPARE(closedByMoving(*Build({0, 0})
+                                     .lineTo({5, 0})
+                                     .lineTo({5, 9})
+                                     .lineTo({5, 0})
+                                     .lineTo({10, 0})
+                                     .lineTo({10, 9})
+                                     .lineTo({0, 9})
+                                     .open()),
+                 str("1 0"));
+        // So does the other way round of the two arcs.
+        QCOMPARE(closedByMoving(*Build({0, 0}).arcTo({5, 5}, 0.4).arcTo({10, 0}, 0.4).open()),
+                 str("1 0"));
+        // And one of very many short lines, each of which is near to the next. Their number is
+        // even, so that they would cancel each other out in pairs.
+        Build ring({0.02, 0});
+        for (int i = 1; i <= 400; ++i)
+            ring.lineTo({0.02 * std::cos(i * 0.0157), 0.02 * std::sin(i * 0.0157)});
+        QCOMPARE(closedByMoving(*ring.open()), str("1 0"));
     }
 
     void closeNothingStraight() {

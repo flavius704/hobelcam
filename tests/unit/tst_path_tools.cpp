@@ -145,6 +145,9 @@ private slots:
         QCOMPARE(
             pathLeft(obj({{"skipped", QJsonArray{skipped("no_curve", 1)}}, {"skipped_total", 1}})),
             str("Left as they are, as no smooth curve leads from one end to the other: 1."));
+        QCOMPARE(pathLeft(obj(
+                     {{"skipped", QJsonArray{skipped("equally_near", 1)}}, {"skipped_total", 1}})),
+                 str("Left apart, as an end has two others equally near: 1."));
         const QJsonArray corners{skipped("edge_too_short", 1),  skipped("cuts_contour", 2),
                                  skipped("no_fit", 3),          skipped("cubic_edge", 4),
                                  skipped("not_right_angle", 5), skipped("unclear_side", 6)};

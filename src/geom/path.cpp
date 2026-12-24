@@ -273,12 +273,15 @@ std::optional<Segment> smooth(const Segment& before, const Segment& after) {
     // ends point away from each other.
     const double angle = (turned(leaving) + turned(arriving)) / 2.0;
     const double reach = 2.0 / 3.0 * length / std::max(1.0 + std::cos(angle), 0.5);
-    const auto isBeside = [&](Vec2 way) {
-        return std::abs(cross(chord, way)) / length * reach > tol::kSamePoint;
-    };
-    if (isBeside(leaving) || isBeside(arriving))
+    // How far the curve gets to the side of the straight way.
+    const double beside =
+        std::max(std::abs(cross(chord, leaving)), std::abs(cross(chord, arriving))) / length *
+        reach;
+    const bool pointAtEachOther = dot(chord, leaving) > 0.0 && dot(chord, arriving) > 0.0;
+    // One that has to turn back needs some room for it, or it runs over the ends.
+    if (beside > (pointAtEachOther ? tol::kSamePoint : tol::kCurve))
         return Segment::cubic(from, from + reach * leaving, to - reach * arriving, to);
-    if (dot(chord, leaving) > 0.0 && dot(chord, arriving) > 0.0)
+    if (pointAtEachOther)
         return Segment::line(from, to);
     return std::nullopt;
 }
@@ -288,13 +291,10 @@ bool meet(Vec2 p, Vec2 q) {
     return distance(p, q) <= tol::kJoinGap;
 }
 
-// Must not be asked for a curve that does not exist.
-Link link(const Segment& before, const Segment& after, Bridge bridge) {
+// Moves the two ends together.
+Link link(const Segment& before, const Segment& after) {
     const Vec2 a = before.end();
     const Vec2 b = after.start();
-    if (bridge != Bridge::Move && !meet(a, b))
-        return {{before, bridge == Bridge::Line ? Segment::line(a, b) : *smooth(before, after)},
-                {after}};
     if (samePlace(a, b)) {
         if (auto moved = movedStart(after, a))
             return {{before}, *std::move(moved)};
@@ -311,37 +311,80 @@ Link link(const Segment& before, const Segment& after, Bridge bridge) {
     return {{before, Segment::line(a, b)}, {after}};
 }
 
+struct Chain {
+    std::optional<Contour> contour;
+    // Instead of it, the joints that Bridge::Curve has no curve for. Joint i is behind piece i.
+    std::vector<std::size_t> apart;
+};
+
 // Joins the pieces in order, and the last to the first if `closed`.
-Contour chain(const std::vector<std::vector<Segment>>& pieces, bool closed, Bridge bridge) {
-    std::vector<Segment> result;
+Chain chain(const std::vector<std::vector<Segment>>& pieces, bool closed, Bridge bridge) {
+    std::vector<Segment> moved;
     const auto add = [&](const std::vector<Segment>& segments, std::size_t from = 0) {
-        result.insert(result.end(), segments.begin() + static_cast<std::ptrdiff_t>(from),
-                      segments.end());
+        moved.insert(moved.end(), segments.begin() + static_cast<std::ptrdiff_t>(from),
+                     segments.end());
     };
-    for (const std::vector<Segment>& piece : pieces) {
-        if (result.empty()) {
+    const auto isBridged = [&](const Segment& before, const Segment& after) {
+        return bridge != Bridge::Move && !meet(before.end(), after.start());
+    };
+    // All moving comes first: it can turn the segment on the other side of a gap, and a curve
+    // has to follow that.
+    struct Gap {
+        std::size_t joint;
+        std::size_t at; // the segment behind it
+    };
+    std::vector<Gap> gaps;
+    add(pieces.front());
+    for (std::size_t i = 1; i < pieces.size(); ++i) {
+        const std::vector<Segment>& piece = pieces[i];
+        if (isBridged(moved.back(), piece.front())) {
+            gaps.push_back({i - 1, moved.size()});
             add(piece);
             continue;
         }
-        const Link joint = link(result.back(), piece.front(), bridge);
-        result.pop_back();
+        const Link joint = link(moved.back(), piece.front());
+        moved.pop_back();
         add(joint.before);
         add(joint.after);
         add(piece, 1);
     }
-    if (closed) {
-        if (result.size() == 1) {
+    if (closed && isBridged(moved.back(), moved.front())) {
+        gaps.push_back({pieces.size() - 1, moved.size()});
+    } else if (closed) {
+        if (moved.size() == 1) {
             // Both ends of one segment would move, which could collapse it.
-            const auto halves = result.front().split(0.5);
-            result = {halves.first, halves.second};
+            const auto halves = moved.front().split(0.5);
+            moved = {halves.first, halves.second};
         }
-        const Link joint = link(result.back(), result.front(), bridge);
-        const std::vector<Segment> middle(result.begin() + 1, result.end() - 1);
-        result = joint.after;
+        const Link joint = link(moved.back(), moved.front());
+        const std::vector<Segment> middle(moved.begin() + 1, moved.end() - 1);
+        moved = joint.after;
         add(middle);
         add(joint.before);
+        for (Gap& gap : gaps)
+            gap.at += joint.after.size() - 1;
     }
-    return contourOf(std::move(result), closed);
+
+    Chain result;
+    std::vector<Segment> all;
+    std::size_t next = 0;
+    for (const Gap& gap : gaps) {
+        for (; next < gap.at; ++next)
+            all.push_back(moved[next]);
+        const Segment& before = moved[gap.at - 1];
+        const Segment& after = moved[gap.at % moved.size()];
+        const auto between = bridge == Bridge::Line ? Segment::line(before.end(), after.start())
+                                                    : smooth(before, after);
+        if (between)
+            all.push_back(*between);
+        else
+            result.apart.push_back(gap.joint);
+    }
+    for (; next < moved.size(); ++next)
+        all.push_back(moved[next]);
+    if (result.apart.empty())
+        result.contour = contourOf(std::move(all), closed);
+    return result;
 }
 
 double effectiveGap(double gap) {
@@ -552,9 +595,17 @@ bool runsBack(const Segment& before, const Segment& after, double width) {
     const Segment& shorter = beforeIsShorter ? before : after;
     const Segment& longer = beforeIsShorter ? after : before;
     const Vec2 middle = shorter.pointAt(0.5);
+    const double length = shorter.length();
     // Near where they meet everything is close, so a short one has to be closer.
-    width = std::min(width, shorter.length() / 8.0);
-    return distance(longer.pointAt(nearestParameter(longer, middle)), middle) <= width;
+    width = std::min(width, length / 8.0);
+    const double beside = nearestParameter(longer, middle);
+    if (distance(longer.pointAt(beside), middle) > width)
+        return false;
+    // One that only crosses the other there is out of its width again a quarter further on.
+    const Vec2 along = longer.derivativeAt(beside);
+    const Vec2 way = shorter.derivativeAt(0.5);
+    return std::abs(cross(along, way)) * length / 4.0 <=
+           width * geom::length(along) * geom::length(way);
 }
 
 namespace {
@@ -595,7 +646,8 @@ private:
 } // namespace
 
 JoinOutcome join(const std::vector<Contour>& contours, double gap, JoinRule rule, Bridge bridge) {
-    gap = effectiveGap(gap);
+    // The nearest of two are joined at any distance, and their other ends if they meet.
+    gap = rule == JoinRule::NearestOfTwo ? tol::kJoinGap : effectiveGap(gap);
     JoinOutcome outcome;
     const double reach = std::max(gap, tol::kSamePoint);
     // End e is the start of contour e / 2 if e is even, its end if odd.
@@ -691,18 +743,22 @@ JoinOutcome join(const std::vector<Contour>& contours, double gap, JoinRule rule
                            ? x.middle.x < y.middle.x
                            : x.middle.y < y.middle.y;
             });
-            const std::size_t otherA = first.a ^ 1;
-            const std::size_t otherB = first.b ^ 1;
             const bool isShared = std::ranges::any_of(
                 ways, [&](const Way& w) { return (w.a == first.a) != (w.b == first.b); });
             if (isShared) {
                 outcome.crowded.push_back(first.middle);
-            } else if (runsBack(last(first.a), last(first.b).reversed(), tol::kJoinGap)) {
-                outcome.doubled.push_back(first.middle);
             } else {
-                addPair(first.a, first.b);
-                if (!pairs.empty() && meet(endPoint(otherA), endPoint(otherB)))
-                    addPair(otherA, otherB);
+                const auto addUnlessDoubled = [&](std::size_t a, std::size_t b) {
+                    if (runsBack(last(a), last(b).reversed(), tol::kJoinGap))
+                        outcome.doubled.push_back(midpoint(endPoint(a), endPoint(b)));
+                    else
+                        addPair(a, b);
+                };
+                addUnlessDoubled(first.a, first.b);
+                const std::size_t otherA = first.a ^ 1;
+                const std::size_t otherB = first.b ^ 1;
+                if (meet(endPoint(otherA), endPoint(otherB)))
+                    addUnlessDoubled(otherA, otherB);
             }
         }
     } else {
@@ -750,13 +806,15 @@ JoinOutcome join(const std::vector<Contour>& contours, double gap, JoinRule rule
     }
 
     std::vector<bool> used(contours.size(), false);
-    for (std::size_t i = 0; i < contours.size(); ++i) {
-        if (used[i])
+    for (std::size_t i = 0; i < contours.size();) {
+        if (used[i]) {
+            ++i;
             continue;
-        used[i] = true;
+        }
         if (contours[i].closed() || (linked[2 * i] == kNone && linked[2 * i + 1] == kNone)) {
             outcome.contours.push_back(contours[i]);
             outcome.sources.push_back({i});
+            ++i;
             continue;
         }
         // An oriented piece: contour index and whether it runs backwards.
@@ -777,7 +835,6 @@ JoinOutcome join(const std::vector<Contour>& contours, double gap, JoinRule rule
                 break;
             }
             forward.push_back({other / 2, other % 2 == 1});
-            used[other / 2] = true;
         }
         std::vector<Piece> backward;
         if (!closed) {
@@ -788,7 +845,6 @@ JoinOutcome join(const std::vector<Contour>& contours, double gap, JoinRule rule
                     break;
                 current = {other / 2, other % 2 == 0};
                 backward.push_back(current);
-                used[current.index] = true;
             }
         }
         std::vector<std::vector<Segment>> pieces;
@@ -800,8 +856,23 @@ JoinOutcome join(const std::vector<Contour>& contours, double gap, JoinRule rule
                                             : contours[piece.index].segments());
             sources.push_back(piece.index);
         }
-        outcome.contours.push_back(chain(std::move(pieces), closed, bridge));
+        Chain made = chain(pieces, closed, bridge);
+        if (!made.contour) {
+            // There was a curve before other ends were moved. Without these joints it is tried
+            // again, as what is left of the chain can be moved differently.
+            for (const std::size_t joint : made.apart) {
+                const std::size_t a = order[joint].tail();
+                const std::size_t b = order[(joint + 1) % order.size()].head();
+                outcome.straight.push_back(midpoint(endPoint(a), endPoint(b)));
+                linked[a] = linked[b] = kNone;
+            }
+            continue;
+        }
+        for (const std::size_t source : sources)
+            used[source] = true;
+        outcome.contours.push_back(*std::move(made.contour));
         outcome.sources.push_back(std::move(sources));
+        ++i;
     }
     return outcome;
 }
@@ -810,7 +881,7 @@ PathOutcome close(const Contour& contour, double gap, Bridge bridge) {
     if (contour.closed())
         return {PathResult::Closed, {}};
     if (bridge == Bridge::Move || withinGap(contour.start(), contour.end(), effectiveGap(gap)))
-        return {PathResult::Done, {chain({contour.segments()}, true, Bridge::Move)}};
+        return {PathResult::Done, {*chain({contour.segments()}, true, Bridge::Move).contour}};
     std::vector<Segment> segments = contour.segments();
     const auto bridged = bridge == Bridge::Line ? Segment::line(contour.end(), contour.start())
                                                 : smooth(segments.back(), segments.front());
