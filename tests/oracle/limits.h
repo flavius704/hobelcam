@@ -17,4 +17,14 @@ inline constexpr int maxAxis = 512;
 inline constexpr int maxRoll = 40000;
 inline constexpr int maxDepth = 32;
 inline constexpr double maxCoordinate = 1000000;
+
+// corners.cpp. Lines and arcs are not flattened there, so without cubics only what the
+// kernel may merge is left (tol::kSamePoint, 1e-6), with some room for sums of it.
+inline constexpr double exactBand = 1e-5;
+// Points of a contour closer than this touch.
+inline constexpr double touch = 1e-6;
+// Where a sharp tip is cut off, in distances from the corner.
+inline constexpr double reach = 10;
+inline constexpr int cornerGrid = 64;
+inline constexpr int maxCubicSteps = 4000;
 } // namespace oracle::limits

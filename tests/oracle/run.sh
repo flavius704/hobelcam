@@ -8,10 +8,17 @@ for mode in dev asan; do
     if [ "$mode" = asan ]; then
         set -- -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
     fi
-    output="../../build/oracle/$mode"
-    "${CXX:-c++}" -std=c++20 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wsign-conversion \
-        -Wshadow -Wold-style-cast -Wnon-virtual-dtor -Woverloaded-virtual -ffp-contract=off \
-        "$@" oracle.cpp selftest.cpp -o "$output"
-    LC_ALL=C "$output"
-    LC_ALL=lt_LT.UTF-8 "$output"
+    for name in oracle corners; do
+        selftest=selftest.cpp
+        output="../../build/oracle/$mode"
+        if [ "$name" = corners ]; then
+            selftest=corners_selftest.cpp
+            output="$output-corners"
+        fi
+        "${CXX:-c++}" -std=c++20 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wsign-conversion \
+            -Wshadow -Wold-style-cast -Wnon-virtual-dtor -Woverloaded-virtual -ffp-contract=off \
+            "$@" "$name.cpp" "$selftest" -o "$output"
+        LC_ALL=C "$output"
+        LC_ALL=lt_LT.UTF-8 "$output"
+    done
 done
