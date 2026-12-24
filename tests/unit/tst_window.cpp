@@ -49,6 +49,7 @@
 #include <QTimer>
 #include <QToolButton>
 #include <QTreeWidget>
+#include <QWheelEvent>
 
 #include <signal.h>
 
@@ -9125,6 +9126,139 @@ private slots:
             cuts += piece.has_value();
         }
         QVERIFY(cuts > 20);
+    }
+
+    // ---- Review of the node tool at e55ff8d
+
+    static void polyline(Workshop& shop, const std::vector<geom::Vec2>& points, bool isClosed) {
+        QJsonArray list;
+        for (const geom::Vec2 point : points)
+            list.append(QJsonArray{point.x, point.y});
+        const std::size_t before = objectsIn(shop.project());
+        QCOMPARE(run(shop.project(), "draw.polyline",
+                     obj({{"on", layerIds(shop)[0]}, {"points", list}, {"closed", isClosed}})),
+                 QString());
+        QVERIFY(until([&] { return objectsIn(shop.project()) == before + 1; }));
+    }
+    static void takeNodesAt(Workshop& shop, geom::Vec2 outline) {
+        QVERIFY(shop.settles());
+        shop.click(outline);
+        action(shop.window, "Edit Nodes")->trigger();
+        QVERIFY(Nodes{shop}.panel());
+        QVERIFY(Nodes{shop}.says("Click a node"));
+    }
+
+    void typedPlaceFarTooFar() {
+        Workshop shop(1);
+        takeNodes(shop);
+        const Nodes nodes{shop};
+        shop.click({60, 40});
+        for (const char* far : {"1000000000000", "1e300", "-1e12"}) {
+            nodes.enter("x", far);
+            QVERIFY(shop.settles());
+            QVERIFY(nodes.shows("10,10 60,10 60,40 10,40"));
+            QVERIFY(nodes.isAt("60", "40"));
+        }
+    }
+
+    // While a node is dragged someone else locks its layer, deletes or groups the object, or
+    // gives it other nodes.
+    void othersDuringADrag() {
+        for (int what = 0; what < 5; ++what) {
+            Workshop shop(2);
+            takeNodes(shop);
+            QVERIFY(shop.settles());
+            const Nodes nodes{shop};
+            shop.press({60, 40});
+            shop.go({70, 50});
+            shop.go({75, 55});
+            const QJsonObject args = what == 0 ? obj({{"id", layerIds(shop)[0]}, {"locked", true}})
+                                     : what == 1 ? obj({{"objects", "v1"}})
+                                     : what == 2 ? obj({{"objects", "v1 v2"}})
+                                     : what == 3
+                                         ? obj({{"object", "v1"}, {"nodes", QJsonArray{0}}})
+                                         : obj({{"id", layerIds(shop)[0]}, {"visible", false}});
+            const char* const names[] = {"layer.lock", "arrange.delete", "arrange.group",
+                                         "node.remove", "layer.show"};
+            const auto done = shop.agent->command(names[what], args);
+            QVERIFY2(!done.contains(str("code")), names[what]);
+            QVERIFY(shop.settles());
+            const QString theirs = what == 1 ? QString() : Nodes::of(shop.project().view());
+            shop.go({80, 60});
+            shop.release({80, 60});
+            QVERIFY(shop.settles() && shop.settles());
+            if (what != 1)
+                QCOMPARE(Nodes::of(shop.project().view()), theirs);
+            QVERIFY(nodes.shows(Nodes::of(shop.project().view()).toUtf8().constData()));
+        }
+    }
+
+    // A number is typed for the node that was clicked last, though the click still waits.
+    void typesForANodeThatIsNotChosenYet() {
+        Workshop shop(1);
+        takeNodes(shop);
+        const Nodes nodes{shop};
+        shop.click({60, 40});
+        shop.key(Qt::Key_Right);
+        QVERIFY(shop.settles());
+        action(shop.window, "Undo")->trigger();
+        shop.click({10, 40});
+        nodes.enter("x", "20");
+        QVERIFY(shop.settles() && shop.settles());
+        QCOMPARE(Nodes::of(shop.project().view()), str("10,10 60,10 60,40 20,40"));
+    }
+
+    void escapeAtEveryMoment() {
+        for (int moment = 0; moment < 5; ++moment) {
+            Workshop shop(1);
+            takeNodes(shop);
+            QVERIFY(shop.settles());
+            const auto revision = shop.project().seen();
+            const auto escape = [&](int at) {
+                if (at == moment)
+                    shop.key(Qt::Key_Escape);
+            };
+            shop.press({60, 40});
+            escape(0);
+            shop.go({62, 42});
+            escape(1);
+            shop.go({75, 55});
+            escape(2);
+            shop.go({80, 60});
+            escape(3);
+            shop.release({80, 60});
+            escape(4);
+            QVERIFY(shop.settles());
+            QCOMPARE(shop.project().seen() - revision, moment == 4 ? 1 : 0);
+        }
+    }
+
+    // The wheel turns while a node is held.
+    void zoomsWhileANodeIsHeld() {
+        Workshop shop(1);
+        takeNodes(shop);
+        QVERIFY(shop.settles());
+        const auto turn = [&](geom::Vec2 at) {
+            const QPointF place = shop.at(at);
+            QWheelEvent wheel(place, shop.canvas().mapToGlobal(place), {}, {0, 240}, Qt::LeftButton,
+                              {}, Qt::NoScrollPhase, false);
+            QApplication::sendEvent(&shop.canvas(), &wheel);
+        };
+        const auto revision = shop.project().seen();
+        shop.press({60, 40});
+        turn({60, 40});
+        shop.release({60, 40});
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.project().seen(), revision);
+        shop.press({60, 40});
+        shop.go({70, 50});
+        shop.go({75, 55});
+        turn({75, 55});
+        shop.go({80, 60});
+        shop.release({80, 60});
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.project().seen(), revision + 1);
+        QVERIFY(isNodeNear(shop, 2, {80, 60}));
     }
 };
 

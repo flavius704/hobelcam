@@ -5,6 +5,7 @@
 #include "doc/session.h"
 #include "doc_samples.h"
 #include "geom/shapes.h"
+#include "geom/transform.h"
 #include "shell/node_editor.h"
 #include "support/test_main.h"
 
@@ -647,6 +648,107 @@ private slots:
         }
         QVERIFY(done > 800);
         QCOMPARE(commands.size(), 9);
+    }
+
+    // ---- Review of e55ff8d
+
+    // Far away and very small.
+    void dragsFarAway() {
+        for (const double far : {0.0, 1e5, 1e8})
+            for (const double size : {0.01, 1.0, 1e4}) {
+                std::vector<Contour> contours{*geom::rectangleOutline({far, -far}, size, size, 0)};
+                Editing e(contours);
+                Host host(contours);
+                const std::vector<Vec2> places{{far + 1.5 * size, 0.3 * size - far},
+                                               {far + 0.5 * size, -0.25 * size - far},
+                                               {far + 0.1 * size, -0.5 * size - far}};
+                for (const Vec2 to : places)
+                    for (const Kind kind : {Kind::Node, Kind::Segment}) {
+                        e.choose({kind, 1, 0.5}, false);
+                        QVERIFY(e.grab({kind, 1, 0.5}, e.parts()[0].nodes[1].at));
+                        e.dragTo(to, false);
+                        if (const auto edit = e.drop())
+                            QCOMPARE(host.doesAsShown(*edit), QString());
+                    }
+            }
+    }
+
+    // The same as the host for outlines out of the ordinary: with one and two nodes, on each
+    // other, with a node on a segment, tiny and far away.
+    void oddOnesAsTheHost() {
+        std::mt19937 random(20261224);
+        const auto pick = [&](std::size_t n) {
+            return std::uniform_int_distribution<std::size_t>(0, n - 1)(random);
+        };
+        const std::vector<Contour> circle{
+            *ContourBuilder({0, 0}).arcTo({10, 0}, 1.0).arcTo({0, 0}, 1.0).close()};
+        const std::vector<Contour> loop{
+            *ContourBuilder({0, 0}).cubicTo({10, 10}, {-10, 10}, {0, 0}).close()};
+        const std::vector<Contour> half{
+            *ContourBuilder({0, 0}).lineTo({10, 0}).arcTo({0, 0}, 1.0).close()};
+        const std::vector<Contour> single{*ContourBuilder({0, 0}).lineTo({10, 0}).open()};
+        const std::vector<Contour> through{*ContourBuilder({0, 0})
+                                                .lineTo({10, 0})
+                                                .lineTo({10, 10})
+                                                .lineTo({5, 10})
+                                                .lineTo({5, 0})
+                                                .lineTo({5, -5})
+                                                .open()};
+        const std::vector<Contour> doubled{square(), square(), square().reversed()};
+        std::size_t done = 0;
+        for (const auto& odd : {circle, loop, half, single, through, doubled})
+            for (const auto& [far, size] : {std::pair(0.0, 1.0), std::pair(0.0, 1e-3),
+                                            std::pair(1e7, 1.0), std::pair(-1e6, 1e3)})
+                for (int run = 0; run < 40; ++run) {
+                    std::vector<Contour> contours;
+                    for (const Contour& contour : odd)
+                        contours.push_back(
+                            contour.transformed(geom::Transform::scaling(size, size))
+                                .transformed(geom::Transform::translation({far, -far})));
+                    Editing e(contours);
+                    Host host(contours);
+                    std::uniform_real_distribution<double> around(-5 * size, 15 * size);
+                    const auto place = [&] {
+                        return Vec2{far + around(random), around(random) - far};
+                    };
+                    for (int step = 0; step < 8 && !e.parts().empty(); ++step) {
+                        std::size_t nodes = 0;
+                        std::size_t segments = 0;
+                        for (const NodeEditor::Part& part : e.parts()) {
+                            nodes += part.isNode.size();
+                            segments += part.isSegment.size();
+                        }
+                        if (pick(2))
+                            e.node(pick(nodes), pick(2) == 1);
+                        else
+                            e.segment(pick(segments), pick(2) == 1);
+                        std::optional<NodeEdit> edit;
+                        switch (pick(4)) {
+                        case 0:
+                            if (e.grabChosen()) {
+                                e.dragTo({around(random), around(random)}, false);
+                                edit = e.drop();
+                            }
+                            break;
+                        case 1: {
+                            const Spot spot{Kind::Segment, pick(segments),
+                                            0.05 + 0.1 * double(pick(10))};
+                            if (e.grab(spot, place())) {
+                                e.dragTo(place(), pick(2) == 1);
+                                edit = e.drop();
+                            }
+                            break;
+                        }
+                        default:
+                            edit = e.act(kAll[pick(kAll.size())]);
+                        }
+                        if (!edit)
+                            continue;
+                        ++done;
+                        QCOMPARE(host.doesAsShown(*edit), QString());
+                    }
+                }
+        QVERIFY(done > 2000);
     }
 };
 
