@@ -17,7 +17,9 @@
 #include <QFileInfo>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QtEndian>
 
+#include <bit>
 #include <cmath>
 #include <limits>
 #include <memory>
@@ -259,6 +261,54 @@ private slots:
         QCOMPARE(read(whole + whole.sliced(first + second)), std::pair(3, RecordFile::Read::Torn));
         QCOMPARE(read(whole + whole.sliced(first + second).chopped(1)),
                  std::pair(3, RecordFile::Read::Torn));
+    }
+
+    // As above, but the hole is right in front of the last record, which was acknowledged too.
+    // One that a crash has cut off is shorter than its header says, and this one is whole.
+    void missingBeforeTheLast() {
+        const QByteArray whole = threeRecords(file("a"));
+        const qsizetype first = 24 + body(1).size();
+        write(file("a"), whole.first(first) + whole.sliced(first + 24 + body(2).size()));
+        {
+            const auto records = openRecords(file("a"));
+            const auto found = readThree(*records);
+            QEXPECT_FAIL("", "The last one is dropped without a word, M1-39", Continue);
+            QCOMPARE(found, std::pair(1, RecordFile::Read::Damaged));
+        }
+
+        // The same in a journal: without the start of a command, its commit is not at its place.
+        Open open(m_registry, folder(), {path("a.hbl"), {}, {}});
+        QCOMPARE(open.random(1), QString());
+        const qsizetype from = bytesOf(journalOf("a.hbl")).size();
+        open.journal->begin(str("test.random"), {{str("seed"), 2}});
+        const qsizetype to = bytesOf(journalOf("a.hbl")).size();
+        QVERIFY(open.session->run(str("test.random"), {{str("seed"), 2}}, Author::Gui, 1, &open));
+        QCOMPARE(open.session->revision(), 2);
+        open.journal.reset();
+        QByteArray bytes = bytesOf(journalOf("a.hbl"));
+        QVERIFY(to > from && bytes.size() > to);
+        write(journalOf("a.hbl"), bytes.remove(from, to - from));
+        QEXPECT_FAIL("", "Revision 2 is dropped without a word, M1-39", Continue);
+        QCOMPARE(codeOfFind("a.hbl"), str("damaged"));
+    }
+
+    // What a crash cut off is no damage, whatever the bytes in it look like. These are the
+    // coordinates x = 10.00000057, y = 0 and a radius of 4 of an ordinary circle.
+    void likeARecordInside() {
+        QByteArray inside(24, '\0');
+        qToLittleEndian(quint64(0x402400004c4a4248), inside.data());
+        qToLittleEndian(std::bit_cast<quint64>(4.0), inside.data() + 16);
+        {
+            auto made = RecordFile::create(file("a"));
+            QVERIFY(made.index() == 0);
+            QVERIFY(!std::get<0>(made)->append(1, body(1)));
+            QVERIFY(!std::get<0>(made)->append(2, "before" + inside + "after"));
+        }
+        write(file("a"), bytesOf(file("a")).chopped(1));
+        const auto records = openRecords(file("a"));
+        const auto found = readThree(*records);
+        QEXPECT_FAIL("", "Three numbers are taken for a record without bytes, M1-39", Continue);
+        QCOMPARE(found, std::pair(1, RecordFile::Read::Torn));
     }
 
     // The bytes behind the gap are more than are read at once.
