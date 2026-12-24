@@ -29,6 +29,7 @@
 #include <map>
 #include <memory>
 #include <set>
+#include <utility>
 
 using namespace hobel;
 using namespace hobel::proto;
@@ -1758,17 +1759,33 @@ private slots:
                 soon(*m_gui, [&] { return m_gui->replies.contains(m_gui->lastId()); });
                 return m_gui->replies.contains(m_gui->lastId());
             };
-            (void)QFile::remove(log);
-            need(work(0), str("died without a reason"));
-            kill(*m_gui);
-            const QStringList calls = linesOf(log);
-            int replaced = 0;
-            for (int i = 0; i < calls.size(); ++i)
-                if (calls[i].endsWith(str("/other.hbl")))
-                    replaced = i + 1;
-            need(replaced > 0, str("no call makes the new file"));
+            // The number of the last call that made the new file, and how many did.
+            const auto replacedBy = [&] {
+                const QStringList calls = linesOf(log);
+                std::pair<int, int> found{0, 0};
+                for (int i = 0; i < calls.size(); ++i)
+                    if (calls[i].endsWith(str("/other.hbl")))
+                        found = {i + 1, found.second + 1};
+                return found;
+            };
+            // The thread that flushes the journal makes calls too, when its time comes. So the
+            // number can be another one the next time, and then it dies elsewhere.
+            bool isPlace = false;
+            for (int attempt = 0; attempt < 10 && !isPlace; ++attempt) {
+                (void)QFile::remove(log);
+                need(work(0), str("died without a reason"));
+                kill(*m_gui);
+                const auto [replaced, times] = replacedBy();
+                need(replaced > 0, str("no call makes the new file"));
 
-            need(!work(replaced + 1), str("the host does not die"));
+                (void)QFile::remove(log);
+                const bool isAlive = work(replaced + 1);
+                isPlace = replacedBy() == std::pair(replaced, times);
+                need(!isPlace || !isAlive, str("the host does not die"));
+                if (!isPlace && m_gui->process->state() != QProcess::NotRunning)
+                    kill(*m_gui);
+            }
+            need(isPlace, str("it never dies at the right place"));
             const ProjectPath from = pathOf("job.hbl", ProjectPath::For::Existing);
             const ProjectPath to = pathOf("other.hbl", ProjectPath::For::Existing);
             need(m_gui->process->waitForFinished(20000), str("the host does not die"));
