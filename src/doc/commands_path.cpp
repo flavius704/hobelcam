@@ -61,17 +61,9 @@ using geom::Vec2;
 constexpr auto kModifies = Command::Effect::Modifies;
 constexpr double kUsualRadius = 1.0; // mm, about what a pointer hits in a whole sheet's view
 
-QJsonArray json(Vec2 p) {
-    return {p.x, p.y};
-}
-
 Vec2 vec2(const QJsonValue& value) {
     const QJsonArray pair = value.toArray();
     return {pair[0].toDouble(), pair[1].toDouble()};
-}
-
-const std::vector<Contour>& contoursOf(const Object& path) {
-    return std::get<Path>(path.content).contours;
 }
 
 // The same object as an ordinary path with these contours.
@@ -464,23 +456,6 @@ Result<QJsonObject> breakApart(CommandContext& context, const Arguments& argumen
 
 // ---- One contour at a point
 
-// The path the argument "object" names, on a layer or in a group, that is not locked.
-Result<ObjectPlace> pathArgument(const CommandContext& context, const Arguments& arguments) {
-    const Id id = arguments.text("object");
-    const auto place = findObject(context.project(), id);
-    if (!place)
-        return refusal("not_found", QStringLiteral("There is no object %1.").arg(id), {}, "object");
-    if (std::holds_alternative<Group>(place->object->content))
-        return refusal("not_a_path", QStringLiteral("Object %1 is a group.").arg(id),
-                       QStringLiteral("Name a path in it; query.children lists them."), "object");
-    if (place->layer->locked)
-        return refusal("locked",
-                       QStringLiteral("Object %1 is on the locked layer %2, so it cannot change.")
-                           .arg(id, place->layer->id),
-                       QStringLiteral("Unlock the layer with layer.lock."), "object");
-    return *place;
-}
-
 // Every path on the layer or in the object with its place, bottom to top.
 template <typename Visit>
 void eachPlace(const std::vector<ObjectPtr>& objects, ObjectPlace in, const Visit& visit) {
@@ -541,7 +516,7 @@ Result<Target> targetArgument(const CommandContext& context, const Arguments& ar
         }
     };
     if (byObject) {
-        const auto place = pathArgument(context, arguments);
+        const auto place = editablePath(context.project(), arguments);
         if (!place)
             return place.error();
         look(place.value());
@@ -650,7 +625,7 @@ double howFar(const Contour& contour, Vec2 p) {
 }
 
 Result<QJsonObject> split(CommandContext& context, const Arguments& arguments) {
-    const auto place = pathArgument(context, arguments);
+    const auto place = editablePath(context.project(), arguments);
     if (!place)
         return place.error();
     const std::vector<Contour>& contours = contoursOf(*place.value().object);

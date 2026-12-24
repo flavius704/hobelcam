@@ -21,8 +21,15 @@ void collectPaths(const ObjectPtr& object, std::vector<ObjectPtr>& paths) {
 
 Result<bool> storableContours(const std::vector<geom::Contour>& contours, const Id& id) {
     geom::Bounds all;
-    for (const geom::Contour& contour : contours)
+    for (const geom::Contour& contour : contours) {
         all.include(contour.bounds());
+        // They are stored as well and can be far outside the curve.
+        for (const geom::Segment& s : contour.segments())
+            if (s.kind() == geom::Segment::Kind::Cubic) {
+                all.include(s.control1());
+                all.include(s.control2());
+            }
+    }
     const auto far = [](geom::Vec2 p) {
         return std::abs(p.x) > kLargestCoordinate || std::abs(p.y) > kLargestCoordinate;
     };
