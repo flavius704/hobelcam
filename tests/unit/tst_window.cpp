@@ -4711,6 +4711,24 @@ private slots:
         QCOMPARE(lengthOf(shop), before - 70.0);
     }
 
+    // A click is an edit, so there is nothing to redo after it, also while it waits.
+    void redoAfterAWaitingClick() {
+        Workshop shop(0);
+        line(shop, {10, 100}, {200, 100});
+        line(shop, {80, 50}, {80, 150});
+        line(shop, {120, 50}, {120, 150});
+        action(shop.window, "Scissors")->trigger();
+        const double before = lengthOf(shop);
+        cutsWhatItShows(shop, {40, 100}, 70);
+        action(shop.window, "Undo")->trigger();
+        shop.click({120, 140}); // 50 mm, waits for the undo
+        action(shop.window, "Redo")->trigger();
+        for (int i = 0; i < 3; ++i)
+            QVERIFY(shop.settles());
+        QCOMPARE(lengthOf(shop), before - 50.0);
+        QCOMPARE(shop.messages, QStringList{str("Nothing to redo.")});
+    }
+
     // Nothing of the project that died keeps the reopened one waiting.
     void cutsAfterReopening() {
         Workshop shop(0);

@@ -237,12 +237,16 @@ void ProjectClient::finished(const Outcome& outcome) {
                 if (waiting.seen && revision == *waiting.seen + 1)
                     waiting.seen = revision;
         }
-    } else {
-        while (!m_waiting.empty() && isHistory(m_waiting.front().name))
+    }
+    bool isDropping = false;
+    if (std::holds_alternative<proto::RpcError>(outcome)) {
+        for (; !m_waiting.empty() && isHistory(m_waiting.front().name); isDropping = true)
             m_waiting.pop_front();
     }
     if (done.reply)
         done.reply(outcome);
+    if (isDropping)
+        emit historyDropped();
     sendNext();
 }
 

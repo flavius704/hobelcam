@@ -772,9 +772,9 @@ Scissors::Cut ProjectTab::showCut(geom::Vec2 point) {
 void ProjectTab::cut(geom::Vec2 point) {
     if (!m_cutPanel || !isReady())
         return;
+    m_nextCut.reset();
     if (!m_copy->isBehind())
         return carryOut(showCut(point), point);
-    m_nextCut.reset();
     // What was clicked before stays marked, so this one is not.
     if (const Scissors::Cut next = cutAt(point); next.piece)
         m_nextCut = NextCut{m_canvas->sheet(), point, *next.piece};
@@ -1053,11 +1053,19 @@ void ProjectTab::undo() {
     // To the person the last point is what was done last.
     if (m_canvas->takeBackPoint())
         return;
+    // Or the click that waits, which the host does not know of yet.
+    if (std::exchange(m_nextCut, std::nullopt))
+        return;
     m_canvas->leaveGesture();
     m_copy->undo([this](const auto& outcome) { historyReply(outcome, tr("Nothing to undo.")); });
 }
 
 void ProjectTab::redo() {
+    // As after every other edit, also if it is one that still waits.
+    if (m_nextCut) {
+        emit said(tr("Nothing to redo."));
+        return;
+    }
     m_canvas->leaveGesture();
     m_copy->redo([this](const auto& outcome) { historyReply(outcome, tr("Nothing to redo.")); });
 }
