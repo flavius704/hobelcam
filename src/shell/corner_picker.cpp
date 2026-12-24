@@ -139,17 +139,14 @@ Contour CornerPicker::Side::contour() const {
     return *Contour::fromSegments(std::move(own), false);
 }
 
-std::optional<CornerPicker::Side> CornerPicker::sideAt(const SheetIndex& index, Vec2 point,
-                                                       double reach) {
-    const auto outline = index.outlineAt(point, reach);
-    if (!outline)
-        return std::nullopt;
-    const Contour& contour = **outline;
+CornerPicker::Side CornerPicker::sideOf(const SheetIndex::Outline& outline, Vec2 point) {
+    const Contour& contour = *outline;
     const std::size_t n = contour.segments().size();
     const auto isCorner = [&](std::size_t vertex) {
         return std::abs(geom::turnAt(contour, vertex)) >= kSideTurn;
     };
-    Side side{*outline, geom::nearestPlace(contour, point).segment, 1};
+    const std::size_t nearest = geom::nearestPlace(contour, point).segment;
+    Side side{outline, nearest, 1};
     while (side.count < n && !isCorner(side.first) && (side.first > 0 || contour.closed())) {
         side.first = (side.first + n - 1) % n;
         ++side.count;
@@ -157,7 +154,46 @@ std::optional<CornerPicker::Side> CornerPicker::sideAt(const SheetIndex& index, 
     for (std::size_t end = side.first + side.count;
          side.count < n && !isCorner(end % n) && (end < n || contour.closed()); ++end)
         ++side.count;
+    if (side.count < n || !contour.closed())
+        return side;
+    if (!isCorner(side.first)) {
+        side.first = 0; // whatever segment is pointed at, it is the same side
+        return side;
+    }
+    // All of it goes from one corner back to the same one. To a person these are two sides, that
+    // meet in the middle.
+    const auto& segments = contour.segments();
+    std::vector<double> ends;
+    double length = 0.0;
+    for (std::size_t i = 0; i < n; ++i)
+        ends.push_back(length += segments[(side.first + i) % n].length());
+    std::size_t half = 1;
+    while (half + 1 < n &&
+           std::abs(ends[half] - length / 2) < std::abs(ends[half - 1] - length / 2))
+        ++half;
+    if (half < n) {
+        const bool isBehind = (nearest + n - side.first) % n >= half;
+        side = {outline, isBehind ? (side.first + half) % n : side.first,
+                isBehind ? n - half : half};
+    }
     return side;
+}
+
+std::optional<CornerPicker::Side> CornerPicker::sideAt(const SheetIndex& index, Vec2 point,
+                                                       double reach) {
+    const auto outline = index.outlineAt(point, reach);
+    return outline ? std::optional(sideOf(*outline, point)) : std::nullopt;
+}
+
+CornerPicker::Side CornerPicker::sharedBy(const First& first, const Side& second) {
+    const auto nearestOn = [](const SheetIndex::Outline& outline, Vec2 p) {
+        const geom::ContourPlace place = geom::nearestPlace(*outline, p);
+        return (*outline).segments()[place.segment].pointAt(place.t);
+    };
+    const Vec2 at = nearestOn(first.side.outline, first.point);
+    return geom::distance(nearestOn(second.outline, at), at) <= geom::tol::kJoinGap
+               ? sideOf(second.outline, at)
+               : first.side;
 }
 
 std::optional<CornerPicker::Corner> CornerPicker::between(const Side& first, const Side& second,
@@ -169,8 +205,10 @@ std::optional<CornerPicker::Corner> CornerPicker::between(const Side& first, con
     const std::size_t n = segments.size();
     std::optional<Corner> found;
     const auto offer = [&](std::size_t end, std::size_t start, std::size_t ofFirst) {
-        // An open contour does not go on at its end.
-        if (end % n != start || (!contour.closed() && (start == 0 || end >= n)))
+        // An open contour does not go on at its end. Two sides can also meet where there is no
+        // corner, see sideOf().
+        if (end % n != start || (!contour.closed() && (start == 0 || end >= n)) ||
+            std::abs(geom::turnAt(contour, start)) < kSideTurn)
             return;
         const Vec2 at = segments[start].start();
         // Two sides alone have two corners in common.
@@ -197,12 +235,20 @@ CornerPicker::Look CornerPicker::lookAt(const Corner& corner, const PathTool& to
     if (!args)
         return look;
     look.args = *args;
-    look.args.insert(text("at"), QJsonArray{json(*look.corner)});
+    // By its number, as another part of the object can have a corner at the same place.
+    std::size_t number = corner.vertex;
+    for (std::size_t i = 0; i < corner.outline.contour; ++i)
+        number += corner.outline.drawable->contours[i].segments().size();
+    look.args.insert(text("segments"), QJsonArray{qint64(number)});
     using CutterSide = geom::Side;
     CutterSide side = CutterSide::Left;
     if (args->contains(text("side"))) {
         if (!std::ranges::all_of(corner.outline.drawable->contours, &Contour::closed)) {
             look.kind = Kind::Open;
+            return look;
+        }
+        if (contour.signedArea() == 0.0) {
+            look.kind = Kind::Crossed;
             return look;
         }
         // From the other side the cutter gets into the corner anyway, so there is no choice.
@@ -237,34 +283,74 @@ CornerPicker::Look CornerPicker::at(const SheetIndex& index, Vec2 point, double 
             corner = index.cornerAt(point, reach, kLeastTurn);
         return corner ? lookAt({corner->outline, corner->vertex, {}}, tool, args) : nothing();
     }
-    check(index);
-    const auto side = sideAt(index, point, reach);
+    check(index, true);
+    auto side = sideAt(index, point, reach);
     if (!side)
         return nothing();
     Look look;
-    if (!m_first)
+    if (!m_first) {
         look.kind = Kind::Side;
-    else if (*side == *m_first)
+        look.side = side->contour();
+        return look;
+    }
+    // Where outlines lie on each other, the one that the first side belongs to is meant.
+    std::optional<Corner> corner;
+    if (const auto& own = m_first->side.outline; side->outline != own) {
+        const geom::ContourPlace place = geom::nearestPlace(*own, point);
+        const Side ofOwn = sideOf(own, point);
+        const bool isNear =
+            geom::distance((*own).segments()[place.segment].pointAt(place.t), point) <= reach;
+        if (isNear && (corner = between(m_first->side, ofOwn, point)))
+            side = ofOwn;
+        else
+            corner = between(sharedBy(*m_first, *side), *side, point);
+    } else {
+        corner = between(m_first->side, *side, point);
+    }
+    if (*side == m_first->side) {
         look.kind = Kind::Same;
-    else if (const auto corner = between(*m_first, *side, point))
+        return look;
+    }
+    if (corner)
         look = lookAt(*corner, tool, args);
     else
         look.kind = Kind::Apart;
-    if (look.kind != Kind::Same)
-        look.side = side->contour();
+    look.side = side->contour();
     return look;
 }
 
-void CornerPicker::keep(const SheetIndex& index, Vec2 point, double reach) {
-    m_first = sideAt(index, point, reach);
+void CornerPicker::keep(const SheetIndex& index, Vec2 point, double reach, bool isChanging) {
+    m_first.reset();
+    if (auto side = sideAt(index, point, reach))
+        m_first = First{std::move(*side), point, reach, isChanging};
+}
+
+void CornerPicker::expectChange() {
+    if (m_first)
+        m_first->isChanging = true;
 }
 
 std::optional<Contour> CornerPicker::kept() const {
-    return m_first ? std::optional(m_first->contour()) : std::nullopt;
+    return m_first ? std::optional(m_first->side.contour()) : std::nullopt;
 }
 
-void CornerPicker::check(const SheetIndex& index) {
-    if (m_first && !index.has(m_first->outline.drawable))
+std::optional<Vec2> CornerPicker::keptAt() const {
+    return m_first ? std::optional(m_first->point) : std::nullopt;
+}
+
+void CornerPicker::check(const SheetIndex& index, bool isChanging) {
+    if (!m_first)
+        return;
+    if (index.has(m_first->side.outline.drawable)) {
+        m_first->isChanging = m_first->isChanging && isChanging;
+        return;
+    }
+    const First before = *std::exchange(m_first, std::nullopt);
+    if (!before.isChanging)
+        return;
+    keep(index, before.point, before.reach, isChanging);
+    // Something else may lie there now.
+    if (m_first && m_first->side.outline.drawable->id != before.side.outline.drawable->id)
         m_first.reset();
 }
 
@@ -277,6 +363,8 @@ QString cornerHint(const PathTool& tool, bool hasFirst, const CornerPicker::Look
                        "another.");
     case Kind::Open:
         return Say::tr("Only corners of closed outlines can be cut out.");
+    case Kind::Crossed:
+        return Say::tr("This outline crosses itself, and neither side of it is the inside.");
     case Kind::Left:
         return whyLeft(look.why);
     case Kind::Nothing:
