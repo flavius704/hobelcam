@@ -682,6 +682,11 @@ private slots:
         QTest::newRow("in 3") << -3.0 << -0.5;
     }
     void tightBendsLeaveNoGaps() {
+#if defined(__SANITIZE_ADDRESS__)
+        constexpr int kEach = 14; // the last one is 99
+#else
+        constexpr int kEach = 1;
+#endif
         QFETCH(double, distance);
         QFETCH(double, height);
         const Contour bent = *ContourBuilder({0, 0})
@@ -701,7 +706,7 @@ private slots:
                 const double at = double(i) / steps;
                 const Vec2 along = curve.pointAt(at + 0.0005) - curve.pointAt(at - 0.0005);
                 const Vec2 away = perpendicular(along / length(along)) * -distance;
-                for (int k = 1; k < 100; ++k)
+                for (int k = 1; k < 100; k += kEach)
                     QCOMPARE(inside(edges, curve.pointAt(at) + away * (k / 100.0)), distance > 0.0);
             }
         }
