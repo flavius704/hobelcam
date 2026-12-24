@@ -564,6 +564,24 @@ private slots:
         NEAR(d.path("v1").contours[0].bounds().height(), height);
     }
 
+    // At the top right corner of a square, out of the top or out of the right side.
+    void tboneEdgeByPlace() {
+        QJsonObject args{{str("radius"), 2},
+                         {str("side"), str("inside")},
+                         {str("at"), QJsonArray{QJsonArray{20, 20}}}};
+        for (const bool isTop : {true, false}) {
+            Drawing d;
+            d.rectangle(0, 0, 20, 20);
+            args[str("edge_near")] = isTop ? QJsonArray{8, 20} : QJsonArray{20, 8};
+            // Which says nothing then.
+            args[str("edge")] = isTop ? str("vertical") : str("horizontal");
+            ACCEPTED(d.on("corner.t-bone", "v1", args));
+            QCOMPARE(d.treated(), 1);
+            NEAR(d.path("v1").contours[0].bounds().width(), isTop ? 20.0 : 22.0);
+            NEAR(d.path("v1").contours[0].bounds().height(), isTop ? 22.0 : 20.0);
+        }
+    }
+
     // A corner of 80 degrees and one of 100 are ten away from a right angle.
     void tboneNearRightAngles() {
         Drawing d;

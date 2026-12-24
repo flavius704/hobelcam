@@ -21,12 +21,6 @@ using geom::Vec2;
 
 constexpr auto kModifies = Command::Effect::Modifies;
 
-// Degrees. geom needs a limit below 180, and what is flatter than this is no corner.
-constexpr double kFlattestCorner = 179.0;
-// Leaves out the many flat corners of a curve drawn with short lines. At 140 degrees the
-// cutter leaves less than 7 % of its radius standing in the corner.
-constexpr double kUsualLargestAngle = 140.0;
-
 double radians(double degrees) {
     return degrees * std::numbers::pi / 180.0;
 }
@@ -335,11 +329,14 @@ Result<QJsonObject> tbone(CommandContext& context, const Arguments& arguments) {
                                : edge == u"shorter"    ? geom::TboneEdge::Shorter
                                : edge == u"horizontal" ? geom::TboneEdge::Horizontal
                                                        : geom::TboneEdge::Vertical;
+    std::optional<Vec2> near;
+    if (arguments.has("edge_near"))
+        near = arguments.pair("edge_near");
     // Every corner the cutter cannot reach is looked at, so that those too far from a right
     // angle are reported.
-    return cutCorners(context, arguments, radians(kFlattestCorner),
+    return cutCorners(context, arguments, radians(geom::kFlattestCorner),
                       [&](const Contour& contour, const geom::CornerOptions& options) {
-                          return geom::tbone(contour, options, on, deviation);
+                          return geom::tbone(contour, options, on, deviation, near);
                       });
 }
 
@@ -413,8 +410,8 @@ std::vector<Command> cornerCommands() {
                  Field::number("largest_angle", "Corners flatter than this are left alone.")
                      .degrees()
                      .above(0)
-                     .upTo(kFlattestCorner)
-                     .orElse(kUsualLargestAngle),
+                     .upTo(geom::kFlattestCorner)
+                     .orElse(geom::kUsualLargestAngle),
                  at},
                 results, dogbone),
         QStringLiteral(
@@ -434,12 +431,16 @@ std::vector<Command> cornerCommands() {
                                {QStringLiteral("longer"), QStringLiteral("shorter"),
                                 QStringLiteral("horizontal"), QStringLiteral("vertical")})
                      .orElse(QStringLiteral("longer")),
+                 Field::of(ValueType::Point, "edge_near",
+                           "Instead of edge: of the two edges of a corner, the centre lies on the "
+                           "one nearer to this point.")
+                     .mm(),
                  Field::number("largest_deviation",
                                "How far from 90 degrees a corner may be to be cut.")
                      .degrees()
                      .from(0)
                      .upTo(45)
-                     .orElse(5),
+                     .orElse(geom::kUsualDeviation),
                  at},
                 results, tbone),
         QStringLiteral("Only corners the cutter cannot reach are cut: seen from its side, those "

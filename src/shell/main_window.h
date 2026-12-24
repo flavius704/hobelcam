@@ -5,6 +5,7 @@
 
 #include <QMainWindow>
 
+#include <utility>
 #include <vector>
 
 class QAction;
@@ -59,7 +60,8 @@ private:
     QAction* m_selectAll = nullptr;
     QAction* m_selectNone = nullptr;
     std::vector<QAction*> m_arrange; // they need a selection
-    std::vector<QAction*> m_path;    // these too
+    // And whether it needs one. A corner can be clicked without.
+    std::vector<std::pair<QAction*, bool>> m_path;
     QAction* m_check = nullptr;
     // What the left button does.
     struct ToolAction {

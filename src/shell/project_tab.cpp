@@ -158,13 +158,19 @@ ProjectTab::ProjectTab(Hosts hosts, proto::ProjectPath path, proto::Mode mode, Q
         // What was clicked stays marked until it is gone.
         if (m_cutPanel && isReady() && !m_copy->isBehind())
             showCut(point);
+        else if (isAtCorners())
+            showCorner(point);
     });
     connect(m_canvas, &Canvas::pointedNowhere, this, [this] {
         if (m_cutPanel && !m_copy->isBehind())
             m_canvas->setPiece({});
+        else if (isAtCorners())
+            showCorner({});
     });
-    connect(m_canvas, &Canvas::picked, this, &ProjectTab::cut);
-    connect(m_canvas, &Canvas::pickingLeft, this, [this] { useTool({}); });
+    connect(m_canvas, &Canvas::picked, this,
+            [this](geom::Vec2 point) { m_cutPanel ? cut(point) : pickCorner(point); });
+    connect(m_canvas, &Canvas::pickingLeft, this,
+            [this] { m_cutPanel ? useTool({}) : letGoOfSide(); });
     connect(m_canvas, &Canvas::numberBegun, this, [this](const QString& typed) {
         if (m_drawPanel)
             m_drawPanel->beginNumber(typed);
@@ -370,10 +376,10 @@ void ProjectTab::showView() {
         m_hadSelection = !m_hadSelection;
         emit changed();
     }
-    if (m_nextCut && !m_copy->isBehind())
-        if (const NextCut next = *std::exchange(m_nextCut, std::nullopt);
+    if (m_nextClick && !m_copy->isBehind())
+        if (const NextClick next = *std::exchange(m_nextClick, std::nullopt);
             next.sheet == m_canvas->sheet())
-            cut(next.point);
+            m_cutPanel ? cut(next.point) : pickCorner(next.point);
 }
 
 void ProjectTab::showSheet(const doc::Id& sheet) {
@@ -503,8 +509,10 @@ void ProjectTab::moveSelectedBy(int layers) {
 // ---- Paths
 
 void ProjectTab::usePathTool(const PathTool& tool) {
-    if (takeSelected().empty())
+    const bool takesClicks = tool.clicks != PathTool::Clicks::None;
+    if (!isReady() || (!takesClicks && takeSelected().empty()))
         return;
+    m_canvas->leaveGesture();
     if (tool.fields.empty()) {
         runPathTool(tool, fixedArguments(tool));
         return;
@@ -520,6 +528,17 @@ void ProjectTab::usePathTool(const PathTool& tool) {
         closePathPanel();
         m_canvas->setFocus();
     });
+    connect(m_pathPanel, &PathPanel::escaped, this, [this] {
+        if (m_corners.kept())
+            return letGoOfSide();
+        closePathPanel();
+        m_canvas->setFocus();
+    });
+    if (takesClicks) {
+        connect(m_pathPanel, &PathPanel::argsChanged, m_canvas, &Canvas::pointAgain);
+        m_pathPanel->setHint(cornerHint(tool, false));
+        m_canvas->setPointing(true);
+    }
     connect(m_pathPanel, &PathPanel::applied, this, [this, &tool](const QJsonObject& args) {
         closePathPanel();
         m_canvas->setFocus();
@@ -587,6 +606,9 @@ void ProjectTab::closePathPanel() {
     m_pathPanel->deleteLater();
     m_pathPanel = nullptr;
     m_canvas->setPlaces({});
+    m_canvas->setPointing(false);
+    m_nextClick.reset();
+    m_corners = {}; // it keeps a view
 }
 
 void ProjectTab::showPanels() {
@@ -607,6 +629,85 @@ void ProjectTab::showPanels() {
     m_pathObjects = ids;
     m_pathSeen = revision;
     m_pathPanel->take(std::move(ids));
+}
+
+// ---- Single corners
+
+bool ProjectTab::isAtCorners() const {
+    return m_pathPanel && m_pathPanel->tool().clicks != PathTool::Clicks::None && isReady();
+}
+
+CornerPicker::Look ProjectTab::showCorner(std::optional<geom::Vec2> point) {
+    const PathTool& tool = m_pathPanel->tool();
+    m_corners.check(m_canvas->index());
+    CornerPicker::Look look;
+    if (point)
+        look =
+            m_corners.at(m_canvas->index(), *point, m_canvas->reach(), tool, m_pathPanel->args());
+    m_canvas->setTakesClick(look.isPick());
+    const auto first = m_corners.kept();
+    m_canvas->setHolding(first.has_value());
+    // What was clicked stays marked until it is done.
+    if (m_copy->isBehind())
+        return look;
+    Canvas::Marks marks;
+    if (first)
+        marks.sides.push_back(*first);
+    if (look.side)
+        marks.sides.push_back(*look.side);
+    marks.corner = look.corner;
+    m_canvas->setMarks(std::move(marks));
+    m_canvas->setPiece(look.cut);
+    m_pathPanel->setHint(cornerHint(tool, first.has_value(), look));
+    return look;
+}
+
+void ProjectTab::pickCorner(geom::Vec2 point) {
+    if (!isAtCorners())
+        return;
+    if (m_copy->isBehind()) {
+        m_nextClick = {m_canvas->sheet(), point};
+        return;
+    }
+    using Kind = CornerPicker::Look::Kind;
+    const PathTool& tool = m_pathPanel->tool();
+    const CornerPicker::Look look = showCorner(point);
+    switch (look.kind) {
+    case Kind::Nothing:
+        return;
+    case Kind::Side:
+        m_corners.keep(m_canvas->index(), point, m_canvas->reach());
+        showCorner(point);
+        return;
+    case Kind::Same:
+        emit said(tr("This is the same side."));
+        return;
+    case Kind::Locked:
+    case Kind::Apart:
+    case Kind::Open:
+    case Kind::Left:
+        emit said(cornerHint(tool, m_corners.kept().has_value(), look));
+        return;
+    case Kind::Corner:
+        break;
+    }
+    if (QString why; !m_pathPanel->args(&why)) {
+        emit said(why);
+        return;
+    }
+    m_pathPanel->remember();
+    m_copy->change({look.object}, text(tool.command), look.args,
+                   QCoreApplication::translate("hobel::shell::PathTool", tool.failed),
+                   [this, &tool, before = *m_copy->selection()](const QJsonObject& result) {
+                       pathDone(tool, before, result);
+                   });
+    m_corners.letGo();
+    m_canvas->setHolding(false);
+}
+
+void ProjectTab::letGoOfSide() {
+    m_corners.letGo();
+    m_canvas->pointAgain();
 }
 
 // ---- Drawing
@@ -648,7 +749,7 @@ void ProjectTab::useTool(const Tool& tool) {
 void ProjectTab::leaveTool() {
     m_canvas->setDrawTool(nullptr);
     m_canvas->setPicking(false);
-    m_nextCut.reset();
+    m_nextClick.reset();
     m_scissors = {}; // it keeps a view
     // Later, as it may be the one that asks for it.
     if (m_cutPanel) {
@@ -759,7 +860,7 @@ void ProjectTab::cut(geom::Vec2 point) {
     if (!m_cutPanel || !isReady())
         return;
     if (m_copy->isBehind()) {
-        m_nextCut = {m_canvas->sheet(), point};
+        m_nextClick = {m_canvas->sheet(), point};
         return;
     }
     using Kind = Scissors::Cut::Kind;

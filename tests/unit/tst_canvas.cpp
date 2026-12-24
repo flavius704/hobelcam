@@ -1550,6 +1550,78 @@ private slots:
 
     // ---- Picking places
 
+    // As the tools for single corners do it.
+    void pointsAndSelects() {
+        Desk desk(several());
+        QStringList said;
+        bool takes = false; // as whoever is told decides
+        QObject::connect(&desk.canvas, &Canvas::pointedAt, [&](geom::Vec2 p) {
+            said << str("at %1").arg(p.x, 0, 'f', 0);
+            desk.canvas.setTakesClick(takes);
+        });
+        QObject::connect(&desk.canvas, &Canvas::picked,
+                         [&](geom::Vec2 p) { said << str("picked %1").arg(p.x, 0, 'f', 0); });
+        QObject::connect(&desk.canvas, &Canvas::pointedNowhere, [&] { said << str("nowhere"); });
+        QObject::connect(&desk.canvas, &Canvas::pickingLeft, [&] { said << str("left"); });
+        const auto take = [&] { return std::exchange(said, {}); };
+        desk.canvas.setPointing(true);
+        QVERIFY(!desk.canvas.isPicking());
+
+        // Where nothing is taken all is as ever.
+        desk.click({50, 50});
+        QCOMPARE(desk.take(), QStringList{str("select v1")});
+        QVERIFY(!take().contains(str("picked 50")));
+        desk.press({50, 50});
+        take();
+        desk.go({60, 50});
+        QCOMPARE(take(), QStringList{}); // not while something is being moved
+        desk.release({60, 50});
+        QCOMPARE(desk.take().size(), 1);
+
+        // The click itself finds out whether it is taken: the mouse need not have moved.
+        takes = true;
+        desk.click({50, 50});
+        QCOMPARE(take().last(), str("picked 50"));
+        QCOMPARE(desk.canvas.cursor().shape(), Qt::PointingHandCursor);
+        QCOMPARE(desk.take(), QStringList{});
+        desk.click({60, 50}, Qt::ShiftModifier); // where it is now
+        QVERIFY(!take().contains(str("picked 60")));
+        QCOMPARE(desk.take().size(), 1);
+
+        // The second press of a double click counts only if the first is waiting for it.
+        for (const bool isHolding : {false, true}) {
+            desk.canvas.setHolding(isHolding);
+            desk.click({50, 50});
+            QTest::mouseDClick(&desk.canvas, Qt::LeftButton, {}, desk.at({50, 50}));
+            QCOMPARE(take().count(str("picked 50")), isHolding ? 2 : 1);
+        }
+        QCOMPARE(desk.take(), QStringList{});
+
+        // Escape gives up what is waiting. Else it selects nothing, as ever.
+        desk.click({60, 50}, Qt::ShiftModifier);
+        desk.take();
+        take();
+        QCOMPARE(desk.chosen(), QStringList{str("v1")});
+        QTest::keyClick(&desk.canvas, Qt::Key_Escape);
+        QCOMPARE(take(), QStringList{str("left")});
+        QCOMPARE(desk.chosen(), QStringList{str("v1")});
+        desk.canvas.setHolding(false);
+        QTest::keyClick(&desk.canvas, Qt::Key_Escape);
+        QVERIFY(!take().contains(str("left")));
+        QCOMPARE(desk.chosen(), QStringList{});
+
+        desk.canvas.setMarks({{}, geom::Vec2{50, 50}});
+        QVERIFY(desk.canvas.marks().corner);
+        QEvent leave(QEvent::Leave);
+        QCoreApplication::sendEvent(&desk.canvas, &leave);
+        QCOMPARE(take().last(), str("nowhere"));
+        desk.canvas.setPointing(false);
+        QVERIFY(!desk.canvas.marks().corner);
+        QCOMPARE(desk.canvas.cursor().shape(), Qt::CrossCursor);
+        desk.go({60, 60});
+        QCOMPARE(take(), QStringList{});
+    }
+
     void picksPlaces() {
         Desk desk(several());
         QStringList said;

@@ -417,6 +417,52 @@ private slots:
 
     // ---- Outlines
 
+    void findsTheCorner() {
+        SheetIndex index;
+        auto locked = layer("l2", {drawable("v3", {box({100, 10}, 10, 10)})});
+        locked.locked = true;
+        const auto open =
+            geom::ContourBuilder({150, 10}).lineTo({160, 10}).lineTo({160, 20}).open();
+        const auto first = drawable("v1", {box({10, 10}, 40, 40), box({20, 20}, 10, 10)});
+        index.show(view({layer("l1", {first, drawable("v2", {box({50, 10}, 20, 40)}),
+                                      drawable("v4", {*open})}),
+                         locked}),
+                   str("s1"));
+        const auto found = [&](geom::Vec2 at, double least = 0.1) {
+            const auto corner = index.cornerAt(at, 1.0, least);
+            return corner ? str("%1/%2/%3")
+                                .arg(corner->outline.drawable->id)
+                                .arg(corner->outline.contour)
+                                .arg(corner->vertex)
+                          : QString();
+        };
+        QCOMPARE(found({10.5, 10.5}), str("v1/0/0"));
+        QCOMPARE(found({30.5, 20}), str("v1/1/1"));
+        QCOMPARE(found({50, 50}), str("v2/0/3")); // the one in front
+        QCOMPARE(found({30, 10}), QString());
+        QCOMPARE(found({11.2, 10}), QString());
+        QCOMPARE(found({100, 10}), QString());
+        // An open one has none at its ends.
+        QCOMPARE(found({150, 10}), QString());
+        QCOMPARE(found({160, 20}), QString());
+        QCOMPARE(found({160, 10}), str("v4/0/1"));
+        QCOMPARE(found({160, 10}, 1.6), QString()); // more than a right angle
+        QVERIFY(index.has(first));
+        QVERIFY(!index.has(locked.drawables[0]));
+        QVERIFY(!index.has(std::make_shared<proto::Drawable>(*first)));
+
+        // Far along an outline of very many.
+        geom::ContourBuilder many({0, 0});
+        for (int i = 1; i <= 3000; ++i)
+            many.lineTo({i * 0.05, i % 2 ? 1.0 : 0.0});
+        index.show(view({layer("l1", {drawable("v1", {*many.open()})})}), str("s1"));
+        for (const int i : {1, 2, 255, 256, 257, 1500, 2999}) {
+            const auto corner = index.cornerAt({i * 0.05, i % 2 ? 1.01 : -0.01}, 0.02, 0.1);
+            QVERIFY(corner);
+            QCOMPARE(corner->vertex, std::size_t(i));
+        }
+    }
+
     void findsTheOutline() {
         SheetIndex index;
         auto locked = layer("l2", {drawable("v4", {box({100, 10}, 10, 10)})});

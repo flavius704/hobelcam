@@ -114,10 +114,11 @@ void MainWindow::makeMenus() {
         for (const PathTool& tool : tools) {
             const QString title = QCoreApplication::translate("hobel::shell::PathTool", tool.title);
             const auto keys = QKeySequence::fromString(QLatin1String(tool.keys));
-            m_path.push_back(add(menu, title, keys, [this, &tool] {
+            QAction* action = add(menu, title, keys, [this, &tool] {
                 if (ProjectTab* tab = currentProject())
                     tab->usePathTool(tool);
-            }));
+            });
+            m_path.emplace_back(action, tool.clicks == PathTool::Clicks::None);
         }
     };
 
@@ -353,9 +354,11 @@ void MainWindow::showCurrent() {
         action->setChecked(tool == (tab ? tab->tool() : Tool()));
     }
     m_exportSelected->setEnabled(tab && tab->hasSelection());
-    for (const auto& actions : {m_arrange, m_path})
-        for (QAction* action : actions)
-            action->setEnabled(tab && tab->hasSelection());
+    const bool hasSelection = tab && tab->hasSelection();
+    for (QAction* action : m_arrange)
+        action->setEnabled(hasSelection);
+    for (const auto& [action, needsSelection] : m_path)
+        action->setEnabled(needsSelection ? hasSelection : isReady);
     m_close->setEnabled(tab != nullptr);
     m_pages->setCurrentIndex(tab ? 1 : 0);
     setWindowTitle(tab ? tr("%1 - HobelCAM").arg(tab->title()) : tr("HobelCAM"));

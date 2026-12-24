@@ -60,6 +60,13 @@ struct PathTool {
         PiecesToo,    // and what was made of them
         OnlyWhatIsNew // instead of the objects
     };
+    // Whether a click in the picture can say one corner to do it at, also of an object that is
+    // not selected.
+    enum class Clicks {
+        None,
+        Corner,
+        Sides // first one side of it and then the other
+    };
     const char* title; // in the menu
     const char* command;
     const char* fixed = nullptr;            // arguments that are always the same, as JSON
@@ -70,6 +77,7 @@ struct PathTool {
     const char* nothing = nullptr; // when there is nothing for it to do
     const char* made = nullptr;    // of what is new, with the number, if the command counts nothing
     const char* keys = nullptr;
+    Clicks clicks = Clicks::None;
 };
 
 std::span<const PathTool> pathTools();

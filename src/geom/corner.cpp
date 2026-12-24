@@ -20,6 +20,7 @@ struct Method {
     Kind kind = Kind::Dogbone;
     TboneEdge edge = TboneEdge::Longer;
     double largestDeviation = 0.0;
+    std::optional<Vec2> near{}; // instead of `edge`
 
     // Fillet and chamfer replace the corner on either side of the turn; dogbone and
     // T-bone add to it on the cutter's side only.
@@ -403,6 +404,23 @@ struct Accepted {
     Bounds bounds;
 };
 
+// The edge of a corner for which this is larger carries the T-bone's centre.
+double fitness(const Segment& edge, Vec2 direction, const Method& method) {
+    if (method.near)
+        return -distance(edge.pointAt(nearestParameter(edge, *method.near)), *method.near);
+    switch (method.edge) {
+    case TboneEdge::Longer:
+        return edge.length();
+    case TboneEdge::Shorter:
+        return -edge.length();
+    case TboneEdge::Horizontal:
+        return std::abs(direction.x);
+    case TboneEdge::Vertical:
+        return std::abs(direction.y);
+    }
+    return 0.0;
+}
+
 class Corners {
 public:
     Corners(const Contour& contour, const CornerOptions& options, Method method)
@@ -503,26 +521,8 @@ CornerResult Corners::treat(std::size_t vertex, double angle) {
     if (m_method.kind == Method::Kind::Tbone) {
         if (std::abs(angle - std::numbers::pi / 2.0) > m_method.largestDeviation)
             return CornerResult::NotRightAngle;
-        double keyIn = 0.0;
-        double keyOut = 0.0;
-        switch (m_method.edge) {
-        case TboneEdge::Longer:
-            keyIn = in.length();
-            keyOut = out.length();
-            break;
-        case TboneEdge::Shorter:
-            keyIn = -in.length();
-            keyOut = -out.length();
-            break;
-        case TboneEdge::Horizontal:
-            keyIn = std::abs(dIn.x);
-            keyOut = std::abs(dOut.x);
-            break;
-        case TboneEdge::Vertical:
-            keyIn = std::abs(dIn.y);
-            keyOut = std::abs(dOut.y);
-            break;
-        }
+        const double keyIn = fitness(in, dIn, m_method);
+        const double keyOut = fitness(out, dOut, m_method);
         const auto onIn = atDistance(in, corner, r, true);
         const auto onOut = atDistance(out, corner, r, false);
         if (keyIn > keyOut || keyOut > keyIn)
@@ -976,13 +976,20 @@ CornerOutcome process(const Contour& contour, const CornerOptions& options, Meth
 
 } // namespace
 
+double turnAt(const Contour& contour, std::size_t vertex) {
+    const std::vector<Segment>& segments = contour.segments();
+    if (vertex >= segments.size() || (vertex == 0 && !contour.closed()))
+        return 0.0;
+    return turnBetween(segments[vertex == 0 ? segments.size() - 1 : vertex - 1], segments[vertex]);
+}
+
 CornerOutcome dogbone(const Contour& contour, const CornerOptions& options) {
     return process(contour, options, Method{});
 }
 
 CornerOutcome tbone(const Contour& contour, const CornerOptions& options, TboneEdge edge,
-                    double largestDeviation) {
-    return process(contour, options, Method{Method::Kind::Tbone, edge, largestDeviation});
+                    double largestDeviation, std::optional<Vec2> near) {
+    return process(contour, options, Method{Method::Kind::Tbone, edge, largestDeviation, near});
 }
 
 CornerOutcome fillet(const Contour& contour, double radius,

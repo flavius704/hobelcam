@@ -299,6 +299,7 @@ Only corners the cutter cannot reach are cut: seen from its side, those that poi
 | `clearance` | number | mm, at least 0, default 0 | Added to the radius. |
 | `side` | inside\|outside\|nesting | required | Where the cutter runs: inside each contour, outside it, or outside parts and inside the holes in them, by how the contours are nested. |
 | `edge` | longer\|shorter\|horizontal\|vertical | default longer | The edge the cutter's centre lies on. |
+| `edge_near` | x,y | mm | Instead of edge: of the two edges of a corner, the centre lies on the one nearer to this point. |
 | `largest_deviation` | number | degrees, at least 0 and at most 45, default 5 | How far from 90 degrees a corner may be to be cut. |
 | `at` | x,y | mm, at least 1 and at most 1024 items | Only the corners at these points, instead of every corner. |
 

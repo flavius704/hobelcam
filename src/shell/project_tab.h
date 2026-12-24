@@ -2,6 +2,7 @@
 #pragma once
 
 #include "geom/bounds.h"
+#include "shell/corner_picker.h"
 #include "shell/project_client.h"
 #include "shell/scissors.h"
 #include "shell/sheet_index.h"
@@ -125,6 +126,11 @@ private:
     void beginToCut();
     Scissors::Cut showCut(geom::Vec2 point); // what a click there would do
     void cut(geom::Vec2 point);
+    // For the strip of a tool that a single corner can be clicked for.
+    bool isAtCorners() const;
+    CornerPicker::Look showCorner(std::optional<geom::Vec2> point); // the pointer is there
+    void pickCorner(geom::Vec2 point);
+    void letGoOfSide();
     void showBroken();
     void showPanels(); // what the panels below the picture need to know of it
     void closePathPanel();
@@ -180,11 +186,12 @@ private:
     QPointer<QWidget> m_cutPanel;
     QPointer<QLabel> m_cutHint;
     // Clicked while an edit was still on its way. It is about what comes of that.
-    struct NextCut {
+    struct NextClick {
         doc::Id sheet;
         geom::Vec2 point;
     };
-    std::optional<NextCut> m_nextCut;
+    std::optional<NextClick> m_nextClick;
+    CornerPicker m_corners;
     QPointer<CheckPanel> m_checkPanel;
     doc::Id m_checkedSheet;
     // Objects that came from others, to be selected with them once the window shows them.

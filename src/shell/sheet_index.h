@@ -63,6 +63,15 @@ public:
     // point. Unlike at() it takes the nearer of two however little that is, so that both mean
     // the same one.
     std::optional<Outline> outlineAt(geom::Vec2 point, double reach) const;
+    // The nearest place where a contour turns by at least so much, in radians. Vertex i is where
+    // segment i starts.
+    struct Corner {
+        Outline outline;
+        std::size_t vertex = 0;
+    };
+    std::optional<Corner> cornerAt(geom::Vec2 point, double reach, double leastTurn) const;
+    // Whether this very object, unchanged, can be pointed at.
+    bool has(const proto::DrawablePtr& drawable) const;
     // Whether there is a locked one within reach.
     bool isLockedAt(geom::Vec2 point, double reach) const;
     // All the others that something on this one can meet, also the locked ones.
