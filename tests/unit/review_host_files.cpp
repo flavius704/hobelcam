@@ -97,9 +97,10 @@ class ReviewHostFiles : public QObject {
         auto peer = connectTo(path, role, mode, true);
         if (!peer || !peer->hello.isOwner || peer->hello.isReady)
             return nullptr;
-        const QJsonObject loaded =
-            peer->command(mode == Mode::New ? "project.new" : "project.open");
-        return doneAt(loaded) == 0 ? std::move(peer) : nullptr;
+        const QJsonObject loaded = peer->command(mode == Mode::New       ? "project.new"
+                                                 : mode == Mode::Recover ? "project.recover"
+                                                                         : "project.open");
+        return codeOf(loaded).isEmpty() ? std::move(peer) : nullptr;
     }
     static std::unique_ptr<Peer> untitled() { return start(ProjectPath::untitled(), Mode::New); }
     static std::unique_ptr<Peer> join(const ProjectPath& path, Role role = Role::Mcp) {
@@ -373,8 +374,7 @@ private slots:
             const auto two = second.sendCommand("project.save-as", saveAsArgs(name, true));
             const QString codeOne = codeOf(Peer::content(first.reply(one)));
             const QString codeTwo = codeOf(Peer::content(second.reply(two)));
-            QVERIFY2(codeOne.isEmpty() != codeTwo.isEmpty(),
-                     qPrintable(codeOne + u' ' + codeTwo));
+            QVERIFY2(codeOne.isEmpty() != codeTwo.isEmpty(), qPrintable(codeOne + u' ' + codeTwo));
             QCOMPARE(codeOne + codeTwo, str("busy"));
             const Peer& winner = codeOne.isEmpty() ? first : second;
             QCOMPARE(objectsIn(file(name)), &winner == a.get() ? 1 : 2);
@@ -472,10 +472,11 @@ private slots:
         gui->process->kill();
         QVERIFY(ends(*gui->process));
         QVERIFY(bytesOf(file("job.hbl")) == old || objectsIn(file("job.hbl")) == 2);
-        gui = start(existing(str("job.hbl")), Mode::Open);
+        gui = start(existing(str("job.hbl")), Mode::Recover);
         QVERIFY(gui);
-        QCOMPARE(doneAt(draw(*gui)), 1);
-        QCOMPARE(doneAt(save(*gui)), 1);
+        QCOMPARE(doneAt(draw(*gui)), 2);
+        QCOMPARE(doneAt(save(*gui)), 2);
+        QCOMPARE(objectsIn(file("job.hbl")), 3);
     }
 
     // ---- What is said about the state
@@ -520,10 +521,10 @@ private slots:
         QCOMPARE(doneAt(Peer::content(gui->reply(saving))), 1);
         QCOMPARE(doneAt(Peer::content(mcp->reply(after))), 2);
         QCOMPARE(objectsIn(file("job.hbl")), 1);
-        QCOMPARE(codeOf(gui->command(
-                     "project.batch",
-                     obj({{"steps", QJsonArray{obj({{"name", "project.save"}})}}}))),
-                 str("not_in_batch"));
+        QCOMPARE(
+            codeOf(gui->command("project.batch",
+                                obj({{"steps", QJsonArray{obj({{"name", "project.save"}})}}}))),
+            str("not_in_batch"));
     }
 
     // A close that is refused by its save leaves everybody as they were.
@@ -543,6 +544,43 @@ private slots:
         QCOMPARE(codeOf(gui->command("project.close", args)), QString());
         QCOMPARE(objectsIn(file("mine.hbl")), 3);
         QCOMPARE(bytesOf(file("job.hbl")), "of somebody else");
+    }
+
+    // An edit that can no longer be cancelled when the close comes is not lost without a word.
+    void closeRightAfterAnEdit() {
+        std::unique_ptr<Peer> gui;
+        int objects = 0;
+        int cancelled = 0;
+        for (int i = 0; i < 60; ++i) {
+            if (!gui) {
+                gui = QFile::exists(file("job.hbl")) ? start(existing(str("job.hbl")), Mode::Open)
+                                                     : start(fresh(str("job.hbl")), Mode::New);
+                QVERIFY(gui);
+                QCOMPARE(codeOf(save(*gui)), QString());
+            }
+            const auto edit = gui->sendCommand(
+                "draw.rectangle",
+                obj({{"on", "l1"}, {"corner", QJsonArray{1, 1}}, {"size", QJsonArray{5, 3}}}));
+            QElapsedTimer passed;
+            for (passed.start(); passed.nsecsElapsed() < (i % 30) * 100'000;) {
+            }
+            const auto close = gui->sendCommand("project.close");
+            const QString closed = codeOf(Peer::content(gui->reply(close)));
+            const QString edited = codeOf(Peer::content(gui->reply(edit)));
+            if (closed.isEmpty()) {
+                QCOMPARE(edited, str("cancelled"));
+                QVERIFY(ends(*gui->process));
+                QCOMPARE(objectsIn(file("job.hbl")), objects);
+                gui.reset();
+                ++cancelled;
+            } else {
+                QCOMPARE(closed, str("unsaved_changes"));
+                QCOMPARE(edited, QString());
+                QCOMPARE(codeOf(save(*gui)), QString());
+                QCOMPARE(objectsIn(file("job.hbl")), ++objects);
+            }
+        }
+        qInfo("%d of 60 edits were cancelled", cancelled);
     }
 
     // ---- Paths
@@ -664,10 +702,11 @@ private slots:
         QCOMPARE(objectsIn(file("moved/job.hbl")), 2);
     }
 
-    // As "Remove it while no project is open" says, or the system at the end of a login. An
-    // untitled project has no other way to a file than save-as.
+    // The system removes it at the end of a login, or somebody who cleans up /tmp. An untitled
+    // project has no other way to a file than save-as.
     void registryFolderIsNew() {
-        auto gui = untitled();
+        const ProjectPath path = ProjectPath::untitled();
+        auto gui = start(path, Mode::New);
         QVERIFY(gui && doneAt(draw(*gui)) == 1);
         QVERIFY(QDir(file("run/hobelcam")).removeRecursively());
         QVERIFY(Registry::open());
@@ -675,6 +714,19 @@ private slots:
         QCOMPARE(files(), code.isEmpty() ? QStringList{str("job.hbl")} : QStringList());
         QEXPECT_FAIL("", "The lock is taken in the folder that no longer exists.", Continue);
         QCOMPARE(code, QString());
+        if (code.isEmpty()) {
+            QCOMPARE(objectsIn(file("job.hbl")), 1);
+            return;
+        }
+
+        // The way out: end the program and recover.
+        const auto process = std::move(gui->process);
+        gui.reset();
+        QVERIFY(ends(*process));
+        gui = start(path, Mode::Recover);
+        QVERIFY(gui);
+        QCOMPARE(doneAt(saveAs(*gui, str("job.hbl"))), 1);
+        QCOMPARE(objectsIn(file("job.hbl")), 1);
     }
 
     void tooLarge() {
