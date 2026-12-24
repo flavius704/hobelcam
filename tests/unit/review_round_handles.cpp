@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: EUPL-1.2
-// Reviewer's second look at corners with a cubic: openings beside a line that are only just wide
-// enough.
+// Reviewer's second look at corners with a cubic: which side a corner opens to when the curve
+// has a short handle there, and openings beside a line that are only just wide enough.
 #include "geom/corner.h"
 #include "geom/intersect.h"
 
@@ -10,11 +10,13 @@
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
+#include <numbers>
 #include <optional>
 #include <random>
 #include <vector>
 
 using namespace hobel::geom;
+using std::numbers::pi;
 
 namespace {
 
@@ -32,6 +34,53 @@ double inLog(Random& random, double a, double b) {
 // A line along the x axis that ends at the origin, then the curve.
 Contour hook(const Segment& curve) {
     return *Contour::fromSegments({Segment::line({-20, 0}, {0, 0}), curve}, false);
+}
+
+// The curve stays within the hull of its control points. With these above the line, it is on the
+// left of the line, whatever the length of the handles.
+void shortHandles(int count) {
+    Random random(20261225);
+    int wrong = 0;
+    int refused = 0;
+    double longest = 0.0;
+    for (int i = 0; i < count; ++i) {
+        const auto direction = [&] {
+            const double angle = in(random, 0.05, pi - 0.05);
+            return Vec2{std::cos(angle), std::sin(angle)};
+        };
+        const double size = inLog(random, 1e-5, 1.0);
+        const Vec2 c1 = direction() * size;
+        const Vec2 c2 = direction() * in(random, 2, 20);
+        const Segment curve = Segment::cubic({0, 0}, c1, c2, direction() * in(random, 5, 20));
+        const Contour contour = hook(curve);
+        const double turn = turnAt(contour, 1);
+        const bool isWrong = turn < 0.0;
+        // Dogbones on the left are for corners that open to the left.
+        const auto bone = dogbone(contour, CornerOptions{Side::Left, 0.1, 179 * pi / 180, {}});
+        wrong += isWrong;
+        longest = std::max(longest, isWrong ? size : 0.0);
+        refused += bone.corners.empty();
+        if (isWrong && wrong <= 3)
+            std::printf("FAIL short handle {%.6g, %.6g}, then {%.6g, %.6g}: a turn of %.4g\n", c1.x,
+                        c1.y, c2.x, c2.y, turn * 180 / pi);
+    }
+    std::printf("short handles: %d corners, %d seen on the wrong side, %d without a dogbone; "
+                "the longest handle seen wrong %.3g\n",
+                count, wrong, refused, longest);
+    failures += wrong > 0;
+}
+
+// The plain case: up by a tiny handle, then away over the line.
+void rightAngle() {
+    for (const double size : {1.0, 1e-2, 2e-3, 1e-3, 1e-4, 1e-5}) {
+        const Contour contour = hook(Segment::cubic({0, 0}, {0, size}, {-10, 5}, {-20, 12}));
+        const CornerOutcome outcome = fillet(contour, 0.5, {1});
+        if (outcome.corners.at(0).result != CornerResult::Treated || turnAt(contour, 1) < 0.0) {
+            std::printf("FAIL right angle, handle %g: result %d, turn %.4g\n", size,
+                        int(outcome.corners.at(0).result), turnAt(contour, 1) * 180 / pi);
+            ++failures;
+        }
+    }
 }
 
 // Beside a line the disc needs no rolling: the largest one that touches the line at a place and
@@ -140,6 +189,8 @@ void justWideEnough(int curves) {
 int main(int argc, char** argv) {
     const int times = argc > 1 ? std::max(1, std::atoi(argv[1])) : 1;
     justWideEnough(30 * times);
+    rightAngle();
+    shortHandles(2000);
     std::printf("%d failures\n", failures);
     return failures == 0 ? 0 : 1;
 }
