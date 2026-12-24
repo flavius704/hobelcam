@@ -185,12 +185,18 @@ QSet<std::size_t> groupsOf(pdf::File& file, const pdf::Page& page, const pdf::Gr
 // Whoever makes a page around a drawing leaves more space than this, in units of the page.
 constexpr double kEdge = 1.0;
 
+// One line around the page, or its area. A line from corner to corner is a drawing.
 bool isAlongAllEdges(const pdf::PaintedPath& path, const geom::Bounds& page, double edge) {
     if (path.subpaths.size() != 1)
         return false;
+    const auto isAtOneEdge = [&](const geom::Bounds& line) {
+        return std::abs(line.max.x - page.min.x) < edge ||
+               std::abs(line.min.x - page.max.x) < edge ||
+               std::abs(line.max.y - page.min.y) < edge || std::abs(line.min.y - page.max.y) < edge;
+    };
     geom::Bounds box;
     for (const geom::Segment& segment : path.subpaths.front().segments) {
-        if (segment.kind() != geom::Segment::Kind::Line)
+        if (segment.kind() != geom::Segment::Kind::Line || !isAtOneEdge(segment.bounds()))
             return false;
         box.include(segment.bounds());
     }

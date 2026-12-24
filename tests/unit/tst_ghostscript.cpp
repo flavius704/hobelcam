@@ -126,9 +126,12 @@ private slots:
         QTest::addColumn<QByteArray>("box");
         QTest::addColumn<geom::Bounds>("points");
         QTest::addColumn<double>("within"); // mm
+        QTest::addColumn<QStringList>("notes");
         const auto row = [](const char* name, const char* drawing, const char* box,
-                            geom::Bounds points, double within = 0.0025) {
-            QTest::newRow(name) << QByteArray(drawing) << QByteArray(box) << points << within;
+                            geom::Bounds points, double within = 0.0025,
+                            const QStringList& notes = {}) {
+            QTest::newRow(name) << QByteArray(drawing) << QByteArray(box) << points << within
+                                << notes;
         };
         row("inside", "10.123 20.456 moveto 70.789 90.012 lineto stroke", "0 0 100 100",
             {{10.123, 20.456}, {70.789, 90.012}});
@@ -158,7 +161,7 @@ private slots:
         row("40 metres", "0 0 moveto 113386 100 lineto stroke", "0 0 1 1", {{0, 0}, {113386, 100}},
             0.05);
         row("a kilometre", "0 0 moveto 2834646 100 lineto stroke", "0 0 1 1",
-            {{0, 0}, {2834646, 100}}, 0.5);
+            {{0, 0}, {2834646, 100}}, 0.5, {u"coarse"_s});
     }
     void coordinatesStay() {
         if (!m_isThere)
@@ -167,9 +170,10 @@ private slots:
         QFETCH(const QByteArray, box);
         QFETCH(const geom::Bounds, points);
         QFETCH(const double, within);
+        QFETCH(const QStringList, notes);
         const auto reply = import(eps(drawing, box.constData()));
         QCOMPARE(differs(reply, points, within), QString());
-        QCOMPARE(notesOf(reply.value()), QStringList());
+        QCOMPARE(notesOf(reply.value()), notes);
     }
 
     // A file can be so small that its text has no size on the rough page.
@@ -310,6 +314,20 @@ private slots:
         const auto reply = import(eps(""));
         QVERIFY(reply);
         QCOMPARE(reply.value().value.value(u"total"_s).toInt(), 0);
+        QCOMPARE(notesOf(reply.value()), QStringList{u"nothing_drawn"_s});
+    }
+
+    // The larger the drawing, the fewer dots fit into each millimetre of it.
+    void coarseIfItIsHuge() {
+        if (!m_isThere)
+            QSKIP("Ghostscript is not installed");
+        // 106 m and 212 m.
+        const auto large = import(eps("0 0 moveto 300000 0 lineto stroke"));
+        QVERIFY(large);
+        QCOMPARE(notesOf(large.value()), QStringList());
+        const auto huge = import(eps("0 0 moveto 600000 0 lineto stroke"));
+        QVERIFY(huge);
+        QCOMPARE(notesOf(huge.value()), QStringList{u"coarse"_s});
     }
 
     void errors() {

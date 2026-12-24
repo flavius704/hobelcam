@@ -32,6 +32,11 @@ constexpr std::array kTexts{
                "%1 %2 objects were left out, because they have neither a line nor a filling."},
     ImportText{"clipped", "1 object shows perhaps only in part in the file. All of it was read.",
                "%1 objects show perhaps only in part in the file. All of them were read."},
+    ImportText{
+        "right_to_left",
+        "The file is drawn from right to left, which was not looked at. The drawing may be a "
+        "mirror image.",
+        ""},
     ImportText{"dashed", "1 dashed line was read as a whole one.",
                "%1 dashed lines were read as whole ones."},
 };
@@ -86,6 +91,7 @@ enum class Order : quint8 {
     Chord = 0x30,
     ExtTextOut = 0x32,
     SetDibToDevice = 0x33,
+    SetLayout = 0x49,
     PolyPolygon = 0x38,
     DibBitBlt = 0x40,
     DibStretchBlt = 0x41,
@@ -546,6 +552,12 @@ bool Player::changeState(const Record& record) {
             return false;
         if (values.word(0) >= 1 && values.word(0) <= 8)
             m_state.mode = static_cast<MapMode>(values.word(0));
+        return true;
+    case Order::SetLayout:
+        if (!hasAtLeast(1))
+            return false;
+        if (values.word(0) & 1)
+            m_builder.note("right_to_left");
         return true;
     case Order::SetRop2: {
         constexpr int kLeaveAsItIs = 11;

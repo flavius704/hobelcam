@@ -64,11 +64,23 @@ const char* const kIn = "in.ps";
 const char* const kOut = "out.pdf";
 
 // A file can move and turn its page too, and then nobody knows where its 0, 0 is. It would also
-// be out of the middle, where nothing is lost. So what it says about that is left out.
+// be out of the middle, where nothing is lost. So what it says about that is left out. The copy
+// goes into the kind of memory where the original is, as global memory cannot hold local things.
 const char* const kKeepsPlace =
-    "userdict /setpagedevice { dup type /dicttype eq { dup length dict copy "
+    "userdict /setpagedevice { dup type /dicttype eq { "
+    "currentglobal exch dup gcheck setglobal dup length dict copy exch setglobal "
     "[ /PageOffset /Orientation /Margins ] { 1 index exch undef } forall } if "
     "systemdict /setpagedevice get exec } bind put";
+
+// Where 0, 0 is. It can still be moved by calling what is replaced above under its full name, so
+// at the end of each page there is an error if it was. The last line is the usual answer: a page
+// comes out unless the device is only given up.
+const char* const kPlace = "<< /PageOffset [%1 %2] /EndPage { "
+                           "currentpagedevice /PageOffset get aload pop %2 eq exch %1 eq and "
+                           "currentpagedevice /Orientation known "
+                           "{ currentpagedevice /Orientation get dup null eq exch 0 eq or and } if "
+                           "not { /setpagedevice /configurationerror signalerror } if "
+                           "exch pop 2 ne } bind >> setpagedevice";
 
 QStringList argumentsFor(const Page& page) {
     return {QStringLiteral("-dSAFER"), QStringLiteral("-dBATCH"), QStringLiteral("-dNOPAUSE"),
@@ -81,8 +93,8 @@ QStringList argumentsFor(const Page& page) {
             QStringLiteral("-dNoOutputFonts"), QStringLiteral("-dAutoRotatePages=/None"),
             QStringLiteral("-dColorConversionStrategy=/LeaveColorUnchanged"),
             QStringLiteral("-sOutputFile=") + QLatin1String(kOut), QStringLiteral("-c"),
-            QStringLiteral("<< /PageOffset [%1 %2] >> setpagedevice").arg(page.x).arg(page.y),
-            QLatin1String(kKeepsPlace), QStringLiteral("-f"), QLatin1String(kIn)};
+            QString::fromLatin1(kPlace).arg(page.x).arg(page.y), QLatin1String(kKeepsPlace),
+            QStringLiteral("-f"), QLatin1String(kIn)};
 }
 
 // Around all of it, as finely as it can be.
@@ -132,7 +144,9 @@ Result<ConvertedPostScript> pdfFromPostScript(const doc::CommandContext& context
                                std::min(limits.mostWritten, io::PdfOptions{}.mostBytes));
         if (!pdf)
             return pdf.error();
-        return ConvertedPostScript{std::move(pdf.value()), {double(page.x), double(page.y)}};
+        return ConvertedPostScript{std::move(pdf.value()),
+                                   {double(page.x), double(page.y)},
+                                   kPointsPerInch / page.resolution};
     };
     const auto rough = convertedTo(kRoughPage);
     if (!rough)

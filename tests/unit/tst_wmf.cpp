@@ -259,6 +259,9 @@ private slots:
             black + u"0,0 L5,0"_s, "clippedx1");
         row("clipping ended", clip + order(0x012C, {0}) + moveTo(0, 0) + lineTo(5, 0),
             black + u"0,100 L5,100"_s);
+        row("mirrored as a whole", order(0x0149, {1, 0}) + kStroke, black + u"0,0 L5,0"_s,
+            "right_to_leftx1");
+        row("mirrored bitmaps only", order(0x0149, {8, 0}) + kStroke, black + u"0,0 L5,0"_s);
         row("clipping restored", save + clip + order(0x0127, {-1}) + moveTo(0, 0) + lineTo(5, 0),
             black + u"0,100 L5,100"_s);
     }

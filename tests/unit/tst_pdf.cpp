@@ -703,7 +703,8 @@ private slots:
         QCOMPARE(notes(read("0.5 0.5 199 99 re S")).count(u"whole_page"), 1);
         // Two units away from the edges, on one side only, round, or with a hole.
         for (const char* const own :
-             {"2 2 196 96 re f", "0 0 200 98 re f", "2 0 198 100 re f",
+             {"2 2 196 96 re f", "0 0 m 200 100 l S", "0 0 m 200 100 l 200 0 l h f",
+              "0 0 200 98 re f", "2 0 198 100 re f",
               "0 50 m 0 100 0 100 100 100 c 200 100 200 100 200 50 c 200 0 200 0 100 0 c "
               "0 0 0 0 0 50 c f",
               "0 0 200 100 re 9 9 9 9 re f*"}) {
