@@ -25,6 +25,7 @@
 #include <QThread>
 #include <QTime>
 
+#include <array>
 #include <chrono>
 #include <map>
 #include <memory>
@@ -201,6 +202,13 @@ struct Call {
     std::optional<QJsonObject> reply;
 };
 
+bool tellsOfAChange(const QJsonObject& reply) {
+    return reply.contains(str("counts")) ||
+           std::ranges::any_of(std::array{"created", "changed", "deleted"}, [&](const char* list) {
+               return !reply.value(str(list)).toArray().isEmpty();
+           });
+}
+
 // Whether `reply` is right for what happened in `w`, which then also learns the new ids.
 bool isTold(World& w, const Call& call, Outcome outcome, const std::vector<SlotPtr>& made) {
     const QJsonObject& reply = *call.reply;
@@ -213,6 +221,9 @@ bool isTold(World& w, const Call& call, Outcome outcome, const std::vector<SlotP
     const QByteArray name = call.action.name; // project.close can save, too
     if ((name == "project.save" || name == "project.save-as") &&
         reply.value(str("value"))[str("path")] != w.path.toPass())
+        return false;
+    if (outcome == Outcome::Same && call.action.kind == Action::Kind::Edit && !call.action.isDry &&
+        tellsOfAChange(reply))
         return false;
     if (outcome == Outcome::Same || made.empty())
         return true;
@@ -260,6 +271,7 @@ void become(const World& w, const std::vector<Call>& calls, std::set<std::size_t
         std::ranges::none_of(left, [&](std::size_t i) { return calls[i].reply.has_value(); });
     // Every reply tells the revision, so what fits now can run now: first what does not
     // advance the revision, because it would not fit afterwards.
+    bool isUnclear = false;
     for (const bool advances : {false, true})
         for (const std::size_t i : left) {
             if (!calls[i].reply || !mayBeNext(i))
@@ -271,8 +283,16 @@ void become(const World& w, const std::vector<Call>& calls, std::set<std::size_t
                 continue;
             std::set<std::size_t> rest = left;
             rest.erase(i);
-            return become(next, calls, rest, all, stuck);
+            become(next, calls, rest, all, stuck);
+            // Of two equal commands sent at once only one makes a step, and both replies tell the
+            // same revision. Without a list of what changed, either can be the one.
+            if (!advances || tellsOfAChange(*calls[i].reply) ||
+                calls[i].action.kind != Action::Kind::Edit)
+                return;
+            isUnclear = true;
         }
+    if (isUnclear)
+        return;
     if (isOver)
         all.push_back(w);
     for (const std::size_t i : left) {
@@ -1861,6 +1881,45 @@ private slots:
             QCOMPARE(doneAt(again), 1);
             QCOMPARE(interrupted(again), QString());
         });
+    }
+
+    // Two clients unlock the same layer at once, and the host takes either first. The step is of
+    // the one whose reply tells of the change.
+    void sameCommandTwice_data() {
+        QTest::addColumn<int>("first"); // 2: the replies do not tell
+        QTest::newRow("as sent") << 0;
+        QTest::newRow("the other way round") << 1;
+        QTest::newRow("nobody can tell") << 2;
+    }
+    void sameCommandTwice() {
+        QFETCH(const int, first);
+        const auto locked = std::make_shared<const State>();
+        const auto unlocked = std::make_shared<const State>();
+        World before(ProjectPath::untitled());
+        before.states = {locked};
+        before.revision = 5;
+        const Action unlock{"layer.lock", {}, [=](const StatePtr&, Draft&) { return unlocked; }};
+        std::vector<Call> calls;
+        for (const int i : {0, 1})
+            calls.push_back({unlock,
+                             str(i == 0 ? "cli" : "gui"),
+                             {},
+                             obj({{"revision", 6},
+                                  {"created", QJsonArray{}},
+                                  {"changed", i == first ? QJsonArray{str("l1")} : QJsonArray{}},
+                                  {"deleted", QJsonArray{}},
+                                  {"value", QJsonObject{}}})});
+        std::vector<World> worlds;
+        Stuck stuck;
+        become(before, calls, {0, 1}, worlds, stuck);
+        QStringList authors;
+        for (const World& w : worlds) {
+            QCOMPARE(w.revision, 6);
+            QCOMPARE(w.steps.size(), std::size_t{1});
+            authors << w.steps[0].author;
+        }
+        QCOMPARE(authors, first == 2 ? QStringList({str("cli"), str("gui")})
+                                     : QStringList(calls[std::size_t(first)].author));
     }
 
     void damagedJournal() {
