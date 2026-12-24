@@ -203,7 +203,8 @@ private:
     struct NextClick {
         doc::Id sheet;
         geom::Vec2 point;
-        std::optional<geom::Contour> piece; // that goes, or that comes in place of the corner
+        geom::Contour piece;                  // that goes, or that comes in place of the corner
+        std::optional<geom::Vec2> first = {}; // where the first side of the corner was clicked
     };
     std::optional<NextClick> m_nextClick;
     CornerPicker m_corners;

@@ -25,6 +25,7 @@ public:
             Same,    // it is the first one again
             Apart,   // the first one has no corner with it
             Open,    // the object has an open outline, which has no inside
+            Crossed, // the outline crosses itself so that neither side of it is the inside
             Corner,  // a click treats it
             Left     // a click would leave it as it is
         };
@@ -45,12 +46,15 @@ public:
     Look at(const SheetIndex& index, geom::Vec2 point, double reach, const PathTool& tool,
             const std::optional<QJsonObject>& args);
 
-    // The side that was clicked first.
-    void keep(const SheetIndex& index, geom::Vec2 point, double reach);
+    // The side that was clicked first. `isChanging` if the sheet is about to be shown anew after
+    // something the person did before that. Then it is looked for again at the same point.
+    void keep(const SheetIndex& index, geom::Vec2 point, double reach, bool isChanging = false);
     void letGo() { m_first.reset(); }
+    void expectChange(); // as if it had been clicked just now, with `isChanging`
     std::optional<geom::Contour> kept() const;
+    std::optional<geom::Vec2> keptAt() const; // where it was clicked
     // Lets go of it if it is not on the sheet any more as it was.
-    void check(const SheetIndex& index);
+    void check(const SheetIndex& index, bool isChanging = false);
 
 private:
     // From one corner of a contour to the next. A line that is made of several is one side.
@@ -69,11 +73,20 @@ private:
 
         friend bool operator==(const Corner&, const Corner&) = default;
     };
+    struct First {
+        Side side;
+        geom::Vec2 point;
+        double reach = 0.0;
+        bool isChanging = false;
+    };
+    static Side sideOf(const SheetIndex::Outline& outline, geom::Vec2 point);
     static std::optional<Side> sideAt(const SheetIndex& index, geom::Vec2 point, double reach);
     static std::optional<Corner> between(const Side& first, const Side& second, geom::Vec2 point);
+    // The same first side of the outline that the second one belongs to, if both have it.
+    static Side sharedBy(const First& first, const Side& second);
     Look lookAt(const Corner& corner, const PathTool& tool, const std::optional<QJsonObject>& args);
 
-    std::optional<Side> m_first;
+    std::optional<First> m_first;
     // Mostly the pointer stays at one for a while.
     struct Known {
         Corner corner;
