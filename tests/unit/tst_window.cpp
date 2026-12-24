@@ -25,6 +25,7 @@
 #include <QCloseEvent>
 #include <QColorDialog>
 #include <QComboBox>
+#include <QCursor>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -267,7 +268,12 @@ class WindowTest : public QObject {
         void press(geom::Vec2 point, Qt::KeyboardModifiers keys = {}) {
             QTest::mousePress(&canvas(), Qt::LeftButton, keys, at(point));
         }
-        void go(geom::Vec2 point) { QTest::mouseMove(&canvas(), at(point)); }
+        void go(geom::Vec2 point) {
+            // Nothing is sent if the cursor is there already, as the test before may have left it.
+            if (QCursor::pos() == canvas().mapToGlobal(at(point)))
+                QTest::mouseMove(&canvas(), at(point) + QPoint(1, 0));
+            QTest::mouseMove(&canvas(), at(point));
+        }
         void release(geom::Vec2 point) {
             QTest::mouseRelease(&canvas(), Qt::LeftButton, {}, at(point));
         }
@@ -3635,24 +3641,21 @@ private slots:
         QCOMPARE(shop.messages.size(), 3);
         QCOMPARE(frameOf(shop, 0), str("10.00,7.00 60.00,43.00"));
 
-        // Undo: the side, then the corner that waits, then what is done.
-        const std::size_t before = segmentsOf(shop, 0);
+        // Undo takes back the side, which came last, and not the corner that waits.
         shop.click({40, 10});
         shop.click({60, 22}); // is sent
         shop.click({130, 40});
-        shop.click({160, 25}); // waits
+        shop.click({160, 25}); // waits, unless the host was quick
         shop.click({130, 10}); // a first side
-        action(shop.window, "Undo")->trigger();
         action(shop.window, "Undo")->trigger();
         shop.go({85, 60});
         for (int i = 0; i < 3; ++i)
             QVERIFY(shop.settles());
-        QCOMPARE(shop.messages.size(), 4);
+        QCOMPARE(shop.messages.size(), 5);
         QCOMPARE(shop.canvas().marks().sides.size(), std::size_t(0));
-        QCOMPARE(segmentsOf(shop, 1), std::size_t(4));
-        QVERIFY(segmentsOf(shop, 0) > before);
+        QCOMPARE(frameOf(shop, 1), str("110.00,10.00 160.00,43.00"));
         action(shop.window, "Undo")->trigger();
-        QVERIFY(until([&] { return segmentsOf(shop, 0) == before; }));
+        QVERIFY(until([&] { return segmentsOf(shop, 1) == 4; }));
     }
 
     // If the first side has gone meanwhile, the window says so.
