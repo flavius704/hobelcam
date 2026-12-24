@@ -123,6 +123,14 @@ class RecoveryTest : public QObject {
             qFatal("It cannot be killed.");
         started.peer.reset();
     }
+    // Commands before it may have told their progress too, if the machine is busy.
+    static bool startSlow(Peer& peer) {
+        const qint64 slow = peer.sendCommand("test.slow", obj({{"ms", 60000}}));
+        while (const auto progress = peer.next("progress"))
+            if (progress->value(str("id")).toInteger() == slow)
+                return true;
+        return false;
+    }
     static QString close(Peer& peer, const QJsonObject& args = {}) {
         const QString code = codeOf(peer.command("project.close", args));
         // waitForFinished() is false for one that has ended already.
@@ -268,8 +276,7 @@ private slots:
     void whatWasRunning() {
         auto gui = start(path("job.hbl"), Mode::New);
         QVERIFY(gui.peer && draw(*gui.peer) == 1);
-        gui.peer->sendCommand("test.slow", obj({{"ms", 60000}}));
-        QVERIFY(gui.peer->next("progress"));
+        QVERIFY(startSlow(*gui.peer));
         kill(gui);
         gui = start(path("job.hbl"), Mode::Recover);
         QVERIFY(gui.peer);
@@ -293,8 +300,7 @@ private slots:
             QCOMPARE(doneAt(gui.peer->command("transform.move",
                                               obj({{"objects", "all"}, {"by", QJsonArray{1, 0}}}))),
                      i);
-        gui.peer->sendCommand("test.slow", obj({{"ms", 60000}}));
-        QVERIFY(gui.peer->next("progress"));
+        QVERIFY(startSlow(*gui.peer));
         kill(gui);
 
         gui = connected(path("job.hbl"), Mode::Recover);
