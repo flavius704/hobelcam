@@ -4662,6 +4662,71 @@ private slots:
         QCOMPARE(lengthOf(shop), before);
     }
 
+    // The save is refused, and the undo that waits behind it is given up with that. The click
+    // waits for the undo. It is carried out then, or the window says that it is not. It must not
+    // come later, together with the next one.
+    void clickAfterARefusedSave() {
+        Workshop shop(0);
+        line(shop, {10, 100}, {200, 100});
+        line(shop, {80, 50}, {80, 150});
+        line(shop, {250, 50}, {250, 150});
+        QCOMPARE(run(shop.project(), "project.save-as", obj({{"path", file("cut.hbl")}})),
+                 QString());
+        QVERIFY(until([&] { return !shop.project().isUntitled(); }));
+        QFile f(file("cut.hbl"));
+        QVERIFY(f.open(QIODevice::Append) && f.write("x") == 1);
+        f.close();
+        action(shop.window, "Scissors")->trigger();
+        const double before = lengthOf(shop);
+        action(shop.window, "Save")->trigger();
+        action(shop.window, "Undo")->trigger();
+        shop.click({40, 100});
+        QVERIFY(press(question(shop.window), "Cancel"));
+        QVERIFY(shop.settles());
+        QVERIFY(shop.settles());
+        const double after = lengthOf(shop);
+        const bool isAnswered = after == before - 70.0 || !shop.messages.isEmpty();
+        shop.go({80, 60});
+        QCOMPARE(shop.canvas().piece()->length(), 50.0);
+        shop.click({80, 60});
+        for (int i = 0; i < 3; ++i)
+            QVERIFY(shop.settles());
+        QCOMPARE(lengthOf(shop), after - 50.0);
+        QVERIFY(isAnswered);
+    }
+
+    // To the person a click is what was done last, also while it waits.
+    void undoTakesBackAWaitingClick() {
+        Workshop shop(0);
+        line(shop, {10, 100}, {200, 100});
+        line(shop, {80, 50}, {80, 150});
+        line(shop, {120, 50}, {120, 150});
+        action(shop.window, "Scissors")->trigger();
+        const double before = lengthOf(shop);
+        shop.click({40, 100});  // 70 mm
+        shop.click({120, 140}); // 50 mm, waits
+        action(shop.window, "Undo")->trigger();
+        for (int i = 0; i < 3; ++i)
+            QVERIFY(shop.settles());
+        QCOMPARE(lengthOf(shop), before - 70.0);
+    }
+
+    // Nothing of the project that died keeps the reopened one waiting.
+    void cutsAfterReopening() {
+        Workshop shop(0);
+        line(shop, {10, 100}, {200, 100});
+        line(shop, {80, 50}, {80, 150});
+        action(shop.window, "Scissors")->trigger();
+        cutsWhatItShows(shop, {40, 100}, 70);
+        ProjectTab* tab = shop.window.project(0);
+        QVERIFY(killHost(tab));
+        QVERIFY(press(tab, "Reopen"));
+        QVERIFY(until([&] { return shows(shop.window, 0); }));
+        shop.agent = join(*ProjectPath::readUntitled(shop.project().path()));
+        action(shop.window, "Scissors")->trigger();
+        cutsWhatItShows(shop, {80, 60}, 50);
+    }
+
     // Tangents, outlines that lie on each other, and an outline that meets another once.
     void cutsWhereOutlinesTouch() {
         Workshop shop(0);
