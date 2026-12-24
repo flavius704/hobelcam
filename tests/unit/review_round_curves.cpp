@@ -537,6 +537,70 @@ void shortBesideLong(int count) {
     report("long, short", tally);
 }
 
+// The other edge comes near the long one, goes away and comes near again. The disc fits between
+// the corner and the narrow place, and that is where the arc belongs, however the drawing lies
+// and whether the long edge is a line or a curve that is one.
+void pocketNextToTheCorner() {
+    const Segment curve = Segment::cubic({-480, 0}, {-320, 0}, {-160, 0}, {0, 0});
+    const Segment line = Segment::line({-480, 0}, {0, 0});
+    const Segment wave = Segment::cubic({0, 0}, {-6, 28}, {-14, -12}, {-24, 24});
+    for (const double r : {4.4, 4.8}) {
+        const std::vector<Fit> places = fits(curve, wave, r, sideOf(curve, wave));
+        for (const Segment& edge : {line, curve})
+            for (const double angle : {0.0, pi}) {
+                const CornerOutcome out = fillet(moved(two(edge, wave), angle, {0, 0}), r, {1});
+                const auto centre = centreOf(out, r);
+                if (centre && length(*centre - rotated(places.at(0).centre, angle)) < 1e-4)
+                    continue;
+                ++failures;
+                const Vec2 got = centre ? rotated(*centre, -angle) : Vec2{0, 0};
+                std::printf("FAIL pocket next to the corner, radius %g, long edge a %s, turned by "
+                            "%.0f degrees: %s with the centre at %.4g, expected %.4g\n",
+                            r, edge.kind() == Segment::Kind::Line ? "line" : "curve",
+                            angle * 180 / pi, name(out.corners.at(0).result), got.x,
+                            places.at(0).centre.x);
+            }
+    }
+}
+
+// The top of an arch, whose lower side is split a little beyond the middle. The disc fits in
+// the last fiftieth of that edge only.
+void pocketAtTheFarEnd() {
+    Tally tally;
+    for (const double end : {5.0, 5.025, 5.04, 5.05, 5.1, 5.2})
+        compare(Segment::cubic({end, 0}, {end * 2 / 3, 0}, {end / 3, 0}, {0, 0}),
+                Segment::cubic({0, 0}, {0, 16}, {10, 16}, {10, 0}), 4.6, tally,
+                "pocket at the far end", 3000);
+    report("pocket at the far end", tally);
+}
+
+// The tip between a circle and its tangent, as in review_fillet, with the arc written as a cubic.
+// Rounding says to which side it turns, and the answer must not depend on that.
+void tangentTip() {
+    const double r = 50.0;
+    const Vec2 end{r * std::sin(0.6), r - r * std::cos(0.6)};
+    const Segment arc = Segment::arc(end, {0, 0}, -std::tan(0.15));
+    const double reach = 4.0 / 3.0 * std::tan(0.15) * r;
+    const Segment cubic = Segment::cubic(end, end + arc.startDirection() * reach,
+                                         Vec2{0, 0} - arc.endDirection() * reach, {0, 0});
+    for (const Segment& edge : {arc, cubic}) {
+        const Contour tip = *Contour::fromSegments(
+            {Segment::line({0, 0}, {end.x, 0}), Segment::line({end.x, 0}, end), edge}, true);
+        int treated = 0;
+        int tooShort = 0;
+        for (int k = 0; k < 200; ++k) {
+            const CornerOutcome out = fillet(moved(tip, 0.0314 * k, {101.3, 57.7}), 0.5, {0});
+            treated += out.corners.at(0).result == R::Treated ? 1 : 0;
+            tooShort += out.corners.at(0).result == R::EdgeTooShort ? 1 : 0;
+        }
+        if (treated == 200)
+            continue;
+        ++failures;
+        std::printf("FAIL tangent tip, %s: at 200 angles treated %d times, too short %d times\n",
+                    edge.kind() == Segment::Kind::Arc ? "arc" : "curve", treated, tooShort);
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -547,6 +611,9 @@ int main(int argc, char** argv) {
     loops(15 * times);
     outlines(30 * times);
     extremes();
+    pocketNextToTheCorner();
+    pocketAtTheFarEnd();
+    tangentTip();
     shortBesideLong(20 * times);
     std::printf("%d failures\n", failures);
     return failures == 0 ? 0 : 1;
