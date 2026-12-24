@@ -72,6 +72,8 @@ PathPanel::PathPanel(ProjectClient& client, const PathTool& tool, QWidget* paren
     setFrameShape(QFrame::StyledPanel);
     setAutoFillBackground(true);
     QString title = toolText(tool.title);
+    if (tool.menu)
+        title = toolText(tool.menu) + u' ' + title;
     title.remove(u'&').remove(text("..."));
     auto* name = new QLabel(title);
     QFont bold = name->font();

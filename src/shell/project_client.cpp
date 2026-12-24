@@ -186,12 +186,19 @@ void ProjectClient::cancel(std::int64_t command) {
         std::erase_if(m_waiting, [&](const Waiting& w) { return w.number == command; });
 }
 
-void ProjectClient::undo(Reply reply) {
-    add({text("project.undo"), {}, std::move(reply), m_seen, {}});
+ProjectClient::Seen ProjectClient::seenNow() {
+    std::erase_if(m_seenThen, [](const auto& each) { return each.expired(); });
+    Seen seen = std::make_shared<std::int64_t>(m_seen);
+    m_seenThen.push_back(seen);
+    return seen;
 }
 
-void ProjectClient::redo(Reply reply) {
-    add({text("project.redo"), {}, std::move(reply), m_seen, {}});
+void ProjectClient::undo(Reply reply, Seen seen) {
+    add({text("project.undo"), {}, std::move(reply), seen ? std::move(seen) : seenNow(), {}});
+}
+
+void ProjectClient::redo(Reply reply, Seen seen) {
+    add({text("project.redo"), {}, std::move(reply), seen ? std::move(seen) : seenNow(), {}});
 }
 
 std::int64_t ProjectClient::add(Waiting waiting) {
@@ -233,9 +240,9 @@ void ProjectClient::finished(const Outcome& outcome) {
         if (hasIds && !done.isPreview) {
             if (revision == m_seen + 1)
                 see(revision);
-            for (Waiting& waiting : m_waiting)
-                if (waiting.seen && revision == *waiting.seen + 1)
-                    waiting.seen = revision;
+            for (const auto& each : m_seenThen)
+                if (const Seen seen = each.lock(); seen && revision == *seen + 1)
+                    *seen = revision;
         }
     }
     bool isDropping = false;

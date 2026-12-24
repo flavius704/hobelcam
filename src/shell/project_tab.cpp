@@ -409,8 +409,8 @@ void ProjectTab::showView() {
         m_pages->setCurrentWidget(m_work);
         m_canvas->setFocus();
     }
-    if (m_conflict && m_client->view()->revision >= *m_conflict) {
-        m_conflict.reset();
+    if (m_conflict && m_client->view()->revision >= m_conflict->revision) {
+        m_hasLeftOut = std::exchange(m_conflict, std::nullopt)->hasLeftOut;
         sayRefused(tr("Someone else changed the project meanwhile. Look at it, then try again."));
     }
     if (m_imported && m_client->view()->revision >= m_imported->revision)
@@ -466,6 +466,24 @@ bool ProjectTab::dropWaiting(Waiting::Kind kind) {
     return std::erase_if(m_waiting, [kind](const Waiting& each) { return each.kind == kind; }) > 0;
 }
 
+void ProjectTab::giveUp(Waiting::Kind kind) {
+    const auto first = std::ranges::find(m_waiting, kind, &Waiting::kind);
+    if (first == m_waiting.end())
+        return;
+    const auto isHistory = [](const Waiting& each) { return each.kind == Waiting::Kind::History; };
+    m_hasLeftOut = std::any_of(first, m_waiting.end(), isHistory);
+    m_waiting.erase(
+        std::remove_if(first, m_waiting.end(),
+                       [&](const Waiting& each) { return each.kind == kind || isHistory(each); }),
+        m_waiting.end());
+    sayRefused(tr("What was still waiting to be done was left out."));
+}
+
+void ProjectTab::giveUpThis(const QString& why) {
+    m_hasLeftOut = dropWaiting(Waiting::Kind::History);
+    sayRefused(why);
+}
+
 void ProjectTab::dropLastClick() {
     if (!m_waiting.empty() && m_waiting.back().kind == Waiting::Kind::Click)
         m_waiting.pop_back();
@@ -479,9 +497,7 @@ void ProjectTab::leaveOut() {
 }
 
 void ProjectTab::sayRefused(const QString& message) {
-    emit said(std::exchange(m_hasLeftOut, false)
-                  ? message + u' ' + tr("What was to follow was left out too.")
-                  : message);
+    emit said(m_hasLeftOut ? message + u' ' + tr("What was to follow was left out too.") : message);
 }
 
 // ---- What the panel asks for
@@ -665,16 +681,11 @@ void ProjectTab::runPathTool(const PathTool& tool, QJsonObject args) {
             return;
         args = *shared;
     }
-    const auto act = [this, &tool, ids, args, failed, chosen = m_copy->selection()] {
-        const bool isChosen = *chosen == *m_copy->selection();
-        const auto before = std::make_shared<IdSet>(*chosen);
+    // Something else that is selected while this waits stays so.
+    const auto act = [this, &tool, ids, args, failed, before = m_copy->selection()] {
         m_copy->change(
             ids, text(tool.command), args, failed,
             [this, &tool, before](const QJsonObject& result) { pathDone(tool, *before, result); });
-        // Only now, as very many are selected first. The answer comes later than this. Something
-        // else that was selected while this waited stays so.
-        if (isChosen)
-            *before = *m_copy->selection();
     };
     inTurn({Waiting::Kind::Edit, act});
 }
@@ -720,7 +731,7 @@ void ProjectTab::closePathPanel() {
     m_pathPanel = nullptr;
     m_canvas->setPlaces({});
     m_canvas->setPointing(false);
-    dropWaiting(Waiting::Kind::Click);
+    giveUp(Waiting::Kind::Click);
     m_corners = {}; // it keeps a view
 }
 
@@ -800,7 +811,7 @@ void ProjectTab::pickCorner(geom::Vec2 point) {
 
 void ProjectTab::pickNext(const NextClick& next) {
     if (!isAtCorners() || next.sheet != m_canvas->sheet())
-        return;
+        return giveUpThis(tr("Another sheet is shown by now. The corner was left as it was."));
     // The first side of the next corner may have been clicked since.
     CornerPicker since = m_corners;
     if (next.first)
@@ -809,7 +820,7 @@ void ProjectTab::pickNext(const NextClick& next) {
     if (now.cut && isSamePiece(*now.cut, next.piece))
         carryOut(now, next.point);
     else
-        emit said(tr("What was clicked has changed meanwhile. The corner was left as it was."));
+        giveUpThis(tr("What was clicked has changed meanwhile. The corner was left as it was."));
     since.expectChange();
     m_corners = std::move(since);
     m_canvas->pointAgain();
@@ -838,10 +849,8 @@ void ProjectTab::carryOut(const CornerPicker::Look& look, geom::Vec2 point) {
     case Kind::Corner:
         break;
     }
-    if (QString why; !m_pathPanel->args(&why)) {
-        emit said(why);
-        return;
-    }
+    if (QString why; !m_pathPanel->args(&why))
+        return giveUpThis(why);
     m_pathPanel->remember();
     // Before the picture changes, as the side goes with what it is a side of.
     m_corners.letGo();
@@ -905,7 +914,7 @@ void ProjectTab::useTool(const Tool& tool) {
 void ProjectTab::leaveTool() {
     m_canvas->setDrawTool(nullptr);
     m_canvas->setPicking(false);
-    dropWaiting(Waiting::Kind::Click);
+    giveUp(Waiting::Kind::Click);
     m_scissors = {}; // it keeps a view
     // Later, as it may be the one that asks for it.
     if (m_cutPanel) {
@@ -919,7 +928,7 @@ void ProjectTab::leaveTool() {
         m_transformPanel->deleteLater();
         m_transformPanel = nullptr;
         m_transformer = {};
-        dropWaiting(Waiting::Kind::Order);
+        giveUp(Waiting::Kind::Order);
         m_canvas->setReference({});
     }
     if (!m_drawPanel)
@@ -1043,12 +1052,12 @@ void ProjectTab::cut(geom::Vec2 point) {
 
 void ProjectTab::cutNext(const NextClick& next) {
     if (next.sheet != m_canvas->sheet())
-        return;
+        return giveUpThis(tr("Another sheet is shown by now. Nothing was cut."));
     const Scissors::Cut now = showCut(next.point);
     if (now.piece && isSamePiece(*now.piece, next.piece))
         carryOut(now, next.point);
     else
-        emit said(tr("What was clicked has changed meanwhile. Nothing was cut."));
+        giveUpThis(tr("What was clicked has changed meanwhile. Nothing was cut."));
 }
 
 void ProjectTab::carryOut(const Scissors::Cut& cut, geom::Vec2 point) {
@@ -1099,7 +1108,7 @@ void ProjectTab::showTransformer() {
     const bool areOthers =
         m_transformer.take(m_canvas->index().objects(IdSet(ids.begin(), ids.end())));
     if (areOthers)
-        dropWaiting(Waiting::Kind::Order);
+        giveUp(Waiting::Kind::Order);
     // Or it would go on to a list or a button, and change that.
     if (m_transformer.isEmpty() && m_transformPanel->isAncestorOf(window()->focusWidget()))
         m_canvas->setFocus();
@@ -1127,15 +1136,18 @@ void ProjectTab::transform(const TransformOrder& order) {
 void ProjectTab::carryOut(const TransformOrder& order) {
     // Without ending what the person is doing by now. That is about the picture after this.
     const std::vector<doc::Id> ids = m_canvas->selectedHere();
-    if (ids.empty())
-        return;
     if (m_transformer.isTooFar(order)) {
-        emit said(TransformPanel::whyTooFar());
+        leaveOut();
+        sayRefused(TransformPanel::whyTooFar());
         return;
     }
     const auto call = m_transformer.call(order);
-    if (!call)
+    if (ids.empty() || !call) {
+        // It may have become so by what was done before it. No need to say so, but for an Undo.
+        if (std::ranges::find(m_waiting, Waiting::Kind::History, &Waiting::kind) != m_waiting.end())
+            giveUpThis(tr("Nothing was changed."));
         return;
+    }
     if (call->by)
         return m_copy->move(ids, *call->by);
     const PathTool& tool = *std::ranges::find(
@@ -1409,9 +1421,10 @@ void ProjectTab::undo() {
             last.giveUp();
         return;
     }
-    inTurn({Waiting::Kind::History, [this] {
+    inTurn({Waiting::Kind::History, [this, seen = m_client->seenNow()] {
                 m_copy->undo(
-                    [this](const auto& outcome) { historyReply(outcome, tr("Nothing to undo.")); });
+                    [this](const auto& outcome) { historyReply(outcome, tr("Nothing to undo.")); },
+                    seen);
             }});
 }
 
@@ -1425,9 +1438,10 @@ void ProjectTab::redo() {
         emit said(tr("Nothing to redo."));
         return;
     }
-    inTurn({Waiting::Kind::History, [this] {
+    inTurn({Waiting::Kind::History, [this, seen = m_client->seenNow()] {
                 m_copy->redo(
-                    [this](const auto& outcome) { historyReply(outcome, tr("Nothing to redo.")); });
+                    [this](const auto& outcome) { historyReply(outcome, tr("Nothing to redo.")); },
+                    seen);
             }});
 }
 
@@ -1439,7 +1453,7 @@ void ProjectTab::historyReply(const ProjectClient::Outcome& outcome, const QStri
         sayRefused(nothing);
     } else if (error->code() == u"revision_conflict") {
         // Only once the change can be seen.
-        m_conflict = error->data.value(text("revision")).toInteger();
+        m_conflict = Conflict{error->data.value(text("revision")).toInteger(), m_hasLeftOut};
         if (m_client->view())
             showView();
     } else {

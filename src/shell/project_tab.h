@@ -165,6 +165,10 @@ private:
     void inTurn(Waiting next);            // at once if nothing is in its way
     void carryOutWaiting();               // as far as it can be
     bool dropWaiting(Waiting::Kind kind); // whether there was one
+    // All of the kind, with every Undo behind the first one, as that may be about it.
+    void giveUp(Waiting::Kind kind);
+    // The one whose turn it is, for this reason.
+    void giveUpThis(const QString& why);
     void dropLastClick();
     void leaveOut(); // what cannot follow something that was refused
     void sayRefused(const QString& message);
@@ -235,7 +239,7 @@ private:
     QPointer<TransformPanel> m_transformPanel;
     std::deque<Waiting> m_waiting;
     bool m_isCarryingOut = false; // one of them
-    bool m_hasLeftOut = false;    // some of them, which the person has not been told yet
+    bool m_hasLeftOut = false;    // some of them, because of what was refused last
     QPointer<CheckPanel> m_checkPanel;
     doc::Id m_checkedSheet;
     // Objects that came from others, to be selected with them once the window shows them.
@@ -245,8 +249,12 @@ private:
         IdSet before; // what was selected
     };
     std::optional<Broken> m_broken;
-    // Said once the window shows this revision.
-    std::optional<std::int64_t> m_conflict;
+    // Said once the window shows the revision.
+    struct Conflict {
+        std::int64_t revision = 0;
+        bool hasLeftOut = false;
+    };
+    std::optional<Conflict> m_conflict;
 
     QStackedLayout* m_pages;
     // The page without a picture.

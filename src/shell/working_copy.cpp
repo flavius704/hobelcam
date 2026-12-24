@@ -193,12 +193,12 @@ void WorkingCopy::wasRun(std::int64_t revision) {
     m_stepped = std::max(m_stepped, revision);
 }
 
-void WorkingCopy::undo(ProjectClient::Reply reply) {
-    m_client.undo(step(std::move(reply)));
+void WorkingCopy::undo(ProjectClient::Reply reply, ProjectClient::Seen seen) {
+    m_client.undo(step(std::move(reply)), std::move(seen));
 }
 
-void WorkingCopy::redo(ProjectClient::Reply reply) {
-    m_client.redo(step(std::move(reply)));
+void WorkingCopy::redo(ProjectClient::Reply reply, ProjectClient::Seen seen) {
+    m_client.redo(step(std::move(reply)), std::move(seen));
 }
 
 ProjectClient::Reply WorkingCopy::step(ProjectClient::Reply reply) {
@@ -237,6 +237,7 @@ void WorkingCopy::send(const QString& command, QJsonObject args, Edit edit, std:
         return;
     QJsonObject controls{{text("unchanged_since"), qint64(seen)}};
     ProjectClient::Controls later;
+    SelectionPtr chosen; // by the person, if others have to be selected for it
     // Some of them have another part in it than the others, and all are guarded alike.
     const bool isShared = edit.isAtPlace || args.contains(text("objects"));
     // The layer they go to counts too: it may have become another one meanwhile.
@@ -252,8 +253,12 @@ void WorkingCopy::send(const QString& command, QJsonObject args, Edit edit, std:
         later = [controls] { return controls; };
     } else {
         // Some of what is selected may be on another sheet, or locked.
-        if (IdSet(edit.ids.begin(), edit.ids.end()) != *m_shown->ids)
-            select(edit.ids);
+        // Or something else was selected while this waited.
+        if (auto ids = std::make_shared<const IdSet>(edit.ids.begin(), edit.ids.end());
+            *ids != *m_shown->ids) {
+            chosen = m_shown->ids;
+            sendSelection(std::move(ids));
+        }
         if (!isShared)
             args.insert(text("objects"), text("selected"));
         if (!unchanged.isEmpty())
@@ -270,6 +275,9 @@ void WorkingCopy::send(const QString& command, QJsonObject args, Edit edit, std:
     m_client.command(
         command, args, [this, added](const auto& outcome) { edited(added, outcome); },
         std::move(later));
+    // Nobody saw that there was another one for a moment.
+    if (chosen)
+        sendSelection(std::move(chosen));
     build();
     emit changed();
 }
@@ -320,15 +328,18 @@ QString WorkingCopy::nameOf(const doc::Id& id) const {
 void WorkingCopy::select(const std::vector<doc::Id>& ids) {
     if (m_client.state() != ProjectClient::State::Ready)
         return;
+    sendSelection(std::make_shared<const IdSet>(ids.begin(), ids.end()));
+    emit changed();
+}
+
+void WorkingCopy::sendSelection(SelectionPtr ids) {
     // What someone else selected before is of no more interest.
     m_reading.reset();
-    m_shown =
-        std::make_shared<Selected>(std::make_shared<IdSet>(ids.begin(), ids.end()), std::nullopt);
+    m_shown = std::make_shared<Selected>(std::move(ids), std::nullopt);
     ++m_selecting;
     m_client.command(
-        text("selection.set"), {{text("ids"), json(ids)}},
+        text("selection.set"), {{text("ids"), json(*m_shown->ids)}},
         [this, selected = m_shown](const auto& outcome) { wasSelected(selected, outcome); });
-    emit changed();
 }
 
 void WorkingCopy::wasSelected(const std::shared_ptr<Selected>& selected,

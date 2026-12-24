@@ -244,6 +244,31 @@ private slots:
         QVERIFY(isTooFar({-most - 11, 0}) && isTooFar({0, -most - 21}));
     }
 
+    // From the reference point both ways.
+    void sizesNoFurtherThanAllowed() {
+        Transformer transformer;
+        QVERIFY(!transformer.isTooFar({Kind::Size, 1.0}));
+        QVERIFY(transformer.take(two()));
+        const double most = doc::kLargestCoordinate;
+        const geom::Bounds box = transformer.box();
+        transformer.put(box.min);
+        const auto isTooFar = [&](std::optional<double> x, std::optional<double> y) {
+            const TransformOrder order{Kind::Size, x, y};
+            const bool isBeyond = transformer.isTooFar(order);
+            // It is what decides whether there is a command.
+            return isBeyond == !transformer.call(order) ? std::optional(isBeyond) : std::nullopt;
+        };
+        QCOMPARE(isTooFar(most - box.min.x - 1, std::nullopt), std::optional(false));
+        QCOMPARE(isTooFar(most - box.min.x + 1, std::nullopt), std::optional(true));
+        QCOMPARE(isTooFar(std::nullopt, most - box.min.y - 1), std::optional(false));
+        QCOMPARE(isTooFar(std::nullopt, most - box.min.y + 1), std::optional(true));
+        transformer.put(box.max);
+        QCOMPARE(isTooFar(most + box.max.x - 1, std::nullopt), std::optional(false));
+        QCOMPARE(isTooFar(most + box.max.x + 1, std::nullopt), std::optional(true));
+        QCOMPARE(isTooFar(std::nullopt, most + box.max.y - 1), std::optional(false));
+        QCOMPARE(isTooFar(std::nullopt, most + box.max.y + 1), std::optional(true));
+    }
+
     void turnsAndSlants() {
         Transformer transformer;
         transformer.take(two());
