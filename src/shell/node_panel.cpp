@@ -85,6 +85,8 @@ NodePanel::NodePanel(QWidget* parent)
            tr("Add a node in the middle of the chosen segment, or where the pointer is."));
     action(NodeAction::Remove, "remove", tr("Remove"),
            tr("Remove the chosen nodes and keep the shape as far as it goes."));
+    action(NodeAction::RemoveSegments, "removeSegments", tr("Remove Segment"),
+           tr("Remove the chosen segments and keep their nodes."));
     m_cut = button("cut", tr("Cut"), tr("Cut the outline at the chosen nodes."), Qt::Key_C);
     connect(m_cut, &QToolButton::clicked, this, &NodePanel::cutAsked);
     action(NodeAction::Start, "start", tr("Make Start Node"),
@@ -143,7 +145,9 @@ void NodePanel::refresh(const NodeEditor& editor, const QString& why) {
         m_hint->setText(
             tr("%n node(s) chosen. Drag them, or move them with the arrow keys.", nullptr, nodes));
     else if (segments > 0)
-        m_hint->setText(tr("%n segment(s) chosen. Drag one to bend it.", nullptr, segments));
+        m_hint->setText(
+            tr("%n segment(s) chosen. Drag one to bend it, or press Delete to remove it.", nullptr,
+               segments));
     else
         m_hint->setText(tr("Click a node or a segment, or drag a frame around nodes. A double "
                            "click on the outline adds a node."));

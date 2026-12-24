@@ -35,10 +35,11 @@ enum class NodeAction {
     Symmetric,
     Add,
     Remove,
+    RemoveSegments, // the chosen ones, and their nodes stay
     Start,
     Reverse
 };
-inline constexpr std::size_t kNodeActions = 10;
+inline constexpr std::size_t kNodeActions = 11;
 Qt::Key keyOf(NodeAction action);
 
 // The object whose nodes a person edits, which of them are chosen, and what is being dragged.
@@ -126,6 +127,7 @@ private:
     std::optional<NodeEdit> setKind(geom::Segment::Kind kind, const char* name);
     std::optional<NodeEdit> setType(geom::NodeType type, const char* name);
     std::optional<NodeEdit> remove();
+    std::optional<NodeEdit> removeSegments();
     std::optional<NodeEdit> start();
     bool startsAtOtherEnd() const;
     std::optional<NodeEdit> reverse();

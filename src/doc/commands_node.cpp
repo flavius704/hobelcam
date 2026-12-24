@@ -4,6 +4,7 @@
 #include "geom/nodes.h"
 
 #include <algorithm>
+#include <iterator>
 #include <limits>
 
 namespace hobel::doc::detail {
@@ -352,6 +353,26 @@ Result<QJsonObject> remove(CommandContext& context, const Arguments& arguments) 
     return replaceContours(context, path.value(), contours.value(), "nodes");
 }
 
+Result<QJsonObject> removeSegments(CommandContext& context, const Arguments& arguments) {
+    const auto path = editablePath(context.project(), arguments);
+    if (!path)
+        return path.error();
+    const Object& object = *path.value().object;
+    const auto chosen = segmentsIn(object).chosen(arguments, "segments");
+    if (!chosen)
+        return chosen.error();
+    const std::vector<Contour>& before = contoursOf(object);
+    std::vector<Contour> after;
+    for (std::size_t c = 0; c < before.size(); ++c) {
+        if (chosen.value()[c].empty())
+            after.push_back(before[c]);
+        else
+            std::ranges::move(geom::removeSegments(before[c], chosen.value()[c]),
+                              std::back_inserter(after));
+    }
+    return replaceContours(context, path.value(), after, "segments");
+}
+
 Result<QJsonObject> setKind(CommandContext& context, const Arguments& arguments) {
     const auto path = editablePath(context.project(), arguments);
     if (!path)
@@ -441,6 +462,9 @@ std::vector<Command> nodeCommands() {
         return Field::integer(name, summary).from(0).many(1, kMostNumbers).require();
     };
     const Field nodes = numbers("nodes", "Numbers of nodes, as query.nodes gives them.");
+    const Field segments =
+        numbers("segments", "Numbers of segments, as query.segments lists them, from 0 through the "
+                            "whole path.");
     const Field node =
         Field::integer("node", "The number of a node, as query.nodes gives it.").from(0).require();
     const Field id = Field::of(ValueType::Id, "id", "The path.").require();
@@ -586,11 +610,18 @@ std::vector<Command> nodeCommands() {
             "encloses nothing. A path without contours goes too: nodes is 0 then.") +
             renumbered + common));
     all.push_back(withDetails(
+        declare("node.remove-segments", "Remove segments of a path and keep its nodes.", kModifies,
+                {object, segments}, {id, count}, removeSegments),
+        QStringLiteral(
+            "What is left stays exactly where it is. A closed contour opens and starts after the "
+            "first segment that goes, and an open one falls into two contours of the same path. A "
+            "node goes only if there is no segment left beside it, and a path without contours "
+            "goes too: nodes is 0 then.") +
+            renumbered + common));
+    all.push_back(withDetails(
         declare(
             "node.set-kind", "Make segments of a path lines, arcs or curves.", kModifies,
-            {object,
-             numbers("segments", "Numbers of segments, as query.segments lists them, "
-                                 "from 0 through the whole path."),
+            {object, segments,
              Field::choice("kind", "What they become.",
                            {QStringLiteral("line"), QStringLiteral("arc"), QStringLiteral("curve")})
                  .require()},

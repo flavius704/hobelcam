@@ -145,6 +145,7 @@ private:
     void showNodePanel();
     void askWhetherPath(const doc::Id& object);
     void carryOut(const TransformOrder& order);
+    void copyBy(const std::vector<doc::Id>& ids, const Transformer::Call& call, geom::Vec2 by);
     // For the strip of a tool that a single corner can be clicked for.
     bool isAtCorners() const;
     CornerPicker::Look showCorner(std::optional<geom::Vec2> point); // the pointer is there
@@ -267,6 +268,17 @@ private:
         IdSet before; // what was selected
     };
     std::optional<Broken> m_broken;
+    // Copies that were made to go on with. They are selected once they show, also by a Redo, and
+    // what they are of once they are gone by an Undo. Each time only if nothing else was selected.
+    struct Copied {
+        IdSet from;
+        IdSet made;
+        geom::Vec2 by;
+        bool isThere = false; // in the view that was shown last
+    };
+    std::vector<Copied> m_copied;         // oldest first
+    std::optional<geom::Vec2> m_followed; // how far the next ones selected are from the last
+    bool followCopies();
     // Said once the window shows the revision.
     struct Conflict {
         std::int64_t revision = 0;

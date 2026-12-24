@@ -30,6 +30,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <ranges>
 #include <utility>
 
 namespace hobel::shell {
@@ -231,6 +232,7 @@ void ProjectTab::start(proto::Mode mode) {
     m_conflict.reset();
     m_imported.reset();
     m_broken.reset();
+    m_copied.clear();
     m_waiting.clear();
     closePathPanel();
     closeCheckPanel();
@@ -402,6 +404,9 @@ void ProjectTab::showNotes() {
 }
 
 void ProjectTab::showView() {
+    // That leads to here again.
+    if (followCopies())
+        return;
     showNotes();
     if (hasSheet(*m_copy->view(), m_nextSheet))
         showSheet(std::exchange(m_nextSheet, {}));
@@ -1122,8 +1127,13 @@ void ProjectTab::showTransformer() {
     if (!m_transformPanel)
         return;
     const std::vector<doc::Id> ids = m_canvas->selectedHere();
-    const bool areOthers =
-        m_transformer.take(m_canvas->index().objects(IdSet(ids.begin(), ids.end())));
+    std::vector<SheetIndex::Object> objects =
+        m_canvas->index().objects(IdSet(ids.begin(), ids.end()));
+    bool areOthers = false;
+    if (const auto by = std::exchange(m_followed, std::nullopt))
+        m_transformer.follow(std::move(objects), *by);
+    else
+        areOthers = m_transformer.take(std::move(objects));
     if (areOthers)
         giveUp(Waiting::Kind::Order);
     // Or it would go on to a list or a button, and change that.
@@ -1163,6 +1173,8 @@ void ProjectTab::carryOut(const TransformOrder& order) {
         return cameToNothing();
     if (call->by)
         return m_copy->move(ids, *call->by);
+    if (order.kind == TransformOrder::Kind::CopyBy)
+        return copyBy(ids, *call, {order.x.value_or(0.0), order.y.value_or(0.0)});
     const PathTool& tool = *std::ranges::find(
         transformTools(), call->command, [](const PathTool& each) { return text(each.command); });
     m_copy->change(ids, call->command, call->args,
@@ -1170,6 +1182,64 @@ void ProjectTab::carryOut(const TransformOrder& order) {
                    [this, &tool, before = *m_copy->selection()](const QJsonObject& result) {
                        pathDone(tool, before, result);
                    });
+}
+
+void ProjectTab::copyBy(const std::vector<doc::Id>& ids, const Transformer::Call& call,
+                        geom::Vec2 by) {
+    m_copy->change(ids, call.command, call.args, tr("Nothing was copied."),
+                   [this, by, from = *m_copy->selection()](const QJsonObject& result) {
+                       // What was undone cannot come back after this.
+                       std::erase_if(m_copied, [](const Copied& each) { return !each.isThere; });
+                       Copied copied{from, {}, by};
+                       for (const QJsonValue& id :
+                            result.value(text("value")).toObject().value(text("ids")).toArray())
+                           copied.made.insert(id.toString());
+                       if (!copied.made.isEmpty())
+                           m_copied.push_back(std::move(copied));
+                   });
+}
+
+bool ProjectTab::followCopies() {
+    if (m_copied.empty() || !isReady())
+        return false;
+    // One of each stands for all of them.
+    IdSet looked;
+    for (const Copied& each : m_copied)
+        looked.insert(*each.made.begin());
+    IdSet there;
+    for (const proto::ViewSheet& sheet : m_copy->view()->sheets)
+        for (const proto::ViewLayer& layer : sheet.layers)
+            for (const proto::DrawablePtr& object : layer.drawables)
+                if (looked.contains(object->id))
+                    there.insert(object->id);
+    const IdSet& before = *m_copy->selection();
+    IdSet now = before;
+    geom::Vec2 by;
+    // Several steps may have come at once.
+    for (Copied& each : m_copied | std::views::reverse) {
+        if (!each.isThere || there.contains(*each.made.begin()))
+            continue;
+        each.isThere = false;
+        if (now == each.made) {
+            now = each.from;
+            by = by - each.by;
+        }
+    }
+    for (Copied& each : m_copied) {
+        if (each.isThere || !there.contains(*each.made.begin()))
+            continue;
+        each.isThere = true;
+        if (now == each.from) {
+            now = each.made;
+            by = by + each.by;
+        }
+    }
+    if (now == before)
+        return false;
+    m_followed = by;
+    m_copy->select({now.begin(), now.end()});
+    m_followed.reset();
+    return true;
 }
 
 void ProjectTab::cameToNothing() {
