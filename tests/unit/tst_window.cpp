@@ -3028,6 +3028,23 @@ private slots:
             QCOMPARE(contoursOf(shop, i).at(0).segments().size(), std::size_t(4));
         action(shop.window, "Undo")->trigger();
         QVERIFY(until([&] { return objectsIn(shop.project()) == 2; }));
+        // The other two put something at the corners.
+        for (const auto& [corners, kind] : {std::pair{"Bevelled", geom::Segment::Kind::Line},
+                                            std::pair{"Round", geom::Segment::Kind::Arc}}) {
+            action(shop.window, "Select All")->trigger();
+            action(shop.window, "Offset...")->trigger();
+            choose("side", "Outwards");
+            choose("corners", corners);
+            QVERIFY(panel.says("New outlines: 2."));
+            QTest::keyClick(&panel.number(), Qt::Key_Return);
+            QVERIFY(shop.settles());
+            const auto& segments = contoursOf(shop, 1).at(0).segments();
+            QCOMPARE(segments.size(), std::size_t(8));
+            QCOMPARE(std::ranges::count(segments, kind, &geom::Segment::kind),
+                     kind == geom::Segment::Kind::Line ? 8 : 4);
+            action(shop.window, "Undo")->trigger();
+            QVERIFY(until([&] { return objectsIn(shop.project()) == 2; }));
+        }
     }
 
     // Earlier the sign of the distance said the side.

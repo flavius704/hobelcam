@@ -508,6 +508,108 @@ private slots:
         }
     }
 
+    // A tip whose edges end beside each other is drawn out only on the side where the region has
+    // its tip, or its notch. On the other side that would reach over something else.
+    void drawnOutOnlyWhereItOpens() {
+        // A notch from below, 9 deep in a block 10 high.
+        const double r = 81.25;
+        const double b = std::tan(std::asin(9.0 / r) / 4.0);
+        const Contour notched = *ContourBuilder({-5, 0})
+                                     .lineTo({-0.5, 0})
+                                     .arcTo({0, 9}, b)
+                                     .arcTo({0.5, 0}, b)
+                                     .lineTo({5, 0})
+                                     .lineTo({5, 10})
+                                     .lineTo({-5, 10})
+                                     .close();
+        const double slack = 10.0 * tol::kSamePoint;
+        const auto grown = offset({{notched}}, 1.0, OffsetCorners::Sharp);
+        QVERIFY(grown);
+        QCOMPARE(grown->size(), std::size_t{1});
+        QVERIFY(std::abs(grown->front().bounds().max.y - 11.0) < slack);
+        QVERIFY(std::abs(area(*grown) - 12.0 * 12.0) < 24.0 * slack);
+        // Shrunk by 0.05, the notch goes on to 0.5 above its tip.
+        const auto shrunk = offset({{notched}}, -0.05, OffsetCorners::Sharp);
+        QVERIFY(shrunk);
+        QCOMPARE(shrunk->size(), std::size_t{1});
+        QCOMPARE(winding(polyline(*shrunk), {0, 9.49}), 0);
+        QCOMPARE(winding(polyline(*shrunk), {0, 9.51}), 1);
+
+        // The same shape as a spike, with a block 0.5 beyond its tip.
+        const Contour spike =
+            *ContourBuilder({0.5, 0}).arcTo({0, 9}, -b).arcTo({-0.5, 0}, -b).close();
+        const Contour block = rect(-5, 9.5, 5, 20);
+        const auto less = offset({{spike, block}}, -0.2, OffsetCorners::Sharp);
+        QVERIFY(less);
+        const Contour lessBlock = rect(-4.8, 9.7, 4.8, 19.8);
+        QVERIFY(
+            std::ranges::any_of(*less, [&](const Contour& c) { return sameNodes(c, lessBlock); }));
+        const auto more = offset({{spike}}, 0.2, OffsetCorners::Sharp);
+        QVERIFY(more);
+        QVERIFY(std::abs(more->front().bounds().max.y - 11.0) < slack);
+    }
+
+    // Which edge of a tip is on which side shows only beside each other, not at the same share of
+    // two edges of different lengths. Both edges of this tip bend up, the longer one less.
+    void tipOfACrescent() {
+        const Vec2 low{15.0 * std::sin(1.0), 15.0 - 15.0 * std::cos(1.0)};
+        const Vec2 high{10.0 * std::sin(0.3), 10.0 - 10.0 * std::cos(0.3)};
+        const Contour crescent = *ContourBuilder({0, 0})
+                                      .arcTo(low, std::tan(1.0 / 4.0))
+                                      .lineTo(high)
+                                      .arcTo({0, 0}, -std::tan(0.3 / 4.0))
+                                      .close();
+        const auto grown = offset({{crescent}}, 0.1, OffsetCorners::Sharp);
+        QVERIFY(grown);
+        QCOMPARE(grown->size(), std::size_t{1});
+        QVERIFY(std::abs(grown->front().bounds().min.x + 1.0) < 10.0 * tol::kSamePoint);
+        const auto shrunk = offset({{crescent, rect(-5, -1, -0.3, 1)}}, -0.1, OffsetCorners::Sharp);
+        QVERIFY(shrunk);
+        const Contour less = rect(-4.9, -0.9, -0.4, 0.9);
+        QVERIFY(std::ranges::any_of(*shrunk, [&](const Contour& c) { return sameNodes(c, less); }));
+    }
+
+    // A node in a straight side was put there by somebody, unlike those that the corners leave.
+    void nodesInStraightSidesStay() {
+        const Contour given = polygon({{0, 0}, {4, 0}, {10, 0}, {10, 10}, {0, 10}});
+        const Contour above = rect(4, 20, 8, 24); // with a corner straight above the node
+        for (const auto corners :
+             {OffsetCorners::Round, OffsetCorners::Sharp, OffsetCorners::Bevel})
+            for (const double by : {1.0, -1.0}) {
+                const auto made = offset({{given, above}}, by, corners);
+                QVERIFY(made);
+                QCOMPARE(made->size(), std::size_t{2});
+                const auto isThere = [&](const Segment& s) {
+                    return distance(s.start(), {4, -by}) < 10.0 * tol::kSamePoint;
+                };
+                QVERIFY(std::ranges::any_of(*made, [&](const Contour& c) {
+                    return std::ranges::any_of(c.segments(), isThere);
+                }));
+            }
+    }
+
+    // One arc of more than half a circle, closed by a line.
+    void moreThanHalfACircle() {
+        const Contour cut = *ContourBuilder({-2, 0}).arcTo({2, 0}, 2.0).close();
+        const Segment arc = cut.segments().front();
+        const Vec2 centre = arc.centre();
+        const double r = arc.radius();
+        for (const auto corners :
+             {OffsetCorners::Round, OffsetCorners::Sharp, OffsetCorners::Bevel})
+            for (const double by : {0.5, -0.5}) {
+                const auto made = offset({{cut}}, by, corners);
+                QVERIFY(made);
+                QCOMPARE(made->size(), std::size_t{1});
+                const Polyline edges = polyline(*made);
+                // Inwards, the line takes away some at both ends of the arc.
+                for (int i = by > 0.0 ? 1 : 8; i <= (by > 0.0 ? 31 : 24); ++i) {
+                    const Vec2 out = (arc.pointAt(i / 32.0) - centre) / r;
+                    QCOMPARE(winding(edges, centre + out * (r + by - 0.01)), 1);
+                    QCOMPARE(winding(edges, centre + out * (r + by + 0.01)), 0);
+                }
+            }
+    }
+
     // Edges that go smoothly into each other have no corners, however they are drawn.
     void smoothOutlinesHaveNoCorners() {
         const double t = std::tan(pi / 8.0);

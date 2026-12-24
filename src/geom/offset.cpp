@@ -263,8 +263,6 @@ private:
             addArcBand(second);
             return;
         }
-        if (geom::distance(arc.start(), arc.end()) < tol::kSamePoint)
-            return;
         const auto [from, to] = fromCentre(arc);
         ContourBuilder band(arc.start());
         band.arcTo(arc.end(), b);
