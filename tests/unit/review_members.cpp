@@ -242,6 +242,18 @@ int main() {
     const QString star =
         run("arrange.copy", on("v7", {{"by", at(0, 100)}}), "v7")["ids"][0].toString();
     run("path.simplify", {{"objects", star}, {"tolerance", 1.5}});
+    const auto node = [&](QJsonObject more) {
+        more["object"] = star;
+        return more;
+    };
+    run("node.move", node({{"nodes", QJsonArray{0}}, {"by", at(0, 1)}}));
+    run("node.set-kind", node({{"segments", QJsonArray{0}}, {"kind", "curve"}}));
+    run("node.move-handle", node({{"node", 0}, {"side", "out"}, {"to", at(33, 111)}}));
+    run("node.set-type", node({{"nodes", QJsonArray{1}}, {"type", "smooth"}}));
+    run("node.add", node({{"at", at(30.3, 108)}, {"radius", 5}}));
+    run("node.remove", node({{"nodes", QJsonArray{1}}}));
+    run("node.set-start", node({{"node", 1}}));
+    run("node.reverse", {{"objects", star}});
     const QString twin = run("draw.line", {{"on", "l1"}, {"from", at(5, 95)}, {"to", at(9, 95)}},
                              "-")["id"]
                              .toString();

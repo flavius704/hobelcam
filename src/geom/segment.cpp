@@ -341,7 +341,9 @@ std::pair<Segment, Segment> Segment::split(double t) const {
     case Kind::Cubic:
         break;
     }
-    const auto between = [t](Vec2 a, Vec2 b) { return a * (1.0 - t) + b * t; };
+    // A control point at its end has to stay exactly there, or rounding would give the piece a
+    // direction of its own.
+    const auto between = [t](Vec2 a, Vec2 b) { return a == b ? a : a * (1.0 - t) + b * t; };
     const Vec2 a = between(m_start, m_control1);
     const Vec2 b = between(m_control1, m_control2);
     const Vec2 c = between(m_control2, m_end);
@@ -389,7 +391,22 @@ void Segment::addTransformed(const Transform& transform, std::vector<Segment>& t
         to.push_back(arc(start, end, transform.determinant() < 0.0 ? -m_bulge : m_bulge));
         return;
     }
+    addArcAsCubics(transform, to);
+}
 
+std::vector<Segment> Segment::asCubics() const {
+    if (m_kind == Kind::Cubic)
+        return {*this};
+    // With the handles at thirds the parameter stays proportional to the length.
+    if (m_kind == Kind::Line)
+        return {cubic(m_start, m_start + (m_end - m_start) / 3.0, m_end - (m_end - m_start) / 3.0,
+                      m_end)};
+    std::vector<Segment> result;
+    addArcAsCubics({}, result);
+    return result;
+}
+
+void Segment::addArcAsCubics(const Transform& transform, std::vector<Segment>& to) const {
     const int count = cubicsForArc(sweep(), radius(), transform.largestScale());
     // Handle length of the cubic for one piece, relative to the derivative of
     // the whole arc: (4/3) tan(angle/4) r, and the derivative has length sweep r.

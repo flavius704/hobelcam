@@ -724,6 +724,196 @@ hobel layer show <project.hbl>
 
 Changes the document. One undo step.
 
+## node
+
+### node.add
+
+Add a node where a path is nearest to a point.
+
+```
+hobel node add <project.hbl>
+```
+
+The shape stays the same. Refused with not_found if the path is farther away than the radius, and with node_there if there is a node already. The numbers of other nodes and segments can change; read them again before the next step. A path that changes keeps its id and becomes an ordinary path. Refused with locked if it is on a locked layer, and with out_of_range if there is no such number.
+
+| Argument | Type | Notes | |
+|---|---|---|---|
+| `object` | id | required | A path. One in a group can be named too. |
+| `at` | x,y | required, mm | A point on the path. |
+| `radius` | number | mm, at least 0, default 1 | How far from the point to look. |
+
+| Result | Type | Notes | |
+|---|---|---|---|
+| `id` | id | required | The path. |
+| `nodes` | integer | required | How many nodes it has now. |
+| `node` | integer | required | The number of the new node. |
+| `at` | x,y | required, mm | Where it is. |
+
+Changes the document. One undo step.
+
+### node.move
+
+Move nodes of a path.
+
+```
+hobel node move <project.hbl>
+```
+
+Handles go with their nodes, and an arc keeps its angle. A line or an arc that has no length any more goes. Refused with degenerate if nothing would be left. The numbers of other nodes and segments can change; read them again before the next step. A path that changes keeps its id and becomes an ordinary path. Refused with locked if it is on a locked layer, and with out_of_range if there is no such number.
+
+| Argument | Type | Notes | |
+|---|---|---|---|
+| `object` | id | required | A path. One in a group can be named too. |
+| `nodes` | integer | required, at least 0, at least 1 and at most 100000 items | Numbers of nodes, as query.nodes gives them. |
+| `by` | x,y | required, mm | How far, to the right and up. |
+
+| Result | Type | Notes | |
+|---|---|---|---|
+| `id` | id | required | The path. |
+| `nodes` | integer | required | How many nodes it has now. |
+
+Changes the document. One undo step.
+
+### node.move-handle
+
+Put a handle of a node at a point.
+
+```
+hobel node move-handle <project.hbl>
+```
+
+A smooth node stays smooth: the other handle turns and keeps its length, or gets the same length if the node is symmetric. Next to a line or an arc, the handle goes to the nearest place that keeps the direction, and never quite to the node. Refused with no_handle if there is no curve on that side, and with degenerate if the curve would become a point. A path that changes keeps its id and becomes an ordinary path. Refused with locked if it is on a locked layer, and with out_of_range if there is no such number.
+
+| Argument | Type | Notes | |
+|---|---|---|---|
+| `object` | id | required | A path. One in a group can be named too. |
+| `node` | integer | required, at least 0 | The number of a node, as query.nodes gives it. |
+| `side` | in\|out | required | The handle before the node, or the one after it. |
+| `to` | x,y | required, mm | Where to. |
+| `alone` | true\|false | default false | Leave the other handle as it is, also if the node was smooth. |
+
+| Result | Type | Notes | |
+|---|---|---|---|
+| `id` | id | required | The path. |
+| `nodes` | integer | required | How many nodes it has now. |
+
+Changes the document. One undo step.
+
+### node.remove
+
+Remove nodes from a path.
+
+```
+hobel node remove <project.hbl>
+```
+
+The nodes on both sides are joined by one segment: a line in place of lines, an arc in place of arcs of one circle, and otherwise a curve that keeps close to the old shape. Without its end, an open contour ends at the next node, and goes if there is only one left. A closed contour with one node left becomes one curve from it back to it, but goes if it was of lines. If that node is smooth, the curve is flat and encloses nothing. A path without contours goes too: nodes is 0 then. The numbers of other nodes and segments can change; read them again before the next step. A path that changes keeps its id and becomes an ordinary path. Refused with locked if it is on a locked layer, and with out_of_range if there is no such number.
+
+| Argument | Type | Notes | |
+|---|---|---|---|
+| `object` | id | required | A path. One in a group can be named too. |
+| `nodes` | integer | required, at least 0, at least 1 and at most 100000 items | Numbers of nodes, as query.nodes gives them. |
+
+| Result | Type | Notes | |
+|---|---|---|---|
+| `id` | id | required | The path. |
+| `nodes` | integer | required | How many nodes it has now. |
+
+Changes the document. One undo step.
+
+### node.reverse
+
+Turn the direction of paths round.
+
+```
+hobel node reverse <project.hbl>
+```
+
+Every contour of the objects then runs the other way. A closed one keeps its start, and an open one starts where it ended. Objects keep their ids and become ordinary paths. Refused with locked if an object is on a locked layer.
+
+| Argument | Type | Notes | |
+|---|---|---|---|
+| `objects` | selector | required | Which objects: ids, selected, or filters such as "layer=Cut closed size<10". |
+
+| Result | Type | Notes | |
+|---|---|---|---|
+| `ids` | id | required, can be repeated | The objects that changed. |
+
+Changes the document. One undo step.
+
+### node.set-kind
+
+Make segments of a path lines, arcs or curves.
+
+```
+hobel node set-kind <project.hbl>
+```
+
+A line goes straight between the ends, and an arc goes through the middle of the old segment. A curve keeps the shape; for a large arc it takes several. What cannot be an arc, as its middle is in line with its ends, is left out with the reason straight. Refused with degenerate if nothing would be left. The numbers of other nodes and segments can change; read them again before the next step. A path that changes keeps its id and becomes an ordinary path. Refused with locked if it is on a locked layer, and with out_of_range if there is no such number.
+
+| Argument | Type | Notes | |
+|---|---|---|---|
+| `object` | id | required | A path. One in a group can be named too. |
+| `segments` | integer | required, at least 0, at least 1 and at most 100000 items | Numbers of segments, as query.segments lists them, from 0 through the whole path. |
+| `kind` | line\|arc\|curve | required | What they become. |
+
+| Result | Type | Notes | |
+|---|---|---|---|
+| `id` | id | required | The path. |
+| `nodes` | integer | required | How many nodes it has now. |
+| `skipped` | object | required, can be repeated | Segments left as they were, each with segment and reason, at most 1024. |
+| `skipped_total` | integer | required | How many were left as they were. |
+
+Changes the document. One undo step.
+
+### node.set-start
+
+Choose the node at which a closed contour starts.
+
+```
+hobel node set-start <project.hbl>
+```
+
+The shape and the direction stay. Refused with open_contour if the contour is open. The numbers of other nodes and segments can change; read them again before the next step. A path that changes keeps its id and becomes an ordinary path. Refused with locked if it is on a locked layer, and with out_of_range if there is no such number.
+
+| Argument | Type | Notes | |
+|---|---|---|---|
+| `object` | id | required | A path. One in a group can be named too. |
+| `node` | integer | required, at least 0 | The number of a node, as query.nodes gives it. |
+
+| Result | Type | Notes | |
+|---|---|---|---|
+| `id` | id | required | The path. |
+| `nodes` | integer | required | How many nodes it has now. |
+| `node` | integer | required | The number it has now. |
+
+Changes the document. One undo step.
+
+### node.set-type
+
+Make nodes corners, smooth or symmetric.
+
+```
+hobel node set-type <project.hbl>
+```
+
+The type is not stored, but follows from the shape. A smooth node that becomes a corner loses both handles, and a curve without any becomes a line. Two lines there and back become one open line. For smooth, handles turn to a line or an arc beside them, or both to the middle between their directions; two lines both become curves. Symmetric makes both equally long, and lines beside it always become curves. Left out are ends of open contours, with the reason end, and nodes whose neighbours cannot change that way, with the reason no_handles: smooth between two arcs, symmetric beside an arc, either beside a line of no length, or a corner without a curve. The numbers of other nodes and segments can change; read them again before the next step. A path that changes keeps its id and becomes an ordinary path. Refused with locked if it is on a locked layer, and with out_of_range if there is no such number.
+
+| Argument | Type | Notes | |
+|---|---|---|---|
+| `object` | id | required | A path. One in a group can be named too. |
+| `nodes` | integer | required, at least 0, at least 1 and at most 100000 items | Numbers of nodes, as query.nodes gives them. |
+| `type` | corner\|smooth\|symmetric | required | What they become. |
+
+| Result | Type | Notes | |
+|---|---|---|---|
+| `id` | id | required | The path. |
+| `nodes` | integer | required | How many nodes it has now. |
+| `skipped` | object | required, can be repeated | Nodes left as they were, each with node and reason, at most 1024. |
+| `skipped_total` | integer | required | How many were left as they were. |
+
+Changes the document. One undo step.
+
 ## path
 
 ### path.break-apart
@@ -1348,6 +1538,28 @@ hobel query measure <project.hbl>
 | `closed` | integer | required | Closed contours. |
 | `segments` | integer | required | All segments. |
 | `length` | number | required, mm | Total length of the contours. |
+
+### query.nodes
+
+List the nodes of a path with their handles.
+
+```
+hobel query nodes <project.hbl>
+```
+
+Nodes and segments are counted from 0 through the whole path, contour by contour, and segments as query.segments lists them. A closed contour has as many nodes as segments, an open one has one more. A node is smooth if the path goes on in the same direction, and symmetric if both handles are equally long as well. For a group, name a path in it.
+
+| Argument | Type | Notes | |
+|---|---|---|---|
+| `object` | id | required | A path. One in a group can be named too. |
+| `offset` | integer | at least 0, default 0 | Where the page starts, counted from 0. |
+| `limit` | integer | at least 1 and at most 1024, default 1024 | The most items on the page. |
+
+| Result | Type | Notes | |
+|---|---|---|---|
+| `total` | integer | required | How many there are in all. |
+| `offset` | integer | required | Where this page starts. |
+| `nodes` | object | required, can be repeated | In order: node, contour, closed, at, type, which is end, corner, smooth or symmetric, segment for the one that starts there, and the handles in and out where that side is a curve. |
 
 ### query.segments
 

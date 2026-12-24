@@ -25,6 +25,11 @@ inline constexpr double kJoinGap = 1e-2;
 // ellipse: some programs write the angle with six digits. On a 1 m circle it is 0.01 mm.
 inline constexpr double kFullTurn = 1e-5;
 
+// Radians, and also a ratio of lengths. Two directions that differ by less make no corner, and
+// two handles whose lengths differ by a smaller share are equally long. Files that give points
+// with four digits are this far off with handles of 0.1 mm.
+inline constexpr double kSmooth = 1e-3;
+
 // Error allowed when measuring the length of a cubic. Lengths are shown with at
 // most three decimals.
 inline constexpr double kLength = 1e-7;
