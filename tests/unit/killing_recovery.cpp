@@ -226,8 +226,9 @@ bool isTold(World& w, const Call& call, Outcome outcome, const std::vector<SlotP
     if ((name == "project.save" || name == "project.save-as") &&
         reply.value(str("value"))[str("path")] != w.path.toPass())
         return false;
-    if (outcome == Outcome::Same && call.action.kind == Action::Kind::Edit && !call.action.isDry &&
-        tellsOfAChange(reply))
+    // The order of the sheets belongs to the project itself, which has no id to list.
+    if (call.action.kind == Action::Kind::Edit && !call.action.isDry && name != "sheet.reorder" &&
+        tellsOfAChange(reply) != (outcome == Outcome::Done))
         return false;
     if (outcome == Outcome::Same || made.empty())
         return true;
@@ -275,7 +276,6 @@ void become(const World& w, const std::vector<Call>& calls, std::set<std::size_t
         std::ranges::none_of(left, [&](std::size_t i) { return calls[i].reply.has_value(); });
     // Every reply tells the revision, so what fits now can run now: first what does not
     // advance the revision, because it would not fit afterwards.
-    bool isUnclear = false;
     for (const bool advances : {false, true})
         for (const std::size_t i : left) {
             if (!calls[i].reply || !mayBeNext(i))
@@ -289,14 +289,12 @@ void become(const World& w, const std::vector<Call>& calls, std::set<std::size_t
             rest.erase(i);
             become(next, calls, rest, all, stuck);
             // Of two equal commands sent at once only one makes a step, and both replies tell the
-            // same revision. Without a list of what changed, either can be the one.
+            // same revision. Without a list of what changed, either can be the one, or a third
+            // whose reply never came.
             if (!advances || tellsOfAChange(*calls[i].reply) ||
                 calls[i].action.kind != Action::Kind::Edit)
                 return;
-            isUnclear = true;
         }
-    if (isUnclear)
-        return;
     if (isOver)
         all.push_back(w);
     for (const std::size_t i : left) {
@@ -1887,45 +1885,6 @@ private slots:
         });
     }
 
-    // Two clients unlock the same layer at once, and the host takes either first. The step is of
-    // the one whose reply tells of the change.
-    void sameCommandTwice_data() {
-        QTest::addColumn<int>("first"); // 2: the replies do not tell
-        QTest::newRow("as sent") << 0;
-        QTest::newRow("the other way round") << 1;
-        QTest::newRow("nobody can tell") << 2;
-    }
-    void sameCommandTwice() {
-        QFETCH(const int, first);
-        const auto locked = std::make_shared<const State>();
-        const auto unlocked = std::make_shared<const State>();
-        World before(ProjectPath::untitled());
-        before.states = {locked};
-        before.revision = 5;
-        const Action unlock{"layer.lock", {}, [=](const StatePtr&, Draft&) { return unlocked; }};
-        std::vector<Call> calls;
-        for (const int i : {0, 1})
-            calls.push_back({unlock,
-                             str(i == 0 ? "cli" : "gui"),
-                             {},
-                             obj({{"revision", 6},
-                                  {"created", QJsonArray{}},
-                                  {"changed", i == first ? QJsonArray{str("l1")} : QJsonArray{}},
-                                  {"deleted", QJsonArray{}},
-                                  {"value", QJsonObject{}}})});
-        std::vector<World> worlds;
-        Stuck stuck;
-        become(before, calls, {0, 1}, worlds, stuck);
-        QStringList authors;
-        for (const World& w : worlds) {
-            QCOMPARE(w.revision, 6);
-            QCOMPARE(w.steps.size(), std::size_t{1});
-            authors << w.steps[0].author;
-        }
-        QCOMPARE(authors, first == 2 ? QStringList({str("cli"), str("gui")})
-                                     : QStringList(calls[std::size_t(first)].author));
-    }
-
     // Who can have made the step of revision 6, by the replies: "y" lists a change, "n" lists
     // nothing, "-" never came. One letter for each client, all of which sent the same.
     void whoseStep_data() {
@@ -1936,6 +1895,7 @@ private slots:
             QTest::addRow("%s %s", name, told) << QByteArray(name) << QByteArray(told)
                                                << str(authors).split(u' ', Qt::SkipEmptyParts);
         };
+        row("layer.lock", "yn", "cli");
         row("layer.lock", "ny", "gui");
         row("layer.lock", "nny", "mcp");
         row("layer.lock", "yy", "");
