@@ -123,8 +123,12 @@ private:
     void showDrawing();
     void leaveTool();
     void beginToCut();
-    Scissors::Cut showCut(geom::Vec2 point); // what a click there would do
+    Scissors::Cut cutAt(geom::Vec2 point); // what a click there would do
+    Scissors::Cut showCut(geom::Vec2 point);
     void cut(geom::Vec2 point);
+    void carryOut(const Scissors::Cut& cut, geom::Vec2 point);
+    struct NextCut;
+    void cutNext(const NextCut& next);
     void showBroken();
     void showPanels(); // what the panels below the picture need to know of it
     void closePathPanel();
@@ -179,10 +183,12 @@ private:
     Scissors m_scissors;
     QPointer<QWidget> m_cutPanel;
     QPointer<QLabel> m_cutHint;
-    // Clicked while an edit was still on its way. It is about what comes of that.
+    // Clicked while something was still on its way. It waits for that, and then only the piece
+    // that the person saw may go.
     struct NextCut {
         doc::Id sheet;
         geom::Vec2 point;
+        geom::Contour piece;
     };
     std::optional<NextCut> m_nextCut;
     QPointer<CheckPanel> m_checkPanel;
