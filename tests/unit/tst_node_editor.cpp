@@ -652,6 +652,56 @@ private slots:
 
     // ---- Review of e55ff8d
 
+    // The two long sides cross in their middle, which is where a node is added.
+    void addsToTheChosenOfTwoThatCross() {
+        const Contour bow =
+            *ContourBuilder({0, 0}).lineTo({10, 10}).lineTo({10, 0}).lineTo({0, 10}).close();
+        for (const std::size_t segment : {std::size_t(0), std::size_t(2)}) {
+            Editing e({bow});
+            e.segment(segment);
+            const auto edit = e.act(Action::Add);
+            QVERIFY(edit);
+            const auto& now = edit->shape->contours[0].segments();
+            QCOMPARE(now.size(), std::size_t(5));
+            QCOMPARE(now[segment].start(), bow.segments()[segment].start());
+            QCOMPARE(now[segment].end(), Vec2(5, 5));
+        }
+    }
+
+    // As in many drawings from other programs, there is the same outline twice.
+    void addsToTheChosenOfTwoOnEachOther() {
+        Editing e({square(), square()});
+        e.segment(5);
+        const auto edit = e.act(Action::Add);
+        QVERIFY(edit);
+        QCOMPARE(edit->shape->contours[0].segments().size(), std::size_t(4));
+        QCOMPARE(edit->shape->contours[1].segments().size(), std::size_t(5));
+    }
+
+    // Someone else took the first node away and put one behind the last, in one view.
+    void followsAnOpenContourThatMovedOn() {
+        const auto open = [](std::vector<Vec2> points) {
+            ContourBuilder builder(points.front());
+            for (std::size_t i = 1; i < points.size(); ++i)
+                builder.lineTo(points[i]);
+            return *builder.open();
+        };
+        Editing e({open({{0, 0}, {10, 0}, {20, 5}, {30, 0}, {40, 5}})});
+        e.node(2); // (20, 5)
+        e.take(drawable({open({{10, 0}, {20, 5}, {30, 0}, {40, 5}, {50, 0}})}));
+        const auto place = e.place();
+        QVERIFY(!place || *place == Vec2(20, 5));
+    }
+
+    // The contours have changed places.
+    void followsContoursInAnotherOrder() {
+        Editing e({square(), square({50, 0})});
+        e.node(2); // (10, 10)
+        e.take(drawable({square({50, 0}), square()}));
+        const auto place = e.place();
+        QVERIFY(!place || *place == Vec2(10, 10));
+    }
+
     // Far away and very small.
     void dragsFarAway() {
         for (const double far : {0.0, 1e5, 1e8})
