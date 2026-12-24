@@ -313,6 +313,35 @@ private slots:
         QCOMPARE(found, std::pair(1, RecordFile::Read::Torn));
     }
 
+    // A power cut can leave a file that has its size, but reads as zeros from some place on.
+    void zerosAtTheEnd() {
+        const QByteArray whole = threeRecords(file("a"));
+        QList<qsizetype> damaged;
+        for (qsizetype cut = 0; cut < whole.size(); ++cut) {
+            write(file("a"), whole.first(cut) + QByteArray(whole.size() - cut, '\0'));
+            const auto records = openRecords(file("a"));
+            if (readThree(*records).second == RecordFile::Read::Damaged)
+                damaged.append(cut);
+        }
+        QEXPECT_FAIL("", "The start of a header and zeros count as a whole, empty record",
+                     Continue);
+        QCOMPARE(damaged, QList<qsizetype>());
+    }
+    // In UTF-16 the two letters are the mark of a record, and what follows the name of a black,
+    // hidden layer is zeros.
+    void layerNamedLikeARecord() {
+        Open open(m_registry, folder(), {path("a.hbl"), {}, {}});
+        QCOMPARE(open.run("layer.add", {{str("sheet"), str("s1")},
+                                        {str("name"), QString(QChar(0x4248)) + QChar(0x4c4a)},
+                                        {str("colour"), str("#000000")}}),
+                 QString());
+        QCOMPARE(open.run("layer.show", {{str("id"), str("l2")}, {str("visible"), false}}),
+                 QString());
+        open.journal.reset();
+        write(journalOf("a.hbl"), bytesOf(journalOf("a.hbl")).chopped(1));
+        QEXPECT_FAIL("", "Zeros behind the mark count as a whole, empty record", Continue);
+        QCOMPARE(codeOfFind("a.hbl"), str("found"));
+    }
     // The bytes behind the gap are more than are read at once.
     void largeBehindAGap() {
         const QByteArray large((qsizetype(9) << 20) + 5, 'x');
