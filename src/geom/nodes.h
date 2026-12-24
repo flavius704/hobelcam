@@ -97,6 +97,15 @@ struct KindOutcome {
 // (t = 0.5). To a cubic: exact for a line; an arc becomes as many as tol::kCurve asks for.
 KindOutcome setSegmentKind(const Contour& contour, const Chosen& segments, Segment::Kind kind);
 
+// Pulls a segment by the place at `t` towards `to`. A line or an arc becomes the arc through `to`,
+// or a line if that is between its ends, whatever `t` is. A cubic gets there with both handles,
+// the nearer one the more, and near an end only partly, as they would go too far. Those of smooth
+// nodes take the other handle along as moveHandle() does, which can keep the cubic from getting
+// all the way, and `alone` means the same as there. Nothing if there is no such arc, or if a
+// segment would become a point.
+std::optional<Contour> bendSegment(const Contour& contour, std::size_t segment, double t, Vec2 to,
+                                   bool alone);
+
 // The same closed contour, starting at another node. Nothing if it is open.
 std::optional<Contour> startAt(const Contour& contour, std::size_t node);
 

@@ -1,0 +1,701 @@
+// SPDX-License-Identifier: EUPL-1.2
+#include "shell/node_editor.h"
+
+#include "geom/intersect.h"
+#include "geom/tolerance.h"
+
+#include <QJsonArray>
+
+#include <algorithm>
+#include <limits>
+#include <utility>
+
+namespace hobel::shell {
+namespace {
+
+using geom::Chosen;
+using geom::Contour;
+using geom::NodeSide;
+using geom::NodeType;
+using geom::Segment;
+using geom::Vec2;
+using Spot = NodeEditor::Spot;
+using Part = NodeEditor::Part;
+
+QString text(const char* latin1) {
+    return QString::fromLatin1(latin1);
+}
+
+QJsonArray json(Vec2 point) {
+    return {point.x, point.y};
+}
+
+bool isAny(const Chosen& chosen) {
+    return std::ranges::find(chosen, true) != chosen.end();
+}
+
+std::size_t count(const Chosen& chosen) {
+    return static_cast<std::size_t>(std::ranges::count(chosen, true));
+}
+
+// The numbers of all that are chosen, counted through the contours.
+QJsonArray numbers(const std::vector<Chosen>& chosen) {
+    QJsonArray all;
+    qint64 number = 0;
+    for (const Chosen& part : chosen)
+        for (const bool is : part) {
+            if (is)
+                all.append(number);
+            ++number;
+        }
+    return all;
+}
+
+double distanceTo(const geom::Bounds& box, Vec2 p) {
+    const double x = std::max({box.min.x - p.x, 0.0, p.x - box.max.x});
+    const double y = std::max({box.min.y - p.y, 0.0, p.y - box.max.y});
+    return geom::length({x, y});
+}
+
+std::size_t endOf(const Part& part, std::size_t segment) {
+    return (segment + 1) % part.nodes.size();
+}
+
+// Which segments of `after` came from the chosen ones of `before`, where some were cut into
+// several. None if they do not follow each other like that.
+Chosen followed(const Part& before, const Contour& after) {
+    const auto& old = before.contour.segments();
+    const auto& now = after.segments();
+    Chosen chosen(now.size(), false);
+    std::size_t next = 0;
+    for (std::size_t i = 0; i < old.size(); ++i) {
+        do {
+            if (next == now.size())
+                return Chosen(now.size(), false);
+            chosen[next] = before.isSegment[i];
+            ++next;
+        } while (now[next - 1].end() != old[i].end());
+    }
+    return next == now.size() ? chosen : Chosen(now.size(), false);
+}
+
+} // namespace
+
+Qt::Key keyOf(NodeAction action) {
+    switch (action) {
+    case NodeAction::Line:
+        return Qt::Key_L;
+    case NodeAction::Arc:
+        return Qt::Key_A;
+    case NodeAction::Curve:
+        return Qt::Key_B;
+    case NodeAction::Corner:
+        return Qt::Key_K;
+    case NodeAction::Smooth:
+        return Qt::Key_S;
+    case NodeAction::Symmetric:
+        return Qt::Key_Y;
+    case NodeAction::Add:
+        return Qt::Key_I;
+    case NodeAction::Remove:
+        return Qt::Key_D;
+    case NodeAction::Start:
+        return Qt::Key_P;
+    case NodeAction::Reverse:
+        break;
+    }
+    return Qt::Key_R;
+}
+
+NodeEditor::Part::Part(Contour from)
+    : contour(std::move(from)), nodes(geom::nodesOf(contour)), isNode(nodes.size(), false),
+      isSegment(contour.segments().size(), false) {
+    bounds.reserve(contour.segments().size());
+    for (const Segment& segment : contour.segments())
+        bounds.push_back(segment.bounds());
+}
+
+Part NodeEditor::changed(const Part& before, Contour contour) {
+    Part part(std::move(contour));
+    if (part.nodes.size() == before.nodes.size() &&
+        part.contour.closed() == before.contour.closed()) {
+        part.isNode = before.isNode;
+        part.isSegment = before.isSegment;
+    }
+    return part;
+}
+
+void NodeEditor::take(proto::DrawablePtr object) {
+    if (object == m_object)
+        return;
+    const bool isSame = object && m_object && object->id == m_object->id;
+    if (isSame && object->contours == m_object->contours) {
+        m_object = std::move(object);
+        return;
+    }
+    letGo();
+    m_object = std::move(object);
+    const std::vector<Part> before = std::exchange(m_parts, {});
+    if (!m_object)
+        return;
+    const std::vector<Contour>& contours = m_object->contours;
+    m_parts.reserve(contours.size());
+    for (const Contour& contour : contours)
+        m_parts.emplace_back(contour);
+    const auto isLike = [](const Part& a, const Part& b) {
+        return a.nodes.size() == b.nodes.size() && a.contour.closed() == b.contour.closed();
+    };
+    if (!isSame || !std::ranges::equal(before, m_parts, isLike))
+        return;
+    for (std::size_t i = 0; i < m_parts.size(); ++i) {
+        m_parts[i].isNode = before[i].isNode;
+        m_parts[i].isSegment = before[i].isSegment;
+    }
+}
+
+// ---- What is where
+
+NodeEditor::Place NodeEditor::nodePlace(std::size_t number) const {
+    Place place{0, number};
+    while (place.index >= m_parts[place.part].nodes.size())
+        place.index -= m_parts[place.part++].nodes.size();
+    return place;
+}
+
+NodeEditor::Place NodeEditor::segmentPlace(std::size_t number) const {
+    Place place{0, number};
+    while (place.index >= m_parts[place.part].isSegment.size())
+        place.index -= m_parts[place.part++].isSegment.size();
+    return place;
+}
+
+std::array<bool, 2> NodeEditor::showsHandles(const Part& part, std::size_t node) {
+    if (part.isNode[node])
+        return {true, true};
+    const std::size_t segments = part.isSegment.size();
+    const bool hasBefore = node > 0 || part.contour.closed();
+    return {hasBefore && part.isSegment[node > 0 ? node - 1 : segments - 1],
+            node < segments && part.isSegment[node]};
+}
+
+Spot NodeEditor::spotAt(Vec2 point, double reach) const {
+    using Kind = Spot::Kind;
+    Spot best;
+    double least = reach;
+    bool isBestChosen = false;
+    std::size_t first = 0;
+    for (const Part& part : m_parts) {
+        for (std::size_t i = 0; i < part.nodes.size(); ++i) {
+            const geom::Node& node = part.nodes[i];
+            const double distance = geom::distance(node.at, point);
+            // Of nodes on each other one that is chosen, or else the one in front.
+            if (distance < least || (distance == least && (part.isNode[i] || !isBestChosen))) {
+                least = distance;
+                isBestChosen = part.isNode[i];
+                best = {Kind::Node, first + i};
+            }
+        }
+        first += part.nodes.size();
+    }
+    first = 0;
+    for (const Part& part : m_parts) {
+        for (std::size_t i = 0; i < part.nodes.size(); ++i) {
+            const auto [isIn, isOut] = showsHandles(part, i);
+            // A node that has its handle on it is taken first.
+            const auto look = [&](const std::optional<Vec2>& handle, Kind kind) {
+                if (!handle || geom::distance(*handle, point) >= least - geom::tol::kSamePoint)
+                    return;
+                least = geom::distance(*handle, point);
+                best = {kind, first + i};
+            };
+            if (isIn)
+                look(part.nodes[i].in, Kind::In);
+            if (isOut)
+                look(part.nodes[i].out, Kind::Out);
+        }
+        first += part.nodes.size();
+    }
+    if (best.kind != Kind::None)
+        return best;
+    first = 0;
+    for (const Part& part : m_parts) {
+        for (std::size_t i = 0; i < part.bounds.size(); ++i) {
+            if (distanceTo(part.bounds[i], point) > least)
+                continue;
+            const Segment& segment = part.contour.segments()[i];
+            const double t = geom::nearestParameter(segment, point);
+            if (const double distance = geom::distance(segment.pointAt(t), point);
+                distance <= least) {
+                least = distance;
+                best = {Kind::Segment, first + i, t};
+            }
+        }
+        first += part.bounds.size();
+    }
+    return best;
+}
+
+std::optional<Vec2> NodeEditor::stillAt(Vec2 point, double reach) const {
+    std::optional<Vec2> found;
+    for (std::size_t p = 0; p < m_parts.size(); ++p)
+        for (std::size_t i = 0; i < m_parts[p].nodes.size(); ++i) {
+            if (m_grabbed && !m_grabbed->nodes.empty() && m_grabbed->nodes[p][i])
+                continue;
+            const Vec2 at = m_parts[p].nodes[i].at;
+            if (const double distance = geom::distance(at, point); distance <= reach) {
+                reach = distance;
+                found = at;
+            }
+        }
+    return found;
+}
+
+// ---- What is chosen
+
+void NodeEditor::choose(const Spot& spot, bool isAdding) {
+    using Kind = Spot::Kind;
+    if (spot.kind == Kind::In || spot.kind == Kind::Out)
+        return;
+    if (!isAdding)
+        chooseNone();
+    if (spot.kind == Kind::None)
+        return;
+    const bool isNode = spot.kind == Kind::Node;
+    const auto [part, index] = isNode ? nodePlace(spot.number) : segmentPlace(spot.number);
+    Chosen& chosen = isNode ? m_parts[part].isNode : m_parts[part].isSegment;
+    chosen[index] = !chosen[index];
+}
+
+void NodeEditor::chooseIn(const geom::Bounds& frame, bool isAdding) {
+    if (!isAdding)
+        chooseNone();
+    for (Part& part : m_parts)
+        for (std::size_t i = 0; i < part.nodes.size(); ++i)
+            if (distanceTo(frame, part.nodes[i].at) == 0.0)
+                part.isNode[i] = true;
+}
+
+void NodeEditor::chooseAll() {
+    for (Part& part : m_parts) {
+        part.isNode.assign(part.isNode.size(), true);
+        part.isSegment.assign(part.isSegment.size(), false);
+    }
+}
+
+void NodeEditor::chooseNone() {
+    for (Part& part : m_parts) {
+        part.isNode.assign(part.isNode.size(), false);
+        part.isSegment.assign(part.isSegment.size(), false);
+    }
+}
+
+bool NodeEditor::isChosen(const Spot& spot) const {
+    if (spot.kind != Spot::Kind::Node && spot.kind != Spot::Kind::Segment)
+        return false;
+    const bool isNode = spot.kind == Spot::Kind::Node;
+    const auto [part, index] = isNode ? nodePlace(spot.number) : segmentPlace(spot.number);
+    return isNode ? m_parts[part].isNode[index] : m_parts[part].isSegment[index];
+}
+
+std::size_t NodeEditor::chosenNodes() const {
+    std::size_t all = 0;
+    for (const Part& part : m_parts)
+        all += count(part.isNode);
+    return all;
+}
+
+std::size_t NodeEditor::chosenSegments() const {
+    std::size_t all = 0;
+    for (const Part& part : m_parts)
+        all += count(part.isSegment);
+    return all;
+}
+
+std::optional<Vec2> NodeEditor::place() const {
+    if (chosenNodes() != 1 || chosenSegments() != 0)
+        return std::nullopt;
+    for (const Part& part : parts())
+        for (std::size_t i = 0; i < part.nodes.size(); ++i)
+            if (part.isNode[i])
+                return part.nodes[i].at;
+    return std::nullopt; // it has just been dragged onto the next one
+}
+
+std::vector<Chosen> NodeEditor::movable() const {
+    std::vector<Chosen> all;
+    for (const Part& part : m_parts) {
+        Chosen nodes = part.isNode;
+        for (std::size_t i = 0; i < part.isSegment.size(); ++i)
+            if (part.isSegment[i])
+                nodes[i] = nodes[endOf(part, i)] = true;
+        all.push_back(std::move(nodes));
+    }
+    return all;
+}
+
+// The chosen segments, and those between two chosen nodes.
+std::vector<Chosen> NodeEditor::segmentsMeant() const {
+    std::vector<Chosen> all;
+    for (const Part& part : m_parts) {
+        Chosen segments = part.isSegment;
+        for (std::size_t i = 0; i < segments.size(); ++i)
+            if (part.isNode[i] && part.isNode[endOf(part, i)])
+                segments[i] = true;
+        all.push_back(std::move(segments));
+    }
+    return all;
+}
+
+// ---- Dragging
+
+bool NodeEditor::grab(const Spot& spot, Vec2 at) {
+    using Kind = Spot::Kind;
+    letGo();
+    if (m_isWaiting || spot.kind == Kind::None)
+        return false;
+    if (spot.kind == Kind::Segment) {
+        m_grabbed = Grabbed{spot, at};
+    } else {
+        const auto [part, index] = nodePlace(spot.number);
+        const geom::Node& node = m_parts[part].nodes[index];
+        if (spot.kind == Kind::Node) {
+            m_grabbed = Grabbed{spot, node.at};
+            for (const Part& each : m_parts)
+                m_grabbed->nodes.push_back(each.isNode);
+        } else {
+            m_grabbed = Grabbed{spot, spot.kind == Kind::In ? *node.in : *node.out};
+        }
+    }
+    m_dragged = m_parts;
+    return true;
+}
+
+bool NodeEditor::grabChosen() {
+    letGo();
+    std::vector<Chosen> nodes = movable();
+    if (m_isWaiting || std::ranges::none_of(nodes, isAny))
+        return false;
+    m_grabbed = Grabbed{{Spot::Kind::Node, 0}, {}};
+    m_grabbed->nodes = std::move(nodes);
+    m_dragged = m_parts;
+    return true;
+}
+
+bool NodeEditor::isHandleGrabbed() const {
+    return m_grabbed &&
+           (m_grabbed->spot.kind == Spot::Kind::In || m_grabbed->spot.kind == Spot::Kind::Out);
+}
+
+void NodeEditor::dragTo(Vec2 to, bool alone) {
+    using Kind = Spot::Kind;
+    if (!m_grabbed)
+        return;
+    const Spot spot = m_grabbed->spot;
+    // Where it cannot go, it stays where it was before.
+    const auto put = [&](std::vector<Part> parts) {
+        m_dragged = std::move(parts);
+        m_grabbed->to = to;
+        m_grabbed->alone = alone;
+    };
+    if (spot.kind == Kind::Node) {
+        std::vector<Part> parts;
+        for (std::size_t p = 0; p < m_parts.size(); ++p) {
+            if (!isAny(m_grabbed->nodes[p])) {
+                parts.push_back(m_parts[p]);
+                continue;
+            }
+            auto moved =
+                geom::moveNodes(m_parts[p].contour, m_grabbed->nodes[p], to - m_grabbed->from);
+            if (!moved)
+                continue;
+            parts.push_back(changed(m_parts[p], *std::move(moved)));
+            parts.back().isDragged = true;
+        }
+        if (!parts.empty())
+            put(std::move(parts));
+        return;
+    }
+    const bool isBent = spot.kind == Kind::Segment;
+    const auto [part, index] = isBent ? segmentPlace(spot.number) : nodePlace(spot.number);
+    const Contour& contour = m_parts[part].contour;
+    auto moved =
+        isBent ? geom::bendSegment(contour, index, spot.t, to, alone)
+               : geom::moveHandle(contour, index,
+                                  spot.kind == Kind::In ? NodeSide::In : NodeSide::Out, to, alone);
+    if (!moved)
+        return;
+    std::vector<Part> parts = m_parts;
+    parts[part] = changed(m_parts[part], *std::move(moved));
+    parts[part].isDragged = true;
+    put(std::move(parts));
+}
+
+std::optional<NodeEdit> NodeEditor::drop() {
+    using Kind = Spot::Kind;
+    if (!m_grabbed)
+        return std::nullopt;
+    const Grabbed grabbed = *std::exchange(m_grabbed, std::nullopt);
+    std::vector<Part> parts = std::exchange(m_dragged, {});
+    for (Part& part : parts)
+        part.isDragged = false;
+    if (grabbed.to == grabbed.from)
+        return std::nullopt;
+    switch (grabbed.spot.kind) {
+    case Kind::Node:
+        return made("node.move",
+                    {{text("nodes"), numbers(grabbed.nodes)},
+                     {text("by"), json(grabbed.to - grabbed.from)}},
+                    std::move(parts));
+    case Kind::In:
+    case Kind::Out:
+        return made("node.move-handle",
+                    {{text("node"), qint64(grabbed.spot.number)},
+                     {text("side"), text(grabbed.spot.kind == Kind::In ? "in" : "out")},
+                     {text("to"), json(grabbed.to)},
+                     {text("alone"), grabbed.alone}},
+                    std::move(parts));
+    case Kind::Segment:
+        return made("node.bend",
+                    {{text("segment"), qint64(grabbed.spot.number)},
+                     {text("t"), grabbed.spot.t},
+                     {text("to"), json(grabbed.to)},
+                     {text("alone"), grabbed.alone}},
+                    std::move(parts));
+    case Kind::None:
+        break;
+    }
+    return std::nullopt;
+}
+
+void NodeEditor::letGo() {
+    m_grabbed.reset();
+    m_dragged.clear();
+}
+
+// ---- Edits
+
+std::optional<NodeEdit> NodeEditor::made(const char* command, QJsonObject args,
+                                         std::vector<Part> parts) {
+    auto shape = std::make_shared<proto::Drawable>();
+    shape->id = m_object->id;
+    shape->contours.reserve(parts.size());
+    for (const Part& part : parts)
+        shape->contours.push_back(part.contour);
+    if (shape->contours == m_object->contours)
+        return std::nullopt;
+    args.insert(text("object"), m_object->id);
+    m_object = std::move(shape);
+    m_parts = std::move(parts);
+    return NodeEdit{text(command), std::move(args), m_object};
+}
+
+bool NodeEditor::can(NodeAction action) const {
+    if (!m_object || m_parts.empty() || m_grabbed)
+        return false;
+    const auto isAnySegment = [&](Segment::Kind kind) {
+        const std::vector<Chosen> meant = segmentsMeant();
+        for (std::size_t p = 0; p < m_parts.size(); ++p)
+            for (std::size_t i = 0; i < meant[p].size(); ++i)
+                if (meant[p][i] && m_parts[p].contour.segments()[i].kind() != kind)
+                    return true;
+        return false;
+    };
+    const auto isAnyNode = [&](NodeType type) {
+        return std::ranges::any_of(m_parts, [&](const Part& part) {
+            for (std::size_t i = 0; i < part.nodes.size(); ++i)
+                if (part.isNode[i] && part.nodes[i].type != type &&
+                    part.nodes[i].type != NodeType::End)
+                    return true;
+            return false;
+        });
+    };
+    switch (action) {
+    case NodeAction::Line:
+        return isAnySegment(Segment::Kind::Line);
+    case NodeAction::Arc:
+        return isAnySegment(Segment::Kind::Arc);
+    case NodeAction::Curve:
+        return isAnySegment(Segment::Kind::Cubic);
+    case NodeAction::Corner:
+        return isAnyNode(NodeType::Corner);
+    case NodeAction::Smooth:
+        return isAnyNode(NodeType::Smooth);
+    case NodeAction::Symmetric:
+        return isAnyNode(NodeType::Symmetric);
+    case NodeAction::Add: {
+        std::size_t segments = 0;
+        for (const Chosen& meant : segmentsMeant())
+            segments += count(meant);
+        return segments == 1;
+    }
+    case NodeAction::Remove:
+        return chosenNodes() > 0;
+    case NodeAction::Start:
+        return chosenNodes() == 1 && std::ranges::any_of(m_parts, [](const Part& part) {
+                   return part.contour.closed() && isAny(part.isNode) && !part.isNode.front();
+               });
+    case NodeAction::Reverse:
+        return true;
+    }
+    return false;
+}
+
+std::optional<NodeEdit> NodeEditor::act(NodeAction action) {
+    if (m_isWaiting || !can(action))
+        return std::nullopt;
+    switch (action) {
+    case NodeAction::Line:
+        return setKind(Segment::Kind::Line, "line");
+    case NodeAction::Arc:
+        return setKind(Segment::Kind::Arc, "arc");
+    case NodeAction::Curve:
+        return setKind(Segment::Kind::Cubic, "curve");
+    case NodeAction::Corner:
+        return setType(NodeType::Corner, "corner");
+    case NodeAction::Smooth:
+        return setType(NodeType::Smooth, "smooth");
+    case NodeAction::Symmetric:
+        return setType(NodeType::Symmetric, "symmetric");
+    case NodeAction::Add: {
+        const qint64 number = numbers(segmentsMeant()).first().toInteger();
+        return addAt({Spot::Kind::Segment, static_cast<std::size_t>(number), 0.5});
+    }
+    case NodeAction::Remove:
+        return remove();
+    case NodeAction::Start:
+        return start();
+    case NodeAction::Reverse:
+        return reverse();
+    }
+    return std::nullopt;
+}
+
+std::optional<NodeEdit> NodeEditor::setKind(Segment::Kind kind, const char* name) {
+    const std::vector<Chosen> meant = segmentsMeant();
+    std::vector<Part> parts;
+    for (std::size_t p = 0; p < m_parts.size(); ++p) {
+        const Part& before = m_parts[p];
+        if (!isAny(meant[p])) {
+            parts.push_back(before);
+            continue;
+        }
+        auto outcome = geom::setSegmentKind(before.contour, meant[p], kind);
+        if (!outcome.contour)
+            continue;
+        Part after = changed(before, *std::move(outcome.contour));
+        if (after.nodes.size() != before.nodes.size())
+            after.isSegment = followed(before, after.contour);
+        parts.push_back(std::move(after));
+    }
+    if (parts.empty())
+        return std::nullopt;
+    return made("node.set-kind", {{text("segments"), numbers(meant)}, {text("kind"), text(name)}},
+                std::move(parts));
+}
+
+std::optional<NodeEdit> NodeEditor::setType(NodeType type, const char* name) {
+    std::vector<Chosen> nodes;
+    std::vector<Part> parts;
+    for (const Part& part : m_parts) {
+        nodes.push_back(part.isNode);
+        parts.push_back(
+            isAny(part.isNode)
+                ? changed(part, geom::setNodeType(part.contour, part.isNode, type).contour)
+                : part);
+    }
+    return made("node.set-type", {{text("nodes"), numbers(nodes)}, {text("type"), text(name)}},
+                std::move(parts));
+}
+
+std::optional<NodeEdit> NodeEditor::addAt(const Spot& spot) {
+    if (m_isWaiting || spot.kind != Spot::Kind::Segment)
+        return std::nullopt;
+    const auto [p, index] = segmentPlace(spot.number);
+    const Vec2 at = m_parts[p].contour.segments()[index].pointAt(spot.t);
+    // As the command does it: the nearest place to a point, so that both cut at the same one.
+    std::size_t nearest = 0;
+    geom::ContourPlace place;
+    double least = std::numeric_limits<double>::infinity();
+    for (std::size_t i = 0; i < m_parts.size(); ++i) {
+        const Contour& contour = m_parts[i].contour;
+        const geom::ContourPlace here = geom::nearestPlace(contour, at);
+        const double distance =
+            geom::distance(contour.segments()[here.segment].pointAt(here.t), at);
+        if (distance < least) {
+            least = distance;
+            nearest = i;
+            place = here;
+        }
+    }
+    auto added = geom::addNode(m_parts[nearest].contour, place);
+    if (!added)
+        return std::nullopt;
+    std::vector<Part> parts = m_parts;
+    for (Part& part : parts) {
+        part.isNode.assign(part.isNode.size(), false);
+        part.isSegment.assign(part.isSegment.size(), false);
+    }
+    parts[nearest] = Part(std::move(added->contour));
+    parts[nearest].isNode[added->node] = true;
+    return made("node.add", {{text("at"), json(at)}}, std::move(parts));
+}
+
+std::optional<NodeEdit> NodeEditor::moveTo(Vec2 to) {
+    const auto from = place();
+    if (!from || !grabChosen())
+        return std::nullopt;
+    dragTo(m_grabbed->from + (to - *from), false);
+    return drop();
+}
+
+std::optional<NodeEdit> NodeEditor::remove() {
+    std::vector<Chosen> nodes;
+    std::vector<Part> parts;
+    for (const Part& part : m_parts) {
+        nodes.push_back(part.isNode);
+        if (!isAny(part.isNode))
+            parts.push_back(part);
+        else if (auto left = geom::removeNodes(part.contour, part.isNode))
+            parts.emplace_back(*std::move(left));
+    }
+    return made("node.remove", {{text("nodes"), numbers(nodes)}}, std::move(parts));
+}
+
+std::optional<NodeEdit> NodeEditor::start() {
+    std::vector<Part> parts = m_parts;
+    qint64 number = 0;
+    for (Part& part : parts) {
+        const auto chosen = std::ranges::find(part.isNode, true);
+        if (chosen == part.isNode.end()) {
+            number += qint64(part.nodes.size());
+            continue;
+        }
+        const auto index = chosen - part.isNode.begin();
+        number += index;
+        auto turned = geom::startAt(part.contour, static_cast<std::size_t>(index));
+        if (!turned)
+            return std::nullopt;
+        part = Part(*std::move(turned));
+        part.isNode.front() = true;
+        break;
+    }
+    return made("node.set-start", {{text("node"), number}}, std::move(parts));
+}
+
+std::optional<NodeEdit> NodeEditor::reverse() {
+    std::vector<Part> parts;
+    for (const Part& before : m_parts) {
+        Part part(before.contour.reversed());
+        const std::size_t n = part.nodes.size();
+        for (std::size_t i = 0; i < n; ++i)
+            part.isNode[part.contour.closed() ? (n - i) % n : n - 1 - i] = before.isNode[i];
+        std::reverse_copy(before.isSegment.begin(), before.isSegment.end(), part.isSegment.begin());
+        parts.push_back(std::move(part));
+    }
+    auto edit = made("node.reverse", {{text("objects"), m_object->id}}, std::move(parts));
+    if (edit)
+        edit->args.remove(text("object")); // this one takes several
+    return edit;
+}
+
+} // namespace hobel::shell

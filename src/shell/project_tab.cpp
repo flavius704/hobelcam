@@ -5,6 +5,8 @@
 #include "shell/check_panel.h"
 #include "shell/draw_panel.h"
 #include "shell/import_dialog.h"
+#include "shell/node_hand.h"
+#include "shell/node_panel.h"
 #include "shell/path_panel.h"
 #include "shell/path_tools.h"
 #include "shell/side_panel.h"
@@ -637,6 +639,7 @@ void ProjectTab::showPanels() {
             m_checkPanel->setShown(m_client->view()->revision);
     }
     showTransformer();
+    showNodes();
     if (!m_pathPanel)
         return;
     // Only a change of these can change what it would do.
@@ -731,6 +734,8 @@ void ProjectTab::letGoOfSide() {
 // ---- Drawing
 
 Tool ProjectTab::tool() const {
+    if (m_nodePanel)
+        return {Tool::Kind::Nodes};
     if (m_transformPanel)
         return {Tool::Kind::Transform};
     if (m_canvas->isPicking())
@@ -751,6 +756,8 @@ void ProjectTab::useTool(const Tool& tool) {
         beginToCut();
     } else if (tool.kind == Tool::Kind::Transform) {
         beginToTransform();
+    } else if (tool.kind == Tool::Kind::Nodes) {
+        beginToEditNodes();
     } else if (tool.kind == Tool::Kind::Draw) {
         m_drawPanel = new DrawPanel(*tool.draw);
         m_drawPanel->setObjectName(text("drawPanel"));
@@ -782,6 +789,14 @@ void ProjectTab::leaveTool() {
         m_cutPanel->hide();
         m_cutPanel->deleteLater();
         m_cutPanel = nullptr;
+    }
+    if (m_nodePanel) {
+        m_nodeHand.reset();
+        m_nodePanel->hide();
+        m_nodePanel->disconnect(this);
+        m_nodePanel->deleteLater();
+        m_nodePanel = nullptr;
+        m_asked = {};
     }
     if (m_transformPanel) {
         m_transformPanel->hide();
@@ -979,6 +994,83 @@ void ProjectTab::transform(const TransformOrder& order) {
                    [this, &tool, before = *m_copy->selection()](const QJsonObject& result) {
                        pathDone(tool, before, result);
                    });
+}
+
+// ---- Nodes
+
+void ProjectTab::beginToEditNodes() {
+    m_asked = {};
+    m_nodeHand = std::make_unique<NodeHand>(*m_canvas);
+    m_nodePanel = new NodePanel;
+    m_nodePanel->setObjectName(text("nodePanel"));
+    m_below->insertWidget(0, m_nodePanel);
+    m_nodePanel->show();
+    NodeHand* hand = m_nodeHand.get();
+    WorkingCopy* copy = m_copy.get();
+    connect(hand, &NodeHand::began, copy, &WorkingCopy::begin);
+    connect(hand, &NodeHand::ended, copy, &WorkingCopy::end);
+    connect(hand, &NodeHand::changed, this, &ProjectTab::showNodePanel);
+    connect(hand, &NodeHand::edited, copy, [copy](const NodeEdit& edit) {
+        copy->reshape(edit.shape, edit.command, edit.args, tr("The nodes were not changed."));
+    });
+    connect(hand, &NodeHand::cutAsked, copy, [copy, hand](const std::vector<geom::Vec2>& places) {
+        const doc::Id id = hand->editor().object()->id;
+        QJsonArray at;
+        for (const geom::Vec2& place : places)
+            at.append(QJsonArray{place.x, place.y});
+        copy->changeAt({id}, text("path.split"), {{text("object"), id}, {text("at"), at}},
+                       tr("Nothing was cut."));
+    });
+    connect(hand, &NodeHand::left, this, [this] { useTool({}); });
+    connect(m_nodePanel, &NodePanel::asked, hand, &NodeHand::act);
+    connect(m_nodePanel, &NodePanel::moveAsked, hand, &NodeHand::moveTo);
+    connect(m_nodePanel, &NodePanel::cutAsked, hand, &NodeHand::cut);
+    connect(m_nodePanel, &NodePanel::escaped, this, [this] {
+        m_canvas->setFocus();
+        showNodePanel();
+    });
+    connect(m_nodePanel, &NodePanel::closed, this, [this] { useTool({}); });
+    showNodes();
+}
+
+void ProjectTab::showNodes() {
+    if (!m_nodePanel)
+        return;
+    const std::vector<doc::Id> ids = m_canvas->selectedHere();
+    proto::DrawablePtr object;
+    m_noNodes.clear();
+    if (ids.empty()) {
+        m_noNodes = tr("Click the outline that is to be changed.");
+    } else if (ids.size() > 1) {
+        m_noNodes = tr("Several objects are selected. Click the one that is to be changed.");
+    } else {
+        if (ids.front() != m_asked.object)
+            askWhetherPath(ids.front());
+        if (m_asked.isPath == true)
+            object = m_canvas->index().objects({ids.front()}).front().drawable;
+        else if (m_asked.isPath == false)
+            m_noNodes = tr("This is a group. Ungroup it to change the nodes of what is in it.");
+    }
+    m_nodeHand->take(std::move(object));
+    // Last, as what was asked for meanwhile is done now.
+    m_nodeHand->setWaiting(m_copy->isBehind());
+    showNodePanel();
+}
+
+void ProjectTab::showNodePanel() {
+    if (m_nodePanel)
+        m_nodePanel->refresh(m_nodeHand->editor(), m_noNodes);
+}
+
+void ProjectTab::askWhetherPath(const doc::Id& object) {
+    m_asked = {object, std::nullopt};
+    m_client->command(text("query.nodes"), {{text("object"), object}, {text("limit"), 1}},
+                      [this, object](const ProjectClient::Outcome& outcome) {
+                          if (m_asked.object != object)
+                              return;
+                          m_asked.isPath = !refusal(outcome);
+                          showNodes();
+                      });
 }
 
 void ProjectTab::checkSheet() {
@@ -1224,12 +1316,12 @@ void ProjectTab::undo() {
     if (m_canvas->takeBackPoint())
         return;
     m_canvas->leaveGesture();
-    m_client->undo([this](const auto& outcome) { historyReply(outcome, tr("Nothing to undo.")); });
+    m_copy->undo([this](const auto& outcome) { historyReply(outcome, tr("Nothing to undo.")); });
 }
 
 void ProjectTab::redo() {
     m_canvas->leaveGesture();
-    m_client->redo([this](const auto& outcome) { historyReply(outcome, tr("Nothing to redo.")); });
+    m_copy->redo([this](const auto& outcome) { historyReply(outcome, tr("Nothing to redo.")); });
 }
 
 void ProjectTab::historyReply(const ProjectClient::Outcome& outcome, const QString& nothing) {

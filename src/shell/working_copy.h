@@ -55,7 +55,13 @@ public:
     // person saw there and counts on, the most important first: of very many, not all are guarded.
     void changeAt(const std::vector<doc::Id>& ids, const QString& command, const QJsonObject& args,
                   const QString& failed);
-    // Whether an edit is on its way that view() does not show yet.
+    // For a command about parts of one object, which it finds by their numbers. `shape` is the
+    // object as the command leaves it, or without contours if it is gone, and shows at once.
+    void reshape(const proto::DrawablePtr& shape, const QString& command, const QJsonObject& args,
+                 const QString& failed);
+    void undo(ProjectClient::Reply reply);
+    void redo(ProjectClient::Reply reply);
+    // Whether an edit, or an undo or redo, is on its way that view() does not show yet.
     bool isBehind() const;
     // The revision that the person can have seen.
     std::int64_t seen() const { return m_began.value_or(m_client.seen()); }
@@ -74,6 +80,7 @@ private:
         bool isRemoval = false;
         doc::Id layer = {}; // where they go, if not empty
         bool isAtPlace = false; // so the command does not take the ids
+        proto::DrawablePtr shape = {}; // what becomes of the only one
         Done done = {};
         // The one it made, once the host has said so.
         std::optional<std::int64_t> revision = {};
@@ -85,6 +92,9 @@ private:
     };
 
     static bool isShown(const Edit& edit); // before the host's view has it
+    // One that is still on its way. Nobody else holds it once the client has dropped it.
+    using Step = std::shared_ptr<bool>;
+    ProjectClient::Reply step(ProjectClient::Reply reply);
     void takeView();
     void send(const QString& command, QJsonObject args, Edit edit, std::int64_t seen);
     QString nameOf(const doc::Id& id) const; // as a person knows it
@@ -101,6 +111,8 @@ private:
     ProjectClient& m_client;
     proto::ViewPtr m_view;
     std::list<Edit> m_edits; // oldest first
+    std::vector<std::weak_ptr<bool>> m_steps;
+    std::int64_t m_stepped = 0; // the revision that the newest one made
     // The revision seen when the gesture began. None outside of one.
     std::optional<std::int64_t> m_began;
 

@@ -75,6 +75,7 @@ void WorkingCopy::build() {
         return;
     struct Change {
         geom::Vec2 by;
+        proto::DrawablePtr shape = {}; // before it is moved
         bool isRemoved = false;
         doc::Id layer;
     };
@@ -88,6 +89,8 @@ void WorkingCopy::build() {
                 change.by = change.by + *edit.by;
             else if (edit.isRemoval)
                 change.isRemoved = true;
+            else if (edit.shape)
+                change = {{}, edit.shape, false, change.layer}; // it has what came before
             else
                 change.layer = edit.layer;
         }
@@ -106,6 +109,8 @@ void WorkingCopy::build() {
                     return false;
                 if (change->isRemoved)
                     return true;
+                if (change->shape)
+                    drawable = change->shape;
                 // If the layer is gone they stay where they are, until the host refuses.
                 const auto target = arriving.find(change->layer);
                 const bool leaves = change->layer != layer.id && target != arriving.end();
@@ -172,12 +177,49 @@ void WorkingCopy::changeAt(const std::vector<doc::Id>& ids, const QString& comma
     send(command, args, std::move(edit), seen());
 }
 
+void WorkingCopy::reshape(const proto::DrawablePtr& shape, const QString& command,
+                          const QJsonObject& args, const QString& failed) {
+    Edit edit{{shape->id}, failed, {}};
+    edit.isAtPlace = true;
+    edit.isRemoval = shape->contours.empty();
+    edit.shape = shape;
+    send(command, args, std::move(edit), seen());
+}
+
+void WorkingCopy::undo(ProjectClient::Reply reply) {
+    m_client.undo(step(std::move(reply)));
+}
+
+void WorkingCopy::redo(ProjectClient::Reply reply) {
+    m_client.redo(step(std::move(reply)));
+}
+
+ProjectClient::Reply WorkingCopy::step(ProjectClient::Reply reply) {
+    const Step isWaiting = std::make_shared<bool>(true);
+    std::erase_if(m_steps, [](const auto& each) { return each.expired(); });
+    m_steps.push_back(isWaiting);
+    return [this, isWaiting, reply = std::move(reply)](const ProjectClient::Outcome& outcome) {
+        *isWaiting = false;
+        // The view with it comes later than the reply.
+        if (!refusal(outcome))
+            m_stepped = std::get<QJsonObject>(outcome).value(text("revision")).toInteger();
+        reply(outcome);
+        emit changed();
+    };
+}
+
 bool WorkingCopy::isBehind() const {
-    return std::ranges::any_of(m_edits, [](const Edit& edit) { return !isShown(edit); });
+    const auto isWaiting = [](const std::weak_ptr<bool>& each) {
+        const Step step = each.lock();
+        return step && *step;
+    };
+    return std::ranges::any_of(m_edits, [](const Edit& edit) { return !isShown(edit); }) ||
+           std::ranges::any_of(m_steps, isWaiting) ||
+           (m_client.view() && m_client.view()->revision < m_stepped);
 }
 
 bool WorkingCopy::isShown(const Edit& edit) {
-    return edit.by || edit.isRemoval || !edit.layer.isEmpty();
+    return edit.by || edit.isRemoval || edit.shape || !edit.layer.isEmpty();
 }
 
 void WorkingCopy::send(const QString& command, QJsonObject args, Edit edit, std::int64_t seen) {

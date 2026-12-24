@@ -33,9 +33,12 @@ class CheckPanel;
 class DrawPanel;
 class ImportDialog;
 class PathPanel;
+class NodeHand;
+class NodePanel;
 class SidePanel;
 class TransformPanel;
 struct DrawCall;
+struct NodeEdit;
 struct PanelEdit;
 struct PathTool;
 class WorkingCopy;
@@ -133,6 +136,10 @@ private:
     void showTransformer();
     void pickReference(bool isPicking);
     void transform(const TransformOrder& order);
+    void beginToEditNodes();
+    void showNodes(); // of the selected object, if it has any to change
+    void showNodePanel();
+    void askWhetherPath(const doc::Id& object);
     // For the strip of a tool that a single corner can be clicked for.
     bool isAtCorners() const;
     CornerPicker::Look showCorner(std::optional<geom::Vec2> point); // the pointer is there
@@ -204,6 +211,15 @@ private:
     // Given while an edit was still on its way. They are about what comes of that, and of the
     // ones before them.
     std::deque<TransformOrder> m_orders;
+    std::unique_ptr<NodeHand> m_nodeHand;
+    QPointer<NodePanel> m_nodePanel;
+    QString m_noNodes; // why there are none
+    // The object that the host was asked about last. The view does not say what is a group.
+    struct Asked {
+        doc::Id object;
+        std::optional<bool> isPath; // once it has answered
+    };
+    Asked m_asked;
     QPointer<CheckPanel> m_checkPanel;
     doc::Id m_checkedSheet;
     // Objects that came from others, to be selected with them once the window shows them.
