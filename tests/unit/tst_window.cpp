@@ -3685,6 +3685,50 @@ private slots:
         QCOMPARE(segmentsOf(shop, 0), old);
     }
 
+    // To the person a click is what was done last, also while it waits or only keeps a side.
+    void undoTakesBackACornerClick() {
+        Workshop shop(1);
+        action(shop.window, "Round Corners...")->trigger();
+        Below{shop}.number().setText(str("3"));
+        const double corner = 6.0 - 1.5 * std::numbers::pi; // what one takes away
+        shop.click({60, 40});
+        shop.click({10, 10}); // waits
+        action(shop.window, "Undo")->trigger();
+        for (int i = 0; i < 3; ++i)
+            QVERIFY(shop.settles());
+        QVERIFY(std::abs(lengthOf(shop) - (160.0 - corner)) < 1e-9);
+
+        // As it is an edit, there is nothing to redo after it.
+        shop.messages.clear();
+        action(shop.window, "Undo")->trigger();
+        shop.click({10, 10});
+        action(shop.window, "Redo")->trigger();
+        QCOMPARE(shop.messages, QStringList{str("Nothing to redo.")});
+        for (int i = 0; i < 3; ++i)
+            QVERIFY(shop.settles());
+        QVERIFY(std::abs(lengthOf(shop) - (160.0 - corner)) < 1e-9);
+
+        action(shop.window, "T-Bones...")->trigger();
+        const auto held = [&] { return shop.canvas().marks().sides.size(); };
+        const auto revision = shop.project().view()->revision;
+        shop.click({40, 40});
+        shop.go({85, 60});
+        QCOMPARE(held(), std::size_t(1));
+        action(shop.window, "Undo")->trigger();
+        QCOMPARE(held(), std::size_t(0));
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.project().view()->revision, revision);
+        // The click on a side is no edit, so Redo still has something.
+        shop.messages.clear();
+        action(shop.window, "Undo")->trigger();
+        shop.click({40, 40});
+        action(shop.window, "Redo")->trigger();
+        for (int i = 0; i < 3; ++i)
+            QVERIFY(shop.settles());
+        QVERIFY(!shop.messages.contains(str("Nothing to redo.")));
+        QCOMPARE(shop.project().view()->revision, revision + 2);
+    }
+
     // Whoever goes on meanwhile keeps what they selected.
     void selectsOthersMeanwhile() {
         Workshop shop(2);
@@ -5237,6 +5281,131 @@ private slots:
         QCOMPARE(shop.messages,
                  QStringList{str("What was clicked has changed meanwhile. Nothing was cut.")});
         QCOMPARE(lengthOf(shop), before);
+    }
+
+    // The save is refused, and the undo that waits behind it is given up with that. The click
+    // waits for the undo. It is carried out then, or the window says that it is not. It must not
+    // come later, together with the next one.
+    void clickAfterARefusedSave() {
+        Workshop shop(0);
+        line(shop, {10, 100}, {200, 100});
+        line(shop, {80, 50}, {80, 150});
+        line(shop, {250, 50}, {250, 150});
+        QCOMPARE(run(shop.project(), "project.save-as", obj({{"path", file("cut.hbl")}})),
+                 QString());
+        QVERIFY(until([&] { return !shop.project().isUntitled(); }));
+        QFile f(file("cut.hbl"));
+        QVERIFY(f.open(QIODevice::Append) && f.write("x") == 1);
+        f.close();
+        action(shop.window, "Scissors")->trigger();
+        const double before = lengthOf(shop);
+        action(shop.window, "Save")->trigger();
+        action(shop.window, "Undo")->trigger();
+        shop.click({40, 100});
+        QVERIFY(press(question(shop.window), "Cancel"));
+        QVERIFY(shop.settles());
+        QVERIFY(shop.settles());
+        const double after = lengthOf(shop);
+        const bool isAnswered = after == before - 70.0 || !shop.messages.isEmpty();
+        shop.go({80, 60});
+        QCOMPARE(shop.canvas().piece()->length(), 50.0);
+        shop.click({80, 60});
+        for (int i = 0; i < 3; ++i)
+            QVERIFY(shop.settles());
+        QCOMPARE(lengthOf(shop), after - 50.0);
+        QVERIFY(isAnswered);
+    }
+
+    // To the person a click is what was done last, also while it waits.
+    void undoTakesBackAWaitingClick() {
+        Workshop shop(0);
+        line(shop, {10, 100}, {200, 100});
+        line(shop, {80, 50}, {80, 150});
+        line(shop, {120, 50}, {120, 150});
+        action(shop.window, "Scissors")->trigger();
+        const double before = lengthOf(shop);
+        shop.click({40, 100});  // 70 mm
+        shop.click({120, 140}); // 50 mm, waits
+        action(shop.window, "Undo")->trigger();
+        for (int i = 0; i < 3; ++i)
+            QVERIFY(shop.settles());
+        QCOMPARE(lengthOf(shop), before - 70.0);
+    }
+
+    // A click is an edit, so there is nothing to redo after it, also while it waits.
+    void redoAfterAWaitingClick() {
+        Workshop shop(0);
+        line(shop, {10, 100}, {200, 100});
+        line(shop, {80, 50}, {80, 150});
+        line(shop, {120, 50}, {120, 150});
+        action(shop.window, "Scissors")->trigger();
+        const double before = lengthOf(shop);
+        cutsWhatItShows(shop, {40, 100}, 70);
+        action(shop.window, "Undo")->trigger();
+        shop.click({120, 140}); // 50 mm, waits for the undo
+        action(shop.window, "Redo")->trigger();
+        for (int i = 0; i < 3; ++i)
+            QVERIFY(shop.settles());
+        QCOMPARE(lengthOf(shop), before - 50.0);
+        QCOMPARE(shop.messages, QStringList{str("Nothing to redo.")});
+    }
+
+    // The second undo takes back the click that was sent. Both can be clicked again.
+    void undoesBothClicks() {
+        Workshop shop(0);
+        line(shop, {10, 100}, {200, 100});
+        line(shop, {80, 50}, {80, 150});
+        line(shop, {120, 50}, {120, 150});
+        action(shop.window, "Scissors")->trigger();
+        const double before = lengthOf(shop);
+        shop.click({40, 100});
+        shop.click({120, 140}); // waits
+        action(shop.window, "Undo")->trigger();
+        action(shop.window, "Undo")->trigger();
+        for (int i = 0; i < 3; ++i)
+            QVERIFY(shop.settles());
+        QCOMPARE(lengthOf(shop), before);
+        QCOMPARE(shop.messages, QStringList{});
+        shop.click({40, 100});
+        shop.click({120, 140});
+        for (int i = 0; i < 3; ++i)
+            QVERIFY(shop.settles());
+        QCOMPARE(lengthOf(shop), before - 70.0 - 50.0);
+    }
+
+    // As with a save that is refused, but here it is an export, because the name exists.
+    void clickAfterARefusedExport() {
+        write("a.svg", "mine");
+        Workshop shop(0);
+        line(shop, {10, 100}, {200, 100});
+        line(shop, {80, 50}, {80, 150});
+        line(shop, {250, 50}, {250, 150});
+        const double before = lengthOf(shop);
+        action(shop.window, "Export Sheet...")->trigger();
+        QVERIFY(chooseFile(shop.window, file("a.svg")));
+        action(shop.window, "Scissors")->trigger();
+        action(shop.window, "Undo")->trigger();
+        shop.click({40, 100});
+        QVERIFY(press(question(shop.window), "Cancel"));
+        for (int i = 0; i < 3; ++i)
+            QVERIFY(shop.settles());
+        QCOMPARE(lengthOf(shop), before - 70.0);
+    }
+
+    // Nothing of the project that died keeps the reopened one waiting.
+    void cutsAfterReopening() {
+        Workshop shop(0);
+        line(shop, {10, 100}, {200, 100});
+        line(shop, {80, 50}, {80, 150});
+        action(shop.window, "Scissors")->trigger();
+        cutsWhatItShows(shop, {40, 100}, 70);
+        ProjectTab* tab = shop.window.project(0);
+        QVERIFY(killHost(tab));
+        QVERIFY(press(tab, "Reopen"));
+        QVERIFY(until([&] { return shows(shop.window, 0); }));
+        shop.agent = join(*ProjectPath::readUntitled(shop.project().path()));
+        action(shop.window, "Scissors")->trigger();
+        cutsWhatItShows(shop, {80, 60}, 50);
     }
 
     // Tangents, outlines that lie on each other, and an outline that meets another once.
