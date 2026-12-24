@@ -268,7 +268,7 @@ Round corners with an arc.
 hobel corner fillet <project.hbl>
 ```
 
-The arc touches both edges, on corners that point outwards and inwards alike. Each point in at has to be within 0.01 mm of a corner, or the command is refused with not_found. It means every corner that is so near, also of several contours; segments can tell them apart. Objects keep their ids; one that changes becomes an ordinary path, and one without a corner to change stays as it is. Refused with locked if an object is on a locked layer. The reasons for a skipped corner: no_corner, edge_too_short, cuts_contour (the cut would meet another part of the contour), no_fit (no such arc touches both edges) and cubic_edge (fillet does not follow Bézier curves).
+The arc touches both edges, on corners that point outwards and inwards alike. Each point in at has to be within 0.01 mm of a corner, or the command is refused with not_found. It means every corner that is so near, also of several contours; segments can tell them apart. Objects keep their ids; one that changes becomes an ordinary path, and one without a corner to change stays as it is. Refused with locked if an object is on a locked layer. The reasons for a skipped corner: no_corner, edge_too_short, cuts_contour (the cut would meet another part of the contour) and no_fit (no such arc touches both edges).
 
 | Argument | Type | Notes | |
 |---|---|---|---|

@@ -42,8 +42,6 @@ const char* reasonName(CornerResult result) {
         return "not_right_angle";
     case CornerResult::NoFit:
         return "no_fit";
-    case CornerResult::CubicEdge:
-        return "cubic_edge";
     }
     return "";
 }
@@ -425,9 +423,7 @@ std::vector<Command> cornerCommands() {
                 rounding("radius", &geom::fillet)),
         QStringLiteral("The arc touches both edges, on corners that point outwards and inwards "
                        "alike.") +
-            common + reasons +
-            QStringLiteral(", no_fit (no such arc touches both edges) and cubic_edge (fillet does "
-                           "not follow Bézier curves).")));
+            common + reasons + QStringLiteral(" and no_fit (no such arc touches both edges).")));
     all.push_back(withDetails(
         declare("corner.chamfer", "Cut corners off with a line.", kModifies,
                 {objectsField(),

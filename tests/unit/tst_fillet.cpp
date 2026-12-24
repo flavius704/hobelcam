@@ -5,6 +5,8 @@
 #include "geom/transform.h"
 #include "support/test_main.h"
 
+#include <QElapsedTimer>
+
 #include <cmath>
 #include <numbers>
 #include <random>
@@ -64,6 +66,48 @@ int countKind(const Contour& contour, Segment::Kind kind) {
     for (const Segment& s : contour.segments())
         n += s.kind() == kind ? 1 : 0;
     return n;
+}
+
+// The same line, or an arc to within a few millionths of its radius.
+Segment asCubic(const Segment& s) {
+    if (s.kind() == Segment::Kind::Line)
+        return Segment::cubic(s.start(), s.start() + (s.end() - s.start()) / 3.0,
+                              s.end() - (s.end() - s.start()) / 3.0, s.end());
+    const double reach = 4.0 / 3.0 * std::tan(std::abs(s.sweep()) / 4.0) * s.radius();
+    return Segment::cubic(s.start(), s.start() + s.startDirection() * reach,
+                          s.end() - s.endDirection() * reach, s.end());
+}
+
+// Every arc of the radius goes on without a kink from what is beside it, all else lies on the
+// original, and no edge beside an arc reaches into its disc.
+void checkCurved(const Contour& before, const Contour& after, double radius) {
+    const auto& s = after.segments();
+    int arcs = 0;
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        if (s[i].kind() != Segment::Kind::Arc || std::abs(s[i].radius() - radius) > 1e-5) {
+            for (const double t : {0.0, 0.3, 0.7, 1.0}) {
+                double off = 1e9;
+                for (const Segment& b : before.segments())
+                    off = std::min(off, distance(b.pointAt(nearestParameter(b, s[i].pointAt(t))),
+                                                 s[i].pointAt(t)));
+                QVERIFY(off < 2.0 * tol::kSamePoint);
+            }
+            continue;
+        }
+        ++arcs;
+        const std::size_t previous = (i + s.size() - 1) % s.size();
+        // To a millionth: the ends of the arc are known to kSamePoint, not its direction.
+        const auto kink = [&](const Segment& a, const Segment& b) {
+            return std::abs(cross(a.endDirection(), b.startDirection())) +
+                   (dot(a.endDirection(), b.startDirection()) < 0.0 ? 1.0 : 0.0);
+        };
+        QVERIFY(kink(s[previous], s[i]) < 3e-5);
+        QVERIFY(kink(s[i], s[(i + 1) % s.size()]) < 3e-5);
+        for (const std::size_t beside : {previous, (i + 1) % s.size()})
+            for (int k = 0; k <= 200; ++k)
+                QVERIFY(distance(s[beside].pointAt(k / 200.0), s[i].centre()) > radius - 5e-6);
+    }
+    QVERIFY(arcs > 0);
 }
 
 // Where segment i of the contour ends, the next starts in the same direction.
@@ -326,11 +370,167 @@ private slots:
                  reports({{0, R::NoCorner}, {2, R::NoCorner}, {7, R::NoCorner}}));
     }
 
-    void cubicEdgesAreRefused() {
+    void curvedEdges() {
         const Contour shape =
             *ContourBuilder({0, 0}).lineTo({10, 0}).cubicTo({12, 4}, {8, 8}, {0, 10}).close();
-        QCOMPARE(fillet(shape, 1.0, {}).corners,
-                 reports({{0, R::Treated}, {1, R::CubicEdge}, {2, R::CubicEdge}}));
+        const auto all = reports({{0, R::Treated}, {1, R::Treated}, {2, R::Treated}});
+        const CornerOutcome out = fillet(shape, 1.0, {});
+        QCOMPARE(out.corners, all);
+        QCOMPARE(countKind(out.contour, Segment::Kind::Arc), 3);
+        checkCurved(shape, out.contour, 1.0);
+        const CornerOutcome back = fillet(shape.reversed(), 1.0, {});
+        QCOMPARE(back.corners, all);
+        QVERIFY(std::abs(back.contour.signedArea() + out.contour.signedArea()) < kAreaSlack);
+        const Contour gentle =
+            *ContourBuilder({0, 0}).lineTo({10, 0}).cubicTo({10, 3}, {10, 7}, {9.9, 10}).open();
+        QCOMPARE(fillet(gentle, 5.0, {1}).corners, reports({{1, R::Treated}}));
+        QCOMPARE(fillet(gentle, 15.0, {1}).corners, reports({{1, R::EdgeTooShort}}));
+    }
+
+    // The curve turns back on itself within less than the radius.
+    void tooBentACurve() {
+        const Contour hook =
+            *ContourBuilder({-20, 0}).lineTo({0, 0}).cubicTo({0, 1.3}, {-2, 1.3}, {-2, 0.1}).open();
+        QCOMPARE(fillet(hook, 0.2, {1}).corners, reports({{1, R::Treated}}));
+        QCOMPARE(fillet(hook, 5.0, {1}).corners, reports({{1, R::NoFit}}));
+    }
+
+    // One curve that is both edges of the only corner.
+    void drop() {
+        const Contour drop = *ContourBuilder({0, 0}).cubicTo({10, 10}, {-10, 10}, {0, 0}).close();
+        for (const Contour& shape : {drop, drop.reversed()}) {
+            const CornerOutcome out = fillet(shape, 0.5, {});
+            QCOMPARE(out.corners, reports({{0, R::Treated}}));
+            QCOMPARE(out.contour.segments().size(), std::size_t(2));
+            checkCurved(shape, out.contour, 0.5);
+            QCOMPARE(fillet(shape, 50.0, {}).corners.front().result == R::Treated, false);
+        }
+    }
+
+    // Lines and arcs that are written as cubics get the arc that they get as they are.
+    void curvesThatAreLinesAndArcs() {
+        std::mt19937 random(22);
+        std::uniform_real_distribution<double> unit(-1.0, 1.0);
+        std::uniform_real_distribution<double> radii(0.05, 8.0);
+        int treated = 0;
+        int refused = 0;
+        for (int i = 0; i < 3000; ++i) {
+            const Vec2 a{-5.0 + unit(random), 5.0 * unit(random)};
+            const Vec2 c{5.0 + unit(random), 5.0 * unit(random)};
+            const Vec2 v{2.0 * unit(random), 2.0 * unit(random)};
+            // Arcs of up to some 45 degrees, which a cubic follows to about 1e-5 of the radius.
+            const double bulges[] = {random() % 2 ? 0.2 * unit(random) : 0.0,
+                                     random() % 2 ? 0.2 * unit(random) : 0.0};
+            const Contour plain = *ContourBuilder(a).arcTo(v, bulges[0]).arcTo(c, bulges[1]).open();
+            const int which = 1 + i % 3; // the first edge, the second, or both
+            ContourBuilder build(a);
+            for (std::size_t k = 0; k < 2; ++k) {
+                const Segment& s = plain.segments()[k];
+                if (which & (1 << k)) {
+                    const Segment cubic = asCubic(s);
+                    build.cubicTo(cubic.control1(), cubic.control2(), cubic.end());
+                } else {
+                    build.arcTo(s.end(), bulges[k]);
+                }
+            }
+            const Contour curved = *build.open();
+            const double radius = radii(random);
+            const CornerOutcome want = fillet(plain, radius, {1});
+            const CornerOutcome out = fillet(curved, radius, {1});
+            const QByteArray name = QByteArray::number(i);
+            if (want.corners != out.corners) {
+                // Only where a little more or less of an edge decides.
+                const R other = fillet(plain, radius * 1.001, {1}).corners.front().result;
+                const R less = fillet(plain, radius * 0.999, {1}).corners.front().result;
+                QVERIFY2(other != less || want.corners.front().result != R::Treated, name);
+                QVERIFY2(out.corners.front().result != R::Treated || other != less, name);
+                continue;
+            }
+            if (want.corners.front().result != R::Treated) {
+                ++refused;
+                QVERIFY(sameShape(out.contour, curved));
+                continue;
+            }
+            ++treated;
+            QCOMPARE(out.contour.segments().size(), std::size_t(3));
+            const Segment& arc = out.contour.segments()[1];
+            const Segment& wanted = want.contour.segments()[1];
+            QVERIFY2(std::abs(arc.radius() - radius) < 1e-5, name);
+            // Between edges that are nearly one line or lie nearly on each other, the centre
+            // moves much further than the edges do.
+            QVERIFY2(distance(arc.centre(), wanted.centre()) < 0.02, name);
+            QVERIFY2(arc.sweep() * wanted.sweep() > 0.0, name);
+            checkCurved(curved, out.contour, radius);
+            if (QTest::currentTestFailed())
+                QFAIL(name);
+        }
+        QVERIFY(treated > 1500);
+        QVERIFY(refused > 20);
+    }
+
+    void randomCurves() {
+        std::mt19937 random(23);
+        std::uniform_real_distribution<double> unit(-1.0, 1.0);
+        std::uniform_real_distribution<double> radii(0.05, 2.0);
+        const auto near = [&](double x, double y) {
+            return Vec2{x + 3.0 * unit(random), y + 3.0 * unit(random)};
+        };
+        int treated = 0;
+        for (int i = 0; i < 3000; ++i) {
+            const Vec2 v = near(0, 0);
+            const Contour shape = *ContourBuilder(near(-10, 0))
+                                       .cubicTo(near(-7, 0), near(-3, 0), v)
+                                       .cubicTo(near(3, 0), near(7, 0), near(10, 0))
+                                       .open();
+            const double radius = radii(random);
+            const CornerOutcome out = fillet(shape, radius, {1});
+            const CornerOutcome back = fillet(shape.reversed(), radius, {1});
+            QCOMPARE(back.corners, out.corners);
+            if (out.corners.front().result != R::Treated)
+                continue;
+            ++treated;
+            checkCurved(shape, out.contour, radius);
+            QVERIFY(distance(back.contour.segments()[1].centre(),
+                             out.contour.segments()[1].centre()) < tol::kSamePoint);
+            if (QTest::currentTestFailed())
+                QFAIL(QByteArray::number(i));
+        }
+        QVERIFY2(treated > 2000, QByteArray::number(treated));
+    }
+
+    // An ellipse and a star tip in one outline, as the owner drew it.
+    void starOnAnEllipse() {
+        const Contour shape = *ContourBuilder({570, 720})
+                                   .lineTo({880, 690})
+                                   .lineTo({575, 900})
+                                   .lineTo({530, 760})
+                                   .cubicTo({430, 800}, {170, 720}, {170, 550})
+                                   .cubicTo({170, 300}, {640, 280}, {640, 550})
+                                   .cubicTo({640, 615}, {615, 675}, {570, 720})
+                                   .close();
+        for (const double radius : {1.0, 5.0, 20.0}) {
+            const CornerOutcome out = fillet(shape, radius, {0, 3});
+            QCOMPARE(out.corners, reports({{0, R::Treated}, {3, R::Treated}}));
+            checkCurved(shape, out.contour, radius);
+            // Both are hollow, so the shape gains.
+            QVERIFY(std::abs(out.contour.signedArea()) > std::abs(shape.signedArea()));
+        }
+    }
+
+    void manyCurvesTakeNoTime() {
+        ContourBuilder build({0, 0});
+        constexpr int kWaves = 5000;
+        for (int i = 0; i < kWaves; ++i)
+            build.cubicTo({10.0 * i + 2, 6}, {10.0 * i + 8, 6}, {10.0 * i + 10, 0});
+        const Contour waves = *build.open();
+        QElapsedTimer timer;
+        timer.start();
+        const CornerOutcome out = fillet(waves, 1.0, {});
+        qInfo("%lld ms", static_cast<long long>(timer.elapsed()));
+        QCOMPARE(out.corners.size(), std::size_t(kWaves - 1));
+        for (const CornerReport& report : out.corners)
+            QCOMPARE(report.result, R::Treated);
+        QVERIFY(timer.elapsed() < 60000);
     }
 
     // Corners between lines and arcs of random bulge, filleted with random radii.

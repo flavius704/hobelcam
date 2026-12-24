@@ -794,8 +794,6 @@ QString pathLeft(const QJsonObject& value) {
                            "Corners left alone, as the cut would meet another part: %1.")},
         {"no_fit", QT_TRANSLATE_NOOP("hobel::shell::PathTool",
                                      "Corners left alone, as no such arc fits: %1.")},
-        {"cubic_edge", QT_TRANSLATE_NOOP("hobel::shell::PathTool",
-                                         "Corners left alone, as a free curve ends there: %1.")},
         {"not_right_angle",
          QT_TRANSLATE_NOOP("hobel::shell::PathTool",
                            "Corners left alone, as they are not at a right angle: %1.")},

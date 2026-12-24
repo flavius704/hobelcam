@@ -597,9 +597,8 @@ private slots:
             all << cornerHint(sides, true, look);
         }
         using Result = geom::CornerResult;
-        for (const Result why :
-             {Result::NoCorner, Result::Reachable, Result::EdgeTooShort, Result::CutsContour,
-              Result::NotRightAngle, Result::NoFit, Result::CubicEdge}) {
+        for (const Result why : {Result::NoCorner, Result::Reachable, Result::EdgeTooShort,
+                                 Result::CutsContour, Result::NotRightAngle, Result::NoFit}) {
             Look look;
             look.kind = Kind::Left;
             look.why = why;
@@ -629,8 +628,7 @@ private slots:
             {geom::CornerResult::EdgeTooShort, str("edge_too_short")},
             {geom::CornerResult::CutsContour, str("cuts_contour")},
             {geom::CornerResult::NotRightAngle, str("not_right_angle")},
-            {geom::CornerResult::NoFit, str("no_fit")},
-            {geom::CornerResult::CubicEdge, str("cubic_edge")}};
+            {geom::CornerResult::NoFit, str("no_fit")}};
         int cuts = 0;
         int left = 0;
         for (int round = 0; round < 60; ++round) {

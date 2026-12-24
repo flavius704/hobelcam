@@ -5,8 +5,10 @@
 #include "geom/tolerance.h"
 
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <cmath>
+#include <limits>
 #include <numbers>
 #include <numeric>
 #include <optional>
@@ -297,11 +299,249 @@ std::optional<double> touching(const Segment& edge, Vec2 centre, double by) {
     return t;
 }
 
-// How sharply the segment bends to the left, 0 for cubics.
-double curvature(const Segment& s) {
-    if (s.kind() != Segment::Kind::Arc)
+// A fillet's circle: its centre, and where it touches the two edges.
+struct Fit {
+    Vec2 centre;
+    double tIn = 0.0;
+    double tOut = 0.0;
+};
+
+using Fitted = std::pair<CornerResult, Fit>;
+
+// Between lines and arcs. `by` is the radius, positive if the centre is to the left.
+Fitted fitCarriers(const Segment& in, const Segment& out, double by) {
+    const Vec2 corner = out.start();
+    const auto inCarrier = movedLeft(in, by);
+    const auto outCarrier = movedLeft(out, by);
+    if (!inCarrier || !outCarrier)
+        return {CornerResult::NoFit, {}};
+    const Places centres = meetCarriers(*inCarrier, *outCarrier);
+    if (!centres.touch && centres.crossings.empty())
+        return {CornerResult::NoFit, {}};
+    // Of the centres that touch both edges, the one nearest the corner; if none
+    // touches both, the edges are too short for it.
+    std::optional<Fit> best;
+    const auto consider = [&](Vec2 centre) {
+        const auto onIn = touching(in, centre, by);
+        const auto onOut = touching(out, centre, by);
+        if (!onIn || !onOut)
+            return;
+        if (best && distance(best->centre, corner) <= distance(centre, corner))
+            return;
+        best = Fit{centre, *onIn, *onOut};
+    };
+    if (centres.touch)
+        consider(*centres.touch);
+    if (!best)
+        std::for_each(centres.crossings.begin(), centres.crossings.end(), consider);
+    if (!best)
+        return {CornerResult::EdgeTooShort, {}};
+    return {CornerResult::Treated, *best};
+}
+
+// The point `by` to the left of the edge at t.
+Vec2 beside(const Segment& edge, double t, double by) {
+    Vec2 direction;
+    if (t <= 0.0) {
+        direction = edge.startDirection();
+    } else if (t >= 1.0) {
+        direction = edge.endDirection();
+    } else {
+        const Vec2 speed = edge.derivativeAt(t);
+        const double size = length(speed);
+        direction = size > 0.0 ? speed / size : edge.split(t).second.startDirection();
+    }
+    return edge.pointAt(t) + perpendicular(direction) * by;
+}
+
+double distanceTo(const Segment& edge, Vec2 p) {
+    return distance(edge.pointAt(nearestParameter(edge, p)), p);
+}
+
+// Whether the disc that touches the edge at t has nothing of the edge inside.
+bool sits(const Segment& edge, double t, double by) {
+    return distanceTo(edge, beside(edge, t, by)) >= std::abs(by) - tol::kSamePoint;
+}
+
+// No less than the way of the centre of a disc of radius r that rolls along the edge from t0 to
+// t1, in either order.
+double pathOfCentre(const Segment& edge, double t0, double t1, double r) {
+    const Segment piece = part(edge, std::min(t0, t1), std::max(t0, t1));
+    if (piece.kind() != Segment::Kind::Cubic)
+        return piece.length() + r * std::abs(piece.sweep());
+    // The curve is shorter than the polygon of its control points and turns less.
+    const std::array<Vec2, 4> points{piece.start(), piece.control1(), piece.control2(),
+                                     piece.end()};
+    double way = 0.0;
+    double turn = 0.0;
+    Vec2 last;
+    for (std::size_t i = 1; i < points.size(); ++i) {
+        const Vec2 side = points[i] - points[i - 1];
+        const double size = length(side);
+        if (size == 0.0)
+            continue;
+        if (way > 0.0)
+            turn += std::abs(std::atan2(cross(last, side), dot(last, side)));
+        way += size;
+        last = side;
+    }
+    return way + r * turn;
+}
+
+// With a cubic there is no carrier to move. The disc rolls along it instead, beginning at the
+// corner, where it reaches into the other edge, until it only touches that. The distance between
+// an edge and a point that moves steadily changes steadily, so the place is between two others.
+Fitted roll(const Segment& in, const Segment& out, double by) {
+    // Between two cubics the choice must not depend on the direction of travel.
+    const Vec2 p = in.start();
+    const Vec2 q = out.end();
+    const bool alongIn =
+        out.kind() != Segment::Kind::Cubic ||
+        (in.kind() == Segment::Kind::Cubic && (p.x < q.x || (!(q.x < p.x) && p.y < q.y)));
+    const Segment& track = alongIn ? in : out;
+    const Segment& other = alongIn ? out : in;
+    const double r = std::abs(by);
+
+    // u runs from the corner to the far end of the track.
+    const auto onTrack = [&](double u) { return alongIn ? 1.0 - u : u; };
+    // How far the disc is from the other edge, negative if it reaches into it.
+    const auto gap = [&](double u) { return distanceTo(other, beside(track, onTrack(u), by)) - r; };
+    const auto fitAt = [&](double u) -> std::optional<Fit> {
+        const double t = onTrack(u);
+        const Vec2 centre = beside(track, t, by);
+        const double s = nearestParameter(other, centre);
+        // This also tells an end of the edge that the disc only bumps into, and its wrong side.
+        if (!samePlace(beside(other, s, by), centre) || !sits(track, t, by))
+            return std::nullopt;
+        return alongIn ? Fit{centre, t, s} : Fit{centre, s, t};
+    };
+
+    // Until the two are neighbours, or nearly.
+    const auto between = [&](double inside, double clear) {
+        for (int i = 0; i < std::numeric_limits<double>::digits; ++i) {
+            const double middle = 0.5 * (inside + clear);
+            (gap(middle) < 0.0 ? inside : clear) = middle;
+        }
+        return clear;
+    };
+
+    std::array<double, 3> at{0.0, 0.0, 0.0};
+    std::array<double, 3> gaps{};
+    gaps.fill(gap(0.0));
+    // Looks around the middle one of the three.
+    const auto fitAround = [&]() -> std::optional<Fit> {
+        if (gaps[0] < 0.0 && gaps[1] >= 0.0)
+            return fitAt(between(at[0], at[1]));
+        const double around = pathOfCentre(track, onTrack(at[0]), onTrack(at[2]), r);
+        if (gaps[1] >= 0.0 || gaps[1] < gaps[0] || gaps[1] < gaps[2] || gaps[1] + around < 0.0)
+            return std::nullopt;
+        // Nearest to clear somewhere between the two around it. It may be so for a moment, or
+        // the disc may just fit, as in the round end of a slat.
+        double low = at[0];
+        double high = at[2];
+        for (int k = 0; k < std::numeric_limits<double>::digits; ++k) {
+            const double a = low + (high - low) / 3.0;
+            const double b = high - (high - low) / 3.0;
+            const bool rises = gap(a) < gap(b);
+            (rises ? low : high) = rises ? a : b;
+        }
+        const double top = 0.5 * (low + high);
+        const double gapTop = gap(top);
+        if (gapTop >= 0.0)
+            return fitAt(between(at[0], top));
+        return gapTop > -tol::kSamePoint ? fitAt(top) : std::nullopt;
+    };
+
+    // The gap changes by no more than the centre moves. So if it has the same sign at two places,
+    // and is larger at both together than the way between them, there is no opening on that way.
+    // Openings much smaller than the disc are not worth the smallest steps, and beside an edge
+    // that keeps just too near for the disc there would be no end of these.
+    constexpr double kLargestStep = 1.0 / 48.0;
+    constexpr double kSmallestStep = 1.0 / 65536.0;
+    constexpr double kSmallestPart = 1.0 / 64.0; // of the radius
+    constexpr int kMostSmallSteps = 4096;
+    double step = kLargestStep;
+    int tries = 0;
+    while (at[2] < 1.0) {
+        double next = 0.0;
+        double gapNext = 0.0;
+        for (;; step *= 0.5) {
+            next = std::min(at[2] + step, 1.0);
+            gapNext = gap(next);
+            if (++tries > kMostSmallSteps) {
+                step = kLargestStep;
+                break;
+            }
+            const double path = pathOfCentre(track, onTrack(at[2]), onTrack(next), r);
+            const bool isSame = (gaps[2] < 0.0) == (gapNext < 0.0);
+            if ((isSame && path + 2.0 * tol::kSamePoint < std::abs(gaps[2]) + std::abs(gapNext)) ||
+                path <= r * kSmallestPart || step <= kSmallestStep)
+                break;
+        }
+        at = {at[1], at[2], next};
+        gaps = {gaps[1], gaps[2], gapNext};
+        if (const auto fit = fitAround())
+            return {CornerResult::Treated, *fit};
+        step = std::min(2.0 * step, kLargestStep);
+    }
+    // The last one has nothing after it.
+    at = {at[1], 1.0, 1.0};
+    gaps = {gaps[1], gaps[2], gaps[2]};
+    if (const auto fit = fitAround())
+        return {CornerResult::Treated, *fit};
+    if (std::abs(gaps[2]) < tol::kSamePoint) // the track is used up exactly
+        if (const auto fit = fitAt(1.0))
+            return {CornerResult::Treated, *fit};
+    // Where even the far end is too bent for the disc, a longer edge would not help.
+    const bool wouldSit = sits(in, 0.0, by) && sits(out, 1.0, by);
+    return {wouldSit ? CornerResult::EdgeTooShort : CornerResult::NoFit, {}};
+}
+
+// `sameEdge` if one segment is both edges, a loop with a single corner.
+Fitted fitted(const Segment& in, const Segment& out, bool sameEdge, double by) {
+    if (in.kind() != Segment::Kind::Cubic && out.kind() != Segment::Kind::Cubic)
+        return fitCarriers(in, out, by);
+    if (!sameEdge)
+        return roll(in, out, by);
+    // Its own other half is then what the disc has to clear.
+    const auto [first, second] = in.split(0.5);
+    auto [result, fit] = roll(second, first, by);
+    fit.tIn = 0.5 + 0.5 * fit.tIn;
+    fit.tOut *= 0.5;
+    return {result, fit};
+}
+
+// How sharply the segment bends to the left at one of its ends.
+double curvature(const Segment& s, bool atEnd) {
+    if (s.kind() == Segment::Kind::Line)
         return 0.0;
-    return (s.sweep() > 0.0 ? 1.0 : -1.0) / s.radius();
+    if (s.kind() == Segment::Kind::Arc)
+        return (s.sweep() > 0.0 ? 1.0 : -1.0) / s.radius();
+    const Vec2 handle = atEnd ? s.end() - s.control2() : s.control1() - s.start();
+    const Vec2 middle = s.control2() - s.control1();
+    const double size = length(handle);
+    if (size < tol::kSamePoint) // then it can be anything
+        return 0.0;
+    const double across = atEnd ? cross(middle, handle) : cross(handle, middle);
+    return 2.0 / 3.0 * (across / size) / (size * size);
+}
+
+// Where the edge first is this far from the corner, which is at its end or at its start.
+std::optional<Vec2> pointAway(const Segment& s, bool atEnd, double away) {
+    const Vec2 corner = atEnd ? s.end() : s.start();
+    const auto at = [&](double t) { return s.pointAt(atEnd ? 1.0 - t : t); };
+    double high = 1.0 / double(1ULL << 40U);
+    while (distance(at(high), corner) < away) {
+        if (high >= 1.0)
+            return {};
+        high *= 2.0;
+    }
+    double low = 0.0;
+    for (int k = 0; k < std::numeric_limits<double>::digits; ++k) {
+        const double middle = 0.5 * (low + high);
+        (distance(at(middle), corner) < away ? low : high) = middle;
+    }
+    return at(high);
 }
 
 // The turn from one edge to the next, to the left if positive.
@@ -311,11 +551,19 @@ double turnBetween(const Segment& in, const Segment& out) {
     const double turn = std::atan2(cross(dIn, dOut), dot(dIn, dOut));
     // Close to 180 degrees, as between a circle and its tangent, rounding may give
     // the wrong side. The edges leave the corner `open` apart in direction and bend
-    // toward the other side by `bend`, so they cross again, and until then they are
-    // at most open² / (2 bend) apart. If that is nothing, the bend says the side.
+    // toward the other side by `bend`, so they should cross again, and until then
+    // they are at most open² / (2 bend) apart. If that is nothing, the side is the one
+    // they are on after it.
     const double open = std::numbers::pi - std::abs(turn);
-    const double bend = -(curvature(in) + curvature(out)); // for a turn to the left
-    if (turn * bend < 0.0 && open * open < 2.0 * std::abs(bend) * tol::kSamePoint)
+    const double bend = -(curvature(in, true) + curvature(out, false)); // for a turn to the left
+    if (turn * bend >= 0.0 || open * open >= 2.0 * std::abs(bend) * tol::kSamePoint)
+        return turn;
+    // A curve with a short handle bends sharply, but not for long, and may never cross. So
+    // look where they are: here they are more than kSamePoint apart if they went on like that.
+    const double away = 4.0 * std::sqrt(tol::kSamePoint / std::abs(bend));
+    const auto back = pointAway(in, true, away);
+    const auto on = pointAway(out, false, away);
+    if (back && on && turn * cross(*back - in.end(), *on - out.start()) > 0.0)
         return -turn;
     return turn;
 }
@@ -674,43 +922,17 @@ CornerResult Corners::replace(std::size_t vertex, double turn) {
         tOut = outExit->t;
         piece = Segment::line(inExit->point, outExit->point);
     } else {
-        if (in.kind() == Segment::Kind::Cubic || out.kind() == Segment::Kind::Cubic)
-            return CornerResult::CubicEdge;
-        // The centre lies on the inside of the turn.
-        const double by = turn > 0.0 ? r : -r;
-        const auto inCarrier = movedLeft(in, by);
-        const auto outCarrier = movedLeft(out, by);
-        if (!inCarrier || !outCarrier)
-            return CornerResult::NoFit;
-        const Places centres = meetCarriers(*inCarrier, *outCarrier);
-        if (!centres.touch && centres.crossings.empty())
-            return CornerResult::NoFit;
-        // Of the centres that touch both edges, the one nearest the corner; if none
-        // touches both, the edges are too short for it.
-        std::optional<Vec2> best;
-        const auto consider = [&](Vec2 centre) {
-            const auto onIn = touching(in, centre, by);
-            const auto onOut = touching(out, centre, by);
-            if (!onIn || !onOut)
-                return;
-            if (best && distance(*best, corner) <= distance(centre, corner))
-                return;
-            best = centre;
-            tIn = *onIn;
-            tOut = *onOut;
-        };
-        if (centres.touch)
-            consider(*centres.touch);
-        if (!best)
-            std::for_each(centres.crossings.begin(), centres.crossings.end(), consider);
-        if (!best)
-            return CornerResult::EdgeTooShort;
+        const auto [result, fit] = fitted(in, out, inIndex == vertex, turn > 0.0 ? r : -r);
+        if (result != CornerResult::Treated)
+            return result;
+        tIn = fit.tIn;
+        tOut = fit.tOut;
         const Vec2 from = in.pointAt(tIn);
         const Vec2 to = out.pointAt(tOut);
         if (samePlace(from, to))
             return closed(from);
-        const Vec2 u = from - *best;
-        const Vec2 v = to - *best;
+        const Vec2 u = from - fit.centre;
+        const Vec2 v = to - fit.centre;
         double sweep = std::atan2(cross(u, v), dot(u, v));
         if (turn > 0.0 && sweep < 0.0)
             sweep += 2.0 * std::numbers::pi;
@@ -850,10 +1072,10 @@ bool Corners::clearOfContour(const std::vector<Segment>& shape, std::size_t in, 
         const Segment& segment = m_segments[j];
         if (apart(box, segment.bounds()))
             continue;
-        // A fillet is tangent to the line or circle each of its edges lies on, so it
-        // touches them only where it joins them. Asking meetings() would only
-        // measure how flat that touch is: with a large radius the two stay within
-        // kSamePoint for a long way and the meeting can land far from the join.
+        // A fillet is tangent to the line or circle each of its edges lies on, or its disc
+        // has nothing of them inside, so it touches them only where it joins them. Asking
+        // meetings() would only measure how flat that touch is: with a large radius the two stay
+        // within kSamePoint for a long way and the meeting can land far from the join.
         if (m_method.kind == Method::Kind::Fillet && (j == in || j == out))
             continue;
         for (const Segment& piece : shape) {
