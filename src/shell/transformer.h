@@ -28,7 +28,7 @@ geom::Vec2 placeOf(Anchor anchor, const geom::Bounds& box);
 
 // What a person asks for with numbers, all of it about the reference point.
 struct TransformOrder {
-    enum class Kind { MoveTo, MoveBy, Turn, Size, Slant, MirrorSides, MirrorHeights };
+    enum class Kind { MoveTo, MoveBy, CopyBy, Turn, Size, Slant, MirrorSides, MirrorHeights };
     Kind kind = Kind::MoveBy;
     // Along x and y as far as it was said: mm, degrees, or percent of the size. An angle to turn
     // by is x. What is left out stays as it is.
@@ -47,6 +47,9 @@ public:
     // the same ones, it goes along if all of them moved alike, whoever moved them. Otherwise it
     // stays, as it is what they were turned or sized about. Returns whether they are others.
     bool take(std::vector<SheetIndex::Object> objects);
+    // Copies that are this far from those that were there, or those that the copies came from.
+    // The point goes along.
+    void follow(std::vector<SheetIndex::Object> objects, geom::Vec2 by);
     void choose(Anchor anchor);
     void put(geom::Vec2 point);
 
@@ -76,6 +79,8 @@ private:
     // By how much a size makes them larger. Nothing if it cannot be done.
     std::optional<geom::Vec2> factors(const TransformOrder& order) const;
     geom::Vec2 way(const TransformOrder& order) const; // of one that moves
+    void moveAlong(const std::optional<Anchor>& on, geom::Vec2 by);
+    void set(std::vector<SheetIndex::Object> objects);
 
     std::vector<SheetIndex::Object> m_objects; // by their ids
     geom::Bounds m_box;

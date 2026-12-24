@@ -65,6 +65,7 @@ private:
     QPushButton* addButton(Kind kind, const QString& title, const char* name, QBoxLayout& row);
     void typed(std::size_t part);
     std::optional<double> shownValue(std::size_t part) const; // of a size or a place
+    bool isClockwise() const;
     void showOther();                                         // the side of a size that goes along
     // Of what was typed. Nothing if it is no number that will do.
     std::optional<TransformOrder> order(Kind kind, QString* why = nullptr) const;
@@ -73,10 +74,11 @@ private:
 
     const Transformer& m_transformer;
     std::array<Part, 9> m_parts;
-    std::array<QPushButton*, 7> m_buttons{}; // by kind
+    std::array<QPushButton*, 8> m_buttons{}; // by kind
     std::array<QToolButton*, kAnchors> m_anchors{};
     QPushButton* m_pick;
     QComboBox* m_unit;
+    QComboBox* m_direction; // of a turn
     QCheckBox* m_isProportional;
     QLabel* m_hint;
 };

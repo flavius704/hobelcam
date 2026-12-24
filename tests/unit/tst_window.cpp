@@ -5672,6 +5672,155 @@ private slots:
     }
 
     // The last of them is what the person did last, though the host has not heard of it.
+    void copiesByNumbers() {
+        Workshop shop(1);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        const auto frames = [&] {
+            QStringList all;
+            for (std::size_t i = 0; i < std::size_t(objectsIn(shop.project())); ++i)
+                all << frameOf(shop, i);
+            all.sort();
+            return all;
+        };
+        const auto first = shop.selected();
+        const auto revision = shop.project().view()->revision;
+        QVERIFY(!numbers.can("copyBy"));
+        numbers.type("byX", "0");
+        QVERIFY(!numbers.can("copyBy")); // it would lie on the first
+        numbers.type("byX", "100");
+        numbers.press("copyBy");
+        QVERIFY(until([&] { return hasObjects(shop, 2) && shop.selected() != first; }));
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.project().view()->revision, revision + 1);
+        QCOMPARE(frames(),
+                 (QStringList{str("10.00,10.00 60.00,40.00"), str("110.00,10.00 160.00,40.00")}));
+        QCOMPARE(shop.selected().size(), 1);
+        const auto second = shop.selected();
+        // The point is on the copy, and the number is still there for the next.
+        QVERIFY(numbers.isAt({110, 10}));
+        QCOMPARE(numbers.shows("byX"), Numbers::local("100"));
+        // Return in the field moves, as before there were copies.
+        QTest::keyClick(&numbers.field("byX"), Qt::Key_Return);
+        QVERIFY(until([&] { return numbers.shows("toX") == Numbers::shown(210); }));
+        QVERIFY(shop.settles());
+        QVERIFY(hasObjects(shop, 2));
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(until([&] { return numbers.shows("toX") == Numbers::shown(110); }));
+        QCOMPARE(shop.selected(), second);
+        // What was selected before is selected again, and with a Redo the copy.
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(until([&] { return hasObjects(shop, 1) && shop.selected() == first; }));
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.selected(), first);
+        QVERIFY(numbers.isAt({10, 10}));
+        action(shop.window, "Redo")->trigger();
+        QVERIFY(until([&] { return hasObjects(shop, 2) && shop.selected() == second; }));
+        QVERIFY(shop.settles());
+        QVERIFY(numbers.isAt({110, 10}));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    // Each copy is of the one before, though that is not there yet when the button is pressed.
+    void copiesInARow() {
+        Workshop shop(1);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        const auto first = shop.selected();
+        numbers.enter("angle", "90"); // -20,10 10,60
+        numbers.type("byX", "40");
+        numbers.type("byY", "5");
+        for (int i = 0; i < 4; ++i)
+            numbers.press("copyBy");
+        QVERIFY(until([&] { return hasObjects(shop, 5); }));
+        QVERIFY(shop.settles());
+        QVERIFY(numbers.isAt({170, 30}));
+        QStringList all;
+        for (std::size_t i = 0; i < 5; ++i)
+            all << frameOf(shop, i);
+        for (const char* one :
+             {"-20.00,10.00 10.00,60.00", "20.00,15.00 50.00,65.00", "60.00,20.00 90.00,70.00",
+              "100.00,25.00 130.00,75.00", "140.00,30.00 170.00,80.00"})
+            QVERIFY2(all.contains(str(one)), one);
+        // One step each.
+        for (std::size_t i = 4; i > 0; --i) {
+            const auto behind = static_cast<double>(i - 1);
+            action(shop.window, "Undo")->trigger();
+            QVERIFY(until([&] { return hasObjects(shop, i); }));
+            QVERIFY(shop.settles());
+            QVERIFY(numbers.isAt({10.0 + 40 * behind, 10.0 + 5 * behind}));
+        }
+        QCOMPARE(shop.selected(), first);
+        // Several at once.
+        for (int i = 0; i < 4; ++i)
+            action(shop.window, "Redo")->trigger();
+        QVERIFY(until([&] { return hasObjects(shop, 5); }));
+        QVERIFY(shop.settles());
+        QVERIFY(numbers.isAt({170, 30}));
+        for (int i = 0; i < 4; ++i)
+            action(shop.window, "Undo")->trigger();
+        QVERIFY(until([&] { return hasObjects(shop, 1); }));
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.selected(), first);
+        QVERIFY(numbers.isAt({10, 10}));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    // What the person selected since stays selected.
+    void copiesLeaveOtherSelectionsAlone() {
+        Workshop shop(2);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        numbers.type("byY", "100");
+        numbers.press("copyBy");
+        QVERIFY(until([&] { return hasObjects(shop, 3); }));
+        QVERIFY(shop.settles());
+        shop.click({110, 25});
+        QVERIFY(isSelected(shop, {str("v2")}));
+        QVERIFY(shop.settles());
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(until([&] { return hasObjects(shop, 2); }));
+        QVERIFY(shop.settles());
+        QVERIFY(isSelected(shop, {str("v2")}));
+        action(shop.window, "Redo")->trigger();
+        QVERIFY(until([&] { return hasObjects(shop, 3); }));
+        QVERIFY(shop.settles());
+        QVERIFY(isSelected(shop, {str("v2")}));
+        QVERIFY(numbers.isAt({110, 10}));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    void turnsClockwise() {
+        QSettings().remove(str("transformTool"));
+        // Remembered from before there was a direction.
+        QSettings().setValue(str("transformTool/angle"), 90.0);
+        Workshop shop(1);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        auto& direction = numbers.part<QComboBox>("direction");
+        QCOMPARE(direction.currentIndex(), 0);
+        numbers.press("turn");
+        QVERIFY(numbers.brings("-20.00,10.00 10.00,60.00"));
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(numbers.brings("10.00,10.00 60.00,40.00"));
+        direction.setCurrentIndex(1);
+        numbers.press("turn");
+        QVERIFY(numbers.brings("10.00,-40.00 40.00,10.00"));
+        // Below 0 it is the other way.
+        numbers.enter("angle", "-90");
+        QVERIFY(numbers.brings("10.00,10.00 60.00,40.00"));
+        // As it was typed, and with the direction.
+        QCOMPARE(QSettings().value(str("transformTool/angle")).toDouble(), -90.0);
+        action(shop.window, "Select")->trigger();
+        QVERIFY(!numbers.panel());
+        action(shop.window, "Transform Tool")->trigger();
+        QVERIFY(numbers.panel());
+        QCOMPARE(numbers.part<QComboBox>("direction").currentIndex(), 1);
+        QCOMPARE(numbers.shows("angle"), Numbers::local("-90"));
+        QSettings().remove(str("transformTool"));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
     void undoTakesBackAWaitingOrder() {
         Workshop shop(1);
         takeTool(shop);

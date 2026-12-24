@@ -70,20 +70,38 @@ geom::Vec2 placeOf(Anchor anchor, const geom::Bounds& box) {
 }
 
 bool Transformer::take(std::vector<SheetIndex::Object> objects) {
-    std::ranges::sort(objects, {}, [](const auto& object) { return object.drawable->id; });
-    const std::vector<SheetIndex::Object> before = std::exchange(m_objects, std::move(objects));
+    const std::vector<SheetIndex::Object> before = m_objects;
     const std::optional<Anchor> on = anchor();
-    m_box = {};
-    for (const SheetIndex::Object& object : m_objects)
-        m_box.include(object.bounds);
+    set(std::move(objects));
     if (!areSame(before, m_objects)) {
         choose(m_anchor);
         return true;
     }
-    // From the box if it can be, so that many small moves do not add up to an error.
-    if (const auto by = wayOf(before, m_objects); m_point && by)
-        m_point = on ? placeOf(*on, m_box) : *m_point + *by;
+    if (const auto by = wayOf(before, m_objects))
+        moveAlong(on, *by);
     return false;
+}
+
+void Transformer::follow(std::vector<SheetIndex::Object> objects, geom::Vec2 by) {
+    const std::optional<Anchor> on = anchor();
+    set(std::move(objects));
+    if (isEmpty())
+        return choose(m_anchor);
+    moveAlong(on, by);
+}
+
+void Transformer::set(std::vector<SheetIndex::Object> objects) {
+    std::ranges::sort(objects, {}, [](const auto& object) { return object.drawable->id; });
+    m_objects = std::move(objects);
+    m_box = {};
+    for (const SheetIndex::Object& object : m_objects)
+        m_box.include(object.bounds);
+}
+
+void Transformer::moveAlong(const std::optional<Anchor>& on, geom::Vec2 by) {
+    // From the box if it can be, so that many small moves do not add up to an error.
+    if (m_point)
+        m_point = on ? placeOf(*on, m_box) : *m_point + by;
 }
 
 void Transformer::choose(Anchor anchor) {
@@ -144,7 +162,7 @@ bool Transformer::isTooFar(const TransformOrder& order) const {
     const auto isBeyond = [](geom::Vec2 at) {
         return std::max(std::abs(at.x), std::abs(at.y)) > doc::kLargestCoordinate;
     };
-    if (order.kind == Kind::MoveTo || order.kind == Kind::MoveBy) {
+    if (order.kind == Kind::MoveTo || order.kind == Kind::MoveBy || order.kind == Kind::CopyBy) {
         const geom::Vec2 by = way(order);
         return isBeyond(m_box.min + by) || isBeyond(m_box.max + by);
     }
@@ -172,6 +190,13 @@ std::optional<Transformer::Call> Transformer::call(const TransformOrder& order) 
         if (by == geom::Vec2{} || isTooFar(order))
             return std::nullopt;
         return Call{text("transform.move"), {{text("by"), QJsonArray{by.x, by.y}}}, by};
+    }
+    case Kind::CopyBy: {
+        // A copy on top of what it is of would hardly be noticed.
+        const geom::Vec2 by = way(order);
+        if (by == geom::Vec2{} || isTooFar(order))
+            return std::nullopt;
+        return Call{text("arrange.copy"), {{text("by"), QJsonArray{by.x, by.y}}}, {}};
     }
     case Kind::Turn:
         // A whole turn is none.
