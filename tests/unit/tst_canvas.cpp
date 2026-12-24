@@ -1503,6 +1503,50 @@ private slots:
             }
         }
     }
+
+    // The middle button moves the sheet with the pointer, so what is drawn stays as it is.
+    void movesTheSheetWhileItDraws() {
+        Desk desk(sample());
+        const Pen pen(desk, DrawTool::Shape::Rectangle);
+        desk.canvas.setSnapping(false);
+        desk.click({20, 20});
+        const QPoint from = desk.at({60, 50});
+        desk.go({50, 40});
+        QTest::mouseMove(&desk.canvas, from);
+        QCOMPARE(desk.canvas.drawing()->numbers()[2], 40.0);
+        const std::vector<double> before = desk.canvas.drawing()->numbers();
+        QTest::mousePress(&desk.canvas, Qt::MiddleButton, {}, from);
+        QTest::mouseMove(&desk.canvas, from + QPoint(40, 20));
+        QCOMPARE(desk.canvas.drawing()->numbers(), before);
+        QTest::mouseRelease(&desk.canvas, Qt::MiddleButton, {}, from + QPoint(40, 20));
+        QCOMPARE(desk.canvas.drawing()->numbers(), before);
+        turnWheel(desk.canvas, from + QPoint(40, 20), 1);
+        QVERIFY(std::abs(desk.canvas.drawing()->numbers()[2] - before[2]) < 0.2);
+        QTest::mouseClick(&desk.canvas, Qt::LeftButton, {}, from + QPoint(40, 20));
+        QCOMPARE(pen.take().size(), 1);
+
+        // Zoomed with the button down, a curve is not bent by that alone.
+        const Pen curve(desk, DrawTool::Shape::Curve);
+        desk.press({20, 20});
+        desk.canvas.zoomBy(2.0);
+        QVERIFY(!desk.canvas.drawing()->handle());
+    }
+
+    // The mouse may be elsewhere by the time the answer comes.
+    void goesOnWhereTheMouseIsAfterARefusal() {
+        Desk desk(sample());
+        const Pen pen(desk, DrawTool::Shape::Line);
+        desk.canvas.setSnapping(false);
+        desk.click({20, 20});
+        desk.click({60, 20});
+        QTest::keyClick(&desk.canvas, Qt::Key_Return);
+        desk.go({60, 60});
+        desk.go({60, 70});
+        desk.canvas.drawn(pen.last, std::nullopt);
+        const auto outline = desk.canvas.drawing()->outline();
+        QVERIFY(outline);
+        QVERIFY(isNear(outline->end(), desk.canvas.camera().toSheet(desk.at({60, 70}))));
+    }
 };
 
 HOBEL_WIDGET_TEST_MAIN(CanvasTest)

@@ -3982,6 +3982,116 @@ private slots:
         QVERIFY(until([&] { return !shop.messages.isEmpty(); }));
         QVERIFY(shop.canvas().drawing()->isBegun());
     }
+
+    // What the window shows is gone in the middle of a line, and then the line is, too.
+    void sheetGoesWhileItDraws() {
+        Workshop shop(1);
+        QCOMPARE(run(shop.project(), "sheet.add", obj({{"name", "Other"}})), QString());
+        QVERIFY(until([&] { return shop.project().view()->sheets.size() == 2; }));
+        const doc::Id shown = shop.canvas().sheet();
+        action(shop.window, "Line")->trigger();
+        const Strip strip{shop};
+        shop.click({200, 200});
+        shop.click({250, 200});
+        QVERIFY(!action(shop.window, "Delete")->isEnabled());
+        QVERIFY(doneAt(shop.agent->command("sheet.remove", obj({{"id", shown}}))) > 0);
+        QVERIFY(until([&] { return shop.canvas().sheet() != shown; }));
+        QVERIFY(strip.panel() && !shop.canvas().drawing()->isBegun());
+        QVERIFY(action(shop.window, "Delete")->isEnabled());
+        shop.click({200, 200});
+        shop.click({250, 200});
+        shop.key(Qt::Key_Return);
+        QVERIFY(hasObjects(shop, 1));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    // Nobody answers for what is drawn while the project is about to close.
+    void drawsOnAfterACancelledClose() {
+        Workshop shop(1);
+        QVERIFY(shop.settles());
+        action(shop.window, "Line")->trigger();
+        shop.click({200, 200});
+        shop.click({250, 200});
+        const auto pid = static_cast<pid_t>(pidOf(shop.project().path()));
+        QCOMPARE(::kill(pid, SIGSTOP), 0);
+        shop.window.project(0)->close();
+        shop.go({250, 250});
+        shop.key(Qt::Key_Return);
+        QCOMPARE(::kill(pid, SIGCONT), 0);
+        QVERIFY(press(question(shop.window), "Cancel"));
+        QVERIFY(until([&] { return shop.window.project(0)->isReady(); }));
+        QVERIFY(shop.canvas().drawing()->isBegun());
+        shop.go({250, 240});
+        shop.key(Qt::Key_Return);
+        QVERIFY(hasObjects(shop, 2));
+        QVERIFY(until([&] { return shop.canvas().isSharp(); }));
+    }
+
+    // A number that was typed and refused is still the one that is made.
+    void refusedNumbersAreKept() {
+        Workshop shop(1);
+        action(shop.window, "Circle")->trigger();
+        const Strip strip{shop};
+        strip.type(str("x 200 y 100"));
+        strip.type(str("diameter 40"));
+        strip.enter("diameter");
+        QVERIFY(hasObjects(shop, 2));
+        strip.type(str("x 3000000000"));
+        strip.enter("x");
+        QVERIFY(until([&] { return !shop.messages.isEmpty(); }));
+        QCOMPARE(QLocale().toDouble(strip.number("x").text()), 3e9);
+        QVERIFY(shop.canvas().drawing()->isTyped(0));
+        strip.type(str("x 300"));
+        strip.enter("x");
+        QVERIFY(hasObjects(shop, 3));
+        QCOMPARE(frameOf(shop, 2), str("280.00,80.00 320.00,120.00"));
+    }
+
+    // From a field as well as from the picture.
+    void redoesFromAField() {
+        Workshop shop(0);
+        action(shop.window, "Circle")->trigger();
+        const Strip strip{shop};
+        strip.type(str("x 200 y 100 diameter 40"));
+        strip.enter("diameter");
+        QVERIFY(hasObjects(shop, 1));
+        QVERIFY(shop.settles());
+        const auto send = [&](QKeySequence::StandardKey which) {
+            QVERIFY(strip.number("diameter").hasFocus());
+            QTest::keySequence(&strip.number("diameter"), QKeySequence(which));
+        };
+        send(QKeySequence::Undo);
+        QVERIFY(hasObjects(shop, 0));
+        QVERIFY(shop.settles());
+        send(QKeySequence::Redo);
+        QVERIFY(hasObjects(shop, 1));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    // Undo right after a digit typed over the picture is about the digit.
+    void undoesADigitOverThePicture_data() {
+        QTest::addColumn<bool>("isBegun");
+        QTest::newRow("of a shape") << true;
+        QTest::newRow("before a shape") << false;
+    }
+    void undoesADigitOverThePicture() {
+        QFETCH(bool, isBegun);
+        Workshop shop(1);
+        shop.canvas().setSnapping(false);
+        action(shop.window, "Rectangle")->trigger();
+        const Strip strip{shop};
+        shop.canvas().setFocus();
+        if (isBegun)
+            shop.click({200, 200});
+        shop.go({240, 230});
+        shop.go({250, 240});
+        QTest::keyClicks(&shop.canvas(), str("7"));
+        QCOMPARE(strip.number("width").text(), str("7"));
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_Z, Qt::ControlModifier);
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.canvas().drawing()->isBegun(), isBegun);
+        QCOMPARE(objectsIn(shop.project()), std::size_t(1));
+    }
 };
 
 HOBEL_WIDGET_TEST_MAIN(WindowTest)
