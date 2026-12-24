@@ -178,11 +178,10 @@ std::int64_t ProjectClient::preview(const QString& name, const QJsonObject& args
 }
 
 void ProjectClient::cancel(std::int64_t command) {
-    if (state() != State::Ready)
-        return;
-    if (m_running && m_running->number == command)
-        send(text("cancel"), {{text("id"), qint64(m_runningId)}}, [](const Outcome&) {});
-    else
+    if (m_running && m_running->number == command) {
+        if (state() == State::Ready)
+            send(text("cancel"), {{text("id"), qint64(m_runningId)}}, [](const Outcome&) {});
+    } else // also while the host is asked to close, as it may refuse
         std::erase_if(m_waiting, [&](const Waiting& w) { return w.number == command; });
 }
 

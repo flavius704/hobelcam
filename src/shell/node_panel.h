@@ -24,6 +24,8 @@ public:
 
     // `why` is said if there is nothing to edit.
     void refresh(const NodeEditor& editor, const QString& why);
+    // The node could not go where the numbers say.
+    void takeBack();
 
 signals:
     void asked(hobel::shell::NodeAction action);
@@ -39,6 +41,7 @@ protected:
 
 private:
     void askMove();
+    void showPlace();
 
     std::array<QToolButton*, kNodeActions> m_actions{};
     QToolButton* m_cut;

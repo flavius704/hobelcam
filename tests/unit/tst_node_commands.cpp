@@ -414,6 +414,24 @@ private slots:
         QCOMPARE(d.run("node.add", "v2", {{str("at"), at(5, 0)}}), str("not_a_path@object"));
     }
 
+    // A point does not say which of several segments at one place is meant.
+    void addsToASegment() {
+        Drawing d;
+        ACCEPTED(d.run("node.add", "v1", {{str("segment"), 6}}));
+        QCOMPARE(d.value[str("node")].toInt(), 8);
+        QCOMPARE(d.value[str("at")].toArray(), at(45, 0));
+        ACCEPTED(d.run("node.add", "v1", {{str("segment"), 0}, {str("t"), 0.25}}));
+        QCOMPARE(d.value[str("node")].toInt(), 1);
+        QCOMPARE(d.value[str("at")].toArray(), at(2.5, 0));
+        const auto add = [&](const QJsonObject& how) { return d.run("node.add", "v1", how); };
+        QCOMPARE(add({{str("segment"), 0}, {str("t"), 0}}), str("node_there@t"));
+        QCOMPARE(add({{str("segment"), 0}, {str("t"), 1}}), str("node_there@t"));
+        QCOMPARE(add({{str("segment"), 0}, {str("t"), 1.1}}), str("out_of_range@t"));
+        QCOMPARE(add({{str("segment"), 100}}), str("out_of_range@segment"));
+        QCOMPARE(add({}), str("missing_argument@at"));
+        QCOMPARE(add({{str("segment"), 0}, {str("at"), at(5, 0)}}), str("invalid_format@segment"));
+    }
+
     void removes() {
         Drawing d;
         const Project before = d.session.project();
@@ -591,6 +609,58 @@ private slots:
                  str("locked@object"));
         // Reading is allowed.
         ACCEPTED(d.run("query.nodes", "v1"));
+    }
+    // ---- Review of e55ff8d
+
+    void bendsNothingBadly() {
+        const auto pull = [](QJsonValue segment, QJsonValue to, QJsonObject more = {}) {
+            more[str("segment")] = segment;
+            more[str("to")] = to;
+            return more;
+        };
+        const QJsonArray fine{45, -5};
+        Drawing d;
+        const auto revision = d.session.revision();
+        const auto before = d.shape("v1");
+        const auto curve = d.shape("v6");
+        for (const QJsonValue& to :
+             {QJsonValue(str("45,-5,1")), QJsonValue(str("45,5;1")), QJsonValue(str("nan,1")),
+              QJsonValue(str("inf,1")), QJsonValue(str("1,-inf")), QJsonValue(str("a,b")),
+              QJsonValue(str("")), QJsonValue(5), QJsonValue(QJsonArray{1}),
+              QJsonValue(QJsonArray{1, str("2")}), QJsonValue(QJsonArray{1, QJsonValue()}),
+              QJsonValue(QJsonArray{1, 2, 3}), QJsonValue(QJsonArray{1e300, 1e300}),
+              QJsonValue(QJsonArray{1e200, -1e200}), QJsonValue(QJsonArray{1.7e308, 1.7e308}),
+              QJsonValue(QJsonArray{45, 1e10})}) {
+            for (const char* id : {"v1", "v6"}) {
+                const QString said = d.run("node.bend", id, pull(0, to));
+                QVERIFY(said != str("accepted"));
+            }
+        }
+        for (const QJsonValue& t : {QJsonValue(str("nan")), QJsonValue(str("0,5")),
+                                    QJsonValue(-0.1), QJsonValue(1.0000001), QJsonValue(1e300)})
+            QVERIFY(d.run("node.bend", "v6", pull(0, fine, {{str("t"), t}})) != str("accepted"));
+        for (const QJsonValue& segment :
+             {QJsonValue(-1), QJsonValue(0.5), QJsonValue(1e18), QJsonValue(str("0,1"))})
+            QVERIFY(d.run("node.bend", "v1", pull(segment, fine)) != str("accepted"));
+        QCOMPARE(d.session.revision(), revision);
+        QCOMPARE(d.shape("v1"), before);
+        QCOMPARE(d.shape("v6"), curve);
+        // On the ends, and in line with them beyond.
+        QCOMPARE(d.run("node.bend", "v1", pull(0, QJsonArray{0, 0})), str("degenerate@to"));
+        QCOMPARE(d.run("node.bend", "v1", pull(0, QJsonArray{10, 0})), str("degenerate@to"));
+        QCOMPARE(d.run("node.bend", "v1", pull(0, QJsonArray{-3, 0})), str("degenerate@to"));
+        for (const double off : {1e-3, 1e-6, 1e-9, 1e-12, 1e-15})
+            for (const double x : {-3.0, 12.0, 1e6, 0.0, 1e-9}) {
+                Drawing one;
+                const QString said = one.run("node.bend", "v1", pull(0, QJsonArray{x, off}));
+                QVERIFY(said == str("accepted") || said.startsWith(str("degenerate")) ||
+                        said.startsWith(str("out_of_range")));
+            }
+        // One undo step.
+        ACCEPTED(d.run("node.bend", "v6", pull(0, QJsonArray{5, 7})));
+        QCOMPARE(d.session.revision(), revision + 1);
+        ACCEPTED(d.undo());
+        QCOMPARE(d.shape("v6"), curve);
     }
 };
 

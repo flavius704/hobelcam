@@ -234,6 +234,8 @@ int main() {
     run("path.close", {{"objects", cut}});
     run("path.split", cutAt({at(1, 100), at(3, 102)}), "-");
     run("path.join", on("all"));
+    run("path.split", {{"object", cut}, {"nodes", QJsonArray{0, 2}}}, "-");
+    run("path.join", on("all"));
     run("draw.line", {{"on", "l1"}, {"from", at(2, 90)}, {"to", at(2, 110)}}, "-");
     run("path.trim", cutAt(at(4, 101)));
     run("draw.line", {{"on", "l1"}, {"from", at(3, 90)}, {"to", at(3, 110)}}, "-");

@@ -728,19 +728,21 @@ Changes the document. One undo step.
 
 ### node.add
 
-Add a node where a path is nearest to a point.
+Add a node to a path.
 
 ```
 hobel node add <project.hbl>
 ```
 
-The shape stays the same. Refused with not_found if the path is farther away than the radius, and with node_there if there is a node already. The numbers of other nodes and segments can change; read them again before the next step. A path that changes keeps its id and becomes an ordinary path. Refused with locked if it is on a locked layer, and with out_of_range if there is no such number.
+The shape stays the same. Where several segments are at one place, a point does not say which of them is meant, but segment does. Refused with not_found if the path is farther away than the radius, and with node_there if there is a node already. The numbers of other nodes and segments can change; read them again before the next step. A path that changes keeps its id and becomes an ordinary path. Refused with locked if it is on a locked layer, and with out_of_range if there is no such number.
 
 | Argument | Type | Notes | |
 |---|---|---|---|
 | `object` | id | required | A path. One in a group can be named too. |
-| `at` | x,y | required, mm | A point on the path. |
+| `at` | x,y | mm | Add it where the path is nearest to this point. |
 | `radius` | number | mm, at least 0, default 1 | How far from the point to look. |
+| `segment` | integer | at least 0 | In place of a point, the number of a segment, as query.segments gives it. |
+| `t` | number | at least 0 and at most 1, default 0.5 | The place on this segment, from 0 at its start to 1 at its end. |
 
 | Result | Type | Notes | |
 |---|---|---|---|
@@ -1160,19 +1162,20 @@ Changes the document. One undo step.
 
 ### path.split
 
-Cut a path at points.
+Cut a path at points or nodes.
 
 ```
 hobel path split <project.hbl>
 ```
 
-Every piece after the first becomes a path of its own. A closed contour cut at one point stays one piece, open there. Refused with not_found if the path is farther from a point than the radius, and with nothing_to_cut if all are at the ends of open contours. Objects keep their ids; one that changes becomes an ordinary path. Refused with locked if an object is on a locked layer.
+Every piece after the first becomes a path of its own. A closed contour cut at one point stays one piece, open there. Where several segments are at one place, a point does not say which of them is meant, but the number of a node does. Refused with not_found if the path is farther from a point than the radius, and with nothing_to_cut if all are at the ends of open contours. Objects keep their ids; one that changes becomes an ordinary path. Refused with locked if an object is on a locked layer.
 
 | Argument | Type | Notes | |
 |---|---|---|---|
 | `object` | id | required | A path. One in a group can be named too. |
-| `at` | x,y | required, mm, at least 1 and at most 1024 items | Cut where the path is nearest to these points. |
+| `at` | x,y | mm, at least 1 and at most 1024 items | Cut where the path is nearest to these points. |
 | `radius` | number | mm, at least 0, default 1 | How far from the point to look. |
+| `nodes` | integer | at least 0, at least 1 and at most 1024 items | Cut at these nodes, by their numbers from query.nodes. |
 
 | Result | Type | Notes | |
 |---|---|---|---|
