@@ -9681,6 +9681,44 @@ private slots:
 
     // ---- Review of fccffe2
 
+    // The Undo is meant for the second number. That one never gets to the host, as the first is
+    // refused, so there is nothing for it to take back. What was done before has to stay.
+    void undoOfWhatWasDroppedAlone() {
+        Workshop shop(1);
+        takeNodes(shop);
+        const Nodes nodes{shop};
+        shop.click({60, 40});
+        nodes.enter("x", "70");
+        QVERIFY(nodes.brings("10,10 60,10 70,40 10,40"));
+        nodes.enter("x", "1500000000");
+        nodes.enter("x", "600000000");
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(shop.settles() && shop.settles());
+        QCOMPARE(Nodes::of(shop.project().view()), str("10,10 60,10 70,40 10,40"));
+    }
+
+    // The same, and what is there before is the step of another program.
+    void undoOfWhatWasDroppedByAnother() {
+        Workshop shop(1);
+        takeNodes(shop);
+        QVERIFY(shop.settles());
+        shop.click({10, 40});
+        for (int i = 0; i < 300; ++i) // a slow check or the like
+            shop.project().command(str("project.info"), {}, [](const auto&) {});
+        shop.key(Qt::Key_P);
+        const auto before = shop.project().seen();
+        QVERIFY(shop.isDoneUnseen(
+            "node.move",
+            obj({{"object", "v1"}, {"nodes", QJsonArray{2}}, {"by", QJsonArray{50, 50}}})));
+        QVERIFY(until([&] { return shop.project().seen() > before; }));
+        QCOMPARE(shop.messages, QStringList{});
+        shop.click({60, 10});
+        shop.key(Qt::Key_D);
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(shop.settles() && shop.settles());
+        QCOMPARE(Nodes::of(shop.project().view()), str("10,10 60,10 110,90 10,40"));
+    }
+
     // A cut behind a refused edit is taken out with it, and the tool goes on.
     void cutBehindARefusedOne() {
         Workshop shop(1);
