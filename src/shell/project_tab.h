@@ -163,6 +163,7 @@ private:
             Click,   // of a tool, about something in the picture
             Edit,    // any other one
             History, // undo or redo
+            Choice,  // of nodes, which is no step to undo
             File,    // saves or reads and changes nothing that Undo is about
             Close
         };
