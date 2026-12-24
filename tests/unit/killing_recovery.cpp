@@ -355,8 +355,8 @@ class KillingRecoveryTest : public QObject {
     std::vector<Call> m_calls; // since m_world was known for certain
     QString m_name;            // of the project
     std::set<QString> m_interrupted;
-    QString m_told;       // by the last recovery, as interrupted
-    bool m_isIdle = true; // no command since then
+    QString m_told;            // by the last recovery, as interrupted
+    bool m_isToldAgain = true; // until another command is answered, see toldTwice()
 
     QString file(const QString& name) const { return m_dir->path() + u'/' + name; }
     QString file(const char* name) const { return file(str(name)); }
@@ -461,7 +461,6 @@ class KillingRecoveryTest : public QObject {
             if (m_calls[i].reply)
                 call.after.insert(i);
         m_calls.push_back(call);
-        m_isIdle = false;
         note(str("%1 %2 %3 %4")
                  .arg(author, str(action.name), text(action.args).left(m_isLong ? 9000 : 160),
                       text(action.controls)));
@@ -470,6 +469,10 @@ class KillingRecoveryTest : public QObject {
     }
     void answer(std::size_t call, const Response& response) {
         m_calls[call].reply = Peer::content(response);
+        const Action::Kind kind = m_calls[call].action.kind;
+        // A save does not take the place of the command that the journal names.
+        if (kind != Action::Kind::Save && kind != Action::Kind::SaveAs)
+            m_isToldAgain = false;
         note(str("  -> %1").arg(text(*m_calls[call].reply).left(200)));
     }
     std::vector<World> possible() const {
@@ -998,14 +1001,14 @@ class KillingRecoveryTest : public QObject {
         if (!interrupted.isUndefined()) {
             count("told what was interrupted");
             // See toldTwice().
-            const bool isOld = m_isIdle && interrupted.toString() == m_told;
+            const bool isOld = m_isToldAgain && interrupted.toString() == m_told;
             if (!m_interrupted.contains(interrupted.toString())) {
                 need(isOld, str("%1 was not running").arg(interrupted.toString()));
                 count("told again what an earlier crash interrupted");
             }
         }
         m_told = interrupted.toString();
-        m_isIdle = true;
+        m_isToldAgain = true;
         return *found;
     }
 
@@ -1394,7 +1397,7 @@ class KillingRecoveryTest : public QObject {
             write(r.path.file(), r.project);
         m_calls.clear();
         m_told.clear();
-        m_isIdle = false;
+        m_isToldAgain = false;
     }
 
     struct Damage {

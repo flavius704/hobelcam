@@ -457,7 +457,8 @@ inline Action draw(const char* name, QJsonObject args, const Target& on, Leaf le
             }};
 }
 
-// Changes one layer or sheet. `change` says whether there was anything to change.
+// Changes one layer or sheet. `change` says whether there was anything to change, or nothing if
+// the command is refused.
 template <typename Change>
 Action property(const char* name, QJsonObject args, const Target& target, Change change) {
     args.insert(str("id"), target.text());
@@ -466,7 +467,10 @@ Action property(const char* name, QJsonObject args, const Target& target, Change
                 if (!place)
                     return nullptr;
                 State next = *before;
-                return change(next, *place) ? share(std::move(next)) : before;
+                const std::optional<bool> isChanged = change(next, *place);
+                if (!isChanged)
+                    return nullptr;
+                return *isChanged ? share(std::move(next)) : before;
             }};
 }
 template <typename T> bool assign(T& to, const T& value) {
@@ -940,8 +944,10 @@ private:
         case 5: {
             const std::size_t to = m_random.below(sheet.layers.size());
             return property("layer.reorder", obj({{"position", qint64(to)}}), id,
-                            [=](State& s, const Place& p) {
+                            [=](State& s, const Place& p) -> std::optional<bool> {
                                 auto& layers = s.sheets[p.sheet].layers;
+                                if (to >= layers.size()) // another client removed one
+                                    return std::nullopt;
                                 const ModelLayer moved = layers[p.layer];
                                 layers.erase(layers.begin() + std::ptrdiff_t(p.layer));
                                 layers.insert(layers.begin() + std::ptrdiff_t(to), moved);
@@ -1017,7 +1023,9 @@ private:
         case 2: {
             const std::size_t to = m_random.below(state.sheets.size());
             return property("sheet.reorder", obj({{"position", qint64(to)}}), id,
-                            [=](State& s, const Place& p) {
+                            [=](State& s, const Place& p) -> std::optional<bool> {
+                                if (to >= s.sheets.size()) // another client removed one
+                                    return std::nullopt;
                                 const ModelSheet moved = s.sheets[p.sheet];
                                 s.sheets.erase(s.sheets.begin() + std::ptrdiff_t(p.sheet));
                                 s.sheets.insert(s.sheets.begin() + std::ptrdiff_t(to), moved);
