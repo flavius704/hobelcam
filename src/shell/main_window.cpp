@@ -27,6 +27,7 @@
 
 #include <cmath>
 #include <span>
+#include <string_view>
 #include <utility>
 
 namespace hobel::shell {
@@ -110,8 +111,15 @@ void MainWindow::makeMenus() {
         };
     };
 
-    const auto addTools = [&](QMenu* menu, std::span<const PathTool> tools) {
+    const auto addTools = [&](QMenu* outer, std::span<const PathTool> tools) {
+        QMenu* inner = nullptr;
+        const char* last = nullptr;
         for (const PathTool& tool : tools) {
+            if (tool.menu && (!last || std::string_view(tool.menu) != last))
+                inner = outer->addMenu(
+                    QCoreApplication::translate("hobel::shell::PathTool", tool.menu));
+            last = tool.menu;
+            QMenu* menu = tool.menu ? inner : outer;
             const QString title = QCoreApplication::translate("hobel::shell::PathTool", tool.title);
             const auto keys = QKeySequence::fromString(QLatin1String(tool.keys));
             QAction* action = add(menu, title, keys, [this, &tool] {

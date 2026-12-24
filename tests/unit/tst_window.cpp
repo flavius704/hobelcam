@@ -163,8 +163,15 @@ class WindowTest : public QObject {
         return str(text).replace(u'.', QLocale().decimalPoint());
     }
     static QAction* action(const MainWindow& window, const char* title) {
+        const auto plain = [](QString text) { return text.section(u'\t', 0, 0).remove(u'&'); };
+        // "Join > With a Line" is the one in that menu.
+        const QStringList path = str(title).split(str(" > "));
         for (QAction* a : window.findChildren<QAction*>())
-            if (a->text().section(u'\t', 0, 0).remove(u'&') == str(title))
+            if (plain(a->text()) == path.last() &&
+                (path.size() == 1 ||
+                 std::ranges::any_of(window.findChildren<QMenu*>(), [&](const QMenu* menu) {
+                     return plain(menu->title()) == path.first() && menu->actions().contains(a);
+                 })))
                 return a;
         qFatal("There is no %s", title);
     }
@@ -2590,9 +2597,9 @@ private slots:
         line(shop, {100, 100}, {150, 100});
         line(shop, {150, 100.5}, {150, 150});
         line(shop, {150, 150}, {100, 100});
-        QVERIFY(!action(shop.window, "Join...")->isEnabled());
+        QVERIFY(!action(shop.window, "Join > By Coincident Nodes...")->isEnabled());
         action(shop.window, "Select All")->trigger();
-        action(shop.window, "Join...")->trigger();
+        action(shop.window, "Join > By Coincident Nodes...")->trigger();
         const Below panel{shop};
         QVERIFY(panel.path());
         QCOMPARE(panel.number().text(), numberText(0.01));
@@ -2621,10 +2628,10 @@ private slots:
         action(shop.window, "Undo")->trigger();
         QVERIFY(until([&] { return objectsIn(shop.project()) == 3; }));
         action(shop.window, "Select All")->trigger();
-        action(shop.window, "Join...")->trigger();
+        action(shop.window, "Join > By Coincident Nodes...")->trigger();
         QCOMPARE(panel.number().text(), numberText(0.6));
         // Closing asks for another one.
-        action(shop.window, "Close...")->trigger();
+        action(shop.window, "Close > By Coincident Nodes...")->trigger();
         QCOMPARE(panel.number().text(), numberText(0.01));
         QCOMPARE(shop.window.findChildren<PathPanel*>().size(), 2); // one waits to be deleted
         QVERIFY(until([&] { return shop.window.findChildren<PathPanel*>().size() == 1; }));
@@ -2641,8 +2648,8 @@ private slots:
             action(shop.window, "Undo")->trigger();
             return until([&] { return objectsIn(shop.project()) == objects; });
         };
-        for (const char* title : {"Join Two with a Line", "Join Two with a Smooth Curve",
-                                  "Join Two by Moving the Ends"}) {
+        for (const char* title :
+             {"Join > With a Line", "Join > With a Smooth Line", "Join > By Moving Endpoints"}) {
             action(shop.window, "Select All")->trigger();
             const auto revision = shop.project().view()->revision;
             action(shop.window, title)->trigger();
@@ -2655,14 +2662,14 @@ private slots:
             const bool isMoved = str(title).contains(u"Moving");
             QCOMPARE(segments().size(), std::size_t(isMoved ? 2 : 3));
             QCOMPARE(segments()[1].kind(),
-                     str(title).contains(u"Curve") ? Kind::Cubic : Kind::Line);
+                     str(title).contains(u"Smooth") ? Kind::Cubic : Kind::Line);
             QVERIFY(undo(2));
         }
         action(shop.window, "Select All")->trigger();
-        action(shop.window, "Join Two with a Line")->trigger();
+        action(shop.window, "Join > With a Line")->trigger();
         QVERIFY(shop.settles());
         for (const char* title :
-             {"Close with a Line", "Close with a Smooth Curve", "Close by Moving the Ends"}) {
+             {"Close > With a Line", "Close > With a Smooth Line", "Close > By Moving Endpoints"}) {
             action(shop.window, "Select All")->trigger();
             action(shop.window, title)->trigger();
             QVERIFY(shop.settles());
@@ -2670,43 +2677,45 @@ private slots:
             QVERIFY(contoursOf(shop, 0).at(0).closed());
             QCOMPARE(segments().size(), std::size_t(str(title).contains(u"Moving") ? 3 : 4));
             QCOMPARE(segments().back().kind(),
-                     str(title).contains(u"Curve") ? Kind::Cubic : Kind::Line);
+                     str(title).contains(u"Smooth") ? Kind::Cubic : Kind::Line);
             action(shop.window, "Undo")->trigger();
             QVERIFY(until([&] { return !contoursOf(shop, 0).at(0).closed(); }));
         }
         // One alone cannot be joined.
         action(shop.window, "Select All")->trigger();
-        action(shop.window, "Join Two with a Line")->trigger();
+        action(shop.window, "Join > With a Line")->trigger();
         QVERIFY(shop.settles());
         QVERIFY2(shop.messages.last().endsWith(u"Nothing was joined."),
                  qPrintable(shop.messages.last()));
     }
 
-    // The strips ask what closes a gap, and know it the next time.
-    void asksWhatClosesAGap() {
+    // Many at once, and only those whose ends nearly meet.
+    void closesWhatNearlyMeets() {
         Workshop shop(0);
-        line(shop, {100, 100}, {150, 100});
-        line(shop, {155, 100}, {155, 150});
+        for (const double gap : {1.0, 20.0}) {
+            const double left = 100 + 5 * gap;
+            const QJsonArray points{QJsonArray{left, 100}, QJsonArray{left + 50, 100},
+                                    QJsonArray{left + 50, 150}, QJsonArray{left, 100 + gap}};
+            QCOMPARE(run(shop.project(), "draw.polyline",
+                         obj({{"on", layerIds(shop)[0]}, {"points", points}})),
+                     QString());
+        }
+        QVERIFY(hasObjects(shop, 2));
         action(shop.window, "Select All")->trigger();
-        action(shop.window, "Join...")->trigger();
+        action(shop.window, "Close > By Coincident Nodes...")->trigger();
         const Below panel{shop};
-        panel.number().setText(numberText(6));
-        // Moved unless something else is chosen, as it always was.
-        QCOMPARE(panel.part<QComboBox>("with").currentText(), str("Moving both ends"));
-        panel.part<QComboBox>("with").setCurrentIndex(1);
-        QVERIFY(panel.says("Pairs of ends joined: 1. Outlines that are open: 1."));
-        QTest::keyClick(&panel.number(), Qt::Key_Return);
-        QVERIFY(shop.settles());
-        QCOMPARE(contoursOf(shop, 0).at(0).segments().size(), std::size_t(3));
-        action(shop.window, "Join...")->trigger();
-        QCOMPARE(panel.part<QComboBox>("with").currentIndex(), 1);
-        action(shop.window, "Close...")->trigger();
-        QCOMPARE(panel.part<QComboBox>("with").currentIndex(), 0);
-        panel.part<QComboBox>("with").setCurrentIndex(1);
+        QCOMPARE(panel.apply().text(), str("Close By Coincident Nodes"));
+        QVERIFY(!panel.path()->findChild<QComboBox*>());
+        QVERIFY(panel.says("There is nothing to close."));
+        panel.number().setText(numberText(1.5));
         QVERIFY(panel.says("Outlines closed: 1."));
+        QCOMPARE(panel.part<QLabel>("left").text(),
+                 str("Left open, as their ends are further apart: 1."));
         QTest::keyClick(&panel.number(), Qt::Key_Return);
         QVERIFY(shop.settles());
-        QCOMPARE(contoursOf(shop, 0).at(0).segments().back().kind(), geom::Segment::Kind::Cubic);
+        QVERIFY(contoursOf(shop, 0).at(0).closed());
+        QCOMPARE(contoursOf(shop, 0).at(0).segments().size(), std::size_t(3));
+        QVERIFY(!contoursOf(shop, 1).at(0).closed());
     }
 
     void pathPanelFollows() {
@@ -2716,7 +2725,7 @@ private slots:
         line(shop, {150, 100}, {200, 100});
         line(shop, {300, 100}, {350, 100});
         shop.click({125, 100});
-        action(shop.window, "Join...")->trigger();
+        action(shop.window, "Join > By Coincident Nodes...")->trigger();
         const Below panel{shop};
         QVERIFY(panel.says("There are no ends to join."));
         QVERIFY(!panel.apply().isEnabled());
@@ -2763,12 +2772,12 @@ private slots:
         panel.number().setText(str("a"));
         QVERIFY(shop.settles());
         QCOMPARE(panel.part<QLabel>("result").text(),
-                 str("Ends up to this far apart: This needs a number that is not below 0."));
+                 str("This needs a number that is not below 0."));
 
         for (const char* wrong : {"", "a", "-1"}) {
             panel.number().setText(str(wrong));
             QCOMPARE(panel.part<QLabel>("result").text(),
-                     str("Ends up to this far apart: This needs a number that is not below 0."));
+                     str("This needs a number that is not below 0."));
             QVERIFY(!panel.apply().isEnabled());
             QTest::keyClick(&panel.number(), Qt::Key_Return);
             QVERIFY(panel.path());
@@ -3410,7 +3419,7 @@ private slots:
         Workshop shop(2);
         // Nothing is selected, and nothing needs to be.
         QVERIFY(action(shop.window, qPrintable(title))->isEnabled());
-        QVERIFY(!action(shop.window, "Join...")->isEnabled());
+        QVERIFY(!action(shop.window, "Join > By Coincident Nodes...")->isEnabled());
         action(shop.window, qPrintable(title))->trigger();
         const Below panel{shop};
         QVERIFY(panel.path());
@@ -4227,7 +4236,7 @@ private slots:
         line(shop, {300, 100}, {350, 100});
         line(shop, {350, 100}, {400, 100});
         action(shop.window, "Select All")->trigger();
-        action(shop.window, "Join...")->trigger();
+        action(shop.window, "Join > By Coincident Nodes...")->trigger();
         const Below panel{shop};
         QVERIFY(panel.says("Pairs of ends joined: 1. Outlines that are open: 4."));
         panel.apply().click();
@@ -4281,7 +4290,7 @@ private slots:
         line(shop, {100, 100}, {150, 100});
         line(shop, {150, 100}, {150, 150});
         action(shop.window, "Select All")->trigger();
-        action(shop.window, "Join...")->trigger();
+        action(shop.window, "Join > By Coincident Nodes...")->trigger();
         const Below panel{shop};
         QVERIFY(panel.says("Pairs of ends joined: 1. Outlines that are open: 1."));
         QVERIFY(shop.isDoneUnseen("transform.move",
@@ -4375,8 +4384,8 @@ private slots:
         QVERIFY(doneAt(shop.agent->command("layer.lock", obj({{"id", "l1"}}))) > 0);
         QVERIFY(shop.settles());
         QVERIFY(until([&] { return !shop.window.findChild<PathPanel*>(); }));
-        QVERIFY(action(shop.window, "Join...")->isEnabled());
-        action(shop.window, "Join...")->trigger();
+        QVERIFY(action(shop.window, "Join > By Coincident Nodes...")->isEnabled());
+        action(shop.window, "Join > By Coincident Nodes...")->trigger();
         QVERIFY(!shop.window.findChild<PathPanel*>());
         QCOMPARE(shop.messages.size(), 1);
     }
@@ -4504,7 +4513,7 @@ private slots:
         lists.choose("sheets", 0);
         action(shop.window, "Select All")->trigger();
         action(shop.window, "Check Sheet")->trigger();
-        action(shop.window, "Join...")->trigger();
+        action(shop.window, "Join > By Coincident Nodes...")->trigger();
         QVERIFY(shop.window.findChild<CheckPanel*>() && shop.window.findChild<PathPanel*>());
         killHost(shop.window.project(0));
         QVERIFY(until([&] { return shop.project().state() == State::Ended; }));
@@ -4812,11 +4821,11 @@ private slots:
         // There is room for one strip that asks for numbers.
         action(shop.window, "Select All")->trigger();
         const Below panel{shop};
-        action(shop.window, "Join...")->trigger();
+        action(shop.window, "Join > By Coincident Nodes...")->trigger();
         QVERIFY(panel.path());
         action(shop.window, "Circle")->trigger();
         QVERIFY(!panel.path() && strip.panel());
-        action(shop.window, "Join...")->trigger();
+        action(shop.window, "Join > By Coincident Nodes...")->trigger();
         QVERIFY(panel.path() && !strip.panel());
         QVERIFY(action(shop.window, "Select")->isChecked());
 
@@ -5421,7 +5430,10 @@ private slots:
                 action(shop.window, "Scissors")->trigger();
             QVERIFY(shop.settles());
             QVERIFY(shop.settles());
-            QCOMPARE(shop.messages, QStringList{});
+            QCOMPARE(shop.messages,
+                     QStringList{isLeft ? str("What was still waiting to be done was left out.")
+                                        : str("Another sheet is shown by now. Nothing was cut.")});
+            shop.messages.clear();
             QCOMPARE(shop.project().view()->revision, before + 1);
             action(shop.window, "Undo")->trigger();
             QVERIFY(until([&] { return shop.project().view()->revision == before + 2; }));
@@ -5474,7 +5486,7 @@ private slots:
         scissors->trigger();
         QVERIFY(!strip.panel() && !shop.canvas().drawing() && cutStrip(shop));
         action(shop.window, "Select All")->trigger();
-        action(shop.window, "Join...")->trigger();
+        action(shop.window, "Join > By Coincident Nodes...")->trigger();
         const Below panel{shop};
         QVERIFY(isLeft() && panel.path());
         scissors->trigger();
@@ -5654,7 +5666,9 @@ private slots:
         shop.click({200, 110});
         QVERIFY(numbers.brings("20.00,0.00 50.00,50.00"));
         QCOMPARE(frameOf(shop, 1), str("200.00,100.00 220.00,120.00"));
-        QCOMPARE(shop.messages, QStringList{});
+        // Once for the tool and once for the other object.
+        const QString leftOut = str("What was still waiting to be done was left out.");
+        QCOMPARE(shop.messages, (QStringList{leftOut, leftOut}));
     }
 
     // The last of them is what the person did last, though the host has not heard of it.
@@ -7080,6 +7094,25 @@ private slots:
         QVERIFY(!qobject_cast<const QComboBox*>(at) && !qobject_cast<const QAbstractButton*>(at));
     }
 
+    // A line straight up has no width, and the next field may be one of another kind.
+    void keyboardWhenAFieldGoes() {
+        Workshop shop(1);
+        line(shop, {300, 50}, {300, 150});
+        takeTool(shop);
+        const Numbers numbers{shop};
+        numbers.part<QComboBox>("unit").setCurrentIndex(0);
+        numbers.field("width").setFocus();
+        QVERIFY(shop.settles()); // or the own selection counts, as the later one
+        QVERIFY(
+            shop.agent->command("selection.set", obj({{"select", "v2"}})).contains(str("value")));
+        QVERIFY(until([&] {
+            shop.agent->pump();
+            return !numbers.field("width").isEnabled();
+        }));
+        QVERIFY(numbers.field("toX").isEnabled());
+        QCOMPARE(QApplication::focusWidget(), &numbers.field("toX"));
+    }
+
     void transformsNothingLocked() {
         Workshop shop(1);
         takeTool(shop);
@@ -7437,6 +7470,304 @@ private slots:
         QVERIFY(until([&] { return shop.project().view()->revision == revision + 3; }));
     }
 
+    // Closing goes ahead of what the host has not got yet, so it waits for all of it.
+    void closesAfterWaitingEdits() {
+        Workshop shop(2);
+        QCOMPARE(run(shop.project(), "project.save-as", obj({{"path", file("w.hbl")}})), QString());
+        takeTool(shop);
+        shop.agent.reset(); // or it would be asked about
+        QVERIFY(until([&] { return shop.project().others().empty(); }));
+        turnAndWiden(Numbers{shop});
+        shop.canvas().setFocus();
+        shop.key(Qt::Key_Delete);
+        action(shop.window, "Close Project")->trigger();
+        QVERIFY(press(question(shop.window), "Save"));
+        QVERIFY(until([&] { return shop.window.projectCount() == 0; }));
+        shop.window.openProject(file("w.hbl"));
+        QVERIFY(shows(shop.window, 0));
+        QCOMPARE(objectsIn(shop.project()), std::size_t(1));
+    }
+
+    // What waits is about the picture that the person saw when asking for it.
+    void deletesOnlyWhatWasSeen() {
+        Workshop shop(1);
+        takeTool(shop);
+        turnAndWiden(Numbers{shop});
+        shop.canvas().setFocus();
+        shop.key(Qt::Key_Delete);
+        QVERIFY(shop.isDoneUnseen("transform.move",
+                                  obj({{"objects", str("v1")}, {"by", QJsonArray{100, 0}}})));
+        for (int i = 0; i < 4; ++i)
+            QVERIFY(shop.settles());
+        QVERIFY(hasObjects(shop, 1));
+        QVERIFY(!shop.messages.isEmpty());
+        QVERIFY2(shop.messages.last().contains(str("Nothing was deleted.")),
+                 qPrintable(shop.messages.last()));
+    }
+
+    // It would be about something else than the person meant.
+    void undoAfterARefusal() {
+        Workshop shop(1);
+        QCOMPARE(run(shop.project(), "project.save-as", obj({{"path", file("w.hbl")}})), QString());
+        takeTool(shop);
+        const Numbers numbers{shop};
+        QVERIFY(shop.isDoneUnseen("transform.move",
+                                  obj({{"objects", str("v1")}, {"by", QJsonArray{100, 0}}})));
+        turnAndWiden(numbers);
+        action(shop.window, "Save")->trigger();
+        action(shop.window, "Undo")->trigger();
+        for (int i = 0; i < 4; ++i)
+            QVERIFY(shop.settles());
+        QCOMPARE(frameOf(shop, 0), str("110.00,10.00 160.00,40.00"));
+        QCOMPARE(shop.messages.size(), 1);
+        QVERIFY(shop.messages[0].endsWith(str("What was to follow was left out too.")));
+        // Nothing followed the next one.
+        QVERIFY(shop.isDoneUnseen("transform.move",
+                                  obj({{"objects", str("v1")}, {"by", QJsonArray{100, 0}}})));
+        numbers.enter("angle", "90");
+        for (int i = 0; i < 2; ++i)
+            QVERIFY(shop.settles());
+        QCOMPARE(shop.messages.size(), 2);
+        QVERIFY2(shop.messages[1].endsWith(str("Nothing was turned.")),
+                 qPrintable(shop.messages[1]));
+    }
+
+    // The click never happened then, so the step from before it can still be had again.
+    void redoAfterTakingBackAClick() {
+        Workshop shop(0);
+        line(shop, {10, 100}, {200, 100});
+        line(shop, {80, 50}, {80, 150});
+        line(shop, {120, 50}, {120, 150});
+        action(shop.window, "Scissors")->trigger();
+        const double before = lengthOf(shop);
+        cutsWhatItShows(shop, {40, 100}, 70);
+        action(shop.window, "Undo")->trigger();
+        shop.click({120, 140}); // 50 mm, waits for the undo
+        action(shop.window, "Undo")->trigger();
+        action(shop.window, "Redo")->trigger();
+        for (int i = 0; i < 3; ++i)
+            QVERIFY(shop.settles());
+        QCOMPARE(lengthOf(shop), before - 70.0);
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    // Another click takes the place of the one before it, but of nothing else.
+    void clickAfterAWaitingEdit() {
+        Workshop shop(0);
+        line(shop, {10, 100}, {200, 100});
+        line(shop, {80, 50}, {80, 150});
+        line(shop, {120, 50}, {120, 150});
+        action(shop.window, "Scissors")->trigger();
+        const double before = lengthOf(shop);
+        cutsWhatItShows(shop, {40, 100}, 70);
+        action(shop.window, "Undo")->trigger();
+        shop.click({120, 140}); // 50 mm, waits for the undo
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Rotate a Quarter to the Left")->trigger();
+        shop.click({80, 140}); // nothing is there any more after that
+        for (int i = 0; i < 4; ++i)
+            QVERIFY(shop.settles());
+        QCOMPARE(lengthOf(shop), before - 50.0);
+        const geom::Bounds first = contoursOf(shop, 0)[0].bounds();
+        QVERIFY(first.height() > 189 && first.width() < 1);
+        QCOMPARE(shop.messages.size(), 1);
+        QVERIFY(shop.messages[0].contains(str("Nothing was cut.")));
+    }
+
+    // The rest of the menu has its turn as well, and Undo is about it then.
+    void takesBackWhatFollowsAnOrder_data() {
+        QTest::addColumn<QString>("name");
+        QTest::newRow("order") << str("Bring to Front");
+        QTest::newRow("layer above") << str("Move to Layer Above");
+        QTest::newRow("a layer") << str("Move to Layer");
+    }
+    void takesBackWhatFollowsAnOrder() {
+        QFETCH(const QString, name);
+        Workshop shop(2);
+        QCOMPARE(run(shop.project(), "layer.add", obj({{"sheet", "s1"}, {"name", "Top"}})),
+                 QString());
+        QVERIFY(until([&] { return layerIds(shop).size() == 2; }));
+        takeTool(shop);
+        turnAndWiden(Numbers{shop});
+        if (name == u"Move to Layer") {
+            auto* menu = shop.window.findChild<QMenu*>(str("toLayer"));
+            QVERIFY(menu);
+            emit menu->aboutToShow();
+            menu->actions()[0]->trigger();
+        } else {
+            action(shop.window, qPrintable(name))->trigger();
+        }
+        action(shop.window, "Undo")->trigger();
+        for (int i = 0; i < 3; ++i)
+            QVERIFY(shop.settles());
+        QCOMPARE(order(shop.project().view()), (QStringList{str("v1 v2"), {}}));
+        QCOMPARE(frameOf(shop, 0), str("-80.00,10.00 10.00,60.00"));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    // What is drawn too. Taken back while it waits, it can be finished in another way.
+    void takesBackAWaitingDrawing() {
+        Workshop shop(1);
+        takeTool(shop);
+        turnAndWiden(Numbers{shop});
+        action(shop.window, "Rotate a Quarter to the Left")->trigger();
+        action(shop.window, "Line")->trigger(); // gives up the width
+        shop.click({200, 200});
+        shop.click({230, 230});
+        shop.key(Qt::Key_Return);
+        QVERIFY(!shop.canvas().drawing()->isBegun());
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(shop.canvas().drawing()->isBegun());
+        for (int i = 0; i < 3; ++i)
+            QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(1));
+        QCOMPARE(frameOf(shop, 0), str("-30.00,20.00 20.00,50.00"));
+        QVERIFY(shop.canvas().drawing()->isBegun());
+        QCOMPARE(shop.messages,
+                 QStringList{str("What was still waiting to be done was left out.")});
+    }
+
+    // The copies are only selected if nothing else was while they waited.
+    void selectsWhileCopiesWait() {
+        Workshop shop(0);
+        line(shop, {10, 100}, {200, 100});
+        line(shop, {80, 50}, {80, 150});
+        line(shop, {120, 50}, {120, 150});
+        action(shop.window, "Scissors")->trigger();
+        shop.click({40, 100});
+        shop.click({120, 140}); // waits
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Duplicate")->trigger();
+        action(shop.window, "Select None")->trigger();
+        QVERIFY(hasObjects(shop, 6));
+        for (int i = 0; i < 2; ++i)
+            QVERIFY(shop.settles());
+        QCOMPARE(shop.selected(), QStringList{});
+    }
+
+    // No other view follows that would bring the old name back.
+    void showsTheOldNameAfterARefusal() {
+        Workshop shop(1);
+        const Lists lists{shop};
+        const QStringList before = lists.names("layers");
+        lists.list("layers").topLevelItem(0)->setText(0, QString(QChar(0xD800)));
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.messages.size(), 1);
+        QCOMPARE(lists.names("layers"), before);
+    }
+
+    void exportsWhatWaits() {
+        Workshop shop(1);
+        takeTool(shop);
+        turnAndWiden(Numbers{shop});
+        for (const char* name : {"a.svg", "b.svg"}) {
+            action(shop.window, "Export Sheet...")->trigger();
+            QVERIFY(chooseFile(shop.window, file(name)));
+            QVERIFY(until([&] { return shop.messages.size() == 2; }));
+            shop.messages.clear();
+            QVERIFY(shop.settles());
+        }
+        QCOMPARE(frameOf(shop, 0), str("-80.00,10.00 10.00,60.00"));
+        QCOMPARE(contentOf("a.svg"), contentOf("b.svg"));
+    }
+
+    void savesWhatWaitsUnderAName() {
+        Workshop shop(1);
+        takeTool(shop);
+        turnAndWiden(Numbers{shop});
+        action(shop.window, "Save As...")->trigger();
+        QVERIFY(chooseFile(shop.window, file("w.hbl")));
+        for (int i = 0; i < 3; ++i)
+            QVERIFY(shop.settles());
+        QCOMPARE(frameOf(shop, 0), str("-80.00,10.00 10.00,60.00"));
+        QCOMPARE(shop.window.project(0)->title(), str("w"));
+    }
+
+    // It is known at once, whatever waits behind the edit.
+    void redoAfterAWaitingEditAndASave() {
+        Workshop shop(1);
+        QCOMPARE(run(shop.project(), "project.save-as", obj({{"path", file("w.hbl")}})), QString());
+        takeTool(shop);
+        turnAndWiden(Numbers{shop});
+        action(shop.window, "Save")->trigger();
+        action(shop.window, "Redo")->trigger();
+        QCOMPARE(shop.messages, QStringList{str("Nothing to redo.")});
+    }
+
+    // The project that is opened again may not have what it was about.
+    void nothingWaitsAfterReopening() {
+        Workshop shop(1);
+        takeTool(shop);
+        turnAndWiden(Numbers{shop});
+        action(shop.window, "Rotate a Quarter to the Left")->trigger();
+        ProjectTab* tab = shop.window.project(0);
+        QVERIFY(killHost(tab));
+        QVERIFY(press(tab, "Reopen"));
+        QVERIFY(until([&] { return shows(shop.window, 0); }));
+        shop.agent = join(*ProjectPath::readUntitled(shop.project().path()));
+        for (int i = 0; i < 2; ++i)
+            QVERIFY(shop.settles());
+        // Whether the host still did the first turn is chance.
+        const QString frame = frameOf(shop, 0);
+        QVERIFY2(frame == u"10.00,10.00 60.00,40.00" || frame == u"-20.00,10.00 10.00,60.00",
+                 qPrintable(frame));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    // An export that is refused takes the Undo behind it along, and that takes the size along.
+    void ordersAfterARefusedExport() {
+        write("a.svg", "mine");
+        Workshop shop(1);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        numbers.part<QCheckBox>("proportional").setChecked(false);
+        numbers.part<QComboBox>("unit").setCurrentIndex(0);
+        numbers.enter("byX", "10");
+        QVERIFY(numbers.brings("20.00,10.00 70.00,40.00"));
+        QVERIFY(shop.settles());
+        shop.project().command(
+            str("project.export"),
+            obj({{"sheet", "s1"}, {"file", file("a.svg")}, {"overwrite", false}}),
+            [](const auto&) {});
+        action(shop.window, "Undo")->trigger();
+        numbers.enter("width", "90");
+        for (int i = 0; i < 3; ++i)
+            QVERIFY(shop.settles());
+        QCOMPARE(frameOf(shop, 0), str("20.00,10.00 70.00,40.00"));
+    }
+
+    // What was seen when one of them was asked for counts for that one only.
+    void editsWhatIsSeenNow() {
+        Workshop shop(1);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        turnAndWiden(numbers);
+        action(shop.window, "Rotate a Quarter to the Left")->trigger();
+        QVERIFY(numbers.brings("-60.00,-10.00 -10.00,80.00"));
+        QVERIFY(shop.isDoneUnseen("transform.move",
+                                  obj({{"objects", str("v1")}, {"by", QJsonArray{100, 0}}})));
+        QVERIFY(numbers.brings("40.00,-10.00 90.00,80.00"));
+        action(shop.window, "Rotate a Quarter to the Left")->trigger();
+        QVERIFY(numbers.brings("20.00,10.00 110.00,60.00"));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    // The place is the one in the picture, but no longer the one there is.
+    void movesBackToWhatIsStillShown() {
+        Workshop shop(1);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        numbers.enter("byX", "10");
+        QVERIFY(numbers.brings("20.00,10.00 70.00,40.00"));
+        QVERIFY(shop.settles());
+        action(shop.window, "Undo")->trigger();
+        numbers.enter("toX", "20");
+        for (int i = 0; i < 2; ++i)
+            QVERIFY(shop.settles());
+        QCOMPARE(frameOf(shop, 0), str("20.00,10.00 70.00,40.00"));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
     // It is said why nothing happens.
     void saysThatItIsTooFar() {
         Workshop shop(1);
@@ -7450,6 +7781,8 @@ private slots:
         QVERIFY(numbers.can("moveBy"));
         numbers.type("toY", "-1000000001");
         QVERIFY(!numbers.can("moveTo"));
+        QTest::keyClick(&numbers.field("toY"), Qt::Key_Return);
+        QCOMPARE(shop.messages, QStringList{}); // the strip says it already
         // The other one is not in the picture yet when this one is entered.
         numbers.type("byX", "600000000");
         QTest::keyClick(&numbers.field("byX"), Qt::Key_Return);
@@ -7457,6 +7790,438 @@ private slots:
         for (int i = 0; i < 3; ++i)
             QVERIFY(shop.settles());
         QVERIFY(numbers.brings("600000010.00,10.00 600000060.00,40.00"));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    // From where it is in the picture it would just fit, but not from where the turn puts it.
+    void saysThatItIsTooFarByThen() {
+        Workshop shop(1);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        numbers.enter("angle", "90"); // -20,10 10,60
+        numbers.enter("byX", "-1000000000");
+        for (int i = 0; i < 2; ++i)
+            QVERIFY(shop.settles());
+        QCOMPARE(frameOf(shop, 0), str("-20.00,10.00 10.00,60.00"));
+        QCOMPARE(shop.messages.size(), 1);
+        QVERIFY2(shop.messages[0].startsWith(str("That is too far away.")),
+                 qPrintable(shop.messages[0]));
+    }
+
+    static void settleAll(Workshop& shop) {
+        for (int i = 0; i < 5; ++i)
+            QVERIFY(shop.settles());
+    }
+    Workshop& savedOnce(Workshop& shop) const {
+        [&] {
+            QCOMPARE(run(shop.project(), "project.save-as", obj({{"path", file("w.hbl")}})),
+                     QString());
+        }();
+        return shop;
+    }
+
+    // The Undo was about the order in front of it, so it goes with that.
+    void undoBehindAGivenUpOrder_data() {
+        QTest::addColumn<bool>("isLeft");
+        QTest::newRow("the tool is left") << true;
+        QTest::newRow("something else is selected") << false;
+    }
+    void undoBehindAGivenUpOrder() {
+        QFETCH(const bool, isLeft);
+        Workshop shop(2);
+        savedOnce(shop);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        turnAndWiden(numbers);
+        action(shop.window, "Save")->trigger();
+        action(shop.window, "Undo")->trigger();
+        if (isLeft) {
+            QTest::keyClick(&numbers.field("width"), Qt::Key_Escape);
+            QCOMPARE(shop.window.project(0)->tool(), Tool{});
+        } else {
+            shop.click({110, 25});
+            QCOMPARE(shop.selected(), QStringList{str("v2")});
+        }
+        settleAll(shop);
+        QCOMPARE(frameOf(shop, 0), str("-20.00,10.00 10.00,60.00"));
+        QCOMPARE(shop.messages, QStringList{str("What was still waiting to be done was left out. "
+                                                "What was to follow was left out too.")});
+    }
+
+    // One that was asked for before the order is about something else, and stays.
+    void undoBeforeAGivenUpOrder() {
+        Workshop shop(1);
+        savedOnce(shop);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        turnAndWiden(numbers);
+        action(shop.window, "Save")->trigger();
+        action(shop.window, "Undo")->trigger(); // of the width
+        numbers.enter("height", "20");
+        // As soon as the width shows, when the Undo has just been sent.
+        bool isGivenUp = false;
+        connect(&shop.project(), &ProjectClient::viewChanged, &shop.canvas(), [&] {
+            if (isGivenUp || frameOf(shop, 0) != str("-80.00,10.00 10.00,60.00"))
+                return;
+            isGivenUp = true;
+            QTest::keyClick(&numbers.field("width"), Qt::Key_Escape);
+        });
+        settleAll(shop);
+        QVERIFY(isGivenUp);
+        QCOMPARE(frameOf(shop, 0), str("-20.00,10.00 10.00,60.00"));
+        QCOMPARE(shop.messages,
+                 QStringList{str("What was still waiting to be done was left out.")});
+    }
+
+    void savesWithoutAGivenUpOrder() {
+        Workshop shop(2);
+        savedOnce(shop);
+        takeTool(shop);
+        turnAndWiden(Numbers{shop});
+        action(shop.window, "Save")->trigger();
+        shop.click({110, 25});
+        settleAll(shop);
+        QCOMPARE(shop.window.project(0)->title(), str("w"));
+        QCOMPARE(shop.messages,
+                 QStringList{str("What was still waiting to be done was left out.")});
+    }
+
+    // The same for a click of the scissors or for a corner.
+    void undoBehindAGivenUpClick_data() {
+        QTest::addColumn<bool>("isCorner");
+        QTest::addColumn<QString>("why");
+        QTest::newRow("scissors left") << false << str("left");
+        QTest::newRow("scissors, another sheet") << false << str("sheet");
+        QTest::newRow("corners left") << true << str("left");
+        QTest::newRow("corners, another sheet") << true << str("sheet");
+    }
+    void undoBehindAGivenUpClick() {
+        QFETCH(const bool, isCorner);
+        QFETCH(const QString, why);
+        Workshop shop(1);
+        if (!isCorner) {
+            line(shop, {30, 0}, {30, 60});
+            line(shop, {50, 0}, {50, 60});
+        }
+        action(shop.window, "Add Sheet")->trigger();
+        QVERIFY(until([&] { return shop.canvas().sheet() != str("s1"); }));
+        Lists{shop}.choose("sheets", 0);
+        savedOnce(shop);
+        QVERIFY(shop.settles());
+        const auto revision = shop.project().view()->revision;
+        if (isCorner) {
+            action(shop.window, "Dogbones...")->trigger();
+            Below{shop}.number().setText(str("3"));
+            shop.click({10, 10});
+            shop.click({60, 40});
+        } else {
+            action(shop.window, "Scissors")->trigger();
+            shop.click({40, 10});
+            shop.click({30, 50});
+        }
+        action(shop.window, "Save")->trigger();
+        action(shop.window, "Undo")->trigger();
+        if (why == str("sheet"))
+            Lists{shop}.choose("sheets", 1);
+        else if (isCorner)
+            QTest::keyClick(&Below{shop}.number(), Qt::Key_Escape);
+        else
+            shop.key(Qt::Key_Escape);
+        settleAll(shop);
+        QCOMPARE(shop.project().view()->revision, revision + 1);
+        QString said = str("What was still waiting to be done was left out.");
+        if (why == str("sheet"))
+            said = str("Another sheet is shown by now. ") +
+                   (isCorner ? str("The corner was left as it was.") : str("Nothing was cut."));
+        // Of the one before it.
+        QCOMPARE(shop.messages.removeAll(str("Corners changed: 1.")), isCorner ? 1 : 0);
+        QCOMPARE(shop.messages, QStringList{said + str(" What was to follow was left out too.")});
+    }
+
+    // Nor does it take back what was before a click that came to nothing.
+    void undoBehindAClickOnWhatHasChanged_data() {
+        QTest::addColumn<bool>("isCorner");
+        QTest::newRow("scissors") << false;
+        QTest::newRow("corners") << true;
+    }
+    void undoBehindAClickOnWhatHasChanged() {
+        QFETCH(const bool, isCorner);
+        Workshop shop(0);
+        line(shop, {10, 100}, {200, 100});
+        if (isCorner)
+            rectangleAt(shop, {10, 10}, 50, 30);
+        else
+            line(shop, {120, 50}, {120, 150});
+        QVERIFY(hasObjects(shop, 2));
+        savedOnce(shop);
+        const QString last = shop.project().view()->sheets[0].layers[0].drawables[1]->id;
+        QCOMPARE(run(shop.project(), "transform.move",
+                     obj({{"objects", last}, {"by", QJsonArray{isCorner ? 50 : -40, 0}}})),
+                 QString());
+        QVERIFY(shop.settles());
+        const geom::Vec2 at = isCorner ? geom::Vec2{60, 40} : geom::Vec2{50, 100};
+        action(shop.window, isCorner ? "Round Corners..." : "Scissors")->trigger();
+        if (isCorner)
+            Below{shop}.number().setText(str("3"));
+        shop.go(at);
+        action(shop.window, "Undo")->trigger(); // another corner is there then, or more of the line
+        shop.click(at);
+        action(shop.window, "Save")->trigger();
+        action(shop.window, "Undo")->trigger();
+        settleAll(shop);
+        QCOMPARE(objectsIn(shop.project()), std::size_t(2));
+        QCOMPARE(lengthOf(shop), isCorner ? 190.0 + 160.0 : 190.0 + 100.0);
+        QCOMPARE(shop.messages, QStringList{str("What was clicked has changed meanwhile. ") +
+                                            (isCorner ? str("The corner was left as it was.")
+                                                      : str("Nothing was cut.")) +
+                                            str(" What was to follow was left out too.")});
+    }
+
+    // Nor before one whose number has become nonsense.
+    void undoBehindACornerWithoutANumber() {
+        Workshop shop(1);
+        savedOnce(shop);
+        action(shop.window, "Round Corners...")->trigger();
+        Below{shop}.number().setText(str("3"));
+        const auto revision = shop.project().view()->revision;
+        shop.click({10, 10});
+        shop.click({60, 40});
+        action(shop.window, "Save")->trigger();
+        action(shop.window, "Undo")->trigger();
+        Below{shop}.number().setText(str("x"));
+        settleAll(shop);
+        QCOMPARE(shop.project().view()->revision, revision + 1);
+        QCOMPARE(shop.messages.removeAll(str("Corners changed: 1.")), 1);
+        QCOMPARE(shop.messages,
+                 QStringList{str("What was clicked has changed meanwhile. The corner "
+                                 "was left as it was. What was to follow was left "
+                                 "out too.")});
+    }
+
+    // An order that is too far by then is like one that is refused.
+    void undoBehindATooFarOrder() {
+        Workshop shop(1);
+        savedOnce(shop);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        numbers.part<QCheckBox>("proportional").setChecked(false);
+        numbers.enter("byX", "999999000");
+        QVERIFY(shop.settles());
+        numbers.enter("angle", "180");
+        numbers.enter("byX", "500");
+        numbers.enter("byX", "900");
+        action(shop.window, "Save")->trigger();
+        action(shop.window, "Undo")->trigger();
+        numbers.enter("byX", "-900"); // about where it would have been
+        settleAll(shop);
+        QCOMPARE(frameOf(shop, 0), str("999999460.00,-20.00 999999510.00,10.00"));
+        QCOMPARE(shop.messages,
+                 QStringList{str("That is too far away. Coordinates reach to 1000000000 mm. What "
+                                 "was to follow was left out too.")});
+    }
+
+    // It has that width since the turn, so there is nothing to take back.
+    void undoBehindAnOrderForNothing() {
+        Workshop shop(1);
+        savedOnce(shop);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        numbers.part<QCheckBox>("proportional").setChecked(false);
+        numbers.part<QComboBox>("unit").setCurrentIndex(0);
+        numbers.enter("angle", "90");
+        numbers.enter("width", "30");
+        action(shop.window, "Save")->trigger();
+        action(shop.window, "Undo")->trigger();
+        settleAll(shop);
+        QCOMPARE(frameOf(shop, 0), str("-20.00,10.00 10.00,60.00"));
+        QCOMPARE(shop.messages, QStringList{str("Nothing was changed. What was to follow was left "
+                                                "out too.")});
+    }
+
+    // Return twice is one order, so one Undo takes it back.
+    void returnTwiceThenUndo() {
+        Workshop shop(1);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        turnAndWiden(numbers);
+        QTest::keyClick(&numbers.field("width"), Qt::Key_Return);
+        action(shop.window, "Undo")->trigger();
+        settleAll(shop);
+        QCOMPARE(frameOf(shop, 0), str("-20.00,10.00 10.00,60.00"));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    // Undo waits with what the person had seen when they asked for it, however long that takes.
+    void undoOfWhatWasNotSeen() {
+        Workshop shop(1);
+        savedOnce(shop);
+        takeTool(shop);
+        turnAndWiden(Numbers{shop});
+        action(shop.window, "Save")->trigger();
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(shop.isDoneUnseen("sheet.add", obj({{"name", str("Two")}})));
+        settleAll(shop);
+        QCOMPARE(frameOf(shop, 0), str("-80.00,10.00 10.00,60.00"));
+        QCOMPARE(shop.project().view()->sheets.size(), std::size_t(2));
+        QCOMPARE(shop.messages.size(), 1);
+        QVERIFY2(shop.messages[0].startsWith(str("Someone else changed the project meanwhile.")),
+                 qPrintable(shop.messages[0]));
+    }
+
+    // Very many are named by selecting them. The person does not see that, and it does not count.
+    QStringList allOfVeryMany(Workshop& shop) const {
+        [&] {
+            write("many.dxf", manyLines(2000));
+            QCOMPARE(run(shop.project(), "project.import",
+                         obj({{"sheet", str("s1")}, {"file", file("many.dxf")}})),
+                     QString());
+            QVERIFY(until([&] { return shop.project().view()->sheets[0].layers.size() > 1; }));
+            QVERIFY(shop.settles());
+            action(shop.window, "Select All")->trigger();
+            QVERIFY(shop.settles());
+        }();
+        return shop.selected();
+    }
+    void selectionWhileVeryManyWait_data() {
+        QTest::addColumn<bool>("isRemoval");
+        QTest::newRow("turned") << false;
+        QTest::newRow("deleted") << true;
+    }
+    void selectionWhileVeryManyWait() {
+        QFETCH(const bool, isRemoval);
+        Workshop shop(0);
+        const QStringList all = allOfVeryMany(shop);
+        QCOMPARE(all.size(), 2000);
+        const QString other = all.front();
+        IdSet most(all.begin(), all.end());
+        most.remove(other);
+        shop.canvas().selectOnly(most);
+        action(shop.window, "Transform Tool")->trigger();
+        const Numbers numbers{shop};
+        numbers.enter("angle", "90");
+        numbers.enter("angle", "90");
+        // Behind the second turn, which waits.
+        if (isRemoval) {
+            shop.canvas().setFocus();
+            shop.key(Qt::Key_Delete);
+        } else {
+            action(shop.window, "Rotate a Quarter to the Left")->trigger();
+        }
+        shop.canvas().selectOnly(IdSet{other});
+        settleAll(shop);
+        QCOMPARE(shop.selected(), QStringList{other});
+        QCOMPARE(shop.known(), QStringList{other});
+        QCOMPARE(objectsIn(shop.project()), std::size_t(isRemoval ? 1 : 2000));
+        shop.canvas().setFocus();
+        shop.key(Qt::Key_Delete);
+        settleAll(shop);
+        QCOMPARE(objectsIn(shop.project()), std::size_t(isRemoval ? 0 : 1999));
+    }
+
+    // An order for what was selected since is carried out behind that.
+    void orderBehindVeryManyThatWait() {
+        Workshop shop(0);
+        const QStringList all = allOfVeryMany(shop);
+        action(shop.window, "Transform Tool")->trigger();
+        const Numbers numbers{shop};
+        numbers.enter("angle", "90");
+        numbers.enter("angle", "90");
+        action(shop.window, "Rotate a Quarter to the Left")->trigger();
+        const auto before = shop.project().view()->revision;
+        shop.canvas().selectOnly(IdSet{all.front()}); // gives up the second one
+        numbers.enter("byX", "7");
+        settleAll(shop);
+        QCOMPARE(shop.project().view()->revision, before + 3);
+        QCOMPARE(shop.messages,
+                 QStringList{str("What was still waiting to be done was left out.")});
+    }
+
+    // Of a width that was asked for already and a height that was typed since, the height counts.
+    void ticksProportionsBetweenTwoOrders() {
+        Workshop shop(1);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        turnAndWiden(numbers);
+        numbers.type("height", "25");
+        numbers.part<QCheckBox>("proportional").setChecked(true);
+        QCOMPARE(numbers.shows("height"), str("25"));
+        QVERIFY(numbers.shows("width") != str("90")); // as it no longer counts
+        QTest::keyClick(&numbers.field("height"), Qt::Key_Return);
+        settleAll(shop);
+        QCOMPARE(frameOf(shop, 0), str("-35.00,10.00 10.00,35.00"));
+    }
+
+    void sizesNoFurtherThanAllowed() {
+        Workshop shop(1);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        numbers.part<QCheckBox>("proportional").setChecked(false);
+        numbers.part<QComboBox>("unit").setCurrentIndex(0);
+        numbers.type("width", "1000000000"); // from 10 on
+        QVERIFY(!numbers.can("resize"));
+        QCOMPARE(numbers.hint(), str("That is too far away. Coordinates reach to 1000000000 mm."));
+        QTest::keyClick(&numbers.field("width"), Qt::Key_Return);
+        settleAll(shop);
+        QCOMPARE(frameOf(shop, 0), str("10.00,10.00 60.00,40.00"));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    // What is refused takes the Undo and the order behind it along.
+    void saysWhatWasDropped() {
+        Workshop shop(1);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        numbers.part<QCheckBox>("proportional").setChecked(false);
+        QVERIFY(shop.isDoneUnseen("transform.move",
+                                  obj({{"objects", str("v1")}, {"by", QJsonArray{100, 0}}})));
+        numbers.enter("angle", "90"); // refused
+        action(shop.window, "Undo")->trigger();
+        numbers.enter("width", "90");
+        settleAll(shop);
+        QCOMPARE(frameOf(shop, 0), str("110.00,10.00 160.00,40.00"));
+        QVERIFY(!shop.messages.isEmpty());
+        QVERIFY2(shop.messages.last().endsWith(str("left out too.")),
+                 qPrintable(shop.messages.last()));
+    }
+
+    void closesTwiceWhileWaiting() {
+        Workshop shop(1);
+        savedOnce(shop);
+        takeTool(shop);
+        shop.agent.reset();
+        QVERIFY(until([&] { return shop.project().others().empty(); }));
+        turnAndWiden(Numbers{shop});
+        action(shop.window, "Close Project")->trigger();
+        action(shop.window, "Close Project")->trigger();
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(press(question(shop.window), "Cancel"));
+        QTest::qWait(300);
+        QCOMPARE(shop.window.projectCount(), 1);
+        action(shop.window, "Close Project")->trigger();
+        QVERIFY(press(question(shop.window), "Don't Save"));
+        QVERIFY(until([&] { return shop.window.projectCount() == 0; }));
+    }
+
+    void hostEndsWhileAllWaits() {
+        Workshop shop(1);
+        savedOnce(shop);
+        takeTool(shop);
+        ProjectTab* tab = shop.window.project(0);
+        turnAndWiden(Numbers{shop});
+        action(shop.window, "Save")->trigger();
+        action(shop.window, "Undo")->trigger();
+        action(shop.window, "Close Project")->trigger();
+        QVERIFY(killHost(tab));
+        QVERIFY(press(tab, "Reopen"));
+        QVERIFY(shows(shop.window, 0));
+        QTest::qWait(300);
+        QCOMPARE(shop.window.projectCount(), 1);
+        action(shop.window, "Close Project")->trigger();
+        // Whether there is something to save is chance, as the host may have done the size.
+        QVERIFY(until([&] {
+            press(shop.window.findChild<QMessageBox*>(), "Don't Save");
+            return shop.window.projectCount() == 0;
+        }));
     }
 
     // Nothing stays marked once the piece is gone, wherever the pointer went meanwhile.

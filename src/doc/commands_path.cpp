@@ -306,6 +306,7 @@ Result<QJsonArray> editEach(CommandContext& context, const Arguments& arguments,
 Result<QJsonObject> close(CommandContext& context, const Arguments& arguments) {
     const double gap = arguments.number("gap");
     const geom::Bridge with = bridge(arguments);
+    const bool onlyNear = arguments.text("with") == u"none";
     Skipped skipped;
     qint64 closed = 0;
     auto ids = editEach(context, arguments,
@@ -317,6 +318,11 @@ Result<QJsonObject> close(CommandContext& context, const Arguments& arguments) {
                                     continue;
                                 if (isStraight(contour)) {
                                     skipped.add(contour.start(), "straight", object.id);
+                                    continue;
+                                }
+                                if (onlyNear && geom::distance(contour.start(), contour.end()) >
+                                                    std::max(gap, geom::tol::kSamePoint)) {
+                                    skipped.add(contour.start(), "too_far", object.id);
                                     continue;
                                 }
                                 PathOutcome made = geom::close(contour, gap, with);
@@ -837,14 +843,18 @@ std::vector<Command> pathCommands() {
                 {objectsField(),
                  lengthField("gap", "Ends this far apart are moved together in any case.",
                              geom::tol::kJoinGap),
-                 Field::choice("with", "What closes a larger gap.", ways).orElse(ways[1])},
+                 Field::choice("with", "What closes a larger gap.",
+                               ways + QStringList{QStringLiteral("none")})
+                     .orElse(ways[1])},
                 {changed, closed,
                  skipped("Contours left open, each with object, at and reason, at most 1024."),
                  skippedTotal},
                 close),
         QStringLiteral("Each by itself: by moving both ends to the middle between them, with a "
                        "line from its end to its start, or with a curve that goes on in the "
-                       "direction of both. One that would enclose nothing, as it runs along a "
+                       "direction of both. With none, only ends within gap are closed and the "
+                       "others stay open, with the reason too_far. One that would enclose nothing, "
+                       "as it runs along a "
                        "straight line, stays open, with the reason straight. So does one whose "
                        "ends run along one line without pointing at each other, if a curve is "
                        "asked for, with the reason no_curve. To join contours with each other, use "

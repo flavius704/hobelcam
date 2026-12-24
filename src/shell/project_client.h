@@ -104,10 +104,15 @@ public:
     // Asks the host to stop it, and the reply says whether that came in time. One that still
     // waits here is dropped without a reply. Nothing happens if it was answered already.
     void cancel(std::int64_t command);
-    // Refused if the project has changes that were not seen when it was called. Dropped
-    // without a reply if a command before it is refused, see historyDropped().
-    void undo(Reply reply);
-    void redo(Reply reply);
+    // seen() as it is now. Later only the replies to commands of this client take it further, and
+    // not what others do.
+    using Seen = std::shared_ptr<std::int64_t>;
+    Seen seenNow();
+    // Refused if the project has changes that were not seen when the person asked for it. Dropped
+    // without a reply if a command before it is refused, see historyDropped(). Without `seen` they
+    // are asked for now.
+    void undo(Reply reply, Seen seen = {});
+    void redo(Reply reply, Seen seen = {});
     // Asks the host to close, ahead of all commands. The args are those of project.close. If
     // it agrees the client ends.
     void close(const QJsonObject& args, Reply refused);
@@ -139,7 +144,7 @@ private:
         QJsonObject args;
         Reply reply;
         // For undo and redo: the revision that the person had seen.
-        std::optional<std::int64_t> seen;
+        Seen seen;
         Controls controls;
         bool isPreview = false;
         std::int64_t number = 0;
@@ -193,6 +198,7 @@ private:
 
     proto::ViewReader m_reader;
     std::int64_t m_seen = 0;
+    std::vector<std::weak_ptr<std::int64_t>> m_seenThen; // of all that still wait
 
     QString m_path;
     QString m_shown;
