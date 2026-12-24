@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <utility>
 
 namespace hobel::geom {
 
@@ -247,6 +248,86 @@ std::optional<std::vector<Segment>> segmentsOf(const BSpline& spline, std::size_
     if (result.empty())
         return std::nullopt;
     return result;
+}
+
+namespace {
+
+// One line of the system: below * x[i - 1] + middle * x[i] + above * x[i + 1] = right.
+struct Row {
+    double below = 0.0, middle = 1.0, above = 0.0, right = 0.0;
+};
+
+// By elimination. In all rows here the middle outweighs the rest, so no pivots are needed.
+std::vector<double> solve(std::vector<Row> rows) {
+    for (std::size_t i = 1; i < rows.size(); ++i) {
+        const double times = rows[i].below / rows[i - 1].middle;
+        rows[i].middle -= times * rows[i - 1].above;
+        rows[i].right -= times * rows[i - 1].right;
+    }
+    std::vector<double> x(rows.size());
+    for (std::size_t i = rows.size(); i-- > 0;) {
+        const double next = i + 1 < rows.size() ? rows[i].above * x[i + 1] : 0.0;
+        x[i] = (rows[i].right - next) / rows[i].middle;
+    }
+    return x;
+}
+
+// The second derivative is the same on both sides of a value, divided by both steps so that
+// very long and very short ones do not leave the range of double.
+Row between(double before, double value, double after, double stepBefore, double stepAfter) {
+    const double all = stepBefore + stepAfter;
+    const double a = stepAfter / all;
+    const double b = stepBefore / all;
+    return {a, 2.0, b, 3.0 * (a * (value - before) / stepBefore + b * (after - value) / stepAfter)};
+}
+
+} // namespace
+
+std::vector<double> slopesThrough(const std::vector<double>& values,
+                                  const std::vector<double>& steps, std::optional<double> first,
+                                  std::optional<double> last) {
+    const std::size_t n = values.size();
+    if (n < 2)
+        return std::vector<double>(n, 0.0);
+    std::vector<Row> rows(n);
+    if (first)
+        rows.front().right = *first;
+    else
+        rows.front() = {0.0, 2.0, 1.0, 3.0 * (values[1] - values[0]) / steps[0]};
+    for (std::size_t i = 1; i + 1 < n; ++i)
+        rows[i] = between(values[i - 1], values[i], values[i + 1], steps[i - 1], steps[i]);
+    if (last)
+        rows.back().right = *last;
+    else
+        rows.back() = {1.0, 2.0, 0.0, 3.0 * (values[n - 1] - values[n - 2]) / steps[n - 2]};
+    return solve(std::move(rows));
+}
+
+std::vector<double> slopesAround(const std::vector<double>& values,
+                                 const std::vector<double>& steps) {
+    const std::size_t n = values.size();
+    if (n < 2)
+        return std::vector<double>(n, 0.0);
+    // The slope at the first value, s, is in the row of the last one too. The others depend on
+    // it in a straight way, x = p + s * q, so it is found from what its own row then says.
+    std::vector<Row> rows(n - 1);
+    for (std::size_t i = 1; i < n; ++i)
+        rows[i - 1] =
+            between(values[i - 1], values[i], values[(i + 1) % n], steps[i - 1], steps[i]);
+    std::vector<Row> ofFirst = rows;
+    for (Row& row : ofFirst)
+        row.right = 0.0;
+    ofFirst.front().right -= rows.front().below;
+    ofFirst.back().right -= rows.back().above;
+    const std::vector<double> p = solve(std::move(rows));
+    const std::vector<double> q = solve(std::move(ofFirst));
+    const Row own = between(values.back(), values[0], values[1], steps.back(), steps[0]);
+    const double s = (own.right - own.below * p.back() - own.above * p.front()) /
+                     (own.middle + own.below * q.back() + own.above * q.front());
+    std::vector<double> slopes{s};
+    for (std::size_t i = 0; i < p.size(); ++i)
+        slopes.push_back(p[i] + s * q[i]);
+    return slopes;
 }
 
 } // namespace hobel::geom

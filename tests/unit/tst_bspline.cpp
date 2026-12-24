@@ -261,6 +261,53 @@ private slots:
         QVERIFY(!segmentsOf(cubics, 1));
     }
 
+    // The slopes of a cubic that is given at some places are those of the cubic itself.
+    void slopesOfACubic() {
+        const auto f = [](double t) { return ((0.5 * t - 2.0) * t + 3.0) * t - 7.0; };
+        const auto slope = [](double t) { return (1.5 * t - 4.0) * t + 3.0; };
+        const std::vector<double> at{-1.0, 0.0, 0.25, 3.0, 3.5, 10.0};
+        std::vector<double> values, steps;
+        for (std::size_t i = 0; i < at.size(); ++i) {
+            values.push_back(f(at[i]));
+            if (i > 0)
+                steps.push_back(at[i] - at[i - 1]);
+        }
+        const auto slopes = slopesThrough(values, steps, slope(at.front()), slope(at.back()));
+        QCOMPARE(slopes.size(), at.size());
+        for (std::size_t i = 0; i < at.size(); ++i)
+            QVERIFY(std::abs(slopes[i] - slope(at[i])) < 1e-9);
+    }
+
+    // Checked by what the curve has to be: no jump in the second derivative anywhere.
+    void slopesBendEvenly() {
+        const std::vector<double> values{3, -1, 4, 1, 5, 9, 2};
+        const std::vector<double> steps{1, 0.01, 200, 3, 1e6, 2, 0.5};
+        const std::size_t n = values.size();
+        // The second derivatives of piece i at its start and at its end.
+        const auto bends = [&](const std::vector<double>& m, std::size_t i) {
+            const double h = steps[i], a = m[i], b = m[(i + 1) % n];
+            const double s = (values[(i + 1) % n] - values[i]) / h;
+            return std::pair{(6 * s - 4 * a - 2 * b) / h, (2 * a + 4 * b - 6 * s) / h};
+        };
+        const auto same = [](double a, double b) {
+            return std::abs(a - b) <= 1e-9 * (1.0 + std::abs(a) + std::abs(b));
+        };
+        for (std::size_t count = 2; count <= n; ++count) {
+            const auto m = slopesThrough({values.begin(), values.begin() + long(count)}, steps,
+                                         std::nullopt, std::nullopt);
+            QVERIFY(same(bends(m, 0).first, 0.0));
+            QVERIFY(same(bends(m, count - 2).second, 0.0));
+            for (std::size_t i = 1; i + 1 < count; ++i)
+                QVERIFY(same(bends(m, i - 1).second, bends(m, i).first));
+        }
+        const auto around = slopesAround(values, steps);
+        for (std::size_t i = 0; i < n; ++i)
+            QVERIFY(same(bends(around, (i + n - 1) % n).second, bends(around, i).first));
+        QCOMPARE(slopesAround({1, 1}, {2, 3}), (std::vector<double>{0, 0}));
+        QCOMPARE(slopesAround({1}, {2}), std::vector<double>{0});
+        QVERIFY(slopesThrough({}, {}, {}, {}).empty());
+    }
+
     void otherEnds() {
         const Segment line = Segment::line({0, 0}, {5, 0}).withEnds({0, 1}, {5, 2});
         QCOMPARE(line, Segment::line({0, 1}, {5, 2}));

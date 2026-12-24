@@ -200,16 +200,16 @@ private slots:
         }
     }
 
-    // LibreDWG can write DWG files too, so none has to be kept here.
+    // LibreDWG can make DWG files too, so none has to be kept here.
     void realOne() {
         qunsetenv("HOBEL_CONVERTERS");
-        const QString writer = QStandardPaths::findExecutable(u"dxf2dwg"_s);
+        const QString writer = QStandardPaths::findExecutable(u"dwgadd"_s);
         const QString reader = QStandardPaths::findExecutable(u"dwg2dxf"_s);
         if (writer.isEmpty() || reader.isEmpty())
             QSKIP("LibreDWG is not installed");
         const QString to = m_dir.filePath(u"real.dwg"_s);
         QProcess process;
-        process.start(writer, {u"-y"_s, u"-o"_s, to, write(u"real.dxf"_s, dxf())});
+        process.start(writer, {u"-o"_s, to, write(u"real.add"_s, "line (1 2 0) (4 6 0)\n")});
         QVERIFY(process.waitForFinished());
         QFile file(to);
         QVERIFY2(file.open(QIODevice::ReadOnly), process.readAllStandardError().constData());

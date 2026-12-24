@@ -208,16 +208,69 @@ std::optional<DxfShape> polyline(Fields& fields, const std::vector<DxfRecord>& v
     return outline;
 }
 
+// Many files, above all those made from DWG, hold only the points that the curve goes through.
+// AutoCAD draws a cubic with an even curvature through them, and its parameter runs with the
+// distances between them. The files it writes itself show this, as they have both.
+void goThrough(DxfSpline& spline, std::vector<Vec3> points, const Vec3& first, const Vec3& last) {
+    const auto twice = [](const Vec3& a, const Vec3& b) {
+        return a.x == b.x && a.y == b.y && a.z == b.z;
+    };
+    points.erase(std::unique(points.begin(), points.end(), twice), points.end());
+    if (spline.closed && points.size() > 1 && twice(points.back(), points.front()))
+        points.pop_back();
+    if (points.size() < 2)
+        return;
+    const std::size_t n = points.size();
+    std::vector<double> steps;
+    for (std::size_t i = 0; i + (spline.closed ? 0 : 1) < n; ++i)
+        steps.push_back(size(points[(i + 1) % n] + points[i] * -1.0));
+    const auto slopes = [&](double Vec3::* axis) {
+        std::vector<double> values;
+        for (const Vec3& point : points)
+            values.push_back(point.*axis);
+        if (spline.closed)
+            return geom::slopesAround(values, steps);
+        // The files give directions, and 0, 0, 0 for none.
+        const auto end = [&](const Vec3& along) -> std::optional<double> {
+            const double length = size(along);
+            return length > 0.0 ? std::optional(along.*axis / length) : std::nullopt;
+        };
+        return geom::slopesThrough(values, steps, end(first), end(last));
+    };
+    const std::vector<double> x = slopes(&Vec3::x);
+    const std::vector<double> y = slopes(&Vec3::y);
+    const std::vector<double> z = slopes(&Vec3::z);
+    const auto along = [&](std::size_t i, double step) {
+        return Vec3{x[i], y[i], z[i]} * (step / 3.0);
+    };
+    spline.curve.degree = 3;
+    spline.curve.weights.clear();
+    spline.curve.knots.assign(4, 0.0);
+    spline.points = {points.front()};
+    // Each piece has all the knots it needs of its own, so their distances do not count here.
+    for (std::size_t i = 0; i < steps.size(); ++i) {
+        const std::size_t next = (i + 1) % n;
+        spline.points.push_back(points[i] + along(i, steps[i]));
+        spline.points.push_back(points[next] + along(next, -steps[i]));
+        spline.points.push_back(points[next]);
+        spline.curve.knots.insert(spline.curve.knots.end(), 3, static_cast<double>(i + 1));
+    }
+    spline.curve.knots.push_back(spline.curve.knots.back());
+}
+
 DxfShape spline(Fields& fields, const DxfRecord& record) {
     DxfSpline result;
     result.closed = (fields.integer(70, 0) & 1) != 0;
     result.curve.degree = fields.integer(71, 3);
+    std::vector<Vec3> through;
     for (const DxfGroup& group : record.groups) {
-        const bool ofPoint = group.code == 10 || group.code == 20 || group.code == 30;
-        if (!ofPoint && group.code != 40 && group.code != 41)
+        const bool ofPoint = group.code == 20 || group.code == 30;
+        const bool ofThrough = group.code == 21 || group.code == 31;
+        if (!ofPoint && !ofThrough && group.code != 10 && group.code != 11 && group.code != 40 &&
+            group.code != 41)
             continue;
         const auto value = dxfNumber(group.value);
-        if (!value || (ofPoint && group.code != 10 && result.points.empty())) {
+        if (!value || (ofPoint && result.points.empty()) || (ofThrough && through.empty())) {
             fields.sound = false;
             break;
         }
@@ -231,6 +284,15 @@ DxfShape spline(Fields& fields, const DxfRecord& record) {
         case 30:
             result.points.back().z = *value;
             break;
+        case 11:
+            through.push_back({*value});
+            break;
+        case 21:
+            through.back().y = *value;
+            break;
+        case 31:
+            through.back().z = *value;
+            break;
         case 40:
             result.curve.knots.push_back(*value);
             break;
@@ -238,8 +300,12 @@ DxfShape spline(Fields& fields, const DxfRecord& record) {
             result.curve.weights.push_back(*value);
         }
     }
-    // Some files hold only the points the curve goes through. The curve between them depends
-    // on the program that drew it, so it cannot be known here.
+    const auto direction = [&](int code) {
+        return Vec3{fields.number(code, 0.0), fields.number(code + 10, 0.0),
+                    fields.number(code + 20, 0.0)};
+    };
+    if (result.points.empty())
+        goThrough(result, std::move(through), direction(12), direction(13));
     fields.sound = fields.sound && !result.points.empty();
     return result;
 }
