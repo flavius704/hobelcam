@@ -42,13 +42,14 @@ projects. See [mcp.md](mcp.md).
 
 ## Converters
 
-EPS and PostScript files are read with [Ghostscript](https://ghostscript.com), a program of its own
-that has to be installed. `hobel` looks for it in the folders that the environment variable
+EPS and PostScript files are read with [Ghostscript](https://ghostscript.com), and DWG files with
+`dwg2dxf` of [LibreDWG](https://www.gnu.org/software/libredwg/). Both are programs of their own that
+have to be installed. `hobel` looks for them in the folders that the environment variable
 `HOBEL_CONVERTERS` lists (separated as in `PATH`), then in `PATH`, then where installers usually put
-it. If it is missing, nothing is imported and the exit code is 3. If the project is open in a window,
-the environment of the window counts.
+them. If the program is missing, nothing is imported and the exit code is 3. If the project is open
+in a window, the environment of the window counts.
 
-What such a file draws more than 1.4 km from its 0, 0 is missing.
+What an EPS or PostScript file draws more than 1.4 km from its 0, 0 is missing.
 
 ## When it is saved
 

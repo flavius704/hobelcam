@@ -2,6 +2,7 @@
 #include "hobel/file_reader.h"
 
 #include "doc/session.h"
+#include "hobel/dwg.h"
 #include "hobel/file_error.h"
 #include "hobel/ghostscript.h"
 #include "io/dxf_read.h"
@@ -169,6 +170,27 @@ Result<doc::ImportedDrawing> readPostScript(const doc::CommandContext& context,
     return asResult(io::readPdf(converted.value().pdf, options), request);
 }
 
+Result<doc::ImportedDrawing> readDwg(const doc::CommandContext& context, QByteArrayView file,
+                                     const io::DxfOptions& options,
+                                     const doc::ImportRequest& request) {
+    if (auto unsupported = refusedOption(request, QStringLiteral("DWG")))
+        return std::move(*unsupported);
+    ConverterLimits limits;
+    limits.mostPrinted = qint64(64) << 20; // it has something to say about most objects
+    auto converted = dxfFromDwg(context, file, limits);
+    if (!converted)
+        return converted.error();
+    if (!context.goesOn(std::nullopt, QStringLiteral("Reading the drawing")))
+        return doc::CommandContext::cancelled();
+    io::Imported drawing = io::readDxf(converted.value().dxf, options);
+    if (drawing.error)
+        return refused(drawing);
+    dropUnusedZero(drawing);
+    drawing.notes.insert(drawing.notes.end(), converted.value().notes.begin(),
+                         converted.value().notes.end());
+    return doc::ImportedDrawing(std::move(drawing));
+}
+
 } // namespace
 
 Result<doc::ImportedDrawing> readDrawing(const doc::CommandContext& context,
@@ -186,6 +208,8 @@ Result<doc::ImportedDrawing> readDrawing(const doc::CommandContext& context,
         return bytes.error();
     if (!context.goesOn(std::nullopt, QStringLiteral("Reading the drawing")))
         return doc::CommandContext::cancelled();
+    if (looksLikeDwg(bytes.value()))
+        return readDwg(context, bytes.value(), dxf, request);
     const bool isSvg = looksLikeSvg(bytes.value());
     if (!isSvg) {
         // Its reader knows best where a PDF file may start, and is quick to say that it is none.
@@ -206,10 +230,10 @@ Result<doc::ImportedDrawing> readDrawing(const doc::CommandContext& context,
             dropUnusedZero(drawing);
         return doc::ImportedDrawing(std::move(drawing));
     }
-    // The reader of DXF got everything that is not SVG. A DWG file has its own message.
-    if (drawing.error->code == u"not_dxf" && !bytes.value().startsWith("AC10"))
+    // The reader of DXF got everything that is not SVG.
+    if (drawing.error->code == u"not_dxf")
         return aboutFile("unknown_format",
-                         QStringLiteral("This is not an SVG, DXF, PDF or EPS file."));
+                         QStringLiteral("This is not an SVG, DXF, DWG, PDF or EPS file."));
     return refused(drawing);
 }
 

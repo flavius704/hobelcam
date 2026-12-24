@@ -3,9 +3,6 @@
 
 #include "geom/bounds.h"
 
-#include <QFile>
-#include <QTemporaryDir>
-
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -13,7 +10,6 @@
 namespace hobel::host {
 namespace {
 
-using doc::Error;
 using doc::Result;
 using geom::Vec2;
 
@@ -63,7 +59,6 @@ struct Page {
 constexpr Page kRoughPage{kResolutions.back(), qint64(2) * kMiddle, qint64(2) * kMiddle, kMiddle,
                           kMiddle};
 
-// The names in the folder are ours, so nothing in them can mean something to Ghostscript.
 const char* const kIn = "in.ps";
 const char* const kOut = "out.pdf";
 
@@ -102,14 +97,6 @@ Page pageAround(geom::Bounds bounds) {
     return page;
 }
 
-Error cannotWrite(const QString& why) {
-    return {QStringLiteral("cannot_write"),
-            QStringLiteral("A temporary file cannot be written: %1").arg(why),
-            {},
-            {},
-            {}};
-}
-
 } // namespace
 
 bool looksLikePostScript(QByteArrayView file) {
@@ -124,30 +111,19 @@ Result<ConvertedPostScript> pdfFromPostScript(const doc::CommandContext& context
     const auto program = findConverter(ghostscript());
     if (!program)
         return program.error();
-    const QTemporaryDir folder;
-    if (!folder.isValid())
-        return cannotWrite(folder.errorString());
-    QFile in(folder.filePath(QLatin1String(kIn)));
-    if (!in.open(QIODevice::WriteOnly) || in.write(file.data(), file.size()) != file.size() ||
-        !in.flush())
-        return cannotWrite(in.errorString());
-    in.close();
+    const ConverterFolder folder;
+    if (auto error = folder.put(QLatin1String(kIn), file))
+        return std::move(*error);
 
     const auto convertedTo = [&](const Page& page) -> Result<ConvertedPostScript> {
         const auto done = runConverter(
             context, ghostscript(), {program.value(), argumentsFor(page), folder.path(), limits});
         if (!done)
             return done.error();
-        QFile out(folder.filePath(QLatin1String(kOut)));
-        if (!out.open(QIODevice::ReadOnly))
-            return converterFailed(ghostscript(), QStringLiteral("it made no file."));
-        ConvertedPostScript result{out.readAll(), {double(page.x), double(page.y)}};
-        if (out.error() != QFileDevice::NoError)
-            return converterFailed(ghostscript(), out.errorString());
-        out.close();
-        if (!out.remove())
-            return cannotWrite(out.errorString());
-        return result;
+        auto pdf = folder.take(ghostscript(), QLatin1String(kOut), limits.mostWritten);
+        if (!pdf)
+            return pdf.error();
+        return ConvertedPostScript{std::move(pdf.value()), {double(page.x), double(page.y)}};
     };
     const auto rough = convertedTo(kRoughPage);
     if (!rough)

@@ -123,7 +123,6 @@ private slots:
         QTest::newRow("picture") << QByteArray("\x89PNG\r\n\x1a\n\0\0\0\rIHDR", 16)
                                  << u"unknown_format file"_s;
         QTest::newRow("web page") << QByteArray("<html><body/></html>") << u"not_svg file"_s;
-        QTest::newRow("dwg") << QByteArray("AC1032\0\0\0\0", 10) << u"not_dxf file"_s;
     }
     void formats() {
         QFETCH(const QByteArray, bytes);
@@ -223,7 +222,7 @@ private slots:
         // What is wrong with the file comes first.
         const auto other = importWith(write(u"o.txt"_s, "Hello"), {{u"page"_s, 1}});
         QCOMPARE(summary(other), u"unknown_format file");
-        QCOMPARE(other.error().message, u"This is not an SVG, DXF, PDF or EPS file.");
+        QCOMPARE(other.error().message, u"This is not an SVG, DXF, DWG, PDF or EPS file.");
     }
 
     void unknownUnits() {

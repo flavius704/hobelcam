@@ -3,6 +3,7 @@
 
 #include <QDir>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QProcess>
@@ -104,6 +105,14 @@ QString reasonFrom(const QByteArray& printed) {
     return first.left(kLongestReason);
 }
 
+Error cannotWrite(const QString& why) {
+    return {QStringLiteral("cannot_write"),
+            QStringLiteral("A temporary file cannot be written: %1").arg(why),
+            {},
+            {},
+            {}};
+}
+
 } // namespace
 
 Error converterFailed(const Converter& converter, const QString& why) {
@@ -130,6 +139,10 @@ Result<QString> findConverter(const Converter& converter) {
         path = lookIn(usualFolders(converter));
     if (!path.isEmpty())
         return path;
+    return missingConverter(converter);
+}
+
+Error missingConverter(const Converter& converter) {
     Error error{
         QStringLiteral("missing_converter"),
         QStringLiteral("This kind of file needs %1, which was not found.").arg(converter.name),
@@ -189,6 +202,32 @@ Result<QByteArray> runConverter(const doc::CommandContext& context, const Conver
                                               : QStringLiteral("it gave no reason."));
     }
     return printed;
+}
+
+std::optional<Error> ConverterFolder::put(const QString& name, QByteArrayView bytes) const {
+    if (!m_folder.isValid())
+        return cannotWrite(m_folder.errorString());
+    QFile file(m_folder.filePath(name));
+    if (!file.open(QIODevice::WriteOnly) ||
+        file.write(bytes.data(), bytes.size()) != bytes.size() || !file.flush())
+        return cannotWrite(file.errorString());
+    return std::nullopt;
+}
+
+Result<QByteArray> ConverterFolder::take(const Converter& converter, const QString& name,
+                                         qint64 mostBytes) const {
+    QFile file(m_folder.filePath(name));
+    if (!file.open(QIODevice::ReadOnly))
+        return converterFailed(converter, QStringLiteral("it made no file."));
+    if (file.size() > mostBytes)
+        return converterFailed(converter, QStringLiteral("what it made is too large."));
+    QByteArray bytes = file.readAll();
+    if (file.error() != QFileDevice::NoError)
+        return converterFailed(converter, file.errorString());
+    file.close();
+    if (!file.remove())
+        return cannotWrite(file.errorString());
+    return bytes;
 }
 
 } // namespace hobel::host

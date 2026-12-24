@@ -77,8 +77,9 @@ private slots:
             "invalid(CIRCLE)x1");
         row("circle on its edge", "0=CIRCLE 8=0 10=5 20=1 40=2 210=1 220=0 230=0", "",
             "edge_on(CIRCLE)x1");
-        row("circle facing nowhere", "0=CIRCLE 8=0 10=5 20=1 40=2 210=0 220=0 230=0", "",
-            "invalid(CIRCLE)x1");
+        // LibreDWG writes this for files of release 11 and older.
+        row("circle facing nowhere", "0=CIRCLE 8=0 10=5 20=1 40=2 210=0 220=0 230=0",
+            "0: 7,1 A(1)3,1 A(1)7,1 z");
 
         // The bulge is the tangent of a quarter of the angle.
         row("arc", "0=ARC 8=0 10=0 20=0 40=10 50=0 51=90", "0: 10,0 A(0.4142)0,10");

@@ -68,6 +68,12 @@ hobel_test(tst_converter SOURCES unit/tst_converter.cpp unit/doc_samples.h
 target_compile_definitions(tst_converter
     PRIVATE HOBEL_STUB_CONVERTER="$<TARGET_FILE:stub_converter>")
 add_dependencies(tst_converter stub_converter)
+add_executable(stub_dwg2dxf support/stub_dwg2dxf.cpp)
+target_compile_options(stub_dwg2dxf PRIVATE -Wall -Wextra -Wpedantic -Werror)
+hobel_test(tst_dwg SOURCES unit/tst_dwg.cpp unit/doc_samples.h
+    DEPENDS hobel_hobel)
+target_compile_definitions(tst_dwg PRIVATE HOBEL_STUB_DWG2DXF="$<TARGET_FILE:stub_dwg2dxf>")
+add_dependencies(tst_dwg stub_dwg2dxf)
 hobel_test(tst_ghostscript SOURCES unit/tst_ghostscript.cpp unit/doc_samples.h
     DEPENDS hobel_hobel)
 hobel_test(tst_doc_check SOURCES unit/tst_doc_check.cpp unit/doc_samples.h

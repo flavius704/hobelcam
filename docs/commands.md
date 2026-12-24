@@ -1072,18 +1072,18 @@ hobel project history <project.hbl>
 
 ### project.import
 
-Put the content of a drawing file on a sheet: SVG, DXF, PDF, AI or EPS.
+Put the content of a drawing file on a sheet: SVG, DXF, DWG, PDF, AI or EPS.
 
 ```
 hobel project import <project.hbl>
 ```
 
-The format is recognised by the content of the file. New layers come on top, in the order of the file, and have its colours and what is hidden and locked there. A layer that others are merged into stays as it is, so hidden objects can become visible. Objects on no layer come to one named after the file. Nothing is joined, closed or cleaned up. Refused with unknown_units if neither the file nor units says how large it is; the data of the error then has min and max in units of the file. A point is 1/72 inch and a pixel 1/96. The lower left corner of a PDF page comes to 0,0. If the drawing on it is not at full size, use transform.scale afterwards. AI files can be read if they were saved with PDF content. EPS and PostScript files need Ghostscript: without it they are refused with missing_converter. They keep the coordinates of the file, and count as PDF files for page and layers_by.
+The format is recognised by the content of the file. New layers come on top, in the order of the file, and have its colours and what is hidden and locked there. A layer that others are merged into stays as it is, so hidden objects can become visible. Objects on no layer come to one named after the file. Nothing is joined, closed or cleaned up. Refused with unknown_units if neither the file nor units says how large it is; the data of the error then has min and max in units of the file. A point is 1/72 inch and a pixel 1/96. The lower left corner of a PDF page comes to 0,0. If the drawing on it is not at full size, use transform.scale afterwards. AI files can be read if they were saved with PDF content. EPS and PostScript files need Ghostscript: without it they are refused with missing_converter. They keep the coordinates of the file, and count as PDF files for page and layers_by. DWG files need LibreDWG in the same way. A note with the code not_converted says what it left out, and one with converter_errors that it could not read all of the file.
 
 | Argument | Type | Notes | |
 |---|---|---|---|
 | `sheet` | id | required | The sheet it goes on. |
-| `file` | file | required | The SVG, DXF, PDF, AI, EPS or PostScript file. |
+| `file` | file | required | The SVG, DXF, DWG, PDF, AI, EPS or PostScript file. |
 | `units` | mm\|cm\|m\|inch\|foot\|point\|pixel |  | What one unit of the file is. Counts before what the file says, and is needed if the file does not say it. |
 | `page` | integer | at least 1 | Which page of a PDF or PostScript file. Without it the first. |
 | `layers_by` | file\|colour | default file | What makes the layers of a PDF file: those of the file, or one for each colour of lines and fillings. Pages without layers are always sorted by colour. |

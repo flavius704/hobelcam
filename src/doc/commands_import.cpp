@@ -230,10 +230,12 @@ Command importCommand(DrawingReader reader) {
     for (const NamedUnit& unit : kUnits)
         units << QString::fromLatin1(unit.name);
     Command command = declare(
-        "project.import", "Put the content of a drawing file on a sheet: SVG, DXF, PDF, AI or EPS.",
+        "project.import",
+        "Put the content of a drawing file on a sheet: SVG, DXF, DWG, PDF, AI or EPS.",
         Command::Effect::Modifies,
         {Field::of(ValueType::Id, "sheet", "The sheet it goes on.").require(),
-         Field::of(ValueType::InputFile, "file", "The SVG, DXF, PDF, AI, EPS or PostScript file.")
+         Field::of(ValueType::InputFile, "file",
+                   "The SVG, DXF, DWG, PDF, AI, EPS or PostScript file.")
              .require(),
          Field::choice("units",
                        "What one unit of the file is. Counts before what the file says, and is "
@@ -288,7 +290,9 @@ Command importCommand(DrawingReader reader) {
         "were saved with PDF content. EPS and "
         "PostScript files need Ghostscript: without it they are refused with missing_converter. "
         "They "
-        "keep the coordinates of the file, and count as PDF files for page and layers_by.");
+        "keep the coordinates of the file, and count as PDF files for page and layers_by. DWG "
+        "files need LibreDWG in the same way. A note with the code not_converted says what it left "
+        "out, and one with converter_errors that it could not read all of the file.");
     return command;
 }
 

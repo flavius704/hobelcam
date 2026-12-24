@@ -82,7 +82,11 @@ public:
     Placement plane() {
         if (!text(210))
             return {};
-        const auto result = planeFacing({number(210), number(220, 0.0), number(230, 0.0)});
+        const Vec3 normal{number(210), number(220, 0.0), number(230, 0.0)};
+        // LibreDWG writes this for drawings from before 1994, which have no such direction.
+        if (sound && normal.x == 0.0 && normal.y == 0.0 && normal.z == 0.0)
+            return {};
+        const auto result = planeFacing(normal);
         sound = sound && result;
         return result.value_or(Placement{});
     }
