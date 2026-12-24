@@ -148,14 +148,13 @@ private slots:
         QCOMPARE(pathLeft(obj(
                      {{"skipped", QJsonArray{skipped("equally_near", 1)}}, {"skipped_total", 1}})),
                  str("Left apart, as an end has two others equally near: 1."));
-        const QJsonArray corners{skipped("edge_too_short", 1),  skipped("cuts_contour", 2),
-                                 skipped("no_fit", 3),          skipped("cubic_edge", 4),
-                                 skipped("not_right_angle", 5), skipped("unclear_side", 6)};
-        QCOMPARE(pathLeft(obj({{"skipped", corners}, {"skipped_total", 6}})),
+        const QJsonArray corners{skipped("edge_too_short", 1), skipped("cuts_contour", 2),
+                                 skipped("no_fit", 3), skipped("not_right_angle", 4),
+                                 skipped("unclear_side", 5)};
+        QCOMPARE(pathLeft(obj({{"skipped", corners}, {"skipped_total", 5}})),
                  str("Corners left alone, as an edge is too short: 1. "
                      "Corners left alone, as the cut would meet another part: 1. "
                      "Corners left alone, as no such arc fits: 1. "
-                     "Corners left alone, as a free curve ends there: 1. "
                      "Corners left alone, as they are not at a right angle: 1. "
                      "Outlines left alone, as others cross them: 1."));
         QCOMPARE(

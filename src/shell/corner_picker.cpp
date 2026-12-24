@@ -120,8 +120,6 @@ QString whyLeft(CornerResult why) {
         return Say::tr("This corner is not at a right angle.");
     case CornerResult::NoFit:
         return Say::tr("No such arc fits into this corner.");
-    case CornerResult::CubicEdge:
-        return Say::tr("A free curve ends at this corner, and it cannot be rounded.");
     case CornerResult::Treated:
         break;
     }

@@ -55,8 +55,6 @@ enum class CornerResult {
     // Fillet only: no arc of that radius touches both edges near the corner, for
     // example inside an arc edge smaller than the radius.
     NoFit,
-    // Fillet only: an edge of the corner is a cubic, which fillet does not follow.
-    CubicEdge,
 };
 
 struct CornerReport {
