@@ -66,11 +66,12 @@ class ReviewImportPrograms : public QObject {
     static QString textOf(const Result<QByteArray>& result) {
         return result ? u"printed %1 bytes"_s.arg(result.value().size()) : result.error().message;
     }
-    Result<Reply> import(const QByteArray& bytes) const {
+    Result<Reply> import(const QByteArray& bytes, QJsonObject how = {}) const {
         write(u"in"_s, bytes);
         Session session(m_registry, hobel::test::emptyProject());
-        return session.run(u"project.import"_s, {{u"sheet"_s, u"s1"_s}, {u"file"_s, path(u"in"_s)}},
-                           Author::Mcp, 0);
+        how.insert(u"sheet"_s, u"s1"_s);
+        how.insert(u"file"_s, path(u"in"_s));
+        return session.run(u"project.import"_s, how, Author::Mcp, 0);
     }
     // The box around it in points.
     static QString boxOf(const Result<Reply>& reply) {
@@ -372,6 +373,140 @@ private slots:
                                   kDrawing + "showpage\n");
         QVERIFY2(boxOf(reply) == u"0 0 595 842" || !noteCodes(reply).isEmpty(),
                  qPrintable(boxOf(reply)));
+    }
+
+    // The page is looked at when it ends. What is sound must not be refused for that, and the kind
+    // of memory in use is the business of the file.
+    void soundPages_data() {
+        QTest::addColumn<QByteArray>("before");
+        QTest::addColumn<QByteArray>("after");
+        QTest::addColumn<QString>("notes");
+        const auto row = [](const char* name, const char* before, const char* after = "showpage",
+                            const QString& notes = {}) {
+            QTest::newRow(name) << QByteArray(before) << QByteArray(after) << notes;
+        };
+        row("no end of the page", "", "");
+        row("quits", "", "quit");
+        row("copies", "/#copies 3 def", "copypage showpage", u"other_pages"_s);
+        row("size and back", "save << /PageSize [595 842] >> setpagedevice restore");
+        row("narrow page", "<< /PageSize [20 600] >> setpagedevice");
+        row("other dots", "<< /HWResolution [300 300] >> setpagedevice");
+        row("no turn, past the repair", "<< /Orientation 0 >> systemdict /setpagedevice get exec");
+        row("turned in between", "gsave << /Orientation 1 >> setpagedevice grestore");
+        row("no device in between", "gsave nulldevice 0 0 moveto 500 5 lineto stroke grestore");
+        row("own end of the page", "<< /EndPage { exch pop 2 ne } /Orientation 1 >> setpagedevice");
+        row("global stays", "true setglobal << /PageSize [595 842] >> setpagedevice "
+                            "currentglobal not { 5 5 translate } if false setglobal");
+        row("local stays",
+            "true setglobal 5 dict dup /PageSize [595 842] put false setglobal setpagedevice "
+            "currentglobal { 5 5 translate } if");
+        row("after an error", "<< /Install 5 >> { setpagedevice } stopped not { 9 9 translate } "
+                              "if count 1 ne { 9 9 translate } if clear currentglobal "
+                              "{ 5 5 translate } if");
+    }
+    void soundPages() {
+        if (QStandardPaths::findExecutable(u"gs"_s).isEmpty())
+            QSKIP("Ghostscript is not installed");
+        QFETCH(const QByteArray, before);
+        QFETCH(const QByteArray, after);
+        QFETCH(const QString, notes);
+        const auto reply = import("%!PS-Adobe-3.0\n" + before + kDrawing + after + '\n');
+        QCOMPARE(boxOf(reply), u"10 20 60 80"_s);
+        QCOMPARE(noteCodes(reply), notes);
+    }
+
+    // What the note says has to be true: nothing is further off, near 0, 0 or far from it, also
+    // for lines in scaled and turned coordinates.
+    void coarseIsTrue_data() {
+        QTest::addColumn<double>("size"); // points
+        QTest::addColumn<QByteArray>("units");
+        QTest::addColumn<double>("unit"); // mm
+        QTest::newRow("200 m") << 566929.0 << QByteArray() << kPoint;
+        QTest::newRow("500 m") << 1417323.0 << QByteArray() << kPoint;
+        QTest::newRow("1 km") << 2834646.0 << QByteArray() << kPoint;
+        QTest::newRow("points as inches") << 28801.0 << QByteArray("inch") << 25.4;
+    }
+    void coarseIsTrue() {
+        if (QStandardPaths::findExecutable(u"gs"_s).isEmpty())
+            QSKIP("Ghostscript is not installed");
+        QFETCH(const double, size);
+        QFETCH(const QByteArray, units);
+        QFETCH(const double, unit);
+        QJsonObject how;
+        if (!units.isEmpty())
+            how.insert(u"units"_s, QString::fromLatin1(units));
+        const QByteArray far = QByteArray::number(size, 'f', 1);
+        const QByteArray third = QByteArray::number(size / 3.0, 'f', 4);
+        for (const QByteArray& drawing :
+             {"0.3 0.7 moveto " + far + " 100.2 lineto stroke",
+              "3 1 scale 0.1 0.7 moveto " + third + " 100.2 lineto stroke",
+              "0.3 0.7 " + far + " 0.3 sub 99.5 rectfill"}) {
+            const auto reply = import("%!PS-Adobe-3.0\n" + drawing + " showpage\n", how);
+            QVERIFY(reply);
+            double told = 0.0;
+            for (const QJsonValue& note : reply.value().value.value(u"notes"_s).toArray())
+                if (note[u"code"_s].toString() == u"coarse")
+                    told = note[u"what"_s].toString().toDouble();
+            QVERIFY2(told > 0.01, drawing.constData());
+            const QJsonObject& all = reply.value().value;
+            const auto isOff = [&](const char* corner, double x, double y) {
+                const QJsonValue at = all.value(QLatin1String(corner));
+                return std::max(std::abs(at[0].toDouble() - x * unit),
+                                std::abs(at[1].toDouble() - y * unit));
+            };
+            const double off = std::max(isOff("min", 0.3, 0.7), isOff("max", size, 100.2));
+            // The note rounds to two digits.
+            QVERIFY2(off <= 1.05 * told, qPrintable(u"%1 mm off, told %2"_s.arg(off).arg(told)));
+        }
+    }
+
+    // Both notes about what Ghostscript gave, for one page of several.
+    void poorPages() {
+        if (QStandardPaths::findExecutable(u"gs"_s).isEmpty())
+            QSKIP("Ghostscript is not installed");
+        const QByteArray file = "%!PS-Adobe-3.0\n" + kDrawing + "showpage showpage\n" +
+                                "0 0 moveto 900000 0 lineto stroke showpage\n";
+        QCOMPARE(noteCodes(import(file)), u"other_pages"_s);
+        QCOMPARE(noteCodes(import(file, {{u"page"_s, 1}})), u""_s);
+        QCOMPARE(noteCodes(import(file, {{u"page"_s, 2}})), u"nothing_drawn"_s);
+        QCOMPARE(noteCodes(import(file, {{u"page"_s, 3}})), u"coarse"_s);
+    }
+
+    // The end of the page is not looked at if the file does not say showpage, or catches the error.
+    // Many EPS files leave showpage out, and their page comes out all the same.
+    void movedPagesWithoutAnEnd_data() {
+        QTest::addColumn<QByteArray>("after");
+        QTest::newRow("no showpage") << QByteArray();
+        QTest::newRow("error caught") << QByteArray("{ showpage } stopped pop");
+    }
+    void movedPagesWithoutAnEnd() {
+        if (QStandardPaths::findExecutable(u"gs"_s).isEmpty())
+            QSKIP("Ghostscript is not installed");
+        QFETCH(const QByteArray, after);
+        const auto reply =
+            import("%!PS-Adobe-3.0\n<< /PageOffset [0 0] >> systemdict /setpagedevice get exec" +
+                   kDrawing + after + '\n');
+        QVERIFY2(!reply || boxOf(reply) == u"10 20 60 80", qPrintable(boxOf(reply)));
+    }
+
+    // A drawing of 2 m, given in inches, is not "so large that places can be up to 0.13 mm off":
+    // its places are right to a thousandth.
+    void coarseWithoutReason() {
+        if (QStandardPaths::findExecutable(u"gs"_s).isEmpty())
+            QSKIP("Ghostscript is not installed");
+        const auto reply = import("%!PS-Adobe-3.0\n10.123 20.456 moveto 70.789 90.012 lineto "
+                                  "stroke showpage\n",
+                                  {{u"units"_s, u"inch"_s}});
+        QVERIFY2(reply, qPrintable(boxOf(reply)));
+        const QJsonObject& all = reply.value().value;
+        const QJsonValue min = all.value("min"_L1);
+        const QJsonValue max = all.value("max"_L1);
+        const double off = std::max({std::abs(min[0].toDouble() - 10.123 * 25.4),
+                                     std::abs(min[1].toDouble() - 20.456 * 25.4),
+                                     std::abs(max[0].toDouble() - 70.789 * 25.4),
+                                     std::abs(max[1].toDouble() - 90.012 * 25.4)});
+        QVERIFY2(off < 0.005, qPrintable(u"%1 mm off"_s.arg(off)));
+        QVERIFY2(!noteCodes(reply).contains(u"coarse"), qPrintable(noteCodes(reply)));
     }
 
     // It ends by itself in the very moment that it is stopped, again and again. Whoever gets that
