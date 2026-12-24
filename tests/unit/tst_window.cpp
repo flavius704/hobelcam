@@ -9719,6 +9719,82 @@ private slots:
         QCOMPARE(Nodes::of(shop.project().view()), str("10,10 60,10 110,90 10,40"));
     }
 
+    // The second of three edits is refused and takes the third with it. Each undo is still meant
+    // for the edit that the person sees as the last, and each redo for the one just undone.
+    void historyBehindSeveralDropped() {
+        auto c = ready(ProjectPath::untitled(), Mode::New);
+        WorkingCopy copy(*c);
+        const auto xOf = [&] {
+            const auto& drawables = c->view()->sheets[0].layers[0].drawables;
+            return drawables.empty() ? 0.0 : drawables[0]->contours[0].segments()[2].start().x;
+        };
+        const auto move = [&](double by) {
+            copy.reshape(
+                copy.view()->sheets[0].layers[0].drawables[0], str("node.move"),
+                obj({{"object", "v1"}, {"nodes", QJsonArray{2}}, {"by", QJsonArray{by, 0}}}), {});
+        };
+        const auto settles = [&] {
+            const auto done = std::make_shared<bool>(false);
+            c->command(str("project.info"), {}, [done](const auto&) { *done = true; });
+            return until([&] { return *done && !copy.isBehind(); });
+        };
+        QCOMPARE(run(*c, "draw.rectangle", rectangle()), QString());
+        QVERIFY(until([&] { return objectsIn(*c) == 1 && copy.view() == c->view(); }));
+        const double start = xOf();
+        for (int undos = 1; undos <= 4; ++undos)
+            for (int redos = 0; redos <= undos; ++redos) {
+                move(1);
+                QVERIFY(settles());
+                QCOMPARE(xOf(), start + 1);
+                int refusals = 0;
+                const auto watch =
+                    connect(&copy, &WorkingCopy::refused, c.get(), [&] { ++refusals; });
+                move(10);
+                move(1.5e9);
+                move(100);
+                for (int i = 0; i < undos; ++i)
+                    copy.undo([](const auto&) {}, {});
+                for (int i = 0; i < redos; ++i)
+                    copy.redo([](const auto&) {}, {});
+                QVERIFY(settles());
+                QCOMPARE(refusals, 1);
+                disconnect(watch);
+                const int back = undos - redos;
+                const double left = back < 3 ? 11 : back < 4 ? 1 : 0;
+                QVERIFY2(
+                    std::abs(xOf() - start - left) < 1e-9,
+                    qPrintable(
+                        str("%1 undos, %2 redos: %3").arg(undos).arg(redos).arg(xOf() - start)));
+                move(-left);
+                if (left != 0)
+                    QVERIFY(settles());
+                QCOMPARE(xOf(), start);
+            }
+    }
+
+    // Only what was done at a place of the same object goes with a refused edit.
+    void keepsTheOthersBehindARefusedOne() {
+        auto c = ready(ProjectPath::untitled(), Mode::New);
+        WorkingCopy copy(*c);
+        QCOMPARE(run(*c, "draw.rectangle", rectangle()), QString());
+        QCOMPARE(run(*c, "draw.rectangle", rectangle()), QString());
+        QVERIFY(until([&] { return objectsIn(*c) == 2 && copy.view() == c->view(); }));
+        const auto move = [&](const char* id, std::size_t object, double by) {
+            copy.reshape(
+                copy.view()->sheets[0].layers[0].drawables[object], str("node.move"),
+                obj({{"object", id}, {"nodes", QJsonArray{0, 1, 2, 3}}, {"by", QJsonArray{by, 0}}}),
+                {});
+        };
+        move("v1", 0, 1.5e9);
+        move("v1", 0, 100);
+        move("v2", 1, 20);
+        copy.move({str("v1")}, {5, 0});
+        QVERIFY(until([&] { return isAt(c->view(), "v1", {15, 10}); }));
+        QVERIFY(until([&] { return !copy.isBehind(); }));
+        QVERIFY(isAt(c->view(), "v1", {15, 10}));
+        QVERIFY(isAt(c->view(), "v2", {30, 10}));
+    }
+
     // A cut behind a refused edit is taken out with it, and the tool goes on.
     void cutBehindARefusedOne() {
         Workshop shop(1);

@@ -29,6 +29,14 @@ bool isHistory(const QString& name) {
     return name == u"project.undo" || name == u"project.redo";
 }
 
+// Whether a person would think of undoing it.
+bool isStep(const QString& name) {
+    if (name.startsWith(u"project."))
+        return name == u"project.import" || name == u"project.batch";
+    return !name.startsWith(u"query.") && !name.startsWith(u"selection.") &&
+           !name.startsWith(u"view.");
+}
+
 } // namespace
 
 ProjectClient::ProjectClient(proto::Registry registry, proto::ProjectPath path, proto::Mode mode,
@@ -185,6 +193,32 @@ void ProjectClient::cancel(std::int64_t command) {
         std::erase_if(m_waiting, [&](const Waiting& w) { return w.number == command; });
 }
 
+void ProjectClient::drop(std::int64_t command) {
+    const auto waiting = std::ranges::find(m_waiting, command, &Waiting::number);
+    if (waiting == m_waiting.end())
+        return cancel(command);
+    // It keeps its place among the steps.
+    waiting->isDropped = true;
+    waiting->reply = {};
+}
+
+void ProjectClient::noteStep(SeenStep step) {
+    m_steps.push_back(step);
+    m_undone.clear();
+}
+
+bool ProjectClient::isMeantForMissing(const QString& history) {
+    const bool isUndo = history == u"project.undo";
+    std::vector<SeenStep>& from = isUndo ? m_steps : m_undone;
+    SeenStep step = SeenStep::Made; // before anything waited
+    if (!from.empty()) {
+        step = from.back();
+        from.pop_back();
+    }
+    (isUndo ? m_undone : m_steps).push_back(step);
+    return step == SeenStep::Missing;
+}
+
 ProjectClient::Seen ProjectClient::seenNow() {
     std::erase_if(m_seenThen, [](const auto& each) { return each.expired(); });
     Seen seen = std::make_shared<std::int64_t>(m_seen);
@@ -212,8 +246,26 @@ std::int64_t ProjectClient::add(Waiting waiting) {
 
 void ProjectClient::sendNext() {
     // The host takes one at a time from each client.
-    if (m_running || m_waiting.empty() || state() != State::Ready)
+    if (m_running || state() != State::Ready)
         return;
+    bool isDropping = false;
+    for (; !m_waiting.empty(); m_waiting.pop_front()) {
+        const Waiting& next = m_waiting.front();
+        if (next.isDropped)
+            noteStep(SeenStep::Missing);
+        else if (isHistory(next.name) && isMeantForMissing(next.name))
+            isDropping = true;
+        else
+            break;
+    }
+    if (m_waiting.empty()) {
+        // From here on the person sees what there is.
+        m_steps.clear();
+        m_undone.clear();
+        if (isDropping)
+            emit historyDropped();
+        return;
+    }
     m_running = std::move(m_waiting.front());
     m_waiting.pop_front();
     QJsonObject params = m_running->controls ? m_running->controls() : QJsonObject();
@@ -225,6 +277,8 @@ void ProjectClient::sendNext() {
         params.insert(text("dry_run"), true);
     m_runningId =
         send(text("command"), params, [this](const Outcome& outcome) { finished(outcome); });
+    if (isDropping)
+        emit historyDropped();
 }
 
 void ProjectClient::finished(const Outcome& outcome) {
@@ -242,12 +296,18 @@ void ProjectClient::finished(const Outcome& outcome) {
             for (const auto& each : m_seenThen)
                 if (const Seen seen = each.lock(); seen && revision == *seen + 1)
                     *seen = revision;
+            if (!isHistory(done.name))
+                noteStep(SeenStep::Made);
         }
     }
     bool isDropping = false;
     if (std::holds_alternative<proto::RpcError>(outcome)) {
-        for (; !m_waiting.empty() && isHistory(m_waiting.front().name); isDropping = true)
+        if (!done.isPreview && isStep(done.name))
+            noteStep(SeenStep::Missing);
+        for (; !m_waiting.empty() && isHistory(m_waiting.front().name); isDropping = true) {
+            isMeantForMissing(m_waiting.front().name);
             m_waiting.pop_front();
+        }
     }
     if (done.reply)
         done.reply(outcome);
@@ -466,6 +526,8 @@ void ProjectClient::finish(End end) {
     m_replies.clear();
     m_waiting.clear();
     m_running.reset();
+    m_steps.clear();
+    m_undone.clear();
     m_clients.clear();
     m_activities.clear();
     m_isSilent = false;

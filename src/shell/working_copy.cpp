@@ -320,20 +320,14 @@ void WorkingCopy::edited(std::list<Edit>::iterator edit, const ProjectClient::Ou
 // to be. The host cannot know that. It has not got any of them yet, as each waits for the answer
 // to the one before.
 void WorkingCopy::dropAfter(std::list<Edit>::iterator refused) {
-    IdSet wrong(refused->ids.begin(), refused->ids.end());
+    const IdSet wrong(refused->ids.begin(), refused->ids.end());
     for (auto edit = std::next(refused); edit != m_edits.end();) {
         const bool isWrong =
             edit->isAtPlace &&
             std::ranges::any_of(edit->ids, [&](const doc::Id& id) { return wrong.contains(id); });
-        if (!isWrong) {
-            ++edit;
-            continue;
-        }
-        if (isShown(*edit))
-            for (const QString& id : edit->ids)
-                wrong.insert(id);
-        m_client.cancel(edit->number);
-        edit = m_edits.erase(edit);
+        if (isWrong)
+            m_client.drop(edit->number);
+        edit = isWrong ? m_edits.erase(edit) : std::next(edit);
     }
 }
 

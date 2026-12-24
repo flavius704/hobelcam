@@ -304,16 +304,25 @@ Result<QJsonObject> add(CommandContext& context, const Arguments& arguments) {
                        byNumber ? QStringLiteral("Give the point or the segment, not both.")
                                 : QStringLiteral("Say at which point, or on which segment."),
                        {}, byNumber ? "segment" : "at");
+    // They would do nothing, and that is not what was meant.
+    if (byNumber && arguments.has("radius"))
+        return refusal("invalid_format",
+                       QStringLiteral("The radius goes with a point, not with a segment."), {},
+                       "radius");
+    if (!byNumber && arguments.has("t"))
+        return refusal("invalid_format", QStringLiteral("t goes with a segment, not with a point."),
+                       {}, "t");
     const Object& object = *path.value().object;
     if (byNumber) {
         const auto place = segmentsIn(object).place(arguments.integer("segment"), "segment");
         if (!place)
             return place.error();
         const auto [contour, segment] = place.value();
-        return addAt(context, path.value(), contour, {segment, arguments.number("t")}, "t");
+        return addAt(context, path.value(), contour,
+                     {segment, arguments.has("t") ? arguments.number("t") : 0.5}, "t");
     }
     const Vec2 at = arguments.pair("at");
-    const double radius = arguments.number("radius");
+    const double radius = arguments.has("radius") ? arguments.number("radius") : kUsualRadius;
     const std::vector<Contour>& contours = contoursOf(object);
     std::size_t nearest = 0;
     geom::ContourPlace place;
@@ -577,19 +586,17 @@ std::vector<Command> nodeCommands() {
             {object,
              Field::of(ValueType::Point, "at", "Add it where the path is nearest to this point.")
                  .mm(),
-             Field::number("radius", "How far from the point to look.")
+             Field::number("radius", "How far from the point to look, 1 if not given.")
                  .mm()
-                 .from(0)
-                 .orElse(kUsualRadius),
+                 .from(0),
              Field::integer("segment",
                             "In place of a point, the number of a segment, as query.segments "
                             "gives it.")
                  .from(0),
              Field::number("t", "The place on this segment, from 0 at its start to 1 at its "
-                                "end.")
+                                "end, 0.5 if not given.")
                  .from(0)
-                 .upTo(1)
-                 .orElse(0.5)},
+                 .upTo(1)},
             {id, count, Field::integer("node", "The number of the new node.").require(),
              Field::of(ValueType::Point, "at", "Where it is.").mm().require()},
             add),

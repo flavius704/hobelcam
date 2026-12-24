@@ -104,13 +104,17 @@ public:
     // Asks the host to stop it, and the reply says whether that came in time. One that still
     // waits here is dropped without a reply. Nothing happens if it was answered already.
     void cancel(std::int64_t command);
+    // The same for a step of the person that has lost its meaning while it waited. An undo() that
+    // was asked for after it is meant for it, and is dropped too.
+    void drop(std::int64_t command);
     // seen() as it is now. Later only the replies to commands of this client take it further, and
     // not what others do.
     using Seen = std::shared_ptr<std::int64_t>;
     Seen seenNow();
     // Refused if the project has changes that were not seen when the person asked for it. Dropped
-    // without a reply if a command before it is refused, see historyDropped(). Without `seen` they
-    // are asked for now.
+    // without a reply if the step that it is meant for was refused or dropped, or if it comes
+    // directly after any refused command, see historyDropped(). Without `seen` they are asked for
+    // now.
     void undo(Reply reply, Seen seen = {});
     void redo(Reply reply, Seen seen = {});
     // Asks the host to close, ahead of all commands. The args are those of project.close. If
@@ -148,7 +152,10 @@ private:
         Controls controls;
         bool isPreview = false;
         std::int64_t number = 0;
+        bool isDropped = false;
     };
+    // A step as the person sees it who does not wait for the host.
+    enum class SeenStep { Made, Missing };
 
     void connected();
     void load();
@@ -157,6 +164,8 @@ private:
     std::int64_t send(const QString& method, const QJsonObject& params, Reply reply);
     std::int64_t add(Waiting waiting);
     void sendNext();
+    void noteStep(SeenStep step);
+    bool isMeantForMissing(const QString& history);
     void finished(const Outcome& outcome);
     void readSocket();
     void take(const proto::Frame& frame);
@@ -194,6 +203,9 @@ private:
     std::deque<Waiting> m_waiting;
     std::optional<Waiting> m_running;
     std::int64_t m_runningId = 0;
+    // Since nothing waited, newest last. What is undone moves from one to the other.
+    std::vector<SeenStep> m_steps;
+    std::vector<SeenStep> m_undone;
     std::int64_t m_lastCommand = 0;
 
     proto::ViewReader m_reader;
