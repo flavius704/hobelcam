@@ -26,6 +26,7 @@ using Kind = PathField::Kind;
 using Range = PathField::Range;
 using Unit = PathField::Unit;
 using Selects = PathTool::Selects;
+using Clicks = PathTool::Clicks;
 
 constexpr PathField kJoinGap[] = {
     {.kind = Kind::Number,
@@ -231,24 +232,28 @@ constexpr PathTool kShapeTools[] = {
      .command = "corner.fillet",
      .fields = kRadius,
      .failed = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "No corner was rounded."),
-     .nothing = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "There is no corner to round.")},
+     .nothing = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "There is no corner to round."),
+     .clicks = Clicks::Corner},
     {.title = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "&Bevel Corners..."),
      .command = "corner.chamfer",
      .fields = kBevel,
      .failed = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "No corner was bevelled."),
-     .nothing = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "There is no corner to bevel.")},
+     .nothing = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "There is no corner to bevel."),
+     .clicks = Clicks::Corner},
     {.title = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "&Dogbones..."),
      .command = "corner.dogbone",
      .fields = kDogbone,
      .failed = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "No corner was cut out."),
      .nothing =
-         QT_TRANSLATE_NOOP("hobel::shell::PathTool", "There is no corner that the cutter leaves.")},
+         QT_TRANSLATE_NOOP("hobel::shell::PathTool", "There is no corner that the cutter leaves."),
+     .clicks = Clicks::Corner},
     {.title = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "&T-Bones..."),
      .command = "corner.t-bone",
      .fields = kTBone,
      .failed = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "No corner was cut out."),
      .nothing =
-         QT_TRANSLATE_NOOP("hobel::shell::PathTool", "There is no corner that the cutter leaves.")},
+         QT_TRANSLATE_NOOP("hobel::shell::PathTool", "There is no corner that the cutter leaves."),
+     .clicks = Clicks::Sides},
 };
 
 // ---- Transform

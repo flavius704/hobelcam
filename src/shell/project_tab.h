@@ -2,6 +2,7 @@
 #pragma once
 
 #include "geom/bounds.h"
+#include "shell/corner_picker.h"
 #include "shell/project_client.h"
 #include "shell/scissors.h"
 #include "shell/sheet_index.h"
@@ -127,8 +128,15 @@ private:
     Scissors::Cut showCut(geom::Vec2 point);
     void cut(geom::Vec2 point);
     void carryOut(const Scissors::Cut& cut, geom::Vec2 point);
-    struct NextCut;
-    void cutNext(const NextCut& next);
+    // For the strip of a tool that a single corner can be clicked for.
+    bool isAtCorners() const;
+    CornerPicker::Look showCorner(std::optional<geom::Vec2> point); // the pointer is there
+    void pickCorner(geom::Vec2 point);
+    void carryOut(const CornerPicker::Look& look, geom::Vec2 point);
+    void letGoOfSide();
+    struct NextClick;
+    void cutNext(const NextClick& next);
+    void pickNext(const NextClick& next);
     void showBroken();
     void showPanels(); // what the panels below the picture need to know of it
     void closePathPanel();
@@ -183,14 +191,16 @@ private:
     Scissors m_scissors;
     QPointer<QWidget> m_cutPanel;
     QPointer<QLabel> m_cutHint;
-    // Clicked while something was still on its way. It waits for that, and then only the piece
-    // that the person saw may go.
-    struct NextCut {
+    // Clicked while something was still on its way. It waits for that, and then only what the
+    // person saw may be done.
+    struct NextClick {
         doc::Id sheet;
         geom::Vec2 point;
-        geom::Contour piece;
+        geom::Contour piece;                  // that goes, or that comes in place of the corner
+        std::optional<geom::Vec2> first = {}; // where the first side of the corner was clicked
     };
-    std::optional<NextCut> m_nextCut;
+    std::optional<NextClick> m_nextClick;
+    CornerPicker m_corners;
     QPointer<CheckPanel> m_checkPanel;
     doc::Id m_checkedSheet;
     // Objects that came from others, to be selected with them once the window shows them.

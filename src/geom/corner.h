@@ -4,12 +4,26 @@
 #include "geom/contour.h"
 
 #include <cstddef>
+#include <optional>
 #include <vector>
 
 namespace hobel::geom {
 
 // A side of a contour, looking along its direction of travel.
 enum class Side { Left, Right };
+
+// The turn from the segment before a vertex to the one after it, in radians, to the left if
+// positive. Vertex i is where segment i starts. 0 at the ends of an open contour.
+double turnAt(const Contour& contour, std::size_t vertex);
+
+// In degrees. What the commands take if nobody says otherwise, for all who show what they do.
+// This leaves out the many flat corners of a curve drawn with short lines. At 140 degrees the
+// cutter leaves less than 7 % of its radius standing in the corner.
+inline constexpr double kUsualLargestAngle = 140.0;
+// Of a T-bone's corner from 90.
+inline constexpr double kUsualDeviation = 5.0;
+// Below 180, and what is flatter than this is no corner.
+inline constexpr double kFlattestCorner = 179.0;
 
 struct CornerOptions {
     // Where the cutter runs. It cannot reach a corner whose angle on its own side is
@@ -73,9 +87,10 @@ enum class TboneEdge { Longer, Shorter, Horizontal, Vertical };
 
 // The cutter centre lies on one edge, `radius` from the corner, measured in a
 // straight line. Corners further than largestDeviation radians from a right angle
-// are skipped with NotRightAngle.
+// are skipped with NotRightAngle. With `near` it is the edge nearer to that point that
+// carries the centre, and `edge` says nothing.
 CornerOutcome tbone(const Contour& contour, const CornerOptions& options, TboneEdge edge,
-                    double largestDeviation);
+                    double largestDeviation, std::optional<Vec2> near = {});
 
 // Rounds corners with an arc of `radius` that touches both edges on the inner side
 // of the turn, convex and concave corners alike, and cuts the edges back to where

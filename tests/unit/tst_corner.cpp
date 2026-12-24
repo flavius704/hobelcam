@@ -5,6 +5,7 @@
 #include "support/test_main.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <numbers>
@@ -192,6 +193,7 @@ private slots:
     void curvedEdges();
     void tboneRightAngle();
     void tboneEdgeChoice();
+    void tboneEdgeByPlace();
     void tboneNearRightAngle();
     void tboneTouchAndEntry();
     void randomStars();
@@ -618,6 +620,49 @@ void TestCorner::tboneEdgeChoice() {
                       {1, CornerResult::EdgeTooShort},
                       {2, CornerResult::EdgeTooShort},
                       {3, CornerResult::EdgeTooShort}}));
+}
+
+// The square may stand on its corner, where neither edge is longer or more horizontal.
+void TestCorner::tboneEdgeByPlace() {
+    const double r = 1.0;
+    for (const double turned : {0.0, degrees(45.0), degrees(200.0)}) {
+        const std::array<Vec2, 4> points{rotated({0, 0}, turned), rotated({10, 0}, turned),
+                                         rotated({10, 10}, turned), rotated({0, 10}, turned)};
+        const Contour square = *ContourBuilder(points[0])
+                                    .lineTo(points[1])
+                                    .lineTo(points[2])
+                                    .lineTo(points[3])
+                                    .close();
+        for (const bool reverse : {false, true}) {
+            const Contour c = reverse ? square.reversed() : square;
+            const Side side = reverse ? Side::Right : Side::Left;
+            for (std::size_t vertex = 0; vertex < 4; ++vertex) {
+                const Vec2 corner = c.segments()[vertex].start();
+                const Segment& in = c.segments()[(vertex + 3) % 4];
+                const Segment& out = c.segments()[vertex];
+                for (const Vec2 far : {in.start(), out.end()}) {
+                    // A place on the edge, and one that only lies nearer to it.
+                    const Vec2 along = (far - corner) * 0.1;
+                    const Vec2 centre = corner + along * r;
+                    for (const Vec2 near : {corner + along * 7.0,
+                                            corner + along * 7.0 + perpendicular(along) * 2.0}) {
+                        const CornerOutcome one = tbone(c, options(r, {vertex}, side),
+                                                        TboneEdge::Longer, degrees(1.0), near);
+                        QCOMPARE(one.corners, reports({{vertex, CornerResult::Treated}}));
+                        QVERIFY(std::ranges::any_of(one.contour.segments(), [&](const Segment& s) {
+                            return s.kind() == Segment::Kind::Arc && nearTo(s.centre(), centre);
+                        }));
+                    }
+                }
+            }
+        }
+    }
+    // It is the edge that was asked for or none.
+    const Contour flat = rectangle(20, 1.5);
+    QCOMPARE(tbone(flat, options(r, {0}), TboneEdge::Longer, degrees(1.0), Vec2{0, 1}).corners,
+             reports({{0, CornerResult::EdgeTooShort}}));
+    QCOMPARE(tbone(flat, options(r, {0}), TboneEdge::Shorter, degrees(1.0), Vec2{9, 0}).corners,
+             reports({{0, CornerResult::Treated}}));
 }
 
 // At 80 degrees the edge without the centre goes back into the circle and leaves it

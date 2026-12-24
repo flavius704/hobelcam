@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <map>
 #include <numbers>
+#include <set>
 #include <tuple>
 
 namespace hobel::doc::detail {
@@ -20,12 +21,6 @@ using geom::Side;
 using geom::Vec2;
 
 constexpr auto kModifies = Command::Effect::Modifies;
-
-// Degrees. geom needs a limit below 180, and what is flatter than this is no corner.
-constexpr double kFlattestCorner = 179.0;
-// Leaves out the many flat corners of a curve drawn with short lines. At 140 degrees the
-// cutter leaves less than 7 % of its radius standing in the corner.
-constexpr double kUsualLargestAngle = 140.0;
 
 double radians(double degrees) {
     return degrees * std::numbers::pi / 180.0;
@@ -130,21 +125,25 @@ private:
     QJsonArray m_skipped;
 };
 
-// The corners the argument "at" names, or every one.
+// The corners that the argument "at" or "segments" names, or every one.
 class ChosenCorners {
 public:
     explicit ChosenCorners(const Arguments& arguments) {
+        m_all = !arguments.has("at") && !arguments.has("segments");
+        if (arguments.has("segments"))
+            for (const QJsonValue& value : arguments.list("segments"))
+                m_numbers.insert(std::size_t(value.toInteger()));
         if (!arguments.has("at"))
             return;
-        m_all = false;
         for (const QJsonValue& value : arguments.list("at")) {
             const QJsonArray pair = value.toArray();
             m_points.push_back({{pair[0].toDouble(), pair[1].toDouble()}, false});
         }
     }
     bool all() const { return m_all; }
-    // The vertices of this contour near one of the points. The end of an open contour counts
-    // as one after its last segment.
+    // The vertices of this contour that are named. The end of an open contour counts as one
+    // after its last segment. The contours of an object have to come one after the other, as
+    // the numbers go on from one to the next.
     std::vector<std::size_t> on(const Contour& contour) {
         std::vector<std::size_t> found;
         const auto look = [&](std::size_t vertex, Vec2 at) {
@@ -157,13 +156,24 @@ public:
         };
         const auto& segments = contour.segments();
         for (std::size_t i = 0; i < segments.size(); ++i)
-            look(i, segments[i].start());
+            if (m_numbers.contains(m_passed + i))
+                found.push_back(i);
+            else
+                look(i, segments[i].start());
+        m_passed += segments.size();
         if (!contour.closed())
             look(segments.size(), contour.end());
         return found;
     }
-    // Refused with not_found if there was nothing near one of the points.
+    // Refused with not_found if there was nothing for one of the points or numbers.
     Result<bool> allFound() const {
+        if (!m_numbers.empty() && *m_numbers.rbegin() >= m_passed)
+            return refusal("not_found",
+                           QStringLiteral("There is no segment %1. The object has %2, counted "
+                                          "from 0.")
+                               .arg(*m_numbers.rbegin())
+                               .arg(m_passed),
+                           QStringLiteral("query.segments lists them."), "segments");
         for (const Point& point : m_points)
             if (!point.found)
                 return refusal("not_found",
@@ -184,6 +194,8 @@ private:
     };
     bool m_all = true;
     std::vector<Point> m_points;
+    std::set<std::size_t> m_numbers;
+    std::size_t m_passed = 0; // segments of the contours before
 };
 
 // Treats one contour. `vertices` is empty for all of them.
@@ -194,6 +206,16 @@ using SideOf = std::function<std::optional<Side>(const Sheet&, const Contour&)>;
 Result<QJsonObject> treatCorners(CommandContext& context, const Arguments& arguments,
                                  const std::vector<ObjectPlace>& places, const SideOf& sideOf,
                                  const Treat& treat) {
+    if (arguments.has("segments")) {
+        if (arguments.has("at"))
+            return refusal("invalid_params",
+                           QStringLiteral("Give either at or segments, not both."), {}, "segments");
+        if (places.size() != 1)
+            return refusal("invalid_params",
+                           QStringLiteral("segments counts those of one object, and these are %1.")
+                               .arg(places.size()),
+                           QStringLiteral("Name one object, or use at."), "segments");
+    }
     ChosenCorners chosen(arguments);
     Reports reports;
     std::int64_t more = 0;
@@ -335,11 +357,14 @@ Result<QJsonObject> tbone(CommandContext& context, const Arguments& arguments) {
                                : edge == u"shorter"    ? geom::TboneEdge::Shorter
                                : edge == u"horizontal" ? geom::TboneEdge::Horizontal
                                                        : geom::TboneEdge::Vertical;
+    std::optional<Vec2> near;
+    if (arguments.has("edge_near"))
+        near = arguments.pair("edge_near");
     // Every corner the cutter cannot reach is looked at, so that those too far from a right
     // angle are reported.
-    return cutCorners(context, arguments, radians(kFlattestCorner),
+    return cutCorners(context, arguments, radians(geom::kFlattestCorner),
                       [&](const Contour& contour, const geom::CornerOptions& options) {
-                          return geom::tbone(contour, options, on, deviation);
+                          return geom::tbone(contour, options, on, deviation, near);
                       });
 }
 
@@ -357,6 +382,11 @@ std::vector<Command> cornerCommands() {
                                "Only the corners at these points, instead of every corner.")
                          .mm()
                          .many(1, kMostPerPage);
+    const Field segments =
+        Field::integer("segments", "Instead of at: only the corners where these segments of the "
+                                   "one object start, counted from 0 as query.segments lists them.")
+            .from(0)
+            .many(1, kMostPerPage);
     const std::vector<Field> results{
         Field::integer("treated", "How many corners changed.").require(),
         Field::of(ValueType::Object, "skipped",
@@ -366,8 +396,9 @@ std::vector<Command> cornerCommands() {
         Field::integer("skipped_total", "How many were left as they were.").require()};
     const QString common = QStringLiteral(
         " Each point in at has to be within 0.01 mm of a corner, or the command is refused with "
-        "not_found. Objects keep their ids; one that changes becomes an ordinary path, and one "
-        "without a corner to change stays as it is. Refused with locked if an object is on a "
+        "not_found. It means every corner that is so near, also of several contours; segments can "
+        "tell them apart. Objects keep their ids; one that changes becomes an ordinary path, and "
+        "one without a corner to change stays as it is. Refused with locked if an object is on a "
         "locked layer.");
     const QString reasons = QStringLiteral(
         " The reasons for a skipped corner: no_corner, edge_too_short, cuts_contour (the cut "
@@ -390,7 +421,7 @@ std::vector<Command> cornerCommands() {
     std::vector<Command> all;
     all.push_back(withDetails(
         declare("corner.fillet", "Round corners with an arc.", kModifies,
-                {objectsField(), length("radius", "The radius of the arc."), at}, results,
+                {objectsField(), length("radius", "The radius of the arc."), at, segments}, results,
                 rounding("radius", &geom::fillet)),
         QStringLiteral("The arc touches both edges, on corners that point outwards and inwards "
                        "alike.") +
@@ -400,7 +431,8 @@ std::vector<Command> cornerCommands() {
     all.push_back(withDetails(
         declare("corner.chamfer", "Cut corners off with a line.", kModifies,
                 {objectsField(),
-                 length("distance", "From the corner to the cut, straight, on both edges."), at},
+                 length("distance", "From the corner to the cut, straight, on both edges."), at,
+                 segments},
                 results, rounding("distance", &geom::chamfer)),
         QStringLiteral("Corners that point outwards and inwards are treated alike.") + common +
             reasons + QStringLiteral(".")));
@@ -413,16 +445,16 @@ std::vector<Command> cornerCommands() {
                  Field::number("largest_angle", "Corners flatter than this are left alone.")
                      .degrees()
                      .above(0)
-                     .upTo(kFlattestCorner)
-                     .orElse(kUsualLargestAngle),
-                 at},
+                     .upTo(geom::kFlattestCorner)
+                     .orElse(geom::kUsualLargestAngle),
+                 at, segments},
                 results, dogbone),
         QStringLiteral(
             "Only corners the cutter cannot reach are cut: seen from its side, those "
             "that point away from it. The cutter's centre moves along the bisector until "
             "its edge touches the corner.") +
             nesting + common + reasons +
-            QStringLiteral(" and, for a corner named in at, reachable (or flatter than "
+            QStringLiteral(" and, for a corner that is named, reachable (or flatter than "
                            "largest_angle).")));
     all.push_back(withDetails(
         declare("corner.t-bone",
@@ -434,18 +466,24 @@ std::vector<Command> cornerCommands() {
                                {QStringLiteral("longer"), QStringLiteral("shorter"),
                                 QStringLiteral("horizontal"), QStringLiteral("vertical")})
                      .orElse(QStringLiteral("longer")),
+                 Field::of(ValueType::Point, "edge_near",
+                           "Instead of edge, which then means nothing: of the two edges of a "
+                           "corner, the centre lies on the one nearer to this point. If both are "
+                           "equally near, on the one that reaches further left at the corner, "
+                           "or else further down.")
+                     .mm(),
                  Field::number("largest_deviation",
                                "How far from 90 degrees a corner may be to be cut.")
                      .degrees()
                      .from(0)
                      .upTo(45)
-                     .orElse(5),
-                 at},
+                     .orElse(geom::kUsualDeviation),
+                 at, segments},
                 results, tbone),
         QStringLiteral("Only corners the cutter cannot reach are cut: seen from its side, those "
                        "that point away from it. The centre is the radius away from the corner.") +
             nesting + common + reasons +
-            QStringLiteral(", not_right_angle and, for a corner named in at, reachable.")));
+            QStringLiteral(", not_right_angle and, for a corner that is named, reachable.")));
     return all;
 }
 

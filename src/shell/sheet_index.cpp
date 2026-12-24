@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "shell/sheet_index.h"
 
+#include "geom/corner.h"
 #include "geom/intersect.h"
 #include "geom/path.h"
 #include "geom/tolerance.h"
@@ -242,6 +243,42 @@ SheetIndex::nearestOf(const std::vector<std::shared_ptr<const Shape>>& shapes, g
 
 std::optional<SheetIndex::Outline> SheetIndex::outlineAt(geom::Vec2 point, double reach) const {
     return nearestOf(m_shapes, point, reach);
+}
+
+std::optional<SheetIndex::Corner> SheetIndex::cornerAt(geom::Vec2 point, double reach,
+                                                       double leastTurn) const {
+    const geom::Vec2 around{reach, reach};
+    const geom::Bounds box{point - around, point + around};
+    std::optional<Corner> best;
+    double least = reach;
+    for (const auto& shape : m_shapes) {
+        if (!overlap(shape->bounds, box))
+            continue;
+        const std::vector<geom::Contour>& contours = shape->drawable->contours;
+        auto run = shape->runs.begin();
+        for (std::size_t i = 0; i < contours.size(); ++i) {
+            const std::vector<geom::Segment>& segments = contours[i].segments();
+            for (std::size_t first = 0; first < segments.size(); first += kLongestRun, ++run) {
+                if (!overlap(*run, box))
+                    continue;
+                const std::size_t last = std::min(first + kLongestRun, segments.size());
+                for (std::size_t vertex = first; vertex < last; ++vertex) {
+                    const double distance = geom::distance(segments[vertex].start(), point);
+                    // Of equally near ones the last, which is the one in front.
+                    if (distance > least || std::abs(geom::turnAt(contours[i], vertex)) < leastTurn)
+                        continue;
+                    least = distance;
+                    best = Corner{{shape->drawable, i}, vertex};
+                }
+            }
+        }
+    }
+    return best;
+}
+
+bool SheetIndex::has(const proto::DrawablePtr& drawable) const {
+    return std::ranges::any_of(m_shapes,
+                               [&](const auto& shape) { return shape->drawable == drawable; });
 }
 
 bool SheetIndex::isLockedAt(geom::Vec2 point, double reach) const {

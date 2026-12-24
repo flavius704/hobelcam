@@ -32,11 +32,22 @@ public:
     // The objects that it is about, from the back, which can be none.
     void take(std::vector<doc::Id> objects);
     void setFocusToFirst();
+    const PathTool& tool() const { return m_tool; }
+
+    // What the command would get for the selected objects, without them. Nothing, and why, while
+    // something that is typed is not as it has to be.
+    std::optional<QJsonObject> args(QString* why = nullptr) const;
+    // The next time begins with what is there now.
+    void remember() const;
+    // About a click in the picture. Only a tool that such a click can be used with shows it.
+    void setHint(const QString& hint);
 
 signals:
     // `args` without the objects.
     void applied(const QJsonObject& args);
     void closed();
+    void escaped(); // with the key
+    void argsChanged();
     void placesFound(const std::vector<hobel::geom::Vec2>& places);
 
 protected:
@@ -49,9 +60,7 @@ private:
         QWidget* widget;
     };
     void add(const PathField& field, QBoxLayout& row);
-    // Nothing, and why, while something that is typed is not as it has to be.
-    std::optional<QJsonObject> args(QString* why = nullptr) const;
-    void look();                             // soon
+    void look(); // soon
     void lookNow();
     void looked(const ProjectClient::Outcome& outcome);
     void showResult(const QString& result, const QString& left, bool canApply);
@@ -65,6 +74,7 @@ private:
     int m_round = 0;           // replies to earlier ones are of no interest
 
     std::vector<Part> m_parts;
+    QLabel* m_hint;
     QLabel* m_result;
     QLabel* m_left;
     QPushButton* m_apply;

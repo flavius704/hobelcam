@@ -67,8 +67,8 @@ QLabel* plainLabel(const char* name) {
 } // namespace
 
 PathPanel::PathPanel(ProjectClient& client, const PathTool& tool, QWidget* parent)
-    : QFrame(parent), m_client(&client), m_tool(tool), m_result(plainLabel("result")),
-      m_left(plainLabel("left")), m_apply(new QPushButton) {
+    : QFrame(parent), m_client(&client), m_tool(tool), m_hint(plainLabel("hint")),
+      m_result(plainLabel("result")), m_left(plainLabel("left")), m_apply(new QPushButton) {
     setFrameShape(QFrame::StyledPanel);
     setAutoFillBackground(true);
     QString title = toolText(tool.title);
@@ -98,6 +98,8 @@ PathPanel::PathPanel(ProjectClient& client, const PathTool& tool, QWidget* paren
         row->addStretch();
         column->addLayout(row);
     }
+    column->addWidget(m_hint);
+    m_hint->setVisible(tool.clicks != PathTool::Clicks::None);
     column->addWidget(m_result);
     column->addWidget(m_left);
     connect(m_apply, &QPushButton::clicked, this, &PathPanel::apply);
@@ -202,6 +204,7 @@ void PathPanel::look() {
         m_client->cancel(m_ticket);
     ++m_round;
     emit placesFound({});
+    emit argsChanged();
     QString why;
     const auto chosen = args(&why);
     if (!chosen) {
@@ -209,7 +212,13 @@ void PathPanel::look() {
         showResult(why, {}, false);
     } else if (m_objects.empty()) {
         m_soon.stop();
-        showResult(tr("Select what it should be done with."), {}, false);
+        showResult(m_tool.clicks == PathTool::Clicks::None
+                       ? tr("Select what it should be done with.")
+                   : m_tool.clicks == PathTool::Clicks::Corner
+                       ? tr("For all corners of an object, select it.")
+                       // As a click on it is about one of its sides.
+                       : tr("For all corners of an object, click it with Shift held down."),
+                   {}, false);
     } else if (!pathArguments(*chosen, m_objects)) {
         m_soon.stop();
         showResult(tr("Select what is to be cut as well as what cuts it."), {}, false);
@@ -257,6 +266,18 @@ void PathPanel::apply() {
     const std::optional<QJsonObject> chosen = args();
     if (!chosen || !m_apply->isEnabled())
         return;
+    remember();
+    emit applied(*chosen);
+}
+
+void PathPanel::setHint(const QString& hint) {
+    m_hint->setText(hint);
+}
+
+void PathPanel::remember() const {
+    const std::optional<QJsonObject> chosen = args();
+    if (!chosen)
+        return;
     for (const auto& [field, widget] : m_parts) {
         if (!field->isRemembered)
             continue;
@@ -266,12 +287,11 @@ void PathPanel::apply() {
             value = readNumber(line->text()).value_or(field->usual);
         QSettings().setValue(settingOf(m_tool, *field), value);
     }
-    emit applied(*chosen);
 }
 
 void PathPanel::keyPressEvent(QKeyEvent* event) {
     if (event->key() == Qt::Key_Escape)
-        emit closed();
+        emit escaped();
     else
         QFrame::keyPressEvent(event);
 }

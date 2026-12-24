@@ -24,6 +24,7 @@
 #include <QCloseEvent>
 #include <QColorDialog>
 #include <QComboBox>
+#include <QCursor>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -263,7 +264,12 @@ class WindowTest : public QObject {
         void press(geom::Vec2 point, Qt::KeyboardModifiers keys = {}) {
             QTest::mousePress(&canvas(), Qt::LeftButton, keys, at(point));
         }
-        void go(geom::Vec2 point) { QTest::mouseMove(&canvas(), at(point)); }
+        void go(geom::Vec2 point) {
+            // Nothing is sent if the cursor is there already, as the test before may have left it.
+            if (QCursor::pos() == canvas().mapToGlobal(at(point)))
+                QTest::mouseMove(&canvas(), at(point) + QPoint(1, 0));
+            QTest::mouseMove(&canvas(), at(point));
+        }
         void release(geom::Vec2 point) {
             QTest::mouseRelease(&canvas(), Qt::LeftButton, {}, at(point));
         }
@@ -3106,6 +3112,844 @@ private slots:
         QCOMPARE(panel.number().text(), str("3"));
         if (isBone)
             QCOMPARE(panel.part<QComboBox>("side").currentIndex(), 1);
+    }
+
+    // ---- Single corners
+
+    static bool sameEnds(const geom::Segment& a, const geom::Segment& b) {
+        const auto near = [](geom::Vec2 p, geom::Vec2 q) { return geom::distance(p, q) < 1e-6; };
+        return near(a.pointAt(0.5), b.pointAt(0.5)) &&
+               ((near(a.start(), b.start()) && near(a.end(), b.end())) ||
+                (near(a.start(), b.end()) && near(a.end(), b.start())));
+    }
+    // Clicks there. What was marked is then a part of the object, in one step.
+    static void doesWhatItShows(Workshop& shop, std::size_t object, geom::Vec2 at) {
+        shop.go(at + geom::Vec2{0.0, 60.0});
+        shop.go(at);
+        const auto cut = shop.canvas().piece();
+        QVERIFY(cut && shop.canvas().marks().corner);
+        QCOMPARE(shop.canvas().cursor().shape(), Qt::PointingHandCursor);
+        const auto revision = shop.project().view()->revision;
+        shop.messages.clear();
+        shop.click(at);
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.messages, QStringList{str("Corners changed: 1.")});
+        QCOMPARE(shop.project().view()->revision, revision + 1);
+        for (const geom::Segment& marked : cut->segments())
+            QVERIFY(std::ranges::any_of(contoursOf(shop, object), [&](const auto& contour) {
+                return std::ranges::any_of(contour.segments(), [&](const geom::Segment& one) {
+                    return sameEnds(one, marked);
+                });
+            }));
+    }
+
+    void cutsOneCorner_data() {
+        QTest::addColumn<QString>("title");
+        QTest::addColumn<QString>("frame");
+        QTest::newRow("round") << str("Round Corners...") << str("10.00,10.00 60.00,40.00");
+        QTest::newRow("bevel") << str("Bevel Corners...") << str("10.00,10.00 60.00,40.00");
+        QTest::newRow("dogbone") << str("Dogbones...") << str("10.00,10.00 60.88,40.88");
+    }
+    void cutsOneCorner() {
+        QFETCH(QString, title);
+        QFETCH(QString, frame);
+        Workshop shop(2);
+        // Nothing is selected, and nothing needs to be.
+        QVERIFY(action(shop.window, qPrintable(title))->isEnabled());
+        QVERIFY(!action(shop.window, "Join...")->isEnabled());
+        action(shop.window, qPrintable(title))->trigger();
+        const Below panel{shop};
+        QVERIFY(panel.path());
+        QVERIFY(panel.says("For all corners of an object, select it."));
+        QVERIFY(panel.part<QLabel>("hint").isVisible());
+        panel.number().setText(str("3"));
+        doesWhatItShows(shop, 0, {60, 40});
+        QCOMPARE(frameOf(shop, 0), frame);
+        QCOMPARE(shop.selected(), QStringList{});
+        // The strip stays for the next one.
+        QVERIFY(panel.path());
+        doesWhatItShows(shop, 1, {110, 10});
+        doesWhatItShows(shop, 0, {10, 10});
+
+        // Elsewhere a click selects, and then it is about all corners again.
+        shop.click({10, 25});
+        QCOMPARE(shop.selected(), QStringList{str("v1")});
+        QVERIFY(panel.path());
+        for (int i = 0; i < 3; ++i)
+            action(shop.window, "Undo")->trigger();
+        QVERIFY(until([&] { return contoursOf(shop, 0)[0].segments().size() == 4; }));
+        QCOMPARE(contoursOf(shop, 1)[0].segments().size(), std::size_t(4));
+
+        // The number is remembered, also without the button.
+        QTest::keyClick(&panel.number(), Qt::Key_Escape);
+        QVERIFY(!panel.path());
+        shop.go({200, 200});
+        shop.go({60, 40});
+        QVERIFY(!shop.canvas().piece() && !shop.canvas().marks().corner);
+        action(shop.window, qPrintable(title))->trigger();
+        QCOMPARE(panel.number().text(), str("3"));
+    }
+
+    void cutsTBones() {
+        Workshop shop(0);
+        rectangleAt(shop, {100, 100}, 100, 100);
+        QCOMPARE(run(shop.project(), "draw.polyline",
+                     obj({{"on", "l1"},
+                          {"points", QJsonArray{QJsonArray{400, 100}, QJsonArray{470, 170},
+                                                QJsonArray{400, 240}, QJsonArray{330, 170}}},
+                          {"closed", true}})),
+                 QString());
+        QVERIFY(hasObjects(shop, 2));
+        action(shop.window, "T-Bones...")->trigger();
+        const Below panel{shop};
+        panel.number().setText(str("5"));
+        const QString first = panel.part<QLabel>("hint").text();
+
+        // The top and then the right: it sticks out upwards. The other way round, to the right.
+        shop.click({140, 200});
+        QCOMPARE(shop.canvas().marks().sides.size(), std::size_t(1));
+        QVERIFY(panel.part<QLabel>("hint").text() != first);
+        doesWhatItShows(shop, 0, {200, 140});
+        QCOMPARE(frameOf(shop, 0), str("100.00,100.00 200.00,205.00"));
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(until([&] { return contoursOf(shop, 0)[0].segments().size() == 4; }));
+        shop.click({200, 140});
+        doesWhatItShows(shop, 0, {140, 200});
+        QCOMPARE(frameOf(shop, 0), str("100.00,100.00 205.00,200.00"));
+
+        // One that stands on its tip: the lower right side, then the upper right one.
+        shop.click({435, 135});
+        doesWhatItShows(shop, 1, {435, 205});
+        geom::Bounds all;
+        for (const geom::Contour& contour : contoursOf(shop, 1))
+            all.include(contour.bounds());
+        // The centre lies 5 mm from the tip on the first side.
+        QVERIFY(std::abs(all.max.x - (470.0 - 5.0 / std::numbers::sqrt2 + 5.0)) < 1e-6);
+        QVERIFY(std::abs(all.max.y - 240.0) < 1e-6);
+        QCOMPARE(shop.selected(), QStringList{});
+    }
+
+    void letsGoOfTheFirstSide() {
+        Workshop shop(2);
+        action(shop.window, "T-Bones...")->trigger();
+        const Below panel{shop};
+        const auto held = [&] { return shop.canvas().marks().sides.size(); };
+        const QString hint = panel.part<QLabel>("hint").text();
+        const auto revision = shop.project().view()->revision;
+        shop.click({30, 40});
+        shop.click({35, 40});
+        QCOMPARE(shop.messages, QStringList{str("This is the same side.")});
+        // Of another object, or on the other side.
+        shop.messages.clear();
+        shop.click({110, 25});
+        shop.click({30, 10});
+        QCOMPARE(shop.messages.size(), 2);
+        QCOMPARE(shop.messages[0], shop.messages[1]);
+        QVERIFY(shop.canvas().marks().sides.size() == 2 && !shop.canvas().piece());
+        // Where there is nothing it is only a click.
+        shop.click({85, 60});
+        QCOMPARE(held(), std::size_t(1));
+
+        shop.key(Qt::Key_Escape);
+        QCOMPARE(held(), std::size_t(0));
+        QCOMPARE(panel.part<QLabel>("hint").text(), hint);
+        QVERIFY(panel.path());
+        shop.click({30, 40});
+        QTest::keyClick(&panel.number(), Qt::Key_Escape);
+        QVERIFY(panel.path());
+        QTest::keyClick(&panel.number(), Qt::Key_Escape);
+        QVERIFY(!panel.path());
+        QCOMPARE(held(), std::size_t(0));
+
+        // Someone else changes it.
+        action(shop.window, "T-Bones...")->trigger();
+        shop.click({30, 40});
+        shop.go({85, 60});
+        QCOMPARE(held(), std::size_t(1));
+        shop.agent->command("transform.move",
+                            obj({{"objects", str("v1")}, {"by", QJsonArray{0, 100}}}));
+        QVERIFY(until([&] { return held() == 0; }));
+        QCOMPARE(panel.part<QLabel>("hint").text(), hint);
+        QCOMPARE(shop.project().view()->revision, revision + 1);
+        // Another tool, and the strip and all of it is gone.
+        shop.click({130, 40});
+        QCOMPARE(held(), std::size_t(1));
+        action(shop.window, "Rectangle")->trigger();
+        QVERIFY(!panel.path());
+        QCOMPARE(held(), std::size_t(0));
+        // It does not come back either.
+        action(shop.window, "T-Bones...")->trigger();
+        shop.go({130, 60});
+        QCOMPARE(held(), std::size_t(0));
+        // With the second click it is done with, even before the host has answered.
+        panel.number().setText(str("3"));
+        shop.click({130, 40});
+        QCOMPARE(held(), std::size_t(1));
+        shop.click({160, 25});
+        QTest::keyClick(&panel.number(), Qt::Key_Escape);
+        QVERIFY(!panel.path());
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.project().view()->revision, revision + 2);
+    }
+
+    void saysWhyACornerIsLeft() {
+        Workshop shop(1);
+        line(shop, {200, 100}, {250, 100});
+        action(shop.window, "Round Corners...")->trigger();
+        const Below panel{shop};
+        panel.number().setText(str("40"));
+        const auto revision = shop.project().view()->revision;
+        shop.go({60, 40});
+        QVERIFY(shop.canvas().marks().corner && !shop.canvas().piece());
+        shop.click({60, 40});
+        QCOMPARE(shop.messages, QStringList{str("A side of this corner is too short for it.")});
+        shop.messages.clear();
+        panel.number().setText(str("x"));
+        shop.click({60, 40});
+        QCOMPARE(shop.messages, QStringList{str("This needs a number above 0.")});
+        // It follows what is typed while the pointer stays.
+        panel.number().setText(str("4"));
+        QVERIFY(shop.canvas().piece());
+        const double length = shop.canvas().piece()->length();
+        panel.number().setText(str("8"));
+        QVERIFY(std::abs(shop.canvas().piece()->length() - 2.0 * length) < 1e-9);
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.project().view()->revision, revision);
+
+        // It is about what was seen.
+        shop.messages.clear();
+        QVERIFY(shop.isDoneUnseen("transform.move",
+                                  obj({{"objects", str("v1")}, {"by", QJsonArray{5, 0}}})));
+        shop.click({60, 40});
+        QVERIFY(until([&] { return !shop.messages.isEmpty(); }));
+        QCOMPARE(shop.messages, QStringList{str("Another program changed this meanwhile: v1. "
+                                                "No corner was rounded.")});
+    }
+
+    // Clicks that come before the last one is done, and double clicks.
+    void cutsCornersFast() {
+        Workshop shop(1);
+        action(shop.window, "Round Corners...")->trigger();
+        Below{shop}.number().setText(str("3"));
+        const auto revision = shop.project().view()->revision;
+        shop.click({60, 40});
+        const auto marked = shop.canvas().piece();
+        shop.go({10, 10});
+        // Until it is done.
+        if (shop.project().view()->revision == revision) {
+            QVERIFY(marked && shop.canvas().piece() == marked);
+            QCOMPARE(shop.canvas().marks().corner, (geom::Vec2{60, 40}));
+        }
+        shop.click({10, 10});
+        QVERIFY(until([&] { return shop.project().view()->revision == revision + 2; }));
+        QVERIFY(shop.settles());
+        QCOMPARE(contoursOf(shop, 0)[0].segments().size(), std::size_t(6));
+        const QPoint at = shop.at({60, 10});
+        QTest::mouseClick(&shop.canvas(), Qt::LeftButton, {}, at);
+        QTest::mouseDClick(&shop.canvas(), Qt::LeftButton, {}, at);
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.project().view()->revision, revision + 3);
+        QCOMPARE(shop.selected(), QStringList{});
+
+        // One that waits is given up with the strip, also if there is a new one at once.
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(until([&] { return shop.project().view()->revision == revision + 4; }));
+        shop.click({60, 10});
+        shop.click({10, 40});
+        shop.key(Qt::Key_Escape);
+        QVERIFY(Below{shop}.path());
+        action(shop.window, "Round Corners...")->trigger();
+        QVERIFY(shop.settles());
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.project().view()->revision, revision + 5);
+    }
+
+    // A click acts on the corner that was to be seen, whatever else is on its way.
+    void cutsCornersAfterOwnChanges() {
+        Workshop shop(1);
+        const QString changed =
+            str("What was clicked has changed meanwhile. The corner was left as it was.");
+        action(shop.window, "Round Corners...")->trigger();
+        Below{shop}.number().setText(str("3"));
+        shop.click({60, 40});
+        QVERIFY(shop.settles());
+        QCOMPARE(contoursOf(shop, 0)[0].segments().size(), std::size_t(5));
+
+        // The undo does not touch this one.
+        action(shop.window, "Undo")->trigger();
+        shop.click({10, 10});
+        QVERIFY(shop.settles());
+        QVERIFY(shop.settles());
+        QVERIFY(!shop.messages.contains(changed));
+        shop.messages.clear();
+        QCOMPARE(lengthOf(shop), 160.0 - 6.0 + 1.5 * std::numbers::pi);
+
+        // Here it puts another corner of the same object there.
+        QCOMPARE(run(shop.project(), "transform.move",
+                     obj({{"objects", str("v1")}, {"by", QJsonArray{50, 0}}})),
+                 QString());
+        QVERIFY(shop.settles());
+        const double before = lengthOf(shop);
+        shop.go({60, 40});
+        QVERIFY(shop.canvas().piece());
+        action(shop.window, "Undo")->trigger();
+        shop.click({60, 40});
+        shop.go({200, 200});
+        QVERIFY(shop.settles());
+        QVERIFY(shop.settles());
+        QCOMPARE(std::exchange(shop.messages, {}), QStringList{changed});
+        QVERIFY(!shop.canvas().marks().corner);
+        QCOMPARE(lengthOf(shop), before);
+
+        // Nothing stays marked on another sheet, or when the pointer has left.
+        shop.go({60, 40});
+        QVERIFY(shop.canvas().piece());
+        QVERIFY(shop.canvas().marks().corner);
+        action(shop.window, "Undo")->trigger(); // of the first one
+        action(shop.window, "Redo")->trigger();
+        QEvent leave(QEvent::Leave);
+        QCoreApplication::sendEvent(&shop.canvas(), &leave);
+        QVERIFY(shop.settles());
+        QVERIFY(!shop.canvas().piece());
+        QVERIFY(!shop.canvas().marks().corner);
+        QCOMPARE(shop.messages, QStringList{});
+        action(shop.window, "Duplicate Sheet")->trigger();
+        QVERIFY(until([&] { return shop.canvas().sheet() != str("s1"); }));
+        QVERIFY(shop.settles());
+        shop.click({60, 40});
+        QVERIFY(shop.canvas().marks().corner);
+        Lists{shop}.choose("sheets", 0);
+        QVERIFY(!shop.canvas().marks().corner);
+    }
+
+    // The first click for the next corner can come before the last corner is done.
+    void keepsASideMeanwhile() {
+        Workshop shop(2);
+        action(shop.window, "T-Bones...")->trigger();
+        Below{shop}.number().setText(str("3"));
+        shop.click({30, 40});
+        shop.click({60, 25});
+        shop.click({130, 40});
+        QVERIFY(shop.settles());
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.canvas().marks().sides.size(), std::size_t(1));
+        QCOMPARE(shop.messages.size(), 1); // of the first
+        shop.click({160, 25});
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.messages.size(), 2);
+        QCOMPARE(shop.messages[0], shop.messages[1]);
+        QVERIFY(contoursOf(shop, 1)[0].segments().size() > 4);
+        // Also of the object that is about to become another one.
+        const std::size_t before = contoursOf(shop, 0)[0].segments().size();
+        shop.click({30, 10});
+        shop.click({10, 25});
+        shop.click({60, 20});
+        QVERIFY(shop.settles());
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.canvas().marks().sides.size(), std::size_t(1));
+        QCOMPARE(shop.messages.size(), 3);
+        QVERIFY(contoursOf(shop, 0)[0].segments().size() > before);
+        shop.click({30, 10});
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.messages.size(), 4);
+        QCOMPARE(shop.messages[2], shop.messages[3]);
+    }
+
+    // ---- Single corners, by the reviewer
+
+    static std::size_t segmentsOf(Workshop& shop, std::size_t object) {
+        std::size_t n = 0;
+        for (const geom::Contour& contour : contoursOf(shop, object))
+            n += contour.segments().size();
+        return n;
+    }
+
+    // Two parts of one object that touch at their corners. One cut is shown, so one is made.
+    void cutsOnlyWhatIsShown_data() {
+        QTest::addColumn<QString>("title");
+        QTest::addColumn<bool>("isBySides");
+        QTest::newRow("round") << str("Round Corners...") << false;
+        QTest::newRow("bevel") << str("Bevel Corners...") << false;
+        QTest::newRow("dogbone") << str("Dogbones...") << false;
+        QTest::newRow("t-bone") << str("T-Bones...") << true;
+    }
+    void cutsOnlyWhatIsShown() {
+        QFETCH(QString, title);
+        QFETCH(bool, isBySides);
+        Workshop shop(0);
+        rectangleAt(shop, {100, 100}, 100, 100);
+        rectangleAt(shop, {200, 200}, 100, 100);
+        QCOMPARE(run(shop.project(), "arrange.group", obj({{"objects", "v1 v2"}})), QString());
+        QVERIFY(hasObjects(shop, 1));
+        QCOMPARE(contoursOf(shop, 0).size(), std::size_t(2));
+        action(shop.window, qPrintable(title))->trigger();
+        Below{shop}.number().setText(str("5"));
+        const auto old = contoursOf(shop, 0);
+        geom::Vec2 at{200, 200};
+        if (isBySides) {
+            shop.click({150, 200});
+            at = {200, 150};
+        }
+        shop.go({150, 350});
+        shop.go(at);
+        QVERIFY(shop.canvas().piece());
+        shop.click(at);
+        QVERIFY(shop.settles());
+        QVERIFY(shop.settles());
+        const auto& now = contoursOf(shop, 0);
+        QCOMPARE(int(now[0] != old[0]) + int(now[1] != old[1]), 1);
+        QCOMPARE(shop.messages, QStringList{str("Corners changed: 1.")});
+    }
+
+    // Two parts with a side in common: the corner is of the one the first side belongs to.
+    void tBonesBesideAnother() {
+        Workshop shop(0);
+        rectangleAt(shop, {100, 100}, 100, 100);
+        rectangleAt(shop, {200, 100}, 100, 100);
+        action(shop.window, "T-Bones...")->trigger();
+        Below{shop}.number().setText(str("5"));
+        shop.click({150, 200});
+        shop.click({200, 150});
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.messages, QStringList{str("Corners changed: 1.")});
+        QCOMPARE(frameOf(shop, 0), str("100.00,100.00 200.00,205.00"));
+    }
+
+    // Of a part with all other corners rounded, both sides of the last one are one line.
+    void tBonesTheLastCorner() {
+        Workshop shop(0);
+        rectangleAt(shop, {100, 100}, 100, 100);
+        QCOMPARE(run(shop.project(), "corner.fillet",
+                     obj({{"objects", "v1"},
+                          {"radius", 10},
+                          {"at", QJsonArray{QJsonArray{100, 100}, QJsonArray{200, 100},
+                                            QJsonArray{100, 200}}}})),
+                 QString());
+        QVERIFY(until([&] { return segmentsOf(shop, 0) == 7; }));
+        action(shop.window, "T-Bones...")->trigger();
+        Below{shop}.number().setText(str("5"));
+        shop.click({150, 200});
+        shop.click({200, 150});
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.messages, QStringList{str("Corners changed: 1.")});
+        QCOMPARE(frameOf(shop, 0), str("100.00,100.00 200.00,205.00"));
+    }
+
+    // Whoever clicks faster than the host answers may lose a corner, but does not get another.
+    void tBonesFast() {
+        Workshop shop(2);
+        action(shop.window, "T-Bones...")->trigger();
+        Below{shop}.number().setText(str("3"));
+        shop.click({30, 40});
+        shop.click({60, 25});
+        shop.click({130, 40});
+        shop.click({160, 25});
+        QVERIFY(shop.settles());
+        QVERIFY(shop.settles());
+        // The next one is to stick out below.
+        shop.click({130, 10});
+        shop.click({110, 25});
+        QVERIFY(shop.settles());
+        QVERIFY(shop.settles());
+        QVERIFY2(frameOf(shop, 1).startsWith(str("110.00,7.00")), qPrintable(frameOf(shop, 1)));
+    }
+
+    // A first side is held while an own change of its object is on its way, and Undo goes back
+    // through the clicks one by one.
+    void sidesOfWhatIsChanging() {
+        Workshop shop(2);
+        action(shop.window, "T-Bones...")->trigger();
+        Below{shop}.number().setText(str("3"));
+        // Four corners as fast as anybody can click: of those that wait only the last counts, but
+        // no side is taken for one of another pair.
+        shop.click({30, 40});
+        shop.click({60, 25}); // is sent
+        shop.click({30, 10});
+        shop.click({10, 25}); // waits
+        shop.click({20, 40}); // a first side
+        QCOMPARE(shop.canvas().marks().sides.size() > 0, true);
+        for (int i = 0; i < 3; ++i)
+            QVERIFY(shop.settles());
+        QCOMPARE(shop.messages,
+                 (QStringList{str("Corners changed: 1."), str("Corners changed: 1.")}));
+        QCOMPARE(frameOf(shop, 0), str("10.00,7.00 60.00,43.00"));
+        QCOMPARE(shop.canvas().marks().sides.size(), std::size_t(1));
+        shop.click({10, 25});
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.messages.size(), 3);
+        QCOMPARE(frameOf(shop, 0), str("10.00,7.00 60.00,43.00"));
+
+        // Undo takes back the side, which came last, and not the corner that waits.
+        shop.click({40, 10});
+        shop.click({60, 22}); // is sent
+        shop.click({130, 40});
+        shop.click({160, 25}); // waits, unless the host was quick
+        shop.click({130, 10}); // a first side
+        action(shop.window, "Undo")->trigger();
+        shop.go({85, 60});
+        for (int i = 0; i < 3; ++i)
+            QVERIFY(shop.settles());
+        QCOMPARE(shop.messages.size(), 5);
+        QCOMPARE(shop.canvas().marks().sides.size(), std::size_t(0));
+        QCOMPARE(frameOf(shop, 1), str("110.00,10.00 160.00,43.00"));
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(until([&] { return segmentsOf(shop, 1) == 4; }));
+    }
+
+    // Of the clicks that wait only the last one counts, also if it is one that cuts nothing.
+    void lastClickCuts() {
+        Workshop shop(2);
+        action(shop.window, "T-Bones...")->trigger();
+        Below{shop}.number().setText(str("3"));
+        const auto revision = shop.project().view()->revision;
+        shop.click({30, 40});
+        shop.click({60, 25}); // is sent
+        shop.click({30, 10});
+        shop.click({10, 25}); // waits
+        shop.click({130, 40});
+        const bool isWaiting = shop.project().view()->revision == revision;
+        shop.click({130, 10}); // makes no corner with it
+        for (int i = 0; i < 3; ++i)
+            QVERIFY(shop.settles());
+        QCOMPARE(shop.project().view()->revision, revision + (isWaiting ? 1 : 2));
+        QCOMPARE(frameOf(shop, 1), str("110.00,10.00 160.00,40.00"));
+    }
+
+    // If the first side has gone meanwhile, the window says so.
+    void saysThatTheSideIsGone() {
+        Workshop shop(1);
+        action(shop.window, "T-Bones...")->trigger();
+        Below{shop}.number().setText(str("3"));
+        shop.click({30, 40});
+        QCOMPARE(shop.canvas().marks().sides.size(), std::size_t(1));
+        QCOMPARE(run(shop.project(), "transform.move",
+                     obj({{"objects", "v1"}, {"by", QJsonArray{100, 0}}})),
+                 QString());
+        QVERIFY(shop.settles());
+        shop.go({85, 60});
+        QCOMPARE(shop.canvas().marks().sides.size(), std::size_t(0));
+        QCOMPARE(shop.messages,
+                 QStringList{str("The side that was clicked first has changed. Click it again.")});
+    }
+
+    // The corner that is shown is the one that is treated, also deep in a group, and one that
+    // another program has changed meanwhile is left alone.
+    void cornersOfANestedGroup() {
+        Workshop shop(0);
+        for (const geom::Vec2 at : {geom::Vec2{200, 200}, {100, 100}, {200, 100}, {100, 200}})
+            rectangleAt(shop, at, 100, 100);
+        for (const char* objects : {"v3 v1", "v5 v2", "v4 v6"})
+            QCOMPARE(run(shop.project(), "arrange.group", obj({{"objects", objects}})), QString());
+        QVERIFY(hasObjects(shop, 1));
+        action(shop.window, "Bevel Corners...")->trigger();
+        Below{shop}.number().setText(str("5"));
+        // All four have a corner in the middle. One after another they are cut there.
+        for (std::size_t round = 0; round < 4; ++round) {
+            const auto old = contoursOf(shop, 0);
+            shop.go({150, 350});
+            shop.go({200, 200});
+            QVERIFY(shop.canvas().piece());
+            const geom::Vec2 cut = shop.canvas().piece()->segments()[0].pointAt(0.5);
+            shop.click({200, 200});
+            QVERIFY(shop.settles());
+            QVERIFY(shop.settles());
+            const auto& now = contoursOf(shop, 0);
+            int changed = 0;
+            for (std::size_t i = 0; i < 4; ++i) {
+                if (now[i] == old[i])
+                    continue;
+                ++changed;
+                const geom::ContourPlace place = geom::nearestPlace(now[i], cut);
+                QVERIFY(geom::distance(now[i].segments()[place.segment].pointAt(place.t), cut) <
+                        1e-6);
+            }
+            QCOMPARE(changed, 1);
+        }
+        QCOMPARE(shop.messages.size(), 4);
+
+        // A child gets more segments before the window can know. The numbers have moved on.
+        shop.messages.clear();
+        shop.go({350, 350});
+        shop.go({300, 300});
+        QVERIFY(shop.canvas().piece());
+        const std::size_t old = segmentsOf(shop, 0);
+        QVERIFY(shop.isDoneUnseen(
+            "corner.chamfer",
+            obj({{"objects", "v7"}, {"distance", 7}, {"at", QJsonArray{QJsonArray{200, 100}}}})));
+        shop.click({300, 300});
+        QVERIFY(shop.settles());
+        QVERIFY(shop.settles());
+        QVERIFY(!shop.messages.contains(str("Corners changed: 1.")));
+        QCOMPARE(segmentsOf(shop, 0), old + 2);
+    }
+
+    // The first corner is refused, as another program was quicker. The one that waits and the
+    // side after it are of another object, and stay what they are.
+    void sidesAfterARefusal() {
+        Workshop shop(2);
+        action(shop.window, "T-Bones...")->trigger();
+        Below{shop}.number().setText(str("3"));
+        shop.click({30, 40});
+        QVERIFY(shop.isDoneUnseen("transform.move",
+                                  obj({{"objects", "v1"}, {"by", QJsonArray{0, 100}}})));
+        shop.click({60, 25}); // is refused
+        shop.click({130, 40});
+        shop.click({160, 25}); // waits
+        shop.click({130, 10}); // a first side
+        for (int i = 0; i < 4; ++i)
+            QVERIFY(shop.settles());
+        QCOMPARE(shop.messages.count(str("Corners changed: 1.")), 1);
+        QCOMPARE(frameOf(shop, 0), str("10.00,110.00 60.00,140.00"));
+        QCOMPARE(frameOf(shop, 1), str("110.00,10.00 160.00,43.00"));
+        QCOMPARE(shop.canvas().marks().sides.size(), std::size_t(1));
+        shop.click({110, 25});
+        QVERIFY(shop.settles());
+        QVERIFY(shop.settles());
+        QCOMPARE(frameOf(shop, 1), str("110.00,7.00 160.00,43.00"));
+    }
+
+    // While a corner waits and a side is held: Escape gives up the side, the corner is still cut,
+    // and leaving the strip gives up both.
+    void escapeWhileACornerWaits() {
+        for (const int times : {1, 2}) {
+            Workshop shop(2);
+            action(shop.window, "T-Bones...")->trigger();
+            Below{shop}.number().setText(str("3"));
+            shop.click({30, 40});
+            shop.click({60, 25}); // is sent
+            shop.click({130, 40});
+            shop.click({160, 25}); // waits
+            shop.click({130, 10}); // a first side
+            for (int i = 0; i < times; ++i)
+                QTest::keyClick(&Below{shop}.number(), Qt::Key_Escape);
+            shop.go({85, 60});
+            for (int i = 0; i < 4; ++i)
+                QVERIFY(shop.settles());
+            QCOMPARE(frameOf(shop, 0), str("10.00,10.00 60.00,43.00"));
+            QCOMPARE(frameOf(shop, 1), times == 1 ? str("110.00,10.00 160.00,43.00")
+                                                  : str("110.00,10.00 160.00,40.00"));
+            QCOMPARE(shop.canvas().marks().sides.size(), std::size_t(0));
+            QCOMPARE(Below{shop}.path() == nullptr, times == 2);
+        }
+    }
+
+    // A side is clicked while Undo or Redo of its object is on its way.
+    void sideDuringUndo() {
+        Workshop shop(1);
+        action(shop.window, "T-Bones...")->trigger();
+        Below{shop}.number().setText(str("3"));
+        shop.click({30, 40});
+        shop.click({60, 25});
+        QVERIFY(shop.settles());
+        QVERIFY(shop.settles());
+        for (const char* what : {"Undo", "Redo", "Undo"}) {
+            shop.messages.clear();
+            action(shop.window, what)->trigger();
+            shop.click({30, 10});
+            for (int i = 0; i < 3; ++i)
+                QVERIFY(shop.settles());
+            QCOMPARE(shop.messages, QStringList());
+            QCOMPARE(shop.canvas().marks().sides.size(), std::size_t(1));
+            // The mark is that of the outline as it is now.
+            QVERIFY(std::abs(shop.canvas().marks().sides[0].length() - 50.0) < 1e-6);
+            action(shop.window, "Undo")->trigger(); // only the side
+            shop.go({85, 60});
+            QVERIFY(shop.settles());
+            QCOMPARE(shop.canvas().marks().sides.size(), std::size_t(0));
+        }
+        QCOMPARE(frameOf(shop, 0), str("10.00,10.00 60.00,40.00"));
+        // And both, with a corner that comes of them.
+        action(shop.window, "Redo")->trigger();
+        shop.click({30, 10});
+        shop.click({10, 25});
+        for (int i = 0; i < 3; ++i)
+            QVERIFY(shop.settles());
+        QCOMPARE(frameOf(shop, 0), str("10.00,7.00 60.00,43.00"));
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(until([&] { return frameOf(shop, 0) == str("10.00,10.00 60.00,43.00"); }));
+    }
+
+    // An outline that crosses itself so that neither side is the inside.
+    void dogbonesOfABowTie() {
+        Workshop shop(0);
+        QCOMPARE(run(shop.project(), "draw.polyline",
+                     obj({{"on", "l1"},
+                          {"points", QJsonArray{QJsonArray{100, 100}, QJsonArray{200, 200},
+                                                QJsonArray{200, 100}, QJsonArray{100, 200}}},
+                          {"closed", true}})),
+                 QString());
+        QVERIFY(hasObjects(shop, 1));
+        action(shop.window, "Dogbones...")->trigger();
+        Below{shop}.number().setText(str("3"));
+        shop.go({150, 350});
+        shop.go({200, 200});
+        const bool isShown = shop.canvas().piece().has_value();
+        shop.click({200, 200});
+        QVERIFY(shop.settles());
+        QVERIFY(shop.settles());
+        QCOMPARE(segmentsOf(shop, 0) > 4, isShown);
+    }
+
+    // The button does what it did before there were clicks: all corners of what is selected.
+    void clicksLeaveTheButtonAlone_data() { cutsOnlyWhatIsShown_data(); }
+    void clicksLeaveTheButtonAlone() {
+        QFETCH(QString, title);
+        QFETCH(bool, isBySides);
+        Workshop shop(3);
+        shop.click({10, 25});
+        QCOMPARE(shop.selected(), QStringList{str("v1")});
+        action(shop.window, qPrintable(title))->trigger();
+        const Below panel{shop};
+        panel.number().setText(str("3"));
+        if (auto* side = panel.path()->findChild<QComboBox*>(str("side")))
+            side->setCurrentIndex(side->findData(str("inside")));
+        const auto others = contoursOf(shop, 1);
+        if (isBySides)
+            shop.click({130, 40}); // a side that is held means nothing to the button
+        const auto revision = shop.project().view()->revision;
+        panel.apply().click();
+        QVERIFY(!panel.path());
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.project().view()->revision, revision + 1);
+        QCOMPARE(shop.messages, QStringList{str("Corners changed: 4.")});
+        QCOMPARE(contoursOf(shop, 1), others);
+        QCOMPARE(shop.selected(), QStringList{str("v1")});
+        QVERIFY(shop.canvas().marks().sides.empty() && !shop.canvas().piece());
+        // And a click is only a click again.
+        shop.click({110, 25});
+        QCOMPARE(shop.selected(), QStringList{str("v2")});
+    }
+
+    // Neither a frame, nor Shift, nor a hidden or locked layer has to do with corners.
+    void cornersAndOtherClicks() {
+        Workshop shop(2);
+        action(shop.window, "Round Corners...")->trigger();
+        Below{shop}.number().setText(str("3"));
+        const auto revision = shop.project().view()->revision;
+        shop.click({60, 40}, Qt::ShiftModifier);
+        QCOMPARE(shop.selected(), QStringList{str("v1")});
+        shop.press({5, 60});
+        for (const geom::Vec2 p : {geom::Vec2{60, 40}, geom::Vec2{110, 10}, geom::Vec2{165, 5}})
+            shop.go(p);
+        shop.release({165, 5});
+        QCOMPARE(shop.selected(), (QStringList{str("v1"), str("v2")}));
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.project().view()->revision, revision);
+        const auto finds = [&](const char* command, const char* what, bool value) {
+            const auto before = shop.project().view()->revision;
+            shop.agent->command(command, obj({{"id", "l1"}, {what, value}}));
+            if (!until([&] { return shop.project().view()->revision > before; }))
+                qFatal("not done");
+            shop.go({85, 60});
+            shop.go({60, 40});
+            return shop.canvas().piece() && shop.canvas().marks().corner;
+        };
+        QVERIFY(!finds("layer.lock", "locked", true));
+        shop.click({60, 40});
+        QVERIFY(finds("layer.lock", "locked", false));
+        QVERIFY(!finds("layer.show", "visible", false));
+        shop.click({60, 40});
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.project().view()->revision, revision + 3);
+    }
+
+    // The corner is found from the same distance on the screen, however far in or out.
+    void cornersAtAnyScale() {
+        Workshop shop(0);
+        rectangleAt(shop, {300, 200}, 100, 50); // its corner is in the middle and stays there
+        action(shop.window, "Round Corners...")->trigger();
+        Below{shop}.number().setText(str("0.01"));
+        for (const double factor : {1.0, 0.25, 8.0, 10.0, 25.0}) {
+            shop.canvas().zoomBy(factor);
+            const QPoint corner = shop.at({300, 200});
+            for (const int away : {0, 3, 9}) {
+                QTest::mouseMove(&shop.canvas(), corner - QPoint(200, 100));
+                QTest::mouseMove(&shop.canvas(), corner - QPoint(away, 0));
+                QCOMPARE(shop.canvas().piece().has_value(), away < 5);
+            }
+        }
+        const auto old = contoursOf(shop, 0);
+        shop.click({300, 200});
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.messages, QStringList{str("Corners changed: 1.")});
+        QCOMPARE(segmentsOf(shop, 0), std::size_t(5));
+    }
+
+    // An object that was just moved can be cut at once, where it is to be seen.
+    void cornersOfWhatWasMoved() {
+        Workshop shop(1);
+        shop.click({10, 25});
+        action(shop.window, "T-Bones...")->trigger();
+        Below{shop}.number().setText(str("3"));
+        shop.key(Qt::Key_Right, Qt::ShiftModifier);
+        QVERIFY(shop.settles());
+        const double by = contoursOf(shop, 0)[0].bounds().min.x - 10.0;
+        QVERIFY(by > 0.0);
+        // Once more, and the two clicks before the host has answered.
+        shop.key(Qt::Key_Right, Qt::ShiftModifier);
+        shop.click({35 + 2 * by, 40});
+        shop.click({60 + 2 * by, 25});
+        QVERIFY(shop.settles());
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.messages, QStringList{str("Corners changed: 1.")});
+        QCOMPARE(contoursOf(shop, 0)[0].bounds().min.x, 10.0 + 2 * by);
+        QVERIFY(std::abs(contoursOf(shop, 0)[0].bounds().max.y - 43.0) < 1e-6);
+
+        // A side is let go of when its object is moved, and nothing is cut with it.
+        shop.click({20 + 2 * by, 40});
+        QCOMPARE(shop.canvas().marks().sides.size(), std::size_t(1));
+        const std::size_t old = segmentsOf(shop, 0);
+        shop.key(Qt::Key_Right, Qt::ShiftModifier);
+        QVERIFY(shop.settles());
+        QVERIFY(shop.settles());
+        shop.click({10 + 3 * by, 25});
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.canvas().marks().sides.size(), std::size_t(1));
+        QCOMPARE(segmentsOf(shop, 0), old);
+    }
+
+    // To the person a click is what was done last, also while it waits or only keeps a side.
+    void undoTakesBackACornerClick() {
+        Workshop shop(1);
+        action(shop.window, "Round Corners...")->trigger();
+        Below{shop}.number().setText(str("3"));
+        const double corner = 6.0 - 1.5 * std::numbers::pi; // what one takes away
+        shop.click({60, 40});
+        shop.click({10, 10}); // waits
+        action(shop.window, "Undo")->trigger();
+        for (int i = 0; i < 3; ++i)
+            QVERIFY(shop.settles());
+        QVERIFY(std::abs(lengthOf(shop) - (160.0 - corner)) < 1e-9);
+
+        // As it is an edit, there is nothing to redo after it.
+        shop.messages.clear();
+        action(shop.window, "Undo")->trigger();
+        shop.click({10, 10});
+        action(shop.window, "Redo")->trigger();
+        QCOMPARE(shop.messages, QStringList{str("Nothing to redo.")});
+        for (int i = 0; i < 3; ++i)
+            QVERIFY(shop.settles());
+        QVERIFY(std::abs(lengthOf(shop) - (160.0 - corner)) < 1e-9);
+
+        action(shop.window, "T-Bones...")->trigger();
+        const auto held = [&] { return shop.canvas().marks().sides.size(); };
+        const auto revision = shop.project().view()->revision;
+        shop.click({40, 40});
+        shop.go({85, 60});
+        QCOMPARE(held(), std::size_t(1));
+        action(shop.window, "Undo")->trigger();
+        QCOMPARE(held(), std::size_t(0));
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.project().view()->revision, revision);
+        // The click on a side is no edit, so Redo still has something.
+        shop.messages.clear();
+        action(shop.window, "Undo")->trigger();
+        shop.click({40, 40});
+        action(shop.window, "Redo")->trigger();
+        for (int i = 0; i < 3; ++i)
+            QVERIFY(shop.settles());
+        QVERIFY(!shop.messages.contains(str("Nothing to redo.")));
+        QCOMPARE(shop.project().view()->revision, revision + 2);
     }
 
     // Whoever goes on meanwhile keeps what they selected.

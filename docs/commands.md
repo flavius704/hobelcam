@@ -215,13 +215,14 @@ Cut corners off with a line.
 hobel corner chamfer <project.hbl>
 ```
 
-Corners that point outwards and inwards are treated alike. Each point in at has to be within 0.01 mm of a corner, or the command is refused with not_found. Objects keep their ids; one that changes becomes an ordinary path, and one without a corner to change stays as it is. Refused with locked if an object is on a locked layer. The reasons for a skipped corner: no_corner, edge_too_short, cuts_contour (the cut would meet another part of the contour).
+Corners that point outwards and inwards are treated alike. Each point in at has to be within 0.01 mm of a corner, or the command is refused with not_found. It means every corner that is so near, also of several contours; segments can tell them apart. Objects keep their ids; one that changes becomes an ordinary path, and one without a corner to change stays as it is. Refused with locked if an object is on a locked layer. The reasons for a skipped corner: no_corner, edge_too_short, cuts_contour (the cut would meet another part of the contour).
 
 | Argument | Type | Notes | |
 |---|---|---|---|
 | `objects` | selector | required | Which objects: ids, selected, or filters such as "layer=Cut closed size<10". |
 | `distance` | number | required, mm, above 1e-06 | From the corner to the cut, straight, on both edges. |
 | `at` | x,y | mm, at least 1 and at most 1024 items | Only the corners at these points, instead of every corner. |
+| `segments` | integer | at least 0, at least 1 and at most 1024 items | Instead of at: only the corners where these segments of the one object start, counted from 0 as query.segments lists them. |
 
 | Result | Type | Notes | |
 |---|---|---|---|
@@ -239,7 +240,7 @@ Cut corners out so that a round cutter leaves room for a square part.
 hobel corner dogbone <project.hbl>
 ```
 
-Only corners the cutter cannot reach are cut: seen from its side, those that point away from it. The cutter's centre moves along the bisector until its edge touches the corner. With side nesting, the contours of all the objects on a sheet are read together: the outermost are parts, those inside them holes, and so on. A contour that another one crosses is skipped with unclear_side. Refused with open_contour if a contour is open. Each point in at has to be within 0.01 mm of a corner, or the command is refused with not_found. Objects keep their ids; one that changes becomes an ordinary path, and one without a corner to change stays as it is. Refused with locked if an object is on a locked layer. The reasons for a skipped corner: no_corner, edge_too_short, cuts_contour (the cut would meet another part of the contour) and, for a corner named in at, reachable (or flatter than largest_angle).
+Only corners the cutter cannot reach are cut: seen from its side, those that point away from it. The cutter's centre moves along the bisector until its edge touches the corner. With side nesting, the contours of all the objects on a sheet are read together: the outermost are parts, those inside them holes, and so on. A contour that another one crosses is skipped with unclear_side. Refused with open_contour if a contour is open. Each point in at has to be within 0.01 mm of a corner, or the command is refused with not_found. It means every corner that is so near, also of several contours; segments can tell them apart. Objects keep their ids; one that changes becomes an ordinary path, and one without a corner to change stays as it is. Refused with locked if an object is on a locked layer. The reasons for a skipped corner: no_corner, edge_too_short, cuts_contour (the cut would meet another part of the contour) and, for a corner that is named, reachable (or flatter than largest_angle).
 
 | Argument | Type | Notes | |
 |---|---|---|---|
@@ -249,6 +250,7 @@ Only corners the cutter cannot reach are cut: seen from its side, those that poi
 | `side` | inside\|outside\|nesting | required | Where the cutter runs: inside each contour, outside it, or outside parts and inside the holes in them, by how the contours are nested. |
 | `largest_angle` | number | degrees, above 0 and at most 179, default 140 | Corners flatter than this are left alone. |
 | `at` | x,y | mm, at least 1 and at most 1024 items | Only the corners at these points, instead of every corner. |
+| `segments` | integer | at least 0, at least 1 and at most 1024 items | Instead of at: only the corners where these segments of the one object start, counted from 0 as query.segments lists them. |
 
 | Result | Type | Notes | |
 |---|---|---|---|
@@ -266,13 +268,14 @@ Round corners with an arc.
 hobel corner fillet <project.hbl>
 ```
 
-The arc touches both edges, on corners that point outwards and inwards alike. Each point in at has to be within 0.01 mm of a corner, or the command is refused with not_found. Objects keep their ids; one that changes becomes an ordinary path, and one without a corner to change stays as it is. Refused with locked if an object is on a locked layer. The reasons for a skipped corner: no_corner, edge_too_short, cuts_contour (the cut would meet another part of the contour), no_fit (no such arc touches both edges) and cubic_edge (fillet does not follow Bézier curves).
+The arc touches both edges, on corners that point outwards and inwards alike. Each point in at has to be within 0.01 mm of a corner, or the command is refused with not_found. It means every corner that is so near, also of several contours; segments can tell them apart. Objects keep their ids; one that changes becomes an ordinary path, and one without a corner to change stays as it is. Refused with locked if an object is on a locked layer. The reasons for a skipped corner: no_corner, edge_too_short, cuts_contour (the cut would meet another part of the contour), no_fit (no such arc touches both edges) and cubic_edge (fillet does not follow Bézier curves).
 
 | Argument | Type | Notes | |
 |---|---|---|---|
 | `objects` | selector | required | Which objects: ids, selected, or filters such as "layer=Cut closed size<10". |
 | `radius` | number | required, mm, above 1e-06 | The radius of the arc. |
 | `at` | x,y | mm, at least 1 and at most 1024 items | Only the corners at these points, instead of every corner. |
+| `segments` | integer | at least 0, at least 1 and at most 1024 items | Instead of at: only the corners where these segments of the one object start, counted from 0 as query.segments lists them. |
 
 | Result | Type | Notes | |
 |---|---|---|---|
@@ -290,7 +293,7 @@ Cut corners out along one edge, so that the cut shows on one side only.
 hobel corner t-bone <project.hbl>
 ```
 
-Only corners the cutter cannot reach are cut: seen from its side, those that point away from it. The centre is the radius away from the corner. With side nesting, the contours of all the objects on a sheet are read together: the outermost are parts, those inside them holes, and so on. A contour that another one crosses is skipped with unclear_side. Refused with open_contour if a contour is open. Each point in at has to be within 0.01 mm of a corner, or the command is refused with not_found. Objects keep their ids; one that changes becomes an ordinary path, and one without a corner to change stays as it is. Refused with locked if an object is on a locked layer. The reasons for a skipped corner: no_corner, edge_too_short, cuts_contour (the cut would meet another part of the contour), not_right_angle and, for a corner named in at, reachable.
+Only corners the cutter cannot reach are cut: seen from its side, those that point away from it. The centre is the radius away from the corner. With side nesting, the contours of all the objects on a sheet are read together: the outermost are parts, those inside them holes, and so on. A contour that another one crosses is skipped with unclear_side. Refused with open_contour if a contour is open. Each point in at has to be within 0.01 mm of a corner, or the command is refused with not_found. It means every corner that is so near, also of several contours; segments can tell them apart. Objects keep their ids; one that changes becomes an ordinary path, and one without a corner to change stays as it is. Refused with locked if an object is on a locked layer. The reasons for a skipped corner: no_corner, edge_too_short, cuts_contour (the cut would meet another part of the contour), not_right_angle and, for a corner that is named, reachable.
 
 | Argument | Type | Notes | |
 |---|---|---|---|
@@ -299,8 +302,10 @@ Only corners the cutter cannot reach are cut: seen from its side, those that poi
 | `clearance` | number | mm, at least 0, default 0 | Added to the radius. |
 | `side` | inside\|outside\|nesting | required | Where the cutter runs: inside each contour, outside it, or outside parts and inside the holes in them, by how the contours are nested. |
 | `edge` | longer\|shorter\|horizontal\|vertical | default longer | The edge the cutter's centre lies on. |
+| `edge_near` | x,y | mm | Instead of edge, which then means nothing: of the two edges of a corner, the centre lies on the one nearer to this point. If both are equally near, on the one that reaches further left at the corner, or else further down. |
 | `largest_deviation` | number | degrees, at least 0 and at most 45, default 5 | How far from 90 degrees a corner may be to be cut. |
 | `at` | x,y | mm, at least 1 and at most 1024 items | Only the corners at these points, instead of every corner. |
+| `segments` | integer | at least 0, at least 1 and at most 1024 items | Instead of at: only the corners where these segments of the one object start, counted from 0 as query.segments lists them. |
 
 | Result | Type | Notes | |
 |---|---|---|---|

@@ -87,6 +87,23 @@ public:
     void setPiece(std::optional<geom::Contour> piece);
     const std::optional<geom::Contour>& piece() const { return m_piece; }
 
+    // While this is on, it is told where the pointer is, and the left button still selects and
+    // moves. Only a click where setTakesClick() says so is told with picked() instead, unless
+    // Shift is held.
+    void setPointing(bool isPointing);
+    void setTakesClick(bool takesClick); // where the pointer is
+    // The next click belongs to one before it. So a double click is two, and Escape gives up the
+    // one before with pickingLeft().
+    void setHolding(bool isHolding) { m_isHolding = isHolding; }
+    void pointAgain(); // something else may be under the pointer now
+    struct Marks {
+        std::vector<geom::Contour> sides;
+        std::optional<geom::Vec2> corner;
+        friend bool operator==(const Marks&, const Marks&) = default;
+    };
+    void setMarks(Marks marks);
+    const Marks& marks() const { return m_pointed; }
+
     const SheetIndex& index(); // of what is shown
     double reach() const;      // of the pointer, in mm
 
@@ -172,7 +189,6 @@ private:
     void drawingMoved();                  // paint and tell
     void pick(QPointF at);
     void followCamera(const Camera& before);
-    void pointAgain(); // something else may be under the pointer now
     void forgetSent();
 
     Scene m_scene;
@@ -223,7 +239,12 @@ private:
     int m_lastSent = 0;
 
     bool m_isPicking = false;
-    std::optional<QPointF> m_pointer; // while it is over the canvas and picks
+    bool m_isPointing = false;
+    bool m_takesClick = false;
+    bool m_isHolding = false;
+    bool m_wasTaken = false;          // the last click
+    std::optional<QPointF> m_pointer; // while it is over the canvas and picks or points
+    Marks m_pointed;
     std::optional<geom::Contour> m_piece;
 
     SheetIndex m_index;
