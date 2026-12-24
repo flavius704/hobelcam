@@ -9678,6 +9678,66 @@ private slots:
         QCOMPARE(shop.project().seen(), revision + 1);
         QVERIFY(isNodeNear(shop, 2, {80, 60}));
     }
+
+    // ---- Review of fccffe2
+
+    // A cut behind a refused edit is taken out with it, and the tool goes on.
+    void cutBehindARefusedOne() {
+        Workshop shop(1);
+        takeNodes(shop);
+        const Nodes nodes{shop};
+        shop.click({60, 40});
+        nodes.enter("x", "1500000000");
+        shop.key(Qt::Key_C);
+        QVERIFY(shop.settles() && shop.settles());
+        QVERIFY(nodes.shows("10,10 60,10 60,40 10,40"));
+        QCOMPARE(shop.messages.size(), 1);
+        nodes.enter("x", "70");
+        QVERIFY(nodes.brings("10,10 60,10 70,40 10,40"));
+        QVERIFY(nodes.isAt("70", "40"));
+    }
+
+    void makesTheOtherEndTheStart() {
+        Workshop shop(0);
+        polyline(shop, {{100, 100}, {200, 100}, {200, 200}}, false);
+        takeNodesAt(shop, {150, 100});
+        const Nodes nodes{shop};
+        shop.click({200, 100});
+        QVERIFY(nodes.says("1 node(s)"));
+        QVERIFY(!nodes.button("start").isEnabled());
+        shop.key(Qt::Key_P);
+        QVERIFY(shop.settles());
+        QVERIFY(nodes.shows("100,100 200,100 200,200"));
+        shop.click({200, 200});
+        QVERIFY(nodes.button("start").isEnabled());
+        nodes.push("start");
+        QVERIFY(nodes.shows("200,200 200,100 100,100"));
+        QVERIFY(!nodes.button("start").isEnabled());
+        QVERIFY(nodes.isAt("200", "200"));
+        shop.key(Qt::Key_P); // once more is no second turn
+        QVERIFY(nodes.brings("200,200 200,100 100,100"));
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(nodes.brings("100,100 200,100 200,200"));
+        QVERIFY(nodes.isAt("200", "200"));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    // A number that is refused by the window is said, and the next good one works.
+    void typesAfterOneThatIsNotTaken() {
+        Workshop shop(0);
+        line(shop, {100, 100}, {200, 100});
+        takeNodesAt(shop, {150, 100});
+        const Nodes nodes{shop};
+        shop.click({200, 100});
+        nodes.enter("x", "100");
+        QVERIFY(nodes.says("The node cannot go there."));
+        nodes.enter("x", "200"); // where it is
+        QVERIFY(nodes.isAt("200", "100"));
+        nodes.enter("x", "250");
+        QVERIFY(nodes.brings("100,100 250,100"));
+        QVERIFY(nodes.says("1 node(s)"));
+        QVERIFY(nodes.isAt("250", "100"));
+    }
 };
 
 HOBEL_WIDGET_TEST_MAIN(WindowTest)
