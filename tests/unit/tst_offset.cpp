@@ -543,6 +543,22 @@ private slots:
         }
     }
 
+    // The tip of this curve is narrower than the lines that follow it may be off. Once it
+    // left a speck behind, which reached beyond the end of its line.
+    void narrowTipOfACurve() {
+        const Contour tongue = *ContourBuilder({12.3308929053, 0.02216512654})
+                                    .cubicTo({12.0071549427, -0.784188508018},
+                                             {11.914264371, -0.92372315656}, {12.3700830968, 0})
+                                    .close();
+        for (const OffsetCorners corners :
+             {OffsetCorners::Round, OffsetCorners::Sharp, OffsetCorners::Bevel})
+            for (const double distance : {-0.03, -0.3, -3.0}) {
+                const auto shrunk = offset({{tongue}}, distance, corners);
+                QVERIFY(shrunk);
+                QCOMPARE(shrunk->size(), std::size_t{0});
+            }
+    }
+
     // Round covers all that bevel does and sharp all that round does, and they differ only
     // near corners.
     void cornersLieWithinEachOther_data() { mixedShapeMatchesDistances_data(); }

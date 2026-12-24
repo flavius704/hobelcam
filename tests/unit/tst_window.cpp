@@ -2983,9 +2983,11 @@ private slots:
         const Below panel{shop};
         QVERIFY(panel.says("New outlines: 2."));
         panel.number().setText(str("x"));
-        QVERIFY(panel.says("This needs a number."));
+        QVERIFY(panel.says("Distance: This needs a number above 0."));
+        panel.number().setText(numberText(20));
+        QVERIFY(panel.says("New outlines: 2."));
         panel.number().setText(str("-20"));
-        QVERIFY(panel.says("This needs a number above 0."));
+        QVERIFY(panel.says("Distance: This needs a number above 0."));
         const auto choose = [&](const char* list, const char* title) {
             auto& box = panel.part<QComboBox>(list);
             box.setCurrentIndex(box.findText(str(title)));
@@ -3022,7 +3024,7 @@ private slots:
         QCOMPARE(objectsIn(shop.project()), std::size_t(6));
         QCOMPARE(frameOf(shop, 1), str("7.50,7.50 62.50,42.50"));
         QCOMPARE(frameOf(shop, 2), str("12.50,12.50 57.50,37.50"));
-        for (const std::size_t i : {1, 2})
+        for (const std::size_t i : {std::size_t{1}, std::size_t{2}})
             QCOMPARE(contoursOf(shop, i).at(0).segments().size(), std::size_t(4));
         action(shop.window, "Undo")->trigger();
         QVERIFY(until([&] { return objectsIn(shop.project()) == 2; }));

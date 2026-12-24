@@ -104,18 +104,33 @@ double distanceToChord(Vec2 p, Vec2 a, Vec2 b) {
     return distance(p, a + chord * t);
 }
 
-// Adds the ends of the lines that follow the cubic within the tolerance, without its start.
-void flatten(std::vector<Vec2>& points, const Segment& cubic, double tolerance, int depth = 0) {
-    const bool flat =
-        std::max(distanceToChord(cubic.control1(), cubic.start(), cubic.end()),
-                 distanceToChord(cubic.control2(), cubic.start(), cubic.end())) <= tolerance;
+// Whether a point lies beside the line from a to b, not beyond its ends.
+bool isBeside(Vec2 p, Vec2 a, Vec2 b) {
+    const double length = distance(a, b);
+    const double along = dot(p - a, b - a);
+    return along >= -tol::kSamePoint * length && along <= (length + tol::kSamePoint) * length;
+}
+
+enum class Follow {
+    Within,    // no farther from the lines than the tolerance
+    AndBeside, // and nowhere beyond the ends of its line, as where it turns back in little width
+};
+
+// Adds the ends of the lines that follow the cubic, without its start.
+void flatten(std::vector<Vec2>& points, const Segment& cubic, double tolerance,
+             Follow follow = Follow::Within, int depth = 0) {
+    const auto follows = [&](Vec2 control) {
+        return distanceToChord(control, cubic.start(), cubic.end()) <= tolerance &&
+               (follow == Follow::Within || isBeside(control, cubic.start(), cubic.end()));
+    };
+    const bool flat = follows(cubic.control1()) && follows(cubic.control2());
     if (flat || depth >= kDeepestSplit) {
         points.push_back(cubic.end());
         return;
     }
     const auto [first, second] = cubic.split(0.5);
-    flatten(points, first, tolerance, depth + 1);
-    flatten(points, second, tolerance, depth + 1);
+    flatten(points, first, tolerance, follow, depth + 1);
+    flatten(points, second, tolerance, follow, depth + 1);
 }
 
 void addCubic(std::vector<Contour>& pieces, const Segment& cubic, double radius) {
@@ -217,7 +232,7 @@ private:
         std::vector<Vec2> points;
         // Finer where the edge moves by little, but not so fine that rounding shows.
         const double tolerance = std::clamp(m_distance / 4.0, 10.0 * tol::kSamePoint, tol::kCurve);
-        flatten(points, edge, tolerance);
+        flatten(points, edge, tolerance, Follow::AndBeside);
         Vec2 at = edge.start();
         Vec2 along = edge.startDirection();
         for (const Vec2 next : points) {
