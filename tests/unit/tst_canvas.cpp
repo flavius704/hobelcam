@@ -1754,7 +1754,7 @@ private slots:
         QEvent leave(QEvent::Leave);
         QCoreApplication::sendEvent(&desk.canvas, &leave);
         QVERIFY(!desk.canvas.snap());
-        desk.go({30, 30});
+        desk.go({30, 29});
         QVERIFY(desk.canvas.snap());
         desk.canvas.setPicking(false);
         QVERIFY(!desk.canvas.snap());

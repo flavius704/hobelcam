@@ -587,6 +587,66 @@ class WindowTest : public QObject {
         QVERIFY(hasObjects(shop, 3));
     }
 
+    // The strip of the transform tool.
+    struct Numbers {
+        Workshop& shop;
+
+        TransformPanel* panel() const {
+            const auto all = shop.window.findChildren<TransformPanel*>();
+            for (TransformPanel* one : all)
+                if (!one->isHidden())
+                    return one;
+            return nullptr;
+        }
+        template <typename Widget> Widget& part(const char* name) const {
+            return *panel()->findChild<Widget*>(str(name));
+        }
+        QLineEdit& field(const char* name) const { return part<QLineEdit>(name); }
+        QString shows(const char* name) const { return field(name).text(); }
+        QString hint() const { return part<QLabel>("hint").text(); }
+        bool can(const char* button) const { return part<QPushButton>(button).isEnabled(); }
+        // As a person does, with the comma of their language.
+        void type(const char* name, const char* number) const {
+            field(name).setFocus();
+            field(name).selectAll();
+            QTest::keyClicks(&field(name), local(number));
+        }
+        void enter(const char* name, const char* number) const {
+            type(name, number);
+            QTest::keyClick(&field(name), Qt::Key_Return);
+        }
+        void press(const char* button) const {
+            QVERIFY2(can(button), button);
+            QTest::mouseClick(&part<QPushButton>(button), Qt::LeftButton);
+        }
+        void anchor(Anchor place) const {
+            QTest::mouseClick(
+                &part<QToolButton>(qPrintable(str("anchor%1").arg(static_cast<int>(place)))),
+                Qt::LeftButton);
+        }
+        // Of the first object.
+        bool brings(const char* frame) const {
+            const bool does = until([&] {
+                shop.agent->pump();
+                return frameOf(shop, 0) == str(frame);
+            });
+            if (!does)
+                qWarning() << frameOf(shop, 0) << shop.messages;
+            return does && shop.settles();
+        }
+        bool isAt(geom::Vec2 point) const {
+            const auto& at = shop.canvas().reference();
+            const bool is = at && geom::distance(*at, point) < 1e-9;
+            if (!is && at)
+                qWarning() << at->x << at->y;
+            return is && shows("toX") == shown(point.x) && shows("toY") == shown(point.y);
+        }
+        static QString shown(double value) { return numberText(roundedTo(value, 1000.0)); }
+        static QString local(const char* number) {
+            return str(number).replace(u'.', QLocale().decimalPoint());
+        }
+    };
+
 private slots:
     void init() {
         m_dir = std::make_unique<QTemporaryDir>();
@@ -4742,65 +4802,6 @@ private slots:
 
     // ---- Moving, turning and sizing by numbers
 
-    // The strip of the transform tool.
-    struct Numbers {
-        Workshop& shop;
-
-        TransformPanel* panel() const {
-            const auto all = shop.window.findChildren<TransformPanel*>();
-            for (TransformPanel* one : all)
-                if (!one->isHidden())
-                    return one;
-            return nullptr;
-        }
-        template <typename Widget> Widget& part(const char* name) const {
-            return *panel()->findChild<Widget*>(str(name));
-        }
-        QLineEdit& field(const char* name) const { return part<QLineEdit>(name); }
-        QString shows(const char* name) const { return field(name).text(); }
-        QString hint() const { return part<QLabel>("hint").text(); }
-        bool can(const char* button) const { return part<QPushButton>(button).isEnabled(); }
-        // As a person does, with the comma of their language.
-        void type(const char* name, const char* number) const {
-            field(name).setFocus();
-            field(name).selectAll();
-            QTest::keyClicks(&field(name), local(number));
-        }
-        void enter(const char* name, const char* number) const {
-            type(name, number);
-            QTest::keyClick(&field(name), Qt::Key_Return);
-        }
-        void press(const char* button) const {
-            QVERIFY2(can(button), button);
-            QTest::mouseClick(&part<QPushButton>(button), Qt::LeftButton);
-        }
-        void anchor(Anchor place) const {
-            QTest::mouseClick(
-                &part<QToolButton>(qPrintable(str("anchor%1").arg(static_cast<int>(place)))),
-                Qt::LeftButton);
-        }
-        // Of the first object.
-        bool brings(const char* frame) const {
-            const bool does = until([&] {
-                shop.agent->pump();
-                return frameOf(shop, 0) == str(frame);
-            });
-            if (!does)
-                qWarning() << frameOf(shop, 0) << shop.messages;
-            return does && shop.settles();
-        }
-        bool isAt(geom::Vec2 point) const {
-            const auto& at = shop.canvas().reference();
-            const bool is = at && geom::distance(*at, point) < 1e-9;
-            if (!is && at)
-                qWarning() << at->x << at->y;
-            return is && shows("toX") == shown(point.x) && shows("toY") == shown(point.y);
-        }
-        static QString shown(double value) { return numberText(roundedTo(value, 1000.0)); }
-        static QString local(const char* number) {
-            return str(number).replace(u'.', QLocale().decimalPoint());
-        }
-    };
     // With one rectangle from (10, 10) to (60, 40) that is selected.
     static void takeTool(Workshop& shop) {
         shop.click({10, 25});
@@ -4967,7 +4968,7 @@ private slots:
         Workshop shop(0);
         QCOMPARE(
             run(shop.project(), "draw.circle",
-                obj({{"on", layerIds(shop)[0]}, {"center", QJsonArray{50, 50}}, {"radius", 20}})),
+                obj({{"on", layerIds(shop)[0]}, {"centre", QJsonArray{50, 50}}, {"radius", 20}})),
             QString());
         QVERIFY(until([&] { return objectsIn(shop.project()) == 1; }));
         action(shop.window, "Select All")->trigger();
@@ -5047,13 +5048,13 @@ private slots:
         // Others too.
         QVERIFY(shop.isDoneUnseen(
             "transform.move",
-            obj({{"objects", QJsonArray{str("v1")}}, {"by", QJsonArray{10 - at.x, 10 - at.y}}})));
+            obj({{"objects", str("v1")}, {"by", QJsonArray{10 - at.x, 10 - at.y}}})));
         QVERIFY(numbers.brings("10.00,10.00 60.00,40.00"));
         QVERIFY(numbers.isAt({10, 10}));
         // What is being typed stays meanwhile.
         numbers.type("toX", "77");
         QCOMPARE(run(shop.project(), "transform.move",
-                     obj({{"objects", QJsonArray{str("v1")}}, {"by", QJsonArray{0, 5}}})),
+                     obj({{"objects", str("v1")}, {"by", QJsonArray{0, 5}}})),
                  QString());
         QVERIFY(numbers.brings("10.00,15.00 60.00,45.00"));
         QCOMPARE(numbers.shows("toX"), str("77"));
@@ -5068,8 +5069,8 @@ private slots:
         Workshop shop(1);
         takeTool(shop);
         const Numbers numbers{shop};
-        QVERIFY(shop.isDoneUnseen("transform.move", obj({{"objects", QJsonArray{str("v1")}},
-                                                         {"by", QJsonArray{100, 0}}})));
+        QVERIFY(shop.isDoneUnseen("transform.move",
+                                  obj({{"objects", str("v1")}, {"by", QJsonArray{100, 0}}})));
         numbers.enter("width", "10");
         QVERIFY(until([&] {
             shop.agent->pump();
@@ -5089,7 +5090,7 @@ private slots:
         // It may be taken before anything is selected.
         tool->trigger();
         QVERIFY(numbers.panel() && shop.canvas().hasFocus());
-        QVERIFY(numbers.panel()->minimumSizeHint().width() < 1000);
+        QVERIFY(numbers.panel()->minimumSizeHint().width() < 950);
         shop.click({10, 25});
         QVERIFY(isSelected(shop, {str("v1")}));
         QVERIFY(numbers.field("toX").isEnabled());
