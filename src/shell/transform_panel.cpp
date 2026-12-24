@@ -26,7 +26,7 @@ namespace {
 constexpr double kShownPerMm = 1000.0;
 constexpr double kPercent = 100.0;
 constexpr int kNumberWidth = 80; // pixels
-constexpr int kAnchorSide = 16;
+constexpr int kAnchorSide = 20;
 
 using Unit = PathField::Unit;
 using Range = PathField::Range;
@@ -197,8 +197,6 @@ TransformPanel::TransformPanel(const Transformer& transformer, QWidget* parent)
     add(ByX, *moves);
     add(ByY, *moves);
     addButton(Kind::MoveBy, tr("Move"), "moveBy", *moves);
-    add(Angle, *moves);
-    addButton(Kind::Turn, tr("Turn"), "turn", *moves);
     moves->addStretch();
 
     auto* sizes = new QHBoxLayout;
@@ -212,19 +210,25 @@ TransformPanel::TransformPanel(const Transformer& transformer, QWidget* parent)
     m_isProportional->setChecked(QSettings().value(setting("proportional"), true).toBool());
     sizes->addWidget(m_isProportional);
     addButton(Kind::Size, tr("Resize"), "resize", *sizes);
-    add(SlantX, *sizes);
-    add(SlantY, *sizes);
-    addButton(Kind::Slant, tr("Slant"), "slant", *sizes);
-    addButton(Kind::MirrorSides, tr("Mirror \u2194"), "mirrorSides", *sizes)
-        ->setToolTip(tr("Swap left and right."));
-    addButton(Kind::MirrorHeights, tr("Mirror \u2195"), "mirrorHeights", *sizes)
-        ->setToolTip(tr("Swap top and bottom."));
     sizes->addStretch();
+
+    auto* turns = new QHBoxLayout;
+    add(Angle, *turns);
+    addButton(Kind::Turn, tr("Turn"), "turn", *turns);
+    add(SlantX, *turns);
+    add(SlantY, *turns);
+    addButton(Kind::Slant, tr("Slant"), "slant", *turns);
+    addButton(Kind::MirrorSides, tr("Mirror \u2194"), "mirrorSides", *turns)
+        ->setToolTip(tr("Swap left and right."));
+    addButton(Kind::MirrorHeights, tr("Mirror \u2195"), "mirrorHeights", *turns)
+        ->setToolTip(tr("Swap top and bottom."));
+    turns->addStretch();
 
     auto* right = new QVBoxLayout;
     right->addLayout(top);
     right->addLayout(moves);
     right->addLayout(sizes);
+    right->addLayout(turns);
     auto* all = new QHBoxLayout(this);
     all->addLayout(left);
     all->addSpacing(8);
