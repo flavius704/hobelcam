@@ -299,10 +299,12 @@ int numberFrom(const char* variable, int otherwise) {
 #ifdef __SANITIZE_ADDRESS__
 constexpr int kProjects = 2;
 constexpr int kDamages = 12;
+constexpr int kPlaces = 12;
 constexpr int kPoints = 4;
 #else
 constexpr int kProjects = 4;
 constexpr int kDamages = 24;
+constexpr int kPlaces = 30;
 constexpr int kPoints = 8;
 #endif
 
@@ -1686,6 +1688,43 @@ private slots:
                 QEXPECT_FAIL("", "The later ones are dropped without a word, M1-39", Continue);
             QCOMPARE(outcome, str("damaged"));
         });
+    }
+
+    // One bit is another, in turn at places all over the journal. A number that is only a little
+    // wrong still makes a project, and nobody would notice. HOBEL_KILLING_PLACES is how many,
+    // and a large number means every byte.
+    void oneBit() {
+        const int seed = numberFrom("HOBEL_KILLING_SEED", 20261223);
+        m_random = std::make_unique<Random>(std::uint64_t(seed));
+        QStringList wrong;
+        guarded([&] {
+            const Recording r = circles(4);
+            // Damage to the last one looks like a record that was cut off.
+            const qsizetype end = r.marks[2].first;
+            const qsizetype places =
+                std::min<qsizetype>(end, numberFrom("HOBEL_KILLING_PLACES", kPlaces));
+            for (qsizetype i = 0; i < places; ++i) {
+                const qsizetype from = end * i / places, to = end * (i + 1) / places;
+                const qsizetype at = m_random->from(int(from), int(to) - 1);
+                const int bit = m_random->from(0, 7);
+                QByteArray bytes = r.bytes;
+                bytes[at] = char(bytes[at] ^ (1 << bit));
+                put(r, bytes);
+                const QJsonObject result = askToRecover(r.path);
+                if (codeOf(result) != u"damaged")
+                    wrong << str("bit %1 of byte %2 of %3: %4")
+                                 .arg(bit)
+                                 .arg(at)
+                                 .arg(end)
+                                 .arg(text(result));
+                if (codeOf(result) != u"no_reply") // it crashed, and the others still count
+                    needGoodEnd(*m_gui);
+                count("one bit changed");
+            }
+        });
+        for (const QString& line : wrong)
+            qInfo("%ls", qUtf16Printable(line));
+        QCOMPARE(wrong.size(), 0);
     }
 
     // Acceptance test 8: the host dies between replacing the file of a save-as and confirming
