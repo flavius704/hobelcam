@@ -3,6 +3,7 @@
 
 #include "geom/number.h"
 
+#include <QJsonDocument>
 #include <QStringDecoder>
 
 #include <algorithm>
@@ -96,6 +97,11 @@ QString decoded(QByteArrayView content) {
         }
     }
     return result;
+}
+
+bool isInteger(const JsonValue& number) {
+    const QByteArrayView text = number.text();
+    return !text.contains('.') && !text.contains('e') && !text.contains('E');
 }
 
 } // namespace
@@ -515,6 +521,36 @@ std::optional<QByteArray> JsonWriter::take() {
         result = std::move(m_out);
     *this = JsonWriter();
     return result;
+}
+
+std::optional<JsonValue> unusableNumber(const JsonValue& value) {
+    switch (value.kind()) {
+    case JsonValue::Kind::Number:
+        if (isInteger(value) ? !value.integer() : !value.number())
+            return value;
+        return std::nullopt;
+    case JsonValue::Kind::Array:
+        for (const JsonValue& item : value.items())
+            if (auto bad = unusableNumber(item))
+                return bad;
+        return std::nullopt;
+    case JsonValue::Kind::Object:
+        for (const auto& [name, member] : value.members())
+            if (auto bad = unusableNumber(member))
+                return bad;
+        return std::nullopt;
+    default:
+        return std::nullopt;
+    }
+}
+
+QJsonObject toQt(const JsonValue& object) {
+    // Qt reads large objects much faster than they can be put together member by member.
+    // Qt takes U+FEFF at the start of a string for a byte order mark and drops it, unless
+    // it is escaped. A mark right after a quote is always in a string, so it can be.
+    QByteArray text = object.text().toByteArray();
+    text.replace("\"\xEF\xBB\xBF", "\"\\ufeff");
+    return QJsonDocument::fromJson(text).object();
 }
 
 bool utf8Less(QStringView a, QStringView b) {

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "doc/commands_common.h"
 
+#include <QSet>
+
 #include <algorithm>
 
 namespace hobel::doc::detail {
@@ -193,6 +195,60 @@ Result<QJsonObject> merge(CommandContext& context, const Arguments& arguments) {
     return QJsonObject{};
 }
 
+Result<QJsonObject> moveObjects(CommandContext& context, const Arguments& arguments) {
+    Project& project = context.project();
+    const auto into = layerArgument(project, arguments, "to");
+    if (!into)
+        return into.error();
+    const Sheet& sheet = *into.value().sheet;
+    const Layer& target = *into.value().layer;
+    const auto places = editableObjects(context, arguments);
+    if (!places)
+        return places.error();
+
+    std::vector<ObjectPtr> moving;
+    QSet<const Layer*> sources;
+    for (const ObjectPlace& place : places.value()) {
+        if (place.sheet != &sheet)
+            return refusal("other_sheet",
+                           QStringLiteral("The object %1 is on sheet %2, and the layer %3 on "
+                                          "sheet %4.")
+                               .arg(place.object->id, place.sheet->id, target.id, sheet.id),
+                           QStringLiteral("To put it on another sheet, use arrange.copy with to, "
+                                          "then arrange.delete."),
+                           "objects");
+        if (place.layer == &target)
+            continue;
+        moving.push_back(place.object);
+        sources.insert(place.layer);
+    }
+    const QJsonObject result{{QStringLiteral("moved"), qint64(moving.size())}};
+    if (moving.empty())
+        return result;
+    if (target.locked)
+        return lockedLayer(target, "to");
+
+    QSet<const Object*> leaving;
+    leaving.reserve(qsizetype(moving.size()));
+    for (const ObjectPtr& object : moving)
+        leaving.insert(object.get());
+    replaceSheet(project, edited(sheet, [&](Sheet& s) {
+                     for (LayerPtr& layer : s.layers) {
+                         if (sources.contains(layer.get()))
+                             layer = edited(*layer, [&leaving](Layer& l) {
+                                 std::erase_if(l.objects, [&leaving](const ObjectPtr& object) {
+                                     return leaving.contains(object.get());
+                                 });
+                             });
+                         else if (layer.get() == &target)
+                             layer = edited(target, [&moving](Layer& l) {
+                                 l.objects.insert(l.objects.end(), moving.begin(), moving.end());
+                             });
+                     }
+                 }));
+    return result;
+}
+
 Field layerId(const char* summary) { return Field::of(ValueType::Id, "id", summary).require(); }
 
 } // namespace
@@ -265,6 +321,20 @@ std::vector<Command> layerCommands() {
         "the removed layer was active, `into` becomes active. Refused with locked when "
         "objects would leave or join a locked layer.");
     all.push_back(std::move(mergeCommand));
+
+    Command moveCommand = declare(
+        "layer.move-objects", "Move objects onto another layer of their sheet.", kModifies,
+        {objectsField(),
+         Field::of(ValueType::Id, "to", "The layer on the same sheet that gets the objects.")
+             .require()},
+        {Field::integer("moved", "How many top-level objects changed their layer.").require()},
+        moveObjects);
+    moveCommand.details = QStringLiteral(
+        "The objects keep their ids and go on top of those already there, in document order. "
+        "One that is on the layer already stays where it is. Refused with other_sheet if an "
+        "object is on another sheet, and with locked if an object is on a locked layer or "
+        "would join one.");
+    all.push_back(std::move(moveCommand));
     return all;
 }
 

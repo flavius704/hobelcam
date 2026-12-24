@@ -1,0 +1,847 @@
+// SPDX-License-Identifier: EUPL-1.2
+#include "doc/commands.h"
+#include "doc/session.h"
+#include "doc_samples.h"
+#include "geom/shapes.h"
+#include "support/test_main.h"
+
+#include <QElapsedTimer>
+#include <QJsonArray>
+#include <QTest>
+
+#include <algorithm>
+#include <cmath>
+
+using namespace hobel;
+using namespace hobel::doc;
+using geom::Contour;
+using geom::Segment;
+using geom::Vec2;
+using hobel::test::layer;
+using hobel::test::sheet;
+
+namespace {
+
+QString str(const char* text) {
+    return QString::fromLatin1(text);
+}
+
+const Registry& registry() {
+    static const Registry r = [] {
+        Registry made;
+        for (const auto add : {addStructureCommands, addDrawCommands, addTransformCommands,
+                               addArrangeCommands, addShapeCommands})
+            if (const auto added = add(made); !added)
+                qFatal("The commands do not follow the registry rules: %s",
+                       qPrintable(added.error().message));
+        return made;
+    }();
+    return r;
+}
+
+// s1 with l1 Cut and l2 Mark, s2 with l3. Objects drawn count from v1.
+Project blank() {
+    Project p;
+    p.name = str("Paths");
+    p.defaultSize = {600.0, 400.0};
+    p.next = {3, 4, 1};
+    p.sheets = {sheet(str("s1"), str("Front"),
+                      {layer(str("l1"), str("Cut")), layer(str("l2"), str("Mark"))}),
+                sheet(str("s2"), str("Back"), {layer(str("l3"), str("Cut"))})};
+    return p;
+}
+
+struct Drawing {
+    Session session{registry(), blank()};
+
+    // "accepted", or the code and the argument at fault.
+    QString run(const char* name, const QJsonObject& args) {
+        const auto reply = session.run(str(name), args, Author::Mcp);
+        if (!reply) {
+            value = {};
+            return reply.error().argument.isEmpty()
+                       ? reply.error().code
+                       : reply.error().code + u'@' + reply.error().argument;
+        }
+        value = reply.value().value;
+        const QStringList unsound = problems(session.project());
+        return unsound.isEmpty() ? str("accepted") : unsound.join(u'\n');
+    }
+    QString on(const char* name, const char* objects, QJsonObject args = {}) {
+        args[str("objects")] = str(objects);
+        return run(name, args);
+    }
+    void rectangle(double x, double y, double width, double height, const char* on = "l1") {
+        QCOMPARE(run("draw.rectangle", {{str("on"), str(on)},
+                                        {str("corner"), QJsonArray{x, y}},
+                                        {str("size"), QJsonArray{width, height}}}),
+                 str("accepted"));
+    }
+    void circle(double x, double y, double radius) {
+        QCOMPARE(run("draw.circle", {{str("on"), str("l1")},
+                                     {str("centre"), QJsonArray{x, y}},
+                                     {str("radius"), radius}}),
+                 str("accepted"));
+    }
+    // "0,0 10,0 10,5"
+    void line(const char* points, bool closed = false, const char* on = "l1") {
+        QJsonArray all;
+        for (const QString& point : str(points).split(u' '))
+            all.append(QJsonArray{point.section(u',', 0, 0).toDouble(),
+                                  point.section(u',', 1, 1).toDouble()});
+        QCOMPARE(run("draw.polyline",
+                     {{str("on"), str(on)}, {str("points"), all}, {str("closed"), closed}}),
+                 str("accepted"));
+    }
+    // The ids on a layer, bottom to top, a group's in brackets.
+    QString ids(const char* layerId = "l1") const {
+        QStringList all;
+        for (const ObjectPtr& o : findLayer(session.project(), str(layerId))->layer->objects) {
+            QString text = o->id;
+            if (const auto* g = std::get_if<Group>(&o->content)) {
+                QStringList children;
+                for (const ObjectPtr& child : g->children)
+                    children << child->id;
+                text += u'(' + children.join(u' ') + u')';
+            }
+            all << text;
+        }
+        return all.join(u' ');
+    }
+    const Path& path(const char* id) const {
+        return std::get<Path>(findObject(session.project(), str(id))->object->content);
+    }
+    bool isLive(const char* id) const {
+        return !std::holds_alternative<std::monostate>(path(id).live);
+    }
+    // "v1 0,10 straight; ..."
+    QString skipped() const {
+        QStringList all;
+        for (const QJsonValue& one : value.value(str("skipped")).toArray()) {
+            const QJsonArray at = one[str("at")].toArray();
+            QString text = QStringLiteral("%1,%2 %3")
+                               .arg(at[0].toDouble())
+                               .arg(at[1].toDouble())
+                               .arg(one[str("reason")].toString());
+            if (one[str("object")].isString())
+                text = one[str("object")].toString() + u' ' + text;
+            all << text;
+        }
+        all.sort();
+        if (value.value(str("skipped_total")).toInt(-1) != all.size())
+            return str("the total is wrong");
+        return all.join(str("; "));
+    }
+
+    // "0,0 10,0 ~20,0 z | ...": the points of each contour, with ~ before the end of an arc, ^
+    // before that of a Bézier curve, and z for the way back to the start.
+    QString shape(const char* id) const {
+        const auto point = [](Vec2 p) {
+            const auto rounded = [](double x) { return std::round(x * 1e6) / 1e6 + 0.0; };
+            return QStringLiteral("%1,%2")
+                .arg(rounded(p.x), 0, 'g', 10)
+                .arg(rounded(p.y), 0, 'g', 10);
+        };
+        QStringList all;
+        for (const Contour& contour : path(id).contours) {
+            QStringList points{point(contour.start())};
+            for (const Segment& s : contour.segments())
+                points << (s.kind() == Segment::Kind::Line  ? QString()
+                           : s.kind() == Segment::Kind::Arc ? str("~")
+                                                            : str("^")) +
+                              point(s.end());
+            if (contour.closed())
+                points.back().replace(point(contour.start()), str("z"));
+            all << points.join(u' ');
+        }
+        return all.join(str(" | "));
+    }
+    // Ids that were given out are not used again after an undo.
+    bool isAgain(Project before) const {
+        before.next = session.project().next;
+        return sameContent(session.project(), before);
+    }
+    // What a result field with ids holds.
+    QString made(const char* field = "ids") const {
+        QStringList all;
+        for (const QJsonValue& id : value.value(str(field)).toArray())
+            all << id.toString();
+        return all.join(u' ');
+    }
+    // Numbers of the result, in the order they are named.
+    QString counts(const char* fields) const {
+        QStringList all;
+        for (const QString& field : str(fields).split(u' '))
+            all << QString::number(value.value(field).toInt(-1));
+        return all.join(u' ');
+    }
+
+    QJsonObject value;
+};
+
+#define ACCEPTED(call) QCOMPARE(call, str("accepted"))
+
+} // namespace
+
+namespace {
+
+Contour open(std::vector<Vec2> points) {
+    std::vector<Segment> segments;
+    for (std::size_t i = 1; i < points.size(); ++i)
+        segments.push_back(Segment::line(points[i - 1], points[i]));
+    return *Contour::fromSegments(std::move(segments), false);
+}
+
+Contour box(double x, double y, double side) {
+    return *geom::rectangleOutline({x, y}, side, side, 0.0);
+}
+
+// v1 on l1, with these contours.
+Project withPath(std::vector<Contour> contours) {
+    Project p = blank();
+    p.next.object = 2;
+    Object object{str("v1"), Path{std::move(contours), {}, {}, {}}, {}};
+    p.sheets[0] = sheet(str("s1"), str("Front"),
+                        {layer(str("l1"), str("Cut"), {std::make_shared<Object>(object)}),
+                         layer(str("l2"), str("Mark"))});
+    return p;
+}
+
+QJsonObject atPoint(const char* key, const char* name, double x, double y) {
+    return {{str(key), str(name)}, {str("at"), QJsonArray{x, y}}};
+}
+
+QJsonObject atPoints(const char* id, const std::vector<Vec2>& points) {
+    QJsonArray all;
+    for (const Vec2 p : points)
+        all.append(QJsonArray{p.x, p.y});
+    return {{str("object"), str(id)}, {str("at"), all}};
+}
+
+QJsonObject with(QJsonObject args, const char* name, const QJsonValue& value) {
+    args[str(name)] = value;
+    return args;
+}
+
+} // namespace
+
+class TestPathCommands : public QObject {
+    Q_OBJECT
+
+private slots:
+    void declarations() {
+        QStringList names;
+        for (const Command* c : registry().all()) {
+            if (!c->name.startsWith(str("path.")))
+                continue;
+            names << c->name;
+            QCOMPARE(declarationProblems(*c), QStringList());
+            QVERIFY(canBeStep(*c));
+        }
+        QCOMPARE(names, str("path.break-apart path.close path.extend path.fit-arcs path.join "
+                            "path.offset path.remove-doubled path.simplify path.split path.trim")
+                            .split(u' '));
+    }
+
+    // ---- Joining
+
+    void join() {
+        Drawing d;
+        d.line("0,0 10,0");
+        d.line("50,50 60,50");
+        d.line("10,10 10,0");
+        d.line("10,10 0,0");
+        const Project before = d.session.project();
+        ACCEPTED(d.on("path.join", "all"));
+        QCOMPARE(d.ids(), str("v1 v2"));
+        QCOMPARE(d.shape("v1"), str("0,0 10,0 10,10 z"));
+        QCOMPARE(d.made(), str("v1"));
+        QCOMPARE(d.counts("joined closed open"), str("3 1 1"));
+        QCOMPARE(d.skipped(), QString());
+        ACCEPTED(d.run("project.undo", {}));
+        QVERIFY(d.isAgain(before));
+
+        // Only the objects named.
+        ACCEPTED(d.on("path.join", "v3 v4"));
+        QCOMPARE(d.ids(), str("v1 v2 v3"));
+        QCOMPARE(d.counts("joined closed open"), str("1 0 1"));
+    }
+
+    void joinWithinTheGap() {
+        Drawing d;
+        d.line("0,0 10,0");
+        d.line("10.008,0 20,0");
+        const auto revision = d.session.revision();
+        ACCEPTED(d.on("path.join", "all", {{str("gap"), 0.007}}));
+        ACCEPTED(d.on("path.join", "all", {{str("gap"), 0}}));
+        QCOMPARE(d.counts("joined closed open"), str("0 0 2"));
+        QCOMPARE(d.session.revision(), revision);
+        ACCEPTED(d.on("path.join", "all"));
+        QCOMPARE(d.shape("v1"), str("0,0 10.004,0 20,0"));
+        QCOMPARE(d.on("path.join", "all", {{str("gap"), -1}}), str("out_of_range@gap"));
+    }
+
+    // Three ends at one point, and a line drawn twice: what an importer must not guess about.
+    void joinGuessesNothing() {
+        Drawing d;
+        d.line("0,0 10,0");
+        d.line("10,0 20,0");
+        d.line("10,0 10,10");
+        d.line("100,0 110,0");
+        d.line("100,0 110,0");
+        const auto revision = d.session.revision();
+        ACCEPTED(d.on("path.join", "all"));
+        QCOMPARE(d.skipped(), str("10,0 several_ends; 100,0 doubled; 110,0 doubled"));
+        QCOMPARE(d.made(), QString());
+        QCOMPARE(d.counts("joined closed open"), str("0 0 5"));
+        QCOMPARE(d.session.revision(), revision);
+        // Without one of the three there is no doubt.
+        ACCEPTED(d.on("path.join", "v1 v3"));
+        QCOMPARE(d.shape("v1"), str("0,0 10,0 10,10"));
+    }
+
+    void joinStaysInItsGroup() {
+        Drawing d;
+        d.line("0,0 10,0");
+        d.line("10,0 10,10");
+        d.line("10,10 0,0");
+        ACCEPTED(d.on("arrange.group", "v1 v2"));
+        d.line("0,0 0,-5");
+        ACCEPTED(d.on("path.join", "all"));
+        QCOMPARE(d.ids(), str("v4(v1) v3"));
+        QCOMPARE(d.made(), str("v4 v3"));
+        QCOMPARE(d.shape("v1"), str("0,0 10,0 10,10"));
+        QCOMPARE(d.shape("v3"), str("10,10 0,0 0,-5"));
+        QCOMPARE(d.counts("joined closed open"), str("2 0 2"));
+    }
+
+    void joinLeavesOtherGroupsAlone() {
+        Drawing d;
+        d.line("0,0 10,0");
+        d.line("50,0 60,0");
+        ACCEPTED(d.on("arrange.group", "v1 v2")); // v3
+        d.line("0,20 10,20");
+        d.line("10,20 20,20");
+        ACCEPTED(d.on("path.join", "all"));
+        QCOMPARE(d.ids(), str("v3(v1 v2) v4"));
+        QCOMPARE(d.made(), str("v4"));
+    }
+
+    // Its two ends are an unambiguous pair, too.
+    void joinClosesOneAlone() {
+        Drawing d;
+        d.line("0,0 10,0 10,10 0,0.008");
+        ACCEPTED(d.on("path.join", "all"));
+        QCOMPARE(d.shape("v1"), str("0,0.004 10,0 10,10 z"));
+        QCOMPARE(d.made(), str("v1"));
+        QCOMPARE(d.counts("joined closed open"), str("1 1 0"));
+    }
+
+    void joinStaysOnItsLayer() {
+        Drawing d;
+        d.line("0,0 10,0");
+        d.line("10,0 20,0", false, "l2");
+        d.line("20,0 30,0", false, "l2");
+        ACCEPTED(d.on("path.join", "all"));
+        QCOMPARE(d.ids(), str("v1"));
+        QCOMPARE(d.ids("l2"), str("v2"));
+        QCOMPARE(d.counts("joined closed open"), str("1 0 2"));
+        ACCEPTED(d.run("layer.lock", {{str("id"), str("l2")}}));
+        QCOMPARE(d.on("path.join", "all"), str("locked@objects"));
+    }
+
+    void joinContoursOfOneObject() {
+        Drawing d{Session{registry(), withPath({box(50, 0, 5), open({{0, 0}, {10, 0}}),
+                                                box(60, 0, 5), open({{20, 0}, {10, 0}})})},
+                  {}};
+        d.circle(0, 0, 5);
+        ACCEPTED(d.on("path.join", "all"));
+        QCOMPARE(d.shape("v1"),
+                 str("50,0 55,0 55,5 50,5 z | 0,0 10,0 20,0 | 60,0 65,0 65,5 60,5 z"));
+        QCOMPARE(d.made(), str("v1"));
+        QVERIFY(d.isLive("v2"));
+    }
+
+    // ---- Closing
+
+    void close() {
+        Drawing d;
+        d.line("0,0 10,0 10,10");
+        d.line("20,0 30,0 30,10 20,0.008");
+        d.rectangle(50, 0, 5, 5);
+        ACCEPTED(d.on("path.close", "all"));
+        QCOMPARE(d.shape("v1"), str("0,0 10,0 10,10 z"));
+        QCOMPARE(d.shape("v2"), str("20,0.004 30,0 30,10 z"));
+        QVERIFY(d.isLive("v3"));
+        QCOMPARE(d.made(), str("v1 v2"));
+        QCOMPARE(d.counts("closed"), str("2"));
+        ACCEPTED(d.run("project.undo", {}));
+        ACCEPTED(d.on("path.close", "v2", {{str("gap"), 0.001}}));
+        QCOMPARE(d.shape("v2"), str("20,0 30,0 30,10 20,0.008 z"));
+    }
+
+    void closeNothingStraight() {
+        Drawing d;
+        d.line("0,0 10,0");
+        d.line("0,5 10,5 0,5");
+        d.line("0,9 -5,9 20,9.0005 10,9");
+        d.line("0,20 10,20 5,20.01");
+        ACCEPTED(d.on("path.close", "v1 v2 v3"));
+        QCOMPARE(d.skipped(), str("v1 0,0 straight; v2 0,5 straight; v3 0,9 straight"));
+        QCOMPARE(d.counts("closed"), str("0"));
+        QCOMPARE(d.made(), QString());
+        ACCEPTED(d.on("path.close", "v4"));
+        QCOMPARE(d.counts("closed skipped_total"), str("1 0"));
+        // An arc encloses something with the line back.
+        ACCEPTED(d.run("draw.arc", {{str("on"), str("l1")},
+                                    {str("centre"), QJsonArray{5, 0}},
+                                    {str("radius"), 5},
+                                    {str("start"), 180},
+                                    {str("sweep"), -180}}));
+        ACCEPTED(d.on("path.close", "v5"));
+        QCOMPARE(d.shape("v5"), str("0,0 ~10,0 z"));
+    }
+
+    // The list has an end, the count has not.
+    void manySkipped() {
+        std::vector<Contour> lines;
+        for (int i = 0; i < 1030; ++i)
+            lines.push_back(open({{0, double(i)}, {10, double(i)}}));
+        Drawing d{Session{registry(), withPath(std::move(lines))}, {}};
+        ACCEPTED(d.on("path.close", "all"));
+        QCOMPARE(d.value.value(str("skipped")).toArray().size(), 1024);
+        QCOMPARE(d.counts("skipped_total"), str("1030"));
+    }
+
+    // The farthest place tells the direction, and not the end.
+    void closeNothingThatRunsBack() {
+        Drawing d;
+        d.line("0,0 10,0 0.0005,0.0005");
+        ACCEPTED(d.on("path.close", "v1"));
+        QCOMPARE(d.skipped(), str("v1 0,0 straight"));
+    }
+
+    // ---- Taking apart
+
+    void breakApart() {
+        Drawing d{Session{registry(), withPath({box(0, 0, 10), box(2, 2, 3)})}, {}};
+        d.rectangle(50, 0, 5, 5);
+        const Project before = d.session.project();
+        ACCEPTED(d.on("path.break-apart", "all"));
+        QCOMPARE(d.ids(), str("v1 v3 v2"));
+        QCOMPARE(d.made(), str("v1 v3"));
+        QCOMPARE(d.shape("v1"), str("0,0 10,0 10,10 0,10 z"));
+        QCOMPARE(d.shape("v3"), str("2,2 5,2 5,5 2,5 z"));
+        QVERIFY(d.isLive("v2"));
+        ACCEPTED(d.run("project.undo", {}));
+        QVERIFY(d.isAgain(before));
+
+        ACCEPTED(d.on("arrange.group", "v1 v2"));
+        ACCEPTED(d.on("path.break-apart", "all"));
+        QCOMPARE(d.ids().count(u' '), 2);
+        QCOMPARE(d.ids().section(u'(', 0, 0), d.made());
+    }
+
+    void breakApartWhatIsWhole() {
+        Drawing d;
+        d.line("0,0 10,0");
+        d.line("20,0 30,0");
+        ACCEPTED(d.on("arrange.group", "v1 v2")); // v3
+        const auto revision = d.session.revision();
+        ACCEPTED(d.on("path.break-apart", "all"));
+        QCOMPARE(d.made(), QString());
+        QCOMPARE(d.session.revision(), revision);
+    }
+
+    void breakIntoSegments() {
+        Drawing d;
+        d.rectangle(0, 0, 10, 5);
+        d.line("20,0 30,0");
+        ACCEPTED(d.on("path.break-apart", "all", {{str("into"), str("segments")}}));
+        QCOMPARE(d.ids(), str("v1 v3 v4 v5 v2"));
+        QCOMPARE(d.made(), str("v1 v3 v4 v5"));
+        QCOMPARE(d.shape("v1"), str("0,0 10,0"));
+        QCOMPARE(d.shape("v5"), str("0,5 0,0"));
+        QCOMPARE(d.on("path.break-apart", "all", {{str("into"), str("points")}}),
+                 str("invalid_choice@into"));
+        // And back.
+        ACCEPTED(d.on("path.join", "all"));
+        QCOMPARE(d.shape("v1"), str("0,0 10,0 10,5 0,5 z"));
+    }
+
+    void breakIntoTooMany() {
+        std::vector<Segment> all;
+        Vec2 at{0, 0};
+        for (std::int64_t i = 0; i <= kMostObjects; ++i) {
+            const Vec2 next{double(i + 1) * 0.001, double(i % 2)};
+            all.push_back(Segment::line(at, next));
+            at = next;
+        }
+        Drawing d{Session{registry(), withPath({*Contour::fromSegments(std::move(all), false)})},
+                  {}};
+        QCOMPARE(d.on("path.break-apart", "all", {{str("into"), str("segments")}}),
+                 str("out_of_range@objects"));
+        QCOMPARE(d.ids(), str("v1"));
+    }
+
+    // ---- Splitting
+
+    void split() {
+        Drawing d;
+        d.line("0,0 10,0 10,10");
+        d.rectangle(50, 0, 10, 10);
+        const Project before = d.session.project();
+        ACCEPTED(d.run("path.split", atPoints("v1", {{10, 5.5}, {4, 0.5}, {4, -0.5}})));
+        QCOMPARE(d.ids(), str("v1 v3 v4 v2"));
+        QCOMPARE(d.made(), str("v1 v3 v4"));
+        QCOMPARE(d.shape("v1"), str("0,0 4,0"));
+        QCOMPARE(d.shape("v3"), str("4,0 10,0 10,5.5"));
+        QCOMPARE(d.shape("v4"), str("10,5.5 10,10"));
+        ACCEPTED(d.run("project.undo", {}));
+        QVERIFY(d.isAgain(before));
+
+        ACCEPTED(d.run("path.split", atPoints("v2", {{55, 0}})));
+        QCOMPARE(d.made(), str("v2"));
+        QCOMPARE(d.shape("v2"), str("55,0 60,0 60,10 50,10 50,0 55,0"));
+        QVERIFY(!d.isLive("v2"));
+    }
+
+    void splitOneOfSeveralInAGroup() {
+        Drawing d{Session{registry(), withPath({box(0, 0, 10), open({{20, 0}, {30, 0}}),
+                                                open({{20, 5}, {30, 5}})})},
+                  {}};
+        d.line("50,0 60,0");
+        ACCEPTED(d.on("arrange.group", "v1 v2")); // v3
+        ACCEPTED(d.run("path.split", atPoints("v1", {{25, 1}})));
+        QCOMPARE(d.ids(), str("v3(v1 v4 v2)"));
+        QCOMPARE(d.shape("v1"), str("0,0 10,0 10,10 0,10 z | 20,0 25,0 | 20,5 30,5"));
+        QCOMPARE(d.shape("v4"), str("25,0 30,0"));
+    }
+
+    void splitCutsTheNearest() {
+        Drawing d{Session{registry(), withPath({open({{0, 0}, {10, 0}}), open({{0, 1}, {10, 1}})})},
+                  {}};
+        ACCEPTED(d.run("path.split", with(atPoints("v1", {{5, 0.2}}), "radius", 5)));
+        QCOMPARE(d.shape("v1"), str("0,0 5,0 | 0,1 10,1"));
+        QCOMPARE(d.shape("v2"), str("5,0 10,0"));
+    }
+
+    void splitRefusals() {
+        Drawing d;
+        d.line("0,0 10,0");
+        d.line("0,5 10,5");
+        ACCEPTED(d.on("arrange.group", "v2")); // v3
+        const auto revision = d.session.revision();
+        QCOMPARE(d.run("path.split", atPoints("v9", {{5, 0}})), str("not_found@object"));
+        QCOMPARE(d.run("path.split", atPoints("v3", {{5, 5}})), str("not_a_path@object"));
+        QCOMPARE(d.run("path.split", atPoints("v1", {{5, 0}, {5, 1.1}})), str("not_found@at"));
+        QCOMPARE(d.run("path.split", with(atPoints("v1", {{5, 0.2}}), "radius", 0.1)),
+                 str("not_found@at"));
+        QCOMPARE(d.run("path.split", atPoints("v1", {{0, 0}, {10.5, 0}})),
+                 str("nothing_to_cut@at"));
+        QCOMPARE(d.run("path.split", atPoints("v1", {})), str("out_of_range@at"));
+        QCOMPARE(d.session.revision(), revision);
+        // An end next to a real cut does not matter.
+        ACCEPTED(d.run("path.split", atPoints("v1", {{0, 0}, {5, 0}})));
+        QCOMPARE(d.made(), str("v1 v4"));
+        ACCEPTED(d.run("layer.lock", {{str("id"), str("l1")}}));
+        QCOMPARE(d.run("path.split", atPoints("v2", {{5, 5}})), str("locked@object"));
+    }
+
+    // ---- Trimming
+
+    void trim() {
+        Drawing d;
+        d.line("0,0 30,0");
+        d.line("10,-5 10,5");
+        d.line("20,-5 20,5", false, "l2");
+        const Project before = d.session.project();
+        ACCEPTED(d.run("path.trim", atPoint("sheet", "s1", 15, 0.4)));
+        QCOMPARE(d.ids(), str("v1 v4 v2"));
+        QCOMPARE(d.made(), str("v1 v4"));
+        QCOMPARE(d.shape("v1"), str("0,0 10,0"));
+        QCOMPARE(d.shape("v4"), str("20,0 30,0"));
+        ACCEPTED(d.run("project.undo", {}));
+        QVERIFY(d.isAgain(before));
+
+        // To its end, where nothing is met on that side.
+        ACCEPTED(d.run("path.trim", atPoint("object", "v1", 25, 0)));
+        QCOMPARE(d.made(), str("v1"));
+        QCOMPARE(d.shape("v1"), str("0,0 20,0"));
+        ACCEPTED(d.run("project.undo", {}));
+
+        ACCEPTED(d.run("path.trim", with(atPoint("object", "v1", 25, 0), "cutters", str("v2"))));
+        QCOMPARE(d.shape("v1"), str("0,0 10,0"));
+        ACCEPTED(d.run("project.undo", {}));
+
+        // What is hidden cuts only if it is named, and what is locked cuts.
+        ACCEPTED(d.run("layer.show", {{str("id"), str("l2")}, {str("visible"), false}}));
+        ACCEPTED(d.run("path.trim", atPoint("object", "v1", 15, 0)));
+        QCOMPARE(d.shape("v1"), str("0,0 10,0"));
+        ACCEPTED(d.run("project.undo", {}));
+        ACCEPTED(d.run("path.trim", with(atPoint("object", "v1", 15, 0), "cutters", str("v2 v3"))));
+        QCOMPARE(d.made(), str("v1 v5"));
+        ACCEPTED(d.run("project.undo", {}));
+        ACCEPTED(d.run("layer.show", {{str("id"), str("l2")}, {str("visible"), true}}));
+        ACCEPTED(d.run("layer.lock", {{str("id"), str("l2")}}));
+        ACCEPTED(d.run("path.trim", atPoint("object", "v1", 15, 0)));
+        QCOMPARE(d.made(), str("v1 v6"));
+    }
+
+    void trimClosedAndItself() {
+        Drawing d;
+        d.rectangle(0, 0, 10, 10);
+        d.line("5,-5 5,15");
+        ACCEPTED(d.run("path.trim", atPoint("sheet", "s1", 10, 5)));
+        QCOMPARE(d.made(), str("v1"));
+        QCOMPARE(d.shape("v1"), str("5,10 0,10 0,0 5,0"));
+        // A line that crosses itself, whose tail goes.
+        d.line("100,0 110,0 110,10 105,10 105,-5");
+        ACCEPTED(d.run("path.trim", atPoint("sheet", "s1", 105, -3)));
+        QCOMPARE(d.shape("v3"), str("100,0 110,0 110,10 105,10 105,0"));
+    }
+
+    void trimWithTheRestOfItsObject() {
+        Drawing d{Session{registry(), withPath({open({{0, 0}, {30, 0}}), open({{10, -5}, {10, 5}}),
+                                                open({{20, -5}, {20, 5}})})},
+                  {}};
+        ACCEPTED(d.on("arrange.group", "v1")); // v2
+        ACCEPTED(d.run("path.trim", atPoint("sheet", "s1", 15, 0)));
+        QCOMPARE(d.ids(), str("v2(v1 v3)"));
+        QCOMPARE(d.shape("v1"), str("0,0 10,0 | 10,-5 10,5 | 20,-5 20,5"));
+        QCOMPARE(d.shape("v3"), str("20,0 30,0"));
+        // The named cutters are all there is, and a contour never cuts itself off.
+        QCOMPARE(d.run("path.trim", with(atPoint("object", "v3", 25, 0), "cutters", str("v2"))),
+                 str("nothing_left@at"));
+    }
+
+    void trimPicksWhatIsSeen() {
+        Drawing d;
+        d.line("0,0 30,0");
+        d.line("0,0.3 30,0.3");
+        d.line("0,0.2 30,0.2", false, "l2");
+        d.line("10,-5 10,5");
+        ACCEPTED(d.run("layer.lock", {{str("id"), str("l2")}}));
+        ACCEPTED(d.run("path.trim", atPoint("sheet", "s1", 20, 0.2)));
+        QCOMPARE(d.made(), str("v2"));
+        // Equally far: the upper one, of which only this piece is left.
+        QCOMPARE(d.run("path.trim", atPoint("sheet", "s1", 5, 0.15)), str("nothing_left@at"));
+        QCOMPARE(d.run("path.trim", atPoint("sheet", "s1", 20, 5)), str("not_found@at"));
+        ACCEPTED(d.run("path.trim", with(atPoint("sheet", "s1", 20, 5), "radius", 5)));
+        QCOMPARE(d.made(), str("v1"));
+        QCOMPARE(d.run("path.trim", atPoint("object", "v3", 20, 0.2)), str("locked@object"));
+    }
+
+    // The point is in the box of the upper line, but nearer to the lower one.
+    void trimPicksTheNearest() {
+        Drawing d;
+        d.line("0,0 30,0");
+        d.line("10,-5 10,5");
+        d.line("18,-3 25,4"); // crosses the first at 21,0
+        ACCEPTED(d.run("path.trim", with(atPoint("sheet", "s1", 20, 0), "radius", 5)));
+        QCOMPARE(d.made(), str("v1 v4"));
+        QCOMPARE(d.shape("v4"), str("21,0 30,0"));
+    }
+
+    void trimPicksNothingHidden() {
+        Drawing d;
+        d.line("0,0 30,0");
+        d.line("0,0.2 30,0.2", false, "l2");
+        d.line("10,-5 10,5");
+        ACCEPTED(d.run("layer.show", {{str("id"), str("l2")}, {str("visible"), false}}));
+        ACCEPTED(d.run("path.trim", atPoint("sheet", "s1", 20, 0.2)));
+        QCOMPARE(d.made(), str("v1"));
+        QCOMPARE(d.shape("v1"), str("0,0 10,0"));
+    }
+
+    // One that ends on the line, from each side.
+    void trimWhereOthersEnd() {
+        Drawing d;
+        d.line("0,0 30,0");
+        d.line("10,0 10,5");
+        d.line("20,0 20,-5");
+        ACCEPTED(d.run("path.trim", atPoint("object", "v1", 15, 0)));
+        QCOMPARE(d.made(), str("v1 v4"));
+        QCOMPARE(d.shape("v1"), str("0,0 10,0"));
+        QCOMPARE(d.shape("v4"), str("20,0 30,0"));
+    }
+
+    void trimRefusals() {
+        Drawing d;
+        d.rectangle(0, 0, 10, 10);
+        const auto revision = d.session.revision();
+        QCOMPARE(d.run("path.trim", atPoint("sheet", "s1", 0, 5)), str("no_intersection@at"));
+        QCOMPARE(d.run("path.trim", atPoint("sheet", "s2", 0, 5)), str("not_found@at"));
+        QCOMPARE(d.run("path.trim", atPoint("sheet", "s9", 0, 5)), str("not_found@sheet"));
+        QCOMPARE(d.run("path.trim", {{str("at"), QJsonArray{0, 5}}}),
+                 str("missing_argument@object"));
+        QCOMPARE(d.run("path.trim", with(atPoint("sheet", "s1", 0, 5), "object", str("v1"))),
+                 str("invalid_format@sheet"));
+        QCOMPARE(d.session.revision(), revision);
+        d.line("10,5 20,5");
+        QCOMPARE(d.run("path.trim", atPoint("sheet", "s1", 0, 5)), str("nothing_left@at"));
+        QCOMPARE(d.run("path.trim", atPoint("object", "v1", 10, 5)), str("at_intersection@at"));
+        d.line("0,0 5,0", false, "l3");
+        QCOMPARE(d.run("path.trim", with(atPoint("object", "v1", 0, 5), "cutters", str("v3"))),
+                 str("other_sheet@cutters"));
+        QCOMPARE(d.run("path.trim", with(atPoint("object", "v1", 0, 5), "cutters", str("v9"))),
+                 str("not_found@cutters"));
+    }
+
+    // ---- Extending
+
+    void extend() {
+        Drawing d;
+        d.line("0,0 5,0");
+        d.line("10,-5 10,5");
+        d.line("-10,-5 -10,5");
+        d.line("20,-5 20,5");
+        const Project before = d.session.project();
+        ACCEPTED(d.run("path.extend", atPoint("sheet", "s1", 5.2, 0.2)));
+        QCOMPARE(d.shape("v1"), str("0,0 10,0"));
+        QCOMPARE(d.value.value(str("id")), QJsonValue(str("v1")));
+        QCOMPARE(d.value.value(str("to"))[0].toDouble(), 10.0);
+        QCOMPARE(d.value.value(str("to"))[1].toDouble(), 0.0);
+        ACCEPTED(d.run("project.undo", {}));
+        QVERIFY(d.isAgain(before));
+
+        ACCEPTED(d.run("path.extend", atPoint("object", "v1", 0.4, 0)));
+        QCOMPARE(d.shape("v1"), str("-10,0 5,0"));
+        QCOMPARE(d.value.value(str("to")), QJsonValue(QJsonArray{-10, 0}));
+        ACCEPTED(
+            d.run("path.extend", with(atPoint("object", "v1", 5, 0), "boundaries", str("v4"))));
+        QCOMPARE(d.shape("v1"), str("-10,0 20,0"));
+    }
+
+    void extendArcInAGroup() {
+        Drawing d;
+        ACCEPTED(d.run("draw.arc", {{str("on"), str("l1")},
+                                    {str("centre"), QJsonArray{0, 0}},
+                                    {str("radius"), 10},
+                                    {str("start"), 0},
+                                    {str("sweep"), 180}}));
+        d.line("0,-20 0,-5");
+        ACCEPTED(d.on("arrange.group", "v1"));
+        ACCEPTED(d.run("path.extend", atPoint("sheet", "s1", -10, 0)));
+        QCOMPARE(d.shape("v1"), str("10,0 ~0,-10"));
+        QCOMPARE(d.ids(), str("v3(v1) v2"));
+    }
+
+    void extendRefusals() {
+        Drawing d;
+        d.line("0,0 5,0");
+        d.rectangle(-5, 20, 5, 5);
+        QCOMPARE(d.run("path.extend", atPoint("sheet", "s1", 5, 0)), str("no_boundary@at"));
+        // Along the line, but not near an end; and a closed contour has none.
+        QCOMPARE(d.run("path.extend", atPoint("sheet", "s1", 2.5, 0)), str("not_found@at"));
+        QCOMPARE(d.run("path.extend", atPoint("object", "v2", 0, 20)), str("not_found@at"));
+        ACCEPTED(d.run("draw.curve",
+                       {{str("on"), str("l1")},
+                        {str("points"), QJsonArray{QJsonArray{0, 50}, QJsonArray{0, 60},
+                                                   QJsonArray{10, 60}, QJsonArray{10, 50}}}}));
+        QCOMPARE(d.run("path.extend", atPoint("sheet", "s1", 10, 50)), str("cubic_edge@at"));
+        QCOMPARE(d.run("path.extend", {{str("at"), QJsonArray{0, 0}}}),
+                 str("missing_argument@object"));
+    }
+
+    // ---- Fewer segments
+
+    void simplify() {
+        Drawing d;
+        d.line("0,0 5,0.005 10,0 10,10");
+        d.rectangle(50, 0, 5, 5);
+        ACCEPTED(d.on("path.simplify", "all"));
+        QCOMPARE(d.shape("v1"), str("0,0 10,0 10,10"));
+        QCOMPARE(d.made(), str("v1"));
+        QCOMPARE(d.counts("before after"), str("7 6"));
+        QVERIFY(d.isLive("v2"));
+        const auto revision = d.session.revision();
+        ACCEPTED(d.on("path.simplify", "all"));
+        QCOMPARE(d.session.revision(), revision);
+        ACCEPTED(d.run("project.undo", {}));
+        ACCEPTED(d.on("path.simplify", "all", {{str("tolerance"), 0.004}}));
+        QCOMPARE(d.counts("before after"), str("7 7"));
+        QCOMPARE(d.on("path.simplify", "all", {{str("tolerance"), 0}}),
+                 str("out_of_range@tolerance"));
+    }
+
+    void fitArcs() {
+        Drawing d;
+        // 90 sides on a circle of radius 10 are at most 10 (1 - cos 2 degrees) = 0.0061 inside.
+        QStringList points;
+        for (int i = 0; i < 90; ++i) {
+            const double angle = double(i) * std::acos(-1.0) / 45.0;
+            points << QStringLiteral("%1,%2")
+                          .arg(10.0 * std::cos(angle), 0, 'g', 15)
+                          .arg(10.0 * std::sin(angle), 0, 'g', 15);
+        }
+        d.line(points.join(u' ').toLatin1().constData(), true);
+        ACCEPTED(d.run("draw.ellipse", {{str("on"), str("l1")},
+                                        {str("centre"), QJsonArray{50, 0}},
+                                        {str("radii"), QJsonArray{10, 5}}}));
+        const std::size_t ellipse = d.path("v2").contours[0].segments().size();
+        ACCEPTED(d.on("arrange.group", "v2"));
+        ACCEPTED(d.on("path.fit-arcs", "all"));
+        QCOMPARE(d.made(), str("v1 v3"));
+        QVERIFY2(d.path("v1").contours[0].segments().size() <= 4, qPrintable(d.shape("v1")));
+        QVERIFY(std::abs(d.path("v1").contours[0].signedArea() - 314.159) < 0.7);
+        QVERIFY(!d.isLive("v2"));
+        QVERIFY(!d.shape("v2").contains(u'^'));
+        QVERIFY(d.path("v2").contours[0].closed());
+        const int before = d.value.value(str("before")).toInt();
+        const int after = d.value.value(str("after")).toInt();
+        QCOMPARE(before, 90 + int(ellipse));
+        QCOMPARE(std::size_t(after), d.path("v1").contours[0].segments().size() +
+                                         d.path("v2").contours[0].segments().size());
+    }
+
+    // ---- Together
+
+    void inABatch() {
+        Drawing d;
+        d.line("0,0 10,0");
+        d.line("10,0 10,10");
+        const auto step = [](const char* name, const QJsonObject& args) {
+            return QJsonObject{{str("name"), str(name)}, {str("args"), args}};
+        };
+        ACCEPTED(d.run(
+            "project.batch",
+            {{str("steps"), QJsonArray{step("path.join", {{str("objects"), str("all")}}),
+                                       step("path.close", {{str("objects"), str("$0.ids")}})}}}));
+        QCOMPARE(d.ids(), str("v1"));
+        QCOMPARE(d.shape("v1"), str("0,0 10,0 10,10 z"));
+    }
+
+    // Many separate lines, as from a DXF, must not take time by the square of their number.
+    void joinMany() {
+        Project p = blank();
+        const int count = 40000;
+        std::vector<ObjectPtr> lines;
+        for (int i = 0; i < count; ++i) {
+            const double x = double(i % 200) * 5.0;
+            const double y = double(i / 200) * 5.0;
+            Object line{QStringLiteral("v%1").arg(i + 1),
+                        Path{{open({{x, y}, {x + 5.0, y}})}, {}, {}, {}},
+                        {}};
+            lines.push_back(std::make_shared<Object>(line));
+        }
+        p.next.object = count + 1;
+        p.sheets[0] = sheet(str("s1"), str("Front"), {layer(str("l1"), str("Cut"), lines)});
+        Drawing d{Session{registry(), p}, {}};
+#ifdef __SANITIZE_ADDRESS__
+        const qint64 most = 30000; // about 7 s there, and half a second otherwise
+#else
+        const qint64 most = 5000;
+#endif
+        QElapsedTimer timer;
+        timer.start();
+        ACCEPTED(d.on("path.join", "all"));
+        QVERIFY2(timer.elapsed() < most, QByteArray::number(timer.elapsed()));
+        QCOMPARE(d.counts("joined closed open"), str("39800 0 200"));
+        QCOMPARE(findLayer(d.session.project(), str("l1"))->layer->objects.size(),
+                 std::size_t(200));
+    }
+};
+
+HOBEL_TEST_MAIN(TestPathCommands)
+#include "tst_path_commands.moc"

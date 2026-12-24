@@ -8,6 +8,7 @@
 #include <array>
 #include <cassert>
 #include <cmath>
+#include <limits>
 #include <numbers>
 
 namespace hobel::geom {
@@ -77,7 +78,8 @@ double adaptiveLength(const Cubic& cubic, double from, double to, double whole, 
     const double mid = 0.5 * (from + to);
     const double left = gaussLength(cubic, from, mid);
     const double right = gaussLength(cubic, mid, to);
-    if (depth == 0 || std::abs(left + right - whole) <= allowed)
+    // Not the other way round: numbers too large to reckon with must end it too.
+    if (depth == 0 || !(std::abs(left + right - whole) > allowed))
         return left + right;
     return adaptiveLength(cubic, from, mid, left, 0.5 * allowed, depth - 1) +
            adaptiveLength(cubic, mid, to, right, 0.5 * allowed, depth - 1);
@@ -104,13 +106,20 @@ double cubicLength(const Cubic& cubic) {
     constexpr int kPieces = 4;
     constexpr int kDepth = 40;
     constexpr double kMargin = 64.0;
+    // Rounding changes the result for a piece by up to a few units in the last place. Asking
+    // for less would halve the pieces of a large curve down to the full depth.
+    constexpr double kUnits = 16.0;
+    const double fastest = 3.0 * std::max({length(cubic.p1 - cubic.p0), length(cubic.p2 - cubic.p1),
+                                           length(cubic.p3 - cubic.p2)});
+    const double rounding = kUnits * std::numeric_limits<double>::epsilon() * fastest;
     double sum = 0.0;
     for (std::size_t stop = 1; stop < stops.size(); ++stop) {
         double from = stops[stop - 1];
         for (int i = 1; i <= kPieces; ++i) {
             const double to = std::lerp(stops[stop - 1], stops[stop], double(i) / kPieces);
-            sum += adaptiveLength(cubic, from, to, gaussLength(cubic, from, to),
-                                  tol::kLength / (kMargin * kPieces), kDepth);
+            const double allowed =
+                std::max(tol::kLength / (kMargin * kPieces), rounding * (to - from));
+            sum += adaptiveLength(cubic, from, to, gaussLength(cubic, from, to), allowed, kDepth);
             from = to;
         }
     }
@@ -347,32 +356,53 @@ Segment Segment::reversed() const {
     return result;
 }
 
+Segment Segment::withEnds(Vec2 start, Vec2 end) const {
+    switch (m_kind) {
+    case Kind::Arc:
+        return arc(start, end, m_bulge);
+    case Kind::Cubic:
+        return cubic(start, m_control1 + (start - m_start), m_control2 + (end - m_end), end);
+    case Kind::Line:
+        break;
+    }
+    return line(start, end);
+}
+
 std::vector<Segment> Segment::transformed(const Transform& transform) const {
+    std::vector<Segment> result;
+    addTransformed(transform, result);
+    return result;
+}
+
+void Segment::addTransformed(const Transform& transform, std::vector<Segment>& to) const {
     const Vec2 start = transform(m_start);
     const Vec2 end = transform(m_end);
-    if (m_kind == Kind::Line)
-        return {line(start, end)};
-    if (m_kind == Kind::Cubic)
-        return {cubic(start, transform(m_control1), transform(m_control2), end)};
-    if (transform.keepsCircles())
-        return {arc(start, end, transform.determinant() < 0.0 ? -m_bulge : m_bulge)};
+    if (m_kind == Kind::Line) {
+        to.push_back(line(start, end));
+        return;
+    }
+    if (m_kind == Kind::Cubic) {
+        to.push_back(cubic(start, transform(m_control1), transform(m_control2), end));
+        return;
+    }
+    if (transform.keepsCircles()) {
+        to.push_back(arc(start, end, transform.determinant() < 0.0 ? -m_bulge : m_bulge));
+        return;
+    }
 
     const int count = cubicsForArc(sweep(), radius(), transform.largestScale());
     // Handle length of the cubic for one piece, relative to the derivative of
     // the whole arc: (4/3) tan(angle/4) r, and the derivative has length sweep r.
     const double handle = 4.0 / 3.0 * std::tan(0.25 * sweep() / count) / sweep();
-    std::vector<Segment> result;
-    result.reserve(static_cast<std::size_t>(count));
     double t0 = 0.0;
     for (int i = 1; i <= count; ++i) {
         const double t1 = static_cast<double>(i) / count;
         const Vec2 p0 = pointAt(t0);
         const Vec2 p3 = pointAt(t1);
-        result.push_back(cubic(transform(p0), transform(p0 + derivativeAt(t0) * handle),
-                               transform(p3 - derivativeAt(t1) * handle), transform(p3)));
+        to.push_back(cubic(transform(p0), transform(p0 + derivativeAt(t0) * handle),
+                           transform(p3 - derivativeAt(t1) * handle), transform(p3)));
         t0 = t1;
     }
-    return result;
 }
 
 } // namespace hobel::geom

@@ -1,0 +1,452 @@
+// SPDX-License-Identifier: EUPL-1.2
+// docs/protocol.md, "After a crash", with real hosts that are killed. tst_journal looks at the
+// journal itself.
+#include "hobel/journal.h"
+#include "io/hbl_format.h"
+#include "io/hbl_read.h"
+#include "io/staged_file.h"
+#include "io/zip.h"
+#include "proto/host_finder.h"
+#include "support/peer.h"
+#include "support/test_main.h"
+
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QTemporaryDir>
+#include <QTest>
+
+#include <memory>
+
+using namespace hobel;
+using namespace hobel::proto;
+using namespace hobel::test;
+using host::Journal;
+using host::JournalFolder;
+
+namespace {
+
+QByteArray bytesOf(const QString& path) {
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly))
+        return "cannot be read";
+    return f.readAll();
+}
+
+void write(const QString& path, const QByteArray& bytes) {
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly) || f.write(bytes) != bytes.size())
+        qFatal("cannot write");
+}
+
+// What another program would find in the file, or -1.
+qsizetype objectsIn(const QString& path) {
+    const io::Unzipped unzipped = io::readZip(bytesOf(path), io::hblLimits());
+    if (unzipped.error)
+        return -1;
+    const io::HblRead read = io::readHbl(unzipped.entries, {});
+    if (read.error || !read.notes.empty())
+        return -1;
+    qsizetype n = 0;
+    for (const auto& sheet : read.project.sheets)
+        for (const auto& layer : sheet->layers)
+            n += qsizetype(layer->objects.size());
+    return n;
+}
+
+} // namespace
+
+class RecoveryTest : public QObject {
+    Q_OBJECT
+
+    std::unique_ptr<QTemporaryDir> m_dir;
+
+    QString file(const char* name) const { return m_dir->path() + u'/' + str(name); }
+    // Whether it is there or not.
+    ProjectPath path(const char* name) const {
+        return ProjectPath::of(file(name), QFileInfo::exists(file(name))
+                                               ? ProjectPath::For::Existing
+                                               : ProjectPath::For::New)
+            .value();
+    }
+    static QString journalOf(const ProjectPath& path) {
+        return JournalFolder::ofUser().file(path.key());
+    }
+    static bool hasJournal(const ProjectPath& path) { return QFileInfo::exists(journalOf(path)); }
+
+    // The client that starts a host, and the reply to the command that fits the mode.
+    struct Started {
+        std::unique_ptr<Peer> peer;
+        QJsonObject loaded;
+    };
+    static Started start(const ProjectPath& path, Mode mode) {
+        HostFinder finder(Registry::open().value(), path, Role::Gui, mode, str(HOBEL_SLOW_HOST));
+        Started started;
+        bool hasFailed = false;
+        connect(&finder, &HostFinder::found, &finder,
+                [&] { started.peer = std::make_unique<Peer>(finder.take()); });
+        connect(&finder, &HostFinder::failed, &finder, [&] { hasFailed = true; });
+        finder.start();
+        if (QTest::qWaitFor([&] { return started.peer || hasFailed; }, 20000) && started.peer)
+            started.loaded = started.peer->command(mode == Mode::New    ? "project.new"
+                                                   : mode == Mode::Open ? "project.open"
+                                                                        : "project.recover");
+        return started;
+    }
+    static QString codeOfStart(const ProjectPath& path, Mode mode) {
+        const Started started = start(path, mode);
+        return started.peer ? codeOf(started.loaded) : str("no host");
+    }
+    static std::int64_t draw(Peer& peer) {
+        return doneAt(peer.command(
+            "draw.rectangle",
+            obj({{"on", "l1"}, {"corner", QJsonArray{10, 10}}, {"size", QJsonArray{50, 30}}})));
+    }
+    static QJsonObject save(Peer& peer) { return peer.command("project.save"); }
+    static std::int64_t objects(Peer& peer) {
+        const QJsonObject all = obj({{"objects", "all"}});
+        return peer.command("query.list", all).value(str("value"))[str("total")].toInteger(-1);
+    }
+    static void kill(Started& started) {
+        started.peer->process->kill();
+        if (!started.peer->process->waitForFinished(20000))
+            qFatal("It cannot be killed.");
+        started.peer.reset();
+    }
+    static QString close(Peer& peer, const QJsonObject& args = {}) {
+        const QString code = codeOf(peer.command("project.close", args));
+        // waitForFinished() is false for one that has ended already.
+        const auto hasEnded = [&] {
+            return peer.process->state() == QProcess::NotRunning ||
+                   peer.process->waitForFinished(20000);
+        };
+        return code.isEmpty() && !(peer.isClosed() && hasEnded()) ? str("goes on") : code;
+    }
+
+    // What the journal looked like right before a save, made into what a crash leaves
+    // between the replacement of the file and its confirmation.
+    static void announce(const ProjectPath& from, const QByteArray& before, const ProjectPath& to,
+                         std::int64_t revision) {
+        write(journalOf(from), before);
+        const doc::Registry none;
+        auto found = Journal::find(JournalFolder::ofUser(), from, none);
+        if (!found || !found.value())
+            qFatal("no journal");
+        found.value()->journal->saving({to, io::contentHash(bytesOf(to.file())), revision});
+    }
+
+private slots:
+    void init() {
+        m_dir = std::make_unique<QTemporaryDir>();
+        QVERIFY(m_dir->isValid());
+        QVERIFY(QDir(m_dir->path()).mkdir(str("run")));
+        QVERIFY(QFile::setPermissions(file("run"),
+                                      QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        qputenv("XDG_RUNTIME_DIR", file("run").toUtf8());
+        qputenv("HOBEL_TEST_FILES", "1");
+    }
+
+    // Acceptance test 8: open, edit, save, edit, crash, recover and save.
+    void editsAndHistory() {
+        auto gui = start(path("job.hbl"), Mode::New);
+        QVERIFY(gui.peer);
+        QVERIFY(!hasJournal(path("job.hbl")));
+        QCOMPARE(draw(*gui.peer), 1);
+        QVERIFY(hasJournal(path("job.hbl")));
+        QCOMPARE(doneAt(save(*gui.peer)), 1);
+        QCOMPARE(draw(*gui.peer), 2);
+        QCOMPARE(draw(*gui.peer), 3);
+        QCOMPARE(doneAt(gui.peer->command("project.undo")), 4);
+        const QJsonObject history = gui.peer->command("project.history");
+        kill(gui);
+
+        QCOMPARE(objectsIn(file("job.hbl")), 1);
+        for (const Mode mode : {Mode::Open, Mode::Open})
+            QCOMPARE(codeOfStart(path("job.hbl"), mode), str("recovery_required"));
+        gui = start(path("job.hbl"), Mode::Recover);
+        QVERIFY(gui.peer);
+        QCOMPARE(doneAt(gui.loaded), 4);
+        QCOMPARE(gui.loaded.value(str("value")), QJsonObject());
+        QCOMPARE(gui.peer->next("session.file"), obj({{"path", path("job.hbl").shared()},
+                                                      {"shown", file("job.hbl")},
+                                                      {"saved_revision", 1}}));
+        QCOMPARE(objects(*gui.peer), 2);
+        QCOMPARE(gui.peer->command("project.history"), history);
+        QCOMPARE(close(*gui.peer), str("unsaved_changes"));
+        QCOMPARE(doneAt(gui.peer->command("project.redo")), 5);
+        QCOMPARE(doneAt(save(*gui.peer)), 5);
+        QCOMPARE(objectsIn(file("job.hbl")), 3);
+        QCOMPARE(close(*gui.peer), QString());
+        QVERIFY(!hasJournal(path("job.hbl")));
+        QCOMPARE(codeOfStart(path("job.hbl"), Mode::Recover), str("not_found"));
+        QCOMPARE(codeOfStart(path("job.hbl"), Mode::Open), QString());
+    }
+
+    void neverSaved() {
+        for (const ProjectPath& where : {path("job.hbl"), ProjectPath::untitled()}) {
+            auto gui = start(where, Mode::New);
+            QVERIFY(gui.peer && draw(*gui.peer) == 1);
+            kill(gui);
+            QCOMPARE(codeOfStart(where, Mode::New), str("recovery_required"));
+            // More than once.
+            for (int i = 2; i <= 4; ++i) {
+                gui = start(where, Mode::Recover);
+                QVERIFY(gui.peer);
+                QCOMPARE(doneAt(gui.loaded), i - 1);
+                QCOMPARE(draw(*gui.peer), i);
+                kill(gui);
+            }
+            gui = start(where, Mode::Recover);
+            QVERIFY(gui.peer);
+            QCOMPARE(objects(*gui.peer), 4);
+            if (where.isUntitled()) {
+                QCOMPARE(doneAt(gui.peer->command("project.save-as",
+                                                  obj({{"path", file("other.hbl")}}))),
+                         4);
+                QCOMPARE(objectsIn(file("other.hbl")), 4);
+            } else {
+                QCOMPARE(doneAt(save(*gui.peer)), 4);
+                QCOMPARE(objectsIn(file("job.hbl")), 4);
+            }
+            QCOMPARE(close(*gui.peer), QString());
+            QVERIFY(!hasJournal(where) && !hasJournal(path("other.hbl")));
+        }
+    }
+
+    void givenUp() {
+        auto gui = start(path("job.hbl"), Mode::New);
+        QVERIFY(gui.peer && draw(*gui.peer) == 1);
+        QCOMPARE(doneAt(save(*gui.peer)), 1);
+        QCOMPARE(draw(*gui.peer), 2);
+        kill(gui);
+        gui = start(path("job.hbl"), Mode::Recover);
+        QVERIFY(gui.peer);
+        QCOMPARE(close(*gui.peer, obj({{"discard", true}})), QString());
+        QVERIFY(!hasJournal(path("job.hbl")));
+        QCOMPARE(objectsIn(file("job.hbl")), 1);
+        QCOMPARE(codeOfStart(path("job.hbl"), Mode::Open), QString());
+    }
+
+    // The host ends by itself, and still everything is there.
+    void ownerIsLost() {
+        auto gui = start(path("job.hbl"), Mode::New);
+        QVERIFY(gui.peer && draw(*gui.peer) == 1);
+        gui.peer.reset();
+        QVERIFY(hasJournal(path("job.hbl")));
+        gui = start(path("job.hbl"), Mode::Recover);
+        QVERIFY(gui.peer);
+        QCOMPARE(doneAt(gui.loaded), 1);
+    }
+
+    // The crash has lost nothing, so nobody is asked.
+    void nothingUnsaved() {
+        auto gui = start(path("job.hbl"), Mode::New);
+        QVERIFY(gui.peer && draw(*gui.peer) == 1 && doneAt(save(*gui.peer)) == 1);
+        kill(gui);
+        QVERIFY(hasJournal(path("job.hbl")));
+        QCOMPARE(codeOfStart(path("job.hbl"), Mode::Open), QString());
+        QVERIFY(!hasJournal(path("job.hbl")));
+    }
+
+    void whatWasRunning() {
+        auto gui = start(path("job.hbl"), Mode::New);
+        QVERIFY(gui.peer && draw(*gui.peer) == 1);
+        gui.peer->sendCommand("test.slow", obj({{"ms", 60000}}));
+        QVERIFY(gui.peer->next("progress"));
+        kill(gui);
+        gui = start(path("job.hbl"), Mode::Recover);
+        QVERIFY(gui.peer);
+        QCOMPARE(doneAt(gui.loaded), 1);
+        QCOMPARE(gui.loaded.value(str("value")), obj({{"interrupted", "test.slow"}}));
+    }
+
+    // Acceptance test 8: between replacing the file and confirming it.
+    void duringASave_data() {
+        QTest::addColumn<bool>("isReplaced");
+        QTest::newRow("replaced") << true;
+        QTest::newRow("not replaced") << false;
+    }
+    void duringASave() {
+        QFETCH(bool, isReplaced);
+        auto gui = start(path("job.hbl"), Mode::New);
+        QVERIFY(gui.peer && draw(*gui.peer) == 1 && doneAt(save(*gui.peer)) == 1);
+        const QByteArray first = bytesOf(file("job.hbl"));
+        QCOMPARE(draw(*gui.peer), 2);
+        const QByteArray before = bytesOf(journalOf(path("job.hbl")));
+        QCOMPARE(doneAt(save(*gui.peer)), 2);
+        kill(gui);
+        announce(path("job.hbl"), before, path("job.hbl"), 2);
+        if (!isReplaced)
+            write(file("job.hbl"), first);
+
+        for (int round = 0; round < 2; ++round) {
+            gui = start(path("job.hbl"), Mode::Recover);
+            QVERIFY(gui.peer);
+            QCOMPARE(doneAt(gui.loaded), 2 + round);
+            const auto told = gui.peer->next("session.file");
+            QVERIFY(told);
+            QCOMPARE(told->value(str("saved_revision")).toInteger(), isReplaced ? 2 : 1);
+            QCOMPARE(draw(*gui.peer), 3 + round);
+            kill(gui);
+        }
+        gui = start(path("job.hbl"), Mode::Recover);
+        QVERIFY(gui.peer);
+        QCOMPARE(doneAt(save(*gui.peer)), 4);
+        QCOMPARE(objectsIn(file("job.hbl")), 4);
+    }
+    // Then it has nothing that is not in the file.
+    void savedAtTheLastMoment() {
+        auto gui = start(path("job.hbl"), Mode::New);
+        QVERIFY(gui.peer && draw(*gui.peer) == 1);
+        const QByteArray before = bytesOf(journalOf(path("job.hbl")));
+        QCOMPARE(doneAt(save(*gui.peer)), 1);
+        kill(gui);
+        announce(path("job.hbl"), before, path("job.hbl"), 1);
+        QCOMPARE(codeOfStart(path("job.hbl"), Mode::Open), QString());
+        QVERIFY(!hasJournal(path("job.hbl")));
+    }
+
+    // Acceptance test 8: the same with an untitled project and save-as.
+    void afterSaveAs() {
+        const ProjectPath none = ProjectPath::untitled();
+        auto gui = start(none, Mode::New);
+        QVERIFY(gui.peer && draw(*gui.peer) == 1);
+        QCOMPARE(doneAt(gui.peer->command("project.save-as", obj({{"path", file("job.hbl")}}))), 1);
+        QVERIFY(!hasJournal(none));
+        QCOMPARE(draw(*gui.peer), 2);
+        kill(gui);
+        QCOMPARE(codeOfStart(path("job.hbl"), Mode::Open), str("recovery_required"));
+        gui = start(path("job.hbl"), Mode::Recover);
+        QVERIFY(gui.peer);
+        QCOMPARE(doneAt(save(*gui.peer)), 2);
+        QCOMPARE(objectsIn(file("job.hbl")), 2);
+    }
+
+    void duringSaveAs_data() {
+        QTest::addColumn<QString>("obstacle");
+        for (const char* obstacle : {"nothing", "a host", "a journal", "a change"})
+            QTest::newRow(obstacle) << str(obstacle);
+    }
+    void duringSaveAs() {
+        QFETCH(QString, obstacle);
+        const ProjectPath none = ProjectPath::untitled();
+        auto gui = start(none, Mode::New);
+        QVERIFY(gui.peer && draw(*gui.peer) == 1);
+        const QByteArray before = bytesOf(journalOf(none));
+        QCOMPARE(doneAt(gui.peer->command("project.save-as", obj({{"path", file("job.hbl")}}))), 1);
+        kill(gui);
+        const ProjectPath target = path("job.hbl");
+        QVERIFY(QFile::remove(journalOf(target)));
+        announce(none, before, target, 1);
+
+        // The file is complete, and the old path still offers the project.
+        Started other;
+        if (obstacle == u"a host" || obstacle == u"a journal") {
+            other = start(target, Mode::Open);
+            QVERIFY(other.peer);
+            QCOMPARE(doneAt(other.loaded), 0);
+        }
+        if (obstacle == u"a journal") {
+            QCOMPARE(draw(*other.peer), 1);
+            kill(other);
+        }
+        if (obstacle == u"a change")
+            write(target.file(), "x");
+        const QByteArray theirs = bytesOf(target.file());
+
+        const bool moves = obstacle == u"nothing";
+        gui = start(none, Mode::Recover);
+        QVERIFY(gui.peer);
+        QCOMPARE(doneAt(gui.loaded), 1);
+        QCOMPARE(
+            gui.peer->next("session.file"),
+            moves
+                ? obj({{"path", target.shared()}, {"shown", target.file()}, {"saved_revision", 1}})
+                : obj({{"path", none.shared()},
+                       {"shown", none.shared()},
+                       {"saved_revision", QJsonValue()}}));
+        QCOMPARE(hasJournal(none), !moves);
+        QCOMPARE(draw(*gui.peer), 2);
+        QCOMPARE(codeOf(save(*gui.peer)), moves ? QString() : str("no_path"));
+        if (moves) {
+            QCOMPARE(objectsIn(target.file()), 2);
+        } else {
+            // Another crash does not bring it back.
+            QCOMPARE(bytesOf(target.file()), theirs);
+            kill(gui);
+            other.peer.reset();
+            gui = start(none, Mode::Recover);
+            QVERIFY(gui.peer && doneAt(gui.loaded) == 2);
+            QVERIFY(hasJournal(none));
+        }
+    }
+
+    // With overwrite, too.
+    void saveAsOverAJournal() {
+        auto gui = start(path("job.hbl"), Mode::New);
+        QVERIFY(gui.peer && draw(*gui.peer) == 1 && doneAt(save(*gui.peer)) == 1);
+        QCOMPARE(draw(*gui.peer), 2);
+        kill(gui);
+        const QByteArray journal = bytesOf(journalOf(path("job.hbl")));
+        const QByteArray bytes = bytesOf(file("job.hbl"));
+        gui = start(ProjectPath::untitled(), Mode::New);
+        QVERIFY(gui.peer && draw(*gui.peer) == 1);
+        for (const bool overwrite : {false, true})
+            QCOMPARE(codeOf(gui.peer->command("project.save-as", obj({{"path", file("job.hbl")},
+                                                                      {"overwrite", overwrite}}))),
+                     str("recovery_required"));
+        QCOMPARE(bytesOf(file("job.hbl")), bytes);
+        QCOMPARE(bytesOf(journalOf(path("job.hbl"))), journal);
+        QCOMPARE(doneAt(gui.peer->command("project.save-as", obj({{"path", file("b.hbl")}}))), 1);
+    }
+
+    // Acceptance test 7, after a crash.
+    void changedByOthers_data() {
+        QTest::addColumn<QString>("reason");
+        for (const char* reason : {"changed", "missing", ""})
+            QTest::addRow("'%s'", reason) << str(reason);
+    }
+    void changedByOthers() {
+        QFETCH(QString, reason);
+        auto gui = start(path("job.hbl"), Mode::New);
+        QVERIFY(gui.peer && draw(*gui.peer) == 1 && doneAt(save(*gui.peer)) == 1);
+        QCOMPARE(draw(*gui.peer), 2);
+        kill(gui);
+        const QByteArray bytes = bytesOf(file("job.hbl"));
+        QVERIFY(QFile::remove(file("job.hbl")));
+        if (reason != u"missing")
+            write(file("job.hbl"), reason.isEmpty() ? bytes : bytes + "x");
+        gui = start(path("job.hbl"), Mode::Recover);
+        QVERIFY(gui.peer);
+        QCOMPARE(doneAt(gui.loaded), 2);
+        if (!reason.isEmpty()) {
+            const QJsonObject refused = save(*gui.peer);
+            QCOMPARE(codeOf(refused), str("file_changed"));
+            QCOMPARE(refused.value(str("reason")), reason);
+            QCOMPARE(doneAt(gui.peer->command("project.save", obj({{"overwrite", true}}))), 2);
+        }
+        QCOMPARE(doneAt(save(*gui.peer)), 2);
+        QCOMPARE(objectsIn(file("job.hbl")), 2);
+    }
+
+    // Refused once with the reason. After that the file can be opened.
+    void damagedJournal() {
+        auto gui = start(path("job.hbl"), Mode::New);
+        QVERIFY(gui.peer && draw(*gui.peer) == 1 && doneAt(save(*gui.peer)) == 1);
+        QCOMPARE(draw(*gui.peer), 2);
+        kill(gui);
+        const QString at = journalOf(path("job.hbl"));
+        QByteArray bytes = bytesOf(at);
+        bytes[bytes.size() / 2] = char(bytes[bytes.size() / 2] ^ 1);
+        write(at, bytes);
+        QCOMPARE(codeOfStart(path("job.hbl"), Mode::Open), str("recovery_required"));
+        const Started refused = start(path("job.hbl"), Mode::Recover);
+        QVERIFY(refused.peer);
+        QCOMPARE(codeOf(refused.loaded), str("damaged"));
+        QCOMPARE(bytesOf(refused.loaded.value(str("kept")).toString()), bytes);
+        QCOMPARE(codeOfStart(path("job.hbl"), Mode::Open), QString());
+    }
+};
+
+HOBEL_TEST_MAIN(RecoveryTest)
+#include "tst_recovery.moc"

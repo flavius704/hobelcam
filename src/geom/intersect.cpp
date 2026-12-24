@@ -1023,4 +1023,50 @@ std::vector<Meeting> meetings(const Segment& a, const Segment& b) {
     return Search(a, b).run();
 }
 
+std::optional<Meeting> selfMeeting(const Segment& segment) {
+    if (segment.kind() != Segment::Kind::Cubic)
+        return std::nullopt;
+    // The curve is a t^3 + b t^2 + c t + start. For two parameters with the same point,
+    // the difference divided by (s - t) is a (u^2 - v) + b u + c = 0, where u is their
+    // sum and v their product. The cross product with a leaves only u.
+    const Vec2 c = 3.0 * (segment.control1() - segment.start());
+    const Vec2 b = 3.0 * (segment.control2() - segment.control1()) - c;
+    const Vec2 a = segment.end() - segment.start() - b - c;
+    const double sum = -cross(a, c) / cross(a, b);
+    const double product = sum * sum + (dot(a, b) * sum + dot(a, c)) / dot(a, a);
+    const double root = std::sqrt(sum * sum - 4.0 * product);
+    // Also if one of the divisors was zero.
+    if (!std::isfinite(root) || root <= 0.0)
+        return std::nullopt;
+    double first = std::clamp(0.5 * (sum - root), 0.0, 1.0);
+    double second = std::clamp(0.5 * (sum + root), 0.0, 1.0);
+    // An end that stops just short of the curve touches it. The other parameter is then
+    // the point nearest to that end.
+    const auto nearest = [&](double t, double end) {
+        for (int i = 0; i < 4; ++i) {
+            const Vec2 speed = segment.derivativeAt(t);
+            const double square = dot(speed, speed);
+            if (square > 0.0)
+                t = std::clamp(t - dot(segment.pointAt(t) - segment.pointAt(end), speed) / square,
+                               0.0, 1.0);
+        }
+        return t;
+    };
+    if (first == 0.0 && second < 1.0)
+        second = nearest(second, first);
+    else if (second == 1.0 && first > 0.0)
+        first = nearest(first, second);
+    if (!(first < second) ||
+        distance(segment.pointAt(first), segment.pointAt(second)) > tol::kSamePoint)
+        return std::nullopt;
+    Segment loop = segment;
+    if (second < 1.0)
+        loop = loop.split(second).first;
+    if (first > 0.0)
+        loop = loop.split(first / second).second;
+    if (loop.length() <= tol::kSamePoint)
+        return std::nullopt;
+    return Meeting{first, second, segment.pointAt(first)};
+}
+
 } // namespace hobel::geom

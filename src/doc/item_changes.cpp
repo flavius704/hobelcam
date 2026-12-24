@@ -36,12 +36,15 @@ bool sameOrder(const Layer& a, const Layer& b) {
 
 void ItemChanges::record(std::int64_t revision, ClientId client, const Project& before,
                          const Project& after, const Delta& delta) {
-    QSet<Id> objects;
+    QSet<std::uint64_t> objects;
+    objects.reserve(qsizetype(delta.objects.size() + delta.deleted.size()));
+    m_items.reserve(m_items.size() + qsizetype(delta.created.size()));
     const auto add = [&](const Id& id) {
         if (kindOf(id) != IdKind::Object)
             return;
-        objects.insert(id);
-        note(m_items, id, revision, client);
+        const std::uint64_t key = idKey(id);
+        objects.insert(key);
+        note(m_items, key, revision, client);
     };
     for (const ObjectPtr& object : delta.objects) // new ones too
         add(object->id);
@@ -53,13 +56,12 @@ void ItemChanges::record(std::int64_t revision, ClientId client, const Project& 
         [&](const std::vector<ObjectPtr>& list) {
             bool any = false;
             for (const ObjectPtr& object : list) {
-                bool touched = objects.contains(object->id);
                 if (const auto* group = std::get_if<Group>(&object->content);
                     group && walk(group->children)) {
-                    note(m_items, object->id, revision, client);
-                    touched = true;
+                    note(m_items, idKey(object->id), revision, client);
+                    any = true;
                 }
-                any = any || touched;
+                any = any || objects.contains(idKey(object->id));
             }
             return any;
         };
@@ -73,10 +75,10 @@ void ItemChanges::record(std::int64_t revision, ClientId client, const Project& 
             if (layer == other)
                 continue;
             if (!other || !sameProperties(*layer, *other))
-                note(m_items, layer->id, revision, client);
+                note(m_items, idKey(layer->id), revision, client);
             const bool touched = walk(layer->objects); // always, for the groups
             if (touched || (other && !sameOrder(*layer, *other)))
-                note(m_contents, layer->id, revision, client);
+                note(m_contents, idKey(layer->id), revision, client);
         }
     };
     compare(old, now);
@@ -97,10 +99,10 @@ void ItemChanges::clear() {
     m_contents.clear();
 }
 
-void ItemChanges::note(Items& items, const Id& id, std::int64_t revision, ClientId client) {
-    const auto it = items.find(id);
+void ItemChanges::note(Items& items, std::uint64_t key, std::int64_t revision, ClientId client) {
+    const auto it = items.find(key);
     if (it == items.end()) {
-        items.insert(id, {revision, client, -1});
+        items.insert(key, {revision, client, -1});
         return;
     }
     if (it->client != client) {
@@ -111,7 +113,8 @@ void ItemChanges::note(Items& items, const Id& id, std::int64_t revision, Client
 }
 
 bool ItemChanges::changed(const Items& items, const Id& id, std::int64_t since, ClientId client) {
-    const auto it = items.constFind(id);
+    // Clients may ask for anything that reads as an id.
+    const auto it = isId(id) ? items.constFind(idKey(id)) : items.constEnd();
     if (it == items.constEnd())
         return false;
     return (it->client == client ? it->byAnother : it->revision) > since;

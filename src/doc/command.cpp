@@ -497,11 +497,9 @@ QString optionName(const Field& field) {
 }
 
 QString commandLine(const Command& command) {
-    QString line = QStringLiteral("hobel ") +
-                   QString(command.name).replace(QLatin1Char('.'), QLatin1Char(' '));
-    if (command.scope == Command::Scope::Project)
-        line += QStringLiteral(" <project.hbl>");
-    return line;
+    // Those that need no open project so far, project.open and project.new, name one too.
+    return QStringLiteral("hobel %1 <project.hbl>")
+        .arg(QString(command.name).replace(QLatin1Char('.'), QLatin1Char(' ')));
 }
 
 } // namespace

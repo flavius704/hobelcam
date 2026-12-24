@@ -172,9 +172,28 @@ Result<bool> addFileCommands(Registry& registry) {
     return addAll(registry, fileCommands());
 }
 
+Result<bool> addProgramCommands(Registry& registry, ProgramParts parts) {
+    for (auto* add : {addStructureCommands, addFileCommands, addDrawCommands, addQueryCommands,
+                      addSelectionCommands, addTransformCommands, addArrangeCommands,
+                      addShapeCommands})
+        if (const auto added = add(registry); !added)
+            return added;
+    if (const auto added = addTextCommands(registry, std::move(parts.outliner)); !added)
+        return added;
+    if (const auto added = addImportCommand(registry, std::move(parts.reader)); !added)
+        return added;
+    if (const auto added = addExportCommand(registry, std::move(parts.writer)); !added)
+        return added;
+    return addViewCommands(registry, std::move(parts.painter), std::move(parts.files));
+}
+
 Result<bool> addDrawCommands(Registry& registry) { return addAll(registry, drawCommands()); }
 
-Result<bool> addQueryCommands(Registry& registry) { return addAll(registry, queryCommands()); }
+Result<bool> addQueryCommands(Registry& registry) {
+    auto all = queryCommands();
+    all.push_back(checkCommand());
+    return addAll(registry, std::move(all));
+}
 
 Result<bool> addSelectionCommands(Registry& registry) {
     return addAll(registry, selectionCommands());
@@ -188,11 +207,37 @@ Result<bool> addArrangeCommands(Registry& registry) {
     return addAll(registry, arrangeCommands());
 }
 
+Result<bool> addShapeCommands(Registry& registry) {
+    for (auto* group : {booleanCommands, cornerCommands, pathCommands})
+        if (const auto added = addAll(registry, group()); !added)
+            return added;
+    return registry.add(removeDoubledCommand());
+}
+
 Result<bool> addTextCommands(Registry& registry, TextOutliner outliner) {
     // An empty function would fail only when someone draws text, far from the mistake.
     if (!outliner)
         return refusal("internal_error", QStringLiteral("draw.text needs a text outliner."));
     return addAll(registry, textCommands(std::move(outliner)));
+}
+
+Result<bool> addImportCommand(Registry& registry, DrawingReader reader) {
+    if (!reader)
+        return refusal("internal_error", QStringLiteral("project.import needs a reader."));
+    return registry.add(importCommand(std::move(reader)));
+}
+
+Result<bool> addExportCommand(Registry& registry, DrawingWriter writer) {
+    if (!writer)
+        return refusal("internal_error", QStringLiteral("project.export needs a writer."));
+    return registry.add(exportCommand(std::move(writer)));
+}
+
+Result<bool> addViewCommands(Registry& registry, SheetPainter painter, FileWriter files) {
+    if (!painter || !files)
+        return refusal("internal_error",
+                       QStringLiteral("view.render needs a painter and a writer."));
+    return registry.add(renderCommand(std::move(painter), std::move(files)));
 }
 
 } // namespace hobel::doc

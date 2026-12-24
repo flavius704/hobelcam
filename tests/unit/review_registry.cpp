@@ -206,6 +206,65 @@ private slots:
     }
 
 #ifdef Q_OS_UNIX
+    // On a disk that tells case apart, two names of one file are no sign of the opposite.
+    void linkedNeighbours() {
+        const QString dir = file(QStringLiteral("linked/"));
+        QVERIFY(QDir().mkdir(dir));
+        write(dir + QStringLiteral("other.hbl"));
+        if (QFile::exists(dir + QStringLiteral("OTHER.HBL")))
+            QSKIP("This disk ignores case.");
+        std::filesystem::create_hard_link((dir + QStringLiteral("other.hbl")).toStdString(),
+                                          (dir + QStringLiteral("OTHER.HBL")).toStdString());
+        const auto made = ProjectPath::of(dir + QStringLiteral("Job.hbl"), For::New);
+        QVERIFY(made);
+        QVERIFY(made.value().shared().endsWith(QStringLiteral("/Job.hbl")));
+    }
+
+    // Ways to type a path that are left to the system.
+    void typedPaths() {
+        QVERIFY(QDir(m_dir->path()).mkpath(QStringLiteral("far/inner")));
+        QVERIFY(QFile::link(file(QStringLiteral("far/inner")), file(QStringLiteral("link"))));
+        const ProjectPath path = project();
+        const QString dir = m_dir->path();
+        const QStringList same{
+            u'/' + dir + QStringLiteral("/job.hbl"),
+            QStringLiteral("//") + dir + QStringLiteral("//job.hbl"),
+            dir + QStringLiteral("/./far/..//job.hbl"),
+            dir + QStringLiteral("/link/../../job.hbl"),
+        };
+        for (const QString& typed : same) {
+            const auto made = ProjectPath::of(typed, For::Existing);
+            QVERIFY2(made, qPrintable(typed));
+            QCOMPARE(made.value(), path);
+            QCOMPARE(made.value().file(), path.file());
+        }
+        // The new file lies where the system would create it.
+        const auto made =
+            ProjectPath::of(dir + QStringLiteral("/link/../new.hbl"), For::New).value();
+        QCOMPARE(made, ProjectPath::of(dir + QStringLiteral("/far/new.hbl"), For::New).value());
+        write(dir + QStringLiteral("/link/../new.hbl"));
+        QCOMPARE(ProjectPath::of(made.toPass(), For::Existing).value(), made);
+        for (const char* folder : {"/far/.", "/far/..", "/far/", "/link", "/link/.", "/missing/.",
+                                   "/missing/..", "/missing/../new.hbl"})
+            for (const For use : {For::New, For::Existing})
+                QVERIFY2(!ProjectPath::of(dir + QLatin1StringView(folder), use), folder);
+
+        // From the folder at the top, and from one of its own.
+        const QString before = QDir::currentPath();
+        QVERIFY(QDir::setCurrent(QStringLiteral("/")));
+        const auto fromTop =
+            ProjectPath::of(dir.sliced(1) + QStringLiteral("/job.hbl"), For::Existing);
+        const auto passwd = ProjectPath::of(QStringLiteral("etc/passwd"), For::Existing);
+        const auto passwdToo = ProjectPath::of(QStringLiteral("//etc/passwd"), For::Existing);
+        QVERIFY(QDir::setCurrent(dir + QStringLiteral("/link")));
+        const auto fromLink = ProjectPath::of(QStringLiteral("../../job.hbl"), For::Existing);
+        QVERIFY(QDir::setCurrent(before));
+        QCOMPARE(fromTop.value(), path);
+        QCOMPARE(passwd.value().file(), QStringLiteral("/etc/passwd"));
+        QCOMPARE(passwdToo.value().file(), QStringLiteral("/etc/passwd"));
+        QCOMPARE(fromLink.value(), path);
+    }
+
     // "link/.." is the folder above the link's target, for the system and every other program.
     void dotsAfterLink() {
         QVERIFY(QDir(m_dir->path()).mkpath(QStringLiteral("far/inner")));
@@ -503,6 +562,167 @@ private slots:
         QVERIFY(host.connections > 2);
         QCOMPARE(client->code(), QStringLiteral("busy"));
     }
+
+    // The first host is silent and ends. What comes after it is not blamed on it.
+    void silentThenGone_data() {
+        QTest::addColumn<bool>("hasNext");
+        QTest::newRow("no record") << false;
+        QTest::newRow("a record without a host") << true;
+    }
+    void silentThenGone() {
+        QFETCH(bool, hasNext);
+        const ProjectPath path = project();
+        std::optional<FakeHost> host;
+        host.emplace(registry(), path, [](QLocalSocket&, int) {});
+        QVERIFY(host->start());
+        const auto client =
+            look(registry(), path, {.total = 1500ms, .hello = 200ms}, Mode::Open, QString());
+        QTRY_VERIFY_WITH_TIMEOUT(host->connections == 2, 10000);
+        host.reset();
+        std::optional<Registration> next;
+        if (hasNext) {
+            next.emplace(PathLock::take(registry(), path).value());
+            QVERIFY(!next->publish());
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(client->isDone(), 20000);
+        QCOMPARE(client->code(), QStringLiteral("busy"));
+    }
+
+    // Also if there was no time for a whole hello.
+    void silentAllTheTime() {
+        const ProjectPath path = project();
+        FakeHost host(registry(), path, [](QLocalSocket&, int) {});
+        QVERIFY(host.start());
+        const auto client = look(registry(), path, {.total = 600ms});
+        QTRY_VERIFY_WITH_TIMEOUT(client->isDone(), 20000);
+        QCOMPARE(client->code(), QStringLiteral("host_silent"));
+    }
+
+    // It answers each time after a while. The time of the last hello is cut short by the end of
+    // all of it, which does not make the host silent.
+    void slowButNotSilent() {
+        const ProjectPath path = project();
+        FakeHost host(registry(), path, [&](QLocalSocket& socket, int) {
+            QTimer::singleShot(400, &socket, [&socket] {
+                socket.write(FakeHost::refusal("busy"));
+                socket.disconnectFromServer();
+            });
+        });
+        QVERIFY(host.start());
+        // Attempts begin at about 0, 500 and 1000 ms, and 5 s are allowed for each hello.
+        const auto client = look(registry(), path, {.total = 1200ms});
+        QTRY_VERIFY_WITH_TIMEOUT(client->isDone(), 20000);
+        QVERIFY(host.connections > 1);
+        QCOMPARE(client->code(), QStringLiteral("busy"));
+    }
+
+    // The same with one that hangs up each time without a word.
+    void hangsUpAfterAWhile() {
+        const ProjectPath path = project();
+        FakeHost host(registry(), path, [](QLocalSocket& socket, int) {
+            QTimer::singleShot(400, &socket, [&socket] { socket.disconnectFromServer(); });
+        });
+        QVERIFY(host.start());
+        const auto client = look(registry(), path, {.total = 1200ms});
+        QTRY_VERIFY_WITH_TIMEOUT(client->isDone(), 20000);
+        QVERIFY(host.connections > 1);
+        QCOMPARE(client->code(), QStringLiteral("busy"));
+    }
+
+    // It hung up once and hangs since then, for longer than a hello may take.
+    void silentAfterHangingUp() {
+        const ProjectPath path = project();
+        FakeHost host(registry(), path, [](QLocalSocket& socket, int count) {
+            if (count == 1)
+                socket.disconnectFromServer();
+        });
+        QVERIFY(host.start());
+        const auto client = look(registry(), path, {.total = 1500ms, .hello = 300ms});
+        QTRY_VERIFY_WITH_TIMEOUT(client->isDone(), 20000);
+        QCOMPARE(client->code(), QStringLiteral("host_silent"));
+    }
+
+    // It answered once and hangs since then, for longer than a hello may take.
+    void silentAfterAnAnswer() {
+        const ProjectPath path = project();
+        FakeHost host(registry(), path, [](QLocalSocket& socket, int count) {
+            if (count == 1) {
+                socket.write(FakeHost::refusal("busy"));
+                socket.disconnectFromServer();
+            }
+        });
+        QVERIFY(host.start());
+        const auto client = look(registry(), path, {.total = 1500ms, .hello = 300ms});
+        QTRY_VERIFY_WITH_TIMEOUT(client->isDone(), 20000);
+        QCOMPARE(client->code(), QStringLiteral("host_silent"));
+    }
+
+#ifdef Q_OS_UNIX
+    void unwantedProcess_data() {
+        QTest::addColumn<QByteArray>("script");
+        QTest::addColumn<QString>("how");
+        const QByteArray itself = "trap '' TERM HUP INT\nexec /bin/sleep 30\n";
+        // What it started keeps the error output open, and is not killed with it.
+        const QByteArray child = "/bin/sleep 4\nexit 3\n";
+        const QByteArray stopped = "kill -STOP $$\n";
+        const QByteArray talks = "while :; do echo talk >&2; done\n";
+        for (const char* how : {"found", "failed", "deleted"}) {
+            const QString end = QString::fromLatin1(how);
+            QTest::addRow("%s, ignores signals", how) << itself << end;
+            QTest::addRow("%s, has a child", how) << child << end;
+            QTest::addRow("%s, is stopped", how) << stopped << end;
+            QTest::addRow("%s, talks", how) << talks << end;
+        }
+    }
+    // A process that is not wanted any more is gone at once, without a complaint, and the
+    // program does not stand still for it.
+    void unwantedProcess() {
+        QFETCH(QByteArray, script);
+        QFETCH(QString, how);
+        QTest::failOnWarning();
+        const ProjectPath path = project();
+        std::optional<FakeHost> host;
+        host.emplace(registry(), path,
+                     [&](QLocalSocket& socket, int) { socket.write(host->welcome()); });
+        QVERIFY(host->listen());
+        const QString program = file(QStringLiteral("program"));
+        const QString number = file(QStringLiteral("number"));
+        write(program, "#!/bin/sh\necho $$ > '" + QFile::encodeName(number) + "'\n" + script);
+        QVERIFY(
+            QFile::setPermissions(program, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        const auto client = look(registry(), path, {.total = 1500ms}, Mode::Open, program);
+        const auto readNumber = [&] {
+            QFile in(number);
+            return in.open(QIODevice::ReadOnly) ? in.readAll().trimmed().toInt() : 0;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(readNumber() > 0, 10000);
+        QTest::qWait(100);
+
+        // The longest time without a turn of the event loop.
+        QElapsedTimer clock;
+        clock.start();
+        qint64 longest = 0;
+        QTimer turns;
+        connect(&turns, &QTimer::timeout, &turns,
+                [&] { longest = std::max(longest, clock.restart()); });
+        turns.start(1);
+        if (how == u"deleted") {
+            clock.restart();
+            client->finder.reset();
+            longest = clock.elapsed();
+        } else {
+            if (how == u"found")
+                QVERIFY(!host->registration->publish());
+            QTRY_VERIFY_WITH_TIMEOUT(client->isDone(), 20000);
+            QCOMPARE(client->code(), how == u"found" ? how : QStringLiteral("busy"));
+            QTest::qWait(20);
+            QVERIFY(!client->connection || !client->connection->process);
+        }
+        // Ended, and nothing of it is left in the table of processes.
+        QCOMPARE(::kill(pid_t(readNumber()), 0), -1);
+        QVERIFY2(longest < 700, qPrintable(QString::number(longest)));
+    }
+#endif
 
 #ifdef Q_OS_UNIX
     // docs/protocol.md: "The GUI keeps its own launched child handle only when that child won

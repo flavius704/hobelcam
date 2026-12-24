@@ -200,6 +200,7 @@ private slots:
     void badControls();
     void afterRecovery();
     void againstModel();
+    void movedAndReordered();
 };
 
 void TestPreconditions::otherObjectsDoNotMatter() {
@@ -642,6 +643,22 @@ void TestPreconditions::againstModel() {
     }
     QVERIFY(refusals > 200);
     QVERIFY(acceptances > 20);
+}
+
+// An object on another layer has changed, one with another place on its layer has not. The layers'
+// contents have in both cases.
+void TestPreconditions::movedAndReordered() {
+    Clients c;
+    const auto before = c.session.revision();
+    ACCEPTED(
+        c.run(kAgent, "layer.move-objects", {{str("objects"), str("v3")}, {str("to"), str("l2")}}));
+    QCOMPARE(c.ask(kGui, before, "v1 v2 v3 v4 v5 v6 v7 l1 l2"), str("items_changed: v3"));
+    QCOMPARE(c.ask(kGui, before, "", "l1 l2 l3"), str("items_changed: l1 l2"));
+    const auto between = c.session.revision();
+    ACCEPTED(
+        c.run(kAgent, "arrange.reorder", {{str("objects"), str("v3")}, {str("to"), str("back")}}));
+    ACCEPTED(c.ask(kGui, between, "v3 v7 l1 l2", "l1"));
+    QCOMPARE(c.ask(kGui, between, "", "l2"), str("items_changed: l2"));
 }
 
 HOBEL_TEST_MAIN(TestPreconditions)

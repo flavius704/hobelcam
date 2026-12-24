@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: EUPL-1.2
+hobel_module(shell SOURCES camera.cpp camera.h canvas.cpp canvas.h frame_maker.cpp frame_maker.h
+    draw_panel.cpp draw_panel.h draw_tool.cpp draw_tool.h import_dialog.cpp import_dialog.h
+    check_panel.cpp check_panel.h main_window.cpp main_window.h named_list.cpp named_list.h
+    new_project_dialog.cpp new_project_dialog.h
+    number_text.cpp number_text.h project_client.cpp project_client.h project_tab.cpp project_tab.h
+    sheet_index.cpp sheet_index.h snap_mark.cpp snap_mark.h sheet_painter.cpp sheet_painter.h
+    path_panel.cpp path_panel.h path_tools.cpp path_tools.h side_panel.cpp side_panel.h
+    tool_icon.cpp tool_icon.h working_copy.cpp working_copy.h
+    DEPENDS Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network hobel_geom hobel_doc hobel_proto)
+set_target_properties(hobel_shell PROPERTIES AUTOMOC ON)
+
+add_executable(hobelcam WIN32 main.cpp)
+target_link_libraries(hobelcam PRIVATE hobel_shell hobel_flags)
+target_compile_definitions(hobelcam PRIVATE HOBEL_VERSION="${PROJECT_VERSION}")
+# The window looks for hobel next to itself.
+set_target_properties(hobelcam PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/bin")
+add_dependencies(hobelcam hobel)

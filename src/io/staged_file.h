@@ -33,6 +33,9 @@ public:
     // asked now and then.
     std::optional<FileError> write(const std::vector<ZipEntry>& entries,
                                    const std::function<bool()>& isCancelled);
+    // The same for a file that is not a ZIP. One of the two is called.
+    std::optional<FileError> writeBytes(QByteArrayView bytes,
+                                        const std::function<bool()>& isCancelled);
     const QByteArray& hash() const { return m_hash; }
 
     // Puts it into the place of the destination, whatever is there. If it is refused with
@@ -41,6 +44,8 @@ public:
 
 private:
     class Device;
+    std::optional<FileError> begin(const std::function<bool()>& isCancelled);
+    std::optional<FileError> finish();
     QString m_destination;
     std::unique_ptr<Device> m_device;
     QByteArray m_hash;

@@ -65,22 +65,32 @@ Size newProjectSize(const Arguments& arguments) {
 std::vector<Command> detail::fileCommands() {
     constexpr auto kProgram = Command::Scope::Program;
     constexpr auto kProject = Command::Scope::Project;
+    Field notes =
+        Field::of(ValueType::Object, "notes",
+                  "What the person should know about the file: code, message, entry, the first "
+                  "objects it is about, their total, and whether it was repaired.")
+            .many()
+            .require();
     std::vector<Command> all;
     all.push_back(declareForHost(
         "project.open", "Open the project file.", kProgram, {},
-        {Field::of(ValueType::Object, "notes",
-                   "What the person should know about the file: code, message, entry, the first "
-                   "objects it is about, their total, and whether it was repaired.")
-             .many()
-             .require(),
-         Field::text("read_only",
-                     "Why this project cannot be saved or changed. Absent if it can.")},
+        {notes, Field::text("read_only",
+                            "Why this project cannot be saved or changed. Absent if it can.")},
         ""));
     all.push_back(declareForHost(
         "project.new", "Start a project with one sheet and one layer.", kProgram,
         {sizeField("size", "Width and height of the sheet, and of sheets added later.")
              .orElse(sizeJson(kNewSheet))},
         {}, "The file is written by the first project.save."));
+    all.push_back(declareForHost(
+        "project.recover", "Open a project with the changes that a crash left unsaved.", kProgram,
+        {},
+        {Field::text("interrupted",
+                     "The command that was running when the program ended. It changed nothing.")},
+        "With its undo history. The file is not touched before project.save. Needed if "
+        "project.open is refused with recovery_required. To give the changes up, close the "
+        "project with discard. Refused with not_found if there is nothing to recover, and with "
+        "damaged if what is there cannot be read. After that project.open works again."));
     all.push_back(declareForHost(
         "project.save", "Save the project to its file.", kProject,
         {overwrite(), Field::of(ValueType::OutputFile, "path",

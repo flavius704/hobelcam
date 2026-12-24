@@ -1,0 +1,4135 @@
+// SPDX-License-Identifier: EUPL-1.2
+// The window and its projects, with the real host program.
+#include "doc_samples.h"
+#include "io/hbl_format.h"
+#include "io/hbl_write.h"
+#include "proto/registry.h"
+#include "shell/canvas.h"
+#include "shell/check_panel.h"
+#include "shell/draw_panel.h"
+#include "shell/import_dialog.h"
+#include "shell/main_window.h"
+#include "shell/new_project_dialog.h"
+#include "shell/number_text.h"
+#include "shell/path_panel.h"
+#include "shell/working_copy.h"
+#include "support/peer.h"
+#include "support/small_pdf.h"
+#include "support/widget_test_main.h"
+
+#include <QAbstractButton>
+#include <QAction>
+#include <QBuffer>
+#include <QCheckBox>
+#include <QCloseEvent>
+#include <QColorDialog>
+#include <QComboBox>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMenu>
+#include <QMessageBox>
+#include <QPlainTextEdit>
+#include <QProcess>
+#include <QPushButton>
+#include <QSettings>
+#include <QSignalSpy>
+#include <QSpinBox>
+#include <QTest>
+#include <QTimer>
+#include <QTreeWidget>
+
+#include <signal.h>
+
+#include <memory>
+
+using namespace hobel;
+using namespace hobel::shell;
+using hobel::proto::Mode;
+using hobel::proto::ProjectPath;
+using hobel::test::doneAt;
+using hobel::test::obj;
+using hobel::test::Peer;
+using hobel::test::str;
+using hobel::test::textsOf;
+
+namespace {
+
+using State = ProjectClient::State;
+using End = ProjectClient::End;
+
+constexpr auto kAll = QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner;
+#ifdef __SANITIZE_ADDRESS__
+constexpr int kLong = 120000; // Reading 200,000 lines takes more than 20 s there.
+#else
+constexpr int kLong = 20000;
+#endif
+
+template <typename Condition> bool until(Condition condition) {
+    return QTest::qWaitFor(condition, kLong);
+}
+
+QJsonObject rectangle(double x = 10) {
+    return obj({{"on", str("l1")}, {"corner", QJsonArray{x, 10}}, {"size", QJsonArray{50, 30}}});
+}
+
+std::size_t objectsIn(const ProjectClient& client) {
+    std::size_t n = 0;
+    if (client.view())
+        for (const auto& sheet : client.view()->sheets)
+            for (const auto& layer : sheet.layers)
+                n += layer.drawables.size();
+    return n;
+}
+
+} // namespace
+
+class WindowTest : public QObject {
+    Q_OBJECT
+
+    std::unique_ptr<QTemporaryDir> m_dir;
+
+    QString file(const char* name) const { return m_dir->path() + u'/' + str(name); }
+    static Hosts hosts(ClientTimes times = {}) {
+        return {proto::Registry::open().value(), str(HOBEL_PROGRAM), times};
+    }
+    static std::unique_ptr<ProjectClient> client(const ProjectPath& path, Mode mode,
+                                                 ClientTimes times = {}) {
+        const Hosts h = hosts(times);
+        auto made = std::make_unique<ProjectClient>(h.registry, path, mode, h.program, h.times);
+        made->start();
+        return made;
+    }
+    static std::unique_ptr<ProjectClient> ready(const ProjectPath& path, Mode mode,
+                                                ClientTimes times = {}) {
+        auto made = client(path, mode, times);
+        if (!until([&] { return made->view() || made->state() == State::Ended; }) || !made->view())
+            qFatal("No project: %ls", qUtf16Printable(made->error().message));
+        return made;
+    }
+    // Blocks until it was carried out. Gives the code if it was refused.
+    static QString run(ProjectClient& client, const char* name, const QJsonObject& args = {}) {
+        std::optional<QString> code;
+        client.command(str(name), args, [&](const ProjectClient::Outcome& outcome) {
+            const auto* error = std::get_if<proto::RpcError>(&outcome);
+            code = error ? error->code() : QString();
+        });
+        return until([&] { return code.has_value(); }) ? *code : str("no reply");
+    }
+    static qint64 pidOf(const QString& shared) {
+        const auto path = ProjectPath::readUntitled(shared);
+        const auto known =
+            path ? *path : ProjectPath::of(shared, ProjectPath::For::Existing).value();
+        return proto::Registry::open().value().find(known).value()->pid;
+    }
+    static std::unique_ptr<Peer> join(const ProjectPath& path, const QString& program = {}) {
+        proto::HostFinder finder(proto::Registry::open().value(), path, proto::Role::Mcp,
+                                 Mode::Open, program);
+        std::unique_ptr<Peer> peer;
+        connect(&finder, &proto::HostFinder::found, &finder,
+                [&] { peer = std::make_unique<Peer>(finder.take()); });
+        finder.start();
+        (void)until([&] { return peer != nullptr; });
+        return peer;
+    }
+    // A saved project with one rectangle.
+    void makeFile(const char* name) const {
+        auto made = ready(ProjectPath::untitled(), Mode::New);
+        QCOMPARE(run(*made, "draw.rectangle", rectangle()), QString());
+        QCOMPARE(run(*made, "project.save-as", obj({{"path", file(name)}})), QString());
+        made->close({}, [](const auto&) { QFAIL("refused"); });
+        QVERIFY(until([&] { return made->state() == State::Ended; }));
+        QVERIFY(made->end() == End::Closed);
+    }
+
+    static bool shows(const MainWindow& window, int index) {
+        return until([&] { return window.project(index)->client().view() != nullptr; });
+    }
+    // As the window writes numbers, with the comma of the person's language.
+    static QString typed(const char* text) {
+        return str(text).replace(u'.', QLocale().decimalPoint());
+    }
+    static QAction* action(const MainWindow& window, const char* title) {
+        for (QAction* a : window.findChildren<QAction*>())
+            if (a->text().section(u'\t', 0, 0).remove(u'&') == str(title))
+                return a;
+        qFatal("There is no %s", title);
+    }
+    static QMessageBox* question(const MainWindow& window) {
+        QMessageBox* found = nullptr;
+        (void)until([&] {
+            const auto boxes = window.findChildren<QMessageBox*>();
+            for (QMessageBox* box : boxes)
+                if (box->isVisible())
+                    found = box;
+            return found != nullptr;
+        });
+        return found;
+    }
+    static bool press(QWidget* in, const char* title) {
+        if (!in)
+            return false;
+        const auto buttons = in->findChildren<QAbstractButton*>();
+        for (QAbstractButton* button : buttons)
+            if (button->text().remove(u'&') == str(title)) {
+                button->click();
+                return true;
+            }
+        return false;
+    }
+    static bool chooseFile(const MainWindow& window, const QString& path) {
+        QFileDialog* dialog = nullptr;
+        (void)until([&] {
+            dialog = window.findChild<QFileDialog*>();
+            return dialog && dialog->isVisible();
+        });
+        if (!dialog)
+            return false;
+        // A name with the cursor in it is left as it is.
+        if (QWidget* name = dialog->focusWidget())
+            name->clearFocus();
+        dialog->selectFile(path);
+        QMetaObject::invokeMethod(dialog, "accept");
+        return until([&] { return !window.findChild<QFileDialog*>(); });
+    }
+    static bool draw(MainWindow& window, int index, double x = 10) {
+        const std::size_t before = objectsIn(window.project(index)->client());
+        // As a tool will do it later.
+        auto& c = const_cast<ProjectClient&>(window.project(index)->client());
+        return run(c, "draw.rectangle", rectangle(x)).isEmpty() &&
+               until([&] { return objectsIn(c) == before + 1; });
+    }
+
+    static bool killHost(ProjectTab* tab) {
+        const auto pid = static_cast<pid_t>(pidOf(tab->client().path()));
+        return ::kill(pid, SIGKILL) == 0 &&
+               until([&] { return tab->client().state() == State::Ended; }) && until([&] {
+                   return tab->findChild<QLabel*>(str("message"))->text() ==
+                          str("This project stopped working.");
+               });
+    }
+    static const proto::Drawable* objectIn(const proto::ViewPtr& view, const char* id) {
+        for (const auto& sheet : view->sheets)
+            for (const auto& layer : sheet.layers)
+                for (const auto& one : layer.drawables)
+                    if (one->id == str(id))
+                        return one.get();
+        return nullptr;
+    }
+    // Its lower left corner, or nothing if it is not there.
+    static std::optional<geom::Vec2> placeOf(const proto::ViewPtr& view, const char* id) {
+        const proto::Drawable* one = objectIn(view, id);
+        if (!one)
+            return std::nullopt;
+        geom::Bounds bounds;
+        for (const geom::Contour& contour : one->contours)
+            for (const geom::Segment& segment : contour.segments())
+                bounds.include(segment.bounds());
+        return bounds.min;
+    }
+    static bool isAt(const proto::ViewPtr& view, const char* id, geom::Vec2 place) {
+        const auto is = placeOf(view, id);
+        return is && std::hypot(is->x - place.x, is->y - place.y) < 1e-6;
+    }
+
+    // A window with one project and, on it, a second program and a hand with a mouse.
+    struct Workshop {
+        MainWindow window{hosts()};
+        std::unique_ptr<Peer> agent;
+        QStringList messages;
+
+        explicit Workshop(int rectangles) {
+            window.resize(1200, 800);
+            window.show();
+            window.newProject({600, 400});
+            if (!shows(window, 0))
+                qFatal("No project");
+            for (int i = 0; i < rectangles; ++i) // v1 from (10, 10), v2 from (110, 10), ...
+                if (!draw(window, 0, 10 + 100 * i))
+                    qFatal("No rectangle");
+            connect(window.project(0), &ProjectTab::said, &window,
+                    [this](const QString& message) { messages << message; });
+            agent = join(*ProjectPath::readUntitled(project().path()));
+        }
+        ProjectClient& project() { return const_cast<ProjectClient&>(window.project(0)->client()); }
+        Canvas& canvas() { return window.project(0)->canvas(); }
+        QPoint at(geom::Vec2 point) { return canvas().camera().toCanvas(point).toPoint(); }
+        void press(geom::Vec2 point, Qt::KeyboardModifiers keys = {}) {
+            QTest::mousePress(&canvas(), Qt::LeftButton, keys, at(point));
+        }
+        void go(geom::Vec2 point) { QTest::mouseMove(&canvas(), at(point)); }
+        void release(geom::Vec2 point) {
+            QTest::mouseRelease(&canvas(), Qt::LeftButton, {}, at(point));
+        }
+        void click(geom::Vec2 point, Qt::KeyboardModifiers keys = {}) {
+            press(point, keys);
+            release(point);
+        }
+        void key(Qt::Key which, Qt::KeyboardModifiers keys = {}) {
+            QTest::keyClick(&canvas(), which, keys);
+        }
+        QStringList selected() {
+            const IdSet& ids = canvas().selection();
+            QStringList all(ids.begin(), ids.end());
+            all.sort();
+            return all;
+        }
+        // The host's.
+        QStringList known() {
+            return textsOf(agent->command("selection.get").value(str("value"))[str("ids")]);
+        }
+        // By the other program, before the window can read of it.
+        bool isDoneUnseen(const char* name, const QJsonObject& args) {
+            const std::int64_t id = agent->sendCommand(name, args);
+            for (agent->pump(); !agent->replies.contains(id); agent->pump())
+                if (!agent->socket().waitForReadyRead(kLong))
+                    return false;
+            return doneAt(Peer::content(agent->replies.at(id))) > 0;
+        }
+        // Once everything has been answered.
+        bool settles() {
+            const auto done = std::make_shared<bool>(false);
+            project().command(str("project.info"), {}, [done](const auto&) { *done = true; });
+            return until([&] {
+                       agent->pump();
+                       return *done;
+                   }) &&
+                   until([&] {
+                       agent->pump();
+                       return project().view()->revision == project().seen();
+                   });
+        }
+    };
+
+    // The panel beside the picture.
+    struct Lists {
+        Workshop& shop;
+
+        QTreeWidget& list(const char* name) const {
+            return *shop.window.project(0)->findChild<QTreeWidget*>(str(name));
+        }
+        QStringList names(const char* which) const {
+            QStringList all;
+            for (int row = 0; row < list(which).topLevelItemCount(); ++row)
+                all << list(which).topLevelItem(row)->text(0);
+            return all;
+        }
+        bool become(const char* which, const QStringList& wanted) const {
+            const bool are = until([&] {
+                shop.agent->pump();
+                return names(which) == wanted;
+            });
+            if (!are)
+                qWarning() << which << names(which);
+            return are;
+        }
+        void choose(const char* which, int row) const {
+            list(which).setCurrentItem(list(which).topLevelItem(row));
+        }
+        void type(const char* which, const char* name, bool isDone = true) const {
+            QLineEdit* editor = list(which).findChild<QLineEdit*>();
+            QVERIFY(editor);
+            QTest::keyClicks(editor, str(name));
+            if (!isDone)
+                return;
+            QTest::keyClick(editor, Qt::Key_Return);
+            QVERIFY(until([&] { return !list(which).findChild<QLineEdit*>(); }));
+        }
+        std::vector<proto::ViewSheet> sheets() const { return shop.project().view()->sheets; }
+    };
+
+    static void line(Workshop& shop, geom::Vec2 from, geom::Vec2 to) {
+        const std::size_t before = objectsIn(shop.project());
+        QCOMPARE(run(shop.project(), "draw.line",
+                     obj({{"on", layerIds(shop)[0]},
+                          {"from", QJsonArray{from.x, from.y}},
+                          {"to", QJsonArray{to.x, to.y}}})),
+                 QString());
+        QVERIFY(until([&] { return objectsIn(shop.project()) == before + 1; }));
+    }
+
+    // The panels below the picture.
+    struct Below {
+        Workshop& shop;
+
+        PathPanel* path() const {
+            const auto all = shop.window.findChildren<PathPanel*>();
+            for (PathPanel* one : all)
+                if (!one->isHidden())
+                    return one;
+            return nullptr;
+        }
+        template <typename Widget> Widget& part(const char* name) const {
+            const auto all = shop.window.findChildren<Widget*>(str(name));
+            for (Widget* one : all)
+                if (!one->parentWidget()->isHidden())
+                    return *one;
+            qFatal("no %s", name);
+        }
+        QLineEdit& number() const { return part<QLineEdit>("number"); }
+        QPushButton& apply() const { return part<QPushButton>("apply"); }
+        QTreeWidget& findings() const { return part<QTreeWidget>("findings"); }
+        bool says(const char* wanted) const { return becomes("result", wanted); }
+        bool finds(const char* wanted) const { return becomes("found", wanted); }
+        bool becomes(const char* label, const char* wanted) const {
+            const auto& shown = part<QLabel>(label);
+            const bool is = until([&] {
+                shop.agent->pump();
+                return shown.text() == str(wanted);
+            });
+            if (!is)
+                qWarning() << shown.text();
+            return is;
+        }
+    };
+
+    static void rectangleAt(Workshop& shop, geom::Vec2 corner, double width, double height) {
+        const std::size_t before = objectsIn(shop.project());
+        QCOMPARE(run(shop.project(), "draw.rectangle",
+                     obj({{"on", layerIds(shop)[0]},
+                          {"corner", QJsonArray{corner.x, corner.y}},
+                          {"size", QJsonArray{width, height}}})),
+                 QString());
+        QVERIFY(until([&] { return objectsIn(shop.project()) == before + 1; }));
+    }
+    static const std::vector<geom::Contour>& contoursOf(Workshop& shop, std::size_t i) {
+        return shop.project().view()->sheets[0].layers[0].drawables.at(i)->contours;
+    }
+    // From the lower left to the upper right corner.
+    static QString frameOf(Workshop& shop, std::size_t i) {
+        geom::Bounds all;
+        for (const geom::Contour& contour : contoursOf(shop, i))
+            all.include(contour.bounds());
+        return str("%1,%2 %3,%4")
+            .arg(QString::number(all.min.x, 'f', 2), QString::number(all.min.y, 'f', 2),
+                 QString::number(all.max.x, 'f', 2), QString::number(all.max.y, 'f', 2));
+    }
+
+    // What the strip above the picture says, if it is there.
+    static QString noteOf(const ProjectTab* tab) {
+        const auto* strip = tab->findChild<QWidget*>(str("notes"));
+        return strip->isHidden() ? QString() : strip->findChild<QLabel*>()->text();
+    }
+
+    // Of each layer from the bottom, its objects from the back.
+    static QStringList order(const proto::ViewPtr& view) {
+        QStringList all;
+        for (const proto::ViewLayer& layer : view->sheets.front().layers) {
+            QStringList ids;
+            for (const auto& one : layer.drawables)
+                ids << one->id;
+            all << ids.join(u' ');
+        }
+        return all;
+    }
+    // At once in the picture, and then in the project.
+    static bool becomes(Workshop& shop, const QStringList& wanted) {
+        if (order(shop.canvas().view()) == wanted && shop.settles() &&
+            order(shop.project().view()) == wanted && order(shop.canvas().view()) == wanted)
+            return true;
+        qWarning() << order(shop.canvas().view()) << order(shop.project().view());
+        return false;
+    }
+    static QStringList layerIds(Workshop& shop) {
+        QStringList ids;
+        for (const proto::ViewLayer& layer : shop.project().view()->sheets.front().layers)
+            ids << layer.id;
+        return ids;
+    }
+
+    // ---- Importing
+
+    void write(const char* name, const QByteArray& bytes) const {
+        QFile out(file(name));
+        if (!out.open(QFile::WriteOnly) || out.write(bytes) != bytes.size())
+            qFatal("%s was not written", name);
+    }
+    QByteArray contentOf(const char* name) const {
+        QFile in(file(name));
+        return in.open(QFile::ReadOnly) ? in.readAll() : QByteArray();
+    }
+    // Lines, each with its layer. $INSUNITS as given, 4 for mm and 0 for unknown.
+    static QByteArray dxf(int units, const QList<std::pair<QByteArray, QLineF>>& lines) {
+        QByteArray all = "0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n" + QByteArray::number(units) +
+                         "\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n";
+        for (const auto& [layer, line] : lines)
+            all += "0\nLINE\n8\n" + layer + "\n10\n" + QByteArray::number(line.x1()) + "\n20\n" +
+                   QByteArray::number(line.y1()) + "\n11\n" + QByteArray::number(line.x2()) +
+                   "\n21\n" + QByteArray::number(line.y2()) + "\n";
+        return all + "0\nENDSEC\n0\nEOF\n";
+    }
+    static QByteArray manyLines(int n) {
+        QList<std::pair<QByteArray, QLineF>> lines;
+        for (int i = 0; i < n; ++i)
+            lines.append({"Many", QLineF(1000 + i % 100, i / 100, 1000.5 + i % 100, i / 100)});
+        return dxf(4, lines);
+    }
+
+    // The dialog, from the menu on, and what a person sees of it.
+    struct Import {
+        QPointer<ImportDialog> dialog;
+
+        Import(Workshop& shop, const QString& path) {
+            action(shop.window, "Import...")->trigger();
+            if (chooseFile(shop.window, path))
+                dialog = shop.window.findChild<ImportDialog*>();
+        }
+        template <typename Widget> Widget& part(const char* name) const {
+            return *dialog->findChild<Widget*>(str(name));
+        }
+        QString size() const { return part<QLabel>("size").text(); }
+        QString warning() const { return part<QLabel>("warning").text(); }
+        QPushButton& button() const {
+            for (QPushButton* one : dialog->findChildren<QPushButton*>())
+                if (one->text().remove(u'&') == str("Import"))
+                    return *one;
+            qFatal("no button");
+        }
+        // Whether there is something to import now.
+        bool isShown() const {
+            return until([&] { return !dialog || button().isEnabled(); }) && dialog;
+        }
+        bool isRefused() const {
+            return until([&] { return !dialog || !warning().isEmpty(); }) && dialog &&
+                   !button().isEnabled();
+        }
+        QStringList layers() const {
+            QStringList rows;
+            const auto& list = part<QTreeWidget>("layers");
+            for (int i = 0; i < list.topLevelItemCount(); ++i) {
+                const QTreeWidgetItem& row = *list.topLevelItem(i);
+                rows << row.text(0) + u'|' + row.text(1) + u'|' + row.text(2);
+            }
+            return rows;
+        }
+        void choose(const char* name, const char* data) const {
+            auto& box = part<QComboBox>(name);
+            box.setCurrentIndex(box.findData(str(data)));
+        }
+        bool isDone() const {
+            button().click();
+            return until([&] { return !dialog; });
+        }
+    };
+
+    // The strip of a drawing tool.
+    struct Strip {
+        Workshop& shop;
+
+        DrawPanel* panel() const {
+            const auto all = shop.window.findChildren<DrawPanel*>();
+            for (DrawPanel* one : all)
+                if (!one->isHidden())
+                    return one;
+            return nullptr;
+        }
+        QLineEdit& number(const char* name) const {
+            QLineEdit* line = panel() ? panel()->findChild<QLineEdit*>(str(name)) : nullptr;
+            if (!line)
+                qFatal("no %s", name);
+            return *line;
+        }
+        QPushButton& button(const char* name) const {
+            return *panel()->findChild<QPushButton*>(str(name));
+        }
+        QString hint() const { return panel()->findChild<QLabel*>(str("hint"))->text(); }
+        // Like "x 10 width 20.5".
+        void type(const QString& numbers) const {
+            const QStringList all = numbers.split(u' ');
+            for (qsizetype i = 0; i + 1 < all.size(); i += 2) {
+                QLineEdit& line = number(all[i].toLatin1());
+                line.setFocus();
+                line.selectAll();
+                QTest::keyClicks(&line, typed(all[i + 1].toLatin1()));
+            }
+        }
+        void enter(const char* in) const { QTest::keyClick(&number(in), Qt::Key_Return); }
+    };
+    static bool hasObjects(Workshop& shop, std::size_t n) {
+        const bool has = until([&] {
+            shop.agent->pump();
+            return objectsIn(shop.project()) == n;
+        });
+        if (!has)
+            qWarning() << objectsIn(shop.project()) << "objects," << shop.messages;
+        return has;
+    }
+    static bool isSelected(Workshop& shop, const QStringList& ids) {
+        const bool is = until([&] {
+            shop.agent->pump();
+            return shop.selected() == ids;
+        });
+        if (!is)
+            qWarning() << shop.selected();
+        return is;
+    }
+    // The third object of the first layer is new, has this frame, is selected, and is one step.
+    static void isDrawn(Workshop& shop, std::int64_t before, const QString& frame) {
+        QVERIFY(hasObjects(shop, 3));
+        QCOMPARE(frameOf(shop, 2), frame);
+        QCOMPARE(shop.project().view()->revision, before + 1);
+        const doc::Id id = shop.project().view()->sheets[0].layers[0].drawables[2]->id;
+        QVERIFY(isSelected(shop, {id}));
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.known(), QStringList{id});
+        QCOMPARE(shop.messages, QStringList{});
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(hasObjects(shop, 2));
+        action(shop.window, "Redo")->trigger();
+        QVERIFY(hasObjects(shop, 3));
+    }
+
+private slots:
+    void init() {
+        m_dir = std::make_unique<QTemporaryDir>();
+        QVERIFY(m_dir->isValid());
+        QVERIFY(QDir(m_dir->path()).mkdir(str("run")));
+        QVERIFY(QFile::setPermissions(file("run"), kAll));
+        qputenv("XDG_RUNTIME_DIR", file("run").toUtf8());
+        qputenv("HOBEL_TEST_FILES", "1"); // the slow host then works as the real one
+    }
+
+    // ---- One project
+
+    void drawsAndSaves() {
+        auto c = client(ProjectPath::untitled(), Mode::New);
+        QVERIFY(c->state() == State::Finding);
+        QVERIFY(until([&] { return c->view() != nullptr; }));
+        QVERIFY(c->state() == State::Ready && c->isUntitled() && !c->hasUnsaved());
+        QCOMPARE(objectsIn(*c), std::size_t(0));
+
+        QCOMPARE(run(*c, "draw.rectangle", rectangle()), QString());
+        QVERIFY(c->hasUnsaved());
+        QVERIFY(until([&] { return objectsIn(*c) == 1; }));
+        QCOMPARE(run(*c, "project.save"), str("no_path"));
+        QCOMPARE(run(*c, "project.save-as", obj({{"path", file("a.hbl")}})), QString());
+        QVERIFY(until([&] { return !c->isUntitled() && !c->hasUnsaved(); }));
+        QCOMPARE(QFileInfo(c->shownPath()).fileName(), str("a.hbl"));
+
+        // Many at once, in their order, without waiting.
+        QStringList codes;
+        const auto note = [&](const ProjectClient::Outcome& outcome) {
+            const auto* error = std::get_if<proto::RpcError>(&outcome);
+            codes << (error ? error->code() : str("ok"));
+        };
+        c->command(str("draw.rectangle"), rectangle(100), note);
+        c->undo(note);
+        c->undo(note);
+        c->redo(note);
+        c->undo(note);
+        c->undo(note);
+        QVERIFY(until([&] { return codes.size() == 6; }));
+        QCOMPARE(codes, (QStringList{str("ok"), str("ok"), str("ok"), str("ok"), str("ok"),
+                                     str("no_history")}));
+        QVERIFY(until([&] { return objectsIn(*c) == 0; }));
+
+        QStringList refused;
+        c->close(
+            {}, [&](const auto& outcome) { refused << std::get<proto::RpcError>(outcome).code(); });
+        QVERIFY(c->state() == State::Closing);
+        QVERIFY(until([&] { return !refused.isEmpty(); }));
+        QCOMPARE(refused, QStringList{str("unsaved_changes")});
+        QVERIFY(c->state() == State::Ready);
+        c->close(obj({{"discard", true}}), [&](const auto&) { refused << str("again"); });
+        QVERIFY(until([&] { return c->state() == State::Ended; }));
+        QVERIFY(c->end() == End::Closed && refused.size() == 1);
+    }
+
+    // What someone else did meanwhile is never undone unseen.
+    void undoesOnlyWhatWasSeen() {
+        makeFile("a.hbl");
+        const auto path = ProjectPath::of(file("a.hbl"), ProjectPath::For::Existing).value();
+        auto c = ready(path, Mode::Open);
+        QCOMPARE(run(*c, "draw.rectangle", rectangle(100)), QString());
+        auto agent = join(path);
+        QVERIFY(agent);
+        QVERIFY(until([&] { return c->others().size() == 1; }));
+        QCOMPARE(c->others().front().role, str("mcp"));
+        QVERIFY(until([&] { return objectsIn(*c) == 2; }));
+
+        // Blocks, so that this program reads nothing of what the window is told.
+        const std::int64_t id = agent->sendCommand("draw.rectangle", rectangle(200));
+        QVERIFY(agent->socket().waitForReadyRead(kLong));
+        std::optional<proto::RpcError> error;
+        bool isDone = false;
+        c->undo([&](const ProjectClient::Outcome& outcome) {
+            isDone = true;
+            if (const auto* e = std::get_if<proto::RpcError>(&outcome))
+                error = *e;
+        });
+        c->undo([](const auto&) { QFAIL("The second one was asked for just as blindly"); });
+        QVERIFY(until([&] { return isDone; }));
+        QVERIFY(error && error->code() == u"revision_conflict");
+        QVERIFY(std::holds_alternative<QJsonObject>(agent->reply(id).outcome));
+        QVERIFY(until([&] { return objectsIn(*c) == 3; }));
+        isDone = false;
+        error.reset();
+        c->undo([&](const ProjectClient::Outcome& outcome) {
+            isDone = std::holds_alternative<QJsonObject>(outcome);
+        });
+        QVERIFY(until([&] { return isDone && objectsIn(*c) == 2; }));
+        agent.reset();
+        QVERIFY(until([&] { return c->others().empty(); }));
+    }
+
+    // A preview comes back with the project's revision, which may be somebody else's change.
+    void previewsShowNoChanges() {
+        makeFile("a.hbl");
+        const auto path = ProjectPath::of(file("a.hbl"), ProjectPath::For::Existing).value();
+        auto c = ready(path, Mode::Open);
+        auto agent = join(path);
+        QVERIFY(agent);
+        QCOMPARE(run(*c, "draw.rectangle", rectangle(100)), QString());
+        QVERIFY(until([&] { return objectsIn(*c) == 2; }));
+
+        const std::int64_t id = agent->sendCommand("draw.rectangle", rectangle(200));
+        QVERIFY(agent->socket().waitForReadyRead(kLong));
+        bool isShown = false;
+        c->preview(str("draw.rectangle"), rectangle(300), [&](const auto& outcome) {
+            isShown = std::holds_alternative<QJsonObject>(outcome);
+        });
+        QString code;
+        c->undo([&](const ProjectClient::Outcome& outcome) {
+            const auto* error = std::get_if<proto::RpcError>(&outcome);
+            code = error ? error->code() : str("done");
+        });
+        QVERIFY(until([&] { return !code.isEmpty(); }));
+        QVERIFY(isShown);
+        QCOMPARE(code, str("revision_conflict"));
+        QVERIFY(std::holds_alternative<QJsonObject>(agent->reply(id).outcome));
+        QVERIFY(until([&] { return objectsIn(*c) == 3; }));
+    }
+
+    void cancelsOnlyWhatIsMeant() {
+        write("many.dxf", manyLines(20000));
+        makeFile("a.hbl");
+        const auto path = ProjectPath::of(file("a.hbl"), ProjectPath::For::Existing).value();
+        auto c = ready(path, Mode::Open);
+        QStringList ended;
+        const auto as = [&](const char* name) {
+            return [&ended, name](const ProjectClient::Outcome& outcome) {
+                ended << str(name) + (std::holds_alternative<QJsonObject>(outcome) ? u"" : u"!");
+            };
+        };
+        c->command(str("project.import"),
+                   obj({{"sheet", "s1"}, {"file", QJsonValue(file("many.dxf"))}}), as("import"));
+        const auto second = c->command(str("draw.rectangle"), rectangle(100), as("second"));
+        c->command(str("draw.rectangle"), rectangle(200), as("third"));
+        c->cancel(second);
+        QVERIFY(until([&] { return ended.size() == 2; }));
+        QCOMPARE(ended, (QStringList{str("import"), str("third")}));
+        QVERIFY(until([&] { return objectsIn(*c) == 20002; }));
+        c->cancel(second);
+        QCOMPARE(run(*c, "draw.rectangle", rectangle(300)), QString());
+        QCOMPARE(ended.size(), 2);
+    }
+
+    void silentAndStopped() {
+        makeFile("a.hbl");
+        const auto path = ProjectPath::of(file("a.hbl"), ProjectPath::For::Existing).value();
+        ClientTimes times;
+        times.ping = std::chrono::milliseconds(50);
+        times.silent = std::chrono::milliseconds(1000);
+        auto c = ready(path, Mode::Open, times);
+        const auto pid = static_cast<pid_t>(pidOf(path.shared()));
+        QSignalSpy silence(c.get(), &ProjectClient::silentChanged);
+        QTest::qWait(1500);
+        QCOMPARE(silence.count(), 0);
+        QCOMPARE(::kill(pid, SIGSTOP), 0);
+        QVERIFY(until([&] { return c->isSilent(); }));
+        c->waitLonger();
+        QVERIFY(!c->isSilent());
+        QVERIFY(until([&] { return c->isSilent(); }));
+        QCOMPARE(::kill(pid, SIGCONT), 0);
+        QVERIFY(until([&] { return !c->isSilent(); }));
+        QVERIFY(c->canStop());
+        QCOMPARE(::kill(pid, SIGSTOP), 0);
+        QVERIFY(until([&] { return c->isSilent(); }));
+        c->stop();
+        QVERIFY(until([&] { return c->state() == State::Ended; }));
+        QVERIFY(c->end() == End::Stopped);
+        // The file is free again.
+        c = ready(path, Mode::Open);
+        QCOMPARE(objectsIn(*c), std::size_t(1));
+    }
+
+#ifdef Q_OS_LINUX
+    // It does not matter which program started the host.
+    void stopsTheHostOfAnother() {
+        makeFile("a.hbl");
+        const auto path = ProjectPath::of(file("a.hbl"), ProjectPath::For::Existing).value();
+        auto agent = join(path, str(HOBEL_PROGRAM));
+        QVERIFY(agent && agent->process);
+        QVERIFY(!agent->command("project.open").contains(str("code")));
+        auto c = ready(path, Mode::Open);
+        QVERIFY(c->canStop());
+        QCOMPARE(::kill(static_cast<pid_t>(agent->process->processId()), SIGSTOP), 0);
+        c->stop();
+        QVERIFY(until([&] { return c->state() == State::Ended; }));
+        QVERIFY(c->end() == End::Stopped && !c->canStop());
+        QVERIFY(until([&] { return agent->process->state() == QProcess::NotRunning; }));
+        QCOMPARE(agent->process->exitStatus(), QProcess::CrashExit);
+        c = ready(path, Mode::Open);
+        QCOMPARE(objectsIn(*c), std::size_t(1));
+    }
+#endif
+
+    void cannotBeOpened() {
+        QFile f(file("bad.hbl"));
+        QVERIFY(f.open(QIODevice::WriteOnly) && f.write("no project") > 0);
+        f.close();
+        MainWindow window(hosts());
+        window.show();
+        window.openProject(file("bad.hbl"));
+        QCOMPARE(window.projectCount(), 1);
+        ProjectTab* tab = window.project(0);
+        QVERIFY(until([&] { return tab->client().state() == State::Ended; }));
+        QVERIFY(tab->client().end() == End::Failed);
+        QVERIFY(!tab->client().error().message.isEmpty());
+        QVERIFY(until([&] {
+            return tab->findChild<QLabel*>(str("details"))
+                ->text()
+                .contains(tab->client().error().message);
+        }));
+        QVERIFY(!action(window, "Save")->isEnabled());
+        QVERIFY(!action(window, "Export Sheet...")->isEnabled());
+        // It may be another file by now.
+        makeFile("good.hbl");
+        QVERIFY(QFile::remove(file("bad.hbl")) && QFile::rename(file("good.hbl"), file("bad.hbl")));
+        QVERIFY(press(tab, "Try Again"));
+        QVERIFY(shows(window, 0));
+        QVERIFY(action(window, "Save")->isEnabled());
+        QVERIFY(action(window, "Export Sheet...")->isEnabled());
+        tab->close();
+        QVERIFY(until([&] { return window.projectCount() == 0; }));
+
+        window.openProject(file("none.hbl"));
+        QCOMPARE(window.projectCount(), 0);
+        QVERIFY(press(question(window), "OK"));
+    }
+
+    // ---- Several
+
+    // The condition of M3.
+    void oneHostDies() {
+        makeFile("a.hbl");
+        makeFile("b.hbl");
+        MainWindow window(hosts());
+        window.show();
+        window.openProject(file("a.hbl"));
+        window.openProject(file("b.hbl"));
+        QCOMPARE(window.projectCount(), 2);
+        QVERIFY(shows(window, 0) && shows(window, 1));
+        QCOMPARE(window.currentProject(), window.project(1));
+        window.openProject(file("a.hbl"));
+        QCOMPARE(window.projectCount(), 2);
+        QCOMPARE(window.currentProject(), window.project(0));
+        QVERIFY(draw(window, 0) && draw(window, 1));
+        QCOMPARE(window.project(0)->title(), str("a*"));
+
+        const auto pid = static_cast<pid_t>(pidOf(window.project(0)->client().path()));
+        QCOMPARE(::kill(pid, SIGKILL), 0);
+        ProjectTab* dead = window.project(0);
+        QVERIFY(until([&] { return dead->client().state() == State::Ended; }));
+        QVERIFY(dead->client().end() == End::Crashed);
+        QVERIFY(until([&] {
+            return dead->findChild<QLabel*>(str("message"))->text() ==
+                   str("This project stopped working.");
+        }));
+        QVERIFY(!action(window, "Undo")->isEnabled());
+
+        // The other one goes on: drawing, undo and saving.
+        QVERIFY(draw(window, 1, 100));
+        window.findChild<QTabWidget*>()->setCurrentIndex(1);
+        action(window, "Undo")->trigger();
+        QVERIFY(until([&] { return objectsIn(window.project(1)->client()) == 2; }));
+        action(window, "Save")->trigger();
+        QVERIFY(until([&] { return window.project(1)->title() == u"b"; }));
+
+        // And the first one comes back with what was not saved.
+        QVERIFY(press(dead, "Reopen"));
+        QVERIFY(shows(window, 0));
+        QCOMPARE(objectsIn(dead->client()), std::size_t(2));
+        QCOMPARE(dead->title(), str("a*"));
+        QVERIFY(noteOf(dead).contains(str("are back")));
+        window.findChild<QTabWidget*>()->setCurrentIndex(0);
+        action(window, "Save")->trigger();
+        QVERIFY(until([&] { return dead->title() == u"a"; }));
+        window.close();
+        QVERIFY(until([&] { return window.projectCount() == 0 && !window.isVisible(); }));
+    }
+
+    // Neither a file nor a word from the person: only the journal has it.
+    void neverSavedAndKilled() {
+        MainWindow window(hosts());
+        window.show();
+        window.newProject({600, 400});
+        QVERIFY(shows(window, 0));
+        ProjectTab* tab = window.project(0);
+        // Before the first change there is no journal, and the same empty project comes again.
+        QVERIFY(killHost(tab));
+        QVERIFY(press(tab, "Reopen"));
+        QVERIFY(shows(window, 0));
+        QCOMPARE(tab->client().view()->sheets.front().size, (doc::Size{600, 400}));
+        QCOMPARE(noteOf(tab), QString());
+
+        QVERIFY(draw(window, 0) && draw(window, 0, 100));
+        for (int round = 0; round < 2; ++round) {
+            QVERIFY(killHost(tab));
+            QVERIFY(press(tab, "Reopen"));
+            QVERIFY(shows(window, 0));
+            QCOMPARE(objectsIn(tab->client()), std::size_t(2));
+            QCOMPARE(tab->title(), str("Untitled*"));
+        }
+        action(window, "Undo")->trigger();
+        QVERIFY(until([&] { return objectsIn(tab->client()) == 1; }));
+        action(window, "Save")->trigger();
+        QVERIFY(chooseFile(window, file("saved.hbl")));
+        QVERIFY(until([&] { return tab->title() == u"saved"; }));
+        // Now it is found under its file, and nothing in it is unsaved.
+        QVERIFY(killHost(tab));
+        QVERIFY(press(tab, "Reopen"));
+        QVERIFY(shows(window, 0));
+        QCOMPARE(tab->title(), str("saved"));
+        QCOMPARE(objectsIn(tab->client()), std::size_t(1));
+        QCOMPARE(noteOf(tab), QString());
+    }
+
+    void namesWhatWasRunning() {
+        Hosts slow = hosts();
+        slow.program = str(HOBEL_SLOW_HOST);
+        MainWindow window(slow);
+        window.show();
+        window.newProject({600, 400});
+        QVERIFY(shows(window, 0) && draw(window, 0));
+        ProjectTab* tab = window.project(0);
+        auto& c = const_cast<ProjectClient&>(tab->client());
+        QSignalSpy progress(&c, &ProjectClient::progress);
+        c.command(str("test.slow"), obj({{"ms", 60000}}), {});
+        QVERIFY(until([&] { return !progress.isEmpty(); }));
+        QVERIFY(killHost(tab));
+        QVERIFY(press(tab, "Reopen"));
+        QVERIFY(shows(window, 0));
+        QVERIFY(noteOf(tab).contains(str("test.slow was running")));
+        QCOMPARE(objectsIn(tab->client()), std::size_t(1));
+    }
+
+    // As after a crash of the window, or of the computer.
+    void opensWhatACrashLeft_data() {
+        QTest::addColumn<bool>("isDamaged");
+        QTest::newRow("whole") << false;
+        QTest::newRow("damaged") << true;
+    }
+    void opensWhatACrashLeft() {
+        QFETCH(bool, isDamaged);
+        makeFile("a.hbl");
+        {
+            MainWindow window(hosts());
+            window.openProject(file("a.hbl"));
+            QVERIFY(shows(window, 0) && draw(window, 0));
+            QVERIFY(killHost(window.project(0)));
+        }
+        if (isDamaged) {
+            const QDir folder(qEnvironmentVariable("XDG_STATE_HOME") + str("/hobelcam/recovery"));
+            const auto journals = folder.entryList({str("*.journal")}, QDir::Files, QDir::Time);
+            QVERIFY(!journals.isEmpty());
+            QFile journal(folder.filePath(journals.front()));
+            QVERIFY(journal.open(QIODevice::ReadWrite) && journal.seek(journal.size() / 2));
+            char byte = 0;
+            QVERIFY(journal.peek(&byte, 1) == 1);
+            byte = char(byte ^ 1);
+            QVERIFY(journal.write(&byte, 1) == 1);
+        }
+        MainWindow window(hosts());
+        window.show();
+        window.openProject(file("a.hbl"));
+        ProjectTab* tab = window.project(0);
+        const auto* message = tab->findChild<QLabel*>(str("message"));
+        QVERIFY(until([&] { return message->text().contains(str("before a crash")); }));
+        QVERIFY(press(tab, "Recover"));
+        if (isDamaged) {
+            QVERIFY(until([&] { return message->text().contains(str("not be recovered")); }));
+            QVERIFY(press(tab, "Open the Saved File"));
+        }
+        QVERIFY(shows(window, 0));
+        QCOMPARE(objectsIn(tab->client()), std::size_t(isDamaged ? 1 : 2));
+        QCOMPARE(tab->title(), isDamaged ? str("a") : str("a*"));
+        if (isDamaged)
+            return;
+        // Given up, as the page said.
+        action(window, "Close Project")->trigger();
+        QVERIFY(press(question(window), "Don't Save"));
+        QVERIFY(until([&] { return window.projectCount() == 0; }));
+        window.openProject(file("a.hbl"));
+        QVERIFY(shows(window, 0));
+        QCOMPARE(objectsIn(window.project(0)->client()), std::size_t(1));
+    }
+
+    void savesAs() {
+        makeFile("old.hbl");
+        MainWindow window(hosts());
+        window.show();
+        window.newProject({600, 400});
+        QVERIFY(shows(window, 0));
+        QCOMPARE(window.project(0)->title(), str("Untitled"));
+        QCOMPARE(window.project(0)->client().view()->sheets.front().size, (doc::Size{600, 400}));
+        QVERIFY(draw(window, 0));
+        // Not over a file before that was agreed.
+        const auto old = [&] {
+            QFile f(file("old.hbl"));
+            return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+        };
+        const QByteArray before = old();
+        action(window, "Save")->trigger();
+        QVERIFY(chooseFile(window, file("old.hbl")));
+        QVERIFY(press(question(window), "Cancel"));
+        QTest::qWait(50);
+        QCOMPARE(old(), before);
+        QVERIFY(window.project(0)->client().isUntitled());
+        action(window, "Save")->trigger();
+        QVERIFY(chooseFile(window, file("old.hbl")));
+        QVERIFY(press(question(window), "Overwrite"));
+        QVERIFY(until([&] { return window.project(0)->title() == u"old"; }));
+        QVERIFY(old() != before);
+
+        // Changed by another program.
+        QVERIFY(draw(window, 0));
+        QFile f(file("old.hbl"));
+        QVERIFY(f.open(QIODevice::Append) && f.write("x") == 1);
+        f.close();
+        const QByteArray theirs = old();
+        action(window, "Save")->trigger();
+        QVERIFY(press(question(window), "Save As..."));
+        QVERIFY(chooseFile(window, file("mine.hbl")));
+        QVERIFY(until([&] { return window.project(0)->title() == u"mine"; }));
+        QCOMPARE(old(), theirs);
+        QVERIFY(QFile::exists(file("mine.hbl")));
+    }
+
+    void leavesOneAfterTheOther() {
+        MainWindow window(hosts());
+        window.show();
+        window.newProject({600, 400});
+        window.newProject({600, 400});
+        QVERIFY(shows(window, 0) && shows(window, 1));
+        QVERIFY(draw(window, 0) && draw(window, 1));
+        window.close();
+        QVERIFY(window.isVisible());
+        QVERIFY(press(question(window), "Cancel"));
+        QTest::qWait(50);
+        QCOMPARE(window.projectCount(), 2);
+        QVERIFY(window.project(0)->isReady() && window.project(1)->isReady());
+
+        window.close();
+        QVERIFY(press(question(window), "Don't Save"));
+        QVERIFY(until([&] { return window.projectCount() == 1; }));
+        QVERIFY(press(question(window), "Save"));
+        QVERIFY(chooseFile(window, file("last.hbl")));
+        QVERIFY(until([&] { return window.projectCount() == 0 && !window.isVisible(); }));
+        QVERIFY(QFile::exists(file("last.hbl")));
+    }
+
+    // Others are named before they are thrown out.
+    void closesForOthersToo() {
+        makeFile("a.hbl");
+        MainWindow window(hosts());
+        window.show();
+        window.openProject(file("a.hbl"));
+        QVERIFY(shows(window, 0));
+        auto agent = join(ProjectPath::of(file("a.hbl"), ProjectPath::For::Existing).value());
+        QVERIFY(agent);
+        QVERIFY(until([&] { return window.project(0)->client().others().size() == 1; }));
+        action(window, "Close Project")->trigger();
+        QMessageBox* box = question(window);
+        QVERIFY(box && box->text().contains(str("an agent")));
+        QVERIFY(press(box, "Cancel"));
+        QTest::qWait(50);
+        QVERIFY(agent->isConnected() && window.project(0)->isReady());
+        action(window, "Close Project")->trigger();
+        QVERIFY(press(question(window), "Close"));
+        QVERIFY(until([&] { return window.projectCount() == 0; }));
+        QVERIFY(agent->isClosed());
+    }
+
+    void showsSheets() {
+        MainWindow window(hosts());
+        window.show();
+        window.newProject({600, 400});
+        QVERIFY(shows(window, 0));
+        auto* list = window.project(0)->findChild<QTreeWidget*>(str("sheets"));
+        QVERIFY(list && list->isVisible() && list->topLevelItemCount() == 1);
+        auto& c = const_cast<ProjectClient&>(window.project(0)->client());
+        QCOMPARE(run(c, "sheet.duplicate", obj({{"id", str("s1")}})), QString());
+        QVERIFY(until([&] { return list->topLevelItemCount() == 2; }));
+        QCOMPARE(window.project(0)->canvas().sheet(), str("s1"));
+        list->setCurrentItem(list->topLevelItem(1));
+        const doc::Id second = window.project(0)->canvas().sheet();
+        QVERIFY(second != str("s1"));
+        // Stays there when something changes, and moves when its sheet goes.
+        QVERIFY(draw(window, 0));
+        QCOMPARE(window.project(0)->canvas().sheet(), second);
+        QCOMPARE(list->indexOfTopLevelItem(list->currentItem()), 1);
+        action(window, "Undo")->trigger();
+        action(window, "Undo")->trigger();
+        QVERIFY(until([&] { return list->topLevelItemCount() == 1; }));
+        QCOMPARE(window.project(0)->canvas().sheet(), str("s1"));
+    }
+
+    // ---- Selecting and moving
+
+    void movesWithTheMouse() {
+        Workshop shop(3);
+        shop.click({10, 25});
+        QCOMPARE(shop.selected(), QStringList{str("v1")});
+        shop.click({110, 25}, Qt::ShiftModifier);
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.known(), (QStringList{str("v1"), str("v2")}));
+
+        // Shown before the host knows of it, and then as the host has it.
+        shop.press({10, 25});
+        shop.go({15, 50});
+        shop.go({20, 75});
+        shop.release({20, 75});
+        const auto by = *placeOf(shop.canvas().view(), "v1") - geom::Vec2{10, 10};
+        QVERIFY(std::hypot(by.x - 10, by.y - 50) < 2);
+        QVERIFY(isAt(shop.canvas().view(), "v2", geom::Vec2{110, 10} + by));
+        QVERIFY(isAt(shop.project().view(), "v1", {10, 10}));
+        QVERIFY(shop.settles());
+        QVERIFY(isAt(shop.project().view(), "v1", geom::Vec2{10, 10} + by));
+        QVERIFY(isAt(shop.project().view(), "v2", geom::Vec2{110, 10} + by));
+        QVERIFY(isAt(shop.project().view(), "v3", {210, 10}));
+        QCOMPARE(shop.canvas().view(), shop.project().view());
+
+        // One step to undo, and what the arrow keys do is sent before the undo.
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(shop.settles());
+        QVERIFY(isAt(shop.canvas().view(), "v1", {10, 10}));
+        QVERIFY(isAt(shop.canvas().view(), "v2", {110, 10}));
+        QTest::keyPress(&shop.canvas(), Qt::Key_Up);
+        action(shop.window, "Undo")->trigger();
+        QTest::keyRelease(&shop.canvas(), Qt::Key_Up);
+        QVERIFY(shop.settles());
+        QVERIFY(isAt(shop.canvas().view(), "v1", {10, 10}));
+        action(shop.window, "Redo")->trigger();
+        QVERIFY(shop.settles());
+        QVERIFY(isAt(shop.canvas().view(), "v1", {10, 11}));
+
+        action(shop.window, "Delete")->trigger();
+        QVERIFY(!placeOf(shop.canvas().view(), "v1") && !placeOf(shop.canvas().view(), "v2"));
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(1));
+        QVERIFY(until([&] { return shop.selected().isEmpty(); }));
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(shop.settles());
+        action(shop.window, "Select All")->trigger();
+        QCOMPARE(shop.selected().size(), 3);
+        action(shop.window, "Select None")->trigger();
+        QVERIFY(shop.selected().isEmpty());
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    // The reply comes before the view with the edit. Nothing jumps back in between.
+    void staysWhereItWasPut() {
+        auto c = ready(ProjectPath::untitled(), Mode::New);
+        WorkingCopy copy(*c);
+        QCOMPARE(run(*c, "draw.rectangle", rectangle()), QString());
+        QVERIFY(until([&] { return objectsIn(*c) == 1 && copy.view() == c->view(); }));
+        int changes = 0;
+        QStringList places;
+        connect(&copy, &WorkingCopy::changed, c.get(), [&] {
+            const auto place = placeOf(copy.view(), "v1");
+            places << (place ? QString::number(place->x) : str("none"));
+            ++changes;
+        });
+        for (int i = 1; i <= 3; ++i) {
+            copy.move({str("v1")}, {5, 0});
+            QVERIFY(until([&] { return isAt(c->view(), "v1", {10.0 + 5 * i, 10}); }));
+            places.removeDuplicates();
+            QCOMPARE(places, QStringList{QString::number(10 + 5 * i)});
+            places.clear();
+        }
+        QVERIFY(changes >= 6); // at once, and with the view
+        copy.remove({str("v1")});
+        QVERIFY(until([&] { return objectsIn(*c) == 0; }));
+        places.removeDuplicates();
+        QCOMPARE(places, QStringList{str("none")});
+    }
+
+    void showsWhatAnotherSelects() {
+        Workshop shop(3);
+        QVERIFY(shop.agent->command("selection.set", obj({{"select", "v2 v3"}}))
+                    .contains(str("value")));
+        QVERIFY(until([&] { return shop.selected() == QStringList({str("v2"), str("v3")}); }));
+        // Not under the hand of the person, but after it.
+        shop.press({300, 300});
+        shop.go({350, 350});
+        QVERIFY(
+            shop.agent->command("selection.set", obj({{"select", "v1"}})).contains(str("value")));
+        QVERIFY(shop.settles() && shop.settles());
+        QCOMPARE(shop.selected().size(), 2);
+        shop.key(Qt::Key_Escape);
+        QVERIFY(until([&] { return shop.selected() == QStringList{str("v1")}; }));
+        // The person's own comes after it, so it counts.
+        QVERIFY(
+            shop.agent->command("selection.set", obj({{"select", "all"}})).contains(str("value")));
+        shop.click({210, 25});
+        QVERIFY(shop.settles() && shop.settles());
+        QCOMPARE(shop.selected(), QStringList{str("v3")});
+        QCOMPARE(shop.known(), QStringList{str("v3")});
+        // What someone deletes is no longer selected.
+        QVERIFY(doneAt(shop.agent->command("arrange.delete", obj({{"objects", "v3"}}))) > 0);
+        QVERIFY(until([&] { return shop.selected().isEmpty(); }));
+    }
+
+    // Test 1 of docs/protocol.md.
+    void nobodyIsInTheWay() {
+        Workshop shop(3);
+        QCOMPARE(doneAt(shop.agent->command(
+                     "draw.circle",
+                     obj({{"on", "l1"}, {"centre", QJsonArray{300, 300}}, {"radius", 20}}))) > 0,
+                 true);
+        QVERIFY(until([&] { return objectsIn(shop.project()) == 4; }));
+        int sent = 0;
+        int refused = 0;
+        std::deque<std::int64_t> waiting;
+        QTimer busy;
+        connect(&busy, &QTimer::timeout, &shop.window, [&] {
+            shop.agent->pump();
+            while (!waiting.empty() && shop.agent->replies.contains(waiting.front())) {
+                refused += doneAt(Peer::content(shop.agent->replies.at(waiting.front()))) < 0;
+                waiting.pop_front();
+            }
+            if (waiting.empty()) { // a connection may have one command at a time
+                waiting.push_back(shop.agent->sendCommand(
+                    "transform.move", obj({{"objects", "v4"}, {"by", QJsonArray{0.125, 0}}})));
+                ++sent;
+            }
+        });
+        busy.start(0);
+        geom::Vec2 at{10, 10};
+        for (int i = 0; i < 25; ++i) {
+            const double step = i % 2 ? -20 : 20;
+            const geom::Vec2 side{at.x, at.y + 15};
+            shop.click(side);
+            QCOMPARE(shop.selected(), QStringList{str("v1")});
+            shop.press(side);
+            shop.go(side + geom::Vec2{0, step / 2});
+            shop.go(side + geom::Vec2{0, step});
+            shop.release(side + geom::Vec2{0, step});
+            // Again, before the view of the first has come.
+            at = *placeOf(shop.canvas().view(), "v1");
+            QVERIFY(!isAt(shop.project().view(), "v1", at));
+            shop.key(Qt::Key_Right);
+            at.x += 1;
+            QVERIFY(isAt(shop.canvas().view(), "v1", at));
+            shop.click({110, 25});
+            QCOMPARE(shop.selected(), QStringList{str("v2")});
+            shop.key(Qt::Key_Up);
+            shop.key(Qt::Key_Down);
+            QVERIFY(until([&] { return sent > 2 * i; })); // so that they are in between
+        }
+        busy.stop();
+        while (!waiting.empty()) {
+            refused += doneAt(Peer::content(shop.agent->reply(waiting.front()))) < 0;
+            waiting.pop_front();
+        }
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.messages, QStringList{});
+        QCOMPARE(refused, 0);
+        const auto check = [&](const proto::ViewPtr& view) {
+            return isAt(view, "v1", at) && isAt(view, "v2", {110, 10}) &&
+                   isAt(view, "v3", {210, 10}) && isAt(view, "v4", {280 + 0.125 * sent, 280});
+        };
+        QVERIFY(check(shop.project().view()) && check(shop.canvas().view()));
+        QCOMPARE(shop.known(), QStringList{str("v2")});
+    }
+
+    // Test 3 of docs/protocol.md.
+    void refusesWhatAnotherChanged() {
+        Workshop shop(4);
+        const auto other = [&](const char* name, const QJsonObject& args) {
+            return doneAt(shop.agent->command(name, args)) > 0;
+        };
+        const auto moved = [](const char* ids) {
+            return obj({{"objects", ids}, {"by", QJsonArray{0, 100}}});
+        };
+        // Changed after the drag began, whether or not the window has heard of it since.
+        for (const bool isKnown : {false, true}) {
+            const geom::Vec2 was = *placeOf(shop.project().view(), "v1");
+            const geom::Vec2 side = was + geom::Vec2{0, 15};
+            shop.press(side);
+            shop.go(side + geom::Vec2{10, 0});
+            QVERIFY(other("transform.move", moved("v1")));
+            const geom::Vec2 now = was + geom::Vec2{0, 100};
+            if (isKnown)
+                QVERIFY(until([&] { return isAt(shop.canvas().view(), "v1", now); }));
+            shop.go(side + geom::Vec2{20, 0});
+            shop.release(side + geom::Vec2{20, 0});
+            QVERIFY(until([&] { return !shop.messages.isEmpty(); }));
+            QCOMPARE(
+                shop.messages,
+                QStringList{str("Another program changed this meanwhile: v1. Nothing was moved.")});
+            shop.messages.clear();
+            QVERIFY(shop.settles());
+            QVERIFY(isAt(shop.canvas().view(), "v1", now) &&
+                    isAt(shop.project().view(), "v1", now));
+            // Now that it has been seen, it works.
+            shop.key(Qt::Key_Right);
+            QVERIFY(shop.settles());
+            QCOMPARE(shop.messages, QStringList{});
+            QVERIFY(isAt(shop.project().view(), "v1", now + geom::Vec2{1, 0}));
+        }
+
+        // Also if the window itself moved it after the other did.
+        shop.click({110, 25});
+        shop.press({110, 25});
+        shop.go({120, 25});
+        QVERIFY(other("transform.move", moved("v2")));
+        QCOMPARE(run(shop.project(), "transform.move", moved("v2")), QString());
+        shop.go({130, 25});
+        shop.release({130, 25});
+        QVERIFY(until([&] { return !shop.messages.isEmpty(); }));
+        QCOMPARE(shop.messages.takeFirst(),
+                 str("Another program changed this meanwhile: v2. Nothing was moved."));
+        QVERIFY(shop.settles());
+        QVERIFY(isAt(shop.canvas().view(), "v2", {110, 210}));
+
+        // Deleted, while an arrow key is held.
+        shop.click({210, 25});
+        QTest::keyPress(&shop.canvas(), Qt::Key_Up);
+        QVERIFY(other("arrange.delete", obj({{"objects", "v3"}})));
+        QTest::keyRelease(&shop.canvas(), Qt::Key_Up);
+        QVERIFY(until([&] { return !shop.messages.isEmpty(); }));
+        QCOMPARE(shop.messages.takeFirst(),
+                 str("Another program changed this meanwhile: v3. Nothing was moved."));
+        QVERIFY(shop.settles());
+        QVERIFY(!placeOf(shop.canvas().view(), "v3"));
+
+        // A group. No command changes a member of one yet, so the group itself goes.
+        QVERIFY(draw(shop.window, 0, 410));
+        QCOMPARE(run(shop.project(), "arrange.group", obj({{"objects", "v4 v5"}})), QString());
+        QVERIFY(shop.settles());
+        QVERIFY(!placeOf(shop.project().view(), "v4"));
+        shop.press({310, 25});
+        QCOMPARE(shop.selected().size(), 1);
+        const QByteArray group = shop.selected().constFirst().toLatin1();
+        QVERIFY(group != "v4" && isAt(shop.project().view(), group.constData(), {310, 10}));
+        shop.go({310, 45});
+        QVERIFY(other("arrange.ungroup", obj({{"objects", str(group.constData())}})));
+        shop.go({310, 65});
+        shop.release({310, 65});
+        QVERIFY(until([&] { return !shop.messages.isEmpty(); }));
+        QCOMPARE(shop.messages.size(), 1);
+        QVERIFY(shop.messages[0].endsWith(str("Nothing was moved.")));
+        QVERIFY(shop.settles());
+        QVERIFY(!placeOf(shop.canvas().view(), group.constData()));
+        QVERIFY(isAt(shop.canvas().view(), "v4", {310, 10}));
+    }
+
+    // More than an edit may name.
+    // What the host is asked for is the exact place, and not that of the pointer.
+    void snaps() {
+        QSettings().remove(str("view/snap"));
+        Workshop shop(3);
+        QAction& snapping = *action(shop.window, "Snap to Objects");
+        QVERIFY(snapping.isCheckable() && snapping.isChecked());
+        const double pixel = 1.0 / shop.canvas().camera().scale();
+        // The lower left corner of v1 onto the upper right one of v2, each missed by two pixels.
+        const auto drag = [&](geom::Vec2 from) {
+            shop.press(from + geom::Vec2{2 * pixel, 0});
+            shop.go({100, 100});
+            shop.go({160 + 2 * pixel, 40 - 2 * pixel});
+            shop.release({160 + 2 * pixel, 40 - 2 * pixel});
+            return shop.settles();
+        };
+        QVERIFY(drag({10, 10}));
+        QCOMPARE(frameOf(shop, 0), str("160.00,40.00 210.00,70.00"));
+        shop.window.project(0)->canvas().leaveGesture();
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(until([&] { return frameOf(shop, 0) == u"10.00,10.00 60.00,40.00"; }));
+        // Switched off, in the projects that are open and in those to come.
+        snapping.trigger();
+        QCOMPARE(QSettings().value(str("view/snap")).toBool(), false);
+        QVERIFY(drag({10, 10}));
+        QVERIFY(frameOf(shop, 0) != u"160.00,40.00 210.00,70.00");
+        MainWindow second(hosts());
+        QVERIFY(!action(second, "Snap to Objects")->isChecked());
+        shop.window.newProject({600, 400});
+        QVERIFY(shows(shop.window, 1));
+        QVERIFY(!shop.window.project(1)->canvas().isSnapping());
+        snapping.trigger();
+        QVERIFY(shop.window.project(0)->canvas().isSnapping());
+        QVERIFY(shop.window.project(1)->canvas().isSnapping());
+        QCOMPARE(QSettings().value(str("view/snap")).toBool(), true);
+    }
+
+    void movesVeryMany() {
+        Workshop shop(1);
+        QCOMPARE(run(shop.project(), "transform.array",
+                     obj({{"objects", "v1"},
+                          {"kind", "grid"},
+                          {"columns", 40},
+                          {"rows", 40},
+                          {"spacing", QJsonArray{2, 2}}})),
+                 QString());
+        QVERIFY(until([&] { return objectsIn(shop.project()) == 1600; }));
+        action(shop.window, "Select All")->trigger();
+        shop.key(Qt::Key_Up);
+        shop.key(Qt::Key_Up);
+        QVERIFY(isAt(shop.canvas().view(), "v1", {10, 12}));
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.messages, QStringList{});
+        QVERIFY(isAt(shop.project().view(), "v1", {10, 12}));
+        QVERIFY(isAt(shop.project().view(), "v1600", *placeOf(shop.canvas().view(), "v1600")));
+        QCOMPARE(shop.known().size(), 1024); // a page
+
+        // Someone else selects something first. Then the edit would be about other objects.
+        QTest::keyPress(&shop.canvas(), Qt::Key_Up);
+        QVERIFY(
+            shop.agent->command("selection.set", obj({{"select", "v1"}})).contains(str("value")));
+        QTest::keyRelease(&shop.canvas(), Qt::Key_Up);
+        QVERIFY(until([&] { return !shop.messages.isEmpty(); }));
+        QCOMPARE(shop.messages.takeFirst(),
+                 str("Another program changed the selection meanwhile. Nothing was moved."));
+        QVERIFY(shop.settles());
+        QVERIFY(isAt(shop.canvas().view(), "v1", {10, 12}));
+        QVERIFY(until([&] { return shop.selected() == QStringList{str("v1")}; }));
+
+        // On the way back it takes more than a page to read.
+        QVERIFY(
+            shop.agent->command("selection.set", obj({{"select", "all"}})).contains(str("value")));
+        QVERIFY(until([&] { return shop.selected().size() == 1600; }));
+        shop.key(Qt::Key_Delete);
+        action(shop.window, "Delete")->trigger();
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(0));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    // ---- Sheets and layers
+
+    void changesLayers() {
+        Workshop shop(1);
+        const Lists lists{shop};
+        const QString first = lists.names("layers").value(0);
+        QCOMPARE(lists.names("layers").size(), 1);
+
+        // A new one is above and active, and is one step to undo.
+        action(shop.window, "Add Layer")->trigger();
+        QVERIFY(until([&] { return lists.names("layers").size() == 2; }));
+        QVERIFY(shop.settles());
+        auto sheet = lists.sheets().front();
+        QCOMPARE(sheet.activeLayer, sheet.layers[1].id);
+        auto onSheet = rectangle(110);
+        onSheet.insert(str("on"), str("s1"));
+        QCOMPARE(run(shop.project(), "draw.rectangle", onSheet), QString());
+        QVERIFY(shop.settles());
+        QCOMPARE(lists.sheets().front().layers[1].drawables.size(), std::size_t(1));
+        action(shop.window, "Undo")->trigger();
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(lists.become("layers", {first}));
+        action(shop.window, "Redo")->trigger();
+        QVERIFY(until([&] { return lists.names("layers").size() == 2; }));
+
+        lists.choose("layers", 0);
+        action(shop.window, "Rename Layer")->trigger();
+        lists.type("layers", "Kerf");
+        QVERIFY(shop.settles());
+        QCOMPARE(lists.sheets().front().layers[1].name, str("Kerf"));
+        QTest::keyClick(&lists.list("layers"), Qt::Key_Down, Qt::AltModifier);
+        QVERIFY(lists.become("layers", {first, str("Kerf")}));
+
+        // What is hidden or locked cannot be picked.
+        lists.choose("layers", 0);
+        const auto shown = [&] { return lists.list("layers").topLevelItem(0); };
+        for (const int column : {3, 4}) {
+            const auto change = column == 3 ? Qt::Unchecked : Qt::Checked;
+            shown()->setCheckState(column, change);
+            QVERIFY(shop.settles());
+            const auto layer = lists.sheets().front().layers[1];
+            QVERIFY(column == 3 ? !layer.visible : layer.locked);
+            shop.click({10, 25});
+            QVERIFY(shop.selected().isEmpty());
+            shown()->setCheckState(column, change == Qt::Checked ? Qt::Unchecked : Qt::Checked);
+            QVERIFY(shop.settles());
+        }
+        shop.click({10, 25});
+        QCOMPARE(shop.selected(), QStringList{str("v1")});
+
+        lists.choose("layers", 1);
+        action(shop.window, "Colour...")->trigger();
+        auto* colours = shop.window.findChild<QColorDialog*>();
+        QVERIFY(colours);
+        colours->setCurrentColor(QColor(1, 2, 255));
+        colours->accept();
+        QTest::keyClick(&lists.list("layers"), Qt::Key_Return);
+        QVERIFY(shop.settles());
+        QVERIFY(lists.sheets().front().layers[0].colour == (doc::Colour{1, 2, 255}));
+        QCOMPARE(lists.sheets().front().activeLayer, lists.sheets().front().layers[0].id);
+        lists.choose("layers", 0);
+        action(shop.window, "Merge into the One Below")->trigger();
+        QVERIFY(lists.become("layers", {str("Kerf")}));
+        QCOMPARE(lists.sheets().front().layers[0].drawables.size(), std::size_t(1));
+        QCOMPARE(shop.messages, QStringList());
+    }
+
+    void layersOfTwo() {
+        Workshop shop(1);
+        const Lists lists{shop};
+        const doc::Id id = lists.sheets().front().layers[0].id;
+        QVERIFY(!shop.agent->command("layer.add", obj({{"sheet", "s1"}, {"name", "Upper"}}))
+                     .contains(str("code")));
+        const QString first = lists.names("layers").constLast();
+        QVERIFY(lists.become("layers", {str("Upper"), first}));
+
+        // Both name the same layer. The name of the one who was first stays.
+        lists.choose("layers", 1);
+        action(shop.window, "Rename Layer")->trigger();
+        lists.type("layers", "Mi", false);
+        (void)shop.agent->command("layer.rename", obj({{"id", id}, {"name", "Theirs"}}));
+        (void)shop.agent->command("sheet.rename", obj({{"id", "s1"}, {"name", "Plate"}}));
+        QVERIFY(lists.become("sheets", {str("Plate")}));
+        lists.type("layers", "ne");
+        QVERIFY(until([&] {
+            shop.agent->pump();
+            return shop.messages.size() == 1;
+        }));
+        QVERIFY2(shop.messages[0].startsWith(u"Another program changed this meanwhile."),
+                 qPrintable(shop.messages[0]));
+        QVERIFY(lists.become("layers", {str("Upper"), str("Theirs")}));
+
+        // A check box shows what the host has, also after a refusal: the window has not read yet
+        // that the layer is locked.
+        shop.messages.clear();
+        (void)shop.agent->sendCommand("layer.lock", obj({{"id", id}, {"locked", true}}));
+        lists.list("layers").topLevelItem(1)->setCheckState(4, Qt::Checked);
+        QVERIFY(shop.settles());
+        QCOMPARE(lists.list("layers").topLevelItem(1)->checkState(4), Qt::Checked);
+        QVERIFY(shop.messages.size() <= 1); // whoever was first
+
+        // Not what came onto it after the question.
+        lists.choose("layers", 1);
+        (void)shop.agent->command("layer.lock", obj({{"id", id}, {"locked", false}}));
+        QVERIFY(shop.settles());
+        shop.messages.clear();
+        action(shop.window, "Remove Layer")->trigger();
+        auto* box = question(shop.window);
+        QVERIFY(box && box->text().contains(u"Theirs"));
+        const auto circle = obj({{"on", id}, {"centre", QJsonArray{300, 200}}, {"radius", 20}});
+        QVERIFY(!shop.agent->command("draw.circle", circle).contains(str("code")));
+        QVERIFY(shop.settles());
+        QVERIFY(press(box, "Remove"));
+        QVERIFY(until([&] {
+            shop.agent->pump();
+            return shop.messages.size() == 1;
+        }));
+        QCOMPARE(lists.sheets().front().layers.size(), std::size_t(2));
+        action(shop.window, "Remove Layer")->trigger();
+        QVERIFY(press(question(shop.window), "Remove"));
+        QVERIFY(lists.become("layers", {str("Upper")}));
+        QCOMPARE(objectsIn(shop.project()), std::size_t(0));
+        QCOMPARE(shop.messages.size(), 1);
+    }
+
+    void changesSheets() {
+        Workshop shop(1);
+        const Lists lists{shop};
+        const auto shown = [&] { return shop.canvas().sheet(); };
+        const QString first = lists.names("sheets").value(0);
+        // Goes to the one it made.
+        action(shop.window, "Duplicate Sheet")->trigger();
+        QVERIFY(until([&] { return shown() != str("s1"); }));
+        const doc::Id second = shown();
+        QCOMPARE(lists.sheets()[1].id, second);
+        QCOMPARE(objectsIn(shop.project()), std::size_t(2));
+        action(shop.window, "Rename Sheet")->trigger();
+        lists.type("sheets", "Back");
+        QVERIFY(lists.become("sheets", {first, str("Back")}));
+        action(shop.window, "Move Sheet Up")->trigger();
+        QVERIFY(lists.become("sheets", {str("Back"), first}));
+        QCOMPARE(shown(), second);
+
+        // A layer that came after the question.
+        action(shop.window, "Remove Sheet")->trigger();
+        auto* box = question(shop.window);
+        QVERIFY(box);
+        QVERIFY(!shop.agent->command("layer.add", obj({{"sheet", second}})).contains(str("code")));
+        QVERIFY(shop.settles());
+        QVERIFY(press(box, "Remove"));
+        QCOMPARE(shop.messages.size(), 1);
+        QVERIFY(shop.settles());
+        QCOMPARE(lists.sheets().size(), std::size_t(2));
+        action(shop.window, "Remove Sheet")->trigger();
+        QVERIFY(press(question(shop.window), "Remove"));
+        QVERIFY(lists.become("sheets", {first}));
+        QCOMPARE(shown(), str("s1"));
+        QCOMPARE(shop.messages.size(), 1);
+
+        action(shop.window, "Add Sheet")->trigger();
+        QVERIFY(until([&] { return shown() != str("s1"); }));
+        action(shop.window, "Sheet Size...")->trigger();
+        auto* dialog = shop.window.findChild<SizeDialog*>();
+        QVERIFY(dialog);
+        dialog->findChild<QLineEdit*>(str("width"))->setText(str("120.5"));
+        dialog->accept();
+        QVERIFY(shop.settles());
+        QCOMPARE(lists.sheets()[1].size.width, 120.5);
+        QCOMPARE(lists.sheets()[0].size.width, 600.0);
+        QTest::keyClick(&lists.list("sheets"), Qt::Key_Up);
+        QCOMPARE(shown(), str("s1"));
+    }
+
+    // A held arrow key has moved them before they are deleted, not after.
+    void deletesAfterTheNudge() {
+        Workshop shop(1);
+        shop.click({10, 25});
+        QTest::keyPress(&shop.canvas(), Qt::Key_Up);
+        action(shop.window, "Delete")->trigger();
+        QTest::keyRelease(&shop.canvas(), Qt::Key_Up);
+        QVERIFY(shop.settles());
+        QCOMPARE(order(shop.canvas().view()), QStringList{QString()});
+        QCOMPARE(shop.messages, QStringList{});
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(shop.settles());
+        QVERIFY(isAt(shop.project().view(), "v1", {10, 11}));
+    }
+
+    // ---- The order of the objects
+
+    void movesToOtherLayers() {
+        Workshop shop(3);
+        const auto other = [&](const char* name, const QJsonObject& args) {
+            return doneAt(shop.agent->command(name, args)) > 0;
+        };
+        const auto trigger = [&](const char* name) { action(shop.window, name)->trigger(); };
+        for (const char* name : {"Cut & drill", "Top"})
+            QVERIFY(other("layer.add", obj({{"sheet", "s1"}, {"name", name}})));
+        QVERIFY(shop.settles());
+        QVERIFY(until([&] { return layerIds(shop).size() == 3; }));
+        const QStringList ids = layerIds(shop);
+
+        // Off as long as nothing is selected.
+        const auto areOn = [&](bool on) {
+            for (const char* name :
+                 {"Bring to Front", "Bring Forward", "Send Backward", "Send to Back",
+                  "Move to Layer", "Move to Layer Above", "Move to Layer Below"})
+                if (action(shop.window, name)->isEnabled() != on)
+                    return false;
+            return true;
+        };
+        QVERIFY(areOn(false));
+        shop.click({210, 25});
+        shop.click({10, 25}, Qt::ShiftModifier);
+        QVERIFY(areOn(true));
+
+        // Twice before the host has answered is two layers.
+        QVERIFY(QTest::qWaitForWindowActive(&shop.window));
+        shop.key(Qt::Key_PageUp, Qt::ShiftModifier);
+        shop.key(Qt::Key_PageUp, Qt::ShiftModifier);
+        QVERIFY(becomes(shop, {str("v2"), {}, str("v1 v3")}));
+        QCOMPARE(shop.selected(), (QStringList{str("v1"), str("v3")}));
+        trigger("Move to Layer Above");
+        QCOMPARE(shop.messages, QStringList{str("There is no layer above.")});
+        shop.messages.clear();
+        trigger("Undo");
+        QVERIFY(shop.settles());
+        QCOMPARE(order(shop.canvas().view()), (QStringList{str("v2"), str("v1 v3"), {}}));
+
+        // From different layers they gather next to the outermost, on top of what is there.
+        trigger("Select All");
+        trigger("Move to Layer Above");
+        QVERIFY(becomes(shop, {{}, {}, str("v2 v1 v3")}));
+        trigger("Undo");
+        QVERIFY(shop.settles());
+        shop.click({10, 25});
+        shop.key(Qt::Key_PageDown, Qt::ShiftModifier);
+        QVERIFY(becomes(shop, {str("v2 v1"), str("v3"), {}}));
+        trigger("Move to Layer Below");
+        QCOMPARE(shop.messages, QStringList{str("There is no layer below.")});
+        shop.messages.clear();
+
+        // What an arrow key does is not lost.
+        QTest::keyPress(&shop.canvas(), Qt::Key_Up);
+        trigger("Move to Layer Above");
+        QTest::keyRelease(&shop.canvas(), Qt::Key_Up);
+        QVERIFY(becomes(shop, {str("v2"), str("v3 v1"), {}}));
+        QVERIFY(isAt(shop.project().view(), "v1", {10, 11}));
+
+        // The menu lists the topmost first, and a locked one cannot be chosen.
+        auto* menu = shop.window.findChild<QMenu*>(str("toLayer"));
+        QVERIFY(menu);
+        QVERIFY(other("layer.lock", obj({{"id", ids[2]}, {"locked", true}})));
+        QVERIFY(shop.settles());
+        emit menu->aboutToShow();
+        QCOMPARE(menu->actions().size(), 3);
+        QCOMPARE(menu->actions()[1]->text(), str("Cut && drill"));
+        QVERIFY(!menu->actions()[0]->isEnabled() && menu->actions()[2]->isEnabled());
+        menu->actions()[2]->trigger();
+        QVERIFY(becomes(shop, {str("v2 v1"), str("v3"), {}}));
+        QCOMPARE(shop.messages, QStringList{});
+
+        // By the key the host refuses it, and they are back.
+        shop.click({210, 25});
+        shop.key(Qt::Key_PageUp, Qt::ShiftModifier);
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.messages.size(), 1);
+        QVERIFY2(shop.messages[0].contains(u"locked") &&
+                     shop.messages[0].endsWith(u"Nothing was moved."),
+                 qPrintable(shop.messages[0]));
+        QCOMPARE(order(shop.canvas().view()), (QStringList{str("v2 v1"), str("v3"), {}}));
+        shop.messages.clear();
+
+        // The layer is another one by the time it is chosen, whether or not the window knows.
+        for (const bool isKnown : {false, true}) {
+            emit menu->aboutToShow();
+            QVERIFY(shop.isDoneUnseen(
+                "layer.rename", obj({{"id", ids[0]}, {"name", isKnown ? "Waste" : "Scrap"}})));
+            if (isKnown)
+                QVERIFY(shop.settles());
+            menu->actions()[2]->trigger();
+            QVERIFY(shop.settles());
+            QCOMPARE(shop.messages.size(), 1);
+            QVERIFY2(shop.messages[0].startsWith(
+                         u"Another program changed this meanwhile: the layer ") &&
+                         shop.messages[0].endsWith(u". Nothing was moved."),
+                     qPrintable(shop.messages[0]));
+            QCOMPARE(order(shop.canvas().view()), (QStringList{str("v2 v1"), str("v3"), {}}));
+            shop.messages.clear();
+        }
+        // One that is on the layer already stays below the others there.
+        shop.click({110, 25}, Qt::ShiftModifier);
+        QCOMPARE(shop.selected(), (QStringList{str("v2"), str("v3")}));
+        emit menu->aboutToShow();
+        menu->actions()[2]->trigger();
+        QVERIFY(becomes(shop, {str("v2 v1 v3"), {}, {}}));
+
+        // Selected, but out of reach.
+        QVERIFY(other("layer.show", obj({{"id", ids[0]}, {"visible", false}})));
+        QVERIFY(shop.settles());
+        trigger("Move to Layer Above");
+        trigger("Bring to Front");
+        QCOMPARE(shop.messages.size(), 2);
+        QCOMPARE(shop.messages[0],
+                 str("What is selected is on another sheet, or on a hidden or locked layer."));
+        trigger("Select None");
+        QVERIFY(areOn(false));
+    }
+
+    void changesTheOrder() {
+        Workshop shop(4);
+        const auto is = [&](const char* wanted) {
+            return shop.settles() && order(shop.canvas().view()) == QStringList{str(wanted)};
+        };
+        QVERIFY(QTest::qWaitForWindowActive(&shop.window));
+        shop.click({10, 25});
+        shop.key(Qt::Key_PageUp, Qt::ControlModifier);
+        shop.key(Qt::Key_PageUp, Qt::ControlModifier);
+        QVERIFY(is("v2 v3 v1 v4"));
+        shop.key(Qt::Key_PageDown, Qt::ControlModifier);
+        QVERIFY(is("v2 v1 v3 v4"));
+        shop.key(Qt::Key_PageUp, Qt::ControlModifier | Qt::ShiftModifier);
+        QVERIFY(is("v2 v3 v4 v1"));
+        shop.click({310, 25}, Qt::ShiftModifier);
+        shop.key(Qt::Key_PageDown, Qt::ControlModifier | Qt::ShiftModifier);
+        QVERIFY(is("v4 v1 v2 v3"));
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(is("v2 v3 v4 v1"));
+        QCOMPARE(shop.selected(), (QStringList{str("v1"), str("v4")}));
+        QCOMPARE(shop.messages, QStringList{});
+
+        // The window has not heard of it yet.
+        QVERIFY(shop.isDoneUnseen("transform.move",
+                                  obj({{"objects", "v1"}, {"by", QJsonArray{0, 50}}})));
+        shop.key(Qt::Key_PageDown, Qt::ControlModifier);
+        QVERIFY(is("v2 v3 v4 v1"));
+        QCOMPARE(shop.messages, QStringList{str("Another program changed this meanwhile: v1. "
+                                                "The order was not changed.")});
+    }
+
+    void importsDrawings_data() {
+        QTest::addColumn<QString>("name");
+        QTest::addColumn<QByteArray>("bytes");
+        QTest::newRow("svg") << str("a.svg")
+                             << QByteArray("<svg xmlns='http://www.w3.org/2000/svg' width='100mm' "
+                                           "height='100mm' viewBox='0 0 100 100'>"
+                                           "<path d='M10 90H40V70'/></svg>");
+        QTest::newRow("dxf") << str("a.dxf")
+                             << dxf(4, {{"0", {10, 10, 40, 10}}, {"0", {40, 10, 40, 30}}});
+        QTest::newRow("pdf") << str("a.pdf")
+                             << hobel::test::smallPdf({"10 10 m 40 10 l 40 30 l S"});
+        QTest::newRow("ai") << str("a.ai") << hobel::test::smallPdf({"10 10 m 40 10 l 40 30 l S"});
+    }
+    void importsDrawings() {
+        QFETCH(QString, name);
+        QFETCH(QByteArray, bytes);
+        write(qPrintable(name), bytes);
+        Workshop shop(1);
+        const Camera camera = shop.canvas().camera();
+        shop.click({10, 25});
+        QCOMPARE(shop.selected(), QStringList{str("v1")});
+        const auto revision = shop.project().view()->revision;
+
+        Import import(shop, file(qPrintable(name)));
+        QVERIFY(import.isShown());
+        QCOMPARE(import.dialog->windowTitle(), str("Import ") + name);
+        QCOMPARE(import.size(), str("30 \xd7 20 mm"));
+        QCOMPARE(import.warning(), QString());
+        QVERIFY(!import.part<QSpinBox>("page").isVisible());
+        QCOMPARE(import.part<QComboBox>("layersBy").isVisible(),
+                 name.endsWith(u"pdf") || name.endsWith(u"ai"));
+        // Until then nothing has changed.
+        QCOMPARE(shop.project().view()->revision, revision);
+        QCOMPARE(objectsIn(shop.project()), std::size_t(1));
+        QVERIFY(import.isDone());
+
+        const std::size_t made = name.endsWith(u"dxf") ? 2 : 1; // which nobody joined
+        QVERIFY(until([&] { return shop.selected().size() == qsizetype(made); }));
+        QVERIFY(!shop.selected().contains(str("v1")));
+        QCOMPARE(objectsIn(shop.project()), 1 + made);
+        QCOMPARE(shop.messages,
+                 QStringList{str(made == 1 ? "1 object(s) imported." : "2 object(s) imported.")});
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.known().size(), qsizetype(made));
+        // All of it was in the picture.
+        QVERIFY(shop.canvas().camera() == camera);
+        QCOMPARE(QSettings().value(str("import/folder")).toString(), m_dir->path());
+
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(until([&] { return objectsIn(shop.project()) == 1; }));
+    }
+
+    void importsWherePeopleWant() {
+        write("a.dxf", dxf(4, {{"0", {700, 10, 800, 60}}}));
+        write("large.dxf", dxf(4, {{"0", {0, 0, 700, 60}}}));
+        Workshop shop(0);
+        const auto place = [&] {
+            const QStringList ids = shop.selected();
+            return ids.size() == 1 ? placeOf(shop.project().view(), qPrintable(ids[0]))
+                                   : std::nullopt;
+        };
+        const Camera camera = shop.canvas().camera();
+        for (const auto& [chosen, at, warning] :
+             {std::tuple{"file", geom::Vec2{700, 10}, "All of it is outside the sheet."},
+              {"corner", geom::Vec2{0, 0}, ""},
+              {"centre", geom::Vec2{250, 175}, ""}}) {
+            shop.window.findChild<QTreeWidget*>(str("sheets"))->setFocus();
+            Import import(shop, file("a.dxf"));
+            QVERIFY(import.isShown());
+            import.choose("place", chosen);
+            // Without reading again.
+            QVERIFY(import.button().isEnabled());
+            QCOMPARE(import.warning(), str(warning));
+            QVERIFY(import.isDone());
+            QVERIFY(until([&] {
+                const auto is = place();
+                return is && std::hypot(is->x - at.x, is->y - at.y) < 1e-6;
+            }));
+            // The first one was not to be seen where the picture was.
+            QVERIFY(shop.canvas().camera() != camera);
+            QVERIFY(shop.canvas().rect().contains(shop.at(at)));
+        }
+        // The keys are for what is new, wherever they went before.
+        QVERIFY(shop.window.focusWidget() == &shop.canvas());
+        Import large(shop, file("large.dxf"));
+        QVERIFY(large.isShown());
+        QCOMPARE(large.warning(), str("It is larger than the sheet, which has 600 \xd7 400 mm."));
+        large.dialog->reject();
+        QVERIFY(until([&] { return !large.dialog; }));
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(3));
+    }
+
+    void importSaysWhereItLands_data() {
+        QTest::addColumn<QLineF>("line");
+        QTest::addColumn<QString>("warning");
+        const QString all = str("All of it is outside the sheet.");
+        const QString part = str("Part of it is outside the sheet.");
+        const QString larger = str("It is larger than the sheet, which has 600 \xd7 400 mm.");
+        QTest::newRow("just fits") << QLineF(0, 0, 600, 400) << QString();
+        QTest::newRow("too high") << QLineF(0, 0, 60, 500) << larger;
+        QTest::newRow("left") << QLineF(-30, 10, -20, 60) << all;
+        QTest::newRow("below") << QLineF(10, -60, 20, -50) << all;
+        QTest::newRow("above") << QLineF(10, 410, 20, 460) << all;
+        QTest::newRow("part left") << QLineF(-10, 10, 50, 60) << part;
+        QTest::newRow("part below") << QLineF(10, -10, 20, 60) << part;
+        QTest::newRow("part right") << QLineF(590, 10, 610, 60) << part;
+        QTest::newRow("part above") << QLineF(10, 390, 20, 410) << part;
+    }
+    void importSaysWhereItLands() {
+        QFETCH(QLineF, line);
+        QFETCH(QString, warning);
+        write("a.dxf", dxf(4, {{"0", line}}));
+        Workshop shop(0);
+        Import import(shop, file("a.dxf"));
+        QVERIFY(import.isShown());
+        QCOMPARE(import.warning(), warning);
+        import.dialog->reject();
+    }
+
+    void importAsksForUnits() {
+        write("a.dxf", dxf(0, {{"0", {0, 0, 10, 4}}}));
+        Workshop shop(0);
+        Import import(shop, file("a.dxf"));
+        QVERIFY(import.isRefused());
+        QVERIFY(import.warning().startsWith(u"The file does not say how large it is."));
+        const auto& units = import.part<QComboBox>("units");
+        QCOMPARE(units.itemText(units.findData(str("mm"))), str("Millimetres: 10 \xd7 4 mm"));
+        QCOMPARE(units.itemText(units.findData(str("inch"))), typed("Inches: 254 \xd7 101.6 mm"));
+        QCOMPARE(units.itemText(units.findData(str("point"))),
+                 typed("Points (1/72 inch): 3.53 \xd7 1.41 mm"));
+        import.choose("units", "inch");
+        QCOMPARE(import.warning(), QString()); // which is not about this choice
+        QVERIFY(import.isShown());
+        QCOMPARE(import.size(), typed("254 \xd7 101.6 mm"));
+        QCOMPARE(import.warning(), QString());
+        import.choose("units", "cm");
+        QVERIFY(!import.button().isEnabled());
+        QVERIFY(import.isShown());
+        QCOMPARE(import.size(), str("100 \xd7 40 mm"));
+
+        // The answer to an earlier choice is there when the next is made.
+        import.choose("units", "foot");
+        QCoreApplication::processEvents(QEventLoop::ExcludeSocketNotifiers);
+        QTest::qSleep(300);
+        import.choose("units", "mm");
+        QVERIFY(import.isShown());
+        QCOMPARE(import.size(), str("10 \xd7 4 mm"));
+        QVERIFY(import.isDone());
+        QVERIFY(until([&] { return shop.selected().size() == 1; }));
+    }
+
+    void importsAPage() {
+        QByteArray pdf = hobel::test::smallPdf({"0 0 m 10 10 l S",
+                                                "/OC /A BDC 1 0 0 RG 0 0 m 20 10 l S "
+                                                "0 0 1 RG 0 0 m 5 5 l S EMC",
+                                                "0 0 m 30 10 l S"});
+        // With a layer. That nothing is where the table says is repaired.
+        pdf.replace("/Resources << >>", "/Resources << /Properties << /A 90 0 R >> >>");
+        pdf.replace("/Type /Catalog", "/Type /Catalog /OCProperties << /OCGs [90 0 R] "
+                                      "/D << /Order [90 0 R] >> >>");
+        pdf.replace("xref\n0 ", "90 0 obj\n<< /Type /OCG /Name (Panel) >>\nendobj\nxref\n0 ");
+        write("a.pdf", pdf);
+        Workshop shop(0);
+        Import import(shop, file("a.pdf"));
+        QVERIFY(import.isShown());
+        auto& page = import.part<QSpinBox>("page");
+        QVERIFY(page.isVisible() && page.maximum() == 3);
+        QCOMPARE(import.size(), str("10 \xd7 10 mm"));
+        // The repair is told, but the other pages are no news.
+        const QString notes = import.part<QPlainTextEdit>("notes").toPlainText();
+        QVERIFY(!notes.isEmpty() && !notes.contains(str("pages")));
+        // One that was typed is not taken yet, and has to be seen before it is imported.
+        page.selectAll();
+        QTest::keyClicks(&page, str("3"));
+        QCOMPARE(page.value(), 1);
+        import.button().click();
+        QVERIFY(import.isShown());
+        QCOMPARE(import.size(), str("30 \xd7 10 mm"));
+        // The first answers come too late to count.
+        page.setValue(1);
+        page.setValue(2);
+        QVERIFY(import.isShown());
+        QCOMPARE(import.size(), str("20 \xd7 10 mm"));
+        QCOMPARE(import.layers(), QStringList{str("Panel|2|new")});
+        import.choose("layersBy", "colour");
+        QVERIFY(import.isShown());
+        QCOMPARE(import.layers().size(), 2);
+        QVERIFY(import.isDone());
+        QVERIFY(until([&] { return shop.selected().size() == 2; }));
+        QCOMPARE(shop.project().view()->sheets[0].layers.size(), std::size_t(3));
+    }
+
+    void importsToLayers() {
+        write("a.dxf", dxf(4, {{"Cut", {0, 0, 10, 0}},
+                               {"Cut", {0, 5, 10, 5}},
+                               {"<b>Drill</b>", {0, 9, 9, 9}}}));
+        Workshop shop(0);
+        QCOMPARE(run(shop.project(), "layer.add", obj({{"sheet", "s1"}, {"name", "Cut"}})),
+                 QString());
+        QVERIFY(until([&] { return layerIds(shop).size() == 2; }));
+        const QString cut = layerIds(shop)[1];
+        {
+            Import import(shop, file("a.dxf"));
+            QVERIFY(import.isShown());
+            QCOMPARE(import.layers(),
+                     (QStringList{str("Cut|2|already on the sheet"), str("<b>Drill</b>|1|new")}));
+            auto& merge = import.part<QCheckBox>("merge");
+            QVERIFY(merge.isVisible() && merge.isChecked());
+            merge.click();
+            QVERIFY(import.isShown());
+            QVERIFY(merge.isVisible());
+            QCOMPARE(import.layers().filter(str("|new")).size(), 2);
+            import.dialog->reject();
+        }
+        QCOMPARE(run(shop.project(), "layer.lock", obj({{"id", cut}})), QString());
+        Import import(shop, file("a.dxf"));
+        QVERIFY(import.isRefused());
+        QVERIFY(import.part<QCheckBox>("merge").isVisible());
+        QVERIFY2(
+            import.warning().endsWith(u"Unlock it first, or do not use the layers of the sheet."),
+            qPrintable(import.warning()));
+        import.part<QCheckBox>("merge").click();
+        QVERIFY(import.isShown());
+        QVERIFY(import.isDone());
+        QVERIFY(until([&] { return shop.selected().size() == 3; }));
+        QCOMPARE(layerIds(shop).size(), 4);
+    }
+
+    void importSaysWhatIsMissing() {
+        write("a.svg", "<svg xmlns='http://www.w3.org/2000/svg' width='100mm' height='100mm' "
+                       "viewBox='0 0 100 100'><path d='M0 0H9'/><text>Hello</text></svg>");
+        write("empty.svg", "<svg xmlns='http://www.w3.org/2000/svg' width='9mm' height='9mm' "
+                           "viewBox='0 0 9 9'/>");
+        write("bad.pdf", "%PDF-1.7\nnothing");
+        write("other.txt", "Dear customer");
+        Workshop shop(0);
+        Import import(shop, file("a.svg"));
+        QVERIFY(import.isShown());
+        const auto& notes = import.part<QPlainTextEdit>("notes");
+        QVERIFY2(notes.isVisible() && notes.toPlainText().contains(u"text"),
+                 qPrintable(notes.toPlainText()));
+        // It goes before it is imported.
+        QVERIFY(QFile::remove(file("a.svg")));
+        import.button().click();
+        QVERIFY(import.isRefused());
+        QVERIFY(!import.warning().isEmpty() && !notes.isVisible());
+        // Names from the file must not be read as HTML.
+        for (const char* label : {"warning", "size"})
+            QCOMPARE(import.part<QLabel>(label).textFormat(), Qt::PlainText);
+        QCOMPARE(import.size(), QString());
+        QVERIFY(!import.part<QCheckBox>("merge").isVisible());
+        QCOMPARE(import.layers(), QStringList{});
+        import.dialog->reject();
+
+        for (const char* name : {"empty.svg", "bad.pdf", "other.txt"}) {
+            Import other(shop, file(name));
+            QVERIFY2(other.isRefused(), name);
+            QCOMPARE(other.size(), QString());
+            other.dialog->reject();
+        }
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(0));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    void importsVeryManyLayers() {
+        QList<std::pair<QByteArray, QLineF>> lines;
+        for (int i = 0; i < 1030; ++i)
+            lines.append({"L" + QByteArray::number(i), QLineF(0, i, 10, i)});
+        write("layers.dxf", dxf(4, lines));
+        Workshop shop(0);
+        Import import(shop, file("layers.dxf"));
+        QVERIFY(import.isShown());
+        QCOMPARE(import.layers().size(), 1025);
+        QVERIFY2(import.layers().last().startsWith(u"And 6 more"),
+                 qPrintable(import.layers().last()));
+        import.dialog->reject();
+    }
+
+    // More than the host names, and none of it in the picture.
+    void importsVeryMany() {
+        write("many.dxf", manyLines(3000));
+        Workshop shop(1);
+        Import import(shop, file("many.dxf"));
+        QVERIFY(import.isShown());
+        QCOMPARE(import.layers(), QStringList{str("Many|3000|new")});
+        QVERIFY(import.isDone());
+        QVERIFY(until([&] { return shop.selected().size() == 3000; }));
+        QVERIFY(!shop.selected().contains(str("v1")));
+        QVERIFY(shop.canvas().rect().contains(shop.at({1050, 15})));
+    }
+
+    // What nobody waits for any more is not read.
+    void importReadsTheLastChoice() {
+        write("many.dxf", manyLines(100000));
+        Workshop shop(0);
+        QElapsedTimer time;
+        time.start();
+        Import import(shop, file("many.dxf"));
+        QVERIFY(import.isShown());
+        const qint64 once = time.restart();
+        for (const char* unit : {"cm", "m", "inch", "foot", "point", "pixel", "mm"})
+            import.choose("units", unit);
+        QVERIFY(import.isShown());
+        QCOMPARE(import.layers(), QStringList{str("Many|100000|new")});
+        QVERIFY2(time.elapsed() < 4 * once,
+                 qPrintable(str("%1 and %2 ms").arg(once).arg(time.elapsed())));
+        import.dialog->reject();
+    }
+
+    void importCanBeStopped() {
+        write("many.dxf", manyLines(200000));
+        Workshop shop(1);
+        {
+            // While it is read to be shown. The window goes on meanwhile.
+            Import import(shop, file("many.dxf"));
+            QVERIFY(import.dialog && !import.button().isEnabled());
+            import.dialog->reject();
+            QVERIFY(until([&] { return !import.dialog; }));
+            QVERIFY(draw(shop.window, 0, 200));
+        }
+        Import import(shop, file("many.dxf"));
+        QVERIFY(import.isShown());
+        import.button().click();
+        QVERIFY(!import.part<QComboBox>("place").isEnabled());
+        import.dialog->reject();
+        QVERIFY(import.dialog && import.dialog->isVisible()); // until the host has stopped
+        QVERIFY(until([&] { return !import.dialog; }));
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(2));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    void importEndsWithTheProject() {
+        write("a.dxf", dxf(4, {{"0", {0, 0, 10, 4}}}));
+        Workshop shop(1);
+        Import import(shop, file("a.dxf"));
+        QVERIFY(import.isShown());
+        shop.window.project(0)->close();
+        QVERIFY(until([&] { return !import.dialog; }));
+        QVERIFY(question(shop.window)); // whether to save the rectangle
+    }
+
+    void importEndsWithTheHost() {
+        write("many.dxf", manyLines(100000));
+        for (const bool isImporting : {false, true}) {
+            Workshop shop(0);
+            Import import(shop, file("many.dxf"));
+            if (isImporting) {
+                QVERIFY(import.isShown());
+                import.button().click();
+            }
+            QVERIFY(import.dialog);
+            QVERIFY(killHost(shop.window.project(0)));
+            QVERIFY(!import.dialog);
+            QVERIFY(!action(shop.window, "Import...")->isEnabled());
+        }
+    }
+
+    void exportsTheSheet_data() {
+        QTest::addColumn<QString>("typed");
+        QTest::addColumn<QString>("filter");
+        QTest::addColumn<QString>("name");
+        QTest::newRow("svg") << str("a.svg") << str("SVG drawings (*.svg)") << str("a.svg");
+        QTest::newRow("dxf") << str("a.dxf") << str("DXF drawings (*.dxf)") << str("a.dxf");
+        QTest::newRow("the name decides")
+            << str("a.DXF") << str("SVG drawings (*.svg)") << str("a.DXF");
+        QTest::newRow("no ending, svg") << str("a") << str("SVG drawings (*.svg)") << str("a.svg");
+        QTest::newRow("no ending, dxf") << str("a") << str("DXF drawings (*.dxf)") << str("a.dxf");
+        QTest::newRow("another ending")
+            << str("a.2") << str("DXF drawings (*.dxf)") << str("a.2.dxf");
+        QTest::newRow("a project")
+            << str("a.hbl") << str("SVG drawings (*.svg)") << str("a.hbl.svg");
+    }
+    void exportsTheSheet() {
+        QFETCH(QString, typed);
+        QFETCH(QString, filter);
+        QFETCH(QString, name);
+        Workshop shop(2);
+        const auto revision = shop.project().view()->revision;
+        action(shop.window, "Export Sheet...")->trigger();
+        auto* dialog = shop.window.findChild<QFileDialog*>();
+        QVERIFY(dialog);
+        QCOMPARE(dialog->windowTitle(), str("Export Sheet"));
+        dialog->selectNameFilter(filter);
+        QVERIFY(chooseFile(shop.window, file(qPrintable(typed))));
+        QVERIFY(until([&] { return shop.messages.size() == 2; }));
+        QCOMPARE(shop.messages, (QStringList{str("Exporting ") + name + str("..."),
+                                             str("2 object(s) exported to ") + name + u'.'}));
+        const QByteArray content = contentOf(qPrintable(name));
+        QVERIFY(content.contains(name.endsWith(u"svg") ? "<svg" : "ENTITIES"));
+        QCOMPARE(QDir(m_dir->path()).entryList(QDir::Files), QStringList{name});
+        QVERIFY(!shop.window.findChild<QMessageBox*>());
+        QCOMPARE(shop.project().view()->revision, revision);
+
+        // The next time it begins with the same folder and format.
+        action(shop.window, "Export Sheet...")->trigger();
+        dialog = shop.window.findChild<QFileDialog*>();
+        QVERIFY(dialog);
+        QCOMPARE(dialog->directory().canonicalPath(), QDir(m_dir->path()).canonicalPath());
+        QCOMPARE(dialog->selectedNameFilter(),
+                 name.endsWith(u"svg") ? str("SVG drawings (*.svg)") : str("DXF drawings (*.dxf)"));
+        dialog->reject();
+    }
+
+    void exportsWhatIsSelected() {
+        Workshop shop(3);
+        QVERIFY(!action(shop.window, "Export Selected...")->isEnabled());
+        const auto exported = [&](const char* name) {
+            const qsizetype before = shop.messages.size();
+            action(shop.window, "Export Selected...")->trigger();
+            return chooseFile(shop.window, file(name)) &&
+                   until([&] { return shop.messages.size() == before + 2; });
+        };
+        shop.click({10, 25});
+        shop.click({210, 25}, Qt::ShiftModifier);
+        QCOMPARE(shop.selected(), (QStringList{str("v1"), str("v3")}));
+        QVERIFY(action(shop.window, "Export Selected...")->isEnabled());
+        QVERIFY(exported("two.svg"));
+        QCOMPARE(contentOf("two.svg").count("<path") + contentOf("two.svg").count("<rect"), 2);
+        QCOMPARE(shop.messages.last(), str("2 object(s) exported to two.svg."));
+
+        // What is locked can be exported, though not changed.
+        QCOMPARE(run(shop.project(), "layer.lock", obj({{"id", layerIds(shop)[0]}})), QString());
+        QVERIFY(until([&] { return shop.project().view()->sheets[0].layers[0].locked; }));
+        QVERIFY(exported("locked.svg"));
+        QCOMPARE(shop.messages.last(), str("2 object(s) exported to locked.svg."));
+        QCOMPARE(
+            run(shop.project(), "layer.lock", obj({{"id", layerIds(shop)[0]}, {"locked", false}})),
+            QString());
+        QVERIFY(until([&] { return !shop.project().view()->sheets[0].layers[0].locked; }));
+
+        // All of the sheet, but not what is on another one.
+        action(shop.window, "Select All")->trigger();
+        QCOMPARE(run(shop.project(), "sheet.duplicate", obj({{"id", "s1"}})), QString());
+        QVERIFY(until([&] { return shop.project().view()->sheets.size() == 2; }));
+        QVERIFY(exported("all.svg"));
+        QCOMPARE(shop.messages.last(), str("3 object(s) exported to all.svg."));
+
+        // All means the sheet, with what is drawn on it while the name is chosen.
+        const qsizetype before = shop.messages.size();
+        action(shop.window, "Export Selected...")->trigger();
+        QCOMPARE(run(shop.project(), "draw.rectangle", rectangle(200)), QString());
+        QVERIFY(chooseFile(shop.window, file("more.svg")));
+        QVERIFY(until([&] { return shop.messages.size() == before + 2; }));
+        QCOMPARE(shop.messages.last(), str("4 object(s) exported to more.svg."));
+
+        Lists{shop}.choose("sheets", 1);
+        action(shop.window, "Export Selected...")->trigger();
+        QCOMPARE(shop.messages.last(), str("What is selected is on another sheet."));
+        QVERIFY(!shop.window.findChild<QFileDialog*>());
+    }
+
+    // A held arrow key has moved them before they are exported.
+    void exportsAfterTheNudge() {
+        Workshop shop(1);
+        shop.click({10, 25});
+        double y = 10;
+        for (const char* title : {"Export Sheet...", "Export Selected..."}) {
+            QTest::keyPress(&shop.canvas(), Qt::Key_Up);
+            QVERIFY(isAt(shop.canvas().view(), "v1", {10, y}));
+            action(shop.window, title)->trigger();
+            QVERIFY(isAt(shop.canvas().view(), "v1", {10, ++y}));
+            QTest::keyRelease(&shop.canvas(), Qt::Key_Up);
+            shop.window.findChild<QFileDialog*>()->reject();
+            QVERIFY(until([&] { return !shop.window.findChild<QFileDialog*>(); }));
+            shop.canvas().setFocus();
+        }
+        QVERIFY(shop.settles());
+    }
+
+    // Kinds of a newer version, whose names nobody here has chosen.
+    void exportNamesTwelveKinds() {
+        doc::Project project = hobel::test::emptyProject();
+        std::vector<doc::ObjectPtr> objects;
+        for (int i = 0; i < 15; ++i) {
+            const doc::Id id = hobel::test::nextId(project, doc::IdKind::Object);
+            doc::Object object = *hobel::test::square(id, 10 * i, 0, 5);
+            doc::UnknownShape shape;
+            shape.kind = str("<b>%1</b>").arg(i, 2, 10, QLatin1Char('0'));
+            std::get<doc::Path>(object.content).live = shape;
+            objects.push_back(std::make_shared<const doc::Object>(std::move(object)));
+        }
+        project.sheets = {hobel::test::sheet(
+            str("s1"), str("S"), {hobel::test::layer(str("l1"), str("L"), std::move(objects))})};
+        const io::HblEntries entries = io::hblEntries(project, {str("Newer"), str("9")});
+        QVERIFY2(!entries.error, qPrintable(entries.error ? entries.error->message : QString()));
+        QBuffer bytes;
+        QVERIFY(bytes.open(QIODevice::WriteOnly));
+        QVERIFY(!io::writeZip(bytes, entries.entries, io::hblLimits()));
+        write("newer.hbl", bytes.data());
+
+        MainWindow window(hosts());
+        window.show();
+        window.openProject(file("newer.hbl"));
+        QVERIFY(shows(window, 0));
+        action(window, "Export Sheet...")->trigger();
+        QVERIFY(chooseFile(window, file("a.dxf")));
+        QMessageBox* box = question(window);
+        QVERIFY(box);
+        QCOMPARE(box->textFormat(), Qt::PlainText);
+        const QStringList lines = box->text().split(u'\n');
+        QCOMPARE(lines.size(), 3 + 12 + 1);
+        QCOMPARE(lines[3], str("Objects of the kind \"<b>00</b>\" are in the file as outlines."));
+        QVERIFY(lines[14].contains(u"<b>11</b>"));
+        QCOMPARE(lines[15], str("And 3 more."));
+    }
+
+    void exportRemembersTheFolder() {
+        Workshop shop(1);
+        for (const char* folder : {"one", "two"}) {
+            QVERIFY(QDir(m_dir->path()).mkdir(str(folder)));
+            action(shop.window, "Export Sheet...")->trigger();
+            QVERIFY(chooseFile(shop.window, file(folder) + str("/a.svg")));
+            QCOMPARE(QSettings().value(str("export/folder")).toString(), file(folder));
+        }
+        // Qt has its own idea of the last one.
+        QSettings().setValue(str("export/folder"), file("one"));
+        action(shop.window, "Export Sheet...")->trigger();
+        const auto* dialog = shop.window.findChild<QFileDialog*>();
+        QVERIFY(dialog);
+        QCOMPARE(dialog->directory().absolutePath(), file("one"));
+        QVERIFY(shop.settles());
+    }
+
+    // Each sheet has its name in that of the file, without what a file cannot be called.
+    void proposesAName() {
+        Workshop shop(1);
+        const auto proposed = [&] {
+            action(shop.window, "Export Sheet...")->trigger();
+            auto* dialog = shop.window.findChild<QFileDialog*>();
+            if (!dialog || dialog->selectedFiles().isEmpty())
+                return QString();
+            const QString name = QFileInfo(dialog->selectedFiles().constFirst()).fileName();
+            dialog->reject();
+            (void)until([&] { return !shop.window.findChild<QFileDialog*>(); });
+            return name;
+        };
+        QCOMPARE(proposed(), str("Untitled"));
+        QCOMPARE(run(shop.project(), "sheet.rename", obj({{"id", "s1"}, {"name", "Top 1/2: a"}})),
+                 QString());
+        QCOMPARE(run(shop.project(), "sheet.add", obj({{"name", "Other"}})), QString());
+        QVERIFY(until([&] { return shop.project().view()->sheets.size() == 2; }));
+        QCOMPARE(proposed(), str("Untitled - Top 1_2_ a"));
+    }
+
+    void exportAsksBeforeItReplaces() {
+        write("a.svg", "mine");
+        write("b.svg", "mine too");
+        Workshop shop(2);
+        const auto begin = [&] {
+            action(shop.window, "Export Sheet...")->trigger();
+            return chooseFile(shop.window, file("a.svg"));
+        };
+        QVERIFY(begin());
+        QMessageBox* box = question(shop.window);
+        QVERIFY(box);
+        QCOMPARE(box->text(), str("There is a file named a.svg already."));
+        QVERIFY(press(box, "Cancel"));
+        QVERIFY(shop.settles());
+        QCOMPARE(contentOf("a.svg"), QByteArray("mine"));
+
+        QVERIFY(begin());
+        QVERIFY(press(question(shop.window), "Choose Another Name..."));
+        QCOMPARE(shop.window.findChild<QFileDialog*>()->selectedFiles(), QStringList{file("a")});
+        QVERIFY(chooseFile(shop.window, file("b.svg")));
+        box = question(shop.window);
+        QVERIFY(box && box->text().contains(u"b.svg"));
+        QVERIFY(press(box, "Overwrite"));
+        QVERIFY(until([&] { return contentOf("b.svg").contains("<svg"); }));
+        QCOMPARE(contentOf("a.svg"), QByteArray("mine"));
+
+        // Another name does not mean other objects.
+        shop.click({10, 25});
+        action(shop.window, "Export Selected...")->trigger();
+        QVERIFY(chooseFile(shop.window, file("a.svg")));
+        QVERIFY(press(question(shop.window), "Choose Another Name..."));
+        QVERIFY(chooseFile(shop.window, file("c.svg")));
+        QVERIFY(
+            until([&] { return shop.messages.last() == str("1 object(s) exported to c.svg."); }));
+    }
+
+    void exportSaysWhatChanged() {
+        Workshop shop(1);
+        QCOMPARE(run(shop.project(), "draw.curve",
+                     obj({{"on", layerIds(shop)[0]},
+                          {"points", QJsonArray{QJsonArray{0, 100}, QJsonArray{30, 150},
+                                                QJsonArray{60, 50}, QJsonArray{90, 100}}}})),
+                 QString());
+        action(shop.window, "Export Sheet...")->trigger();
+        QVERIFY(chooseFile(shop.window, file("a.dxf")));
+        QMessageBox* box = question(shop.window);
+        QVERIFY(box);
+        QCOMPARE(box->text(), str("2 object(s) exported to a.dxf.\n\n"
+                                  "Not exactly as in the project:\n"
+                                  "Curves are in the file as arcs, within 0.001 mm."));
+        QVERIFY(contentOf("a.dxf").contains("ENTITIES"));
+        QVERIFY(press(box, "OK"));
+
+        // A folder that is not there.
+        shop.messages.clear();
+        QVERIFY(QDir(m_dir->path()).mkdir(str("gone")));
+        action(shop.window, "Export Sheet...")->trigger();
+        auto* dialog = shop.window.findChild<QFileDialog*>();
+        QVERIFY(dialog);
+        connect(dialog, &QFileDialog::accepted, this,
+                [this] { QDir(m_dir->path()).rmdir(str("gone")); });
+        QVERIFY(chooseFile(shop.window, file("gone/a.dxf")));
+        box = question(shop.window);
+        QVERIFY(box && box->text().startsWith(u"a.dxf was not exported."));
+        QCOMPARE(shop.messages, QStringList{str("Exporting a.dxf...")});
+    }
+
+    // With the layer they are one more than an edit may name.
+    void movesManyToALayer() {
+        Workshop shop(1);
+        QCOMPARE(run(shop.project(), "transform.array",
+                     obj({{"objects", "v1"},
+                          {"kind", "grid"},
+                          {"columns", 32},
+                          {"rows", 32},
+                          {"spacing", QJsonArray{2, 2}}})),
+                 QString());
+        QCOMPARE(run(shop.project(), "layer.add", obj({{"sheet", "s1"}})), QString());
+        QVERIFY(until([&] { return layerIds(shop).size() == 2; }));
+        const auto on = [&](std::size_t layer) {
+            return shop.canvas().view()->sheets.front().layers[layer].drawables.size();
+        };
+        QCOMPARE(on(0), std::size_t(1024));
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Move to Layer Above")->trigger();
+        QCOMPARE(on(1), std::size_t(1024));
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.messages, QStringList{});
+        QCOMPARE(on(1), std::size_t(1024));
+
+        // Then too the layer must be as it was.
+        auto* menu = shop.window.findChild<QMenu*>(str("toLayer"));
+        emit menu->aboutToShow();
+        QVERIFY(doneAt(shop.agent->command(
+                    "layer.rename", obj({{"id", layerIds(shop)[0]}, {"name", "Waste"}}))) > 0);
+        menu->actions()[1]->trigger();
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.messages.size(), 1);
+        QVERIFY2(shop.messages[0].contains(u"the layer "), qPrintable(shop.messages[0]));
+        QCOMPARE(on(1), std::size_t(1024));
+    }
+
+    // ---- Cleaning up paths
+
+    // A triangle of three lines. One corner is half a millimetre open.
+    void joinsLines() {
+        Workshop shop(0);
+        line(shop, {100, 100}, {150, 100});
+        line(shop, {150, 100.5}, {150, 150});
+        line(shop, {150, 150}, {100, 100});
+        QVERIFY(!action(shop.window, "Join...")->isEnabled());
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Join...")->trigger();
+        const Below panel{shop};
+        QVERIFY(panel.path());
+        QCOMPARE(panel.number().text(), numberText(0.01));
+        QVERIFY(panel.number().hasFocus());
+        QVERIFY(panel.says("Pairs of ends joined: 2. Outlines that are open: 1."));
+        panel.number().setText(numberText(0.6));
+        QVERIFY(
+            panel.says("Pairs of ends joined: 3. Outlines closed: 1. Outlines that are open: 0."));
+        // So far nothing was done.
+        QCOMPARE(objectsIn(shop.project()), std::size_t(3));
+        const auto revision = shop.project().view()->revision;
+        QTest::keyClick(&panel.number(), Qt::Key_Return);
+        QVERIFY(!panel.path());
+        QVERIFY(shop.canvas().hasFocus());
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.messages, QStringList{str("Pairs of ends joined: 3. Outlines closed: 1. "
+                                                "Outlines that are open: 0.")});
+        QCOMPARE(objectsIn(shop.project()), std::size_t(1));
+        QCOMPARE(shop.project().view()->revision, revision + 1);
+        const auto& joined = *shop.project().view()->sheets[0].layers[0].drawables[0];
+        QCOMPARE(joined.contours.size(), std::size_t(1));
+        QVERIFY(joined.contours[0].closed());
+        QVERIFY(until([&] { return shop.selected() == QStringList{joined.id}; }));
+
+        // One step, and the number is there again the next time.
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(until([&] { return objectsIn(shop.project()) == 3; }));
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Join...")->trigger();
+        QCOMPARE(panel.number().text(), numberText(0.6));
+        // Closing asks for another one.
+        action(shop.window, "Close...")->trigger();
+        QCOMPARE(panel.number().text(), numberText(0.01));
+        QCOMPARE(shop.window.findChildren<PathPanel*>().size(), 2); // one waits to be deleted
+        QVERIFY(until([&] { return shop.window.findChildren<PathPanel*>().size() == 1; }));
+    }
+
+    void pathPanelFollows() {
+        Workshop shop(0);
+        line(shop, {100, 100}, {150, 100});
+        line(shop, {150, 100}, {150, 150});
+        line(shop, {150, 100}, {200, 100});
+        line(shop, {300, 100}, {350, 100});
+        shop.click({125, 100});
+        action(shop.window, "Join...")->trigger();
+        const Below panel{shop};
+        QVERIFY(panel.says("There are no ends to join."));
+        QVERIFY(!panel.apply().isEnabled());
+        QVERIFY(!panel.part<QLabel>("left").isVisible());
+        QTest::keyClick(&panel.number(), Qt::Key_Return);
+        QVERIFY(panel.path());
+        // Moved, but the host does not know yet, so there is nothing new to ask it.
+        shop.key(Qt::Key_Up);
+        QCOMPARE(panel.part<QLabel>("result").text(), str("There are no ends to join."));
+        shop.key(Qt::Key_Down);
+        QVERIFY(shop.settles());
+        shop.click({150, 125}, Qt::ShiftModifier);
+        QVERIFY(panel.says("Pairs of ends joined: 1. Outlines that are open: 1."));
+        QVERIFY(panel.apply().isEnabled());
+        // A third end at the same place.
+        shop.click({175, 100}, Qt::ShiftModifier);
+        QVERIFY(panel.says("There are no ends to join."));
+        QCOMPARE(panel.part<QLabel>("left").text(),
+                 str("Places left alone, as more than two ends meet: 1."));
+        QVERIFY(panel.part<QLabel>("left").isVisible());
+        QCOMPARE(shop.canvas().places(), (std::vector<geom::Vec2>{{150, 100}}));
+        panel.number().setText(str("a"));
+        QCOMPARE(shop.canvas().places(), std::vector<geom::Vec2>{});
+        panel.number().setText(str("0"));
+        QVERIFY(panel.says("There are no ends to join."));
+        // What others do counts too.
+        QVERIFY(doneAt(shop.agent->command("arrange.delete", obj({{"objects", "v3"}}))) > 0);
+        QVERIFY(panel.says("Pairs of ends joined: 1. Outlines that are open: 1."));
+        QCOMPARE(shop.canvas().places(), std::vector<geom::Vec2>{});
+        const auto move = [&](double x) {
+            return doneAt(shop.agent->command(
+                       "transform.move", obj({{"objects", "v2"}, {"by", QJsonArray{x, 0}}}))) > 0;
+        };
+        QVERIFY(move(10));
+        QVERIFY(panel.says("There are no ends to join."));
+        QVERIFY(move(-10));
+        QVERIFY(panel.says("Pairs of ends joined: 1. Outlines that are open: 1."));
+
+        // An answer that comes too late. The timer that asks runs out while this program reads
+        // nothing, and the number changes before it does.
+        panel.number().setText(str("0.02"));
+        QTest::qSleep(300);
+        QCoreApplication::processEvents(QEventLoop::ExcludeSocketNotifiers);
+        panel.number().setText(str("a"));
+        QVERIFY(shop.settles());
+        QCOMPARE(panel.part<QLabel>("result").text(),
+                 str("This needs a number that is not below 0."));
+
+        for (const char* wrong : {"", "a", "-1"}) {
+            panel.number().setText(str(wrong));
+            QCOMPARE(panel.part<QLabel>("result").text(),
+                     str("This needs a number that is not below 0."));
+            QVERIFY(!panel.apply().isEnabled());
+            QTest::keyClick(&panel.number(), Qt::Key_Return);
+            QVERIFY(panel.path());
+        }
+        panel.number().setText(str("0"));
+        QVERIFY(panel.says("Pairs of ends joined: 1. Outlines that are open: 1."));
+        action(shop.window, "Select None")->trigger();
+        QVERIFY(panel.says("Select what it should be done with."));
+        QVERIFY(!panel.apply().isEnabled());
+        QTest::keyClick(&panel.number(), Qt::Key_Escape);
+        QVERIFY(!panel.path());
+        QVERIFY(shop.canvas().hasFocus());
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.messages, QStringList{});
+        QCOMPARE(objectsIn(shop.project()), std::size_t(3));
+    }
+
+    void removesDoubled() {
+        Workshop shop(1);
+        QCOMPARE(run(shop.project(), "draw.rectangle", rectangle()), QString());
+        QCOMPARE(run(shop.project(), "layer.add", obj({{"sheet", "s1"}})), QString());
+        QVERIFY(until([&] { return layerIds(shop).size() == 2; }));
+        QJsonObject other = rectangle();
+        other.insert(str("on"), layerIds(shop)[1]);
+        QCOMPARE(run(shop.project(), "draw.rectangle", other), QString());
+        QVERIFY(until([&] { return objectsIn(shop.project()) == 3; }));
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Remove Doubled...")->trigger();
+        const Below panel{shop};
+        QVERIFY(panel.says("Outlines removed: 1. Less to cut: 160 mm."));
+        QCOMPARE(shop.canvas().places().size(), std::size_t(1));
+        panel.part<QCheckBox>("acrossLayers").setChecked(true);
+        QVERIFY(panel.says("Outlines removed: 2. Less to cut: 320 mm."));
+        QCOMPARE(shop.canvas().places().size(), std::size_t(2));
+        panel.apply().click();
+        QVERIFY(shop.canvas().places().empty());
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.messages, QStringList{str("Outlines removed: 2. Less to cut: 320 mm.")});
+        QCOMPARE(objectsIn(shop.project()), std::size_t(1));
+
+        // Along a part of one side.
+        line(shop, {20, 10}, {40, 10});
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Remove Doubled...")->trigger();
+        QVERIFY(!panel.part<QCheckBox>("acrossLayers").isChecked());
+        QVERIFY(panel.says("Nothing is drawn twice.")); // it is on the other layer
+        panel.part<QCheckBox>("acrossLayers").setChecked(true);
+        QVERIFY(panel.says("Outlines removed: 1. Less to cut: 20 mm."));
+    }
+
+    void removesOnlyWholeOnes() {
+        Workshop shop(1);
+        line(shop, {0, 10}, {40, 10});
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Remove Doubled...")->trigger();
+        const Below panel{shop};
+        QVERIFY(panel.says("Outlines shortened: 1. Less to cut: 30 mm."));
+        panel.part<QCheckBox>("wholeOnly").setChecked(true);
+        QVERIFY(panel.says("Nothing is drawn twice."));
+    }
+
+    void breaksApart_data() {
+        QTest::addColumn<QString>("title");
+        QTest::addColumn<int>("objects");
+        QTest::newRow("lines") << str("Break Apart into Lines and Curves") << 4;
+        QTest::newRow("outlines") << str("Break Apart into Outlines") << 1;
+    }
+    void breaksApart() {
+        QFETCH(QString, title);
+        QFETCH(int, objects);
+        Workshop shop(2);
+        shop.click({10, 25});
+        QCOMPARE(shop.selected(), QStringList{str("v1")});
+        action(shop.window, qPrintable(title))->trigger();
+        QVERIFY(!shop.window.findChild<PathPanel*>());
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(objects + 1));
+        // All that it became, and nothing else.
+        QVERIFY(until([&] { return shop.selected().size() == objects; }));
+        QVERIFY(!shop.selected().contains(str("v2")));
+        QCOMPARE(shop.messages,
+                 QStringList{objects == 4 ? str("Objects from it: 4.")
+                                          : str("There is nothing to break apart.")});
+    }
+
+    // ---- Shapes
+
+    void unites() {
+        Workshop shop(0);
+        rectangleAt(shop, {10, 10}, 50, 30);
+        rectangleAt(shop, {40, 20}, 50, 30);
+        QVERIFY(!action(shop.window, "Unite")->isEnabled());
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Unite")->trigger();
+        QVERIFY(!shop.window.findChild<PathPanel*>());
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(1));
+        QCOMPARE(contoursOf(shop, 0).size(), std::size_t(1));
+        QCOMPARE(frameOf(shop, 0), str("10.00,10.00 90.00,50.00"));
+        QCOMPARE(shop.messages, QStringList{str("They are one path now.")});
+        QVERIFY(until([&] { return shop.selected() == QStringList{str("v1")}; }));
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(until([&] { return objectsIn(shop.project()) == 2; }));
+    }
+
+    void intersects() {
+        Workshop shop(0);
+        rectangleAt(shop, {10, 10}, 50, 30);
+        rectangleAt(shop, {40, 20}, 50, 30);
+        rectangleAt(shop, {200, 10}, 50, 30);
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Intersect")->trigger();
+        QVERIFY(until([&] { return shop.messages.size() == 1; }));
+        QVERIFY2(shop.messages[0].endsWith(u"Nothing was changed."), qPrintable(shop.messages[0]));
+        QCOMPARE(objectsIn(shop.project()), std::size_t(3));
+        shop.click({200, 25});
+        action(shop.window, "Delete")->trigger();
+        QVERIFY(shop.settles());
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Intersect")->trigger();
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(1));
+        QCOMPARE(frameOf(shop, 0), str("40.00,20.00 60.00,40.00"));
+    }
+
+    void subtracts() {
+        Workshop shop(0);
+        rectangleAt(shop, {10, 10}, 200, 100); // a board and two holes
+        rectangleAt(shop, {20, 20}, 10, 10);
+        rectangleAt(shop, {150, 50}, 10, 10);
+        shop.click({10, 60});
+        action(shop.window, "Subtract...")->trigger();
+        const Below panel{shop};
+        QVERIFY(panel.says("Select what is to be cut as well as what cuts it."));
+        QVERIFY(!panel.apply().isEnabled());
+        action(shop.window, "Select All")->trigger();
+        QVERIFY(panel.says("Objects cut: 1."));
+        panel.apply().click();
+        QVERIFY(shop.settles());
+        QCOMPARE(order(shop.project().view()), QStringList{str("v1 v2")});
+        QCOMPARE(contoursOf(shop, 0).size(), std::size_t(2));
+        QCOMPARE(shop.messages, QStringList{str("Objects cut: 1.")});
+        QVERIFY(until([&] { return shop.selected() == (QStringList{str("v1"), str("v2")}); }));
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(until([&] { return objectsIn(shop.project()) == 3; }));
+
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Subtract...")->trigger();
+        auto& cutters = panel.part<QComboBox>("cutters");
+        QCOMPARE(cutters.currentIndex(), 0);
+        cutters.setCurrentIndex(1);
+        panel.part<QCheckBox>("keepCutters").setChecked(true);
+        QVERIFY(panel.says("Objects cut: 1."));
+        panel.apply().click();
+        QVERIFY(shop.settles());
+        QCOMPARE(order(shop.project().view()), QStringList{str("v1 v2 v3")});
+        QCOMPARE(contoursOf(shop, 0).size(), std::size_t(3));
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(until([&] { return contoursOf(shop, 0).size() == 1; }));
+
+        // What decides is what lies on top, and neither choice is kept.
+        shop.click({10, 60});
+        action(shop.window, "Bring to Front")->trigger();
+        QVERIFY(shop.settles());
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Subtract...")->trigger();
+        QCOMPARE(panel.part<QComboBox>("cutters").currentIndex(), 0);
+        QVERIFY(!panel.part<QCheckBox>("keepCutters").isChecked());
+        QVERIFY(panel.says("Objects of which nothing is left: 2."));
+        QVERIFY(panel.apply().isEnabled());
+        panel.part<QComboBox>("cutters").setCurrentIndex(1);
+        QVERIFY(panel.says("Objects of which nothing is left: 1."));
+    }
+
+    // More than an edit may name.
+    void subtractsVeryMany() {
+        Workshop shop(0);
+        rectangleAt(shop, {5, 5}, 590, 390);
+        rectangleAt(shop, {10, 10}, 4, 4);
+        QCOMPARE(run(shop.project(), "transform.array",
+                     obj({{"objects", "v2"},
+                          {"kind", "grid"},
+                          {"columns", 50},
+                          {"rows", 22},
+                          {"spacing", QJsonArray{10, 10}}})),
+                 QString());
+        QVERIFY(until([&] { return objectsIn(shop.project()) == 1101; }));
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Subtract...")->trigger();
+        const Below panel{shop};
+        panel.part<QComboBox>("cutters").setCurrentIndex(1);
+        QVERIFY(panel.says("Objects cut: 1."));
+        panel.apply().click();
+        QVERIFY(until([&] { return objectsIn(shop.project()) == 1; }));
+        QCOMPARE(contoursOf(shop, 0).size(), std::size_t(1101));
+        QVERIFY(until([&] { return shop.selected() == QStringList{str("v1")}; }));
+    }
+
+    void offsets() {
+        Workshop shop(2);
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Offset...")->trigger();
+        const Below panel{shop};
+        QVERIFY(panel.says("New outlines: 2."));
+        panel.number().setText(str("x"));
+        QVERIFY(panel.says("This needs a number."));
+        panel.number().setText(str("-20"));
+        QVERIFY(panel.says("Nothing is left at this distance."));
+        QVERIFY(!panel.apply().isEnabled());
+        panel.number().setText(numberText(-2.5));
+        QVERIFY(panel.says("New outlines: 2."));
+        QTest::keyClick(&panel.number(), Qt::Key_Return);
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(4));
+        QCOMPARE(frameOf(shop, 1), str("12.50,12.50 57.50,37.50"));
+        // Those that are new, to go on with.
+        const auto& now = shop.project().view()->sheets[0].layers[0].drawables;
+        QStringList made{now[1]->id, now[3]->id};
+        made.sort();
+        QVERIFY(until([&] { return shop.selected() == made; }));
+        action(shop.window, "Offset...")->trigger();
+        QCOMPARE(panel.number().text(), numberText(-2.5));
+        QTest::keyClick(&panel.number(), Qt::Key_Escape);
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(until([&] { return objectsIn(shop.project()) == 2; }));
+    }
+
+    void turnsAtOnce_data() {
+        QTest::addColumn<QString>("title");
+        QTest::addColumn<QString>("frame");
+        QTest::newRow("left") << str("Rotate a Quarter to the Left")
+                              << str("110.00,-10.00 140.00,40.00");
+        QTest::newRow("right") << str("Rotate a Quarter to the Right")
+                               << str("30.00,90.00 60.00,140.00");
+        QTest::newRow("sideways") << str("Mirror Left and Right")
+                                  << str("110.00,10.00 160.00,40.00");
+        QTest::newRow("over") << str("Mirror Top and Bottom") << str("10.00,90.00 60.00,120.00");
+    }
+    // About the centre of everything selected.
+    void turnsAtOnce() {
+        QFETCH(QString, title);
+        Workshop shop(2);
+        rectangleAt(shop, {10, 100}, 20, 20);
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, title.toLatin1().constData())->trigger();
+        QVERIFY(shop.settles());
+        QTEST(frameOf(shop, 0), "frame");
+        QCOMPARE(shop.messages, QStringList());
+        QCOMPARE(shop.selected().size(), 3);
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(until([&] { return frameOf(shop, 0) == str("10.00,10.00 60.00,40.00"); }));
+        QCOMPARE(frameOf(shop, 2), str("10.00,100.00 30.00,120.00"));
+    }
+
+    void rotates() {
+        Workshop shop(2);
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Rotate...")->trigger();
+        const Below panel{shop};
+        QCOMPARE(panel.number().text(), str("45"));
+        panel.number().setText(str("90"));
+        QVERIFY(panel.says("Together they will measure 30 \xd7 150 mm."));
+        panel.number().setText(str("361"));
+        QVERIFY(panel.says("This needs a number from -360 to 360."));
+        QVERIFY(!panel.apply().isEnabled());
+        panel.number().setText({});
+        QVERIFY(panel.says("This needs a number from -360 to 360."));
+        panel.number().setText(str("0"));
+        QVERIFY(panel.says("Nothing changes at this angle."));
+        QVERIFY(!panel.apply().isEnabled());
+        panel.number().setText(str("-90,0"));
+        QVERIFY(panel.says("Together they will measure 30 \xd7 150 mm."));
+        QTest::keyClick(&panel.number(), Qt::Key_Return);
+        QVERIFY(shop.settles());
+        QCOMPARE(frameOf(shop, 0), str("70.00,50.00 100.00,100.00"));
+        QCOMPARE(shop.messages, QStringList());
+        QCOMPARE(shop.selected(), (QStringList{str("v1"), str("v2")}));
+        action(shop.window, "Rotate...")->trigger();
+        QCOMPARE(panel.number().text(), str("-90"));
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(until([&] { return frameOf(shop, 0) == str("10.00,10.00 60.00,40.00"); }));
+    }
+
+    void scales() {
+        Workshop shop(2);
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Scale...")->trigger();
+        const Below panel{shop};
+        auto& height = panel.part<QLineEdit>("height");
+        QCOMPARE(panel.number().text(), str("100"));
+        QCOMPARE(height.text(), QString());
+        QVERIFY(panel.says("Nothing changes at this size."));
+        panel.number().setText(str("200"));
+        QVERIFY(panel.says("Together they will measure 300 \xd7 60 mm."));
+        height.setText(str("0"));
+        QVERIFY(panel.says("Height: This needs a number above 0."));
+        height.setText(str("50"));
+        QVERIFY(panel.says("Together they will measure 300 \xd7 15 mm."));
+        panel.apply().click();
+        QVERIFY(shop.settles());
+        QCOMPARE(frameOf(shop, 0), str("-65.00,17.50 35.00,32.50"));
+        // It would be wrong for most of what comes next.
+        action(shop.window, "Scale...")->trigger();
+        QCOMPARE(panel.number().text(), str("100"));
+        QCOMPARE(panel.part<QLineEdit>("height").text(), QString());
+        panel.number().setText(str("50"));
+        QVERIFY(panel.says("Together they will measure 150 \xd7 7.5 mm.") ||
+                panel.says("Together they will measure 150 \xd7 7,5 mm."));
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(until([&] { return frameOf(shop, 0) == str("10.00,10.00 60.00,40.00"); }));
+    }
+
+    void slants() {
+        Workshop shop(2);
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Slant...")->trigger();
+        const Below panel{shop};
+        panel.number().setText(str("90"));
+        QVERIFY(panel.says("Vertical lines, to the right: This needs a number from -85 to 85."));
+        panel.number().setText(str("45"));
+        QVERIFY(panel.says("Together they will measure 180 \xd7 30 mm."));
+        panel.apply().click();
+        QVERIFY(shop.settles());
+        // The upper edge goes to the right.
+        QCOMPARE(frameOf(shop, 0), str("-5.00,10.00 75.00,40.00"));
+        QCOMPARE(contoursOf(shop, 0)[0].segments().size(), std::size_t(4));
+        action(shop.window, "Slant...")->trigger();
+        panel.number().setText(str("0"));
+        QVERIFY(panel.says("Nothing changes at these angles."));
+        panel.part<QLineEdit>("upwards").setText(str("45"));
+        QVERIFY(panel.says("Together they will measure 180 \xd7 210 mm."));
+    }
+
+    void aligns() {
+        Workshop shop(2);
+        rectangleAt(shop, {10, 100}, 20, 20);
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Align...")->trigger();
+        const Below panel{shop};
+        QVERIFY(panel.says(""));
+        QVERIFY(panel.apply().isEnabled());
+        panel.apply().click();
+        QVERIFY(shop.settles());
+        QCOMPARE(frameOf(shop, 1), str("10.00,10.00 60.00,40.00"));
+        action(shop.window, "Align...")->trigger();
+        QVERIFY(panel.says("They are lined up like this already."));
+        QVERIFY(!panel.apply().isEnabled());
+        panel.part<QComboBox>("edge").setCurrentIndex(5);
+        panel.part<QComboBox>("to").setCurrentIndex(1);
+        QVERIFY(panel.says(""));
+        panel.apply().click();
+        QVERIFY(shop.settles());
+        QCOMPARE(frameOf(shop, 0), str("10.00,370.00 60.00,400.00"));
+        QCOMPARE(frameOf(shop, 2), str("10.00,380.00 30.00,400.00"));
+        action(shop.window, "Align...")->trigger();
+        QCOMPARE(panel.part<QComboBox>("edge").currentIndex(), 5);
+        QCOMPARE(panel.part<QComboBox>("to").currentIndex(), 1);
+    }
+
+    void distributes() {
+        Workshop shop(2);
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Distribute...")->trigger();
+        const Below panel{shop};
+        QVERIFY(panel.says("Nothing has to move. The first and the last stay, so it takes three."));
+        QVERIFY(!panel.apply().isEnabled());
+        rectangleAt(shop, {260, 10}, 100, 30);
+        action(shop.window, "Select All")->trigger();
+        QVERIFY(panel.says(""));
+        panel.apply().click();
+        QVERIFY(shop.settles());
+        QCOMPARE(frameOf(shop, 1), str("147.50,10.00 197.50,40.00"));
+        action(shop.window, "Distribute...")->trigger();
+        panel.part<QComboBox>("by").setCurrentIndex(1);
+        QVERIFY(panel.says(""));
+        panel.apply().click();
+        QVERIFY(shop.settles());
+        QCOMPARE(frameOf(shop, 1), str("135.00,10.00 185.00,40.00"));
+    }
+
+    // Everything new that is selected, from the lower left to the upper right corner.
+    static QString selectedFrame(Workshop& shop) {
+        geom::Bounds all;
+        const QStringList ids = shop.selected();
+        for (const auto& one : shop.project().view()->sheets[0].layers[0].drawables)
+            if (ids.contains(one->id))
+                for (const geom::Contour& contour : one->contours)
+                    all.include(contour.bounds());
+        return str("%1,%2 %3,%4").arg(all.min.x).arg(all.min.y).arg(all.max.x).arg(all.max.y);
+    }
+
+    void duplicates() {
+        Workshop shop(2);
+        shop.click({10, 25});
+        action(shop.window, "Duplicate")->trigger();
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(3));
+        QCOMPARE(shop.messages, QStringList{str("New objects: 1.")});
+        QVERIFY(until([&] { return shop.selected() == QStringList{str("v3")}; }));
+        QCOMPARE(selectedFrame(shop), str("20,20 70,50"));
+        // Again, from the copy.
+        action(shop.window, "Duplicate")->trigger();
+        QVERIFY(until([&] { return shop.selected() == QStringList{str("v4")}; }));
+        QCOMPARE(selectedFrame(shop), str("30,30 80,60"));
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(until([&] { return objectsIn(shop.project()) == 3; }));
+    }
+
+    void copiesInAGrid() {
+        Workshop shop(2);
+        shop.click({10, 25});
+        action(shop.window, "Copies in a Grid...")->trigger();
+        const Below panel{shop};
+        QVERIFY(panel.says("New objects: 1."));
+        auto& columns = panel.part<QLineEdit>("columns");
+        columns.setText(str("1.5"));
+        QVERIFY(panel.says("Columns: This needs a whole number from 1 to 10001."));
+        columns.setText(str("0"));
+        QVERIFY(panel.says("Columns: This needs a whole number from 1 to 10001."));
+        columns.setText(str("1"));
+        QVERIFY(panel.says("One column and one row are what is there already."));
+        QVERIFY(!panel.apply().isEnabled());
+        columns.setText(str("2"));
+        panel.part<QLineEdit>("rows").setText(str("3"));
+        panel.part<QLineEdit>("right").setText(str("60"));
+        panel.part<QLineEdit>("up").setText(str("-40"));
+        QVERIFY(panel.says("New objects: 5."));
+        panel.apply().click();
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(7));
+        // With the first one.
+        QVERIFY(until([&] { return shop.selected().size() == 6; }));
+        QVERIFY(shop.selected().contains(str("v1")));
+        QCOMPARE(selectedFrame(shop), str("10,-70 120,40"));
+        action(shop.window, "Copies in a Grid...")->trigger();
+        QCOMPARE(panel.part<QLineEdit>("rows").text(), str("3"));
+        QCOMPARE(panel.part<QLineEdit>("right").text(), str("60"));
+        QCOMPARE(panel.part<QLineEdit>("up").text(), str("-40"));
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(until([&] { return objectsIn(shop.project()) == 2; }));
+    }
+
+    void copiesInACircle() {
+        Workshop shop(1);
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Copies in a Circle...")->trigger();
+        const Below panel{shop};
+        QVERIFY(panel.says("New objects: 5."));
+        panel.part<QLineEdit>("count").setText(str("1"));
+        QVERIFY(panel.says("How many, with the first: This needs a whole number from 2 to 10001."));
+        panel.part<QLineEdit>("count").setText(str("2"));
+        panel.part<QLineEdit>("centreX").setText(str("100"));
+        panel.part<QLineEdit>("centreY").setText(str("120"));
+        panel.part<QLineEdit>("step").setText(str("400"));
+        QVERIFY(panel.says("Angle between them: This needs a number from -360 to 360."));
+        panel.part<QLineEdit>("step").setText(str("90"));
+        QVERIFY(panel.part<QCheckBox>("turn").isChecked());
+        QVERIFY(panel.says("New objects: 1."));
+        panel.apply().click();
+        QVERIFY(shop.settles());
+        QCOMPARE(frameOf(shop, 1), str("180.00,30.00 210.00,80.00"));
+        QVERIFY(until([&] { return shop.selected() == (QStringList{str("v1"), str("v2")}); }));
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(until([&] { return objectsIn(shop.project()) == 1; }));
+
+        action(shop.window, "Copies in a Circle...")->trigger();
+        QCOMPARE(panel.part<QLineEdit>("centreX").text(), str("100"));
+        QCOMPARE(panel.part<QLineEdit>("centreY").text(), str("120"));
+        // A full turn again.
+        QCOMPARE(panel.part<QLineEdit>("step").text(), QString());
+        panel.part<QCheckBox>("turn").setChecked(false);
+        QVERIFY(panel.says("New objects: 1."));
+        panel.apply().click();
+        QVERIFY(shop.settles());
+        QCOMPARE(frameOf(shop, 1), str("140.00,200.00 190.00,230.00"));
+        action(shop.window, "Copies in a Circle...")->trigger();
+        QVERIFY(!panel.part<QCheckBox>("turn").isChecked());
+    }
+
+    void groups() {
+        Workshop shop(3);
+        shop.click({10, 25});
+        shop.click({110, 25}, Qt::ShiftModifier);
+        action(shop.window, "Group")->trigger();
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(2));
+        QVERIFY(until([&] { return shop.selected() == QStringList{str("v4")}; }));
+        action(shop.window, "Ungroup")->trigger();
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(3));
+        QVERIFY(until([&] { return shop.selected() == (QStringList{str("v1"), str("v2")}); }));
+        QCOMPARE(shop.messages,
+                 (QStringList{str("They are one group now."), str("Objects from it: 2.")}));
+        action(shop.window, "Ungroup")->trigger();
+        QVERIFY(until([&] { return shop.messages.size() == 3; }));
+        QCOMPARE(shop.messages.back(), str("Object v1 is not a group. Nothing was ungrouped."));
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(until([&] { return objectsIn(shop.project()) == 2; }));
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(until([&] { return objectsIn(shop.project()) == 3; }));
+    }
+
+    void makesPaths() {
+        Workshop shop(2);
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Turn into Paths")->trigger();
+        QVERIFY(shop.settles());
+        QCOMPARE(frameOf(shop, 0), str("10.00,10.00 60.00,40.00"));
+        action(shop.window, "Turn into Paths")->trigger();
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.messages, (QStringList{str("Shapes and texts made into paths: 2."),
+                                             str("They are paths already.")}));
+        QCOMPARE(shop.selected().size(), 2);
+    }
+
+    void turnsNothingThatChanged() {
+        Workshop shop(2);
+        action(shop.window, "Select All")->trigger();
+        QVERIFY(shop.settles());
+        QVERIFY(shop.isDoneUnseen("transform.move",
+                                  obj({{"objects", str("v1")}, {"by", QJsonArray{5, 0}}})));
+        action(shop.window, "Rotate a Quarter to the Left")->trigger();
+        QVERIFY(until([&] { return !shop.messages.isEmpty(); }));
+        QCOMPARE(shop.messages, QStringList{str("Another program changed this meanwhile: v1. "
+                                                "Nothing was turned.")});
+        QVERIFY(until([&] { return frameOf(shop, 0) == str("15.00,10.00 65.00,40.00"); }));
+    }
+
+    void turnsByKeys() {
+        Workshop shop(2);
+        QVERIFY(QTest::qWaitForWindowActive(&shop.window));
+        action(shop.window, "Select All")->trigger();
+        shop.key(Qt::Key_L, Qt::ControlModifier);
+        QVERIFY(until([&] { return frameOf(shop, 0) == str("70.00,-50.00 100.00,0.00"); }));
+        shop.key(Qt::Key_R, Qt::ControlModifier);
+        QVERIFY(until([&] { return frameOf(shop, 0) == str("10.00,10.00 60.00,40.00"); }));
+        shop.key(Qt::Key_D, Qt::ControlModifier);
+        QVERIFY(until([&] { return shop.selected() == (QStringList{str("v3"), str("v4")}); }));
+        shop.key(Qt::Key_G, Qt::ControlModifier);
+        QVERIFY(until([&] { return shop.selected() == QStringList{str("v5")}; }));
+        shop.key(Qt::Key_G, Qt::ControlModifier | Qt::ShiftModifier);
+        QVERIFY(until([&] { return shop.selected() == (QStringList{str("v3"), str("v4")}); }));
+    }
+
+    void cutsCorners_data() {
+        QTest::addColumn<QString>("title");
+        QTest::addColumn<QString>("frame");
+        QTest::addColumn<int>("segments");
+        QTest::newRow("round") << str("Round Corners...") << str("10.00,10.00 60.00,40.00") << 8;
+        QTest::newRow("bevel") << str("Bevel Corners...") << str("10.00,10.00 60.00,40.00") << 8;
+        // The centre of the cutter is 3 mm from the corner, on the bisector and on the longer edge.
+        // An arc of a dogbone has the old corner in its middle, where it is parted.
+        QTest::newRow("dogbone") << str("Dogbones...") << str("9.12,9.12 60.88,40.88") << 12;
+        QTest::newRow("t-bone") << str("T-Bones...") << str("10.00,7.00 60.00,43.00") << 8;
+    }
+    void cutsCorners() {
+        QFETCH(QString, title);
+        QFETCH(QString, frame);
+        QFETCH(int, segments);
+        Workshop shop(2);
+        shop.click({10, 25});
+        action(shop.window, qPrintable(title))->trigger();
+        const Below panel{shop};
+        const bool isBone = title.contains(str("Bones")) || title.contains(str("bones"));
+        if (isBone) {
+            // Around a part the cutter reaches each corner.
+            QVERIFY(panel.says("There is no corner that the cutter leaves."));
+            panel.part<QComboBox>("side").setCurrentIndex(1);
+        }
+        QVERIFY(panel.says("Corners changed: 4."));
+        panel.number().setText(str("60"));
+        QVERIFY(panel.becomes("left", "Corners left alone, as an edge is too short: 4."));
+        QVERIFY(!panel.apply().isEnabled());
+        panel.number().setText(str("0"));
+        QVERIFY(panel.says(isBone ? "Radius of the cutter: This needs a number above 0."
+                                  : "This needs a number above 0."));
+        panel.number().setText(str("3"));
+        if (isBone) {
+            panel.part<QLineEdit>("clearance").setText(str("-1"));
+            QVERIFY(panel.says("Added to it: This needs a number that is not below 0."));
+            panel.part<QLineEdit>("clearance").setText(str("0"));
+        }
+        QVERIFY(panel.says("Corners changed: 4."));
+        panel.apply().click();
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.messages, QStringList{str("Corners changed: 4.")});
+        QCOMPARE(contoursOf(shop, 0)[0].segments().size(), std::size_t(segments));
+        QCOMPARE(frameOf(shop, 0), frame);
+        QCOMPARE(shop.selected(), QStringList{str("v1")});
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(until([&] { return contoursOf(shop, 0)[0].segments().size() == 4; }));
+
+        // The cutter is the same the next time.
+        action(shop.window, qPrintable(title))->trigger();
+        QCOMPARE(panel.number().text(), str("3"));
+        if (isBone)
+            QCOMPARE(panel.part<QComboBox>("side").currentIndex(), 1);
+    }
+
+    // Whoever goes on meanwhile keeps what they selected.
+    void selectsOthersMeanwhile() {
+        Workshop shop(2);
+        shop.click({10, 25});
+        action(shop.window, "Break Apart into Lines and Curves")->trigger();
+        shop.click({110, 25});
+        QVERIFY(shop.settles());
+        QVERIFY(until([&] { return shop.messages.size() == 1; }));
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(5));
+        QCOMPARE(shop.selected(), QStringList{str("v2")});
+    }
+
+    void saysWhatIsLeft() {
+        Workshop shop(0);
+        line(shop, {100, 100}, {150, 100});
+        line(shop, {150, 100}, {150, 150});
+        line(shop, {150, 100}, {200, 100});
+        line(shop, {300, 100}, {350, 100});
+        line(shop, {350, 100}, {400, 100});
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Join...")->trigger();
+        const Below panel{shop};
+        QVERIFY(panel.says("Pairs of ends joined: 1. Outlines that are open: 4."));
+        panel.apply().click();
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.messages,
+                 QStringList{str("Pairs of ends joined: 1. Outlines that are open: 4. "
+                                 "Places left alone, as more than two ends meet: 1.")});
+    }
+
+    // A move that has not ended counts as well.
+    void checksWhatIsMoving() {
+        Workshop shop(1);
+        action(shop.window, "Select All")->trigger();
+        QTest::keyPress(&shop.canvas(), Qt::Key_Up);
+        action(shop.window, "Check Sheet")->trigger();
+        QTest::keyRelease(&shop.canvas(), Qt::Key_Up);
+        const Below panel{shop};
+        QVERIFY(panel.finds("Nothing was found that would go wrong."));
+        QVERIFY(shop.settles());
+        QVERIFY(isAt(shop.project().view(), "v1", {10, 11}));
+        QVERIFY(panel.part<QLabel>("old").isHidden());
+    }
+
+    void simplifies() {
+        Workshop shop(0);
+        QCOMPARE(run(shop.project(), "draw.polyline",
+                     obj({{"on", layerIds(shop)[0]},
+                          {"points", QJsonArray{QJsonArray{0, 0}, QJsonArray{50, 0.05},
+                                                QJsonArray{100, 0}, QJsonArray{100, 50}}}})),
+                 QString());
+        QVERIFY(until([&] { return objectsIn(shop.project()) == 1; }));
+        action(shop.window, "Select All")->trigger();
+        const Below panel{shop};
+        for (const char* title : {"Fit Arcs...", "Simplify..."}) {
+            action(shop.window, title)->trigger();
+            panel.number().setText(str("0"));
+            QCOMPARE(panel.part<QLabel>("result").text(), str("This needs a number above 0."));
+            panel.number().setText(numberText(0.1));
+            QVERIFY(panel.says("Lines and curves: 3 before, 2 after."));
+        }
+        panel.apply().click();
+        QVERIFY(shop.settles());
+        QCOMPARE(
+            shop.project().view()->sheets[0].layers[0].drawables[0]->contours[0].segments().size(),
+            std::size_t(2));
+    }
+
+    // Someone else moves a line while the person presses the button.
+    void refusesToJoinWhatMoved() {
+        Workshop shop(0);
+        line(shop, {100, 100}, {150, 100});
+        line(shop, {150, 100}, {150, 150});
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Join...")->trigger();
+        const Below panel{shop};
+        QVERIFY(panel.says("Pairs of ends joined: 1. Outlines that are open: 1."));
+        QVERIFY(shop.isDoneUnseen("transform.move",
+                                  obj({{"objects", "v1"}, {"by", QJsonArray{0, 0.001}}})));
+        panel.apply().click();
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.messages.size(), 1);
+        QVERIFY2(shop.messages[0].startsWith(u"Another program changed this meanwhile") &&
+                     shop.messages[0].endsWith(u"Nothing was joined."),
+                 qPrintable(shop.messages[0]));
+        QCOMPARE(objectsIn(shop.project()), std::size_t(2));
+    }
+
+    void checksTheSheet() {
+        Workshop shop(1);
+        QCOMPARE(run(shop.project(), "draw.rectangle", rectangle()), QString());
+        line(shop, {300, 200}, {350, 200});
+        line(shop, {580, 50}, {620, 50});
+        QVERIFY(!shop.window.findChild<CheckPanel*>());
+        action(shop.window, "Check Sheet")->trigger();
+        const Below panel{shop};
+        QVERIFY(panel.finds("Found: 4. Click to select, double-click to look closer."));
+        const auto& list = panel.findings();
+        QStringList kinds;
+        for (int i = 0; i < list.topLevelItemCount(); ++i)
+            kinds << list.topLevelItem(i)->text(0);
+        QCOMPARE(kinds, (QStringList{str("Outside the sheet (1)"), str("Drawn twice (1)"),
+                                     str("Open outlines (2)")}));
+        QCOMPARE(list.topLevelItem(0)->child(0)->text(1), str("20 mm over the edge"));
+        QCOMPARE(list.topLevelItem(2)->child(1)->text(1), str("40 mm apart"));
+
+        // One finding, then all of a kind.
+        list.topLevelItem(1)->child(0)->setSelected(true);
+        QCOMPARE(shop.selected(), (QStringList{str("v1"), str("v2")}));
+        QCOMPARE(shop.canvas().places().size(), std::size_t(1));
+        panel.findings().clearSelection();
+        list.topLevelItem(2)->setSelected(true);
+        QCOMPARE(shop.selected(), (QStringList{str("v3"), str("v4")}));
+        QCOMPARE(shop.canvas().places().size(), std::size_t(2));
+        const double scale = shop.canvas().camera().scale();
+        emit panel.findings().itemDoubleClicked(list.topLevelItem(2)->child(0), 0);
+        QVERIFY(shop.canvas().camera().scale() > 5.0 * scale);
+        // The next one is outside of what is shown now.
+        const auto isShown = [&](geom::Vec2 place) {
+            return shop.canvas().rect().contains(shop.canvas().camera().toCanvas(place).toPoint());
+        };
+        QVERIFY(!isShown({620, 50}));
+        panel.findings().clearSelection();
+        list.topLevelItem(0)->child(0)->setSelected(true);
+        QCOMPARE(shop.canvas().places().size(), std::size_t(1));
+        QVERIFY(isShown(shop.canvas().places()[0]));
+        panel.findings().clearSelection();
+        list.topLevelItem(2)->setSelected(true);
+
+        // It is about the project as it was.
+        QVERIFY(panel.part<QLabel>("old").isHidden());
+        shop.canvas().removeSelected();
+        QVERIFY(shop.settles());
+        QVERIFY(!panel.part<QLabel>("old").isHidden());
+        QVERIFY(press(shop.window.findChild<CheckPanel*>(), "Check Again"));
+        QVERIFY(shop.canvas().places().empty());
+        QVERIFY(panel.finds("Found: 1. Click to select, double-click to look closer."));
+        QVERIFY(panel.part<QLabel>("old").isHidden());
+        QVERIFY(list.topLevelItem(0)->isExpanded());
+
+        // With the tool beside it.
+        list.topLevelItem(0)->child(0)->setSelected(true);
+        action(shop.window, "Remove Doubled...")->trigger();
+        QVERIFY(panel.says("Outlines removed: 1. Less to cut: 160 mm."));
+        panel.apply().click();
+        QVERIFY(shop.settles());
+        QVERIFY(press(shop.window.findChild<CheckPanel*>(), "Check Again"));
+        QVERIFY(panel.finds("Nothing was found that would go wrong."));
+        QVERIFY(press(shop.window.findChild<CheckPanel*>(), "Close"));
+        QVERIFY(until([&] { return !shop.window.findChild<CheckPanel*>(); }));
+    }
+
+    void panelsAndKeys() {
+        Workshop shop(1);
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Check Sheet")->trigger();
+        const Below panel{shop};
+        QVERIFY(panel.finds("Nothing was found that would go wrong."));
+        action(shop.window, "Remove Doubled...")->trigger();
+        QVERIFY(press(shop.window.findChild<PathPanel*>(), "Cancel"));
+        QVERIFY(shop.canvas().hasFocus());
+        QTest::keyClick(&panel.findings(), Qt::Key_Escape);
+        QVERIFY(until([&] { return !shop.window.findChild<CheckPanel*>(); }));
+
+        // Nothing of what is selected can be changed.
+        QVERIFY(doneAt(shop.agent->command("layer.lock", obj({{"id", "l1"}}))) > 0);
+        QVERIFY(shop.settles());
+        QVERIFY(until([&] { return !shop.window.findChild<PathPanel*>(); }));
+        QVERIFY(action(shop.window, "Join...")->isEnabled());
+        action(shop.window, "Join...")->trigger();
+        QVERIFY(!shop.window.findChild<PathPanel*>());
+        QCOMPARE(shop.messages.size(), 1);
+    }
+
+    // The answer to an earlier look is there when the next is asked for.
+    void lateCheck() {
+        Workshop shop(0);
+        line(shop, {300, 200}, {350, 200});
+        line(shop, {700, 200}, {750, 200});
+        action(shop.window, "Check Sheet")->trigger();
+        const Below panel{shop};
+        QVERIFY(panel.finds("Found: 3. Click to select, double-click to look closer."));
+        QVERIFY(press(shop.window.findChild<CheckPanel*>(), "Check Again"));
+        QCoreApplication::processEvents();
+        QTest::qSleep(300);
+        QVERIFY(press(shop.window.findChild<CheckPanel*>(), "Check Again"));
+        QVERIFY(shop.settles());
+        QVERIFY(panel.finds("Found: 3. Click to select, double-click to look closer."));
+        QCOMPARE(panel.findings().topLevelItemCount(), 2);
+        QVERIFY(panel.findings().isEnabled());
+        QCOMPARE(panel.findings().topLevelItem(0)->child(0)->text(1), str("all of it"));
+        panel.findings().topLevelItem(0)->child(0)->setSelected(true);
+        QCOMPARE(shop.canvas().places().size(), std::size_t(1));
+        QVERIFY(press(shop.window.findChild<CheckPanel*>(), "Close"));
+        QVERIFY(shop.canvas().places().empty());
+    }
+
+    void panelsFitSmallScreens() {
+        const auto client = ready(ProjectPath::untitled(), Mode::New);
+        for (const auto tools : {pathTools(), shapeTools(), transformTools(), arrangeTools()})
+            for (const PathTool& tool : tools) {
+                const PathPanel panel(*client, tool);
+                const int width = panel.minimumSizeHint().width();
+                QVERIFY2(width > 0 && width <= 1000,
+                         qPrintable(str("%1: %2").arg(QLatin1String(tool.title)).arg(width)));
+            }
+    }
+
+    void previewRefused() {
+        const auto client = ready(ProjectPath::untitled(), Mode::New);
+        PathPanel panel(*client, pathTools()[0]);
+        const auto* result = panel.findChild<QLabel*>(str("result"));
+        const auto* apply = panel.findChild<QPushButton*>(str("apply"));
+        panel.take({str("v99")});
+        QCOMPARE(result->text(), str("Looking..."));
+        QVERIFY(apply->isEnabled());
+        QVERIFY(until([&] { return result->text() != str("Looking..."); }));
+        QVERIFY2(result->text().contains(u"v99"), qPrintable(result->text()));
+        QVERIFY(!apply->isEnabled());
+    }
+
+    void checkRefused() {
+        const auto client = ready(ProjectPath::untitled(), Mode::New);
+        CheckPanel panel(*client);
+        const auto* found = panel.findChild<QLabel*>(str("found"));
+        panel.check(str("s99"));
+        QCOMPARE(found->text(), str("Checking..."));
+        QVERIFY(until([&] { return found->text() != str("Checking..."); }));
+        QVERIFY2(found->text().contains(u"s99"), qPrintable(found->text()));
+        QVERIFY(!panel.findChild<QTreeWidget*>()->isEnabled());
+    }
+
+    // More than is looked at and listed. Whoever closes the panel does not wait for it.
+    void looksAtVeryMany() {
+        QList<std::pair<QByteArray, QLineF>> lines;
+        for (int i = 0; i < 3300; ++i) // every box meets every other
+            lines.append({"L", QLineF(10, 10 + 0.012 * i, 590, 350 + 0.012 * i)});
+        write("long.dxf", dxf(4, lines));
+        Workshop shop(0);
+        QCOMPARE(run(shop.project(), "project.import",
+                     obj({{"sheet", "s1"}, {"file", file("long.dxf")}})),
+                 QString());
+        QVERIFY(shop.settles());
+
+        QElapsedTimer time;
+        time.start();
+        action(shop.window, "Check Sheet")->trigger();
+        const Below panel{shop};
+        QVERIFY(panel.finds("Found: 3300. Click to select, double-click to look closer. There was "
+                            "too much to look at everything."));
+        const qint64 check = time.elapsed();
+        const auto& open = *panel.findings().topLevelItem(0);
+        QCOMPARE(open.childCount(), 1025);
+        QCOMPARE(open.child(1024)->text(0), str("And 2276 more"));
+        QVERIFY(press(shop.window.findChild<CheckPanel*>(), "Check Again"));
+        QTest::qWait(20); // It is on its way.
+        time.start();
+        QVERIFY(press(shop.window.findChild<CheckPanel*>(), "Close"));
+        QVERIFY(shop.settles());
+        QVERIFY2(time.elapsed() < check / 2,
+                 qPrintable(str("%1 of %2 ms").arg(time.elapsed()).arg(check)));
+
+        action(shop.window, "Select All")->trigger();
+        time.start();
+        action(shop.window, "Remove Doubled...")->trigger();
+        QVERIFY(until([&] { return panel.part<QLabel>("result").text() != str("Looking..."); }));
+        const qint64 preview = time.elapsed();
+        QVERIFY(press(shop.window.findChild<PathPanel*>(), "Cancel"));
+        QVERIFY(until([&] { return !shop.window.findChild<PathPanel*>(); }));
+        action(shop.window, "Remove Doubled...")->trigger();
+        QTest::qWait(200);
+        time.start();
+        QVERIFY(press(shop.window.findChild<PathPanel*>(), "Cancel"));
+        QVERIFY(shop.settles());
+        QVERIFY2(time.elapsed() < preview / 2,
+                 qPrintable(str("%1 of %2 ms").arg(time.elapsed()).arg(preview)));
+    }
+
+    // The list goes with its sheet, and both panels with the project.
+    void panelsGo() {
+        Workshop shop(1);
+        QCOMPARE(run(shop.project(), "sheet.add", obj({{"name", "Other"}})), QString());
+        line(shop, {300, 200}, {350, 200});
+        QVERIFY(until([&] { return shop.project().view()->sheets.size() == 2; }));
+        action(shop.window, "Check Sheet")->trigger();
+        const Below panel{shop};
+        QVERIFY(panel.finds("Found: 1. Click to select, double-click to look closer."));
+        const Lists lists{shop};
+        lists.choose("sheets", 1);
+        QVERIFY(until([&] { return !shop.window.findChild<CheckPanel*>(); }));
+        // Only the sheet that is shown.
+        action(shop.window, "Check Sheet")->trigger();
+        QVERIFY(panel.finds("Nothing was found that would go wrong."));
+
+        lists.choose("sheets", 0);
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Check Sheet")->trigger();
+        action(shop.window, "Join...")->trigger();
+        QVERIFY(shop.window.findChild<CheckPanel*>() && shop.window.findChild<PathPanel*>());
+        killHost(shop.window.project(0));
+        QVERIFY(until([&] { return shop.project().state() == State::Ended; }));
+        QVERIFY(until([&] {
+            return !shop.window.findChild<CheckPanel*>() && !shop.window.findChild<PathPanel*>();
+        }));
+        QVERIFY(!action(shop.window, "Check Sheet")->isEnabled());
+    }
+
+    // ---- Drawing
+
+    // From the corner of one rectangle at (60, 40) to one of the other, to which it snaps.
+    void drawsByMouse_data() {
+        QTest::addColumn<QString>("tool");
+        QTest::addColumn<double>("y");
+        QTest::addColumn<QString>("frame");
+        const auto row = [](const char* tool, double y, const char* frame) {
+            QTest::newRow(tool) << str(tool) << y << str(frame);
+        };
+        row("Rectangle", 10, "60.00,10.00 110.00,40.00");
+        row("Circle", 40, "10.00,-10.00 110.00,90.00");
+        row("Ellipse", 10, "10.00,10.00 110.00,70.00");
+        row("Polygon", 40, "16.70,-10.00 103.30,90.00");
+        row("Star", 40, "12.45,-0.45 107.55,90.00");
+        row("Line", 10, "60.00,10.00 110.00,40.00");
+        row("Curve", 10, "60.00,10.00 110.00,40.00");
+    }
+    void drawsByMouse() {
+        QFETCH(QString, tool);
+        QFETCH(double, y);
+        QFETCH(QString, frame);
+        Workshop shop(2);
+        QVERIFY(shop.settles());
+        const auto before = shop.project().view()->revision;
+        action(shop.window, tool.toLatin1())->trigger();
+        const Strip strip{shop};
+        QVERIFY(strip.panel());
+        QVERIFY(shop.canvas().hasFocus());
+        QVERIFY(action(shop.window, tool.toLatin1())->isChecked());
+        if (shop.canvas().drawing()->tool().hasPoints()) {
+            shop.click({60, 40});
+            shop.click({110, y});
+            shop.key(Qt::Key_Return);
+        } else {
+            shop.press({60, 40});
+            shop.go({80, 30});
+            shop.go({110, y});
+            shop.release({110, y});
+        }
+        isDrawn(shop, before, frame);
+        // The tool stays in the hand.
+        QVERIFY(strip.panel());
+        QVERIFY(shop.canvas().drawing());
+    }
+
+    void drawsByNumbers_data() {
+        QTest::addColumn<QString>("tool");
+        QTest::addColumn<QString>("numbers");
+        QTest::addColumn<QString>("last");
+        QTest::addColumn<QString>("frame");
+        const auto row = [](const char* tool, const char* numbers, const char* last,
+                            const char* frame) {
+            QTest::newRow(tool) << str(tool) << str(numbers) << str(last) << str(frame);
+        };
+        row("Rectangle", "x 200.5 y 100 width 60.25 height 30 radius 5", "radius",
+            "200.50,100.00 260.75,130.00");
+        row("Circle", "x 200 y 100 diameter 35.5", "diameter", "182.25,82.25 217.75,117.75");
+        row("Ellipse", "x 200 y 100 width 60 height 10", "height", "170.00,95.00 230.00,105.00");
+        row("Polygon", "x 200 y 100 radius 50 vertices 4 angle 0", "angle",
+            "150.00,50.00 250.00,150.00");
+        row("Star", "x 200 y 100 radius 50 inner 50 tips 4 angle 0", "angle",
+            "150.00,50.00 250.00,150.00");
+    }
+    void drawsByNumbers() {
+        QFETCH(QString, tool);
+        QFETCH(QString, numbers);
+        QFETCH(QString, last);
+        QFETCH(QString, frame);
+        Workshop shop(2);
+        QVERIFY(shop.settles());
+        const auto before = shop.project().view()->revision;
+        action(shop.window, tool.toLatin1())->trigger();
+        const Strip strip{shop};
+        strip.type(numbers);
+        QVERIFY(strip.button("finish").isEnabled());
+        QVERIFY(shop.canvas().drawing()->outline());
+        strip.enter(last.toLatin1());
+        isDrawn(shop, before, frame);
+        // Return again makes no second one on top of it.
+        QVERIFY(!strip.button("finish").isEnabled());
+        strip.enter(last.toLatin1());
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(3));
+        // Only a number has to change, and the button is as good.
+        strip.type(str("x 300"));
+        strip.button("finish").click();
+        QVERIFY(hasObjects(shop, 4));
+    }
+
+    void linesByNumbers() {
+        Workshop shop(2);
+        QVERIFY(shop.settles());
+        const auto before = shop.project().view()->revision;
+        action(shop.window, "Line")->trigger();
+        const Strip strip{shop};
+        QVERIFY(!strip.number("length").isEnabled() && !strip.button("finish").isEnabled());
+        strip.type(str("x 200 y 100"));
+        strip.enter("y");
+        QVERIFY(strip.number("length").isEnabled());
+        strip.type(str("length 50.5 angle 0"));
+        QCOMPARE(strip.number("x").text(), numberText(250.5));
+        strip.enter("angle");
+        strip.type(str("length 30 angle 90"));
+        strip.button("point").click();
+        QCOMPARE(shop.project().view()->revision, before);
+        // Nothing is typed, so now it means the whole.
+        strip.enter("angle");
+        isDrawn(shop, before, str("200.00,100.00 250.50,130.00"));
+        QCOMPARE(contoursOf(shop, 2)[0].segments().size(), std::size_t(2));
+
+        // By hand and by numbers in turn, and closed with a click.
+        action(shop.window, "Curve")->trigger();
+        shop.click({60, 40});
+        strip.type(str("length 100 angle 90"));
+        strip.enter("angle");
+        shop.click({110, 40});
+        shop.click({60, 40});
+        QVERIFY(hasObjects(shop, 4));
+        QCOMPARE(frameOf(shop, 3), str("60.00,40.00 110.00,140.00"));
+        QVERIFY(contoursOf(shop, 3)[0].closed());
+    }
+
+    void takesBackBeforeItUndoes() {
+        Workshop shop(2);
+        action(shop.window, "Line")->trigger();
+        for (const geom::Vec2 at : {geom::Vec2{60, 40}, {110, 40}, {110, 10}})
+            shop.click(at);
+        action(shop.window, "Undo")->trigger();
+        shop.key(Qt::Key_Return);
+        QVERIFY(hasObjects(shop, 3));
+        QCOMPARE(frameOf(shop, 2), str("60.00,40.00 110.00,40.00"));
+        // Now it is what was drawn.
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(hasObjects(shop, 2));
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    void drawsFastAndSelectsTheLast() {
+        Workshop shop(2);
+        shop.click({10, 20});
+        QCOMPARE(shop.selected(), QStringList{str("v1")});
+        QVERIFY(shop.settles());
+        action(shop.window, "Rectangle")->trigger();
+        QCOMPARE(shop.selected(), QStringList{str("v1")});
+        // Nothing is read from the host in between.
+        for (const double x : {200.0, 300.0, 400.0}) {
+            shop.press({x, 200});
+            shop.go({x + 30, 230});
+            shop.release({x + 30, 230});
+        }
+        QCOMPARE(objectsIn(shop.project()), std::size_t(2));
+        QVERIFY(hasObjects(shop, 5));
+        QVERIFY(shop.settles());
+        const auto& all = shop.project().view()->sheets[0].layers[0].drawables;
+        QVERIFY(isSelected(shop, {all[4]->id}));
+        QVERIFY(placeOf(shop.project().view(), all[4]->id.toLatin1())->x > 350);
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.selected(), QStringList{all[4]->id});
+        QCOMPARE(shop.known(), QStringList{all[4]->id});
+    }
+
+    void drawsOnTheActiveLayer() {
+        Workshop shop(0);
+        QCOMPARE(run(shop.project(), "layer.add", obj({{"sheet", "s1"}, {"name", "Upper"}})),
+                 QString());
+        QVERIFY(until([&] { return shop.project().view()->sheets[0].layers.size() == 2; }));
+        const doc::Id upper = layerIds(shop)[1];
+        const doc::Id lower = layerIds(shop)[0];
+        const auto isActive = [&](const doc::Id& id) {
+            return run(shop.project(), "layer.set-active", obj({{"id", id}})).isEmpty() &&
+                   until([&] { return shop.project().view()->sheets[0].activeLayer == id; });
+        };
+        const auto inUpper = [&] {
+            return shop.project().view()->sheets[0].layers[1].drawables.size();
+        };
+        QVERIFY(isActive(upper));
+        action(shop.window, "Circle")->trigger();
+        const Strip strip{shop};
+        const QString usual = strip.hint();
+        strip.type(str("x 100 y 100 diameter 40"));
+        strip.enter("x");
+        QVERIFY(hasObjects(shop, 1));
+        QCOMPARE(inUpper(), std::size_t(1));
+
+        // Locked, or hidden: it says so before anybody tries, and again when they do.
+        struct Way {
+            const char* command;
+            const char* argument;
+            bool value;
+            QString says;
+        };
+        for (const Way& way :
+             {Way{"layer.lock", "locked", true,
+                  str("The layer Upper is locked. Unlock it or choose another one.")},
+              Way{"layer.show", "visible", false,
+                  str("The layer Upper is hidden. Show it or choose another one.")}}) {
+            shop.messages.clear();
+            const auto set = [&](bool value) {
+                return run(shop.project(), way.command,
+                           obj({{"id", upper}, {way.argument, value}}));
+            };
+            QCOMPARE(set(way.value), QString());
+            QVERIFY(until([&] { return strip.hint() == way.says; }));
+            strip.type(str("x 150"));
+            QVERIFY(!strip.button("finish").isEnabled());
+            strip.enter("x");
+            QCOMPARE(shop.messages, QStringList{way.says});
+            shop.key(Qt::Key_Escape); // what was typed
+            shop.press({200, 200});
+            shop.go({230, 230});
+            shop.release({230, 230});
+            QVERIFY(shop.messages.size() >= 2);
+            QCOMPARE(shop.messages.back(), way.says);
+            QVERIFY(shop.settles());
+            QCOMPARE(objectsIn(shop.project()), std::size_t(1));
+            // Another layer will do.
+            QVERIFY(isActive(lower));
+            QVERIFY(until([&] { return strip.hint() == usual; }));
+            QVERIFY(isActive(upper));
+            QVERIFY(until([&] { return strip.hint() == way.says; }));
+            QCOMPARE(set(!way.value), QString());
+            QVERIFY(until([&] { return strip.hint() == usual; }));
+        }
+        strip.type(str("x 150"));
+        strip.enter("x");
+        QVERIFY(hasObjects(shop, 2));
+        QCOMPARE(inUpper(), std::size_t(2));
+    }
+
+    // The window does not know yet that the layer is locked, or gone.
+    void drawingIsRefused() {
+        Workshop shop(1);
+        action(shop.window, "Rectangle")->trigger();
+        QVERIFY(shop.settles());
+        QVERIFY(shop.isDoneUnseen("layer.lock", obj({{"id", "l1"}})));
+        shop.press({200, 200});
+        shop.go({230, 230});
+        shop.release({230, 230});
+        QCOMPARE(shop.messages, QStringList{});
+        QVERIFY(until([&] { return !shop.messages.isEmpty(); }));
+        QVERIFY2(shop.messages[0].endsWith(str(" Nothing was drawn.")),
+                 qPrintable(shop.messages[0]));
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(1));
+        // It can be drawn once it is unlocked, and there is no trace of the refused one.
+        QVERIFY(doneAt(shop.agent->command("layer.lock", obj({{"id", "l1"}, {"locked", false}}))) >
+                0);
+        QVERIFY(shop.settles());
+        shop.press({300, 200});
+        shop.go({330, 230});
+        shop.release({330, 230});
+        QVERIFY(hasObjects(shop, 2));
+    }
+
+    void leavesTheTools() {
+        MainWindow window(hosts());
+        window.show();
+        QVERIFY(!action(window, "Rectangle")->isEnabled());
+        QVERIFY(!action(window, "Select")->isEnabled());
+
+        Workshop shop(1);
+        const Strip strip{shop};
+        QVERIFY(action(shop.window, "Select")->isChecked());
+        QVERIFY(!strip.panel());
+        action(shop.window, "Rectangle")->trigger();
+        QVERIFY(!action(shop.window, "Select")->isChecked());
+        // Escape first gives up what is typed, wherever the keyboard is, and then the tool.
+        strip.type(str("width 33"));
+        QTest::keyClick(&strip.number("width"), Qt::Key_Escape);
+        QVERIFY(strip.panel());
+        QVERIFY(shop.canvas().hasFocus());
+        shop.press({200, 200});
+        shop.go({230, 230});
+        shop.key(Qt::Key_Escape);
+        QVERIFY(strip.panel());
+        shop.release({230, 230});
+        shop.key(Qt::Key_Escape);
+        QVERIFY(!strip.panel());
+        QVERIFY(action(shop.window, "Select")->isChecked());
+        QVERIFY(!shop.canvas().drawing());
+        // One tool for the other, the button on the strip, and Select.
+        action(shop.window, "Star")->trigger();
+        action(shop.window, "Circle")->trigger();
+        QVERIFY(&strip.number("diameter"));
+        QVERIFY(until([&] { return shop.window.findChildren<DrawPanel*>().size() == 1; }));
+        QVERIFY(press(strip.panel(), "Close"));
+        QVERIFY(!strip.panel() && !shop.canvas().drawing());
+        action(shop.window, "Circle")->trigger();
+        action(shop.window, "Select")->trigger();
+        QVERIFY(!strip.panel() && !shop.canvas().drawing());
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(1));
+
+        // There is room for one strip that asks for numbers.
+        action(shop.window, "Select All")->trigger();
+        const Below panel{shop};
+        action(shop.window, "Join...")->trigger();
+        QVERIFY(panel.path());
+        action(shop.window, "Circle")->trigger();
+        QVERIFY(!panel.path() && strip.panel());
+        action(shop.window, "Join...")->trigger();
+        QVERIFY(panel.path() && !strip.panel());
+        QVERIFY(action(shop.window, "Select")->isChecked());
+
+        // And it goes with the project.
+        action(shop.window, "Line")->trigger();
+        shop.click({200, 200});
+        QVERIFY(killHost(shop.window.project(0)));
+        QVERIFY(!strip.panel() && !shop.canvas().drawing());
+        QVERIFY(!action(shop.window, "Line")->isEnabled());
+        QVERIFY(action(shop.window, "Select")->isChecked());
+    }
+
+    void typesWhileDragging() {
+        Workshop shop(0);
+        shop.canvas().setSnapping(false);
+        action(shop.window, "Rectangle")->trigger();
+        const Strip strip{shop};
+        shop.click({200, 200});
+        shop.go({250, 250});
+        shop.key(Qt::Key_6);
+        QVERIFY(strip.number("width").hasFocus());
+        QTest::keyClicks(&strip.number("width"), typed("0.5"));
+        QCOMPARE(strip.number("width").text(), typed("60.5"));
+        // The mouse goes on, and changes the height only.
+        const QString height = strip.number("height").text();
+        shop.go({250, 300});
+        QCOMPARE(strip.number("width").text(), typed("60.5"));
+        QVERIFY(strip.number("height").text() != height);
+        strip.type(str("height 20"));
+        strip.enter("height");
+        QVERIFY(hasObjects(shop, 1));
+        const geom::Bounds all = contoursOf(shop, 0)[0].bounds();
+        QVERIFY(std::abs(all.max.x - all.min.x - 60.5) < 1e-9);
+        QVERIFY(std::abs(all.max.y - all.min.y - 20.0) < 1e-9);
+
+        // What it needs is said while it is typed.
+        strip.type(str("radius 11"));
+        QCOMPARE(strip.hint(), str("The corner radius can be at most half of the shorter side."));
+        QVERIFY(!strip.button("finish").isEnabled());
+        strip.type(str("radius -"));
+        QVERIFY(strip.hint().startsWith(str("Corner radius:")));
+        strip.type(str("radius 10"));
+        QVERIFY(strip.button("finish").isEnabled());
+
+        // The size is there again the next time, the place and the corners are not.
+        strip.enter("radius");
+        QVERIFY(hasObjects(shop, 2));
+        action(shop.window, "Select")->trigger();
+        action(shop.window, "Rectangle")->trigger();
+        QCOMPARE(strip.number("width").text(), typed("60.5"));
+        QCOMPARE(strip.number("height").text(), str("20"));
+        QCOMPARE(strip.number("radius").text(), str("0"));
+        QCOMPARE(strip.number("x").text(), str("0"));
+    }
+
+    void drawStripsFitSmallScreens() {
+        for (const DrawTool& tool : drawTools()) {
+            const DrawPanel panel(tool);
+            const int width = panel.minimumSizeHint().width();
+            QVERIFY2(width > 0 && width <= 1000,
+                     qPrintable(str("%1: %2").arg(QLatin1String(tool.title)).arg(width)));
+        }
+    }
+
+    // ---- Drawing, from the review of M5-03
+
+    // How much of the picture has the colour of what is being drawn, or is selected.
+    static int marked(Workshop& shop) {
+        const QImage image = shop.canvas().grab().toImage();
+        int n = 0;
+        for (int y = 0; y < image.height(); ++y)
+            for (int x = 0; x < image.width(); ++x) {
+                const QColor c = image.pixelColor(x, y);
+                n += c.blue() > 200 && c.red() < 120;
+            }
+        return n;
+    }
+
+    // The host stops with a shape on its way to it, and nobody will ever answer for that.
+    void leavesNoTraceAfterACrash() {
+        Workshop shop(0);
+        QVERIFY(shop.settles());
+        QCOMPARE(marked(shop), 0);
+        action(shop.window, "Rectangle")->trigger();
+        const auto pid = static_cast<pid_t>(pidOf(shop.project().path()));
+        QCOMPARE(::kill(pid, SIGSTOP), 0);
+        shop.press({200, 200});
+        shop.go({250, 250});
+        shop.release({250, 250});
+        QVERIFY(marked(shop) > 0);
+        ProjectTab* tab = shop.window.project(0);
+        QVERIFY(killHost(tab));
+        QVERIFY(press(tab, "Reopen"));
+        QVERIFY(shows(shop.window, 0));
+        QVERIFY(until([&] { return shop.canvas().isSharp(); }));
+        QCOMPARE(objectsIn(tab->client()), std::size_t(0));
+        QCOMPARE(marked(shop), 0);
+    }
+
+    // Unlocked again, the same numbers are as good as before.
+    void drawsTheSameNumbersOnceItCan() {
+        Workshop shop(1);
+        action(shop.window, "Circle")->trigger();
+        const Strip strip{shop};
+        strip.type(str("x 200 y 100 diameter 40"));
+        QVERIFY(shop.settles());
+        QVERIFY(shop.isDoneUnseen("layer.lock", obj({{"id", "l1"}})));
+        strip.enter("diameter");
+        QVERIFY(until([&] { return !shop.messages.isEmpty(); }));
+        QVERIFY(doneAt(shop.agent->command("layer.lock", obj({{"id", "l1"}, {"locked", false}}))) >
+                0);
+        QVERIFY(shop.settles());
+        QVERIFY(strip.button("finish").isEnabled());
+        strip.enter("diameter");
+        QVERIFY(hasObjects(shop, 2));
+    }
+
+    // A number that is shown already is typed as well as any other.
+    void typesWhatIsShown() {
+        Workshop shop(0);
+        shop.canvas().setSnapping(false);
+        action(shop.window, "Circle")->trigger();
+        const Strip strip{shop};
+        strip.type(str("x 200 y 100 diameter 5"));
+        strip.enter("diameter");
+        QVERIFY(hasObjects(shop, 1));
+        QCOMPARE(strip.number("diameter").text(), str("5"));
+        shop.key(Qt::Key_5);
+        QVERIFY(strip.number("diameter").hasFocus());
+        QVERIFY(shop.canvas().drawing()->isTyped(2));
+        shop.click({300, 200});
+        QVERIFY(hasObjects(shop, 2));
+        const geom::Bounds all = contoursOf(shop, 1)[0].bounds();
+        QVERIFY(std::abs(all.max.x - all.min.x - 5.0) < 1e-6);
+    }
+
+    // And in the field, in place of the number that stands there.
+    void typesTheSameInAField() {
+        Workshop shop(0);
+        action(shop.window, "Circle")->trigger();
+        const Strip strip{shop};
+        strip.type(str("x 200 y 100 diameter 5"));
+        strip.enter("diameter");
+        QVERIFY(hasObjects(shop, 1));
+        QVERIFY(!strip.button("finish").isEnabled()); // the same once more has to be meant
+        strip.type(str("diameter 5"));
+        QVERIFY(strip.button("finish").isEnabled());
+        strip.enter("diameter");
+        QVERIFY(hasObjects(shop, 2));
+    }
+
+    // The same with a hand that is not quite still between the digits.
+    void typesOnWhileTheMouseMoves() {
+        Workshop shop(0);
+        shop.canvas().setSnapping(false);
+        action(shop.window, "Rectangle")->trigger();
+        const Strip strip{shop};
+        // A pixel is a mm.
+        shop.canvas().zoomBy(1.0 / shop.canvas().camera().scale());
+        const QPoint from = shop.at({200, 200});
+        QTest::mouseClick(&shop.canvas(), Qt::LeftButton, {}, from);
+        QTest::mouseMove(&shop.canvas(), from + QPoint(5, 30));
+        const QString shown = strip.number("width").text();
+        QCOMPARE(shown, str("5"));
+        QTest::keyClicks(&shop.canvas(), shown);
+        QTest::mouseMove(&shop.canvas(), from + QPoint(6, 30));
+        QTest::keyClicks(QApplication::focusWidget(), str("0"));
+        QCOMPARE(strip.number("width").text(), shown + u'0');
+    }
+
+    // The buttons of the strip leave the keyboard where it is of use.
+    void buttonsKeepTheKeyboard_data() {
+        QTest::addColumn<QString>("button");
+        QTest::newRow("draw") << str("finish");
+        QTest::newRow("point") << str("point");
+    }
+    void buttonsKeepTheKeyboard() {
+        QFETCH(QString, button);
+        Workshop shop(0);
+        const bool isPoint = button == u"point";
+        action(shop.window, isPoint ? "Line" : "Circle")->trigger();
+        const Strip strip{shop};
+        strip.type(isPoint ? str("x 100 y 100") : str("x 200 y 100 diameter 40"));
+        QPushButton& pressed = strip.button(button.toLatin1());
+        QWidget* before = QApplication::focusWidget();
+        QVERIFY(before);
+        QTest::mouseClick(&pressed, Qt::LeftButton);
+        QVERIFY(!pressed.isEnabled());
+        QCOMPARE(QApplication::focusWidget(), before); // a click leaves it there
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_Space);
+        QVERIFY(strip.panel()); // as it is on Close otherwise
+
+        // Pressed with the keyboard, it goes on to the next number.
+        strip.type(isPoint ? str("x 150 y 100") : str("x 250 y 100 diameter 40"));
+        pressed.setFocus(Qt::TabFocusReason);
+        QVERIFY(pressed.hasFocus());
+        QTest::keyClick(&pressed, Qt::Key_Space);
+        QVERIFY(!pressed.isEnabled());
+        QVERIFY(strip.number("x").hasFocus());
+        QVERIFY(strip.number("x").hasSelectedText());
+    }
+
+    // Right after a shape was made by numbers, Ctrl+Z is about the shape.
+    void undoesWhatWasTyped() {
+        Workshop shop(0);
+        action(shop.window, "Circle")->trigger();
+        const Strip strip{shop};
+        strip.type(str("x 200 y 100 diameter 40"));
+        strip.enter("diameter");
+        QVERIFY(hasObjects(shop, 1));
+        QVERIFY(shop.settles());
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_Z, Qt::ControlModifier);
+        QVERIFY(hasObjects(shop, 0));
+        // While something is typed it is about that.
+        strip.type(str("diameter 60"));
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_Z, Qt::ControlModifier);
+        QVERIFY(strip.number("diameter").text() != str("60"));
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(0));
+    }
+
+    // While a line is drawn, Delete and the arrows are not about the object made before it.
+    void keysLeaveTheLastOneAlone_data() {
+        QTest::addColumn<Qt::Key>("key");
+        QTest::newRow("arrow") << Qt::Key_Right;
+        QTest::newRow("delete") << Qt::Key_Delete;
+    }
+    void keysLeaveTheLastOneAlone() {
+        QFETCH(Qt::Key, key);
+        Workshop shop(0);
+        shop.canvas().setSnapping(false);
+        action(shop.window, "Line")->trigger();
+        shop.click({100, 100});
+        shop.click({200, 100});
+        shop.key(Qt::Key_Return);
+        QVERIFY(hasObjects(shop, 1));
+        QVERIFY(isSelected(shop, {shop.project().view()->sheets[0].layers[0].drawables[0]->id}));
+        const QString frame = frameOf(shop, 0);
+        shop.click({100, 200});
+        shop.click({200, 200});
+        shop.key(key);
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(1));
+        QCOMPARE(frameOf(shop, 0), frame);
+        QVERIFY(shop.canvas().drawing()->isBegun());
+        // Neither from the menu, until it is done.
+        QVERIFY(!action(shop.window, "Delete")->isEnabled());
+        shop.key(Qt::Key_Escape);
+        QVERIFY(action(shop.window, "Delete")->isEnabled());
+        shop.key(key);
+        QVERIFY(until([&] { return objectsIn(shop.project()) == 0 || frameOf(shop, 0) != frame; }));
+    }
+
+    // A line that the project refuses is still there to be put right.
+    void refusedLineIsKept() {
+        Workshop shop(1);
+        action(shop.window, "Line")->trigger();
+        QVERIFY(shop.settles());
+        for (const geom::Vec2 at : {geom::Vec2{200, 200}, {250, 200}, {250, 250}})
+            shop.click(at);
+        QVERIFY(shop.isDoneUnseen("layer.lock", obj({{"id", "l1"}})));
+        shop.key(Qt::Key_Return);
+        QVERIFY(until([&] { return !shop.messages.isEmpty(); }));
+        QVERIFY(shop.canvas().drawing()->isBegun());
+    }
+
+    // What the window shows is gone in the middle of a line, and then the line is, too.
+    void sheetGoesWhileItDraws() {
+        Workshop shop(1);
+        QCOMPARE(run(shop.project(), "sheet.add", obj({{"name", "Other"}})), QString());
+        QVERIFY(until([&] { return shop.project().view()->sheets.size() == 2; }));
+        const doc::Id shown = shop.canvas().sheet();
+        action(shop.window, "Line")->trigger();
+        const Strip strip{shop};
+        shop.click({200, 200});
+        shop.click({250, 200});
+        QVERIFY(!action(shop.window, "Delete")->isEnabled());
+        QVERIFY(doneAt(shop.agent->command("sheet.remove", obj({{"id", shown}}))) > 0);
+        QVERIFY(until([&] { return shop.canvas().sheet() != shown; }));
+        QVERIFY(strip.panel() && !shop.canvas().drawing()->isBegun());
+        QVERIFY(action(shop.window, "Delete")->isEnabled());
+        shop.click({200, 200});
+        shop.click({250, 200});
+        shop.key(Qt::Key_Return);
+        QVERIFY(hasObjects(shop, 1));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    // Nobody answers for what is drawn while the project is about to close.
+    void drawsOnAfterACancelledClose() {
+        Workshop shop(1);
+        QVERIFY(shop.settles());
+        action(shop.window, "Line")->trigger();
+        shop.click({200, 200});
+        shop.click({250, 200});
+        const auto pid = static_cast<pid_t>(pidOf(shop.project().path()));
+        QCOMPARE(::kill(pid, SIGSTOP), 0);
+        shop.window.project(0)->close();
+        shop.go({250, 250});
+        shop.key(Qt::Key_Return);
+        QCOMPARE(::kill(pid, SIGCONT), 0);
+        QVERIFY(press(question(shop.window), "Cancel"));
+        QVERIFY(until([&] { return shop.window.project(0)->isReady(); }));
+        QVERIFY(shop.canvas().drawing()->isBegun());
+        shop.go({250, 240});
+        shop.key(Qt::Key_Return);
+        QVERIFY(hasObjects(shop, 2));
+        QVERIFY(until([&] { return shop.canvas().isSharp(); }));
+    }
+
+    // A number that was typed and refused is still the one that is made.
+    void refusedNumbersAreKept() {
+        Workshop shop(1);
+        action(shop.window, "Circle")->trigger();
+        const Strip strip{shop};
+        strip.type(str("x 200 y 100"));
+        strip.type(str("diameter 40"));
+        strip.enter("diameter");
+        QVERIFY(hasObjects(shop, 2));
+        strip.type(str("x 3000000000"));
+        strip.enter("x");
+        QVERIFY(until([&] { return !shop.messages.isEmpty(); }));
+        // As the window reads it. A locale may write an exponent in another way.
+        QCOMPARE(shell::readNumber(strip.number("x").text()), std::optional(3e9));
+        QVERIFY(shop.canvas().drawing()->isTyped(0));
+        strip.type(str("x 300"));
+        strip.enter("x");
+        QVERIFY(hasObjects(shop, 3));
+        QCOMPARE(frameOf(shop, 2), str("280.00,80.00 320.00,120.00"));
+    }
+
+    // From a field as well as from the picture.
+    void redoesFromAField() {
+        Workshop shop(0);
+        action(shop.window, "Circle")->trigger();
+        const Strip strip{shop};
+        strip.type(str("x 200 y 100 diameter 40"));
+        strip.enter("diameter");
+        QVERIFY(hasObjects(shop, 1));
+        QVERIFY(shop.settles());
+        const auto send = [&](QKeySequence::StandardKey which) {
+            QVERIFY(strip.number("diameter").hasFocus());
+            QTest::keySequence(&strip.number("diameter"), QKeySequence(which));
+        };
+        send(QKeySequence::Undo);
+        QVERIFY(hasObjects(shop, 0));
+        QVERIFY(shop.settles());
+        send(QKeySequence::Redo);
+        QVERIFY(hasObjects(shop, 1));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    // Undo right after a digit typed over the picture is about the digit.
+    void undoesADigitOverThePicture_data() {
+        QTest::addColumn<bool>("isBegun");
+        QTest::newRow("of a shape") << true;
+        QTest::newRow("before a shape") << false;
+    }
+    void undoesADigitOverThePicture() {
+        QFETCH(bool, isBegun);
+        Workshop shop(1);
+        shop.canvas().setSnapping(false);
+        action(shop.window, "Rectangle")->trigger();
+        const Strip strip{shop};
+        shop.canvas().setFocus();
+        if (isBegun)
+            shop.click({200, 200});
+        shop.go({240, 230});
+        shop.go({250, 240});
+        QTest::keyClicks(&shop.canvas(), str("7"));
+        QCOMPARE(strip.number("width").text(), str("7"));
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_Z, Qt::ControlModifier);
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.canvas().drawing()->isBegun(), isBegun);
+        QCOMPARE(objectsIn(shop.project()), std::size_t(1));
+        // The digit is what went.
+        QVERIFY(strip.number("width").text() != str("7"));
+        QVERIFY(shop.canvas().drawing()->numbers()[2] != 7.0);
+    }
+
+    // With several digits, too, and over a number that was typed before.
+    void undoesAllDigitsOverThePicture() {
+        Workshop shop(1);
+        shop.canvas().setSnapping(false);
+        action(shop.window, "Rectangle")->trigger();
+        const Strip strip{shop};
+        shop.click({200, 200});
+        shop.go({240, 230});
+        shop.go({250, 240});
+        const double width = shop.canvas().drawing()->numbers()[2];
+        QVERIFY(width > 0.0);
+        const auto undo = [&] {
+            QTest::keyClick(QApplication::focusWidget(), Qt::Key_Z, Qt::ControlModifier);
+        };
+        QTest::keyClicks(&shop.canvas(), str("7"));
+        QTest::keyClicks(QApplication::focusWidget(), str("5"));
+        QCOMPARE(shop.canvas().drawing()->numbers()[2], 75.0);
+        for (int i = 0; i < 2 && strip.number("width").isUndoAvailable(); ++i)
+            undo();
+        QCOMPARE(shop.canvas().drawing()->numbers()[2], width);
+        QVERIFY(shop.canvas().drawing()->isBegun());
+
+        strip.type(str("width 60"));
+        shop.canvas().setFocus();
+        QTest::keyClicks(&shop.canvas(), str("8"));
+        QCOMPARE(shop.canvas().drawing()->numbers()[2], 8.0);
+        undo();
+        QCOMPARE(shop.canvas().drawing()->numbers()[2], 60.0);
+        QVERIFY(shop.canvas().drawing()->isBegun());
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(1));
+    }
+};
+
+HOBEL_WIDGET_TEST_MAIN(WindowTest)
+#include "tst_window.moc"

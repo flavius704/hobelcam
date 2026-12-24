@@ -71,10 +71,8 @@ Contour Contour::transformed(const Transform& transform) const {
     // transform gives equal output.
     std::vector<Segment> result;
     result.reserve(m_segments.size());
-    for (const Segment& segment : m_segments) {
-        for (const Segment& part : segment.transformed(transform))
-            result.push_back(part);
-    }
+    for (const Segment& segment : m_segments)
+        segment.addTransformed(transform, result);
     return {std::move(result), m_closed};
 }
 

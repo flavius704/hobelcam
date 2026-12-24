@@ -97,7 +97,8 @@ Host::Host(proto::Registration registration, const doc::Registry& commands, Host
       m_instance(m_registration->record().instance), m_commands(commands),
       m_setup(std::move(setup)),
       m_engine(std::make_unique<Engine>(
-          commands, *m_registration, m_setup.mode, m_setup.load, [this](Done done) {
+          commands, *m_registration, m_setup.mode, m_setup.load, m_setup.journals,
+          [this](Done done) {
               QMetaObject::invokeMethod(
                   this, [this, given = std::move(done)] { finished(given); }, Qt::QueuedConnection);
           })) {
@@ -757,6 +758,8 @@ void Host::continueEnding() {
                           {text("changed"), QJsonArray()},
                           {text("deleted"), QJsonArray()},
                           {text("value"), QJsonObject()}});
+    if (closing.discards)
+        m_engine->discard();
     close(text("closed"), 0);
 }
 

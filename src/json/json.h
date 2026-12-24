@@ -3,6 +3,7 @@
 
 #include <QByteArray>
 #include <QByteArrayView>
+#include <QJsonObject>
 #include <QString>
 #include <QStringView>
 
@@ -88,6 +89,12 @@ struct ParsedJson {
 // is not UTF-8, unpaired surrogates and duplicate names. With limit: more than 64 levels,
 // 16 MiB in one string or 64 bytes in one number. The caller limits the whole text.
 ParsedJson parseJson(QByteArray text);
+
+// For messages and calls, which go on as Qt's objects.
+// The first number in the value that a double cannot hold as it is meant, or nothing.
+std::optional<JsonValue> unusableNumber(const JsonValue& value);
+// Of an object, or empty.
+QJsonObject toQt(const JsonValue& object);
 
 // Writes compact JSON in the one spelling the format allows. The calls must follow the
 // structure: name() before each value in an object, and as many ends as beginnings.
