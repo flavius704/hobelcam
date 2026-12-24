@@ -2985,9 +2985,16 @@ private slots:
         panel.number().setText(str("x"));
         QVERIFY(panel.says("This needs a number."));
         panel.number().setText(str("-20"));
+        QVERIFY(panel.says("This needs a number above 0."));
+        const auto choose = [&](const char* list, const char* title) {
+            auto& box = panel.part<QComboBox>(list);
+            box.setCurrentIndex(box.findText(str(title)));
+        };
+        choose("side", "Inwards");
+        panel.number().setText(str("20"));
         QVERIFY(panel.says("Nothing is left at this distance."));
         QVERIFY(!panel.apply().isEnabled());
-        panel.number().setText(numberText(-2.5));
+        panel.number().setText(numberText(2.5));
         QVERIFY(panel.says("New outlines: 2."));
         QTest::keyClick(&panel.number(), Qt::Key_Return);
         QVERIFY(shop.settles());
@@ -2999,10 +3006,38 @@ private slots:
         made.sort();
         QVERIFY(until([&] { return shop.selected() == made; }));
         action(shop.window, "Offset...")->trigger();
-        QCOMPARE(panel.number().text(), numberText(-2.5));
+        QCOMPARE(panel.number().text(), numberText(2.5));
+        QCOMPARE(panel.part<QComboBox>("side").currentText(), str("Inwards"));
         QTest::keyClick(&panel.number(), Qt::Key_Escape);
         action(shop.window, "Undo")->trigger();
         QVERIFY(until([&] { return objectsIn(shop.project()) == 2; }));
+        // Both sides, and a square is a square again.
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Offset...")->trigger();
+        choose("side", "Both sides");
+        choose("corners", "Sharp");
+        QVERIFY(panel.says("New outlines: 4."));
+        QTest::keyClick(&panel.number(), Qt::Key_Return);
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(6));
+        QCOMPARE(frameOf(shop, 1), str("7.50,7.50 62.50,42.50"));
+        QCOMPARE(frameOf(shop, 2), str("12.50,12.50 57.50,37.50"));
+        for (const std::size_t i : {1, 2})
+            QCOMPARE(contoursOf(shop, i).at(0).segments().size(), std::size_t(4));
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(until([&] { return objectsIn(shop.project()) == 2; }));
+    }
+
+    // Earlier the sign of the distance said the side.
+    void offsetsAfterAnOlderVersion() {
+        QSettings().setValue(str("path/offset-distance"), -2.5);
+        Workshop shop(1);
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Offset...")->trigger();
+        const Below panel{shop};
+        QCOMPARE(panel.number().text(), numberText(5.0));
+        QVERIFY(panel.says("New outlines: 1."));
+        QTest::keyClick(&panel.number(), Qt::Key_Escape);
     }
 
     void turnsAtOnce_data() {

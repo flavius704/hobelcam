@@ -347,6 +347,38 @@ private slots:
         QCOMPARE(d.session.revision(), revision);
     }
 
+    void offsetToASide() {
+        Drawing d;
+        d.rectangle(0, 0, 10, 10); // v1
+        d.rectangle(50, 0, 4, 40); // v2
+        const auto by = [](double distance, const char* side, const char* corners) {
+            return QJsonObject{{str("distance"), distance},
+                               {str("side"), str(side)},
+                               {str("corners"), str(corners)}};
+        };
+        ACCEPTED(d.on("path.offset", "v1", by(2, "outwards", "sharp"))); // v3
+        NEAR(d.area("v3"), 14.0 * 14.0);
+        QCOMPARE(d.segments("v3"), std::size_t(4));
+        ACCEPTED(d.on("path.offset", "v1", by(2, "outwards", "bevel"))); // v4
+        NEAR(d.area("v4"), 14.0 * 14.0 - 8.0);
+        QCOMPARE(d.segments("v4"), std::size_t(8));
+        ACCEPTED(d.on("path.offset", "v1", by(2, "inwards", "round"))); // v5
+        NEAR(d.area("v5"), 36.0);
+        // The sign goes on saying it where no side does.
+        ACCEPTED(d.on("path.offset", "v1",
+                      {{str("distance"), -2}, {str("corners"), str("sharp")}})); // v6
+        NEAR(d.area("v6"), 36.0);
+        ACCEPTED(d.on("arrange.delete", "v3 v4 v5 v6"));
+        // The outer one below the inner one, and v2 is too narrow for one of them.
+        ACCEPTED(d.on("path.offset", "v1 v2", by(2, "both", "sharp")));
+        QCOMPARE(d.value, (QJsonObject{{str("ids"), QJsonArray{str("v7"), str("v8"), str("v9")}},
+                                       {str("vanished"), QJsonArray{str("v2")}}}));
+        QCOMPARE(d.ids(), str("v1 v7 v8 v2 v9"));
+        NEAR(d.area("v7"), 14.0 * 14.0);
+        NEAR(d.area("v8"), 36.0);
+        NEAR(d.area("v9"), 8.0 * 44.0);
+    }
+
     // A group is one area: what its members have in common gets no line.
     void offsetGroupsAndHoles() {
         Drawing d;
@@ -770,6 +802,14 @@ private slots:
             {"path.offset", "v2", {{str("distance"), 1}}, "open_contour@objects"},
             {"path.offset", "v3", {{str("distance"), 1}}, "locked@objects"},
             {"path.offset", "v1", {{str("distance"), 0}}, "out_of_range@distance"},
+            {"path.offset",
+             "v1",
+             {{str("distance"), -1}, {str("side"), str("inwards")}},
+             "out_of_range@distance"},
+            {"path.offset",
+             "v1",
+             {{str("distance"), 0}, {str("side"), str("both")}},
+             "out_of_range@distance"},
             {"path.offset", "v5", {{str("distance"), 15}}, "not_computable@objects"},
             {"corner.fillet", "v1", {{str("radius"), 0}}, "out_of_range@radius"},
             {"corner.fillet", "v3", {{str("radius"), 1}}, "locked@objects"},

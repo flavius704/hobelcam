@@ -124,8 +124,10 @@ void PathPanel::add(const PathField& field, QBoxLayout& row) {
     } else {
         if (field.kind != PathField::Kind::Choice) {
             auto* line = new QLineEdit;
-            if (last.isValid() || !field.isOptional)
-                line->setText(numberText(last.isValid() ? last.toDouble() : field.usual));
+            // What an older version kept can be a number that the tool no longer takes.
+            const bool isKept = last.isValid() && fits(last.toDouble(), field);
+            if (isKept || !field.isOptional)
+                line->setText(numberText(isKept ? last.toDouble() : field.usual));
             line->setMaximumWidth(120);
             connect(line, &QLineEdit::textChanged, this, &PathPanel::look);
             connect(line, &QLineEdit::returnPressed, this, &PathPanel::apply);

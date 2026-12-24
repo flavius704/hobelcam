@@ -4,6 +4,7 @@
 #include "geom/tolerance.h"
 #include "support/test_main.h"
 
+#include <algorithm>
 #include <cmath>
 #include <numbers>
 #include <random>
@@ -185,6 +186,24 @@ Contour mixed() {
                 .lineTo({5, 12})
                 .cubicTo({3, 14}, {1, 10}, {0, 12})
                 .close();
+}
+
+// Whether both outlines have the same nodes, whichever comes first.
+bool sameNodes(const Contour& a, const Contour& b) {
+    if (a.segments().size() != b.segments().size())
+        return false;
+    return std::ranges::all_of(a.segments(), [&](const Segment& s) {
+        return std::ranges::any_of(b.segments(), [&](const Segment& t) {
+            return distance(s.start(), t.start()) < 10.0 * tol::kSamePoint;
+        });
+    });
+}
+
+Contour polygon(const std::vector<Vec2>& points) {
+    ContourBuilder builder(points.front());
+    for (std::size_t i = 1; i < points.size(); ++i)
+        builder.lineTo(points[i]);
+    return *builder.close();
 }
 
 } // namespace
@@ -396,6 +415,178 @@ private slots:
         const auto same = offset({{rect(0, 0, 10, 10), rect(5, 0, 15, 10)}}, 0.0);
         QVERIFY(same);
         QVERIFY(std::abs(area(*same) - 100.0) < kAreaSlack);
+    }
+
+    void sharpAndBevelledSquare() {
+        const Contour square = rect(0, 0, 10, 10);
+        const auto sharp = offset({{square}}, 1.0, OffsetCorners::Sharp);
+        QVERIFY(sharp);
+        QCOMPARE(sharp->size(), std::size_t{1});
+        QVERIFY(sameNodes(sharp->front(), rect(-1, -1, 11, 11)));
+        const auto bevelled = offset({{square}}, 1.0, OffsetCorners::Bevel);
+        QVERIFY(bevelled);
+        QCOMPARE(bevelled->size(), std::size_t{1});
+        QVERIFY(sameNodes(
+            bevelled->front(),
+            polygon({{0, -1}, {10, -1}, {11, 0}, {11, 10}, {10, 11}, {0, 11}, {-1, 10}, {-1, 0}})));
+        // Where the edges cross there is nothing to choose.
+        for (const auto corners : {OffsetCorners::Sharp, OffsetCorners::Bevel}) {
+            const auto shrunk = offset({{square}}, -1.0, corners);
+            QVERIFY(shrunk);
+            QCOMPARE(shrunk->size(), std::size_t{1});
+            QVERIFY(sameNodes(shrunk->front(), rect(1, 1, 9, 9)));
+            const auto gone = offset({{square}}, -6.0, corners);
+            QVERIFY(gone);
+            QVERIFY(gone->empty());
+        }
+    }
+
+    void sharpThereAndBack() {
+        for (const Contour& given :
+             {polygon({{0, 0}, {10, 0}, {3, 7}}), polygon({{0, 0}, {12, 1}, {15, 9}, {4, 11}}),
+              polygon({{0, 0}, {20, 0}, {20, 20}, {10, 20}, {10, 10}, {0, 10}}),
+              rect(1, 2, 9, 4)}) {
+            const auto grown = offset({{given}}, 0.75, OffsetCorners::Sharp);
+            QVERIFY(grown);
+            QCOMPARE(grown->size(), std::size_t{1});
+            QCOMPARE(grown->front().segments().size(), given.segments().size());
+            const auto back = offset({*grown}, -0.75, OffsetCorners::Sharp);
+            QVERIFY(back);
+            QCOMPARE(back->size(), std::size_t{1});
+            QVERIFY(sameNodes(back->front(), given));
+        }
+    }
+
+    void cornersOfAHole() {
+        const std::vector<Contour> frame{rect(0, 0, 10, 10), rect(3, 3, 7, 7)};
+        const auto sharp = offset({frame}, -1.0, OffsetCorners::Sharp);
+        QVERIFY(sharp);
+        QVERIFY(std::abs(area(*sharp) - (64.0 - 36.0)) < kAreaSlack);
+        QCOMPARE(countKind(*sharp, Segment::Kind::Line), 8);
+        const auto bevelled = offset({frame}, -1.0, OffsetCorners::Bevel);
+        QVERIFY(bevelled);
+        QVERIFY(std::abs(area(*bevelled) - (64.0 - 34.0)) < kAreaSlack);
+        QCOMPARE(countKind(*bevelled, Segment::Kind::Line), 12);
+        const auto grown = offset({frame}, 1.0, OffsetCorners::Sharp);
+        QVERIFY(grown);
+        QVERIFY(std::abs(area(*grown) - (144.0 - 4.0)) < kAreaSlack);
+    }
+
+    // As far as kSharpReach a corner is sharp, beyond that it is cut off there.
+    void verySharpCorners() {
+        for (const double degrees : {12.0, 11.0, 5.0, 0.5}) {
+            const double half = degrees * pi / 360.0;
+            const double run = 30.0;
+            // The corner at the origin points to the left.
+            const Contour needle =
+                polygon({{0, 0}, {run, -run * std::tan(half)}, {run, run * std::tan(half)}});
+            const auto grown = offset({{needle}}, 0.5, OffsetCorners::Sharp);
+            QVERIFY(grown);
+            QCOMPARE(grown->size(), std::size_t{1});
+            const bool isWhole = 1.0 / std::sin(half) <= kSharpReach;
+            QCOMPARE(grown->front().segments().size(), std::size_t{isWhole ? 3u : 4u});
+            const double reach = std::min(kSharpReach, 1.0 / std::sin(half)) * 0.5;
+            QVERIFY(std::abs(grown->front().bounds().min.x + reach) < 10.0 * tol::kSamePoint);
+        }
+    }
+
+    // Edges that end in a corner beside each other, without an angle between them.
+    void cornersWithoutAnAngle() {
+        const double quarter = std::tan(pi / 8.0);
+        const Contour horn = *ContourBuilder({0, 0})
+                                  .arcTo({10, 10}, quarter)
+                                  .lineTo({4, 10})
+                                  .arcTo({0, 0}, -(std::sqrt(29.0) - 5.0) / 2.0)
+                                  .close();
+        for (const auto corners : {OffsetCorners::Sharp, OffsetCorners::Bevel}) {
+            for (const double by : {0.5, -0.5}) {
+                const auto made = offset({{horn}}, by, corners);
+                QVERIFY(made);
+                QCOMPARE(made->size(), std::size_t{1});
+                QCOMPARE(area(*made) > area({horn}), by > 0.0);
+            }
+        }
+    }
+
+    // Edges that go smoothly into each other have no corners, however they are drawn.
+    void smoothOutlinesHaveNoCorners() {
+        const double t = std::tan(pi / 8.0);
+        const Contour rounded = *ContourBuilder({1, 0})
+                                     .lineTo({9, 0})
+                                     .arcTo({10, 1}, t)
+                                     .lineTo({10, 5})
+                                     .arcTo({9, 6}, t)
+                                     .lineTo({1, 6})
+                                     .arcTo({0, 5}, t)
+                                     .lineTo({0, 1})
+                                     .arcTo({1, 0}, t)
+                                     .close();
+        const Contour egg = *ContourBuilder({-6, 0})
+                                 .cubicTo({-6, -4}, {-3, -5}, {0, -5})
+                                 .cubicTo({3, -5}, {5, -4}, {5, 0})
+                                 .cubicTo({5, 4}, {3, 5}, {0, 5})
+                                 .cubicTo({-3, 5}, {-6, 4}, {-6, 0})
+                                 .close();
+        for (const Contour& given : {circle({1, 2}, 5), rounded, egg}) {
+            for (const double by : {0.7, -0.7, -2.5}) {
+                const auto round = offset({{given}}, by);
+                QVERIFY(round);
+                for (const auto corners : {OffsetCorners::Sharp, OffsetCorners::Bevel}) {
+                    const auto made = offset({{given}}, by, corners);
+                    QVERIFY(made);
+                    QCOMPARE(made->size(), round->size());
+                    // An area is off by at most the error of the edge along all of it.
+                    QVERIFY(std::abs(area(*made) - area(*round)) <
+                            2.0 * tol::kCurve * given.length());
+                }
+            }
+        }
+    }
+
+    // Round covers all that bevel does and sharp all that round does, and they differ only
+    // near corners.
+    void cornersLieWithinEachOther_data() { mixedShapeMatchesDistances_data(); }
+    void cornersLieWithinEachOther() {
+        QFETCH(double, distance);
+        const std::vector<Contour> given{mixed()};
+        const auto round = offset({given}, distance);
+        const auto sharp = offset({given}, distance, OffsetCorners::Sharp);
+        const auto bevelled = offset({given}, distance, OffsetCorners::Bevel);
+        QVERIFY(round && sharp && bevelled);
+        const Polyline inRound = polyline(*round);
+        const Polyline inSharp = polyline(*sharp);
+        const Polyline inBevel = polyline(*bevelled);
+        const Bounds box = grownBox(given, 4.0);
+        std::mt19937 random(3);
+        std::uniform_real_distribution<double> x(box.min.x, box.max.x);
+        std::uniform_real_distribution<double> y(box.min.y, box.max.y);
+        std::uniform_real_distribution<double> aside(-3.0 * std::abs(distance),
+                                                     3.0 * std::abs(distance));
+        const auto edges = given.front().segments();
+        int differ = 0;
+        for (std::size_t i = 0; i < 6000; ++i) {
+            // Two of three near a corner, where they differ.
+            const Vec2 p = i % 3 == 0 ? Vec2{x(random), y(random)}
+                                      : edges[i / 3 % edges.size()].start() +
+                                            Vec2{aside(random), aside(random)};
+            if (std::min({distanceTo(*round, p), distanceTo(*sharp, p), distanceTo(*bevelled, p)}) <
+                kSampleMargin)
+                continue;
+            const bool isInRound = winding(inRound, p) != 0;
+            const bool isInSharp = winding(inSharp, p) != 0;
+            const bool isInBevel = winding(inBevel, p) != 0;
+            // Growing, a sharp corner covers more, and shrinking it takes more away.
+            QVERIFY(distance > 0.0 ? isInRound <= isInSharp : isInSharp <= isInRound);
+            QVERIFY(distance > 0.0 ? isInBevel <= isInRound : isInRound <= isInBevel);
+            if (isInSharp != isInBevel) {
+                ++differ;
+                double nearest = INFINITY;
+                for (const Segment& s : edges)
+                    nearest = std::min(nearest, hobel::geom::distance(p, s.start()));
+                QVERIFY(nearest < kSharpReach * std::abs(distance));
+            }
+        }
+        QVERIFY(differ > 0);
     }
 
     void refusals() {

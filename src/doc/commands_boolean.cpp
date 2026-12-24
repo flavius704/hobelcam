@@ -297,6 +297,11 @@ Result<QJsonObject> subtract(CommandContext& context, const Arguments& arguments
 
 Result<QJsonObject> offsetObjects(CommandContext& context, const Arguments& arguments) {
     const double distance = arguments.number("distance");
+    const QString side = arguments.has("side") ? arguments.text("side") : QString();
+    const QString wanted = arguments.text("corners");
+    const auto corners = wanted == u"sharp"   ? geom::OffsetCorners::Sharp
+                         : wanted == u"bevel" ? geom::OffsetCorners::Bevel
+                                              : geom::OffsetCorners::Round;
     // The new paths go next to the old ones.
     const auto places = editableObjects(context, arguments);
     if (!places)
@@ -306,6 +311,14 @@ Result<QJsonObject> offsetObjects(CommandContext& context, const Arguments& argu
                        QStringLiteral("The distance has to be more than %1 mm, in or out.")
                            .arg(geom::tol::kSamePoint),
                        {}, "distance");
+    // Below 0 it would say the side a second time, and not always the same one.
+    if (!side.isEmpty() && distance < 0.0)
+        return refusal("out_of_range",
+                       QStringLiteral("Together with a side the distance has to be above 0."), {},
+                       "distance");
+    std::vector<double> distances{side == u"inwards" ? -distance : distance};
+    if (side == u"both")
+        distances.push_back(-distance);
     std::vector<std::vector<ObjectPtr>> made;
     QJsonArray ids, vanished;
     Totals adding;
@@ -314,23 +327,28 @@ Result<QJsonObject> offsetObjects(CommandContext& context, const Arguments& argu
         const auto area = areaOf({place.object}, "objects");
         if (!area)
             return area.error();
-        auto contours = geom::offset(area.value(), distance);
-        if (!contours)
-            return notComputable("distance");
-        if (contours->empty()) {
-            vanished.append(place.object->id);
-            continue;
+        bool isMissing = false;
+        for (const double by : distances) {
+            auto contours = geom::offset(area.value(), by, corners);
+            if (!contours)
+                return notComputable("distance");
+            if (contours->empty()) {
+                isMissing = true;
+                continue;
+            }
+            if (const auto fits = storableContours(*contours, place.object->id); !fits)
+                return fits.error();
+            const auto id = context.newId(IdKind::Object);
+            if (!id)
+                return id.error();
+            adding.objects += 1;
+            adding.segments += segmentsOf(*contours);
+            made.back().push_back(std::make_shared<const Object>(
+                Object{id.value(), Path{*std::move(contours), {}, {}, {}}, {}}));
+            ids.append(id.value());
         }
-        if (const auto fits = storableContours(*contours, place.object->id); !fits)
-            return fits.error();
-        const auto id = context.newId(IdKind::Object);
-        if (!id)
-            return id.error();
-        adding.objects += 1;
-        adding.segments += segmentsOf(*contours);
-        made.back().push_back(std::make_shared<const Object>(
-            Object{id.value(), Path{*std::move(contours), {}, {}, {}}, {}}));
-        ids.append(id.value());
+        if (isMissing)
+            vanished.append(place.object->id);
     }
     if (const auto room = roomFor(context.project(), adding, "objects"); !room)
         return room.error();
@@ -380,18 +398,34 @@ std::vector<Command> booleanCommands() {
     all.push_back(withDetails(
         declare(
             "path.offset", "Draw outlines at a distance around or inside objects.", kModifies,
-            {objectsField(), Field::number("distance", "How far out, or inwards if it is negative.")
-                                 .mm()
-                                 .require()},
+            {objectsField(),
+             Field::number("distance",
+                           "How far out, or inwards if it is negative. Above 0 if side is given.")
+                 .mm()
+                 .require(),
+             Field::choice(
+                 "side", "Where the new outline goes. Without it the sign of distance says it.",
+                 {QStringLiteral("inwards"), QStringLiteral("outwards"), QStringLiteral("both")}),
+             Field::choice(
+                 "corners",
+                 "What becomes of corners that move away from their edges: outer ones on "
+                 "the way out, inner ones on the way in.",
+                 {QStringLiteral("round"), QStringLiteral("sharp"), QStringLiteral("bevel")})
+                 .orElse(QStringLiteral("round"))},
             {Field::of(ValueType::Id, "ids", "The new paths, in document order.").many().require(),
              Field::of(ValueType::Id, "vanished",
-                       "The objects too narrow to leave anything at that distance.")
+                       "The objects too narrow to leave anything at that distance, with both "
+                       "sides on one of them.")
                  .many()
                  .require()},
             offsetObjects),
-        "Each object gets one new path directly above it and stays as it is. Holes shrink when "
-        "the shape grows. Corners that grow become arcs, as a round cutter leaves them, and arcs "
-        "stay arcs. A group counts as one area. Refused with open_contour if a contour is open, "
+        "Each object gets one new path directly above it and stays as it is, with both sides two: "
+        "the outer one and above that the inner one. Holes shrink when the shape grows. Round "
+        "corners are arcs, as a round cutter leaves them. Sharp ones are where the moved edges "
+        "meet, an arc or a curve going straight on from its end; one that would be more than 10 "
+        "times the distance from the old corner is cut off there. Bevelled ones are a line "
+        "between the ends of the moved edges. Arcs stay arcs. A group counts as one area. "
+        "Refused with open_contour if a contour is open, "
         "and with locked if an object is on a locked layer."));
     return all;
 }
