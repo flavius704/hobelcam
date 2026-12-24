@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <limits>
 #include <map>
+#include <numeric>
 
 namespace hobel::doc::detail {
 
@@ -102,6 +103,7 @@ public:
             one.insert(QStringLiteral("object"), object);
         m_list.append(one);
     }
+    qint64 total() const { return m_total; }
     void addTo(QJsonObject& result) const {
         result.insert(QStringLiteral("skipped"), m_list);
         result.insert(QStringLiteral("skipped_total"), m_total);
@@ -115,9 +117,17 @@ private:
 // ---- Joining and closing
 
 // Joins the open contours of objects that lie next to each other, on a layer or in a group.
+geom::Bridge bridge(const Arguments& arguments) {
+    const QString with = arguments.text("with");
+    return with == QLatin1String("line")    ? geom::Bridge::Line
+           : with == QLatin1String("curve") ? geom::Bridge::Curve
+                                            : geom::Bridge::Move;
+}
+
 class Joining {
 public:
-    explicit Joining(double gap) : m_gap(gap) {}
+    Joining(double gap, geom::JoinRule rule, geom::Bridge bridge)
+        : m_gap(gap), m_rule(rule), m_bridge(bridge) {}
 
     // What each of them becomes: null when its contours all went to others.
     Result<std::vector<ObjectPtr>> among(const std::vector<ObjectPtr>& siblings) {
@@ -150,11 +160,13 @@ public:
                 }
         }
 
-        geom::JoinOutcome outcome = geom::join(open, m_gap, geom::JoinRule::OnlyPairs);
+        geom::JoinOutcome outcome = geom::join(open, m_gap, m_rule, m_bridge);
         for (const Vec2 at : outcome.crowded)
             m_skipped.add(at, "several_ends");
         for (const Vec2 at : outcome.doubled)
             m_skipped.add(at, "doubled");
+        for (const Vec2 at : outcome.straight)
+            m_skipped.add(at, "no_curve");
 
         // New contours by the object and the contour they replace; nothing for one that went.
         std::map<std::size_t, std::map<std::size_t, std::optional<Contour>>> changes;
@@ -192,6 +204,8 @@ public:
         return results;
     }
 
+    bool hasFoundEnds() const { return m_joined > 0 || m_skipped.total() > 0; }
+
     QJsonObject report(QJsonArray ids) const {
         QJsonObject result{{QStringLiteral("ids"), std::move(ids)},
                            {QStringLiteral("joined"), m_joined},
@@ -203,19 +217,43 @@ public:
 
 private:
     double m_gap;
+    geom::JoinRule m_rule;
+    geom::Bridge m_bridge;
     qint64 m_joined = 0;
     qint64 m_closed = 0;
     qint64 m_open = 0;
     Skipped m_skipped;
 };
 
+qint64 openContours(const Object& object) {
+    if (const auto* group = std::get_if<Group>(&object.content))
+        return std::accumulate(
+            group->children.begin(), group->children.end(), qint64{0},
+            [](qint64 sum, const ObjectPtr& child) { return sum + openContours(*child); });
+    return std::ranges::count_if(contoursOf(object), [](const Contour& c) { return !c.closed(); });
+}
+
 Result<QJsonObject> join(CommandContext& context, const Arguments& arguments) {
     const auto places = editableObjects(context, arguments);
     if (!places)
         return places.error();
-    Joining joining(arguments.number("gap"));
-    Results results;
     const std::vector<ObjectPlace>& all = places.value();
+    const bool nearest = arguments.boolean("nearest");
+    if (nearest) {
+        qint64 open = 0;
+        for (const ObjectPlace& place : all)
+            open += openContours(*place.object);
+        if (open != 2)
+            return refusal("not_two",
+                           QStringLiteral("The nearest ends can be joined of two open contours "
+                                          "only, and there are %1.")
+                               .arg(open),
+                           QStringLiteral("Choose two, or join ends within a gap."), "objects");
+    }
+    Joining joining(arguments.number("gap"),
+                    nearest ? geom::JoinRule::NearestOfTwo : geom::JoinRule::OnlyPairs,
+                    bridge(arguments));
+    Results results;
     for (std::size_t i = 0; i < all.size();) {
         const Layer* layer = all[i].layer;
         std::vector<ObjectPtr> siblings;
@@ -227,6 +265,11 @@ Result<QJsonObject> join(CommandContext& context, const Arguments& arguments) {
         for (const ObjectPtr& object : joined.value())
             results.push_back(object ? std::vector{object} : std::vector<ObjectPtr>());
     }
+    if (nearest && !joining.hasFoundEnds())
+        return refusal("not_together",
+                       QStringLiteral("The two contours are on different layers or not in the "
+                                      "same group."),
+                       {}, "objects");
     auto ids = putBack(context, all, std::move(results));
     if (!ids)
         return ids.error();
@@ -270,6 +313,7 @@ Result<QJsonArray> editEach(CommandContext& context, const Arguments& arguments,
 
 Result<QJsonObject> close(CommandContext& context, const Arguments& arguments) {
     const double gap = arguments.number("gap");
+    const geom::Bridge with = bridge(arguments);
     Skipped skipped;
     qint64 closed = 0;
     auto ids = editEach(context, arguments,
@@ -283,7 +327,17 @@ Result<QJsonObject> close(CommandContext& context, const Arguments& arguments) {
                                     skipped.add(contour.start(), "straight", object.id);
                                     continue;
                                 }
-                                contour = std::move(geom::close(contour, gap).contours.front());
+                                PathOutcome made = geom::close(contour, gap, with);
+                                if (made.result != PathResult::Done) {
+                                    skipped.add(contour.start(), "no_curve", object.id);
+                                    continue;
+                                }
+                                // Two edges whose far ends are moved together fall on each other.
+                                if (isStraight(made.contours.front())) {
+                                    skipped.add(contour.start(), "straight", object.id);
+                                    continue;
+                                }
+                                contour = std::move(made.contours.front());
                                 changed = true;
                                 ++closed;
                             }
@@ -738,6 +792,7 @@ std::vector<Command> pathCommands() {
     const auto lengthField = [](const char* name, const char* summary, double usual) {
         return Field::number(name, summary).mm().from(0).orElse(usual);
     };
+    const QStringList ways{QStringLiteral("move"), QStringLiteral("line"), QStringLiteral("curve")};
     const Field changed =
         Field::of(ValueType::Id, "ids", "The chosen objects that changed and are left.")
             .many()
@@ -773,7 +828,11 @@ std::vector<Command> pathCommands() {
     all.push_back(withDetails(
         declare("path.join", "Join open contours whose ends meet.", kModifies,
                 {objectsField(),
-                 lengthField("gap", "Ends this far apart are joined.", geom::tol::kJoinGap)},
+                 lengthField("gap", "Ends this far apart are joined.", geom::tol::kJoinGap),
+                 Field::choice("with", "What closes the gap.", ways).orElse(ways[0]),
+                 Field::boolean("nearest", "Join exactly two open contours at the two ends that "
+                                           "are nearest to each other, whatever gap is.")
+                     .orElse(false)},
                 {changed,
                  Field::integer("joined", "At how many places ends were joined.").require(), closed,
                  Field::integer("open", "How many contours of the objects are open now.").require(),
@@ -786,7 +845,17 @@ std::vector<Command> pathCommands() {
             "guessed. Where more meet, all stay apart, with the reason several_ends. Two that "
             "run back along each other from where they meet stay apart too, with the reason "
             "doubled, as they are most often the same line drawn twice. Remove what is doubled "
-            "and join again. A gap is closed by moving both ends to its middle. Contours are "
+            "and join again. A gap is closed by moving both ends to its middle, with a line, or "
+            "with "
+            "a curve that goes on in the direction of both ends. Ends within 0.01 mm of each other "
+            "are always moved. Two ends that run along one line without pointing at each other "
+            "have "
+            "no such curve and stay apart, with the reason no_curve. With nearest, two pairs of "
+            "ends "
+            "can be equally near, as with two parallel lines: then the one further left is "
+            "joined, or the lower one, but none with the reason several_ends if one end belongs to "
+            "both. Refused with not_two if there are not two open contours, and with not_together "
+            "if they are not on one layer and in one group. Contours are "
             "joined with others on the same layer, and in a group only with others of that group. "
             "The joined contour belongs to the lowest of the objects, and objects with nothing "
             "left go.") +
@@ -794,17 +863,20 @@ std::vector<Command> pathCommands() {
     all.push_back(withDetails(
         declare("path.close", "Close open contours.", kModifies,
                 {objectsField(),
-                 lengthField("gap",
-                             "Ends this far apart are moved together instead of getting a "
-                             "line between them.",
-                             geom::tol::kJoinGap)},
+                 lengthField("gap", "Ends this far apart are moved together in any case.",
+                             geom::tol::kJoinGap),
+                 Field::choice("with", "What closes a larger gap.", ways).orElse(ways[1])},
                 {changed, closed,
                  skipped("Contours left open, each with object, at and reason, at most 1024."),
                  skippedTotal},
                 close),
-        QStringLiteral("Each by itself, with a line from its end to its start. One that runs "
-                       "along a straight line would enclose nothing and stays open, with the "
-                       "reason straight. To join contours with each other, use path.join.") +
+        QStringLiteral("Each by itself: by moving both ends to the middle between them, with a "
+                       "line from its end to its start, or with a curve that goes on in the "
+                       "direction of both. One that would enclose nothing, as it runs along a "
+                       "straight line, stays open, with the reason straight. So does one whose "
+                       "ends run along one line without pointing at each other, if a curve is "
+                       "asked for, with the reason no_curve. To join contours with each other, use "
+                       "path.join.") +
             common));
     all.push_back(withDetails(
         declare(

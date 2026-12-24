@@ -2451,6 +2451,84 @@ private slots:
         QVERIFY(until([&] { return shop.window.findChildren<PathPanel*>().size() == 1; }));
     }
 
+    // Two lines far apart, at once and in one step, and what became of them closed again.
+    void joinsTwoAndCloses() {
+        Workshop shop(0);
+        line(shop, {100, 100}, {150, 100});
+        line(shop, {200, 200}, {200, 150});
+        using Kind = geom::Segment::Kind;
+        const auto segments = [&] { return contoursOf(shop, 0).at(0).segments(); };
+        const auto undo = [&](std::size_t objects) {
+            action(shop.window, "Undo")->trigger();
+            return until([&] { return objectsIn(shop.project()) == objects; });
+        };
+        action(shop.window, "Select All")->trigger();
+        for (const char* title : {"Join Two with a Line", "Join Two with a Smooth Curve",
+                                  "Join Two by Moving the Ends"}) {
+            action(shop.window, "Select All")->trigger();
+            const auto revision = shop.project().view()->revision;
+            action(shop.window, title)->trigger();
+            QVERIFY(!Below{shop}.path());
+            QVERIFY(shop.settles());
+            QCOMPARE(objectsIn(shop.project()), std::size_t(1));
+            QCOMPARE(shop.project().view()->revision, revision + 1);
+            QCOMPARE(shop.messages.takeLast(),
+                     str("Pairs of ends joined: 1. Outlines that are open: 1."));
+            const bool isMoved = str(title).contains(u"Moving");
+            QCOMPARE(segments().size(), std::size_t(isMoved ? 2 : 3));
+            QCOMPARE(segments()[1].kind(),
+                     str(title).contains(u"Curve") ? Kind::Cubic : Kind::Line);
+            QVERIFY(undo(2));
+        }
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Join Two with a Line")->trigger();
+        QVERIFY(shop.settles());
+        for (const char* title :
+             {"Close with a Line", "Close with a Smooth Curve", "Close by Moving the Ends"}) {
+            action(shop.window, "Select All")->trigger();
+            action(shop.window, title)->trigger();
+            QVERIFY(shop.settles());
+            QCOMPARE(shop.messages.takeLast(), str("Outlines closed: 1."));
+            QVERIFY(contoursOf(shop, 0).at(0).closed());
+            QCOMPARE(segments().size(), std::size_t(str(title).contains(u"Moving") ? 3 : 4));
+            QCOMPARE(segments().back().kind(),
+                     str(title).contains(u"Curve") ? Kind::Cubic : Kind::Line);
+            action(shop.window, "Undo")->trigger();
+            QVERIFY(until([&] { return !contoursOf(shop, 0).at(0).closed(); }));
+        }
+        // One alone cannot be joined.
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Join Two with a Line")->trigger();
+        QVERIFY(shop.settles());
+        QVERIFY2(shop.messages.last().endsWith(u"Nothing was joined."),
+                 qPrintable(shop.messages.last()));
+    }
+
+    // The strips ask what closes a gap, and know it the next time.
+    void asksWhatClosesAGap() {
+        Workshop shop(0);
+        line(shop, {100, 100}, {150, 100});
+        line(shop, {155, 100}, {155, 150});
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Join...")->trigger();
+        const Below panel{shop};
+        panel.number().setText(numberText(6));
+        panel.part<QComboBox>("with").setCurrentIndex(1);
+        QVERIFY(panel.says("Pairs of ends joined: 1. Outlines that are open: 1."));
+        QTest::keyClick(&panel.number(), Qt::Key_Return);
+        QVERIFY(shop.settles());
+        QCOMPARE(contoursOf(shop, 0).at(0).segments().size(), std::size_t(3));
+        action(shop.window, "Join...")->trigger();
+        QCOMPARE(panel.part<QComboBox>("with").currentIndex(), 1);
+        action(shop.window, "Close...")->trigger();
+        QCOMPARE(panel.part<QComboBox>("with").currentIndex(), 0);
+        panel.part<QComboBox>("with").setCurrentIndex(1);
+        QVERIFY(panel.says("Outlines closed: 1."));
+        QTest::keyClick(&panel.number(), Qt::Key_Return);
+        QVERIFY(shop.settles());
+        QCOMPARE(contoursOf(shop, 0).at(0).segments().back().kind(), geom::Segment::Kind::Cubic);
+    }
+
     void pathPanelFollows() {
         Workshop shop(0);
         line(shop, {100, 100}, {150, 100});

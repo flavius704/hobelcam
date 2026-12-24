@@ -142,6 +142,9 @@ private slots:
         QCOMPARE(pathLeft(obj({{"skipped", other}, {"skipped_total", 1500}})),
                  str("Left open, as they would enclose nothing: 1. "
                      "Left as they were besides these: 1499."));
+        QCOMPARE(
+            pathLeft(obj({{"skipped", QJsonArray{skipped("no_curve", 1)}}, {"skipped_total", 1}})),
+            str("Left as they are, as no smooth curve leads from one end to the other: 1."));
         const QJsonArray corners{skipped("edge_too_short", 1),  skipped("cuts_contour", 2),
                                  skipped("no_fit", 3),          skipped("cubic_edge", 4),
                                  skipped("not_right_angle", 5), skipped("unclear_side", 6)};
@@ -167,7 +170,7 @@ private slots:
 
     // Each is a command of the project, with arguments that it has, and the usual ones are taken.
     void toolsAreComplete() {
-        QCOMPARE(pathTools().size(), std::size_t(7));
+        QCOMPARE(pathTools().size(), std::size_t(13));
         QCOMPARE(shapeTools().size(), std::size_t(8));
         QCOMPARE(transformTools().size(), std::size_t(9));
         QCOMPARE(arrangeTools().size(), std::size_t(6));
