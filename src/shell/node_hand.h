@@ -39,6 +39,8 @@ public:
     void act(NodeAction action);
     void moveTo(std::optional<double> x, std::optional<double> y);
     void cut(); // the outline, at the chosen nodes
+    // The chosen nodes, or if there are only segments, those.
+    void removeChosen();
 
     void press(const QMouseEvent& event) override;
     void move(const QMouseEvent& event) override;

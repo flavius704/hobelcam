@@ -253,6 +253,8 @@ int main() {
     run("node.set-type", node({{"nodes", QJsonArray{1}}, {"type", "smooth"}}));
     run("node.add", node({{"at", at(30.3, 108)}, {"radius", 5}}));
     run("node.remove", node({{"nodes", QJsonArray{1}}}));
+    run("node.remove-segments", node({{"segments", QJsonArray{2}}}));
+    run("path.close", {{"objects", star}, {"gap", 1000}});
     run("node.set-start", node({{"node", 1}}));
     run("node.reverse", {{"objects", star}});
     const QString twin = run("draw.line", {{"on", "l1"}, {"from", at(5, 95)}, {"to", at(9, 95)}},

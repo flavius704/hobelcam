@@ -86,6 +86,11 @@ std::optional<AddedNode> addNode(const Contour& contour, const ContourPlace& pla
 // back become one open line.
 std::optional<Contour> removeNodes(const Contour& contour, const Chosen& chosen);
 
+// The pieces that are left without the chosen segments, which stay exactly as they are and have the
+// same direction. A closed contour opens, and its first piece starts after the first segment that
+// goes. A node goes only if no segment beside it is left.
+std::vector<Contour> removeSegments(const Contour& contour, const Chosen& segments);
+
 struct KindOutcome {
     std::optional<Contour> contour; // nothing if nothing is left
     // Segments that cannot be arcs: their ends are at one place, or their middle is in line with

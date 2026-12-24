@@ -6316,6 +6316,47 @@ private slots:
         QCOMPARE(shop.messages, QStringList{});
     }
 
+    void removesSegments() {
+        Workshop shop(1);
+        takeNodes(shop);
+        const Nodes nodes{shop};
+        QVERIFY(!nodes.button("removeSegments").isEnabled());
+        shop.click({40, 10});
+        QVERIFY(nodes.button("removeSegments").isEnabled());
+        nodes.push("removeSegments");
+        QVERIFY(nodes.brings("60,10 60,40 10,40 10,10"));
+        QVERIFY(!contoursOf(shop, 0)[0].closed());
+        QVERIFY(nodes.says("Click a node"));
+        // With the key, and with Delete if there are no nodes that it could be about.
+        shop.click({40, 40});
+        shop.key(Qt::Key_X);
+        QVERIFY(shop.settles());
+        QCOMPARE(contoursOf(shop, 0).size(), std::size_t(2));
+        QCOMPARE(shop.selected(), QStringList{str("v1")});
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(nodes.brings("60,10 60,40 10,40 10,10"));
+        shop.click({60, 25});
+        action(shop.window, "Delete")->trigger();
+        QVERIFY(nodes.brings("60,40 10,40 10,10"));
+        shop.click({10, 25});
+        shop.key(Qt::Key_Backspace);
+        QVERIFY(nodes.brings("60,40 10,40"));
+        // A chosen node comes first.
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(nodes.brings("60,40 10,40 10,10"));
+        shop.click({10, 25});
+        shop.click({10, 40}, Qt::ShiftModifier);
+        shop.key(Qt::Key_Delete);
+        QVERIFY(nodes.brings("60,40 10,10"));
+        // The last one is the whole object.
+        shop.click({35, 25});
+        shop.key(Qt::Key_Delete);
+        QVERIFY(hasObjects(shop, 0));
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(hasObjects(shop, 1));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
     void cutsAtNodes() {
         Workshop shop(1);
         takeNodes(shop);

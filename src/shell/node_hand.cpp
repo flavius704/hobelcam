@@ -103,6 +103,14 @@ void NodeHand::moveTo(std::optional<double> x, std::optional<double> y) {
     inTurn([this, x, y] { carryOut(m_editor.moveTo(x, y)); });
 }
 
+void NodeHand::removeChosen() {
+    // What waits before it can still choose others.
+    inTurn([this] {
+        carryOut(m_editor.act(m_editor.chosenNodes() > 0 ? NodeAction::Remove
+                                                         : NodeAction::RemoveSegments));
+    });
+}
+
 void NodeHand::cut() {
     inTurn([this] {
         std::vector<Vec2> places;
@@ -130,7 +138,7 @@ void NodeHand::selectNone() {
 }
 
 void NodeHand::removeSelected() {
-    act(NodeAction::Remove);
+    removeChosen();
 }
 
 // ---- The mouse
@@ -314,7 +322,7 @@ bool NodeHand::keyPress(const QKeyEvent& event) {
         nudge(event);
         return true;
     case Qt::Key_Backspace:
-        act(NodeAction::Remove);
+        removeChosen();
         return true;
     default:
         break;

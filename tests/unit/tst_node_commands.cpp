@@ -205,7 +205,7 @@ private slots:
             QVERIFY(canBeStep(*c));
         }
         QCOMPARE(names.join(u' '), str("node.add node.bend node.move node.move-handle node.remove "
-                                       "node.reverse node.set-kind "
+                                       "node.remove-segments node.reverse node.set-kind "
                                        "node.set-start node.set-type query.nodes"));
     }
 
@@ -439,6 +439,54 @@ private slots:
         for (int i = 0; i < 3; ++i)
             ACCEPTED(d.undo());
         ACCEPTED(d.undo());
+        QVERIFY(d.isAgain(before));
+    }
+
+    void removesSegments() {
+        Drawing d;
+        const Project before = d.session.project();
+        // The start of a closed one, the end of an open one, and one in another contour.
+        ACCEPTED(d.run("node.remove-segments", "v1", numbers("segments", {0, 5, 7, 7})));
+        QCOMPARE(d.shape("v1"), str("10,0 10,10 0,10 0,0 | 20,0 30,0 | 50,10 40,10 40,0 50,0"));
+        QCOMPARE(d.count(), 10);
+        QCOMPARE(d.value[str("id")].toString(), str("v1"));
+        QCOMPARE(d.value[str("changed")].toArray(), QJsonArray{str("v1")});
+        // One in the middle leaves two contours. The numbers are those of now.
+        ACCEPTED(d.run("node.remove-segments", "v1", numbers("segments", {1})));
+        QCOMPARE(d.shape("v1"), str("10,0 10,10 | 0,10 0,0 | 20,0 30,0 | 50,10 40,10 40,0 50,0"));
+        QCOMPARE(d.count(), 10);
+        ACCEPTED(d.undo());
+        ACCEPTED(d.undo());
+        QVERIFY(d.isAgain(before));
+
+        // In a group. With the last one the path goes, and so do the groups that are then empty.
+        ACCEPTED(d.run("node.remove-segments", "v4", numbers("segments", {4, 5})));
+        QCOMPARE(d.shape("v4"), str("0,0 10,0 10,10 0,10 z | 40,0 50,0 50,10 40,10 z"));
+        QCOMPARE(findObject(d.session.project(), str("v4"))->group->id, str("v3"));
+        ACCEPTED(
+            d.run("node.remove-segments", "v4", numbers("segments", {0, 1, 2, 3, 4, 5, 6, 7})));
+        QCOMPARE(d.count(), 0);
+        QCOMPARE(d.value[str("id")].toString(), str("v4"));
+        QVERIFY(!findObject(d.session.project(), str("v4")));
+        QVERIFY(!findObject(d.session.project(), str("v3")));
+        ACCEPTED(d.undo());
+        ACCEPTED(d.undo());
+
+        // A live one becomes an ordinary path.
+        QVERIFY(d.isLive("v5"));
+        ACCEPTED(d.run("node.remove-segments", "v5", numbers("segments", {3})));
+        QVERIFY(!d.isLive("v5"));
+        QCOMPARE(d.shape("v5"), str("60,0 70,0 70,10 60,10"));
+        ACCEPTED(d.undo());
+        QVERIFY(d.isAgain(before));
+
+        const auto refused = [&](const char* object, std::initializer_list<int> which) {
+            return d.run("node.remove-segments", object, numbers("segments", which));
+        };
+        QCOMPARE(refused("v1", {0, 10}), str("out_of_range@segments"));
+        QCOMPARE(refused("v1", {}), str("out_of_range@segments"));
+        QCOMPARE(refused("v2", {0}), str("not_a_path@object"));
+        QCOMPARE(refused("v9", {0}), str("not_found@object"));
         QVERIFY(d.isAgain(before));
     }
 

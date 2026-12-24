@@ -148,6 +148,8 @@ Qt::Key keyOf(NodeAction action) {
         return Qt::Key_I;
     case NodeAction::Remove:
         return Qt::Key_D;
+    case NodeAction::RemoveSegments:
+        return Qt::Key_X;
     case NodeAction::Start:
         return Qt::Key_P;
     case NodeAction::Reverse:
@@ -587,6 +589,8 @@ bool NodeEditor::can(NodeAction action) const {
     }
     case NodeAction::Remove:
         return chosenNodes() > 0;
+    case NodeAction::RemoveSegments:
+        return std::ranges::any_of(segmentsMeant(), isAny);
     case NodeAction::Start:
         return chosenNodes() == 1 && std::ranges::any_of(m_parts, [](const Part& part) {
                    return part.contour.closed() && isAny(part.isNode) && !part.isNode.front();
@@ -619,6 +623,8 @@ std::optional<NodeEdit> NodeEditor::act(NodeAction action) {
     }
     case NodeAction::Remove:
         return remove();
+    case NodeAction::RemoveSegments:
+        return removeSegments();
     case NodeAction::Start:
         return start();
     case NodeAction::Reverse:
@@ -717,6 +723,21 @@ std::optional<NodeEdit> NodeEditor::remove() {
             parts.emplace_back(*std::move(left));
     }
     return made("node.remove", {{text("nodes"), numbers(nodes)}}, std::move(parts));
+}
+
+std::optional<NodeEdit> NodeEditor::removeSegments() {
+    const std::vector<Chosen> meant = segmentsMeant();
+    std::vector<Part> parts;
+    for (std::size_t p = 0; p < m_parts.size(); ++p) {
+        if (!isAny(meant[p])) {
+            parts.push_back(m_parts[p]);
+            continue;
+        }
+        // None of these is chosen, or once more would take away what is beside the gap.
+        for (Contour& piece : geom::removeSegments(m_parts[p].contour, meant[p]))
+            parts.emplace_back(std::move(piece));
+    }
+    return made("node.remove-segments", {{text("segments"), numbers(meant)}}, std::move(parts));
 }
 
 std::optional<NodeEdit> NodeEditor::start() {

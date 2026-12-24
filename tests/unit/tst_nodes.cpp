@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <initializer_list>
+#include <iterator>
 #include <numbers>
 #include <random>
 
@@ -460,6 +461,65 @@ private slots:
         QVERIFY(!removeNodes(ring, only(ring, {2})));
         const Contour open = *tiny.lineTo({9, 0}).open();
         QCOMPARE(removeNodes(open, only(open, {2}))->segments().size(), 2u);
+    }
+
+    void removesSegments() {
+        const auto without = [](const Contour& contour, std::initializer_list<std::size_t> which) {
+            return removeSegments(contour, segmentsOf(contour, which));
+        };
+        using All = std::vector<Contour>;
+        QCOMPARE(without(square(), {}), All{square()});
+        // It opens and starts behind the gap.
+        QCOMPARE(
+            without(square(), {1}),
+            All{*ContourBuilder({10, 10}).lineTo({0, 10}).lineTo({0, 0}).lineTo({10, 0}).open()});
+        // At the start node, before it and after it.
+        QCOMPARE(
+            without(square(), {0}),
+            All{*ContourBuilder({10, 0}).lineTo({10, 10}).lineTo({0, 10}).lineTo({0, 0}).open()});
+        QCOMPARE(
+            without(square(), {3}),
+            All{*ContourBuilder({0, 0}).lineTo({10, 0}).lineTo({10, 10}).lineTo({0, 10}).open()});
+        QCOMPARE(without(square(), {0, 3}),
+                 All{*ContourBuilder({10, 0}).lineTo({10, 10}).lineTo({0, 10}).open()});
+        QCOMPARE(without(square(), {0, 2}), (All{*ContourBuilder({10, 0}).lineTo({10, 10}).open(),
+                                                 *ContourBuilder({0, 10}).lineTo({0, 0}).open()}));
+        QCOMPARE(without(square(), {0, 1, 2, 3}), All{});
+
+        // An open one keeps its start.
+        const Contour line = *ContourBuilder({0, 0}).lineTo({10, 0}).open();
+        const Contour arc = *ContourBuilder({10, 0}).arcTo({15, 5}, kQuarter).open();
+        const Contour curve = *ContourBuilder({15, 5}).cubicTo({18, 5}, {20, 8}, {20, 12}).open();
+        QCOMPARE(without(mixed(), {1}), (All{line, curve}));
+        QCOMPARE(without(mixed(), {0, 2}), All{arc});
+        QCOMPARE(without(mixed(), {0, 1}), All{curve});
+        QCOMPARE(without(mixed(), {1, 2}), All{line});
+        QCOMPARE(without(mixed(), {0, 1, 2}), All{});
+
+        // One segment can be a whole contour.
+        const Contour loop = *ContourBuilder({0, 0}).cubicTo({9, 0}, {0, 9}, {0, 0}).close();
+        QCOMPARE(loop.segments().size(), 1u);
+        QCOMPARE(without(loop, {0}), All{});
+    }
+
+    // Any of them, on any contour: the others stay to the last bit and in their order.
+    void removesAnySegments() {
+        for (const Contour& contour : {square(), mixed(), wave()})
+            for (std::size_t which = 0; which < (1u << contour.segments().size()); ++which) {
+                Chosen chosen;
+                std::vector<Segment> left;
+                for (std::size_t i = 0; i < contour.segments().size(); ++i) {
+                    chosen.push_back((which >> i & 1u) != 0);
+                    if (!chosen.back())
+                        left.push_back(contour.segments()[i]);
+                }
+                std::vector<Segment> got;
+                for (const Contour& piece : removeSegments(contour, chosen)) {
+                    QCOMPARE(piece.closed(), contour.closed() && which == 0);
+                    std::ranges::copy(piece.segments(), std::back_inserter(got));
+                }
+                QVERIFY(std::ranges::is_permutation(got, left));
+            }
     }
 
     void removesBetweenArcs() {

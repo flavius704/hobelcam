@@ -30,9 +30,9 @@ namespace {
 
 const double kQuarter = std::tan(std::numbers::pi / 8.0); // bulge of a quarter circle
 
-constexpr std::array kAll{Action::Line,   Action::Arc,       Action::Curve, Action::Corner,
-                          Action::Smooth, Action::Symmetric, Action::Add,   Action::Remove,
-                          Action::Start,  Action::Reverse};
+constexpr std::array kAll{Action::Line,           Action::Arc,       Action::Curve,  Action::Corner,
+                          Action::Smooth,         Action::Symmetric, Action::Add,    Action::Remove,
+                          Action::RemoveSegments, Action::Start,     Action::Reverse};
 static_assert(kAll.size() == kNodeActions);
 
 QString str(const char* text) {
@@ -479,17 +479,17 @@ private slots:
         e.node(1);
         QCOMPARE(e.able(), str("SYDPR"));
         e.node(2, true); // with the side between them
-        QCOMPARE(e.able(), str("BSYIDR"));
+        QCOMPARE(e.able(), str("BSYIDXR"));
         e.node(5);
         QCOMPARE(e.able(), str("KYDR"));
         e.node(4); // an end
         QCOMPARE(e.able(), str("DR"));
         e.segment(5);
-        QCOMPARE(e.able(), str("LAIR"));
+        QCOMPARE(e.able(), str("LAIXR"));
         e.segment(0, true);
-        QCOMPARE(e.able(), str("LABR"));
+        QCOMPARE(e.able(), str("LABXR"));
         e.chooseAll();
-        QCOMPARE(e.able(), str("LABKSYDR"));
+        QCOMPARE(e.able(), str("LABKSYDXR"));
         QVERIFY(e.grabChosen());
         QCOMPARE(e.able(), QString());
         QVERIFY(!e.act(Action::Remove));
@@ -545,6 +545,36 @@ private slots:
         e.chooseAll();
         edit = e.act(Action::Remove);
         QVERIFY(edit->shape->contours.empty());
+    }
+
+    void removesSegments() {
+        Editing e({square(), wave()});
+        QVERIFY(!e.act(Action::RemoveSegments));
+        e.segment(1);
+        e.segment(5, true);
+        auto edit = e.act(Action::RemoveSegments);
+        QCOMPARE(edit->command, str("node.remove-segments"));
+        QCOMPARE(edit->args,
+                 (QJsonObject{{str("object"), str("v1")}, {str("segments"), QJsonArray{1, 5}}}));
+        QCOMPARE(
+            e.object()->contours,
+            (std::vector{
+                *ContourBuilder({10, 10}).lineTo({0, 10}).lineTo({0, 0}).lineTo({10, 0}).open(),
+                *ContourBuilder({0, 0}).cubicTo({0, 4}, {7, 0}, {10, 0}).open()}));
+        // Nothing is chosen, so that once more does not take away what is beside the gap.
+        QCOMPARE(e.chosen(), str(" | "));
+        QVERIFY(!e.can(Action::RemoveSegments));
+
+        // Also those between two chosen nodes.
+        e.node(1);
+        e.node(2, true);
+        edit = e.act(Action::RemoveSegments);
+        QCOMPARE(edit->args[str("segments")].toArray(), QJsonArray{1});
+        QCOMPARE(e.parts().size(), std::size_t(3));
+        e.chooseAll();
+        edit = e.act(Action::RemoveSegments);
+        QVERIFY(edit->shape->contours.empty());
+        QVERIFY(e.parts().empty());
     }
 
     void addsAndMoves() {
@@ -646,7 +676,7 @@ private slots:
             }
         }
         QVERIFY(done > 800);
-        QCOMPARE(commands.size(), 9);
+        QCOMPARE(commands.size(), 10);
     }
 };
 

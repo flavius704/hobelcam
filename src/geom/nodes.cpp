@@ -466,6 +466,29 @@ std::optional<Contour> removeNodes(const Contour& contour, const Chosen& chosen)
     return without(result, gone, contour.closed());
 }
 
+std::vector<Contour> removeSegments(const Contour& contour, const Chosen& segments) {
+    const Segments& all = contour.segments();
+    assert(segments.size() == all.size());
+    const auto gone = std::ranges::find(segments, true);
+    if (gone == segments.end())
+        return {contour};
+    // So that no piece goes over the start of a closed one.
+    const std::size_t first =
+        contour.closed() ? static_cast<std::size_t>(gone - segments.begin()) + 1 : 0;
+    std::vector<Contour> pieces;
+    Segments piece;
+    for (std::size_t k = 0; k <= all.size(); ++k) {
+        const std::size_t i = (first + k) % all.size();
+        if (k < all.size() && !segments[i]) {
+            piece.push_back(all[i]);
+        } else if (!piece.empty()) {
+            pieces.push_back(*Contour::fromSegments(std::move(piece), false));
+            piece = {};
+        }
+    }
+    return pieces;
+}
+
 KindOutcome setSegmentKind(const Contour& contour, const Chosen& segments, Segment::Kind kind) {
     assert(segments.size() == contour.segments().size());
     KindOutcome outcome;
