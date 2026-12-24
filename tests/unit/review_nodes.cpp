@@ -437,6 +437,80 @@ private slots:
             }
     }
 
+    // ---- Third review: what else puts a handle at its node somewhere else
+
+    // A path that is moved as a whole keeps its shape, so its nodes keep their types.
+    void movedWithoutAHandle() {
+        const Contour contour = *ContourBuilder({12.3, 4.7})
+                                     .lineTo({15.3, 8.7})
+                                     .cubicTo({15.3, 8.7}, {21.3, 16.7}, {33.1, 8.7})
+                                     .open();
+        QCOMPARE(nodesOf(contour)[1].type, T::Smooth);
+        int corners = 0;
+        int off = 0;
+        double most = 0.0;
+        for (int i = 1; i < 100; ++i) {
+            const Contour moved = *moveNodes(contour, {true, true, true}, {0.1 * i, 0.3 * i});
+            corners += nodesOf(moved)[1].type == T::Corner;
+            // One node alone: the curve goes on leaving it towards its other handle.
+            const Contour one = *moveNodes(contour, only(3, {1}), {0.1 * i, 0.3 * i});
+            const Segment& s = one.segments()[1];
+            const Vec2 way = s.control2() - s.start();
+            const double turned = far(s.startDirection(), way / length(way));
+            off += turned > tol::kSmooth;
+            most = std::max(most, turned);
+        }
+        QVERIFY2(corners == 0 && off == 0,
+                 qPrintable(QStringLiteral("of 99 moves %1 make the smooth node a corner; of 99 of "
+                                           "one node %2 turn the curve there, by up to %3")
+                                .arg(corners)
+                                .arg(off)
+                                .arg(most)));
+    }
+
+    // What is small but not a point is still taken.
+    void smallLoops() {
+        for (const double size : {1e-5, 1e-4, 1e-3, 1.0}) {
+            const Contour loop = single({5, 0}, {5, 17}, {5, -17}, {5, 0}, true);
+            for (const NodeSide side : {NodeSide::In, NodeSide::Out}) {
+                const auto moved = moveHandle(loop, 0, side, {5 + size, 0}, false);
+                QVERIFY(moved);
+                QCOMPARE(nodesOf(*moved)[0].type, T::Symmetric);
+            }
+            // Only one handle goes to the node, the other stays long.
+            QVERIFY(moveHandle(loop, 0, NodeSide::Out, {5, 0}, true));
+            const Contour open = single({0, 0}, {0, size}, {size, size}, {size, 0}, false);
+            QVERIFY(moveHandle(open, 0, NodeSide::Out, {0, 0}, true));
+        }
+    }
+
+    // Cutting a curve differs from the plain formula only where two control points are equal.
+    void cutsAreOtherwiseTheSame() {
+        std::mt19937 random(34);
+        std::uniform_real_distribution<double> place(-1000, 1000);
+        std::uniform_real_distribution<double> at(0.001, 0.999);
+        const auto point = [&] { return Vec2{place(random), place(random)}; };
+        for (int i = 0; i < 5000; ++i) {
+            const double t = i % 5 ? at(random) : 0.5;
+            const auto mix = [t](Vec2 a, Vec2 b) { return a * (1.0 - t) + b * t; };
+            const Vec2 a = point(), d = point();
+            const Vec2 b = i % 4 == 1 ? a : point();
+            const Vec2 c = i % 4 == 2 ? d : i % 4 == 3 ? b : point();
+            const auto [first, second] = Segment::cubic(a, b, c, d).split(t);
+            const Vec2 ab = mix(a, b), bc = mix(b, c), cd = mix(c, d);
+            const std::vector<std::pair<Vec2, Vec2>> pairs{{first.control1(), ab},
+                                                           {first.control2(), mix(ab, bc)},
+                                                           {second.control1(), mix(bc, cd)},
+                                                           {second.control2(), cd}};
+            for (const auto& [is, plain] : pairs) {
+                QVERIFY(far(is, plain) < 1e-12);
+                if (i % 4 == 0 || t == 0.5)
+                    QCOMPARE(is, plain);
+            }
+            QCOMPARE(first.end(), second.start());
+        }
+    }
+
     void typesKeepTheRest() {
         // Nodes stay where they are, and the types of the nodes that were not chosen too.
         std::mt19937 random(8);

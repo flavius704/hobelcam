@@ -269,6 +269,17 @@ private slots:
         QVERIFY(sameContent(d.session.project(), before));
     }
 
+    // The one curve that is left of a circle cannot be shut to a point, but one handle can go.
+    void aLoopIsNotShut() {
+        Drawing d;
+        ACCEPTED(d.run("node.remove", {{"object", "v1"}, {"nodes", QJsonArray{1}}}));
+        QJsonObject shut{{"object", "v1"}, {"node", 0}, {"side", "out"}, {"to", at(5, 0)}};
+        QCOMPARE(d.run("node.move-handle", shut), str("degenerate"));
+        QCOMPARE(d.session.revision(), 1);
+        shut["alone"] = true;
+        ACCEPTED(d.run("node.move-handle", shut));
+    }
+
     // "What cannot be an arc, as its middle is in line with its ends, is left out with the reason
     // straight", and the others become arcs.
     void arcsWhereTheyCanBe() {
