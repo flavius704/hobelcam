@@ -30,14 +30,21 @@ QPolygonF corners(const std::optional<geom::Contour>& contour) {
     return all;
 }
 
-void paintIcon(QPainter& painter, const DrawTool* tool) {
+void paintArrow(QPainter& painter) {
+    painter.drawPolygon(
+        QPolygonF({{6, 3}, {6, 19}, {10, 15.5}, {12.7, 21}, {15.2, 19.8}, {12.5, 14.4}, {18, 14}}));
+}
+
+void paintScissors(QPainter& painter) {
+    painter.drawLine(QPointF(8.2, 14.6), QPointF(16.5, 3));
+    painter.drawLine(QPointF(15.8, 14.6), QPointF(7.5, 3));
+    painter.drawEllipse(QPointF(6.5, 17.5), 3.2, 3.2);
+    painter.drawEllipse(QPointF(17.5, 17.5), 3.2, 3.2);
+}
+
+void paintShape(QPainter& painter, const DrawTool& tool) {
     const geom::Vec2 middle{12.0, 11.0};
-    if (!tool) {
-        painter.drawPolygon(QPolygonF(
-            {{6, 3}, {6, 19}, {10, 15.5}, {12.7, 21}, {15.2, 19.8}, {12.5, 14.4}, {18, 14}}));
-        return;
-    }
-    switch (tool->shape) {
+    switch (tool.shape) {
     case DrawTool::Shape::Rectangle:
         painter.drawRect(QRectF(3, 6, 18, 12));
         break;
@@ -69,9 +76,20 @@ void paintIcon(QPainter& painter, const DrawTool* tool) {
     }
 }
 
+void paintIcon(QPainter& painter, const Tool& tool) {
+    switch (tool.kind) {
+    case Tool::Kind::Select:
+        return paintArrow(painter);
+    case Tool::Kind::Cut:
+        return paintScissors(painter);
+    case Tool::Kind::Draw:
+        return paintShape(painter, *tool.draw);
+    }
+}
+
 } // namespace
 
-QIcon toolIcon(const DrawTool* tool, const QColor& colour) {
+QIcon toolIcon(const Tool& tool, const QColor& colour) {
     QIcon icon;
     for (const int ratio : {1, 2, 3}) {
         QPixmap pixmap(kSide * ratio, kSide * ratio);

@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: EUPL-1.2
 // What a person points at.
 #include "geom/shapes.h"
+#include "shell/scissors.h"
 #include "shell/sheet_index.h"
 #include "support/test_main.h"
 
+#include <QElapsedTimer>
 #include <QTest>
 
 #include <algorithm>
@@ -411,6 +413,123 @@ private slots:
                 }
             }
         }
+    }
+
+    // ---- Outlines
+
+    void findsTheOutline() {
+        SheetIndex index;
+        auto locked = layer("l2", {drawable("v4", {box({100, 10}, 10, 10)})});
+        locked.locked = true;
+        auto hidden = layer("l3", {drawable("v5", {box({150, 10}, 10, 10)})});
+        hidden.visible = false;
+        index.show(
+            view({layer("l1", {drawable("v1", {box({10, 10}, 40, 40), box({20, 20}, 10, 10)}),
+                               drawable("v2", {box({50, 10}, 20, 40)}),
+                               drawable("v3", {box({20, 60}, 5, 5)})}),
+                  locked, hidden}),
+            str("s1"));
+        const auto found = [&](geom::Vec2 at, double reach = 1.0) {
+            const auto outline = index.outlineAt(at, reach);
+            return outline ? str("%1/%2").arg(outline->drawable->id).arg(outline->contour)
+                           : QString();
+        };
+        QCOMPARE(found({10.5, 30}), str("v1/0"));
+        QCOMPARE(found({20.5, 25}), str("v1/1"));
+        // Both have an edge there: the one in front.
+        QCOMPARE(found({50, 30}), str("v2/0"));
+        QCOMPARE(found({49.5, 30}), str("v2/0"));
+        QCOMPARE(found({15, 30}), QString());
+        QCOMPARE(found({15, 30}, 5.0), str("v1/1")); // as near as the other, and later
+        QCOMPARE(found({14.9, 30}, 5.0), str("v1/0"));
+        QCOMPARE(found({9, 30}), str("v1/0"));
+        QCOMPARE(found({8.99, 30}), QString());
+        QCOMPARE(found({100, 15}), QString());
+        QVERIFY(index.isLockedAt({100, 15}, 1.0) && !index.isLockedAt({105, 15}, 1.0));
+        QVERIFY(!index.isLockedAt({10, 30}, 1.0) && !index.isLockedAt({150, 15}, 1.0));
+
+        // What may meet it: the other one of the same object, what touches it, also when locked.
+        const auto around = [&](geom::Vec2 at) {
+            QStringList all;
+            for (const auto& other : index.around(*index.outlineAt(at, 1.0)))
+                all << str("%1/%2").arg(other.drawable->id).arg(other.contour);
+            return all;
+        };
+        QCOMPARE(around({10, 30}), (QStringList{str("v1/1"), str("v2/0")}));
+        QCOMPARE(around({20, 25}), QStringList{str("v1/0")});
+        QCOMPARE(around({20, 62}), QStringList{});
+    }
+
+    void lockedOnesCut() {
+        SheetIndex index;
+        auto locked = layer("l2", {drawable("v2", {box({30, 0}, 10, 90)})});
+        locked.locked = true;
+        const proto::ViewPtr shown =
+            view({layer("l1", {drawable("v1", {box({10, 10}, 40, 40)})}), locked});
+        index.show(shown, str("s1"));
+        Scissors scissors;
+        using Kind = Scissors::Cut::Kind;
+        const auto cut = scissors.at(shown, index, {35, 10}, 1.0);
+        QVERIFY(cut.kind == Kind::Piece);
+        QCOMPARE(cut.objects, (Ids{str("v1"), str("v2")}));
+        QCOMPARE(cut.piece->length(), 10.0);
+        QVERIFY(scissors.at(shown, index, {30, 5}, 1.0).kind == Kind::Locked);
+        QVERIFY(scissors.at(shown, index, {25, 25}, 1.0).kind == Kind::Nothing);
+        QVERIFY(scissors.at(shown, index, {30, 10}, 1.0).kind == Kind::AtMeeting);
+    }
+
+    void saysWhatACutWouldDo() {
+        SheetIndex index;
+        const auto line = [](geom::Vec2 from, geom::Vec2 to) {
+            return *geom::ContourBuilder(from).lineTo(to).open();
+        };
+        const proto::ViewPtr shown = view({layer(
+            "l1",
+            {drawable("v1", {box({10, 10}, 20, 20)}), drawable("v2", {line({30, 20}, {50, 20})}),
+             drawable("v3", {line({50, 0}, {50, 40})}), drawable("v4", {box({100, 10}, 20, 20)}),
+             // One contour of these meets something at its ends only.
+             drawable("v5", {line({50, 5}, {60, 5}), line({70, 5}, {80, 5})}),
+             drawable("v6", {line({60, 0}, {60, 40})})})});
+        index.show(shown, str("s1"));
+        Scissors scissors;
+        using Kind = Scissors::Cut::Kind;
+        const auto at = [&](geom::Vec2 point) { return scissors.at(shown, index, point, 1.0); };
+        QVERIFY(at({10, 20}).kind == Kind::Object); // touched once
+        QCOMPARE(at({10, 20}).piece->length(), 80.0);
+        QVERIFY(at({40, 20}).kind == Kind::Object);
+        QVERIFY(at({100, 20}).kind == Kind::NoMeeting && !at({100, 20}).piece);
+        QVERIFY(at({55, 5}).kind == Kind::Contour && !at({55, 5}).piece);
+        QVERIFY(at({75, 5}).kind == Kind::NoMeeting);
+        QVERIFY(at({50, 30}).kind == Kind::Piece);
+        QCOMPARE(at({50, 30}).piece->length(), 20.0);
+
+        // The same object in another view is another one.
+        const proto::ViewPtr later =
+            view({layer("l1", {drawable("v3", {line({50, 0}, {50, 40})})})});
+        index.show(later, str("s1"));
+        QVERIFY(scissors.at(later, index, {50, 30}, 1.0).kind == Kind::NoMeeting);
+    }
+
+    // The pointer stays on one outline for a while, and there it must be quick.
+    void cutsOutlinesOfManyPoints() {
+        const auto wave = [](double y, double height, int n) {
+            geom::ContourBuilder build({0.0, y});
+            for (int i = 1; i <= n; ++i)
+                build.lineTo({200.0 * i / n, y + (i % 2 == 0 ? 0.0 : height)});
+            return *build.open();
+        };
+        SheetIndex index;
+        const proto::ViewPtr shown = view({layer(
+            "l1", {drawable("v1", {wave(20, 3, 10000)}), drawable("v2", {wave(22, -3, 10000)})})});
+        index.show(shown, str("s1"));
+        Scissors scissors;
+        QElapsedTimer timer;
+        timer.start();
+        QVERIFY(scissors.at(shown, index, {100, 20}, 5.0).kind == Scissors::Cut::Kind::Piece);
+        const qint64 first = timer.restart();
+        for (int i = 0; i < 20; ++i)
+            QVERIFY(scissors.at(shown, index, {50.0 + i, 20}, 5.0).piece);
+        qInfo() << "first" << first << "ms, then" << double(timer.elapsed()) / 20.0 << "ms";
     }
 };
 

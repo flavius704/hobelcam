@@ -32,6 +32,7 @@ constexpr int kTenths = 10;       // in a mm
 constexpr double kPlaceRadius = 9.0;
 constexpr QColor kPlaceColour(220, 0, 90);
 constexpr double kLookAround = 10.0;
+constexpr QColor kPieceColour(230, 40, 0);
 
 constexpr double kPointMark = 3.5; // half the side
 // Of the size from the pointer.
@@ -94,6 +95,8 @@ void Canvas::show(proto::ViewPtr view, const doc::Id& sheet, const SelectionPtr&
         fitSheet();
     else
         changed();
+    if (m_isPicking)
+        pointAgain();
 }
 
 void Canvas::fitSheet() {
@@ -155,6 +158,8 @@ void Canvas::paintEvent(QPaintEvent* /*event*/) {
     if (m_gesture == Gesture::Frame)
         paintSelectionFrame(painter);
     paintDrawing(painter);
+    if (m_piece)
+        paintOutline(painter, m_scene.camera, *m_piece, kPieceColour);
     if (m_snap)
         paintSnapMark(painter, m_scene.camera.toCanvas(m_snap->point), m_snap->kind);
 }
@@ -277,7 +282,7 @@ void Canvas::showCursor() {
     else if (m_hasSpace)
         setCursor(Qt::OpenHandCursor);
     else if (m_gesture == Gesture::Move ||
-             (m_gesture == Gesture::None && m_isOverSelected && !m_drawing))
+             (m_gesture == Gesture::None && m_isOverSelected && !m_drawing && !m_isPicking))
         setCursor(Qt::SizeAllCursor);
     else
         setCursor(Qt::CrossCursor);
@@ -286,8 +291,11 @@ void Canvas::showCursor() {
 void Canvas::mousePressEvent(QMouseEvent* event) {
     const bool moves =
         event->button() == Qt::MiddleButton || (event->button() == Qt::LeftButton && m_hasSpace);
-    if (!moves && event->button() == Qt::LeftButton)
+    if (!moves && event->button() == Qt::LeftButton) {
+        if (m_isPicking)
+            return pick(event->position());
         return m_drawing ? drawPress(*event) : press(*event);
+    }
     if (m_dragged || !moves)
         return;
     m_dragged = event->position();
@@ -301,10 +309,14 @@ void Canvas::mouseMoveEvent(QMouseEvent* event) {
         camera.pan(event->position() - *std::exchange(m_dragged, event->position()));
         setCamera(camera);
     }
-    if (m_drawing)
+    if (m_isPicking) {
+        m_pointer = event->position();
+        pointAgain();
+    } else if (m_drawing) {
         drawTo(event->position(), event->modifiers().testFlag(Qt::ControlModifier));
-    else
+    } else {
         drag(*event);
+    }
     emit pointerMoved(m_snap ? m_snap->point : m_scene.camera.toSheet(event->position()));
 }
 
@@ -318,6 +330,9 @@ void Canvas::mouseReleaseEvent(QMouseEvent* event) {
 }
 
 void Canvas::mouseDoubleClickEvent(QMouseEvent* event) {
+    // Its first click has done it, and what is there now is something that nobody has seen yet.
+    if (m_isPicking && !m_hasSpace && event->button() == Qt::LeftButton)
+        return;
     if (!m_drawing || m_hasSpace || event->button() != Qt::LeftButton)
         return mousePressEvent(event);
     // Its first click has done what one click does, and may have finished it.
@@ -330,6 +345,9 @@ void Canvas::mouseDoubleClickEvent(QMouseEvent* event) {
 void Canvas::leaveEvent(QEvent* /*event*/) {
     if (m_drawing)
         setSnap({});
+    m_pointer.reset();
+    if (m_isPicking)
+        emit pointedNowhere();
     emit pointerLeft();
 }
 
@@ -337,8 +355,13 @@ void Canvas::keyPressEvent(QKeyEvent* event) {
     if (m_drawing && m_gesture == Gesture::None && drawKey(*event))
         return;
     if (event->key() == Qt::Key_Escape) {
-        if (m_gesture == Gesture::None)
-            return selectNone();
+        if (m_gesture == Gesture::None) {
+            if (m_isPicking)
+                emit pickingLeft();
+            else
+                selectNone();
+            return;
+        }
         // Also what the arrow keys did.
         setMoved({});
         return endGesture();
@@ -710,6 +733,11 @@ void Canvas::followCamera(const Camera& before) {
 }
 
 void Canvas::pointAgain() {
+    if (m_isPicking) {
+        if (m_pointer)
+            emit pointedAt(m_scene.camera.toSheet(*m_pointer));
+        return;
+    }
     // Without a pointer there are only numbers.
     if (m_drawing && m_drawing->isBegun() && m_drawing->hasPointer())
         drawTo(m_drawAt, m_isDrawnOther);
@@ -862,6 +890,29 @@ void Canvas::forgetSent() {
     const std::int64_t shown = m_objects->scene.view->revision;
     std::erase_if(m_sent,
                   [&](const Sent& sent) { return sent.revision && *sent.revision <= shown; });
+}
+
+// ---- Picking
+
+void Canvas::setPicking(bool isPicking) {
+    leaveGesture();
+    m_isPicking = isPicking;
+    m_pointer.reset();
+    setPiece({});
+    showCursor();
+}
+
+void Canvas::pick(QPointF at) {
+    leaveGesture();
+    m_pointer = at;
+    emit picked(m_scene.camera.toSheet(at));
+}
+
+void Canvas::setPiece(std::optional<geom::Contour> piece) {
+    if (piece == m_piece)
+        return;
+    m_piece = std::move(piece);
+    update();
 }
 
 } // namespace hobel::shell

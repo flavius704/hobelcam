@@ -51,6 +51,23 @@ public:
     };
     std::vector<doc::Id> in(const geom::Bounds& frame, Take take) const;
 
+    // One contour of an object.
+    struct Outline {
+        proto::DrawablePtr drawable;
+        std::size_t contour = 0;
+
+        const geom::Contour& operator*() const { return drawable->contours[contour]; }
+        friend bool operator==(const Outline&, const Outline&) = default;
+    };
+    // The contour nearest to the point, by the rule of the commands that take a sheet and a
+    // point. Unlike at() it takes the nearer of two however little that is, so that both mean
+    // the same one.
+    std::optional<Outline> outlineAt(geom::Vec2 point, double reach) const;
+    // Whether there is a locked one within reach.
+    bool isLockedAt(geom::Vec2 point, double reach) const;
+    // All the others that something on this one can meet, also the locked ones.
+    std::vector<Outline> around(const Outline& outline) const;
+
     std::vector<doc::Id> all() const;
     std::vector<doc::Id> among(const IdSet& ids) const;
 
@@ -72,6 +89,8 @@ private:
     class Nearest;
     static std::shared_ptr<const Shape> shapeOf(const proto::DrawablePtr& drawable);
     static bool touches(const Shape& shape, const geom::Bounds& frame);
+    static std::optional<Outline> nearestOf(const std::vector<std::shared_ptr<const Shape>>& shapes,
+                                            geom::Vec2 point, double reach);
     template <typename Wanted> void look(Nearest& nearest, Wanted&& isWanted) const;
 
     std::unordered_map<const proto::Drawable*, std::shared_ptr<const Shape>> m_known;

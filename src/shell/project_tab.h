@@ -3,7 +3,9 @@
 
 #include "geom/bounds.h"
 #include "shell/project_client.h"
+#include "shell/scissors.h"
 #include "shell/sheet_index.h"
+#include "shell/tool.h"
 
 #include <QPointer>
 #include <QWidget>
@@ -30,7 +32,6 @@ class ImportDialog;
 class PathPanel;
 class SidePanel;
 struct DrawCall;
-struct DrawTool;
 struct PanelEdit;
 struct PathTool;
 class WorkingCopy;
@@ -78,9 +79,8 @@ public:
     // One of those in path_tools.h, with the selected objects. Most ask something first.
     void usePathTool(const PathTool& tool);
     void checkSheet();
-    // Null to select and move.
-    void useDrawTool(const DrawTool* tool);
-    const DrawTool* drawTool() const;
+    void useTool(const Tool& tool);
+    Tool tool() const;
     // Asks what has to be asked. Then closed(), or closeRefused() if the person changed
     // their mind or it could not be saved.
     void close();
@@ -121,7 +121,10 @@ private:
     const proto::ViewLayer* activeLayer() const; // or null
     QString whyNotDrawn() const;                 // empty if it can be
     void showDrawing();
-    void closeDrawPanel();
+    void leaveTool();
+    void beginToCut();
+    Scissors::Cut showCut(geom::Vec2 point); // what a click there would do
+    void cut(geom::Vec2 point);
     void showBroken();
     void showPanels(); // what the panels below the picture need to know of it
     void closePathPanel();
@@ -173,6 +176,15 @@ private:
     std::vector<doc::Id> m_pathObjects; // that it knows
     std::int64_t m_pathSeen = 0;        // in this revision
     QPointer<DrawPanel> m_drawPanel;
+    Scissors m_scissors;
+    QPointer<QWidget> m_cutPanel;
+    QPointer<QLabel> m_cutHint;
+    // Clicked while an edit was still on its way. It is about what comes of that.
+    struct NextCut {
+        doc::Id sheet;
+        geom::Vec2 point;
+    };
+    std::optional<NextCut> m_nextCut;
     QPointer<CheckPanel> m_checkPanel;
     doc::Id m_checkedSheet;
     // Objects that came from others, to be selected with them once the window shows them.

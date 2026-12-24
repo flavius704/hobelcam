@@ -80,7 +80,7 @@ void WorkingCopy::build() {
     };
     QHash<doc::Id, Change> changes;
     for (const Edit& edit : m_edits) {
-        if (!edit.by && !edit.isRemoval && edit.layer.isEmpty())
+        if (!isShown(edit))
             continue;
         for (const doc::Id& id : edit.ids) {
             Change& change = changes[id];
@@ -163,13 +163,30 @@ void WorkingCopy::change(const std::vector<doc::Id>& ids, const QString& command
     send(command, args, std::move(edit), seen());
 }
 
+void WorkingCopy::changeAt(const std::vector<doc::Id>& ids, const QString& command,
+                           const QJsonObject& args, const QString& failed) {
+    Edit edit{ids, failed, {}};
+    if (edit.ids.size() > kMostNamed)
+        edit.ids.resize(kMostNamed);
+    edit.isAtPlace = true;
+    send(command, args, std::move(edit), seen());
+}
+
+bool WorkingCopy::isBehind() const {
+    return std::ranges::any_of(m_edits, [](const Edit& edit) { return !isShown(edit); });
+}
+
+bool WorkingCopy::isShown(const Edit& edit) {
+    return edit.by || edit.isRemoval || !edit.layer.isEmpty();
+}
+
 void WorkingCopy::send(const QString& command, QJsonObject args, Edit edit, std::int64_t seen) {
     if (edit.ids.empty() || m_client.state() != ProjectClient::State::Ready)
         return;
     QJsonObject controls{{text("unchanged_since"), qint64(seen)}};
     ProjectClient::Controls later;
     // Some of them have another part in it than the others, and all are guarded alike.
-    const bool isShared = args.contains(text("objects"));
+    const bool isShared = edit.isAtPlace || args.contains(text("objects"));
     // The layer they go to counts too: it may have become another one meanwhile.
     QJsonArray unchanged;
     if (!edit.layer.isEmpty())

@@ -51,6 +51,12 @@ public:
     using Done = std::function<void(const QJsonObject& result)>;
     void change(const std::vector<doc::Id>& ids, const QString& command, const QJsonObject& args,
                 const QString& failed, Done done);
+    // The same for a command that finds its object itself, by a place. `ids` are those that the
+    // person saw there and counts on, the most important first: of very many, not all are guarded.
+    void changeAt(const std::vector<doc::Id>& ids, const QString& command, const QJsonObject& args,
+                  const QString& failed);
+    // Whether an edit is on its way that view() does not show yet.
+    bool isBehind() const;
     // The revision that the person can have seen.
     std::int64_t seen() const { return m_began.value_or(m_client.seen()); }
 
@@ -67,6 +73,7 @@ private:
         std::optional<geom::Vec2> by;
         bool isRemoval = false;
         doc::Id layer = {}; // where they go, if not empty
+        bool isAtPlace = false; // so the command does not take the ids
         Done done = {};
         // The one it made, once the host has said so.
         std::optional<std::int64_t> revision = {};
@@ -77,6 +84,7 @@ private:
         std::optional<std::int64_t> generation;
     };
 
+    static bool isShown(const Edit& edit); // before the host's view has it
     void takeView();
     void send(const QString& command, QJsonObject args, Edit edit, std::int64_t seen);
     QString nameOf(const doc::Id& id) const; // as a person knows it
