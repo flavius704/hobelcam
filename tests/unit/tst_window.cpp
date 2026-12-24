@@ -2984,11 +2984,20 @@ private slots:
         const Below panel{shop};
         QVERIFY(panel.says("New outlines: 2."));
         panel.number().setText(str("x"));
-        QVERIFY(panel.says("This needs a number."));
+        QVERIFY(panel.says("Distance: This needs a number above 0."));
+        panel.number().setText(numberText(20));
+        QVERIFY(panel.says("New outlines: 2."));
         panel.number().setText(str("-20"));
+        QVERIFY(panel.says("Distance: This needs a number above 0."));
+        const auto choose = [&](const char* list, const char* title) {
+            auto& box = panel.part<QComboBox>(list);
+            box.setCurrentIndex(box.findText(str(title)));
+        };
+        choose("side", "Inwards");
+        panel.number().setText(str("20"));
         QVERIFY(panel.says("Nothing is left at this distance."));
         QVERIFY(!panel.apply().isEnabled());
-        panel.number().setText(numberText(-2.5));
+        panel.number().setText(numberText(2.5));
         QVERIFY(panel.says("New outlines: 2."));
         QTest::keyClick(&panel.number(), Qt::Key_Return);
         QVERIFY(shop.settles());
@@ -3000,10 +3009,56 @@ private slots:
         made.sort();
         QVERIFY(until([&] { return shop.selected() == made; }));
         action(shop.window, "Offset...")->trigger();
-        QCOMPARE(panel.number().text(), numberText(-2.5));
+        QCOMPARE(panel.number().text(), numberText(2.5));
+        QCOMPARE(panel.part<QComboBox>("side").currentText(), str("Inwards"));
         QTest::keyClick(&panel.number(), Qt::Key_Escape);
         action(shop.window, "Undo")->trigger();
         QVERIFY(until([&] { return objectsIn(shop.project()) == 2; }));
+        // Both sides, and a square is a square again.
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Offset...")->trigger();
+        choose("side", "Both sides");
+        choose("corners", "Sharp");
+        QVERIFY(panel.says("New outlines: 4."));
+        QTest::keyClick(&panel.number(), Qt::Key_Return);
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(6));
+        QCOMPARE(frameOf(shop, 1), str("7.50,7.50 62.50,42.50"));
+        QCOMPARE(frameOf(shop, 2), str("12.50,12.50 57.50,37.50"));
+        for (const std::size_t i : {std::size_t{1}, std::size_t{2}})
+            QCOMPARE(contoursOf(shop, i).at(0).segments().size(), std::size_t(4));
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(until([&] { return objectsIn(shop.project()) == 2; }));
+        // The other two put something at the corners.
+        for (const auto& [corners, kind] : {std::pair{"Bevelled", geom::Segment::Kind::Line},
+                                            std::pair{"Round", geom::Segment::Kind::Arc}}) {
+            action(shop.window, "Select All")->trigger();
+            action(shop.window, "Offset...")->trigger();
+            choose("side", "Outwards");
+            choose("corners", corners);
+            QVERIFY(panel.says("New outlines: 2."));
+            QTest::keyClick(&panel.number(), Qt::Key_Return);
+            QVERIFY(shop.settles());
+            const auto& segments = contoursOf(shop, 1).at(0).segments();
+            QCOMPARE(segments.size(), std::size_t(8));
+            QCOMPARE(std::ranges::count(segments, kind, &geom::Segment::kind),
+                     kind == geom::Segment::Kind::Line ? 8 : 4);
+            action(shop.window, "Undo")->trigger();
+            QVERIFY(until([&] { return objectsIn(shop.project()) == 2; }));
+        }
+    }
+
+    // Earlier the sign of the distance said the side.
+    void offsetsAfterAnOlderVersion() {
+        QSettings().remove(str("path")); // it did not know the other two
+        QSettings().setValue(str("path/offset-distance"), -2.5);
+        Workshop shop(1);
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Offset...")->trigger();
+        const Below panel{shop};
+        QCOMPARE(panel.number().text(), numberText(5.0));
+        QVERIFY(panel.says("New outlines: 1."));
+        QTest::keyClick(&panel.number(), Qt::Key_Escape);
     }
 
     void turnsAtOnce_data() {

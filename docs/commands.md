@@ -1095,17 +1095,19 @@ Draw outlines at a distance around or inside objects.
 hobel path offset <project.hbl>
 ```
 
-Each object gets one new path directly above it and stays as it is. Holes shrink when the shape grows. Corners that grow become arcs, as a round cutter leaves them, and arcs stay arcs. A group counts as one area. Refused with open_contour if a contour is open, and with locked if an object is on a locked layer.
+Each object gets one new path directly above it and stays as it is, with both sides two: the outer one and above that the inner one. Holes shrink when the shape grows. Round corners are arcs, as a round cutter leaves them. Sharp ones are where the moved edges meet, an arc or a curve going straight on from its end; one that would be more than 10 times the distance from the old corner is cut off there. Bevelled ones are a line between the ends of the moved edges. Arcs stay arcs. A group counts as one area. Refused with open_contour if a contour is open, and with locked if an object is on a locked layer.
 
 | Argument | Type | Notes | |
 |---|---|---|---|
 | `objects` | selector | required | Which objects: ids, selected, or filters such as "layer=Cut closed size<10". |
-| `distance` | number | required, mm | How far out, or inwards if it is negative. |
+| `distance` | number | required, mm | How far out, or inwards if it is negative. Above 0 if side is given. |
+| `side` | inwards\|outwards\|both |  | Where the new outline goes. Without it the sign of distance says it. |
+| `corners` | round\|sharp\|bevel | default round | What becomes of corners that move away from their edges: outer ones on the way out, inner ones on the way in. |
 
 | Result | Type | Notes | |
 |---|---|---|---|
 | `ids` | id | required, can be repeated | The new paths, in document order. |
-| `vanished` | id | required, can be repeated | The objects too narrow to leave anything at that distance. |
+| `vanished` | id | required, can be repeated | The objects too narrow to leave anything at that distance, with both sides on one of them. |
 
 Changes the document. One undo step.
 

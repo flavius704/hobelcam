@@ -3,7 +3,7 @@
 Run `ctest --preset dev -R tst_oracle` or `ctest --preset asan -R tst_oracle`
 after building that preset. Alternatively run `tests/oracle/run.sh` with
 a C++20 compiler. The runner builds only
-the two files here, with warnings as errors, then with ASan and UBSan.
+the oracles and their self-tests, with warnings as errors, then with ASan and UBSan.
 No geometry library, Qt, project preset or shared build edit is required.
 The fixtures and measurements are independent of any kernel implementation.
 
@@ -68,3 +68,44 @@ Limits per fixture are 512 cells per axis (64 mm including padding),
 travel, and coordinate magnitudes up to 1000000 mm. Use small local
 fixtures, including translated ones. Zero-length lines, nonfinite data,
 open contours and fewer than three flattened edges are inconclusive.
+
+# Offset with sharp and bevelled corners
+
+`corners.h` judges `offset(region, distance, corners)` by the definition in
+`tasks/M4-19-offset-sides-and-corners.md`. `tst_oracle_corners` tests the
+oracle with cases worked out by hand and with wrong results that it must
+refuse. `tst_offset_oracle` judges the kernel, and is the only program here
+that links the geometry library:
+
+    tst_offset_oracle [random shapes = 60] [seed = 1] [part of a label]
+
+It prints source and result of every failure as path data.
+With the sanitizers ctest runs only 24 random shapes, the rest is too slow there.
+
+## What is measured
+
+- `covers()` says for one point whether the definition covers it: the region,
+  the band of each edge, and the piece at each corner. Lines and arcs are
+  evaluated exactly. Cubics are stepped finely. The answer is yes, no or open.
+- `offsetCorners()` compares that with the inside of the result, at points
+  beside the edges of the result, of the source and of the moved edges, along
+  the outlines of the corner pieces, at the tips, and on a jittered grid of 64
+  cells per axis.
+- A disagreement counts if the answer is the same on a ring around the point:
+  0.00001 mm for lines and arcs, 0.001125 mm if the source has a cubic.
+- The driver also checks what area cannot show: nullopt, slivers, very short
+  segments, node counts where they are known, nodes on a straight run with
+  sharp corners, and hairs (spikes and slits) where the source has a cubic.
+
+## Blind spots
+
+- Open, so never a mismatch: what only the lines that follow a cubic sweep far
+  past the centre of its bend, a narrow wedge at the end of a cubic, and
+  touching points where it depends on which two edges make the corner. The
+  hair check looks at the first of these, but only at its shape.
+- The grid alone finds only defects of about a cell. Smaller ones are found
+  beside edges. In a trial, one node of a result with lines and arcs moved by
+  0.0001 mm was seen in 60 of 60 cases. With cubics, 0.006 mm was seen in 35
+  of 60, 0.02 mm in 52 and 0.1 mm in 57.
+- Whether an arc stayed an arc is not checked.
+- Round corners are run to test the oracle. `oracle.h` is the check for them.

@@ -33,6 +33,21 @@ class PathToolsTest : public QObject {
 private slots:
     void init() { QLocale::setDefault(QLocale::c()); }
 
+    void tellsWhatANumberMustBe() {
+        using Range = PathField::Range;
+        const auto needs = [](Range range) {
+            PathField field{};
+            field.range = range;
+            field.least = 1.0;
+            field.most = 2.5;
+            return whatItNeeds(field);
+        };
+        QCOMPARE(needs(Range::Any), str("This needs a number."));
+        QCOMPARE(needs(Range::Positive), str("This needs a number above 0."));
+        QCOMPARE(needs(Range::NotNegative), str("This needs a number that is not below 0."));
+        QCOMPARE(needs(Range::Between), str("This needs a number from 1 to 2.5."));
+    }
+
     void tellsWhatChanged_data() {
         QTest::addColumn<QString>("command");
         QTest::addColumn<QJsonObject>("value");

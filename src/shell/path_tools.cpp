@@ -161,14 +161,36 @@ constexpr PathField kSubtract[] = {
      .tip = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Otherwise it is removed afterwards."),
      .isRemembered = false},
 };
+constexpr PathChoice kOffsetSides[] = {
+    {"outwards", QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Outwards")},
+    {"inwards", QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Inwards")},
+    {"both", QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Both sides")},
+};
+constexpr PathChoice kOffsetCorners[] = {
+    {"round", QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Round")},
+    {"sharp", QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Sharp")},
+    {"bevel", QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Bevelled")},
+};
 constexpr PathField kOffset[] = {
     {.kind = Kind::Number,
      .name = "number",
      .argument = "distance",
      .label = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Distance:"),
-     .tip = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "A distance below 0 is inwards."),
-     .range = Range::Any,
-     .usual = 5.0}};
+     .range = Range::Positive,
+     .usual = 5.0},
+    {.kind = Kind::Choice,
+     .name = "side",
+     .argument = "side",
+     .label = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Side:"),
+     .choices = kOffsetSides},
+    {.kind = Kind::Choice,
+     .name = "corners",
+     .argument = "corners",
+     .label = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Corners:"),
+     .tip = QT_TRANSLATE_NOOP("hobel::shell::PathTool",
+                              "Of outer corners on the way out and inner ones on the way in."),
+     .choices = kOffsetCorners},
+};
 constexpr PathField kRadius[] = {{.kind = Kind::Number,
                                   .name = "number",
                                   .argument = "radius",
