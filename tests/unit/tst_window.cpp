@@ -2462,7 +2462,6 @@ private slots:
             action(shop.window, "Undo")->trigger();
             return until([&] { return objectsIn(shop.project()) == objects; });
         };
-        action(shop.window, "Select All")->trigger();
         for (const char* title : {"Join Two with a Line", "Join Two with a Smooth Curve",
                                   "Join Two by Moving the Ends"}) {
             action(shop.window, "Select All")->trigger();
