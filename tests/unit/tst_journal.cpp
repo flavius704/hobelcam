@@ -323,8 +323,6 @@ private slots:
             if (readThree(*records).second == RecordFile::Read::Damaged)
                 damaged.append(cut);
         }
-        QEXPECT_FAIL("", "The start of a header and zeros count as a whole, empty record",
-                     Continue);
         QCOMPARE(damaged, QList<qsizetype>());
     }
     // In UTF-16 the two letters are the mark of a record, and what follows the name of a black,
@@ -339,7 +337,6 @@ private slots:
                  QString());
         open.journal.reset();
         write(journalOf("a.hbl"), bytesOf(journalOf("a.hbl")).chopped(1));
-        QEXPECT_FAIL("", "Zeros behind the mark count as a whole, empty record", Continue);
         QCOMPARE(codeOfFind("a.hbl"), str("found"));
     }
     // The bytes behind the gap are more than are read at once.

@@ -172,7 +172,9 @@ bool RecordFile::isWhole(qint64 at, qint64 size, quint32 sum) {
 
 // Whether anything behind the place where the next record should be is the header of one, or
 // a whole one that is not where it was written: then something before it is missing or doubled.
-// That can be at the very place too. What a crash has cut off there is not whole.
+// That can be at the very place too. What a crash has cut off there is not whole. After a power
+// cut a file can end in zeros, which look like a record without bytes behind the start of a header.
+// But then the header has no checksum of its own either.
 bool RecordFile::isFollowedByRecord() {
     std::array<char, 4> magic{};
     qToLittleEndian(kMagic, magic.data());
@@ -188,7 +190,8 @@ bool RecordFile::isFollowedByRecord() {
             const char* bytes = block.constData() + i;
             const auto moved = readMovedHeader(bytes);
             if ((at + i > m_end && readHeader(bytes, at + i)) ||
-                (moved && isWhole(at + i + kHeader, moved->size, moved->sum)))
+                (moved && qFromLittleEndian<quint32>(bytes + 20) != 0 &&
+                 isWhole(at + i + kHeader, moved->size, moved->sum)))
                 return true;
         }
         at += block.size() - kHeader + 1; // a header may lie across the end of the block
