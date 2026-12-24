@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <numbers>
+#include <span>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -75,21 +76,25 @@ Lines linesOf(const proto::DrawablePtr& drawable) {
     return lines;
 }
 
-void makePoints(Run& run, double deviation) {
+QPolygonF pointsOf(std::span<const geom::Segment> segments, double deviation) {
     const auto at = [](geom::Vec2 p) { return QPointF(p.x, p.y); };
-    const std::vector<geom::Segment>& segments = run.contour->segments();
-    run.deviation = deviation;
-    run.points.clear();
-    run.points << at(segments[run.first].start());
-    for (std::size_t s = run.first; s < run.last; ++s) {
-        const geom::Segment& segment = segments[s];
+    QPolygonF points;
+    points << at(segments.front().start());
+    for (const geom::Segment& segment : segments) {
         if (segment.kind() != geom::Segment::Kind::Line) {
             const std::size_t n = piecesOf(segment, deviation);
             for (std::size_t i = 1; i < n; ++i)
-                run.points << at(segment.pointAt(static_cast<double>(i) / static_cast<double>(n)));
+                points << at(segment.pointAt(static_cast<double>(i) / static_cast<double>(n)));
         }
-        run.points << at(segment.end());
+        points << at(segment.end());
     }
+    return points;
+}
+
+void makePoints(Run& run, double deviation) {
+    run.deviation = deviation;
+    run.points = pointsOf(
+        std::span(run.contour->segments()).subspan(run.first, run.last - run.first), deviation);
 }
 
 bool overlaps(const geom::Bounds& a, const geom::Bounds& b) {
@@ -236,6 +241,17 @@ geom::Bounds LinePainter::boundsOf(const IdSet& ids) const {
 }
 
 } // namespace
+
+void paintOutline(QPainter& painter, const Camera& camera, const geom::Contour& outline,
+                  const QColor& colour) {
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(QPen(colour, kMarkWidth));
+    painter.setBrush(Qt::NoBrush);
+    painter.drawPolyline(
+        camera.transform().map(pointsOf(outline.segments(), kDeviation / camera.scale())));
+    painter.restore();
+}
 
 std::unique_ptr<SheetPainter> makeSheetPainter() {
     return std::make_unique<LinePainter>();

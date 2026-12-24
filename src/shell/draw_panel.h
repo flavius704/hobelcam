@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: EUPL-1.2
+#pragma once
+
+#include "shell/draw_tool.h"
+
+#include <QFrame>
+
+#include <cstddef>
+#include <optional>
+#include <vector>
+
+class QBoxLayout;
+class QLabel;
+class QLineEdit;
+class QPushButton;
+
+namespace hobel::shell {
+
+// The numbers of what is being drawn. They follow the mouse, and a person can type them instead.
+class DrawPanel : public QFrame {
+    Q_OBJECT
+public:
+    explicit DrawPanel(const DrawTool& tool, QWidget* parent = nullptr);
+
+    // `blocked` says why nothing can be drawn now, if that is so.
+    void take(const Drawing& drawing, const QString& blocked);
+    // Begins a number with what was typed over the picture: that of the size, or of the place if
+    // there is no size yet.
+    void beginNumber(const QString& first);
+
+signals:
+    void typed(std::size_t field, std::optional<double> number);
+    void pointAsked();
+    void finishAsked();
+    void escaped();
+    void closed();
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override;
+    void keyPressEvent(QKeyEvent* event) override;
+
+private:
+    void add(const PathField& field, QBoxLayout& row);
+    void returnPressed();
+    void enable(QPushButton& button, bool isEnabled);
+
+    const DrawTool& m_tool;
+    std::vector<QLineEdit*> m_lines;
+    QLabel* m_hint;
+    QPushButton* m_point = nullptr; // only if it draws points
+    QPushButton* m_finish;
+    bool m_hasTypedPoint = false;
+};
+
+} // namespace hobel::shell

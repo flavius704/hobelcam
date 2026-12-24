@@ -25,9 +25,12 @@ namespace hobel::shell {
 
 class Canvas;
 class CheckPanel;
+class DrawPanel;
 class ImportDialog;
 class PathPanel;
 class SidePanel;
+struct DrawCall;
+struct DrawTool;
 struct PanelEdit;
 struct PathTool;
 class WorkingCopy;
@@ -64,6 +67,7 @@ public:
     // Null while there is no picture.
     const proto::ViewSheet* shownSheet() const;
     bool hasSelection() const;
+    bool isDrawing() const; // something is begun and not finished yet
     // The selected objects of the sheet that is shown. `to` as arrange.reorder takes it.
     void reorderSelected(const QString& to);
     void moveSelectedTo(const doc::Id& layer, std::int64_t seen);
@@ -74,6 +78,9 @@ public:
     // One of those in path_tools.h, with the selected objects. Most ask something first.
     void usePathTool(const PathTool& tool);
     void checkSheet();
+    // Null to select and move.
+    void useDrawTool(const DrawTool* tool);
+    const DrawTool* drawTool() const;
     // Asks what has to be asked. Then closed(), or closeRefused() if the person changed
     // their mind or it could not be saved.
     void close();
@@ -110,6 +117,11 @@ private:
     void exported(const QString& path, const QJsonObject& value);
     void runPathTool(const PathTool& tool, QJsonObject args);
     void pathDone(const PathTool& tool, const IdSet& before, const QJsonObject& result);
+    void draw(const DrawCall& call, int number);
+    const proto::ViewLayer* activeLayer() const; // or null
+    QString whyNotDrawn() const;                 // empty if it can be
+    void showDrawing();
+    void closeDrawPanel();
     void showBroken();
     void showPanels(); // what the panels below the picture need to know of it
     void closePathPanel();
@@ -142,6 +154,7 @@ private:
     std::unique_ptr<WorkingCopy> m_copy; // of the client
     doc::Id m_nextSheet;                 // to be shown as soon as it is there
     bool m_hadSelection = false;         // when changed() was sent
+    bool m_wasDrawing = false;           // then too
     bool m_isLeaving = false;            // close() has begun
     bool m_hasNotes = false;  // they have been shown
     QJsonArray m_disconnect;  // clients that the person has agreed to disconnect by that
@@ -159,6 +172,7 @@ private:
     QPointer<PathPanel> m_pathPanel;
     std::vector<doc::Id> m_pathObjects; // that it knows
     std::int64_t m_pathSeen = 0;        // in this revision
+    QPointer<DrawPanel> m_drawPanel;
     QPointer<CheckPanel> m_checkPanel;
     doc::Id m_checkedSheet;
     // Objects that came from others, to be selected with them once the window shows them.

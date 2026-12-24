@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #pragma once
 
+#include "shell/draw_tool.h"
 #include "shell/frame_maker.h"
 
 #include <QWidget>
@@ -60,6 +61,24 @@ public:
     // is not finished does not.
     void leaveGesture();
 
+    // With a tool the left button draws with it. Null to select and move again. What was being
+    // drawn is given up.
+    void setDrawTool(const DrawTool* tool, std::vector<double> numbers = {});
+    // Null without a tool. What is being drawn stays when the keyboard goes elsewhere, as its
+    // numbers can be typed.
+    const Drawing* drawing() const { return m_drawing ? &*m_drawing : nullptr; }
+    // The layer takes nothing if this is false.
+    void setCanDraw(bool canDraw) { m_canDraw = canDraw; }
+    void typeNumber(std::size_t field, std::optional<double> number);
+    void addPoint();
+    void finishDrawing(); // if it is complete
+    bool takeBackPoint(); // false if nothing is being drawn
+    // Gives up what is being drawn, or the tool if there is nothing.
+    void escapeDrawing();
+    // About drawAsked(): it is there in this revision, or not at all.
+    void drawn(int number, std::optional<std::int64_t> revision);
+    void forgetDrawn(); // nobody will say so any more
+
     QSize sizeHint() const override { return {900, 600}; }
 
 signals:
@@ -75,6 +94,12 @@ signals:
     void moveAsked(const std::vector<hobel::doc::Id>& ids, hobel::geom::Vec2 by);
     void removeAsked(const std::vector<hobel::doc::Id>& ids);
 
+    void drawingChanged();
+    void drawAsked(const hobel::shell::DrawCall& call, int number);
+    void drawBlocked();                     // someone tried
+    void numberBegun(const QString& typed); // over the picture
+    void drawingLeft();
+
 protected:
     void paintEvent(QPaintEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
@@ -82,6 +107,7 @@ protected:
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
+    void mouseDoubleClickEvent(QMouseEvent* event) override;
     void leaveEvent(QEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
     void keyReleaseEvent(QKeyEvent* event) override;
@@ -95,6 +121,7 @@ private:
     void paintFrame(QPainter& painter, const Frame& frame, geom::Vec2 travel) const;
     void paintSelectionFrame(QPainter& painter) const;
     void paintPlaces(QPainter& painter) const;
+    void paintDrawing(QPainter& painter) const;
     bool hasBoth() const;
     void setCamera(const Camera& camera);
     void changed(); // paint what there is and ask for a sharp picture
@@ -121,6 +148,16 @@ private:
     void setMoved(geom::Vec2 moved);
     bool nudge(const QKeyEvent& event); // false if there is nothing to move
     void ask(const std::vector<doc::Id>& ids);
+
+    Drawing::Pointer pointAt(QPointF at, bool isOther); // what it snaps to
+    void drawPress(const QMouseEvent& event);
+    void drawTo(QPointF to, bool isOther);
+    void drawRelease(const QMouseEvent& event);
+    bool drawKey(const QKeyEvent& event); // false if it means nothing for it
+    void drawingMoved();                  // paint and tell
+    void followCamera(const Camera& before);
+    void pointAgain(); // what is begun goes to where the pointer is now
+    void forgetSent();
 
     Scene m_scene;
     // Where the other sheets were left.
@@ -152,6 +189,22 @@ private:
     bool m_isOverSelected = false;
 
     std::vector<geom::Vec2> m_places;
+
+    std::optional<Drawing> m_drawing;
+    bool m_canDraw = true;
+    QPointF m_drawAt;                   // where the pointer is
+    bool m_isDrawnOther = false;        // Ctrl was held there
+    std::optional<QPointF> m_drawnFrom; // where the button went down that is still down
+    bool m_isPulled = false;            // far enough for a drag since
+    // What was drawn stays in sight until the picture has it.
+    struct Sent {
+        int number;
+        geom::Contour outline;
+        std::optional<std::int64_t> revision;
+        std::optional<Drawing> ifRefused;
+    };
+    std::vector<Sent> m_sent;
+    int m_lastSent = 0;
 
     SheetIndex m_index;
     bool m_isIndexed = false; // it is made when it is needed

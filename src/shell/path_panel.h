@@ -51,7 +51,6 @@ private:
     void add(const PathField& field, QBoxLayout& row);
     // Nothing, and why, while something that is typed is not as it has to be.
     std::optional<QJsonObject> args(QString* why = nullptr) const;
-    static QString whatItNeeds(const PathField& field);
     void look();                             // soon
     void lookNow();
     void looked(const ProjectClient::Outcome& outcome);

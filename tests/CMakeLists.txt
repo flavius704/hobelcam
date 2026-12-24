@@ -189,6 +189,8 @@ hobel_test(tst_sheet_index SOURCES unit/tst_sheet_index.cpp DEPENDS hobel_shell)
 hobel_test(tst_canvas SOURCES unit/tst_canvas.cpp support/widget_test_main.h DEPENDS hobel_shell)
 hobel_test(tst_path_tools SOURCES unit/tst_path_tools.cpp support/peer.h support/widget_test_main.h
     DEPENDS hobel_shell)
+hobel_test(tst_draw_tool SOURCES unit/tst_draw_tool.cpp support/peer.h support/widget_test_main.h
+    DEPENDS hobel_shell)
 hobel_test(tst_side_panel SOURCES unit/tst_side_panel.cpp support/peer.h support/widget_test_main.h
     DEPENDS hobel_shell)
 if(UNIX) # hosts are stopped with signals

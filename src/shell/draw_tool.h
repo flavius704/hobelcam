@@ -1,0 +1,136 @@
+// SPDX-License-Identifier: EUPL-1.2
+#pragma once
+
+#include "geom/contour.h"
+#include "geom/vec2.h"
+#include "shell/path_tools.h"
+
+#include <QJsonObject>
+#include <QString>
+
+#include <cstddef>
+#include <optional>
+#include <span>
+#include <utility>
+#include <vector>
+
+namespace hobel::shell {
+
+// What draws a new object. All that the window knows about it is here and in Drawing.
+struct DrawTool {
+    enum class Shape { Rectangle, Circle, Ellipse, Polygon, Star, Line, Curve };
+    Shape shape;
+    const char* title; // these two not translated yet
+    const char* hint;  // how the mouse does it
+    const char* name;  // in the settings
+    // The first two are the place. After them come those that the mouse gives too.
+    std::span<const PathField> fields;
+    std::size_t sizes;
+
+    // Point after point, until someone says that it is enough.
+    bool hasPoints() const { return shape == Shape::Line || shape == Shape::Curve; }
+};
+
+std::span<const DrawTool> drawTools();
+
+// The numbers of the last time, or the usual ones.
+std::vector<double> rememberedNumbers(const DrawTool& tool);
+void rememberNumbers(const DrawTool& tool, const std::vector<double>& numbers);
+
+// A command, without the layer to draw on.
+struct DrawCall {
+    QString command;
+    QJsonObject args;
+    geom::Contour outline; // what it will look like
+};
+
+// One new object on its way. The mouse and typed numbers make it together: a typed number holds
+// until the object is made, and the mouse gives the others.
+class Drawing {
+public:
+    Drawing(const DrawTool& tool, std::vector<double> numbers);
+
+    const DrawTool& tool() const { return *m_tool; }
+    const std::vector<double>& numbers() const { return m_numbers; }
+    // The number is as the person typed it, and must stay so.
+    bool isTyped(std::size_t field) const { return m_held[field] != Held::No; }
+    bool isAnyTyped() const { return has(Held::Typed) || has(Held::Wrong); }
+    // Length and angle mean nothing before there is a point to go on from.
+    bool isOfUse(std::size_t field) const;
+    // Nothing if what was typed is not what the field needs.
+    void type(std::size_t field, std::optional<double> number);
+
+    struct Pointer {
+        geom::Vec2 at;
+        // Steps in a mm to round to, or 0 for a place that is meant exactly.
+        double perMm = 0.0;
+    };
+    // There is a first point, and the rest follows the mouse.
+    bool isBegun() const { return m_anchor || !m_nodes.empty(); }
+    void moveTo(const Pointer& pointer);
+    // These two say whether the object is complete now.
+    bool press(const Pointer& pointer);
+    bool addPoint(); // the one that the numbers say
+    bool hasPointer() const { return m_pointer.has_value(); }
+    // Bends the curve at the point that was pressed, if it is the last one now.
+    void pull(const Pointer& pointer);
+    // False if there is none.
+    bool takeBackPoint();
+    // Nothing is begun and nothing typed any more. False if that was so already.
+    bool giveUp();
+
+    std::optional<geom::Vec2> firstPoint() const; // of several
+    // The same, if a click there would close it.
+    std::optional<geom::Vec2> closesAt() const;
+    // Whether something typed waits to become a point.
+    bool hasTypedPoint() const;
+
+    // What there would be if it ended here. Nothing if that is nothing, or if nobody has begun or
+    // typed anything: a size from the last time alone is not meant to become an object.
+    std::optional<geom::Contour> outline() const;
+    // The line from the last point of a curve along which it is bent there.
+    std::optional<std::pair<geom::Vec2, geom::Vec2>> handle() const;
+    QString sizeText() const;
+
+    // Nothing if it is not complete or not possible, or if outline() shows nothing. Why is empty if
+    // there is only something missing yet.
+    std::optional<DrawCall> call() const;
+    QString why() const;
+    // It is made. The numbers stay for the next one, but no longer hold.
+    void made();
+    // Before made(): where to go on if that is refused, so that no point and no typed number is
+    // lost. Nothing if it is easily done again: a shape that was dragged.
+    std::optional<Drawing> ifRefused() const;
+
+private:
+    enum class Held { No, Typed, Wrong };
+    // The curve comes in against the handle and leaves along it.
+    struct Node {
+        geom::Vec2 at;
+        geom::Vec2 handle;
+    };
+
+    void begin(const Pointer& pointer);
+    void follow();
+    void followPoint();
+    double number(std::size_t field, double fromMouse); // the typed one if there is one
+    geom::Vec2 place() const { return {m_numbers[0], m_numbers[1]}; }
+    bool add(geom::Vec2 point);
+    bool canClose() const;
+    bool has(Held held) const;
+    void release(); // what was typed
+    std::optional<geom::Contour> path(std::vector<Node> nodes) const;
+    std::optional<geom::Contour> shape() const;
+
+    const DrawTool* m_tool;
+    std::vector<double> m_numbers;
+    std::vector<Held> m_held;
+    std::vector<double> m_before; // numbers, when it was begun
+    std::optional<geom::Vec2> m_anchor;
+    std::optional<Pointer> m_pointer;
+    std::vector<Node> m_nodes;
+    bool m_isClosed = false;
+    bool m_canBend = false; // the last press was on the last point
+};
+
+} // namespace hobel::shell
