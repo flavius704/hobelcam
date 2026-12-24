@@ -151,6 +151,32 @@ private slots:
         QVERIFY(isAt(transformer.point(), {10, 20}));
     }
 
+    // The other one is the very same as before.
+    void onlyTheFirstMoved() {
+        const Objects before = two();
+        Transformer transformer;
+        transformer.take(before);
+        // Not a place of the box, as that is found from the box anyway.
+        transformer.put({0, 0});
+        transformer.take({before[0], two({7, 0})[1]});
+        QVERIFY(isAt(transformer.point(), {0, 0}));
+    }
+
+    // It ends where it did, and still it is no movement.
+    void mirroredAboutItsChord() {
+        const auto withArc = [](double bulge) {
+            return Objects{
+                object("a", {box({0, 4}, 10, 2)}),
+                object("b", {*geom::ContourBuilder({20, 5}).arcTo({24, 5}, bulge).open()})};
+        };
+        Transformer transformer;
+        transformer.take(withArc(2.0));
+        transformer.choose(Anchor::Upper);
+        const Vec2 at = *transformer.point();
+        transformer.take(withArc(-2.0));
+        QVERIFY(isAt(transformer.point(), at));
+    }
+
     // That leaves its first point in place, but it is no movement.
     void sizedFromItsCorner() {
         Transformer transformer;

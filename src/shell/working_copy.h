@@ -59,15 +59,22 @@ public:
     // object as the command leaves it, or without contours if it is gone, and shows at once.
     void reshape(const proto::DrawablePtr& shape, const QString& command, const QJsonObject& args,
                  const QString& failed);
+    // Any command that has no part in what is shown before the host has done it, such as one that
+    // draws. What the person changes goes through this class, as only then isBehind() is right.
+    void run(const QString& command, const QJsonObject& args, ProjectClient::Reply reply,
+             ProjectClient::Controls controls = {});
+    // For one that had to go another way, once it is done: the revision that it made.
+    void wasRun(std::int64_t revision);
     void undo(ProjectClient::Reply reply);
     void redo(ProjectClient::Reply reply);
-    // Whether an edit, or an undo or redo, is on its way that view() does not show yet.
+    // Whether something that the person did is on its way that view() does not show yet.
     bool isBehind() const;
     // The revision that the person can have seen.
     std::int64_t seen() const { return m_began.value_or(m_client.seen()); }
 
 signals:
     void changed(); // the view or the selection
+    void fellBehind(); // isBehind() may have become true. That it ended is told by changed()
     // An edit was not carried out. The sentence says why.
     void refused(const QString& message);
 
@@ -112,7 +119,7 @@ private:
     proto::ViewPtr m_view;
     std::list<Edit> m_edits; // oldest first
     std::vector<std::weak_ptr<bool>> m_steps;
-    std::int64_t m_stepped = 0; // the revision that the newest one made
+    std::int64_t m_stepped = 0; // the newest revision that one of them made
     // The revision seen when the gesture began. None outside of one.
     std::optional<std::int64_t> m_began;
 

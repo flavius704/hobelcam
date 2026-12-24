@@ -186,27 +186,38 @@ void WorkingCopy::reshape(const proto::DrawablePtr& shape, const QString& comman
     send(command, args, std::move(edit), seen());
 }
 
+void WorkingCopy::run(const QString& command, const QJsonObject& args, ProjectClient::Reply reply,
+                      ProjectClient::Controls controls) {
+    m_client.command(command, args, step(std::move(reply)), std::move(controls));
+}
+
+void WorkingCopy::wasRun(std::int64_t revision) {
+    m_stepped = std::max(m_stepped, revision);
+    if (isBehind())
+        emit fellBehind();
+}
+
 void WorkingCopy::undo(ProjectClient::Reply reply) {
     m_client.undo(step(std::move(reply)));
-    emit changed(); // it is behind now
 }
 
 void WorkingCopy::redo(ProjectClient::Reply reply) {
     m_client.redo(step(std::move(reply)));
-    emit changed();
 }
 
 ProjectClient::Reply WorkingCopy::step(ProjectClient::Reply reply) {
     const Step isWaiting = std::make_shared<bool>(true);
     std::erase_if(m_steps, [](const auto& each) { return each.expired(); });
     m_steps.push_back(isWaiting);
+    emit fellBehind();
     return [this, isWaiting, reply = std::move(reply)](const ProjectClient::Outcome& outcome) {
         *isWaiting = false;
-        // The view with it comes later than the reply.
         if (!refusal(outcome))
-            m_stepped = std::get<QJsonObject>(outcome).value(text("revision")).toInteger();
+            wasRun(std::get<QJsonObject>(outcome).value(text("revision")).toInteger());
         reply(outcome);
-        emit changed();
+        // The view with it comes later than the reply, and says so itself.
+        if (!isBehind())
+            emit changed();
     };
 }
 

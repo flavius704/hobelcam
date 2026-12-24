@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "shell/project_tab.h"
 
+#include "geom/tolerance.h"
 #include "shell/canvas.h"
 #include "shell/check_panel.h"
 #include "shell/draw_panel.h"
@@ -28,6 +29,7 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <cmath>
 #include <utility>
 
 namespace hobel::shell {
@@ -88,6 +90,15 @@ QString cutHint(Scissors::Cut::Kind kind) {
     }
     return ProjectTab::tr("Click the piece of an outline that is to go. It reaches to where the "
                           "outline meets something on both sides.");
+}
+
+// Worked out from two views, so not to the last bit.
+bool isSamePiece(const geom::Contour& a, const geom::Contour& b) {
+    const geom::Bounds in = a.bounds();
+    const geom::Bounds out = b.bounds();
+    return geom::distance(in.min, out.min) <= geom::tol::kSamePoint &&
+           geom::distance(in.max, out.max) <= geom::tol::kSamePoint &&
+           std::abs(a.length() - b.length()) <= geom::tol::kSamePoint;
 }
 
 } // namespace
@@ -392,7 +403,7 @@ void ProjectTab::showView() {
     if (m_nextClick && !m_copy->isBehind())
         if (const NextClick next = *std::exchange(m_nextClick, std::nullopt);
             next.sheet == m_canvas->sheet())
-            m_cutPanel ? cut(next.point) : pickCorner(next.point);
+            m_cutPanel ? cutNext(next) : pickNext(next);
     // One that only moves shows at once and leads to here again.
     while (!m_orders.empty() && !m_copy->isBehind()) {
         const TransformOrder next = m_orders.front();
@@ -431,7 +442,7 @@ void ProjectTab::edit(const PanelEdit& edit) {
 
 void ProjectTab::send(const PanelEdit& edit) {
     m_canvas->leaveGesture();
-    m_client->command(
+    m_copy->run(
         edit.command, edit.args,
         [this, edit](const auto& outcome) {
             if (const auto* error = refusal(outcome)) {
@@ -686,13 +697,32 @@ CornerPicker::Look ProjectTab::showCorner(std::optional<geom::Vec2> point) {
 void ProjectTab::pickCorner(geom::Vec2 point) {
     if (!isAtCorners())
         return;
-    if (m_copy->isBehind()) {
-        m_nextClick = {m_canvas->sheet(), point};
+    const CornerPicker::Look look = showCorner(point);
+    if (!m_copy->isBehind())
+        return carryOut(look, point);
+    // As with the scissors.
+    m_nextClick.reset();
+    if (look.kind == CornerPicker::Look::Kind::Side ||
+        look.kind == CornerPicker::Look::Kind::Corner)
+        m_nextClick = NextClick{m_canvas->sheet(), point, look.cut};
+    else
+        carryOut(look, point);
+}
+
+void ProjectTab::pickNext(const NextClick& next) {
+    if (!isAtCorners())
         return;
-    }
+    const CornerPicker::Look now = showCorner(next.point);
+    // A click that only keeps a side has nothing to compare.
+    if (now.cut && next.piece ? isSamePiece(*now.cut, *next.piece) : !now.cut && !next.piece)
+        carryOut(now, next.point);
+    else
+        emit said(tr("What was clicked has changed meanwhile. The corner was left as it was."));
+}
+
+void ProjectTab::carryOut(const CornerPicker::Look& look, geom::Vec2 point) {
     using Kind = CornerPicker::Look::Kind;
     const PathTool& tool = m_pathPanel->tool();
-    const CornerPicker::Look look = showCorner(point);
     switch (look.kind) {
     case Kind::Nothing:
         return;
@@ -861,7 +891,7 @@ void ProjectTab::draw(const DrawCall& call, int number) {
     rememberNumbers(drawing.tool(), drawing.numbers());
     QJsonObject args = call.args;
     args.insert(text("on"), layer->id);
-    m_client->command(call.command, args, [this, number](const auto& outcome) {
+    m_copy->run(call.command, args, [this, number](const auto& outcome) {
         if (const auto* error = refusal(outcome)) {
             m_canvas->drawn(number, std::nullopt);
             emit said(error->message + u' ' + tr("Nothing was drawn."));
@@ -898,9 +928,12 @@ void ProjectTab::beginToCut() {
     m_canvas->setPicking(true);
 }
 
+Scissors::Cut ProjectTab::cutAt(geom::Vec2 point) {
+    return m_scissors.at(m_canvas->view(), m_canvas->index(), point, m_canvas->reach());
+}
+
 Scissors::Cut ProjectTab::showCut(geom::Vec2 point) {
-    Scissors::Cut cut =
-        m_scissors.at(m_canvas->view(), m_canvas->index(), point, m_canvas->reach());
+    Scissors::Cut cut = cutAt(point);
     m_cutHint->setText(cutHint(cut.kind));
     m_canvas->setPiece(cut.piece);
     return cut;
@@ -909,20 +942,38 @@ Scissors::Cut ProjectTab::showCut(geom::Vec2 point) {
 void ProjectTab::cut(geom::Vec2 point) {
     if (!m_cutPanel || !isReady())
         return;
-    if (m_copy->isBehind()) {
-        m_nextClick = {m_canvas->sheet(), point};
-        return;
-    }
+    if (!m_copy->isBehind())
+        return carryOut(showCut(point), point);
+    m_nextClick.reset();
+    // What was clicked before stays marked, so this one is not.
+    if (const Scissors::Cut next = cutAt(point); next.piece)
+        m_nextClick = NextClick{m_canvas->sheet(), point, *next.piece};
+    else
+        carryOut(next, point);
+}
+
+void ProjectTab::cutNext(const NextClick& next) {
+    const Scissors::Cut now = showCut(next.point);
+    if (now.piece && isSamePiece(*now.piece, *next.piece))
+        carryOut(now, next.point);
+    else
+        emit said(tr("What was clicked has changed meanwhile. Nothing was cut."));
+}
+
+void ProjectTab::carryOut(const Scissors::Cut& cut, geom::Vec2 point) {
     using Kind = Scissors::Cut::Kind;
-    const Scissors::Cut cut = showCut(point);
     if (cut.kind == Kind::Object)
         return m_copy->remove({cut.objects.front()});
     if (cut.kind != Kind::Piece) {
         emit said(cut.kind == Kind::Nothing ? tr("There is no outline here.") : cutHint(cut.kind));
         return;
     }
-    // The command looks for the outline once more, by the same rule.
-    m_copy->changeAt(cut.objects, text("path.trim"),
+    // The command looks for the outline once more, by the same rule. What is locked or hidden
+    // decides about that too, so the layers count, next after what is cut.
+    std::vector<doc::Id> counted = cut.objects;
+    for (const proto::ViewLayer& layer : shownSheet()->layers)
+        counted.insert(counted.begin() + 1, layer.id);
+    m_copy->changeAt(counted, text("path.trim"),
                      {{text("sheet"), m_canvas->sheet()},
                       {text("at"), QJsonArray{point.x, point.y}},
                       {text("radius"), m_canvas->reach()}},
@@ -1007,6 +1058,7 @@ void ProjectTab::beginToEditNodes() {
     m_nodePanel->show();
     NodeHand* hand = m_nodeHand.get();
     WorkingCopy* copy = m_copy.get();
+    connect(copy, &WorkingCopy::fellBehind, hand, [hand] { hand->setWaiting(true); });
     connect(hand, &NodeHand::began, copy, &WorkingCopy::begin);
     connect(hand, &NodeHand::ended, copy, &WorkingCopy::end);
     connect(hand, &NodeHand::changed, this, &ProjectTab::showNodePanel);
@@ -1144,6 +1196,7 @@ void ProjectTab::askImport(const QString& path) {
                 const QJsonObject value = result.value(text("value")).toObject();
                 Imported imported;
                 imported.revision = result.value(text("revision")).toInteger();
+                m_copy->wasRun(imported.revision);
                 imported.total = value.value(text("total")).toInteger();
                 imported.before = before;
                 for (const QJsonValue& id : value.value(text("ids")).toArray())
