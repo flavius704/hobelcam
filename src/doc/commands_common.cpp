@@ -245,6 +245,35 @@ QJsonArray noteList(const std::vector<ImportNote>& notes) {
     return all;
 }
 
+Result<ObjectPlace> namedPath(const Project& project, const Arguments& arguments) {
+    const Id id = arguments.text("object");
+    auto place = findObject(project, id);
+    if (!place)
+        return refusal("not_found", QStringLiteral("There is no object %1.").arg(id), {}, "object");
+    if (std::holds_alternative<Group>(place->object->content))
+        return refusal("not_a_path", QStringLiteral("Object %1 is a group.").arg(id),
+                       QStringLiteral("Name a path in it; query.children lists them."), "object");
+    return std::move(*place);
+}
+
+Result<ObjectPlace> editablePath(const Project& project, const Arguments& arguments) {
+    auto place = namedPath(project, arguments);
+    if (place && place.value().layer->locked)
+        return refusal("locked",
+                       QStringLiteral("Object %1 is on the locked layer %2, so it cannot change.")
+                           .arg(place.value().object->id, place.value().layer->id),
+                       QStringLiteral("Unlock the layer with layer.lock."), "object");
+    return place;
+}
+
+const std::vector<geom::Contour>& contoursOf(const Object& path) {
+    return std::get<Path>(path.content).contours;
+}
+
+QJsonArray json(geom::Vec2 p) {
+    return {p.x, p.y};
+}
+
 void eachPath(const Object& object, const std::function<void(const Object&, const Path&)>& visit) {
     if (const auto* group = std::get_if<Group>(&object.content)) {
         for (const ObjectPtr& child : group->children)
