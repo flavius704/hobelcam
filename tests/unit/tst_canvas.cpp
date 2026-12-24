@@ -1640,8 +1640,11 @@ private slots:
         desk.go({60, 50});
         QCOMPARE(desk.take(), QStringList{str("select v1")});
         QCOMPARE(take(), QStringList{});
+        desk.go({50, 50});
+        QCOMPARE(desk.canvas.cursor().shape(), Qt::SizeAllCursor);
 
         desk.canvas.setPicking(true);
+        QCOMPARE(desk.canvas.cursor().shape(), Qt::CrossCursor);
         desk.go({50, 40});
         QCOMPARE(take(), QStringList{str("at 50.0 40.0")});
         QCOMPARE(desk.canvas.cursor().shape(), Qt::CrossCursor); // it moves nothing

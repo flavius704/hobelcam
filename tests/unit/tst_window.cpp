@@ -4518,7 +4518,11 @@ private slots:
         action(shop.window, "Scissors")->trigger();
         const auto revision = shop.project().view()->revision;
         shop.click({40, 10});
-        QVERIFY(shop.canvas().piece()); // until it is gone
+        const auto marked = shop.canvas().piece();
+        QVERIFY(marked);
+        shop.go({40, 40});
+        if (shop.project().view()->revision == revision)
+            QVERIFY(shop.canvas().piece() == marked); // until it is gone
         shop.click({40, 40});
         QVERIFY(shop.settles());
         QVERIFY(until([&] { return shop.project().view()->revision == revision + 2; }));
@@ -4550,6 +4554,9 @@ private slots:
                 shop.key(Qt::Key_Escape);
             else
                 Lists{shop}.choose("sheets", 1);
+            // Also if the scissors are taken up again at once.
+            if (isLeft)
+                action(shop.window, "Scissors")->trigger();
             QVERIFY(shop.settles());
             QVERIFY(shop.settles());
             QCOMPARE(shop.messages, QStringList{});
