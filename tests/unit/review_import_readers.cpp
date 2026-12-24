@@ -298,6 +298,24 @@ private slots:
         QCOMPARE(shapes(readWmf(wmf(order(0x0149, {0, 0}) + kStroke))), u"#000000: 0,0 L5,0");
     }
 
+    // Only the lowest bit turns the drawing, and there is one note however often it is said.
+    void wmfLayouts() {
+        const auto notesAfter = [](const QByteArray& orders) {
+            const Imported result = readWmf(wmf(orders + kStroke));
+            return codes(result) + u' ' + shapes(result);
+        };
+        const QString drawn = u" #000000: 0,0 L5,0"_s;
+        for (const int none : {0, 2, 4, 8, 0x10})
+            QCOMPARE(notesAfter(order(0x0149, {none, 0})), drawn);
+        QCOMPARE(notesAfter(order(0x0149, {9, 0})), u"right_to_left" + drawn);
+        // Some writers give one word only.
+        QCOMPARE(notesAfter(order(0x0149, {1})), u"right_to_left" + drawn);
+        const Imported twice =
+            readWmf(wmf(order(0x0149, {1, 0}) + order(0x0149, {1, 0}) + kStroke));
+        QCOMPARE(twice.notes.size(), 1);
+        QVERIFY(twice.notes.front().message.startsWith(u"The file is drawn"));
+    }
+
     // A mask in a mask, one in several parts and one that is painted too.
     void masksInMasks() {
         const auto box = [](int left, int right) {
