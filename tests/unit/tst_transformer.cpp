@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: EUPL-1.2
 // Which point numbers about the selected objects refer to, and what commands become of them.
+#include "doc/document.h"
 #include "geom/path.h"
 #include "geom/transform.h"
 #include "shell/transformer.h"
@@ -227,6 +228,20 @@ private slots:
         QVERIFY(!transformer.call({Kind::MoveTo, 10.0, 20.0}));
         QVERIFY(!transformer.call({Kind::MoveTo}));
         QVERIFY(!transformer.call({Kind::MoveBy, 0.0, 0.0}));
+    }
+
+    // Neither side of the box may go beyond the largest coordinate.
+    void movesNoFurtherThanAllowed() {
+        Transformer transformer;
+        QVERIFY(transformer.take(two()));
+        const double most = doc::kLargestCoordinate;
+        const auto isTooFar = [&](Vec2 by) {
+            return transformer.isTooFar({Kind::MoveBy, by.x, by.y});
+        };
+        QVERIFY(!isTooFar({most - 70, most - 50}));
+        QVERIFY(isTooFar({most - 69, 0}) && isTooFar({0, most - 49}));
+        QVERIFY(!isTooFar({-most - 10, -most - 20}));
+        QVERIFY(isTooFar({-most - 11, 0}) && isTooFar({0, -most - 21}));
     }
 
     void turnsAndSlants() {
