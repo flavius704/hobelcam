@@ -3546,6 +3546,68 @@ private slots:
         QVERIFY2(frameOf(shop, 1).startsWith(str("110.00,7.00")), qPrintable(frameOf(shop, 1)));
     }
 
+    // A first side is held while an own change of its object is on its way, and Undo goes back
+    // through the clicks one by one.
+    void sidesOfWhatIsChanging() {
+        Workshop shop(2);
+        action(shop.window, "T-Bones...")->trigger();
+        Below{shop}.number().setText(str("3"));
+        // Four corners as fast as anybody can click: of those that wait only the last counts, but
+        // no side is taken for one of another pair.
+        shop.click({30, 40});
+        shop.click({60, 25}); // is sent
+        shop.click({30, 10});
+        shop.click({10, 25}); // waits
+        shop.click({20, 40}); // a first side
+        QCOMPARE(shop.canvas().marks().sides.size() > 0, true);
+        for (int i = 0; i < 3; ++i)
+            QVERIFY(shop.settles());
+        QCOMPARE(shop.messages,
+                 (QStringList{str("Corners changed: 1."), str("Corners changed: 1.")}));
+        QCOMPARE(frameOf(shop, 0), str("10.00,7.00 60.00,43.00"));
+        QCOMPARE(shop.canvas().marks().sides.size(), std::size_t(1));
+        shop.click({10, 25});
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.messages.size(), 3);
+        QCOMPARE(frameOf(shop, 0), str("10.00,7.00 60.00,43.00"));
+
+        // Undo: the side, then the corner that waits, then what is done.
+        const std::size_t before = segmentsOf(shop, 0);
+        shop.click({40, 10});
+        shop.click({60, 22}); // is sent
+        shop.click({130, 40});
+        shop.click({160, 25}); // waits
+        shop.click({130, 10}); // a first side
+        action(shop.window, "Undo")->trigger();
+        action(shop.window, "Undo")->trigger();
+        shop.go({85, 60});
+        for (int i = 0; i < 3; ++i)
+            QVERIFY(shop.settles());
+        QCOMPARE(shop.messages.size(), 4);
+        QCOMPARE(shop.canvas().marks().sides.size(), std::size_t(0));
+        QCOMPARE(segmentsOf(shop, 1), std::size_t(4));
+        QVERIFY(segmentsOf(shop, 0) > before);
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(until([&] { return segmentsOf(shop, 0) == before; }));
+    }
+
+    // If the first side has gone meanwhile, the window says so.
+    void saysThatTheSideIsGone() {
+        Workshop shop(1);
+        action(shop.window, "T-Bones...")->trigger();
+        Below{shop}.number().setText(str("3"));
+        shop.click({30, 40});
+        QCOMPARE(shop.canvas().marks().sides.size(), std::size_t(1));
+        QCOMPARE(run(shop.project(), "transform.move",
+                     obj({{"objects", "v1"}, {"by", QJsonArray{100, 0}}})),
+                 QString());
+        QVERIFY(shop.settles());
+        shop.go({85, 60});
+        QCOMPARE(shop.canvas().marks().sides.size(), std::size_t(0));
+        QCOMPARE(shop.messages,
+                 QStringList{str("The side that was clicked first has changed. Click it again.")});
+    }
+
     // An outline that crosses itself so that neither side is the inside.
     void dogbonesOfABowTie() {
         Workshop shop(0);

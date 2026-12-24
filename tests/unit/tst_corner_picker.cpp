@@ -120,7 +120,8 @@ private slots:
             QCOMPARE(round.kind, Kind::Corner);
             QCOMPARE(round.object, str("v1"));
             QCOMPARE(*round.corner, (Vec2{40, 40}));
-            QCOMPARE(round.args.value(str("at")).toArray(), (QJsonArray{QJsonArray{40.0, 40.0}}));
+            QCOMPARE(round.args.value(str("segments")).toArray(), QJsonArray{2});
+            QVERIFY(!round.args.contains(str("at")));
             QVERIFY(!round.args.contains(str("side")));
             QVERIFY(std::abs(round.cut->length() - 2.5 * std::numbers::pi) < 1e-9);
 
@@ -298,6 +299,129 @@ private slots:
         QVERIFY(sheet.at("corner.fillet", {40, 40}, radius(3)).cut);
         const double before = sheet.at("corner.fillet", {40, 40}, radius(3)).cut->length();
         QVERIFY(sheet.at("corner.fillet", {40, 40}, radius(6)).cut->length() > before + 1.0);
+    }
+
+    // Counted through all outlines of the object, as the command does.
+    void numberOfACorner() {
+        const Contour other = polygon({{40, 40}, {80, 40}, {80, 80}, {40, 80}});
+        Sheet sheet({square(), other});
+        const Look look = sheet.at("corner.fillet", {80, 80}, radius(5));
+        QCOMPARE(look.args.value(str("segments")).toArray(), QJsonArray{6});
+    }
+
+    // An outline with one corner goes from it all the way round. A line drawn in pieces is
+    // divided where the halves are most alike.
+    void twoSidesOfOneCorner() {
+        for (const bool isTurned : {false, true}) {
+            const Contour drop = *geom::ContourBuilder({0, 0})
+                                      .lineTo({40, 0})
+                                      .arcTo({40, 40}, 1.0)
+                                      .arcTo({0, 0}, std::tan(std::numbers::pi / 8))
+                                      .close();
+            Sheet sheet({isTurned ? drop.reversed() : drop});
+            sheet.keep({10, 0});
+            QVERIFY(sheet.picker.kept()->length() < drop.length() * 0.75);
+            const Vec2 far = sheet.view->sheets[0]
+                                 .layers[0]
+                                 .drawables[0]
+                                 ->contours[0]
+                                 .segments()[isTurned ? 0 : 2]
+                                 .pointAt(0.5);
+            const Look look = sheet.at("corner.t-bone", far, cutter(3));
+            QVERIFY(look.kind == Kind::Corner || look.kind == Kind::Left);
+            QCOMPARE(*look.corner, (Vec2{0, 0}));
+            QVERIFY(look.side && *look.side != *sheet.picker.kept());
+            QCOMPARE(sheet.at("corner.t-bone", {12, 0}, cutter(3)).kind, Kind::Same);
+        }
+    }
+
+    // One without any corner is one side, wherever it is clicked.
+    void circleIsOneSide() {
+        Sheet sheet({*geom::ContourBuilder({0, 0}).arcTo({40, 0}, 1.0).arcTo({0, 0}, 1.0).close()});
+        for (const Vec2 first : {Vec2{20, 20}, Vec2{20, -20}}) {
+            sheet.keep(first);
+            for (const Vec2 second : {Vec2{20, 20}, Vec2{20, -20}})
+                QCOMPARE(sheet.at("corner.t-bone", second, cutter(3)).kind, Kind::Same);
+        }
+    }
+
+    // Where two objects have a side in common, the other side says which of them is meant, in
+    // both orders.
+    void sideInCommon() {
+        for (const bool isInFront : {false, true}) {
+            const Contour right = polygon({{40, 0}, {80, 0}, {80, 40}, {40, 40}});
+            Sheet sheet({isInFront ? right : square()});
+            sheet.add({isInFront ? square() : right});
+            const QString left = isInFront ? str("v2") : str("v1");
+            const Vec2 common{40, 20};
+            for (const Vec2 own : {Vec2{20, 40}, Vec2{60, 40}})
+                for (const bool isCommonFirst : {false, true}) {
+                    sheet.picker.letGo();
+                    sheet.keep(isCommonFirst ? common : own);
+                    const Look look =
+                        sheet.at("corner.t-bone", isCommonFirst ? own : common, cutter(3));
+                    QCOMPARE(look.kind, Kind::Corner);
+                    QCOMPARE(*look.corner, (Vec2{40, 40}));
+                    QCOMPARE(look.object == left, own.x < 40);
+                }
+        }
+        // Only if they do lie on each other.
+        Sheet apart({square()});
+        apart.add({polygon({{40.5, 0}, {80, 0}, {80, 40}, {40.5, 40}})});
+        apart.keep({40, 20});
+        QCOMPARE(apart.at("corner.t-bone", {60, 40}, cutter(3)).kind, Kind::Apart);
+    }
+
+    // Neither side of it is the inside, and the command leaves it alone.
+    void bowTie() {
+        Sheet sheet({polygon({{0, 0}, {40, 40}, {40, 0}, {0, 40}})});
+        const Look look = sheet.at("corner.dogbone", {40, 40}, cutter(3));
+        QCOMPARE(look.kind, Kind::Crossed);
+        QVERIFY(!look.cut && look.corner);
+        QVERIFY(sheet.at("corner.fillet", {40, 40}, radius(3)).cut);
+    }
+
+    // A side that was clicked while its object was about to change is looked for again.
+    void heldSideThatChanges() {
+        Sheet sheet({square()});
+        sheet.add({polygon({{50, 0}, {90, 0}, {90, 40}, {50, 40}})});
+        auto& all = sheet.view->sheets[0].layers[0].drawables;
+        const auto change = [&](Contour contour) {
+            auto& now = sheet.view->sheets[0].layers[0].drawables;
+            auto made = std::make_shared<proto::Drawable>(*now[0]);
+            made->contours = {std::move(contour)};
+            now[0] = made;
+            sheet.show();
+        };
+        QCOMPARE(all.size(), std::size_t(2));
+        sheet.picker.keep(sheet.index, {20, 40}, 1.0, true);
+        QCOMPARE(*sheet.picker.keptAt(), (Vec2{20, 40}));
+        change(polygon({{0, 0}, {40, 0}, {40, 30}, {30, 40}, {0, 40}}));
+        sheet.picker.check(sheet.index, true);
+        QVERIFY(std::abs(sheet.picker.kept()->length() - 30.0) < 1e-9);
+        change(square());
+        sheet.picker.check(sheet.index, false);
+        QVERIFY(std::abs(sheet.picker.kept()->length() - 40.0) < 1e-9);
+        sheet.picker.expectChange();
+        change(square());
+        sheet.picker.check(sheet.index, false);
+        QVERIFY(sheet.picker.kept());
+        // Now nothing of the person's own is on its way any more.
+        change(square());
+        sheet.picker.check(sheet.index, false);
+        QVERIFY(!sheet.picker.kept());
+
+        // Also gone if there is nothing, or something else.
+        for (const double x : {200.0, 0.0}) {
+            sheet.picker.keep(sheet.index, {20, 40}, 1.0, true);
+            QVERIFY(sheet.picker.kept());
+            if (x == 0.0)
+                sheet.add({square()});
+            change(polygon({{200, 0}, {240, 0}, {240, 40}, {200, 40}}));
+            sheet.picker.check(sheet.index, true);
+            QVERIFY(!sheet.picker.kept());
+            change(square());
+        }
     }
 
     void heldSideThatIsGone() {

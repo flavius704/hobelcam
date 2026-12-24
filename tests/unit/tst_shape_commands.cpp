@@ -10,7 +10,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <numbers>
+#include <vector>
 
 using namespace hobel;
 using namespace hobel::doc;
@@ -387,6 +389,81 @@ private slots:
         QCOMPARE(d.treated(), 2);
         NEAR(d.area("v1"), 100.0 - 2.0 * (4.0 - kPi));
         QVERIFY(d.isLive("v2"));
+    }
+
+    // Two squares in a group that touch at a corner, and a corner named by the number of its
+    // segment.
+    void cornersByNumber() {
+        Drawing d;
+        d.rectangle(0, 0, 10, 10);
+        d.rectangle(10, 10, 10, 10);
+        ACCEPTED(d.on("arrange.group", "v1 v2")); // v3
+        d.rectangle(100, 0, 10, 10);              // v4
+        const Project before = d.session.project();
+        const auto numbers = [](std::initializer_list<int> all) {
+            QJsonArray made;
+            for (const int number : all)
+                made.append(number);
+            return made;
+        };
+        // Counted as query.segments does, through one square and then the other.
+        std::vector<int> shared;
+        int count = 0;
+        for (const char* id : {"v1", "v2"})
+            for (const Segment& segment : d.path(id).contours[0].segments()) {
+                if (segment.start() == Vec2{10, 10})
+                    shared.push_back(count);
+                ++count;
+            }
+        QCOMPARE(shared.size(), std::size_t(2));
+        QVERIFY(shared[0] < 4 && shared[1] >= 4);
+
+        const std::map<const char*, QJsonObject> all{
+            {"corner.fillet", {{str("radius"), 2}}},
+            {"corner.chamfer", {{str("distance"), 2}}},
+            {"corner.dogbone", {{str("radius"), 2}, {str("side"), str("inside")}}},
+            {"corner.t-bone", {{str("radius"), 2}, {str("side"), str("inside")}}}};
+        for (const auto& [command, given] : all) {
+            QJsonObject args = given;
+            args.insert(str("at"), QJsonArray{QJsonArray{10, 10}});
+            ACCEPTED(d.on(command, "v3", args));
+            QCOMPARE(d.treated(), 2);
+            ACCEPTED(d.run("project.undo", {}));
+            for (const int which : {0, 1}) {
+                args = given;
+                args.insert(str("segments"), numbers({shared[std::size_t(which)]}));
+                ACCEPTED(d.on(command, "v3", args));
+                QCOMPARE(d.treated(), 1);
+                QCOMPARE(d.segments(which ? "v1" : "v2"), std::size_t(4));
+                QVERIFY(d.segments(which ? "v2" : "v1") > 4);
+                ACCEPTED(d.run("project.undo", {}));
+            }
+            QVERIFY(sameContent(d.session.project(), before));
+
+            const auto revision = d.session.revision();
+            args.insert(str("segments"), numbers({7, 8}));
+            QCOMPARE(d.on(command, "v3", args), str("not_found@segments"));
+            args.insert(str("segments"), numbers({0}));
+            args.insert(str("at"), QJsonArray{QJsonArray{0, 0}});
+            QCOMPARE(d.on(command, "v3", args), str("invalid_params@segments"));
+            args.remove(str("at"));
+            QCOMPARE(d.on(command, "v3 v4", args), str("invalid_params@segments"));
+            args.insert(str("segments"), numbers({-1}));
+            QCOMPARE(d.on(command, "v3", args), str("out_of_range@segments"));
+            QCOMPARE(d.session.revision(), revision);
+        }
+        // Several, one of them twice, and the last there is.
+        ACCEPTED(d.on("corner.fillet", "v3",
+                      {{str("radius"), 2}, {str("segments"), numbers({7, 0, 7})}}));
+        QCOMPARE(d.treated(), 2);
+        QCOMPARE(d.segments("v1"), std::size_t(5));
+        QCOMPARE(d.segments("v2"), std::size_t(5));
+        // The start of an open contour is no corner.
+        d.line({QJsonArray{0, 50}, QJsonArray{10, 50}, QJsonArray{10, 60}}, false); // v5
+        ACCEPTED(
+            d.on("corner.fillet", "v5", {{str("radius"), 3}, {str("segments"), numbers({0, 1})}}));
+        QCOMPARE(d.treated(), 1);
+        QCOMPARE(d.skipped(), str("v5 0,50 no_corner"));
     }
 
     // Two corners of a side of 10 cannot both have a radius of 6. The one further left is kept,
