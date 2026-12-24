@@ -189,7 +189,10 @@ void compare(const Segment& a, const Segment& b, double radius, Tally& tally, co
     const CornerOutcome outcome = fillet(contour, radius, {1});
     const R result = outcome.corners.at(0).result;
     ++tally.cases;
-    const std::vector<Fit> places = fits(a, b, radius, sideOf(a, b), steps);
+    std::vector<Fit> places = fits(a, b, radius, sideOf(a, b), steps);
+    // Too few samples miss the near part of a curve that also comes back past the corner.
+    if (places.empty() && result == R::Treated)
+        places = fits(a, b, radius, sideOf(a, b), steps, 1000);
     const auto complain = [&](const char* why) {
         ++tally.bad;
         ++failures;
