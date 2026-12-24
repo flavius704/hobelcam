@@ -17,7 +17,9 @@
 #include <QFileInfo>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QtEndian>
 
+#include <bit>
 #include <cmath>
 #include <limits>
 #include <memory>
@@ -233,7 +235,128 @@ private slots:
             QVERIFY(records);
             const auto [count, end] = readThree(*records);
             QCOMPARE(count, i < 24 + body(1).size() ? 0 : i < last ? 1 : 2);
-            QCOMPARE(end, i < last ? RecordFile::Read::Damaged : RecordFile::Read::Torn);
+            // The last one cannot be told from one that was cut off if its size, the checksum of
+            // its bytes or these have changed. If its kind or the header's own checksum has, it
+            // is still whole. A kind that is too large is none.
+            const qsizetype in = i - last;
+            const bool isSeen = in < 0 || in == 4 || (in >= 20 && in < 24);
+            QCOMPARE(end, isSeen ? RecordFile::Read::Damaged : RecordFile::Read::Torn);
+        }
+    }
+
+    // What is behind a gap is not where it was written, but it must be seen all the same.
+    void missingOrTwice() {
+        const QByteArray whole = threeRecords(file("a"));
+        const qsizetype first = 24 + body(1).size();
+        const qsizetype second = 24 + body(2).size();
+        const auto read = [&](const QByteArray& bytes) {
+            write(file("a"), bytes);
+            const auto records = openRecords(file("a"));
+            return readThree(*records);
+        };
+        const QByteArray twice = whole.first(first) + whole;
+        QCOMPARE(read(twice), std::pair(1, RecordFile::Read::Damaged));
+        QCOMPARE(read(whole.sliced(1)), std::pair(0, RecordFile::Read::Damaged));
+        for (qsizetype n = 1; n < second; ++n) {
+            const QByteArray shorter = whole.first(first) + whole.sliced(first + n);
+            QCOMPARE(read(shorter), std::pair(1, RecordFile::Read::Damaged));
+        }
+        // The last one twice. If it is cut off, it is not a record, nor is what is inside it.
+        QCOMPARE(read(whole + whole.sliced(first + second)),
+                 std::pair(3, RecordFile::Read::Damaged));
+        QCOMPARE(read(whole + whole.sliced(first + second).chopped(1)),
+                 std::pair(3, RecordFile::Read::Torn));
+    }
+
+    // As above, but the hole is right in front of the last record, which was acknowledged too.
+    // One that a crash has cut off is shorter than its header says, and this one is whole.
+    void missingBeforeTheLast() {
+        const QByteArray whole = threeRecords(file("a"));
+        const qsizetype first = 24 + body(1).size();
+        write(file("a"), whole.first(first) + whole.sliced(first + 24 + body(2).size()));
+        {
+            const auto records = openRecords(file("a"));
+            const auto found = readThree(*records);
+            QCOMPARE(found, std::pair(1, RecordFile::Read::Damaged));
+        }
+
+        // The same in a journal: without the start of a command, its commit is not at its place.
+        Open open(m_registry, folder(), {path("a.hbl"), {}, {}});
+        QCOMPARE(open.random(1), QString());
+        const qsizetype from = bytesOf(journalOf("a.hbl")).size();
+        open.journal->begin(str("test.random"), {{str("seed"), 2}});
+        const qsizetype to = bytesOf(journalOf("a.hbl")).size();
+        QVERIFY(open.session->run(str("test.random"), {{str("seed"), 2}}, Author::Gui, 1, &open));
+        QCOMPARE(open.session->revision(), 2);
+        open.journal.reset();
+        QByteArray bytes = bytesOf(journalOf("a.hbl"));
+        QVERIFY(to > from && bytes.size() > to);
+        write(journalOf("a.hbl"), bytes.remove(from, to - from));
+        QCOMPARE(codeOfFind("a.hbl"), str("damaged"));
+    }
+
+    // What a crash cut off is no damage, whatever the bytes in it look like. These are the
+    // coordinates x = 10.00000057, y = 0 and a radius of 4 of an ordinary circle.
+    void likeARecordInside() {
+        QByteArray inside(24, '\0');
+        qToLittleEndian(quint64(0x402400004c4a4248), inside.data());
+        qToLittleEndian(std::bit_cast<quint64>(4.0), inside.data() + 16);
+        {
+            auto made = RecordFile::create(file("a"));
+            QVERIFY(made.index() == 0);
+            QVERIFY(!std::get<0>(made)->append(1, body(1)));
+            QVERIFY(!std::get<0>(made)->append(2, "before" + inside + "after"));
+        }
+        write(file("a"), bytesOf(file("a")).chopped(1));
+        const auto records = openRecords(file("a"));
+        const auto found = readThree(*records);
+        QCOMPARE(found, std::pair(1, RecordFile::Read::Torn));
+    }
+
+    // A power cut can leave a file that has its size, but reads as zeros from some place on.
+    void zerosAtTheEnd() {
+        const QByteArray whole = threeRecords(file("a"));
+        QList<qsizetype> damaged;
+        for (qsizetype cut = 0; cut < whole.size(); ++cut) {
+            write(file("a"), whole.first(cut) + QByteArray(whole.size() - cut, '\0'));
+            const auto records = openRecords(file("a"));
+            if (readThree(*records).second == RecordFile::Read::Damaged)
+                damaged.append(cut);
+        }
+        QCOMPARE(damaged, QList<qsizetype>());
+    }
+    // In UTF-16 the two letters are the mark of a record, and what follows the name of a black,
+    // hidden layer is zeros.
+    void layerNamedLikeARecord() {
+        Open open(m_registry, folder(), {path("a.hbl"), {}, {}});
+        QCOMPARE(open.run("layer.add", {{str("sheet"), str("s1")},
+                                        {str("name"), QString(QChar(0x4248)) + QChar(0x4c4a)},
+                                        {str("colour"), str("#000000")}}),
+                 QString());
+        QCOMPARE(open.run("layer.show", {{str("id"), str("l2")}, {str("visible"), false}}),
+                 QString());
+        open.journal.reset();
+        write(journalOf("a.hbl"), bytesOf(journalOf("a.hbl")).chopped(1));
+        QCOMPARE(codeOfFind("a.hbl"), str("found"));
+    }
+    // The bytes behind the gap are more than are read at once.
+    void largeBehindAGap() {
+        const QByteArray large((qsizetype(9) << 20) + 5, 'x');
+        {
+            auto made = RecordFile::create(file("a"));
+            QVERIFY(made.index() == 0);
+            QVERIFY(!std::get<0>(made)->append(1, body(1)));
+            QVERIFY(!std::get<0>(made)->append(2, large));
+        }
+        QByteArray bytes = bytesOf(file("a")).sliced(1);
+        for (const bool isWhole : {true, false}) {
+            if (!isWhole)
+                bytes.back() = 'y';
+            write(file("a"), bytes);
+            const auto records = openRecords(file("a"));
+            FileRecord record;
+            QCOMPARE(records->read(record),
+                     isWhole ? RecordFile::Read::Damaged : RecordFile::Read::Torn);
         }
     }
 
@@ -394,10 +517,14 @@ private slots:
             bytes[i] = char(bytes[i] ^ 1);
             write(journalOf("a.hbl"), bytes);
             const auto found = find("a.hbl");
-            if (i < last)
+            // As in damagedAnywhere.
+            const qsizetype in = i - last;
+            if (in < 0 || in == 4 || (in >= 20 && in < 24)) {
                 QVERIFY(!found && found.error().code == u"damaged");
-            else
+            } else {
+                QVERIFY(found);
                 QCOMPARE(found.value()->session->revision(), history.revision - 1);
+            }
         }
         // Out of the way, but there.
         write(journalOf("a.hbl"), whole.sliced(1));
@@ -442,6 +569,22 @@ private slots:
         QCOMPARE(again.random(2), QString());
         again.journal.reset();
         QCOMPARE(find("a.hbl").value()->interrupted, QString());
+    }
+
+    // Until it has been told, and not again after that.
+    void interruptedOnce() {
+        Open open(m_registry, folder(), {path("a.hbl"), {}, {}});
+        QCOMPARE(open.random(1), QString());
+        open.journal->begin(str("layer.rename"), {{str("id"), str("l1")}});
+        open.journal.reset();
+        QCOMPARE(find("a.hbl").value()->interrupted, str("layer.rename"));
+        auto found = find("a.hbl");
+        auto told = std::move(found).value();
+        QCOMPARE(told->interrupted, str("layer.rename"));
+        told->journal->ended();
+        told->journal.reset();
+        QCOMPARE(find("a.hbl").value()->interrupted, QString());
+        QCOMPARE(find("a.hbl").value()->session->revision(), 1);
     }
 
     // ---- Around a save

@@ -82,6 +82,17 @@ class RecoveryTest : public QObject {
     };
     static Started
     start(const ProjectPath& path, Mode mode, const std::function<void()>& beforeLoading = [] {}) {
+        Started started = connected(path, mode);
+        if (started.peer) {
+            beforeLoading();
+            started.loaded = started.peer->command(mode == Mode::New    ? "project.new"
+                                                   : mode == Mode::Open ? "project.open"
+                                                                        : "project.recover");
+        }
+        return started;
+    }
+    // The same without the command.
+    static Started connected(const ProjectPath& path, Mode mode) {
         HostFinder finder(Registry::open().value(), path, Role::Gui, mode, str(HOBEL_SLOW_HOST));
         Started started;
         bool hasFailed = false;
@@ -89,12 +100,7 @@ class RecoveryTest : public QObject {
                 [&] { started.peer = std::make_unique<Peer>(finder.take()); });
         connect(&finder, &HostFinder::failed, &finder, [&] { hasFailed = true; });
         finder.start();
-        if (QTest::qWaitFor([&] { return started.peer || hasFailed; }, 20000) && started.peer) {
-            beforeLoading();
-            started.loaded = started.peer->command(mode == Mode::New    ? "project.new"
-                                                   : mode == Mode::Open ? "project.open"
-                                                                        : "project.recover");
-        }
+        (void)QTest::qWaitFor([&] { return started.peer || hasFailed; }, 20000);
         return started;
     }
     static QString codeOfStart(const ProjectPath& path, Mode mode) {
@@ -137,6 +143,13 @@ class RecoveryTest : public QObject {
         if (!found || !found.value())
             qFatal("no journal");
         found.value()->journal->saving({to, io::contentHash(bytesOf(to.file())), revision});
+    }
+
+    // As somebody else would, while hosts run.
+    void removeRegistry() const {
+        const QString registry = file("run/hobelcam");
+        if (!QFileInfo(registry).isDir() || !QDir(registry).removeRecursively())
+            qFatal("no registry");
     }
 
 private slots:
@@ -262,6 +275,134 @@ private slots:
         QVERIFY(gui.peer);
         QCOMPARE(doneAt(gui.loaded), 1);
         QCOMPARE(gui.loaded.value(str("value")), obj({{"interrupted", "test.slow"}}));
+    }
+
+    // A recovery that was cancelled has told nobody what was running, so the next one has to.
+    void whatWasRunningAfterCancel() {
+        auto gui = start(path("job.hbl"), Mode::New);
+        QVERIFY(gui.peer && draw(*gui.peer) == 1);
+        // Enough that the recovery is still at it when it is cancelled.
+        QCOMPARE(
+            doneAt(gui.peer->command("transform.array", obj({{"objects", "all"},
+                                                             {"kind", "grid"},
+                                                             {"columns", 50},
+                                                             {"rows", 50},
+                                                             {"spacing", QJsonArray{60, 40}}}))),
+            2);
+        for (int i = 3; i <= 10; ++i)
+            QCOMPARE(doneAt(gui.peer->command("transform.move",
+                                              obj({{"objects", "all"}, {"by", QJsonArray{1, 0}}}))),
+                     i);
+        gui.peer->sendCommand("test.slow", obj({{"ms", 60000}}));
+        QVERIFY(gui.peer->next("progress"));
+        kill(gui);
+
+        gui = connected(path("job.hbl"), Mode::Recover);
+        QVERIFY(gui.peer);
+        const auto recovery = gui.peer->sendCommand("project.recover");
+        QTest::qWait(30); // it is reading
+        QCOMPARE(gui.peer->call("cancel", obj({{"id", qint64(recovery)}})),
+                 obj({{"accepted", true}}));
+        QCOMPARE(codeOf(Peer::content(gui.peer->reply(recovery))), str("cancelled"));
+        gui.peer.reset();
+
+        gui = start(path("job.hbl"), Mode::Recover);
+        QVERIFY(gui.peer);
+        QCOMPARE(doneAt(gui.loaded), 10);
+        QCOMPARE(gui.loaded.value(str("value")), obj({{"interrupted", "test.slow"}}));
+    }
+
+    // ---- The registry is removed while a host runs, and the next program makes it anew. Then
+    // the lock of the path in there keeps nobody away, and only the journal does.
+
+    void registryGoneAfterAnEdit() {
+        auto first = start(path("job.hbl"), Mode::New);
+        QVERIFY(first.peer && draw(*first.peer) == 1 && doneAt(save(*first.peer)) == 1);
+        for (int i = 2; i <= 3; ++i) { // with unsaved changes, and with none
+            removeRegistry();
+            QCOMPARE(codeOfStart(path("job.hbl"), Mode::Open), str("busy"));
+            QCOMPARE(codeOfStart(path("job.hbl"), Mode::Recover), str("busy"));
+            QCOMPARE(draw(*first.peer), i);
+            QCOMPARE(codeOfStart(path("job.hbl"), Mode::Open), str("busy"));
+            QCOMPARE(doneAt(save(*first.peer)), i);
+        }
+        QCOMPARE(objectsIn(file("job.hbl")), 3);
+        QCOMPARE(close(*first.peer), QString());
+        QVERIFY(!hasJournal(path("job.hbl")));
+        QCOMPARE(codeOfStart(path("job.hbl"), Mode::Open), QString());
+    }
+
+    void registryGoneBeforeAnEdit() {
+        auto first = start(path("job.hbl"), Mode::New);
+        QVERIFY(first.peer && draw(*first.peer) == 1 && doneAt(save(*first.peer)) == 1);
+        QCOMPARE(close(*first.peer), QString());
+        first = start(path("job.hbl"), Mode::Open);
+        QVERIFY(first.peer);
+        QCOMPARE(doneAt(first.loaded), 0);
+        removeRegistry();
+
+        // Two hosts have it now, but only one can edit.
+        auto second = start(path("job.hbl"), Mode::Open);
+        QVERIFY(second.peer);
+        QCOMPARE(doneAt(second.loaded), 0);
+        QVERIFY(second.peer->record.instance != first.peer->record.instance);
+        QCOMPARE(draw(*second.peer), 1);
+        QCOMPARE(codeOf(first.peer->command("draw.rectangle", obj({{"on", "l1"},
+                                                                   {"corner", QJsonArray{10, 10}},
+                                                                   {"size", QJsonArray{50, 30}}}))),
+                 str("write_failed"));
+        QCOMPARE(doneAt(save(*second.peer)), 1);
+        QCOMPARE(objectsIn(file("job.hbl")), 2);
+        QCOMPARE(codeOf(save(*first.peer)), str("file_changed"));
+
+        // The end of one takes nothing from the other.
+        QCOMPARE(draw(*second.peer), 2);
+        QCOMPARE(close(*first.peer), QString());
+        QVERIFY(hasJournal(path("job.hbl")));
+        kill(second);
+        second = start(path("job.hbl"), Mode::Recover);
+        QVERIFY(second.peer);
+        QCOMPARE(doneAt(second.loaded), 2);
+        QCOMPARE(doneAt(save(*second.peer)), 2);
+        QCOMPARE(objectsIn(file("job.hbl")), 3);
+    }
+
+    // Such a host can still save under another path, and what it has stays safe.
+    void registryGoneAndUntitled() {
+        const ProjectPath none = ProjectPath::untitled();
+        const QJsonObject other = obj({{"path", file("other.hbl")}});
+        auto gui = start(none, Mode::New);
+        QVERIFY(gui.peer && draw(*gui.peer) == 1);
+        removeRegistry();
+        QCOMPARE(codeOf(gui.peer->command("project.save-as", other)), QString());
+        QCOMPARE(objectsIn(file("other.hbl")), 1);
+        QCOMPARE(draw(*gui.peer), 2);
+        gui.peer.reset();
+        gui = start(path("other.hbl"), Mode::Recover);
+        QVERIFY(gui.peer);
+        QCOMPARE(doneAt(gui.loaded), 2);
+        QCOMPARE(doneAt(save(*gui.peer)), 2);
+        QCOMPARE(objectsIn(file("other.hbl")), 2);
+    }
+
+    // Only what is in the folder is removed. The end of the first host must not take the record
+    // of the second with it, or no program finds the second one again.
+    void registryEmptied() {
+        auto first = start(path("job.hbl"), Mode::New);
+        QVERIFY(first.peer && draw(*first.peer) == 1 && doneAt(save(*first.peer)) == 1);
+        QCOMPARE(close(*first.peer), QString());
+        first = start(path("job.hbl"), Mode::Open);
+        QVERIFY(first.peer);
+        const QDir registry(file("run/hobelcam"));
+        for (const QString& name : registry.entryList(QDir::Files | QDir::System))
+            QVERIFY(QFile::remove(registry.filePath(name)));
+        auto second = start(path("job.hbl"), Mode::Open);
+        QVERIFY(second.peer);
+        QCOMPARE(registry.entryList({str("*.json")}, QDir::Files).size(), 1);
+        QCOMPARE(close(*first.peer), QString());
+        QEXPECT_FAIL("", "The first host removes the record of the second, M1-52", Continue);
+        QCOMPARE(registry.entryList({str("*.json")}, QDir::Files).size(), 1);
+        QCOMPARE(draw(*second.peer), 1);
     }
 
     // Acceptance test 8: between replacing the file and confirming it.
