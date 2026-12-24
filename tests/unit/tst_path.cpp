@@ -789,6 +789,45 @@ private slots:
     }
 
     // Two of the same on top of each other would make a contour without area.
+    void joinOnlyPairsThatCrossAgain() {
+        // The curve goes through the line halfway, but the two are not one line drawn twice.
+        const Contour wave = *ContourBuilder({10, 0}).cubicTo({20, 9}, {30, -9}, {40, 0}).open();
+        const JoinOutcome made =
+            join({polyline({{60, 0}, {10, 0}}), wave}, 0.01, JoinRule::OnlyPairs);
+        QCOMPARE(made.doubled.size(), std::size_t{0});
+        QCOMPARE(made.contours.size(), std::size_t{1});
+    }
+
+    void joinOnlyPairsThatCrossTwiceMore() {
+        // The curve is on the line at a quarter and at three quarters, and 1.25 mm off halfway.
+        const Contour wave = *ContourBuilder({0, 0})
+                                  .cubicTo({40.0 / 3, 2.5}, {80.0 / 3, -25.0 / 3}, {40, 7.5})
+                                  .open();
+        QVERIFY(near(wave.segments()[0].pointAt(0.25), {10, 0}));
+        QVERIFY(near(wave.segments()[0].pointAt(0.75), {30, 0}));
+        const JoinOutcome made =
+            join({polyline({{60, 0}, {0, 0}}), wave}, 0.01, JoinRule::OnlyPairs);
+        QCOMPARE(made.doubled.size(), std::size_t{0});
+        QCOMPARE(made.contours.size(), std::size_t{1});
+    }
+
+    // At the nearest point of a copy a tight bend goes another way.
+    void joinOnlyPairsLeavesDoubledBends() {
+        for (const double high : {10.0, 2.0})
+            for (const double off : {0.0, 0.0005, 0.001, 0.005, 0.009})
+                for (const bool isTurned : {false, true}) {
+                    const auto bend = [&](double y) {
+                        return *ContourBuilder({0, y})
+                                    .cubicTo({40, y}, {40, high + y}, {0, high + y})
+                                    .open();
+                    };
+                    const Contour copy = isTurned ? bend(off).reversed() : bend(off);
+                    const JoinOutcome made = join({bend(0), copy}, 0.01, JoinRule::OnlyPairs);
+                    QCOMPARE(made.contours.size(), std::size_t{2});
+                    QCOMPARE(made.doubled.size(), std::size_t{2});
+                }
+    }
+
     void joinOnlyPairsLeavesDoubledLines() {
         const auto only = [](const std::vector<Contour>& contours) {
             return join(contours, 0.01, JoinRule::OnlyPairs);
@@ -865,6 +904,248 @@ private slots:
         for (const Segment& s : ring.contours[0].segments())
             for (int k = 0; k <= 64; ++k)
                 QVERIFY(std::abs(length(s.pointAt(k / 64.0)) - 5.0) < 0.0025);
+    }
+
+    void closeWithALineOrACurveOrByMoving() {
+        const Contour hook = polyline({{0, 0}, {10, 0}, {10, 10}, {0, 10}});
+        const Contour moved = close(hook, 0.01, Bridge::Move).contours[0];
+        QVERIFY(near(moved.start(), {0, 5}));
+        QCOMPARE(moved.segments().size(), std::size_t{3});
+        const Contour lined = close(hook, 0.01, Bridge::Line).contours[0];
+        QVERIFY(near(lined.signedArea(), 100.0));
+        const Contour curved = close(hook, 0.01, Bridge::Curve).contours[0];
+        QCOMPARE(curved.segments().size(), std::size_t{4});
+        QVERIFY(near(curved.start(), {0, 0}));
+        const Segment& curve = curved.segments().back();
+        QVERIFY(near(curve.startDirection(), {-1, 0}));
+        QVERIFY(near(curve.endDirection(), {1, 0}));
+        // Between two parallel lines it is half a circle, as near as one cubic can be: the
+        // well-known error is 1.8 % of the radius for the half, on both sides of the arc.
+        for (int k = 0; k <= 64; ++k)
+            QVERIFY(std::abs(distance(curve.pointAt(k / 64.0), {0, 5}) - 5.0) < 0.1);
+
+        // Within the gap both ends are moved, whatever was asked for.
+        const Contour almost = polyline({{0, 0}, {10, 0}, {10, 10}, {0, 0.5}});
+        for (const Bridge bridge : {Bridge::Move, Bridge::Line, Bridge::Curve})
+            QVERIFY(near(close(almost, 1.0, bridge).contours[0].start(), {0, 0.25}));
+        QCOMPARE(close(square(), 0.01, Bridge::Curve).result, R::Closed);
+        // Its ends run along one line and point away from each other.
+        QCOMPARE(close(polyline({{0, 0}, {10, 0}}), 0.01, Bridge::Curve).result, R::NoCurve);
+    }
+
+    // A curve in place of a part of a circle is that part, almost.
+    void curveIsNearlyAnArc() {
+        for (const double sweep : {0.1, 0.5 * pi, 0.75 * pi}) {
+            // What is missing is centred on the x axis.
+            const double half = sweep / 2.0;
+            const Vec2 from = rotated(Vec2{10, 0}, half);
+            const Vec2 to = rotated(Vec2{10, 0}, -half);
+            const Contour rest =
+                *ContourBuilder(from).arcTo(to, std::tan((2.0 * pi - sweep) / 4.0)).open();
+            for (const Contour& each : {rest, rest.reversed()}) {
+                const Contour whole = close(each, 0.01, Bridge::Curve).contours[0];
+                const Segment& curve = whole.segments().back();
+                QCOMPARE(curve.kind(), Segment::Kind::Cubic);
+                QVERIFY(length(curve.startDirection() - each.segments().back().endDirection()) <
+                        kSlack);
+                QVERIFY(length(curve.endDirection() - each.segments().front().startDirection()) <
+                        kSlack);
+                for (int k = 0; k <= 64; ++k)
+                    QVERIFY(std::abs(length(curve.pointAt(k / 64.0)) - 10.0) < 0.04);
+            }
+        }
+    }
+
+    // The ends turn by different angles. Which of them comes first makes no difference.
+    void curveIsTheSameFromBothSides() {
+        // One end goes on straight and the other one turns by a right angle.
+        const Contour open = polyline({{10, 0}, {10, 10}, {-20, 10}, {-20, 0}, {-10, 0}});
+        const auto curveOf = [](const Contour& contour) {
+            return close(contour, 0.01, Bridge::Curve).contours.at(0).segments().back();
+        };
+        const Segment curve = curveOf(open);
+        const Segment back = curveOf(open.reversed()).reversed();
+        QCOMPARE(curve.kind(), Segment::Kind::Cubic);
+        QVERIFY(near(curve.control1(), back.control1()) && near(curve.control2(), back.control2()));
+    }
+
+    // Both ends point away from each other, almost exactly. The curve turns round behind each of
+    // them, but not far away.
+    void curveStaysNear() {
+        for (const double tilt : {0.001, 0.1, 1.0}) {
+            const Contour open = polyline({{20, 0}, {15, 0}, {15, 20}, {5, 20}, {5, tilt}, {0, 0}});
+            const Contour whole = close(open, 0.01, Bridge::Curve).contours.at(0);
+            const Bounds box = whole.segments().back().bounds();
+            QVERIFY(box.width() < 60 && box.height() < 60);
+        }
+    }
+
+    // Two ends on one line, of which one points away: a line between them would run over it.
+    void noCurveBackOverAnEnd() {
+        const Contour a = polyline({{0, 0}, {10, 0}});
+        const Contour b = polyline({{20, 0}, {15, 0}, {15, 30}});
+        for (const Contour& one : {a, a.reversed()})
+            for (const Contour& other : {b, b.reversed()})
+                for (const bool swapped : {false, true}) {
+                    const JoinOutcome made =
+                        join(swapped ? std::vector{other, one} : std::vector{one, other}, 0.01,
+                             JoinRule::NearestOfTwo, Bridge::Curve);
+                    QCOMPARE(made.contours.size(), std::size_t{2});
+                    QCOMPARE(made.straight.size(), std::size_t{1});
+                    QVERIFY(near(made.straight[0], {15, 0}));
+                }
+    }
+
+    // Two contours, each drawn either way round, given in either order: the same shape.
+    void joinTheNearestOfTwo() {
+        const Contour low = polyline({{0, 0}, {10, 0}});
+        const Contour high = polyline({{30, 40}, {30, 10}});
+        for (const Contour& a : {low, low.reversed()})
+            for (const Contour& b : {high, high.reversed()})
+                for (const bool swapped : {false, true}) {
+                    const std::vector<Contour> both =
+                        swapped ? std::vector{b, a} : std::vector{a, b};
+                    const auto joined = [&](Bridge bridge) {
+                        const JoinOutcome made = join(both, 0.01, JoinRule::NearestOfTwo, bridge);
+                        const Contour& c = made.contours.at(0);
+                        return made.contours.size() == 1 && c.start().x > c.end().x ? c.reversed()
+                                                                                    : c;
+                    };
+                    const Contour moved = joined(Bridge::Move);
+                    QCOMPARE(moved.segments().size(), std::size_t{2});
+                    QVERIFY(near(moved.segments()[0].end(), {20, 5}));
+                    const Contour lined = joined(Bridge::Line);
+                    QVERIFY(runs(lined, {0, 0}, {30, 40}, 40 + std::hypot(20.0, 10.0)));
+                    const Contour curved = joined(Bridge::Curve);
+                    QCOMPARE(curved.segments().size(), std::size_t{3});
+                    QVERIFY(near(curved.segments()[1].startDirection(), {1, 0}));
+                    QVERIFY(near(curved.segments()[1].endDirection(), {0, 1}));
+                }
+    }
+
+    void joinTheNearestGuessesNothing() {
+        const auto nearest = [](const std::vector<Contour>& two, Bridge bridge = Bridge::Line) {
+            return join(two, 0.01, JoinRule::NearestOfTwo, bridge);
+        };
+        // Side by side: the left pair, and of pairs above each other the lower one.
+        const Contour left =
+            nearest({polyline({{0, 0}, {10, 0}}), polyline({{0, 5}, {10, 5}})}).contours.at(0);
+        QVERIFY(near(left.start().x, 10.0) && near(left.end().x, 10.0));
+        const Contour lower =
+            nearest({polyline({{0, 0}, {0, 10}}), polyline({{5, 0}, {5, 10}})}).contours.at(0);
+        QVERIFY(near(lower.start().y, 10.0) && near(lower.end().y, 10.0));
+        // One end between the two others.
+        const JoinOutcome between =
+            nearest({polyline({{0, 0}, {10, 0}}), polyline({{15, 5}, {40, 0}, {15, -5}})});
+        QCOMPARE(between.contours.size(), std::size_t{2});
+        QCOMPARE(between.crowded.size(), std::size_t{1});
+        // The same line twice, which shows at both ends.
+        const Contour line = polyline({{0, 0}, {10, 0}});
+        const JoinOutcome twice = nearest({line, line.reversed()});
+        QCOMPARE(twice.contours.size(), std::size_t{2});
+        QCOMPARE(twice.doubled.size(), std::size_t{2});
+        // One upon the other, but further along: joined, it would run back over itself.
+        const JoinOutcome along = nearest({line, polyline({{1, 0}, {30, 0}})});
+        QCOMPARE(along.contours.size(), std::size_t{2});
+        QCOMPARE(along.doubled.size(), std::size_t{1});
+        // A difference too small to be meant does not decide which pair it is.
+        const Contour even = nearest({line, polyline({{0, 5.0000005}, {10, 5}})}).contours.at(0);
+        QVERIFY(near(even.start().x, 10.0) && near(even.end().x, 10.0));
+        // Along one line: a curve is a line there, but only if the ends point at each other.
+        const JoinOutcome ahead = nearest({line, polyline({{20, 0}, {30, 0}})}, Bridge::Curve);
+        QCOMPARE(ahead.contours.at(0).segments()[1].kind(), Segment::Kind::Line);
+        const JoinOutcome past = nearest({line, polyline({{7, 0}, {30, 0}})}, Bridge::Curve);
+        QCOMPARE(past.contours.size(), std::size_t{2});
+        QCOMPARE(past.straight.size(), std::size_t{1});
+        // Not two.
+        QCOMPARE(nearest({line}).contours.size(), std::size_t{1});
+        QCOMPARE(nearest({line, square()}).contours.size(), std::size_t{2});
+        const Contour third = polyline({{50, 50}, {60, 60}});
+        QCOMPARE(nearest({line, polyline({{20, 0}, {30, 0}}), third}).contours.size(),
+                 std::size_t{3});
+    }
+
+    // Ends that meet get nothing between them, and if the others meet too, the two close.
+    void joinTheNearestThatMeet() {
+        const std::vector<Contour> two = {polyline({{0, 0}, {10, 0}, {10, 10}}),
+                                          polyline({{0, 0.004}, {0, 10}, {10, 10}})};
+        for (const Bridge bridge : {Bridge::Move, Bridge::Line, Bridge::Curve}) {
+            const JoinOutcome made = join(two, 0.0, JoinRule::NearestOfTwo, bridge);
+            QCOMPARE(made.contours.size(), std::size_t{1});
+            QVERIFY(made.contours[0].closed());
+            QCOMPARE(made.contours[0].segments().size(), std::size_t{4});
+        }
+    }
+
+    // Other ends are moved first, and that can turn a short line onto the line behind the gap.
+    // Then the curve between them is there no more, and only this place stays apart.
+    void curveGoneAfterMoving() {
+        const Contour below = polyline({{0, -10}, {0, -0.005}});
+        const Contour turned = polyline({{0, 0.005}, {10, 0}});
+        const JoinOutcome three = join({below, turned, polyline({{7, 0}, {30, 0}})}, 3.5,
+                                       JoinRule::OnlyPairs, Bridge::Curve);
+        QCOMPARE(three.contours.size(), std::size_t{2});
+        QVERIFY(runs(three.contours[0], {0, -10}, {10, 0}, 20.0));
+        QCOMPARE(three.straight.size(), std::size_t{1});
+        QVERIFY(near(three.straight[0], {8.5, 0}));
+        // In a ring the one that stays apart is where the contour then begins and ends.
+        const JoinOutcome ring =
+            join({below, turned, polyline({{7, 0}, {30, 0}, {30, -10}, {0, -10}})}, 3.5,
+                 JoinRule::OnlyPairs, Bridge::Curve);
+        QCOMPARE(ring.contours.size(), std::size_t{1});
+        QVERIFY(runs(ring.contours[0], {7, 0}, {10, 0}, 83.0));
+        QCOMPARE(ring.sources[0], (std::vector<std::size_t>{2, 0, 1}));
+        QCOMPARE(ring.straight.size(), std::size_t{1});
+        QVERIFY(near(ring.straight[0], {8.5, 0}));
+        // Also where the last one meets the first.
+        const JoinOutcome last =
+            join({polyline({{7, 0}, {30, 0}, {30, -10}, {0, -10}}), below, turned}, 3.5,
+                 JoinRule::OnlyPairs, Bridge::Curve);
+        QCOMPARE(last.contours.size(), std::size_t{1});
+        QVERIFY(runs(last.contours[0], {7, 0}, {10, 0}, 83.0));
+        QCOMPARE(last.straight.size(), std::size_t{1});
+        QVERIFY(near(last.straight[0], {8.5, 0}));
+    }
+
+    // The arc is cut in the middle to move its start, which comes after the gap at its end.
+    void lineBehindACutArc() {
+        const Contour arc = *ContourBuilder({0, 0}).arcTo({10, 0}, 1.5).open();
+        const JoinOutcome made = join({arc, polyline({{10, 5}, {5, 20}, {0, 0.005}})}, 6.0,
+                                      JoinRule::OnlyPairs, Bridge::Line);
+        QCOMPARE(made.contours.size(), std::size_t{1});
+        QVERIFY(made.contours[0].closed());
+        const auto& segments = made.contours[0].segments();
+        QCOMPARE(segments.size(), std::size_t{5});
+        QCOMPARE(segments[1].kind(), Segment::Kind::Arc);
+        QCOMPARE(segments[2].kind(), Segment::Kind::Line);
+        QVERIFY(near(segments[2].start(), {10, 0}));
+        QVERIFY(near(segments[2].end(), {10, 5}));
+    }
+
+    // A curve that turns back within hardly any width would run over the ends.
+    void noCurveInNoWidth() {
+        const auto curved = [](double off, double from) {
+            return join({polyline({{0, 0}, {10, 0}}), polyline({{from, off}, {30, off}})}, 0.01,
+                        JoinRule::NearestOfTwo, Bridge::Curve);
+        };
+        QCOMPARE(curved(0.0002, 7).straight.size(), std::size_t{1});
+        QCOMPARE(curved(0.1, 7).contours.size(), std::size_t{1});
+        // Between ends that point at each other it does no harm.
+        QCOMPARE(curved(0.0002, 13).contours.at(0).segments()[1].kind(), Segment::Kind::Cubic);
+    }
+
+    // Both ends of a slot within the gap. Moved, its sides would fall on each other.
+    void joinTheSidesOfASlot() {
+        const std::vector<Contour> sides = {polyline({{0, 0}, {50, 0}}),
+                                            polyline({{0, 4}, {50, 4}})};
+        QCOMPARE(join(sides, 5.0, JoinRule::OnlyPairs, Bridge::Move).doubled.size(),
+                 std::size_t{2});
+        for (const Bridge bridge : {Bridge::Line, Bridge::Curve}) {
+            const JoinOutcome made = join(sides, 5.0, JoinRule::OnlyPairs, bridge);
+            QCOMPARE(made.contours.size(), std::size_t{1});
+            QVERIFY(made.contours[0].closed());
+            QVERIFY(std::abs(made.contours[0].signedArea()) > 199.0);
+        }
     }
 
     // A random polyline cut at random places and joined again gives back its shape;

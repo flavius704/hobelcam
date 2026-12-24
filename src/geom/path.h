@@ -38,6 +38,8 @@ enum class PathResult {
     CubicEnd,
     // extend: lengthening the end meets nothing.
     NoBoundary,
+    // close: the ends lie on one line and one points away from the other.
+    NoCurve,
 };
 
 struct PathOutcome {
@@ -102,6 +104,24 @@ enum class JoinRule {
     // which was meant, and that do not run back along each other from there, as doubled lines
     // do.
     OnlyPairs,
+    // For exactly two open contours: the end of one and the end of the other that are nearest
+    // to each other, whatever the gap is. Of two such pairs at the same distance the one further
+    // left, then lower. If one end has two others at the same distance, that would change the
+    // shape, so nothing is joined and the place is `crowded`. Ends that run back along each
+    // other count as in OnlyPairs. If the other two ends are within tol::kJoinGap, they are
+    // joined too, whether or not the nearest are.
+    NearestOfTwo,
+};
+
+// What closes a gap between two ends.
+enum class Bridge {
+    Move,
+    Line,
+    // A cubic that leaves the one end and arrives at the other in the directions that they have,
+    // and is near an arc where an arc would do. A line where the ends lie on one line and point
+    // at each other. If they lie on one line, give or take tol::kCurve, and one points away, no
+    // such curve encloses anything, and the ends stay apart.
+    Curve,
 };
 
 struct JoinOutcome {
@@ -115,6 +135,8 @@ struct JoinOutcome {
     // by one of them; and one between two ends that run back along each other.
     std::vector<Vec2> crowded;
     std::vector<Vec2> doubled;
+    // Between ends for which Bridge::Curve has no curve.
+    std::vector<Vec2> straight;
 };
 
 // Joins open contours end to end where their ends lie within `gap`, or within
@@ -123,24 +145,25 @@ struct JoinOutcome {
 // left, then lower, then to the lower input indices. Each end joins at most
 // once, and a chain whose own two ends are paired is closed. That does not happen if
 // the whole chain is no longer than the gap, as its ends are then always near each
-// other. A gap is closed by moving both ends to their midpoint: a line's end moves, an
-// arc keeps its bulge and a cubic's end control point moves with its end, so segments
-// keep their kind. An arc of more than half a circle is cut in the middle first, or its
-// size would change by far more than the gap. Ends within tol::kSamePoint are snapped
-// together in the same way. If moving would leave a
-// segment's ends within tol::kSamePoint of each other, a line bridges the gap
-// instead. A `gap` that is not finite or below 0 counts as 0. Closed inputs pass
-// through unchanged. With JoinRule::OnlyPairs the pairs are chosen as said there.
+// other. A `gap` that is not finite or below 0 counts as 0. Closed inputs pass
+// through unchanged. With another JoinRule the pairs are chosen as said there.
+//
+// Ends within tol::kJoinGap are moved to their midpoint, and with Bridge::Move all are: a
+// line's end moves, an arc keeps its bulge and a cubic's end control point moves with its
+// end, so segments keep their kind. An arc of more than half a circle is cut in the middle
+// first, or its size would change by far more than the gap. If moving would leave a
+// segment's ends within tol::kSamePoint of each other, a line closes the gap instead. Other
+// gaps get their line or curve after everything has been moved.
 JoinOutcome join(const std::vector<Contour>& contours, double gap,
-                 JoinRule rule = JoinRule::NearestFirst);
+                 JoinRule rule = JoinRule::NearestFirst, Bridge bridge = Bridge::Move);
 
 // Whether `after`, which starts where `before` ends, runs back along it: the middle of the
-// shorter one lies within `width` of the other, or within an eighth of its length if that is
-// less.
+// shorter one and the places a quarter from its ends lie within `width` of the other, or within
+// an eighth of its length if that is less. Two that only cross do not run back.
 bool runsBack(const Segment& before, const Segment& after, double width);
 
-// Closes an open contour: if its ends lie within `gap` (or tol::kSamePoint), as
-// join() closes a chain; otherwise with a line from its end to its start.
-PathOutcome close(const Contour& contour, double gap);
+// Closes an open contour. Ends within `gap` or tol::kSamePoint are moved together, as join()
+// does it; ends further apart get the bridge. NoCurve if Bridge::Curve has none for them.
+PathOutcome close(const Contour& contour, double gap, Bridge bridge = Bridge::Line);
 
 } // namespace hobel::geom

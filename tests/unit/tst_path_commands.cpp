@@ -300,6 +300,103 @@ private slots:
         QCOMPARE(d.shape("v1"), str("0,0 10,0 10,10"));
     }
 
+    // What closes a gap can be chosen, and what is written nowhere is as it always was.
+    void joinWith() {
+        Drawing d;
+        d.line("0,0 10,0");
+        d.line("14,0 14,10");
+        ACCEPTED(d.on("path.join", "all"));
+        QCOMPARE(d.counts("joined"), str("0"));
+        const auto revision = d.session.revision();
+        const QJsonObject wide{{str("gap"), 5}};
+        const auto with = [&](const char* way, QJsonObject args) {
+            args[str("with")] = str(way);
+            return d.on("path.join", "all", args);
+        };
+        ACCEPTED(d.on("path.join", "all", wide));
+        QCOMPARE(d.shape("v1"), str("0,0 12,0 14,10"));
+        ACCEPTED(d.run("project.undo", {}));
+        ACCEPTED(with("move", wide));
+        QCOMPARE(d.shape("v1"), str("0,0 12,0 14,10"));
+        ACCEPTED(d.run("project.undo", {}));
+        ACCEPTED(with("line", wide));
+        QCOMPARE(d.shape("v1"), str("0,0 10,0 14,0 14,10"));
+        QCOMPARE(d.ids(), str("v1"));
+        QCOMPARE(d.counts("joined closed open"), str("1 0 1"));
+        ACCEPTED(d.run("project.undo", {}));
+        QCOMPARE(d.ids(), str("v1 v2"));
+        ACCEPTED(with("curve", wide));
+        QCOMPARE(d.path("v1").contours.at(0).segments().at(1).kind(),
+                 hobel::geom::Segment::Kind::Cubic);
+        ACCEPTED(d.run("project.undo", {}));
+        QVERIFY(d.session.revision() > revision);
+        QCOMPARE(with("glue", wide), str("invalid_choice@with"));
+    }
+
+    void joinTheNearest() {
+        Drawing d;
+        const QJsonObject line{{str("nearest"), true}, {str("with"), str("line")}};
+        d.line("0,0 10,0");
+        QCOMPARE(d.on("path.join", "all", line), str("not_two@objects"));
+        d.line("90,50 90,30");
+        d.rectangle(200, 0, 5, 5);
+        ACCEPTED(d.on("path.join", "all", line));
+        QCOMPARE(d.shape("v1"), str("0,0 10,0 90,30 90,50"));
+        QVERIFY(d.isLive("v3"));
+        ACCEPTED(d.run("project.undo", {}));
+        d.line("0,90 10,90");
+        QCOMPARE(d.on("path.join", "all", line), str("not_two@objects"));
+        ACCEPTED(d.on("path.join", "v1 v4", line));
+        QCOMPARE(d.shape("v1"), str("10,90 0,90 0,0 10,0"));
+        ACCEPTED(d.on("path.close", "v1"));
+        QCOMPARE(d.shape("v1"), str("10,90 0,90 0,0 10,0 z"));
+    }
+
+    void joinTheNearestOnlyTogether() {
+        Drawing d;
+        const QJsonObject nearest{{str("nearest"), true}};
+        d.line("0,0 10,0");
+        d.line("20,0 30,0", false, "l2");
+        QCOMPARE(d.on("path.join", "all", nearest), str("not_together@objects"));
+        d.line("0,50 10,50");
+        d.line("20,50 30,50");
+        ACCEPTED(d.on("arrange.group", "v3 v4"));
+        QCOMPARE(d.on("path.join", "v1 v5", nearest), str("not_two@objects"));
+        ACCEPTED(d.on("path.join", "v5", nearest));
+        QCOMPARE(d.ids(), str("v1 v5(v3)"));
+        QCOMPARE(d.shape("v3"), str("0,50 15,50 30,50"));
+    }
+
+    void joinTheNearestEquallyNear() {
+        Drawing d;
+        d.line("0,0 10,0");
+        d.line("15,5 40,0 15,-5");
+        ACCEPTED(d.on("path.join", "all", {{str("nearest"), true}, {str("with"), str("line")}}));
+        QCOMPARE(d.counts("joined skipped_total"), str("0 1"));
+        QCOMPARE(d.value[str("skipped")][0][str("reason")].toString(), str("equally_near"));
+    }
+
+    void joinWithNoCurve() {
+        Drawing d;
+        d.line("0,0 10,0");
+        d.line("7,0 30,0");
+        ACCEPTED(d.on("path.join", "all", {{str("nearest"), true}, {str("with"), str("curve")}}));
+        QCOMPARE(d.skipped(), str("8.5,0 no_curve"));
+        QCOMPARE(d.counts("joined closed open skipped_total"), str("0 0 2 1"));
+    }
+
+    // The first gap is closed by moving, and that puts the second line onto the third.
+    void joinWithACurveThatIsGone() {
+        Drawing d;
+        d.line("0,-10 0,-0.005");
+        d.line("0,0.005 10,0");
+        d.line("7,0 30,0");
+        ACCEPTED(d.on("path.join", "all", {{str("gap"), 3.5}, {str("with"), str("curve")}}));
+        QCOMPARE(d.counts("joined closed open"), str("1 0 2"));
+        QCOMPARE(d.skipped(), str("8.5,0 no_curve"));
+        QCOMPARE(d.shape("v1"), str("0,-10 0,0 10,0"));
+    }
+
     void joinStaysInItsGroup() {
         Drawing d;
         d.line("0,0 10,0");
@@ -378,6 +475,125 @@ private slots:
         ACCEPTED(d.run("project.undo", {}));
         ACCEPTED(d.on("path.close", "v2", {{str("gap"), 0.001}}));
         QCOMPARE(d.shape("v2"), str("20,0 30,0 30,10 20,0.008 z"));
+    }
+
+    // Only what nearly meets, and the others are named.
+    void closeOnlyWhatMeets() {
+        Drawing d;
+        d.line("0,0 10,0 10,10 0,0.5");
+        d.line("20,0 30,0 30,10 20,3");
+        const auto within = [&](double gap) {
+            return d.on("path.close", "all", {{str("with"), str("none")}, {str("gap"), gap}});
+        };
+        ACCEPTED(within(0.5));
+        QCOMPARE(d.shape("v1"), str("0,0.25 10,0 10,10 z"));
+        QCOMPARE(d.shape("v2"), str("20,0 30,0 30,10 20,3"));
+        QCOMPARE(d.counts("closed"), str("1"));
+        QCOMPARE(d.counts("skipped_total"), str("1"));
+        QCOMPARE(d.value[str("skipped")][0][str("reason")].toString(), str("too_far"));
+        QCOMPARE(d.value[str("skipped")][0][str("object")].toString(), str("v2"));
+        ACCEPTED(d.run("project.undo", {}));
+        ACCEPTED(within(0.4));
+        QCOMPARE(d.counts("closed"), str("0"));
+        QCOMPARE(d.shape("v1"), str("0,0 10,0 10,10 0,0.5"));
+
+        // Ends on one point meet, also when no gap is allowed.
+        d.line("40,0 50,0 50,10 40,0.0000005");
+        ACCEPTED(within(0));
+        QCOMPARE(d.made(), str("v3"));
+    }
+
+    void closeWith() {
+        Drawing d;
+        d.line("0,0 10,0 10,10 0,10");
+        const auto with = [&](const char* way) {
+            return d.on("path.close", "all", {{str("with"), str(way)}});
+        };
+        ACCEPTED(with("move"));
+        QCOMPARE(d.shape("v1"), str("0,5 10,0 10,10 z"));
+        ACCEPTED(d.run("project.undo", {}));
+        ACCEPTED(with("line"));
+        QCOMPARE(d.shape("v1"), str("0,0 10,0 10,10 0,10 z"));
+        ACCEPTED(d.run("project.undo", {}));
+        ACCEPTED(with("curve"));
+        QCOMPARE(d.path("v1").contours.at(0).segments().at(3).kind(),
+                 hobel::geom::Segment::Kind::Cubic);
+        QCOMPARE(d.counts("closed skipped_total"), str("1 0"));
+        ACCEPTED(d.run("project.undo", {}));
+        QVERIFY(!d.path("v1").contours.at(0).closed());
+    }
+
+    // Two edges whose far ends are moved together fall on each other, and between ends that point
+    // away from each other on one line no curve encloses anything.
+    void closeWithNothingToEnclose() {
+        Drawing d;
+        d.line("0,0 5,10 10,0");
+        ACCEPTED(d.on("path.close", "v1", {{str("with"), str("move")}}));
+        QCOMPARE(d.skipped(), str("v1 0,0 straight"));
+        QCOMPARE(d.shape("v1"), str("0,0 5,10 10,0"));
+        d.line("0,0 -5,0 -5,10 15,10 15,0 10,0");
+        ACCEPTED(d.on("path.close", "v2", {{str("with"), str("curve")}}));
+        QCOMPARE(d.counts("closed"), str("1"));
+        d.line("10,0 15,0 15,10 -5,10 -5,0 0,0");
+        d.line("0,0 5,0 5,10 -5,10 -5,0 -2,0 3,0");
+        ACCEPTED(d.on("path.close", "v4", {{str("with"), str("curve")}}));
+        QCOMPARE(d.skipped(), str("v4 0,0 no_curve"));
+    }
+
+    // There and back over the same way, which no straight line shows.
+    void closeNothingFolded() {
+        const auto closedByMoving = [](Contour contour) {
+            Drawing d{Session{registry(), withPath({std::move(contour)})}, {}};
+            const QString reply = d.on("path.close", "all", {{str("with"), str("move")}});
+            return reply == str("accepted") ? d.counts("closed skipped_total") : reply;
+        };
+        using Build = geom::ContourBuilder;
+        QCOMPARE(closedByMoving(*Build({0, 0}).arcTo({5, 5}, 0.4).arcTo({10, 0}, -0.4).open()),
+                 str("0 1"));
+        QCOMPARE(closedByMoving(*Build({0, 0})
+                                     .arcTo({5, 5}, 0.4)
+                                     .lineTo({5, 9})
+                                     .lineTo({5, 5})
+                                     .arcTo({10, 0}, -0.4)
+                                     .open()),
+                 str("0 1"));
+        // Straight only once its ends are moved, and it does not go back over whole segments.
+        QCOMPARE(
+            closedByMoving(*Build({0, 1}).lineTo({10, 0}).lineTo({3, 0}).lineTo({0, -1}).open()),
+            str("0 1"));
+        // One that only has such a part does enclose something.
+        QCOMPARE(closedByMoving(*Build({0, 0})
+                                     .lineTo({5, 0})
+                                     .lineTo({5, 9})
+                                     .lineTo({5, 0})
+                                     .lineTo({10, 0})
+                                     .lineTo({10, 9})
+                                     .lineTo({0, 9})
+                                     .open()),
+                 str("1 0"));
+        // So does the other way round of the two arcs.
+        QCOMPARE(closedByMoving(*Build({0, 0}).arcTo({5, 5}, 0.4).arcTo({10, 0}, 0.4).open()),
+                 str("1 0"));
+        // And one of very many short lines, each of which is near to the next. Their number is
+        // even, so that they would cancel each other out in pairs.
+        Build ring({0.02, 0});
+        for (int i = 1; i <= 400; ++i)
+            ring.lineTo({0.02 * std::cos(i * 0.0157), 0.02 * std::sin(i * 0.0157)});
+        QCOMPARE(closedByMoving(*ring.open()), str("1 0"));
+    }
+
+    // The same curve twice, one a hair beside the other as a file with few decimals has it.
+    void joinLeavesDoubledCurves() {
+        for (const double off : {0.0, 0.001, 0.005}) {
+            std::vector<Contour> two;
+            for (const double y : {0.0, off})
+                two.push_back(*geom::ContourBuilder({0, y})
+                                   .cubicTo({40, y}, {40, 10 + y}, {0, 10 + y})
+                                   .open());
+            Drawing d{Session{registry(), withPath(std::move(two))}, {}};
+            QCOMPARE(d.on("path.join", "all", {}), str("accepted"));
+            QCOMPARE(d.counts("closed skipped_total"), str("0 2"));
+        }
     }
 
     void closeNothingStraight() {

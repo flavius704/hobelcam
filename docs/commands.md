@@ -755,12 +755,13 @@ Close open contours.
 hobel path close <project.hbl>
 ```
 
-Each by itself, with a line from its end to its start. One that runs along a straight line would enclose nothing and stays open, with the reason straight. To join contours with each other, use path.join. Objects keep their ids; one that changes becomes an ordinary path. Refused with locked if an object is on a locked layer.
+Each by itself: by moving both ends to the middle between them, with a line from its end to its start, or with a curve that goes on in the direction of both. With none, only ends within gap are closed and the others stay open, with the reason too_far. One that would enclose nothing, as it runs along a straight line or back over each of its segments, stays open, with the reason straight. So does one whose ends run along one line without pointing at each other, if a curve is asked for, with the reason no_curve. To join contours with each other, use path.join. Objects keep their ids; one that changes becomes an ordinary path. Refused with locked if an object is on a locked layer.
 
 | Argument | Type | Notes | |
 |---|---|---|---|
 | `objects` | selector | required | Which objects: ids, selected, or filters such as "layer=Cut closed size<10". |
-| `gap` | number | mm, at least 0, default 0.01 | Ends this far apart are moved together instead of getting a line between them. |
+| `gap` | number | mm, at least 0, default 0.01 | Ends this far apart are moved together in any case. |
+| `with` | move\|line\|curve\|none | default line | What closes a larger gap. |
 
 | Result | Type | Notes | |
 |---|---|---|---|
@@ -827,12 +828,14 @@ Join open contours whose ends meet.
 hobel path join <project.hbl>
 ```
 
-Two ends are joined only if no third one is near either of them, so that nothing is guessed. Where more meet, all stay apart, with the reason several_ends. Two that run back along each other from where they meet stay apart too, with the reason doubled, as they are most often the same line drawn twice. Remove what is doubled and join again. A gap is closed by moving both ends to its middle. Contours are joined with others on the same layer, and in a group only with others of that group. The joined contour belongs to the lowest of the objects, and objects with nothing left go. Objects keep their ids; one that changes becomes an ordinary path. Refused with locked if an object is on a locked layer.
+Two ends are joined only if no third one is near either of them, so that nothing is guessed. Where more meet, all stay apart, with the reason several_ends. Two that run back along each other from where they meet stay apart too, with the reason doubled, as they are most often the same line drawn twice. Remove what is doubled and join again. A gap is closed by moving both ends to its middle, with a line, or with a curve that goes on in the direction of both ends. Ends within 0.01 mm of each other are always moved. Two ends that run along one line without pointing at each other have no such curve and stay apart, with the reason no_curve. With nearest, two pairs of ends can be equally near, as with two parallel lines: then the one further left is joined, or the lower one, but none with the reason equally_near if one end belongs to both. Refused with not_two if there are not two open contours, and with not_together if they are not on one layer and in one group. Contours are joined with others on the same layer, and in a group only with others of that group. The joined contour belongs to the lowest of the objects, and objects with nothing left go. Objects keep their ids; one that changes becomes an ordinary path. Refused with locked if an object is on a locked layer.
 
 | Argument | Type | Notes | |
 |---|---|---|---|
 | `objects` | selector | required | Which objects: ids, selected, or filters such as "layer=Cut closed size<10". |
 | `gap` | number | mm, at least 0, default 0.01 | Ends this far apart are joined. |
+| `with` | move\|line\|curve | default move | What closes the gap. |
+| `nearest` | true\|false | default false | Join exactly two open contours at the two ends that are nearest to each other, whatever gap is. |
 
 | Result | Type | Notes | |
 |---|---|---|---|

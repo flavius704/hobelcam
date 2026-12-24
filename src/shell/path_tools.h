@@ -78,6 +78,7 @@ struct PathTool {
     const char* made = nullptr;    // of what is new, with the number, if the command counts nothing
     const char* keys = nullptr;
     Clicks clicks = Clicks::None;
+    const char* menu = nullptr; // the one inside the menu that it is in, with others of its kind
 };
 
 std::span<const PathTool> pathTools();
