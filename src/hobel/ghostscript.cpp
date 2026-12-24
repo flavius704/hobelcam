@@ -16,6 +16,7 @@ using geom::Vec2;
 
 // Ghostscript counts in 256ths of a dot, in 32 bits.
 constexpr double kMostDots = 8.3e6;
+constexpr double kFinestStep = 1.0 / 256.0;
 constexpr double kPointsPerInch = 72.0;
 // More dots mean finer coordinates. It writes 72 / resolution with six digits, so only those for
 // which that is enough.
@@ -72,17 +73,26 @@ const char* const kKeepsPlace =
     "[ /PageOffset /Orientation /Margins ] { 1 index exch undef } forall } if "
     "systemdict /setpagedevice get exec } bind put";
 
-// Where 0, 0 is. It can still be moved by calling what is replaced above under its full name, so
-// at the end of each page there is an error if it was. The last line is the usual answer: a page
+// An error if 0, 0 is no longer where it was put, or the page is turned. Both can still be done
+// by calling what is replaced above under its full name. A device without pages has neither.
+const char* const kChecksPlace =
+    "currentpagedevice /PageOffset known "
+    "{ currentpagedevice /PageOffset get aload pop %2 eq exch %1 eq and } { true } ifelse "
+    "currentpagedevice /Orientation known "
+    "{ currentpagedevice /Orientation get dup null eq exch 0 eq or and } if "
+    "not { /setpagedevice /configurationerror signalerror } if ";
+
+// Where 0, 0 is, with the check at the end of each page. The last line is the usual answer: a page
 // comes out unless the device is only given up.
-const char* const kPlace = "<< /PageOffset [%1 %2] /EndPage { "
-                           "currentpagedevice /PageOffset get aload pop %2 eq exch %1 eq and "
-                           "currentpagedevice /Orientation known "
-                           "{ currentpagedevice /Orientation get dup null eq exch 0 eq or and } if "
-                           "not { /setpagedevice /configurationerror signalerror } if "
-                           "exch pop 2 ne } bind >> setpagedevice";
+const char* const kPlace = "<< /PageOffset [%1 %2] /EndPage { %3 exch pop 2 ne } bind >> "
+                           "setpagedevice";
+
+// Once more after the file: many never say that their page ends, or go on after an error. The
+// file may have given the names used here a meaning of its own.
+const char* const kAtTheEnd = "systemdict begin clear cleardictstack systemdict begin %1 end";
 
 QStringList argumentsFor(const Page& page) {
+    const QString checks = QString::fromLatin1(kChecksPlace).arg(page.x).arg(page.y);
     return {QStringLiteral("-dSAFER"), QStringLiteral("-dBATCH"), QStringLiteral("-dNOPAUSE"),
             QStringLiteral("-q"), QStringLiteral("-sDEVICE=pdfwrite"),
             QStringLiteral("-r%1").arg(page.resolution),
@@ -93,8 +103,17 @@ QStringList argumentsFor(const Page& page) {
             QStringLiteral("-dNoOutputFonts"), QStringLiteral("-dAutoRotatePages=/None"),
             QStringLiteral("-dColorConversionStrategy=/LeaveColorUnchanged"),
             QStringLiteral("-sOutputFile=") + QLatin1String(kOut), QStringLiteral("-c"),
-            QString::fromLatin1(kPlace).arg(page.x).arg(page.y), QLatin1String(kKeepsPlace),
-            QStringLiteral("-f"), QLatin1String(kIn)};
+            QString::fromLatin1(kPlace).arg(page.x).arg(page.y).arg(checks),
+            QLatin1String(kKeepsPlace), QStringLiteral("-f"), QLatin1String(kIn),
+            QStringLiteral("-c"), QString::fromLatin1(kAtTheEnd).arg(checks)};
+}
+
+// What its coordinates are rounded to, in points. It counts in dots and writes them with six
+// digits, and those far out as whole and half ones.
+double stepOn(const Page& page) {
+    const double dot = kPointsPerInch / page.resolution;
+    const double dots = double(std::max(page.width, page.height)) / dot;
+    return dot * std::clamp(std::pow(10.0, std::ceil(std::log10(dots)) - 6.0), kFinestStep, 1.0);
 }
 
 // Around all of it, as finely as it can be.
@@ -144,9 +163,8 @@ Result<ConvertedPostScript> pdfFromPostScript(const doc::CommandContext& context
                                std::min(limits.mostWritten, io::PdfOptions{}.mostBytes));
         if (!pdf)
             return pdf.error();
-        return ConvertedPostScript{std::move(pdf.value()),
-                                   {double(page.x), double(page.y)},
-                                   kPointsPerInch / page.resolution};
+        return ConvertedPostScript{
+            std::move(pdf.value()), {double(page.x), double(page.y)}, stepOn(page)};
     };
     const auto rough = convertedTo(kRoughPage);
     if (!rough)

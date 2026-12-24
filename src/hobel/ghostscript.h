@@ -17,7 +17,7 @@ bool looksLikePostScript(QByteArrayView file);
 struct ConvertedPostScript {
     QByteArray pdf;
     geom::Vec2 origin; // where 0, 0 of the file is on each page, in points
-    double step = 0.0; // all is rounded to such steps, in points
+    double step = 0.0; // places are rounded to such steps or finer ones, in points
 };
 
 // The bounds of what is on the pages that count, in points from the origin.
