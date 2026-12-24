@@ -33,7 +33,9 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
+#include <QMenuBar>
 #include <QMessageBox>
+#include <QMouseEvent>
 #include <QPlainTextEdit>
 #include <QProcess>
 #include <QPushButton>
@@ -2572,6 +2574,8 @@ private slots:
         action(shop.window, "Join...")->trigger();
         const Below panel{shop};
         panel.number().setText(numberText(6));
+        // Moved unless something else is chosen, as it always was.
+        QCOMPARE(panel.part<QComboBox>("with").currentText(), str("Moving both ends"));
         panel.part<QComboBox>("with").setCurrentIndex(1);
         QVERIFY(panel.says("Pairs of ends joined: 1. Outlines that are open: 1."));
         QTest::keyClick(&panel.number(), Qt::Key_Return);
@@ -2642,12 +2646,12 @@ private slots:
         panel.number().setText(str("a"));
         QVERIFY(shop.settles());
         QCOMPARE(panel.part<QLabel>("result").text(),
-                 str("This needs a number that is not below 0."));
+                 str("Ends up to this far apart: This needs a number that is not below 0."));
 
         for (const char* wrong : {"", "a", "-1"}) {
             panel.number().setText(str(wrong));
             QCOMPARE(panel.part<QLabel>("result").text(),
-                     str("This needs a number that is not below 0."));
+                     str("Ends up to this far apart: This needs a number that is not below 0."));
             QVERIFY(!panel.apply().isEnabled());
             QTest::keyClick(&panel.number(), Qt::Key_Return);
             QVERIFY(panel.path());
@@ -3289,6 +3293,7 @@ private slots:
         Workshop shop(2);
         // Nothing is selected, and nothing needs to be.
         QVERIFY(action(shop.window, qPrintable(title))->isEnabled());
+        QVERIFY(!action(shop.window, "Join...")->isEnabled());
         action(shop.window, qPrintable(title))->trigger();
         const Below panel{shop};
         QVERIFY(panel.path());
@@ -3409,6 +3414,19 @@ private slots:
         action(shop.window, "Rectangle")->trigger();
         QVERIFY(!panel.path());
         QCOMPARE(held(), std::size_t(0));
+        // It does not come back either.
+        action(shop.window, "T-Bones...")->trigger();
+        shop.go({130, 60});
+        QCOMPARE(held(), std::size_t(0));
+        // With the second click it is done with, even before the host has answered.
+        panel.number().setText(str("3"));
+        shop.click({130, 40});
+        QCOMPARE(held(), std::size_t(1));
+        shop.click({160, 25});
+        QTest::keyClick(&panel.number(), Qt::Key_Escape);
+        QVERIFY(!panel.path());
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.project().view()->revision, revision + 2);
     }
 
     void saysWhyACornerIsLeft() {
@@ -3481,6 +3499,95 @@ private slots:
         QVERIFY(shop.settles());
         QVERIFY(shop.settles());
         QCOMPARE(shop.project().view()->revision, revision + 5);
+    }
+
+    // A click acts on the corner that was to be seen, whatever else is on its way.
+    void cutsCornersAfterOwnChanges() {
+        Workshop shop(1);
+        const QString changed =
+            str("What was clicked has changed meanwhile. The corner was left as it was.");
+        action(shop.window, "Round Corners...")->trigger();
+        Below{shop}.number().setText(str("3"));
+        shop.click({60, 40});
+        QVERIFY(shop.settles());
+        QCOMPARE(contoursOf(shop, 0)[0].segments().size(), std::size_t(5));
+
+        // The undo does not touch this one.
+        action(shop.window, "Undo")->trigger();
+        shop.click({10, 10});
+        QVERIFY(shop.settles());
+        QVERIFY(shop.settles());
+        QVERIFY(!shop.messages.contains(changed));
+        shop.messages.clear();
+        QCOMPARE(lengthOf(shop), 160.0 - 6.0 + 1.5 * std::numbers::pi);
+
+        // Here it puts another corner of the same object there.
+        QCOMPARE(run(shop.project(), "transform.move",
+                     obj({{"objects", str("v1")}, {"by", QJsonArray{50, 0}}})),
+                 QString());
+        QVERIFY(shop.settles());
+        const double before = lengthOf(shop);
+        shop.go({60, 40});
+        QVERIFY(shop.canvas().piece());
+        action(shop.window, "Undo")->trigger();
+        shop.click({60, 40});
+        QVERIFY(shop.settles());
+        QVERIFY(shop.settles());
+        QCOMPARE(std::exchange(shop.messages, {}), QStringList{changed});
+        QCOMPARE(lengthOf(shop), before);
+
+        // Nothing stays marked on another sheet, or when the pointer has left.
+        shop.go({60, 40});
+        QVERIFY(shop.canvas().piece());
+        QVERIFY(shop.canvas().marks().corner);
+        action(shop.window, "Undo")->trigger(); // of the first one
+        action(shop.window, "Redo")->trigger();
+        QEvent leave(QEvent::Leave);
+        QCoreApplication::sendEvent(&shop.canvas(), &leave);
+        QVERIFY(shop.settles());
+        QVERIFY(!shop.canvas().piece());
+        QVERIFY(!shop.canvas().marks().corner);
+        QCOMPARE(shop.messages, QStringList{});
+        action(shop.window, "Duplicate Sheet")->trigger();
+        QVERIFY(until([&] { return shop.canvas().sheet() != str("s1"); }));
+        QVERIFY(shop.settles());
+        shop.click({60, 40});
+        QVERIFY(shop.canvas().marks().corner);
+        Lists{shop}.choose("sheets", 0);
+        QVERIFY(!shop.canvas().marks().corner);
+    }
+
+    // The first click for the next corner can come before the last corner is done.
+    void keepsASideMeanwhile() {
+        Workshop shop(2);
+        action(shop.window, "T-Bones...")->trigger();
+        Below{shop}.number().setText(str("3"));
+        shop.click({30, 40});
+        shop.click({60, 25});
+        shop.click({130, 40});
+        QVERIFY(shop.settles());
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.canvas().marks().sides.size(), std::size_t(1));
+        QCOMPARE(shop.messages.size(), 1); // of the first
+        shop.click({160, 25});
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.messages.size(), 2);
+        QCOMPARE(shop.messages[0], shop.messages[1]);
+        QVERIFY(contoursOf(shop, 1)[0].segments().size() > 4);
+        // Also of the object that is about to become another one.
+        const std::size_t before = contoursOf(shop, 0)[0].segments().size();
+        shop.click({30, 10});
+        shop.click({10, 25});
+        shop.click({60, 20});
+        QVERIFY(shop.settles());
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.canvas().marks().sides.size(), std::size_t(1));
+        QCOMPARE(shop.messages.size(), 3);
+        QVERIFY(contoursOf(shop, 0)[0].segments().size() > before);
+        shop.click({30, 10});
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.messages.size(), 4);
+        QCOMPARE(shop.messages[2], shop.messages[3]);
     }
 
     // Whoever goes on meanwhile keeps what they selected.
@@ -4904,6 +5011,26 @@ private slots:
         for (int i = 0; i < 4; ++i)
             action(shop.window, "Undo")->trigger();
         QVERIFY(numbers.brings("10.00,10.00 60.00,40.00"));
+        // A size is that of what there is then, and not of what was there when it was typed.
+        numbers.anchor(Anchor::LowerLeft);
+        numbers.part<QCheckBox>("proportional").setChecked(false);
+        numbers.part<QComboBox>("unit").setCurrentIndex(0);
+        numbers.enter("angle", "90"); // -20,10 10,60
+        numbers.enter("width", "90");
+        QVERIFY(numbers.brings("-80.00,10.00 10.00,60.00"));
+        action(shop.window, "Undo")->trigger();
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(numbers.brings("10.00,10.00 60.00,40.00"));
+        // Nor for the next time that the tool is taken.
+        numbers.enter("angle", "90");
+        numbers.enter("byX", "10");
+        action(shop.window, "Select")->trigger();
+        QVERIFY(!numbers.panel());
+        action(shop.window, "Transform Tool")->trigger();
+        QVERIFY(numbers.brings("-20.00,10.00 10.00,60.00"));
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(numbers.brings("10.00,10.00 60.00,40.00"));
+        numbers.anchor(Anchor::Centre);
         // Not for other objects.
         rectangleAt(shop, {200, 100}, 20, 20);
         numbers.enter("angle", "90");
@@ -4992,6 +5119,19 @@ private slots:
         numbers.press("pick");
         QVERIFY(pick.isChecked() && shop.canvas().isPicking());
         QVERIFY(action(shop.window, "Transform Tool")->isChecked());
+        QCOMPARE(numbers.hint(), str("Click the reference point in the picture."));
+        // With Ctrl it takes the place itself, also if the key was pressed while the keyboard was
+        // elsewhere.
+        const auto goWith = [&](Qt::KeyboardModifiers keys) {
+            const QPointF at = shop.at({200.5, 100.5});
+            QMouseEvent event(QEvent::MouseMove, at, shop.canvas().mapToGlobal(at), Qt::NoButton,
+                              Qt::NoButton, keys);
+            QCoreApplication::sendEvent(&shop.canvas(), &event);
+        };
+        goWith({});
+        QVERIFY(shop.canvas().snap());
+        goWith(Qt::ControlModifier);
+        QVERIFY(!shop.canvas().snap());
         shop.go({200.5, 100.5});
         shop.click({200.5, 100.5}); // the corner of another one
         QVERIFY(!pick.isChecked() && !shop.canvas().isPicking());
@@ -5026,6 +5166,13 @@ private slots:
         QVERIFY(!numbers.field("toX").isEnabled() && !pick.isEnabled());
         QCOMPARE(numbers.shows("toX"), QString());
         QCOMPARE(numbers.hint(), str("Select what is to be moved, turned or sized."));
+        // As when someone removes it in the middle of that.
+        shop.click({200, 110});
+        numbers.press("pick");
+        QVERIFY(shop.canvas().isPicking());
+        QCOMPARE(run(shop.project(), "arrange.delete", obj({{"objects", str("v2")}})), QString());
+        QVERIFY(until([&] { return !pick.isEnabled(); }));
+        QVERIFY(!pick.isChecked() && !shop.canvas().isPicking());
     }
 
     // The mouse and the arrow keys go on working, and the numbers follow.
@@ -5061,7 +5208,110 @@ private slots:
         QCOMPARE(numbers.shows("toY"), str("15"));
         QTest::keyClick(&numbers.field("toX"), Qt::Key_Return);
         QVERIFY(numbers.brings("77.00,15.00 127.00,45.00"));
+        // An arrow key that is still down is done with first. Where a click on a button leaves the
+        // keyboard alone, as on macOS, nothing else would end it.
+        numbers.type("toX", "100");
+        shop.canvas().setFocus();
+        QTest::keyPress(&shop.canvas(), Qt::Key_Right);
+        numbers.part<QPushButton>("moveTo").click();
+        QTest::keyRelease(&shop.canvas(), Qt::Key_Right);
+        QVERIFY(shop.settles());
+        QCOMPARE(frameOf(shop, 0), str("100.00,15.00 150.00,45.00"));
         QCOMPARE(shop.messages, QStringList{});
+    }
+
+    void fieldsOfNumbers() {
+        QSettings().remove(str("transformTool"));
+        Workshop shop(1);
+        rectangleAt(shop, {200.25, 100}, 20, 20);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        const auto isChosen = [&](Anchor place) {
+            return numbers
+                .part<QToolButton>(qPrintable(str("anchor%1").arg(static_cast<int>(place))))
+                .isChecked();
+        };
+        QVERIFY(isChosen(Anchor::LowerLeft) && !isChosen(Anchor::Centre));
+        // The next key replaces what was entered.
+        numbers.enter("byX", "20");
+        QVERIFY(numbers.brings("30.00,10.00 80.00,40.00"));
+        QTest::keyClicks(&numbers.field("byX"), str("5"));
+        QCOMPARE(numbers.shows("byX"), str("5"));
+        // Nothing is as good as 0 for a way, but it is no place.
+        numbers.field("byX").clear();
+        numbers.enter("byY", "5");
+        QVERIFY(numbers.brings("30.00,15.00 80.00,45.00"));
+        numbers.type("toY", "1");
+        QVERIFY(numbers.can("moveTo"));
+        numbers.field("toX").clear();
+        QVERIFY(!numbers.can("moveTo"));
+        QVERIFY(numbers.hint().startsWith(str("Move to X:")));
+        // A button that has done its work gives the keyboard back.
+        numbers.type("toX", "40");
+        auto& there = numbers.part<QPushButton>("moveTo");
+        there.setFocus();
+        QTest::keyClick(&there, Qt::Key_Space);
+        QVERIFY(numbers.field("toX").hasFocus());
+        QVERIFY(numbers.brings("40.00,1.00 90.00,31.00"));
+        // What was typed for these is not for others.
+        numbers.type("width", "75");
+        shop.click({200.25, 110});
+        QVERIFY(isSelected(shop, {str("v2")}));
+        QVERIFY(numbers.isAt({200.25, 100}));
+        QCOMPARE(numbers.shows("width"), str("20"));
+        // And not in another unit.
+        numbers.type("width", "75");
+        numbers.part<QComboBox>("unit").setCurrentIndex(1);
+        QCOMPARE(numbers.shows("width"), str("100"));
+        QVERIFY(!numbers.can("resize"));
+
+        // The next time they are as they were left.
+        QVERIFY(numbers.part<QCheckBox>("proportional").isChecked());
+        numbers.part<QCheckBox>("proportional").setChecked(false);
+        numbers.enter("angle", "30");
+        QVERIFY(shop.settles());
+        // That would do nothing, and is not worth keeping.
+        numbers.enter("angle", "0");
+        QVERIFY(!numbers.can("turn"));
+        QVERIFY(press(numbers.panel(), "Close"));
+        action(shop.window, "Transform Tool")->trigger();
+        QCOMPARE(numbers.part<QComboBox>("unit").currentIndex(), 1);
+        QVERIFY(!numbers.part<QCheckBox>("proportional").isChecked());
+        QCOMPARE(numbers.shows("angle"), str("30"));
+        QSettings().remove(str("transformTool"));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    // A place is shown rounded. The side that nobody typed must not be moved to that.
+    void movesOnlyWhatWasTyped() {
+        Workshop shop(0);
+        rectangleAt(shop, {10, 20.0004}, 50, 30);
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Transform Tool")->trigger();
+        const Numbers numbers{shop};
+        numbers.anchor(Anchor::LowerLeft);
+        QCOMPARE(numbers.shows("toY"), str("20"));
+        numbers.enter("toX", "100");
+        QVERIFY(numbers.brings("100.00,20.00 150.00,50.00"));
+        QCOMPARE(contoursOf(shop, 0)[0].bounds().min.y, 20.0004);
+    }
+
+    // There is no factor that would make it higher.
+    void sizesALine() {
+        Workshop shop(0);
+        line(shop, {10, 20}, {60, 20});
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Transform Tool")->trigger();
+        const Numbers numbers{shop};
+        numbers.anchor(Anchor::LowerLeft);
+        auto& unit = numbers.part<QComboBox>("unit");
+        unit.setCurrentIndex(0);
+        QVERIFY(numbers.field("width").isEnabled() && !numbers.field("height").isEnabled());
+        unit.setCurrentIndex(1);
+        QVERIFY(numbers.field("height").isEnabled());
+        unit.setCurrentIndex(0);
+        numbers.enter("width", "25");
+        QVERIFY(numbers.brings("10.00,20.00 35.00,20.00"));
     }
 
     // Someone else was faster.
@@ -5087,6 +5337,9 @@ private slots:
         Workshop shop(1);
         const Numbers numbers{shop};
         QAction* tool = action(shop.window, "Transform Tool");
+        QCOMPARE(tool->shortcut(), QKeySequence(Qt::CTRL | Qt::Key_T));
+        QVERIFY(std::ranges::any_of(shop.window.menuBar()->findChildren<QMenu*>(),
+                                    [&](QMenu* menu) { return menu->actions().contains(tool); }));
         // It may be taken before anything is selected.
         tool->trigger();
         QVERIFY(numbers.panel() && shop.canvas().hasFocus());
@@ -5127,6 +5380,371 @@ private slots:
         tool->trigger();
         QVERIFY(killHost(shop.window.project(0)));
         QVERIFY(isLeft() && !tool->isEnabled());
+    }
+
+    // Nothing stays marked once the piece is gone, wherever the pointer went meanwhile.
+    void marksNothingThatIsGone_data() {
+        QTest::addColumn<bool>("isLeft");
+        QTest::addColumn<bool>("isOtherSheet");
+        QTest::newRow("the pointer leaves") << true << false;
+        QTest::newRow("another sheet") << false << true;
+        QTest::newRow("both") << true << true;
+    }
+    void marksNothingThatIsGone() {
+        QFETCH(const bool, isLeft);
+        QFETCH(const bool, isOtherSheet);
+        Workshop shop(1);
+        line(shop, {30, 0}, {30, 60});
+        line(shop, {50, 0}, {50, 60});
+        action(shop.window, "Add Sheet")->trigger();
+        QVERIFY(until([&] { return shop.canvas().sheet() != str("s1"); }));
+        Lists{shop}.choose("sheets", 0);
+        action(shop.window, "Scissors")->trigger();
+        QVERIFY(shop.settles());
+        shop.click({40, 10});
+        QVERIFY(shop.canvas().piece());
+        if (isLeft) {
+            QEvent leave(QEvent::Leave);
+            QApplication::sendEvent(&shop.canvas(), &leave);
+        }
+        if (isOtherSheet) {
+            Lists{shop}.choose("sheets", 1);
+            QVERIFY(shop.canvas().sheet() != str("s1"));
+            QVERIFY(!shop.canvas().piece());
+        }
+        QVERIFY(shop.settles());
+        QCOMPARE(contoursOf(shop, 0)[0].length(), 140.0);
+        QVERIFY(!shop.canvas().piece());
+    }
+
+    // The window's own changes are on their way too, not only its cuts. What is under the mouse
+    // is marked as it was before the undo.
+    void cutsAfterAnUndo() {
+        Workshop shop(0);
+        line(shop, {10, 100}, {200, 100});
+        line(shop, {80, 50}, {80, 150});
+        line(shop, {120, 50}, {120, 150});
+        action(shop.window, "Scissors")->trigger();
+        cutsWhatItShows(shop, {100, 100}, 40);
+        shop.go({40, 100});
+        QVERIFY(shop.canvas().piece());
+        QCOMPARE(shop.canvas().piece()->length(), 70.0);
+        action(shop.window, "Undo")->trigger();
+        shop.click({40, 100});
+        QVERIFY(shop.settles());
+        QVERIFY(shop.settles()); // a click that waited is sent only now
+        QCOMPARE(shop.messages, QStringList{});
+        QCOMPARE(lengthOf(shop), 390.0 - 70.0);
+    }
+
+    // What it was cut by is not seen by the host any more, and the window does not know yet.
+    void cutterIsHidden() {
+        Workshop shop(0);
+        line(shop, {10, 100}, {200, 100});
+        line(shop, {80, 50}, {80, 150});
+        line(shop, {120, 50}, {120, 150});
+        QCOMPARE(run(shop.project(), "layer.add", obj({{"sheet", "s1"}, {"name", "Upper"}})),
+                 QString());
+        QVERIFY(shop.settles());
+        const QString upper = layerIds(shop)[1];
+        QCOMPARE(run(shop.project(), "layer.move-objects", obj({{"objects", "v3"}, {"to", upper}})),
+                 QString());
+        QVERIFY(shop.settles());
+        action(shop.window, "Scissors")->trigger();
+        shop.go({100, 100});
+        QVERIFY(shop.canvas().piece());
+        QCOMPARE(shop.canvas().piece()->length(), 40.0);
+        QVERIFY(shop.isDoneUnseen("layer.show", obj({{"id", upper}, {"visible", false}})));
+        shop.click({100, 100});
+        QVERIFY(shop.settles());
+        QCOMPARE(lengthOf(shop), 390.0); // not 120 of it, where 40 were marked
+        QCOMPARE(shop.messages.size(), 1);
+    }
+
+    // A line in front of the one that is marked, which could not be cut before.
+    void coverIsUnlocked() {
+        Workshop shop(0);
+        line(shop, {10, 100}, {200, 100});
+        line(shop, {80, 50}, {80, 150});
+        QCOMPARE(run(shop.project(), "layer.add", obj({{"sheet", "s1"}, {"name", "Upper"}})),
+                 QString());
+        QVERIFY(shop.settles());
+        const QString upper = layerIds(shop)[1];
+        QCOMPARE(
+            run(shop.project(), "draw.line",
+                obj({{"on", upper}, {"from", QJsonArray{70, 100}}, {"to", QJsonArray{150, 100}}})),
+            QString());
+        QCOMPARE(run(shop.project(), "layer.lock", obj({{"id", upper}})), QString());
+        QVERIFY(shop.settles());
+        action(shop.window, "Scissors")->trigger();
+        shop.go({120, 100});
+        QVERIFY(shop.canvas().piece());
+        const double before = lengthOf(shop);
+        QVERIFY(shop.isDoneUnseen("layer.lock", obj({{"id", upper}, {"locked", false}})));
+        shop.click({120, 100});
+        QVERIFY(shop.settles());
+        QCOMPARE(lengthOf(shop), before);
+        QCOMPARE(shop.messages, QStringList{str("Another program changed this meanwhile: the layer "
+                                                "Upper. Nothing was cut.")});
+    }
+
+    // A click that waits for the window's own changes cuts what was there to see, or nothing.
+    void cutsAfterOwnChanges() {
+        Workshop shop(0);
+        line(shop, {10, 100}, {200, 100});
+        line(shop, {120, 50}, {120, 150});
+        QCOMPARE(run(shop.project(), "layer.add", obj({{"sheet", "s1"}, {"name", "Upper"}})),
+                 QString());
+        QVERIFY(shop.settles());
+        const QString upper = layerIds(shop)[1];
+        QCOMPARE(
+            run(shop.project(), "draw.line",
+                obj({{"on", upper}, {"from", QJsonArray{80, 50}}, {"to", QJsonArray{80, 150}}})),
+            QString());
+        QVERIFY(shop.settles());
+        action(shop.window, "Scissors")->trigger();
+        const double before = lengthOf(shop);
+        const QStringList changed{str("What was clicked has changed meanwhile. Nothing was cut.")};
+
+        // Without the line on the hidden layer 110 mm would go.
+        shop.go({100, 100});
+        QCOMPARE(shop.canvas().piece()->length(), 40.0);
+        const auto show = [&](Qt::CheckState state) {
+            Lists{shop}.list("layers").topLevelItem(0)->setCheckState(3, state);
+        };
+        show(Qt::Unchecked);
+        shop.click({100, 100});
+        QVERIFY(shop.settles());
+        QVERIFY(shop.settles());
+        QCOMPARE(lengthOf(shop), before);
+        QCOMPARE(std::exchange(shop.messages, {}), changed);
+        QCOMPARE(shop.canvas().piece()->length(), 110.0); // for the next click
+
+        // It does not matter to this one.
+        show(Qt::Checked);
+        shop.click({120, 60});
+        QVERIFY(shop.settles());
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.messages, QStringList{});
+        QCOMPARE(lengthOf(shop), before - 50.0);
+
+        // Where nothing was to see at the click, nothing goes. The undo brings the line back.
+        action(shop.window, "Undo")->trigger();
+        shop.click({120, 60});
+        QCOMPARE(std::exchange(shop.messages, {}), QStringList{str("There is no outline here.")});
+        QVERIFY(shop.settles());
+        QVERIFY(shop.settles());
+        QCOMPARE(lengthOf(shop), before);
+
+        // One that is drawn is on its way too.
+        action(shop.window, "Line")->trigger();
+        shop.click({30, 50});
+        shop.click({30, 150});
+        shop.key(Qt::Key_Return);
+        action(shop.window, "Scissors")->trigger();
+        shop.click({20, 100}); // 70 mm to see, and 20 with the new line
+        QVERIFY(shop.settles());
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.messages, changed);
+        QCOMPARE(lengthOf(shop), before + 100.0);
+    }
+
+    void cutsAfterARedo() {
+        Workshop shop(0);
+        line(shop, {10, 100}, {200, 100});
+        line(shop, {80, 50}, {80, 150});
+        line(shop, {120, 50}, {120, 150});
+        action(shop.window, "Scissors")->trigger();
+        cutsWhatItShows(shop, {100, 100}, 40);
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(shop.settles());
+        // The same piece as before, but now it is a whole object.
+        shop.go({40, 100});
+        QCOMPARE(shop.canvas().piece()->length(), 70.0);
+        action(shop.window, "Redo")->trigger();
+        shop.click({40, 100});
+        QVERIFY(shop.settles());
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.messages, QStringList{});
+        QCOMPARE(lengthOf(shop), 390.0 - 40.0 - 70.0);
+
+        // Nothing comes of this one, so there is no new picture to wait for.
+        action(shop.window, "Redo")->trigger();
+        shop.click({160, 100});
+        QCOMPARE(lengthOf(shop), 280.0);
+        QVERIFY(shop.settles());
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.messages, QStringList{str("Nothing to redo.")});
+        QCOMPARE(lengthOf(shop), 280.0 - 80.0);
+    }
+
+    // Of clicks that wait the last one counts, also if it is beside everything.
+    void lastClickCounts() {
+        Workshop shop(0);
+        line(shop, {10, 100}, {200, 100});
+        line(shop, {80, 50}, {80, 150});
+        action(shop.window, "Scissors")->trigger();
+        shop.click({40, 100});
+        shop.click({80, 60});
+        shop.click({300, 300});
+        QVERIFY(shop.settles());
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.messages, QStringList{str("There is no outline here.")});
+        QCOMPARE(lengthOf(shop), 290.0 - 70.0);
+    }
+
+    // All but 10 mm of a rectangle was marked. Without one of the lines all of it would go.
+    void cutsNothingLongerInTheSamePlace() {
+        Workshop shop(1);
+        line(shop, {55, 20}, {80, 20});
+        QCOMPARE(run(shop.project(), "layer.add", obj({{"sheet", "s1"}, {"name", "Upper"}})),
+                 QString());
+        QVERIFY(shop.settles());
+        QCOMPARE(run(shop.project(), "draw.line",
+                     obj({{"on", layerIds(shop)[1]},
+                          {"from", QJsonArray{55, 30}},
+                          {"to", QJsonArray{80, 30}}})),
+                 QString());
+        QVERIFY(shop.settles());
+        action(shop.window, "Scissors")->trigger();
+        const double before = lengthOf(shop);
+        shop.go({10, 25});
+        QCOMPARE(shop.canvas().piece()->length(), 150.0);
+        Lists{shop}.list("layers").topLevelItem(0)->setCheckState(3, Qt::Unchecked);
+        shop.click({10, 25});
+        QVERIFY(shop.settles());
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.messages,
+                 QStringList{str("What was clicked has changed meanwhile. Nothing was cut.")});
+        QCOMPARE(lengthOf(shop), before);
+    }
+
+    // Tangents, outlines that lie on each other, and an outline that meets another once.
+    void cutsWhereOutlinesTouch() {
+        Workshop shop(0);
+        line(shop, {10, 100}, {200, 100});
+        QCOMPARE(run(shop.project(), "draw.circle",
+                     obj({{"on", "l1"}, {"centre", QJsonArray{100, 130}}, {"radius", 30}})),
+                 QString());
+        rectangleAt(shop, {300, 100}, 60, 40);
+        rectangleAt(shop, {300, 100}, 30, 40);
+        QVERIFY(hasObjects(shop, 4));
+        action(shop.window, "Scissors")->trigger();
+        cutsWhatItShows(shop, {40, 100}, 90); // up to where the circle touches
+        QCOMPARE(frameOf(shop, 0), str("100.00,100.00 200.00,100.00"));
+        cutsWhatItShows(shop, {100, 160}, 60 * std::numbers::pi); // it has one meeting only
+        QCOMPARE(objectsIn(shop.project()), std::size_t(3));
+        cutsWhatItShows(shop, {360, 120}, 100); // the part that the smaller one does not cover
+    }
+
+    // Zooming moves the outlines under a mouse that rests.
+    void marksWhatIsUnderTheMouse() {
+        Workshop shop(1);
+        line(shop, {30, 0}, {30, 60});
+        line(shop, {50, 0}, {50, 60});
+        action(shop.window, "Scissors")->trigger();
+        shop.go({40, 10});
+        QVERIFY(shop.canvas().piece());
+        const QPointF mouse = shop.at({40, 10});
+        action(shop.window, "Zoom In")->trigger();
+        const geom::Vec2 now = shop.canvas().camera().toSheet(mouse);
+        QVERIFY(std::hypot(now.x - 40, now.y - 10) > 5);
+        QVERIFY(!shop.canvas().piece());
+        const double before = lengthOf(shop);
+        QTest::mouseClick(&shop.canvas(), Qt::LeftButton, {}, mouse.toPoint());
+        QCOMPARE(shop.messages, QStringList{str("There is no outline here.")});
+        shop.messages.clear();
+        QVERIFY(shop.settles());
+        QCOMPARE(lengthOf(shop), before);
+        action(shop.window, "Zoom Out")->trigger();
+        QVERIFY(shop.canvas().piece());
+        cutsWhatItShows(shop, {40, 10}, 20);
+    }
+
+    void hostDiesWithAClickWaiting() {
+        Workshop shop(1);
+        line(shop, {30, 0}, {30, 60});
+        line(shop, {50, 0}, {50, 60});
+        action(shop.window, "Scissors")->trigger();
+        QVERIFY(shop.settles());
+        shop.click({40, 10});
+        shop.click({40, 40});
+        QVERIFY(killHost(shop.window.project(0)));
+        QVERIFY(!cutStrip(shop) && !shop.canvas().isPicking() && !shop.canvas().piece());
+    }
+
+    // As cutsWhatItShowsAnywhere, with more kinds of objects, on layers of every kind.
+    void cutsOnLayersOfEveryKind() {
+        Workshop shop(0);
+        for (const char* name : {"Plain", "Locked", "Hidden"})
+            QCOMPARE(run(shop.project(), "layer.add", obj({{"sheet", "s1"}, {"name", name}})),
+                     QString());
+        QVERIFY(shop.settles());
+        const QStringList layers = layerIds(shop);
+        std::mt19937 random(5);
+        std::uniform_real_distribution<double> place(20.0, 380.0);
+        const auto point = [&] { return QJsonArray{place(random), place(random)}; };
+        for (int i = 0; i < 24; ++i) {
+            const QString& on = layers[i % 4];
+            QString error;
+            if (i % 3 == 0)
+                error = run(shop.project(), "draw.line",
+                            obj({{"on", on}, {"from", point()}, {"to", point()}}));
+            else if (i % 3 == 1)
+                error = run(shop.project(), "draw.circle",
+                            obj({{"on", on}, {"centre", point()}, {"radius", 50}}));
+            else
+                error = run(shop.project(), "draw.polyline",
+                            obj({{"on", on},
+                                 {"points", QJsonArray{point(), point(), point(), point()}},
+                                 {"closed", i % 2 == 0}}));
+            QCOMPARE(error, QString());
+        }
+        QVERIFY(hasObjects(shop, 24));
+        // Two of one layer as a group, and two as one object.
+        QCOMPARE(run(shop.project(), "arrange.group", obj({{"objects", "v1 v5"}})), QString());
+        QCOMPARE(run(shop.project(), "boolean.union", obj({{"objects", "v2 v14"}})), QString());
+        QCOMPARE(run(shop.project(), "layer.lock", obj({{"id", layers[2]}})), QString());
+        QCOMPARE(run(shop.project(), "layer.show", obj({{"id", layers[3]}, {"visible", false}})),
+                 QString());
+        QVERIFY(shop.settles());
+        action(shop.window, "Scissors")->trigger();
+        int cuts = 0;
+        for (int i = 0; i < 120; ++i) {
+            const auto view = shop.project().view();
+            const auto& layer = view->sheets[0].layers[random() % 4];
+            if (layer.drawables.empty())
+                continue;
+            const auto& contours = layer.drawables[random() % layer.drawables.size()]->contours;
+            const auto& segments = contours[random() % contours.size()].segments();
+            const geom::Vec2 at =
+                segments[random() % segments.size()].pointAt(place(random) / 400.0);
+            if (at.x < 1 || at.y < 1 || at.x > 599 || at.y > 399)
+                continue;
+            shop.go({590, 390});
+            shop.go(at);
+            const auto piece = shop.canvas().piece();
+            const double before = lengthOf(shop);
+            const auto kept = [&] {
+                double length = 0.0;
+                for (const std::size_t closed : {std::size_t(2), std::size_t(3)})
+                    for (const auto& one :
+                         shop.project().view()->sheets[0].layers[closed].drawables)
+                        for (const geom::Contour& contour : one->contours)
+                            length += contour.length();
+                return length;
+            };
+            const double untouched = kept();
+            shop.messages.clear();
+            shop.click(at);
+            QVERIFY(shop.settles());
+            QVERIFY2(shop.messages.isEmpty() == piece.has_value(),
+                     qPrintable(shop.messages.join(u' ')));
+            QVERIFY(std::abs(before - lengthOf(shop) - (piece ? piece->length() : 0.0)) < 1e-6);
+            QCOMPARE(kept(), untouched);
+            cuts += piece.has_value();
+        }
+        QVERIFY(cuts > 20);
     }
 };
 

@@ -112,6 +112,13 @@ private slots:
             QCOMPARE(bevel.kind, Kind::Corner);
             QVERIFY(std::abs(bevel.cut->length() - 5.0 * std::numbers::sqrt2) < 1e-9);
 
+            // Wherever the outline begins, what is shown is the cut and nothing else.
+            for (const Vec2 at : {Vec2{0, 0}, Vec2{40, 0}, Vec2{0, 40}}) {
+                const Look other = sheet.at("corner.fillet", at, radius(5));
+                QCOMPARE(other.corner, at);
+                QVERIFY(std::abs(other.cut->length() - 2.5 * std::numbers::pi) < 1e-9);
+            }
+
             QCOMPARE(sheet.at("corner.fillet", {40, 20}, radius(5)).kind, Kind::Nothing);
             QVERIFY(!sheet.at("corner.fillet", {40, 20}, radius(5)).isPick());
         }
@@ -237,6 +244,31 @@ private slots:
         QCOMPARE(locked.at("corner.fillet", {40, 40}, radius(3)).kind, Kind::Locked);
         QCOMPARE(locked.at("corner.t-bone", {40, 20}, cutter(3)).kind, Kind::Locked);
         QVERIFY(!locked.at("corner.t-bone", {40, 20}, cutter(3)).isPick());
+    }
+
+    // An open outline does not go on at its end, also if that is where it began.
+    void endsThatMeet() {
+        const Contour open = polygon({{0, 0}, {40, 0}, {40, 40}, {0, 40}, {0, 0}}, false);
+        QVERIFY(!open.closed());
+        Sheet sheet({open});
+        sheet.keep({0, 20});
+        QCOMPARE(sheet.at("corner.t-bone", {20, 0}, cutter(3)).kind, Kind::Apart);
+        QCOMPARE(sheet.at("corner.t-bone", {20, 40}, cutter(3)).kind, Kind::Open);
+        sheet.picker.letGo();
+        sheet.keep({20, 0});
+        QCOMPARE(sheet.at("corner.t-bone", {0, 20}, cutter(3)).kind, Kind::Apart);
+    }
+
+    // The cutter is larger by the clearance, and another tool is not the one before.
+    void cutterAndTool() {
+        Sheet sheet({square()});
+        QJsonObject args = cutter(3);
+        const double exact = sheet.at("corner.dogbone", {40, 40}, args).cut->length();
+        const double rounded = sheet.at("corner.fillet", {40, 40}, args).cut->length();
+        QVERIFY(std::abs(rounded - 1.5 * std::numbers::pi) < 1e-9);
+        QVERIFY(std::abs(exact - rounded) > 1.0);
+        args.insert(str("clearance"), 1.0);
+        QVERIFY(sheet.at("corner.dogbone", {40, 40}, args).cut->length() > exact + 1.0);
     }
 
     // While a number is half typed the corner is still there, but no cut.
