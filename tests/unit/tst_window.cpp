@@ -9852,6 +9852,152 @@ private slots:
         QVERIFY(nodes.says("1 node(s)"));
         QVERIFY(nodes.isAt("250", "100"));
     }
+
+    // ---- Review of f150df9
+
+    static bool answersAll(ProjectClient& c) {
+        const auto done = std::make_shared<bool>(false);
+        c.command(str("project.info"), {}, [done](const auto&) { *done = true; });
+        return until([&] { return *done && c.view()->revision == c.seen(); });
+    }
+
+    // Steps, refused and dropped ones, questions, previews and any undo and redo, all asked for
+    // before the first answer. What the person did not take back has to stay, and what they had
+    // undone before and did not redo has to stay away.
+    void historyAmongAnything_data() {
+        QTest::addColumn<bool>("asksInVain");
+        QTest::newRow("steps") << false;
+        QTest::newRow("questions") << true;
+    }
+    void historyAmongAnything() {
+        QFETCH(const bool, asksInVain);
+        auto c = ready(ProjectPath::untitled(), Mode::New);
+        std::mt19937 random(20261225);
+        const auto pick = [&](int n) { return std::uniform_int_distribution(0, n - 1)(random); };
+        const auto nothing = [](const auto&) {};
+        const QJsonObject bad =
+            obj({{"on", str("l99")}, {"corner", QJsonArray{0, 0}}, {"size", QJsonArray{50, 30}}});
+        const auto draw = [&] {
+            QString id;
+            c->command(str("draw.rectangle"), rectangle(), [&id](const auto& outcome) {
+                id = std::get<QJsonObject>(outcome)[str("created")].toArray()[0].toString();
+            });
+            (void)until([&] { return !id.isEmpty(); });
+            return id;
+        };
+        for (int run = 0; run < 40; ++run) {
+            const QStringList before{draw(), draw(), draw()};
+            c->undo(nothing);
+            QVERIFY(answersAll(*c));
+            QVERIFY(!objectIn(c->view(), qPrintable(before[2])));
+            // Numbers of steps as the person sees them. 0 to 2 are the three from before.
+            std::vector<int> steps{0, 1};
+            std::vector<int> undone{2};
+            bool isTouched[3] = {};
+            int last = 2;
+            QString story;
+            for (int i = 0; i < 3; ++i) // so that all of it waits
+                c->command(str("project.info"), {}, nothing);
+            for (int i = 0, n = 2 + pick(8); i < n; ++i) {
+                const int what = pick(asksInVain ? 10 : 8);
+                if (what < 3) {
+                    const bool isGood = what == 0;
+                    const auto number =
+                        c->command(str("draw.rectangle"), what == 1 ? bad : rectangle(), nothing);
+                    if (what == 2)
+                        c->drop(number);
+                    story += isGood ? str("step ") : what == 1 ? str("refused ") : str("dropped ");
+                    steps.push_back(++last);
+                    undone.clear();
+                } else if (what < 7) {
+                    const bool isUndo = what < 5;
+                    std::vector<int>& from = isUndo ? steps : undone;
+                    std::vector<int>& to = isUndo ? undone : steps;
+                    if (from.empty())
+                        continue;
+                    if (from.back() < 3)
+                        isTouched[from.back()] = true;
+                    to.push_back(from.back());
+                    from.pop_back();
+                    story += isUndo ? str("undo ") : str("redo ");
+                    isUndo ? c->undo(nothing) : c->redo(nothing);
+                } else if (what == 7) {
+                    c->preview(str("draw.rectangle"), rectangle(), nothing);
+                    story += str("preview ");
+                } else if (what == 8) {
+                    c->command(str("query.nodes"), obj({{"object", "v99999"}}), nothing);
+                    story += str("refused-query ");
+                } else {
+                    c->preview(str("draw.rectangle"), bad, nothing);
+                    story += str("refused-preview ");
+                }
+            }
+            QVERIFY(answersAll(*c));
+            for (int i = 0; i < 3; ++i) {
+                const bool isThere = objectIn(c->view(), qPrintable(before[i])) != nullptr;
+                QVERIFY2(isTouched[i] || isThere == (i < 2),
+                         qPrintable(str("Run %1, step %2 is %3: ")
+                                        .arg(run)
+                                        .arg(i)
+                                        .arg(isThere ? str("back") : str("gone")) +
+                                    story));
+            }
+        }
+    }
+
+    // Whoever hears that an undo was dropped may ask for more at once, or for the end.
+    void asksForMoreWhenHistoryIsDropped() {
+        for (const bool closes : {false, true}) {
+            auto c = ready(ProjectPath::untitled(), Mode::New);
+            const auto nothing = [](const auto&) {};
+            QCOMPARE(run(*c, "draw.rectangle", rectangle()), QString());
+            QVERIFY(answersAll(*c));
+            int dropped = 0;
+            int answers = 0;
+            connect(c.get(), &ProjectClient::historyDropped, c.get(), [&] {
+                if (++dropped > 1)
+                    return;
+                if (closes)
+                    return c->stop();
+                c->command(str("draw.rectangle"), rectangle(), [&](const auto&) { ++answers; });
+                c->undo([&](const auto&) { ++answers; });
+                c->redo([&](const auto&) { ++answers; });
+            });
+            c->command(str("project.info"), {}, nothing);
+            const auto number = c->command(str("draw.rectangle"), rectangle(),
+                                           [](const auto&) { QFAIL("It was dropped"); });
+            c->undo([](const auto&) { QFAIL("It was meant for the dropped one"); });
+            c->drop(number);
+            if (closes) {
+                QVERIFY(until([&] { return c->state() == State::Ended; }));
+                continue;
+            }
+            QVERIFY(until([&] { return answers == 3; }));
+            QVERIFY(answersAll(*c));
+            QCOMPARE(dropped, 1);
+            QCOMPARE(objectsIn(*c), std::size_t(2));
+        }
+    }
+
+    // The host is asked to close, and refuses as there are changes. What was dropped meanwhile
+    // stays dropped, with its undo.
+    void dropsWhileItIsAskedToClose() {
+        auto c = ready(ProjectPath::untitled(), Mode::New);
+        const auto nothing = [](const auto&) {};
+        QCOMPARE(run(*c, "draw.rectangle", rectangle()), QString());
+        QVERIFY(answersAll(*c));
+        for (int i = 0; i < 20; ++i)
+            c->command(str("project.info"), {}, nothing);
+        const auto number = c->command(str("draw.rectangle"), rectangle(), nothing);
+        c->undo(nothing);
+        bool isRefused = false;
+        c->close({}, [&](const auto&) { isRefused = true; });
+        QVERIFY(c->state() != State::Ready);
+        c->drop(number);
+        QVERIFY(until([&] { return isRefused; }));
+        QVERIFY(answersAll(*c));
+        QCOMPARE(objectsIn(*c), std::size_t(1));
+    }
 };
 
 HOBEL_WIDGET_TEST_MAIN(WindowTest)
