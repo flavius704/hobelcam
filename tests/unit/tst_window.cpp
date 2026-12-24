@@ -4039,7 +4039,8 @@ private slots:
         strip.type(str("x 3000000000"));
         strip.enter("x");
         QVERIFY(until([&] { return !shop.messages.isEmpty(); }));
-        QCOMPARE(QLocale().toDouble(strip.number("x").text()), 3e9);
+        // As the window reads it. A locale may write an exponent in another way.
+        QCOMPARE(shell::readNumber(strip.number("x").text()), std::optional(3e9));
         QVERIFY(shop.canvas().drawing()->isTyped(0));
         strip.type(str("x 300"));
         strip.enter("x");
@@ -4091,6 +4092,9 @@ private slots:
         QVERIFY(shop.settles());
         QCOMPARE(shop.canvas().drawing()->isBegun(), isBegun);
         QCOMPARE(objectsIn(shop.project()), std::size_t(1));
+        // The digit is what went.
+        QVERIFY(strip.number("width").text() != str("7"));
+        QVERIFY(shop.canvas().drawing()->numbers()[2] != 7.0);
     }
 };
 

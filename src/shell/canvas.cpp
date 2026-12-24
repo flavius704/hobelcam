@@ -704,8 +704,14 @@ void Canvas::drawPress(const QMouseEvent& event) {
 }
 
 void Canvas::followCamera(const Camera& before) {
-    // The pointer stays, so it is over another place now. Without one there are only numbers.
-    if (m_scene.camera != before && m_drawing && m_drawing->isBegun() && m_drawing->hasPointer())
+    // The pointer stays, so it is over another place now.
+    if (m_scene.camera != before)
+        pointAgain();
+}
+
+void Canvas::pointAgain() {
+    // Without a pointer there are only numbers.
+    if (m_drawing && m_drawing->isBegun() && m_drawing->hasPointer())
         drawTo(m_drawAt, m_isDrawnOther);
 }
 
@@ -837,6 +843,7 @@ void Canvas::drawn(int number, std::optional<std::int64_t> revision) {
         if (before && m_drawing && &m_drawing->tool() == &before->tool() && !m_drawing->isBegun() &&
             !m_drawing->isAnyTyped()) {
             m_drawing = before;
+            pointAgain(); // the mouse may have moved since
             drawingMoved();
         }
     }

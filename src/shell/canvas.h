@@ -156,6 +156,7 @@ private:
     bool drawKey(const QKeyEvent& event); // false if it means nothing for it
     void drawingMoved();                  // paint and tell
     void followCamera(const Camera& before);
+    void pointAgain(); // what is begun goes to where the pointer is now
     void forgetSent();
 
     Scene m_scene;

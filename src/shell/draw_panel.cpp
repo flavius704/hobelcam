@@ -133,7 +133,9 @@ void DrawPanel::beginNumber(const QString& first) {
     {
         // It would say nothing about a digit that is there already.
         const QSignalBlocker blocker(m_lines[i]);
-        m_lines[i]->setText(first);
+        // Not with setText, after which Undo would be about the drawing and not about the digit.
+        m_lines[i]->selectAll();
+        m_lines[i]->insert(first);
     }
     emit typed(i, readNumber(first));
 }
