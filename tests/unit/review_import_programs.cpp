@@ -472,6 +472,43 @@ private slots:
         QCOMPARE(noteCodes(import(file, {{u"page"_s, 3}})), u"coarse"_s);
     }
 
+    // The end of the page is not looked at if the file does not say showpage, or catches the error.
+    // Many EPS files leave showpage out, and their page comes out all the same.
+    void movedPagesWithoutAnEnd_data() {
+        QTest::addColumn<QByteArray>("after");
+        QTest::newRow("no showpage") << QByteArray();
+        QTest::newRow("error caught") << QByteArray("{ showpage } stopped pop");
+    }
+    void movedPagesWithoutAnEnd() {
+        if (QStandardPaths::findExecutable(u"gs"_s).isEmpty())
+            QSKIP("Ghostscript is not installed");
+        QFETCH(const QByteArray, after);
+        const auto reply =
+            import("%!PS-Adobe-3.0\n<< /PageOffset [0 0] >> systemdict /setpagedevice get exec" +
+                   kDrawing + after + '\n');
+        QVERIFY2(!reply || boxOf(reply) == u"10 20 60 80", qPrintable(boxOf(reply)));
+    }
+
+    // A drawing of 2 m, given in inches, is not "so large that places can be up to 0.13 mm off":
+    // its places are right to a thousandth.
+    void coarseWithoutReason() {
+        if (QStandardPaths::findExecutable(u"gs"_s).isEmpty())
+            QSKIP("Ghostscript is not installed");
+        const auto reply = import("%!PS-Adobe-3.0\n10.123 20.456 moveto 70.789 90.012 lineto "
+                                  "stroke showpage\n",
+                                  {{u"units"_s, u"inch"_s}});
+        QVERIFY2(reply, qPrintable(boxOf(reply)));
+        const QJsonObject& all = reply.value().value;
+        const QJsonValue min = all.value("min"_L1);
+        const QJsonValue max = all.value("max"_L1);
+        const double off = std::max({std::abs(min[0].toDouble() - 10.123 * 25.4),
+                                     std::abs(min[1].toDouble() - 20.456 * 25.4),
+                                     std::abs(max[0].toDouble() - 70.789 * 25.4),
+                                     std::abs(max[1].toDouble() - 90.012 * 25.4)});
+        QVERIFY2(off < 0.005, qPrintable(u"%1 mm off"_s.arg(off)));
+        QVERIFY2(!noteCodes(reply).contains(u"coarse"), qPrintable(noteCodes(reply)));
+    }
+
     // It ends by itself in the very moment that it is stopped, again and again. Whoever gets that
     // wrong ends this program, waits without an end, or gives an error of its own.
     void endsWhenStopped() {
