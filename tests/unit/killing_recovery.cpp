@@ -3,9 +3,9 @@
 // moments, and after each kill the project has to be one that fits everything the clients
 // were told. Written from the specification without reading the journal's code.
 //
-// HOBEL_KILLING_PROJECTS and HOBEL_KILLING_SEED change how much is done and with what. The
-// moments of the kills depend on the machine, so a seed repeats the commands but not
-// exactly the kills.
+// HOBEL_KILLING_PROJECTS, _POINTS and _DAMAGES change how much each part does, and
+// HOBEL_KILLING_SEED with what. The moments of the kills depend on the machine, so a seed
+// repeats the commands but not exactly the kills. HOBEL_KILLING_TALK shows every step.
 #include "io/hbl_format.h"
 #include "io/hbl_read.h"
 #include "io/zip.h"
@@ -478,7 +478,9 @@ class KillingRecoveryTest : public QObject {
         for (std::size_t i = 0; i < m_calls.size(); ++i)
             left.insert(i);
         Stuck stuck;
-        become(*m_world, m_calls, left, all, stuck);
+        World now = *m_world;
+        now.done.clear(); // those were numbers of earlier calls
+        become(now, m_calls, left, all, stuck);
         QStringList open;
         for (const std::size_t i : stuck.left)
             open << text(m_calls[i].action.args).left(600) + u' ' + str(m_calls[i].action.name) +
@@ -1298,6 +1300,9 @@ class KillingRecoveryTest : public QObject {
         // what was true before those that are in the file.
         std::vector<std::pair<qsizetype, World>> marks;
         QByteArray project; // the .hbl file, if there is one
+        // All that were sent. The history does not have those that were undone and then
+        // lost to another edit, nor those without an effect.
+        std::set<QString> names = {};
 
         std::size_t recordAt(qsizetype at) const { // the first mark behind it
             std::size_t i = 0;
@@ -1317,6 +1322,7 @@ class KillingRecoveryTest : public QObject {
         const int saveAfter = m_random->chance(60) ? m_random->from(1, edits - 1) : -1;
         const auto once = [&](const Action& action) {
             const World before = *m_world;
+            r.names.insert(str(action.name));
             (void)doOne(action);
             const QStringList files = journals();
             if (files.isEmpty())
@@ -1480,9 +1486,7 @@ class KillingRecoveryTest : public QObject {
         note(d.what);
         put(r, d.bytes);
         // A cut can make any of them the one that was running.
-        for (const Step& step : r.marks.back().second.steps)
-            m_interrupted.insert(step.command);
-        m_interrupted.insert({str("project.undo"), str("project.redo"), str("project.save")});
+        m_interrupted.insert(r.names.begin(), r.names.end());
         const bool isThere = !r.project.isEmpty();
         const bool mayBeClean = d.mayBeGone || std::ranges::any_of(d.fine, [&](std::size_t i) {
                                     return !r.marks[i].second.isUnsaved();
@@ -1525,11 +1529,18 @@ class KillingRecoveryTest : public QObject {
         for (const std::size_t i : d.fine)
             worlds.push_back(r.marks[i].second);
         need(!worlds.empty(), d.what + str(": recovered from nothing"));
+        // If no edit is left in the journal, the file is all there is.
+        if (d.mayBeGone && isThere)
+            worlds.push_back(opened(r.marks.back().second));
         std::size_t which = 0;
         try {
             which = recovered(result, worlds);
         } catch (const Broken& broken) {
             fail(d.what + str(": ") + broken.why);
+        }
+        if (which == d.fine.size()) {
+            count("damaged: recovered the saved file");
+            return;
         }
         count(d.fine[which] == r.marks.size() - 1 ? "damaged: recovered everything"
                                                   : "damaged: recovered the commands before");
@@ -1686,8 +1697,8 @@ private slots:
             QSKIP("Only on Linux.");
         QFETCH(const bool, isOpen);
         guarded([&] {
-            const auto pathOf = [&](const char* name) {
-                return ProjectPath::of(file(name), ProjectPath::For::New).value();
+            const auto pathOf = [&](const char* name, ProjectPath::For use) {
+                return ProjectPath::of(file(name), use).value();
             };
             const QJsonObject circle =
                 obj({{"centre", QJsonArray{0, 0}}, {"radius", 4}, {"on", "l1"}});
@@ -1697,7 +1708,7 @@ private slots:
                 freshFolder();
                 const HostDeath death(diesAt, false, log);
                 m_program = dyingHost();
-                m_gui = start(pathOf("job.hbl"), Mode::New);
+                m_gui = start(pathOf("job.hbl", ProjectPath::For::New), Mode::New);
                 m_program = str(HOBEL_SLOW_HOST);
                 need(doneAt(m_gui->command("project.new")) == 0, str("no new project"));
                 need(doneAt(m_gui->command("draw.circle", circle)) == 1, str("no circle"));
@@ -1718,8 +1729,8 @@ private slots:
             need(replaced > 0, str("no call makes the new file"));
 
             need(!work(replaced + 1), str("the host does not die"));
-            const ProjectPath from = pathOf("job.hbl");
-            const ProjectPath to = pathOf("other.hbl");
+            const ProjectPath from = pathOf("job.hbl", ProjectPath::For::Existing);
+            const ProjectPath to = pathOf("other.hbl", ProjectPath::For::Existing);
             need(m_gui->process->waitForFinished(20000), str("the host does not die"));
             need(QFile::exists(to.file()) && hasJournal(from) && !hasJournal(to),
                  str("did not die between the replacement and the confirmation"));
