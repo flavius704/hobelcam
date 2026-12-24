@@ -1971,9 +1971,11 @@ private slots:
                 if (random.chance(50))
                     order.swapItemsAt(0, 1);
 #ifdef Q_OS_UNIX
-                // So that it finds both at once and does not simply take the first one first.
+                // So that it finds both at once and does not simply take the first one first. It
+                // then always takes the same client first, so not every time.
                 const auto pid = pid_t(m_gui->process->processId());
-                need(::kill(pid, SIGSTOP) == 0, str("cannot stop the host"));
+                if (random.chance(50))
+                    need(::kill(pid, SIGSTOP) == 0, str("cannot stop the host"));
 #endif
                 for (const QString& author : order)
                     (void)client(author).sendCommand(name, args);
@@ -2005,8 +2007,10 @@ private slots:
                 turned += author != order[0];
                 authors << author;
             }
-            qInfo("%lld steps, %d of them by the one who sent second", qint64(authors.size()),
-                  turned);
+            qInfo("%lld steps, %lld of them by cli, %d by the one who sent second",
+                  qint64(authors.size()), qint64(authors.count(str("cli"))), turned);
+            need(authors.mid(1).contains(str("gui")) && authors.contains(str("cli")),
+                 str("only one client made steps"));
             const QJsonArray before = history();
             kill(*m_gui);
             for (auto& guest : m_guests)
