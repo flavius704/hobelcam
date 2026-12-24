@@ -105,7 +105,7 @@ public:
     // waits here is dropped without a reply. Nothing happens if it was answered already.
     void cancel(std::int64_t command);
     // Refused if the project has changes that were not seen when it was called. Dropped
-    // without a reply if a command before it is refused.
+    // without a reply if a command before it is refused, see historyDropped().
     void undo(Reply reply);
     void redo(Reply reply);
     // Asks the host to close, ahead of all commands. The args are those of project.close. If
@@ -122,6 +122,8 @@ public:
 
 signals:
     void stateChanged();
+    // Some undo() or redo() will get no reply. It comes after that of the refused command.
+    void historyDropped();
     void viewChanged();
     void fileChanged(); // path, name or unsaved changes
     void othersChanged();
