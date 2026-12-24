@@ -3150,6 +3150,7 @@ private slots:
         Workshop shop(2);
         // Nothing is selected, and nothing needs to be.
         QVERIFY(action(shop.window, qPrintable(title))->isEnabled());
+        QVERIFY(!action(shop.window, "Join...")->isEnabled());
         action(shop.window, qPrintable(title))->trigger();
         const Below panel{shop};
         QVERIFY(panel.path());
@@ -3270,6 +3271,19 @@ private slots:
         action(shop.window, "Rectangle")->trigger();
         QVERIFY(!panel.path());
         QCOMPARE(held(), std::size_t(0));
+        // It does not come back either.
+        action(shop.window, "T-Bones...")->trigger();
+        shop.go({130, 60});
+        QCOMPARE(held(), std::size_t(0));
+        // With the second click it is done with, even before the host has answered.
+        panel.number().setText(str("3"));
+        shop.click({130, 40});
+        QCOMPARE(held(), std::size_t(1));
+        shop.click({160, 25});
+        QTest::keyClick(&panel.number(), Qt::Key_Escape);
+        QVERIFY(!panel.path());
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.project().view()->revision, revision + 2);
     }
 
     void saysWhyACornerIsLeft() {
