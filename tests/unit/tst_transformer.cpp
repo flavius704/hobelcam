@@ -156,9 +156,10 @@ private slots:
         const Objects before = two();
         Transformer transformer;
         transformer.take(before);
-        transformer.choose(Anchor::LowerLeft);
+        // Not a place of the box, as that is found from the box anyway.
+        transformer.put({0, 0});
         transformer.take({before[0], two({7, 0})[1]});
-        QVERIFY(isAt(transformer.point(), {10, 20}));
+        QVERIFY(isAt(transformer.point(), {0, 0}));
     }
 
     // It ends where it did, and still it is no movement.
