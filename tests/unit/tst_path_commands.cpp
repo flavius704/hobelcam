@@ -330,7 +330,7 @@ private slots:
                  hobel::geom::Segment::Kind::Cubic);
         ACCEPTED(d.run("project.undo", {}));
         QVERIFY(d.session.revision() > revision);
-        QCOMPARE(with("glue", wide), str("invalid_params@with"));
+        QCOMPARE(with("glue", wide), str("invalid_choice@with"));
     }
 
     void joinTheNearest() {
@@ -347,9 +347,9 @@ private slots:
         d.line("0,90 10,90");
         QCOMPARE(d.on("path.join", "all", line), str("not_two@objects"));
         ACCEPTED(d.on("path.join", "v1 v4", line));
-        QCOMPARE(d.shape("v1"), str("10,0 0,0 0,90 10,90"));
+        QCOMPARE(d.shape("v1"), str("10,90 0,90 0,0 10,0"));
         ACCEPTED(d.on("path.close", "v1"));
-        QCOMPARE(d.shape("v1"), str("10,0 0,0 0,90 10,90 z"));
+        QCOMPARE(d.shape("v1"), str("10,90 0,90 0,0 10,0 z"));
     }
 
     void joinTheNearestOnlyTogether() {

@@ -116,7 +116,6 @@ private:
 
 // ---- Joining and closing
 
-// Joins the open contours of objects that lie next to each other, on a layer or in a group.
 geom::Bridge bridge(const Arguments& arguments) {
     const QString with = arguments.text("with");
     return with == QLatin1String("line")    ? geom::Bridge::Line
@@ -124,6 +123,7 @@ geom::Bridge bridge(const Arguments& arguments) {
                                             : geom::Bridge::Move;
 }
 
+// Joins the open contours of objects that lie next to each other, on a layer or in a group.
 class Joining {
 public:
     Joining(double gap, geom::JoinRule rule, geom::Bridge bridge)
@@ -846,16 +846,13 @@ std::vector<Command> pathCommands() {
             "run back along each other from where they meet stay apart too, with the reason "
             "doubled, as they are most often the same line drawn twice. Remove what is doubled "
             "and join again. A gap is closed by moving both ends to its middle, with a line, or "
-            "with "
-            "a curve that goes on in the direction of both ends. Ends within 0.01 mm of each other "
-            "are always moved. Two ends that run along one line without pointing at each other "
-            "have "
-            "no such curve and stay apart, with the reason no_curve. With nearest, two pairs of "
-            "ends "
-            "can be equally near, as with two parallel lines: then the one further left is "
-            "joined, or the lower one, but none with the reason several_ends if one end belongs to "
-            "both. Refused with not_two if there are not two open contours, and with not_together "
-            "if they are not on one layer and in one group. Contours are "
+            "with a curve that goes on in the direction of both ends. Ends within 0.01 mm of each "
+            "other are always moved. Two ends that run along one line without pointing at each "
+            "other have no such curve and stay apart, with the reason no_curve. With nearest, two "
+            "pairs of ends can be equally near, as with two parallel lines: then the one further "
+            "left is joined, or the lower one, but none with the reason several_ends if one end "
+            "belongs to both. Refused with not_two if there are not two open contours, and with "
+            "not_together if they are not on one layer and in one group. Contours are "
             "joined with others on the same layer, and in a group only with others of that group. "
             "The joined contour belongs to the lowest of the objects, and objects with nothing "
             "left go.") +
