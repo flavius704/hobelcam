@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "doc/commands_common.h"
+#include "doc/counted.h"
 
 #include "geom/fit.h"
 #include "geom/path.h"
@@ -657,10 +658,27 @@ Result<QJsonObject> split(CommandContext& context, const Arguments& arguments) {
     const auto place = editablePath(context.project(), arguments);
     if (!place)
         return place.error();
+    const bool hasNodes = arguments.has("nodes");
+    if (!hasNodes && !arguments.has("at"))
+        return refusal("missing_argument", QStringLiteral("Say at which points or nodes."), {},
+                       "at");
     const std::vector<Contour>& contours = contoursOf(*place.value().object);
     const double radius = arguments.number("radius");
     std::vector<std::vector<geom::ContourPlace>> cuts(contours.size());
-    for (const QJsonValue& value : arguments.list("at")) {
+    if (hasNodes) {
+        const Counted nodes = nodesIn(*place.value().object);
+        for (const QJsonValue& number : arguments.list("nodes")) {
+            const auto node = nodes.place(number.toInteger(), "nodes");
+            if (!node)
+                return node.error();
+            const auto [contour, index] = node.value();
+            const std::size_t segments = contours[contour].segments().size();
+            // The last node of an open contour starts nothing.
+            cuts[contour].push_back(index < segments ? geom::ContourPlace{index, 0.0}
+                                                     : geom::ContourPlace{segments - 1, 1.0});
+        }
+    }
+    for (const QJsonValue& value : arguments.has("at") ? arguments.list("at") : QJsonArray{}) {
         const Vec2 at = vec2(value);
         double least = std::numeric_limits<double>::infinity();
         std::size_t nearest = 0;
@@ -694,7 +712,8 @@ Result<QJsonObject> split(CommandContext& context, const Arguments& arguments) {
     }
     if (!changed)
         return refusal("nothing_to_cut",
-                       QStringLiteral("An open contour is not cut at its own ends."), {}, "at");
+                       QStringLiteral("An open contour is not cut at its own ends."), {},
+                       hasNodes ? "nodes" : "at");
     auto ids = replaceWith(context, place.value(), std::move(kept), std::move(rest));
     if (!ids)
         return ids.error();
@@ -898,17 +917,21 @@ std::vector<Command> pathCommands() {
                        "like any other.") +
             common));
     all.push_back(withDetails(
-        declare("path.split", "Cut a path at points.", kModifies,
+        declare("path.split", "Cut a path at points or nodes.", kModifies,
                 {Field(object).require(),
                  Field::of(ValueType::Point, "at", "Cut where the path is nearest to these points.")
                      .mm()
-                     .many(1, kMostPerPage)
-                     .require(),
-                 radius},
+                     .many(1, kMostPerPage),
+                 radius,
+                 Field::integer("nodes", "Cut at these nodes, by their numbers from query.nodes.")
+                     .from(0)
+                     .many(1, kMostPerPage)},
                 {pieces}, split),
         QStringLiteral(
             "Every piece after the first becomes a path of its own. A closed contour cut at one "
-            "point stays one piece, open there. Refused with not_found if the path is farther "
+            "point stays one piece, open there. Where several segments are at one place, a point "
+            "does not say which of them is meant, but the number of a node does. Refused with "
+            "not_found if the path is farther "
             "from a point than the radius, and with nothing_to_cut if all are at the ends of open "
             "contours.") +
             common));

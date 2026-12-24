@@ -3,6 +3,7 @@
 
 #include "shell/draw_tool.h"
 #include "shell/frame_maker.h"
+#include "shell/hand.h"
 
 #include <QWidget>
 
@@ -18,6 +19,9 @@ namespace hobel::shell {
 class Canvas : public QWidget {
     Q_OBJECT
 public:
+    // Pixels. A movement of the mouse that is shorter means a click.
+    static constexpr double kDragFrom = 4.0;
+
     explicit Canvas(QWidget* parent = nullptr);
 
     // A sheet that was shown before comes back as it was left. No selection means an empty
@@ -104,6 +108,12 @@ public:
     };
     void setMarks(Marks marks);
     const Marks& marks() const { return m_pointed; }
+    // With a hand the left button and the keys are for it, and nothing is selected or moved
+    // here. Null to do so again. Not together with a tool that draws, picks or points.
+    void setHand(Hand* hand);
+    void setSnap(const std::optional<Snap>& snap); // the mark
+    void showCursor();                             // it can be another one now
+
     // The point that numbers about the selected objects refer to. It goes along with a drag.
     void setReference(std::optional<geom::Vec2> point);
     const std::optional<geom::Vec2>& reference() const { return m_reference; }
@@ -164,7 +174,6 @@ private:
     bool hasBoth() const;
     void setCamera(const Camera& camera);
     void changed(); // paint what there is and ask for a sharp picture
-    void showCursor();
 
     enum class Gesture {
         None,
@@ -181,7 +190,6 @@ private:
     void finishMove();
     void endGesture();
     void moveTo(QPointF to, bool isOther); // than setSnapping() says
-    void setSnap(const std::optional<Snap>& snap);
     void setMoved(geom::Vec2 moved);
     bool nudge(const QKeyEvent& event); // false if there is nothing to move
     void ask(const std::vector<doc::Id>& ids);
@@ -243,6 +251,8 @@ private:
     };
     std::vector<Sent> m_sent;
     int m_lastSent = 0;
+
+    Hand* m_hand = nullptr;
 
     bool m_isPicking = false;
     bool m_picksSnap = false;

@@ -87,6 +87,7 @@ void WorkingCopy::build() {
         return;
     struct Change {
         geom::Vec2 by;
+        proto::DrawablePtr shape = {}; // before it is moved
         bool isRemoved = false;
         doc::Id layer;
     };
@@ -100,6 +101,8 @@ void WorkingCopy::build() {
                 change.by = change.by + *edit.by;
             else if (edit.isRemoval)
                 change.isRemoved = true;
+            else if (edit.shape)
+                change = {{}, edit.shape, false, change.layer}; // it has what came before
             else
                 change.layer = edit.layer;
         }
@@ -118,6 +121,8 @@ void WorkingCopy::build() {
                     return false;
                 if (change->isRemoved)
                     return true;
+                if (change->shape)
+                    drawable = change->shape;
                 // If the layer is gone they stay where they are, until the host refuses.
                 const auto target = arriving.find(change->layer);
                 const bool leaves = change->layer != layer.id && target != arriving.end();
@@ -184,6 +189,15 @@ void WorkingCopy::changeAt(const std::vector<doc::Id>& ids, const QString& comma
     send(command, args, std::move(edit), seen());
 }
 
+void WorkingCopy::reshape(const proto::DrawablePtr& shape, const QString& command,
+                          const QJsonObject& args, const QString& failed) {
+    Edit edit{{shape->id}, failed, {}};
+    edit.isAtPlace = true;
+    edit.isRemoval = shape->contours.empty();
+    edit.shape = shape;
+    send(command, args, std::move(edit), seen());
+}
+
 void WorkingCopy::run(const QString& command, const QJsonObject& args, ProjectClient::Reply reply,
                       ProjectClient::Controls controls) {
     m_client.command(command, args, step(std::move(reply)), std::move(controls));
@@ -229,7 +243,7 @@ bool WorkingCopy::isBehind() const {
 }
 
 bool WorkingCopy::isShown(const Edit& edit) {
-    return edit.by || edit.isRemoval || !edit.layer.isEmpty();
+    return edit.by || edit.isRemoval || edit.shape || !edit.layer.isEmpty();
 }
 
 void WorkingCopy::send(const QString& command, QJsonObject args, Edit edit, std::int64_t seen) {
@@ -272,7 +286,7 @@ void WorkingCopy::send(const QString& command, QJsonObject args, Edit edit, std:
     }
     m_edits.push_back(std::move(edit));
     const auto added = std::prev(m_edits.end());
-    m_client.command(
+    added->number = m_client.command(
         command, args, [this, added](const auto& outcome) { edited(added, outcome); },
         std::move(later));
     // Nobody saw that there was another one for a moment.
@@ -292,12 +306,35 @@ void WorkingCopy::edited(std::list<Edit>::iterator edit, const ProjectClient::Ou
         if (m_client.view()->revision < *edit->revision)
             return;
     }
+    if (error && isShown(*edit))
+        dropAfter(edit);
     const QString nothing = edit->failed;
     m_edits.erase(edit);
     build();
     if (error)
         emit refused(reasonOf(*error) + u' ' + nothing);
     emit changed();
+}
+
+// What was done at a place of the same object after this was meant for a picture that never came
+// to be. The host cannot know that. It has not got any of them yet, as each waits for the answer
+// to the one before.
+void WorkingCopy::dropAfter(std::list<Edit>::iterator refused) {
+    IdSet wrong(refused->ids.begin(), refused->ids.end());
+    for (auto edit = std::next(refused); edit != m_edits.end();) {
+        const bool isWrong =
+            edit->isAtPlace &&
+            std::ranges::any_of(edit->ids, [&](const doc::Id& id) { return wrong.contains(id); });
+        if (!isWrong) {
+            ++edit;
+            continue;
+        }
+        if (isShown(*edit))
+            for (const QString& id : edit->ids)
+                wrong.insert(id);
+        m_client.cancel(edit->number);
+        edit = m_edits.erase(edit);
+    }
 }
 
 QString WorkingCopy::reasonOf(const proto::RpcError& error) const {

@@ -734,6 +734,34 @@ private slots:
         QCOMPARE(d.shape("v4"), str("25,0 30,0"));
     }
 
+    // The path goes through its fifth node once more, and the box begins and ends at its first.
+    void splitAtNodes() {
+        Drawing d{Session{registry(),
+                          withPath({open({{0, 0}, {10, 0}, {10, 10}, {5, 10}, {5, 0}, {5, -5}}),
+                                    box(20, 0, 10)})},
+                  {}};
+        const Project before = d.session.project();
+        const auto cut = [&](const QJsonArray& nodes) {
+            return d.run("path.split", {{str("object"), str("v1")}, {str("nodes"), nodes}});
+        };
+        ACCEPTED(cut({4}));
+        QCOMPARE(d.shape("v1"), str("0,0 10,0 10,10 5,10 5,0 | 20,0 30,0 30,10 20,10 z"));
+        QCOMPARE(d.shape("v2"), str("5,0 5,-5"));
+        ACCEPTED(d.run("project.undo", {}));
+        ACCEPTED(cut({6, 8}));
+        QCOMPARE(d.shape("v1"), str("0,0 10,0 10,10 5,10 5,0 5,-5 | 20,0 30,0 30,10"));
+        QCOMPARE(d.made(), str("v1 v3")); // ids are not used again after an undo
+        QCOMPARE(d.shape("v3"), str("30,10 20,10 20,0"));
+        ACCEPTED(d.run("project.undo", {}));
+        QCOMPARE(cut({0, 5}), str("nothing_to_cut@nodes"));
+        QCOMPARE(cut({10}), str("out_of_range@nodes"));
+        QCOMPARE(d.run("path.split", {{str("object"), str("v1")}}), str("missing_argument@at"));
+        QVERIFY(d.isAgain(before));
+        // Both at once: the point is on the first segment.
+        ACCEPTED(d.run("path.split", with(atPoints("v1", {{2, 0}}), "nodes", QJsonArray{4})));
+        QCOMPARE(d.shape("v1"), str("0,0 2,0 | 20,0 30,0 30,10 20,10 z"));
+    }
+
     void splitCutsTheNearest() {
         Drawing d{Session{registry(), withPath({open({{0, 0}, {10, 0}}), open({{0, 1}, {10, 1}})})},
                   {}};

@@ -11,7 +11,8 @@ struct Tool {
         Select,
         Draw,
         Cut,
-        Transform // selects and moves too, and there are numbers for it
+        Transform, // selects and moves too, and there are numbers for it
+        Nodes      // of one object
     };
     Kind kind = Kind::Select;
     const DrawTool* draw = nullptr; // only to draw

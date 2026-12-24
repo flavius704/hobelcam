@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "doc/commands_common.h"
+#include "doc/counted.h"
 #include "geom/nodes.h"
 
 #include <algorithm>
@@ -21,74 +22,6 @@ constexpr auto kModifies = Command::Effect::Modifies;
 constexpr double kUsualRadius = 1.0; // mm, as for the commands that cut paths
 // Of numbers in one call, so that a message stays far below the protocol's limit.
 constexpr qsizetype kMostNumbers = 100000;
-
-std::size_t segmentCount(const Contour& contour) {
-    return contour.segments().size();
-}
-
-// What is counted through a whole path, contour by contour: its nodes or its segments.
-class Counted {
-public:
-    Counted(const Object& path, std::size_t (*count)(const Contour&), const char* what)
-        : m_id(path.id), m_what(QString::fromLatin1(what)) {
-        for (const Contour& contour : contoursOf(path)) {
-            m_firsts.push_back(m_total);
-            m_total += count(contour);
-        }
-    }
-
-    std::size_t total() const { return m_total; }
-    std::size_t first(std::size_t contour) const { return m_firsts[contour]; }
-
-    struct Place {
-        std::size_t contour = 0;
-        std::size_t index = 0; // in it
-    };
-    Result<Place> place(qint64 number, const char* argument) const {
-        if (number < 0 || std::size_t(number) >= m_total)
-            return refusal("out_of_range",
-                           QStringLiteral("Object %1 has no %2 %3, only 0 to %4.")
-                               .arg(m_id, m_what)
-                               .arg(number)
-                               .arg(m_total - 1),
-                           QStringLiteral("query.nodes and query.segments list them."), argument);
-        const auto after = std::ranges::upper_bound(m_firsts, std::size_t(number));
-        const std::size_t contour = std::size_t(after - m_firsts.begin()) - 1;
-        return Place{contour, std::size_t(number) - m_firsts[contour]};
-    }
-
-    // For each contour which of them the argument, a list of numbers, names. Empty for a contour
-    // with none.
-    Result<std::vector<Chosen>> chosen(const Arguments& arguments, const char* argument) const {
-        std::vector<Chosen> all(m_firsts.size());
-        for (const QJsonValue& number : arguments.list(argument)) {
-            const auto found = place(number.toInteger(), argument);
-            if (!found)
-                return found.error();
-            const auto [contour, index] = found.value();
-            if (all[contour].empty())
-                all[contour].resize(
-                    (contour + 1 < m_firsts.size() ? m_firsts[contour + 1] : m_total) -
-                    m_firsts[contour]);
-            all[contour][index] = true;
-        }
-        return all;
-    }
-
-private:
-    Id m_id;
-    QString m_what;
-    std::vector<std::size_t> m_firsts;
-    std::size_t m_total = 0;
-};
-
-Counted nodesIn(const Object& path) {
-    return {path, geom::nodeCount, "node"};
-}
-
-Counted segmentsIn(const Object& path) {
-    return {path, segmentCount, "segment"};
-}
 
 bool contains(const Object& object, const Id& id) {
     if (object.id == id)
@@ -182,7 +115,7 @@ Result<QJsonObject> list(CommandContext& context, const Arguments& arguments) {
                              {QStringLiteral("closed"), contours[c].closed()},
                              {QStringLiteral("at"), json(node.at)},
                              {QStringLiteral("type"), QString::fromLatin1(nameOf(node.type))}};
-            if (i < segmentCount(contours[c]))
+            if (i < contours[c].segments().size())
                 item.insert(QStringLiteral("segment"), qint64(segments.first(c) + i));
             if (node.in)
                 item.insert(QStringLiteral("in"), json(*node.in));
@@ -268,6 +201,27 @@ Result<QJsonObject> moveHandle(CommandContext& context, const Arguments& argumen
     return replaceContours(context, path.value(), contours, "to");
 }
 
+Result<QJsonObject> bend(CommandContext& context, const Arguments& arguments) {
+    const auto path = editablePath(context.project(), arguments);
+    if (!path)
+        return path.error();
+    const Object& object = *path.value().object;
+    const auto place = segmentsIn(object).place(arguments.integer("segment"), "segment");
+    if (!place)
+        return place.error();
+    const auto [index, segment] = place.value();
+    std::vector<Contour> contours = contoursOf(object);
+    auto bent = geom::bendSegment(contours[index], segment, arguments.number("t"),
+                                  arguments.pair("to"), arguments.boolean("alone"));
+    if (!bent)
+        return refusal(
+            "degenerate",
+            QStringLiteral("No line, arc or curve goes there from one end to the other."), {},
+            "to");
+    contours[index] = *std::move(bent);
+    return replaceContours(context, path.value(), contours, "to");
+}
+
 // Nodes or segments left as they were.
 class LeftAlone {
 public:
@@ -320,14 +274,46 @@ Result<QJsonObject> setType(CommandContext& context, const Arguments& arguments)
     return told;
 }
 
+Result<QJsonObject> addAt(CommandContext& context, const ObjectPlace& path, std::size_t contour,
+                          const geom::ContourPlace& place, const char* argument) {
+    std::vector<Contour> contours = contoursOf(*path.object);
+    auto added = geom::addNode(contours[contour], place);
+    if (!added)
+        return refusal("node_there", QStringLiteral("There is a node at this place already."), {},
+                       argument);
+    const std::size_t number = nodesIn(*path.object).first(contour) + added->node;
+    const Vec2 where = geom::nodesOf(added->contour)[added->node].at;
+    contours[contour] = std::move(added->contour);
+    auto result = replaceContours(context, path, contours, argument);
+    if (!result)
+        return result;
+    QJsonObject told = std::move(result).value();
+    told.insert(QStringLiteral("node"), qint64(number));
+    told.insert(QStringLiteral("at"), json(where));
+    return told;
+}
+
 Result<QJsonObject> add(CommandContext& context, const Arguments& arguments) {
     const auto path = editablePath(context.project(), arguments);
     if (!path)
         return path.error();
+    const bool byNumber = arguments.has("segment");
+    if (byNumber == arguments.has("at"))
+        return refusal(byNumber ? "invalid_format" : "missing_argument",
+                       byNumber ? QStringLiteral("Give the point or the segment, not both.")
+                                : QStringLiteral("Say at which point, or on which segment."),
+                       {}, byNumber ? "segment" : "at");
     const Object& object = *path.value().object;
+    if (byNumber) {
+        const auto place = segmentsIn(object).place(arguments.integer("segment"), "segment");
+        if (!place)
+            return place.error();
+        const auto [contour, segment] = place.value();
+        return addAt(context, path.value(), contour, {segment, arguments.number("t")}, "t");
+    }
     const Vec2 at = arguments.pair("at");
     const double radius = arguments.number("radius");
-    std::vector<Contour> contours = contoursOf(object);
+    const std::vector<Contour>& contours = contoursOf(object);
     std::size_t nearest = 0;
     geom::ContourPlace place;
     double least = std::numeric_limits<double>::infinity();
@@ -349,20 +335,7 @@ Result<QJsonObject> add(CommandContext& context, const Arguments& arguments) {
                            .arg(at.x)
                            .arg(at.y),
                        QStringLiteral("query.nodes gives the points of a path."), "at");
-    auto added = geom::addNode(contours[nearest], place);
-    if (!added)
-        return refusal("node_there", QStringLiteral("There is a node at this place already."), {},
-                       "at");
-    const std::size_t number = nodesIn(object).first(nearest) + added->node;
-    const Vec2 where = geom::nodesOf(added->contour)[added->node].at;
-    contours[nearest] = std::move(added->contour);
-    auto result = replaceContours(context, path.value(), contours, "at");
-    if (!result)
-        return result;
-    QJsonObject told = std::move(result).value();
-    told.insert(QStringLiteral("node"), qint64(number));
-    told.insert(QStringLiteral("at"), json(where));
-    return told;
+    return addAt(context, path.value(), nearest, place, "at");
 }
 
 Result<QJsonObject> remove(CommandContext& context, const Arguments& arguments) {
@@ -528,6 +501,31 @@ std::vector<Command> nodeCommands() {
             "curve on that side, and with degenerate if the curve would become a point.") +
             common));
     all.push_back(withDetails(
+        declare(
+            "node.bend", "Pull a segment through a point.", kModifies,
+            {object,
+             Field::integer("segment", "The number of a segment, as query.segments gives it.")
+                 .from(0)
+                 .require(),
+             Field::number("t", "The place on a curve to pull at, from 0 at its start to 1 at its "
+                                "end.")
+                 .from(0)
+                 .upTo(1)
+                 .orElse(0.5),
+             Field::of(ValueType::Point, "to", "Where to.").mm().require(),
+             Field::boolean("alone",
+                            "Leave the handles on the far sides of its ends as they are, also "
+                            "if the nodes were smooth.")
+                 .orElse(false)},
+            {id, count}, bend),
+        QStringLiteral(
+            "A line or an arc becomes the arc through the point, or a line if the point is between "
+            "its ends. A curve keeps its ends and gets there with both handles, close to an end "
+            "only partly. Smooth nodes stay smooth, as with node.move-handle, which can also keep "
+            "the curve from getting all the way. Refused with degenerate if there is no such "
+            "arc.") +
+            common));
+    all.push_back(withDetails(
         declare("node.set-type", "Make nodes corners, smooth or symmetric.", kModifies,
                 {object, nodes,
                  Field::choice("type", "What they become.",
@@ -550,17 +548,31 @@ std::vector<Command> nodeCommands() {
             "of no length, or a corner without a curve.") +
             renumbered + common));
     all.push_back(withDetails(
-        declare("node.add", "Add a node where a path is nearest to a point.", kModifies,
-                {object, Field::of(ValueType::Point, "at", "A point on the path.").mm().require(),
-                 Field::number("radius", "How far from the point to look.")
-                     .mm()
-                     .from(0)
-                     .orElse(kUsualRadius)},
-                {id, count, Field::integer("node", "The number of the new node.").require(),
-                 Field::of(ValueType::Point, "at", "Where it is.").mm().require()},
-                add),
-        QStringLiteral("The shape stays the same. Refused with not_found if the path is farther "
-                       "away than the radius, and with node_there if there is a node already.") +
+        declare(
+            "node.add", "Add a node to a path.", kModifies,
+            {object,
+             Field::of(ValueType::Point, "at", "Add it where the path is nearest to this point.")
+                 .mm(),
+             Field::number("radius", "How far from the point to look.")
+                 .mm()
+                 .from(0)
+                 .orElse(kUsualRadius),
+             Field::integer("segment",
+                            "In place of a point, the number of a segment, as query.segments "
+                            "gives it.")
+                 .from(0),
+             Field::number("t", "The place on this segment, from 0 at its start to 1 at its "
+                                "end.")
+                 .from(0)
+                 .upTo(1)
+                 .orElse(0.5)},
+            {id, count, Field::integer("node", "The number of the new node.").require(),
+             Field::of(ValueType::Point, "at", "Where it is.").mm().require()},
+            add),
+        QStringLiteral("The shape stays the same. Where several segments are at one place, a point "
+                       "does not say which of them is meant, but segment does. Refused with "
+                       "not_found if the path is farther away than the radius, and with "
+                       "node_there if there is a node already.") +
             renumbered + common));
     all.push_back(withDetails(
         declare("node.remove", "Remove nodes from a path.", kModifies, {object, nodes}, {id, count},

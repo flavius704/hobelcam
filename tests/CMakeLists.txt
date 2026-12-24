@@ -200,6 +200,7 @@ add_test(NAME review_offset COMMAND review_offset)
 hobel_test(tst_sheet_index SOURCES unit/tst_sheet_index.cpp DEPENDS hobel_shell)
 hobel_test(tst_corner_picker SOURCES unit/tst_corner_picker.cpp DEPENDS hobel_shell)
 hobel_test(tst_transformer SOURCES unit/tst_transformer.cpp DEPENDS hobel_shell)
+hobel_test(tst_node_editor SOURCES unit/tst_node_editor.cpp unit/doc_samples.h DEPENDS hobel_shell)
 hobel_test(tst_canvas SOURCES unit/tst_canvas.cpp support/widget_test_main.h DEPENDS hobel_shell)
 hobel_test(tst_path_tools SOURCES unit/tst_path_tools.cpp support/peer.h support/widget_test_main.h
     DEPENDS hobel_shell)

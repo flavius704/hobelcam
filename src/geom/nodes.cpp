@@ -520,6 +520,38 @@ KindOutcome setSegmentKind(const Contour& contour, const Chosen& segments, Segme
     return outcome;
 }
 
+std::optional<Contour> bendSegment(const Contour& contour, std::size_t segment, double t, Vec2 to,
+                                   bool alone) {
+    assert(segment < contour.segments().size());
+    const Segment& s = contour.segments()[segment];
+    if (s.kind() != Kind::Cubic) {
+        const Vec2 first = to - s.start();
+        const Vec2 second = s.end() - to;
+        if (samePlace(to, s.start()) || samePlace(to, s.end()) || samePlace(s.start(), s.end()))
+            return std::nullopt;
+        // Half the sweep is the angle by which the chords turn at any point between.
+        const double half = std::atan2(cross(first, second), dot(first, second));
+        if (std::abs(half) > std::numbers::pi - 0.5 * tol::kFullTurn)
+            return std::nullopt;
+        Segments segments = contour.segments();
+        segments[segment] = Segment::arc(s.start(), s.end(), std::tan(0.5 * half));
+        return Contour::fromSegments(std::move(segments), contour.closed());
+    }
+    constexpr double kNearest = 0.1; // to an end
+    const double held = std::clamp(t, kNearest, 1.0 - kNearest);
+    const Vec2 by = to - s.pointAt(std::clamp(t, 0.0, 1.0));
+    // How much each handle counts there. This way they move the least together.
+    const double first = 3.0 * (1.0 - held) * (1.0 - held) * held;
+    const double second = 3.0 * (1.0 - held) * held * held;
+    const double both = first * first + second * second;
+    const auto once =
+        moveHandle(contour, segment, NodeSide::Out, s.control1() + by * (first / both), alone);
+    if (!once)
+        return std::nullopt;
+    return moveHandle(*once, (segment + 1) % nodeCount(contour), NodeSide::In,
+                      s.control2() + by * (second / both), alone);
+}
+
 std::optional<Contour> startAt(const Contour& contour, std::size_t node) {
     if (!contour.closed() || node >= contour.segments().size())
         return std::nullopt;

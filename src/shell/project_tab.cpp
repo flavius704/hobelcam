@@ -6,6 +6,8 @@
 #include "shell/check_panel.h"
 #include "shell/draw_panel.h"
 #include "shell/import_dialog.h"
+#include "shell/node_hand.h"
+#include "shell/node_panel.h"
 #include "shell/path_panel.h"
 #include "shell/path_tools.h"
 #include "shell/side_panel.h"
@@ -744,6 +746,7 @@ void ProjectTab::showPanels() {
             m_checkPanel->setShown(m_client->view()->revision);
     }
     showTransformer();
+    showNodes();
     if (!m_pathPanel)
         return;
     // Only a change of these can change what it would do.
@@ -870,6 +873,8 @@ void ProjectTab::letGoOfSide() {
 // ---- Drawing
 
 Tool ProjectTab::tool() const {
+    if (m_nodePanel)
+        return {Tool::Kind::Nodes};
     if (m_transformPanel)
         return {Tool::Kind::Transform};
     if (m_canvas->isPicking())
@@ -890,6 +895,8 @@ void ProjectTab::useTool(const Tool& tool) {
         beginToCut();
     } else if (tool.kind == Tool::Kind::Transform) {
         beginToTransform();
+    } else if (tool.kind == Tool::Kind::Nodes) {
+        beginToEditNodes();
     } else if (tool.kind == Tool::Kind::Draw) {
         m_drawPanel = new DrawPanel(*tool.draw);
         m_drawPanel->setObjectName(text("drawPanel"));
@@ -921,6 +928,16 @@ void ProjectTab::leaveTool() {
         m_cutPanel->hide();
         m_cutPanel->deleteLater();
         m_cutPanel = nullptr;
+    }
+    if (m_nodePanel) {
+        giveUp(Waiting::Kind::Order);
+        dropWaiting(Waiting::Kind::Choice);
+        m_nodeHand.reset();
+        m_nodePanel->hide();
+        m_nodePanel->disconnect(this);
+        m_nodePanel->deleteLater();
+        m_nodePanel = nullptr;
+        m_asked = {};
     }
     if (m_transformPanel) {
         m_transformPanel->hide();
@@ -1142,12 +1159,8 @@ void ProjectTab::carryOut(const TransformOrder& order) {
         return;
     }
     const auto call = m_transformer.call(order);
-    if (ids.empty() || !call) {
-        // It may have become so by what was done before it. No need to say so, but for an Undo.
-        if (std::ranges::find(m_waiting, Waiting::Kind::History, &Waiting::kind) != m_waiting.end())
-            giveUpThis(tr("Nothing was changed."));
-        return;
-    }
+    if (ids.empty() || !call)
+        return cameToNothing();
     if (call->by)
         return m_copy->move(ids, *call->by);
     const PathTool& tool = *std::ranges::find(
@@ -1157,6 +1170,103 @@ void ProjectTab::carryOut(const TransformOrder& order) {
                    [this, &tool, before = *m_copy->selection()](const QJsonObject& result) {
                        pathDone(tool, before, result);
                    });
+}
+
+void ProjectTab::cameToNothing() {
+    // It may have become so by what was done before it. No need to say so, but for an Undo.
+    if (std::ranges::find(m_waiting, Waiting::Kind::History, &Waiting::kind) != m_waiting.end())
+        giveUpThis(tr("Nothing was changed."));
+}
+
+// ---- Nodes
+
+void ProjectTab::beginToEditNodes() {
+    m_asked = {};
+    WorkingCopy* copy = m_copy.get();
+    m_nodeHand = std::make_unique<NodeHand>(
+        *m_canvas,
+        [this](std::function<void()> what) { inTurn({Waiting::Kind::Order, std::move(what)}); },
+        [this](std::function<void()> what) { inTurn({Waiting::Kind::Choice, std::move(what)}); },
+        [copy] { return copy->isBehind(); });
+    m_nodePanel = new NodePanel;
+    m_nodePanel->setObjectName(text("nodePanel"));
+    m_below->insertWidget(0, m_nodePanel);
+    m_nodePanel->show();
+    NodeHand* hand = m_nodeHand.get();
+    connect(hand, &NodeHand::began, copy, &WorkingCopy::begin);
+    connect(hand, &NodeHand::ended, copy, &WorkingCopy::end);
+    connect(hand, &NodeHand::changed, this, &ProjectTab::showNodePanel);
+    connect(hand, &NodeHand::edited, copy, [copy](const NodeEdit& edit) {
+        copy->reshape(edit.shape, edit.command, edit.args, tr("The nodes were not changed."));
+    });
+    connect(hand, &NodeHand::cutAsked, copy, [copy, hand](const QJsonArray& nodes) {
+        const doc::Id id = hand->editor().object()->id;
+        copy->changeAt({id}, text("path.split"), {{text("object"), id}, {text("nodes"), nodes}},
+                       tr("Nothing was cut."));
+    });
+    connect(hand, &NodeHand::left, this, [this] { useTool({}); });
+    connect(hand, &NodeHand::cameToNothing, this, &ProjectTab::cameToNothing);
+    connect(hand, &NodeHand::notMoved, m_nodePanel, &NodePanel::takeBack);
+    connect(m_nodePanel, &NodePanel::asked, hand, &NodeHand::act);
+    connect(m_nodePanel, &NodePanel::moveAsked, hand, &NodeHand::moveTo);
+    connect(m_nodePanel, &NodePanel::cutAsked, hand, &NodeHand::cut);
+    connect(m_nodePanel, &NodePanel::escaped, this, [this] {
+        m_canvas->setFocus();
+        showNodePanel();
+    });
+    connect(m_nodePanel, &NodePanel::keyboardLeft, m_canvas, qOverload<>(&QWidget::setFocus));
+    connect(m_nodePanel, &NodePanel::closed, this, [this] { useTool({}); });
+    showNodes();
+}
+
+void ProjectTab::showNodes() {
+    if (!m_nodePanel)
+        return;
+    const std::vector<doc::Id> ids = m_canvas->selectedHere();
+    proto::DrawablePtr object;
+    m_noNodes.clear();
+    if (ids.empty()) {
+        m_noNodes = tr("Click the outline that is to be changed.");
+    } else if (ids.size() > 1) {
+        m_noNodes = tr("Several objects are selected. Click the one that is to be changed.");
+    } else {
+        if (ids.front() != m_asked.object)
+            askWhetherPath(ids.front());
+        if (m_asked.isPath == true)
+            object = m_canvas->index().objects({ids.front()}).front().drawable;
+        else if (m_asked.isPath == false)
+            m_noNodes = tr("This is a group. Ungroup it to change the nodes of what is in it.");
+    }
+    const auto idOf = [](const proto::DrawablePtr& each) { return each ? each->id : doc::Id(); };
+    // What waits is about the nodes of the one that was there.
+    if (!object || object->id != idOf(m_nodeHand->editor().object())) {
+        giveUp(Waiting::Kind::Order);
+        dropWaiting(Waiting::Kind::Choice);
+    }
+    m_nodeHand->take(std::move(object));
+    showNodePanel();
+}
+
+void ProjectTab::showNodePanel() {
+    if (m_nodePanel)
+        m_nodePanel->refresh(m_nodeHand->editor(), m_noNodes);
+}
+
+void ProjectTab::askWhetherPath(const doc::Id& object) {
+    m_asked = {object, std::nullopt};
+    m_client->command(text("query.nodes"), {{text("object"), object}, {text("limit"), 1}},
+                      [this, object](const ProjectClient::Outcome& outcome) {
+                          if (m_asked.object != object)
+                              return;
+                          const proto::RpcError* error = refusal(outcome);
+                          if (error && error->code() != u"not_a_path") {
+                              // Gone, for one. If it is ever shown again, it is asked about again.
+                              m_asked = {};
+                              return;
+                          }
+                          m_asked.isPath = !error;
+                          showNodes();
+                      });
 }
 
 void ProjectTab::checkSheet() {
@@ -1414,9 +1524,12 @@ void ProjectTab::undo() {
         return letGoOfSide();
     m_canvas->leaveGesture();
     // Or what waits, which the host does not know of yet.
-    if (!m_waiting.empty() && isEdit(m_waiting.back().kind)) {
-        const Waiting last = std::move(m_waiting.back());
-        m_waiting.pop_back();
+    const auto behind =
+        std::ranges::find_if(m_waiting.rbegin(), m_waiting.rend(),
+                             [](const auto& w) { return w.kind != Waiting::Kind::Choice; });
+    if (behind != m_waiting.rend() && isEdit(behind->kind)) {
+        const Waiting last = std::move(*behind);
+        m_waiting.erase(std::next(behind).base());
         if (last.giveUp)
             last.giveUp();
         return;

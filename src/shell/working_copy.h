@@ -55,6 +55,10 @@ public:
     // person saw there and counts on, the most important first: of very many, not all are guarded.
     void changeAt(const std::vector<doc::Id>& ids, const QString& command, const QJsonObject& args,
                   const QString& failed);
+    // For a command about parts of one object, which it finds by their numbers. `shape` is the
+    // object as the command leaves it, or without contours if it is gone, and shows at once.
+    void reshape(const proto::DrawablePtr& shape, const QString& command, const QJsonObject& args,
+                 const QString& failed);
     // Any command that has no part in what is shown before the host has done it, such as one that
     // draws. What the person changes goes through this class, as only then isBehind() is right.
     void run(const QString& command, const QJsonObject& args, ProjectClient::Reply reply,
@@ -87,9 +91,11 @@ private:
         bool isRemoval = false;
         doc::Id layer = {}; // where they go, if not empty
         bool isAtPlace = false; // so the command does not take the ids
+        proto::DrawablePtr shape = {}; // what becomes of the only one
         Done done = {};
         // The one it made, once the host has said so.
         std::optional<std::int64_t> revision = {};
+        std::int64_t number = 0; // of the command
     };
     struct Selected {
         SelectionPtr ids;
@@ -106,6 +112,7 @@ private:
     QString nameOf(const doc::Id& id) const; // as a person knows it
     QString reasonOf(const proto::RpcError& error) const;
     void edited(std::list<Edit>::iterator edit, const ProjectClient::Outcome& outcome);
+    void dropAfter(std::list<Edit>::iterator refused);
     void build(); // m_view
 
     void announced(qint64 generation, qint64 revision);

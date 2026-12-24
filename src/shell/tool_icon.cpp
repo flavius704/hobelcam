@@ -84,6 +84,17 @@ void paintShape(QPainter& painter, const DrawTool& tool) {
     }
 }
 
+// A curve with a handle.
+void paintNodes(QPainter& painter) {
+    QPainterPath path(QPointF(4, 20));
+    path.cubicTo({5, 10}, {9, 8}, {13, 8});
+    path.cubicTo({17, 8}, {20, 11}, {20, 20});
+    painter.drawPath(path);
+    painter.drawLine(QPointF(5, 4), QPointF(20, 4));
+    painter.drawLine(QPointF(12.5, 4), QPointF(12.5, 8));
+    paintPoints(painter, QPolygonF({{4, 20}, {12.5, 8}, {20, 20}}));
+}
+
 void paintIcon(QPainter& painter, const Tool& tool) {
     switch (tool.kind) {
     case Tool::Kind::Select:
@@ -92,6 +103,8 @@ void paintIcon(QPainter& painter, const Tool& tool) {
         return paintScissors(painter);
     case Tool::Kind::Transform:
         return paintBox(painter);
+    case Tool::Kind::Nodes:
+        return paintNodes(painter);
     case Tool::Kind::Draw:
         return paintShape(painter, *tool.draw);
     }

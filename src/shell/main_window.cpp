@@ -248,6 +248,8 @@ void MainWindow::addDrawTools() {
     menu->addSeparator();
     bar->addSeparator();
     add(tr("Scissor&s"), {Tool::Kind::Cut}, menu);
+    // As in the programs for the same work. A line that is being typed in keeps its letters.
+    add(tr("Edit &Nodes"), {Tool::Kind::Nodes}, menu)->setShortcut(Qt::Key_N);
     m_transform = add(tr("Transform T&ool"), {Tool::Kind::Transform}, nullptr);
     m_transform->setShortcut(Qt::CTRL | Qt::Key_T);
     paintToolIcons();

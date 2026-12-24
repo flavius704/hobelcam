@@ -21,10 +21,8 @@ namespace {
 constexpr double kBeyond = 0.2;
 constexpr double kNotch = 120.0; // of a wheel, in the units of Qt
 constexpr double kZoomPerNotch = 1.25;
-// How near to a line the pointer has to be, and how far it has to go before a click becomes a
-// drag. In pixels.
+// How near to a line the pointer has to be, in pixels.
 constexpr double kReach = 5.0;
-constexpr double kDragFrom = 4.0;
 constexpr int kFrameOpacity = 30; // of 255
 constexpr int kTenths = 10;       // in a mm
 // The circles around places to look at, in pixels, and how much is seen around one on each side
@@ -177,6 +175,8 @@ void Canvas::paintEvent(QPaintEvent* /*event*/) {
         painter.restore();
     }
     paintReference(painter);
+    if (m_hand)
+        m_hand->paint(painter);
     if (m_snap)
         paintSnapMark(painter, m_scene.camera.toCanvas(m_snap->point), m_snap->kind);
 }
@@ -315,6 +315,8 @@ void Canvas::showCursor() {
         setCursor(Qt::ClosedHandCursor);
     else if (m_hasSpace)
         setCursor(Qt::OpenHandCursor);
+    else if (m_hand)
+        setCursor(m_hand->cursor());
     else if (m_gesture == Gesture::None && m_takesClick)
         setCursor(Qt::PointingHandCursor);
     else if (m_gesture == Gesture::Move ||
@@ -328,6 +330,8 @@ void Canvas::mousePressEvent(QMouseEvent* event) {
     const bool moves =
         event->button() == Qt::MiddleButton || (event->button() == Qt::LeftButton && m_hasSpace);
     if (!moves && event->button() == Qt::LeftButton) {
+        if (m_hand)
+            return m_hand->press(*event);
         if (m_isPicking)
             return pick(event->position(), event->modifiers().testFlag(Qt::ControlModifier));
         m_wasTaken = false;
@@ -355,7 +359,9 @@ void Canvas::mouseMoveEvent(QMouseEvent* event) {
         camera.pan(event->position() - *std::exchange(m_dragged, event->position()));
         setCamera(camera);
     }
-    if (m_isPicking) {
+    if (m_hand) {
+        m_hand->move(*event);
+    } else if (m_isPicking) {
         m_pointer = event->position();
         m_isPickOther = event->modifiers().testFlag(Qt::ControlModifier);
         pointAgain();
@@ -373,7 +379,7 @@ void Canvas::mouseMoveEvent(QMouseEvent* event) {
 
 void Canvas::mouseReleaseEvent(QMouseEvent* event) {
     if (event->button() == Qt::LeftButton && !(m_dragged && m_dragButton == Qt::LeftButton))
-        return m_drawing ? drawRelease(*event) : release(*event);
+        return m_hand ? m_hand->release(*event) : m_drawing ? drawRelease(*event) : release(*event);
     if (!m_dragged || event->button() != m_dragButton)
         return;
     m_dragged.reset();
@@ -381,6 +387,8 @@ void Canvas::mouseReleaseEvent(QMouseEvent* event) {
 }
 
 void Canvas::mouseDoubleClickEvent(QMouseEvent* event) {
+    if (m_hand && !m_hasSpace && event->button() == Qt::LeftButton)
+        return m_hand->doubleClick(*event);
     // Its first click has done it, and what is there now is something that nobody has seen yet.
     if (m_isPicking && !m_hasSpace && event->button() == Qt::LeftButton)
         return;
@@ -397,6 +405,8 @@ void Canvas::mouseDoubleClickEvent(QMouseEvent* event) {
 }
 
 void Canvas::leaveEvent(QEvent* /*event*/) {
+    if (m_hand)
+        m_hand->pointerLeft();
     if (m_drawing || m_isPicking)
         setSnap({});
     m_pointer.reset();
@@ -406,6 +416,8 @@ void Canvas::leaveEvent(QEvent* /*event*/) {
 }
 
 void Canvas::keyPressEvent(QKeyEvent* event) {
+    if (m_hand && m_hand->keyPress(*event))
+        return;
     if (m_drawing && m_gesture == Gesture::None && drawKey(*event))
         return;
     if (event->key() == Qt::Key_Escape) {
@@ -435,6 +447,8 @@ void Canvas::keyPressEvent(QKeyEvent* event) {
 }
 
 void Canvas::keyReleaseEvent(QKeyEvent* event) {
+    if (m_hand && m_hand->keyRelease(*event))
+        return;
     if (m_gesture == Gesture::Nudge && !event->isAutoRepeat() && m_arrows.remove(event->key()) &&
         m_arrows.isEmpty())
         return leaveGesture();
@@ -485,16 +499,22 @@ void Canvas::ask(const std::vector<doc::Id>& ids) {
 }
 
 void Canvas::selectAll() {
+    if (m_hand)
+        return m_hand->selectAll();
     leaveGesture();
     ask(index().all());
 }
 
 void Canvas::selectNone() {
+    if (m_hand)
+        return m_hand->selectNone();
     leaveGesture();
     ask({});
 }
 
 void Canvas::removeSelected() {
+    if (m_hand)
+        return m_hand->removeSelected();
     if (const auto ids = takeSelected(); !ids.empty())
         emit removeAsked(ids);
 }
@@ -676,6 +696,8 @@ void Canvas::finishMove() {
 }
 
 void Canvas::leaveGesture() {
+    if (m_hand)
+        return m_hand->leave();
     if (m_gesture == Gesture::None)
         return;
     if (m_gesture == Gesture::Nudge)
@@ -972,6 +994,18 @@ void Canvas::forgetSent() {
     const std::int64_t shown = m_objects->scene.view->revision;
     std::erase_if(m_sent,
                   [&](const Sent& sent) { return sent.revision && *sent.revision <= shown; });
+}
+
+// ---- A hand
+
+void Canvas::setHand(Hand* hand) {
+    // Not that of the old one, which may be going away.
+    m_hand = nullptr;
+    leaveGesture();
+    setSnap({});
+    m_hand = hand;
+    showCursor();
+    update();
 }
 
 // ---- Picking

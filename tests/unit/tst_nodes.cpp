@@ -592,6 +592,75 @@ private slots:
                  *ContourBuilder({5, 0}).lineTo({-5, 0}).open());
     }
 
+    void bendsLinesAndArcs() {
+        // Outwards from the lower side, whose left is inside: a half circle to the left.
+        const Contour bow = *bendSegment(square(), 0, 0.5, {5, -5}, false);
+        QCOMPARE(bow.segments()[0].kind(), Kind::Arc);
+        QVERIFY(std::abs(bow.segments()[0].bulge() - 1.0) < kSlack);
+        for (std::size_t i = 1; i < 4; ++i)
+            QCOMPARE(bow.segments()[i], square().segments()[i]);
+        // The place it was taken at does not matter, only the point it has to go through.
+        std::mt19937 random(6);
+        std::uniform_real_distribution<double> place(-20, 20);
+        for (int i = 0; i < 200; ++i) {
+            const Vec2 to{place(random), place(random)};
+            const Contour bent = *bendSegment(mixed(), std::size_t(i % 2), i / 200.0, to, i % 3);
+            const Segment& s = bent.segments()[std::size_t(i % 2)];
+            QCOMPARE(s.start(), mixed().segments()[std::size_t(i % 2)].start());
+            QCOMPARE(s.end(), mixed().segments()[std::size_t(i % 2)].end());
+            QVERIFY(isNear(s.pointAt(nearestParameter(s, to)), to, 1e-7));
+        }
+        QCOMPARE(*bendSegment(bow, 0, 0.2, {3, 0}, false), square());
+        // From there beyond an end, nothing leads back, and at an end there is no telling how.
+        QVERIFY(!bendSegment(square(), 0, 0.5, {12, 0}, false));
+        QVERIFY(!bendSegment(square(), 0, 0.5, {10, 0}, false));
+        QVERIFY(!bendSegment(square(), 0, 0.5, {0, 0}, false));
+    }
+
+    void bendsCurves() {
+        for (const double t : {0.1, 0.3, 0.5, 0.9}) {
+            const Contour alone = *bendSegment(wave(), 0, t, {5, 7}, true);
+            const Segment& s = alone.segments()[0];
+            QVERIFY(isNear(s.pointAt(t), {5, 7}));
+            QCOMPARE(s.start(), (Vec2{0, 0}));
+            QCOMPARE(s.end(), (Vec2{10, 0}));
+            QCOMPARE(alone.segments()[1], wave().segments()[1]);
+            // The handle that is nearer moves more.
+            const double first = distance(s.control1(), wave().segments()[0].control1());
+            const double second = distance(s.control2(), wave().segments()[0].control2());
+            QVERIFY(t == 0.5 ? std::abs(first - second) < kSlack : (first > second) == (t < 0.5));
+
+            // The curve beyond the smooth node goes along, with a handle as long as before.
+            const Contour both = *bendSegment(wave(), 0, t, {5, 7}, false);
+            QVERIFY(isNear(both.segments()[0].pointAt(t), {5, 7}));
+            QCOMPARE(typesOf(both)[1], T::Smooth);
+            QVERIFY(std::abs(distance(both.segments()[1].control1(), {10, 0}) - 6.0) < kSlack);
+            QCOMPARE(both.segments()[1].control2(), wave().segments()[1].control2());
+        }
+        // Close to an end the handles would have to go very far for a small step.
+        const Segment before = wave().segments()[0];
+        for (const double t : {0.0, 0.01, 0.99, 1.0}) {
+            const Vec2 to = before.pointAt(t) + Vec2{0, 2};
+            const Segment s = bendSegment(wave(), 0, t, to, true)->segments()[0];
+            QVERIFY(distance(s.control1(), before.control1()) < 10.0);
+            QVERIFY(distance(s.control2(), before.control2()) < 10.0);
+            QVERIFY(distance(s.pointAt(t), to) <= 2.0);
+        }
+        // The handle after an arc keeps to the arc's direction.
+        const Contour goesOn = *ContourBuilder({0, 0})
+                                    .arcTo({5, 5}, kQuarter)
+                                    .cubicTo({5, 8}, {10, 8}, {10, 5})
+                                    .open();
+        const Contour kept = *bendSegment(goesOn, 1, 0.5, {7, 12}, false);
+        QCOMPARE(typesOf(kept)[1], T::Smooth);
+        QCOMPARE(kept.segments()[0], goesOn.segments()[0]);
+        // One curve that is a whole contour: both handles are of one node.
+        const Contour loop =
+            *Contour::fromSegments({Segment::cubic({0, 0}, {10, 0}, {0, 10}, {0, 0})}, true);
+        QVERIFY(
+            isNear(bendSegment(loop, 0, 0.5, {9, 9}, true)->segments()[0].pointAt(0.5), {9, 9}));
+    }
+
     void startsElsewhere() {
         const Contour moved = *startAt(square(), 3);
         QCOMPARE(moved,
@@ -614,7 +683,7 @@ private slots:
             for (int step = 0; step < 12 && now; ++step) {
                 const std::size_t node = pick(nodeCount(*now));
                 Chosen some = only(*now, {node, pick(nodeCount(*now))});
-                switch (pick(7)) {
+                switch (pick(8)) {
                 case 0:
                     now = moveNodes(*now, some, {place(random), place(random)});
                     break;
@@ -650,6 +719,12 @@ private slots:
                               .contour;
                     break;
                 }
+                case 6:
+                    now = bendSegment(*now, pick(now->segments().size()),
+                                      static_cast<double>(pick(11)) / 10.0,
+                                      {place(random), place(random)}, pick(2) == 1)
+                              .value_or(*now);
+                    break;
                 default:
                     now = startAt(*now, node).value_or(*now);
                 }

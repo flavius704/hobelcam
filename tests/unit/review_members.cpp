@@ -234,6 +234,8 @@ int main() {
     run("path.close", {{"objects", cut}});
     run("path.split", cutAt({at(1, 100), at(3, 102)}), "-");
     run("path.join", on("all"));
+    run("path.split", {{"object", cut}, {"nodes", QJsonArray{0, 2}}}, "-");
+    run("path.join", on("all"));
     run("draw.line", {{"on", "l1"}, {"from", at(2, 90)}, {"to", at(2, 110)}}, "-");
     run("path.trim", cutAt(at(4, 101)));
     run("draw.line", {{"on", "l1"}, {"from", at(3, 90)}, {"to", at(3, 110)}}, "-");
@@ -249,6 +251,7 @@ int main() {
     run("node.move", node({{"nodes", QJsonArray{0}}, {"by", at(0, 1)}}));
     run("node.set-kind", node({{"segments", QJsonArray{0}}, {"kind", "curve"}}));
     run("node.move-handle", node({{"node", 0}, {"side", "out"}, {"to", at(33, 111)}}));
+    run("node.bend", node({{"segment", 0}, {"to", at(34, 112)}}));
     run("node.set-type", node({{"nodes", QJsonArray{1}}, {"type", "smooth"}}));
     run("node.add", node({{"at", at(30.3, 108)}, {"radius", 5}}));
     run("node.remove", node({{"nodes", QJsonArray{1}}}));

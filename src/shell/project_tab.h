@@ -33,9 +33,12 @@ class CheckPanel;
 class DrawPanel;
 class ImportDialog;
 class PathPanel;
+class NodeHand;
+class NodePanel;
 class SidePanel;
 class TransformPanel;
 struct DrawCall;
+struct NodeEdit;
 struct PanelEdit;
 struct PathTool;
 class WorkingCopy;
@@ -137,6 +140,10 @@ private:
     void showTransformer();
     void pickReference(bool isPicking);
     void transform(const TransformOrder& order);
+    void beginToEditNodes();
+    void showNodes(); // of the selected object, if it has any to change
+    void showNodePanel();
+    void askWhetherPath(const doc::Id& object);
     void carryOut(const TransformOrder& order);
     // For the strip of a tool that a single corner can be clicked for.
     bool isAtCorners() const;
@@ -151,10 +158,11 @@ private:
     // is then done in the order it was asked for.
     struct Waiting {
         enum class Kind {
-            Order,   // of the transform tool, about what comes of the one before it
+            Order,   // of a tool, about what comes of the one before it
             Click,   // of a tool, about something in the picture
             Edit,    // any other one
             History, // undo or redo
+            Choice,  // of nodes, which is no step to undo
             File,    // saves or reads and changes nothing that Undo is about
             Close
         };
@@ -169,6 +177,7 @@ private:
     void giveUp(Waiting::Kind kind);
     // The one whose turn it is, for this reason.
     void giveUpThis(const QString& why);
+    void cameToNothing(); // the one whose turn it is
     void dropLastClick();
     void leaveOut(); // what cannot follow something that was refused
     void sayRefused(const QString& message);
@@ -237,6 +246,15 @@ private:
     CornerPicker m_corners;
     Transformer m_transformer;
     QPointer<TransformPanel> m_transformPanel;
+    std::unique_ptr<NodeHand> m_nodeHand;
+    QPointer<NodePanel> m_nodePanel;
+    QString m_noNodes; // why there are none
+    // The object that the host was asked about last. The view does not say what is a group.
+    struct Asked {
+        doc::Id object;
+        std::optional<bool> isPath; // once it has answered
+    };
+    Asked m_asked;
     std::deque<Waiting> m_waiting;
     bool m_isCarryingOut = false; // one of them
     bool m_hasLeftOut = false;    // some of them, because of what was refused last
