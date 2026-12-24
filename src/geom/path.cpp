@@ -6,6 +6,7 @@
 #include "geom/tolerance.h"
 
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <cmath>
 #include <cstddef>
@@ -594,18 +595,14 @@ bool runsBack(const Segment& before, const Segment& after, double width) {
     const bool beforeIsShorter = before.length() <= after.length();
     const Segment& shorter = beforeIsShorter ? before : after;
     const Segment& longer = beforeIsShorter ? after : before;
-    const Vec2 middle = shorter.pointAt(0.5);
-    const double length = shorter.length();
     // Near where they meet everything is close, so a short one has to be closer.
-    width = std::min(width, length / 8.0);
-    const double beside = nearestParameter(longer, middle);
-    if (distance(longer.pointAt(beside), middle) > width)
-        return false;
-    // One that only crosses the other there is out of its width again a quarter further on.
-    const Vec2 along = longer.derivativeAt(beside);
-    const Vec2 way = shorter.derivativeAt(0.5);
-    return std::abs(cross(along, way)) * length / 4.0 <=
-           width * geom::length(along) * geom::length(way);
+    width = std::min(width, shorter.length() / 8.0);
+    // One that only crosses the other is beside it in one of these places at most. Directions
+    // would not tell: in a tight bend a true copy has another one at the nearest point.
+    return std::ranges::all_of(std::array{0.5, 0.25, 0.75}, [&](double t) {
+        const Vec2 place = shorter.pointAt(t);
+        return distance(longer.pointAt(nearestParameter(longer, place)), place) <= width;
+    });
 }
 
 namespace {

@@ -158,8 +158,8 @@ JoinOutcome join(const std::vector<Contour>& contours, double gap,
                  JoinRule rule = JoinRule::NearestFirst, Bridge bridge = Bridge::Move);
 
 // Whether `after`, which starts where `before` ends, runs back along it: the middle of the
-// shorter one lies within `width` of the other, or within an eighth of its length if that is
-// less, and they lie along each other there. Two that cross do not run back.
+// shorter one and the places a quarter from its ends lie within `width` of the other, or within
+// an eighth of its length if that is less. Two that only cross do not run back.
 bool runsBack(const Segment& before, const Segment& after, double width);
 
 // Closes an open contour. Ends within `gap` or tol::kSamePoint are moved together, as join()

@@ -582,6 +582,20 @@ private slots:
         QCOMPARE(closedByMoving(*ring.open()), str("1 0"));
     }
 
+    // The same curve twice, one a hair beside the other as a file with few decimals has it.
+    void joinLeavesDoubledCurves() {
+        for (const double off : {0.0, 0.001, 0.005}) {
+            std::vector<Contour> two;
+            for (const double y : {0.0, off})
+                two.push_back(*geom::ContourBuilder({0, y})
+                                   .cubicTo({40, y}, {40, 10 + y}, {0, 10 + y})
+                                   .open());
+            Drawing d{Session{registry(), withPath(std::move(two))}, {}};
+            QCOMPARE(d.on("path.join", "all", {}), str("accepted"));
+            QCOMPARE(d.counts("closed skipped_total"), str("0 2"));
+        }
+    }
+
     void closeNothingStraight() {
         Drawing d;
         d.line("0,0 10,0");

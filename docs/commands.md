@@ -755,7 +755,7 @@ Close open contours.
 hobel path close <project.hbl>
 ```
 
-Each by itself: by moving both ends to the middle between them, with a line from its end to its start, or with a curve that goes on in the direction of both. With none, only ends within gap are closed and the others stay open, with the reason too_far. One that would enclose nothing, as it runs along a straight line or back over itself, stays open, with the reason straight. So does one whose ends run along one line without pointing at each other, if a curve is asked for, with the reason no_curve. To join contours with each other, use path.join. Objects keep their ids; one that changes becomes an ordinary path. Refused with locked if an object is on a locked layer.
+Each by itself: by moving both ends to the middle between them, with a line from its end to its start, or with a curve that goes on in the direction of both. With none, only ends within gap are closed and the others stay open, with the reason too_far. One that would enclose nothing, as it runs along a straight line or back over each of its segments, stays open, with the reason straight. So does one whose ends run along one line without pointing at each other, if a curve is asked for, with the reason no_curve. To join contours with each other, use path.join. Objects keep their ids; one that changes becomes an ordinary path. Refused with locked if an object is on a locked layer.
 
 | Argument | Type | Notes | |
 |---|---|---|---|

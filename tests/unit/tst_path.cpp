@@ -798,6 +798,23 @@ private slots:
         QCOMPARE(made.contours.size(), std::size_t{1});
     }
 
+    // At the nearest point of a copy a tight bend goes another way.
+    void joinOnlyPairsLeavesDoubledBends() {
+        for (const double high : {10.0, 2.0})
+            for (const double off : {0.0, 0.0005, 0.001, 0.005, 0.009})
+                for (const bool isTurned : {false, true}) {
+                    const auto bend = [&](double y) {
+                        return *ContourBuilder({0, y})
+                                    .cubicTo({40, y}, {40, high + y}, {0, high + y})
+                                    .open();
+                    };
+                    const Contour copy = isTurned ? bend(off).reversed() : bend(off);
+                    const JoinOutcome made = join({bend(0), copy}, 0.01, JoinRule::OnlyPairs);
+                    QCOMPARE(made.contours.size(), std::size_t{2});
+                    QCOMPARE(made.doubled.size(), std::size_t{2});
+                }
+    }
+
     void joinOnlyPairsLeavesDoubledLines() {
         const auto only = [](const std::vector<Contour>& contours) {
             return join(contours, 0.01, JoinRule::OnlyPairs);
