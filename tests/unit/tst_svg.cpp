@@ -707,6 +707,24 @@ private slots:
         QCOMPARE(notes(readSvg(file, options)), u"");
     }
 
+    void unpaintedOnes() {
+        const QByteArray file = drawing("<path fill='none' d='M0 100H5'/><path fill='none' d='M0 90"
+                                        "H5'/><path stroke='red' d='M0 80H5'/>"
+                                        "<path opacity='0' d='M0 70H5'/>"
+                                        "<path display='none' d='M0 60H5'/>");
+        QCOMPARE(readSvg(file).layers.at(0).objects.size(), std::size_t(1));
+        QCOMPARE(notes(readSvg(file)), u"hidden(path)x1 invisible(path)x3");
+        SvgOptions options;
+        options.takesUnpainted = true;
+        const Imported all = readSvg(file, options);
+        std::size_t objects = 0;
+        for (const ImportedLayer& layer : all.layers)
+            objects += layer.objects.size();
+        QCOMPARE(objects, std::size_t(3));
+        // What is hidden or see-through on purpose stays out.
+        QCOMPARE(notes(all), u"hidden(path)x1 invisible(path)x1 unpainted(path)x2");
+    }
+
     void layersOf_data() {
         QTest::addColumn<QByteArray>("content");
         QTest::addColumn<QString>("expected");

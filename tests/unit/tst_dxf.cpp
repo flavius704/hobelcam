@@ -77,8 +77,9 @@ private slots:
             "invalid(CIRCLE)x1");
         row("circle on its edge", "0=CIRCLE 8=0 10=5 20=1 40=2 210=1 220=0 230=0", "",
             "edge_on(CIRCLE)x1");
-        row("circle facing nowhere", "0=CIRCLE 8=0 10=5 20=1 40=2 210=0 220=0 230=0", "",
-            "invalid(CIRCLE)x1");
+        // LibreDWG writes this for files of release 11 and older.
+        row("circle facing nowhere", "0=CIRCLE 8=0 10=5 20=1 40=2 210=0 220=0 230=0",
+            "0: 7,1 A(1)3,1 A(1)7,1 z");
 
         // The bulge is the tangent of a quarter of the angle.
         row("arc", "0=ARC 8=0 10=0 20=0 40=10 50=0 51=90", "0: 10,0 A(0.4142)0,10");
@@ -205,7 +206,28 @@ private slots:
             "0=SPLINE 8=0 70=12 71=2 40=0 40=0 40=0 40=1 40=1 40=1"
             " 41=1 41=0.7071067811865476 41=1 10=10 20=0 10=10 20=10 10=0 20=10",
             "0: 10,0 A(0.4142)0,10");
-        row("spline of points to go through", "0=SPLINE 8=0 70=8 71=3 74=2 11=0 21=0 11=5 21=5", "",
+        // Worked out by hand from the equations: the third points are the slopes times 4.
+        row("spline through two points", "0=SPLINE 8=0 70=8 71=3 74=2 11=0 21=0 11=5 21=5",
+            "0: 0,0 L5,5");
+        row("spline through three points",
+            "0=SPLINE 8=0 70=8 74=4 12=0 22=0 32=0 11=0 21=0 11=12 21=0 11=12 21=0 11=12 21=12",
+            "0: 0,0 C(5,-1 10,-2)12,0 C(14,2 13,7)12,12");
+        row("spline through points with directions",
+            "0=SPLINE 8=0 70=8 74=2 12=0 22=2 32=0 13=0 23=-1 33=0 11=0 21=0 11=9 21=0",
+            "0: 0,0 C(0,3 9,3)9,0");
+        row("closed spline through points",
+            "0=SPLINE 8=0 70=1 74=4 11=0 21=0 11=12 21=0 11=12 21=12 11=0 21=12",
+            "0: 0,0 C(3,-3 9,-3)12,0 C(15,3 15,9)12,12 C(9,15 3,15)0,12 C(-3,9 -3,3)0,0 z");
+        row("closed spline that names its first point again",
+            "0=SPLINE 8=0 70=1 74=5 11=0 21=0 11=12 21=0 11=12 21=12 11=0 21=12 11=0 21=0",
+            "0: 0,0 C(3,-3 9,-3)12,0 C(15,3 15,9)12,12 C(9,15 3,15)0,12 C(-3,9 -3,3)0,0 z");
+        row("spline with both kinds of points",
+            "0=SPLINE 8=0 70=8 71=1 40=0 40=0 40=1 40=1 10=0 20=0 10=5 20=0 11=0 21=0 11=9 21=9",
+            "0: 0,0 L5,0");
+        row("spline through one point", "0=SPLINE 8=0 70=8 74=2 11=3 21=0 11=3 21=0", "",
+            "invalid(SPLINE)x1");
+        row("spline through nothing", "0=SPLINE 8=0 70=8", "", "invalid(SPLINE)x1");
+        row("spline that begins with a y", "0=SPLINE 8=0 70=8 21=3 11=3 21=0 11=5 21=0", "",
             "invalid(SPLINE)x1");
 
         row("other kinds",

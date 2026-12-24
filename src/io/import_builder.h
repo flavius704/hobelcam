@@ -77,4 +77,7 @@ private:
 // A length for a message to people, who need no more than six digits.
 QString roundedText(double value);
 
+// "#ff0000", for a layer with all that has this colour.
+QString colourName(doc::Colour colour);
+
 } // namespace hobel::io

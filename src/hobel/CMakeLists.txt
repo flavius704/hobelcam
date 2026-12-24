@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: EUPL-1.2
 hobel_module(hobel
     SOURCES
-    command_line.cpp command_line.h connection.cpp connection.h engine.cpp engine.h file_error.cpp
-    file_error.h file_reader.cpp file_reader.h file_writer.cpp file_writer.h hbl_store.cpp
+    command_line.cpp command_line.h connection.cpp connection.h converter.cpp converter.h cdr.cpp dwg.cpp dwg.h engine.cpp engine.h file_error.cpp
+    file_error.h file_reader.cpp file_reader.h file_writer.cpp file_writer.h ghostscript.cpp ghostscript.h hbl_store.cpp
     hbl_store.h host.cpp host.h host_call.cpp host_call.h job.cpp job.h journal.cpp journal.h
     mcp_message.cpp mcp_message.h mcp_project.cpp mcp_project.h mcp_roots.cpp mcp_roots.h
     mcp_server.cpp mcp_server.h mcp_tools.cpp mcp_tools.h run_host.cpp run_host.h run_mcp.cpp

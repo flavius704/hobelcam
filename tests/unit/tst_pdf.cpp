@@ -140,6 +140,29 @@ const QByteArray kLine = "0 0 m 5 0 l S";
 class TestPdf : public QObject {
     Q_OBJECT
 private slots:
+    void illustratorWithoutPdfContent() {
+        const QByteArray text = "BT /F1 12 Tf (This is saved without PDF Content.) Tj ET ";
+        const QByteArray line = "1 2 m 3 4 l S ";
+        const QByteArray pieces = kPageSize + " /PieceInfo << /Illustrator 10 0 R >>";
+        const auto read = [&](const QByteArray& content, const QByteArray& page) {
+            return readPdf(
+                file(content, {.page = page, .objects = {{10, "<< /Private 11 0 R >>"}}}));
+        };
+        const auto refused = read(text, pieces);
+        QVERIFY(refused.error);
+        QCOMPARE(refused.error->code, u"no_pdf_content");
+        QCOMPARE(refused.pages, 1);
+        // The page is often a sheet of paper, which has a note of its own.
+        QCOMPARE(shapes(read(text, "/MediaBox [0 0 612 792] /PieceInfo << /Illustrator 10 0 R >>")),
+                 u"error no_pdf_content");
+        QVERIFY(!read(text + line, pieces).error);
+        QVERIFY(!read(line, pieces).error);
+        QVERIFY(!read("", pieces).error);
+        QVERIFY(!read(text + "/Sh1 sh BI /W 1 /H 1 /BPC 8 /CS /G ID x EI", pieces).error);
+        QVERIFY(!read(text, kPageSize).error);
+        QVERIFY(!read(text, kPageSize + " /PieceInfo << /Other 10 0 R >>").error);
+        QVERIFY(!read(text, kPageSize + " /PieceInfo 12").error);
+    }
     void paths_data() {
         QTest::addColumn<QByteArray>("content");
         QTest::addColumn<QString>("expected");
@@ -647,6 +670,40 @@ private slots:
         QCOMPARE(notes(result), u"other_units(points (1/72 in))x1"_s);
         options.millimetresPerUnit = 25.4 / 72.0;
         QCOMPARE(notes(readPdf(file(kLine, {{}, "/MediaBox [0 0 595 842]"}), options)), QString());
+    }
+
+    // The page was made around the drawing, so its size and corner mean nothing.
+    void origin() {
+        PdfOptions options;
+        options.millimetresPerUnit = 10.0;
+        options.origin = geom::Vec2{100.0, -7.0};
+        QCOMPARE(
+            drawn(readPdf(file("101 2 m 103 4 l S", {{}, "/MediaBox [0 0 200 200]"}), options)),
+            u"10,90 L30,110"_s);
+        options.millimetresPerUnit = {};
+        QCOMPARE(notes(readPdf(file(kLine, {{}, "/MediaBox [0 0 595 842]"}), options)), QString());
+    }
+
+    // Only what has no line, and only if asked to.
+    void closesFilled() {
+        const QByteArray open = "1 1 m 5 1 l 5 4 l ";
+        const auto shape = [&](const QByteArray& end, bool closes) {
+            PdfOptions options;
+            options.closesFilled = closes;
+            const ImportedPdf read = readPdf(file(open + end), options);
+            if (read.error || read.layers.empty())
+                return u"nothing"_s;
+            const auto& contours = read.layers.front().objects.front().contours;
+            return u"%1 %2"_s.arg(contours.front().segments().size())
+                .arg(contours.front().closed() ? u"closed"_s : u"open"_s);
+        };
+        QCOMPARE(shape("f", false), u"2 open"_s);
+        QCOMPARE(shape("f", true), u"3 closed"_s);
+        QCOMPARE(shape("f*", true), u"3 closed"_s);
+        QCOMPARE(shape("1 1 l f", true), u"3 closed"_s);
+        QCOMPARE(shape("h f", true), u"3 closed"_s);
+        QCOMPARE(shape("S", true), u"2 open"_s);
+        QCOMPARE(shape("B", true), u"2 open"_s);
     }
 
     void severalPages() {

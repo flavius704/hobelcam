@@ -40,6 +40,23 @@ projects. See [mcp.md](mcp.md).
 - Fonts are those of the computer. No display is needed. A font that is not installed, or that
   lacks a letter, is refused; another one is never taken instead.
 
+## Converters
+
+Some files are read with programs of their own, which have to be installed:
+
+- EPS and PostScript with [Ghostscript](https://ghostscript.com)
+  (not those of Illustrator up to version 8, which `hobel` reads itself)
+- DWG with `dwg2dxf` of [LibreDWG](https://www.gnu.org/software/libredwg/)
+- CDR of CorelDRAW with `cdr2xhtml` of [libcdr](https://wiki.documentfoundation.org/DLP/Libraries/libcdr),
+  or with [Inkscape](https://inkscape.org), which reads only the first page
+
+`hobel` looks for them in the folders that the environment variable
+`HOBEL_CONVERTERS` lists (separated as in `PATH`), then in `PATH`, then where installers usually put
+them. If the program is missing, nothing is imported and the exit code is 3. If the project is open
+in a window, the environment of the window counts.
+
+What an EPS or PostScript file draws more than 1.4 km from its 0, 0 is missing.
+
 ## When it is saved
 
 - If no other program has the project open, `hobel` opens the file, runs the command and saves

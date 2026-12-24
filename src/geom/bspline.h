@@ -29,4 +29,15 @@ struct BSpline {
 // nothing if it takes more than `most` segments, so that a file cannot use up the memory.
 std::optional<std::vector<Segment>> segmentsOf(const BSpline& spline, std::size_t most);
 
+// How a smooth curve through given values goes on at each of them, for one coordinate: the
+// first derivatives of the cubic spline whose second derivative has no jumps. steps[i] is the
+// distance of the parameter from values[i] to values[i + 1], and has to be above 0. At an
+// end without a direction the curve runs out straight (its second derivative is 0).
+std::vector<double> slopesThrough(const std::vector<double>& values,
+                                  const std::vector<double>& steps, std::optional<double> first,
+                                  std::optional<double> last);
+// The same for a closed curve: steps has one more, from the last value back to the first.
+std::vector<double> slopesAround(const std::vector<double>& values,
+                                 const std::vector<double>& steps);
+
 } // namespace hobel::geom

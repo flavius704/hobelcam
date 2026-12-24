@@ -67,6 +67,28 @@ hobel_test(tst_doc_import SOURCES unit/tst_doc_import.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
 hobel_test(tst_file_reader SOURCES unit/tst_file_reader.cpp unit/doc_samples.h
     DEPENDS hobel_hobel)
+# Without hobel_flags: AddressSanitizer cannot start under a limit on memory.
+add_executable(stub_converter support/stub_converter.cpp)
+target_compile_options(stub_converter PRIVATE -Wall -Wextra -Wpedantic -Werror)
+hobel_test(tst_converter SOURCES unit/tst_converter.cpp unit/doc_samples.h
+    DEPENDS hobel_hobel)
+target_compile_definitions(tst_converter
+    PRIVATE HOBEL_STUB_CONVERTER="$<TARGET_FILE:stub_converter>")
+add_dependencies(tst_converter stub_converter)
+add_executable(stub_cdr support/stub_cdr.cpp)
+target_compile_options(stub_cdr PRIVATE -Wall -Wextra -Wpedantic -Werror)
+hobel_test(tst_cdr SOURCES unit/tst_cdr.cpp unit/doc_samples.h
+    DEPENDS hobel_hobel)
+target_compile_definitions(tst_cdr PRIVATE HOBEL_STUB_CDR="$<TARGET_FILE:stub_cdr>")
+add_dependencies(tst_cdr stub_cdr)
+add_executable(stub_dwg2dxf support/stub_dwg2dxf.cpp)
+target_compile_options(stub_dwg2dxf PRIVATE -Wall -Wextra -Wpedantic -Werror)
+hobel_test(tst_dwg SOURCES unit/tst_dwg.cpp unit/doc_samples.h
+    DEPENDS hobel_hobel)
+target_compile_definitions(tst_dwg PRIVATE HOBEL_STUB_DWG2DXF="$<TARGET_FILE:stub_dwg2dxf>")
+add_dependencies(tst_dwg stub_dwg2dxf)
+hobel_test(tst_ghostscript SOURCES unit/tst_ghostscript.cpp unit/doc_samples.h
+    DEPENDS hobel_hobel)
 hobel_test(tst_doc_check SOURCES unit/tst_doc_check.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
 hobel_test(tst_doc_export SOURCES unit/tst_doc_export.cpp unit/doc_samples.h
@@ -129,6 +151,8 @@ target_compile_definitions(tst_zip PRIVATE
 hobel_test(tst_xml SOURCES unit/tst_xml.cpp DEPENDS hobel_io)
 hobel_test(tst_dxf SOURCES unit/tst_dxf.cpp support/imported_text.h DEPENDS hobel_io)
 hobel_test(tst_svg SOURCES unit/tst_svg.cpp support/imported_text.h DEPENDS hobel_io)
+hobel_test(tst_ai SOURCES unit/tst_ai.cpp support/imported_text.h DEPENDS hobel_io)
+hobel_test(tst_wmf SOURCES unit/tst_wmf.cpp support/imported_text.h DEPENDS hobel_io)
 hobel_test(tst_svg_write SOURCES unit/tst_svg_write.cpp support/imported_text.h DEPENDS hobel_io)
 hobel_test(tst_dxf_write SOURCES unit/tst_dxf_write.cpp support/imported_text.h DEPENDS hobel_io)
 hobel_test(tst_pdf SOURCES unit/tst_pdf.cpp support/imported_text.h DEPENDS hobel_io)

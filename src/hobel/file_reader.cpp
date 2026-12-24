@@ -2,10 +2,15 @@
 #include "hobel/file_reader.h"
 
 #include "doc/session.h"
+#include "hobel/cdr.h"
+#include "hobel/dwg.h"
 #include "hobel/file_error.h"
+#include "hobel/ghostscript.h"
+#include "io/ai_read.h"
 #include "io/dxf_read.h"
 #include "io/pdf_read.h"
 #include "io/svg_read.h"
+#include "io/wmf_read.h"
 
 #include <QDir>
 #include <QFile>
@@ -122,6 +127,19 @@ std::optional<Error> refusedOption(const doc::ImportRequest& request, const QStr
     return std::nullopt;
 }
 
+// For the first page, if nobody asked for one and there are others.
+void tellOtherPages(doc::ImportedDrawing& drawing, const doc::ImportRequest& request,
+                    qint64 pages) {
+    if (!request.page && pages > 1)
+        drawing.notes.insert(
+            drawing.notes.begin(),
+            {QStringLiteral("other_pages"),
+             {},
+             pages - 1,
+             QStringLiteral("The file has %1 pages. This is the first. Pass page for another.")
+                 .arg(pages)});
+}
+
 Result<doc::ImportedDrawing> asResult(io::ImportedPdf read, const doc::ImportRequest& request) {
     if (read.error) {
         Error error = refused(read);
@@ -134,14 +152,76 @@ Result<doc::ImportedDrawing> asResult(io::ImportedPdf read, const doc::ImportReq
     const qint64 pages = read.pages;
     doc::ImportedDrawing drawing(std::move(read));
     drawing.pageCount = pages;
-    if (!request.page && pages > 1)
-        drawing.notes.insert(
-            drawing.notes.begin(),
-            {QStringLiteral("other_pages"),
-             {},
-             pages - 1,
-             QStringLiteral("The file has %1 pages. This is the first. Pass page for another.")
-                 .arg(pages)});
+    tellOtherPages(drawing, request, pages);
+    return drawing;
+}
+
+Result<doc::ImportedDrawing> readPostScript(const doc::CommandContext& context,
+                                            const QByteArray& file, io::PdfOptions options,
+                                            const doc::ImportRequest& request) {
+    const auto measure = [&](const ConvertedPostScript& rough) -> Result<geom::Bounds> {
+        io::PdfOptions inPoints = options;
+        inPoints.millimetresPerUnit = 1.0;
+        inPoints.origin = rough.origin;
+        io::ImportedPdf read = io::readPdf(rough.pdf, inPoints);
+        const geom::Bounds bounds = read.bounds;
+        if (read.error)
+            return asResult(std::move(read), request).error();
+        return bounds;
+    };
+    const auto converted = pdfFromPostScript(context, file, measure);
+    if (!converted)
+        return converted.error();
+    if (!context.goesOn(std::nullopt, QStringLiteral("Reading the drawing")))
+        return doc::CommandContext::cancelled();
+    options.origin = converted.value().origin;
+    options.closesFilled = true;
+    return asResult(io::readPdf(converted.value().pdf, options), request);
+}
+
+Result<doc::ImportedDrawing> readDwg(const doc::CommandContext& context, QByteArrayView file,
+                                     const io::DxfOptions& options,
+                                     const doc::ImportRequest& request) {
+    if (auto unsupported = refusedOption(request, QStringLiteral("DWG")))
+        return std::move(*unsupported);
+    ConverterLimits limits;
+    limits.mostPrinted = qint64(64) << 20; // it has something to say about most objects
+    auto converted = dxfFromDwg(context, file, limits);
+    if (!converted)
+        return converted.error();
+    if (!context.goesOn(std::nullopt, QStringLiteral("Reading the drawing")))
+        return doc::CommandContext::cancelled();
+    io::Imported drawing = io::readDxf(converted.value().dxf, options);
+    if (drawing.error)
+        return refused(drawing);
+    dropUnusedZero(drawing);
+    drawing.notes.insert(drawing.notes.end(), converted.value().notes.begin(),
+                         converted.value().notes.end());
+    return doc::ImportedDrawing(std::move(drawing));
+}
+
+Result<doc::ImportedDrawing> readCdr(const doc::CommandContext& context, QByteArrayView file,
+                                     io::SvgOptions options, const doc::ImportRequest& request) {
+    doc::ImportRequest pageless = request;
+    pageless.page.reset();
+    if (auto unsupported = refusedOption(pageless, QStringLiteral("CDR")))
+        return std::move(*unsupported);
+    auto converted = svgFromCdr(context, file, request.page.value_or(1), {});
+    if (!converted)
+        return converted.error();
+    if (!context.goesOn(std::nullopt, QStringLiteral("Reading the drawing")))
+        return doc::CommandContext::cancelled();
+    // It loses the filling of many shapes, and with it all that there is to see of them.
+    options.takesUnpainted = true;
+    io::Imported read = io::readSvg(converted.value().svg, options);
+    if (read.error)
+        return refused(read);
+    doc::ImportedDrawing drawing(std::move(read));
+    drawing.notes.insert(drawing.notes.end(), converted.value().notes.begin(),
+                         converted.value().notes.end());
+    drawing.pageCount = converted.value().pages;
+    if (drawing.pageCount)
+        tellOtherPages(drawing, request, *drawing.pageCount);
     return drawing;
 }
 
@@ -152,20 +232,50 @@ Result<doc::ImportedDrawing> readDrawing(const doc::CommandContext& context,
     io::DxfOptions dxf;
     io::SvgOptions svg;
     io::PdfOptions pdf;
+    io::WmfOptions wmf;
+    io::AiOptions ai;
     dxf.millimetresPerUnit = svg.millimetresPerUnit = pdf.millimetresPerUnit =
-        request.millimetresPerUnit;
+        wmf.millimetresPerUnit = ai.millimetresPerUnit = request.millimetresPerUnit;
     pdf.page = request.page.value_or(1);
-    pdf.layersByColour = request.layersByColour;
+    pdf.layersByColour = ai.layersByColour = request.layersByColour;
     const auto bytes =
         contentOf(context, request.file, std::max({dxf.mostBytes, svg.mostBytes, pdf.mostBytes}));
     if (!bytes)
         return bytes.error();
     if (!context.goesOn(std::nullopt, QStringLiteral("Reading the drawing")))
         return doc::CommandContext::cancelled();
+    if (looksLikeDwg(bytes.value()))
+        return readDwg(context, bytes.value(), dxf, request);
+    if (looksLikeCdr(bytes.value()))
+        return readCdr(context, bytes.value(), svg, request);
+    if (io::looksLikeWmf(bytes.value())) {
+        io::Imported drawing = io::readWmf(bytes.value(), wmf);
+        if (drawing.error)
+            return refused(drawing);
+        // Its layers are always by colour.
+        doc::ImportRequest uncoloured = request;
+        uncoloured.layersByColour = false;
+        if (auto unsupported = refusedOption(uncoloured, QStringLiteral("WMF")))
+            return std::move(*unsupported);
+        return doc::ImportedDrawing(std::move(drawing));
+    }
+    if (io::looksLikeOldAi(bytes.value())) {
+        io::Imported drawing = io::readOldAi(bytes.value(), ai);
+        if (drawing.error)
+            return refused(drawing);
+        doc::ImportRequest uncoloured = request;
+        uncoloured.layersByColour = false;
+        if (auto unsupported = refusedOption(uncoloured, QStringLiteral("Old Illustrator")))
+            return std::move(*unsupported);
+        return doc::ImportedDrawing(std::move(drawing));
+    }
     const bool isSvg = looksLikeSvg(bytes.value());
     if (!isSvg) {
         // Its reader knows best where a PDF file may start, and is quick to say that it is none.
         io::ImportedPdf read = io::readPdf(bytes.value(), pdf);
+        // Old PDF files can start like PostScript, so that comes second.
+        if (read.error && looksLikePostScript(bytes.value()))
+            return readPostScript(context, bytes.value(), pdf, request);
         if (!read.error || read.error->code != u"not_pdf")
             return asResult(std::move(read), request);
     }
@@ -179,9 +289,11 @@ Result<doc::ImportedDrawing> readDrawing(const doc::CommandContext& context,
             dropUnusedZero(drawing);
         return doc::ImportedDrawing(std::move(drawing));
     }
-    // The reader of DXF got everything that is not SVG. A DWG file has its own message.
-    if (drawing.error->code == u"not_dxf" && !bytes.value().startsWith("AC10"))
-        return aboutFile("unknown_format", QStringLiteral("This is not an SVG, DXF or PDF file."));
+    // The reader of DXF got everything that is not SVG.
+    if (drawing.error->code == u"not_dxf")
+        return aboutFile(
+            "unknown_format",
+            QStringLiteral("This is not an SVG, DXF, DWG, PDF, AI, EPS, CDR or WMF file."));
     return refused(drawing);
 }
 

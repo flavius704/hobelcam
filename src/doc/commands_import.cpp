@@ -230,20 +230,27 @@ Command importCommand(DrawingReader reader) {
     for (const NamedUnit& unit : kUnits)
         units << QString::fromLatin1(unit.name);
     Command command = declare(
-        "project.import", "Put the content of an SVG, DXF or PDF file on a sheet.",
+        "project.import",
+        "Put the content of a drawing file on a sheet: SVG, DXF, DWG, PDF, AI, EPS, CDR or "
+        "WMF.",
         Command::Effect::Modifies,
         {Field::of(ValueType::Id, "sheet", "The sheet it goes on.").require(),
-         Field::of(ValueType::InputFile, "file", "The SVG, DXF, PDF or AI file.").require(),
+         Field::of(ValueType::InputFile, "file",
+                   "The SVG, DXF, DWG, PDF, AI, EPS, PostScript, CDR or WMF file.")
+             .require(),
          Field::choice("units",
                        "What one unit of the file is. Counts before what the file says, and is "
                        "needed if the file does not say it.",
                        units),
-         Field::integer("page", "Which page of a PDF file. Without it the first.").from(1),
-         Field::choice("layers_by",
-                       "What makes the layers of a PDF file: those of the file, or one for each "
-                       "colour of lines and fillings. Pages without layers are always sorted by "
-                       "colour.",
-                       {QString::fromLatin1(kByFile), QString::fromLatin1(kByColour)})
+         Field::integer("page",
+                        "Which page of a PDF, PostScript or CDR file. Without it the first.")
+             .from(1),
+         Field::choice(
+             "layers_by",
+             "What makes the layers of a PDF or AI file: those of the file, or one for each "
+             "colour of lines and fillings. Pages without layers are always sorted by "
+             "colour.",
+             {QString::fromLatin1(kByFile), QString::fromLatin1(kByColour)})
              .orElse(QString::fromLatin1(kByFile)),
          Field::choice("same_layers",
                        "What to do with a layer whose name the sheet has already: merge its "
@@ -270,7 +277,7 @@ Command importCommand(DrawingReader reader) {
          Field::integer("notes_total", "How many kinds there are.").require(),
          Field::of(ValueType::Point, "min", "Lower left corner, if there are any objects.").mm(),
          Field::of(ValueType::Point, "max", "Upper right corner, if there are any objects.").mm(),
-         Field::integer("pages", "How many pages a PDF file has.")},
+         Field::integer("pages", "How many pages a PDF, PostScript or CDR file has.")},
         [reader = std::move(reader)](CommandContext& context, const Arguments& arguments) {
             return importFile(context, arguments, reader);
         });
@@ -282,8 +289,20 @@ Command importCommand(DrawingReader reader) {
         "cleaned up. Refused with unknown_units if neither the file nor units says how large it "
         "is; the data of the error then has min and max in units of the file. A point is 1/72 "
         "inch and a pixel 1/96. The lower left corner of a PDF page comes to 0,0. If the drawing "
-        "on it is not at full size, use transform.scale afterwards. AI files can be read if they "
-        "were saved with PDF content.");
+        "on it is not at full size, use transform.scale afterwards. AI files of "
+        "Illustrator 9 and later can be read if they were saved with PDF content, and are refused "
+        "with no_pdf_content otherwise. Older ones are read too, and keep the coordinates of the "
+        "file. EPS and "
+        "PostScript files need Ghostscript: without it they are refused with missing_converter. "
+        "They "
+        "keep the coordinates of the file, and count as PDF files for page and layers_by. DWG "
+        "files need LibreDWG in the same way. A note with the code not_converted says what it left "
+        "out, and one with converter_errors that it could not read all of the file. CDR "
+        "files of CorelDRAW need cdr2xhtml from libcdr, or Inkscape, which reads only the first "
+        "page. These often lose the filling of a shape, so shapes with neither a line nor a "
+        "filling are taken too, with a note with the code unpainted. "
+        "WMF files have one layer for each colour. Many of them do not say how large they are and "
+        "need units.");
     return command;
 }
 

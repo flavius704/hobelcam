@@ -13,6 +13,9 @@ struct SvgOptions {
     // For one user unit of the outermost element. Counts before what the file says. Needed if
     // the file does not say it.
     std::optional<double> millimetresPerUnit;
+    // Take elements with neither a line nor a filling too, for files of converters that lose
+    // some of these.
+    bool takesUnpainted = false;
     qint64 mostBytes = qint64(256) << 20;
     qint64 mostNodes = 2'000'000;
     qint64 mostObjects = doc::kMostObjects;
@@ -55,6 +58,7 @@ struct SvgOptions {
 //   recursive_link   copies of an element in itself, or nested too deep       its id
 //   All these are left out. Those that follow are in the result:
 //   clipped          elements of which the file shows only a part. All of it is there
+//   unpainted        elements with neither a line nor a filling, if the options say so  name
 //   dashed           dashed lines, read as whole ones
 //   markers          lines with arrow heads and the like, which are missing
 //   path_errors      paths with a mistake, read up to there
