@@ -238,3 +238,7 @@ endif()
 add_executable(review_round_curves unit/review_round_curves.cpp)
 target_link_libraries(review_round_curves PRIVATE hobel_flags hobel_geom)
 add_test(NAME review_round_curves COMMAND review_round_curves)
+# Reviewer's checks for fillets in tight openings beside a line.
+add_executable(review_round_handles unit/review_round_handles.cpp)
+target_link_libraries(review_round_handles PRIVATE hobel_flags hobel_geom)
+add_test(NAME review_round_handles COMMAND review_round_handles)
