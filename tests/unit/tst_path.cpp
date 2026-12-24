@@ -798,6 +798,19 @@ private slots:
         QCOMPARE(made.contours.size(), std::size_t{1});
     }
 
+    void joinOnlyPairsThatCrossTwiceMore() {
+        // The curve is on the line at a quarter and at three quarters, and 1.25 mm off halfway.
+        const Contour wave = *ContourBuilder({0, 0})
+                                  .cubicTo({40.0 / 3, 2.5}, {80.0 / 3, -25.0 / 3}, {40, 7.5})
+                                  .open();
+        QVERIFY(near(wave.segments()[0].pointAt(0.25), {10, 0}));
+        QVERIFY(near(wave.segments()[0].pointAt(0.75), {30, 0}));
+        const JoinOutcome made =
+            join({polyline({{60, 0}, {0, 0}}), wave}, 0.01, JoinRule::OnlyPairs);
+        QCOMPARE(made.doubled.size(), std::size_t{0});
+        QCOMPARE(made.contours.size(), std::size_t{1});
+    }
+
     // At the nearest point of a copy a tight bend goes another way.
     void joinOnlyPairsLeavesDoubledBends() {
         for (const double high : {10.0, 2.0})
