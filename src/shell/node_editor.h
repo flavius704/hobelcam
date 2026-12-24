@@ -129,6 +129,7 @@ private:
     std::optional<NodeEdit> remove();
     std::optional<NodeEdit> removeSegments();
     std::optional<NodeEdit> start();
+    bool startsAtOtherEnd() const;
     std::optional<NodeEdit> reverse();
 
     proto::DrawablePtr m_object;

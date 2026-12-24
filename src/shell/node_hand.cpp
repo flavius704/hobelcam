@@ -102,7 +102,13 @@ void NodeHand::addAt(Vec2 point) {
 }
 
 void NodeHand::moveTo(std::optional<double> x, std::optional<double> y) {
-    inTurn([this, x, y] { carryOut(m_editor.moveTo(x, y)); });
+    inTurn([this, x, y] {
+        const auto from = m_editor.place();
+        const auto edit = m_editor.moveTo(x, y);
+        carryOut(edit);
+        if (!edit && from && *from != Vec2{x.value_or(from->x), y.value_or(from->y)})
+            emit notMoved();
+    });
 }
 
 void NodeHand::removeChosen() {
@@ -115,15 +121,18 @@ void NodeHand::removeChosen() {
 
 void NodeHand::cut() {
     inTurn([this] {
-        std::vector<Vec2> places;
+        QJsonArray nodes;
+        qint64 number = 0;
         for (const NodeEditor::Part& part : m_editor.parts())
-            for (std::size_t i = 0; i < part.nodes.size(); ++i)
-                if (part.isNode[i])
-                    places.push_back(part.nodes[i].at);
-        if (places.empty())
+            for (const bool isChosen : part.isNode) {
+                if (isChosen)
+                    nodes.append(number);
+                ++number;
+            }
+        if (nodes.isEmpty())
             emit cameToNothing();
         else
-            emit cutAsked(places);
+            emit cutAsked(nodes);
     });
 }
 

@@ -5,6 +5,7 @@
 #include "doc/session.h"
 #include "doc_samples.h"
 #include "geom/shapes.h"
+#include "geom/transform.h"
 #include "shell/node_editor.h"
 #include "support/test_main.h"
 
@@ -314,9 +315,10 @@ private slots:
         e.segment(0, true);
         e.take(drawable({line({30, 20, 10, 0})}));
         QCOMPARE(e.chosen(), str("2 | 2"));
-        // Moved by one side along itself.
+        // Moved by one side along itself, or without its last node and with a new first one, which
+        // looks the same. The chosen node may be gone, so none is.
         e.take(drawable({line({40, 30, 20, 10})}));
-        QCOMPARE(e.chosen(), str("2 | 2"));
+        QCOMPARE(e.chosen(), str(" | "));
         // Most are where others were, but the other way round and with a new end.
         Editing other({line({0, 10, 20, 30})});
         other.node(0);
@@ -521,7 +523,7 @@ private slots:
         e.segment(0);
         edit = e.act(Action::Add);
         QCOMPARE(edit->command, str("node.add"));
-        QCOMPARE(args(*edit), (QJsonObject{{str("at"), QJsonArray{5, 0}}}));
+        QCOMPARE(args(*edit), (QJsonObject{{str("segment"), 0}, {str("t"), 0.5}}));
         QCOMPARE(e.chosen(), str("1 | "));
         edit = e.act(Action::Start);
         QCOMPARE(edit->command, str("node.set-start"));
@@ -580,7 +582,9 @@ private slots:
     void addsAndMoves() {
         Editing e({square(), wave()});
         const auto edit = e.addAt({Kind::Segment, 1, 0.2});
-        QCOMPARE(edit->args[str("at")].toArray(), (QJsonArray{10, 2}));
+        QCOMPARE(edit->command, str("node.add"));
+        QCOMPARE(edit->args[str("segment")].toInt(), 1);
+        QCOMPARE(edit->args[str("t")].toDouble(), 0.2);
         QCOMPARE(e.chosen(), str("2 | "));
         QVERIFY(!e.addAt({Kind::Node, 1}));
         const auto moved = e.moveTo(14, 3);
@@ -677,6 +681,176 @@ private slots:
         }
         QVERIFY(done > 800);
         QCOMPARE(commands.size(), 10);
+    }
+
+    // ---- Review of e55ff8d
+
+    void startsAnOpenOneAtItsOtherEnd() {
+        const Contour open = *ContourBuilder({0, 0}).lineTo({10, 0}).lineTo({10, 10}).open();
+        Editing e({open});
+        e.node(0);
+        QVERIFY(!e.can(Action::Start));
+        e.node(1);
+        QVERIFY(!e.can(Action::Start));
+        e.node(2);
+        QVERIFY(e.can(Action::Start));
+        const auto edit = e.act(Action::Start);
+        QCOMPARE(edit->command, str("node.reverse"));
+        QCOMPARE(e.object()->contours[0].start(), (Vec2{10, 10}));
+        QCOMPARE(e.chosen(), str("0 | "));
+        // With others it would turn them round as well.
+        Editing two({open, square()});
+        two.node(2);
+        QVERIFY(!two.can(Action::Start));
+    }
+
+    // The two long sides cross in their middle, which is where a node is added.
+    void addsToTheChosenOfTwoThatCross() {
+        const Contour bow =
+            *ContourBuilder({0, 0}).lineTo({10, 10}).lineTo({10, 0}).lineTo({0, 10}).close();
+        for (const std::size_t segment : {std::size_t(0), std::size_t(2)}) {
+            Editing e({bow});
+            e.segment(segment);
+            const auto edit = e.act(Action::Add);
+            QVERIFY(edit);
+            const auto& now = edit->shape->contours[0].segments();
+            QCOMPARE(now.size(), std::size_t(5));
+            QCOMPARE(now[segment].start(), bow.segments()[segment].start());
+            QCOMPARE(now[segment].end(), Vec2(5, 5));
+        }
+    }
+
+    // As in many drawings from other programs, there is the same outline twice.
+    void addsToTheChosenOfTwoOnEachOther() {
+        Editing e({square(), square()});
+        e.segment(5);
+        const auto edit = e.act(Action::Add);
+        QVERIFY(edit);
+        QCOMPARE(edit->shape->contours[0].segments().size(), std::size_t(4));
+        QCOMPARE(edit->shape->contours[1].segments().size(), std::size_t(5));
+    }
+
+    // Someone else took the first node away and put one behind the last, in one view.
+    void followsAnOpenContourThatMovedOn() {
+        const auto open = [](std::vector<Vec2> points) {
+            ContourBuilder builder(points.front());
+            for (std::size_t i = 1; i < points.size(); ++i)
+                builder.lineTo(points[i]);
+            return *builder.open();
+        };
+        Editing e({open({{0, 0}, {10, 0}, {20, 5}, {30, 0}, {40, 5}})});
+        e.node(2); // (20, 5)
+        e.take(drawable({open({{10, 0}, {20, 5}, {30, 0}, {40, 5}, {50, 0}})}));
+        const auto place = e.place();
+        QVERIFY(!place || *place == Vec2(20, 5));
+    }
+
+    // The contours have changed places.
+    void followsContoursInAnotherOrder() {
+        Editing e({square(), square({50, 0})});
+        e.node(2); // (10, 10)
+        e.take(drawable({square({50, 0}), square()}));
+        const auto place = e.place();
+        QVERIFY(!place || *place == Vec2(10, 10));
+    }
+
+    // Far away and very small.
+    void dragsFarAway() {
+        for (const double far : {0.0, 1e5, 1e8})
+            for (const double size : {0.01, 1.0, 1e4}) {
+                std::vector<Contour> contours{*geom::rectangleOutline({far, -far}, size, size, 0)};
+                Editing e(contours);
+                Host host(contours);
+                const std::vector<Vec2> places{{far + 1.5 * size, 0.3 * size - far},
+                                               {far + 0.5 * size, -0.25 * size - far},
+                                               {far + 0.1 * size, -0.5 * size - far}};
+                for (const Vec2 to : places)
+                    for (const Kind kind : {Kind::Node, Kind::Segment}) {
+                        e.choose({kind, 1, 0.5}, false);
+                        QVERIFY(e.grab({kind, 1, 0.5}, e.parts()[0].nodes[1].at));
+                        e.dragTo(to, false);
+                        if (const auto edit = e.drop())
+                            QCOMPARE(host.doesAsShown(*edit), QString());
+                    }
+            }
+    }
+
+    // The same as the host for outlines out of the ordinary: with one and two nodes, on each
+    // other, with a node on a segment, tiny and far away.
+    void oddOnesAsTheHost() {
+        std::mt19937 random(20261224);
+        const auto pick = [&](std::size_t n) {
+            return std::uniform_int_distribution<std::size_t>(0, n - 1)(random);
+        };
+        const std::vector<Contour> circle{
+            *ContourBuilder({0, 0}).arcTo({10, 0}, 1.0).arcTo({0, 0}, 1.0).close()};
+        const std::vector<Contour> loop{
+            *ContourBuilder({0, 0}).cubicTo({10, 10}, {-10, 10}, {0, 0}).close()};
+        const std::vector<Contour> half{
+            *ContourBuilder({0, 0}).lineTo({10, 0}).arcTo({0, 0}, 1.0).close()};
+        const std::vector<Contour> single{*ContourBuilder({0, 0}).lineTo({10, 0}).open()};
+        const std::vector<Contour> through{*ContourBuilder({0, 0})
+                                                .lineTo({10, 0})
+                                                .lineTo({10, 10})
+                                                .lineTo({5, 10})
+                                                .lineTo({5, 0})
+                                                .lineTo({5, -5})
+                                                .open()};
+        const std::vector<Contour> doubled{square(), square(), square().reversed()};
+        std::size_t done = 0;
+        for (const auto& odd : {circle, loop, half, single, through, doubled})
+            for (const auto& [far, size] : {std::pair(0.0, 1.0), std::pair(0.0, 1e-3),
+                                            std::pair(1e7, 1.0), std::pair(-1e6, 1e3)})
+                for (int run = 0; run < 40; ++run) {
+                    std::vector<Contour> contours;
+                    for (const Contour& contour : odd)
+                        contours.push_back(
+                            contour.transformed(geom::Transform::scaling(size, size))
+                                .transformed(geom::Transform::translation({far, -far})));
+                    Editing e(contours);
+                    Host host(contours);
+                    std::uniform_real_distribution<double> around(-5 * size, 15 * size);
+                    const auto place = [&] {
+                        return Vec2{far + around(random), around(random) - far};
+                    };
+                    for (int step = 0; step < 8 && !e.parts().empty(); ++step) {
+                        std::size_t nodes = 0;
+                        std::size_t segments = 0;
+                        for (const NodeEditor::Part& part : e.parts()) {
+                            nodes += part.isNode.size();
+                            segments += part.isSegment.size();
+                        }
+                        if (pick(2))
+                            e.node(pick(nodes), pick(2) == 1);
+                        else
+                            e.segment(pick(segments), pick(2) == 1);
+                        std::optional<NodeEdit> edit;
+                        switch (pick(4)) {
+                        case 0:
+                            if (e.grabChosen()) {
+                                e.dragTo({around(random), around(random)}, false);
+                                edit = e.drop();
+                            }
+                            break;
+                        case 1: {
+                            const Spot spot{Kind::Segment, pick(segments),
+                                            0.05 + 0.1 * double(pick(10))};
+                            if (e.grab(spot, place())) {
+                                e.dragTo(place(), pick(2) == 1);
+                                edit = e.drop();
+                            }
+                            break;
+                        }
+                        default:
+                            edit = e.act(kAll[pick(kAll.size())]);
+                        }
+                        if (!edit)
+                            continue;
+                        ++done;
+                        QCOMPARE(host.doesAsShown(*edit), QString());
+                    }
+                }
+        QVERIFY(done > 2000);
     }
 };
 
