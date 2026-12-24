@@ -235,7 +235,7 @@ private:
     QPointer<TransformPanel> m_transformPanel;
     std::deque<Waiting> m_waiting;
     bool m_isCarryingOut = false; // one of them
-    bool m_hasLeftOut = false;    // some of them, which the person has not been told yet
+    bool m_hasLeftOut = false;    // some of them, because of what was refused last
     QPointer<CheckPanel> m_checkPanel;
     doc::Id m_checkedSheet;
     // Objects that came from others, to be selected with them once the window shows them.

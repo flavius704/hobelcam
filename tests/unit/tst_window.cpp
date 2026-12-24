@@ -6686,10 +6686,13 @@ private slots:
         takeTool(shop);
         const Numbers numbers{shop};
         numbers.enter("byX", "10");
-        numbers.enter("toX", "10");
+        QVERIFY(numbers.brings("20.00,10.00 70.00,40.00"));
+        QVERIFY(shop.settles());
+        action(shop.window, "Undo")->trigger();
+        numbers.enter("toX", "20");
         for (int i = 0; i < 2; ++i)
             QVERIFY(shop.settles());
-        QCOMPARE(frameOf(shop, 0), str("10.00,10.00 60.00,40.00"));
+        QCOMPARE(frameOf(shop, 0), str("20.00,10.00 70.00,40.00"));
         QCOMPARE(shop.messages, QStringList{});
     }
 

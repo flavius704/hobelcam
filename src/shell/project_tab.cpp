@@ -479,9 +479,7 @@ void ProjectTab::leaveOut() {
 }
 
 void ProjectTab::sayRefused(const QString& message) {
-    emit said(std::exchange(m_hasLeftOut, false)
-                  ? message + u' ' + tr("What was to follow was left out too.")
-                  : message);
+    emit said(m_hasLeftOut ? message + u' ' + tr("What was to follow was left out too.") : message);
 }
 
 // ---- What the panel asks for
