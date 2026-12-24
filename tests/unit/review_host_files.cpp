@@ -661,6 +661,33 @@ private slots:
 #endif
     }
 
+    // The second name excuses nothing else.
+    void ownPathWithTwoNamesIsStillChecked() {
+#ifndef Q_OS_LINUX
+        QSKIP("Only tried on Linux.");
+#else
+        auto gui = edited();
+        auto stranger = untitled();
+        QVERIFY(gui && stranger && doneAt(draw(*stranger)) == 1);
+        write(file("job.hbl"), "of somebody else");
+        QCOMPARE(::link(QFile::encodeName(file("job.hbl")).constData(),
+                        QFile::encodeName(file("backup.hbl")).constData()),
+                 0);
+        QVERIFY(QFile::link(m_dir->path(), file("folder")));
+        for (const bool overwrite : {false, true}) {
+            QCOMPARE(codeOf(saveAs(*gui, str("backup.hbl"), overwrite)), str("several_names"));
+            QCOMPARE(codeOf(saveAs(*stranger, str("job.hbl"), overwrite)), str("several_names"));
+        }
+        for (const char* own : {"job.hbl", "folder/job.hbl"})
+            QCOMPARE(codeOf(saveAs(*gui, str(own))), str("file_changed"));
+        QCOMPARE(bytesOf(file("job.hbl")), "of somebody else");
+        QCOMPARE(doneAt(saveAs(*gui, str("folder/job.hbl"), true)), 2);
+        QCOMPARE(objectsIn(file("job.hbl")), 2);
+        QCOMPARE(bytesOf(file("backup.hbl")), "of somebody else");
+        QCOMPARE(lockedCode(existing(str("job.hbl"))), str("busy"));
+#endif
+    }
+
     // Reading something that is no file may take for ever, and nothing can be cancelled then.
     void pathBecomesAPipe() {
 #ifndef Q_OS_LINUX
@@ -679,6 +706,47 @@ private slots:
         QCOMPARE(codeOf(Peer::content(gui->reply(id))), str("file_changed"));
         QCOMPARE(doneAt(saveAs(*gui, str("new.hbl"))), 2);
         QVERIFY(isAnswered);
+#endif
+    }
+
+    void pipeIsOverwritten() {
+#ifndef Q_OS_LINUX
+        QSKIP("Only tried on Linux.");
+#else
+        auto gui = edited();
+        QVERIFY(gui && QFile::remove(file("job.hbl")));
+        QCOMPARE(::mkfifo(QFile::encodeName(file("job.hbl")).constData(), 0600), 0);
+        const auto id = gui->sendCommand("project.save", obj({{"overwrite", true}}));
+        QVERIFY(gui->until([&] { return gui->replies.contains(id); }, 5000));
+        QCOMPARE(doneAt(Peer::content(gui->reply(id))), 2);
+        QCOMPARE(objectsIn(file("job.hbl")), 2);
+#endif
+    }
+
+    // After the host was started, so that only the reading itself can notice.
+    void pipeWhileRecovering() {
+#ifndef Q_OS_LINUX
+        QSKIP("Only tried on Linux.");
+#else
+        const ProjectPath path = fresh(str("job.hbl"));
+        auto gui = edited();
+        QVERIFY(gui);
+        gui->process->kill();
+        QVERIFY(ends(*gui->process));
+        gui = connectTo(path, Role::Gui, Mode::Recover, true);
+        QVERIFY(gui && QFile::remove(file("job.hbl")));
+        QCOMPARE(::mkfifo(QFile::encodeName(file("job.hbl")).constData(), 0600), 0);
+        const auto id = gui->sendCommand("project.recover");
+        const bool isAnswered = gui->until([&] { return gui->replies.contains(id); }, 5000);
+        if (!isAnswered) {
+            gui->process->kill();
+            QVERIFY(ends(*gui->process));
+        }
+        QVERIFY(isAnswered);
+        QCOMPARE(doneAt(Peer::content(gui->reply(id))), 2);
+        QCOMPARE(codeOf(save(*gui)), str("file_changed"));
+        QCOMPARE(doneAt(saveAs(*gui, str("new.hbl"))), 2);
+        QCOMPARE(objectsIn(file("new.hbl")), 2);
 #endif
     }
 
@@ -713,8 +781,87 @@ private slots:
         QCOMPARE(objectsIn(file("job.hbl")), 1);
         // Its socket went with the old folder, so nobody can join. But no second host gets the
         // file while this one has it.
-        const auto lock = proto::PathLock::take(Registry::open().value(), existing(str("job.hbl")));
-        QVERIFY(!lock);
+        QCOMPARE(lockedCode(existing(str("job.hbl"))), str("busy"));
+        QCOMPARE(doneAt(draw(*gui)), 2);
+        QCOMPARE(doneAt(save(*gui)), 2);
+        QCOMPARE(objectsIn(file("job.hbl")), 2);
+    }
+
+    // A refused save leaves nothing behind in the new folder, and it may become new again.
+    void refusedInANewFolder() {
+        auto gui = edited();
+        QVERIFY(gui);
+        write(file("theirs.hbl"), "of somebody else");
+        const ProjectPath theirs = existing(str("theirs.hbl"));
+        QVERIFY(QDir(file("run/hobelcam")).removeRecursively());
+        QCOMPARE(codeOf(saveAs(*gui, str("theirs.hbl"))), str("already_exists"));
+        QCOMPARE(lockedCode(theirs), QString());
+        QVERIFY(!Registry::open().value().find(theirs).value());
+        QCOMPARE(doneAt(save(*gui)), 2);
+        QCOMPARE(doneAt(saveAs(*gui, str("a.hbl"))), 2);
+        QCOMPARE(lockedCode(existing(str("a.hbl"))), str("busy"));
+        QCOMPARE(doneAt(saveAs(*gui, str("b.hbl"))), 2);
+        QCOMPARE(lockedCode(existing(str("a.hbl"))), QString());
+        QVERIFY(!Registry::open().value().find(existing(str("a.hbl"))).value());
+        QVERIFY(QDir(file("run/hobelcam")).removeRecursively());
+        QCOMPARE(doneAt(saveAs(*gui, str("c.hbl"))), 2);
+        QCOMPARE(lockedCode(existing(str("c.hbl"))), str("busy"));
+        const auto process = std::move(gui->process);
+        gui.reset();
+        QVERIFY(ends(*process));
+        QCOMPARE(process->exitCode(), 0);
+        QCOMPARE(lockedCode(existing(str("c.hbl"))), QString());
+        QCOMPARE(bytesOf(file("theirs.hbl")), "of somebody else");
+    }
+
+    // At the end of a login all of it goes, and comes back with the next.
+    void registryHasNoPlace() {
+        auto gui = edited();
+        QVERIFY(gui && QDir(file("run")).removeRecursively());
+        QCOMPARE(codeOf(saveAs(*gui, str("a.hbl"))), str("runtime_dir_failed"));
+        QCOMPARE(files(), QStringList{str("job.hbl")});
+        QCOMPARE(doneAt(save(*gui)), 2);
+        QVERIFY(QDir(m_dir->path()).mkdir(str("run")));
+        QVERIFY(QFile::setPermissions(file("run"), kAll));
+        QCOMPARE(doneAt(saveAs(*gui, str("a.hbl"))), 2);
+        QCOMPARE(objectsIn(file("a.hbl")), 2);
+    }
+
+    // The other host's lock went with the old folder, so save-as gets one for the same path. What
+    // the other one has not saved must not be lost for that.
+    void twoHostsOfTheOldFolder_data() {
+        QTest::addColumn<bool>("hasEdits");
+        QTest::newRow("edited") << true;
+        QTest::newRow("only read") << false;
+    }
+    void twoHostsOfTheOldFolder() {
+        QFETCH(bool, hasEdits);
+        auto other = edited();
+        QVERIFY(other);
+        if (!hasEdits) {
+            QCOMPARE(doneAt(save(*other)), 2);
+            QCOMPARE(codeOf(other->command("project.close")), QString());
+            QVERIFY(ends(*other->process));
+            other = start(existing(str("job.hbl")), Mode::Open);
+            QVERIFY(other);
+        }
+        auto gui = untitled();
+        QVERIFY(gui && doneAt(draw(*gui)) == 1);
+        const QByteArray old = bytesOf(file("job.hbl"));
+        QVERIFY(QDir(file("run/hobelcam")).removeRecursively());
+        const QString code = codeOf(saveAs(*gui, str("job.hbl"), true));
+        if (hasEdits) {
+            QCOMPARE(code, str("busy"));
+            QCOMPARE(bytesOf(file("job.hbl")), old);
+            QCOMPARE(doneAt(save(*other)), 2);
+            QCOMPARE(objectsIn(file("job.hbl")), 2);
+            return;
+        }
+        // Overwritten as asked. The other one cannot write over that without a question.
+        QCOMPARE(code, QString());
+        QCOMPARE(objectsIn(file("job.hbl")), 1);
+        QVERIFY(!codeOf(draw(*other)).isEmpty());
+        QCOMPARE(codeOf(save(*other)), str("file_changed"));
         QCOMPARE(doneAt(draw(*gui)), 2);
         QCOMPARE(doneAt(save(*gui)), 2);
         QCOMPARE(objectsIn(file("job.hbl")), 2);
