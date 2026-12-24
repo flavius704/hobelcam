@@ -456,6 +456,32 @@ private slots:
         QCOMPARE(d.shape("v2"), str("20,0 30,0 30,10 20,0.008 z"));
     }
 
+    // Only what nearly meets, and the others are named.
+    void closeOnlyWhatMeets() {
+        Drawing d;
+        d.line("0,0 10,0 10,10 0,0.5");
+        d.line("20,0 30,0 30,10 20,3");
+        const auto within = [&](double gap) {
+            return d.on("path.close", "all", {{str("with"), str("none")}, {str("gap"), gap}});
+        };
+        ACCEPTED(within(0.5));
+        QCOMPARE(d.shape("v1"), str("0,0.25 10,0 10,10 z"));
+        QCOMPARE(d.shape("v2"), str("20,0 30,0 30,10 20,3"));
+        QCOMPARE(d.counts("closed"), str("1"));
+        QCOMPARE(d.counts("skipped_total"), str("1"));
+        QCOMPARE(d.value[str("skipped")][0][str("reason")].toString(), str("too_far"));
+        QCOMPARE(d.value[str("skipped")][0][str("object")].toString(), str("v2"));
+        ACCEPTED(d.run("project.undo", {}));
+        ACCEPTED(within(0.4));
+        QCOMPARE(d.counts("closed"), str("0"));
+        QCOMPARE(d.shape("v1"), str("0,0 10,0 10,10 0,0.5"));
+
+        // Ends on one point meet, also when no gap is allowed.
+        d.line("40,0 50,0 50,10 40,0.0000005");
+        ACCEPTED(within(0));
+        QCOMPARE(d.made(), str("v3"));
+    }
+
     void closeWith() {
         Drawing d;
         d.line("0,0 10,0 10,10 0,10");

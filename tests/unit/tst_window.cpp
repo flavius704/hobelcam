@@ -161,8 +161,15 @@ class WindowTest : public QObject {
         return str(text).replace(u'.', QLocale().decimalPoint());
     }
     static QAction* action(const MainWindow& window, const char* title) {
+        const auto plain = [](QString text) { return text.section(u'\t', 0, 0).remove(u'&'); };
+        // "Join > With a Line" is the one in that menu.
+        const QStringList path = str(title).split(str(" > "));
         for (QAction* a : window.findChildren<QAction*>())
-            if (a->text().section(u'\t', 0, 0).remove(u'&') == str(title))
+            if (plain(a->text()) == path.last() &&
+                (path.size() == 1 ||
+                 std::ranges::any_of(window.findChildren<QMenu*>(), [&](const QMenu* menu) {
+                     return plain(menu->title()) == path.first() && menu->actions().contains(a);
+                 })))
                 return a;
         qFatal("There is no %s", title);
     }
@@ -2479,9 +2486,9 @@ private slots:
         line(shop, {100, 100}, {150, 100});
         line(shop, {150, 100.5}, {150, 150});
         line(shop, {150, 150}, {100, 100});
-        QVERIFY(!action(shop.window, "Join...")->isEnabled());
+        QVERIFY(!action(shop.window, "Join > By Coincident Nodes...")->isEnabled());
         action(shop.window, "Select All")->trigger();
-        action(shop.window, "Join...")->trigger();
+        action(shop.window, "Join > By Coincident Nodes...")->trigger();
         const Below panel{shop};
         QVERIFY(panel.path());
         QCOMPARE(panel.number().text(), numberText(0.01));
@@ -2510,10 +2517,10 @@ private slots:
         action(shop.window, "Undo")->trigger();
         QVERIFY(until([&] { return objectsIn(shop.project()) == 3; }));
         action(shop.window, "Select All")->trigger();
-        action(shop.window, "Join...")->trigger();
+        action(shop.window, "Join > By Coincident Nodes...")->trigger();
         QCOMPARE(panel.number().text(), numberText(0.6));
         // Closing asks for another one.
-        action(shop.window, "Close...")->trigger();
+        action(shop.window, "Close > By Coincident Nodes...")->trigger();
         QCOMPARE(panel.number().text(), numberText(0.01));
         QCOMPARE(shop.window.findChildren<PathPanel*>().size(), 2); // one waits to be deleted
         QVERIFY(until([&] { return shop.window.findChildren<PathPanel*>().size() == 1; }));
@@ -2530,8 +2537,8 @@ private slots:
             action(shop.window, "Undo")->trigger();
             return until([&] { return objectsIn(shop.project()) == objects; });
         };
-        for (const char* title : {"Join Two with a Line", "Join Two with a Smooth Curve",
-                                  "Join Two by Moving the Ends"}) {
+        for (const char* title :
+             {"Join > With a Line", "Join > With a Smooth Line", "Join > By Moving Endpoints"}) {
             action(shop.window, "Select All")->trigger();
             const auto revision = shop.project().view()->revision;
             action(shop.window, title)->trigger();
@@ -2544,14 +2551,14 @@ private slots:
             const bool isMoved = str(title).contains(u"Moving");
             QCOMPARE(segments().size(), std::size_t(isMoved ? 2 : 3));
             QCOMPARE(segments()[1].kind(),
-                     str(title).contains(u"Curve") ? Kind::Cubic : Kind::Line);
+                     str(title).contains(u"Smooth") ? Kind::Cubic : Kind::Line);
             QVERIFY(undo(2));
         }
         action(shop.window, "Select All")->trigger();
-        action(shop.window, "Join Two with a Line")->trigger();
+        action(shop.window, "Join > With a Line")->trigger();
         QVERIFY(shop.settles());
         for (const char* title :
-             {"Close with a Line", "Close with a Smooth Curve", "Close by Moving the Ends"}) {
+             {"Close > With a Line", "Close > With a Smooth Line", "Close > By Moving Endpoints"}) {
             action(shop.window, "Select All")->trigger();
             action(shop.window, title)->trigger();
             QVERIFY(shop.settles());
@@ -2559,43 +2566,45 @@ private slots:
             QVERIFY(contoursOf(shop, 0).at(0).closed());
             QCOMPARE(segments().size(), std::size_t(str(title).contains(u"Moving") ? 3 : 4));
             QCOMPARE(segments().back().kind(),
-                     str(title).contains(u"Curve") ? Kind::Cubic : Kind::Line);
+                     str(title).contains(u"Smooth") ? Kind::Cubic : Kind::Line);
             action(shop.window, "Undo")->trigger();
             QVERIFY(until([&] { return !contoursOf(shop, 0).at(0).closed(); }));
         }
         // One alone cannot be joined.
         action(shop.window, "Select All")->trigger();
-        action(shop.window, "Join Two with a Line")->trigger();
+        action(shop.window, "Join > With a Line")->trigger();
         QVERIFY(shop.settles());
         QVERIFY2(shop.messages.last().endsWith(u"Nothing was joined."),
                  qPrintable(shop.messages.last()));
     }
 
-    // The strips ask what closes a gap, and know it the next time.
-    void asksWhatClosesAGap() {
+    // Many at once, and only those whose ends nearly meet.
+    void closesWhatNearlyMeets() {
         Workshop shop(0);
-        line(shop, {100, 100}, {150, 100});
-        line(shop, {155, 100}, {155, 150});
+        for (const double gap : {1.0, 20.0}) {
+            const double left = 100 + 5 * gap;
+            const QJsonArray points{QJsonArray{left, 100}, QJsonArray{left + 50, 100},
+                                    QJsonArray{left + 50, 150}, QJsonArray{left, 100 + gap}};
+            QCOMPARE(run(shop.project(), "draw.polyline",
+                         obj({{"on", layerIds(shop)[0]}, {"points", points}})),
+                     QString());
+        }
+        QVERIFY(hasObjects(shop, 2));
         action(shop.window, "Select All")->trigger();
-        action(shop.window, "Join...")->trigger();
+        action(shop.window, "Close > By Coincident Nodes...")->trigger();
         const Below panel{shop};
-        panel.number().setText(numberText(6));
-        // Moved unless something else is chosen, as it always was.
-        QCOMPARE(panel.part<QComboBox>("with").currentText(), str("Moving both ends"));
-        panel.part<QComboBox>("with").setCurrentIndex(1);
-        QVERIFY(panel.says("Pairs of ends joined: 1. Outlines that are open: 1."));
-        QTest::keyClick(&panel.number(), Qt::Key_Return);
-        QVERIFY(shop.settles());
-        QCOMPARE(contoursOf(shop, 0).at(0).segments().size(), std::size_t(3));
-        action(shop.window, "Join...")->trigger();
-        QCOMPARE(panel.part<QComboBox>("with").currentIndex(), 1);
-        action(shop.window, "Close...")->trigger();
-        QCOMPARE(panel.part<QComboBox>("with").currentIndex(), 0);
-        panel.part<QComboBox>("with").setCurrentIndex(1);
+        QCOMPARE(panel.apply().text(), str("Close By Coincident Nodes"));
+        QVERIFY(!panel.path()->findChild<QComboBox*>());
+        QVERIFY(panel.says("There is nothing to close."));
+        panel.number().setText(numberText(1.5));
         QVERIFY(panel.says("Outlines closed: 1."));
+        QCOMPARE(panel.part<QLabel>("left").text(),
+                 str("Left open, as their ends are further apart: 1."));
         QTest::keyClick(&panel.number(), Qt::Key_Return);
         QVERIFY(shop.settles());
-        QCOMPARE(contoursOf(shop, 0).at(0).segments().back().kind(), geom::Segment::Kind::Cubic);
+        QVERIFY(contoursOf(shop, 0).at(0).closed());
+        QCOMPARE(contoursOf(shop, 0).at(0).segments().size(), std::size_t(3));
+        QVERIFY(!contoursOf(shop, 1).at(0).closed());
     }
 
     void pathPanelFollows() {
@@ -2605,7 +2614,7 @@ private slots:
         line(shop, {150, 100}, {200, 100});
         line(shop, {300, 100}, {350, 100});
         shop.click({125, 100});
-        action(shop.window, "Join...")->trigger();
+        action(shop.window, "Join > By Coincident Nodes...")->trigger();
         const Below panel{shop};
         QVERIFY(panel.says("There are no ends to join."));
         QVERIFY(!panel.apply().isEnabled());
@@ -2652,12 +2661,12 @@ private slots:
         panel.number().setText(str("a"));
         QVERIFY(shop.settles());
         QCOMPARE(panel.part<QLabel>("result").text(),
-                 str("Ends up to this far apart: This needs a number that is not below 0."));
+                 str("This needs a number that is not below 0."));
 
         for (const char* wrong : {"", "a", "-1"}) {
             panel.number().setText(str(wrong));
             QCOMPARE(panel.part<QLabel>("result").text(),
-                     str("Ends up to this far apart: This needs a number that is not below 0."));
+                     str("This needs a number that is not below 0."));
             QVERIFY(!panel.apply().isEnabled());
             QTest::keyClick(&panel.number(), Qt::Key_Return);
             QVERIFY(panel.path());
@@ -3299,7 +3308,7 @@ private slots:
         Workshop shop(2);
         // Nothing is selected, and nothing needs to be.
         QVERIFY(action(shop.window, qPrintable(title))->isEnabled());
-        QVERIFY(!action(shop.window, "Join...")->isEnabled());
+        QVERIFY(!action(shop.window, "Join > By Coincident Nodes...")->isEnabled());
         action(shop.window, qPrintable(title))->trigger();
         const Below panel{shop};
         QVERIFY(panel.path());
@@ -4116,7 +4125,7 @@ private slots:
         line(shop, {300, 100}, {350, 100});
         line(shop, {350, 100}, {400, 100});
         action(shop.window, "Select All")->trigger();
-        action(shop.window, "Join...")->trigger();
+        action(shop.window, "Join > By Coincident Nodes...")->trigger();
         const Below panel{shop};
         QVERIFY(panel.says("Pairs of ends joined: 1. Outlines that are open: 4."));
         panel.apply().click();
@@ -4170,7 +4179,7 @@ private slots:
         line(shop, {100, 100}, {150, 100});
         line(shop, {150, 100}, {150, 150});
         action(shop.window, "Select All")->trigger();
-        action(shop.window, "Join...")->trigger();
+        action(shop.window, "Join > By Coincident Nodes...")->trigger();
         const Below panel{shop};
         QVERIFY(panel.says("Pairs of ends joined: 1. Outlines that are open: 1."));
         QVERIFY(shop.isDoneUnseen("transform.move",
@@ -4264,8 +4273,8 @@ private slots:
         QVERIFY(doneAt(shop.agent->command("layer.lock", obj({{"id", "l1"}}))) > 0);
         QVERIFY(shop.settles());
         QVERIFY(until([&] { return !shop.window.findChild<PathPanel*>(); }));
-        QVERIFY(action(shop.window, "Join...")->isEnabled());
-        action(shop.window, "Join...")->trigger();
+        QVERIFY(action(shop.window, "Join > By Coincident Nodes...")->isEnabled());
+        action(shop.window, "Join > By Coincident Nodes...")->trigger();
         QVERIFY(!shop.window.findChild<PathPanel*>());
         QCOMPARE(shop.messages.size(), 1);
     }
@@ -4393,7 +4402,7 @@ private slots:
         lists.choose("sheets", 0);
         action(shop.window, "Select All")->trigger();
         action(shop.window, "Check Sheet")->trigger();
-        action(shop.window, "Join...")->trigger();
+        action(shop.window, "Join > By Coincident Nodes...")->trigger();
         QVERIFY(shop.window.findChild<CheckPanel*>() && shop.window.findChild<PathPanel*>());
         killHost(shop.window.project(0));
         QVERIFY(until([&] { return shop.project().state() == State::Ended; }));
@@ -4701,11 +4710,11 @@ private slots:
         // There is room for one strip that asks for numbers.
         action(shop.window, "Select All")->trigger();
         const Below panel{shop};
-        action(shop.window, "Join...")->trigger();
+        action(shop.window, "Join > By Coincident Nodes...")->trigger();
         QVERIFY(panel.path());
         action(shop.window, "Circle")->trigger();
         QVERIFY(!panel.path() && strip.panel());
-        action(shop.window, "Join...")->trigger();
+        action(shop.window, "Join > By Coincident Nodes...")->trigger();
         QVERIFY(panel.path() && !strip.panel());
         QVERIFY(action(shop.window, "Select")->isChecked());
 
@@ -5366,7 +5375,7 @@ private slots:
         scissors->trigger();
         QVERIFY(!strip.panel() && !shop.canvas().drawing() && cutStrip(shop));
         action(shop.window, "Select All")->trigger();
-        action(shop.window, "Join...")->trigger();
+        action(shop.window, "Join > By Coincident Nodes...")->trigger();
         const Below panel{shop};
         QVERIFY(isLeft() && panel.path());
         scissors->trigger();
