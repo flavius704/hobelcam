@@ -278,12 +278,14 @@ private:
         addPiece(band);
     }
 
-    // As a round cutter leaves it.
+    // What the line at right angles to a curve passes over where the curve turns. Where it turns to
+    // the other side, that line has turned back beyond the centre of the bend, and the bands of
+    // short lines would leave gaps there.
     void addRound(Vec2 at, Vec2 from, Vec2 to) {
         const double angle = turn(from, to);
         const Vec2 a = at + outwards(from) * m_distance;
         const Vec2 b = at + outwards(to) * m_distance;
-        if (angle > 0.0 && geom::distance(a, b) >= tol::kSamePoint)
+        if (geom::distance(a, b) >= tol::kSamePoint)
             addPiece(ContourBuilder(at).lineTo(a).arcTo(b, std::tan(angle / 4.0) * m_side));
     }
 
@@ -306,17 +308,22 @@ private:
         }
         if (isHalfTurn(angle) && !opens(before, after))
             return;
-        m_joints.push_back(a);
-        m_joints.push_back(b);
-        ContourBuilder piece(at);
-        piece.lineTo(a);
+        std::vector<Vec2> outline{a};
         if (cosHalf * kSharpReach >= 1.0) {
-            piece.lineTo(a + from * (m_distance * sinHalf / cosHalf));
+            outline.push_back(a + from * (m_distance * sinHalf / cosHalf));
         } else {
             const double on = m_distance * (kSharpReach - cosHalf) / sinHalf;
-            piece.lineTo(a + from * on).lineTo(b - to * on);
+            outline.push_back(a + from * on);
+            outline.push_back(b - to * on);
         }
-        addPiece(piece.lineTo(b));
+        outline.push_back(b);
+        ContourBuilder piece(at);
+        for (const Vec2 point : outline) {
+            piece.lineTo(point);
+            // The point too: it can lie on another edge, in line with this one beyond a notch.
+            m_joints.push_back(point);
+        }
+        addPiece(piece);
     }
 
     // Of two edges that run back beside each other: whether what is between them is on the other

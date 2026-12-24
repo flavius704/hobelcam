@@ -26,9 +26,10 @@ inline constexpr double kSharpReach = 10.0;
 // negative: the points at most that far from it, or the points of it at least that
 // far from its outside. That is as a round cutter leaves it. With other corners it is
 // the region with, or without, what each edge sweeps when it moves by |distance| at right
-// angles to itself, and a piece at each corner that opens. The result is as combine() gives it: no
-// crossings, outer contours counter-clockwise, holes clockwise. Lines stay lines and
-// arcs stay arcs. Cubics are followed within tol::kCurve.
+// angles to itself, and a piece at each corner that opens. A cubic sweeps what a line of that
+// length at right angles to it passes over, an arc no more than up to its centre. The result is as
+// combine() gives it: no crossings, outer contours counter-clockwise, holes clockwise. Lines stay
+// lines and arcs stay arcs. Cubics are followed within tol::kCurve.
 //
 // A distance smaller than tol::kSamePoint only merges overlaps. Empty if shrinking
 // leaves nothing. Nothing if a contour is open, distance is not

@@ -559,6 +559,52 @@ private slots:
             }
     }
 
+    // The points of the notch, moved, lie on the line that the sides beside it move to.
+    void sharpBesideANotch() {
+        const Contour notched =
+            polygon({{0, 0}, {4.5, 0}, {5, 3}, {5.5, 0}, {10, 0}, {10, 10}, {0, 10}});
+        const auto grown = offset({{notched}}, 1.0, OffsetCorners::Sharp);
+        QVERIFY(grown);
+        QCOMPARE(grown->size(), std::size_t{1});
+        QVERIFY(sameNodes(grown->front(), rect(-1, -1, 11, 11)));
+    }
+
+    // The line at right angles to a curve covers all that it passes over, also beyond the centre of
+    // a bend, where the short lines that follow the curve spread out again.
+    void tightBendsLeaveNoGaps_data() {
+        QTest::addColumn<double>("distance");
+        QTest::addColumn<double>("height"); // of the bend: into the shape, or out of it
+        QTest::newRow("out 2") << 2.0 << 0.5;
+        QTest::newRow("out 3") << 3.0 << 0.5;
+        QTest::newRow("in 2") << -2.0 << -0.5;
+        QTest::newRow("in 3") << -3.0 << -0.5;
+    }
+    void tightBendsLeaveNoGaps() {
+        QFETCH(double, distance);
+        QFETCH(double, height);
+        const Contour bent = *ContourBuilder({0, 0})
+                                  .cubicTo({0, height}, {2, height}, {2, 0})
+                                  .lineTo({12, 0})
+                                  .lineTo({12, 20})
+                                  .lineTo({-10, 20})
+                                  .lineTo({-10, 0})
+                                  .close();
+        const Segment curve = bent.segments().front();
+        for (const OffsetCorners corners : {OffsetCorners::Bevel, OffsetCorners::Sharp}) {
+            const auto made = offset({{bent}}, distance, corners);
+            QVERIFY(made);
+            const Polyline edges = polyline(*made);
+            const int steps = 400;
+            for (int i = 1; i < steps; ++i) {
+                const double at = double(i) / steps;
+                const Vec2 along = curve.pointAt(at + 0.0005) - curve.pointAt(at - 0.0005);
+                const Vec2 away = perpendicular(along / length(along)) * -distance;
+                for (int k = 1; k < 100; ++k)
+                    QCOMPARE(inside(edges, curve.pointAt(at) + away * (k / 100.0)), distance > 0.0);
+            }
+        }
+    }
+
     // Round covers all that bevel does and sharp all that round does, and they differ only
     // near corners.
     void cornersLieWithinEachOther_data() { mixedShapeMatchesDistances_data(); }
