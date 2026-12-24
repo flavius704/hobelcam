@@ -931,6 +931,7 @@ void ProjectTab::leaveTool() {
     }
     if (m_nodePanel) {
         giveUp(Waiting::Kind::Order);
+        dropWaiting(Waiting::Kind::Choice);
         m_nodeHand.reset();
         m_nodePanel->hide();
         m_nodePanel->disconnect(this);
@@ -1185,6 +1186,7 @@ void ProjectTab::beginToEditNodes() {
     m_nodeHand = std::make_unique<NodeHand>(
         *m_canvas,
         [this](std::function<void()> what) { inTurn({Waiting::Kind::Order, std::move(what)}); },
+        [this](std::function<void()> what) { inTurn({Waiting::Kind::Choice, std::move(what)}); },
         [copy] { return copy->isBehind(); });
     m_nodePanel = new NodePanel;
     m_nodePanel->setObjectName(text("nodePanel"));
@@ -1239,8 +1241,10 @@ void ProjectTab::showNodes() {
     }
     const auto idOf = [](const proto::DrawablePtr& each) { return each ? each->id : doc::Id(); };
     // What waits is about the nodes of the one that was there.
-    if (!object || object->id != idOf(m_nodeHand->editor().object()))
+    if (!object || object->id != idOf(m_nodeHand->editor().object())) {
         giveUp(Waiting::Kind::Order);
+        dropWaiting(Waiting::Kind::Choice);
+    }
     m_nodeHand->take(std::move(object));
     showNodePanel();
 }
@@ -1516,9 +1520,12 @@ void ProjectTab::undo() {
         return letGoOfSide();
     m_canvas->leaveGesture();
     // Or what waits, which the host does not know of yet.
-    if (!m_waiting.empty() && isEdit(m_waiting.back().kind)) {
-        const Waiting last = std::move(m_waiting.back());
-        m_waiting.pop_back();
+    const auto behind =
+        std::ranges::find_if(m_waiting.rbegin(), m_waiting.rend(),
+                             [](const auto& w) { return w.kind != Waiting::Kind::Choice; });
+    if (behind != m_waiting.rend() && isEdit(behind->kind)) {
+        const Waiting last = std::move(*behind);
+        m_waiting.erase(std::next(behind).base());
         if (last.giveUp)
             last.giveUp();
         return;

@@ -6424,8 +6424,14 @@ private slots:
         QCOMPARE(Nodes::of(shop.project().view(), 0), once);
     }
 
-    // The node is gone by the first Delete, so the second has nothing to do.
+    // The node is gone by the first order, so the second has nothing to do.
+    void nodesUndoBehindAnOrderForNothing_data() {
+        QTest::addColumn<QString>("second");
+        for (const char* second : {"delete", "move", "add", "cut"})
+            QTest::newRow(second) << str(second);
+    }
     void nodesUndoBehindAnOrderForNothing() {
+        QFETCH(const QString, second);
         Workshop shop(1);
         savedOnce(shop);
         takeNodes(shop);
@@ -6434,13 +6440,83 @@ private slots:
         QVERIFY(shop.settles());
         action(shop.window, "Undo")->trigger();
         shop.key(Qt::Key_Delete);
-        shop.key(Qt::Key_Delete);
+        const Nodes nodes{shop};
+        if (second == str("delete"))
+            shop.key(Qt::Key_Delete);
+        else if (second == str("move"))
+            nodes.enter("x", "30");
+        else if (second == str("add"))
+            nodes.doubleClick({60, 25}); // on a side that goes with the node
+        else
+            nodes.push("cut");
         action(shop.window, "Save")->trigger();
         action(shop.window, "Undo")->trigger();
         settleAll(shop);
         QCOMPARE(Nodes::of(shop.project().view(), 0), str("10,10 60,10 10,40"));
         QCOMPARE(shop.messages, QStringList{str("Nothing was changed. What was to follow was left "
                                                 "out too.")});
+    }
+
+    // An order is about what was chosen when it was given, also if something else is by its turn.
+    void whatIsChosenNextWaits_data() {
+        QTest::addColumn<QString>("next");
+        QTest::addColumn<QString>("says");
+        QTest::addColumn<QString>("shape");
+        const QString without = str("10,10 60,10 10,40");
+        QTest::newRow("click") << str("click") << str("1 node(s)") << without;
+        QTest::newRow("click with Shift") << str("shift") << str("1 node(s)") << without;
+        QTest::newRow("click beside") << str("beside") << str("Click a node") << without;
+        QTest::newRow("frame") << str("frame") << str("2 node(s)") << without;
+        QTest::newRow("all") << str("all") << str("3 node(s)") << without;
+        QTest::newRow("none") << str("none") << str("Click a node") << without;
+        QTest::newRow("drag") << str("drag") << str("1 node(s)") << QString();
+        // The click is no step to undo, so this takes back the Delete.
+        QTest::newRow("undo") << str("undo") << str("1 node(s)") << str("10,10 60,10 60,40 10,40");
+    }
+    void whatIsChosenNextWaits() {
+        QFETCH(const QString, next);
+        QFETCH(const QString, says);
+        QFETCH(const QString, shape);
+        Workshop shop(1);
+        takeNodes(shop);
+        const Nodes nodes{shop};
+        shop.click({60, 40});
+        shop.key(Qt::Key_Right);
+        QVERIFY(shop.settles());
+        action(shop.window, "Undo")->trigger();
+        shop.key(Qt::Key_Delete);
+        if (next == str("click") || next == str("undo")) {
+            shop.click({10, 40});
+        } else if (next == str("shift")) {
+            shop.click({10, 40}, Qt::ShiftModifier);
+        } else if (next == str("beside")) {
+            shop.click({200, 200});
+        } else if (next == str("frame")) {
+            shop.press({0, 0});
+            shop.go({5, 30});
+            shop.go({20, 50});
+            shop.release({20, 50});
+        } else if (next == str("drag")) {
+            shop.press({10, 40});
+            settleAll(shop);
+            shop.go({15, 50});
+            shop.go({20, 60});
+            shop.release({20, 60});
+        } else {
+            action(shop.window, next == str("all") ? "Select All" : "Select None")->trigger();
+        }
+        if (next == str("undo"))
+            action(shop.window, "Undo")->trigger();
+        settleAll(shop);
+        if (next == str("drag")) {
+            QCOMPARE(contoursOf(shop, 0)[0].segments().size(), std::size_t(3));
+            QVERIFY(isNodeNear(shop, 0, {10, 10}) && isNodeNear(shop, 1, {60, 10}));
+            QVERIFY(isNodeNear(shop, 2, {20, 60}));
+        } else {
+            QCOMPARE(Nodes::of(shop.project().view(), 0), shape);
+        }
+        QVERIFY(nodes.says(says.toLatin1().constData()));
+        QCOMPARE(shop.messages, QStringList{});
     }
 
     void dragsWhatIsChosen() {
@@ -6623,7 +6699,7 @@ private slots:
         send(QEvent::KeyRelease, false);
         QVERIFY(nodes.brings("10,10 60,10 57,42 10,40"));
         QCOMPARE(shop.project().view()->revision, before + 2);
-        QCOMPARE(shop.messages, QStringList{});
+        QVERIFY2(shop.messages.isEmpty(), qPrintable(shop.messages.join(str(" | "))));
     }
 
     // As with the other tools: what waits is what the person did last.
@@ -6677,14 +6753,15 @@ private slots:
         action(shop.window, "Undo")->trigger();
         QVERIFY(nodes.brings("10,10 60,10 60,40 10,40"));
         QCOMPARE(shop.messages, QStringList{});
-        // What still waits when the tool is left is not done.
+        // What still waits when the tool is left is not done, and that is said.
         action(shop.window, "Undo")->trigger();
         shop.key(Qt::Key_R);
         action(shop.window, "Select")->trigger();
         QVERIFY(!nodes.panel());
         QVERIFY(shop.settles() && shop.settles());
         QCOMPARE(Nodes::of(shop.project().view(), 0), str("10,10 10,40 60,40 60,10"));
-        QCOMPARE(shop.messages, QStringList{});
+        QCOMPARE(shop.messages,
+                 QStringList{str("What was still waiting to be done was left out.")});
     }
 
     void nodeEditAfterARefusal() {
