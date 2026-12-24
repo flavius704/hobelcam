@@ -392,6 +392,109 @@ private slots:
         QCOMPARE(apart.at("corner.t-bone", {60, 40}, cutter(3)).kind, Kind::Apart);
     }
 
+    // Outlines of one object that touch, cover each other or run the other way: what is shown is
+    // what the command does to this one, and to no other.
+    void severalOutlines() {
+        std::mt19937 random(20261225);
+        const auto pick = [&](int n) { return int(random() % unsigned(n)); };
+        int cuts = 0;
+        for (int round = 0; round < 80; ++round) {
+            std::vector<Contour> all;
+            for (int i = 0; i < 2 + pick(3); ++i) {
+                const double x = 20.0 * pick(3);
+                const double y = 20.0 * pick(3);
+                const double w = 20.0 * (1 + pick(2));
+                std::vector<Vec2> points{{x, y}, {x + w, y}, {x + w, y + 20}, {x, y + 20}};
+                std::rotate(points.begin(), points.begin() + pick(4), points.end());
+                const Contour made = polygon(points);
+                all.push_back(pick(2) ? made : made.reversed());
+            }
+            for (const char* command : {"corner.fillet", "corner.dogbone", "corner.t-bone"}) {
+                Sheet sheet({all});
+                const Vec2 at = all[std::size_t(pick(int(all.size())))]
+                                    .segments()[std::size_t(pick(4))]
+                                    .start();
+                QJsonObject args = str(command) == str("corner.fillet") ? radius(3) : cutter(3);
+                if (str(command) == str("corner.dogbone"))
+                    args.remove(str("edge"));
+                if (str(command) == str("corner.t-bone"))
+                    sheet.keep(at + Vec2{pick(2) ? 5.0 : -5.0, 0});
+                const Look look = sheet.at(
+                    command, str(command) == str("corner.t-bone") ? at + Vec2{0, 5} : at, args);
+                if (look.kind != Kind::Corner)
+                    continue;
+                doc::Project project = hobel::test::emptyProject();
+                project.next.object = 2;
+                doc::Path path;
+                path.contours = all;
+                project.sheets = {hobel::test::sheet(
+                    str("s1"), str("One"),
+                    {hobel::test::layer(str("l1"), str("Cut"),
+                                        {std::make_shared<const doc::Object>(
+                                            doc::Object{str("v1"), std::move(path), {}})})})};
+                doc::Session session(commands(), std::move(project));
+                QJsonObject given = look.args;
+                given.insert(str("objects"), look.object);
+                const auto reply = session.run(str(command), given, doc::Author::Mcp);
+                QVERIFY2(reply, reply ? "" : qPrintable(reply.error().message));
+                QCOMPARE(reply.value().value.value(str("treated")).toInt(), 1);
+                const auto& made = std::get<doc::Path>(
+                    doc::findObject(session.project(), str("v1"))->object->content);
+                int changed = 0;
+                for (std::size_t i = 0; i < all.size(); ++i) {
+                    if (made.contours[i] == all[i])
+                        continue;
+                    ++changed;
+                    const auto& now = made.contours[i].segments();
+                    for (const geom::Segment& piece : look.cut->segments())
+                        QVERIFY(std::ranges::any_of(now, [&](const geom::Segment& s) {
+                            return geom::distance(s.pointAt(0.5), piece.pointAt(0.5)) < 1e-9;
+                        }));
+                }
+                QCOMPARE(changed, 1);
+                ++cuts;
+            }
+        }
+        QVERIFY2(cuts > 100, qPrintable(QString::number(cuts)));
+    }
+
+    // Outlines with one corner: whichever way they run and wherever they start, a click close to
+    // the corner on each of its edges makes it.
+    void oneCornerAnyStart() {
+        std::mt19937 random(7);
+        const auto between = [&](double low, double high) {
+            return std::uniform_real_distribution(low, high)(random);
+        };
+        for (int round = 0; round < 60; ++round) {
+            // From the corner to the right, round an arc of 270 degrees, and back from above. The
+            // lines are in pieces.
+            const double r = between(5, 60);
+            std::vector<geom::Segment> all;
+            const auto pieces = [&](Vec2 from, Vec2 to) {
+                const int n = 1 + round % 4;
+                for (int i = 0; i < n; ++i)
+                    all.push_back(geom::Segment::line(from + (to - from) * (double(i) / n),
+                                                      from + (to - from) * (double(i + 1) / n)));
+            };
+            pieces({0, 0}, {r, 0});
+            all.push_back(geom::Segment::arc({r, 0}, {0, r}, std::tan(3 * std::numbers::pi / 8)));
+            pieces({0, r}, {0, 0});
+            std::ranges::rotate(all, all.begin() + long(random() % all.size()));
+            Contour drop = *Contour::fromSegments(std::move(all), true);
+            if (round % 2)
+                drop = drop.reversed();
+            Sheet sheet({drop});
+            for (const bool isTurned : {false, true}) {
+                sheet.picker.letGo();
+                sheet.keep(isTurned ? Vec2{0, 2} : Vec2{2, 0});
+                const Look look =
+                    sheet.at("corner.t-bone", isTurned ? Vec2{2, 0} : Vec2{0, 2}, cutter(1));
+                QCOMPARE(look.kind, Kind::Corner);
+                QCOMPARE(*look.corner, (Vec2{0, 0}));
+            }
+        }
+    }
+
     // Neither side of it is the inside, and the command leaves it alone.
     void bowTie() {
         Sheet sheet({polygon({{0, 0}, {40, 40}, {40, 0}, {0, 40}})});

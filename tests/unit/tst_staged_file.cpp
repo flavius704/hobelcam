@@ -14,6 +14,7 @@
 #ifndef Q_OS_WIN
 #include <csignal>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #endif
 
 using namespace hobel::io;
@@ -171,6 +172,12 @@ private slots:
         QCOMPARE(error->code, str("write_failed"));
         QVERIFY(!fileHash(m_dir->filePath(str("nowhere/job.hbl"))));
         QVERIFY(!fileHash(m_dir->path()));
+#ifndef Q_OS_WIN
+        // It would wait until somebody writes into it.
+        const QString pipe = m_dir->filePath(str("pipe"));
+        QCOMPARE(::mkfifo(QFile::encodeName(pipe).constData(), 0600), 0);
+        QVERIFY(!fileHash(pipe));
+#endif
     }
 };
 
