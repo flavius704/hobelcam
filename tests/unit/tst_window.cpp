@@ -2642,12 +2642,12 @@ private slots:
         panel.number().setText(str("a"));
         QVERIFY(shop.settles());
         QCOMPARE(panel.part<QLabel>("result").text(),
-                 str("This needs a number that is not below 0."));
+                 str("Ends up to this far apart: This needs a number that is not below 0."));
 
         for (const char* wrong : {"", "a", "-1"}) {
             panel.number().setText(str(wrong));
             QCOMPARE(panel.part<QLabel>("result").text(),
-                     str("This needs a number that is not below 0."));
+                     str("Ends up to this far apart: This needs a number that is not below 0."));
             QVERIFY(!panel.apply().isEnabled());
             QTest::keyClick(&panel.number(), Qt::Key_Return);
             QVERIFY(panel.path());
