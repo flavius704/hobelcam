@@ -1,0 +1,355 @@
+// SPDX-License-Identifier: EUPL-1.2
+#include "shell/working_copy.h"
+
+#include "geom/transform.h"
+
+#include <QHash>
+#include <QJsonArray>
+
+#include <algorithm>
+#include <utility>
+
+namespace hobel::shell {
+namespace {
+
+// The protocol lets an edit name this many objects. More are named by the selection.
+constexpr std::size_t kMostNamed = 1024;
+constexpr qsizetype kMostSaid = 3;
+
+QString text(const char* latin1) {
+    return QString::fromLatin1(latin1);
+}
+
+QJsonArray json(const auto& ids) {
+    QJsonArray array;
+    for (const doc::Id& id : ids)
+        array.append(id);
+    return array;
+}
+
+const proto::RpcError* refusal(const ProjectClient::Outcome& outcome) {
+    return std::get_if<proto::RpcError>(&outcome);
+}
+
+QJsonObject valueOf(const ProjectClient::Outcome& outcome) {
+    return std::get<QJsonObject>(outcome).value(text("value")).toObject();
+}
+
+} // namespace
+
+bool changedAnything(const QJsonObject& result) {
+    return !result.value(text("changed")).toArray().isEmpty() ||
+           !result.value(text("deleted")).toArray().isEmpty();
+}
+
+WorkingCopy::WorkingCopy(ProjectClient& client, QObject* parent)
+    : QObject(parent), m_client(client),
+      m_shown(std::make_shared<Selected>(std::make_shared<IdSet>(), 0)) {
+    connect(&client, &ProjectClient::viewChanged, this, &WorkingCopy::takeView);
+    connect(&client, &ProjectClient::selectionAnnounced, this, &WorkingCopy::announced);
+}
+
+void WorkingCopy::begin() {
+    m_began = m_client.seen();
+}
+
+void WorkingCopy::end() {
+    m_began.reset();
+    showSelection();
+}
+
+// ---- Edits
+
+void WorkingCopy::takeView() {
+    const std::int64_t revision = m_client.view()->revision;
+    std::erase_if(m_edits,
+                  [&](const Edit& edit) { return edit.revision && *edit.revision <= revision; });
+    build();
+    emit changed();
+    showSelection();
+}
+
+void WorkingCopy::build() {
+    m_view = m_client.view();
+    if (m_edits.empty() || !m_view)
+        return;
+    struct Change {
+        geom::Vec2 by;
+        bool isRemoved = false;
+        doc::Id layer;
+    };
+    QHash<doc::Id, Change> changes;
+    for (const Edit& edit : m_edits) {
+        if (!edit.by && !edit.isRemoval && edit.layer.isEmpty())
+            continue;
+        for (const doc::Id& id : edit.ids) {
+            Change& change = changes[id];
+            if (edit.by)
+                change.by = change.by + *edit.by;
+            else if (edit.isRemoval)
+                change.isRemoved = true;
+            else
+                change.layer = edit.layer;
+        }
+    }
+    if (changes.isEmpty())
+        return;
+    auto view = std::make_shared<proto::View>(*m_view);
+    for (proto::ViewSheet& sheet : view->sheets) {
+        QHash<doc::Id, std::vector<proto::DrawablePtr>> arriving;
+        for (const proto::ViewLayer& layer : sheet.layers)
+            arriving.insert(layer.id, {});
+        for (proto::ViewLayer& layer : sheet.layers) {
+            std::erase_if(layer.drawables, [&](proto::DrawablePtr& drawable) {
+                const auto change = changes.constFind(drawable->id);
+                if (change == changes.constEnd())
+                    return false;
+                if (change->isRemoved)
+                    return true;
+                // If the layer is gone they stay where they are, until the host refuses.
+                const auto target = arriving.find(change->layer);
+                const bool leaves = change->layer != layer.id && target != arriving.end();
+                if (change->by == geom::Vec2{}) {
+                    if (leaves)
+                        target->push_back(std::move(drawable));
+                    return leaves;
+                }
+                auto moved = std::make_shared<proto::Drawable>();
+                moved->id = drawable->id;
+                moved->contours.reserve(drawable->contours.size());
+                const auto by = geom::Transform::translation(change->by);
+                for (const geom::Contour& contour : drawable->contours)
+                    moved->contours.push_back(contour.transformed(by));
+                if (leaves)
+                    target->push_back(std::move(moved));
+                else
+                    drawable = std::move(moved);
+                return leaves;
+            });
+        }
+        // On top, in the order of the document, as the host does it.
+        for (proto::ViewLayer& layer : sheet.layers) {
+            const std::vector<proto::DrawablePtr>& more = arriving[layer.id];
+            layer.drawables.insert(layer.drawables.end(), more.begin(), more.end());
+        }
+    }
+    m_view = std::move(view);
+}
+
+void WorkingCopy::move(const std::vector<doc::Id>& ids, geom::Vec2 by) {
+    send(text("transform.move"), {{text("by"), QJsonArray{by.x, by.y}}},
+         {ids, tr("Nothing was moved."), by}, seen());
+}
+
+void WorkingCopy::remove(const std::vector<doc::Id>& ids) {
+    send(text("arrange.delete"), {}, {ids, tr("Nothing was deleted."), {}, true}, seen());
+}
+
+void WorkingCopy::moveToLayer(const std::vector<doc::Id>& ids, const doc::Id& layer,
+                              std::int64_t seen) {
+    send(text("layer.move-objects"), {{text("to"), layer}},
+         {ids, tr("Nothing was moved."), {}, false, layer}, seen);
+}
+
+void WorkingCopy::reorder(const std::vector<doc::Id>& ids, const QString& to) {
+    send(text("arrange.reorder"), {{text("to"), to}}, {ids, tr("The order was not changed."), {}},
+         seen());
+}
+
+void WorkingCopy::change(const std::vector<doc::Id>& ids, const QString& command,
+                         const QJsonObject& args, const QString& failed, Done done) {
+    Edit edit{ids, failed, {}};
+    edit.done = std::move(done);
+    send(command, args, std::move(edit), seen());
+}
+
+void WorkingCopy::send(const QString& command, QJsonObject args, Edit edit, std::int64_t seen) {
+    if (edit.ids.empty() || m_client.state() != ProjectClient::State::Ready)
+        return;
+    QJsonObject controls{{text("unchanged_since"), qint64(seen)}};
+    ProjectClient::Controls later;
+    // Some of them have another part in it than the others, and all are guarded alike.
+    const bool isShared = args.contains(text("objects"));
+    // The layer they go to counts too: it may have become another one meanwhile.
+    QJsonArray unchanged;
+    if (!edit.layer.isEmpty())
+        unchanged.append(edit.layer);
+    if (edit.ids.size() + static_cast<std::size_t>(unchanged.size()) <= kMostNamed) {
+        if (!isShared)
+            args.insert(text("objects"), QStringList(edit.ids.begin(), edit.ids.end()).join(u' '));
+        for (const doc::Id& id : edit.ids)
+            unchanged.append(id);
+        controls.insert(text("unchanged_ids"), unchanged);
+        later = [controls] { return controls; };
+    } else {
+        // Some of what is selected may be on another sheet, or locked.
+        if (IdSet(edit.ids.begin(), edit.ids.end()) != *m_shown->ids)
+            select(edit.ids);
+        if (!isShared)
+            args.insert(text("objects"), text("selected"));
+        if (!unchanged.isEmpty())
+            controls.insert(text("unchanged_ids"), unchanged);
+        // The host has answered to the selection before it gets this. If it knows another one
+        // or none, the generation is not the current one, and it refuses.
+        later = [controls, selected = m_shown]() mutable {
+            controls.insert(text("unchanged_selection"), qint64(selected->generation.value_or(0)));
+            return controls;
+        };
+    }
+    m_edits.push_back(std::move(edit));
+    const auto added = std::prev(m_edits.end());
+    m_client.command(
+        command, args, [this, added](const auto& outcome) { edited(added, outcome); },
+        std::move(later));
+    build();
+    emit changed();
+}
+
+void WorkingCopy::edited(std::list<Edit>::iterator edit, const ProjectClient::Outcome& outcome) {
+    const proto::RpcError* error = refusal(outcome);
+    if (const Done done = std::exchange(edit->done, {}); done && !error)
+        done(std::get<QJsonObject>(outcome));
+    if (!error && changedAnything(std::get<QJsonObject>(outcome))) {
+        // The view with it comes later than the reply.
+        edit->revision = std::get<QJsonObject>(outcome).value(text("revision")).toInteger();
+        if (m_client.view()->revision < *edit->revision)
+            return;
+    }
+    const QString nothing = edit->failed;
+    m_edits.erase(edit);
+    build();
+    emit changed();
+    if (!error)
+        return;
+    if (error->code() != u"items_changed") {
+        emit refused(error->message + u' ' + nothing);
+        return;
+    }
+    QStringList ids;
+    for (const QJsonValue& id : error->data.value(text("ids")).toArray())
+        if (ids.size() < kMostSaid)
+            ids << nameOf(id.toString());
+    const qint64 more = error->data.value(text("total")).toInteger() - ids.size();
+    if (more > 0)
+        ids << tr("%n more", nullptr, static_cast<int>(more));
+    emit refused(
+        (ids.isEmpty()
+             ? tr("Another program changed the selection meanwhile.")
+             : tr("Another program changed this meanwhile: %1.").arg(ids.join(text(", ")))) +
+        u' ' + nothing);
+}
+
+QString WorkingCopy::nameOf(const doc::Id& id) const {
+    for (const proto::ViewSheet& sheet : m_client.view()->sheets)
+        for (const proto::ViewLayer& layer : sheet.layers)
+            if (layer.id == id)
+                return tr("the layer %1").arg(layer.name);
+    return id;
+}
+
+// ---- The selection
+
+void WorkingCopy::select(const std::vector<doc::Id>& ids) {
+    if (m_client.state() != ProjectClient::State::Ready)
+        return;
+    // What someone else selected before is of no more interest.
+    m_reading.reset();
+    m_shown =
+        std::make_shared<Selected>(std::make_shared<IdSet>(ids.begin(), ids.end()), std::nullopt);
+    ++m_selecting;
+    m_client.command(
+        text("selection.set"), {{text("ids"), json(ids)}},
+        [this, selected = m_shown](const auto& outcome) { wasSelected(selected, outcome); });
+    emit changed();
+}
+
+void WorkingCopy::wasSelected(const std::shared_ptr<Selected>& selected,
+                              const ProjectClient::Outcome& outcome) {
+    --m_selecting;
+    if (refusal(outcome)) {
+        // Whatever the reason, the host has another one.
+        m_known = -1;
+        readSelection();
+        return;
+    }
+    const QJsonObject value = valueOf(outcome);
+    const std::int64_t generation = value.value(text("generation")).toInteger();
+    m_known = std::max(m_known, generation);
+    const QJsonObject ignored = value.value(text("ignored")).toObject();
+    if (ignored.value(text("total")).toInteger() == 0) {
+        selected->generation = generation;
+    } else if (selected == m_shown) {
+        // Some are gone. The edits that count on them keep a selection that the host refuses.
+        IdSet left = *selected->ids;
+        const QJsonArray gone = ignored.value(text("ids")).toArray();
+        for (const QJsonValue& id : gone)
+            left.remove(id.toString());
+        m_shown = std::make_shared<Selected>(std::make_shared<IdSet>(std::move(left)), generation);
+        if (gone.size() < ignored.value(text("total")).toInteger())
+            m_known = -1;
+        emit changed();
+    }
+    readSelection();
+}
+
+void WorkingCopy::announced(qint64 generation, qint64 revision) {
+    m_announced = generation;
+    m_announcedAt = revision;
+    readSelection();
+}
+
+void WorkingCopy::readSelection() {
+    // The person's own comes last, so it counts.
+    if (m_selecting > 0 || m_announced <= m_known)
+        return;
+    if (m_reading && !m_reading->isComplete)
+        return; // its next page is refused, and then it starts again
+    m_reading = std::make_shared<Reading>();
+    readPage();
+}
+
+void WorkingCopy::readPage() {
+    QJsonObject args{{text("offset"), qint64(m_reading->ids.size())}};
+    if (m_reading->generation)
+        args.insert(text("generation"), qint64(*m_reading->generation));
+    m_client.command(text("selection.get"), args, [this, reading = m_reading](const auto& outcome) {
+        if (reading != m_reading)
+            return;
+        if (refusal(outcome)) {
+            m_reading.reset();
+            if (refusal(outcome)->code() == u"selection_changed")
+                readSelection();
+            return;
+        }
+        const QJsonObject value = valueOf(outcome);
+        const qsizetype before = reading->ids.size();
+        for (const QJsonValue& id : value.value(text("ids")).toArray())
+            reading->ids.insert(id.toString());
+        reading->generation = value.value(text("generation")).toInteger();
+        if (reading->ids.size() < value.value(text("total")).toInteger() &&
+            reading->ids.size() > before)
+            return readPage();
+        reading->isComplete = true;
+        m_known = *reading->generation;
+        readSelection(); // if there is a newer one by now
+        showSelection();
+    });
+}
+
+void WorkingCopy::showSelection() {
+    // Not under the hands of the person, and not before the objects are there.
+    if (m_began || !m_reading || !m_reading->isComplete || !m_client.view() ||
+        m_client.view()->revision < m_announcedAt)
+        return;
+    const std::shared_ptr<Reading> read = std::exchange(m_reading, nullptr);
+    // The same ones stay the same, so that the picture does.
+    if (read->ids == *m_shown->ids) {
+        m_shown = std::make_shared<Selected>(m_shown->ids, read->generation);
+        return;
+    }
+    m_shown =
+        std::make_shared<Selected>(std::make_shared<IdSet>(std::move(read->ids)), read->generation);
+    emit changed();
+}
+
+} // namespace hobel::shell

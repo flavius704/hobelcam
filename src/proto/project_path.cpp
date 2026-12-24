@@ -53,25 +53,36 @@ QString swappedAscii(QString name) {
 // Whether the folder takes the entry's name in another spelling for the same. Nothing if the
 // name cannot tell.
 std::optional<bool> ignoresCase(const QString& folder, const QString& name) {
-    const auto facts = fileFacts(systemPath(folder + name));
-    // Two names for one file are found as each other on any disk.
-    if (!facts || (facts->kind == FileFacts::Kind::File && facts->names != 1))
-        return std::nullopt;
-    const auto isFoundAs = [&](const QString& other) {
-        const auto same = other == name ? std::nullopt : fileFacts(systemPath(folder + other));
-        return same && facts->isSame(*same);
-    };
     const QString ascii = swappedAscii(name);
-    if (isFoundAs(ascii))
-        return true;
     // Which other letters have two cases differs from disk to disk. FAT under Linux knows none.
     // So a spelling that is found proves something, and one that is not proves nothing.
+    QStringList spellings{ascii};
     for (const QString& other :
          {name.toUpper(), name.toLower(), name.normalized(QString::NormalizationForm_D),
           name.normalized(QString::NormalizationForm_C)})
-        if (folded(other) == folded(name) && isFoundAs(other))
+        if (folded(other) == folded(name))
+            spellings << other;
+    spellings.removeAll(name);
+
+    // Somebody who saves puts another file in its place. Asked for before and after that, one
+    // name looks like two files. It would have to happen each time to leave this unanswered.
+    for (int attempt = 0; attempt < 20; ++attempt) {
+        const auto facts = fileFacts(systemPath(folder + name));
+        // Two names for one file are found as each other on any disk.
+        if (!facts || (facts->kind == FileFacts::Kind::File && facts->names != 1))
+            return std::nullopt;
+        const auto isFoundAs = [&](const QString& other) {
+            const auto same = fileFacts(systemPath(folder + other));
+            return same && facts->isSame(*same);
+        };
+        if (std::ranges::any_of(spellings, isFoundAs))
             return true;
-    return ascii == name ? std::nullopt : std::optional(false);
+        if (ascii == name)
+            return std::nullopt;
+        if (isFoundAs(name))
+            return false;
+    }
+    return std::nullopt;
 }
 
 std::optional<bool> ignoresCase(const QString& folder) {

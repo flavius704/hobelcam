@@ -1,0 +1,578 @@
+// SPDX-License-Identifier: EUPL-1.2
+// What the mouse and typed numbers make of each other while something is drawn.
+#include "geom/shapes.h"
+#include "shell/draw_tool.h"
+#include "support/peer.h"
+#include "support/widget_test_main.h"
+
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QSettings>
+#include <QTest>
+
+#include <cmath>
+
+using namespace hobel;
+using namespace hobel::shell;
+using hobel::test::obj;
+using hobel::test::str;
+
+namespace {
+
+using Shape = DrawTool::Shape;
+
+const DrawTool& toolOf(Shape shape) {
+    for (const DrawTool& tool : drawTools())
+        if (tool.shape == shape)
+            return tool;
+    qFatal("There is no such tool");
+}
+
+// With the usual numbers.
+Drawing start(Shape shape) {
+    const DrawTool& tool = toolOf(shape);
+    std::vector<double> numbers;
+    for (const PathField& field : tool.fields)
+        numbers.push_back(field.usual);
+    return {tool, numbers};
+}
+
+std::size_t fieldOf(const Drawing& drawing, const char* name) {
+    const auto fields = drawing.tool().fields;
+    for (std::size_t i = 0; i < fields.size(); ++i)
+        if (str(fields[i].name) == str(name))
+            return i;
+    qFatal("There is no field %s", name);
+}
+
+void type(Drawing& drawing, const char* name, std::optional<double> number) {
+    drawing.type(fieldOf(drawing, name), number);
+}
+
+double number(const Drawing& drawing, const char* name) {
+    return drawing.numbers()[fieldOf(drawing, name)];
+}
+
+// Command and arguments, or why there is none.
+QString madeBy(const Drawing& drawing) {
+    const auto call = drawing.call();
+    if (!call)
+        return str("nothing");
+    return call->command + u' ' +
+           QString::fromUtf8(QJsonDocument(call->args).toJson(QJsonDocument::Compact));
+}
+
+bool isNear(geom::Vec2 a, geom::Vec2 b) {
+    return std::hypot(a.x - b.x, a.y - b.y) < 1e-9;
+}
+
+// The corners it goes through and the frame around it.
+bool isFrom(const std::optional<geom::Contour>& outline, geom::Vec2 min, geom::Vec2 max) {
+    if (!outline)
+        return false;
+    const geom::Bounds bounds = outline->bounds();
+    const bool is = std::hypot(bounds.min.x - min.x, bounds.min.y - min.y) < 1e-6 &&
+                    std::hypot(bounds.max.x - max.x, bounds.max.y - max.y) < 1e-6;
+    if (!is)
+        qWarning() << bounds.min.x << bounds.min.y << bounds.max.x << bounds.max.y;
+    return is;
+}
+
+} // namespace
+
+class DrawToolTest : public QObject {
+    Q_OBJECT
+
+private slots:
+    void init() {
+        QLocale::setDefault(QLocale::c());
+        QSettings().clear();
+    }
+
+    // From (10, 20) to (40, 60), 50 mm away.
+    void eachByMouse_data() {
+        QTest::addColumn<int>("shape");
+        QTest::addColumn<QString>("made");
+        QTest::addColumn<QString>("size");
+        const auto row = [](const char* name, Shape shape, const char* made, const QString& size) {
+            QTest::newRow(name) << static_cast<int>(shape) << str(made) << size;
+        };
+        row("rectangle", Shape::Rectangle,
+            R"(draw.rectangle {"corner":[10,20],"radius":0,"size":[30,40]})",
+            QStringLiteral("30 \u00d7 40 mm"));
+        row("circle", Shape::Circle, R"(draw.circle {"centre":[10,20],"radius":50})",
+            QStringLiteral("\u2300 100 mm"));
+        row("ellipse", Shape::Ellipse, R"(draw.ellipse {"centre":[10,20],"radii":[30,40]})",
+            QStringLiteral("60 \u00d7 80 mm"));
+        row("polygon", Shape::Polygon,
+            R"(draw.polygon {"angle":90,"centre":[10,20],"radius":50,"vertices":6})",
+            QStringLiteral("R 50 mm"));
+        row("star", Shape::Star,
+            R"(draw.star {"angle":90,"centre":[10,20],"inner":20,"outer":50,"tips":5})",
+            QStringLiteral("R 50 mm"));
+    }
+    void eachByMouse() {
+        QFETCH(int, shape);
+        QFETCH(QString, made);
+        QFETCH(QString, size);
+        Drawing drawing = start(static_cast<Shape>(shape));
+        QVERIFY(!drawing.isBegun());
+        QVERIFY(!drawing.outline());
+        QVERIFY(!drawing.press({{10, 20}}));
+        QVERIFY(drawing.isBegun());
+        // A click alone is nothing, whatever the numbers said before.
+        QCOMPARE(madeBy(drawing), str("nothing"));
+        QVERIFY(drawing.why().isEmpty());
+        drawing.moveTo({{40, 60}});
+        QCOMPARE(drawing.sizeText(), size);
+        QCOMPARE(madeBy(drawing), made);
+        const auto shown = drawing.outline();
+        QVERIFY(shown);
+        QVERIFY(drawing.press({{40, 60}}));
+        const auto call = drawing.call();
+        QCOMPARE(madeBy(drawing), made);
+        QVERIFY(isFrom(shown, call->outline.bounds().min, call->outline.bounds().max));
+
+        // The same is not made twice, but once a number is typed there is something new.
+        drawing.made();
+        QVERIFY(!drawing.isBegun());
+        QVERIFY(!drawing.outline());
+        QCOMPARE(madeBy(drawing), str("nothing"));
+        type(drawing, "x", 10);
+        QCOMPARE(madeBy(drawing), made);
+    }
+
+    // Nobody touches the mouse.
+    void eachByNumbers_data() {
+        QTest::addColumn<int>("shape");
+        QTest::addColumn<QStringList>("numbers");
+        QTest::addColumn<QString>("made");
+        const auto row = [](const char* name, Shape shape, const char* numbers, const char* made) {
+            QTest::newRow(name) << static_cast<int>(shape) << str(numbers).split(u' ') << str(made);
+        };
+        row("rectangle", Shape::Rectangle, "x 1.5 y -2 width 60 height 30.25 radius 5",
+            R"(draw.rectangle {"corner":[1.5,-2],"radius":5,"size":[60,30.25]})");
+        row("circle", Shape::Circle, "x 100 y 50 diameter 35",
+            R"(draw.circle {"centre":[100,50],"radius":17.5})");
+        row("ellipse", Shape::Ellipse, "x 100 y 50 width 60 height 5",
+            R"(draw.ellipse {"centre":[100,50],"radii":[30,2.5]})");
+        row("polygon", Shape::Polygon, "x 100 y 50 radius 25 vertices 3 angle -30",
+            R"(draw.polygon {"angle":-30,"centre":[100,50],"radius":25,"vertices":3})");
+        row("star", Shape::Star, "x 100 y 50 radius 40 inner 75 tips 8 angle 0",
+            R"(draw.star {"angle":0,"centre":[100,50],"inner":30,"outer":40,"tips":8})");
+    }
+    void eachByNumbers() {
+        QFETCH(int, shape);
+        QFETCH(QStringList, numbers);
+        QFETCH(QString, made);
+        Drawing drawing = start(static_cast<Shape>(shape));
+        for (qsizetype i = 0; i < numbers.size(); i += 2)
+            type(drawing, numbers[i].toLatin1(), numbers[i + 1].toDouble());
+        QVERIFY(drawing.outline());
+        QCOMPARE(madeBy(drawing), made);
+    }
+
+    void inEveryDirection() {
+        for (const geom::Vec2 to : {geom::Vec2{40, 60}, {-20, 60}, {-20, -20}, {40, -20}}) {
+            Drawing drawing = start(Shape::Rectangle);
+            drawing.press({{10, 20}});
+            drawing.moveTo({to});
+            QVERIFY(isFrom(drawing.outline(), {std::min(10.0, to.x), std::min(20.0, to.y)},
+                           {std::max(10.0, to.x), std::max(20.0, to.y)}));
+        }
+        // And back over the start, with a width that is typed.
+        Drawing drawing = start(Shape::Rectangle);
+        drawing.press({{10, 20}});
+        type(drawing, "width", 25);
+        drawing.moveTo({{40, 60}});
+        QVERIFY(isFrom(drawing.outline(), {10, 20}, {35, 60}));
+        drawing.moveTo({{5, 0}});
+        QVERIFY(isFrom(drawing.outline(), {-15, 0}, {10, 20}));
+    }
+
+    void roundsTheSize() {
+        // Ten steps in a mm. The place is round, and so is the size from there.
+        Drawing drawing = start(Shape::Rectangle);
+        drawing.press({{10.04, 19.96}, 10});
+        drawing.moveTo({{40.17, 60.02}, 10});
+        QCOMPARE(madeBy(drawing),
+                 str(R"(draw.rectangle {"corner":[10,20],"radius":0,"size":[30.2,40]})"));
+        // What it snaps to is meant as it is.
+        drawing.moveTo({{40.123, 60.456}});
+        QVERIFY(isFrom(drawing.outline(), {10, 20}, {40.123, 60.456}));
+        Drawing circle = start(Shape::Circle);
+        circle.press({{0, 0}, 1});
+        circle.moveTo({{3.3, 4.4}, 1}); // 5.5 away
+        QCOMPARE(number(circle, "diameter"), 12.0);
+    }
+
+    void typedNumbersHold() {
+        // The place before, then the size with the mouse.
+        Drawing drawing = start(Shape::Circle);
+        type(drawing, "x", 100);
+        drawing.press({{7, 50}});
+        drawing.moveTo({{100, 80}});
+        QCOMPARE(madeBy(drawing), str(R"(draw.circle {"centre":[100,50],"radius":30})"));
+        // Then the size too, and the mouse changes nothing any more.
+        type(drawing, "diameter", 12);
+        drawing.moveTo({{300, 300}});
+        QVERIFY(drawing.isTyped(2));
+        QCOMPARE(madeBy(drawing), str(R"(draw.circle {"centre":[100,50],"radius":6})"));
+        // The place while it is dragged.
+        type(drawing, "y", 40);
+        QCOMPARE(madeBy(drawing), str(R"(draw.circle {"centre":[100,40],"radius":6})"));
+
+        // A corner that is typed while the other one is dragged: the size goes from there.
+        Drawing dragged = start(Shape::Rectangle);
+        dragged.press({{10, 20}});
+        dragged.moveTo({{40, 60}});
+        type(dragged, "x", 0);
+        QVERIFY(isFrom(dragged.outline(), {0, 20}, {40, 60}));
+        type(dragged, "y", 30);
+        QVERIFY(isFrom(dragged.outline(), {0, 30}, {40, 60}));
+
+        // With the whole size typed, a click says where.
+        Drawing rectangle = start(Shape::Rectangle);
+        type(rectangle, "width", 60);
+        QVERIFY(!rectangle.press({{5, 5}}));
+        QVERIFY(rectangle.giveUp());
+        type(rectangle, "width", 60);
+        type(rectangle, "height", 30);
+        QVERIFY(rectangle.press({{5, 5}}));
+        QCOMPARE(madeBy(rectangle),
+                 str(R"(draw.rectangle {"corner":[5,5],"radius":0,"size":[60,30]})"));
+        // What was typed is not kept for the next one.
+        rectangle.made();
+        QVERIFY(!rectangle.press({{50, 50}}));
+        rectangle.moveTo({{60, 70}});
+        QCOMPARE(madeBy(rectangle),
+                 str(R"(draw.rectangle {"corner":[50,50],"radius":0,"size":[10,20]})"));
+    }
+
+    void saysWhatIsWrong() {
+        Drawing drawing = start(Shape::Rectangle);
+        type(drawing, "width", std::nullopt);
+        QVERIFY(drawing.why().startsWith(str("Width:")));
+        QCOMPARE(madeBy(drawing), str("nothing"));
+        QVERIFY(!drawing.outline());
+        type(drawing, "width", 0);
+        QVERIFY(drawing.why().startsWith(str("Width:")));
+        QCOMPARE(number(drawing, "width"), 100.0); // the last one that was right
+        type(drawing, "width", 60);
+        QCOMPARE(drawing.why(), QString());
+        type(drawing, "radius", -1);
+        QVERIFY(drawing.why().startsWith(str("Corner radius:")));
+        // 50 high, so 25 is possible and nothing above it.
+        type(drawing, "radius", 25);
+        QCOMPARE(drawing.why(), QString());
+        QVERIFY(madeBy(drawing).startsWith(str("draw.rectangle")));
+        type(drawing, "radius", 26);
+        QCOMPARE(drawing.why(), str("The corner radius can be at most half of the shorter side."));
+        QCOMPARE(madeBy(drawing), str("nothing"));
+        QVERIFY(isFrom(drawing.outline(), {0, 0}, {60, 50})); // shown as it can be
+
+        Drawing polygon = start(Shape::Polygon);
+        for (const double wrong : {2.0, 3.5, 10001.0}) {
+            type(polygon, "vertices", wrong);
+            QVERIFY(polygon.why().startsWith(str("Corners:")));
+        }
+        type(polygon, "vertices", 10000);
+        QCOMPARE(polygon.why(), QString());
+        Drawing star = start(Shape::Star);
+        for (const double wrong : {0.0, 99.5}) {
+            type(star, "inner", wrong);
+            QVERIFY(star.why().startsWith(str("Inner radius:")));
+        }
+    }
+
+    void tooSmallIsNothing() {
+        // Above zero, but no size that anybody could type.
+        Drawing drawing = start(Shape::Rectangle);
+        drawing.press({{10, 20}});
+        drawing.moveTo({{40, 20 + 1e-9}});
+        QVERIFY(number(drawing, "height") > 0.0);
+        QCOMPARE(madeBy(drawing), str("nothing"));
+        drawing.moveTo({{40, 21}});
+        QVERIFY(madeBy(drawing).startsWith(str("draw.rectangle")));
+    }
+
+    void givesUp() {
+        Drawing drawing = start(Shape::Rectangle);
+        QVERIFY(!drawing.giveUp());
+        QVERIFY(!drawing.takeBackPoint());
+        type(drawing, "x", 7);
+        QVERIFY(!drawing.takeBackPoint()); // there is none
+        QVERIFY(drawing.giveUp());
+        QVERIFY(!drawing.isTyped(0));
+        QVERIFY(!drawing.giveUp());
+        type(drawing, "y", std::nullopt);
+        QVERIFY(drawing.giveUp());
+        QCOMPARE(drawing.why(), QString());
+        // The numbers are those from before the mouse came.
+        drawing.press({{10, 20}});
+        drawing.moveTo({{40, 60}});
+        QVERIFY(drawing.giveUp());
+        QVERIFY(!drawing.isBegun());
+        QCOMPARE(number(drawing, "width"), 100.0);
+        QCOMPARE(number(drawing, "height"), 50.0);
+        drawing.press({{10, 20}});
+        QVERIFY(drawing.takeBackPoint());
+        QVERIFY(!drawing.isBegun());
+    }
+
+    // ---- Point after point
+
+    void linesByMouse() {
+        Drawing drawing = start(Shape::Line);
+        QVERIFY(!drawing.press({{10, 10}}));
+        QCOMPARE(madeBy(drawing), str("nothing"));
+        QVERIFY(!drawing.closesAt());
+        drawing.moveTo({{40, 50}});
+        QCOMPARE(drawing.sizeText(), QStringLiteral("50 mm, 53.13\u00b0"));
+        QVERIFY(isFrom(drawing.outline(), {10, 10}, {40, 50}));
+        QCOMPARE(madeBy(drawing), str("nothing")); // nobody has clicked there
+        QVERIFY(!drawing.press({{40, 50}}));
+        QCOMPARE(madeBy(drawing), str(R"(draw.line {"from":[10,10],"to":[40,50]})"));
+        // Twice on the same place is one point, and back to the start is no line.
+        QVERIFY(!drawing.press({{40, 50}}));
+        QVERIFY(!drawing.press({{10, 10}}));
+        QCOMPARE(madeBy(drawing), str(R"(draw.line {"from":[10,10],"to":[40,50]})"));
+        QVERIFY(!drawing.press({{70, 10}}));
+        QCOMPARE(madeBy(drawing),
+                 str(R"(draw.polyline {"closed":false,"points":[[10,10],[40,50],[70,10]]})"));
+        QCOMPARE(drawing.closesAt(), std::optional(geom::Vec2{10, 10}));
+        QVERIFY(drawing.press({{10, 10}}));
+        const auto call = drawing.call();
+        QVERIFY(call && call->outline.closed());
+        QCOMPARE(call->args.value(str("closed")).toBool(), true);
+        QVERIFY(isFrom(call->outline, {10, 10}, {70, 50}));
+        // The next one is open again.
+        drawing.made();
+        drawing.press({{0, 0}});
+        drawing.press({{0, 5}});
+        drawing.press({{5, 5}});
+        QCOMPARE(madeBy(drawing),
+                 str(R"(draw.polyline {"closed":false,"points":[[0,0],[0,5],[5,5]]})"));
+    }
+
+    void takesBackPoints() {
+        Drawing drawing = start(Shape::Line);
+        for (const geom::Vec2 at : {geom::Vec2{0, 0}, {10, 0}, {10, 10}})
+            drawing.press({at});
+        drawing.moveTo({{50, 0}});
+        QVERIFY(drawing.takeBackPoint());
+        QCOMPARE(madeBy(drawing), str(R"(draw.line {"from":[0,0],"to":[10,0]})"));
+        QCOMPARE(number(drawing, "length"), 40.0); // from the point that is the last now
+        QVERIFY(drawing.takeBackPoint());
+        QCOMPARE(number(drawing, "length"), 50.0);
+        QVERIFY(drawing.takeBackPoint());
+        QVERIFY(!drawing.isBegun());
+        QVERIFY(!drawing.takeBackPoint());
+    }
+
+    void linesByNumbers() {
+        Drawing drawing = start(Shape::Line);
+        QVERIFY(!drawing.isOfUse(fieldOf(drawing, "length")));
+        QVERIFY(drawing.isOfUse(fieldOf(drawing, "x")));
+        QVERIFY(!drawing.hasTypedPoint());
+        type(drawing, "x", 10);
+        type(drawing, "y", 20);
+        QVERIFY(drawing.hasTypedPoint());
+        QVERIFY(!drawing.addPoint());
+        QVERIFY(!drawing.hasTypedPoint());
+        QVERIFY(drawing.isOfUse(fieldOf(drawing, "length")));
+        // 50 upwards, and then 30 on in the same direction.
+        type(drawing, "length", 50);
+        type(drawing, "angle", 90);
+        QVERIFY(isFrom(drawing.outline(), {10, 20}, {10, 70}));
+        drawing.addPoint();
+        type(drawing, "length", 30);
+        QCOMPARE(number(drawing, "angle"), 90.0);
+        drawing.addPoint();
+        // The other way to say it takes the place of the first one.
+        type(drawing, "length", 5);
+        QCOMPARE(number(drawing, "y"), 105.0);
+        type(drawing, "x", 60);
+        QCOMPARE(number(drawing, "y"), 105.0); // as it was shown
+        type(drawing, "y", 100);
+        QVERIFY(!drawing.isTyped(fieldOf(drawing, "length")));
+        QCOMPARE(number(drawing, "length"), 50.0);
+        QCOMPARE(number(drawing, "angle"), 0.0);
+        drawing.addPoint();
+        const auto call = drawing.call();
+        QVERIFY(call);
+        const auto segments = call->outline.segments();
+        QCOMPARE(segments.size(), std::size_t{3});
+        QVERIFY(isNear(segments[0].end(), {10, 70}));
+        QVERIFY(isNear(segments[1].end(), {10, 100}));
+        QVERIFY(isNear(segments[2].end(), {60, 100}));
+        // To the first point again.
+        type(drawing, "x", 10);
+        type(drawing, "y", 20);
+        QVERIFY(drawing.addPoint());
+        QVERIFY(drawing.call()->outline.closed());
+    }
+
+    void numbersAfterTheMouse() {
+        // Where the mouse was left says nothing about the next point.
+        Drawing drawing = start(Shape::Line);
+        drawing.press({{0, 0}});
+        drawing.moveTo({{30, 40}});
+        type(drawing, "length", 10);
+        type(drawing, "angle", 0);
+        drawing.addPoint();
+        QVERIFY(isFrom(drawing.outline(), {0, 0}, {10, 0}));
+        type(drawing, "length", 5);
+        QCOMPARE(number(drawing, "angle"), 0.0);
+        drawing.addPoint();
+        QVERIFY(isNear(drawing.call()->outline.end(), {15, 0}));
+    }
+
+    void lengthWithTheMouse() {
+        Drawing drawing = start(Shape::Line);
+        drawing.press({{0, 0}});
+        type(drawing, "length", 10);
+        drawing.moveTo({{30, 40}});
+        drawing.press({{30, 40}});
+        QVERIFY(isNear(drawing.call()->outline.end(), {6, 8}));
+        type(drawing, "angle", 0);
+        drawing.moveTo({{6, 28}}); // 20 away
+        drawing.press({{6, 28}});
+        QVERIFY(isNear(drawing.call()->outline.end(), {26, 8}));
+        // Neither holds for the next one.
+        drawing.press({{1, 2}});
+        QVERIFY(isNear(drawing.call()->outline.end(), {1, 2}));
+        type(drawing, "length", 0);
+        QVERIFY(drawing.why().startsWith(str("Length:")));
+        QVERIFY(!drawing.press({{90, 90}}));
+        QVERIFY(!drawing.addPoint());
+        QCOMPARE(madeBy(drawing), str("nothing"));
+    }
+
+    void curves() {
+        Drawing drawing = start(Shape::Curve);
+        drawing.press({{0, 0}});
+        drawing.pull({{0, 10}});
+        QVERIFY(drawing.handle());
+        QVERIFY(isNear(drawing.handle()->first, {0, -10}));
+        QVERIFY(isNear(drawing.handle()->second, {0, 10}));
+        drawing.moveTo({{30, 0}});
+        drawing.press({{30, 0}});
+        QVERIFY(!drawing.handle()); // a corner
+        QCOMPARE(madeBy(drawing),
+                 str(R"(draw.curve {"closed":false,"points":[[0,0],[0,10],[30,0],[30,0]]})"));
+        drawing.press({{60, 0}});
+        QCOMPARE(madeBy(drawing), str(R"(draw.curve {"closed":false,"points":)"
+                                      R"([[0,0],[0,10],[30,0],[30,0],[40,0],[50,0],[60,0]]})"));
+        // It comes to the first point against the handle there.
+        QVERIFY(drawing.press({{0, 0}}));
+        const auto call = drawing.call();
+        QVERIFY(call->outline.closed());
+        QCOMPARE(call->args.value(str("points")).toArray().size(), 10);
+        QVERIFY(isNear(call->outline.segments().back().control2(), {0, -10}));
+    }
+
+    void twoPointsClose() {
+        // One that is bent has room inside, one of two straight pieces has not.
+        Drawing drawing = start(Shape::Curve);
+        drawing.press({{0, 0}});
+        drawing.press({{30, 0}});
+        QVERIFY(!drawing.closesAt());
+        drawing.pull({{30, 20}});
+        QVERIFY(drawing.closesAt());
+        QVERIFY(drawing.press({{0, 0}}));
+        QVERIFY(drawing.call()->outline.closed());
+    }
+
+    void pullsOnlyCurves() {
+        Drawing drawing = start(Shape::Line);
+        drawing.press({{0, 0}});
+        drawing.pull({{0, 10}});
+        QVERIFY(!drawing.handle());
+        Drawing curve = start(Shape::Curve);
+        curve.pull({{0, 10}}); // nothing to bend yet
+        QVERIFY(!curve.isBegun());
+    }
+
+    // ---- The settings
+
+    void remembers() {
+        const DrawTool& polygon = toolOf(Shape::Polygon);
+        QCOMPARE(rememberedNumbers(polygon), (std::vector<double>{0, 0, 50, 6, 90}));
+        rememberNumbers(polygon, {5, 6, 70.5, 8, 22.5});
+        QCOMPARE(rememberedNumbers(polygon), (std::vector<double>{0, 0, 70.5, 8, 22.5}));
+        // The radius of a star is another one.
+        QCOMPARE(rememberedNumbers(toolOf(Shape::Star)),
+                 (std::vector<double>{0, 0, 50, 40, 5, 90}));
+        // Someone wrote nonsense into the file.
+        for (const char* wrong : {"many", "2", "nan", "-7", "1e300"}) {
+            QSettings().setValue(str("draw/polygon-vertices"), str(wrong));
+            QCOMPARE(rememberedNumbers(polygon)[3], 6.0);
+        }
+        // A corner radius is not kept.
+        const DrawTool& rectangle = toolOf(Shape::Rectangle);
+        rememberNumbers(rectangle, {1, 2, 30, 40, 5});
+        QCOMPARE(rememberedNumbers(rectangle), (std::vector<double>{0, 0, 30, 40, 0}));
+        QSettings().setValue(str("draw/rectangle-radius"), 5);
+        QCOMPARE(rememberedNumbers(rectangle), (std::vector<double>{0, 0, 30, 40, 0}));
+    }
+
+    // With a wrong number there is no new point, so a drag has nothing to bend.
+    void bendsNoOtherPoint() {
+        Drawing curve = start(Shape::Curve);
+        QVERIFY(!curve.press({{10, 10}, 10}));
+        curve.moveTo({{50, 10}, 10});
+        type(curve, "x", std::nullopt);
+        QVERIFY(!curve.press({{50, 10}, 10}));
+        curve.pull({{60, 30}, 10});
+        QVERIFY(!curve.handle());
+        // Nor does one on the first point, as long as two straight pieces would be all.
+        QVERIFY(curve.giveUp());
+        curve.press({{0, 0}});
+        curve.press({{30, 0}});
+        QVERIFY(!curve.press({{0, 0}}));
+        curve.pull({{0, 20}});
+        QVERIFY(!curve.handle());
+        // On the last point once more is how to bend it later.
+        QVERIFY(!curve.press({{30, 0}}));
+        curve.pull({{30, 20}});
+        QVERIFY(curve.handle());
+    }
+
+    void goesOnIfRefused() {
+        Drawing line = start(Shape::Line);
+        for (const geom::Vec2 at : {geom::Vec2{0, 0}, {10, 0}, {10, 10}})
+            line.press({at});
+        QVERIFY(line.press({{0, 0}}));
+        const auto again = line.ifRefused();
+        line.made();
+        QVERIFY(!line.isBegun());
+        // Open again, so that it can be changed, and closed with another click.
+        QVERIFY(again && again->isBegun());
+        QCOMPARE(madeBy(*again),
+                 str(R"(draw.polyline {"closed":false,"points":[[0,0],[10,0],[10,10]]})"));
+        QVERIFY(Drawing(*again).press({{0, 0}}));
+
+        Drawing typed = start(Shape::Circle);
+        type(typed, "x", 100);
+        QVERIFY(typed.ifRefused()->isTyped(0));
+        QCOMPARE(madeBy(*typed.ifRefused()), madeBy(typed));
+        // One that was dragged would only stick to the mouse.
+        typed.press({{0, 0}});
+        QVERIFY(!typed.ifRefused());
+    }
+
+    // What the button would make is in sight, also with a size from the last time.
+    void makesNothingUnseen() {
+        const DrawTool& tool = toolOf(Shape::Circle);
+        Drawing circle(tool, {0.0, 0.0, 35.0});
+        QVERIFY(circle.outline().has_value() == circle.call().has_value());
+        circle.type(0, 100.0);
+        QVERIFY(circle.outline() && circle.call());
+        QVERIFY(circle.giveUp());
+        QVERIFY(circle.outline().has_value() == circle.call().has_value());
+    }
+};
+
+HOBEL_WIDGET_TEST_MAIN(DrawToolTest)
+#include "tst_draw_tool.moc"

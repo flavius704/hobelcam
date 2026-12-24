@@ -12,6 +12,7 @@
 #include <QTest>
 
 #include <algorithm>
+#include <functional>
 
 #ifdef Q_OS_UNIX
 #include <sys/stat.h>
@@ -27,6 +28,8 @@ namespace {
 // if the names are UTF-8. NTFS and APFS know more letters, each with a table of its own.
 enum class Disk { EveryLetter, OnlyAscii };
 Disk disk = Disk::EveryLetter;
+// Called after each question about a file, to change the disk between two of them.
+std::function<void()> afterFacts;
 
 QString asCompared(const QString& name) {
     QString result;
@@ -59,7 +62,11 @@ namespace hobel::proto {
 std::optional<FileFacts> fileFacts(const std::filesystem::path& path) {
     const QString found = onDisk(QFile::decodeName(path.c_str()));
     struct stat facts;
-    if (found.isEmpty() || ::lstat(QFile::encodeName(found).constData(), &facts) != 0)
+    const bool isThere =
+        !found.isEmpty() && ::lstat(QFile::encodeName(found).constData(), &facts) == 0;
+    if (afterFacts)
+        afterFacts();
+    if (!isThere)
         return std::nullopt;
     using Kind = FileFacts::Kind;
     return FileFacts{S_ISREG(facts.st_mode)   ? Kind::File
@@ -140,6 +147,96 @@ private slots:
         const auto after = of("Žą", For::Existing);
         QVERIFY(after);
         QCOMPARE(after.value(), before.value());
+    }
+
+    // Two files for the disk that would share one path here: neither is opened.
+    void twoFilesOnePath() {
+        disk = Disk::OnlyAscii;
+        const QTemporaryDir dir;
+        for (const char* name : {"aĄ.hbl", "aą.hbl"}) {
+            QFile file(dir.filePath(QString::fromUtf8(name)));
+            QVERIFY(file.open(QIODevice::WriteOnly));
+        }
+        for (const char* name : {"aĄ.hbl", "aą.hbl"}) {
+            const auto made = ProjectPath::of(dir.filePath(QString::fromUtf8(name)), For::Existing);
+            QVERIFY(!made);
+            QCOMPARE(made.error().code, QStringLiteral("several_names"));
+        }
+    }
+
+    // However often it is saved, the search ends, and with the same path.
+    void savedAllTheTime() {
+        disk = Disk::EveryLetter;
+        const QTemporaryDir dir;
+        const QString name = dir.filePath(QStringLiteral("Job.hbl"));
+        int saves = 0;
+        const auto save = [&] {
+            // Kept, so that no file gets the number of an earlier one.
+            const QString old = dir.filePath(QStringLiteral("old%1").arg(++saves));
+            QFile::rename(name, old);
+            QFile file(name);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+        };
+        save();
+        const auto before = ProjectPath::of(name, For::Existing);
+        QVERIFY(before);
+        afterFacts = save;
+        const auto made = ProjectPath::of(name, For::Existing);
+        afterFacts = nullptr;
+        QVERIFY(made);
+        QCOMPARE(made.value(), before.value());
+        QVERIFY(saves > 20);
+        QVERIFY(saves < 500);
+    }
+
+    void savedMeanwhile_data() {
+        QTest::addColumn<bool>("isNew");
+        QTest::addColumn<QString>("saved");
+        QTest::newRow("the project") << false << QStringLiteral("Job.hbl");
+        QTest::newRow("the neighbour of a new one") << true << QStringLiteral("Other.hbl");
+    }
+    // A host saves, which puts another file in place of the old one, at any moment while a
+    // client looks at the path. The client still has to find the same path as before.
+    void savedMeanwhile() {
+        QFETCH(bool, isNew);
+        QFETCH(QString, saved);
+        disk = Disk::EveryLetter;
+        const QTemporaryDir dir;
+        const auto save = [&] {
+            const QString fresh = dir.filePath(QStringLiteral("fresh"));
+            QFile file(fresh);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.close();
+            QCOMPARE(::rename(QFile::encodeName(fresh).constData(),
+                              QFile::encodeName(dir.filePath(saved)).constData()),
+                     0);
+        };
+        const auto look = [&] {
+            return ProjectPath::of(dir.filePath(QStringLiteral("Job.hbl")),
+                                   isNew ? For::New : For::Existing);
+        };
+        save();
+        const auto before = look();
+        QVERIFY(before);
+        int asked = 0;
+        int moment = 0;
+        afterFacts = [&] {
+            if (++asked == moment)
+                save();
+        };
+        QStringList other;
+        do {
+            ++moment;
+            asked = 0;
+            const auto made = look();
+            if (!made || made.value() != before.value())
+                other << QStringLiteral("at %1: %2")
+                             .arg(moment)
+                             .arg(made ? made.value().shared() : made.error().code);
+        } while (asked >= moment);
+        afterFacts = nullptr;
+        QVERIFY(moment > 4);
+        QVERIFY2(other.isEmpty(), qPrintable(other.join(u'\n')));
     }
 #endif
 };

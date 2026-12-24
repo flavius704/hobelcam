@@ -1,0 +1,407 @@
+// SPDX-License-Identifier: EUPL-1.2
+#include "shell/main_window.h"
+
+#include "shell/canvas.h"
+#include "shell/draw_tool.h"
+#include "shell/new_project_dialog.h"
+#include "shell/number_text.h"
+#include "shell/path_tools.h"
+#include "shell/tool_icon.h"
+
+#include <QAction>
+#include <QActionGroup>
+#include <QCloseEvent>
+#include <QCoreApplication>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QLabel>
+#include <QMenuBar>
+#include <QMessageBox>
+#include <QPushButton>
+#include <QSettings>
+#include <QStackedWidget>
+#include <QStatusBar>
+#include <QTabWidget>
+#include <QToolBar>
+#include <QVBoxLayout>
+
+#include <cmath>
+#include <span>
+#include <utility>
+
+namespace hobel::shell {
+namespace {
+
+constexpr int kSaidFor = 6000; // ms
+constexpr double kZoomStep = 1.25;
+constexpr doc::Size kUsualWorkArea{2500.0, 1250.0}; // a common board
+
+QString text(const char* latin1) {
+    return QString::fromLatin1(latin1);
+}
+
+QString coordinate(double value) {
+    // Never "-0".
+    return numberText(std::round(value * 100.0) / 100.0 + 0.0);
+}
+
+doc::Size lastWorkArea() {
+    const QSettings settings;
+    const doc::Size size{settings.value(text("newProject/width")).toDouble(),
+                         settings.value(text("newProject/height")).toDouble()};
+    const auto fits = [](double side) { return side > 0.0 && side <= doc::kLargestDimension; };
+    return fits(size.width) && fits(size.height) ? size : kUsualWorkArea;
+}
+
+} // namespace
+
+MainWindow::MainWindow(Hosts hosts, QWidget* parent)
+    : QMainWindow(parent), m_hosts(std::move(hosts)), m_pages(new QStackedWidget),
+      m_tabs(new QTabWidget), m_position(new QLabel) {
+    auto* start = new QWidget;
+    auto* column = new QVBoxLayout(start);
+    auto* create = new QPushButton(tr("New Project..."));
+    auto* open = new QPushButton(tr("Open Project..."));
+    column->addStretch();
+    column->addWidget(create, 0, Qt::AlignHCenter);
+    column->addWidget(open, 0, Qt::AlignHCenter);
+    column->addStretch();
+    connect(create, &QPushButton::clicked, this, &MainWindow::askNew);
+    connect(open, &QPushButton::clicked, this, &MainWindow::askOpen);
+
+    m_tabs->setDocumentMode(true);
+    m_tabs->setTabsClosable(true);
+    m_tabs->setMovable(true);
+    m_pages->addWidget(start);
+    m_pages->addWidget(m_tabs);
+    setCentralWidget(m_pages);
+    statusBar()->addPermanentWidget(m_position);
+
+    connect(m_tabs, &QTabWidget::currentChanged, this, [this] {
+        m_position->clear();
+        showCurrent();
+    });
+    connect(m_tabs, &QTabWidget::tabCloseRequested, this, [this](int index) {
+        // Its questions have to be seen with it.
+        m_tabs->setCurrentIndex(index);
+        project(index)->close();
+    });
+    makeMenus();
+    resize(1200, 800);
+    restoreGeometry(QSettings().value(text("window/geometry")).toByteArray());
+    showCurrent();
+}
+
+void MainWindow::makeMenus() {
+    const auto add = [this](QMenu* menu, const QString& title, const QKeySequence& keys,
+                            auto&& action) {
+        return menu->addAction(title, keys, this, std::forward<decltype(action)>(action));
+    };
+    const auto withProject = [this](void (ProjectTab::*action)()) {
+        return [this, action] {
+            if (ProjectTab* tab = currentProject())
+                (tab->*action)();
+        };
+    };
+    const auto withCanvas = [this](auto&& action) {
+        return [this, action] {
+            if (ProjectTab* tab = currentProject())
+                action(tab->canvas());
+        };
+    };
+
+    const auto addTools = [&](QMenu* menu, std::span<const PathTool> tools) {
+        for (const PathTool& tool : tools) {
+            const QString title = QCoreApplication::translate("hobel::shell::PathTool", tool.title);
+            const auto keys = QKeySequence::fromString(QLatin1String(tool.keys));
+            m_path.push_back(add(menu, title, keys, [this, &tool] {
+                if (ProjectTab* tab = currentProject())
+                    tab->usePathTool(tool);
+            }));
+        }
+    };
+
+    QMenu* file = menuBar()->addMenu(tr("&File"));
+    add(file, tr("&New Project..."), QKeySequence::New, [this] { askNew(); });
+    add(file, tr("&Open Project..."), QKeySequence::Open, [this] { askOpen(); });
+    file->addSeparator();
+    m_save = add(file, tr("&Save"), QKeySequence::Save, withProject(&ProjectTab::save));
+    m_saveAs = add(file, tr("Save &As..."), QKeySequence::SaveAs, withProject(&ProjectTab::saveAs));
+    file->addSeparator();
+    m_import = add(file, tr("&Import..."), QKeySequence(Qt::CTRL | Qt::Key_I),
+                   withProject(&ProjectTab::importFile));
+    m_export = add(file, tr("&Export Sheet..."), QKeySequence(Qt::CTRL | Qt::Key_E),
+                   withProject(&ProjectTab::exportSheet));
+    m_exportSelected =
+        add(file, tr("Export Se&lected..."), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_E),
+            withProject(&ProjectTab::exportSelected));
+    file->addSeparator();
+    m_close = add(file, tr("&Close Project"), QKeySequence::Close, withProject(&ProjectTab::close));
+    add(file, tr("&Quit"), QKeySequence::Quit, [this] { close(); })->setMenuRole(QAction::QuitRole);
+
+    QMenu* edit = menuBar()->addMenu(tr("&Edit"));
+    m_undo = add(edit, tr("&Undo"), QKeySequence::Undo, withProject(&ProjectTab::undo));
+    m_redo = add(edit, tr("&Redo"), QKeySequence::Redo, withProject(&ProjectTab::redo));
+    edit->addSeparator();
+    m_delete = add(edit, tr("&Delete"), QKeySequence::Delete,
+                   withCanvas([](Canvas& canvas) { canvas.removeSelected(); }));
+    m_selectAll = add(edit, tr("Select &All"), QKeySequence::SelectAll,
+                      withCanvas([](Canvas& canvas) { canvas.selectAll(); }));
+    m_selectNone = add(edit, tr("Select &None"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_A),
+                       withCanvas([](Canvas& canvas) { canvas.selectNone(); }));
+
+    addDrawTools();
+
+    // Not the bare keys: a list or a name that is being typed needs those itself.
+    QMenu* arrange = menuBar()->addMenu(tr("&Arrange"));
+    const auto reorder = [&](const QString& title, const QKeySequence& keys, const char* to) {
+        m_arrange.push_back(add(arrange, title, keys, [this, to] {
+            if (ProjectTab* tab = currentProject())
+                tab->reorderSelected(text(to));
+        }));
+    };
+    reorder(tr("Bring to &Front"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_PageUp), "front");
+    reorder(tr("Bring For&ward"), QKeySequence(Qt::CTRL | Qt::Key_PageUp), "up");
+    reorder(tr("Send Back&ward"), QKeySequence(Qt::CTRL | Qt::Key_PageDown), "down");
+    reorder(tr("Send to &Back"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_PageDown), "back");
+    arrange->addSeparator();
+    m_toLayer = arrange->addMenu(tr("Move to &Layer"));
+    m_toLayer->setObjectName(text("toLayer"));
+    connect(m_toLayer, &QMenu::aboutToShow, this, &MainWindow::listLayers);
+    m_arrange.push_back(m_toLayer->menuAction());
+    m_arrange.push_back(add(arrange, tr("Move to Layer &Above"),
+                            QKeySequence(Qt::SHIFT | Qt::Key_PageUp),
+                            withProject(&ProjectTab::moveSelectedUp)));
+    m_arrange.push_back(add(arrange, tr("Move to Layer B&elow"),
+                            QKeySequence(Qt::SHIFT | Qt::Key_PageDown),
+                            withProject(&ProjectTab::moveSelectedDown)));
+
+    arrange->addSeparator();
+    addTools(arrange, arrangeTools());
+    addTools(menuBar()->addMenu(tr("&Transform")), transformTools());
+    addTools(menuBar()->addMenu(tr("&Shape")), shapeTools());
+    QMenu* path = menuBar()->addMenu(tr("&Path"));
+    addTools(path, pathTools());
+    path->addSeparator();
+    m_check = add(path, tr("C&heck Sheet"), {}, withProject(&ProjectTab::checkSheet));
+
+    QMenu* view = menuBar()->addMenu(tr("&View"));
+    m_zoomIn = add(view, tr("Zoom &In"), QKeySequence::ZoomIn,
+                   withCanvas([](Canvas& canvas) { canvas.zoomBy(kZoomStep); }));
+    m_zoomOut = add(view, tr("Zoom &Out"), QKeySequence::ZoomOut,
+                    withCanvas([](Canvas& canvas) { canvas.zoomBy(1.0 / kZoomStep); }));
+    m_fit = add(view, tr("&Fit Sheet"), QKeySequence(Qt::CTRL | Qt::Key_0),
+                withCanvas([](Canvas& canvas) { canvas.fitSheet(); }));
+    view->addSeparator();
+    m_snap = view->addAction(tr("&Snap to Objects"));
+    m_snap->setShortcut(Qt::Key_F3);
+    m_snap->setCheckable(true);
+    m_snap->setChecked(QSettings().value(text("view/snap"), true).toBool());
+    connect(m_snap, &QAction::toggled, this, [this](bool isSnapping) {
+        QSettings().setValue(text("view/snap"), isSnapping);
+        for (int i = 0; i < projectCount(); ++i)
+            project(i)->canvas().setSnapping(isSnapping);
+    });
+}
+
+void MainWindow::addDrawTools() {
+    QMenu* menu = menuBar()->addMenu(tr("&Draw"));
+    auto* bar = new QToolBar(tr("Tools"));
+    bar->setObjectName(text("tools"));
+    bar->setMovable(false);
+    // It has a menu to hide the bar, and there is none to bring it back.
+    bar->setContextMenuPolicy(Qt::PreventContextMenu);
+    addToolBar(Qt::LeftToolBarArea, bar);
+    auto* group = new QActionGroup(this);
+    const auto add = [&](const QString& title, const DrawTool* tool) {
+        QAction* action = menu->addAction(title, this, [this, tool] {
+            if (ProjectTab* tab = currentProject())
+                tab->useDrawTool(tool);
+        });
+        action->setCheckable(true);
+        group->addAction(action);
+        bar->addAction(action);
+        m_tools.push_back({action, tool});
+    };
+    add(tr("&Select"), nullptr);
+    menu->addSeparator();
+    for (const DrawTool& tool : drawTools())
+        add(QCoreApplication::translate("hobel::shell::Drawing", tool.title), &tool);
+    paintToolIcons();
+}
+
+void MainWindow::paintToolIcons() {
+    for (const auto& [action, tool] : m_tools)
+        action->setIcon(toolIcon(tool, palette().color(QPalette::ButtonText)));
+}
+
+void MainWindow::changeEvent(QEvent* event) {
+    if (event->type() == QEvent::PaletteChange)
+        paintToolIcons();
+    QMainWindow::changeEvent(event);
+}
+
+void MainWindow::listLayers() {
+    m_toLayer->clear();
+    ProjectTab* tab = currentProject();
+    const proto::ViewSheet* sheet = tab ? tab->shownSheet() : nullptr;
+    if (!sheet)
+        return;
+    // As in the panel, topmost first.
+    for (auto layer = sheet->layers.rbegin(); layer != sheet->layers.rend(); ++layer) {
+        QString name = layer->name;
+        name.replace(u'&', text("&&"));
+        // Others may change the layers while the menu is open.
+        QAction* action =
+            m_toLayer->addAction(name, tab, [tab, id = layer->id, seen = tab->seen()] {
+                tab->moveSelectedTo(id, seen);
+            });
+        action->setEnabled(!layer->locked);
+    }
+}
+
+// ---- Tabs
+
+int MainWindow::projectCount() const {
+    return m_tabs->count();
+}
+
+ProjectTab* MainWindow::project(int index) const {
+    return qobject_cast<ProjectTab*>(m_tabs->widget(index));
+}
+
+ProjectTab* MainWindow::currentProject() const {
+    return qobject_cast<ProjectTab*>(m_tabs->currentWidget());
+}
+
+void MainWindow::openProject(const QString& path) {
+    const auto found = proto::ProjectPath::of(path, proto::ProjectPath::For::Existing);
+    if (!found) {
+        auto* box =
+            new QMessageBox(QMessageBox::Warning, tr("HobelCAM"), {}, QMessageBox::Ok, this);
+        box->setAttribute(Qt::WA_DeleteOnClose);
+        box->setTextFormat(Qt::PlainText);
+        box->setText(tr("%1 could not be opened.").arg(QFileInfo(path).fileName()) + text("\n\n") +
+                     found.error().message);
+        box->open();
+        return;
+    }
+    for (int i = 0; i < m_tabs->count(); ++i) {
+        if (project(i)->client().path() == found.value().shared()) {
+            m_tabs->setCurrentIndex(i);
+            return;
+        }
+    }
+    add(found.value(), proto::Mode::Open, {});
+}
+
+void MainWindow::newProject(doc::Size workArea) {
+    add(proto::ProjectPath::untitled(), proto::Mode::New,
+        {{text("size"), QJsonArray{workArea.width, workArea.height}}});
+}
+
+ProjectTab* MainWindow::add(proto::ProjectPath path, proto::Mode mode, QJsonObject args) {
+    auto* tab = new ProjectTab(m_hosts, std::move(path), mode, std::move(args));
+    connect(tab, &ProjectTab::changed, this, [this, tab] {
+        const int index = m_tabs->indexOf(tab);
+        m_tabs->setTabText(index, tab->title().replace(u'&', text("&&")));
+        m_tabs->setTabToolTip(index, tab->client().isUntitled()
+                                         ? QString()
+                                         : tab->client().shownPath().toHtmlEscaped());
+        showCurrent();
+    });
+    connect(tab, &ProjectTab::closed, this, [this, tab] { remove(tab); });
+    connect(tab, &ProjectTab::closeRefused, this, [this] { m_isLeaving = false; });
+    connect(tab, &ProjectTab::said, this, [this, tab](const QString& message) {
+        if (tab == currentProject())
+            statusBar()->showMessage(message, kSaidFor);
+    });
+    connect(&tab->canvas(), &Canvas::pointerMoved, this, [this](geom::Vec2 point) {
+        m_position->setText(tr("X %1   Y %2 mm").arg(coordinate(point.x), coordinate(point.y)));
+    });
+    connect(&tab->canvas(), &Canvas::pointerLeft, m_position, &QLabel::clear);
+    tab->canvas().setSnapping(m_snap->isChecked());
+    m_tabs->setCurrentIndex(m_tabs->addTab(tab, tab->title().replace(u'&', text("&&"))));
+    showCurrent();
+    return tab;
+}
+
+void MainWindow::remove(ProjectTab* tab) {
+    m_tabs->removeTab(m_tabs->indexOf(tab));
+    tab->deleteLater();
+    showCurrent();
+    if (m_isLeaving)
+        closeNext();
+}
+
+void MainWindow::showCurrent() {
+    const ProjectTab* tab = currentProject();
+    const bool isReady = tab && tab->isReady();
+    for (QAction* action :
+         {m_save, m_saveAs, m_import, m_export, m_undo, m_redo, m_selectAll, m_selectNone, m_check})
+        action->setEnabled(isReady);
+    // What is selected is the object from before, and nobody has that in mind now.
+    m_delete->setEnabled(isReady && !tab->isDrawing());
+    for (QAction* action : {m_zoomIn, m_zoomOut, m_fit})
+        action->setEnabled(isReady);
+    for (const auto& [action, tool] : m_tools) {
+        action->setEnabled(isReady);
+        action->setChecked(tool == (tab ? tab->drawTool() : nullptr));
+    }
+    m_exportSelected->setEnabled(tab && tab->hasSelection());
+    for (const auto& actions : {m_arrange, m_path})
+        for (QAction* action : actions)
+            action->setEnabled(tab && tab->hasSelection());
+    m_close->setEnabled(tab != nullptr);
+    m_pages->setCurrentIndex(tab ? 1 : 0);
+    setWindowTitle(tab ? tr("%1 - HobelCAM").arg(tab->title()) : tr("HobelCAM"));
+}
+
+// ---- Asking
+
+void MainWindow::askNew() {
+    auto* dialog = new NewProjectDialog(lastWorkArea(), this);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    connect(dialog, &QDialog::accepted, this, [this, dialog] {
+        const doc::Size size = dialog->workArea();
+        QSettings settings;
+        settings.setValue(text("newProject/width"), size.width);
+        settings.setValue(text("newProject/height"), size.height);
+        newProject(size);
+    });
+    dialog->open();
+}
+
+void MainWindow::askOpen() {
+    auto* dialog = new QFileDialog(this, tr("Open Project"));
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setFileMode(QFileDialog::ExistingFiles);
+    dialog->setNameFilters({tr("HobelCAM projects (*.hbl)"), tr("All files (*)")});
+    connect(dialog, &QFileDialog::filesSelected, this, [this](const QStringList& paths) {
+        for (const QString& path : paths)
+            openProject(path);
+    });
+    dialog->open();
+}
+
+// ---- Leaving
+
+void MainWindow::closeEvent(QCloseEvent* event) {
+    if (m_tabs->count() == 0) {
+        QSettings().setValue(text("window/geometry"), saveGeometry());
+        event->accept();
+        return;
+    }
+    event->ignore();
+    m_isLeaving = true;
+    closeNext();
+}
+
+void MainWindow::closeNext() {
+    if (ProjectTab* tab = currentProject())
+        tab->close();
+    else
+        close();
+}
+
+} // namespace hobel::shell

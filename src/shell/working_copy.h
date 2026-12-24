@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: EUPL-1.2
+#pragma once
+
+#include "shell/project_client.h"
+#include "shell/sheet_index.h"
+
+#include <QObject>
+
+#include <cstdint>
+#include <functional>
+#include <list>
+#include <memory>
+#include <optional>
+#include <vector>
+
+namespace hobel::shell {
+
+// Whether the command with this result did, or in a dry run would do, anything to the project.
+// What is new is on a layer that changed.
+bool changedAnything(const QJsonObject& result);
+
+// What the window shows of a project: the view of the host, with the person's own edits on it
+// that are not in that view yet, and the selection (docs/protocol.md, "GUI selection" and
+// "Preconditions for edits"). So nothing a person does has to wait for the host. An edit that
+// the host refuses disappears again.
+class WorkingCopy : public QObject {
+    Q_OBJECT
+public:
+    // The client must live longer.
+    explicit WorkingCopy(ProjectClient& client, QObject* parent = nullptr);
+
+    // Null before the first one.
+    const proto::ViewPtr& view() const { return m_view; }
+    const SelectionPtr& selection() const { return m_shown->ids; }
+
+    // Around what a person does with the mouse or a key held down. The edits in it are about
+    // the project as it was seen at its beginning. What others select meanwhile shows after it.
+    void begin();
+    void end();
+
+    void select(const std::vector<doc::Id>& ids); // instead of what was
+    void move(const std::vector<doc::Id>& ids, geom::Vec2 by);
+    void remove(const std::vector<doc::Id>& ids);
+    // Onto a layer of their sheet. `seen` is the revision in which the person chose the layer.
+    void moveToLayer(const std::vector<doc::Id>& ids, const doc::Id& layer, std::int64_t seen);
+    // `to` as arrange.reorder takes it. This one shows only once the host has done it.
+    void reorder(const std::vector<doc::Id>& ids, const QString& to);
+    // Any other command with the argument objects. It shows only once the host has done it too.
+    // If `args` has objects already, `ids` are all that it needs unchanged. `failed` follows the
+    // reason if it is refused, and `done` gets the whole result if not.
+    using Done = std::function<void(const QJsonObject& result)>;
+    void change(const std::vector<doc::Id>& ids, const QString& command, const QJsonObject& args,
+                const QString& failed, Done done);
+    // The revision that the person can have seen.
+    std::int64_t seen() const { return m_began.value_or(m_client.seen()); }
+
+signals:
+    void changed(); // the view or the selection
+    // An edit was not carried out. The sentence says why.
+    void refused(const QString& message);
+
+private:
+    struct Edit {
+        std::vector<doc::Id> ids;
+        QString failed; // for when it is refused
+        // What is shown of it before the host's view has it.
+        std::optional<geom::Vec2> by;
+        bool isRemoval = false;
+        doc::Id layer = {}; // where they go, if not empty
+        Done done = {};
+        // The one it made, once the host has said so.
+        std::optional<std::int64_t> revision = {};
+    };
+    struct Selected {
+        SelectionPtr ids;
+        // Under which the host knows exactly these. None before it has said so.
+        std::optional<std::int64_t> generation;
+    };
+
+    void takeView();
+    void send(const QString& command, QJsonObject args, Edit edit, std::int64_t seen);
+    QString nameOf(const doc::Id& id) const; // as a person knows it
+    void edited(std::list<Edit>::iterator edit, const ProjectClient::Outcome& outcome);
+    void build(); // m_view
+
+    void announced(qint64 generation, qint64 revision);
+    void wasSelected(const std::shared_ptr<Selected>& selected,
+                     const ProjectClient::Outcome& outcome);
+    void readSelection();
+    void readPage();
+    void showSelection();
+
+    ProjectClient& m_client;
+    proto::ViewPtr m_view;
+    std::list<Edit> m_edits; // oldest first
+    // The revision seen when the gesture began. None outside of one.
+    std::optional<std::int64_t> m_began;
+
+    std::shared_ptr<Selected> m_shown;
+    int m_selecting = 0;            // selections by the person that the host has not confirmed
+    std::int64_t m_known = 0;       // the generation that was read last
+    std::int64_t m_announced = 0;   // the newest one
+    std::int64_t m_announcedAt = 0; // its revision
+    // The selection by someone else that is being read, and then waits to be shown.
+    struct Reading {
+        IdSet ids;
+        std::optional<std::int64_t> generation;
+        bool isComplete = false;
+    };
+    std::shared_ptr<Reading> m_reading;
+};
+
+} // namespace hobel::shell

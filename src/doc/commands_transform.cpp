@@ -58,20 +58,30 @@ auto vanishedPieces(const Contour& contour) {
     return std::ranges::count_if(contour.segments(), vanished);
 }
 
-// The outline of a live shape with round parts under this matrix. Nothing for other
-// shapes: mapping lines loses nothing. Nothing either if an unknown parameter may
-// shape the outline too.
-std::optional<Contour> roundOutline(const Path& path, const Transform& matrix) {
-    if (!path.unknownParams.empty())
-        return std::nullopt;
-    if (const auto* e = std::get_if<EllipseShape>(&path.live))
-        return geom::ellipseOutline({e->cx, e->cy}, e->rx, e->ry, matrix);
-    if (const auto* r = std::get_if<RectangleShape>(&path.live); r && r->radius > 0.0) {
-        const auto outline = geom::rectangleOutline({r->x, r->y}, r->width, r->height, r->radius);
-        return outline ? std::optional(outline->transformed(matrix)) : std::nullopt;
+// The outline of a live shape with round parts, for more than one matrix.
+class RoundShape {
+public:
+    explicit RoundShape(const Path& path) {
+        // An unknown parameter may shape the outline too.
+        if (!path.unknownParams.empty())
+            return;
+        m_ellipse = std::get_if<EllipseShape>(&path.live);
+        if (const auto* r = std::get_if<RectangleShape>(&path.live); r && r->radius > 0.0)
+            m_rectangle = geom::rectangleOutline({r->x, r->y}, r->width, r->height, r->radius);
     }
-    return std::nullopt;
-}
+
+    // Nothing for other shapes: mapping lines loses nothing.
+    std::optional<Contour> under(const Transform& matrix) const {
+        if (m_ellipse)
+            return geom::ellipseOutline({m_ellipse->cx, m_ellipse->cy}, m_ellipse->rx,
+                                        m_ellipse->ry, matrix);
+        return m_rectangle ? std::optional(m_rectangle->transformed(matrix)) : std::nullopt;
+    }
+
+private:
+    const EllipseShape* m_ellipse = nullptr;
+    std::optional<Contour> m_rectangle; // before any matrix
+};
 
 bool samePieces(const Contour& a, const Contour& b) {
     const auto near = [](Vec2 p, Vec2 q) { return geom::distance(p, q) <= geom::tol::kSamePoint; };
@@ -94,29 +104,31 @@ bool samePieces(const Contour& a, const Contour& b) {
 // counts (docs/hbl-format.md): one that is not what the parameters make, as another
 // program may have written it, is mapped as it is.
 ObjectPtr transformed(const Object& object, const Transform& transform) {
-    auto copy = std::make_shared<Object>(object);
-    if (auto* group = std::get_if<Group>(&copy->content)) {
-        for (ObjectPtr& child : group->children)
-            child = transformed(*child, transform);
-        return copy;
+    if (const auto* group = std::get_if<Group>(&object.content)) {
+        Group made;
+        made.children.reserve(group->children.size());
+        for (const ObjectPtr& child : group->children)
+            made.children.push_back(transformed(*child, transform));
+        return std::make_shared<const Object>(Object{object.id, std::move(made), object.unknown});
     }
-    Path& path = std::get<Path>(copy->content);
-    const Transform matrix = geom::compose(transform, path.matrix);
+    const Path& path = std::get<Path>(object.content);
+    const bool live = !std::holds_alternative<std::monostate>(path.live);
+    Path made{{},
+              path.live,
+              live ? geom::compose(transform, path.matrix) : path.matrix,
+              path.unknownParams};
+    made.contours.reserve(path.contours.size());
     if (path.contours.size() == 1) {
-        const auto was = roundOutline(path, path.matrix);
-        if (was && samePieces(*was, path.contours.front())) {
-            if (auto is = roundOutline(path, matrix)) {
-                path.contours.front() = *std::move(is);
-                path.matrix = matrix;
-                return copy;
-            }
-        }
+        const RoundShape round(path);
+        if (const auto was = round.under(path.matrix);
+            was && samePieces(*was, path.contours.front()))
+            if (auto is = round.under(made.matrix))
+                made.contours.push_back(*std::move(is));
     }
-    for (Contour& contour : path.contours)
-        contour = contour.transformed(transform);
-    if (!std::holds_alternative<std::monostate>(path.live))
-        path.matrix = matrix;
-    return copy;
+    if (made.contours.empty())
+        for (const Contour& contour : path.contours)
+            made.contours.push_back(contour.transformed(transform));
+    return std::make_shared<const Object>(Object{object.id, std::move(made), object.unknown});
 }
 
 // A live shape's contours are remade from its parameters and matrix, so the matrix
@@ -199,8 +211,8 @@ Result<bool> checkResult(const Object& before, const Object& after) {
 } // namespace
 
 Result<std::vector<ObjectPlace>> editableObjects(const CommandContext& context,
-                                                 const Arguments& arguments) {
-    auto places = chosenObjects(context, arguments);
+                                                 const Arguments& arguments, const char* name) {
+    auto places = chosenObjects(context, arguments, name);
     if (!places)
         return places;
     for (const ObjectPlace& place : places.value()) {
@@ -211,7 +223,7 @@ Result<std::vector<ObjectPlace>> editableObjects(const CommandContext& context,
                                .arg(place.object->id, place.layer->id),
                            QStringLiteral("Unlock the layer with layer.lock, or leave its "
                                           "objects out of the selector."),
-                           "objects");
+                           name);
     }
     return places;
 }
@@ -232,21 +244,18 @@ namespace {
 // of them is refused.
 Result<QJsonObject> applyEach(CommandContext& context, const std::vector<ObjectPlace>& places,
                               const std::function<Transform(const ObjectPlace&)>& transformOf) {
-    std::vector<ObjectPtr> results;
-    results.reserve(places.size());
+    Replacements by;
+    by.reserve(qsizetype(places.size()));
     for (const ObjectPlace& place : places) {
         const Transform transform = transformOf(place);
-        if (transform == Transform{}) {
-            results.push_back(place.object);
+        if (transform == Transform{})
             continue;
-        }
         auto result = transformedObject(*place.object, transform);
         if (!result)
             return result.error();
-        results.push_back(std::move(result).value());
+        by.insert(place.object->id, {std::move(result).value()});
     }
-    for (ObjectPtr& result : results)
-        replaceObject(context.project(), std::move(result));
+    replaceObjects(context.project(), by);
     return QJsonObject{};
 }
 

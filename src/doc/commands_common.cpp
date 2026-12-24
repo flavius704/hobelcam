@@ -125,9 +125,9 @@ Field objectsField() {
 }
 
 Result<std::vector<ObjectPlace>> chosenObjects(const CommandContext& context,
-                                               const Arguments& arguments) {
-    const QString argument = QStringLiteral("objects");
-    const auto selector = parseSelector(arguments.text("objects"), argument);
+                                               const Arguments& arguments, const char* name) {
+    const QString argument = QString::fromLatin1(name);
+    const auto selector = parseSelector(arguments.text(name), argument);
     if (!selector)
         return selector.error();
     return resolve(context.project(), selector.value(), context.selection(), argument);
@@ -233,6 +233,25 @@ int groupDepth(const Object& object) {
     for (const ObjectPtr& child : group->children)
         deepest = std::max(deepest, groupDepth(*child));
     return deepest + 1;
+}
+
+QJsonArray noteList(const std::vector<ImportNote>& notes) {
+    QJsonArray all;
+    for (std::size_t i = 0; i < std::min(notes.size(), std::size_t(kMostPerPage)); ++i)
+        all.append(QJsonObject{{QStringLiteral("code"), notes[i].code},
+                               {QStringLiteral("what"), notes[i].what},
+                               {QStringLiteral("count"), notes[i].count},
+                               {QStringLiteral("message"), notes[i].message}});
+    return all;
+}
+
+void eachPath(const Object& object, const std::function<void(const Object&, const Path&)>& visit) {
+    if (const auto* group = std::get_if<Group>(&object.content)) {
+        for (const ObjectPtr& child : group->children)
+            eachPath(*child, visit);
+    } else {
+        visit(object, std::get<Path>(object.content));
+    }
 }
 
 } // namespace hobel::doc::detail

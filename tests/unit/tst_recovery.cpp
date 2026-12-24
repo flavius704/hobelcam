@@ -115,9 +115,12 @@ class RecoveryTest : public QObject {
     }
     static QString close(Peer& peer, const QJsonObject& args = {}) {
         const QString code = codeOf(peer.command("project.close", args));
-        if (code.isEmpty() && !(peer.isClosed() && peer.process->waitForFinished(20000)))
-            return str("goes on");
-        return code;
+        // waitForFinished() is false for one that has ended already.
+        const auto hasEnded = [&] {
+            return peer.process->state() == QProcess::NotRunning ||
+                   peer.process->waitForFinished(20000);
+        };
+        return code.isEmpty() && !(peer.isClosed() && hasEnded()) ? str("goes on") : code;
     }
 
     // What the journal looked like right before a save, made into what a crash leaves

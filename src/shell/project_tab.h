@@ -1,0 +1,207 @@
+// SPDX-License-Identifier: EUPL-1.2
+#pragma once
+
+#include "geom/bounds.h"
+#include "shell/project_client.h"
+#include "shell/sheet_index.h"
+
+#include <QPointer>
+#include <QWidget>
+
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <vector>
+
+class QLabel;
+class QMessageBox;
+class QProgressBar;
+class QPushButton;
+class QStackedLayout;
+class QVBoxLayout;
+
+namespace hobel::shell {
+
+class Canvas;
+class CheckPanel;
+class DrawPanel;
+class ImportDialog;
+class PathPanel;
+class SidePanel;
+struct DrawCall;
+struct DrawTool;
+struct PanelEdit;
+struct PathTool;
+class WorkingCopy;
+
+// How to reach hosts. The same for all tabs.
+struct Hosts {
+    proto::Registry registry;
+    QString program; // hobel
+    ClientTimes times;
+};
+
+// One project in the window: its picture, or why there is none, and the questions about it.
+class ProjectTab : public QWidget {
+    Q_OBJECT
+public:
+    ProjectTab(Hosts hosts, proto::ProjectPath path, proto::Mode mode, QJsonObject args,
+               QWidget* parent = nullptr);
+    ~ProjectTab() override;
+
+    // For the tab and the window, with a sign for unsaved changes.
+    QString title() const;
+    const ProjectClient& client() const { return *m_client; }
+    Canvas& canvas() { return *m_canvas; }
+    bool isReady() const { return m_client->state() == ProjectClient::State::Ready; }
+
+    void save();   // asks for a path if it has none
+    void saveAs(); // always asks
+    void importFile(); // asks which one
+    // Of the sheet that is shown. Both ask where to.
+    void exportSheet();
+    void exportSelected();
+    void undo();
+    void redo();
+    // Null while there is no picture.
+    const proto::ViewSheet* shownSheet() const;
+    bool hasSelection() const;
+    bool isDrawing() const; // something is begun and not finished yet
+    // The selected objects of the sheet that is shown. `to` as arrange.reorder takes it.
+    void reorderSelected(const QString& to);
+    void moveSelectedTo(const doc::Id& layer, std::int64_t seen);
+    std::int64_t seen() const; // the revision that the person can have seen
+    // The next layer above all that hold one of them, or below.
+    void moveSelectedUp();
+    void moveSelectedDown();
+    // One of those in path_tools.h, with the selected objects. Most ask something first.
+    void usePathTool(const PathTool& tool);
+    void checkSheet();
+    // Null to select and move.
+    void useDrawTool(const DrawTool* tool);
+    const DrawTool* drawTool() const;
+    // Asks what has to be asked. Then closed(), or closeRefused() if the person changed
+    // their mind or it could not be saved.
+    void close();
+
+signals:
+    void changed(); // title or state
+    void closed();
+    void closeRefused();
+    // One line that is of use for a moment.
+    void said(const QString& message);
+
+private:
+    // Called with whether it was saved.
+    using Saved = std::function<void(bool)>;
+
+    void start(proto::Mode mode);
+    void showState();
+    void showView();
+    void showSheet(const doc::Id& sheet); // or the first one if it is not there
+    // Empty, and the person told why, if there is none that can be changed.
+    std::vector<doc::Id> takeSelected();
+    void moveSelectedBy(int layers);
+    void edit(const PanelEdit& edit);
+    void send(const PanelEdit& edit);
+    void showEnd();
+    void askImport(const QString& path);
+    void showImported();
+    struct Export {
+        QString what; // for the person
+        QJsonObject args;
+    };
+    void askExport(Export wanted, const QString& name);
+    void exportTo(const QString& path, bool overwrite, const Export& wanted);
+    void exported(const QString& path, const QJsonObject& value);
+    void runPathTool(const PathTool& tool, QJsonObject args);
+    void pathDone(const PathTool& tool, const IdSet& before, const QJsonObject& result);
+    void draw(const DrawCall& call, int number);
+    const proto::ViewLayer* activeLayer() const; // or null
+    QString whyNotDrawn() const;                 // empty if it can be
+    void showDrawing();
+    void closeDrawPanel();
+    void showBroken();
+    void showPanels(); // what the panels below the picture need to know of it
+    void closePathPanel();
+    void closeCheckPanel();
+    void showNotes();
+    void historyReply(const ProjectClient::Outcome& outcome, const QString& nothing);
+    void askPath(Saved done);
+    void saveTo(const QString& path, bool overwrite, Saved done);
+    void saveHere(bool overwrite, Saved done);
+    void saveRefused(const proto::RpcError& error, const QString& path, Saved done);
+    void tryClose(bool save, bool discard);
+    void closeAsked(const proto::RpcError& error);
+    void refuseClose();
+    // Opens a question that leaves the other tabs alone. `answered` gets the number of the
+    // button, or nothing for Cancel. The first one is the one for the return key.
+    using Answered = std::function<void(std::optional<qsizetype>)>;
+    QMessageBox* ask(const QString& question, const QStringList& buttons, Answered answered);
+    void tell(const QString& what, const proto::RpcError& error);
+    QString nameOfFile() const;
+    QString nameToExport() const; // without the ending
+
+    Hosts m_hosts;
+    // How to open it when there is nothing to recover.
+    proto::ProjectPath m_path;
+    proto::Mode m_mode;
+    QJsonObject m_args;
+    proto::Mode m_tried;          // by the client there is
+    proto::Mode m_next = m_tried; // what the button on the page does
+    std::unique_ptr<ProjectClient> m_client;
+    std::unique_ptr<WorkingCopy> m_copy; // of the client
+    doc::Id m_nextSheet;                 // to be shown as soon as it is there
+    bool m_hadSelection = false;         // when changed() was sent
+    bool m_wasDrawing = false;           // then too
+    bool m_isLeaving = false;            // close() has begun
+    bool m_hasNotes = false;  // they have been shown
+    QJsonArray m_disconnect;  // clients that the person has agreed to disconnect by that
+    QPointer<QMessageBox> m_question;
+    QPointer<ImportDialog> m_importing;
+    // To be selected once the window shows them.
+    struct Imported {
+        std::int64_t revision = 0;
+        std::int64_t total = 0;
+        IdSet ids; // the first ones
+        proto::ViewPtr before;
+        geom::Bounds bounds;
+    };
+    std::optional<Imported> m_imported;
+    QPointer<PathPanel> m_pathPanel;
+    std::vector<doc::Id> m_pathObjects; // that it knows
+    std::int64_t m_pathSeen = 0;        // in this revision
+    QPointer<DrawPanel> m_drawPanel;
+    QPointer<CheckPanel> m_checkPanel;
+    doc::Id m_checkedSheet;
+    // Objects that came from others, to be selected with them once the window shows them.
+    struct Broken {
+        std::int64_t revision = 0;
+        IdSet ids;
+        IdSet before; // what was selected
+    };
+    std::optional<Broken> m_broken;
+    // Said once the window shows this revision.
+    std::optional<std::int64_t> m_conflict;
+
+    QStackedLayout* m_pages;
+    // The page without a picture.
+    QWidget* m_page;
+    QLabel* m_message;
+    QLabel* m_details;
+    QProgressBar* m_progress;
+    QPushButton* m_again;
+    QPushButton* m_leave;
+    // The page with it.
+    QWidget* m_work;
+    QWidget* m_silent;
+    QPushButton* m_stop;
+    QWidget* m_notes;
+    QLabel* m_noteText;
+    Canvas* m_canvas;
+    SidePanel* m_panel;
+    QVBoxLayout* m_below; // the picture
+};
+
+} // namespace hobel::shell
