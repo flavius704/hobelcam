@@ -256,6 +256,187 @@ private slots:
         QVERIFY(nodes[1].type == T::Corner || nodes[2].type == T::Corner);
     }
 
+    // ---- Second review: the repairs
+
+    // A curve without a handle at an end goes there towards its other handle. Cutting it further on
+    // changes nothing about that, wherever the curve is.
+    void cutWithoutAHandle() {
+        const Contour contour = *ContourBuilder({12.3, 4.7})
+                                     .lineTo({15.3, 8.7})
+                                     .cubicTo({15.3, 8.7}, {21.3, 16.7}, {33.1, 8.7})
+                                     .open();
+        QCOMPARE(nodesOf(contour)[1].type, T::Smooth);
+        int corners = 0;
+        int off = 0;
+        double most = 0.0;
+        for (int i = 1; i < 100; ++i) {
+            const auto added = *addNode(contour, {1, i / 100.0});
+            corners += nodesOf(added.contour)[1].type == T::Corner;
+            const double d = apart(*removeNodes(added.contour, only(4, {2})), contour);
+            off += d > tol::kCurve;
+            most = std::max(most, d);
+        }
+        QVERIFY2(corners == 0 && off == 0,
+                 qPrintable(QStringLiteral("of 99 cuts %1 make the node before a corner, and "
+                                           "%2 do not go back, by up to %3 mm")
+                                .arg(corners)
+                                .arg(off)
+                                .arg(most)));
+    }
+
+    // Any curve without a handle at one end or both, open or closed, cut up to three times.
+    void withoutHandlesAnywhere() {
+        std::mt19937 random(31);
+        std::uniform_real_distribution<double> place(0, 20);
+        std::uniform_real_distribution<double> at(0.03, 0.97);
+        const auto point = [&] { return Vec2{place(random), place(random)}; };
+        int wrong = 0;
+        double most = 0.0;
+        for (int i = 0; i < 240; ++i) {
+            const Vec2 a = point(), d = i % 8 < 4 ? point() : a;
+            const Vec2 b = i % 4 == 0 || i % 8 == 2 ? a : point();
+            const Vec2 c = i % 4 == 1 || i % 8 == 2 ? d : point();
+            const Contour contour = single(a, b, c, d, i % 8 >= 4);
+            Contour cut = contour;
+            Chosen chosen(nodeCount(contour), false);
+            for (int k = 0; k <= i % 3; ++k) {
+                const auto added = *addNode(cut, {0, at(random)});
+                cut = added.contour;
+                chosen.insert(chosen.begin() + 1, true);
+            }
+            const auto back = removeNodes(cut, chosen);
+            QVERIFY(back);
+            const double off = apart(*back, contour);
+            wrong += off > tol::kCurve;
+            most = std::max(most, off);
+        }
+        QVERIFY2(
+            wrong == 0,
+            qPrintable(QStringLiteral("%1 of 240 are off, by up to %2 mm").arg(wrong).arg(most)));
+    }
+
+    // The documentation: degenerate if the curve would become a point.
+    void aLoopIsNotPutOnItsNode() {
+        const Contour loop = single({5, 0}, {5, 17}, {5, -17}, {5, 0}, true);
+        QCOMPARE(nodesOf(loop)[0].type, T::Symmetric);
+        const auto moved = moveHandle(loop, 0, NodeSide::Out, {5, 0}, false);
+        QVERIFY2(!moved, "a contour smaller than 0.00001 mm");
+    }
+
+    // Beside a line of no length there is no direction to be smooth in: the node becomes smooth, or
+    // it is left as it was and listed.
+    void smoothBesideALineOfNoLength() {
+        const Contour contour = *ContourBuilder({0, 0})
+                                     .cubicTo({0, 5}, {7, 5}, {10, 0})
+                                     .lineTo({10, 0})
+                                     .lineTo({20, 0})
+                                     .open();
+        QCOMPARE(nodesOf(contour)[1].type, T::Corner);
+        const TypeOutcome made = setNodeType(contour, only(4, {1}), T::Smooth);
+        const bool isLeft = made.contour == contour && made.fixed.size() == 1;
+        QVERIFY2(isLeft || nodesOf(made.contour)[1].type == T::Smooth,
+                 qPrintable(QStringLiteral("still a corner, %1 listed, the curve's handle at %2,%3")
+                                .arg(made.fixed.size())
+                                .arg(made.contour.segments()[0].control2().x)
+                                .arg(made.contour.segments()[0].control2().y)));
+    }
+
+    // One segment in place of a random run leaves and arrives as the run did.
+    void aRunKeepsItsDirections() {
+        std::mt19937 random(32);
+        std::uniform_real_distribution<double> place(-50, 50);
+        const auto point = [&] { return Vec2{place(random), place(random)}; };
+        for (int run = 0; run < 1500; ++run) {
+            const Vec2 start = point();
+            ContourBuilder build(start);
+            const int count = 2 + run % 4;
+            Vec2 at = start;
+            for (int i = 0; i < count; ++i) {
+                const Vec2 to = point(), b = point(), c = point();
+                switch (random() % 6) {
+                case 0:
+                    build.lineTo(to);
+                    break;
+                case 1:
+                    build.arcTo(to, place(random) / 25.0);
+                    break;
+                case 2:
+                    build.cubicTo(at, c, to);
+                    break;
+                case 3:
+                    build.cubicTo(b, to, to);
+                    break;
+                case 4:
+                    build.cubicTo(at, to, to);
+                    break;
+                default:
+                    build.cubicTo(b, c, to);
+                }
+                at = to;
+            }
+            const Contour contour = run % 3 ? *build.open() : *build.close();
+            Chosen chosen(nodeCount(contour), true);
+            chosen.front() = false;
+            if (!contour.closed())
+                chosen.back() = false;
+            const auto one = removeNodes(contour, chosen);
+            const bool isLines = std::ranges::all_of(
+                contour.segments(), [](const Segment& s) { return s.kind() == Kind::Line; });
+            if (isLines)
+                continue;
+            QVERIFY(one);
+            QCOMPARE(one->segments().size(), 1u);
+            QCOMPARE(one->start(), contour.start());
+            QCOMPARE(one->end(), contour.end());
+            QVERIFY(far(one->segments()[0].startDirection(),
+                        contour.segments().front().startDirection()) < 2 * tol::kSmooth);
+            QVERIFY(far(one->segments()[0].endDirection(),
+                        contour.segments().back().endDirection()) < 2 * tol::kSmooth);
+        }
+    }
+
+    // Wherever its handles are put, a smooth node stays smooth, also far from the origin, and the
+    // node after it is cut and put together again.
+    void smoothWhereverTheHandleGoes() {
+        std::mt19937 random(33);
+        std::uniform_real_distribution<double> place(-50, 50);
+        for (const double origin : {0.0, 2500.0, 1e5})
+            for (int run = 0; run < 300; ++run) {
+                const auto point = [&] {
+                    return Vec2{origin + place(random), origin + place(random)};
+                };
+                ContourBuilder build(point());
+                const Vec2 node = point();
+                if (run % 3 == 0)
+                    build.lineTo(node);
+                else if (run % 3 == 1)
+                    build.arcTo(node, place(random) / 40);
+                else
+                    build.cubicTo(point(), point(), node);
+                const Contour rough = *build.cubicTo(point(), point(), point()).open();
+                const Contour contour =
+                    setNodeType(rough, only(3, {1}), run % 2 ? T::Smooth : T::Symmetric).contour;
+                const T type = nodesOf(contour)[1].type;
+                if (type == T::Corner)
+                    continue; // symmetric beside an arc
+                const Vec2 where = nodesOf(contour)[1].at;
+                const Vec2 to = run % 5 == 0   ? where
+                                : run % 5 == 1 ? Vec2{where.x + 1e-7, where.y - 1e-7}
+                                               : point();
+                const NodeSide side = run % 3 == 2 && run % 4 < 2 ? NodeSide::In : NodeSide::Out;
+                const Contour moved = *moveHandle(contour, 1, side, to, false);
+                // Two handles of a smooth node can be equally long by chance.
+                const T now = nodesOf(moved)[1].type;
+                QVERIFY2(now == T::Symmetric || (now == T::Smooth && type == T::Smooth),
+                         qPrintable(QStringLiteral("%1 at %2").arg(run).arg(origin)));
+                const auto added = *addNode(moved, {1, 0.3});
+                QVERIFY(nodesOf(added.contour)[1].type != T::Corner);
+                const Contour back = *removeNodes(added.contour, only(4, {2}));
+                QVERIFY(nodesOf(back)[1].type != T::Corner);
+                QVERIFY(far(back.segments()[1].control1(), moved.segments()[1].control1()) < 1e-3);
+            }
+    }
+
     void typesKeepTheRest() {
         // Nodes stay where they are, and the types of the nodes that were not chosen too.
         std::mt19937 random(8);

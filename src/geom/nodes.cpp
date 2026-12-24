@@ -28,10 +28,10 @@ bool samePlace(Vec2 p, Vec2 q) {
     return distance(p, q) <= tol::kSamePoint;
 }
 
-bool isPoint(const Segment& s) {
-    return samePlace(s.start(), s.end()) &&
-           (s.kind() != Kind::Cubic ||
-            (samePlace(s.start(), s.control1()) && samePlace(s.start(), s.control2())));
+bool isPoint(const Segment& s, double within = tol::kSamePoint) {
+    const auto isNear = [&](Vec2 p) { return distance(s.start(), p) <= within; };
+    return isNear(s.end()) &&
+           (s.kind() != Kind::Cubic || (isNear(s.control1()) && isNear(s.control2())));
 }
 
 // The segment on that side of a node, which the end of an open contour does not have.
@@ -345,12 +345,12 @@ std::optional<Contour> moveHandle(const Contour& contour, std::size_t node, Node
     if (!own || segments[*own].kind() != Kind::Cubic)
         return std::nullopt;
     const NodeSide opposite = side == NodeSide::In ? NodeSide::Out : NodeSide::In;
+    // At the node a handle would have no direction, and the node would become a corner.
+    constexpr double kLeast = 2.0 * tol::kSamePoint;
     const Node now = nodeAt(contour, node);
     const bool isSymmetric = now.type == NodeType::Symmetric;
     if (!alone && (isSymmetric || now.type == NodeType::Smooth)) {
         const std::size_t other = *beside(contour, node, opposite);
-        // At the node the handle would have no direction, and the node would become a corner.
-        constexpr double kLeast = 2.0 * tol::kSamePoint;
         Vec2 way = to - now.at;
         if (length(way) < kLeast)
             way = (side == NodeSide::Out ? segments[*own].startDirection()
@@ -370,7 +370,7 @@ std::optional<Contour> moveHandle(const Contour& contour, std::size_t node, Node
     }
     segments[*own] = withHandle(segments[*own], side, to);
     const auto next = beside(contour, node, opposite);
-    if (isPoint(segments[*own]) || (next && isPoint(segments[*next])))
+    if (isPoint(segments[*own], 2.0 * kLeast) || (next && isPoint(segments[*next], 2.0 * kLeast)))
         return std::nullopt;
     return Contour::fromSegments(std::move(segments), contour.closed());
 }
@@ -400,10 +400,13 @@ TypeOutcome setNodeType(const Contour& contour, const Chosen& chosen, NodeType t
         };
         // Of a segment that comes back to where it starts nothing would be left without handles.
         const auto isLoop = [&](std::size_t s) { return samePlace(old[s].start(), old[s].end()); };
+        // One without length has no direction that a handle beside it could turn to.
+        const auto isNothing = [&](std::size_t s) { return old[s].startDirection() == Vec2{}; };
         const bool cannot =
             type == NodeType::Corner
                 ? count(Kind::Cubic) == 0 || isLoop(place.before) || isLoop(place.after)
-                : count(Kind::Arc) > (type == NodeType::Smooth ? 1 : 0);
+                : count(Kind::Arc) > (type == NodeType::Smooth ? 1 : 0) ||
+                      isNothing(place.before) || isNothing(place.after);
         if (cannot) {
             outcome.fixed.push_back(i);
             continue;

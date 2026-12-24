@@ -224,6 +224,51 @@ private slots:
             qPrintable(QStringLiteral("handle at %1,%2").arg(s.control1().x).arg(s.control1().y)));
     }
 
+    // A circle without one of its two nodes, in a path with another contour: what is left takes
+    // every other command, and undoing them gives the circle back.
+    void whatIsLeftOfACircle() {
+        const std::vector<std::pair<const char*, QJsonObject>> then = {
+            {"node.move", {{"object", "v1"}, {"nodes", QJsonArray{0}}, {"by", at(1, 2)}}},
+            {"node.move-handle",
+             {{"object", "v1"}, {"node", 0}, {"side", "out"}, {"to", at(9, 9)}}},
+            {"node.set-type", {{"object", "v1"}, {"nodes", QJsonArray{0}}, {"type", "smooth"}}},
+            {"node.set-type", {{"object", "v1"}, {"nodes", QJsonArray{0}}, {"type", "corner"}}},
+            {"node.add", {{"object", "v1"}, {"at", at(5, 3)}}},
+            {"node.set-kind", {{"object", "v1"}, {"segments", QJsonArray{0}}, {"kind", "arc"}}},
+            {"node.set-kind", {{"object", "v1"}, {"segments", QJsonArray{0}}, {"kind", "line"}}},
+            {"node.set-start", {{"object", "v1"}, {"node", 0}}},
+            {"node.reverse", {{"objects", "v1"}}},
+            {"node.remove", {{"object", "v1"}, {"nodes", QJsonArray{0}}}},
+            {"path.simplify", {{"objects", "v1"}}},
+            {"path.fit-arcs", {{"objects", "v1"}}},
+        };
+        for (const auto& [name, args] : then) {
+            Drawing d;
+            const Project circle = d.session.project();
+            ACCEPTED(d.run("node.remove", {{"object", "v1"}, {"nodes", QJsonArray{1}}}));
+            QCOMPARE(d.value["nodes"].toInt(), 3);
+            QCOMPARE(d.path("v1").contours.size(), 2u);
+            const Project left = d.session.project();
+            const auto revision = d.session.revision();
+            ACCEPTED(d.run(name, args));
+            if (d.session.revision() != revision)
+                ACCEPTED(d.run("project.undo", {}));
+            QVERIFY(sameContent(d.session.project(), left));
+            ACCEPTED(d.run("project.undo", {}));
+            QVERIFY(sameContent(d.session.project(), circle));
+        }
+    }
+
+    void theGroupGoesWithItsLastPath() {
+        Drawing d;
+        const Project before = d.session.project();
+        ACCEPTED(d.run("node.remove", {{"object", "v3"}, {"nodes", QJsonArray{0, 1, 2}}}));
+        QCOMPARE(d.value["nodes"].toInt(), 0);
+        QVERIFY(!d.has("v3") && !d.has("v2"));
+        ACCEPTED(d.run("project.undo", {}));
+        QVERIFY(sameContent(d.session.project(), before));
+    }
+
     // "What cannot be an arc, as its middle is in line with its ends, is left out with the reason
     // straight", and the others become arcs.
     void arcsWhereTheyCanBe() {
