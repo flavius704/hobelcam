@@ -2,6 +2,7 @@
 #include "hobel/file_reader.h"
 
 #include "doc/session.h"
+#include "hobel/cdr.h"
 #include "hobel/dwg.h"
 #include "hobel/file_error.h"
 #include "hobel/ghostscript.h"
@@ -124,6 +125,19 @@ std::optional<Error> refusedOption(const doc::ImportRequest& request, const QStr
     return std::nullopt;
 }
 
+// For the first page, if nobody asked for one and there are others.
+void tellOtherPages(doc::ImportedDrawing& drawing, const doc::ImportRequest& request,
+                    qint64 pages) {
+    if (!request.page && pages > 1)
+        drawing.notes.insert(
+            drawing.notes.begin(),
+            {QStringLiteral("other_pages"),
+             {},
+             pages - 1,
+             QStringLiteral("The file has %1 pages. This is the first. Pass page for another.")
+                 .arg(pages)});
+}
+
 Result<doc::ImportedDrawing> asResult(io::ImportedPdf read, const doc::ImportRequest& request) {
     if (read.error) {
         Error error = refused(read);
@@ -136,14 +150,7 @@ Result<doc::ImportedDrawing> asResult(io::ImportedPdf read, const doc::ImportReq
     const qint64 pages = read.pages;
     doc::ImportedDrawing drawing(std::move(read));
     drawing.pageCount = pages;
-    if (!request.page && pages > 1)
-        drawing.notes.insert(
-            drawing.notes.begin(),
-            {QStringLiteral("other_pages"),
-             {},
-             pages - 1,
-             QStringLiteral("The file has %1 pages. This is the first. Pass page for another.")
-                 .arg(pages)});
+    tellOtherPages(drawing, request, pages);
     return drawing;
 }
 
@@ -191,6 +198,31 @@ Result<doc::ImportedDrawing> readDwg(const doc::CommandContext& context, QByteAr
     return doc::ImportedDrawing(std::move(drawing));
 }
 
+Result<doc::ImportedDrawing> readCdr(const doc::CommandContext& context, QByteArrayView file,
+                                     io::SvgOptions options, const doc::ImportRequest& request) {
+    doc::ImportRequest pageless = request;
+    pageless.page.reset();
+    if (auto unsupported = refusedOption(pageless, QStringLiteral("CDR")))
+        return std::move(*unsupported);
+    auto converted = svgFromCdr(context, file, request.page.value_or(1), {});
+    if (!converted)
+        return converted.error();
+    if (!context.goesOn(std::nullopt, QStringLiteral("Reading the drawing")))
+        return doc::CommandContext::cancelled();
+    // It loses the filling of many shapes, and with it all that there is to see of them.
+    options.takesUnpainted = true;
+    io::Imported read = io::readSvg(converted.value().svg, options);
+    if (read.error)
+        return refused(read);
+    doc::ImportedDrawing drawing(std::move(read));
+    drawing.notes.insert(drawing.notes.end(), converted.value().notes.begin(),
+                         converted.value().notes.end());
+    drawing.pageCount = converted.value().pages;
+    if (drawing.pageCount)
+        tellOtherPages(drawing, request, *drawing.pageCount);
+    return drawing;
+}
+
 } // namespace
 
 Result<doc::ImportedDrawing> readDrawing(const doc::CommandContext& context,
@@ -210,6 +242,8 @@ Result<doc::ImportedDrawing> readDrawing(const doc::CommandContext& context,
         return doc::CommandContext::cancelled();
     if (looksLikeDwg(bytes.value()))
         return readDwg(context, bytes.value(), dxf, request);
+    if (looksLikeCdr(bytes.value()))
+        return readCdr(context, bytes.value(), svg, request);
     const bool isSvg = looksLikeSvg(bytes.value());
     if (!isSvg) {
         // Its reader knows best where a PDF file may start, and is quick to say that it is none.
@@ -233,7 +267,7 @@ Result<doc::ImportedDrawing> readDrawing(const doc::CommandContext& context,
     // The reader of DXF got everything that is not SVG.
     if (drawing.error->code == u"not_dxf")
         return aboutFile("unknown_format",
-                         QStringLiteral("This is not an SVG, DXF, DWG, PDF or EPS file."));
+                         QStringLiteral("This is not an SVG, DXF, DWG, PDF, EPS or CDR file."));
     return refused(drawing);
 }
 

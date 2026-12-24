@@ -45,6 +45,9 @@ struct ConverterRun {
     QStringList arguments;
     QString folder; // where it works and keeps its temporary files
     ConverterLimits limits;
+    // A file in the folder for what it prints as its result, if it does not write one itself.
+    // Only what it says besides that is then returned.
+    QString resultTo = {};
 };
 
 // What it printed, once it has ended well. Asks context.goesOn() all the time, and has ended the

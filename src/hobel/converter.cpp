@@ -50,7 +50,8 @@ QStringList usualFolders([[maybe_unused]] const Converter& converter) {
     return folders;
 #elif defined(Q_OS_MACOS)
     return {QStringLiteral("/opt/homebrew/bin"), QStringLiteral("/usr/local/bin"),
-            QStringLiteral("/opt/local/bin")};
+            QStringLiteral("/opt/local/bin"),
+            QStringLiteral("/Applications/Inkscape.app/Contents/MacOS")};
 #else
     return {QStringLiteral("/usr/local/bin"), QStringLiteral("/usr/bin")};
 #endif
@@ -65,6 +66,9 @@ QProcessEnvironment environmentFor(const ConverterRun& run) {
     for (const char* name : {"TMPDIR", "TEMP", "TMP"})
         environment.insert(QString::fromLatin1(name), QDir::toNativeSeparators(run.folder));
     environment.insert(QStringLiteral("LC_ALL"), QStringLiteral("C"));
+    // Inkscape would take the settings of the user, and write there too.
+    environment.insert(QStringLiteral("INKSCAPE_PROFILE_DIR"),
+                       QDir::toNativeSeparators(run.folder));
     return environment;
 }
 
@@ -162,7 +166,12 @@ Result<QByteArray> runConverter(const doc::CommandContext& context, const Conver
     process.setWorkingDirectory(run.folder);
     process.setProcessEnvironment(environmentFor(run));
     process.setStandardInputFile(QProcess::nullDevice());
-    process.setProcessChannelMode(QProcess::MergedChannels);
+    if (run.resultTo.isEmpty()) {
+        process.setProcessChannelMode(QProcess::MergedChannels);
+    } else {
+        process.setStandardOutputFile(run.folder + u'/' + run.resultTo);
+        process.setReadChannel(QProcess::StandardError);
+    }
     limit(process, run.limits);
     process.start(run.program, run.arguments, QIODevice::ReadOnly);
 

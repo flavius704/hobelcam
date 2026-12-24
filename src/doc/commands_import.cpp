@@ -231,17 +231,18 @@ Command importCommand(DrawingReader reader) {
         units << QString::fromLatin1(unit.name);
     Command command = declare(
         "project.import",
-        "Put the content of a drawing file on a sheet: SVG, DXF, DWG, PDF, AI or EPS.",
+        "Put the content of a drawing file on a sheet: SVG, DXF, DWG, PDF, AI, EPS or CDR.",
         Command::Effect::Modifies,
         {Field::of(ValueType::Id, "sheet", "The sheet it goes on.").require(),
          Field::of(ValueType::InputFile, "file",
-                   "The SVG, DXF, DWG, PDF, AI, EPS or PostScript file.")
+                   "The SVG, DXF, DWG, PDF, AI, EPS, PostScript or CDR file.")
              .require(),
          Field::choice("units",
                        "What one unit of the file is. Counts before what the file says, and is "
                        "needed if the file does not say it.",
                        units),
-         Field::integer("page", "Which page of a PDF or PostScript file. Without it the first.")
+         Field::integer("page",
+                        "Which page of a PDF, PostScript or CDR file. Without it the first.")
              .from(1),
          Field::choice("layers_by",
                        "What makes the layers of a PDF file: those of the file, or one for each "
@@ -274,7 +275,7 @@ Command importCommand(DrawingReader reader) {
          Field::integer("notes_total", "How many kinds there are.").require(),
          Field::of(ValueType::Point, "min", "Lower left corner, if there are any objects.").mm(),
          Field::of(ValueType::Point, "max", "Upper right corner, if there are any objects.").mm(),
-         Field::integer("pages", "How many pages a PDF or PostScript file has.")},
+         Field::integer("pages", "How many pages a PDF, PostScript or CDR file has.")},
         [reader = std::move(reader)](CommandContext& context, const Arguments& arguments) {
             return importFile(context, arguments, reader);
         });
@@ -292,7 +293,10 @@ Command importCommand(DrawingReader reader) {
         "They "
         "keep the coordinates of the file, and count as PDF files for page and layers_by. DWG "
         "files need LibreDWG in the same way. A note with the code not_converted says what it left "
-        "out, and one with converter_errors that it could not read all of the file.");
+        "out, and one with converter_errors that it could not read all of the file. CDR "
+        "files of CorelDRAW need cdr2xhtml from libcdr, or Inkscape, which reads only the first "
+        "page. These often lose the filling of a shape, so shapes with neither a line nor a "
+        "filling are taken too, with a note with the code unpainted.");
     return command;
 }
 

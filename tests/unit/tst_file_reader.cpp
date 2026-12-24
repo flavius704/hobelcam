@@ -222,7 +222,7 @@ private slots:
         // What is wrong with the file comes first.
         const auto other = importWith(write(u"o.txt"_s, "Hello"), {{u"page"_s, 1}});
         QCOMPARE(summary(other), u"unknown_format file");
-        QCOMPARE(other.error().message, u"This is not an SVG, DXF, DWG, PDF or EPS file.");
+        QCOMPARE(other.error().message, u"This is not an SVG, DXF, DWG, PDF, EPS or CDR file.");
     }
 
     void unknownUnits() {
