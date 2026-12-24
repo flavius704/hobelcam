@@ -55,7 +55,15 @@ public:
     // person saw there and counts on, the most important first: of very many, not all are guarded.
     void changeAt(const std::vector<doc::Id>& ids, const QString& command, const QJsonObject& args,
                   const QString& failed);
-    // Whether an edit is on its way that view() does not show yet.
+    // Any command that has no part in what is shown before the host has done it, such as one that
+    // draws. What the person changes goes through this class, as only then isBehind() is right.
+    void run(const QString& command, const QJsonObject& args, ProjectClient::Reply reply,
+             ProjectClient::Controls controls = {});
+    // For one that had to go another way, once it is done: the revision that it made.
+    void wasRun(std::int64_t revision);
+    void undo(ProjectClient::Reply reply);
+    void redo(ProjectClient::Reply reply);
+    // Whether something that the person did is on its way that view() does not show yet.
     bool isBehind() const;
     // The revision that the person can have seen.
     std::int64_t seen() const { return m_began.value_or(m_client.seen()); }
@@ -85,6 +93,9 @@ private:
     };
 
     static bool isShown(const Edit& edit); // before the host's view has it
+    // One that is still on its way. Nobody else holds it once the client has dropped it.
+    using Step = std::shared_ptr<bool>;
+    ProjectClient::Reply step(ProjectClient::Reply reply);
     void takeView();
     void send(const QString& command, QJsonObject args, Edit edit, std::int64_t seen);
     QString nameOf(const doc::Id& id) const; // as a person knows it
@@ -101,6 +112,8 @@ private:
     ProjectClient& m_client;
     proto::ViewPtr m_view;
     std::list<Edit> m_edits; // oldest first
+    std::vector<std::weak_ptr<bool>> m_steps;
+    std::int64_t m_stepped = 0; // the newest revision that one of them made
     // The revision seen when the gesture began. None outside of one.
     std::optional<std::int64_t> m_began;
 

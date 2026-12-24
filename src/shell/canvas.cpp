@@ -90,6 +90,8 @@ void Canvas::show(proto::ViewPtr view, const doc::Id& sheet, const SelectionPtr&
             m_cameras[m_scene.sheet] = m_scene.camera;
         m_scene.sheet = sheet;
         m_places.clear();
+        m_piece.reset();
+        m_pointed = {};
         const auto known = m_cameras.find(sheet);
         m_isFitted = known == m_cameras.end();
         if (!m_isFitted)
@@ -807,8 +809,11 @@ void Canvas::pointAgain() {
         return;
     }
     if (m_isPicking) {
-        if (!m_pointer)
+        if (!m_pointer) {
+            if (m_piece)
+                emit pointedNowhere(); // it was still needed when the pointer left
             return;
+        }
         const geom::Vec2 point = m_scene.camera.toSheet(*m_pointer);
         if (m_picksSnap)
             setSnap(snapFor(point, m_isPickOther));

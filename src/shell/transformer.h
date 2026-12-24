@@ -75,7 +75,6 @@ private:
     std::vector<SheetIndex::Object> m_objects; // by their ids
     geom::Bounds m_box;
     Anchor m_anchor = Anchor::Centre;
-    bool m_isPut = false; // the point, and not on the box
     std::optional<geom::Vec2> m_point;
 };
 

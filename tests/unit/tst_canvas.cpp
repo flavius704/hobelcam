@@ -1585,6 +1585,19 @@ private slots:
         QCOMPARE(take().last(), str("picked 50"));
         QCOMPARE(desk.canvas.cursor().shape(), Qt::PointingHandCursor);
         QCOMPARE(desk.take(), QStringList{});
+        // What the arrow keys do is finished before the click is looked at.
+        takes = false;
+        desk.go({50, 52});
+        for (const Qt::Key key : {Qt::Key_Right, Qt::Key_Left})
+            QTest::keyPress(&desk.canvas, key);
+        takes = true;
+        take();
+        desk.click({50, 50});
+        QCOMPARE(take().last(), str("picked 50"));
+        for (const Qt::Key key : {Qt::Key_Right, Qt::Key_Left})
+            QTest::keyRelease(&desk.canvas, key);
+        desk.take();
+
         desk.click({60, 50}, Qt::ShiftModifier); // where it is now
         QVERIFY(!take().contains(str("picked 60")));
         QCOMPARE(desk.take().size(), 1);
@@ -1597,6 +1610,14 @@ private slots:
             QCOMPARE(take().count(str("picked 50")), isHolding ? 2 : 1);
         }
         QCOMPARE(desk.take(), QStringList{});
+
+        // With Shift both presses are for the selection.
+        desk.canvas.setHolding(false);
+        desk.click({60, 50}, Qt::ShiftModifier);
+        QTest::mouseDClick(&desk.canvas, Qt::LeftButton, Qt::ShiftModifier, desk.at({60, 50}));
+        desk.release({60, 50});
+        QCOMPARE(desk.take().size(), 2);
+        desk.canvas.setHolding(true);
 
         // Escape gives up what is waiting. Else it selects nothing, as ever.
         desk.click({60, 50}, Qt::ShiftModifier);
@@ -1611,7 +1632,19 @@ private slots:
         QVERIFY(!take().contains(str("left")));
         QCOMPARE(desk.chosen(), QStringList{});
 
+        // What is under the mouse may be another thing after a change.
+        desk.go({60, 60});
+        take();
+        desk.show();
+        QCOMPARE(take(), QStringList{str("at 60")});
+
+        const QImage plain = desk.canvas.grab().toImage();
+        desk.canvas.setMarks({{*geom::ContourBuilder({15, 5}).lineTo({90, 5}).open()}, {}});
+        QVERIFY(desk.canvas.grab().toImage() != plain);
+        desk.canvas.setMarks({});
+        QCOMPARE(desk.canvas.grab().toImage(), plain);
         desk.canvas.setMarks({{}, geom::Vec2{50, 50}});
+        QVERIFY(desk.canvas.grab().toImage() != plain);
         QVERIFY(desk.canvas.marks().corner);
         QEvent leave(QEvent::Leave);
         QCoreApplication::sendEvent(&desk.canvas, &leave);

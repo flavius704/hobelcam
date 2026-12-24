@@ -34,7 +34,7 @@ bool isMovedBy(geom::Vec2 by, const SheetIndex::Object& before, const SheetIndex
         return isSame(by, {});
     const auto& old = before.drawable->contours;
     const auto& now = after.drawable->contours;
-    // The boxes too, as a circle can start at the very point that it was sized about.
+    // The boxes too, as an arc that was mirrored about its chord has the same ends.
     return isSame(before.bounds.min + by, after.bounds.min) &&
            isSame(before.bounds.max + by, after.bounds.max) &&
            std::ranges::equal(old, now, [&](const geom::Contour& a, const geom::Contour& b) {
@@ -87,7 +87,6 @@ bool Transformer::take(std::vector<SheetIndex::Object> objects) {
 
 void Transformer::choose(Anchor anchor) {
     m_anchor = anchor;
-    m_isPut = false;
     m_point.reset();
     if (!m_box.empty())
         m_point = placeOf(anchor, m_box);
@@ -96,7 +95,6 @@ void Transformer::choose(Anchor anchor) {
 void Transformer::put(geom::Vec2 point) {
     if (isEmpty())
         return;
-    m_isPut = true;
     m_point = point;
 }
 
@@ -109,7 +107,7 @@ bool Transformer::hasHeight() const {
 }
 
 std::optional<Anchor> Transformer::anchor() const {
-    if (!m_point || m_isPut || !isSame(*m_point, placeOf(m_anchor, m_box)))
+    if (!m_point || !isSame(*m_point, placeOf(m_anchor, m_box)))
         return std::nullopt;
     return m_anchor;
 }
