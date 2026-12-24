@@ -63,6 +63,8 @@ signals:
     void edited(const hobel::shell::NodeEdit& edit);
     void cutAsked(const std::vector<hobel::geom::Vec2>& places);
     void left();
+    // By an order whose turn it was, as there was nothing left to change.
+    void cameToNothing();
 
 private:
     enum class Doing {
@@ -75,6 +77,7 @@ private:
     // After what the hand is doing.
     void inTurn(std::function<void()> what);
     void finish(const std::optional<NodeEdit>& edit);
+    void carryOut(const std::optional<NodeEdit>& edit); // of an order
     void dragTo(QPointF at);
     void done(Doing what, QPointF at);
     void click();

@@ -176,6 +176,7 @@ private:
     void giveUp(Waiting::Kind kind);
     // The one whose turn it is, for this reason.
     void giveUpThis(const QString& why);
+    void cameToNothing(); // the one whose turn it is
     void dropLastClick();
     void leaveOut(); // what cannot follow something that was refused
     void sayRefused(const QString& message);

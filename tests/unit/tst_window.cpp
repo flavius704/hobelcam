@@ -6389,7 +6389,58 @@ private slots:
             QVERIFY(shop.settles());
         QCOMPARE(Nodes::of(shop.project().view(), 0), str("10,10 60,10 60,40 10,40"));
         QCOMPARE(Nodes::of(shop.project().view(), 1), str("110,10 160,10 160,40 110,40"));
-        QCOMPARE(shop.messages, QStringList{});
+        QCOMPARE(shop.messages,
+                 QStringList{str("What was still waiting to be done was left out.")});
+    }
+
+    // An Undo behind it would take back something older than what the person meant.
+    void nodesUndoBehindWhatIsLeftOut_data() {
+        QTest::addColumn<bool>("isLeaving");
+        QTest::newRow("another object") << false;
+        QTest::newRow("another tool") << true;
+    }
+    void nodesUndoBehindWhatIsLeftOut() {
+        QFETCH(const bool, isLeaving);
+        Workshop shop(2);
+        savedOnce(shop);
+        takeNodes(shop);
+        shop.click({60, 40});
+        shop.key(Qt::Key_Right);
+        QVERIFY(shop.settles());
+        shop.key(Qt::Key_Right);
+        QVERIFY(shop.settles());
+        const QString once = str("10,10 60,10 61,40 10,40");
+        action(shop.window, "Undo")->trigger();
+        shop.key(Qt::Key_Delete);
+        action(shop.window, "Save")->trigger();
+        action(shop.window, "Undo")->trigger();
+        if (isLeaving)
+            action(shop.window, "Select")->trigger();
+        else
+            shop.click({110, 25});
+        settleAll(shop);
+        QCOMPARE(shop.messages, QStringList{str("What was still waiting to be done was left out. "
+                                                "What was to follow was left out too.")});
+        QCOMPARE(Nodes::of(shop.project().view(), 0), once);
+    }
+
+    // The node is gone by the first Delete, so the second has nothing to do.
+    void nodesUndoBehindAnOrderForNothing() {
+        Workshop shop(1);
+        savedOnce(shop);
+        takeNodes(shop);
+        shop.click({60, 40});
+        shop.key(Qt::Key_Right);
+        QVERIFY(shop.settles());
+        action(shop.window, "Undo")->trigger();
+        shop.key(Qt::Key_Delete);
+        shop.key(Qt::Key_Delete);
+        action(shop.window, "Save")->trigger();
+        action(shop.window, "Undo")->trigger();
+        settleAll(shop);
+        QCOMPARE(Nodes::of(shop.project().view(), 0), str("10,10 60,10 10,40"));
+        QCOMPARE(shop.messages, QStringList{str("Nothing was changed. What was to follow was left "
+                                                "out too.")});
     }
 
     void dragsWhatIsChosen() {

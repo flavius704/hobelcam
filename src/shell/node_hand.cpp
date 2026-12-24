@@ -79,22 +79,28 @@ void NodeHand::finish(const std::optional<NodeEdit>& edit) {
         emit edited(*edit);
 }
 
+void NodeHand::carryOut(const std::optional<NodeEdit>& edit) {
+    finish(edit);
+    if (!edit)
+        emit cameToNothing();
+}
+
 void NodeHand::act(NodeAction action) {
     inTurn([this, action] {
         // A new node goes where the pointer is, if that is on the outline.
         if (action == NodeAction::Add && !m_editor.can(action) && m_pointer)
             addAt(m_canvas.camera().toSheet(*m_pointer));
         else
-            finish(m_editor.act(action));
+            carryOut(m_editor.act(action));
     });
 }
 
 void NodeHand::addAt(Vec2 point) {
-    finish(m_editor.addAt(m_editor.spotAt(point, m_canvas.reach())));
+    carryOut(m_editor.addAt(m_editor.spotAt(point, m_canvas.reach())));
 }
 
 void NodeHand::moveTo(std::optional<double> x, std::optional<double> y) {
-    inTurn([this, x, y] { finish(m_editor.moveTo(x, y)); });
+    inTurn([this, x, y] { carryOut(m_editor.moveTo(x, y)); });
 }
 
 void NodeHand::cut() {
@@ -104,7 +110,9 @@ void NodeHand::cut() {
             for (std::size_t i = 0; i < part.nodes.size(); ++i)
                 if (part.isNode[i])
                     places.push_back(part.nodes[i].at);
-        if (!places.empty())
+        if (places.empty())
+            emit cameToNothing();
+        else
             emit cutAsked(places);
     });
 }

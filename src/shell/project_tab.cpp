@@ -930,7 +930,7 @@ void ProjectTab::leaveTool() {
         m_cutPanel = nullptr;
     }
     if (m_nodePanel) {
-        dropWaiting(Waiting::Kind::Order);
+        giveUp(Waiting::Kind::Order);
         m_nodeHand.reset();
         m_nodePanel->hide();
         m_nodePanel->disconnect(this);
@@ -1158,12 +1158,8 @@ void ProjectTab::carryOut(const TransformOrder& order) {
         return;
     }
     const auto call = m_transformer.call(order);
-    if (ids.empty() || !call) {
-        // It may have become so by what was done before it. No need to say so, but for an Undo.
-        if (std::ranges::find(m_waiting, Waiting::Kind::History, &Waiting::kind) != m_waiting.end())
-            giveUpThis(tr("Nothing was changed."));
-        return;
-    }
+    if (ids.empty() || !call)
+        return cameToNothing();
     if (call->by)
         return m_copy->move(ids, *call->by);
     const PathTool& tool = *std::ranges::find(
@@ -1173,6 +1169,12 @@ void ProjectTab::carryOut(const TransformOrder& order) {
                    [this, &tool, before = *m_copy->selection()](const QJsonObject& result) {
                        pathDone(tool, before, result);
                    });
+}
+
+void ProjectTab::cameToNothing() {
+    // It may have become so by what was done before it. No need to say so, but for an Undo.
+    if (std::ranges::find(m_waiting, Waiting::Kind::History, &Waiting::kind) != m_waiting.end())
+        giveUpThis(tr("Nothing was changed."));
 }
 
 // ---- Nodes
@@ -1204,6 +1206,7 @@ void ProjectTab::beginToEditNodes() {
                        tr("Nothing was cut."));
     });
     connect(hand, &NodeHand::left, this, [this] { useTool({}); });
+    connect(hand, &NodeHand::cameToNothing, this, &ProjectTab::cameToNothing);
     connect(m_nodePanel, &NodePanel::asked, hand, &NodeHand::act);
     connect(m_nodePanel, &NodePanel::moveAsked, hand, &NodeHand::moveTo);
     connect(m_nodePanel, &NodePanel::cutAsked, hand, &NodeHand::cut);
@@ -1237,7 +1240,7 @@ void ProjectTab::showNodes() {
     const auto idOf = [](const proto::DrawablePtr& each) { return each ? each->id : doc::Id(); };
     // What waits is about the nodes of the one that was there.
     if (!object || object->id != idOf(m_nodeHand->editor().object()))
-        dropWaiting(Waiting::Kind::Order);
+        giveUp(Waiting::Kind::Order);
     m_nodeHand->take(std::move(object));
     showNodePanel();
 }
