@@ -466,6 +466,58 @@ private slots:
         QCOMPARE(d.skipped(), str("v5 0,50 no_corner"));
     }
 
+    // Numbers go on through groups in groups, and an open contour's end has none.
+    void cornersByNumberInGroups() {
+        Drawing d;
+        d.rectangle(0, 0, 10, 10);                                                 // v1
+        d.line({QJsonArray{20, 0}, QJsonArray{30, 0}, QJsonArray{30, 10}}, false); // v2
+        d.rectangle(40, 0, 10, 10);                                                // v3
+        d.rectangle(60, 0, 10, 10);                                                // v4
+        ACCEPTED(d.on("arrange.group", "v2 v3"));                                  // v5
+        ACCEPTED(d.on("arrange.group", "v5 v1 v4"));                               // v6
+        Registry reading;
+        QVERIFY(addQueryCommands(reading));
+        Session reader(reading, d.session.project());
+        const auto listed =
+            reader.run(str("query.segments"), {{str("object"), str("v6")}}, Author::Mcp);
+        QVERIFY(listed);
+        const QJsonArray all = listed.value().value.value(str("segments")).toArray();
+        QCOMPARE(all.size(), 14);
+        for (int i = 0; i < 14; ++i) {
+            const auto revision = d.session.revision();
+            ACCEPTED(d.on("corner.chamfer", "v6",
+                          {{str("distance"), 2}, {str("segments"), QJsonArray{i}}}));
+            const QString owner = all[i][str("object")].toString();
+            const bool isEnd = !all[i][str("closed")].toBool() && d.treated() == 0;
+            if (isEnd) {
+                QCOMPARE(owner, str("v2"));
+                QCOMPARE(d.session.revision(), revision);
+                continue;
+            }
+            QCOMPARE(d.treated(), 1);
+            for (const char* id : {"v1", "v2", "v3", "v4"})
+                QCOMPARE(d.segments(id),
+                         std::size_t(str(id) == str("v2") ? 2 : 4) + std::size_t(owner == str(id)));
+            const QJsonArray from = all[i][str("from")].toArray();
+            const Vec2 at{from[0].toDouble(), from[1].toDouble()};
+            for (const Segment& s : d.path(owner.toLatin1()).contours[0].segments())
+                QVERIFY(s.start() != at);
+            ACCEPTED(d.run("project.undo", {}));
+        }
+        const auto revision = d.session.revision();
+        const auto refused = [&](const QJsonValue& numbers) {
+            return d.on("corner.chamfer", "v6", {{str("distance"), 2}, {str("segments"), numbers}});
+        };
+        for (const QJsonValue& wrong :
+             {QJsonValue(1), QJsonValue(QJsonArray{1.5}), QJsonValue(QJsonArray{str("1")}),
+              QJsonValue(QJsonArray{QJsonValue()}), QJsonValue(QJsonArray{1e300})})
+            QCOMPARE(refused(wrong), str("wrong_type@segments"));
+        QCOMPARE(refused(QJsonArray{}), str("out_of_range@segments"));
+        QCOMPARE(refused(QJsonArray{14}), str("not_found@segments"));
+        QCOMPARE(refused(QJsonArray{9007199254740991.0}), str("not_found@segments"));
+        QCOMPARE(d.session.revision(), revision);
+    }
+
     // Two corners of a side of 10 cannot both have a radius of 6. The one further left is kept,
     // then the lower one, so the corner at 10,10 finds both its sides free.
     void filletWithoutRoom() {

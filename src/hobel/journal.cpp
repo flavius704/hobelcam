@@ -128,7 +128,7 @@ public:
     std::unique_ptr<doc::Session> session;
     Named saved;
     std::optional<Named> announced;
-    QString interrupted;
+    QByteArray begin; // of the command that was running, if any
     std::vector<qint64> steps;
     qint64 waste = 0;
 
@@ -199,18 +199,18 @@ bool Reader::takeStart(const FileRecord& record) {
 bool Reader::takeEvent(const FileRecord& record) {
     switch (record.kind) {
     case kBegin:
-        interrupted = mapFrom(record.bytes).value(text("command")).toString();
+        begin = record.bytes;
         waste += record.bytes.size();
         return true;
     case kEnded:
-        interrupted.clear();
+        begin.clear();
         return true;
     case kCommit: {
         const auto commit = io::commitFrom(record.bytes);
         const std::size_t reached = session->history().cursor;
         if (!commit || !session->replay(*commit))
             return false;
-        interrupted.clear();
+        begin.clear();
         if (commit->kind != Commit::Kind::Step) {
             waste += record.bytes.size();
             return true;
@@ -320,7 +320,7 @@ Journal::find(const JournalFolder& folder, const ProjectPath& path, const doc::R
 
     Found found;
     found.session = std::move(reader.session);
-    found.interrupted = std::move(reader.interrupted);
+    found.interrupted = mapFrom(reader.begin).value(text("command")).toString();
     if (reader.announced)
         found.unconfirmed = Unconfirmed{reader.announced->key, reader.announced->file,
                                         *reader.announced->hash, *reader.announced->revision};
@@ -331,6 +331,7 @@ Journal::find(const JournalFolder& folder, const ProjectPath& path, const doc::R
     journal.m_isNameOurs = true;
     journal.m_steps = std::move(reader.steps);
     journal.m_waste = reader.waste;
+    journal.m_begin = std::move(reader.begin);
     // What a crash left of a record must not follow the next one.
     journal.m_isStale = read == RecordFile::Read::Torn && !journal.m_file->cut();
     return std::optional(std::move(found));

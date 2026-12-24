@@ -36,6 +36,7 @@ public:
 
     // Where the point was chosen the last time.
     static Anchor remembered();
+    static QString whyTooFar();
 
 signals:
     void asked(const hobel::shell::TransformOrder& order);
