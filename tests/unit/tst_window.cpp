@@ -46,6 +46,7 @@
 #include <signal.h>
 
 #include <memory>
+#include <numbers>
 #include <random>
 
 using namespace hobel;
@@ -4419,6 +4420,213 @@ private slots:
             QVERIFY(shop.settles());
             QCOMPARE(shop.messages.isEmpty(), piece.has_value());
             QVERIFY(std::abs(before - lengthOf(shop) - (piece ? piece->length() : 0.0)) < 1e-6);
+            cuts += piece.has_value();
+        }
+        QVERIFY(cuts > 20);
+    }
+
+    // Nothing stays marked once the piece is gone, wherever the pointer went meanwhile.
+    void marksNothingThatIsGone_data() {
+        QTest::addColumn<bool>("isLeft");
+        QTest::addColumn<bool>("isOtherSheet");
+        QTest::newRow("the pointer leaves") << true << false;
+        QTest::newRow("another sheet") << false << true;
+        QTest::newRow("both") << true << true;
+    }
+    void marksNothingThatIsGone() {
+        QFETCH(const bool, isLeft);
+        QFETCH(const bool, isOtherSheet);
+        Workshop shop(1);
+        line(shop, {30, 0}, {30, 60});
+        line(shop, {50, 0}, {50, 60});
+        action(shop.window, "Add Sheet")->trigger();
+        QVERIFY(until([&] { return shop.canvas().sheet() != str("s1"); }));
+        Lists{shop}.choose("sheets", 0);
+        action(shop.window, "Scissors")->trigger();
+        QVERIFY(shop.settles());
+        shop.click({40, 10});
+        QVERIFY(shop.canvas().piece());
+        if (isLeft) {
+            QEvent leave(QEvent::Leave);
+            QApplication::sendEvent(&shop.canvas(), &leave);
+        }
+        if (isOtherSheet) {
+            Lists{shop}.choose("sheets", 1);
+            QVERIFY(shop.canvas().sheet() != str("s1"));
+            QVERIFY(!shop.canvas().piece());
+        }
+        QVERIFY(shop.settles());
+        QCOMPARE(contoursOf(shop, 0)[0].length(), 140.0);
+        QVERIFY(!shop.canvas().piece());
+    }
+
+    // The window's own changes are on their way too, not only its cuts. What is under the mouse
+    // is marked as it was before the undo.
+    void cutsAfterAnUndo() {
+        Workshop shop(0);
+        line(shop, {10, 100}, {200, 100});
+        line(shop, {80, 50}, {80, 150});
+        line(shop, {120, 50}, {120, 150});
+        action(shop.window, "Scissors")->trigger();
+        cutsWhatItShows(shop, {100, 100}, 40);
+        shop.go({40, 100});
+        QVERIFY(shop.canvas().piece());
+        QCOMPARE(shop.canvas().piece()->length(), 70.0);
+        action(shop.window, "Undo")->trigger();
+        shop.click({40, 100});
+        QVERIFY(shop.settles());
+        QVERIFY(shop.settles()); // a click that waited is sent only now
+        QCOMPARE(shop.messages, QStringList{});
+        QCOMPARE(lengthOf(shop), 390.0 - 70.0);
+    }
+
+    // What it was cut by is not seen by the host any more, and the window does not know yet.
+    void cutterIsHidden() {
+        Workshop shop(0);
+        line(shop, {10, 100}, {200, 100});
+        line(shop, {80, 50}, {80, 150});
+        line(shop, {120, 50}, {120, 150});
+        QCOMPARE(run(shop.project(), "layer.add", obj({{"sheet", "s1"}, {"name", "Upper"}})),
+                 QString());
+        QVERIFY(shop.settles());
+        const QString upper = layerIds(shop)[1];
+        QCOMPARE(run(shop.project(), "layer.move-objects", obj({{"objects", "v3"}, {"to", upper}})),
+                 QString());
+        QVERIFY(shop.settles());
+        action(shop.window, "Scissors")->trigger();
+        shop.go({100, 100});
+        QVERIFY(shop.canvas().piece());
+        QCOMPARE(shop.canvas().piece()->length(), 40.0);
+        QVERIFY(shop.isDoneUnseen("layer.show", obj({{"id", upper}, {"visible", false}})));
+        shop.click({100, 100});
+        QVERIFY(shop.settles());
+        QCOMPARE(lengthOf(shop), 390.0); // not 120 of it, where 40 were marked
+        QCOMPARE(shop.messages.size(), 1);
+    }
+
+    // Tangents, outlines that lie on each other, and an outline that meets another once.
+    void cutsWhereOutlinesTouch() {
+        Workshop shop(0);
+        line(shop, {10, 100}, {200, 100});
+        QCOMPARE(run(shop.project(), "draw.circle",
+                     obj({{"on", "l1"}, {"centre", QJsonArray{100, 130}}, {"radius", 30}})),
+                 QString());
+        rectangleAt(shop, {300, 100}, 60, 40);
+        rectangleAt(shop, {300, 100}, 30, 40);
+        QVERIFY(hasObjects(shop, 4));
+        action(shop.window, "Scissors")->trigger();
+        cutsWhatItShows(shop, {40, 100}, 90); // up to where the circle touches
+        QCOMPARE(frameOf(shop, 0), str("100.00,100.00 200.00,100.00"));
+        cutsWhatItShows(shop, {100, 160}, 60 * std::numbers::pi); // it has one meeting only
+        QCOMPARE(objectsIn(shop.project()), std::size_t(3));
+        cutsWhatItShows(shop, {360, 120}, 100); // the part that the smaller one does not cover
+    }
+
+    // Zooming moves the outlines under a mouse that rests.
+    void marksWhatIsUnderTheMouse() {
+        Workshop shop(1);
+        line(shop, {30, 0}, {30, 60});
+        line(shop, {50, 0}, {50, 60});
+        action(shop.window, "Scissors")->trigger();
+        shop.go({40, 10});
+        QVERIFY(shop.canvas().piece());
+        const QPointF mouse = shop.at({40, 10});
+        action(shop.window, "Zoom In")->trigger();
+        const geom::Vec2 now = shop.canvas().camera().toSheet(mouse);
+        QVERIFY(std::hypot(now.x - 40, now.y - 10) > 5);
+        QVERIFY(!shop.canvas().piece());
+        const double before = lengthOf(shop);
+        QTest::mouseClick(&shop.canvas(), Qt::LeftButton, {}, mouse.toPoint());
+        QCOMPARE(shop.messages, QStringList{str("There is no outline here.")});
+        shop.messages.clear();
+        QVERIFY(shop.settles());
+        QCOMPARE(lengthOf(shop), before);
+        action(shop.window, "Zoom Out")->trigger();
+        QVERIFY(shop.canvas().piece());
+        cutsWhatItShows(shop, {40, 10}, 20);
+    }
+
+    void hostDiesWithAClickWaiting() {
+        Workshop shop(1);
+        line(shop, {30, 0}, {30, 60});
+        line(shop, {50, 0}, {50, 60});
+        action(shop.window, "Scissors")->trigger();
+        QVERIFY(shop.settles());
+        shop.click({40, 10});
+        shop.click({40, 40});
+        QVERIFY(killHost(shop.window.project(0)));
+        QVERIFY(!cutStrip(shop) && !shop.canvas().isPicking() && !shop.canvas().piece());
+    }
+
+    // As cutsWhatItShowsAnywhere, with more kinds of objects, on layers of every kind.
+    void cutsOnLayersOfEveryKind() {
+        Workshop shop(0);
+        for (const char* name : {"Plain", "Locked", "Hidden"})
+            QCOMPARE(run(shop.project(), "layer.add", obj({{"sheet", "s1"}, {"name", name}})),
+                     QString());
+        QVERIFY(shop.settles());
+        const QStringList layers = layerIds(shop);
+        std::mt19937 random(5);
+        std::uniform_real_distribution<double> place(20.0, 380.0);
+        const auto point = [&] { return QJsonArray{place(random), place(random)}; };
+        for (int i = 0; i < 24; ++i) {
+            const QString& on = layers[i % 4];
+            QString error;
+            if (i % 3 == 0)
+                error = run(shop.project(), "draw.line",
+                            obj({{"on", on}, {"from", point()}, {"to", point()}}));
+            else if (i % 3 == 1)
+                error = run(shop.project(), "draw.circle",
+                            obj({{"on", on}, {"centre", point()}, {"radius", 50}}));
+            else
+                error = run(shop.project(), "draw.polyline",
+                            obj({{"on", on},
+                                 {"points", QJsonArray{point(), point(), point(), point()}},
+                                 {"closed", i % 2 == 0}}));
+            QCOMPARE(error, QString());
+        }
+        QVERIFY(hasObjects(shop, 24));
+        // Two of one layer as a group, and two as one object.
+        QCOMPARE(run(shop.project(), "arrange.group", obj({{"objects", "v1 v5"}})), QString());
+        QCOMPARE(run(shop.project(), "boolean.union", obj({{"objects", "v2 v14"}})), QString());
+        QCOMPARE(run(shop.project(), "layer.lock", obj({{"id", layers[2]}})), QString());
+        QCOMPARE(run(shop.project(), "layer.show", obj({{"id", layers[3]}, {"visible", false}})),
+                 QString());
+        QVERIFY(shop.settles());
+        action(shop.window, "Scissors")->trigger();
+        int cuts = 0;
+        for (int i = 0; i < 120; ++i) {
+            const auto view = shop.project().view();
+            const auto& layer = view->sheets[0].layers[random() % 4];
+            if (layer.drawables.empty())
+                continue;
+            const auto& contours = layer.drawables[random() % layer.drawables.size()]->contours;
+            const auto& segments = contours[random() % contours.size()].segments();
+            const geom::Vec2 at =
+                segments[random() % segments.size()].pointAt(place(random) / 400.0);
+            if (at.x < 1 || at.y < 1 || at.x > 599 || at.y > 399)
+                continue;
+            shop.go({590, 390});
+            shop.go(at);
+            const auto piece = shop.canvas().piece();
+            const double before = lengthOf(shop);
+            const auto kept = [&] {
+                double length = 0.0;
+                for (const std::size_t closed : {std::size_t(2), std::size_t(3)})
+                    for (const auto& one :
+                         shop.project().view()->sheets[0].layers[closed].drawables)
+                        for (const geom::Contour& contour : one->contours)
+                            length += contour.length();
+                return length;
+            };
+            const double untouched = kept();
+            shop.messages.clear();
+            shop.click(at);
+            QVERIFY(shop.settles());
+            QVERIFY2(shop.messages.isEmpty() == piece.has_value(),
+                     qPrintable(shop.messages.join(u' ')));
+            QVERIFY(std::abs(before - lengthOf(shop) - (piece ? piece->length() : 0.0)) < 1e-6);
+            QCOMPARE(kept(), untouched);
             cuts += piece.has_value();
         }
         QVERIFY(cuts > 20);
