@@ -6458,6 +6458,76 @@ private slots:
     }
 
     // An order is about what was chosen when it was given, also if something else is by its turn.
+    // The place is the one the pointer was at, wherever it goes until then.
+    void newNodeWaitsWithItsPlace() {
+        Workshop shop(1);
+        takeNodes(shop);
+        shop.click({60, 40});
+        shop.key(Qt::Key_Right);
+        QVERIFY(shop.settles());
+        action(shop.window, "Undo")->trigger();
+        shop.go({35, 10});
+        shop.key(Qt::Key_I);
+        shop.go({35, 40});
+        settleAll(shop);
+        QCOMPARE(contoursOf(shop, 0)[0].segments().size(), std::size_t(5));
+        QVERIFY(isNodeNear(shop, 0, {10, 10}) && isNodeNear(shop, 1, {35, 10}));
+        QVERIFY(isNodeNear(shop, 2, {60, 10}));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    // Nor may it reach the hand of a tool that was left.
+    void whatIsChosenIsNotForOthers_data() {
+        QTest::addColumn<bool>("isLeft");
+        QTest::newRow("another object") << false;
+        QTest::newRow("the tool left") << true;
+    }
+    void whatIsChosenIsNotForOthers() {
+        QFETCH(const bool, isLeft);
+        Workshop shop(2);
+        takeNodes(shop);
+        const Nodes nodes{shop};
+        shop.click({60, 40});
+        shop.key(Qt::Key_Right);
+        QVERIFY(shop.settles());
+        action(shop.window, "Undo")->trigger();
+        shop.key(Qt::Key_Delete);
+        action(shop.window, "Select All")->trigger();
+        if (isLeft) {
+            action(shop.window, "Select")->trigger();
+            settleAll(shop);
+            QVERIFY(!nodes.panel());
+        } else {
+            shop.click({135, 10});
+            settleAll(shop);
+            QCOMPARE(shop.selected(), QStringList{str("v2")});
+            QVERIFY(nodes.says("Click a node"));
+        }
+        for (const std::size_t i : {0U, 1U})
+            QCOMPARE(contoursOf(shop, i)[0].segments().size(), std::size_t(4));
+    }
+
+    // An order that does something is taken back by the Undo behind it.
+    void nodesUndoBehindAnOrder() {
+        Workshop shop(1);
+        savedOnce(shop);
+        takeNodes(shop);
+        shop.click({60, 40});
+        shop.key(Qt::Key_Right);
+        QVERIFY(shop.settles());
+        action(shop.window, "Undo")->trigger();
+        shop.key(Qt::Key_Delete);
+        action(shop.window, "Save")->trigger();
+        action(shop.window, "Undo")->trigger();
+        settleAll(shop);
+        QCOMPARE(Nodes::of(shop.project().view(), 0), str("10,10 60,10 60,40 10,40"));
+        QCOMPARE(shop.messages, QStringList{});
+        // It was carried out, not only left out.
+        action(shop.window, "Redo")->trigger();
+        settleAll(shop);
+        QCOMPARE(Nodes::of(shop.project().view(), 0), str("10,10 60,10 10,40"));
+    }
+
     void whatIsChosenNextWaits_data() {
         QTest::addColumn<QString>("next");
         QTest::addColumn<QString>("says");
