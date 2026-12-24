@@ -72,6 +72,7 @@ QByteArray lineTo(int x, int y) {
 }
 
 const QByteArray kStroke = moveTo(0, 100) + lineTo(5, 100);
+const QByteArray kNoPen = pen(5, 0, 0, 0);
 
 // Groups written as words such as "0=LINE 8=cut 10=0", each two lines of the file. A ~ is
 // a space.
@@ -144,6 +145,18 @@ QString unsound(const Imported& result) {
 class ReviewImportReaders : public QObject {
     Q_OBJECT
 private slots:
+    // An arc is a line, and a line has no filling.
+    void arcsAreNeverFilled() {
+        const QByteArray noLine = kNoPen + use(0);
+        const Imported part = readWmf(wmf(noLine + order(0x0817, {0, 5, 95, 50, 100, 10, 90, 0})));
+        QCOMPARE(shapes(part), u"");
+        QCOMPARE(codes(part), u"invisible");
+        const Imported whole =
+            readWmf(wmf(noLine + order(0x0817, {95, 50, 95, 60, 100, 10, 90, 0})));
+        QCOMPARE(shapes(whole), u"");
+        QCOMPARE(codes(whole), u"invisible");
+    }
+
     // Corners that are much longer than wide, against the equation of the ellipse.
     void cornersOfAnyShape_data() {
         QTest::addColumn<int>("across");
@@ -231,6 +244,31 @@ private slots:
             const QString wrong = unsound(readWmf(file));
             QVERIFY2(wrong.isEmpty(), qPrintable(wrong + u' ' + QString::number(round)));
         }
+    }
+
+    // What only shows in one of the holes of a mask shows as a whole all the same.
+    void masksOfTwoParts() {
+        const QByteArray mask = "q *u 0 0 m 10 0 L 10 10 L 0 10 L h W n "
+                                "20 0 m 30 0 L 30 10 L 20 10 L h W n *U ";
+        const Imported inside = ai(mask + "1 1 m 9 9 L S 21 1 m 29 9 L S Q");
+        QCOMPARE(shapes(inside), u"#000000: 1,1 L9,9; 21,1 L29,9");
+        QCOMPARE(codes(inside), u"");
+        QCOMPARE(codes(ai(mask + "1 1 m 9 19 L S Q")), u"clipped");
+    }
+
+    // The programs that write such files are not all of Adobe, and this is how PostScript
+    // writes numbers too.
+    void numbersWithExponents() {
+        const Imported result = ai("1e1 2.5E1 m 30 40 L S");
+        QVERIFY2(shapes(result) == u"#000000: 10,25 L30,40" || codes(result) == u"invalid",
+                 qPrintable(shapes(result)));
+    }
+
+    // Everything after it is missing, so there has to be a word about it.
+    void textWithoutAnEnd() {
+        const Imported result = ai("1 2 m 3 4 L S 0 To (a) Tx 5 6 m 7 8 L S");
+        QVERIFY2(shapes(result).contains(u"5,6 L7,8") || codes(result).contains(u"cut_short"),
+                 qPrintable(shapes(result) + u" / " + codes(result)));
     }
 
     void damagedAi() {

@@ -10,10 +10,12 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTest>
 
+#include <algorithm>
 #include <cmath>
 #include <memory>
 
@@ -117,6 +119,38 @@ private slots:
 #endif
     }
 
+    // Too much is too much, however quickly it was said.
+    void printsTooMuchAtOnce() {
+#ifdef Q_OS_UNIX
+        const auto result = run("head -c 3000 /dev/zero\n", {.mostPrinted = 1000});
+        QCOMPARE(textOf(result), u"Script could not convert the file: it had too much to say."_s);
+#else
+        QSKIP("Needs a shell");
+#endif
+    }
+
+    // runConverter() "has ended the program before it returns", and that has to be true for what
+    // the program started too. It ends by itself after 6 seconds.
+    void whatItStartedEndsToo() {
+#ifdef Q_OS_UNIX
+        const auto result = run("(i=0; while [ $i -lt 60 ]; do echo $i > alive; sleep 0.1; "
+                                "i=$((i+1)); done)\necho end\n",
+                                {.milliseconds = 500});
+        QVERIFY(!result);
+        const auto sign = [&] {
+            QFile file(path(u"alive"_s));
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        };
+        QTest::qSleep(200);
+        const QByteArray before = sign();
+        QVERIFY(!before.isEmpty());
+        QTest::qSleep(500);
+        QCOMPARE(sign(), before);
+#else
+        QSKIP("Needs a shell");
+#endif
+    }
+
     // Whatever paper a file asks for, its drawing is where it says.
     void paperOfPostScript_data() {
         QTest::addColumn<QByteArray>("before");
@@ -144,6 +178,61 @@ private slots:
         QFETCH(const QByteArray, before);
         for (const char* const end : {"showpage\n", ""})
             QCOMPARE(boxOf(import("%!PS-Adobe-3.0\n" + before + kDrawing + end)), u"10 20 60 80"_s);
+    }
+
+    // A file can turn its page and move it. Where the drawing is then can be argued about, but
+    // not that it is there, in its size and near.
+    void turnedAndMovedPages_data() {
+        QTest::addColumn<QByteArray>("before");
+        QTest::newRow("turned once") << QByteArray("<< /Orientation 1 >> setpagedevice");
+        QTest::newRow("upside down") << QByteArray("<< /Orientation 2 >> setpagedevice");
+        QTest::newRow("lying") << QByteArray(
+            "<< /PageSize [595 842] /Orientation 3 >> setpagedevice");
+        QTest::newRow("moved") << QByteArray("<< /PageOffset [20 30] >> setpagedevice");
+        QTest::newRow("not moved") << QByteArray("<< /PageOffset [0 0] >> setpagedevice");
+    }
+    void turnedAndMovedPages() {
+        if (QStandardPaths::findExecutable(u"gs"_s).isEmpty())
+            QSKIP("Ghostscript is not installed");
+        QFETCH(const QByteArray, before);
+        const auto reply = import("%!PS-Adobe-3.0\n" + before + kDrawing + "showpage\n");
+        if (!reply)
+            return; // to refuse it is honest too
+        const QString got =
+            boxOf(reply) + u' ' +
+            QString::fromUtf8(QJsonDocument(reply.value().value).toJson(QJsonDocument::Compact));
+        QVERIFY2(reply.value().value.value(u"total"_s).toInt() == 1, qPrintable(got));
+        const QJsonValue low = reply.value().value.value(u"min"_s);
+        const QJsonValue high = reply.value().value.value(u"max"_s);
+        double sides[2];
+        for (const int i : {0, 1}) {
+            sides[i] = (high[i].toDouble() - low[i].toDouble()) / kPoint;
+            QVERIFY2(std::abs(low[i].toDouble()) / kPoint < 2000.0, qPrintable(got));
+        }
+        QVERIFY2(std::abs(std::min(sides[0], sides[1]) - 50.0) < 0.01 &&
+                     std::abs(std::max(sides[0], sides[1]) - 60.0) < 0.01,
+                 qPrintable(got));
+    }
+
+    // Old programs paint the whole page white first. The drawing must not get coarse by that.
+    void paintedPage() {
+        if (QStandardPaths::findExecutable(u"gs"_s).isEmpty())
+            QSKIP("Ghostscript is not installed");
+        write(u"in"_s, "%!PS-Adobe-3.0\ngsave clippath 1 setgray fill grestore\n"
+                       "10.123 20.456 moveto 60.789 20.456 lineto stroke showpage\n");
+        Session session(m_registry, hobel::test::emptyProject());
+        const auto reply = session.run(
+            u"project.import"_s, {{u"sheet"_s, u"s1"_s}, {u"file"_s, path(u"in"_s)}}, Author::Mcp);
+        QVERIFY(reply);
+        double nearest = 1e300;
+        for (const LayerPtr& layer : session.project().sheets.front()->layers)
+            for (const ObjectPtr& object : layer->objects)
+                if (const Path* const drawn = std::get_if<Path>(&object->content))
+                    for (const geom::Contour& contour : drawn->contours)
+                        nearest =
+                            std::min(nearest, geom::distance(contour.start(),
+                                                             geom::Vec2{10.123, 20.456} * kPoint));
+        QVERIFY2(nearest < 0.0025, qPrintable(QString::number(nearest) + u" mm"));
     }
 
     // A file may end itself. What was drawn before is there, or somebody says that it is not.
