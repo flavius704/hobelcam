@@ -16,6 +16,7 @@
 #include <QTemporaryDir>
 #include <QTest>
 
+#include <functional>
 #include <memory>
 
 using namespace hobel;
@@ -79,12 +80,15 @@ class RecoveryTest : public QObject {
         std::unique_ptr<Peer> peer;
         QJsonObject loaded;
     };
-    static Started start(const ProjectPath& path, Mode mode) {
+    static Started
+    start(const ProjectPath& path, Mode mode, const std::function<void()>& beforeLoading = [] {}) {
         Started started = connected(path, mode);
-        if (started.peer)
+        if (started.peer) {
+            beforeLoading();
             started.loaded = started.peer->command(mode == Mode::New    ? "project.new"
                                                    : mode == Mode::Open ? "project.open"
                                                                         : "project.recover");
+        }
         return started;
     }
     // The same without the command.
@@ -364,20 +368,21 @@ private slots:
         QCOMPARE(objectsIn(file("job.hbl")), 3);
     }
 
-    // Such a host cannot take the lock of another path any more. What it has stays safe.
+    // Such a host can still save under another path, and what it has stays safe.
     void registryGoneAndUntitled() {
         const ProjectPath none = ProjectPath::untitled();
         const QJsonObject other = obj({{"path", file("other.hbl")}});
         auto gui = start(none, Mode::New);
         QVERIFY(gui.peer && draw(*gui.peer) == 1);
         removeRegistry();
-        QCOMPARE(codeOf(gui.peer->command("project.save-as", other)), str("runtime_dir_failed"));
+        QCOMPARE(codeOf(gui.peer->command("project.save-as", other)), QString());
+        QCOMPARE(objectsIn(file("other.hbl")), 1);
         QCOMPARE(draw(*gui.peer), 2);
         gui.peer.reset();
-        gui = start(none, Mode::Recover);
+        gui = start(path("other.hbl"), Mode::Recover);
         QVERIFY(gui.peer);
         QCOMPARE(doneAt(gui.loaded), 2);
-        QCOMPARE(doneAt(gui.peer->command("project.save-as", other)), 2);
+        QCOMPARE(doneAt(save(*gui.peer)), 2);
         QCOMPARE(objectsIn(file("other.hbl")), 2);
     }
 
@@ -396,7 +401,7 @@ private slots:
         QVERIFY(second.peer);
         QCOMPARE(registry.entryList({str("*.json")}, QDir::Files).size(), 1);
         QCOMPARE(close(*first.peer), QString());
-        QEXPECT_FAIL("", "The first host removes the record of the second, M1-39", Continue);
+        QEXPECT_FAIL("", "The first host removes the record of the second, M1-52", Continue);
         QCOMPARE(registry.entryList({str("*.json")}, QDir::Files).size(), 1);
         QCOMPARE(draw(*second.peer), 1);
     }
@@ -520,6 +525,34 @@ private slots:
             QVERIFY(gui.peer && doneAt(gui.loaded) == 2);
             QVERIFY(hasJournal(none));
         }
+    }
+
+    // The registry's folder is removed after the host was found, before it recovers.
+    void duringSaveAsWithoutTheFolder() {
+        const ProjectPath none = ProjectPath::untitled();
+        auto gui = start(none, Mode::New);
+        QVERIFY(gui.peer && draw(*gui.peer) == 1);
+        const QByteArray before = bytesOf(journalOf(none));
+        QCOMPARE(doneAt(gui.peer->command("project.save-as", obj({{"path", file("job.hbl")}}))), 1);
+        kill(gui);
+        const ProjectPath target = path("job.hbl");
+        QVERIFY(QFile::remove(journalOf(target)));
+        announce(none, before, target, 1);
+
+        gui = start(none, Mode::Recover, [this] {
+            if (!QDir(file("run/hobelcam")).removeRecursively())
+                qFatal("The folder stays.");
+        });
+        QVERIFY(gui.peer);
+        QCOMPARE(doneAt(gui.loaded), 1);
+        QCOMPARE(gui.peer->next("session.file")->value(str("path")), target.shared());
+        QVERIFY(!hasJournal(none) && hasJournal(target));
+        const auto lock = PathLock::take(Registry::open().value(), target);
+        QVERIFY(!lock);
+        QCOMPARE(lock.error().code, str("busy"));
+        QCOMPARE(draw(*gui.peer), 2);
+        QCOMPARE(doneAt(save(*gui.peer)), 2);
+        QCOMPARE(objectsIn(target.file()), 2);
     }
 
     // With overwrite, too.

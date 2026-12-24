@@ -4,6 +4,7 @@
 #include "proto/frame.h"
 
 #include <QDir>
+#include <QFileInfo>
 #include <QJsonArray>
 
 #include <algorithm>
@@ -54,6 +55,21 @@ doc::Result<proto::ProjectPath> destination(const QString& path) {
     if (!found && found.error().code == u"not_found")
         found = ProjectPath::of(path, ProjectPath::For::New);
     return found;
+}
+
+// Whether the path leads to the project's own place, and not only to the same file.
+bool isAt(const proto::ProjectPath& project, const QString& path) {
+    return !project.isUntitled() && QFileInfo(path).canonicalFilePath() == project.file();
+}
+
+// The registry's folder may have been removed and made again while this host runs. Whoever looks
+// for a host looks into the new one.
+doc::Result<proto::PathLock> lockAsNow(const proto::Registry& registry,
+                                       const proto::ProjectPath& path) {
+    const auto now = registry.reopened();
+    if (!now)
+        return now.error();
+    return proto::PathLock::take(now.value(), path);
 }
 
 // Takes a move back that has not been finished, whatever the reason.
@@ -387,7 +403,7 @@ void Engine::settle(Journal::Found& found) {
     const auto path = ProjectPath::of(save.file, ProjectPath::For::Existing);
     if (!path || path.value().key() != save.key)
         return journal.withdraw();
-    auto lock = proto::PathLock::take(m_registration.registry(), path.value());
+    auto lock = lockAsNow(m_registration.registry(), path.value());
     const Move move(m_registration);
     if (!lock || m_registration.startMove(std::move(lock).value()) ||
         !journal.confirm(path.value(), save))
@@ -411,12 +427,15 @@ std::optional<RpcError> Engine::saveProject(const Job& job, const doc::Command& 
     ProjectPath target = current;
     std::optional<proto::PathLock> lock;
     if (call.name == u"project.save-as") {
-        const auto given = destination(arguments.text("path"));
-        if (!given)
+        const QString asked = arguments.text("path");
+        // Its own file may have got a second name since it was opened. That does not stop
+        // project.save either.
+        if (const auto given = destination(asked))
+            target = given.value();
+        else if (given.error().code != u"several_names" || !isAt(current, asked))
             return rpcError(given.error());
-        target = given.value();
         if (!(target == current)) {
-            auto taken = proto::PathLock::take(m_registration.registry(), target);
+            auto taken = lockAsNow(m_registration.registry(), target);
             if (!taken)
                 return rpcError(taken.error());
             lock.emplace(std::move(taken).value());
