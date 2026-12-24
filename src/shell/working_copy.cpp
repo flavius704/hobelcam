@@ -172,8 +172,46 @@ void WorkingCopy::changeAt(const std::vector<doc::Id>& ids, const QString& comma
     send(command, args, std::move(edit), seen());
 }
 
+void WorkingCopy::run(const QString& command, const QJsonObject& args, ProjectClient::Reply reply,
+                      ProjectClient::Controls controls) {
+    m_client.command(command, args, step(std::move(reply)), std::move(controls));
+}
+
+void WorkingCopy::wasRun(std::int64_t revision) {
+    m_stepped = std::max(m_stepped, revision);
+}
+
+void WorkingCopy::undo(ProjectClient::Reply reply) {
+    m_client.undo(step(std::move(reply)));
+}
+
+void WorkingCopy::redo(ProjectClient::Reply reply) {
+    m_client.redo(step(std::move(reply)));
+}
+
+ProjectClient::Reply WorkingCopy::step(ProjectClient::Reply reply) {
+    const Step isWaiting = std::make_shared<bool>(true);
+    std::erase_if(m_steps, [](const auto& each) { return each.expired(); });
+    m_steps.push_back(isWaiting);
+    return [this, isWaiting, reply = std::move(reply)](const ProjectClient::Outcome& outcome) {
+        *isWaiting = false;
+        if (!refusal(outcome))
+            wasRun(std::get<QJsonObject>(outcome).value(text("revision")).toInteger());
+        reply(outcome);
+        // The view with it comes later than the reply, and says so itself.
+        if (!isBehind())
+            emit changed();
+    };
+}
+
 bool WorkingCopy::isBehind() const {
-    return std::ranges::any_of(m_edits, [](const Edit& edit) { return !isShown(edit); });
+    const auto isWaiting = [](const std::weak_ptr<bool>& each) {
+        const Step step = each.lock();
+        return step && *step;
+    };
+    return std::ranges::any_of(m_edits, [](const Edit& edit) { return !isShown(edit); }) ||
+           std::ranges::any_of(m_steps, isWaiting) ||
+           (m_client.view() && m_client.view()->revision < m_stepped);
 }
 
 bool WorkingCopy::isShown(const Edit& edit) {
