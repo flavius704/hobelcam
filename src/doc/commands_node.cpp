@@ -523,7 +523,8 @@ std::vector<Command> nodeCommands() {
         QStringLiteral(
             "A smooth node stays smooth: the other handle turns and keeps its length, or gets the "
             "same length if the node is symmetric. Next to a line or an arc, the handle goes to "
-            "the nearest place that keeps the direction. Refused with no_handle if there is no "
+            "the nearest place that keeps the direction, and never quite to the node. Refused with "
+            "no_handle if there is no "
             "curve on that side, and with degenerate if the curve would become a point.") +
             common));
     all.push_back(withDetails(
@@ -539,7 +540,8 @@ std::vector<Command> nodeCommands() {
                 setType),
         QStringLiteral(
             "The type is not stored, but follows from the shape. A smooth node that becomes a "
-            "corner loses both handles, and a curve without any becomes a line. For smooth, "
+            "corner loses both handles, and a curve without any becomes a line. Two lines there "
+            "and back become one open line. For smooth, "
             "handles turn to a line or an arc beside them, or both to the middle between their "
             "directions; two lines both become curves. Symmetric makes both equally long, and "
             "lines beside it always become curves. Left out are ends of open contours, with the "
@@ -566,8 +568,9 @@ std::vector<Command> nodeCommands() {
         QStringLiteral(
             "The nodes on both sides are joined by one segment: a line in place of lines, an arc "
             "in place of arcs of one circle, and otherwise a curve that keeps close to the old "
-            "shape. Without its end, an open contour ends at the next node. A contour with fewer "
-            "than two nodes left goes, and so does a path without contours: nodes is 0 then.") +
+            "shape. Without its end, an open contour ends at the next node, and goes if there is "
+            "only one left. A closed contour with one node left becomes one curve from it back to "
+            "it, but goes if it was of lines. A path without contours goes too: nodes is 0 then.") +
             renumbered + common));
     all.push_back(withDetails(
         declare(
