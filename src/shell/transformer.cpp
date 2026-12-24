@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "shell/transformer.h"
 
+#include "doc/document.h"
 #include "geom/tolerance.h"
 
 #include <QJsonArray>
@@ -130,6 +131,23 @@ std::optional<Transformer::Call> Transformer::size(const TransformOrder& order) 
     return Call{text("transform.scale"), {{text("x"), *x}, {text("y"), *y}}, {}};
 }
 
+geom::Vec2 Transformer::way(const TransformOrder& order) const {
+    const geom::Vec2 from =
+        order.kind == TransformOrder::Kind::MoveTo ? m_point.value_or(geom::Vec2{}) : geom::Vec2{};
+    return {order.x ? *order.x - from.x : 0.0, order.y ? *order.y - from.y : 0.0};
+}
+
+bool Transformer::isTooFar(const TransformOrder& order) const {
+    using Kind = TransformOrder::Kind;
+    if (isEmpty() || (order.kind != Kind::MoveTo && order.kind != Kind::MoveBy))
+        return false;
+    const geom::Vec2 by = way(order);
+    const auto isBeyond = [](geom::Vec2 at) {
+        return std::max(std::abs(at.x), std::abs(at.y)) > doc::kLargestCoordinate;
+    };
+    return isBeyond(m_box.min + by) || isBeyond(m_box.max + by);
+}
+
 std::optional<Transformer::Call> Transformer::call(const TransformOrder& order) const {
     using Kind = TransformOrder::Kind;
     if (!m_point)
@@ -138,10 +156,8 @@ std::optional<Transformer::Call> Transformer::call(const TransformOrder& order) 
     switch (order.kind) {
     case Kind::MoveTo:
     case Kind::MoveBy: {
-        const bool isTo = order.kind == Kind::MoveTo;
-        const geom::Vec2 by{order.x ? *order.x - (isTo ? m_point->x : 0.0) : 0.0,
-                            order.y ? *order.y - (isTo ? m_point->y : 0.0) : 0.0};
-        if (by == geom::Vec2{})
+        const geom::Vec2 by = way(order);
+        if (by == geom::Vec2{} || isTooFar(order))
             return std::nullopt;
         return Call{text("transform.move"), {{text("by"), QJsonArray{by.x, by.y}}}, by};
     }

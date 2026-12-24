@@ -49,6 +49,7 @@ WorkingCopy::WorkingCopy(ProjectClient& client, QObject* parent)
     connect(&client, &ProjectClient::selectionAnnounced, this, &WorkingCopy::announced);
     // Somebody may be waiting for the picture to catch up with it.
     connect(&client, &ProjectClient::historyDropped, this, [this] {
+        emit stepRefused();
         if (!isBehind())
             emit changed();
     });
@@ -61,6 +62,12 @@ void WorkingCopy::begin() {
 void WorkingCopy::end() {
     m_began.reset();
     showSelection();
+}
+
+void WorkingCopy::asSeen(std::int64_t revision, const std::function<void()>& act) {
+    const std::optional<std::int64_t> before = std::exchange(m_asSeen, revision);
+    act();
+    m_asSeen = before;
 }
 
 // ---- Edits
@@ -202,6 +209,8 @@ ProjectClient::Reply WorkingCopy::step(ProjectClient::Reply reply) {
         *isWaiting = false;
         if (!refusal(outcome))
             wasRun(std::get<QJsonObject>(outcome).value(text("revision")).toInteger());
+        if (refusal(outcome))
+            emit stepRefused();
         reply(outcome);
         // The view with it comes later than the reply, and says so itself.
         if (!isBehind())
@@ -278,25 +287,24 @@ void WorkingCopy::edited(std::list<Edit>::iterator edit, const ProjectClient::Ou
     const QString nothing = edit->failed;
     m_edits.erase(edit);
     build();
+    if (error)
+        emit refused(reasonOf(*error) + u' ' + nothing);
     emit changed();
-    if (!error)
-        return;
-    if (error->code() != u"items_changed") {
-        emit refused(error->message + u' ' + nothing);
-        return;
-    }
+}
+
+QString WorkingCopy::reasonOf(const proto::RpcError& error) const {
+    if (error.code() != u"items_changed")
+        return error.message;
     QStringList ids;
-    for (const QJsonValue& id : error->data.value(text("ids")).toArray())
+    for (const QJsonValue& id : error.data.value(text("ids")).toArray())
         if (ids.size() < kMostSaid)
             ids << nameOf(id.toString());
-    const qint64 more = error->data.value(text("total")).toInteger() - ids.size();
+    const qint64 more = error.data.value(text("total")).toInteger() - ids.size();
     if (more > 0)
         ids << tr("%n more", nullptr, static_cast<int>(more));
-    emit refused(
-        (ids.isEmpty()
-             ? tr("Another program changed the selection meanwhile.")
-             : tr("Another program changed this meanwhile: %1.").arg(ids.join(text(", ")))) +
-        u' ' + nothing);
+    return ids.isEmpty()
+               ? tr("Another program changed the selection meanwhile.")
+               : tr("Another program changed this meanwhile: %1.").arg(ids.join(text(", ")));
 }
 
 QString WorkingCopy::nameOf(const doc::Id& id) const {
