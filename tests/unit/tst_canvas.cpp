@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 // Camera, painter, canvas and the numbers people type.
 #include "geom/shapes.h"
+#include "shell/camera.h"
 #include "shell/canvas.h"
 #include "shell/new_project_dialog.h"
 #include "shell/number_text.h"
@@ -1367,6 +1368,8 @@ private slots:
             QCOMPARE(numberText(1250.5), str(shown));
             for (const double value : {0.1, 1.0 / 3.0, 1e-7, 1e6, 2500.0})
                 QCOMPARE(readNumber(numberText(value)), std::optional(value));
+            for (const char* plain : {"0", "100000", "1000000000", "-2000000"})
+                QCOMPARE(numberText(str(plain).toDouble()), str(plain));
         }
         QLocale::setDefault(usual);
     }
@@ -1747,6 +1750,78 @@ private slots:
         desk.canvas.setPicking(false);
         QVERIFY(!desk.canvas.piece());
         QVERIFY(!hasRed(image(), on));
+    }
+
+    void picksWithSnapping() {
+        Desk desk(several());
+        std::vector<geom::Vec2> picked;
+        QObject::connect(&desk.canvas, &Canvas::picked, [&](geom::Vec2 p) { picked.push_back(p); });
+        const auto take = [&] { return std::exchange(picked, {}); };
+        using Places = std::vector<geom::Vec2>;
+        desk.canvas.setPicking(true, true);
+        desk.go({30.5, 29.5}); // half a mm beside the corner of v3, and 5 pixels are 1.25
+        QVERIFY(desk.canvas.snap());
+        QCOMPARE(desk.canvas.snap()->point, geom::Vec2(30, 30));
+        desk.click({30.5, 29.5});
+        QCOMPARE(take(), Places{geom::Vec2(30, 30)});
+        // Ctrl means the other, for a click as well as for what is shown.
+        QTest::keyPress(&desk.canvas, Qt::Key_Control);
+        QVERIFY(!desk.canvas.snap());
+        desk.click({30.5, 29.5}, Qt::ControlModifier);
+        QCOMPARE(take(), Places{geom::Vec2(30.5, 29.5)});
+        QTest::keyRelease(&desk.canvas, Qt::Key_Control);
+        QVERIFY(desk.canvas.snap());
+        desk.canvas.setSnapping(false);
+        desk.click({30.5, 29.5});
+        QCOMPARE(take(), Places{geom::Vec2(30.5, 29.5)});
+        desk.canvas.setSnapping(true);
+        // Where nothing is, a round number, whatever the scale.
+        desk.canvas.zoomBy(1.37);
+        desk.click({100, 40});
+        const Places round = take();
+        QCOMPARE(round.size(), std::size_t(1));
+        const double steps = desk.canvas.camera().stepsPerMm();
+        QCOMPARE(round[0], geom::Vec2(roundedTo(round[0].x, steps), roundedTo(round[0].y, steps)));
+        QVERIFY(geom::distance(round[0], {100, 40}) < 0.5);
+        // The mark goes with the pointer, and with the picking.
+        desk.go({30, 30});
+        QVERIFY(desk.canvas.snap());
+        QEvent leave(QEvent::Leave);
+        QCoreApplication::sendEvent(&desk.canvas, &leave);
+        QVERIFY(!desk.canvas.snap());
+        desk.go({30, 29});
+        QVERIFY(desk.canvas.snap());
+        desk.canvas.setPicking(false);
+        QVERIFY(!desk.canvas.snap());
+        // Picking without it is as it was.
+        desk.canvas.setPicking(true);
+        desk.go({30, 30});
+        QVERIFY(!desk.canvas.snap());
+    }
+
+    void marksTheReference() {
+        Desk desk(std::make_shared<proto::View>(*sample()));
+        const auto isMarked = [&](geom::Vec2 at) {
+            const QImage image = desk.canvas.grab().toImage();
+            const QPoint middle = (QPointF(desk.at(at)) * image.devicePixelRatio()).toPoint();
+            const QColor colour = image.pixelColor(middle);
+            return colour.red() > 150 && colour.green() < 120 && colour.blue() > 110;
+        };
+        QVERIFY(!isMarked({100, 50}));
+        desk.canvas.setReference(geom::Vec2(100, 50));
+        QVERIFY(isMarked({100, 50}));
+        // It goes along with what is dragged, before anyone else knows of that.
+        desk.click({50, 50});
+        desk.press({50, 50}, Qt::ControlModifier);
+        desk.go({60, 50});
+        desk.go({70, 50});
+        QVERIFY(isMarked({120, 50}));
+        QVERIFY(!isMarked({100, 50}));
+        QTest::keyClick(&desk.canvas, Qt::Key_Escape);
+        QVERIFY(isMarked({100, 50}));
+        desk.release({70, 50});
+        desk.canvas.setReference({});
+        QVERIFY(!isMarked({100, 50}));
     }
 };
 

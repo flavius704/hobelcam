@@ -7,7 +7,12 @@ namespace hobel::shell {
 
 // What the left button does in the picture.
 struct Tool {
-    enum class Kind { Select, Draw, Cut };
+    enum class Kind {
+        Select,
+        Draw,
+        Cut,
+        Transform // selects and moves too, and there are numbers for it
+    };
     Kind kind = Kind::Select;
     const DrawTool* draw = nullptr; // only to draw
 

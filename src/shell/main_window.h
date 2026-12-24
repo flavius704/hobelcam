@@ -69,6 +69,7 @@ private:
         Tool tool;
     };
     std::vector<ToolAction> m_tools;
+    QAction* m_transform = nullptr; // one of them
     QMenu* m_toLayer = nullptr;
     QAction* m_zoomIn = nullptr;
     QAction* m_zoomOut = nullptr;

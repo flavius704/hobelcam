@@ -191,6 +191,7 @@ target_link_libraries(review_offset PRIVATE hobel_flags hobel_geom)
 add_test(NAME review_offset COMMAND review_offset)
 hobel_test(tst_sheet_index SOURCES unit/tst_sheet_index.cpp DEPENDS hobel_shell)
 hobel_test(tst_corner_picker SOURCES unit/tst_corner_picker.cpp DEPENDS hobel_shell)
+hobel_test(tst_transformer SOURCES unit/tst_transformer.cpp DEPENDS hobel_shell)
 hobel_test(tst_canvas SOURCES unit/tst_canvas.cpp support/widget_test_main.h DEPENDS hobel_shell)
 hobel_test(tst_path_tools SOURCES unit/tst_path_tools.cpp support/peer.h support/widget_test_main.h
     DEPENDS hobel_shell)
@@ -201,7 +202,7 @@ hobel_test(tst_side_panel SOURCES unit/tst_side_panel.cpp support/peer.h support
 if(UNIX) # hosts are stopped with signals
   hobel_test(tst_window SOURCES unit/tst_window.cpp support/peer.h support/small_pdf.h
       support/widget_test_main.h unit/doc_samples.h
-      DEPENDS hobel_shell hobel_io PARTS 4)
+      DEPENDS hobel_shell hobel_io PARTS 6)
   target_compile_definitions(tst_window PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>"
       HOBEL_SLOW_HOST="$<TARGET_FILE:slow_host>")
   add_dependencies(tst_window hobel slow_host)

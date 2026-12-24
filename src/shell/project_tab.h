@@ -7,11 +7,13 @@
 #include "shell/scissors.h"
 #include "shell/sheet_index.h"
 #include "shell/tool.h"
+#include "shell/transformer.h"
 
 #include <QPointer>
 #include <QWidget>
 
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -32,6 +34,7 @@ class DrawPanel;
 class ImportDialog;
 class PathPanel;
 class SidePanel;
+class TransformPanel;
 struct DrawCall;
 struct PanelEdit;
 struct PathTool;
@@ -104,10 +107,12 @@ private:
     // Empty, and the person told why, if there is none that can be changed.
     std::vector<doc::Id> takeSelected();
     void moveSelectedBy(int layers);
+    void moveBy(const std::vector<doc::Id>& ids, int layers, const doc::Id& sheet);
     void edit(const PanelEdit& edit);
     void send(const PanelEdit& edit);
     void showEnd();
     void askImport(const QString& path);
+    void openImport(const QString& path);
     void showImported();
     struct Export {
         QString what; // for the person
@@ -128,6 +133,11 @@ private:
     Scissors::Cut showCut(geom::Vec2 point);
     void cut(geom::Vec2 point);
     void carryOut(const Scissors::Cut& cut, geom::Vec2 point);
+    void beginToTransform();
+    void showTransformer();
+    void pickReference(bool isPicking);
+    void transform(const TransformOrder& order);
+    void carryOut(const TransformOrder& order);
     // For the strip of a tool that a single corner can be clicked for.
     bool isAtCorners() const;
     CornerPicker::Look showCorner(std::optional<geom::Vec2> point); // the pointer is there
@@ -137,6 +147,31 @@ private:
     struct NextClick;
     void cutNext(const NextClick& next);
     void pickNext(const NextClick& next);
+    // What the person does while something before it still has to be worked out waits for that, and
+    // is then done in the order it was asked for.
+    struct Waiting {
+        enum class Kind {
+            Order,   // of the transform tool, about what comes of the one before it
+            Click,   // of a tool, about something in the picture
+            Edit,    // any other one
+            History, // undo or redo
+            File,    // saves or reads and changes nothing that Undo is about
+            Close
+        };
+        Kind kind;
+        std::function<void()> act;
+        std::function<void()> giveUp = {}; // called if Undo takes it back
+    };
+    void inTurn(Waiting next);            // at once if nothing is in its way
+    void carryOutWaiting();               // as far as it can be
+    bool dropWaiting(Waiting::Kind kind); // whether there was one
+    // All of the kind, with every Undo behind the first one, as that may be about it.
+    void giveUp(Waiting::Kind kind);
+    // The one whose turn it is, for this reason.
+    void giveUpThis(const QString& why);
+    void dropLastClick();
+    void leaveOut(); // what cannot follow something that was refused
+    void sayRefused(const QString& message);
     void showBroken();
     void showPanels(); // what the panels below the picture need to know of it
     void closePathPanel();
@@ -199,8 +234,12 @@ private:
         geom::Contour piece;                  // that goes, or that comes in place of the corner
         std::optional<geom::Vec2> first = {}; // where the first side of the corner was clicked
     };
-    std::optional<NextClick> m_nextClick;
     CornerPicker m_corners;
+    Transformer m_transformer;
+    QPointer<TransformPanel> m_transformPanel;
+    std::deque<Waiting> m_waiting;
+    bool m_isCarryingOut = false; // one of them
+    bool m_hasLeftOut = false;    // some of them, because of what was refused last
     QPointer<CheckPanel> m_checkPanel;
     doc::Id m_checkedSheet;
     // Objects that came from others, to be selected with them once the window shows them.
@@ -210,8 +249,12 @@ private:
         IdSet before; // what was selected
     };
     std::optional<Broken> m_broken;
-    // Said once the window shows this revision.
-    std::optional<std::int64_t> m_conflict;
+    // Said once the window shows the revision.
+    struct Conflict {
+        std::int64_t revision = 0;
+        bool hasLeftOut = false;
+    };
+    std::optional<Conflict> m_conflict;
 
     QStackedLayout* m_pages;
     // The page without a picture.

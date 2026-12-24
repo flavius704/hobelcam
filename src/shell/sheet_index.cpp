@@ -343,6 +343,14 @@ std::vector<doc::Id> SheetIndex::among(const IdSet& ids) const {
     return found;
 }
 
+std::vector<SheetIndex::Object> SheetIndex::objects(const IdSet& ids) const {
+    std::vector<Object> found;
+    for (const auto& shape : m_shapes)
+        if (ids.contains(shape->drawable->id))
+            found.push_back({shape->drawable, shape->bounds});
+    return found;
+}
+
 template <typename Wanted> void SheetIndex::look(Nearest& nearest, Wanted&& isWanted) const {
     for (const auto* shapes : {&m_shapes, &m_locked})
         for (const auto& shape : *shapes) {

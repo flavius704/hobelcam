@@ -11,10 +11,11 @@
 
 class QBoxLayout;
 class QLabel;
-class QLineEdit;
 class QPushButton;
 
 namespace hobel::shell {
+
+class NumberLine;
 
 // The numbers of what is being drawn. They follow the mouse, and a person can type them instead.
 class DrawPanel : public QFrame {
@@ -36,7 +37,6 @@ signals:
     void closed();
 
 protected:
-    bool eventFilter(QObject* watched, QEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
 
 private:
@@ -45,7 +45,7 @@ private:
     void enable(QPushButton& button, bool isEnabled);
 
     const DrawTool& m_tool;
-    std::vector<QLineEdit*> m_lines;
+    std::vector<NumberLine*> m_lines;
     QLabel* m_hint;
     QPushButton* m_point = nullptr; // only if it draws points
     QPushButton* m_finish;
