@@ -66,14 +66,15 @@ public:
         QJsonObject args;             // all but the objects
         std::optional<geom::Vec2> by; // if it only moves them
     };
-    // Whether it would move something to where no coordinates are. The host refuses that too, but
-    // a move shows before it has answered.
+    // Whether a move or a size would bring something to where no coordinates are. The host refuses
+    // that too, but a move shows before it has answered.
     bool isTooFar(const TransformOrder& order) const;
     // Nothing if it would change nothing, or cannot be done.
     std::optional<Call> call(const TransformOrder& order) const;
 
 private:
-    std::optional<Call> size(const TransformOrder& order) const;
+    // By how much a size makes them larger. Nothing if it cannot be done.
+    std::optional<geom::Vec2> factors(const TransformOrder& order) const;
     geom::Vec2 way(const TransformOrder& order) const; // of one that moves
 
     std::vector<SheetIndex::Object> m_objects; // by their ids

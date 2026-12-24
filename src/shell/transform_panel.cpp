@@ -248,8 +248,10 @@ TransformPanel::TransformPanel(const Transformer& transformer, QWidget* parent)
     connect(m_isProportional, &QCheckBox::toggled, this, [this](bool isChecked) {
         QSettings().setValue(setting("proportional"), isChecked);
         // Only one of them counts from now on, and the other one has to say so.
-        if (isChecked && m_parts[Width].state != State::Shown)
+        if (isChecked && m_parts[Width].state == State::Typed)
             m_parts[Height].state = State::Shown;
+        else if (isChecked && m_parts[Height].state == State::Typed)
+            m_parts[Width].state = State::Shown;
         showOther();
         look();
     });
@@ -425,11 +427,13 @@ void TransformPanel::look() {
 
 void TransformPanel::ask(Kind kind) {
     const auto wanted = order(kind);
+    if (!wanted || m_transformer.isTooFar(*wanted))
+        return;
     // Whether those two change anything the picture says, and it may be older than what was asked
-    // for before this.
+    // for before this. What was asked for already is not asked for again.
     const bool isAboutThePicture = kind == Kind::MoveTo || kind == Kind::Size;
-    if (!wanted || m_transformer.isTooFar(*wanted) ||
-        !(isAboutThePicture || m_buttons[static_cast<std::size_t>(kind)]->isEnabled()))
+    if (isAboutThePicture ? !wanted->x && !wanted->y
+                          : !m_buttons[static_cast<std::size_t>(kind)]->isEnabled())
         return;
     for (const std::size_t i : partsOf(kind)) {
         Part& part = m_parts[i];

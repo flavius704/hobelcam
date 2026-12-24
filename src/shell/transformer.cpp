@@ -113,7 +113,7 @@ std::optional<Anchor> Transformer::anchor() const {
     return m_anchor;
 }
 
-std::optional<Transformer::Call> Transformer::size(const TransformOrder& order) const {
+std::optional<geom::Vec2> Transformer::factors(const TransformOrder& order) const {
     const auto factor = [&](std::optional<double> wanted, double now,
                             bool canBe) -> std::optional<double> {
         if (!wanted)
@@ -126,9 +126,9 @@ std::optional<Transformer::Call> Transformer::size(const TransformOrder& order) 
     auto y = factor(order.y, m_box.height(), hasHeight());
     if (order.isProportional)
         (order.x ? y : x) = order.x ? x : y;
-    if (!x || !y || (*x == 1.0 && *y == 1.0))
+    if (!x || !y)
         return std::nullopt;
-    return Call{text("transform.scale"), {{text("x"), *x}, {text("y"), *y}}, {}};
+    return geom::Vec2{*x, *y};
 }
 
 geom::Vec2 Transformer::way(const TransformOrder& order) const {
@@ -139,13 +139,25 @@ geom::Vec2 Transformer::way(const TransformOrder& order) const {
 
 bool Transformer::isTooFar(const TransformOrder& order) const {
     using Kind = TransformOrder::Kind;
-    if (isEmpty() || (order.kind != Kind::MoveTo && order.kind != Kind::MoveBy))
+    if (!m_point)
         return false;
-    const geom::Vec2 by = way(order);
     const auto isBeyond = [](geom::Vec2 at) {
         return std::max(std::abs(at.x), std::abs(at.y)) > doc::kLargestCoordinate;
     };
-    return isBeyond(m_box.min + by) || isBeyond(m_box.max + by);
+    if (order.kind == Kind::MoveTo || order.kind == Kind::MoveBy) {
+        const geom::Vec2 by = way(order);
+        return isBeyond(m_box.min + by) || isBeyond(m_box.max + by);
+    }
+    if (order.kind != Kind::Size)
+        return false;
+    const auto by = factors(order);
+    if (!by)
+        return false;
+    const auto sized = [&](geom::Vec2 at) {
+        const geom::Vec2 way = at - *m_point;
+        return *m_point + geom::Vec2{way.x * by->x, way.y * by->y};
+    };
+    return isBeyond(sized(m_box.min)) || isBeyond(sized(m_box.max));
 }
 
 std::optional<Transformer::Call> Transformer::call(const TransformOrder& order) const {
@@ -167,7 +179,8 @@ std::optional<Transformer::Call> Transformer::call(const TransformOrder& order) 
             call = Call{text("transform.rotate"), {{text("angle"), *order.x}}, {}};
         break;
     case Kind::Size:
-        call = size(order);
+        if (const auto by = factors(order); by && *by != geom::Vec2{1.0, 1.0} && !isTooFar(order))
+            call = Call{text("transform.scale"), {{text("x"), by->x}, {text("y"), by->y}}, {}};
         break;
     case Kind::Slant:
         if (order.x.value_or(0.0) != 0.0 || order.y.value_or(0.0) != 0.0)
