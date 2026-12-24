@@ -256,7 +256,8 @@ bool isUsable(Vec2 extent) {
 struct Drawing {
     const char* kind;
     std::vector<std::vector<Segment>> contours;
-    bool closed = true; // and so filled
+    bool closed = true;  // and so filled
+    bool isLine = false; // never filled, even if it is closed
 };
 
 std::vector<Segment> straight(const std::vector<Vec2>& points, bool closed) {
@@ -434,7 +435,8 @@ Transform Player::toSheet() {
 bool Player::add(Drawing&& drawing) {
     const QString kind = QString::fromLatin1(drawing.kind);
     const std::optional<doc::Colour> line = m_state.pen.colour;
-    const std::optional<doc::Colour> filling = drawing.closed ? m_state.brush.colour : std::nullopt;
+    const std::optional<doc::Colour> filling =
+        drawing.closed && !drawing.isLine ? m_state.brush.colour : std::nullopt;
     if (!m_state.draws || (!line && !filling)) {
         m_builder.note("invisible", kind);
         return true;
@@ -816,6 +818,7 @@ std::optional<Drawing> Player::roundShape(Order order, const Values& values) {
     }
     if (order == Order::Ellipse || sweep == 0.0) {
         drawing.closed = true;
+        drawing.isLine = order == Order::Arc;
         return take(geom::ellipseOutline({}, radius, radius, stretch));
     }
     const auto arc = geom::arcPath({}, radius, start, sweep);

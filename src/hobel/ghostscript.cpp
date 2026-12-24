@@ -2,6 +2,7 @@
 #include "hobel/ghostscript.h"
 
 #include "geom/bounds.h"
+#include "io/pdf_read.h"
 
 #include <algorithm>
 #include <array>
@@ -62,6 +63,13 @@ constexpr Page kRoughPage{kResolutions.back(), qint64(2) * kMiddle, qint64(2) * 
 const char* const kIn = "in.ps";
 const char* const kOut = "out.pdf";
 
+// A file can move and turn its page too, and then nobody knows where its 0, 0 is. It would also
+// be out of the middle, where nothing is lost. So what it says about that is left out.
+const char* const kKeepsPlace =
+    "userdict /setpagedevice { dup type /dicttype eq { dup length dict copy "
+    "[ /PageOffset /Orientation /Margins ] { 1 index exch undef } forall } if "
+    "systemdict /setpagedevice get exec } bind put";
+
 QStringList argumentsFor(const Page& page) {
     return {QStringLiteral("-dSAFER"), QStringLiteral("-dBATCH"), QStringLiteral("-dNOPAUSE"),
             QStringLiteral("-q"), QStringLiteral("-sDEVICE=pdfwrite"),
@@ -74,7 +82,7 @@ QStringList argumentsFor(const Page& page) {
             QStringLiteral("-dColorConversionStrategy=/LeaveColorUnchanged"),
             QStringLiteral("-sOutputFile=") + QLatin1String(kOut), QStringLiteral("-c"),
             QStringLiteral("<< /PageOffset [%1 %2] >> setpagedevice").arg(page.x).arg(page.y),
-            QStringLiteral("-f"), QLatin1String(kIn)};
+            QLatin1String(kKeepsPlace), QStringLiteral("-f"), QLatin1String(kIn)};
 }
 
 // Around all of it, as finely as it can be.
@@ -120,7 +128,8 @@ Result<ConvertedPostScript> pdfFromPostScript(const doc::CommandContext& context
             context, ghostscript(), {program.value(), argumentsFor(page), folder.path(), limits});
         if (!done)
             return done.error();
-        auto pdf = folder.take(ghostscript(), QLatin1String(kOut), limits.mostWritten);
+        auto pdf = folder.take(ghostscript(), QLatin1String(kOut),
+                               std::min(limits.mostWritten, io::PdfOptions{}.mostBytes));
         if (!pdf)
             return pdf.error();
         return ConvertedPostScript{std::move(pdf.value()), {double(page.x), double(page.y)}};

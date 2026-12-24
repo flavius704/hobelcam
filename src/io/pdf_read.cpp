@@ -37,6 +37,10 @@ constexpr std::array kTexts{
                "The page uses \"%2\" %1 times, but it is not in the file."},
     ImportText{"recursive_form", "\"%2\" was left out where it is part of itself.",
                "\"%2\" was left out %1 times where it is part of itself."},
+    ImportText{"whole_page",
+               "The file paints its whole page. That area was left out, as its size means nothing.",
+               "The file paints its whole page %1 times. Those areas were left out, as their size "
+               "means nothing."},
     ImportText{"clipped", "1 path shows perhaps only in part in the file. All of it was read.",
                "%1 paths show perhaps only in part in the file. All of them were read."},
     ImportText{"dashed", "1 dashed line was read as a whole one.",
@@ -178,6 +182,23 @@ QSet<std::size_t> groupsOf(pdf::File& file, const pdf::Page& page, const pdf::Gr
     return result;
 }
 
+// Whoever makes a page around a drawing leaves more space than this, in units of the page.
+constexpr double kEdge = 1.0;
+
+bool isAlongAllEdges(const pdf::PaintedPath& path, const geom::Bounds& page, double edge) {
+    if (path.subpaths.size() != 1)
+        return false;
+    geom::Bounds box;
+    for (const geom::Segment& segment : path.subpaths.front().segments) {
+        if (segment.kind() != geom::Segment::Kind::Line)
+            return false;
+        box.include(segment.bounds());
+    }
+    return !box.empty() && std::abs(box.min.x - page.min.x) < edge &&
+           std::abs(box.min.y - page.min.y) < edge && std::abs(box.max.x - page.max.x) < edge &&
+           std::abs(box.max.y - page.max.y) < edge;
+}
+
 Imported readPage(pdf::File& file, const PdfOptions& options, bool byColour, bool& hasGroups) {
     ImportBuilder builder(kTexts, options.mostObjects, options.mostSegments);
     const pdf::Page& page = file.pages()[static_cast<std::size_t>(options.page - 1)];
@@ -187,8 +208,8 @@ Imported readPage(pdf::File& file, const PdfOptions& options, bool byColour, boo
     if (!(unit > 0.0 && std::isfinite(unit)))
         unit = 1.0;
     const double own = unit * kPoint;
-    const Sheet sheet = sheetOf(file, page, options.millimetresPerUnit.value_or(own),
-                                options.origin.value_or(Vec2{}));
+    const double scale = options.millimetresPerUnit.value_or(own);
+    const Sheet sheet = sheetOf(file, page, scale, options.origin.value_or(Vec2{}));
     if (!sheet.isSizeKnown)
         builder.note("no_page_size");
     if (options.millimetresPerUnit) {
@@ -205,7 +226,13 @@ Imported readPage(pdf::File& file, const PdfOptions& options, bool byColour, boo
         sorter.addLayer(group);
     const bool isDone =
         pdf::drawPage(file, page, groups, {sheet.toSheet, sheet.box, options.mostWork}, builder,
-                      [&](pdf::PaintedPath&& path) { return sorter.add(std::move(path)); });
+                      [&](pdf::PaintedPath&& path) {
+                          if (options.origin && isAlongAllEdges(path, sheet.box, kEdge * scale)) {
+                              builder.note("whole_page");
+                              return true;
+                          }
+                          return sorter.add(std::move(path));
+                      });
     if (isDone)
         noteAnnotations(file, page, builder);
     if (file.isRepaired())
