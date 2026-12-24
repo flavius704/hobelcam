@@ -18,7 +18,10 @@ std::optional<double> readNumber(const QString& typed) {
 }
 
 QString numberText(double value) {
-    return QString::number(value, 'g', QLocale::FloatingPointShortest)
+    // Nobody in a workshop writes 1e+06.
+    const double size = std::abs(value);
+    const char format = size >= 1e-6 && size < 1e15 ? 'f' : 'g';
+    return QString::number(value, format, QLocale::FloatingPointShortest)
         .replace(u'.', QLocale().decimalPoint());
 }
 

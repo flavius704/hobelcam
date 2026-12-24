@@ -61,8 +61,8 @@ public:
              ProjectClient::Controls controls = {});
     // For one that had to go another way, once it is done: the revision that it made.
     void wasRun(std::int64_t revision);
-    void undo(ProjectClient::Reply reply);
-    void redo(ProjectClient::Reply reply);
+    void undo(ProjectClient::Reply reply, ProjectClient::Seen seen);
+    void redo(ProjectClient::Reply reply, ProjectClient::Seen seen);
     // Whether something that the person did is on its way that view() does not show yet.
     bool isBehind() const;
     // The revision that the person can have seen.
@@ -109,6 +109,7 @@ private:
     void build(); // m_view
 
     void announced(qint64 generation, qint64 revision);
+    void sendSelection(SelectionPtr ids); // without saying that it changed
     void wasSelected(const std::shared_ptr<Selected>& selected,
                      const ProjectClient::Outcome& outcome);
     void readSelection();

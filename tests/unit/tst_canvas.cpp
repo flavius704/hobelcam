@@ -1368,6 +1368,8 @@ private slots:
             QCOMPARE(numberText(1250.5), str(shown));
             for (const double value : {0.1, 1.0 / 3.0, 1e-7, 1e6, 2500.0})
                 QCOMPARE(readNumber(numberText(value)), std::optional(value));
+            for (const char* plain : {"0", "100000", "1000000000", "-2000000"})
+                QCOMPARE(numberText(str(plain).toDouble()), str(plain));
         }
         QLocale::setDefault(usual);
     }
