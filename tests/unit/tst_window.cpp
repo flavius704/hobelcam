@@ -9945,6 +9945,90 @@ private slots:
         }
     }
 
+    // The person redoes something and takes it back again. Before that a question was refused,
+    // such as whether a group has nodes. The step before is not touched.
+    void redoAndUndoBehindARefusedQuestion() {
+        auto c = ready(ProjectPath::untitled(), Mode::New);
+        const auto nothing = [](const auto&) {};
+        QCOMPARE(run(*c, "draw.rectangle", rectangle()), QString());
+        QCOMPARE(run(*c, "draw.rectangle", rectangle()), QString());
+        c->undo(nothing);
+        QVERIFY(answersAll(*c));
+        QCOMPARE(objectsIn(*c), std::size_t(1));
+        c->command(str("query.nodes"), obj({{"object", "v99"}}), nothing);
+        c->redo(nothing);
+        c->command(str("project.info"), {}, nothing);
+        c->undo(nothing);
+        QVERIFY(answersAll(*c));
+        QCOMPARE(objectsIn(*c), std::size_t(1));
+    }
+
+    // Both undos go with the refused step, though the second was meant for one that was made. The
+    // redo is meant for that one too, and not for what had been undone long before.
+    void redoBehindUndosThatWereDropped() {
+        auto c = ready(ProjectPath::untitled(), Mode::New);
+        const auto nothing = [](const auto&) {};
+        QCOMPARE(run(*c, "draw.rectangle", rectangle()), QString());
+        QCOMPARE(run(*c, "draw.rectangle", rectangle()), QString());
+        c->undo(nothing);
+        QVERIFY(answersAll(*c));
+        QCOMPARE(objectsIn(*c), std::size_t(1));
+        c->command(
+            str("draw.rectangle"),
+            obj({{"on", str("l99")}, {"corner", QJsonArray{0, 0}}, {"size", QJsonArray{50, 30}}}),
+            nothing);
+        c->undo(nothing);
+        c->undo(nothing);
+        c->command(str("project.info"), {}, nothing);
+        c->redo(nothing);
+        QVERIFY(answersAll(*c));
+        QCOMPARE(objectsIn(*c), std::size_t(1));
+    }
+
+    // The refusal is known and said, and something slow is still on its way. An undo from now on
+    // is meant for what is there.
+    void undoOnceTheRefusalIsKnown() {
+        auto c = ready(ProjectPath::untitled(), Mode::New);
+        QCOMPARE(run(*c, "draw.rectangle", rectangle()), QString());
+        QVERIFY(answersAll(*c));
+        QCOMPARE(objectsIn(*c), std::size_t(1));
+        bool isKnown = false;
+        int left = 300;
+        c->command(
+            str("draw.rectangle"),
+            obj({{"on", str("l99")}, {"corner", QJsonArray{0, 0}}, {"size", QJsonArray{50, 30}}}),
+            [&](const auto&) { isKnown = true; });
+        for (int i = 0; i < 300; ++i)
+            c->command(str("project.info"), {}, [&](const auto&) { --left; });
+        while (!isKnown)
+            QCoreApplication::processEvents(QEventLoop::WaitForMoreEvents, 10);
+        QVERIFY(left > 0);
+        c->undo([](const auto&) {});
+        QVERIFY(answersAll(*c));
+        QCOMPARE(objectsIn(*c), std::size_t(0));
+    }
+
+    // The same in the window: the message is there, and then the person presses Undo.
+    void undoOnceTheRefusalIsSaid() {
+        Workshop shop(1);
+        takeNodes(shop);
+        const Nodes nodes{shop};
+        shop.click({60, 40});
+        nodes.enter("x", "70");
+        QVERIFY(nodes.brings("10,10 60,10 70,40 10,40"));
+        nodes.enter("x", "1500000000");
+        int left = 300;
+        for (int i = 0; i < 300; ++i) // a slow check or the like
+            shop.project().command(str("project.info"), {}, [&](const auto&) { --left; });
+        while (shop.messages.isEmpty())
+            QCoreApplication::processEvents(QEventLoop::WaitForMoreEvents, 10);
+        QVERIFY(nodes.shows("10,10 60,10 70,40 10,40"));
+        QVERIFY(left > 0);
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(shop.settles() && shop.settles());
+        QCOMPARE(Nodes::of(shop.project().view()), str("10,10 60,10 60,40 10,40"));
+    }
+
     // Whoever hears that an undo was dropped may ask for more at once, or for the end.
     void asksForMoreWhenHistoryIsDropped() {
         for (const bool closes : {false, true}) {
