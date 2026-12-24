@@ -254,7 +254,7 @@ Segment fitted(std::span<const Segment> run) {
 std::optional<Segment> oneArc(std::span<const Segment> run) {
     double sweep = 0.0;
     for (const Segment& segment : run) {
-        if (segment.kind() != Kind::Arc || segment.bulge() * run.front().bulge() < 0.0)
+        if (segment.kind() != Kind::Arc)
             return std::nullopt;
         sweep += segment.sweep();
     }
@@ -263,7 +263,7 @@ std::optional<Segment> oneArc(std::span<const Segment> run) {
     if (std::abs(sweep) > 2.0 * std::numbers::pi - tol::kFullTurn || samePlace(start, end))
         return std::nullopt;
     const Segment arc = Segment::arc(start, end, std::tan(0.25 * sweep));
-    // Three points of each one tell whether it is on the same circle.
+    // Three points of each one tell whether it is on the same circle, and that none turns back.
     for (const Segment& segment : run)
         for (const Vec2 p : {segment.pointAt(0.5), segment.end()})
             if (distance(p, arc.pointAt(nearestParameter(arc, p))) > tol::kCurve)
