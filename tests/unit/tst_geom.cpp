@@ -96,6 +96,7 @@ private slots:
     void lengthOfHugeCurves();
     void almostFullArcs();
     void splitKeepsShape();
+    void splitKeepsMissingHandles();
     void reverseKeepsShape();
     void transformExactCases();
     void transformInverse();
@@ -335,6 +336,16 @@ void TestGeom::almostFullArcs() {
             // magnifies the rounding of the shared point about 1000 times.
             QVERIFY(near(a.length() + b.length(), s.length(), 100 * allowed));
         }
+    }
+}
+
+// A control point at its end stays exactly there, or rounding would give the piece a direction.
+void TestGeom::splitKeepsMissingHandles() {
+    const Vec2 a{15.3, 8.7}, b{21.3, 16.7}, c{33.1, 8.7};
+    for (int i = 1; i < 1000; ++i) {
+        const double t = i / 1000.0;
+        QCOMPARE(Segment::cubic(a, a, b, c).split(t).first.control1(), a);
+        QCOMPARE(Segment::cubic(a, b, c, c).split(t).second.control2(), c);
     }
 }
 

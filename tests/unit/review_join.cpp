@@ -10,6 +10,13 @@
 using namespace hobel::geom;
 
 namespace {
+// The sanitizer makes them many times slower, and QtTest ends a test after five minutes.
+#ifdef __SANITIZE_ADDRESS__
+constexpr int kRounds = 4000;
+#else
+constexpr int kRounds = 40000;
+#endif
+
 Contour polyline(std::initializer_list<Vec2> points) {
     ContourBuilder build(*points.begin());
     for (auto it = points.begin() + 1; it != points.end(); ++it)
@@ -103,7 +110,7 @@ private slots:
         std::mt19937 random(7);
         std::uniform_real_distribution<double> u(-1, 1);
         int joined = 0;
-        for (int round = 0; round < 40000; ++round) {
+        for (int round = 0; round < kRounds; ++round) {
             const double size = std::pow(10.0, 2.0 + 2.0 * u(random));
             const Vec2 shift = round % 3 == 0 ? Vec2{1e5 * u(random), 1e5 * u(random)} : Vec2{};
             const auto p = [&] { return shift + size * Vec2{u(random), u(random)}; };
