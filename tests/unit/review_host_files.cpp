@@ -657,7 +657,6 @@ private slots:
         const QString code = codeOf(saveAs(*gui, str("job.hbl")));
         QCOMPARE(doneAt(save(*gui)), 2);
         QCOMPARE(bytesOf(file("backup.hbl")), old);
-        QEXPECT_FAIL("", "save-as looks at the path before it sees that it is its own.", Continue);
         QCOMPARE(code, QString());
 #endif
     }
@@ -679,7 +678,6 @@ private slots:
         }
         QCOMPARE(codeOf(Peer::content(gui->reply(id))), str("file_changed"));
         QCOMPARE(doneAt(saveAs(*gui, str("new.hbl"))), 2);
-        QEXPECT_FAIL("", "The host waits until somebody writes into the pipe.", Continue);
         QVERIFY(isAnswered);
 #endif
     }
@@ -710,23 +708,16 @@ private slots:
         QVERIFY(gui && doneAt(draw(*gui)) == 1);
         QVERIFY(QDir(file("run/hobelcam")).removeRecursively());
         QVERIFY(Registry::open());
-        const QString code = codeOf(saveAs(*gui, str("job.hbl")));
-        QCOMPARE(files(), code.isEmpty() ? QStringList{str("job.hbl")} : QStringList());
-        QEXPECT_FAIL("", "The lock is taken in the folder that no longer exists.", Continue);
-        QCOMPARE(code, QString());
-        if (code.isEmpty()) {
-            QCOMPARE(objectsIn(file("job.hbl")), 1);
-            return;
-        }
-
-        // The way out: end the program and recover.
-        const auto process = std::move(gui->process);
-        gui.reset();
-        QVERIFY(ends(*process));
-        gui = start(path, Mode::Recover);
-        QVERIFY(gui);
         QCOMPARE(doneAt(saveAs(*gui, str("job.hbl"))), 1);
+        QCOMPARE(files(), QStringList{str("job.hbl")});
         QCOMPARE(objectsIn(file("job.hbl")), 1);
+        // Its socket went with the old folder, so nobody can join. But no second host gets the
+        // file while this one has it.
+        const auto lock = proto::PathLock::take(Registry::open().value(), existing(str("job.hbl")));
+        QVERIFY(!lock);
+        QCOMPARE(doneAt(draw(*gui)), 2);
+        QCOMPARE(doneAt(save(*gui)), 2);
+        QCOMPARE(objectsIn(file("job.hbl")), 2);
     }
 
     void tooLarge() {
