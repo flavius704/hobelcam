@@ -320,7 +320,9 @@ private slots:
                                       .close();
             Sheet sheet({isTurned ? drop.reversed() : drop});
             sheet.keep({10, 0});
-            QVERIFY(sheet.picker.kept()->length() < drop.length() * 0.75);
+            // The line and the arc after it, as that is nearer to one half than the line alone.
+            QVERIFY(std::abs(sheet.picker.kept()->length() - (40.0 + 20.0 * std::numbers::pi)) <
+                    1e-9);
             const Vec2 far = sheet.view->sheets[0]
                                  .layers[0]
                                  .drawables[0]
@@ -331,6 +333,7 @@ private slots:
             QVERIFY(look.kind == Kind::Corner || look.kind == Kind::Left);
             QCOMPARE(*look.corner, (Vec2{0, 0}));
             QVERIFY(look.side && *look.side != *sheet.picker.kept());
+            QVERIFY(std::abs(look.side->length() - 20.0 * std::numbers::pi) < 1e-9);
             QCOMPARE(sheet.at("corner.t-bone", {12, 0}, cutter(3)).kind, Kind::Same);
         }
     }
@@ -365,6 +368,23 @@ private slots:
                     QCOMPARE(look.object == left, own.x < 40);
                 }
         }
+        // The side that is marked is that of the same object, also where the other one is longer.
+        for (const bool isInFront : {false, true}) {
+            const Contour tall = polygon({{40, -20}, {80, -20}, {80, 60}, {40, 60}});
+            Sheet sheet({isInFront ? tall : square()});
+            sheet.add({isInFront ? square() : tall});
+            sheet.keep({20, 40});
+            const Look look = sheet.at("corner.t-bone", {40, 20}, cutter(3));
+            QCOMPARE(look.kind, Kind::Corner);
+            QVERIFY(look.side && std::abs(look.side->length() - 40.0) < 1e-9);
+        }
+        // Just beside the corner the first side is near too, but it makes no corner with itself.
+        Sheet beside({square()});
+        beside.add({polygon({{40, 0}, {80, 0}, {80, 40}, {40, 40}})});
+        beside.keep({40, 20});
+        const Look own = beside.at("corner.t-bone", {39.5, 39.8}, cutter(3));
+        QCOMPARE(own.kind, Kind::Corner);
+        QCOMPARE(own.object, str("v1"));
         // Only if they do lie on each other.
         Sheet apart({square()});
         apart.add({polygon({{40.5, 0}, {80, 0}, {80, 40}, {40.5, 40}})});
@@ -410,6 +430,16 @@ private slots:
         change(square());
         sheet.picker.check(sheet.index, false);
         QVERIFY(!sheet.picker.kept());
+
+        // Once it is as it was to become, or if it was none of the person's own, it is not either.
+        for (const bool wasChanging : {true, false}) {
+            sheet.picker.keep(sheet.index, {20, 40}, 1.0, wasChanging);
+            sheet.picker.check(sheet.index, !wasChanging);
+            QVERIFY(sheet.picker.kept());
+            change(square());
+            sheet.picker.check(sheet.index, true);
+            QVERIFY(!sheet.picker.kept());
+        }
 
         // Also gone if there is nothing, or something else.
         for (const double x : {200.0, 0.0}) {
