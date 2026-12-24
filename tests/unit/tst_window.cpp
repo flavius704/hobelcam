@@ -3032,6 +3032,7 @@ private slots:
 
     // Earlier the sign of the distance said the side.
     void offsetsAfterAnOlderVersion() {
+        QSettings().remove(str("path")); // it did not know the other two
         QSettings().setValue(str("path/offset-distance"), -2.5);
         Workshop shop(1);
         action(shop.window, "Select All")->trigger();
