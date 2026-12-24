@@ -104,6 +104,10 @@ if(UNIX) # hosts are stopped with signals
   add_dependencies(tst_mcp hobel slow_host)
 endif()
 hobel_test(tst_staged_file SOURCES unit/tst_staged_file.cpp DEPENDS hobel_io)
+hobel_test(review_host_files SOURCES unit/review_host_files.cpp support/peer.h
+    DEPENDS hobel_io hobel_proto)
+target_compile_definitions(review_host_files PRIVATE HOBEL_SLOW_HOST="$<TARGET_FILE:slow_host>")
+add_dependencies(review_host_files slow_host)
 hobel_test(review_registry SOURCES unit/review_registry.cpp DEPENDS hobel_proto)
 target_compile_definitions(review_registry PRIVATE HOBEL_STUB_HOST="$<TARGET_FILE:stub_host>")
 add_dependencies(review_registry stub_host)
