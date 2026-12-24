@@ -35,6 +35,33 @@ QByteArray dxf(const char* layerName, int units) {
            "\n10\n1\n20\n2\n11\n4\n21\n6\n0\nENDSEC\n0\nEOF\n";
 }
 
+// A line on a page of 2 by 2 inches, from the middle of its lower edge to that of the right one.
+QByteArray smallWmf() {
+    return QByteArray::fromHex("D7CDC69A"
+                               "0000"
+                               "00000000C000C000"
+                               "6000"
+                               "00000000"
+                               "0000"
+                               "0100"
+                               "0900"
+                               "0003"
+                               "00000000"
+                               "0000"
+                               "00000000"
+                               "0000"
+                               "05000000"
+                               "1402"
+                               "C000"
+                               "6000"
+                               "05000000"
+                               "1302"
+                               "6000"
+                               "C000"
+                               "03000000"
+                               "0000");
+}
+
 struct Watch final : RunWatch {
     int stopsAt = 0; // the question that is answered with yes, or never
     mutable int asked = 0;
@@ -117,6 +144,7 @@ private slots:
         QTest::newRow("pdf") << pdf << u"#ff0000 1,2 4,6"_s;
         QTest::newRow("pdf in a letter") << "Dear customer,\n\n" + pdf << u"#ff0000 1,2 4,6"_s;
         QTest::newRow("pdf without a page") << QByteArray("%PDF-1.7\n") << u"damaged file"_s;
+        QTest::newRow("wmf") << smallWmf() << u"#000000 25.4,0 50.8,25.4"_s;
         QTest::newRow("empty") << QByteArray() << u"unknown_format file"_s;
         QTest::newRow("spaces") << QByteArray("  \n") << u"unknown_format file"_s;
         QTest::newRow("text") << QByteArray("Dear customer,\n") << u"unknown_format file"_s;
@@ -219,10 +247,18 @@ private slots:
                      u"unsupported_option layers_by");
             QVERIFY(importWith(path, {{u"layers_by"_s, u"file"_s}}));
         }
+        // The layers of these are by colour anyway.
+        const QString wmf = write(u"o.wmf"_s, smallWmf());
+        const auto page = importWith(wmf, {{u"page"_s, 1}});
+        QCOMPARE(summary(page), u"unsupported_option page");
+        QCOMPARE(page.error().message, u"WMF files have no pages.");
+        for (const QString& by : {u"file"_s, u"colour"_s})
+            QCOMPARE(summary(importWith(wmf, {{u"layers_by"_s, by}})), u"#000000 25.4,0 50.8,25.4");
         // What is wrong with the file comes first.
         const auto other = importWith(write(u"o.txt"_s, "Hello"), {{u"page"_s, 1}});
         QCOMPARE(summary(other), u"unknown_format file");
-        QCOMPARE(other.error().message, u"This is not an SVG, DXF, DWG, PDF, EPS or CDR file.");
+        QCOMPARE(other.error().message,
+                 u"This is not an SVG, DXF, DWG, PDF, EPS, CDR or WMF file.");
     }
 
     void unknownUnits() {

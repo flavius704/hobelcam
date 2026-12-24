@@ -38,7 +38,7 @@ constexpr std::array kTexts{
     ImportText{"recursive_form", "\"%2\" was left out where it is part of itself.",
                "\"%2\" was left out %1 times where it is part of itself."},
     ImportText{"clipped", "1 path shows perhaps only in part in the file. All of it was read.",
-               "%1 paths show perhaps only in part in the file. All of them was read."},
+               "%1 paths show perhaps only in part in the file. All of them were read."},
     ImportText{"dashed", "1 dashed line was read as a whole one.",
                "%1 dashed lines were read as whole ones."},
     ImportText{"patterns", "1 path is painted with a pattern, which was left out.",
@@ -143,13 +143,6 @@ const char* paperOf(const geom::Bounds& box) {
     return nullptr;
 }
 
-QString hexText(doc::Colour colour) {
-    return QStringLiteral("#%1%2%3")
-        .arg(colour.red, 2, 16, QLatin1Char('0'))
-        .arg(colour.green, 2, 16, QLatin1Char('0'))
-        .arg(colour.blue, 2, 16, QLatin1Char('0'));
-}
-
 // Puts what a page paints on layers.
 class Sorter {
 public:
@@ -185,7 +178,7 @@ private:
 std::size_t Sorter::layerFor(const pdf::PaintedPath& path, const pdf::Paint& paint) {
     if (!m_byColour)
         return path.group ? *path.group + 1 : 0;
-    QString name = paint.spot.isEmpty() ? hexText(paint.colour) : paint.spot;
+    QString name = paint.spot.isEmpty() ? colourName(paint.colour) : paint.spot;
     if (paint.isPattern)
         name = QStringLiteral("pattern");
     if (!path.stroke)

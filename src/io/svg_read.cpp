@@ -57,7 +57,7 @@ constexpr std::array kTexts{
                "%1 copies of the element \"%2\" were left out, because it contains itself or is "
                "nested too deep."},
     ImportText{"clipped", "1 \"%2\" element is clipped in the file. All of it was read.",
-               "%1 \"%2\" elements are clipped in the file. All of them was read."},
+               "%1 \"%2\" elements are clipped in the file. All of them were read."},
     ImportText{"unpainted",
                "1 \"%2\" element has neither a line nor a filling. It was read all the same.",
                "%1 \"%2\" elements have neither a line nor a filling. They were read all the "

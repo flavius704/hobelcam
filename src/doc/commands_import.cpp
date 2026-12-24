@@ -231,11 +231,12 @@ Command importCommand(DrawingReader reader) {
         units << QString::fromLatin1(unit.name);
     Command command = declare(
         "project.import",
-        "Put the content of a drawing file on a sheet: SVG, DXF, DWG, PDF, AI, EPS or CDR.",
+        "Put the content of a drawing file on a sheet: SVG, DXF, DWG, PDF, AI, EPS, CDR or "
+        "WMF.",
         Command::Effect::Modifies,
         {Field::of(ValueType::Id, "sheet", "The sheet it goes on.").require(),
          Field::of(ValueType::InputFile, "file",
-                   "The SVG, DXF, DWG, PDF, AI, EPS, PostScript or CDR file.")
+                   "The SVG, DXF, DWG, PDF, AI, EPS, PostScript, CDR or WMF file.")
              .require(),
          Field::choice("units",
                        "What one unit of the file is. Counts before what the file says, and is "
@@ -296,7 +297,9 @@ Command importCommand(DrawingReader reader) {
         "out, and one with converter_errors that it could not read all of the file. CDR "
         "files of CorelDRAW need cdr2xhtml from libcdr, or Inkscape, which reads only the first "
         "page. These often lose the filling of a shape, so shapes with neither a line nor a "
-        "filling are taken too, with a note with the code unpainted.");
+        "filling are taken too, with a note with the code unpainted. "
+        "WMF files have one layer for each colour. Many of them do not say how large they are and "
+        "need units.");
     return command;
 }
 

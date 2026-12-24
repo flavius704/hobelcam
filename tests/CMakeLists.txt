@@ -144,6 +144,7 @@ target_compile_definitions(tst_zip PRIVATE
 hobel_test(tst_xml SOURCES unit/tst_xml.cpp DEPENDS hobel_io)
 hobel_test(tst_dxf SOURCES unit/tst_dxf.cpp support/imported_text.h DEPENDS hobel_io)
 hobel_test(tst_svg SOURCES unit/tst_svg.cpp support/imported_text.h DEPENDS hobel_io)
+hobel_test(tst_wmf SOURCES unit/tst_wmf.cpp support/imported_text.h DEPENDS hobel_io)
 hobel_test(tst_svg_write SOURCES unit/tst_svg_write.cpp support/imported_text.h DEPENDS hobel_io)
 hobel_test(tst_dxf_write SOURCES unit/tst_dxf_write.cpp support/imported_text.h DEPENDS hobel_io)
 hobel_test(tst_pdf SOURCES unit/tst_pdf.cpp support/imported_text.h DEPENDS hobel_io)

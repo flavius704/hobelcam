@@ -76,6 +76,13 @@ QString roundedText(double value) {
     return QString::fromStdString(geom::formatNumber(QString::number(value, 'g', 6).toDouble()));
 }
 
+QString colourName(doc::Colour colour) {
+    return QStringLiteral("#%1%2%3")
+        .arg(colour.red, 2, 16, QLatin1Char('0'))
+        .arg(colour.green, 2, 16, QLatin1Char('0'))
+        .arg(colour.blue, 2, 16, QLatin1Char('0'));
+}
+
 CleanContour cleanContour(const std::vector<Segment>& segments, bool closed) {
     CleanContour result;
     std::vector<Segment> kept;

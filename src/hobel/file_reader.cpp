@@ -9,6 +9,7 @@
 #include "io/dxf_read.h"
 #include "io/pdf_read.h"
 #include "io/svg_read.h"
+#include "io/wmf_read.h"
 
 #include <QDir>
 #include <QFile>
@@ -230,8 +231,9 @@ Result<doc::ImportedDrawing> readDrawing(const doc::CommandContext& context,
     io::DxfOptions dxf;
     io::SvgOptions svg;
     io::PdfOptions pdf;
+    io::WmfOptions wmf;
     dxf.millimetresPerUnit = svg.millimetresPerUnit = pdf.millimetresPerUnit =
-        request.millimetresPerUnit;
+        wmf.millimetresPerUnit = request.millimetresPerUnit;
     pdf.page = request.page.value_or(1);
     pdf.layersByColour = request.layersByColour;
     const auto bytes =
@@ -244,6 +246,17 @@ Result<doc::ImportedDrawing> readDrawing(const doc::CommandContext& context,
         return readDwg(context, bytes.value(), dxf, request);
     if (looksLikeCdr(bytes.value()))
         return readCdr(context, bytes.value(), svg, request);
+    if (io::looksLikeWmf(bytes.value())) {
+        io::Imported drawing = io::readWmf(bytes.value(), wmf);
+        if (drawing.error)
+            return refused(drawing);
+        // Its layers are always by colour.
+        doc::ImportRequest uncoloured = request;
+        uncoloured.layersByColour = false;
+        if (auto unsupported = refusedOption(uncoloured, QStringLiteral("WMF")))
+            return std::move(*unsupported);
+        return doc::ImportedDrawing(std::move(drawing));
+    }
     const bool isSvg = looksLikeSvg(bytes.value());
     if (!isSvg) {
         // Its reader knows best where a PDF file may start, and is quick to say that it is none.
@@ -266,8 +279,9 @@ Result<doc::ImportedDrawing> readDrawing(const doc::CommandContext& context,
     }
     // The reader of DXF got everything that is not SVG.
     if (drawing.error->code == u"not_dxf")
-        return aboutFile("unknown_format",
-                         QStringLiteral("This is not an SVG, DXF, DWG, PDF, EPS or CDR file."));
+        return aboutFile(
+            "unknown_format",
+            QStringLiteral("This is not an SVG, DXF, DWG, PDF, EPS, CDR or WMF file."));
     return refused(drawing);
 }
 

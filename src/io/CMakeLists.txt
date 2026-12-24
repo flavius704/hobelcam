@@ -10,5 +10,5 @@ hobel_module(io
     pdf_groups.cpp pdf_groups.h pdf_objects.cpp pdf_objects.h pdf_read.cpp pdf_read.h
     record_file.cpp record_file.h staged_file.cpp staged_file.h svg_path.cpp svg_path.h svg_read.cpp
     svg_read.h svg_style.cpp svg_style.h svg_tree.cpp svg_tree.h svg_values.cpp svg_values.h
-    svg_write.cpp svg_write.h xml.cpp xml.h zip.cpp zip.h
+    svg_write.cpp svg_write.h xml.cpp xml.h wmf_read.cpp wmf_read.h zip.cpp zip.h
     DEPENDS Qt6::Core hobel_doc hobel_geom hobel_json)
