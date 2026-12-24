@@ -5689,7 +5689,7 @@ private slots:
         numbers.type("byX", "0");
         QVERIFY(!numbers.can("copyBy")); // it would lie on the first
         numbers.type("byX", "100");
-        numbers.type("byY", ""); // as good as 0
+        numbers.field("byY").clear(); // as good as 0
         numbers.press("copyBy");
         QVERIFY(until([&] { return hasObjects(shop, 2) && shop.selected() != first; }));
         QVERIFY(shop.settles());
@@ -5768,8 +5768,8 @@ private slots:
     }
 
     // What the person selected since stays selected.
-    // The window sees only what is left after several steps.
-    void copiesUndoneTogether() {
+    // Faster than the window can show each.
+    void copiesUndoneByAnother() {
         Workshop shop(1);
         takeTool(shop);
         const Numbers numbers{shop};
@@ -6524,10 +6524,11 @@ private slots:
         shop.key(Qt::Key_Right);
         QVERIFY(shop.settles());
         action(shop.window, "Undo")->trigger();
+        shop.key(Qt::Key_Delete); // the node
         shop.click({35, 10});
         shop.key(Qt::Key_Delete);
         settleAll(shop);
-        QCOMPARE(Nodes::of(shop.project().view(), 0), str("60,10 60,40 10,40 10,10"));
+        QCOMPARE(Nodes::of(shop.project().view(), 0), str("60,10 10,40 10,10"));
         QVERIFY(!contoursOf(shop, 0)[0].closed());
         QCOMPARE(shop.messages, QStringList{});
     }

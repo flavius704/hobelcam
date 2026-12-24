@@ -77,7 +77,7 @@ bool Transformer::take(std::vector<SheetIndex::Object> objects) {
         choose(m_anchor);
         return true;
     }
-    if (const auto by = wayOf(before, m_objects))
+    if (const auto by = wayOf(before, m_objects); by && m_point)
         moveAlong(on, *by);
     return false;
 }
@@ -101,8 +101,7 @@ void Transformer::set(std::vector<SheetIndex::Object> objects) {
 
 void Transformer::moveAlong(const std::optional<Anchor>& on, geom::Vec2 by) {
     // From the box if it can be, so that many small moves do not add up to an error.
-    if (m_point)
-        m_point = on ? placeOf(*on, m_box) : *m_point + by;
+    m_point = on ? placeOf(*on, m_box) : *m_point + by;
 }
 
 void Transformer::choose(Anchor anchor) {
