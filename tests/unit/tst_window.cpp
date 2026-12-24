@@ -3495,6 +3495,20 @@ private slots:
         QCOMPARE(shop.messages.size(), 2);
         QCOMPARE(shop.messages[0], shop.messages[1]);
         QVERIFY(contoursOf(shop, 1)[0].segments().size() > 4);
+        // Also of the object that is about to become another one.
+        const std::size_t before = contoursOf(shop, 0)[0].segments().size();
+        shop.click({30, 10});
+        shop.click({10, 25});
+        shop.click({60, 20});
+        QVERIFY(shop.settles());
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.canvas().marks().sides.size(), std::size_t(1));
+        QCOMPARE(shop.messages.size(), 3);
+        QVERIFY(contoursOf(shop, 0)[0].segments().size() > before);
+        shop.click({30, 10});
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.messages.size(), 4);
+        QCOMPARE(shop.messages[2], shop.messages[3]);
     }
 
     // Whoever goes on meanwhile keeps what they selected.
