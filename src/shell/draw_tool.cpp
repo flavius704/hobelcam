@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "shell/draw_tool.h"
 
+#include "doc/document.h"
 #include "geom/shapes.h"
 #include "geom/tolerance.h"
 #include "shell/camera.h"
@@ -87,6 +88,23 @@ constexpr PathField kRectangle[] = {
      .isRemembered = false}};
 constexpr PathField kCircle[] = {
     kMiddle, kY, size("diameter", QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Diameter:"), 20.0)};
+constexpr PathField kArc[] = {
+    place("x", QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Start X:")),
+    kY,
+    place("end-x", QT_TRANSLATE_NOOP("hobel::shell::PathTool", "End X:")),
+    place("end-y", QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Y:")),
+    {.kind = Kind::Number,
+     .name = "radius",
+     .argument = "radius",
+     .label = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Radius:"),
+     .tip = QT_TRANSLATE_NOOP("hobel::shell::PathTool",
+                              "The mouse says to which side it bends. Without the mouse it goes "
+                              "the short way, counter-clockwise."),
+     .isRemembered = false}};
+// Where they are in kArc.
+constexpr std::size_t kEndX = 2;
+constexpr std::size_t kEndY = 3;
+constexpr std::size_t kArcRadius = 4;
 constexpr PathField kEllipse[] = {kMiddle, kY, kWidth, kHeight};
 constexpr PathField kPolygon[] = {
     kMiddle,
@@ -150,6 +168,11 @@ constexpr DrawTool kTools[] = {
     {Shape::Circle, QT_TRANSLATE_NOOP("hobel::shell::Drawing", "&Circle"),
      QT_TRANSLATE_NOOP("hobel::shell::Drawing", "Drag from the middle, or type the numbers."),
      "circle", kCircle, 1},
+    {Shape::Arc, QT_TRANSLATE_NOOP("hobel::shell::Drawing", "&Arc"),
+     QT_TRANSLATE_NOOP("hobel::shell::Drawing",
+                       "Click the start and the end, then pull the bend and click again. "
+                       "Backspace takes back the end."),
+     "arc", kArc, 3},
     {Shape::Ellipse, QT_TRANSLATE_NOOP("hobel::shell::Drawing", "&Ellipse"),
      QT_TRANSLATE_NOOP("hobel::shell::Drawing", "Drag from the middle, or type the numbers."),
      "ellipse", kEllipse, 2},
@@ -229,6 +252,12 @@ bool Drawing::isOfUse(std::size_t field) const {
     return !m_tool->hasPoints() || field < kLength || !m_nodes.empty();
 }
 
+std::size_t Drawing::nextNumber() const {
+    if (m_isEndSet)
+        return kArcRadius;
+    return isOfUse(2) ? 2 : 0;
+}
+
 void Drawing::type(std::size_t field, std::optional<double> number) {
     m_held[field] = number && fits(*number, m_tool->fields[field]) ? Held::Typed : Held::Wrong;
     if (m_held[field] == Held::Typed)
@@ -240,6 +269,10 @@ void Drawing::type(std::size_t field, std::optional<double> number) {
     } else if (m_anchor && m_held[field] == Held::Typed && field < 2) {
         (field == 0 ? m_anchor->x : m_anchor->y) = *number;
     }
+    // Nothing is left for the mouse to say about the end.
+    if (m_tool->shape == Shape::Arc && m_anchor && m_held[kEndX] == Held::Typed &&
+        m_held[kEndY] == Held::Typed)
+        m_isEndSet = true;
     if (isBegun())
         follow();
 }
@@ -278,6 +311,8 @@ void Drawing::follow() {
         return followPoint();
     if (!m_pointer)
         return;
+    if (m_tool->shape == Shape::Arc)
+        return followArc();
     // The size is what gets a round number, as it is the size that people care for.
     const geom::Vec2 way = m_pointer->at - *m_anchor;
     const double perMm = m_pointer->perMm;
@@ -303,10 +338,36 @@ void Drawing::follow() {
     case Shape::Star:
         number(2, radius);
         break;
+    case Shape::Arc:
     case Shape::Line:
     case Shape::Curve:
         break;
     }
+}
+
+void Drawing::followArc() {
+    const double perMm = m_pointer->perMm;
+    // The bend too, or a part of a pixel beside the end would say where it goes.
+    const geom::Vec2 to{roundedTo(m_pointer->at.x, perMm), roundedTo(m_pointer->at.y, perMm)};
+    if (!m_isEndSet) {
+        number(kEndX, to.x);
+        number(kEndY, to.y);
+        return;
+    }
+    const geom::Vec2 end{m_numbers[kEndX], m_numbers[kEndY]};
+    const geom::Vec2 first = to - place();
+    const geom::Vec2 second = end - to;
+    // The way over the mouse turns by half of what the arc through it turns.
+    const double half = std::atan2(geom::cross(first, second), geom::dot(first, second));
+    const double chord = geom::distance(place(), end);
+    const double radius = 0.5 * chord / std::abs(std::sin(half));
+    m_bend.reset();
+    // On the line through both ends, or so near that there is no arc.
+    if (!(radius <= doc::kLargestCoordinate))
+        return;
+    m_bend = Bend{half > 0.0, std::abs(half) > 0.5 * std::numbers::pi};
+    // Rounded, a half circle must not become less than one.
+    number(kArcRadius, std::max(roundedTo(radius, perMm), 0.5 * chord));
 }
 
 void Drawing::followPoint() {
@@ -349,6 +410,8 @@ bool Drawing::press(const Pointer& pointer) {
         followPoint();
         return add(place());
     }
+    if (m_tool->shape == Shape::Arc)
+        return pressArc();
     if (isBegun()) {
         follow();
         return true;
@@ -357,6 +420,20 @@ bool Drawing::press(const Pointer& pointer) {
     follow();
     const auto sizes = std::span(m_held).subspan(2, m_tool->sizes);
     return std::ranges::all_of(sizes, [](Held held) { return held == Held::Typed; });
+}
+
+bool Drawing::pressArc() {
+    if (!isBegun()) {
+        begin(*m_pointer);
+        m_isEndSet = m_held[kEndX] == Held::Typed && m_held[kEndY] == Held::Typed;
+        follow();
+        return false;
+    }
+    follow();
+    if (m_isEndSet)
+        return true;
+    m_isEndSet = !has(Held::Wrong) && !isSame(place(), {m_numbers[kEndX], m_numbers[kEndY]});
+    return false;
 }
 
 bool Drawing::addPoint() {
@@ -404,6 +481,13 @@ void Drawing::pull(const Pointer& pointer) {
 bool Drawing::takeBackPoint() {
     if (!isBegun())
         return false;
+    if (m_isEndSet) {
+        m_isEndSet = false;
+        m_bend.reset();
+        m_held[kEndX] = m_held[kEndY] = m_held[kArcRadius] = Held::No;
+        follow();
+        return true;
+    }
     if (m_anchor || m_nodes.size() == 1)
         return giveUp();
     m_nodes.pop_back();
@@ -418,6 +502,8 @@ bool Drawing::giveUp() {
         m_numbers = m_before;
     release();
     m_anchor.reset();
+    m_isEndSet = false;
+    m_bend.reset();
     m_nodes.clear();
     return true;
 }
@@ -457,6 +543,41 @@ std::optional<geom::Contour> Drawing::path(std::vector<Node> nodes) const {
     return m_isClosed ? builder.close() : builder.open();
 }
 
+bool Drawing::hasArcEnd() const {
+    return isBegun() || m_held[kEndX] == Held::Typed || m_held[kEndY] == Held::Typed;
+}
+
+std::optional<Drawing::Arc> Drawing::arc() const {
+    if (!hasArcEnd() || (!m_bend && m_held[kArcRadius] != Held::Typed))
+        return std::nullopt;
+    const Bend bend = m_bend.value_or(Bend{});
+    const geom::Vec2 way = geom::Vec2{m_numbers[kEndX], m_numbers[kEndY]} - place();
+    const double half = 0.5 * geom::length(way);
+    // Half a circle that was typed with fewer digits than it has is still one.
+    const double radius = std::max(m_numbers[kArcRadius], half);
+    if (2.0 * half <= geom::tol::kSamePoint ||
+        radius > m_numbers[kArcRadius] + geom::tol::kSamePoint)
+        return std::nullopt;
+    const double side = bend.isLeft ? 1.0 : -1.0;
+    // From the middle between the ends to the centre, which is on the other side of the long way.
+    const double off = (bend.isLong ? -1.0 : 1.0) * std::sqrt((radius - half) * (radius + half));
+    const geom::Vec2 fromCentre =
+        -0.5 * way - (side * off / (2.0 * half)) * geom::perpendicular(way);
+    constexpr double kDegrees = 180.0 / std::numbers::pi;
+    return Arc{place() - fromCentre, radius, std::atan2(fromCentre.y, fromCentre.x) * kDegrees,
+               side * 2.0 * std::atan2(half, off) * kDegrees};
+}
+
+std::optional<geom::Contour> Drawing::arcOutline() const {
+    if (const auto made = arc())
+        return geom::arcPath(made->centre, made->radius, made->start, made->sweep);
+    const geom::Vec2 end{m_numbers[kEndX], m_numbers[kEndY]};
+    if (!hasArcEnd() || isSame(place(), end))
+        return std::nullopt;
+    // Where it goes, until it bends.
+    return geom::ContourBuilder(place()).lineTo(end).open();
+}
+
 std::optional<geom::Contour> Drawing::shape() const {
     const std::vector<double>& n = m_numbers;
     const auto whole = [&](std::size_t i) { return static_cast<int>(n[i]); };
@@ -467,6 +588,8 @@ std::optional<geom::Contour> Drawing::shape() const {
                                       std::min(n[4], 0.5 * std::min(n[2], n[3])));
     case Shape::Circle:
         return geom::ellipseOutline(place(), 0.5 * n[2], 0.5 * n[2]);
+    case Shape::Arc:
+        return arcOutline();
     case Shape::Ellipse:
         return geom::ellipseOutline(place(), 0.5 * n[2], 0.5 * n[3]);
     case Shape::Polygon:
@@ -508,6 +631,10 @@ QString Drawing::sizeText() const {
         return Say::tr("%1 \u00d7 %2 mm").arg(lengthText(n[2]), lengthText(n[3]));
     case Shape::Circle:
         return Say::tr("\u2300 %1 mm").arg(lengthText(n[2]));
+    case Shape::Arc:
+        return arc() ? Say::tr("R %1 mm").arg(lengthText(n[kArcRadius]))
+                     : Say::tr("%1 mm").arg(
+                           lengthText(geom::distance(place(), {n[kEndX], n[kEndY]})));
     case Shape::Polygon:
     case Shape::Star:
         return Say::tr("R %1 mm").arg(lengthText(n[2]));
@@ -527,6 +654,9 @@ QString Drawing::why() const {
     if (m_tool->shape == Shape::Rectangle &&
         m_numbers[4] > 0.5 * std::min(m_numbers[2], m_numbers[3]))
         return Say::tr("The corner radius can be at most half of the shorter side.");
+    if (m_tool->shape == Shape::Arc && m_held[kArcRadius] == Held::Typed && hasArcEnd() &&
+        !isSame(place(), {m_numbers[kEndX], m_numbers[kEndY]}) && !arc())
+        return Say::tr("The radius has to be at least half of the distance between the ends.");
     return {};
 }
 
@@ -554,6 +684,18 @@ std::optional<DrawCall> Drawing::call() const {
         }
         return DrawCall{isCurve ? text("draw.curve") : text("draw.polyline"),
                         {{text("points"), points}, {text("closed"), m_isClosed}},
+                        *made};
+    }
+    if (m_tool->shape == Shape::Arc) {
+        const auto bent = arc();
+        const auto made = arcOutline();
+        if (!bent || !made)
+            return std::nullopt;
+        return DrawCall{text("draw.arc"),
+                        {{text("centre"), point(bent->centre)},
+                         {text("radius"), bent->radius},
+                         {text("start"), bent->start},
+                         {text("sweep"), bent->sweep}},
                         *made};
     }
     // Too small to be anything, as after a click without a drag.
@@ -592,6 +734,7 @@ std::optional<DrawCall> Drawing::call() const {
                          {text("tips"), static_cast<int>(n[4])},
                          {text("angle"), n[5]}},
                         *made};
+    case Shape::Arc:
     case Shape::Line:
     case Shape::Curve:
         break;
@@ -602,12 +745,14 @@ std::optional<DrawCall> Drawing::call() const {
 void Drawing::made() {
     m_isClosed = false;
     m_anchor.reset();
+    m_isEndSet = false;
+    m_bend.reset();
     m_nodes.clear();
     release();
 }
 
 std::optional<Drawing> Drawing::ifRefused() const {
-    if (m_anchor)
+    if (m_anchor && !m_isEndSet)
         return std::nullopt;
     Drawing again = *this;
     again.m_isClosed = false; // a click on the first point closes it again

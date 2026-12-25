@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 // What the mouse and typed numbers make of each other while something is drawn.
 #include "geom/shapes.h"
+#include "geom/transform.h"
 #include "shell/draw_tool.h"
 #include "support/peer.h"
 #include "support/widget_test_main.h"
@@ -11,6 +12,7 @@
 #include <QTest>
 
 #include <cmath>
+#include <numbers>
 
 using namespace hobel;
 using namespace hobel::shell;
@@ -318,6 +320,160 @@ private slots:
         drawing.press({{10, 20}});
         QVERIFY(drawing.takeBackPoint());
         QVERIFY(!drawing.isBegun());
+    }
+
+    // ---- Arcs
+
+    // From (0, 0) to (60, 0), through a third place. It comes out as put there, and what the
+    // command makes is what is shown.
+    void arcsByMouse_data() {
+        QTest::addColumn<double>("x");
+        QTest::addColumn<double>("y");
+        QTest::addColumn<double>("radius");
+        QTest::addColumn<double>("sweep");
+        QTest::newRow("half, above") << 30.0 << 30.0 << 30.0 << -180.0;
+        QTest::newRow("half, below") << 30.0 << -30.0 << 30.0 << 180.0;
+        QTest::newRow("short, above") << 30.0 << 10.0 << 50.0 << -73.739795;
+        QTest::newRow("short, below") << 30.0 << -10.0 << 50.0 << 73.739795;
+        QTest::newRow("long, above") << 30.0 << 90.0 << 50.0 << -286.260205;
+        QTest::newRow("long, below") << 30.0 << -90.0 << 50.0 << 286.260205;
+        QTest::newRow("beside the end") << 80.0 << 40.0 << 50.0 << -286.260205;
+    }
+    void arcsByMouse() {
+        QFETCH(double, x);
+        QFETCH(double, y);
+        QFETCH(double, radius);
+        QFETCH(double, sweep);
+        for (const double turn : {0.0, 33.0, 180.0, 271.5}) {
+            const auto turned = [&](geom::Vec2 at) {
+                return geom::Vec2{100, 50} + geom::Transform::rotationDegrees(turn)(at);
+            };
+            Drawing drawing = start(Shape::Arc);
+            QVERIFY(!drawing.press({turned({0, 0})}));
+            drawing.moveTo({turned({60, 0})});
+            // Its way, but no arc yet.
+            QVERIFY(drawing.outline());
+            QCOMPARE(madeBy(drawing), str("nothing"));
+            QVERIFY(!drawing.press({turned({60, 0})}));
+            QCOMPARE(madeBy(drawing), str("nothing"));
+            drawing.moveTo({turned({x, y})});
+            QVERIFY(std::abs(number(drawing, "radius") - radius) < 1e-9);
+            QCOMPARE(drawing.sizeText(), str("R %1 mm").arg(radius));
+            QVERIFY(drawing.press({turned({x, y})}));
+            const auto call = drawing.call();
+            QVERIFY(call);
+            QCOMPARE(call->command, str("draw.arc"));
+            QVERIFY(std::abs(call->args[str("sweep")].toDouble() - sweep) < 1e-5);
+            QVERIFY(isNear(call->outline.start(), turned({0, 0})));
+            QVERIFY(isNear(call->outline.end(), turned({60, 0})));
+            QVERIFY(std::abs(call->outline.length() -
+                             radius * std::abs(sweep) * std::numbers::pi / 180.0) < 1e-4);
+        }
+    }
+
+    void arcsByNumbers() {
+        Drawing drawing = start(Shape::Arc);
+        type(drawing, "x", 10);
+        type(drawing, "y", 20);
+        QVERIFY(!drawing.outline());
+        type(drawing, "end-x", 70);
+        type(drawing, "end-y", 20);
+        QVERIFY(drawing.outline());
+        QCOMPARE(madeBy(drawing), str("nothing"));
+        type(drawing, "radius", 29.9);
+        QVERIFY(drawing.why().contains(str("half of the distance")));
+        QCOMPARE(madeBy(drawing), str("nothing"));
+        type(drawing, "radius", 0);
+        QVERIFY(!drawing.why().isEmpty());
+        type(drawing, "radius", 30);
+        QVERIFY(drawing.why().isEmpty());
+        // Short and counter-clockwise, so below the way to the right.
+        QVERIFY(isFrom(drawing.call()->outline, {10, -10}, {70, 20}));
+        type(drawing, "radius", 50);
+        QVERIFY(isFrom(drawing.call()->outline, {10, 10}, {70, 20}));
+        drawing.made();
+        QCOMPARE(madeBy(drawing), str("nothing"));
+        QVERIFY(!drawing.outline());
+    }
+
+    // The mouse chooses one of the four.
+    void arcsOfATypedRadius() {
+        Drawing drawing = start(Shape::Arc);
+        drawing.press({{0, 0}});
+        drawing.press({{60, 0}});
+        QCOMPARE(drawing.nextNumber(), fieldOf(drawing, "radius"));
+        type(drawing, "radius", 50);
+        drawing.moveTo({{30, 1}});
+        QVERIFY(isFrom(drawing.call()->outline, {0, 0}, {60, 10}));
+        drawing.moveTo({{30, -1}});
+        QVERIFY(isFrom(drawing.call()->outline, {0, -10}, {60, 0}));
+        drawing.moveTo({{30, 300}});
+        QVERIFY(isFrom(drawing.call()->outline, {-20, 0}, {80, 90}));
+        drawing.moveTo({{30, -300}});
+        QVERIFY(isFrom(drawing.call()->outline, {-20, -90}, {80, 0}));
+        QCOMPARE(number(drawing, "radius"), 50.0);
+    }
+
+    void arcsRoundTheRadius() {
+        Drawing drawing = start(Shape::Arc);
+        drawing.press({{0, 0}});
+        drawing.moveTo({{60.04, 0.03}, 10.0});
+        QCOMPARE(number(drawing, "end-x"), 60.0);
+        QCOMPARE(number(drawing, "end-y"), 0.0);
+        drawing.press({{60.24, 0.0}});
+        drawing.moveTo({{30, 12.345}, 10.0});
+        QCOMPARE(number(drawing, "radius") * 10.0, std::round(number(drawing, "radius") * 10.0));
+        // Rounded down, half a circle would not reach.
+        drawing.moveTo({{30.1, 30.1}, 10.0});
+        QVERIFY(drawing.call());
+        QCOMPARE(number(drawing, "radius"), 30.12);
+        QVERIFY(isNear(drawing.call()->outline.end(), {60.24, 0}));
+
+        // The hand has not moved since the end, so it does not say where the arc bends.
+        for (const double off : {0.04, -0.04}) {
+            Drawing still = start(Shape::Arc);
+            still.press({{0, 0}, 10.0});
+            still.press({{60 + off, off}, 10.0});
+            QCOMPARE(madeBy(still), str("nothing"));
+            type(still, "radius", 50);
+            QVERIFY(isFrom(still.call()->outline, {0, -10}, {60, 0}));
+        }
+    }
+
+    void arcsStepByStep() {
+        Drawing drawing = start(Shape::Arc);
+        drawing.press({{10, 10}});
+        // Where it began is no end.
+        drawing.press({{10, 10}});
+        drawing.moveTo({{40, 10}});
+        QCOMPARE(number(drawing, "end-x"), 40.0);
+        drawing.press({{40, 10}});
+        drawing.moveTo({{25, 25}});
+        QVERIFY(drawing.call());
+        // On the line between the ends there is no arc, and the click makes none.
+        drawing.moveTo({{30, 10}});
+        QCOMPARE(madeBy(drawing), str("nothing"));
+        drawing.moveTo({{90, 10}});
+        QCOMPARE(madeBy(drawing), str("nothing"));
+        drawing.moveTo({{25, 25}});
+        const auto again = drawing.ifRefused();
+        QVERIFY(again && again->call());
+        type(drawing, "radius", 100);
+        QVERIFY(drawing.takeBackPoint());
+        QVERIFY(drawing.isBegun() && !drawing.isAnyTyped());
+        QCOMPARE(number(drawing, "end-x"), 25.0); // follows again
+        QCOMPARE(madeBy(drawing), str("nothing"));
+        QVERIFY(!drawing.ifRefused());
+        QVERIFY(drawing.takeBackPoint());
+        QVERIFY(!drawing.isBegun());
+        QVERIFY(!drawing.takeBackPoint());
+
+        // With the end typed the next click is for the bend already.
+        drawing.press({{0, 0}});
+        type(drawing, "end-x", 60);
+        type(drawing, "end-y", 0);
+        QVERIFY(drawing.press({{30, 30}}));
+        QVERIFY(isFrom(drawing.call()->outline, {0, 0}, {60, 30}));
     }
 
     // ---- Point after point

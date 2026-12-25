@@ -5116,6 +5116,46 @@ private slots:
         QVERIFY(contoursOf(shop, 3)[0].closed());
     }
 
+    void drawsArcs() {
+        Workshop shop(2);
+        QVERIFY(shop.settles());
+        auto before = shop.project().view()->revision;
+        action(shop.window, "Arc")->trigger();
+        const Strip strip{shop};
+        QVERIFY(strip.panel());
+        // Between two corners, to which it snaps, and through a place in the open.
+        shop.click({60, 40});
+        shop.click({110, 40});
+        shop.go({85, 90});
+        shop.key(Qt::Key_5); // begins the radius
+        QCOMPARE(strip.number("radius").text(), str("5"));
+        QVERIFY(!strip.button("finish").isEnabled());
+        strip.type(str("radius 25"));
+        shop.click({85, 60});
+        isDrawn(shop, before, str("60.00,40.00 110.00,65.00"));
+        const geom::Contour made = contoursOf(shop, 2)[0];
+        QCOMPARE(made.segments()[0].kind(), geom::Segment::Kind::Arc);
+        QVERIFY(geom::distance(made.start(), {60, 40}) < 1e-9);
+        QVERIFY(geom::distance(made.end(), {110, 40}) < 1e-9);
+        // One step.
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(hasObjects(shop, 2));
+
+        // Dragged from end to end, and Undo takes back the end only.
+        QVERIFY(shop.settles());
+        shop.press({60, 40});
+        shop.go({80, 30});
+        shop.go({110, 40});
+        shop.release({110, 40});
+        shop.go({85, 60});
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(shop.canvas().drawing()->isBegun());
+        before = shop.project().view()->revision;
+        strip.type(str("end-x 60 end-y 90 radius 25"));
+        strip.enter("radius");
+        isDrawn(shop, before, str("60.00,40.00 85.00,90.00"));
+    }
+
     void takesBackBeforeItUndoes() {
         Workshop shop(2);
         action(shop.window, "Line")->trigger();
