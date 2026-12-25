@@ -97,7 +97,8 @@ LetteringBox::LetteringBox(QWidget* parent)
         m_family->setCurrentFont(QFont(installed));
     else
         m_family->setCurrentIndex(0);
-    showStyles(settings.value(text(kStyle)).toString());
+    m_wanted = settings.value(text(kStyle)).toString();
+    showStyles();
     m_align->setCurrentIndex(
         std::max(0, m_align->findData(settings.value(text(kAlign)).toString())));
 
@@ -119,18 +120,22 @@ LetteringBox::LetteringBox(QWidget* parent)
 
     connect(m_text, &TextLines::textChanged, this, &LetteringBox::changed);
     connect(m_family, &QFontComboBox::currentFontChanged, this, [this] {
-        showStyles(m_style->currentText());
+        showStyles();
         emit changed();
     });
-    connect(m_style, &QComboBox::activated, this, &LetteringBox::changed);
+    connect(m_style, &QComboBox::activated, this, [this] {
+        m_wanted = m_style->currentText();
+        emit changed();
+    });
     connect(m_align, &QComboBox::activated, this, &LetteringBox::changed);
 }
 
-void LetteringBox::showStyles(const QString& wanted) {
+// Typing the name of a font chooses others on the way, which may not have the style.
+void LetteringBox::showStyles() {
     const QString family = m_family->currentFont().family();
     m_style->clear();
     m_style->addItems(QFontDatabase::styles(family));
-    const int same = m_style->findText(wanted, Qt::MatchExactly);
+    const int same = m_style->findText(m_wanted, Qt::MatchExactly);
     m_style->setCurrentIndex(same >= 0 ? same : m_style->findText(plainStyle(family)));
 }
 

@@ -145,6 +145,7 @@ signals:
     void drawingChanged();
     void drawAsked(const hobel::shell::DrawCall& call, int number);
     void drawBlocked();                     // someone tried
+    void textMissed();                      // a click where one is to go, before it is written
     void numberBegun(const QString& typed); // over the picture
     void drawingLeft();
 

@@ -14,6 +14,7 @@
 #include <QTextLayout>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <optional>
@@ -105,6 +106,48 @@ double unitsOf(const QRawFont& font) {
     return 256.0 * static_cast<unsigned char>(head[18]) + static_cast<unsigned char>(head[19]);
 }
 
+// Whether the font itself says that it has this family and style. A font can have several names:
+// "DejaVu Sans", "Condensed" is "DejaVu Sans Condensed", "Book" as well. The system lists both,
+// but tells only one of them of the font it has taken.
+bool isNamed(const QRawFont& font, const QString& family, const QString& style) {
+    const QByteArray table = font.fontTable("name");
+    const auto number = [&table](qsizetype at) -> qsizetype {
+        if (at + 2 > table.size())
+            return 0;
+        return 256 * static_cast<unsigned char>(table[at]) +
+               static_cast<unsigned char>(table[at + 1]);
+    };
+    // Family and style by the numbers of their kinds: for programs that know four styles in a
+    // family, for all others, and by weight, width and slope alone.
+    constexpr std::array<std::pair<qsizetype, qsizetype>, 3> kKinds{{{1, 2}, {16, 17}, {21, 22}}};
+    std::array<std::pair<bool, bool>, kKinds.size()> fits{};
+    const qsizetype count = number(2);
+    const qsizetype texts = number(4);
+    for (qsizetype i = 0; i < count; ++i) {
+        const qsizetype record = 6 + 12 * i;
+        const qsizetype platform = number(record);
+        const qsizetype kind = number(record + 6);
+        const QByteArrayView bytes =
+            QByteArrayView(table).mid(texts + number(record + 10), number(record + 8));
+        // Unicode and Windows write two bytes for each character, the high one first. Those of
+        // the old Macintosh are in both as well.
+        if (platform != 0 && platform != 3)
+            continue;
+        QString name;
+        for (qsizetype k = 0; k + 1 < bytes.size(); k += 2)
+            name += QChar(static_cast<char16_t>(256 * static_cast<unsigned char>(bytes[k]) +
+                                                static_cast<unsigned char>(bytes[k + 1])));
+        for (std::size_t k = 0; k < kKinds.size(); ++k) {
+            if (kind == kKinds[k].first && isFamily(family, name))
+                fits[k].first = true;
+            // Some end with a space, which the system lists as it is or without.
+            if (kind == kKinds[k].second && name.trimmed() == style.trimmed())
+                fits[k].second = true;
+        }
+    }
+    return std::ranges::any_of(fits, [](const auto& fit) { return fit.first && fit.second; });
+}
+
 doc::Result<Font> find(const Face& face) {
     const auto unreadable = [&] {
         return refusal("font_not_found",
@@ -130,7 +173,7 @@ doc::Result<Font> find(const Face& face) {
                            .arg(info.family()),
                        "family");
     if (!face.style.isEmpty()) {
-        if (info.styleName() != face.style)
+        if (info.styleName() != face.style && !isNamed(probe, face.family, face.style))
             return refusal(
                 "font_not_found",
                 QStringLiteral("The font \"%1\" has no style \"%2\".").arg(face.family, face.style),
@@ -397,7 +440,7 @@ double startOf(const Spread& line, doc::TextAlign align) {
 }
 
 doc::Result<Outline> outlineAs(const QString& text, const Face& face, double size,
-                               const Setting& setting) {
+                               const Setting& setting, const std::function<bool()>& goesOn) {
     if (!qobject_cast<const QGuiApplication*>(QCoreApplication::instance()))
         return refusal("internal_error", QStringLiteral("Fonts need a QGuiApplication."), {},
                        "family");
@@ -412,6 +455,10 @@ doc::Result<Outline> outlineAs(const QString& text, const Face& face, double siz
                        QStringLiteral("Choose another font."), "family");
     };
 
+    const auto cancelled = [] {
+        return refusal("cancelled", QStringLiteral("The letters were not finished."), {}, "text");
+    };
+
     const double scale = size / units;
     const double step = setting.lineSpacing ? *setting.lineSpacing * size
                                             : QFontMetricsF(font).lineSpacing() * scale;
@@ -421,6 +468,8 @@ doc::Result<Outline> outlineAs(const QString& text, const Face& face, double siz
     int number = 0;
     // One layout for each, as every line has a reading direction of its own.
     for (const QString& content : text.split(u'\n')) {
+        if (!goesOn())
+            return cancelled();
         const double baseline = -step * number++;
         const Line line(content, font);
         const auto spaced = spread(line, setting.letterSpacing * units);
@@ -465,7 +514,9 @@ doc::Result<Outline> outlineAs(const QString& text, const Face& face, double siz
     // Fonts fill by winding number. Contours of one letter, such as an ogonek on its
     // letter, and letters set close together may overlap.
     std::optional<std::vector<geom::Contour>> united =
-        geom::mergeOverlaps({converter.take(), geom::FillRule::NonZero});
+        geom::mergeOverlaps({converter.take(), geom::FillRule::NonZero}, goesOn);
+    if (!goesOn())
+        return cancelled();
     if (!united)
         return refusal(
             "outline_failed",
@@ -490,15 +541,20 @@ doc::Error badSize(double size, const char* argument) {
 doc::Result<Outline> outline(const QString& text, const Style& style) {
     if (!isSize(style.size))
         return badSize(style.size, "size");
-    return outlineAs(text, {style.family, {}, style.bold ? 700 : 400, style.italic}, style.size,
-                     {});
+    return outlineAs(text, {style.family, {}, style.bold ? 700 : 400, style.italic}, style.size, {},
+                     [] { return true; });
 }
 
 doc::Result<std::vector<geom::Contour>> outlineOf(const doc::TextShape& shape) {
+    return outlineWhile([] { return true; }, shape);
+}
+
+doc::Result<std::vector<geom::Contour>> outlineWhile(const std::function<bool()>& goesOn,
+                                                     const doc::TextShape& shape) {
     if (!isSize(shape.em))
         return badSize(shape.em, "em");
     auto made = outlineAs(shape.text, {shape.family, shape.style, shape.weight, shape.italic},
-                          shape.em, {shape.align, shape.letterSpacing, shape.lineSpacing});
+                          shape.em, {shape.align, shape.letterSpacing, shape.lineSpacing}, goesOn);
     if (!made)
         return made.error();
     return std::move(made).value().contours;

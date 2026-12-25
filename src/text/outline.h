@@ -7,6 +7,7 @@
 
 #include <QString>
 
+#include <functional>
 #include <vector>
 
 namespace hobel::text {
@@ -40,5 +41,11 @@ doc::Result<Outline> outline(const QString& text, const Style& style);
 // docs/hbl-format.md, "Text", says where every letter stands. A style name wins over
 // weight and italic, which choose only if there is none.
 doc::Result<std::vector<geom::Contour>> outlineOf(const doc::TextShape& shape);
+
+// The same, for letters that nobody may want any more before they are done: those that lie on top
+// of each other can take minutes. `goesOn` is asked again and again, and once it returns false the
+// text is refused with "cancelled".
+doc::Result<std::vector<geom::Contour>> outlineWhile(const std::function<bool()>& goesOn,
+                                                     const doc::TextShape& shape);
 
 } // namespace hobel::text
