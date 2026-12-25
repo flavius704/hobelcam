@@ -150,8 +150,8 @@ private:
     std::optional<geom::Vec2> m_anchor;
     std::optional<Pointer> m_pointer;
     std::vector<Node> m_nodes;
-    bool m_isEndSet = false;    // of an arc
-    std::optional<Bend> m_bend; // as the mouse says
+    bool m_isEndSet = false;          // of an arc
+    std::optional<Bend> m_bend;       // as the mouse says
     std::optional<Bend> m_bendBefore; // of the last arc, which may be made again somewhere else
     bool m_isClosed = false;
     bool m_canBend = false; // the last press was on the last point

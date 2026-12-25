@@ -685,7 +685,8 @@ QString Drawing::why() const {
     if (m_tool->shape == Shape::Rectangle &&
         m_numbers[4] > 0.5 * std::min(m_numbers[2], m_numbers[3]))
         return Say::tr("The corner radius can be at most half of the shorter side.");
-    if (m_tool->shape == Shape::Arc && m_held[kArcRadius] == Held::Typed &&
+    // Also one that was given up and still stands there, once something else is typed.
+    if (m_tool->shape == Shape::Arc && has(Held::Typed) && bend() &&
         m_numbers[kArcRadius] > kLargestArc)
         return Say::tr("The radius can be at most %1 mm.").arg(lengthText(kLargestArc));
     if (m_tool->shape == Shape::Arc && has(Held::Typed) && bend() && hasArcEnd() &&

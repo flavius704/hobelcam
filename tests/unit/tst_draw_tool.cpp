@@ -727,6 +727,138 @@ private slots:
         QVERIFY(worst < 3.0);
     }
 
+    // Wherever the mouse is, and whoever said where the ends are. The radius stays as round as that
+    // allows.
+    void arcsStayUnderTheMouseEverywhere() {
+        for (const double perMm : {0.1, 1.0, 10.0, 100.0}) {
+            double worst = 0.0;
+            int count = 0, round = 0;
+            for (const double turn : {0.0, 33.0, 90.0, 201.7})
+                for (const double chord : {3.0, 40.0, 333.0, 801.0})
+                    for (const bool isTyped : {false, true})
+                        for (int i = 0; i < 20; ++i)
+                            for (int j = -30; j <= 30; ++j) {
+                                const geom::Vec2 along = geom::directionDegrees(turn);
+                                const geom::Vec2 from{17.31 / perMm, -5.77 / perMm};
+                                const geom::Vec2 to = from + chord / perMm * along;
+                                const geom::Vec2 mouse =
+                                    from + ((0.12 * i - 0.7) * chord / perMm) * along +
+                                    ((0.04 * j + 0.0013) * chord / perMm) *
+                                        geom::perpendicular(along);
+                                Drawing drawing = start(Shape::Arc);
+                                drawing.press({from, perMm});
+                                if (isTyped) {
+                                    type(drawing, "end-x", to.x);
+                                    type(drawing, "end-y", to.y);
+                                } else {
+                                    drawing.press({to, perMm});
+                                }
+                                drawing.moveTo({mouse, perMm});
+                                const auto call = drawing.call();
+                                if (!call)
+                                    continue; // on the line
+                                const QJsonArray centre = call->args[str("centre")].toArray();
+                                const double radius = call->args[str("radius")].toDouble();
+                                const double off =
+                                    std::abs(std::hypot(mouse.x - centre[0].toDouble(),
+                                                        mouse.y - centre[1].toDouble()) -
+                                             radius) *
+                                    perMm;
+                                worst = std::max(worst, off);
+                                ++count;
+                                round +=
+                                    std::abs(radius * perMm - std::round(radius * perMm)) < 1e-6;
+                            }
+            qInfo("%g steps in a mm: %d arcs, at most %.2f steps beside the mouse, %d%% round",
+                  perMm, count, worst, 100 * round / count);
+            QVERIFY(count > 30000);
+            QVERIFY(worst <= 1.0 + 1e-6);
+            QVERIFY(round > count / 2);
+        }
+    }
+
+    // A radius above the most is given up, and does not come back with the next arc.
+    void arcsAreNotMadeAgainTooLarge() {
+        double most = 0.0, worst = 0.0;
+        for (int turn = 0; turn < 360; turn += 7) {
+            const geom::Vec2 end = 1000.0 * geom::directionDegrees(turn);
+            Drawing drawing = start(Shape::Arc);
+            drawing.press({{0, 0}});
+            drawing.press({end});
+            drawing.moveTo({0.5 * end + 0.1 * geom::perpendicular(end)});
+            drawing.made();
+            type(drawing, "radius", 1e9);
+            QCOMPARE(madeBy(drawing), str("nothing"));
+            QVERIFY(drawing.giveUp());
+            type(drawing, "x", 1);
+            const auto call = drawing.call();
+            if (!call)
+                continue;
+            most = std::max(most, call->args[str("radius")].toDouble());
+            worst = std::max({worst, geom::distance(call->outline.start(), {1, 0}),
+                              geom::distance(call->outline.end(), end)});
+        }
+        qInfo("radius up to %g, ends at most %g mm off", most, worst);
+        QVERIFY(most <= 1e8);
+        QVERIFY(worst < geom::tol::kSamePoint);
+    }
+
+    // The next one from a single number, on each of the four ways that the last one may have gone.
+    void arcsAreMadeAgainOnAllWays() {
+        for (const bool isTyped : {false, true})
+            for (const double height : {10.0, -10.0, 90.0, -90.0}) {
+                Drawing drawing = start(Shape::Arc);
+                drawing.press({{0, 0}});
+                drawing.press({{60, 0}});
+                if (isTyped)
+                    type(drawing, "radius", 50);
+                drawing.moveTo({{30, height}});
+                const geom::Bounds last = drawing.call()->outline.bounds();
+                const auto refused = drawing.ifRefused();
+                drawing.made();
+                // Refused, it is there again with all it had.
+                QVERIFY(refused && refused->call() && refused->isEndSet());
+                type(drawing, "y", 0.0);
+                QVERIFY(drawing.call());
+                QVERIFY(isFrom(drawing.call()->outline, last.min, last.max));
+                // Again by numbers, and again after that one.
+                drawing.made();
+                QCOMPARE(madeBy(drawing), str("nothing"));
+                type(drawing, "end-x", 60);
+                QVERIFY(isFrom(drawing.call()->outline, last.min, last.max));
+                // Given up, it does not come by itself, nor with the mouse.
+                QVERIFY(drawing.giveUp());
+                QVERIFY(!drawing.outline());
+                QVERIFY(!drawing.press({{5, 5}}));
+                drawing.moveTo({{45, 5}});
+                QCOMPARE(madeBy(drawing), str("nothing"));
+            }
+    }
+
+    // On the line the side stays also if the ends or the radius are typed there, but not from one
+    // end to another one.
+    void arcsForgetTheirSideWithTheEnd() {
+        Drawing drawing = start(Shape::Arc);
+        drawing.press({{0, 0}});
+        drawing.press({{60, 0}});
+        type(drawing, "radius", 50);
+        drawing.moveTo({{30, 1}});
+        drawing.moveTo({{30, 0}});
+        QVERIFY(isFrom(drawing.call()->outline, {0, 0}, {60, 10}));
+        type(drawing, "radius", 34);
+        QVERIFY(isFrom(drawing.call()->outline, {0, 0}, {60, 18}));
+        QVERIFY(drawing.takeBackPoint());
+        drawing.press({{60, 0}});
+        type(drawing, "radius", 50);
+        QVERIFY(isFrom(drawing.call()->outline, {0, -10}, {60, 0}));
+        // Without a typed radius the line is no arc, as before.
+        QVERIFY(drawing.takeBackPoint());
+        drawing.press({{60, 0}});
+        drawing.moveTo({{30, 1}});
+        drawing.moveTo({{30, 0}});
+        QCOMPARE(madeBy(drawing), str("nothing"));
+    }
+
     // ---- Point after point
 
     void linesByMouse() {

@@ -5243,6 +5243,63 @@ private slots:
         QVERIFY(shop.canvas().drawing()->isBegun());
     }
 
+    // Pulled from the end in one go, the arc follows the mouse until it is clicked.
+    void arcsAreClickedAfterAPull() {
+        Workshop shop(2);
+        QVERIFY(shop.settles());
+        action(shop.window, "Arc")->trigger();
+        shop.click({60, 40});
+        shop.press({110, 40});
+        shop.go({100, 55});
+        shop.go({85, 65});
+        shop.release({85, 65});
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(2));
+        QVERIFY(shop.canvas().drawing()->isEndSet());
+        shop.go({85, 50});
+        shop.click({85, 50});
+        QVERIFY(hasObjects(shop, 3));
+        // Nothing is left of it that the next click would go on with.
+        QVERIFY(!shop.canvas().drawing()->isBegun());
+        shop.press({300, 200});
+        shop.go({350, 200});
+        shop.release({350, 200});
+        QVERIFY(shop.canvas().drawing()->isEndSet());
+        shop.click({325, 225});
+        QVERIFY(hasObjects(shop, 4));
+    }
+
+    // Neither one by the mouse nor one by numbers is lost, and one number makes the next.
+    void refusedArcsAreKept() {
+        Workshop shop(2);
+        action(shop.window, "Arc")->trigger();
+        const Strip strip{shop};
+        QVERIFY(shop.settles());
+        QVERIFY(shop.isDoneUnseen("layer.lock", obj({{"id", "l1"}})));
+        shop.click({60, 40});
+        shop.click({110, 40});
+        shop.click({85, 65});
+        QVERIFY(until([&] { return !shop.messages.isEmpty(); }));
+        QVERIFY(shop.canvas().drawing()->isEndSet());
+        QVERIFY(doneAt(shop.agent->command("layer.lock", obj({{"id", "l1"}, {"locked", false}}))) >
+                0);
+        QVERIFY(shop.settles());
+        QVERIFY(until([&] { return strip.button("finish").isEnabled(); }));
+        shop.key(Qt::Key_Return);
+        QVERIFY(hasObjects(shop, 3));
+        const QString frame = frameOf(shop, 2);
+
+        shop.messages.clear();
+        strip.type(str("x 3000000000 end-x 3000000050"));
+        strip.enter("end-x");
+        QVERIFY(until([&] { return !shop.messages.isEmpty(); }));
+        QVERIFY(shop.canvas().drawing()->isTyped(0));
+        strip.type(str("x 60 end-x 110"));
+        strip.enter("end-x");
+        QVERIFY(hasObjects(shop, 4));
+        QCOMPARE(frameOf(shop, 3), frame);
+    }
+
     void takesBackBeforeItUndoes() {
         Workshop shop(2);
         action(shop.window, "Line")->trigger();
