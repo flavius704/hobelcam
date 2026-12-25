@@ -21,6 +21,7 @@
 #include <cmath>
 #include <memory>
 #include <numbers>
+#include <random>
 
 using namespace hobel;
 using namespace hobel::shell;
@@ -883,6 +884,68 @@ private slots:
         drawing.moveTo({{30, 1}});
         drawing.moveTo({{30, 0}});
         QCOMPARE(madeBy(drawing), str("nothing"));
+    }
+
+    // Everything that a person can do, in no order at all. What is offered can always be made, and
+    // nothing is said about numbers that nobody typed.
+    void arcsWhateverHappens() {
+        std::mt19937 dice(23);
+        const auto roll = [&](std::size_t sides) { return std::size_t(dice()) % sides; };
+        const std::vector<double> places{0, 30, 60, 1000, -45.5, 3e8};
+        const std::vector<double> radii{1e-3, 30, 50, 1e8, 1.1e8, 1e9, 1e300};
+        int calls = 0, refusals = 0;
+        for (int run = 0; run < 3000; ++run) {
+            Drawing drawing = start(Shape::Arc);
+            for (int step = 0; step < 40; ++step) {
+                const geom::Vec2 at{places[roll(5)], places[roll(5)]};
+                const double perMm = roll(2) ? 0.0 : 1.0;
+                switch (roll(8)) {
+                case 0:
+                case 1:
+                    if (drawing.press({at, perMm}) && drawing.call())
+                        drawing.made();
+                    break;
+                case 2:
+                    drawing.moveTo({at, perMm});
+                    break;
+                case 3:
+                    drawing.type(roll(4), places[roll(6)]);
+                    break;
+                case 4:
+                    type(drawing, "radius", radii[roll(7)]);
+                    break;
+                case 5:
+                    drawing.takeBackPoint();
+                    break;
+                case 6:
+                    drawing.giveUp();
+                    break;
+                default:
+                    if (const auto again = drawing.ifRefused(); drawing.call()) {
+                        drawing.made();
+                        if (again && roll(2))
+                            drawing = *again;
+                    }
+                }
+                const auto call = drawing.call();
+                refusals += !drawing.why().isEmpty();
+                if (!drawing.isAnyTyped())
+                    QCOMPARE(drawing.why(), QString());
+                if (!call)
+                    continue;
+                ++calls;
+                QVERIFY(drawing.why().isEmpty());
+                QVERIFY(drawing.isBegun() || drawing.isAnyTyped());
+                const std::vector<double>& n = drawing.numbers();
+                QVERIFY(call->args[str("radius")].toDouble() <= 1e8);
+                QVERIFY(geom::distance(call->outline->start(), {n[0], n[1]}) <
+                        geom::tol::kSamePoint);
+                QVERIFY(geom::distance(call->outline->end(), {n[2], n[3]}) < geom::tol::kSamePoint);
+                QVERIFY(drawing.outline()->bounds().min.x == call->outline->bounds().min.x);
+            }
+        }
+        qInfo("%d arcs offered, %d times it said why not", calls, refusals);
+        QVERIFY(calls > 1000 && refusals > 1000);
     }
 
     // ---- Point after point
