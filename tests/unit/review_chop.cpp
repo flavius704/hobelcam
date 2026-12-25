@@ -362,6 +362,10 @@ class ReviewChop : public QObject {
 private slots:
     void keepsTheClearance_data();
     void keepsTheClearance();
+    void armsOverTheEdge_data();
+    void armsOverTheEdge();
+    void lineBetweenTwoArms();
+    void intoAPartThatIsOpen();
     void noClearance_data();
     void noClearance();
     void aShortWayRound_data();
@@ -387,11 +391,15 @@ private slots:
 
 void ReviewChop::keepsTheClearance_data() {
     QTest::addColumn<int>("seed");
-    for (int seed = 0; seed < (qEnvironmentVariableIsSet("REVIEW_MANY") ? 300 : 20); ++seed)
+    const int from = qEnvironmentVariableIntValue("REVIEW_FROM");
+    for (int seed = from; seed < from + (qEnvironmentVariableIsSet("REVIEW_MANY") ? 300 : 20);
+         ++seed)
         QTest::addRow("%d", seed) << seed;
-    // Two arms of one part reach onto the sheet, and the shortest way ends between them.
+    // 53: lines cross if a bend may be outside the share of its line. 179: two arms of one part
+    // reach onto the sheet, and the shortest way ends between them.
     if (!qEnvironmentVariableIsSet("REVIEW_MANY"))
-        QTest::addRow("%d", 179) << 179;
+        for (const int seed : {53, 179})
+            QTest::addRow("%d", seed) << seed;
 }
 
 void ReviewChop::keepsTheClearance() {
@@ -408,6 +416,112 @@ void ReviewChop::keepsTheClearance() {
               chops.upright + chops.level, verdict.avoidable);
     QCOMPARE(verdict.avoidable, 0);
     QVERIFY2(verdict.crossing.isEmpty(), qPrintable(verdict.crossing));
+}
+
+// Second look. Parts with two or three arms that hang over the edges, so that what joins the arms
+// is on the sheet or beside it, and small parts between them.
+void ReviewChop::armsOverTheEdge_data() {
+    QTest::addColumn<int>("seed");
+    const int from = qEnvironmentVariableIntValue("REVIEW_FROM");
+    for (int seed = from; seed < from + (qEnvironmentVariableIsSet("REVIEW_MANY") ? 200 : 12);
+         ++seed)
+        QTest::addRow("%d", seed) << seed;
+}
+
+void ReviewChop::armsOverTheEdge() {
+    QFETCH(int, seed);
+    Random random(unsigned(seed) * 6151u + 3u);
+    const double size = 1000.0;
+    const Bounds area{{0, 0}, {size, size}};
+    std::vector<Contour> drawn;
+    for (unsigned side = 0; side < 4; ++side) {
+        if (random() % 3 == 0)
+            continue;
+        const int arms = 2 + int(random() % 2);
+        const double joint = pick(random, -60, 250); // where the arms are joined, below 0 outside
+        const double thick = pick(random, 10, 60);
+        // From the joint the arms go to the edge if it is on the sheet, and inwards if it is not.
+        const double end = joint > 0 ? -30.0 : pick(random, 60, 300);
+        const double x = pick(random, 100, 400);
+        const double step = pick(random, 90, 220);
+        const double lean = pick(random, -40, 40);
+        Ring ring{{x, joint + (joint > 0 ? thick : -thick)}};
+        for (int i = 0; i < arms; ++i) {
+            ring.push_back({x + i * step, joint});
+            ring.push_back({x + i * step + lean, end});
+            ring.push_back({x + i * step + lean + 30, end});
+            ring.push_back({x + i * step + 30, joint});
+        }
+        ring.push_back({ring.back().x, ring.front().y});
+        for (Vec2& p : ring)
+            for (unsigned i = 0; i < side; ++i)
+                p = {size - p.y, p.x};
+        drawn.push_back(polyline(ring, true));
+    }
+    for (int i = 0; i < 6; ++i)
+        drawn.push_back(turned({pick(random, 0, size), pick(random, 0, size)},
+                               pick(random, 20, 200), pick(random, 20, 80), pick(random, 0, 3)));
+    const Chops chops{1 + int(random() % 3), 1 + int(random() % 3), pick(random, 1, 15)};
+    const Verdict verdict =
+        judge(chopLines(drawn, area, std::nullopt, chops), drawn, area, chops, 3.0);
+    QVERIFY2(verdict.wrong.isEmpty(), qPrintable(verdict.wrong));
+    QVERIFY2(verdict.crossing.isEmpty(), qPrintable(verdict.crossing));
+    // Not demanded: see lineBetweenTwoArms().
+    if (verdict.avoidable > 0)
+        qInfo("interrupted %d, avoidable %d", verdict.interrupted, verdict.avoidable);
+}
+
+// A comb whose back is above the sheet. The line comes up beside its middle arm, and the wide space
+// next to that is open to the edge of the sheet. This is seed 1 of the layouts above.
+void ReviewChop::lineBetweenTwoArms() {
+    const Bounds area{{0, 0}, {1000, 1000}};
+    const std::vector<Contour> comb{polyline({{696, 1040},
+                                              {696, 1015},
+                                              {666, 796},
+                                              {636, 796},
+                                              {666, 1015},
+                                              {523, 1015},
+                                              {493, 796},
+                                              {463, 796},
+                                              {493, 1015},
+                                              {351, 1015},
+                                              {321, 796},
+                                              {291, 796},
+                                              {321, 1015},
+                                              {321, 1040}},
+                                             true)};
+    const Chops chops{3, 0, 4};
+    const Verdict verdict =
+        judge(chopLines(comb, area, std::nullopt, chops), comb, area, chops, 3.0);
+    QVERIFY2(verdict.wrong.isEmpty(), qPrintable(verdict.wrong));
+    QEXPECT_FAIL("", "A known limit, for M5-20", Continue);
+    QCOMPARE(verdict.avoidable, 0);
+}
+
+// A part like a U that is open towards the line. The way past it needs no more than its width, but
+// the line goes to the bottom of the U, out again and then around.
+void ReviewChop::intoAPartThatIsOpen() {
+    const Bounds area{{0, 0}, {2500, 1250}};
+    const std::vector<Contour> part{polyline({{990, 300},
+                                              {1040, 300},
+                                              {1040, 900},
+                                              {1540, 900},
+                                              {1540, 300},
+                                              {1590, 300},
+                                              {1590, 960},
+                                              {990, 960}},
+                                             true)};
+    const Chops chops{1, 0, 10};
+    const auto lines = chopLines(part, area, std::nullopt, chops);
+    const Verdict verdict = judge(lines, part, area, chops);
+    QVERIFY2(verdict.wrong.isEmpty(), qPrintable(verdict.wrong));
+    QCOMPARE(verdict.interrupted, 0);
+    double way = 0.0;
+    for (std::size_t i = 1; i < lines[0].pieces[0].size(); ++i)
+        way += distance(lines[0].pieces[0][i - 1], lines[0].pieces[0][i]);
+    // Straight up, and twice the way to the side of the part.
+    QEXPECT_FAIL("", "A known limit, for M5-20", Continue);
+    QVERIFY2(way < 1250 + 2 * 290 + 100, qPrintable(QString::number(way)));
 }
 
 // With no clearance at all there is still a way beside a part that stands alone.
