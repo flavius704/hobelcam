@@ -301,6 +301,12 @@ private slots:
         ACCEPTED(d.cut(10));
         QVERIFY(!d.value.contains(str("id")));
         QCOMPARE(d.said("unseen"), str("1"));
+        // Beside the sheet it is in nobody's way.
+        ACCEPTED(d.run("transform.move",
+                       {{str("objects"), str("v1 v3")}, {str("by"), QJsonArray{5000, 0}}}));
+        ACCEPTED(d.cut(10));
+        QCOMPARE(d.said("all_free"), str("true"));
+        QVERIFY(!d.value.contains(str("unseen")));
         QVERIFY(!findLayer(d.session.project(), str("l4"))->layer->visible);
     }
 

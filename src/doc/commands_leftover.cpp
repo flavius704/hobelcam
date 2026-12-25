@@ -86,7 +86,7 @@ Result<QJsonObject> cutLeftover(CommandContext& context, const Arguments& argume
     };
     if (!best) {
         // Nothing is drawn, so the layer stays hidden with what may be in the way.
-        if (own && !own->visible && !others.empty())
+        if (own && !own->visible && !others.empty() && !all.isAllFree)
             result.insert(QStringLiteral("unseen"), qint64(others.size()));
         // The old line would be taken for one that still keeps its distance.
         if (before) {
@@ -182,8 +182,8 @@ Command cutLeftoverCommand() {
          Field::boolean("all_free", "Whether nothing on the sheet has to be cut off.").require(),
          Field::integer("hidden", "Objects on hidden layers, which do not count.").require(),
          Field::integer("unseen",
-                        "Objects of others on the layer of the line, which count, if no line is "
-                        "drawn and the layer stays hidden.")},
+                        "Objects of others on the layer of the line, which count, if there is no "
+                        "such rectangle and the layer stays hidden.")},
         cutLeftover);
     command.details = QStringLiteral(
         "Everything on visible layers counts, whatever is selected, and the size of the sheet is "
