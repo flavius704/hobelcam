@@ -310,6 +310,23 @@ int main() {
     run("draw.polygon", {{"on", "l1"}, {"centre", at(0, 0)}, {"radius", 3}, {"vertices", 5}}, "-");
     run("draw.text", {{"on", "l1"}, {"text", "I"}, {"family", "F"}, {"em", 5}, {"at", at(0, 0)}},
         "-");
+    const auto plain = [&](const char* command, QJsonObject shape, QJsonObject change) {
+        shape["on"] = "l1";
+        change["object"] = run(command, shape, "-")["id"];
+        return change;
+    };
+    run("shape.rectangle",
+        plain("draw.rectangle", {{"corner", at(0, 0)}, {"size", at(2, 3)}}, {{"width", 5}}));
+    run("shape.ellipse", plain("draw.circle", {{"centre", at(0, 0)}, {"radius", 3}}, {{"rx", 5}}));
+    run("shape.polygon",
+        plain("draw.polygon", {{"centre", at(0, 0)}, {"radius", 3}, {"vertices", 5}},
+              {{"vertices", 6}}));
+    run("shape.star",
+        plain("draw.star", {{"centre", at(0, 0)}, {"outer", 3}, {"inner", 1}, {"tips", 5}},
+              {{"tips", 6}}));
+    run("shape.text",
+        plain("draw.text", {{"text", "I"}, {"family", "F"}, {"em", 5}, {"at", at(0, 0)}},
+              {{"em", 6}}));
     run("layer.rename", {{"id", "l2"}, {"name", "Mine"}});
     run("project.import", {{"sheet", "s1"}, {"file", "/a.dxf"}}, "- - -");
     run("project.batch",

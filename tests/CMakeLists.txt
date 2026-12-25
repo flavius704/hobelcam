@@ -71,6 +71,8 @@ hobel_test(review_leftover SOURCES unit/review_leftover.cpp unit/doc_samples.h
     DEPENDS hobel_doc PARTS 3)
 hobel_test(tst_shape_commands SOURCES unit/tst_shape_commands.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
+hobel_test(tst_shape_numbers SOURCES unit/tst_shape_numbers.cpp unit/doc_samples.h
+    DEPENDS hobel_doc)
 hobel_test(tst_doc_text SOURCES unit/tst_doc_text.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
 hobel_test(tst_doc_import SOURCES unit/tst_doc_import.cpp unit/doc_samples.h
