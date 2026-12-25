@@ -5052,6 +5052,8 @@ private slots:
         row("Rectangle", "x 200.5 y 100 width 60.25 height 30 radius 5", "radius",
             "200.50,100.00 260.75,130.00");
         row("Circle", "x 200 y 100 diameter 35.5", "diameter", "182.25,82.25 217.75,117.75");
+        row("Arc", "x 200 y 100 end-x 260 end-y 100 radius 30", "radius",
+            "200.00,70.00 260.00,100.00");
         row("Ellipse", "x 200 y 100 width 60 height 10", "height", "170.00,95.00 230.00,105.00");
         row("Polygon", "x 200 y 100 radius 50 vertices 4 angle 0", "angle",
             "150.00,50.00 250.00,150.00");
@@ -5239,6 +5241,63 @@ private slots:
         QVERIFY(shop.settles());
         QCOMPARE(objectsIn(shop.project()), std::size_t(2));
         QVERIFY(shop.canvas().drawing()->isBegun());
+    }
+
+    // Pulled from the end in one go, the arc follows the mouse until it is clicked.
+    void arcsAreClickedAfterAPull() {
+        Workshop shop(2);
+        QVERIFY(shop.settles());
+        action(shop.window, "Arc")->trigger();
+        shop.click({60, 40});
+        shop.press({110, 40});
+        shop.go({100, 55});
+        shop.go({85, 65});
+        shop.release({85, 65});
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(2));
+        QVERIFY(shop.canvas().drawing()->isEndSet());
+        shop.go({85, 50});
+        shop.click({85, 50});
+        QVERIFY(hasObjects(shop, 3));
+        // Nothing is left of it that the next click would go on with.
+        QVERIFY(!shop.canvas().drawing()->isBegun());
+        shop.press({300, 200});
+        shop.go({350, 200});
+        shop.release({350, 200});
+        QVERIFY(shop.canvas().drawing()->isEndSet());
+        shop.click({325, 225});
+        QVERIFY(hasObjects(shop, 4));
+    }
+
+    // Neither one by the mouse nor one by numbers is lost, and one number makes the next.
+    void refusedArcsAreKept() {
+        Workshop shop(2);
+        action(shop.window, "Arc")->trigger();
+        const Strip strip{shop};
+        QVERIFY(shop.settles());
+        QVERIFY(shop.isDoneUnseen("layer.lock", obj({{"id", "l1"}})));
+        shop.click({60, 40});
+        shop.click({110, 40});
+        shop.click({85, 65});
+        QVERIFY(until([&] { return !shop.messages.isEmpty(); }));
+        QVERIFY(shop.canvas().drawing()->isEndSet());
+        QVERIFY(doneAt(shop.agent->command("layer.lock", obj({{"id", "l1"}, {"locked", false}}))) >
+                0);
+        QVERIFY(shop.settles());
+        QVERIFY(until([&] { return strip.button("finish").isEnabled(); }));
+        shop.key(Qt::Key_Return);
+        QVERIFY(hasObjects(shop, 3));
+        const QString frame = frameOf(shop, 2);
+
+        shop.messages.clear();
+        strip.type(str("x 3000000000 end-x 3000000050"));
+        strip.enter("end-x");
+        QVERIFY(until([&] { return !shop.messages.isEmpty(); }));
+        QVERIFY(shop.canvas().drawing()->isTyped(0));
+        strip.type(str("x 60 end-x 110"));
+        strip.enter("end-x");
+        QVERIFY(hasObjects(shop, 4));
+        QCOMPARE(frameOf(shop, 3), frame);
     }
 
     void takesBackBeforeItUndoes() {
