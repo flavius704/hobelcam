@@ -326,7 +326,7 @@ void WorkingCopy::dropAfter(std::list<Edit>::iterator refused) {
             edit->isAtPlace &&
             std::ranges::any_of(edit->ids, [&](const doc::Id& id) { return wrong.contains(id); });
         if (isWrong)
-            m_client.drop(edit->number);
+            m_client.cancel(edit->number);
         edit = isWrong ? m_edits.erase(edit) : std::next(edit);
     }
 }

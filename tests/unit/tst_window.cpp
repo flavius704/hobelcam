@@ -9896,6 +9896,7 @@ private slots:
             bool isTouched[3] = {};
             int last = 2;
             QString story;
+            std::vector<std::int64_t> dropped;
             for (int i = 0; i < 3; ++i) // so that all of it waits
                 c->command(str("project.info"), {}, nothing);
             for (int i = 0, n = 2 + pick(8); i < n; ++i) {
@@ -9904,8 +9905,14 @@ private slots:
                     const bool isGood = what == 0;
                     const auto number =
                         c->command(str("draw.rectangle"), what == 1 ? bad : rectangle(), nothing);
+                    if (what == 2 && pick(2) == 0) {
+                        // Whoever asks for an undo after this knows that it is gone.
+                        c->cancel(number);
+                        story += str("dropped-at-once ");
+                        continue;
+                    }
                     if (what == 2)
-                        c->drop(number);
+                        dropped.push_back(number);
                     story += isGood ? str("step ") : what == 1 ? str("refused ") : str("dropped ");
                     steps.push_back(++last);
                     undone.clear();
@@ -9932,6 +9939,8 @@ private slots:
                     story += str("refused-preview ");
                 }
             }
+            for (const std::int64_t number : dropped)
+                c->cancel(number);
             QVERIFY(answersAll(*c));
             for (int i = 0; i < 3; ++i) {
                 const bool isThere = objectIn(c->view(), qPrintable(before[i])) != nullptr;
@@ -10122,7 +10131,7 @@ private slots:
             const auto number = c->command(str("draw.rectangle"), rectangle(),
                                            [](const auto&) { QFAIL("It was dropped"); });
             c->undo([](const auto&) { QFAIL("It was meant for the dropped one"); });
-            c->drop(number);
+            c->cancel(number);
             if (closes) {
                 QVERIFY(until([&] { return c->state() == State::Ended; }));
                 continue;
@@ -10148,7 +10157,7 @@ private slots:
         bool isRefused = false;
         c->close({}, [&](const auto&) { isRefused = true; });
         QVERIFY(c->state() != State::Ready);
-        c->drop(number);
+        c->cancel(number);
         QVERIFY(until([&] { return isRefused; }));
         QVERIFY(answersAll(*c));
         QCOMPARE(objectsIn(*c), std::size_t(1));
