@@ -11,6 +11,7 @@
 #include <QTest>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <random>
 
@@ -260,6 +261,242 @@ private slots:
         QVERIFY(turned > 100);
     }
 
+    // As isAsLargeAsPossible, with things that hang over the edges, lie beside the sheet, touch
+    // it or the distance around it, or surround it, and with any distance up to more than the
+    // sheet.
+    void isAsLargeWithAnythingAround_data() {
+        QTest::addColumn<QString>("kinds");
+        QTest::newRow("lines") << str("lp");
+        QTest::newRow("boxes that touch") << str("b");
+        QTest::newRow("rings around") << str("rRb");
+        QTest::newRow("circles") << str("c");
+        QTest::newRow("cubics") << str("k");
+        QTest::newRow("all") << str("lpbrRck");
+    }
+    void isAsLargeWithAnythingAround() {
+        QFETCH(QString, kinds);
+        std::mt19937 random(20261226);
+        const auto upTo = [&](double most) { return most * double(random() % 100001) / 1e5; };
+        int wrong = 0;
+        int free = 0;
+        int turned = 0;
+        QString first;
+        for (int round = 0; round < 200; ++round) {
+            const Vec2 low{upTo(200) - 100, upTo(200) - 100};
+            const Bounds plate{low, {low.x + 50 + upTo(100), low.y + 50 + upTo(100)}};
+            const double d = std::array{
+                0.0, upTo(10), upTo(40), 0.0, upTo(10), upTo(300)}[std::size_t(round % 6)];
+            const Bounds reach{{low.x - d, low.y - d}, {plate.max.x + d, plate.max.y + d}};
+            const auto anywhere = [&](double beside) {
+                return Vec2{plate.min.x - beside + upTo(plate.width() + 2 * beside),
+                            plate.min.y - beside + upTo(plate.height() + 2 * beside)};
+            };
+            std::vector<Contour> drawn;
+            for (int i = 1 + int(random() % 3); i > 0; --i) {
+                const Vec2 c = anywhere(60);
+                const double r = 5 + upTo(90);
+                const auto near = [&] {
+                    return Vec2{c.x + upTo(2 * r) - r, c.y + upTo(2 * r) - r};
+                };
+                switch (kinds[int(random() % unsigned(kinds.size()))].toLatin1()) {
+                case 'l':
+                    drawn.push_back(polyline({near(), near()}, false));
+                    break;
+                case 'p':
+                    drawn.push_back(polyline({near(), near(), near(), near()}, true));
+                    break;
+                case 'b': {
+                    // Sides on those of the sheet and of the area around it.
+                    const std::array xs{reach.min.x - 30, reach.min.x, plate.min.x,     c.x,
+                                        plate.max.x,      reach.max.x, reach.max.x + 30};
+                    const std::array ys{reach.min.y - 30, reach.min.y, plate.min.y,     c.y,
+                                        plate.max.y,      reach.max.y, reach.max.y + 30};
+                    const double x0 = xs[random() % 7];
+                    const double x1 = xs[random() % 7];
+                    const double y0 = ys[random() % 7];
+                    const double y1 = ys[random() % 7];
+                    if (x0 != x1 && y0 != y1)
+                        drawn.push_back(polyline({{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}}, true));
+                    break;
+                }
+                case 'r': {
+                    // Around all of it, or nearly.
+                    const double out = upTo(60) - 5;
+                    drawn.push_back(polyline({{reach.min.x - out, reach.min.y - out},
+                                              {reach.max.x + out, reach.min.y - out},
+                                              {reach.max.x + out, reach.max.y + out},
+                                              {reach.min.x - out, reach.max.y + out}},
+                                             true));
+                    break;
+                }
+                case 'R':
+                    // The same round, so that it cuts corners off or not.
+                    [[fallthrough]];
+                case 'c': {
+                    const double by = kinds.contains(u'R') ? upTo(400) : r;
+                    drawn.push_back(*ContourBuilder({c.x + by, c.y})
+                                         .arcTo({c.x - by, c.y}, 1.0)
+                                         .arcTo({c.x + by, c.y}, 1.0)
+                                         .close());
+                    break;
+                }
+                default:
+                    drawn.push_back(*ContourBuilder(near()).cubicTo(near(), near(), near()).open());
+                }
+            }
+            if (drawn.empty())
+                continue;
+            // Every half a millimetre, and only what counts.
+            const double each = 0.5;
+            Sampled seen;
+            for (const Contour& contour : drawn) {
+                std::vector<Vec2> ring;
+                for (const Segment& s : contour.segments()) {
+                    const int steps = int(std::ceil(3 * s.length() / each));
+                    for (int i = 0; i <= steps; ++i)
+                        ring.push_back(s.pointAt(double(i) / steps));
+                }
+                Vec2 last{1e9, 1e9};
+                for (const Vec2 p : ring)
+                    if (p.x > reach.min.x + 1e-7 && p.x < reach.max.x - 1e-7 &&
+                        p.y > reach.min.y + 1e-7 && p.y < reach.max.y - 1e-7 &&
+                        std::max(std::abs(p.x - last.x), std::abs(p.y - last.y)) > each / 2) {
+                        seen.points.push_back(p);
+                        last = p;
+                    }
+                if (contour.closed())
+                    seen.closed.push_back(std::move(ring));
+            }
+            const Leftovers found = leftovers(drawn, plate, d);
+            const Largest wanted = largest(seen, plate, d);
+            const double slack = (each + 0.1) * (plate.width() + plate.height()) + 0.1;
+            QStringList bad;
+            if (found.isAllFree) {
+                ++free;
+                if (!seen.points.empty() || std::ranges::any_of(seen.closed, [&](const auto& ring) {
+                        return isInside(ring, (plate.min + plate.max) * 0.5);
+                    }))
+                    bad << str("not free");
+                if (found.straight || found.cornered)
+                    bad << str("a line though free");
+            } else {
+                if (area(found.straight) < wanted.straight - slack)
+                    bad << str("straight too small");
+                if (std::max(area(found.straight), area(found.cornered)) < wanted.any - slack)
+                    bad << str("too small");
+                if (found.cornered && area(found.cornered) <= area(found.straight))
+                    bad << str("a corner for nothing");
+            }
+            for (const auto& one : {found.straight, found.cornered})
+                if (one) {
+                    if (!isFree(seen, one->kept, d, 1e-5))
+                        bad << str("too near");
+                    const Bounds& k = one->kept;
+                    if (k.min.x < plate.min.x || k.min.y < plate.min.y || k.max.x > plate.max.x ||
+                        k.max.y > plate.max.y)
+                        bad << str("off the sheet");
+                    for (const Vec2 p : one->line)
+                        if ((p.x != k.min.x && p.x != k.max.x) ||
+                            (p.y != k.min.y && p.y != k.max.y))
+                            bad << str("a line beside it");
+                }
+            turned += found.cornered.has_value();
+            if (bad.isEmpty())
+                continue;
+            ++wrong;
+            if (first.isEmpty()) {
+                first = QStringLiteral("round %1, sheet %2,%3 %4x%5, distance %6: %7. %8, %9.")
+                            .arg(round)
+                            .arg(plate.min.x)
+                            .arg(plate.min.y)
+                            .arg(plate.width())
+                            .arg(plate.height())
+                            .arg(d)
+                            .arg(bad.join(str(", ")), told(found.straight), told(found.cornered));
+                first += QStringLiteral(" Possible: %1, %2. Outlines from")
+                             .arg(wanted.straight)
+                             .arg(wanted.any);
+                for (const Contour& contour : drawn)
+                    first += QStringLiteral(" %1,%2 to %3,%4;")
+                                 .arg(contour.bounds().min.x)
+                                 .arg(contour.bounds().min.y)
+                                 .arg(contour.bounds().max.x)
+                                 .arg(contour.bounds().max.y);
+            }
+        }
+        qInfo() << free << "free," << turned << "with a corner," << wrong << "wrong";
+        QVERIFY2(wrong == 0, qPrintable(first));
+    }
+
+    // Circles beside the sheet. Their boxes reach further than they do.
+    void looksAtCirclesAndNotTheirBoxes_data() {
+        QTest::addColumn<Vec2>("centre");
+        QTest::addColumn<double>("radius");
+        QTest::addColumn<double>("least");
+        // Off the corner, 29 mm from the sheet along both axes, and so not in the way.
+        QTest::newRow("off the corner") << Vec2{-100, -100} << 100.0 << 880.0 * 880.0;
+        // Beside the left edge. Within 20 mm of the sheet it goes from y = 448.7 up.
+        QTest::newRow("beside an edge") << Vec2{-100, 500} << 95.0 << 880.0 * 428.5;
+    }
+    void looksAtCirclesAndNotTheirBoxes() {
+        QFETCH(Vec2, centre);
+        QFETCH(double, radius);
+        QFETCH(double, least);
+        const Bounds plate{{0, 0}, {1000, 1000}};
+        const auto circle = [](Vec2 c, double r) {
+            return *ContourBuilder({c.x + r, c.y})
+                        .arcTo({c.x - r, c.y}, 1.0)
+                        .arcTo({c.x + r, c.y}, 1.0)
+                        .close();
+        };
+        const auto box = [](double x, double y, double w, double h) {
+            return polyline({{x, y}, {x + w, y}, {x + w, y + h}, {x, y + h}}, true);
+        };
+        std::vector parts{box(900, 0, 100, 1000), box(0, 900, 1000, 100)};
+        QCOMPARE(told(leftovers(parts, plate, 20).cornered), str("880x880 at 0,0"));
+        parts.push_back(circle(centre, radius));
+        const auto found = leftovers(parts, plate, 20);
+        QVERIFY2(area(found.cornered) >= least, qPrintable(told(found.cornered)));
+    }
+
+    // An outline that runs exactly at the distance is not too near.
+    void passesAtTheDistance() {
+        const Bounds plate{{0, 0}, {1000, 500}};
+        for (const double d : {0.0, 20.0})
+            for (const auto& [a, b] : {std::pair{Vec2{-d, 0}, Vec2{-d, 500}},
+                                       std::pair{Vec2{1000 + d, 900}, Vec2{1000 + d, -900}},
+                                       std::pair{Vec2{-90, -d}, Vec2{1500, -d}},
+                                       std::pair{Vec2{10, 500 + d}, Vec2{90, 500 + d}}})
+                QVERIFY(leftovers({polyline({a, b}, false)}, plate, d).isAllFree);
+    }
+
+    // The width is given by a box and the height by a slanted line there, so the height shows the
+    // step: 0.1 mm, and a hundred-thousandth of the longer side of a large sheet.
+    void keepsToTheStep_data() {
+        QTest::addColumn<double>("side");
+        QTest::addColumn<double>("step");
+        QTest::newRow("1 m") << 1e3 << 0.1;
+        QTest::newRow("100 m") << 1e5 << 1.0;
+    }
+    void keepsToTheStep() {
+        QFETCH(double, side);
+        QFETCH(double, step);
+        for (int i = 0; i < 40; ++i) {
+            const double w = side * (0.3 + 0.0037 * i);
+            const auto found =
+                leftovers({polyline({{0, side}, {side, 0}}, false),
+                           polyline({{w, 0}, {side, 0}, {side, side}, {w, side}}, true)},
+                          {{0, 0}, {side, side}}, 0);
+            QVERIFY(found.cornered);
+            const Bounds& kept = found.cornered->kept;
+            const double best = side - w;
+            QVERIFY(kept.width() * kept.height() <= w * best + 1e-6 * side);
+            // One of the two sides can give way.
+            QVERIFY2(kept.width() * kept.height() >= w * best - 1.001 * step * std::max(w, best),
+                     qPrintable(QStringLiteral("%1: %2").arg(w).arg(told(found.cornered))));
+        }
+    }
+
     // Slanted things that hang over the edge of the sheet. What of them is beside the sheet and
     // further away than the distance is not in the way of anything.
     void hangsOverTheEdge_data() {
@@ -304,7 +541,7 @@ private slots:
         const auto arc =
             *ContourBuilder({-1e9, 5e2}).arcTo({1e9, 5e2}, 1e-7).arcTo({-1e9, 5e2}, 0.5).close();
         for (const auto& drawn : {std::vector{far}, std::vector{arc}, std::vector{far, arc}})
-            for (const double d : {0.0, 1e-9, 20.0, 1e4}) {
+            for (const double d : {0.0, 1e-9, 20.0, 1e4, 1e9, 1e300, 1.7e308}) {
                 const Leftovers found = leftovers(drawn, {{0, 0}, {1e3, 1e3}}, d);
                 for (const auto& one : {found.straight, found.cornered})
                     if (one)
@@ -316,10 +553,10 @@ private slots:
     }
 
     // One slanted line across larger and larger sheets. A sheet may have 1e6 mm. That size is
-    // left out: on 2026-12-25 it took more than 45 s and more than 1 GB.
+    // in since the step grows with the sheet: before, it took more than 45 s and 1 GB.
     void largeSheetsAreQuick_data() {
         QTest::addColumn<double>("side");
-        for (const double side : {1e4, 1e5})
+        for (const double side : {1e4, 1e5, 1e6})
             QTest::addRow("%.0f mm", side) << side;
     }
     void largeSheetsAreQuick() {
@@ -327,6 +564,47 @@ private slots:
         QElapsedTimer timer;
         timer.start();
         leftovers({polyline({{0, 0}, {side, side - 1}}, false)}, {{0, 0}, {side, side}}, 20);
+        qInfo() << timer.elapsed() << "ms";
+        QVERIFY(timer.elapsed() < 2000);
+    }
+    // Round things that lie one in the other or cross each other, on small and on large sheets.
+    void manyCirclesAreQuick_data() {
+        QTest::addColumn<double>("side");
+        QTest::addColumn<bool>("isShared");
+        for (const double side : {2.5e3, 1e6})
+            for (const bool isShared : {false, true})
+                QTest::addRow("%.0f mm, %s", side, isShared ? "through one point" : "one middle")
+                    << side << isShared;
+    }
+    void manyCirclesAreQuick() {
+        QFETCH(double, side);
+        QFETCH(bool, isShared);
+        // Through one point each costs about 10 ms: every next one is nearer to a corner.
+        const int count = isShared ? 10 : 2000;
+        std::vector<Contour> drawn;
+        for (int i = 1; i <= count; ++i) {
+            const double r = side * 0.7 * i / count;
+            const Vec2 c{side / 2 + (isShared ? r : 0.0), side / 2};
+            drawn.push_back(*ContourBuilder({c.x + r, c.y})
+                                 .arcTo({c.x - r, c.y}, 1.0)
+                                 .arcTo({c.x + r, c.y}, 1.0)
+                                 .close());
+        }
+        QElapsedTimer timer;
+        timer.start();
+        leftovers(drawn, {{0, 0}, {side, side}}, 20);
+        qInfo() << timer.elapsed() << "ms";
+        QVERIFY(timer.elapsed() < 2000);
+    }
+    // Lines through one point, each nearer to a corner on one side and further on the other.
+    void aFanIsQuick() {
+        std::vector<Contour> drawn;
+        for (int i = 1; i < 2000; ++i)
+            drawn.push_back(
+                polyline({{0, 2500.0 * i / 2000}, {2500, 2500 - 2500.0 * i / 2000}}, false));
+        QElapsedTimer timer;
+        timer.start();
+        leftovers(drawn, {{0, 0}, {2500, 2500}}, 0);
         qInfo() << timer.elapsed() << "ms";
         QVERIFY(timer.elapsed() < 2000);
     }
@@ -400,6 +678,46 @@ private slots:
                 QCOMPARE(shop.value.contains(str("at")) ? shop.where() : QString(), first);
             }
         }
+    }
+
+    // Hidden or not, what else is on the layer of the line counts, also while there is no line.
+    void isSettledWithoutALine() {
+        Shop shop;
+        QCOMPARE(shop.box("l1", 0, 0, 100, 100), QString());
+        QCOMPARE(shop.cut(10), QString());
+        QCOMPARE(shop.box("l2", 200, 50, 750, 400), QString());
+        QCOMPARE(shop.run("layer.show", {{str("id"), str("l2")}, {str("visible"), false}}),
+                 QString());
+        for (const double d : {60.0, 10.0, 60.0}) {
+            QCOMPARE(shop.cut(d), QString());
+            const QJsonObject said = shop.value;
+            const auto before = shop.session.project().sheets;
+            QCOMPARE(shop.cut(d), QString());
+            QCOMPARE(shop.session.project().sheets, before);
+            QCOMPARE(shop.value.value(str("kept")), said.value(str("kept")));
+        }
+    }
+
+    // A part that stands exactly at the distance beside the sheet, up to rounding, is not in the
+    // way, and no line runs along the edge for it.
+    void drawsNoLineOnTheEdge() {
+        const auto box = [](double x, double y, double w, double h) {
+            return polyline({{x, y}, {x + w, y}, {x + w, y + h}, {x, y + h}}, true);
+        };
+        int onEdge = 0;
+        QString first;
+        for (int i = 1; i < 200; ++i) {
+            const double w = 0.1 * i;
+            const double x = -20.1 - w;
+            const auto found = leftovers({box(x, 10, w, 100)}, {{0, 0}, {1000, 500}}, 20.1);
+            if (found.isAllFree)
+                continue;
+            ++onEdge;
+            if (first.isEmpty() && found.straight)
+                first = QStringLiteral("a box %1 wide: ").arg(w) + told(found.straight) +
+                        QStringLiteral(", at x = %1").arg(found.straight->line[0].x, 0, 'g', 17);
+        }
+        QVERIFY2(onEdge == 0, qPrintable(QStringLiteral("%1 of 199, %2").arg(onEdge).arg(first)));
     }
 
     // The line on its layer is known by its shape. What only resembles it is somebody else's.
