@@ -284,8 +284,10 @@ works. On revision_conflict the GUI waits until its view has reached the
 revision in the error, says that the project changed meanwhile, and leaves it
 to the person to press again. It never retries automatically. If undo or redo is
 pressed while a command is outstanding, it waits with the revision seen at the
-press, which only replies to the GUI's own commands can advance. If the command before
-it is refused, the waiting press is dropped.
+press, which only replies to the GUI's own commands can advance. If a command before it
+that would have changed the project or its file is refused, the waiting press is
+dropped. A refused question or preview, or an undo or redo with nothing to take,
+leaves it waiting.
 
 ## References between batch steps
 
