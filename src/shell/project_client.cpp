@@ -32,7 +32,8 @@ bool isHistory(const QString& name) {
 // Whether it leaves the project and its files as they are.
 bool isQuestion(const QString& name) {
     return name.startsWith(u"query.") || name.startsWith(u"selection.") ||
-           name.startsWith(u"view.");
+           name.startsWith(u"view.") || name == u"project.check" || name == u"project.info" ||
+           name == u"project.history";
 }
 
 // Whether a person would think of undoing it.

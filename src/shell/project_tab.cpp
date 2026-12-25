@@ -1634,7 +1634,7 @@ void ProjectTab::historyReply(const ProjectClient::Outcome& outcome, const QStri
     if (!error)
         return;
     if (error->code() == u"no_history") {
-        sayRefused(nothing);
+        emit said(nothing);
     } else if (error->code() == u"revision_conflict") {
         // Only once the change can be seen.
         m_conflict = Conflict{error->data.value(text("revision")).toInteger(), m_hasLeftOut};
