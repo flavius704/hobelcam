@@ -189,6 +189,8 @@ public:
     // What is still held back at the end of the file.
     bool finish();
     bool hasUsedLayers() const { return m_sorter.hasUsedLayers(); }
+    // Text began that never ended, so all after it was taken for text.
+    bool endsInText() const { return m_isInText; }
 
 private:
     enum class Closing { Open, Closed };
@@ -205,6 +207,7 @@ private:
     void closeLast(std::vector<pdf::Subpath>& subpaths);
     bool add(pdf::PaintedPath&& path);
     void dropPath();
+    bool cutOff();
     void setColour(pdf::Paint& paint, const QByteArray& word);
     void beginLayer();
 
@@ -228,6 +231,7 @@ private:
     qint64 m_subpaths = 0; // of them
 
     int m_compounds = 0; // that are open, one in the other
+    std::optional<geom::Bounds> m_compoundMask; // of the parts so far, for when it ends
     pdf::PaintedPath m_object;
     bool m_hasObject = false;
     bool m_isObjectInvalid = false;
@@ -279,7 +283,7 @@ const QByteArray* Player::lastText() const {
 bool Player::play(QByteArrayView text) {
     // No word needs more, except the names of fonts and the like, which are not read.
     constexpr std::size_t kMostValues = 64;
-    pdf::Lexer lexer(text, pdf::Lexer::References::Unread);
+    pdf::Lexer lexer(text, pdf::Lexer::References::Unread, 0, pdf::Lexer::Numbers::PostScript);
     while (auto value = lexer.next()) {
         const QByteArray word = value->word();
         if (word.isEmpty()) {
@@ -384,7 +388,7 @@ bool Player::carryOut(const QByteArray& word) {
     else if (word == "*u")
         ++m_compounds;
     else if (word == "*U")
-        return m_compounds == 0 || --m_compounds > 0 || endObject();
+        return m_compounds == 0 || --m_compounds > 0 || (endObject() && cutOff());
     else if (word == "To") {
         m_builder.note("unsupported", QStringLiteral("text"));
         m_isInText = true;
@@ -479,21 +483,33 @@ void Player::closeLast(std::vector<pdf::Subpath>& subpaths) {
         Segment::line(last.segments.back().end(), last.segments.front().start()));
 }
 
+// From here on, what is outside of the mask does not show. Always true.
+bool Player::cutOff() {
+    if (!m_compoundMask)
+        return true;
+    geom::Bounds box = *std::exchange(m_compoundMask, std::nullopt);
+    if (m_clip) {
+        box.min = {std::max(box.min.x, m_clip->min.x), std::max(box.min.y, m_clip->min.y)};
+        box.max = {std::min(box.max.x, m_clip->max.x), std::min(box.max.y, m_clip->max.y)};
+    }
+    m_clip = box;
+    return true;
+}
+
 bool Player::paint(Closing closing, bool fills, bool strokes) {
     if (m_path.empty() && !m_isInvalid) {
         m_isMask = false;
         return true;
     }
     if (m_isMask) {
-        geom::Bounds box;
+        // What shows in any part of a compound one shows.
+        geom::Bounds box = m_compoundMask.value_or(geom::Bounds{});
         for (const pdf::Subpath& subpath : m_path)
             for (const Segment& segment : subpath.segments)
                 box.include(segment.bounds());
-        if (m_clip) {
-            box.min = {std::max(box.min.x, m_clip->min.x), std::max(box.min.y, m_clip->min.y)};
-            box.max = {std::min(box.max.x, m_clip->max.x), std::min(box.max.y, m_clip->max.y)};
-        }
-        m_clip = box;
+        m_compoundMask = box;
+        if (m_compounds == 0)
+            (void)cutOff();
         if (!fills && !strokes) {
             dropPath();
             return true;
@@ -620,11 +636,11 @@ Imported readOnce(QByteArrayView text, const AiOptions& options, bool byColour, 
     if (options.millimetresPerUnit && *options.millimetresPerUnit != kPoint)
         builder.note("other_units", QStringLiteral("points (1/72 in)"));
     const Drawing drawing = drawingIn(text, builder);
-    if (drawing.isCutShort)
-        builder.note("cut_short");
     Player player(options, byColour, builder);
     if (std::ranges::all_of(drawing.parts, [&](QByteArrayView part) { return player.play(part); }))
         player.finish();
+    if (drawing.isCutShort || player.endsInText())
+        builder.note("cut_short");
     hasLayers = player.hasUsedLayers();
     Imported result = builder.take();
     // The one for objects on no layer.

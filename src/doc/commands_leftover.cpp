@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "doc/commands_common.h"
 #include "geom/leftover.h"
+#include "geom/tolerance.h"
 
 #include <algorithm>
 #include <utility>
@@ -27,6 +28,7 @@ Result<QJsonObject> cutLeftover(CommandContext& context, const Arguments& argume
     ObjectPtr before;              // the line of an earlier call
     std::vector<ObjectPtr> others; // on the same layer
     std::vector<geom::Contour> drawn;
+    std::vector<geom::Bounds> chopped;
     qint64 hidden = 0;
     for (const LayerPtr& layer : sheet.layers) {
         const bool isOwn = layer.get() == own;
@@ -38,8 +40,11 @@ Result<QJsonObject> cutLeftover(CommandContext& context, const Arguments& argume
             }
             if (isOwn)
                 others.push_back(object);
-            if (layer.get() == chops && isChopLine(*object))
+            if (layer.get() == chops && isChopLine(*object)) {
+                if (layer->visible)
+                    chopped.push_back(std::get<Path>(object->content).contours.front().bounds());
                 continue;
+            }
             // The layer of the line is shown with it, so what else is on it counts in any case.
             if (!layer->visible && !isOwn) {
                 ++hidden;
@@ -65,6 +70,9 @@ Result<QJsonObject> cutLeftover(CommandContext& context, const Arguments& argume
                        "sheet");
     };
     if (!best) {
+        // Nothing is drawn, so the layer stays hidden with what may be in the way.
+        if (own && !own->visible && !others.empty() && !all.isAllFree)
+            result.insert(QStringLiteral("unseen"), qint64(others.size()));
         // The old line would be taken for one that still keeps its distance.
         if (before) {
             if (own->locked)
@@ -107,6 +115,15 @@ Result<QJsonObject> cutLeftover(CommandContext& context, const Arguments& argume
     result.insert(QStringLiteral("id"), made.id);
     result.insert(QStringLiteral("kept"), sides(best->kept));
     result.insert(QStringLiteral("at"), json(best->kept.min));
+    const auto across = std::ranges::count_if(chopped, [&](const geom::Bounds& box) {
+        const geom::Bounds& kept = best->kept;
+        return box.max.x > kept.min.x + geom::tol::kSamePoint &&
+               box.min.x < kept.max.x - geom::tol::kSamePoint &&
+               box.max.y > kept.min.y + geom::tol::kSamePoint &&
+               box.min.y < kept.max.y - geom::tol::kSamePoint;
+    });
+    if (across > 0)
+        result.insert(QStringLiteral("chopped"), qint64(across));
     others.push_back(std::make_shared<const Object>(std::move(made)));
 
     if (own) {
@@ -156,8 +173,14 @@ Command cutLeftoverCommand() {
          Field::of(ValueType::Id, "removed",
                    "The line of an earlier call, if no line is drawn any more: there is no such "
                    "rectangle, or nothing has to be cut off."),
+         Field::integer("chopped",
+                        "Lines of path.chop-contour that may lead into the rectangle that stays. "
+                        "Calling that command again makes them end at it."),
          Field::boolean("all_free", "Whether nothing on the sheet has to be cut off.").require(),
-         Field::integer("hidden", "Objects on hidden layers, which do not count.").require()},
+         Field::integer("hidden", "Objects on hidden layers, which do not count.").require(),
+         Field::integer("unseen",
+                        "Objects of others on the layer of the line, which count, if there is no "
+                        "such rectangle and the layer stays hidden.")},
         cutLeftover);
     command.details = QStringLiteral(
         "Everything on visible layers counts, whatever is selected, and the size of the sheet is "

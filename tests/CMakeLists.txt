@@ -99,6 +99,8 @@ target_compile_definitions(tst_dwg PRIVATE HOBEL_STUB_DWG2DXF="$<TARGET_FILE:stu
 add_dependencies(tst_dwg stub_dwg2dxf)
 hobel_test(tst_ghostscript SOURCES unit/tst_ghostscript.cpp unit/doc_samples.h
     DEPENDS hobel_hobel)
+hobel_test(review_import_programs SOURCES unit/review_import_programs.cpp unit/doc_samples.h
+    DEPENDS hobel_hobel)
 hobel_test(tst_doc_check SOURCES unit/tst_doc_check.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
 hobel_test(tst_doc_export SOURCES unit/tst_doc_export.cpp unit/doc_samples.h
@@ -163,6 +165,8 @@ hobel_test(tst_dxf SOURCES unit/tst_dxf.cpp support/imported_text.h DEPENDS hobe
 hobel_test(tst_svg SOURCES unit/tst_svg.cpp support/imported_text.h DEPENDS hobel_io)
 hobel_test(tst_ai SOURCES unit/tst_ai.cpp support/imported_text.h DEPENDS hobel_io)
 hobel_test(tst_wmf SOURCES unit/tst_wmf.cpp support/imported_text.h DEPENDS hobel_io)
+hobel_test(review_import_readers
+    SOURCES unit/review_import_readers.cpp support/imported_text.h DEPENDS hobel_io)
 hobel_test(tst_svg_write SOURCES unit/tst_svg_write.cpp support/imported_text.h DEPENDS hobel_io)
 hobel_test(tst_dxf_write SOURCES unit/tst_dxf_write.cpp support/imported_text.h DEPENDS hobel_io)
 hobel_test(tst_pdf SOURCES unit/tst_pdf.cpp support/imported_text.h DEPENDS hobel_io)

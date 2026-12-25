@@ -740,9 +740,9 @@ The shape stays the same. Where several segments are at one place, a point does 
 |---|---|---|---|
 | `object` | id | required | A path. One in a group can be named too. |
 | `at` | x,y | mm | Add it where the path is nearest to this point. |
-| `radius` | number | mm, at least 0, default 1 | How far from the point to look. |
+| `radius` | number | mm, at least 0 | How far from the point to look, 1 if not given. |
 | `segment` | integer | at least 0 | In place of a point, the number of a segment, as query.segments gives it. |
-| `t` | number | at least 0 and at most 1, default 0.5 | The place on this segment, from 0 at its start to 1 at its end. |
+| `t` | number | at least 0 and at most 1 | The place on this segment, from 0 at its start to 1 at its end, 0.5 if not given. |
 
 | Result | Type | Notes | |
 |---|---|---|---|
@@ -994,7 +994,7 @@ Draw lines between the parts of a sheet that cut the waste into pieces.
 hobel path chop-contour <project.hbl>
 ```
 
-Everything on visible layers counts, whatever is selected. A part is a closed contour that lies in no other one, with everything in it. Open contours are no parts. The size of the sheet is the usable area. Each line looks for a way near its place that keeps the clearance, in the middle between the parts on its two sides, and stops at a part only if there is no such way or a very long one. The lines are open paths on a layer named "Chop Contour", which is made if there is none. The lines that earlier calls drew there are replaced, also when they were edited since. What path.cut-leftover keeps is not cut up, as long as nothing is drawn in it. Refused with locked if the layer is locked and the lines would change.
+Everything on visible layers counts, whatever is selected. A part is a closed contour that lies in no other one, with everything in it. Open contours are no parts. The size of the sheet is the usable area. Each line looks for a way near its place that keeps the clearance, in the middle between the parts on its two sides, and stops at a part only if there is no such way or a very long one. The lines are open paths on a layer named "Chop Contour", which is made if there is none. Every open path of straight lines on that layer is taken for a line of an earlier call and replaced, also one that was edited or drawn there by hand. To keep such a line, put it on another layer. What path.cut-leftover keeps is not cut up, as long as nothing is drawn in it. Refused with locked if the layer is locked and the lines would change.
 
 | Argument | Type | Notes | |
 |---|---|---|---|
@@ -1065,8 +1065,10 @@ Everything on visible layers counts, whatever is selected, and the size of the s
 | `at` | x,y | mm | Its lower left corner. |
 | `with_corner` | WxH | mm | What a line with a corner would keep, if that is more and not allowed. |
 | `removed` | id |  | The line of an earlier call, if no line is drawn any more: there is no such rectangle, or nothing has to be cut off. |
+| `chopped` | integer |  | Lines of path.chop-contour that may lead into the rectangle that stays. Calling that command again makes them end at it. |
 | `all_free` | true\|false | required | Whether nothing on the sheet has to be cut off. |
 | `hidden` | integer | required | Objects on hidden layers, which do not count. |
+| `unseen` | integer |  | Objects of others on the layer of the line, which count, if there is no such rectangle and the layer stays hidden. |
 
 Changes the document. One undo step.
 

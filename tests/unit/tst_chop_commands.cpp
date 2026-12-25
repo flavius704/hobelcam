@@ -199,6 +199,78 @@ private slots:
         QVERIFY2(!d.drawn().contains(str("1250,0 1250,1250")), qPrintable(d.drawn()));
     }
 
+    // An arc, and an object of two contours: neither is a line of an earlier call.
+    void onlyStraightSingleLinesAreItsOwn() {
+        Drawing d;
+        ACCEPTED(d.chop(1, 0, 10));
+        ACCEPTED(d.run("draw.arc", {{str("on"), str("l4")},
+                                    {str("centre"), QJsonArray{150, 100}},
+                                    {str("radius"), 50},
+                                    {str("sweep"), 180}}));
+        const QString before = d.drawn();
+        ACCEPTED(d.chop(1, 0, 10));
+        QCOMPARE(d.said("removed"), str("0"));
+        QCOMPARE(d.session.project().sheets[0]->layers.back()->objects.size(), 2u);
+        // Every other one is, also if it was drawn by hand.
+        d.line({QJsonArray{100, 300}, QJsonArray{160, 330}}, "l4");
+        ACCEPTED(d.chop(1, 0, 10));
+        QCOMPARE(d.said("removed"), str("1"));
+        QCOMPARE(d.session.project().sheets[0]->layers.back()->objects.size(), 2u);
+    }
+
+    void severalLinesInOnePathStay() {
+        Drawing d;
+        ACCEPTED(d.chop(1, 0, 10));
+        d.line({QJsonArray{100, 300}, QJsonArray{160, 330}, QJsonArray{220, 300},
+                QJsonArray{280, 330}},
+               "l4");
+        const QString id = d.session.project().sheets[0]->layers.back()->objects.back()->id;
+        ACCEPTED(
+            d.run("node.remove-segments", {{str("object"), id}, {str("segments"), QJsonArray{1}}}));
+        ACCEPTED(d.chop(1, 0, 10));
+        QCOMPARE(d.said("removed"), str("0"));
+        QCOMPARE(d.session.project().sheets[0]->layers.back()->objects.size(), 2u);
+    }
+
+    // The lines were there first, and lead into what is to stay whole.
+    void linesAcrossANewLeftover() {
+        Drawing d;
+        d.rectangle(20, 20, 600, 1100);
+        ACCEPTED(d.chop(2, 1, 10));
+        ACCEPTED(d.cut(20));
+        QCOMPARE(d.said("chopped"), str("3"));
+        // What nobody sees is not told.
+        for (const LayerPtr& layer : d.session.project().sheets[0]->layers)
+            if (layer->name == str("Chop Contour"))
+                ACCEPTED(d.run("layer.show", {{str("id"), layer->id}, {str("visible"), false}}));
+        ACCEPTED(d.cut(20));
+        QVERIFY(!d.value.contains(str("chopped")));
+        ACCEPTED(d.chop(2, 1, 10));
+        ACCEPTED(d.cut(20));
+        QVERIFY(!d.value.contains(str("chopped")));
+    }
+
+    void stops() {
+        struct Watch final : RunWatch {
+            bool isCancelled() const override { return asked > 5; }
+            void progress(std::optional<double>, const QString&) override { ++asked; }
+            std::optional<Error> admit(const Reply&, const Project*) override { return {}; }
+            int asked = 0;
+        } watch;
+        Drawing d;
+        d.rectangle(1000, 500, 600, 200);
+        const auto revision = d.session.revision();
+        const auto reply = d.session.run(str("path.chop-contour"),
+                                         {{str("sheet"), str("s1")},
+                                          {str("per_x"), 2},
+                                          {str("per_y"), 2},
+                                          {str("clearance"), 10}},
+                                         Author::Mcp, {}, &watch);
+        QVERIFY(!reply);
+        QCOMPARE(reply.error().code, str("cancelled"));
+        QCOMPARE(d.session.revision(), revision);
+    }
+
     void saysWhatIsInTheWay() {
         Drawing d;
         d.rectangle(100, 200, 2300, 100);

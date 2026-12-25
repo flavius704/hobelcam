@@ -124,7 +124,7 @@ private slots:
         const auto lines = chopLines(parts, kSheet, {}, {1, 0, 10.0});
         QVERIFY2(runsThrough(lines[0], kSheet), told(lines[0]));
         QVERIFY(nearest(lines, parts) >= 10.0 - 1e-6);
-        QVERIFY2(lines[0].pieces[0].size() <= 12, told(lines[0]));
+        QVERIFY2(lines[0].pieces[0].size() <= 14, told(lines[0]));
         // A thousandth more and there is no way through.
         const auto wider = chopLines(parts, kSheet, {}, {1, 0, 10.001});
         QVERIFY(nearest(wider, parts) >= 10.001 - 1e-6);
@@ -212,6 +212,151 @@ private slots:
         const auto lines = chopLines(parts, kSheet, {}, {1, 1, 10.0});
         QVERIFY2(runsThrough(lines[0], kSheet), told(lines[0]));
         QVERIFY(nearest(lines, parts) >= 10.0 - 1e-6);
+    }
+
+    // The last line has the area up to the edge to itself, also the last half share of it.
+    void lastLineUpToTheEdge() {
+        const std::vector<Contour> parts{box(1100.0, -10.0, 990.0, 1270.0)};
+        const auto lines = chopLines(parts, kSheet, {}, {2, 0, 10.0});
+        QVERIFY2(runsThrough(lines[0], kSheet), told(lines[0]));
+        QVERIFY2(runsThrough(lines[1], kSheet), told(lines[1]));
+        QVERIFY(nearest(lines, parts) >= 10.0 - 1e-6);
+    }
+
+    // Beginning far beside its place would be as long a way round as any other.
+    void endsBeforeAWidePartAtTheEdge() {
+        const auto widePart = [](double half) {
+            return std::vector<Contour>{box(1250.0 - half, -10.0, 2.0 * half, 210.0)};
+        };
+        const auto round = chopLines(widePart(200.0), kSheet, {}, {1, 0, 10.0});
+        QVERIFY2(runsThrough(round[0], kSheet), told(round[0]));
+        const auto ends = chopLines(widePart(900.0), kSheet, {}, {1, 0, 10.0});
+        QVERIFY2(ends[0].isInterrupted, told(ends[0]));
+        QCOMPARE(ends[0].pieces.size(), 1u);
+        QVERIFY2(std::abs(ends[0].pieces[0].back().x - 1250.0) < 1.0, told(ends[0]));
+        QVERIFY2(std::abs(ends[0].pieces[0].front().x - 1250.0) < 1.0, told(ends[0]));
+    }
+
+    // Thinner than the cells of the grid, and not in the way of any of its nodes.
+    void aroundThinParts() {
+        for (double y = 600.0; y < 606.0; y += 0.7) {
+            const std::vector<Contour> parts{box(1050.0, y, 400.0, 0.5)};
+            const auto lines = chopLines(parts, kSheet, {}, {1, 0, 0.2});
+            QVERIFY2(runsThrough(lines[0], kSheet), told(lines[0]));
+            QVERIFY(nearest(lines, parts) >= 0.2 - 1e-6);
+        }
+    }
+
+    // Tip to tip, a little nearer than twice the clearance: a node in the middle of the gap can be
+    // far enough from both.
+    void aroundANarrowGapBetweenTips() {
+        const auto diamond = [](Vec2 c) {
+            return polyline(
+                {{c.x - 100.0, c.y}, {c.x, c.y - 100.0}, {c.x + 100.0, c.y}, {c.x, c.y + 100.0}},
+                true);
+        };
+        for (double y = 600.0; y < 606.0; y += 0.7) {
+            const std::vector<Contour> parts{diamond({1250.0 - 109.99, y}),
+                                             diamond({1250.0 + 109.99, y})};
+            const auto lines = chopLines(parts, kSheet, {}, {1, 0, 10.0});
+            QVERIFY2(runsThrough(lines[0], kSheet), told(lines[0]));
+            QVERIFY(nearest(lines, parts) >= 10.0 - 1e-6);
+        }
+    }
+
+    // Neither in the middle nor at its place, or it would jump where the gap gets narrower.
+    void littleByLittleInAWideGap() {
+        const std::vector<Contour> parts{box(20.0, -10.0, 180.0, 1270.0),
+                                         box(1800.0, -10.0, 680.0, 1270.0)};
+        const auto lines = chopLines(parts, kSheet, {}, {1, 0, 10.0});
+        QVERIFY2(runsThrough(lines[0], kSheet), told(lines[0]));
+        for (const Vec2 p : lines[0].pieces[0])
+            QVERIFY2(p.x > 1050.0 && p.x < 1200.0, told(lines[0]));
+    }
+
+    void outlineThatGoesAroundTwice() {
+        const std::vector<Contour> parts{polyline({{700, 300},
+                                                   {1800, 300},
+                                                   {1800, 950},
+                                                   {700, 950},
+                                                   {700, 320},
+                                                   {1780, 320},
+                                                   {1780, 930},
+                                                   {720, 930}},
+                                                  true)};
+        const auto lines = chopLines(parts, kSheet, {}, {1, 0, 10.0});
+        QVERIFY2(runsThrough(lines[0], kSheet), told(lines[0]));
+        QVERIFY(nearest(lines, parts) >= 10.0 - 1e-6);
+    }
+
+    // No way round, so nothing may be drawn inside either.
+    void acrossTheWholeSheet() {
+        const Contour twice = polyline({{-10, 300},
+                                        {2510, 300},
+                                        {2510, 950},
+                                        {-10, 950},
+                                        {-10, 320},
+                                        {2490, 320},
+                                        {2490, 930},
+                                        {10, 930}},
+                                       true);
+        // The second is thinner than the cells of the grid, and nearer to no node than asked for.
+        for (const auto& [part, clearance] :
+             {std::pair{twice, 10.0}, std::pair{box(-10.0, 601.3, 2520.0, 0.5), 0.2}}) {
+            const auto lines = chopLines({part}, kSheet, {}, {1, 0, clearance});
+            QVERIFY2(lines[0].isInterrupted, told(lines[0]));
+            QCOMPARE(lines[0].pieces.size(), 2u);
+            QVERIFY(nearest(lines, {part}) >= clearance - 1e-6);
+        }
+    }
+
+    void stops() {
+        const std::vector<Contour> parts{box(1200.0, 500.0, 200.0, 200.0)};
+        std::vector<double> told;
+        const auto listen = [&](std::size_t most) {
+            return [&told, most](double done) {
+                told.push_back(done);
+                return told.size() < most;
+            };
+        };
+        QCOMPARE(chopLines(parts, kSheet, {}, {2, 2, 10.0}, listen(1000000)).size(), 4u);
+        const std::size_t all = told.size();
+        QVERIFY(all > 20);
+        QVERIFY(std::ranges::is_sorted(told));
+        QVERIFY(told.front() >= 0.0 && told.back() <= 1.0);
+        for (std::size_t most = 1; most < all; most += 1 + all / 40) {
+            told.clear();
+            QVERIFY(chopLines(parts, kSheet, {}, {2, 2, 10.0}, listen(most)).empty());
+            QCOMPARE(told.size(), most);
+        }
+    }
+
+    // Only its last segment is near.
+    void openOnesNearWithAnyPiece() {
+        const auto lines = chopLines({}, kSheet, {}, {1, 0, 10.0});
+        const auto open = [](double x) {
+            ContourBuilder builder({100.0, 100.0});
+            builder.lineTo({400.0, 100.0});
+            builder.lineTo({400.0, 300.0});
+            builder.lineTo({x, 300.0});
+            return *builder.open();
+        };
+        QCOMPARE(openOnesNear(lines, {open(1239.0)}, 10.0), 0u);
+        QCOMPARE(openOnesNear(lines, {open(1241.0)}, 10.0), 1u);
+        QCOMPARE(openOnesNear(lines, {open(1500.0), open(1239.0)}, 10.0), 1u);
+    }
+
+    void wasteOnlyBesideWhatIsFree() {
+        const std::vector<Vec2> straight{{1000.0, 0.0}, {1000.0, 1250.0}};
+        const std::vector<Vec2> bent{{1000.0, 0.0}, {1000.0, 700.0}, {0.0, 700.0}};
+        const Contour part = box(1500.0, 800.0, 300.0, 300.0);
+        QVERIFY(wasteBeside(straight, kSheet, {part}));
+        QVERIFY(wasteBeside(bent, kSheet, {part}));
+        // Around everything, so that no outline is in the rectangle.
+        const Contour around = box(-50.0, -50.0, 2600.0, 1350.0);
+        QVERIFY(!wasteBeside(straight, kSheet, {around}));
+        QVERIFY(!wasteBeside(bent, kSheet, {around}));
+        QVERIFY(!wasteBeside(bent, kSheet, {part, box(100.0, 100.0, 50.0, 50.0)}));
     }
 
     void openOnesAreNoParts() {

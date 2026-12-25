@@ -289,6 +289,27 @@ private slots:
                  str("120 0")); // the line on the renamed layer is a line like any other
     }
 
+    // What is in the way is told, if the layer it is on stays hidden.
+    void tellsWhatIsInTheWayUnseen() {
+        Drawing d;
+        d.rectangle(0, 0, 100, 100);
+        ACCEPTED(d.cut(10));
+        d.rectangle(0, 0, 2500, 1250, "l4");
+        ACCEPTED(d.cut(3000));
+        QVERIFY(!d.value.contains(str("unseen"))); // the layer is shown
+        ACCEPTED(d.run("layer.show", {{str("id"), str("l4")}, {str("visible"), false}}));
+        ACCEPTED(d.cut(10));
+        QVERIFY(!d.value.contains(str("id")));
+        QCOMPARE(d.said("unseen"), str("1"));
+        // Beside the sheet it is in nobody's way.
+        ACCEPTED(d.run("transform.move",
+                       {{str("objects"), str("v1 v3")}, {str("by"), QJsonArray{5000, 0}}}));
+        ACCEPTED(d.cut(10));
+        QCOMPARE(d.said("all_free"), str("true"));
+        QVERIFY(!d.value.contains(str("unseen")));
+        QVERIFY(!findLayer(d.session.project(), str("l4"))->layer->visible);
+    }
+
     void refuses() {
         Drawing d;
         QCOMPARE(d.cut(-1), str("out_of_range@distance"));

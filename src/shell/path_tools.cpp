@@ -801,6 +801,9 @@ QString leftoverResult(const QJsonObject& value) {
     if (const QJsonArray kept = value.value(text("kept")).toArray(); kept.size() == 2)
         said << Say::tr("Leftover up to the line: %1 \u00d7 %2 mm.")
                     .arg(lengthText(kept[0].toDouble()), lengthText(kept[1].toDouble()));
+    if (value.contains(text("chopped")))
+        said << Say::tr("Lines of Chop Contour lead into it. Use Chop Contour again, and they end "
+                        "at it.");
     const QString more = withCorner(value);
     if (value.contains(text("removed"))) {
         if (value.value(text("all_free")).toBool())
@@ -819,6 +822,10 @@ QString chopResult(const QJsonObject& value) {
     const auto number = [&](const char* name) { return value.value(text(name)).toInteger(); };
     if (number("lines") == 0)
         return number("removed") > 0 ? Say::tr("The earlier lines go.") : QString();
+    if (value.value(text("ids")).toArray().isEmpty()) {
+        const QString none = Say::tr("The parts leave no room for a line.");
+        return number("removed") > 0 ? none + u' ' + Say::tr("The earlier lines go.") : none;
+    }
     QStringList said{Say::tr("Lines: %1.").arg(number("lines"))};
     if (number("interrupted") > 0)
         said << Say::tr("Lines that stop at a part, where the waste may still hang together: %1.")
@@ -833,6 +840,8 @@ QString chopResult(const QJsonObject& value) {
 QString pathNothing(const PathTool& tool, const QJsonObject& value) {
     if (value.value(text("all_free")).toBool())
         return Say::tr("Nothing is drawn on this sheet, so there is nothing to cut off.");
+    if (value.value(text("lines")).toInteger() > 0 && value.value(text("ids")).toArray().isEmpty())
+        return chopResult(value);
     if (value.value(text("lines")).toInteger() > 0)
         return Say::tr("The lines are there already.") + u' ' + chopResult(value);
     if (value.contains(text("kept")))
@@ -967,6 +976,8 @@ QString pathLeft(const QJsonObject& value) {
         said << Say::tr("Open outlines that a line crosses or comes too near to, as only closed "
                         "ones are parts: %1.")
                     .arg(open);
+    if (const qint64 unseen = value.value(text("unseen")).toInteger(); unseen > 0)
+        said << Say::tr("Objects on the hidden layer of the line, which count: %1.").arg(unseen);
     if (const auto none = value.value(text("vanished")).toArray().size(); none > 0)
         said << Say::tr("Too narrow for this distance: %1.").arg(none);
     return said.join(u' ');

@@ -4,6 +4,7 @@
 #include "geom/bounds.h"
 #include "geom/contour.h"
 
+#include <functional>
 #include <optional>
 #include <vector>
 
@@ -38,8 +39,11 @@ struct ChopLine {
 //
 // The ways are looked for on a grid (tol::kChopNodes), so a part of about the size of its cells can
 // make a line take a longer way than necessary, or be interrupted. Never does it come too near.
-std::vector<ChopLine> chopLines(const std::vector<Contour>& drawn, const Bounds& area,
-                                const std::optional<Bounds>& kept, const Chops& chops);
+//
+// `goesOn` gets how far it is, from 0 to 1. Once it returns false, the result is empty.
+std::vector<ChopLine> chopLines(
+    const std::vector<Contour>& drawn, const Bounds& area, const std::optional<Bounds>& kept,
+    const Chops& chops, const std::function<bool(double)>& goesOn = [](double) { return true; });
 
 // How many open contours come nearer to one of the lines than the clearance. They are no parts, so
 // the lines do not avoid them, and one of them can be an outline that was meant to be closed.

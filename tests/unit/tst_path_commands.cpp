@@ -11,6 +11,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <random>
+#include <set>
+#include <tuple>
 
 using namespace hobel;
 using namespace hobel::doc;
@@ -1086,6 +1089,89 @@ private slots:
         QCOMPARE(d.counts("joined closed open"), str("39800 0 200"));
         QCOMPARE(findLayer(d.session.project(), str("l1"))->layer->objects.size(),
                  std::size_t(200));
+    }
+
+    // Every piece begins and ends where it was cut, and nothing is lost or turned round. The
+    // second outline lies on the first, so points could not tell them apart.
+    void splitAtAnyNodes() {
+        std::mt19937 random(20261225);
+        const auto pick = [&](std::size_t n) {
+            return std::uniform_int_distribution<std::size_t>(0, n - 1)(random);
+        };
+        const Contour way = open({{0, 0}, {10, 0}, {10, 10}, {5, 10}, {5, 0}, {5, -5}, {0, 0}});
+        const std::vector<Contour> all{way, box(0, 0, 10), box(0, 0, 10), way};
+        const std::vector<std::size_t> firsts{0, 7, 11, 15, 22};
+        for (int run = 0; run < 200; ++run) {
+            Drawing d{Session{registry(), withPath(all)}, {}};
+            QJsonArray nodes;
+            std::vector<std::set<std::size_t>> cuts(all.size());
+            for (std::size_t i = 0, n = 1 + pick(6); i < n; ++i) {
+                const std::size_t node = pick(firsts.back());
+                nodes.append(qint64(node)); // some of them twice
+                std::size_t c = 0;
+                while (node >= firsts[c + 1])
+                    ++c;
+                const std::size_t index = node - firsts[c];
+                if (all[c].closed() || (index > 0 && index < all[c].segments().size()))
+                    cuts[c].insert(index);
+            }
+            const QString said =
+                d.run("path.split", {{str("object"), str("v1")}, {str("nodes"), nodes}});
+            std::vector<Contour> first;
+            std::vector<Contour> rest;
+            for (std::size_t c = 0; c < all.size(); ++c) {
+                if (cuts[c].empty()) {
+                    first.push_back(all[c]);
+                    continue;
+                }
+                const auto& segments = all[c].segments();
+                std::vector<std::vector<Segment>> pieces;
+                const std::size_t begin = all[c].closed() ? *cuts[c].begin() : 0;
+                for (std::size_t i = 0; i < segments.size(); ++i) {
+                    const std::size_t at = (begin + i) % segments.size();
+                    if (i == 0 || cuts[c].contains(at))
+                        pieces.emplace_back();
+                    pieces.back().push_back(segments[at]);
+                }
+                first.push_back(*Contour::fromSegments(pieces.front(), false));
+                for (std::size_t i = 1; i < pieces.size(); ++i)
+                    rest.push_back(*Contour::fromSegments(pieces[i], false));
+            }
+            if (std::ranges::all_of(cuts, [](const auto& each) { return each.empty(); })) {
+                QCOMPARE(said, str("nothing_to_cut@nodes"));
+                continue;
+            }
+            QCOMPARE(said, str("accepted"));
+            QCOMPARE(d.path("v1").contours, first);
+            const QStringList made = d.made().split(u' ');
+            QCOMPARE(std::size_t(made.size()), rest.size() + 1);
+            for (std::size_t i = 0; i < rest.size(); ++i)
+                QCOMPARE(d.path(qPrintable(made[qsizetype(i) + 1])).contours,
+                         std::vector<Contour>{rest[i]});
+        }
+    }
+
+    // A node and a point at the same place are one cut, also at the start of a closed outline.
+    void splitAtANodeAndItsPoint() {
+        for (const auto& [node, x, y] : {std::tuple(0, 0.0, 0.0), std::tuple(2, 10.0, 10.0)})
+            for (const double off : {0.0, 1e-10}) {
+                Drawing d{Session{registry(), withPath({box(0, 0, 10)})}, {}};
+                ACCEPTED(d.run("path.split", with(atPoints("v1", {{x + off, y}}), "nodes",
+                                                  QJsonArray{node, node})));
+                QCOMPARE(d.made(), str("v1"));
+                QCOMPARE(d.path("v1").contours[0].segments().size(), std::size_t(4));
+                QVERIFY(!d.path("v1").contours[0].closed());
+            }
+        for (const QJsonValue& nodes :
+             {QJsonValue(QJsonArray{}), QJsonValue(QJsonArray{-1}), QJsonValue(QJsonArray{0.5}),
+              QJsonValue(QJsonArray{1e18}), QJsonValue(QJsonArray{str("x")}), QJsonValue(1.5),
+              QJsonValue(QJsonArray{1, 4})}) {
+            Drawing d{Session{registry(), withPath({box(0, 0, 10)})}, {}};
+            const auto revision = d.session.revision();
+            QVERIFY(d.run("path.split", {{str("object"), str("v1")}, {str("nodes"), nodes}}) !=
+                    str("accepted"));
+            QCOMPARE(d.session.revision(), revision);
+        }
     }
 };
 

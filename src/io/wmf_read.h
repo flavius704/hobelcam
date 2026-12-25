@@ -32,8 +32,8 @@ bool looksLikeWmf(QByteArrayView file);
 //
 // There is one layer for each colour, called "#ff0000" for objects with a line and
 // "#ff0000 filled" for those that are only filled. Colours that are given as a number in a
-// palette count as black. Text from right to left, for which a file can be mirrored as a whole,
-// is not looked at.
+// palette count as black. A file can be mirrored as a whole, for text from right to left. That
+// gets a note only.
 //
 // Codes of errors:
 //   not_wmf         also for an EMF file
@@ -51,6 +51,7 @@ bool looksLikeWmf(QByteArrayView file);
 //   All these are left out. Those that follow are in the result:
 //   clipped         objects of which the file shows perhaps only a part
 //   dashed          dashed lines, read as whole ones
+//   right_to_left   the file asks for that
 //   tiny_pieces, open_ends, other_units, cut_short    as for DXF files
 Imported readWmf(QByteArrayView file, const WmfOptions& options = {});
 

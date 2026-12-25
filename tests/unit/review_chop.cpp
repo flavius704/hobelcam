@@ -378,7 +378,7 @@ private slots:
     void coveredSheet();
     void insidesAndCopiesChangeNothing_data();
     void insidesAndCopiesChangeNothing();
-    void linesDrawnByHandStay();
+    void linesDrawnByHandGo();
     void leftoverAfterTheLines();
     void coveredSheetByCommand();
     void time_data();
@@ -387,8 +387,11 @@ private slots:
 
 void ReviewChop::keepsTheClearance_data() {
     QTest::addColumn<int>("seed");
-    for (int seed = 0; seed < 20; ++seed)
+    for (int seed = 0; seed < (qEnvironmentVariableIsSet("REVIEW_MANY") ? 300 : 20); ++seed)
         QTest::addRow("%d", seed) << seed;
+    // Two arms of one part reach onto the sheet, and the shortest way ends between them.
+    if (!qEnvironmentVariableIsSet("REVIEW_MANY"))
+        QTest::addRow("%d", 179) << 179;
 }
 
 void ReviewChop::keepsTheClearance() {
@@ -684,9 +687,9 @@ struct Bench {
     }
 };
 
-// docs/commands.md: "The lines that earlier calls drew there are replaced". Somebody who adds a
-// line where one was interrupted puts it on the same layer.
-void ReviewChop::linesDrawnByHandStay() {
+// Somebody who adds a line where one was interrupted puts it on the same layer. Nothing tells it
+// from a line of an earlier call, so it goes, and docs/commands.md says so. Elsewhere it stays.
+void ReviewChop::linesDrawnByHandGo() {
     Bench b;
     QVERIFY(b.chop(1, 0, 10));
     const QString layerId = b.value.value(str("layer")).toString();
@@ -695,12 +698,13 @@ void ReviewChop::linesDrawnByHandStay() {
                    {str("points"), QJsonArray{QJsonArray{100, 100}, QJsonArray{160, 130},
                                               QJsonArray{200, 100}}}}));
     QVERIFY(b.chop(1, 0, 10));
-    QCOMPARE(b.value.value(str("removed")).toInteger(), 0);
-    QCOMPARE(b.on("Chop Contour").size(), 2u);
+    QCOMPARE(b.value.value(str("removed")).toInteger(), 1);
+    QCOMPARE(b.on("Chop Contour").size(), 1u);
 }
 
 // The task: "Together with Cut Leftover only the waste is chopped, not the rectangle that is kept."
-// In this order the lines are left lying across the rectangle.
+// In this order the lines lie across the rectangle until they are drawn again, and the answer says
+// so.
 void ReviewChop::leftoverAfterTheLines() {
     Bench b;
     QVERIFY(b.rectangle(20, 20, 300, 440));
@@ -709,6 +713,8 @@ void ReviewChop::leftoverAfterTheLines() {
     qInfo("%s", QJsonDocument(b.value).toJson(QJsonDocument::Compact).constData());
     const auto cut = b.on("Cut Leftover");
     QCOMPARE(cut.size(), 1u);
+    QCOMPARE(b.value.value(str("chopped")).toInteger(), 2);
+    QVERIFY(b.chop(1, 1, 10));
     int across = 0;
     for (const Bounds& line : b.on("Chop Contour"))
         across += line.max.x > cut[0].max.x + 1;

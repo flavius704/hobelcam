@@ -60,8 +60,13 @@ public:
         Read,  // "12 0 R" is one object
         Unread // what draws a page has none
     };
-    explicit Lexer(QByteArrayView bytes, References references, qsizetype at = 0)
-        : m_bytes(bytes), m_at(at), m_references(references) {}
+    enum class Numbers {
+        Plain,     // PDF has no exponents
+        PostScript // "2.5E1" is 25
+    };
+    explicit Lexer(QByteArrayView bytes, References references, qsizetype at = 0,
+                   Numbers numbers = Numbers::Plain)
+        : m_bytes(bytes), m_at(at), m_references(references), m_numbers(numbers) {}
 
     // Nothing at the end. What makes no sense is passed over, as other readers do. Of an object
     // with more than two million parts the rest is left out: two bytes make a part of forty.
@@ -85,6 +90,7 @@ private:
     qsizetype m_at;
     int m_parts = 0; // of the object that is read
     References m_references;
+    Numbers m_numbers;
 };
 
 bool isSpace(char c);

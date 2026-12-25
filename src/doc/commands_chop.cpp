@@ -80,9 +80,16 @@ Result<QJsonObject> chopContour(CommandContext& context, const Arguments& argume
             result.insert(QStringLiteral("leftover"), drawn.leftover->id);
         }
     const double clearance = arguments.number("clearance");
+    bool isCancelled = false;
     const std::vector<geom::ChopLine> lines = geom::chopLines(
         drawn.contours, waste.area, waste.kept,
-        {int(arguments.integer("per_x")), int(arguments.integer("per_y")), clearance});
+        {int(arguments.integer("per_x")), int(arguments.integer("per_y")), clearance},
+        [&](double done) {
+            isCancelled = isCancelled || !context.goesOn(done, QStringLiteral("Drawing lines"));
+            return !isCancelled;
+        });
+    if (isCancelled)
+        return CommandContext::cancelled();
 
     std::vector<Path> paths;
     Totals added;
@@ -206,8 +213,10 @@ Command chopContourCommand() {
         "the sheet is the usable area. Each line looks for a way near its place that keeps the "
         "clearance, in the middle between the parts on its two sides, and stops at a part only if "
         "there is no such way or a very long one. The lines are open paths on a layer named \"Chop "
-        "Contour\", which is made if there is none. The lines that earlier calls drew there are "
-        "replaced, also when they were edited since. What path.cut-leftover keeps is not cut up, "
+        "Contour\", which is made if there is none. Every open path of straight lines on that "
+        "layer is taken for a line of an earlier call and replaced, also one that was edited or "
+        "drawn there by hand. To keep such a line, put it on another layer. What path.cut-leftover "
+        "keeps is not cut up, "
         "as long as nothing is drawn in it. Refused with locked if the layer is locked and the "
         "lines would change.");
     return command;

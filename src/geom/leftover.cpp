@@ -59,6 +59,11 @@ Bounds common(const Bounds& a, const Bounds& b) {
             {std::min(a.max.x, b.max.x), std::min(a.max.y, b.max.y)}};
 }
 
+// So thin that it makes no difference where in it a curve runs.
+bool isThin(const Bounds& box) {
+    return std::min(box.width(), box.height()) <= tol::kSamePoint;
+}
+
 // The box around what of a line lies in an area. Empty if nothing does.
 Bounds within(const Bounds& area, Vec2 a, Vec2 b) {
     double from = 0.0;
@@ -95,7 +100,7 @@ void include(Bounds& seen, const Bounds& area, const Segment& segment) {
         seen.include(box);
     } else if (segment.kind() == Segment::Kind::Line) {
         seen.include(within(area, segment.start(), segment.end()));
-    } else if (std::min(box.width(), box.height()) <= tol::kCurve) {
+    } else if (isThin(box)) {
         seen.include(common(box, area));
     } else {
         const auto [first, second] = segment.split(0.5);
@@ -131,9 +136,15 @@ void addTo(Front& front, const Corner& corner, const Bounds& area, const Segment
     const Bounds whole = segment.bounds();
     if (!overlap(whole, area))
         return;
-    const Bounds box = segment.kind() == Segment::Kind::Line && !contains(area, whole)
-                           ? within(area, segment.start(), segment.end())
-                           : common(whole, area);
+    const auto halves = [&] {
+        const auto [first, second] = segment.split(0.5);
+        addTo(front, corner, area, first, distance, step);
+        addTo(front, corner, area, second, distance, step);
+    };
+    const bool isLine = segment.kind() == Segment::Kind::Line;
+    const bool isWithin = contains(area, whole);
+    const Bounds box =
+        isLine && !isWithin ? within(area, segment.start(), segment.end()) : common(whole, area);
     if (box.empty())
         return;
     // What is nearer to an edge than the distance leaves as little as what is just so far from it.
@@ -146,13 +157,23 @@ void addTo(Front& front, const Corner& corner, const Bounds& area, const Segment
     seen.include(seenFrom(box.max));
     if (front.covers(seen.min))
         return;
-    if (std::min(seen.width(), seen.height()) <= step) {
+    // Where a curve goes over the edge, its box does not tell whether it is in the area at all.
+    const bool isKnown = isLine || isWithin || isThin(whole);
+    if (isKnown && std::min(seen.width(), seen.height()) <= step)
         front.add(seen.min);
-        return;
+    else
+        halves();
+}
+
+// How near the segment comes to the corner, about: for the order only.
+double farFrom(const Corner& corner, const Segment& segment) {
+    double least = std::numeric_limits<double>::infinity();
+    const int parts = segment.kind() == Segment::Kind::Line ? 1 : 4;
+    for (int i = 0; i <= parts; ++i) {
+        const Vec2 p = corner.from(segment.pointAt(double(i) / parts));
+        least = std::min(least, p.x + p.y);
     }
-    const auto [first, second] = segment.split(0.5);
-    addTo(front, corner, area, first, distance, step);
-    addTo(front, corner, area, second, distance, step);
+    return least;
 }
 
 bool isWorthKeeping(double width, double height) {
@@ -193,9 +214,11 @@ private:
 } // namespace
 
 Leftovers leftovers(const std::vector<Contour>& drawn, const Bounds& sheet, double distance) {
-    // Only what lies in here is in the way, also of something that hangs over the edge.
-    const Bounds area{{sheet.min.x - distance, sheet.min.y - distance},
-                      {sheet.max.x + distance, sheet.max.y + distance}};
+    // Only what lies in here is in the way, also of something that hangs over the edge. What is
+    // just at the distance is not: rounding must not make it draw a line on the edge.
+    const double around = distance - tol::kSamePoint;
+    const Bounds area{{sheet.min.x - around, sheet.min.y - around},
+                      {sheet.max.x + around, sheet.max.y + around}};
     const Vec2 low = sheet.min;
     const Vec2 high = sheet.max;
     const std::array corners{Corner{high, -1.0, -1.0}, Corner{{low.x, high.y}, 1.0, -1.0},
@@ -214,7 +237,7 @@ Leftovers leftovers(const std::vector<Contour>& drawn, const Bounds& sheet, doub
             }
         for (std::size_t i = 0; i < corners.size(); ++i) {
             // An outline that only touches the area from outside covers nothing of it.
-            const double inwards = tol::kSamePoint - distance;
+            const double inwards = tol::kSamePoint - around;
             if (!isCovered[i] && isInside(corners[i].back({inwards, inwards}), contour)) {
                 isCovered[i] = true;
                 all.include(corners[i].back({-distance, -distance}));
@@ -255,11 +278,8 @@ Leftovers leftovers(const std::vector<Contour>& drawn, const Bounds& sheet, doub
         // The nearest first: what they cover needs no cutting up.
         std::vector<std::pair<double, const Segment*>> inOrder;
         inOrder.reserve(outlines.size());
-        for (const Segment* segment : outlines) {
-            const Vec2 a = corner.from(segment->start());
-            const Vec2 b = corner.from(segment->end());
-            inOrder.emplace_back(std::min(a.x + a.y, b.x + b.y), segment);
-        }
+        for (const Segment* segment : outlines)
+            inOrder.emplace_back(farFrom(corner, *segment), segment);
         std::ranges::stable_sort(inOrder, {}, [](const auto& one) { return one.first; });
         Front front;
         for (const auto& [far, segment] : inOrder)

@@ -852,6 +852,75 @@ private slots:
                 }
         QVERIFY(done > 2000);
     }
+
+    // ---- Review of fccffe2
+
+    void startsOddOnesAtTheirOtherEnd() {
+        const Contour single = *ContourBuilder({0, 0}).lineTo({10, 0}).open();
+        const Contour bow = *ContourBuilder({0, 0}).arcTo({10, 0}, 1.0).open();
+        // Its ends are at one place, but it is open.
+        const Contour around =
+            *ContourBuilder({0, 0}).lineTo({10, 0}).lineTo({10, 10}).lineTo({0, 0}).open();
+        for (const Contour& one : {single, bow, around, wave()}) {
+            Editing e({one});
+            Host host({one});
+            const std::size_t last = geom::nodeCount(one) - 1;
+            e.node(0);
+            QVERIFY(!e.can(Action::Start));
+            QVERIFY(!e.act(Action::Start));
+            e.node(last, true); // both
+            QVERIFY(!e.can(Action::Start));
+            e.node(last);
+            QVERIFY(e.can(Action::Start));
+            const auto edit = e.act(Action::Start);
+            QVERIFY(edit);
+            QCOMPARE(host.doesAsShown(*edit), QString());
+            QCOMPARE(edit->shape->contours[0], one.reversed());
+            QCOMPARE(e.chosen(), str("0 | "));
+            QCOMPARE(*e.place(), one.end());
+            QVERIFY(!e.can(Action::Start));
+        }
+        // Not if there are others, whichever of them is the open one.
+        Editing two({single, single});
+        for (std::size_t node = 0; node < 4; ++node) {
+            two.node(node);
+            QVERIFY(!two.can(Action::Start));
+            QVERIFY(!two.act(Action::Start));
+        }
+    }
+
+    // Someone else changes the order of the contours, and one or two of them. Whatever is chosen
+    // afterwards is where a chosen one was, unless its own contour is the one that changed.
+    void followsAnyOrder() {
+        std::mt19937 random(20261225);
+        const auto pick = [&](std::size_t n) {
+            return std::uniform_int_distribution<std::size_t>(0, n - 1)(random);
+        };
+        for (int run = 0; run < 3000; ++run) {
+            const std::size_t count = 2 + pick(5);
+            std::vector<Contour> contours;
+            for (std::size_t i = 0; i < count; ++i)
+                contours.push_back(square({20.0 * double(i), 0}));
+            Editing e(contours);
+            const std::size_t node = pick(4 * count);
+            e.node(node);
+            const Vec2 was = *e.place();
+            std::vector<Contour> now = contours;
+            std::size_t changed = count;
+            if (pick(2)) { // one that is not the chosen one gets a new place
+                changed = pick(count);
+                if (changed == node / 4)
+                    changed = count;
+                else
+                    now[changed] = square({20.0 * double(changed) + 3, 50});
+            }
+            std::ranges::shuffle(now, random);
+            e.take(drawable(now));
+            const auto place = e.place();
+            QVERIFY2(place, qPrintable(QString::number(run)));
+            QCOMPARE(*place, was);
+        }
+    }
 };
 
 HOBEL_TEST_MAIN(NodeEditorTest)

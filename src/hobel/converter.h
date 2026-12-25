@@ -51,8 +51,8 @@ struct ConverterRun {
 };
 
 // What it printed, once it has ended well. Asks context.goesOn() all the time, and has ended the
-// program before it returns. Refused with cancelled, or with converter_failed and what the
-// program said.
+// program before it returns, on Unix with all that it started if it was stopped. Refused with
+// cancelled, or with converter_failed and what the program said.
 doc::Result<QByteArray> runConverter(const doc::CommandContext& context, const Converter& converter,
                                      const ConverterRun& run);
 

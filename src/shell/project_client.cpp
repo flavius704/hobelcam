@@ -29,6 +29,14 @@ bool isHistory(const QString& name) {
     return name == u"project.undo" || name == u"project.redo";
 }
 
+// Whether a person would think of undoing it.
+bool isStep(const QString& name) {
+    if (name.startsWith(u"project."))
+        return name == u"project.import" || name == u"project.batch";
+    return !name.startsWith(u"query.") && !name.startsWith(u"selection.") &&
+           !name.startsWith(u"view.");
+}
+
 } // namespace
 
 ProjectClient::ProjectClient(proto::Registry registry, proto::ProjectPath path, proto::Mode mode,
@@ -181,8 +189,67 @@ void ProjectClient::cancel(std::int64_t command) {
     if (m_running && m_running->number == command) {
         if (state() == State::Ready)
             send(text("cancel"), {{text("id"), qint64(m_runningId)}}, [](const Outcome&) {});
-    } else // also while the host is asked to close, as it may refuse
-        std::erase_if(m_waiting, [&](const Waiting& w) { return w.number == command; });
+        return;
+    }
+    // Also while the host is asked to close, as it may refuse.
+    if (std::erase_if(m_waiting, [&](const Waiting& w) { return w.number == command; }) > 0)
+        note(command, Asked::Fate::Missing);
+}
+
+void ProjectClient::note(std::int64_t command, Asked::Fate fate) {
+    const auto asked = std::ranges::find(m_asked, command, &Asked::number);
+    if (asked == m_asked.end())
+        return;
+    asked->fate = fate;
+    if (fate == Asked::Fate::Missing)
+        asked->missingSince = m_lastCommand;
+}
+
+// The step that an undo or redo takes: as the person saw it when asking for it, or as the host
+// has it now. Below zero for one from before all that was asked, and zero if there is none.
+std::int64_t ProjectClient::stepFor(const Asked& history, By by) const {
+    using Kind = Asked::Kind;
+    using Fate = Asked::Fate;
+    struct Steps {
+        std::vector<std::int64_t> since;
+        std::int64_t before = 0; // the newest of those from before
+        std::int64_t take() {
+            if (since.empty())
+                return before == 0 ? 0 : std::exchange(before, before - 2);
+            const std::int64_t last = since.back();
+            since.pop_back();
+            return last;
+        }
+    };
+    Steps made{{}, -1};
+    Steps undone{{}, -2};
+    for (const Asked& each : m_asked) {
+        if (each.number == history.number)
+            break;
+        // What was known to be missing by then is no part of what the person saw.
+        const bool counts =
+            by == By::Host ? each.fate == Fate::Done
+                           : each.fate != Fate::Nothing && (each.fate != Fate::Missing ||
+                                                            each.missingSince >= history.number);
+        if (!counts)
+            continue;
+        if (each.kind == Kind::Step) {
+            made.since.push_back(each.number);
+            undone = {};
+        } else if (each.kind == Kind::Undo) {
+            if (const std::int64_t step = made.take())
+                undone.since.push_back(step);
+        } else if (const std::int64_t step = undone.take()) {
+            made.since.push_back(step);
+        }
+    }
+    return history.kind == Kind::Undo ? made.take() : undone.take();
+}
+
+bool ProjectClient::isMeantForAnother(std::int64_t history) const {
+    const auto asked = std::ranges::find(m_asked, history, &Asked::number);
+    return asked != m_asked.end() && asked->kind != Asked::Kind::Step &&
+           stepFor(*asked, By::Person) != stepFor(*asked, By::Host);
 }
 
 ProjectClient::Seen ProjectClient::seenNow() {
@@ -205,6 +272,11 @@ std::int64_t ProjectClient::add(Waiting waiting) {
         return 0;
     const std::int64_t number = ++m_lastCommand;
     waiting.number = number;
+    if (isHistory(waiting.name))
+        m_asked.push_back(
+            {number, waiting.name == u"project.undo" ? Asked::Kind::Undo : Asked::Kind::Redo});
+    else if (!waiting.isPreview && isStep(waiting.name))
+        m_asked.push_back({number, Asked::Kind::Step});
     m_waiting.push_back(std::move(waiting));
     sendNext();
     return number;
@@ -212,8 +284,20 @@ std::int64_t ProjectClient::add(Waiting waiting) {
 
 void ProjectClient::sendNext() {
     // The host takes one at a time from each client.
-    if (m_running || m_waiting.empty() || state() != State::Ready)
+    if (m_running || state() != State::Ready)
         return;
+    bool isDropping = false;
+    for (; !m_waiting.empty() && isMeantForAnother(m_waiting.front().number); isDropping = true) {
+        note(m_waiting.front().number, Asked::Fate::Missing);
+        m_waiting.pop_front();
+    }
+    if (m_waiting.empty()) {
+        // From here on the person sees what there is.
+        m_asked.clear();
+        if (isDropping)
+            emit historyDropped();
+        return;
+    }
     m_running = std::move(m_waiting.front());
     m_waiting.pop_front();
     QJsonObject params = m_running->controls ? m_running->controls() : QJsonObject();
@@ -225,15 +309,19 @@ void ProjectClient::sendNext() {
         params.insert(text("dry_run"), true);
     m_runningId =
         send(text("command"), params, [this](const Outcome& outcome) { finished(outcome); });
+    if (isDropping)
+        emit historyDropped();
 }
 
 void ProjectClient::finished(const Outcome& outcome) {
     const Waiting done = *std::exchange(m_running, std::nullopt);
+    Asked::Fate fate = Asked::Fate::Missing;
     if (const auto* result = std::get_if<QJsonObject>(&outcome)) {
         const std::int64_t revision = result->value(text("revision")).toInteger();
         bool hasIds = false;
         for (const char* list : {"created", "changed", "deleted"})
             hasIds = hasIds || !result->value(text(list)).toArray().isEmpty();
+        fate = hasIds || isHistory(done.name) ? Asked::Fate::Done : Asked::Fate::Nothing;
         // If this was the next revision, nobody else made one in between, and nothing unseen
         // is in it. A preview makes none: its revision may be one by somebody else.
         if (hasIds && !done.isPreview) {
@@ -244,10 +332,13 @@ void ProjectClient::finished(const Outcome& outcome) {
                     *seen = revision;
         }
     }
+    note(done.number, fate);
     bool isDropping = false;
     if (std::holds_alternative<proto::RpcError>(outcome)) {
-        for (; !m_waiting.empty() && isHistory(m_waiting.front().name); isDropping = true)
+        for (; !m_waiting.empty() && isHistory(m_waiting.front().name); isDropping = true) {
+            note(m_waiting.front().number, Asked::Fate::Missing);
             m_waiting.pop_front();
+        }
     }
     if (done.reply)
         done.reply(outcome);
@@ -465,6 +556,7 @@ void ProjectClient::finish(End end) {
     m_patience.stop();
     m_replies.clear();
     m_waiting.clear();
+    m_asked.clear();
     m_running.reset();
     m_clients.clear();
     m_activities.clear();

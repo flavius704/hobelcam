@@ -25,9 +25,9 @@ bool isDigit(char c) {
     return c >= '0' && c <= '9';
 }
 
-// Numbers have no exponent. Some programs write "--5" or "+-5", which others read as -5, and
+// Some programs write "--5" or "+-5", which others read as -5, and
 // "1.2-3", of which the end is dropped.
-std::optional<double> numberFrom(QByteArrayView text) {
+std::optional<double> numberFrom(QByteArrayView text, bool mayHaveExponent) {
     std::string plain;
     qsizetype at = 0;
     while (at < text.size() && (text[at] == '+' || text[at] == '-')) {
@@ -44,6 +44,9 @@ std::optional<double> numberFrom(QByteArrayView text) {
         } else if (c == '.' && !hasPoint) {
             hasPoint = true;
         } else if (c == '-' && hasDigit) {
+            break;
+        } else if ((c == 'e' || c == 'E') && hasDigit && mayHaveExponent) {
+            plain.append(text.data() + at, static_cast<std::size_t>(text.size() - at));
             break;
         } else {
             return {};
@@ -334,7 +337,7 @@ Value Lexer::numberOrWord() {
     const QByteArrayView text = m_bytes.sliced(start, m_at - start);
     const char first = text.front();
     if (isDigit(first) || first == '+' || first == '-' || first == '.') {
-        const auto number = numberFrom(text);
+        const auto number = numberFrom(text, m_numbers == Numbers::PostScript);
         // A number that is none must not become an operator.
         if (!number)
             return {0.0};
