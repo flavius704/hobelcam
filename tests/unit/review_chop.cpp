@@ -17,7 +17,7 @@
 #include "doc_samples.h"
 #include "geom/chop.h"
 #include "geom/tolerance.h"
-#include "support/test_main.h"
+#include "support/test_parts.h"
 
 #include <QElapsedTimer>
 #include <QFile>
@@ -907,5 +907,5 @@ void ReviewChop::time() {
           int(std::ranges::count_if(result, &ChopLine::isInterrupted)));
 }
 
-HOBEL_TEST_MAIN(ReviewChop)
+HOBEL_PARTS_TEST_MAIN(ReviewChop)
 #include "review_chop.moc"
