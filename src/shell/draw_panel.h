@@ -50,6 +50,7 @@ private:
     QPushButton* m_point = nullptr; // only if it draws points
     QPushButton* m_finish;
     bool m_hasTypedPoint = false;
+    std::size_t m_nextNumber = 0;
 };
 
 } // namespace hobel::shell
