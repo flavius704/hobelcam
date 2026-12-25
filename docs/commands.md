@@ -1037,6 +1037,7 @@ Everything on visible layers counts, whatever is selected, and the size of the s
 | `removed` | id |  | The line of an earlier call, if no line is drawn any more: there is no such rectangle, or nothing has to be cut off. |
 | `all_free` | true\|false | required | Whether nothing on the sheet has to be cut off. |
 | `hidden` | integer | required | Objects on hidden layers, which do not count. |
+| `unseen` | integer |  | Objects of others on the layer of the line, which count, if no line is drawn and the layer stays hidden. |
 
 Changes the document. One undo step.
 

@@ -237,6 +237,8 @@ private slots:
         QCOMPARE(pathLeft(value), QString());
         QCOMPARE(pathLeft(obj({{"hidden", 3}})),
                  str("Objects on hidden layers, which do not count: 3."));
+        QCOMPARE(pathLeft(obj({{"unseen", 2}})),
+                 str("Objects on the hidden layer of the line, which count: 2."));
     }
 
     void toolsAreComplete() {

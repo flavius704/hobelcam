@@ -903,6 +903,8 @@ QString pathLeft(const QJsonObject& value) {
         said << Say::tr("Left as they were besides these: %1.").arg(rest);
     if (const qint64 hidden = value.value(text("hidden")).toInteger(); hidden > 0)
         said << Say::tr("Objects on hidden layers, which do not count: %1.").arg(hidden);
+    if (const qint64 unseen = value.value(text("unseen")).toInteger(); unseen > 0)
+        said << Say::tr("Objects on the hidden layer of the line, which count: %1.").arg(unseen);
     if (const auto none = value.value(text("vanished")).toArray().size(); none > 0)
         said << Say::tr("Too narrow for this distance: %1.").arg(none);
     return said.join(u' ');

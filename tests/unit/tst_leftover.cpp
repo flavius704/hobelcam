@@ -201,6 +201,41 @@ private slots:
         QCOMPARE(told(cross.cornered), str("400x400 at 600,600: 600,1000 600,600 1000,600"));
     }
 
+    // A circle that passes just outside the corner of what is in the way, and one just inside.
+    void grazesTheCorner() {
+        const Bounds square{{0, 0}, {1000, 1000}};
+        const std::vector<Contour> others{box(900, 0, 100, 1000), box(0, 900, 1000, 100)};
+        for (const double by : {-0.03, 0.03}) {
+            // Its point at 45 degrees is that far from (-20, -20), outwards or inwards.
+            const double r = 100.0;
+            const double c = -20.0 + (by - r) / std::numbers::sqrt2;
+            std::vector<Contour> drawn = others;
+            drawn.push_back(
+                *ContourBuilder({c + r, c}).arcTo({c - r, c}, 1.0).arcTo({c + r, c}, 1.0).close());
+            const auto found = leftovers(drawn, square, 20);
+            const bool hasRoom = found.cornered && found.cornered->kept.min.x == 0.0 &&
+                                 found.cornered->kept.min.y == 0.0;
+            QCOMPARE(hasRoom, by < 0.0);
+        }
+    }
+
+    // Each next one is nearer to a corner than the last.
+    void circlesThroughOnePointAreQuick() {
+        std::vector<Contour> drawn;
+        for (int i = 1; i <= 2000; ++i) {
+            const double r = 1750.0 * i / 2000;
+            const Vec2 c{1250 + r, 1250};
+            drawn.push_back(*ContourBuilder({c.x + r, c.y})
+                                 .arcTo({c.x - r, c.y}, 1.0)
+                                 .arcTo({c.x + r, c.y}, 1.0)
+                                 .close());
+        }
+        QElapsedTimer timer;
+        timer.start();
+        leftovers(drawn, {{0, 0}, {2500, 2500}}, 20);
+        QVERIFY2(timer.elapsed() < 2000, qPrintable(QString::number(timer.elapsed())));
+    }
+
     void isAsLargeAsPossible() {
         std::mt19937 random(518);
         const auto upTo = [&](int most) { return int(random() % unsigned(most + 1)); };

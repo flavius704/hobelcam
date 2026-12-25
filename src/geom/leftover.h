@@ -30,7 +30,7 @@ struct Leftovers {
 // only that part counts which is on the sheet or less than `distance` beside it.
 // A cut with a corner keeps up to tol::kLeftoverStep less than it could along each side beside
 // slanted and round outlines, or tol::kLeftoverShare of the longer side of a very large sheet. A
-// straight one is exact, up to tol::kCurve beside a curve that hangs over the edge. Without a
+// straight one is exact. Without a
 // rectangle that is wider and higher than tol::kLeftoverStep there is none. Of two that are
 // equally large, the one whose middle is further right and then further up.
 Leftovers leftovers(const std::vector<Contour>& drawn, const Bounds& sheet, double distance);
