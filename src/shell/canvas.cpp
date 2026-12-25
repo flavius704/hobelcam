@@ -882,7 +882,8 @@ void Canvas::drawRelease(const QMouseEvent& event) {
     drawTo(event.position(), event.modifiers().testFlag(Qt::ControlModifier));
     m_drawnFrom.reset();
     // Otherwise it was a click, and another one gives the other end.
-    if (!m_isPulled || !m_drawing->isBegun() || m_drawing->tool().shape == DrawTool::Shape::Curve)
+    if (!m_isPulled || !m_drawing->isBegun() || m_drawing->isEndSet() ||
+        m_drawing->tool().shape == DrawTool::Shape::Curve)
         return;
     if (m_drawing->press(
             pointAt(event.position(), event.modifiers().testFlag(Qt::ControlModifier))))

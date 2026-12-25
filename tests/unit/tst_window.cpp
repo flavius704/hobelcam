@@ -2,6 +2,7 @@
 // The window and its projects, with the real host program.
 #include "doc_samples.h"
 #include "geom/nodes.h"
+#include "geom/tolerance.h"
 #include "io/hbl_format.h"
 #include "io/hbl_write.h"
 #include "proto/registry.h"
@@ -5085,6 +5086,8 @@ private slots:
         row("Rectangle", "x 200.5 y 100 width 60.25 height 30 radius 5", "radius",
             "200.50,100.00 260.75,130.00");
         row("Circle", "x 200 y 100 diameter 35.5", "diameter", "182.25,82.25 217.75,117.75");
+        row("Arc", "x 200 y 100 end-x 260 end-y 100 radius 30", "radius",
+            "200.00,70.00 260.00,100.00");
         row("Ellipse", "x 200 y 100 width 60 height 10", "height", "170.00,95.00 230.00,105.00");
         row("Polygon", "x 200 y 100 radius 50 vertices 4 angle 0", "angle",
             "150.00,50.00 250.00,150.00");
@@ -5339,6 +5342,147 @@ private slots:
         writing.text().setPlainText(str("H").repeated(10001));
         QVERIFY(writing.strip.hint().contains(str("10000")));
         QVERIFY(!writing.strip.button("finish").isEnabled());
+    }
+
+    // What is in the project afterwards is what was seen, and it goes through the third corner.
+    void arcsAreKeptAsShown() {
+        Workshop shop(2);
+        QVERIFY(shop.settles());
+        action(shop.window, "Arc")->trigger();
+        shop.click({60, 40});
+        shop.click({110, 40});
+        shop.go({110, 10});
+        const auto shown = shop.canvas().drawing()->outline();
+        QVERIFY(shown);
+        shop.click({110, 10});
+        QVERIFY(hasObjects(shop, 3));
+        const geom::Contour kept = contoursOf(shop, 2)[0];
+        QCOMPARE(kept.segments().size(), shown->segments().size());
+        for (std::size_t i = 0; i < kept.segments().size(); ++i) {
+            QVERIFY(kept.segments()[i].start() == shown->segments()[i].start());
+            QVERIFY(kept.segments()[i].end() == shown->segments()[i].end());
+            // As far from the middle as the ends are.
+            QVERIFY(std::abs(geom::distance(kept.segments()[i].end(), {85, 25}) -
+                             geom::distance({110, 10}, {85, 25})) < geom::tol::kSamePoint);
+        }
+        QVERIFY(geom::distance(kept.start(), {60, 40}) < geom::tol::kSamePoint);
+        QVERIFY(geom::distance(kept.end(), {110, 40}) < geom::tol::kSamePoint);
+        QCOMPARE(frameOf(shop, 2), str("55.85,-4.15 114.15,40.00"));
+    }
+
+    // Left in the middle, nothing of an arc is left for the next one.
+    void arcsAreLeftInTheMiddle() {
+        Workshop shop(2);
+        QVERIFY(shop.settles());
+        const auto before = shop.project().view()->revision;
+        action(shop.window, "Arc")->trigger();
+        const Strip strip{shop};
+        shop.click({60, 40});
+        shop.click({110, 40});
+        shop.go({85, 60});
+        QVERIFY(shop.canvas().drawing()->call());
+        action(shop.window, "Circle")->trigger();
+        QVERIFY(!shop.canvas().drawing()->isBegun());
+        action(shop.window, "Arc")->trigger();
+        QVERIFY(!shop.canvas().drawing()->isBegun());
+        QVERIFY(!strip.button("finish").isEnabled());
+
+        // Escape gives up the arc and then the tool, Backspace one place after the other.
+        shop.click({60, 40});
+        shop.click({110, 40});
+        shop.key(Qt::Key_Backspace);
+        QVERIFY(shop.canvas().drawing()->isBegun());
+        shop.key(Qt::Key_Backspace);
+        QVERIFY(!shop.canvas().drawing()->isBegun());
+        shop.click({60, 40});
+        shop.click({110, 40});
+        strip.type(str("radius 40.5"));
+        QVERIFY(strip.button("finish").isEnabled());
+        QTest::keyClick(&strip.number("radius"), Qt::Key_Escape);
+        QVERIFY(shop.canvas().drawing() && !shop.canvas().drawing()->isBegun());
+        QVERIFY(!shop.canvas().drawing()->isAnyTyped());
+        shop.key(Qt::Key_Escape);
+        QVERIFY(!shop.canvas().drawing());
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.project().view()->revision, before);
+    }
+
+    // The hand slips by a few pixels while it clicks the end. That is no bend yet.
+    void arcsWaitForTheBend() {
+        Workshop shop(2);
+        QVERIFY(shop.settles());
+        action(shop.window, "Arc")->trigger();
+        shop.click({60, 40});
+        // Twice on the same place says nothing more.
+        shop.click({60, 40});
+        QTest::mouseDClick(&shop.canvas(), Qt::LeftButton, {}, shop.at({60, 40}));
+        QVERIFY(shop.canvas().drawing()->isBegun());
+        shop.go({300, 200});
+        const QPoint end = shop.at({300, 200});
+        const QPoint slipped = end + QPoint(3, 4);
+        QTest::mousePress(&shop.canvas(), Qt::LeftButton, {}, end);
+        QTest::mouseMove(&shop.canvas(), slipped);
+        QTest::mouseRelease(&shop.canvas(), Qt::LeftButton, {}, slipped);
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(2));
+        QVERIFY(shop.canvas().drawing()->isBegun());
+    }
+
+    // Pulled from the end in one go, the arc follows the mouse until it is clicked.
+    void arcsAreClickedAfterAPull() {
+        Workshop shop(2);
+        QVERIFY(shop.settles());
+        action(shop.window, "Arc")->trigger();
+        shop.click({60, 40});
+        shop.press({110, 40});
+        shop.go({100, 55});
+        shop.go({85, 65});
+        shop.release({85, 65});
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(2));
+        QVERIFY(shop.canvas().drawing()->isEndSet());
+        shop.go({85, 50});
+        shop.click({85, 50});
+        QVERIFY(hasObjects(shop, 3));
+        // Nothing is left of it that the next click would go on with.
+        QVERIFY(!shop.canvas().drawing()->isBegun());
+        shop.press({300, 200});
+        shop.go({350, 200});
+        shop.release({350, 200});
+        QVERIFY(shop.canvas().drawing()->isEndSet());
+        shop.click({325, 225});
+        QVERIFY(hasObjects(shop, 4));
+    }
+
+    // Neither one by the mouse nor one by numbers is lost, and one number makes the next.
+    void refusedArcsAreKept() {
+        Workshop shop(2);
+        action(shop.window, "Arc")->trigger();
+        const Strip strip{shop};
+        QVERIFY(shop.settles());
+        QVERIFY(shop.isDoneUnseen("layer.lock", obj({{"id", "l1"}})));
+        shop.click({60, 40});
+        shop.click({110, 40});
+        shop.click({85, 65});
+        QVERIFY(until([&] { return !shop.messages.isEmpty(); }));
+        QVERIFY(shop.canvas().drawing()->isEndSet());
+        QVERIFY(doneAt(shop.agent->command("layer.lock", obj({{"id", "l1"}, {"locked", false}}))) >
+                0);
+        QVERIFY(shop.settles());
+        QVERIFY(until([&] { return strip.button("finish").isEnabled(); }));
+        shop.key(Qt::Key_Return);
+        QVERIFY(hasObjects(shop, 3));
+        const QString frame = frameOf(shop, 2);
+
+        shop.messages.clear();
+        strip.type(str("x 3000000000 end-x 3000000050"));
+        strip.enter("end-x");
+        QVERIFY(until([&] { return !shop.messages.isEmpty(); }));
+        QVERIFY(shop.canvas().drawing()->isTyped(0));
+        strip.type(str("x 60 end-x 110"));
+        strip.enter("end-x");
+        QVERIFY(hasObjects(shop, 4));
+        QCOMPARE(frameOf(shop, 3), frame);
     }
 
     void takesBackBeforeItUndoes() {

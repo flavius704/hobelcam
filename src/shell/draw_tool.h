@@ -122,6 +122,8 @@ public:
     void setLetters(std::shared_ptr<const Letters> letters);
     std::optional<PlacedLetters> letters() const;
 
+    // Both ends of an arc are there. Its bend takes a press of its own.
+    bool isEndSet() const { return m_isEndSet; }
     std::optional<geom::Vec2> firstPoint() const; // of several
     // The same, if a click there would close it.
     std::optional<geom::Vec2> closesAt() const;
@@ -167,7 +169,9 @@ private:
         geom::Vec2 centre;
         double radius, start, sweep; // degrees
     };
+    void roundRadius(double radius);
     bool hasArcEnd() const; // which may still follow the mouse
+    std::optional<Bend> bend() const;
     // Nothing if there is no bend yet, or no such arc.
     std::optional<Arc> arc() const;
     std::optional<geom::Contour> arcOutline() const;
@@ -190,8 +194,9 @@ private:
     std::optional<geom::Vec2> m_anchor;
     std::optional<Pointer> m_pointer;
     std::vector<Node> m_nodes;
-    bool m_isEndSet = false;    // of an arc
-    std::optional<Bend> m_bend; // as the mouse says
+    bool m_isEndSet = false;          // of an arc
+    std::optional<Bend> m_bend;       // as the mouse says
+    std::optional<Bend> m_bendBefore; // of the last arc, which may be made again somewhere else
     Lettering m_lettering;
     std::shared_ptr<const Letters> m_letters; // may be those of what it was before
     bool m_isClosed = false;
