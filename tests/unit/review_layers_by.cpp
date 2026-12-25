@@ -353,6 +353,45 @@ private slots:
         import.layersBy().setCurrentIndex(import.layersBy().findData(u"file"_s));
         QVERIFY2(import.answers(), qPrintable(import.warning()));
     }
+
+    // The same with a file that had pages, or was said to have one. Older than M6-09.
+    void fileLosesItsPages() {
+        Import import(write(u"in"_s, pdf(1)));
+        QVERIFY(import.answers());
+        write(u"in"_s, oldAi(onLayer(kAiLines)));
+        auto& units = import.part<QComboBox>("units");
+        units.setCurrentIndex(units.findData(u"mm"_s));
+        QVERIFY2(import.answers(), qPrintable(import.warning()));
+    }
+
+    // With another page chosen, and again with nothing touched before the button.
+    void fileLosesTheChosenPage() {
+        for (const bool isLate : {false, true}) {
+            Import import(write(u"in"_s, pdf(3)));
+            QVERIFY(import.answers());
+            auto& page = import.part<QSpinBox>("page");
+            page.setValue(3);
+            QVERIFY2(import.answers(), qPrintable(import.warning()));
+            write(u"in"_s, oldAi(onLayer(kAiLines)));
+            QSignalSpy imported(import.dialog.get(), &ImportDialog::imported);
+            if (isLate) {
+                import.button().click();
+            } else {
+                auto& units = import.part<QComboBox>("units");
+                units.setCurrentIndex(units.findData(u"mm"_s));
+            }
+            QVERIFY2(import.answers(), qPrintable(import.warning()));
+            QVERIFY(!page.isVisible());
+            QCOMPARE(import.layers(), 1);
+            QVERIFY(imported.isEmpty());
+            import.button().click();
+            QVERIFY(until([&] { return !imported.isEmpty(); }));
+            // And a file with pages has them again.
+            import.open(write(u"in"_s, pdf(2)));
+            QVERIFY(import.answers());
+            QVERIFY(import.part<QSpinBox>("page").isVisible());
+        }
+    }
 };
 
 HOBEL_WIDGET_TEST_MAIN(ReviewLayersBy)
