@@ -4,12 +4,13 @@ hobel_module(shell SOURCES camera.cpp camera.h canvas.cpp canvas.h frame_maker.c
     check_panel.cpp check_panel.h main_window.cpp main_window.h named_list.cpp named_list.h
     new_project_dialog.cpp new_project_dialog.h
     hand.h node_editor.cpp node_editor.h node_hand.cpp node_hand.h node_panel.cpp node_panel.h
+    letter_maker.cpp letter_maker.h lettering_box.cpp lettering_box.h
     number_line.cpp number_line.h number_text.cpp number_text.h project_client.cpp project_client.h project_tab.cpp project_tab.h
     scissors.cpp scissors.h sheet_index.cpp sheet_index.h snap_mark.cpp snap_mark.h sheet_painter.cpp sheet_painter.h
     path_panel.cpp path_panel.h path_tools.cpp path_tools.h side_panel.cpp side_panel.h
     tool.h tool_icon.cpp tool_icon.h transform_panel.cpp transform_panel.h
     transformer.cpp transformer.h working_copy.cpp working_copy.h
-    DEPENDS Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network hobel_geom hobel_doc hobel_proto)
+    DEPENDS Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network hobel_geom hobel_doc hobel_proto hobel_text)
 set_target_properties(hobel_shell PROPERTIES AUTOMOC ON)
 
 add_executable(hobelcam WIN32 main.cpp)

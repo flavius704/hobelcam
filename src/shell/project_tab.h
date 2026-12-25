@@ -32,6 +32,7 @@ class Canvas;
 class CheckPanel;
 class DrawPanel;
 class ImportDialog;
+class LetterMaker;
 class PathPanel;
 class NodeHand;
 class NodePanel;
@@ -233,6 +234,7 @@ private:
     std::vector<doc::Id> m_pathObjects; // that it knows
     std::int64_t m_pathSeen = 0;        // in this revision
     QPointer<DrawPanel> m_drawPanel;
+    QString m_unsentText; // of that panel, for the next time
     Scissors m_scissors;
     QPointer<QWidget> m_cutPanel;
     QPointer<QLabel> m_cutHint;
@@ -301,6 +303,7 @@ private:
     QWidget* m_notes;
     QLabel* m_noteText;
     Canvas* m_canvas;
+    LetterMaker* m_letterMaker; // for the panel of the tool
     SidePanel* m_panel;
     QVBoxLayout* m_below; // the picture
 };

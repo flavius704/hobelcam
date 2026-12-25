@@ -11,10 +11,6 @@ namespace {
 using geom::Contour;
 using geom::Vec2;
 
-// Outlining is slow enough for a long text to stall the host, and nobody engraves
-// a book: a mistaken call should be refused rather than hang the project.
-constexpr qsizetype kMostCharacters = 10000;
-
 Error badText(const char* argument) {
     return refusal("invalid_format",
                    QStringLiteral("The text must not contain NUL, CR or a lone surrogate."),
@@ -39,15 +35,12 @@ Result<QJsonObject> drawText(CommandContext& context, const Arguments& arguments
     const QString text = arguments.text("text");
     if (!storableText(text, false))
         return badText("text");
-    // Characters are Unicode code points, so a letter outside the BMP counts once.
-    // The text is valid UTF-16 here, so every low surrogate ends a pair.
-    const auto characters =
-        std::count_if(text.begin(), text.end(), [](QChar c) { return !c.isLowSurrogate(); });
-    if (characters > kMostCharacters)
+    const qsizetype characters = charactersIn(text);
+    if (characters > kMostTextCharacters)
         return refusal("out_of_range",
                        QStringLiteral("The text has %1 characters, more than %2.")
                            .arg(characters)
-                           .arg(kMostCharacters),
+                           .arg(kMostTextCharacters),
                        QStringLiteral("Draw it in parts."), "text");
     const auto family = nameArgument(arguments, "family");
     if (!family)

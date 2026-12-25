@@ -81,6 +81,26 @@ bool isFrom(const std::optional<geom::Contour>& outline, geom::Vec2 min, geom::V
     return is;
 }
 
+// A tool in the hand of someone who has written this, in a font that need not exist.
+Drawing written(const char* words) {
+    Drawing drawing = start(Shape::Text);
+    drawing.write({.text = str(words),
+                   .family = str("Plain"),
+                   .style = str("Bold"),
+                   .weight = 700,
+                   .align = doc::TextAlign::Center});
+    return drawing;
+}
+
+// Letters like a block, half as high as the font.
+std::shared_ptr<const Letters> block(const doc::TextShape& of) {
+    auto letters = std::make_shared<Letters>();
+    letters->of = of;
+    letters->contours.push_back(*geom::rectangleOutline({0, 0}, 30, 0.5 * of.em, 0));
+    letters->bounds = letters->contours[0].bounds();
+    return letters;
+}
+
 } // namespace
 
 class DrawToolTest : public QObject {
@@ -134,7 +154,7 @@ private slots:
         QVERIFY(drawing.press({{40, 60}}));
         const auto call = drawing.call();
         QCOMPARE(madeBy(drawing), made);
-        QVERIFY(isFrom(shown, call->outline.bounds().min, call->outline.bounds().max));
+        QVERIFY(isFrom(shown, call->outline->bounds().min, call->outline->bounds().max));
 
         // The same is not made twice, but once a number is typed there is something new.
         drawing.made();
@@ -365,9 +385,9 @@ private slots:
             QVERIFY(call);
             QCOMPARE(call->command, str("draw.arc"));
             QVERIFY(std::abs(call->args[str("sweep")].toDouble() - sweep) < 1e-5);
-            QVERIFY(isNear(call->outline.start(), turned({0, 0})));
-            QVERIFY(isNear(call->outline.end(), turned({60, 0})));
-            QVERIFY(std::abs(call->outline.length() -
+            QVERIFY(isNear(call->outline->start(), turned({0, 0})));
+            QVERIFY(isNear(call->outline->end(), turned({60, 0})));
+            QVERIFY(std::abs(call->outline->length() -
                              radius * std::abs(sweep) * std::numbers::pi / 180.0) < 1e-4);
         }
     }
@@ -428,7 +448,7 @@ private slots:
         drawing.moveTo({{30.1, 30.1}, 10.0});
         QVERIFY(drawing.call());
         QCOMPARE(number(drawing, "radius"), 30.12);
-        QVERIFY(isNear(drawing.call()->outline.end(), {60.24, 0}));
+        QVERIFY(isNear(drawing.call()->outline->end(), {60.24, 0}));
 
         // The hand has not moved since the end, so it does not say where the arc bends.
         for (const double off : {0.04, -0.04}) {
@@ -521,9 +541,9 @@ private slots:
             type(drawing, "radius", 1e8);
             const auto call = drawing.call();
             QVERIFY(call);
-            QVERIFY(geom::distance(call->outline.start(), {1234.567, 2345.678}) <
+            QVERIFY(geom::distance(call->outline->start(), {1234.567, 2345.678}) <
                     geom::tol::kSamePoint);
-            QVERIFY(geom::distance(call->outline.end(), {1234.567 + 2.0 * x, 45.678}) <
+            QVERIFY(geom::distance(call->outline->end(), {1234.567 + 2.0 * x, 45.678}) <
                     geom::tol::kSamePoint);
             type(drawing, "radius", 1.1e8);
             QVERIFY(drawing.why().contains(str("at most")));
@@ -563,7 +583,7 @@ private slots:
         QCOMPARE(drawing.closesAt(), std::optional(geom::Vec2{10, 10}));
         QVERIFY(drawing.press({{10, 10}}));
         const auto call = drawing.call();
-        QVERIFY(call && call->outline.closed());
+        QVERIFY(call && call->outline->closed());
         QCOMPARE(call->args.value(str("closed")).toBool(), true);
         QVERIFY(isFrom(call->outline, {10, 10}, {70, 50}));
         // The next one is open again.
@@ -621,7 +641,7 @@ private slots:
         drawing.addPoint();
         const auto call = drawing.call();
         QVERIFY(call);
-        const auto segments = call->outline.segments();
+        const auto segments = call->outline->segments();
         QCOMPARE(segments.size(), std::size_t{3});
         QVERIFY(isNear(segments[0].end(), {10, 70}));
         QVERIFY(isNear(segments[1].end(), {10, 100}));
@@ -630,7 +650,7 @@ private slots:
         type(drawing, "x", 10);
         type(drawing, "y", 20);
         QVERIFY(drawing.addPoint());
-        QVERIFY(drawing.call()->outline.closed());
+        QVERIFY(drawing.call()->outline->closed());
     }
 
     void numbersAfterTheMouse() {
@@ -645,7 +665,7 @@ private slots:
         type(drawing, "length", 5);
         QCOMPARE(number(drawing, "angle"), 0.0);
         drawing.addPoint();
-        QVERIFY(isNear(drawing.call()->outline.end(), {15, 0}));
+        QVERIFY(isNear(drawing.call()->outline->end(), {15, 0}));
     }
 
     void lengthWithTheMouse() {
@@ -654,14 +674,14 @@ private slots:
         type(drawing, "length", 10);
         drawing.moveTo({{30, 40}});
         drawing.press({{30, 40}});
-        QVERIFY(isNear(drawing.call()->outline.end(), {6, 8}));
+        QVERIFY(isNear(drawing.call()->outline->end(), {6, 8}));
         type(drawing, "angle", 0);
         drawing.moveTo({{6, 28}}); // 20 away
         drawing.press({{6, 28}});
-        QVERIFY(isNear(drawing.call()->outline.end(), {26, 8}));
+        QVERIFY(isNear(drawing.call()->outline->end(), {26, 8}));
         // Neither holds for the next one.
         drawing.press({{1, 2}});
-        QVERIFY(isNear(drawing.call()->outline.end(), {1, 2}));
+        QVERIFY(isNear(drawing.call()->outline->end(), {1, 2}));
         type(drawing, "length", 0);
         QVERIFY(drawing.why().startsWith(str("Length:")));
         QVERIFY(!drawing.press({{90, 90}}));
@@ -687,9 +707,9 @@ private slots:
         // It comes to the first point against the handle there.
         QVERIFY(drawing.press({{0, 0}}));
         const auto call = drawing.call();
-        QVERIFY(call->outline.closed());
+        QVERIFY(call->outline->closed());
         QCOMPARE(call->args.value(str("points")).toArray().size(), 10);
-        QVERIFY(isNear(call->outline.segments().back().control2(), {0, -10}));
+        QVERIFY(isNear(call->outline->segments().back().control2(), {0, -10}));
     }
 
     void twoPointsClose() {
@@ -701,7 +721,7 @@ private slots:
         drawing.pull({{30, 20}});
         QVERIFY(drawing.closesAt());
         QVERIFY(drawing.press({{0, 0}}));
-        QVERIFY(drawing.call()->outline.closed());
+        QVERIFY(drawing.call()->outline->closed());
     }
 
     void pullsOnlyCurves() {
@@ -780,6 +800,121 @@ private slots:
         // One that was dragged would only stick to the mouse.
         typed.press({{0, 0}});
         QVERIFY(!typed.ifRefused());
+    }
+
+    void textByMouse() {
+        Drawing drawing = start(Shape::Text);
+        // There is nothing to place yet.
+        QVERIFY(!drawing.lettersWanted());
+        drawing.press({{1, 2}});
+        QCOMPARE(madeBy(drawing), str("nothing"));
+        drawing = written(" \n ");
+        QVERIFY(!drawing.lettersWanted());
+        QCOMPARE(madeBy(drawing), str("nothing"));
+
+        drawing = written("A\nB");
+        type(drawing, "size", 20.0);
+        const auto wanted = drawing.lettersWanted();
+        QVERIFY(wanted);
+        QCOMPARE(wanted->text, str("A\nB"));
+        QCOMPARE(wanted->em, 20.0);
+        QVERIFY(!drawing.letters());
+        drawing.setLetters(block(*wanted));
+        QVERIFY(!drawing.lettersWanted());
+        QCOMPARE(drawing.sizeText(), QString()); // there is no pointer
+        // It follows before there was a click, to round numbers, and is no step that is begun.
+        drawing.moveTo({{10.04, 20.06}, 10.0});
+        QVERIFY(!drawing.isBegun());
+        QVERIFY(drawing.letters() && isNear(drawing.letters()->at, {10, 20.1}));
+        QCOMPARE(drawing.sizeText(), QStringLiteral("30 \u00d7 10 mm"));
+        QVERIFY(!drawing.outline());
+        // One click.
+        QVERIFY(drawing.press({{12.5, 20}}));
+        QCOMPARE(madeBy(drawing),
+                 str(R"(draw.text {"align":"center","at":[12.5,20],"em":20,"family":"Plain",)"
+                     R"("italic":false,"letter_spacing":0,"line_spacing":1.2,"style":"Bold",)"
+                     R"("text":"A\nB","weight":700})"));
+        QVERIFY(isNear(drawing.call()->letters->at, {12.5, 20}));
+        // The next text begins with nothing, or a second click would make this one twice.
+        const auto again = drawing.ifRefused();
+        drawing.made();
+        QCOMPARE(madeBy(drawing), str("nothing"));
+        QVERIFY(!drawing.letters() && !drawing.lettersWanted());
+        QCOMPARE(drawing.lettering().family, str("Plain"));
+        QCOMPARE(number(drawing, "size"), 20.0);
+        QVERIFY(again);
+        QCOMPARE(again->lettering().text, str("A\nB"));
+    }
+
+    void textByNumbers() {
+        Drawing drawing = written("A");
+        // Without a mouse it is where the numbers say.
+        QVERIFY(madeBy(drawing).contains(str(R"("at":[0,0])")));
+        type(drawing, "x", 5.5);
+        drawing.moveTo({{100, 200}});
+        QVERIFY(madeBy(drawing).contains(str(R"("at":[5.5,200])")));
+        // The edge of the picture is no place that anybody chose.
+        drawing.pointerLeft();
+        QVERIFY(madeBy(drawing).contains(str(R"("at":[5.5,0])")));
+        type(drawing, "letter-spacing", -12.5);
+        type(drawing, "line-spacing", 150.0);
+        QVERIFY(madeBy(drawing).contains(str(R"("letter_spacing":-0.125,"line_spacing":1.5)")));
+        type(drawing, "line-spacing", 0.0);
+        QCOMPARE(madeBy(drawing), str("nothing"));
+        QVERIFY(drawing.why().startsWith(str("From line to line:")));
+        QVERIFY(!drawing.lettersWanted());
+        // Giving up is about the numbers. What was written took longer.
+        drawing.moveTo({{100, 200}});
+        QVERIFY(drawing.giveUp());
+        QCOMPARE(drawing.lettering().text, str("A"));
+        QVERIFY(madeBy(drawing).contains(str(R"("at":[100,200])")));
+        QVERIFY(!drawing.giveUp());
+        QCOMPARE(drawing.lettering().text, str("A"));
+    }
+
+    // They are made in a thread, so they may be those of a moment ago.
+    void textBeforeItsLetters() {
+        Drawing drawing = written("A");
+        const auto first = block(*drawing.lettersWanted());
+        drawing.setLetters(first);
+        type(drawing, "size", 80.0);
+        QCOMPARE(drawing.letters()->letters, first);
+        QCOMPARE(drawing.lettersWanted()->em, 80.0);
+        QVERIFY(drawing.call()); // the host knows what it says
+        // A font without the letter.
+        auto none = std::make_shared<Letters>();
+        none->of = *drawing.lettersWanted();
+        drawing.setLetters(none);
+        QCOMPARE(drawing.why(), str("The text has no visible letter."));
+        none = std::make_shared<Letters>(*none);
+        none->refused = str("It has no A.");
+        drawing.setLetters(none);
+        QCOMPARE(drawing.why(), str("It has no A."));
+        QVERIFY(!drawing.letters() && !drawing.lettersWanted());
+        QCOMPARE(madeBy(drawing), str("nothing"));
+        // That was about the other text.
+        drawing.write(written("B").lettering());
+        QCOMPARE(drawing.why(), QString());
+        QVERIFY(drawing.call() && drawing.lettersWanted());
+        // Letters that come when the text is gone.
+        drawing.write({});
+        drawing.setLetters(first);
+        drawing.write(written("C").lettering());
+        QVERIFY(!drawing.letters());
+    }
+
+    void textThatIsTooLong() {
+        // Each letter is two units of UTF-16, and counts once.
+        Lettering much = written("A").lettering();
+        much.text = QStringLiteral("\U0001d538").repeated(10000);
+        Drawing drawing = start(Shape::Text);
+        drawing.write(much);
+        QVERIFY(drawing.call() && drawing.lettersWanted());
+        much.text += u'A';
+        drawing.write(much);
+        QCOMPARE(drawing.why(),
+                 str("The text can have at most 10000 characters. Draw it in parts."));
+        QVERIFY(!drawing.call() && !drawing.lettersWanted());
     }
 
     // What the button would make is in sight, also with a size from the last time.

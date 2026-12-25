@@ -22,6 +22,9 @@ constexpr double kMostPieces = 20000.0;
 constexpr double kDot = 1.0;
 // In pixels. Wide enough to cover the line under it.
 constexpr double kMarkWidth = 2.0;
+// More outlines than this follow the pointer as lines of one pixel, which take a quarter of the
+// time.
+constexpr std::size_t kMostWide = 300;
 
 std::size_t pieces(double wanted) {
     return static_cast<std::size_t>(std::clamp(std::ceil(wanted), 1.0, kMostPieces));
@@ -250,6 +253,31 @@ void paintOutline(QPainter& painter, const Camera& camera, const geom::Contour& 
     painter.setBrush(Qt::NoBrush);
     painter.drawPolyline(
         camera.transform().map(pointsOf(outline.segments(), kDeviation / camera.scale())));
+    painter.restore();
+}
+
+void paintOutlines(QPainter& painter, const Camera& camera, std::span<const geom::Contour> outlines,
+                   geom::Vec2 at, const QColor& colour) {
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(QPen(colour, outlines.size() > kMostWide ? 1.0 : kMarkWidth));
+    painter.setBrush(Qt::NoBrush);
+    const QTransform toCanvas = QTransform::fromTranslate(at.x, at.y) * camera.transform();
+    const QRectF area =
+        QRectF(painter.window()).adjusted(-kMarkWidth, -kMarkWidth, kMarkWidth, kMarkWidth);
+    for (const geom::Contour& outline : outlines) {
+        const geom::Bounds bounds = outline.bounds();
+        const QRectF box = toCanvas.mapRect(
+            QRectF(QPointF(bounds.min.x, bounds.min.y), QPointF(bounds.max.x, bounds.max.y)));
+        if (box.right() < area.left() || box.left() > area.right() || box.bottom() < area.top() ||
+            box.top() > area.bottom())
+            continue;
+        if (box.width() < kDot && box.height() < kDot)
+            painter.drawPoint(box.center());
+        else
+            painter.drawPolyline(
+                toCanvas.map(pointsOf(outline.segments(), kDeviation / camera.scale())));
+    }
     painter.restore();
 }
 

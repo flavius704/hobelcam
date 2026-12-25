@@ -74,6 +74,9 @@ public:
     // The layer takes nothing if this is false.
     void setCanDraw(bool canDraw) { m_canDraw = canDraw; }
     void typeNumber(std::size_t field, std::optional<double> number);
+    // These two for a tool that draws a text.
+    void write(const Lettering& lettering);
+    void setLetters(std::shared_ptr<const Letters> letters);
     void addPoint();
     void finishDrawing(); // if it is complete
     bool takeBackPoint(); // false if nothing is being drawn
@@ -245,7 +248,8 @@ private:
     // What was drawn stays in sight until the picture has it.
     struct Sent {
         int number;
-        geom::Contour outline;
+        std::optional<geom::Contour> outline;
+        std::optional<PlacedLetters> letters;
         std::optional<std::int64_t> revision;
         std::optional<Drawing> ifRefused;
     };

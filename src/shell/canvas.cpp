@@ -214,12 +214,18 @@ void Canvas::paintReference(QPainter& painter) const {
 void Canvas::paintDrawing(QPainter& painter) const {
     const Camera& camera = m_scene.camera;
     const QColor& colour = m_scene.colours.mark;
+    const auto paint = [&](const std::optional<geom::Contour>& outline,
+                           const std::optional<PlacedLetters>& letters) {
+        if (outline)
+            paintOutline(painter, camera, *outline, colour);
+        if (letters)
+            paintOutlines(painter, camera, letters->letters->contours, letters->at, colour);
+    };
     for (const Sent& sent : m_sent)
-        paintOutline(painter, camera, sent.outline, colour);
+        paint(sent.outline, sent.letters);
     if (!m_drawing)
         return;
-    if (const auto outline = m_drawing->outline())
-        paintOutline(painter, camera, *outline, colour);
+    paint(m_drawing->outline(), m_drawing->letters());
     painter.save();
     painter.setRenderHint(QPainter::Antialiasing);
     painter.setPen(QPen(colour, 1.0));
@@ -236,7 +242,7 @@ void Canvas::paintDrawing(QPainter& painter) const {
         const QPointF half(kPointMark, kPointMark);
         painter.drawRect(QRectF(camera.toCanvas(*first) - half, camera.toCanvas(*first) + half));
     }
-    const QString size = m_drawing->isBegun() ? m_drawing->sizeText() : QString();
+    const QString size = m_drawing->followsPointer() ? m_drawing->sizeText() : QString();
     if (!size.isEmpty()) {
         const QFontMetricsF metrics(font());
         QRectF box(m_drawAt + kLabelFrom, metrics.size(Qt::TextSingleLine, size));
@@ -409,6 +415,10 @@ void Canvas::leaveEvent(QEvent* /*event*/) {
         m_hand->pointerLeft();
     if (m_drawing || m_isPicking)
         setSnap({});
+    if (m_drawing) {
+        m_drawing->pointerLeft();
+        drawingMoved();
+    }
     m_pointer.reset();
     if (m_isPicking || m_isPointing)
         emit pointedNowhere();
@@ -843,7 +853,7 @@ void Canvas::pointAgain() {
         return;
     }
     // Without a pointer there are only numbers.
-    if (m_drawing && m_drawing->isBegun() && m_drawing->hasPointer())
+    if (m_drawing && m_drawing->followsPointer() && m_drawing->hasPointer())
         drawTo(m_drawAt, m_isDrawnOther);
 }
 
@@ -855,7 +865,7 @@ void Canvas::drawTo(QPointF to, bool isOther) {
         const QPointF way = to - *m_drawnFrom;
         m_isPulled = m_isPulled || std::hypot(way.x(), way.y()) >= kDragFrom;
     }
-    if (!m_drawing->isBegun())
+    if (!m_drawing->followsPointer())
         return;
     if (m_drawnFrom && m_drawing->tool().shape == DrawTool::Shape::Curve) {
         if (m_isPulled)
@@ -919,6 +929,20 @@ void Canvas::typeNumber(std::size_t field, std::optional<double> number) {
     drawingMoved();
 }
 
+void Canvas::write(const Lettering& lettering) {
+    if (!m_drawing)
+        return;
+    m_drawing->write(lettering);
+    drawingMoved();
+}
+
+void Canvas::setLetters(std::shared_ptr<const Letters> letters) {
+    if (!m_drawing)
+        return;
+    m_drawing->setLetters(std::move(letters));
+    drawingMoved();
+}
+
 void Canvas::addPoint() {
     if (!m_drawing)
         return;
@@ -938,7 +962,8 @@ void Canvas::finishDrawing() {
         return;
     }
     m_drawnFrom.reset();
-    m_sent.push_back({++m_lastSent, call->outline, std::nullopt, m_drawing->ifRefused()});
+    m_sent.push_back(
+        {++m_lastSent, call->outline, call->letters, std::nullopt, m_drawing->ifRefused()});
     m_drawing->made();
     drawingMoved();
     emit drawAsked(*call, m_lastSent);
@@ -973,7 +998,7 @@ void Canvas::drawn(int number, std::optional<std::int64_t> revision) {
         m_sent.erase(sent);
         // Unless there is something new already.
         if (before && m_drawing && &m_drawing->tool() == &before->tool() && !m_drawing->isBegun() &&
-            !m_drawing->isAnyTyped()) {
+            !m_drawing->isAnyTyped() && m_drawing->lettering().text.isEmpty()) {
             m_drawing = before;
             pointAgain(); // the mouse may have moved since
             drawingMoved();

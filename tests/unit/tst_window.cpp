@@ -33,6 +33,7 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFontComboBox>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListView>
@@ -574,6 +575,39 @@ class WindowTest : public QObject {
             }
         }
         void enter(const char* in) const { QTest::keyClick(&number(in), Qt::Key_Return); }
+    };
+    // The text tool.
+    struct Writing {
+        Workshop& shop;
+        Strip strip{shop};
+
+        template <typename Widget> Widget& box(const char* name) const {
+            Widget* found = strip.panel() ? strip.panel()->findChild<Widget*>(str(name)) : nullptr;
+            if (!found)
+                qFatal("no %s", name);
+            return *found;
+        }
+        QPlainTextEdit& text() const { return box<QPlainTextEdit>("text"); }
+        // Some font that every machine with a window has, the same for each test.
+        QString family() const { return box<QFontComboBox>("family").currentFont().family(); }
+        void write(const char* words) const { QTest::keyClicks(&text(), str(words)); }
+        void choose(const char* name, int row) const {
+            auto& list = box<QComboBox>(name);
+            list.setCurrentIndex(row);
+            emit list.activated(row);
+        }
+        bool hasLetters() const {
+            return until([&] {
+                const Drawing* drawing = shop.canvas().drawing();
+                return drawing->letters() && !drawing->lettersWanted();
+            });
+        }
+        // As the host has it.
+        QJsonObject shape(std::size_t i) const {
+            const doc::Id id = shop.project().view()->sheets[0].layers[0].drawables[i]->id;
+            const QJsonObject one = shop.agent->command("query.get", obj({{"object", id}}));
+            return one.value(str("value"))[str("object")][str("shape")].toObject();
+        }
     };
     static bool hasObjects(Workshop& shop, std::size_t n) {
         const bool has = until([&] {
@@ -5154,6 +5188,157 @@ private slots:
         strip.type(str("end-x 60 end-y 90 radius 25"));
         strip.enter("radius");
         isDrawn(shop, before, str("60.00,40.00 85.00,90.00"));
+    }
+
+    // ---- Texts
+
+    void writesText() {
+        QSettings().remove(str("draw"));
+        Workshop shop(2);
+        shop.canvas().setSnapping(false);
+        QVERIFY(shop.settles());
+        action(shop.window, "Text")->trigger();
+        const Writing writing{shop};
+        // The keyboard is where the text is.
+        QCOMPARE(QApplication::focusWidget(), &writing.text());
+        QVERIFY(!writing.strip.button("finish").isEnabled());
+        writing.write("Ab");
+        QTest::keyClick(&writing.text(), Qt::Key_Return);
+        writing.write("c d");
+        QCOMPARE(shop.canvas().drawing()->lettering().text, str("Ab\nc d"));
+        writing.strip.type(str("size 40 letter-spacing 10 line-spacing 150"));
+        writing.choose("align", 1);
+        QVERIFY(writing.hasLetters());
+        QVERIFY(writing.strip.button("finish").isEnabled());
+        shop.go({300, 200});
+        const auto shown = *shop.canvas().drawing()->letters();
+        const auto before = shop.project().view()->revision;
+        shop.click({300, 200});
+        QVERIFY(hasObjects(shop, 3));
+        QCOMPARE(shop.project().view()->revision, before + 1);
+        // What was in sight is what there is.
+        const auto made = contoursOf(shop, 2);
+        QCOMPARE(made.size(), shown.letters->contours.size());
+        geom::Bounds all;
+        for (const geom::Contour& one : made)
+            all.include(one.bounds());
+        QVERIFY(geom::distance(all.min, shown.letters->bounds.min + shown.at) < 1e-6);
+        QVERIFY(geom::distance(all.max, shown.letters->bounds.max + shown.at) < 1e-6);
+        const QJsonObject shape = writing.shape(2);
+        QCOMPARE(shape[str("text")].toString(), str("Ab\nc d"));
+        QCOMPARE(shape[str("family")].toString(), writing.family());
+        QCOMPARE(shape[str("em")].toDouble(), 40.0);
+        QCOMPARE(shape[str("align")].toString(), str("center"));
+        QCOMPARE(shape[str("letter_spacing")].toDouble(), 0.1);
+        QCOMPARE(shape[str("line_spacing")].toDouble(), 1.5);
+
+        // The next one can be written right away. A second click does not make this one twice.
+        QCOMPARE(writing.text().toPlainText(), QString());
+        QCOMPARE(QApplication::focusWidget(), &writing.text());
+        shop.click({300, 100});
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(3));
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(hasObjects(shop, 2));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    void writesTextByNumbers() {
+        QSettings().remove(str("draw"));
+        Workshop shop(0);
+        action(shop.window, "Text")->trigger();
+        const Writing writing{shop};
+        writing.write("H");
+        writing.strip.type(str("x 100 y 50"));
+        QVERIFY(writing.hasLetters());
+        writing.strip.enter("y");
+        QVERIFY(hasObjects(shop, 1));
+        const QStringList corners = frameOf(shop, 0).split(u' ');
+        QCOMPARE(corners[0].split(u',')[1], str("50.00")); // it stands on the line
+        QVERIFY(corners[0].split(u',')[0].toDouble() >= 100.0);
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    void remembersHowTextIsWritten() {
+        QSettings().remove(str("draw"));
+        QString style;
+        {
+            Workshop shop(0);
+            action(shop.window, "Text")->trigger();
+            const Writing writing{shop};
+            auto& styles = writing.box<QComboBox>("style");
+            QVERIFY(styles.count() > 0 && !styles.currentText().isEmpty());
+            writing.choose("style", styles.count() - 1);
+            style = styles.currentText();
+            writing.choose("align", 2);
+            writing.write("H");
+            // Leaving the tool does not lose what was written.
+            action(shop.window, "Select")->trigger();
+            action(shop.window, "Text")->trigger();
+            QCOMPARE(writing.text().toPlainText(), str("H"));
+            QCOMPARE(shop.canvas().drawing()->lettering().text, str("H"));
+            // Only what was drawn with is remembered.
+            QVERIFY(writing.box<QComboBox>("align").currentIndex() == 0);
+            writing.choose("style", writing.box<QComboBox>("style").count() - 1);
+            writing.choose("align", 2);
+            writing.strip.type(str("size 30"));
+            QVERIFY(writing.hasLetters());
+            shop.click({300, 200});
+            QVERIFY(hasObjects(shop, 1));
+            QCOMPARE(writing.shape(0)[str("style")].toString(), style);
+        }
+        Workshop shop(0);
+        action(shop.window, "Text")->trigger();
+        const Writing writing{shop};
+        QCOMPARE(writing.box<QComboBox>("style").currentText(), style);
+        QCOMPARE(writing.box<QComboBox>("align").currentIndex(), 2);
+        QCOMPARE(writing.strip.number("size").text(), str("30"));
+        QCOMPARE(writing.text().toPlainText(), QString());
+    }
+
+    void keysInTheText() {
+        QSettings().remove(str("draw"));
+        Workshop shop(1);
+        action(shop.window, "Text")->trigger();
+        const Writing writing{shop};
+        const auto key = [](Qt::Key which, Qt::KeyboardModifiers with = {}) {
+            QTest::keyClick(QApplication::focusWidget(), which, with);
+        };
+        // Letters are no keys of the window, and Delete is about them.
+        writing.write("n");
+        key(Qt::Key_Backspace);
+        writing.write("vn");
+        key(Qt::Key_Home);
+        key(Qt::Key_Delete);
+        QCOMPARE(writing.text().toPlainText(), str("n"));
+        QVERIFY(shop.canvas().drawing());
+        // Undo is about the text as long as something is left of it.
+        for (int i = 0; i < 10 && writing.text().document()->isUndoAvailable(); ++i)
+            key(Qt::Key_Z, Qt::ControlModifier);
+        QCOMPARE(writing.text().toPlainText(), QString());
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(1));
+        key(Qt::Key_Z, Qt::ControlModifier);
+        QVERIFY(hasObjects(shop, 0));
+        key(Qt::Key_Escape);
+        QVERIFY(until([&] { return !shop.canvas().drawing(); }));
+    }
+
+    void saysWhatIsWrongWithTheText() {
+        QSettings().remove(str("draw"));
+        Workshop shop(0);
+        action(shop.window, "Text")->trigger();
+        const Writing writing{shop};
+        const QString hint = writing.strip.hint();
+        writing.text().setPlainText(QString(QChar(0xE123)));
+        QVERIFY(until([&] { return writing.strip.hint() != hint; }));
+        QVERIFY(!writing.strip.button("finish").isEnabled());
+        writing.text().setPlainText(str("H"));
+        QVERIFY(writing.hasLetters());
+        QCOMPARE(writing.strip.hint(), hint);
+        writing.text().setPlainText(str("H").repeated(10001));
+        QVERIFY(writing.strip.hint().contains(str("10000")));
+        QVERIFY(!writing.strip.button("finish").isEnabled());
     }
 
     void takesBackBeforeItUndoes() {

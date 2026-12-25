@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: EUPL-1.2
 #pragma once
 
+#include "doc/document.h"
+#include "geom/bounds.h"
 #include "geom/contour.h"
 #include "geom/vec2.h"
 #include "shell/path_tools.h"
@@ -9,6 +11,7 @@
 #include <QString>
 
 #include <cstddef>
+#include <memory>
 #include <optional>
 #include <span>
 #include <utility>
@@ -18,7 +21,7 @@ namespace hobel::shell {
 
 // What draws a new object. All that the window knows about it is here and in Drawing.
 struct DrawTool {
-    enum class Shape { Rectangle, Circle, Arc, Ellipse, Polygon, Star, Line, Curve };
+    enum class Shape { Rectangle, Circle, Arc, Ellipse, Polygon, Star, Text, Line, Curve };
     Shape shape;
     const char* title; // these two not translated yet
     const char* hint;  // how the mouse does it
@@ -37,11 +40,37 @@ std::span<const DrawTool> drawTools();
 std::vector<double> rememberedNumbers(const DrawTool& tool);
 void rememberNumbers(const DrawTool& tool, const std::vector<double>& numbers);
 
+// What a text says and how its letters look. The size and the spacing are numbers of the tool.
+struct Lettering {
+    QString text; // lines separated by LF
+    QString family = {};
+    QString style = {};
+    int weight = 400; // these two are those of the style
+    bool isItalic = false;
+    doc::TextAlign align = doc::TextAlign::Left;
+
+    friend bool operator==(const Lettering&, const Lettering&) = default;
+};
+
+// The outlines of a text, or why there are none.
+struct Letters {
+    doc::TextShape of; // at the origin
+    std::vector<geom::Contour> contours;
+    geom::Bounds bounds;
+    QString refused;
+};
+struct PlacedLetters {
+    std::shared_ptr<const Letters> letters;
+    geom::Vec2 at;
+};
+
 // A command, without the layer to draw on.
 struct DrawCall {
     QString command;
     QJsonObject args;
-    geom::Contour outline; // what it will look like
+    // What it will look like: one of these, or nothing if the letters are not made yet.
+    std::optional<geom::Contour> outline = {};
+    std::optional<PlacedLetters> letters = {};
 };
 
 // One new object on its way. The mouse and typed numbers make it together: a typed number holds
@@ -69,7 +98,11 @@ public:
     };
     // There is a first point, and the rest follows the mouse.
     bool isBegun() const { return m_anchor || !m_nodes.empty(); }
+    // A text does so from the start.
+    bool followsPointer() const { return isBegun() || m_tool->shape == DrawTool::Shape::Text; }
     void moveTo(const Pointer& pointer);
+    // A text goes back to where it was before the mouse came. Anything else waits for it.
+    void pointerLeft();
     // These two say whether the object is complete now.
     bool press(const Pointer& pointer);
     bool addPoint(); // the one that the numbers say
@@ -80,6 +113,14 @@ public:
     bool takeBackPoint();
     // Nothing is begun and nothing typed any more. False if that was so already.
     bool giveUp();
+
+    // Only for a text. It stays what it is until it is made, whatever is given up.
+    void write(const Lettering& lettering);
+    const Lettering& lettering() const { return m_lettering; }
+    // What somebody has to make the letters of, as that takes long. Until then the last ones show.
+    std::optional<doc::TextShape> lettersWanted() const;
+    void setLetters(std::shared_ptr<const Letters> letters);
+    std::optional<PlacedLetters> letters() const;
 
     std::optional<geom::Vec2> firstPoint() const; // of several
     // The same, if a click there would close it.
@@ -136,6 +177,9 @@ private:
     bool canClose() const;
     bool has(Held held) const;
     void release(); // what was typed
+    bool hasText() const;             // not only spaces
+    doc::TextShape textShape() const; // at the origin
+    std::optional<DrawCall> textCall() const;
     std::optional<geom::Contour> path(std::vector<Node> nodes) const;
     std::optional<geom::Contour> shape() const;
 
@@ -148,6 +192,8 @@ private:
     std::vector<Node> m_nodes;
     bool m_isEndSet = false;    // of an arc
     std::optional<Bend> m_bend; // as the mouse says
+    Lettering m_lettering;
+    std::shared_ptr<const Letters> m_letters; // may be those of what it was before
     bool m_isClosed = false;
     bool m_canBend = false; // the last press was on the last point
 };

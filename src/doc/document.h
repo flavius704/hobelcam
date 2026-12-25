@@ -140,6 +140,11 @@ struct TextShape {
 // "left", "center" and "right", as the .hbl format and the commands spell them.
 QString alignName(TextAlign align);
 std::optional<TextAlign> alignNamed(QStringView name);
+// Outlining is slow enough for a long text to stall the host, and nobody engraves
+// a book: a mistaken call should be refused rather than hang the project.
+inline constexpr qsizetype kMostTextCharacters = 10000;
+// Unicode code points, so a letter outside the BMP counts once. For valid UTF-16.
+qsizetype charactersIn(const QString& text);
 // A kind of a newer version, or a known kind with a value of a newer version, such as
 // another align. All that can be done with it is what works on its outline and matrix.
 struct UnknownShape {

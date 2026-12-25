@@ -11,6 +11,7 @@
 
 #include <atomic>
 #include <memory>
+#include <span>
 
 class QPainter;
 
@@ -50,5 +51,8 @@ std::unique_ptr<SheetPainter> makeSheetPainter();
 // One that is not in the view, looking like the selected ones.
 void paintOutline(QPainter& painter, const Camera& camera, const geom::Contour& outline,
                   const QColor& colour);
+// Several, moved to there.
+void paintOutlines(QPainter& painter, const Camera& camera, std::span<const geom::Contour> outlines,
+                   geom::Vec2 at, const QColor& colour);
 
 } // namespace hobel::shell

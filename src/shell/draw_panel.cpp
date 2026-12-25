@@ -2,6 +2,7 @@
 #include "shell/draw_panel.h"
 
 #include "shell/camera.h"
+#include "shell/lettering_box.h"
 #include "shell/number_line.h"
 #include "shell/number_text.h"
 
@@ -63,6 +64,10 @@ DrawPanel::DrawPanel(const DrawTool& tool, QWidget* parent)
     row->addStretch();
     auto* column = new QVBoxLayout(this);
     column->addLayout(top);
+    if (tool.shape == DrawTool::Shape::Text) {
+        m_lettering = new LetteringBox;
+        column->addWidget(m_lettering);
+    }
     column->addLayout(row);
     connect(m_finish, &QPushButton::clicked, this, &DrawPanel::finishAsked);
     connect(close, &QPushButton::clicked, this, &DrawPanel::closed);
@@ -99,6 +104,8 @@ void DrawPanel::take(const Drawing& drawing, const QString& blocked) {
             continue;
         line.showText(numberText(roundedTo(drawing.numbers()[i], kShownPerMm) + 0.0));
     }
+    if (m_lettering)
+        m_lettering->showText(drawing.lettering().text);
     m_hasTypedPoint = drawing.hasTypedPoint();
     m_nextNumber = drawing.nextNumber();
     const QString why = blocked.isEmpty() ? drawing.why() : blocked;

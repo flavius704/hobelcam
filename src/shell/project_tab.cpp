@@ -6,6 +6,8 @@
 #include "shell/check_panel.h"
 #include "shell/draw_panel.h"
 #include "shell/import_dialog.h"
+#include "shell/letter_maker.h"
+#include "shell/lettering_box.h"
 #include "shell/node_hand.h"
 #include "shell/node_panel.h"
 #include "shell/path_panel.h"
@@ -123,7 +125,7 @@ ProjectTab::ProjectTab(Hosts hosts, proto::ProjectPath path, proto::Mode mode, Q
       m_page(new QWidget), m_message(plainLabel()), m_details(plainLabel()),
       m_progress(new QProgressBar), m_again(new QPushButton), m_leave(new QPushButton),
       m_work(new QWidget), m_stop(new QPushButton), m_noteText(plainLabel()), m_canvas(new Canvas),
-      m_panel(new SidePanel), m_below(new QVBoxLayout) {
+      m_letterMaker(new LetterMaker(this)), m_panel(new SidePanel), m_below(new QVBoxLayout) {
     m_message->setAlignment(Qt::AlignCenter);
     m_message->setObjectName(text("message"));
     m_details->setAlignment(Qt::AlignCenter);
@@ -186,6 +188,7 @@ ProjectTab::ProjectTab(Hosts hosts, proto::ProjectPath path, proto::Mode mode, Q
     });
     connect(m_canvas, &Canvas::drawingChanged, this, &ProjectTab::showDrawing);
     connect(m_canvas, &Canvas::drawAsked, this, &ProjectTab::draw);
+    connect(m_letterMaker, &LetterMaker::made, m_canvas, &Canvas::setLetters);
     connect(m_canvas, &Canvas::drawBlocked, this, [this] { emit said(whyNotDrawn()); });
     connect(m_canvas, &Canvas::drawingLeft, this, [this] { useTool({}); });
     connect(m_canvas, &Canvas::pointedAt, this, [this](geom::Vec2 point) {
@@ -932,15 +935,25 @@ void ProjectTab::useTool(const Tool& tool) {
         });
         connect(m_drawPanel, &DrawPanel::closed, this, [this] { useTool({}); });
         m_canvas->setDrawTool(tool.draw, rememberedNumbers(*tool.draw));
+        if (LetteringBox* box = m_drawPanel->lettering()) {
+            box->showText(m_unsentText);
+            const auto write = [this, box] { m_canvas->write(box->lettering()); };
+            connect(box, &LetteringBox::changed, m_canvas, write);
+            write();
+        }
         m_drawPanel->show(); // now, so that it can have the keyboard
     }
     m_canvas->setFocus();
+    if (m_drawPanel && m_drawPanel->lettering())
+        m_drawPanel->lettering()->setFocusToText();
     if (m_transformPanel && !m_transformer.isEmpty())
         m_transformPanel->setFocusToFirst();
     emit changed();
 }
 
 void ProjectTab::leaveTool() {
+    if (m_drawPanel && m_drawPanel->lettering())
+        m_unsentText = m_canvas->drawing()->lettering().text;
     m_canvas->setDrawTool(nullptr);
     m_canvas->setPicking(false);
     giveUp(Waiting::Kind::Click);
@@ -975,6 +988,7 @@ void ProjectTab::leaveTool() {
     m_drawPanel->hide();
     m_drawPanel->disconnect(this);
     m_drawPanel->disconnect(m_canvas);
+    m_letterMaker->forget();
     m_drawPanel->deleteLater();
     m_drawPanel = nullptr;
 }
@@ -1012,6 +1026,12 @@ void ProjectTab::showDrawing() {
     const QString blocked = whyNotDrawn();
     m_canvas->setCanDraw(blocked.isEmpty());
     m_drawPanel->take(*m_canvas->drawing(), blocked);
+    if (!m_drawPanel->lettering())
+        return;
+    if (const auto wanted = m_canvas->drawing()->lettersWanted())
+        m_letterMaker->request(*wanted);
+    else if (m_canvas->drawing()->lettering().text.isEmpty())
+        m_letterMaker->forget();
 }
 
 void ProjectTab::draw(const DrawCall& call, int number) {
@@ -1022,6 +1042,11 @@ void ProjectTab::draw(const DrawCall& call, int number) {
     }
     const Drawing& drawing = *m_canvas->drawing();
     rememberNumbers(drawing.tool(), drawing.numbers());
+    if (m_drawPanel && m_drawPanel->lettering()) {
+        LetteringBox::remember(drawing.lettering());
+        // For the next one.
+        m_drawPanel->lettering()->setFocusToText();
+    }
     QJsonObject args = call.args;
     args.insert(text("on"), layer->id);
     const auto reply = [this, number](const ProjectClient::Outcome& outcome) {

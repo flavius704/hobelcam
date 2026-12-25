@@ -15,6 +15,7 @@ class QPushButton;
 
 namespace hobel::shell {
 
+class LetteringBox;
 class NumberLine;
 
 // The numbers of what is being drawn. They follow the mouse, and a person can type them instead.
@@ -28,6 +29,8 @@ public:
     // Begins a number with what was typed over the picture: that of the size, or of the place if
     // there is no size yet.
     void beginNumber(const QString& first);
+    // Null unless the tool draws a text.
+    LetteringBox* lettering() const { return m_lettering; }
 
 signals:
     void typed(std::size_t field, std::optional<double> number);
@@ -45,6 +48,7 @@ private:
     void enable(QPushButton& button, bool isEnabled);
 
     const DrawTool& m_tool;
+    LetteringBox* m_lettering = nullptr;
     std::vector<NumberLine*> m_lines;
     QLabel* m_hint;
     QPushButton* m_point = nullptr; // only if it draws points
