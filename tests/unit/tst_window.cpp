@@ -3213,7 +3213,6 @@ private slots:
         QCOMPARE(panel.part<QComboBox>("to").currentIndex(), 1);
     }
 
-    // The sheet is 600 by 400 mm. What is selected keeps its places in relation to each other.
     void cutsTheLeftover() {
         QSettings().remove(str("path"));
         Workshop shop(1);
@@ -3429,6 +3428,7 @@ private slots:
         QVERIFY(!panel.path());
     }
 
+    // The sheet is 600 by 400 mm. What is selected keeps its places in relation to each other.
     void centresOnTheSheet() {
         Workshop shop(2);
         rectangleAt(shop, {10, 100}, 20, 20);

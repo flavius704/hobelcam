@@ -172,6 +172,35 @@ private slots:
         QVERIFY(std::hypot(inner.x - 100, inner.y - 100) >= 1000 - 1e-9);
     }
 
+    // Beside a slanted line, where the largest one is known: up to the step, and not ten of them.
+    void isWithinTheStep() {
+        for (double shift = 0.0; shift < 1.0; shift += 0.07) {
+            const double x0 = 2500.0 + 2.0 * shift;
+            const auto found =
+                leftovers({polyline({{0, 1250 + shift}, {x0, 0}}, false)}, kSheet, 0);
+            QVERIFY(found.cornered);
+            const Bounds& kept = found.cornered->kept;
+            // x y on the line, at its largest. The rectangle above the line is smaller.
+            const double best = (1250 + shift) * (1250 + shift) / 2.0;
+            const double area = kept.width() * kept.height();
+            QVERIFY(area <= best + 1e-6);
+            QVERIFY2(area >= best - tol::kLeftoverStep * (kept.width() + kept.height()),
+                     qPrintable(QString::number(best - area)));
+        }
+    }
+
+    // Of two equal ones the one further right, and then further up.
+    void choosesBetweenEqualOnes() {
+        const Bounds square{{0, 0}, {1000, 1000}};
+        const auto middle = leftovers({box(400, 400, 200, 200)}, square, 0);
+        QCOMPARE(told(middle.straight), str("400x1000 at 600,0: 600,0 600,1000"));
+        const auto levels = leftovers({box(0, 400, 1000, 200)}, square, 0);
+        QCOMPARE(told(levels.straight), str("1000x400 at 0,600: 0,600 1000,600"));
+        // Parts across the middle both ways: all four corners are equal.
+        const auto cross = leftovers({box(0, 400, 1000, 200), box(400, 0, 200, 1000)}, square, 0);
+        QCOMPARE(told(cross.cornered), str("400x400 at 600,600: 600,1000 600,600 1000,600"));
+    }
+
     void isAsLargeAsPossible() {
         std::mt19937 random(518);
         const auto upTo = [&](int most) { return int(random() % unsigned(most + 1)); };

@@ -24,13 +24,15 @@ struct Leftovers {
     std::optional<Leftover> cornered;
 };
 
-// An outline whose box, with `distance` around it, is off the sheet does not count.
 // The largest rectangles that a cut keeps of a sheet, no nearer than `distance` to anything of
 // `drawn`, measured along X and along Y. So the distance is never less than asked for, but where
-// something lies diagonally off the corner of the cut it can be more. A cut with a corner keeps
-// up to tol::kLeftoverStep less than it could along each side beside slanted and round outlines;
-// a straight one is exact. Without a rectangle that is wider and higher than tol::kLeftoverStep
-// there is none. Of two that are equally large, the one further right and then further up.
+// something lies diagonally off the corner of the cut it can be more. Of what hangs over the edge
+// only that part counts which is on the sheet or less than `distance` beside it.
+// A cut with a corner keeps up to tol::kLeftoverStep less than it could along each side beside
+// slanted and round outlines, or tol::kLeftoverShare of the longer side of a very large sheet. A
+// straight one is exact, up to tol::kCurve beside a curve that hangs over the edge. Without a
+// rectangle that is wider and higher than tol::kLeftoverStep there is none. Of two that are
+// equally large, the one whose middle is further right and then further up.
 Leftovers leftovers(const std::vector<Contour>& drawn, const Bounds& sheet, double distance);
 
 } // namespace hobel::geom

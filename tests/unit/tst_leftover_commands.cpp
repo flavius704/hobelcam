@@ -243,6 +243,24 @@ private slots:
                  str("v3: 1000,0 1100,0 1100,1000 1000,1000 1000,0; v2: 1110,0 1110,1250"));
     }
 
+    // What a newer version wrote about the line is still there when the line moves.
+    void keepsWhatItDoesNotKnow() {
+        Drawing first;
+        first.rectangle(0, 0, 100, 100);
+        ACCEPTED(first.cut(10));
+        Project project = first.session.project();
+        const Layer& own = *findLayer(project, str("l4"))->layer;
+        Object line = *own.objects.at(0);
+        line.unknown.push_back({str("urn:other"), str("mark"), str("7")});
+        QVERIFY(replaceObject(project, std::make_shared<const Object>(line)));
+        Session session(registry(), project);
+        QVERIFY(session.run(str("path.cut-leftover"),
+                            {{str("sheet"), str("s1")}, {str("distance"), 50}}, Author::Mcp));
+        const Object& moved = *findObject(session.project(), str("v2"))->object;
+        QCOMPARE(moved.unknown, line.unknown);
+        QVERIFY(std::get<Path>(moved.content) != std::get<Path>(line.content));
+    }
+
     void itsLayer() {
         Drawing d;
         d.rectangle(0, 0, 100, 100);
@@ -253,6 +271,12 @@ private slots:
         QVERIFY(findLayer(d.session.project(), str("l4"))->layer->visible);
         ACCEPTED(d.run("layer.lock", {{str("id"), str("l4")}, {str("locked"), true}}));
         QCOMPARE(d.cut(20), str("locked@sheet"));
+        // It is right already, so nothing has to be unlocked.
+        const auto revision = d.session.revision();
+        ACCEPTED(d.cut(10));
+        QCOMPARE(d.session.revision(), revision);
+        // Taking it away is a change.
+        QCOMPARE(d.cut(3000), str("locked@sheet"));
         // Each sheet has one of its own.
         d.rectangle(0, 0, 100, 100, "l3");
         ACCEPTED(d.cut(10, false, "s2"));

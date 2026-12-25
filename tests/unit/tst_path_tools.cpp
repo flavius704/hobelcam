@@ -210,14 +210,23 @@ private slots:
             << obj({{"all_free", false}, {"with_corner", sides(2000, 1000)}}) << false
             << QStringLiteral("No straight line keeps this distance and leaves a rectangle. An "
                               "L-shaped line would keep 2000 \u00d7 1000 mm.");
-        QTest::newRow("none")
-            << obj({{"all_free", false}}) << false
-            << str("No straight line keeps this distance and leaves a rectangle.");
+        QTest::newRow("none") << obj({{"all_free", false}}) << false
+                              << str("No line keeps this distance and leaves a rectangle.");
         QTest::newRow("empty") << obj({{"all_free", true}}) << false
                                << str("Nothing is drawn on this sheet, so there is nothing to cut "
                                       "off.");
         QTest::newRow("gone") << obj({{"all_free", false}, {"removed", str("v2")}}) << true
                               << str("No leftover is possible any more, so the earlier line goes.");
+        QTest::newRow("gone from an empty sheet")
+            << obj({{"all_free", true}, {"removed", str("v2")}}) << true
+            << str("Nothing has to be cut off any more, so the earlier line goes.");
+        QTest::newRow("gone with its corner")
+            << obj({{"all_free", false},
+                    {"removed", str("v2")},
+                    {"with_corner", sides(2000, 1000)}})
+            << true
+            << QStringLiteral("No straight line is possible any more, so the earlier line goes. An "
+                              "L-shaped line would keep 2000 \u00d7 1000 mm.");
     }
     void tellsAboutTheLeftover() {
         QFETCH(QJsonObject, value);
