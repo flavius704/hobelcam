@@ -23,6 +23,13 @@ using hobel::test::sheet;
 
 namespace {
 
+// With the address sanitizer the slowest of these takes 3.9 s alone, and other tests run beside it.
+#ifdef __SANITIZE_ADDRESS__
+constexpr qint64 kSlower = 6;
+#else
+constexpr qint64 kSlower = 1;
+#endif
+
 QString str(const char* text) {
     return QString::fromLatin1(text);
 }
@@ -566,7 +573,7 @@ private slots:
         timer.start();
         leftovers({polyline({{0, 0}, {side, side - 1}}, false)}, {{0, 0}, {side, side}}, 20);
         qInfo() << timer.elapsed() << "ms";
-        QVERIFY(timer.elapsed() < 2000);
+        QVERIFY(timer.elapsed() < 2000 * kSlower);
     }
     // Round things that lie one in the other or cross each other, on small and on large sheets.
     void manyCirclesAreQuick_data() {
@@ -595,7 +602,7 @@ private slots:
         timer.start();
         leftovers(drawn, {{0, 0}, {side, side}}, 20);
         qInfo() << timer.elapsed() << "ms";
-        QVERIFY(timer.elapsed() < 2000);
+        QVERIFY(timer.elapsed() < 2000 * kSlower);
     }
     // Curves that touch the edge of the area that counts, from outside or a little over it.
     void touchesTheEdge_data() {
@@ -697,7 +704,7 @@ private slots:
         timer.start();
         leftovers(drawn, {{0, 0}, {side, side}}, 20);
         qInfo() << timer.elapsed() << "ms";
-        QVERIFY(timer.elapsed() < 2000);
+        QVERIFY(timer.elapsed() < 2000 * kSlower);
     }
 
     // Circles through one point that begin anywhere, so that the point nearest to a corner is not
@@ -727,7 +734,7 @@ private slots:
         timer.start();
         leftovers(drawn, {{0, 0}, {side, side}}, 20);
         qInfo() << timer.elapsed() << "ms";
-        QVERIFY(timer.elapsed() < 5000);
+        QVERIFY(timer.elapsed() < 5000 * kSlower);
     }
 
     // So far out that neighbouring numbers are further apart than what counts as thin.
@@ -763,7 +770,7 @@ private slots:
         timer.start();
         leftovers(drawn, {{0, 0}, {2500, 2500}}, 0);
         qInfo() << timer.elapsed() << "ms";
-        QVERIFY(timer.elapsed() < 2000);
+        QVERIFY(timer.elapsed() < 2000 * kSlower);
     }
     // A distance that no sheet has room for.
     void largeDistancesAreQuick() {
@@ -771,7 +778,7 @@ private slots:
         timer.start();
         leftovers({polyline({{-1e5, 1e5}, {1e5, -1e5}}, false)}, {{0, 0}, {1000, 1000}}, 1e5);
         qInfo() << timer.elapsed() << "ms";
-        QVERIFY(timer.elapsed() < 2000);
+        QVERIFY(timer.elapsed() < 2000 * kSlower);
     }
 
     // Hatching across a whole sheet, a line for each millimetre.
@@ -792,7 +799,7 @@ private slots:
                 timer.start();
                 leftovers(drawn, {{0, 0}, {2500, 1250}}, 20);
                 qInfo() << "slope" << slope << isTurned << timer.elapsed() << "ms";
-                QVERIFY(timer.elapsed() < 5000);
+                QVERIFY(timer.elapsed() < 5000 * kSlower);
             }
     }
 

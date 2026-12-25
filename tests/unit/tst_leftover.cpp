@@ -15,6 +15,13 @@ using namespace hobel::geom;
 
 namespace {
 
+// As in review_leftover.cpp: with the address sanitizer, and beside other tests, it takes longer.
+#ifdef __SANITIZE_ADDRESS__
+constexpr qint64 kSlower = 6;
+#else
+constexpr qint64 kSlower = 1;
+#endif
+
 Contour polyline(const std::vector<Vec2>& points, bool closed) {
     ContourBuilder build(points.front());
     for (std::size_t i = 1; i < points.size(); ++i)
@@ -229,7 +236,7 @@ private slots:
         QElapsedTimer timer;
         timer.start();
         leftovers(drawn, {{0, 0}, {2500, 2500}}, 20);
-        QVERIFY2(timer.elapsed() < 2000, qPrintable(QString::number(timer.elapsed())));
+        QVERIFY2(timer.elapsed() < 2000 * kSlower, qPrintable(QString::number(timer.elapsed())));
     }
 
     void isAsLargeAsPossible() {
@@ -294,7 +301,7 @@ private slots:
         QElapsedTimer timer;
         timer.start();
         leftovers(drawn, kSheet, 10);
-        QVERIFY2(timer.elapsed() < 3000, qPrintable(QString::number(timer.elapsed())));
+        QVERIFY2(timer.elapsed() < 3000 * kSlower, qPrintable(QString::number(timer.elapsed())));
     }
 };
 
