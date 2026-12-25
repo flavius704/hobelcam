@@ -1,6 +1,6 @@
 # HobelCAM
 
-A free, open-source program for CNC router work, in one place from the drawing to the cut.
+A free, open-source program for CNC router work. It is meant to cover the way from the drawing to the cut.
 
 **Early development.** The part for 2D vectors works and is being completed. Toolpaths come next and do not exist yet,
 so HobelCAM cannot run a job on its own today.
@@ -29,12 +29,15 @@ build/release/bin/hobelcam
 ```
 
 `build/release/bin/hobel` is the command line. To build for development and run the tests, use the preset `dev`, then
-`ctest --preset dev`. The tests also run with Lithuanian number formats and need the locale `lt_LT.UTF-8`.
+`ctest --preset dev`. The tests also run with Lithuanian number formats and fail without the locale
+`lt_LT.UTF-8`. Some are skipped without Ghostscript or the fonts Noto Sans and DejaVu Sans.
 
 Some imports need another program, which is called if it is installed: Ghostscript for EPS, LibreDWG for DWG, and
 cdr2xhtml from libcdr or Inkscape for CDR.
 
-Developed and tested on Linux. Windows and macOS are planned, but the program has not been built there yet.
+So far it was only built with GCC 15 and Qt 6.11 on Linux. Warnings are errors, so another compiler may stop at one.
+Windows and macOS are planned, but the program has not been built there yet. The tests are always built too, which takes
+most of the time.
 
 ## Documentation
 
