@@ -5052,6 +5052,8 @@ private slots:
         row("Rectangle", "x 200.5 y 100 width 60.25 height 30 radius 5", "radius",
             "200.50,100.00 260.75,130.00");
         row("Circle", "x 200 y 100 diameter 35.5", "diameter", "182.25,82.25 217.75,117.75");
+        row("Arc", "x 200 y 100 end-x 260 end-y 100 radius 30", "radius",
+            "200.00,70.00 260.00,100.00");
         row("Ellipse", "x 200 y 100 width 60 height 10", "height", "170.00,95.00 230.00,105.00");
         row("Polygon", "x 200 y 100 radius 50 vertices 4 angle 0", "angle",
             "150.00,50.00 250.00,150.00");

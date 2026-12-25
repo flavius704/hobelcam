@@ -81,6 +81,8 @@ public:
     // Nothing is begun and nothing typed any more. False if that was so already.
     bool giveUp();
 
+    // Both ends of an arc are there. Its bend takes a press of its own.
+    bool isEndSet() const { return m_isEndSet; }
     std::optional<geom::Vec2> firstPoint() const; // of several
     // The same, if a click there would close it.
     std::optional<geom::Vec2> closesAt() const;
@@ -126,7 +128,9 @@ private:
         geom::Vec2 centre;
         double radius, start, sweep; // degrees
     };
+    void roundRadius(double radius);
     bool hasArcEnd() const; // which may still follow the mouse
+    std::optional<Bend> bend() const;
     // Nothing if there is no bend yet, or no such arc.
     std::optional<Arc> arc() const;
     std::optional<geom::Contour> arcOutline() const;
@@ -148,6 +152,7 @@ private:
     std::vector<Node> m_nodes;
     bool m_isEndSet = false;    // of an arc
     std::optional<Bend> m_bend; // as the mouse says
+    std::optional<Bend> m_bendBefore; // of the last arc, which may be made again somewhere else
     bool m_isClosed = false;
     bool m_canBend = false; // the last press was on the last point
 };

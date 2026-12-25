@@ -670,6 +670,44 @@ private slots:
         QCOMPARE(drawing.why(), QString());
     }
 
+    // The line through both ends lies between two sides, and says nothing about either.
+    void arcsKeepTheirSideOnTheLine() {
+        Drawing drawing = start(Shape::Arc);
+        drawing.press({{0, 0}});
+        drawing.press({{60, 0}});
+        type(drawing, "radius", 50);
+        for (const double side : {0.5, -0.5}) {
+            drawing.moveTo({{90, side}});
+            const QString before = madeBy(drawing);
+            drawing.moveTo({{90, 0}});
+            QCOMPARE(madeBy(drawing), before);
+        }
+    }
+
+    // One number is enough for the next one, which bends as the last one did.
+    void arcsAreMadeAgain() {
+        Drawing drawing = start(Shape::Arc);
+        drawing.press({{0, 0}});
+        drawing.press({{60, 0}});
+        drawing.moveTo({{30, 10}});
+        QVERIFY(isFrom(drawing.call()->outline, {0, 0}, {60, 10}));
+        drawing.made();
+        QCOMPARE(madeBy(drawing), str("nothing"));
+        QVERIFY(!drawing.outline());
+        type(drawing, "y", 60);
+        type(drawing, "end-y", 60);
+        QVERIFY(isFrom(drawing.call()->outline, {0, 60}, {60, 70}));
+        // Too far for the radius that it has.
+        type(drawing, "end-x", 101);
+        QVERIFY(drawing.why().contains(str("half of the distance")));
+        QCOMPARE(madeBy(drawing), str("nothing"));
+        // The mouse begins from nothing.
+        QVERIFY(drawing.giveUp());
+        drawing.press({{0, 0}});
+        drawing.press({{60, 0}});
+        QCOMPARE(madeBy(drawing), str("nothing"));
+    }
+
     // Near half a circle a little less radius is a lot less bend.
     void arcsStayUnderTheMouse() {
         double worst = 0.0;

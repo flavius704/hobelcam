@@ -363,13 +363,33 @@ void Drawing::followArc() {
     const double half = std::atan2(geom::cross(first, second), geom::dot(first, second));
     const double chord = geom::distance(place(), end);
     const double radius = 0.5 * chord / std::abs(std::sin(half));
-    m_bend.reset();
-    // On the line through both ends, or so near that there is no arc.
-    if (!(radius <= kLargestArc))
+    // On the line through both ends, or so near that there is no arc. One with a typed radius does
+    // not jump to another side for that.
+    if (!(radius <= kLargestArc)) {
+        if (m_held[kArcRadius] != Held::Typed)
+            m_bend.reset();
         return;
+    }
     m_bend = Bend{half > 0.0, std::abs(half) > 0.5 * std::numbers::pi};
-    // Rounded, a half circle must not become less than one.
-    number(kArcRadius, std::max(roundedTo(radius, perMm), 0.5 * chord));
+    roundRadius(std::max(radius, 0.5 * chord));
+}
+
+// Near half a circle, a little more radius is a lot less bend. So it is rounded only as far as the
+// arc stays under the mouse.
+void Drawing::roundRadius(double radius) {
+    constexpr double kFinest = 1e4;
+    const double perMm = m_pointer->perMm;
+    const double least =
+        0.5 * geom::distance(place(), geom::Vec2{m_numbers[kEndX], m_numbers[kEndY]});
+    for (double finer = 1.0; perMm > 0.0 && finer <= kFinest; finer *= 10.0) {
+        // Half a circle must not become less than one.
+        number(kArcRadius, std::max(roundedTo(radius, finer * perMm), least));
+        const auto made = arc();
+        if (!made ||
+            std::abs(geom::distance(made->centre, m_pointer->at) - made->radius) * perMm <= 1.0)
+            return;
+    }
+    number(kArcRadius, radius);
 }
 
 void Drawing::followPoint() {
@@ -546,13 +566,22 @@ std::optional<geom::Contour> Drawing::path(std::vector<Node> nodes) const {
 }
 
 bool Drawing::hasArcEnd() const {
-    return isBegun() || m_held[kEndX] == Held::Typed || m_held[kEndY] == Held::Typed;
+    return isBegun() || m_bendBefore || m_held[kEndX] == Held::Typed ||
+           m_held[kEndY] == Held::Typed;
+}
+
+std::optional<Drawing::Bend> Drawing::bend() const {
+    if (m_bend)
+        return m_bend;
+    if (m_held[kArcRadius] == Held::Typed)
+        return Bend{};
+    return isBegun() ? std::nullopt : m_bendBefore;
 }
 
 std::optional<Drawing::Arc> Drawing::arc() const {
-    if (!hasArcEnd() || (!m_bend && m_held[kArcRadius] != Held::Typed))
+    const auto bent = bend();
+    if (!hasArcEnd() || !bent)
         return std::nullopt;
-    const Bend bend = m_bend.value_or(Bend{});
     const geom::Vec2 way = geom::Vec2{m_numbers[kEndX], m_numbers[kEndY]} - place();
     const double half = 0.5 * geom::length(way);
     // Half a circle that was typed with fewer digits than it has is still one.
@@ -560,9 +589,9 @@ std::optional<Drawing::Arc> Drawing::arc() const {
     if (2.0 * half <= geom::tol::kSamePoint ||
         radius > m_numbers[kArcRadius] + geom::tol::kSamePoint)
         return std::nullopt;
-    const double side = bend.isLeft ? 1.0 : -1.0;
+    const double side = bent->isLeft ? 1.0 : -1.0;
     // From the middle between the ends to the centre, which is on the other side of the long way.
-    const double off = (bend.isLong ? -1.0 : 1.0) * std::sqrt((radius - half) * (radius + half));
+    const double off = (bent->isLong ? -1.0 : 1.0) * std::sqrt((radius - half) * (radius + half));
     const geom::Vec2 fromCentre =
         -0.5 * way - (side * off / (2.0 * half)) * geom::perpendicular(way);
     constexpr double kDegrees = 180.0 / std::numbers::pi;
@@ -656,9 +685,10 @@ QString Drawing::why() const {
     if (m_tool->shape == Shape::Rectangle &&
         m_numbers[4] > 0.5 * std::min(m_numbers[2], m_numbers[3]))
         return Say::tr("The corner radius can be at most half of the shorter side.");
-    if (m_tool->shape == Shape::Arc && m_numbers[kArcRadius] > kLargestArc)
+    if (m_tool->shape == Shape::Arc && m_held[kArcRadius] == Held::Typed &&
+        m_numbers[kArcRadius] > kLargestArc)
         return Say::tr("The radius can be at most %1 mm.").arg(lengthText(kLargestArc));
-    if (m_tool->shape == Shape::Arc && m_held[kArcRadius] == Held::Typed && hasArcEnd() &&
+    if (m_tool->shape == Shape::Arc && has(Held::Typed) && bend() && hasArcEnd() &&
         !isSame(place(), {m_numbers[kEndX], m_numbers[kEndY]}) && !arc())
         return Say::tr("The radius has to be at least half of the distance between the ends.");
     return {};
@@ -747,6 +777,8 @@ std::optional<DrawCall> Drawing::call() const {
 }
 
 void Drawing::made() {
+    if (m_tool->shape == Shape::Arc)
+        m_bendBefore = bend();
     m_isClosed = false;
     m_anchor.reset();
     m_isEndSet = false;
