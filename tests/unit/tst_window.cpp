@@ -10712,6 +10712,60 @@ private slots:
         agent.reset();
         QVERIFY(until([&] { return c->others().empty(); }));
     }
+
+    // The look for mistakes in a drawing changes nothing either, so an undo behind it is not in
+    // doubt if it is refused.
+    void undoBehindARefusedCheck() {
+        auto c = ready(ProjectPath::untitled(), Mode::New);
+        const auto nothing = [](const auto&) {};
+        QCOMPARE(run(*c, "draw.rectangle", rectangle()), QString());
+        QVERIFY(answersAll(*c));
+        bool isRefused = false;
+        c->command(str("project.check"), obj({{"objects", str("v99")}}), [&](const auto& outcome) {
+            isRefused = std::holds_alternative<proto::RpcError>(outcome);
+        });
+        c->undo(nothing);
+        QVERIFY(answersAll(*c));
+        QVERIFY(isRefused);
+        QCOMPARE(objectsIn(*c), std::size_t(0));
+    }
+
+    // The person does not wait for a long check: they press Undo and close the panel.
+    void undoWhileACheckIsClosed() {
+        QList<std::pair<QByteArray, QLineF>> lines;
+        for (int i = 0; i < 3300; ++i) // every box meets every other
+            lines.append({"L", QLineF(10, 10 + 0.012 * i, 590, 350 + 0.012 * i)});
+        write("long.dxf", dxf(4, lines));
+        Workshop shop(0);
+        QCOMPARE(run(shop.project(), "project.import",
+                     obj({{"sheet", "s1"}, {"file", file("long.dxf")}})),
+                 QString());
+        QVERIFY(shop.settles());
+        QVERIFY(draw(shop.window, 0, 400));
+        QVERIFY(shop.settles());
+        const std::size_t before = objectsIn(shop.project());
+        action(shop.window, "Check Sheet")->trigger();
+        QTest::qWait(20); // It is on its way.
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(press(shop.window.findChild<CheckPanel*>(), "Close"));
+        QVERIFY(shop.settles() && shop.settles());
+        QCOMPARE(shop.messages, QStringList());
+        QCOMPARE(objectsIn(shop.project()), before - 1);
+    }
+
+    // Nothing to redo, so what was typed behind it is as clear as before.
+    void numbersBehindNothingToRedo() {
+        Workshop shop(1);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        numbers.part<QComboBox>("unit").setCurrentIndex(0);
+        action(shop.window, "Redo")->trigger();
+        numbers.enter("byX", "10");
+        for (int i = 0; i < 3; ++i)
+            QVERIFY(shop.settles());
+        QCOMPARE(shop.messages, QStringList{str("Nothing to redo.")});
+        QCOMPARE(frameOf(shop, 0), str("20.00,10.00 70.00,40.00"));
+    }
 };
 
 HOBEL_WIDGET_TEST_MAIN(WindowTest)
