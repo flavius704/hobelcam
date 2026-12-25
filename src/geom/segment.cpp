@@ -85,17 +85,22 @@ double adaptiveLength(const Cubic& cubic, double from, double to, double whole, 
            adaptiveLength(cubic, mid, to, right, 0.5 * allowed, depth - 1);
 }
 
-double cubicLength(const Cubic& cubic) {
-    // Where the speed is lowest the curve can turn back so sharply that samples on
-    // both sides miss it. The pieces therefore meet there. Those are the sign changes
-    // of the dot product of the first two derivatives.
+// Where a cubic is slowest, and between two such places fastest: the sign changes of the dot
+// product of its first two derivatives.
+std::vector<double> speedTurns(const Cubic& cubic) {
     const Vec2 c = cubic.p1 - cubic.p0;
     const Vec2 b = (cubic.p2 - cubic.p1) - c;
     const Vec2 a = (cubic.p3 - cubic.p2) - (cubic.p2 - cubic.p1) - b;
-    std::vector<double> stops{0.0};
     // A third of the derivative is c + 2 b t + a t^2.
-    for (double t : signChanges(std::array<double, 4>{dot(c, b), dot(c, a) + 2.0 * dot(b, b),
-                                                      3.0 * dot(b, a), dot(a, a)}))
+    return signChanges(
+        std::array<double, 4>{dot(c, b), dot(c, a) + 2.0 * dot(b, b), 3.0 * dot(b, a), dot(a, a)});
+}
+
+double cubicLength(const Cubic& cubic) {
+    // Where the speed is lowest the curve can turn back so sharply that samples on
+    // both sides miss it. The pieces therefore meet there.
+    std::vector<double> stops{0.0};
+    for (const double t : speedTurns(cubic))
         stops.push_back(t);
     stops.push_back(1.0);
 
@@ -258,6 +263,11 @@ Vec2 Segment::endDirection() const {
     if (m_kind != Kind::Cubic)
         return unit(derivativeAt(1.0));
     return unit(firstNonZero(m_end - m_control2, m_end - m_control1, m_end - m_start));
+}
+
+std::vector<double> Segment::speedTurns() const {
+    assert(m_kind == Kind::Cubic);
+    return geom::speedTurns({m_start, m_control1, m_control2, m_end});
 }
 
 double Segment::length() const {
