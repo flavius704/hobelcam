@@ -5473,8 +5473,67 @@ private slots:
         hand.doubleClick({10, 20});
         shop.release({10, 20});
         QVERIFY(!strip.panel());
+        shop.key(Qt::Key_Escape);
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Offset...")->trigger();
+        const Below below{shop};
+        QVERIFY(below.path());
+        hand.doubleClick({10, 20});
+        shop.release({10, 20});
+        QVERIFY(!strip.panel());
+        QVERIFY(below.path());
         QVERIFY(shop.settles());
         QCOMPARE(shop.messages, QStringList{});
+    }
+
+    void shapeNumbersWaitForWhatIsBefore() {
+        Workshop shop(1);
+        const ShapeStrip strip{shop};
+        shop.click({10, 20});
+        action(shop.window, "Change Shape")->trigger();
+        QVERIFY(strip.becomes("Rectangle width 50 height 30 radius 0"));
+        // Where it is has nothing to do with them.
+        strip.type("width", "20");
+        shop.key(Qt::Key_Right);
+        strip.part<QPushButton>("apply")->click();
+        QVERIFY(strip.brings("11.00,10.00 31.00,40.00"));
+        QCOMPARE(shop.messages, QStringList{});
+        // But what comes of this one could be another size.
+        strip.type("width", "40");
+        action(shop.window, "Undo")->trigger();
+        strip.part<QPushButton>("apply")->click();
+        QCOMPARE(shop.messages.size(), 1);
+        QVERIFY(shop.messages.front().contains(str("still being worked out")));
+        QVERIFY(strip.brings("11.00,10.00 61.00,40.00"));
+        strip.enter("width", "40");
+        QVERIFY(strip.brings("11.00,10.00 51.00,40.00"));
+        QCOMPARE(shop.messages.size(), 1);
+        // The last of these finds nothing to do, so there is no new picture after it.
+        for (const char* step : {"Undo", "Redo", "Redo"})
+            action(shop.window, step)->trigger();
+        QVERIFY(shop.settles());
+        // They are asked for again after that, and until they are here it says so.
+        QVERIFY(until([&] {
+            shop.agent->pump();
+            strip.enter("width", "30");
+            return frameOf(shop, 0) == str("11.00,10.00 41.00,40.00");
+        }));
+    }
+
+    // What is left waiting changes nothing, so no new picture comes that they could follow.
+    void shapeNumbersAfterTheLastThatWaited() {
+        Workshop shop(1);
+        savedOnce(shop);
+        takeTool(shop);
+        turnAndWiden(Numbers{shop});
+        action(shop.window, "Save")->trigger();
+        const ShapeStrip strip{shop};
+        action(shop.window, "Change Shape")->trigger();
+        QCOMPARE(strip.shows(), str("nothing"));
+        QVERIFY(strip.becomes("Rectangle width 50 height 30 radius 0"));
+        QCOMPARE(frameOf(shop, 0), str("-20.00,10.00 10.00,60.00"));
+        QCOMPARE(shop.messages,
+                 QStringList{str("What was still waiting to be done was left out.")});
     }
 
     void shapeNumbersFollowTheProject() {
