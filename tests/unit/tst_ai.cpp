@@ -486,9 +486,9 @@ private slots:
         QCOMPARE(read(two, objects(2)), u"fine");
         QCOMPARE(read(two, objects(1)), u"limit 2>1");
         QCOMPARE(read(two, segments(2)), u"fine");
-        QVERIFY(read(two, segments(1)).startsWith(u"limit "));
+        QCOMPARE(read(two, segments(1)), u"limit 2>1");
         // Also what is still waiting for its end.
-        QVERIFY(read("*u 0 0 m 1 0 L S 0 0 m 1 1 L S *U", segments(1)).startsWith(u"limit "));
+        QCOMPARE(read("*u 0 0 m 1 0 L S 0 0 m 1 1 L S *U", segments(1)), u"limit 2>1");
         QCOMPARE(read("*u 0 0 m 1 0 L S 0 0 m 1 1 L S *U", segments(2)), u"fine");
         // What was left out does not count.
         QCOMPARE(read("0 0 m 1 0 L 2 0 L (N) * " + two, segments(2)), u"fine");

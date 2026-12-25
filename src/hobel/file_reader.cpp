@@ -197,7 +197,9 @@ Result<doc::ImportedDrawing> readPostScript(const doc::CommandContext& context,
     if (!context.goesOn(std::nullopt, QStringLiteral("Reading the drawing")))
         return doc::CommandContext::cancelled();
     options.origin = converted.value().origin;
-    options.closesFilled = true;
+    options.fromPostScript = true;
+    options.paths = converted.value().paths;
+    options.pathsWithin = 2.0 * converted.value().step;
     auto read = asResult(io::readPdf(converted.value().pdf, options), request);
     if (!read)
         return read;

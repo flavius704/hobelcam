@@ -21,9 +21,21 @@ struct PdfOptions {
     // were made around a drawing, so their size means nothing. A path that goes along all edges of
     // such a page is the page, which some files paint first, and is left out.
     std::optional<geom::Vec2> origin;
-    // What is only filled gets its last side and is closed. For files from Ghostscript, which
-    // leaves out the closing there, as filling an area means the same without it.
-    bool closesFilled = false;
+    // For files from Ghostscript, to tell closed contours from open ones as the PostScript did:
+    // - One that ends exactly where it begins is closed. Programs often write closed contours like
+    //   that, and closing it adds no line.
+    // - What is only filled gets its last side and is closed, because Ghostscript leaves out the
+    //   closing there. This does not count for what is in `paths`.
+    bool fromPostScript = false;
+    // The paths as the PostScript had them, which are better than those in the PDF. What is painted
+    // between "/HobelPath123 BMC" and "EMC" is the one that begins at byte 123: "m" and "l" with a
+    // point, "c" with three, "h", and "e" at its end, with a space after each word. The points are
+    // in units of the page from `origin`, times kPathStepsPerPoint.
+    static constexpr int kPathStepsPerPoint = 8192;
+    QByteArrayView paths;
+    // How far the bounds of such a path may be from those in the PDF, in units of the page. If they
+    // are further apart, the one in the PDF counts.
+    double pathsWithin = 0.0;
     qint64 mostBytes = qint64(256) << 20;
     qint64 mostObjects = doc::kMostObjects;
     qint64 mostSegments = doc::kMostSegments;

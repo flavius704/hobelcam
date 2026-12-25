@@ -227,12 +227,18 @@ Imported readPage(pdf::File& file, const PdfOptions& options, bool byColour, boo
         builder.note("paper_size", QString::fromLatin1(paper));
     }
 
-    LayerSorter sorter(builder, byColour, options.closesFilled);
+    LayerSorter sorter(builder, byColour, options.fromPostScript);
     for (const pdf::Group& group : groups.all())
         sorter.addLayer(group);
+    constexpr double step = 1.0 / PdfOptions::kPathStepsPerPoint;
+    const geom::Transform pathsToSheet = compose(
+        sheet.toSheet, compose(geom::Transform::translation(options.origin.value_or(Vec2{})),
+                               geom::Transform::scaling(step, step)));
     const bool isDone =
-        pdf::drawPage(file, page, groups, {sheet.toSheet, sheet.box, options.mostWork}, builder,
-                      [&](pdf::PaintedPath&& path) {
+        pdf::drawPage(file, page, groups,
+                      {sheet.toSheet, sheet.box, options.mostWork, options.paths, pathsToSheet,
+                       options.pathsWithin * scale},
+                      builder, [&](pdf::PaintedPath&& path) {
                           if (options.origin && isAlongAllEdges(path, sheet.box, kEdge * scale)) {
                               builder.note("whole_page");
                               return true;

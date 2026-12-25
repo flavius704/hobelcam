@@ -4,6 +4,9 @@
 #include "geom/bounds.h"
 #include "io/pdf_read.h"
 
+#include <QDir>
+#include <QFileInfo>
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -73,6 +76,35 @@ const char* const kKeepsPlace =
     "[ /PageOffset /Orientation /Margins ] { 1 index exch undef } forall } if "
     "systemdict /setpagedevice get exec } bind put";
 
+// Ghostscript leaves out the closepath before a filling, makes one line of several in the same
+// direction, and rounds to the dots. So each path that is painted is also written to a file of its
+// own as the PostScript has it, and stands in the PDF between marks that say where it begins there.
+// io::PdfOptions::paths tells what is in that file. All it costs if something goes wrong here,
+// such as a path that may not be read, is that this path has no marks. The same goes for what does
+// not come by here, such as letters of a font and paintings under their full name.
+const char* const kPaths = "paths.txt";
+const char* const kWritesPaths =
+    "userdict /HobelCAM 20 dict dup begin "
+    "/out null def mark { (%1) (w) file /out exch def } stopped "
+    "cleartomark $error /newerror false put "
+    "/digits 20 string def /name (HobelPath0123456789) def "
+    "/a matrix def /b matrix def /c matrix def /all matrix def "
+    "/w { out exch writestring } bind def "
+    // As whole numbers, because cvs gives a real only six digits.
+    "/number { %2 mul round cvi digits cvs w ( ) w } bind def "
+    "/xy { all transform exch number number } bind def "
+    // Leaves the name of the mark, or null.
+    "/gives { mark { out fileposition "
+    "a currentmatrix b defaultmatrix c invertmatrix all concatmatrix pop "
+    "{ (m ) w xy } { (l ) w xy } { (c ) w 6 2 roll 4 2 roll xy xy xy } { (h ) w } pathforall "
+    "(e\n) w name 9 10 getinterval cvs length 9 add name 0 3 -1 roll getinterval cvn } stopped "
+    "{ cleartomark $error /newerror false put null } { exch pop } ifelse } bind def "
+    "/begins { [ exch /BMC systemdict /pdfmark get exec } bind def "
+    "/ends { [ /EMC systemdict /pdfmark get exec } bind def end put";
+const char* const kPaintsBetweenMarks =
+    "userdict /%1 { //HobelCAM begin gives end dup null eq { pop %1 } "
+    "{ //HobelCAM /begins get exec %1 //HobelCAM /ends get exec } ifelse } bind put";
+
 // An error if 0, 0 is no longer where it was put, or the page is turned. Both can still be done
 // by calling what is replaced above under its full name. A device without pages has neither.
 const char* const kChecksPlace =
@@ -91,21 +123,31 @@ const char* const kPlace = "<< /PageOffset [%1 %2] /EndPage { %3 exch pop 2 ne }
 // file may have given the names used here a meaning of its own.
 const char* const kAtTheEnd = "systemdict begin clear cleardictstack systemdict begin %1 end";
 
-QStringList argumentsFor(const Page& page) {
+QStringList argumentsFor(const Page& page, bool writesPaths) {
     const QString checks = QString::fromLatin1(kChecksPlace).arg(page.x).arg(page.y);
-    return {QStringLiteral("-dSAFER"), QStringLiteral("-dBATCH"), QStringLiteral("-dNOPAUSE"),
-            QStringLiteral("-q"), QStringLiteral("-sDEVICE=pdfwrite"),
-            QStringLiteral("-r%1").arg(page.resolution),
-            // The file may ask for another size of paper, and what is outside would be missing.
-            QStringLiteral("-dFIXEDMEDIA"),
-            QStringLiteral("-dDEVICEWIDTHPOINTS=%1").arg(page.width),
-            QStringLiteral("-dDEVICEHEIGHTPOINTS=%1").arg(page.height),
-            QStringLiteral("-dNoOutputFonts"), QStringLiteral("-dAutoRotatePages=/None"),
-            QStringLiteral("-dColorConversionStrategy=/LeaveColorUnchanged"),
-            QStringLiteral("-sOutputFile=") + QLatin1String(kOut), QStringLiteral("-c"),
-            QString::fromLatin1(kPlace).arg(page.x).arg(page.y).arg(checks),
-            QLatin1String(kKeepsPlace), QStringLiteral("-f"), QLatin1String(kIn),
-            QStringLiteral("-c"), QString::fromLatin1(kAtTheEnd).arg(checks)};
+    QStringList arguments{
+        QStringLiteral("-dSAFER"), QStringLiteral("-dBATCH"), QStringLiteral("-dNOPAUSE"),
+        QStringLiteral("-q"), QStringLiteral("-sDEVICE=pdfwrite"),
+        QStringLiteral("-r%1").arg(page.resolution),
+        // The file may ask for another size of paper, and what is outside would be missing.
+        QStringLiteral("-dFIXEDMEDIA"), QStringLiteral("-dDEVICEWIDTHPOINTS=%1").arg(page.width),
+        QStringLiteral("-dDEVICEHEIGHTPOINTS=%1").arg(page.height),
+        QStringLiteral("-dNoOutputFonts"), QStringLiteral("-dAutoRotatePages=/None"),
+        QStringLiteral("-dColorConversionStrategy=/LeaveColorUnchanged"),
+        QStringLiteral("-sOutputFile=") + QLatin1String(kOut), QStringLiteral("-c"),
+        QString::fromLatin1(kPlace).arg(page.x).arg(page.y).arg(checks),
+        QLatin1String(kKeepsPlace)};
+    if (writesPaths) {
+        arguments.prepend(QStringLiteral("--permit-file-write=") + QLatin1String(kPaths));
+        arguments << QString::fromLatin1(kWritesPaths)
+                         .arg(QLatin1String(kPaths))
+                         .arg(io::PdfOptions::kPathStepsPerPoint);
+        for (const char* const paints : {"fill", "eofill", "stroke"})
+            arguments << QString::fromLatin1(kPaintsBetweenMarks).arg(QLatin1String(paints));
+    }
+    arguments << QStringLiteral("-f") << QLatin1String(kIn) << QStringLiteral("-c")
+              << QString::fromLatin1(kAtTheEnd).arg(checks);
+    return arguments;
 }
 
 // What its coordinates are rounded to, in points. It counts in dots and writes them with six
@@ -154,25 +196,36 @@ Result<ConvertedPostScript> pdfFromPostScript(const doc::CommandContext& context
     if (auto error = folder.put(QLatin1String(kIn), file))
         return std::move(*error);
 
-    const auto convertedTo = [&](const Page& page) -> Result<ConvertedPostScript> {
-        const auto done = runConverter(
-            context, ghostscript(), {program.value(), argumentsFor(page), folder.path(), limits});
+    const auto convertedTo = [&](const Page& page,
+                                 bool writesPaths) -> Result<ConvertedPostScript> {
+        const auto done =
+            runConverter(context, ghostscript(),
+                         {program.value(), argumentsFor(page, writesPaths), folder.path(), limits});
         if (!done)
             return done.error();
-        auto pdf = folder.take(ghostscript(), QLatin1String(kOut),
-                               std::min(limits.mostWritten, io::PdfOptions{}.mostBytes));
+        const qint64 mostBytes = std::min(limits.mostWritten, io::PdfOptions{}.mostBytes);
+        auto pdf = folder.take(ghostscript(), QLatin1String(kOut), mostBytes);
         if (!pdf)
             return pdf.error();
-        return ConvertedPostScript{
-            std::move(pdf.value()), {double(page.x), double(page.y)}, stepOn(page)};
+        ConvertedPostScript converted{
+            std::move(pdf.value()), {}, {double(page.x), double(page.y)}, stepOn(page)};
+        // Empty if nothing is painted.
+        const QFileInfo written(QDir(folder.path()).filePath(QLatin1String(kPaths)));
+        if (writesPaths && written.size() > 0) {
+            auto paths = folder.take(ghostscript(), QLatin1String(kPaths), mostBytes);
+            if (!paths)
+                return paths.error();
+            converted.paths = std::move(paths.value());
+        }
+        return converted;
     };
-    const auto rough = convertedTo(kRoughPage);
+    const auto rough = convertedTo(kRoughPage, false);
     if (!rough)
         return rough.error();
     const auto bounds = measure(rough.value());
     if (!bounds)
         return bounds.error();
-    return convertedTo(pageAround(bounds.value()));
+    return convertedTo(pageAround(bounds.value()), true);
 }
 
 } // namespace hobel::host

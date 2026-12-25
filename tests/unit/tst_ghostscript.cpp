@@ -15,6 +15,8 @@
 #include <QTemporaryDir>
 #include <QTest>
 
+#include <array>
+
 using namespace hobel;
 using namespace hobel::doc;
 using namespace Qt::StringLiterals;
@@ -80,6 +82,20 @@ class TestGhostscript : public QObject {
                 if (const Path* const path = std::get_if<Path>(&object->content))
                     all.insert(all.end(), path->contours.begin(), path->contours.end());
         return all;
+    }
+    // Like "3 closed, 2 open", or the error.
+    QString sidesIn(const QByteArray& drawing) const {
+        Session session(m_registry, hobel::test::emptyProject());
+        const QString path = write(u"in.eps"_s, eps(drawing));
+        const auto reply = session.run(u"project.import"_s,
+                                       {{u"sheet"_s, u"s1"_s}, {u"file"_s, path}}, Author::Mcp);
+        if (!reply)
+            return reply.error().code + u' ' + reply.error().message;
+        QStringList all;
+        for (const geom::Contour& contour : contoursIn(session.project()))
+            all << u"%1 %2"_s.arg(contour.segments().size())
+                       .arg(contour.closed() ? u"closed"_s : u"open"_s);
+        return all.join(u", "_s);
     }
     // Whether the drawing has these corners, in points.
     static QString differs(const Result<Reply>& reply, geom::Bounds points, double within) {
@@ -226,34 +242,147 @@ private slots:
         QCOMPARE(names, (QStringList{u"#0000ff"_s, u"#ff0000"_s}));
     }
 
-    // Ghostscript drops the closing of what is only filled, and with it the last side.
-    void closedStaysClosed_data() {
+    // Ghostscript drops the closing of what is only filled, and with it the last side. No side may
+    // be missing or be added.
+    void closedAndOpenStayApart_data() {
         QTest::addColumn<QByteArray>("drawing");
-        QTest::addColumn<bool>("isClosed");
-        QTest::newRow("filled") << QByteArray("closepath fill") << true;
-        QTest::newRow("filled the other way") << QByteArray("closepath eofill") << true;
-        // An area has no open side, whether the file says so or not.
-        QTest::newRow("filled without closing") << QByteArray("fill") << true;
-        QTest::newRow("drawn") << QByteArray("closepath stroke") << true;
-        QTest::newRow("drawn and open") << QByteArray("stroke") << false;
-        QTest::newRow("ends meet") << QByteArray("10 10 lineto stroke") << false;
+        QTest::addColumn<QString>("expected"); // how many sides, for each contour
+        const auto row = [](const char* name, const char* drawing, const QString& expected) {
+            QTest::newRow(name) << QByteArray(drawing) << expected;
+        };
+        const QString closed = u"3 closed"_s;
+        const QString open = u"2 open"_s;
+        row("filled", "corner closepath fill", closed);
+        row("filled the other way", "corner closepath eofill", closed);
+        row("filled without closing", "corner fill", open);
+        row("filled the other way without closing", "corner eofill", open);
+        row("ends meet", "corner 10 10 lineto fill", closed);
+        row("ends meet and closed", "corner 10 10 lineto closepath fill", closed);
+        // By 0.007 mm.
+        row("ends nearly meet", "corner 10.02 10 lineto fill", u"3 open"_s);
+        row("ends nearly meet and closed", "corner 10.02 10 lineto closepath fill", u"4 closed"_s);
+        row("ends of a curve meet", "10 10 moveto 40 10 40 30 10 10 curveto fill", u"1 closed"_s);
+        row("ends of a curve do not meet", "10 10 moveto 40 10 40 30 10 30 curveto fill",
+            u"1 open"_s);
+        row("closed and open in one", "corner closepath small fill", closed + u", 2 open"_s);
+        row("open and closed in one", "corner small closepath fill", u"2 open, 3 closed"_s);
+        row("three in one",
+            "corner closepath small 60 60 moveto 70 60 lineto 70 70 lineto "
+            "closepath eofill",
+            u"3 closed, 2 open, 3 closed"_s);
+        row("a point after it", "corner closepath 70 70 moveto fill", closed);
+        row("turned", "gsave 30 rotate 0.3 0.7 scale corner fill corner closepath fill grestore",
+            open + u", 3 closed"_s);
+        row("one after the other", "corner fill corner closepath fill corner fill",
+            u"2 open, 3 closed, 2 open"_s);
+        row("own names",
+            "/f {fill} bind def /h {closepath} bind def /g /eofill load def "
+            "corner f corner h f corner g corner h g",
+            u"2 open, 3 closed, 2 open, 3 closed"_s);
+        row("own names like those used here",
+            "/x 1 def /open 2 def /looks 3 def /pdfmark {cleartomark} def corner fill "
+            "x 1 ne open 2 ne or looks 3 ne or {nonsense} if corner closepath fill",
+            open + u", 3 closed"_s);
+        row("nothing stays behind",
+            "corner fill corner closepath small fill count 0 ne {nonsense} "
+            "if corner closepath fill",
+            u"2 open, 3 closed, 2 open, 3 closed"_s);
+        row("a box", "10 10 30 20 rectfill", u"4 closed"_s);
+        // What goes past the marks is closed: a side too many is better than one that is lost.
+        row("closed under the full names", "corner systemdict /closepath get exec fill", closed);
+        row("filled under the full name", "corner closepath systemdict /fill get exec", closed);
+        row("drawn", "corner closepath stroke", closed);
+        row("drawn and open", "corner stroke", open);
+        // So several programs write every closed contour.
+        row("drawn and ends meet", "corner 10 10 lineto stroke", closed);
+        row("drawn and ends nearly meet", "corner 10.02 10 lineto stroke", u"3 open"_s);
+        row("drawn there and back",
+            "10 10 moveto 40 10 lineto stroke 40 10 moveto 10 10 lineto "
+            "stroke",
+            u"1 open, 1 open"_s);
     }
-    void closedStaysClosed() {
+    void closedAndOpenStayApart() {
         if (!m_isThere)
             QSKIP("Ghostscript is not installed");
         QFETCH(const QByteArray, drawing);
-        QFETCH(const bool, isClosed);
-        Session session(m_registry, hobel::test::emptyProject());
-        const QString path =
-            write(u"in.eps"_s, eps("10 10 moveto 40 10 lineto 40 30 lineto " + drawing));
-        const auto reply = session.run(u"project.import"_s,
-                                       {{u"sheet"_s, u"s1"_s}, {u"file"_s, path}}, Author::Mcp);
-        QVERIFY(reply);
-        const auto contours = contoursIn(session.project());
-        QCOMPARE(contours.size(), std::size_t(1));
-        QCOMPARE(contours[0].closed(), isClosed);
-        QCOMPARE(contours[0].segments().size(),
-                 std::size_t(isClosed || drawing.startsWith("10") ? 3 : 2));
+        QFETCH(const QString, expected);
+        const QByteArray shapes = "/corner {10 10 moveto 40 10 lineto 40 30 lineto} bind def "
+                                  "/small {30 12 moveto 35 12 lineto 35 16 lineto} bind def ";
+        QCOMPARE(sidesIn(shapes + drawing), expected);
+    }
+
+    // Ghostscript alone makes one line of those in the same direction, and is up to 0.0025 mm off.
+    void nodesStay() {
+        if (!m_isThere)
+            QSKIP("Ghostscript is not installed");
+        const std::vector<geom::Vec2> given{{4000.123, 7000.456},  {4010.123, 7000.456},
+                                            {4010.223, 7000.456},  {4090.5, 7000.456},
+                                            {4090.501, 7000.789},  {4090.501, 7100.001},
+                                            {4050.0625, 7050.001}, {4000.123, 7000.556}};
+        QByteArray drawing;
+        for (const geom::Vec2 p : given)
+            drawing += QByteArray::number(p.x, 'f', 4) + ' ' + QByteArray::number(p.y, 'f', 4) +
+                       (drawing.isEmpty() ? " moveto " : " lineto ");
+        for (const char* const paint : {"stroke", "fill", "eofill"}) {
+            Session session(m_registry, hobel::test::emptyProject());
+            QVERIFY(session.run(
+                u"project.import"_s,
+                {{u"sheet"_s, u"s1"_s}, {u"file"_s, write(u"in.eps"_s, eps(drawing + paint))}},
+                Author::Mcp));
+            const auto contours = contoursIn(session.project());
+            QCOMPARE(contours.size(), std::size_t(1));
+            QVERIFY(!contours[0].closed());
+            QCOMPARE(contours[0].segments().size(), given.size() - 1);
+            double worst = geom::distance(contours[0].start(), given[0] * (25.4 / 72.0));
+            for (std::size_t i = 1; i < given.size(); ++i)
+                worst = std::max(worst, geom::distance(contours[0].segments()[i - 1].end(),
+                                                       given[i] * (25.4 / 72.0)));
+            // PostScript itself counts with seven digits.
+            QVERIFY2(worst < 0.0004, qPrintable(QString::number(worst)));
+        }
+    }
+
+    // Ghostscript writes some forms once and then only where they are used.
+    void formsAreEverywhere() {
+        if (!m_isThere)
+            QSKIP("Ghostscript is not installed");
+        const QByteArray form = "/F << /FormType 1 /BBox [0 0 100 100] /Matrix [1 0 0 1 0 0] "
+                                "/PaintProc { pop 0 0 moveto 72 0 lineto 0 72 lineto stroke } "
+                                ">> def ";
+        const QByteArray letter =
+            "/F 8 dict def F begin /FontType 3 def /FontMatrix [1 0 0 1 0 0] def "
+            "/FontBBox [0 0 0 0] def /Encoding 256 array def "
+            "0 1 255 { Encoding exch /A put } for /BuildChar { pop pop 0 0 0 0 99 99 "
+            "setcachedevice 0 0 moveto 72 0 lineto 0 72 lineto fill } def end "
+            "/T F definefont pop /T findfont setfont ";
+        for (const auto& [before, use] : {std::pair(form, QByteArray("F execform")),
+                                          std::pair(letter, QByteArray("0 0 moveto (A) show"))}) {
+            Session session(m_registry, hobel::test::emptyProject());
+            QByteArray drawing = before;
+            for (const char* const place : {"0 0", "144 0", "0 288", "0 0"})
+                drawing += "gsave " + QByteArray(place) + " translate " + use + " grestore ";
+            QVERIFY(
+                session.run(u"project.import"_s,
+                            {{u"sheet"_s, u"s1"_s}, {u"file"_s, write(u"in.eps"_s, eps(drawing))}},
+                            Author::Mcp));
+            const auto contours = contoursIn(session.project());
+            QCOMPARE(contours.size(), std::size_t(4));
+            const std::array<geom::Vec2, 4> places{{{0, 0}, {50.8, 0}, {0, 101.6}, {0, 0}}};
+            for (std::size_t i = 0; i < places.size(); ++i)
+                QVERIFY(geom::distance(contours[i].start(), places[i]) < 0.01);
+        }
+    }
+
+    // The letters come from the font and not from the file, so they never pass the marks.
+    void lettersAreClosed() {
+        if (!m_isThere)
+            QSKIP("Ghostscript is not installed");
+        for (const char* const drawing :
+             {"(Li) show", "(Li) true charpath fill", "(Li) false charpath eofill"}) {
+            const QString sides = sidesIn("/Helvetica findfont 40 scalefont setfont 10 10 moveto " +
+                                          QByteArray(drawing));
+            QCOMPARE(sides, u"6 closed, 4 closed, 4 closed"_s);
+        }
     }
 
     void unitsCanBeGiven() {
