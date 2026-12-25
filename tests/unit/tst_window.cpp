@@ -41,6 +41,7 @@
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QPlainTextEdit>
+#include <QPointer>
 #include <QProcess>
 #include <QPushButton>
 #include <QSettings>
@@ -57,6 +58,7 @@
 
 #include <memory>
 #include <numbers>
+#include <numeric>
 #include <random>
 
 using namespace hobel;
@@ -10786,6 +10788,233 @@ private slots:
             QVERIFY(shop.settles());
         QCOMPARE(shop.messages, QStringList{str("Nothing to redo.")});
         QCOMPARE(frameOf(shop, 0), str("20.00,10.00 70.00,40.00"));
+    }
+
+    // ---- Review of e45f18e
+
+    // Nothing to redo, and behind it an order, a saving that waits for it, and an undo that waits
+    // for both. The undo takes back the order and no more.
+    void undoOfNumbersBehindNothingToRedo() {
+        Workshop shop(1);
+        savedOnce(shop);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        numbers.enter("byX", "10");
+        QVERIFY(numbers.brings("20.00,10.00 70.00,40.00"));
+        action(shop.window, "Redo")->trigger();
+        numbers.enter("byX", "20");
+        QVERIFY(action(shop.window, "Save")->isEnabled());
+        action(shop.window, "Save")->trigger();
+        action(shop.window, "Undo")->trigger();
+        settleAll(shop);
+        QCOMPARE(shop.messages, QStringList{str("Nothing to redo.")});
+        QCOMPARE(frameOf(shop, 0), str("20.00,10.00 70.00,40.00"));
+        action(shop.window, "Redo")->trigger();
+        settleAll(shop);
+        QCOMPARE(frameOf(shop, 0), str("40.00,10.00 90.00,40.00"));
+        QCOMPARE(shop.messages.size(), 1);
+    }
+
+    void nodesBehindNothingToRedo() {
+        Workshop shop(1);
+        takeNodes(shop);
+        shop.click({60, 40});
+        action(shop.window, "Redo")->trigger();
+        shop.key(Qt::Key_Delete);
+        settleAll(shop);
+        QCOMPARE(shop.messages, QStringList{str("Nothing to redo.")});
+        QCOMPARE(Nodes::of(shop.project().view(), 0), str("10,10 60,10 10,40"));
+    }
+
+    // What was left out once is not told again with the next that finds nothing, nor the other
+    // way round.
+    void leftOutIsToldOnce() {
+        Workshop shop(1);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        numbers.enter("byX", "10");
+        QVERIFY(numbers.brings("20.00,10.00 70.00,40.00"));
+        const QJsonObject move = obj({{"objects", str("v1")}, {"by", QJsonArray{100, 0}}});
+        QVERIFY(shop.isDoneUnseen("transform.move", move));
+        action(shop.window, "Undo")->trigger();
+        numbers.enter("byX", "10");
+        QVERIFY(numbers.brings("120.00,10.00 170.00,40.00"));
+        const QString changed = str("Someone else changed the project meanwhile. Look at it, then "
+                                    "try again.");
+        const QString leftOut = str(" What was to follow was left out too.");
+        const QString nothing = str("Nothing to redo.");
+        QCOMPARE(std::exchange(shop.messages, {}), QStringList{changed + leftOut});
+        action(shop.window, "Redo")->trigger();
+        settleAll(shop);
+        QCOMPARE(std::exchange(shop.messages, {}), QStringList{nothing});
+        QVERIFY(shop.isDoneUnseen("transform.move", move));
+        action(shop.window, "Undo")->trigger();
+        settleAll(shop);
+        QCOMPARE(std::exchange(shop.messages, {}), QStringList{changed});
+        // A redo behind an undo that is refused still goes with it.
+        QVERIFY(shop.isDoneUnseen("transform.move", move));
+        action(shop.window, "Undo")->trigger();
+        action(shop.window, "Redo")->trigger();
+        numbers.enter("byX", "10");
+        settleAll(shop);
+        QCOMPARE(shop.messages, QStringList{changed + leftOut});
+        QCOMPARE(frameOf(shop, 0), str("320.00,10.00 370.00,40.00"));
+    }
+
+    // A project from a file has nothing to undo, but something in it.
+    void opened(Workshop& shop, const char* name) const {
+        shop.agent.reset();
+        // The window asks before it closes a project that others use.
+        QVERIFY(until([&] { return shop.project().others().empty(); }));
+        const auto closed = QPointer(shop.window.project(0));
+        action(shop.window, "Close Project")->trigger();
+        QVERIFY(until([&] { return !closed; }));
+        shop.window.openProject(file(name));
+        QVERIFY(shows(shop.window, 0));
+        connect(shop.window.project(0), &ProjectTab::said, &shop.window,
+                [&shop](const QString& message) { shop.messages << message; });
+        shop.agent = join(ProjectPath::of(file(name), ProjectPath::For::Existing).value());
+        QVERIFY(shop.agent);
+    }
+
+    // Numbers, undos, redos and savings before anything is answered, often more undos and redos
+    // than there are steps. All goes as if the person had waited each time.
+    void pressesWithNothingInDoubt() {
+        std::mt19937 random(21);
+        const auto pick = [&](int n) { return std::uniform_int_distribution(0, n - 1)(random); };
+        for (int run = 0; run < 8; ++run) {
+            Workshop shop(0);
+            // Its own, as the one before is left with changes that are not saved.
+            const QByteArray name = QByteArray::number(run) + ".hbl";
+            makeFile(name.constData());
+            opened(shop, name.constData());
+            if (QTest::currentTestFailed())
+                return;
+            takeTool(shop);
+            const Numbers numbers{shop};
+            std::vector<int> steps;
+            std::vector<int> undone;
+            QStringList wanted;
+            QString story;
+            bool isAfterNumbers = false; // Undo would take them back instead, which is no step.
+            for (int i = 0, n = 5 + pick(8); i < n; ++i) {
+                const int what = pick(10);
+                if (what < 3) {
+                    const int by = 1 + pick(9);
+                    story += str("%1 ").arg(by);
+                    numbers.enter("byX", qPrintable(QString::number(by)));
+                    steps.push_back(by);
+                    undone.clear();
+                    isAfterNumbers = true;
+                } else if (what == 3 && action(shop.window, "Save")->isEnabled()) {
+                    story += str("save ");
+                    action(shop.window, "Save")->trigger();
+                    isAfterNumbers = false;
+                } else {
+                    const bool isUndo = what < 7 && !isAfterNumbers;
+                    story += isUndo ? str("undo ") : str("redo ");
+                    std::vector<int>& from = isUndo ? steps : undone;
+                    if (from.empty()) {
+                        wanted << (isUndo ? str("Nothing to undo.") : str("Nothing to redo."));
+                    } else {
+                        (isUndo ? undone : steps).push_back(from.back());
+                        from.pop_back();
+                    }
+                    action(shop.window, isUndo ? "Undo" : "Redo")->trigger();
+                }
+            }
+            settleAll(shop);
+            const int x = std::accumulate(steps.begin(), steps.end(), 10);
+            // One that is known at once is told before those that the host is asked about.
+            wanted.sort();
+            shop.messages.sort();
+            const QByteArray told = (str("Run %1: ").arg(run) + story + frameOf(shop, 0) + u' ' +
+                                     shop.messages.join(u'|'))
+                                        .toUtf8();
+            QVERIFY2(frameOf(shop, 0) == str("%1.00,10.00 %2.00,40.00").arg(x).arg(x + 50),
+                     told.constData());
+            QVERIFY2(shop.messages == wanted, told.constData());
+        }
+    }
+
+    // What docs/protocol.md says about an undo that waits while something before it is refused:
+    // directly behind it, and with a selection in between, as from a click.
+    void undoBehindWhatIsRefused_data() {
+        QTest::addColumn<QString>("name");
+        QTest::addColumn<QJsonObject>("args");
+        QTest::addColumn<bool>("isPreview");
+        QTest::addColumn<bool>("isBetween");
+        QTest::addColumn<bool>("isLeftOut");
+        const QJsonObject far = obj({{"objects", str("v99")}, {"by", QJsonArray{1, 0}}});
+        for (const bool isBetween : {false, true}) {
+            const auto row = [&](const char* what, const char* name, const QJsonObject& args,
+                                 bool isLeftOut, bool isPreview = false) {
+                QTest::newRow(qPrintable(str(what) + (isBetween ? str("_selection") : QString())))
+                    << str(name) << args << isPreview << isBetween << isLeftOut;
+            };
+            row("step", "transform.move", far, true);
+            row("dry_run", "transform.move", far, false, true);
+            row("check", "project.check", obj({{"objects", str("v99")}}), false);
+            row("query", "query.nodes", obj({{"object", str("v99")}}), false);
+            row("nothing", "project.redo", {}, false);
+            row("save", "project.save-as", obj({{"path", str("there.hbl")}}), true);
+            row("export", "project.export", obj({{"sheet", str("s1")}, {"file", str("a.svg")}}),
+                true);
+        }
+    }
+    void undoBehindWhatIsRefused() {
+        QFETCH(const QString, name);
+        QFETCH(QJsonObject, args);
+        QFETCH(const bool, isPreview);
+        QFETCH(const bool, isBetween);
+        QFETCH(const bool, isLeftOut);
+        write("there.hbl", "mine");
+        write("a.svg", "mine");
+        for (const char* key : {"path", "file"})
+            if (args.contains(str(key)))
+                args[str(key)] = file(qPrintable(args[str(key)].toString()));
+        auto c = ready(ProjectPath::untitled(), Mode::New);
+        QCOMPARE(run(*c, "draw.rectangle", rectangle()), QString());
+        QVERIFY(answersAll(*c));
+        const auto nothing = [](const auto&) {};
+        QString code;
+        const auto refused = [&](const auto& outcome) {
+            const auto* error = std::get_if<proto::RpcError>(&outcome);
+            code = error ? error->code() : str("done");
+        };
+        if (name == u"project.redo")
+            c->redo(refused);
+        else if (isPreview)
+            c->preview(name, args, refused);
+        else
+            c->command(name, args, refused);
+        if (isBetween)
+            c->command(str("selection.set"), obj({{"ids", QJsonArray{str("v1")}}}), nothing);
+        c->undo(nothing);
+        QVERIFY(answersAll(*c));
+        QVERIFY2(!code.isEmpty() && code != u"done", qPrintable(code));
+        QCOMPARE(objectsIn(*c), std::size_t(isLeftOut ? 1 : 0));
+    }
+
+    // In the window: Save, a click on an object, and Undo, while the saving is on its way and then
+    // refused. The person is asked whether to save, and that is about what they saw then.
+    void undoBehindARefusedSaveAndAClick() {
+        Workshop shop(2);
+        savedOnce(shop);
+        QCOMPARE(run(shop.project(), "transform.move",
+                     obj({{"objects", str("v1")}, {"by", QJsonArray{0, 100}}})),
+                 QString());
+        QVERIFY(shop.settles());
+        QFile f(file("w.hbl"));
+        QVERIFY(f.open(QIODevice::Append) && f.write("x") == 1);
+        f.close();
+        action(shop.window, "Save")->trigger();
+        shop.click({110, 25});
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(press(question(shop.window), "Cancel"));
+        settleAll(shop);
+        QCOMPARE(shop.selected(), QStringList{str("v2")});
+        QCOMPARE(frameOf(shop, 0), str("10.00,110.00 60.00,140.00"));
     }
 };
 
