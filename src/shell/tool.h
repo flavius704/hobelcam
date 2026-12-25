@@ -12,6 +12,7 @@ struct Tool {
         Draw,
         Cut,
         Transform, // selects and moves too, and there are numbers for it
+        Shape,     // the same, with the numbers that one shape was drawn with
         Nodes      // of one object
     };
     Kind kind = Kind::Select;

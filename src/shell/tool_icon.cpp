@@ -52,6 +52,13 @@ void paintBox(QPainter& painter) {
     paintPoints(painter, QPolygonF({{5, 5}, {19, 5}, {5, 19}, {19, 19}}));
 }
 
+// A rectangle with one side that is to be longer.
+void paintLonger(QPainter& painter) {
+    painter.drawRect(QRectF(3, 7, 10, 10));
+    painter.drawLine(QPointF(13, 12), QPointF(21, 12));
+    painter.drawPolyline(QPolygonF({{17.5, 8.5}, {21, 12}, {17.5, 15.5}}));
+}
+
 void paintShape(QPainter& painter, const DrawTool& tool) {
     const geom::Vec2 middle{12.0, 11.0};
     switch (tool.shape) {
@@ -116,6 +123,8 @@ void paintIcon(QPainter& painter, const Tool& tool) {
         return paintScissors(painter);
     case Tool::Kind::Transform:
         return paintBox(painter);
+    case Tool::Kind::Shape:
+        return paintLonger(painter);
     case Tool::Kind::Nodes:
         return paintNodes(painter);
     case Tool::Kind::Draw:

@@ -14,6 +14,7 @@
 #include "shell/node_panel.h"
 #include "shell/number_text.h"
 #include "shell/path_panel.h"
+#include "shell/shape_panel.h"
 #include "shell/transform_panel.h"
 #include "shell/working_copy.h"
 #include "support/peer.h"
@@ -790,6 +791,73 @@ class WindowTest : public QObject {
         void doubleClick(geom::Vec2 point) const {
             shop.click(point);
             QTest::mouseDClick(&shop.canvas(), Qt::LeftButton, {}, shop.at(point));
+        }
+    };
+
+    // The strip with the numbers of one shape.
+    struct ShapeStrip {
+        Workshop& shop;
+
+        ShapePanel* panel() const {
+            const auto all = shop.window.findChildren<ShapePanel*>();
+            for (ShapePanel* one : all)
+                if (!one->isHidden())
+                    return one;
+            return nullptr;
+        }
+        template <typename Widget> Widget* part(const char* name) const {
+            return panel() ? panel()->findChild<Widget*>(str(name)) : nullptr;
+        }
+        QLineEdit& field(const char* name) const {
+            QLineEdit* found = part<QLineEdit>(name);
+            if (!found)
+                qFatal("no %s", name);
+            return *found;
+        }
+        QString hint() const { return part<QLabel>("hint")->text(); }
+        bool canApply() const { return part<QPushButton>("apply")->isEnabled(); }
+        // Its name and "width 60 height 40 radius 0", with "-" for what is off.
+        QString shows() const {
+            if (!panel())
+                return str("no strip");
+            if (!panel()->shape())
+                return str("nothing");
+            QStringList all{part<QLabel>("kind")->text()};
+            for (const auto& number : panel()->shape()->numbers()) {
+                const QLineEdit& line = field(number.field->name);
+                all << str(number.field->name)
+                    << (line.isEnabled() ? line.text().replace(QLocale().decimalPoint(), str("."))
+                                         : str("-"));
+            }
+            return all.join(u' ');
+        }
+        bool becomes(const char* wanted) const {
+            const bool does = until([&] {
+                shop.agent->pump();
+                return shows() == str(wanted);
+            });
+            if (!does)
+                qWarning() << shows() << (panel() ? hint() : QString()) << shop.messages;
+            return does && shop.settles();
+        }
+        void type(const char* name, const char* number) const {
+            field(name).setFocus();
+            field(name).selectAll();
+            QTest::keyClicks(&field(name), Numbers::local(number));
+        }
+        void enter(const char* name, const char* number) const {
+            type(name, number);
+            QTest::keyClick(&field(name), Qt::Key_Return);
+        }
+        // Of the first object.
+        bool brings(const char* frame) const {
+            const bool does = until([&] {
+                shop.agent->pump();
+                return frameOf(shop, 0) == str(frame);
+            });
+            if (!does)
+                qWarning() << frameOf(shop, 0) << shop.messages;
+            return does && shop.settles();
         }
     };
 
@@ -5339,6 +5407,262 @@ private slots:
         writing.text().setPlainText(str("H").repeated(10001));
         QVERIFY(writing.strip.hint().contains(str("10000")));
         QVERIFY(!writing.strip.button("finish").isEnabled());
+    }
+
+    void changesTheNumbersOfAShape() {
+        Workshop shop(2);
+        const ShapeStrip strip{shop};
+        action(shop.window, "Change Shape")->trigger();
+        QCOMPARE(strip.shows(), str("nothing"));
+        QVERIFY(strip.hint().contains(str("Click a shape")));
+        QVERIFY(!strip.canApply());
+        shop.click({10, 20});
+        QVERIFY(strip.becomes("Rectangle width 50 height 30 radius 0"));
+        QVERIFY(!strip.canApply());
+        const auto before = shop.project().view()->revision;
+        strip.type("width", "80.5");
+        QVERIFY(strip.canApply());
+        strip.type("radius", "5");
+        QTest::keyClick(&strip.field("radius"), Qt::Key_Return);
+        // Its corner stays, and both numbers are one step.
+        QVERIFY(strip.brings("10.00,10.00 90.50,40.00"));
+        QCOMPARE(shop.project().view()->revision, before + 1);
+        QVERIFY(strip.becomes("Rectangle width 80.5 height 30 radius 5"));
+        QVERIFY(!strip.canApply());
+        QCOMPARE(QApplication::focusWidget(), &strip.field("radius"));
+        QCOMPARE(shop.selected(), QStringList{str("v1")});
+        // Undo is about the project again, with the keyboard still in the number.
+        QTest::keyClick(&strip.field("radius"), Qt::Key_Z, Qt::ControlModifier);
+        QVERIFY(strip.brings("10.00,10.00 60.00,40.00"));
+        QVERIFY(strip.becomes("Rectangle width 50 height 30 radius 0"));
+        // The other one has its own.
+        strip.type("width", "7");
+        shop.click({110, 20});
+        QVERIFY(until([&] { return strip.panel()->shape()->id() == str("v2"); }));
+        QVERIFY(strip.becomes("Rectangle width 50 height 30 radius 0"));
+        shop.click({10, 20}, Qt::ShiftModifier);
+        QVERIFY(strip.becomes("nothing"));
+        QVERIFY(strip.hint().contains(str("one shape")));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    void opensAShapeByDoubleClick() {
+        Workshop shop(2);
+        const ShapeStrip strip{shop};
+        const Nodes hand{shop};
+        hand.doubleClick({10, 20});
+        shop.release({10, 20});
+        QVERIFY(strip.becomes("Rectangle width 50 height 30 radius 0"));
+        QCOMPARE(QApplication::focusWidget(), &strip.field("width"));
+        QCOMPARE(strip.field("width").selectedText(), str("50"));
+        QCOMPARE(frameOf(shop, 0), str("10.00,10.00 60.00,40.00"));
+        // The next one too, and beside them it is no question.
+        hand.doubleClick({110, 20});
+        shop.release({110, 20});
+        QVERIFY(until([&] { return strip.panel()->shape()->id() == str("v2"); }));
+        QVERIFY(until([&] { return QApplication::focusWidget() == &strip.field("width"); }));
+        QTest::keyClick(&strip.field("width"), Qt::Key_Escape);
+        QVERIFY(!strip.panel());
+        QCOMPARE(QApplication::focusWidget(), &shop.canvas());
+        hand.doubleClick({300, 300});
+        shop.release({300, 300});
+        QVERIFY(!strip.panel());
+        // Other tools have their own use for it.
+        shop.click({10, 20});
+        action(shop.window, "Transform Tool")->trigger();
+        hand.doubleClick({10, 20});
+        shop.release({10, 20});
+        QVERIFY(!strip.panel());
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    void shapeNumbersFollowTheProject() {
+        Workshop shop(1);
+        const ShapeStrip strip{shop};
+        shop.click({10, 20});
+        action(shop.window, "Change Shape")->trigger();
+        QVERIFY(strip.becomes("Rectangle width 50 height 30 radius 0"));
+        // What is being typed stays when another program changes the rest.
+        strip.type("height", "25");
+        QVERIFY(doneAt(shop.agent->command(
+                    "shape.rectangle",
+                    obj({{"object", str("v1")}, {"width", 100}, {"radius", 3}}))) > 0);
+        QVERIFY(strip.becomes("Rectangle width 100 height 25 radius 3"));
+        QTest::keyClick(&strip.field("height"), Qt::Key_Return);
+        QVERIFY(strip.brings("10.00,10.00 110.00,35.00"));
+        // Stretched, it has no corner radius, and the keyboard does not stay in what is off.
+        strip.field("radius").setFocus();
+        QVERIFY(
+            doneAt(shop.agent->command(
+                "transform.scale",
+                obj({{"objects", str("v1")}, {"x", 2}, {"y", 1}, {"about", QJsonArray{10, 10}}}))) >
+            0);
+        QVERIFY(strip.becomes("Rectangle width 200 height 25 radius -"));
+        QCOMPARE(QApplication::focusWidget(), &strip.field("width"));
+        QVERIFY(strip.hint().contains(str("stretched")));
+        strip.enter("width", "50");
+        QVERIFY(strip.brings("10.00,10.00 60.00,35.00"));
+        // Gone, and there again.
+        QVERIFY(doneAt(shop.agent->command("arrange.delete", obj({{"objects", str("v1")}}))) > 0);
+        QVERIFY(strip.becomes("nothing"));
+        QCOMPARE(QApplication::focusWidget(), &shop.canvas());
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    void refusedShapeNumbersAreKept() {
+        Workshop shop(1);
+        const ShapeStrip strip{shop};
+        shop.click({10, 20});
+        action(shop.window, "Change Shape")->trigger();
+        QVERIFY(strip.becomes("Rectangle width 50 height 30 radius 0"));
+        strip.enter("width", "0");
+        QVERIFY(strip.hint().contains(str("above 0")));
+        QVERIFY(!strip.canApply());
+        strip.enter("width", "wide");
+        QVERIFY(strip.hint().contains(str("above 0")));
+        // Beyond what a sheet can have, so the host refuses it.
+        strip.enter("width", "2000000000");
+        QVERIFY(until([&] {
+            shop.agent->pump();
+            return shop.messages.size() == 1;
+        }));
+        QVERIFY(shop.settles());
+        QVERIFY(strip.becomes("Rectangle width 2000000000 height 30 radius 0"));
+        QVERIFY(strip.canApply());
+        QCOMPARE(frameOf(shop, 0), str("10.00,10.00 60.00,40.00"));
+        strip.enter("width", "20");
+        QVERIFY(strip.brings("10.00,10.00 30.00,40.00"));
+        QVERIFY(strip.becomes("Rectangle width 20 height 30 radius 0"));
+        QCOMPARE(shop.messages.size(), 1);
+    }
+
+    void changesAText() {
+        QSettings().remove(str("draw"));
+        Workshop shop(0);
+        action(shop.window, "Text")->trigger();
+        const Writing writing{shop};
+        writing.write("Hl");
+        writing.strip.type(str("x 100 y 50 size 50"));
+        QVERIFY(writing.hasLetters());
+        const QString family = writing.family();
+        writing.strip.enter("y");
+        QVERIFY(hasObjects(shop, 1));
+        QVERIFY(shop.settles());
+        const auto before = shop.project().view()->revision;
+
+        const ShapeStrip strip{shop};
+        QTest::keyClick(&shop.canvas(), Qt::Key_F2);
+        QVERIFY(strip.becomes("Text size 50 letter-spacing 0 line-spacing 120"));
+        auto& words = *strip.part<QPlainTextEdit>("text");
+        QCOMPARE(words.toPlainText(), str("Hl"));
+        QCOMPARE(QApplication::focusWidget(), &words);
+        QCOMPARE(strip.part<QFontComboBox>("family")->currentFont().family(), family);
+        QVERIFY(!strip.canApply());
+        // Return is a new line here.
+        QTest::keyClick(&words, Qt::Key_Return);
+        QTest::keyClicks(&words, str("i"));
+        strip.type("size", "20");
+        words.setFocus();
+        QTest::keyClick(&words, Qt::Key_Return, Qt::ControlModifier);
+        QVERIFY(until([&] {
+            shop.agent->pump();
+            return shop.project().view()->revision == before + 1;
+        }));
+        QVERIFY(strip.becomes("Text size 20 letter-spacing 0 line-spacing 120"));
+        QJsonObject shape = writing.shape(0);
+        QCOMPARE(shape[str("text")].toString(), str("Hl\ni"));
+        QCOMPARE(shape[str("em")].toDouble(), 20.0);
+        QCOMPARE(shape[str("family")].toString(), family);
+        QCOMPARE(words.toPlainText(), str("Hl\ni"));
+        QVERIFY(!strip.canApply());
+
+        // A letter that no font has: the text is not lost.
+        words.selectAll();
+        words.insertPlainText(QString(QChar(0xE123)));
+        QTest::keyClick(&words, Qt::Key_Return, Qt::ControlModifier);
+        QVERIFY(until([&] {
+            shop.agent->pump();
+            return shop.messages.size() == 1;
+        }));
+        QVERIFY(shop.settles());
+        QCOMPARE(words.toPlainText(), QString(QChar(0xE123)));
+        QVERIFY(strip.canApply());
+        // An empty one is not a text.
+        words.clear();
+        QVERIFY(!strip.canApply());
+        QVERIFY(strip.hint().contains(str("at least one letter")));
+        // Undo takes back what was written, and then what was done.
+        QCOMPARE(writing.shape(0)[str("text")].toString(), str("Hl\ni"));
+    }
+
+    void anotherFontForAText() {
+        Workshop shop(0);
+        QVERIFY(doneAt(shop.agent->command("draw.text", obj({{"on", str("l1")},
+                                                             {"text", str("Hl")},
+                                                             {"family", str("DejaVu Sans")},
+                                                             {"weight", 700},
+                                                             {"em", 50},
+                                                             {"align", str("right")},
+                                                             {"at", QJsonArray{200, 50}}}))) > 0);
+        QVERIFY(hasObjects(shop, 1));
+        const ShapeStrip strip{shop};
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Change Shape")->trigger();
+        QVERIFY(strip.becomes("Text size 50 letter-spacing 0 line-spacing 120"));
+        // It was made by its weight, and the box knows styles by their names.
+        auto& styles = *strip.part<QComboBox>("style");
+        QCOMPARE(styles.currentText(), str("Bold"));
+        QCOMPARE(strip.part<QComboBox>("align")->currentData().toString(), str("right"));
+        strip.enter("size", "40");
+        QVERIFY(strip.becomes("Text size 40 letter-spacing 0 line-spacing 120"));
+        const Writing writing{shop};
+        QCOMPARE(writing.shape(0)[str("weight")].toInt(), 700);
+        QCOMPARE(writing.shape(0)[str("style")].toString(), QString());
+        const int book = styles.findText(str("Book"));
+        QVERIFY(book >= 0);
+        styles.setCurrentIndex(book);
+        emit styles.activated(book);
+        QVERIFY(strip.canApply());
+        QTest::mouseClick(strip.part<QPushButton>("apply"), Qt::LeftButton);
+        QVERIFY(until([&] {
+            shop.agent->pump();
+            return writing.shape(0)[str("style")].toString() == str("Book");
+        }));
+        QCOMPARE(writing.shape(0)[str("weight")].toInt(), 400);
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    void whatHasNoNumbers() {
+        Workshop shop(2);
+        const ShapeStrip strip{shop};
+        shop.click({10, 20});
+        shop.click({110, 20}, Qt::ShiftModifier);
+        QVERIFY(shop.settles());
+        action(shop.window, "Group")->trigger();
+        QVERIFY(until([&] {
+            shop.agent->pump();
+            return shop.selected().size() == 1;
+        }));
+        QVERIFY(shop.settles());
+        action(shop.window, "Change Shape")->trigger();
+        QVERIFY(until([&] {
+            shop.agent->pump();
+            return strip.hint().contains(str("Ungroup"));
+        }));
+        QCOMPARE(strip.shows(), str("nothing"));
+        QCOMPARE(QApplication::focusWidget(), &shop.canvas());
+        // It goes on with whatever is selected next.
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(shop.settles());
+        shop.click({300, 300});
+        shop.click({110, 20});
+        QVERIFY(strip.becomes("Rectangle width 50 height 30 radius 0"));
+        QTest::keyClick(&shop.canvas(), Qt::Key_F2);
+        QCOMPARE(QApplication::focusWidget(), &strip.field("width"));
+        action(shop.window, "Select")->trigger();
+        QVERIFY(!strip.panel());
+        QCOMPARE(shop.messages.size(), 1); // about the group
     }
 
     void takesBackBeforeItUndoes() {

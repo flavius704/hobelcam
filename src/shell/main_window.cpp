@@ -251,6 +251,8 @@ void MainWindow::addDrawTools() {
     add(tr("Scissor&s"), {Tool::Kind::Cut}, menu);
     // As in the programs for the same work. A line that is being typed in keeps its letters.
     add(tr("Edit &Nodes"), {Tool::Kind::Nodes}, menu)->setShortcut(Qt::Key_N);
+    // The key that changes a name elsewhere.
+    add(tr("Change S&hape"), {Tool::Kind::Shape}, menu)->setShortcut(Qt::Key_F2);
     m_transform = add(tr("Transform T&ool"), {Tool::Kind::Transform}, nullptr);
     m_transform->setShortcut(Qt::CTRL | Qt::Key_T);
     paintToolIcons();

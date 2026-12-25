@@ -401,8 +401,12 @@ void Canvas::mouseDoubleClickEvent(QMouseEvent* event) {
     if (m_isPointing && m_wasTaken && !m_isHolding && !m_hasSpace &&
         event->button() == Qt::LeftButton)
         return;
-    if (!m_drawing || m_hasSpace || event->button() != Qt::LeftButton)
-        return mousePressEvent(event);
+    if (!m_drawing || m_hasSpace || event->button() != Qt::LeftButton) {
+        mousePressEvent(event);
+        if (!m_isPointing && m_gesture == Gesture::Press && m_press.isMove)
+            emit openAsked();
+        return;
+    }
     // Its first click has done what one click does, and may have finished it.
     if (m_drawing->isBegun() && m_drawing->tool().hasPoints())
         finishDrawing();

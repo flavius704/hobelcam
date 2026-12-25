@@ -186,6 +186,11 @@ ProjectTab::ProjectTab(Hosts hosts, proto::ProjectPath path, proto::Mode mode, Q
     connect(m_canvas, &Canvas::removeAsked, this, [this](const std::vector<doc::Id>& ids) {
         inTurn({Waiting::Kind::Edit, [this, ids] { m_copy->remove(ids); }});
     });
+    connect(m_canvas, &Canvas::openAsked, this, [this] {
+        // Beside other work the second click is only a click.
+        if (!m_pathPanel && (m_shapePanel || tool() == Tool{}))
+            useTool({Tool::Kind::Shape});
+    });
     connect(m_canvas, &Canvas::drawingChanged, this, &ProjectTab::showDrawing);
     connect(m_canvas, &Canvas::drawAsked, this, &ProjectTab::draw);
     connect(m_letterMaker, &LetterMaker::made, m_canvas, &Canvas::setLetters);
@@ -254,6 +259,10 @@ void ProjectTab::start(proto::Mode mode) {
     WorkingCopy* copy = m_copy.get();
     connect(copy, &WorkingCopy::changed, this, &ProjectTab::showView);
     connect(copy, &WorkingCopy::refused, this, [this](const QString& message) {
+        // The strip shows what was to become of the shape.
+        m_numbered = {};
+        if (m_shapePanel)
+            m_shapePanel->takeBack();
         leaveOut();
         sayRefused(message);
     });
@@ -470,6 +479,9 @@ void ProjectTab::carryOutWaiting() {
         next.act();
     }
     m_isCarryingOut = false;
+    // It does not ask as long as something waits.
+    if (m_waiting.empty())
+        showShape();
 }
 
 bool ProjectTab::dropWaiting(Waiting::Kind kind) {
@@ -769,6 +781,7 @@ void ProjectTab::showPanels() {
             m_checkPanel->setShown(m_client->view()->revision);
     }
     showTransformer();
+    showShape();
     showNodes();
     if (!m_pathPanel)
         return;
@@ -902,6 +915,8 @@ Tool ProjectTab::tool() const {
         return {Tool::Kind::Nodes};
     if (m_transformPanel)
         return {Tool::Kind::Transform};
+    if (m_shapePanel)
+        return {Tool::Kind::Shape};
     if (m_canvas->isPicking())
         return {Tool::Kind::Cut};
     const Drawing* drawing = m_canvas->drawing();
@@ -911,6 +926,8 @@ Tool ProjectTab::tool() const {
 void ProjectTab::useTool(const Tool& tool) {
     if (m_transformPanel && tool.kind == Tool::Kind::Transform)
         m_transformPanel->setFocusToFirst();
+    if (m_shapePanel && tool.kind == Tool::Kind::Shape)
+        goToNumbers();
     if (tool == this->tool() || (tool != Tool{} && !isReady()))
         return;
     leaveTool();
@@ -920,6 +937,8 @@ void ProjectTab::useTool(const Tool& tool) {
         beginToCut();
     } else if (tool.kind == Tool::Kind::Transform) {
         beginToTransform();
+    } else if (tool.kind == Tool::Kind::Shape) {
+        beginToChangeShape();
     } else if (tool.kind == Tool::Kind::Nodes) {
         beginToEditNodes();
     } else if (tool.kind == Tool::Kind::Draw) {
@@ -982,6 +1001,14 @@ void ProjectTab::leaveTool() {
         m_transformer = {};
         giveUp(Waiting::Kind::Order);
         m_canvas->setReference({});
+    }
+    if (m_shapePanel) {
+        m_shapePanel->hide();
+        m_shapePanel->disconnect(this);
+        m_shapePanel->deleteLater();
+        m_shapePanel = nullptr;
+        m_numbered = {};
+        m_goesToNumbers = false;
     }
     if (!m_drawPanel)
         return;
@@ -1142,6 +1169,98 @@ void ProjectTab::carryOut(const Scissors::Cut& cut, geom::Vec2 point) {
                       {text("at"), QJsonArray{point.x, point.y}},
                       {text("radius"), m_canvas->reach()}},
                      tr("Nothing was cut."));
+}
+
+// ---- The numbers that a shape was drawn with
+
+void ProjectTab::beginToChangeShape() {
+    m_shapePanel = new ShapePanel;
+    m_shapePanel->setObjectName(text("shapePanel"));
+    m_below->insertWidget(0, m_shapePanel);
+    m_shapePanel->show(); // now, so that it can have the keyboard
+    connect(m_shapePanel, &ShapePanel::asked, this, &ProjectTab::changeShape);
+    connect(m_shapePanel, &ShapePanel::escaped, this, [this] { useTool({}); });
+    connect(m_shapePanel, &ShapePanel::closed, this, [this] { useTool({}); });
+    m_goesToNumbers = true;
+    showShape();
+}
+
+void ProjectTab::showShape() {
+    if (!m_shapePanel)
+        return;
+    const std::vector<doc::Id> ids = m_canvas->selectedHere();
+    const auto showNone = [this](const QString& why) {
+        m_numbered = {};
+        // Or it would go on to a button.
+        if (m_shapePanel->isAncestorOf(window()->focusWidget()))
+            m_canvas->setFocus();
+        m_shapePanel->take(std::nullopt, why);
+    };
+    if (ids.empty())
+        return showNone(tr("Click a shape to change the numbers it was drawn with."));
+    if (ids.size() > 1)
+        return showNone(tr("Only one shape can be changed at a time."));
+    const std::int64_t view = m_client->view()->revision;
+    if (m_numbered.object == ids.front() && m_numbered.view == view)
+        return;
+    if (!m_copy->isBehind() && m_waiting.empty())
+        return askForNumbers(ids.front());
+    // Its numbers may not be the same after that. Those of another shape must not stay.
+    if (m_shapePanel->shape() && m_shapePanel->shape()->id() != ids.front())
+        showNone(tr("Something before this is still being worked out."));
+}
+
+void ProjectTab::askForNumbers(const doc::Id& object) {
+    m_numbered = {object, m_client->view()->revision, {}};
+    m_client->command(
+        text("query.get"), {{text("object"), object}},
+        [this, object, view = m_numbered.view](const ProjectClient::Outcome& outcome) {
+            if (!m_shapePanel || m_numbered.object != object || m_numbered.view != view)
+                return;
+            QString why;
+            std::optional<ShapeNumbers> numbers;
+            if (const proto::RpcError* error = refusal(outcome)) {
+                why = error->message;
+            } else {
+                const QJsonObject& reply = std::get<QJsonObject>(outcome);
+                m_numbered.revision = reply.value(text("revision")).toInteger();
+                numbers = ShapeNumbers::of(
+                    reply.value(text("value")).toObject().value(text("object")).toObject(), why);
+            }
+            const bool hadKeyboard = m_shapePanel->isAncestorOf(window()->focusWidget());
+            if (!numbers && hadKeyboard)
+                m_canvas->setFocus();
+            m_shapePanel->take(std::move(numbers), why);
+            if (std::exchange(m_goesToNumbers, false) && m_shapePanel->shape())
+                m_shapePanel->setFocusToFirst();
+        });
+}
+
+void ProjectTab::goToNumbers() {
+    m_goesToNumbers = !m_numbered.revision;
+    if (!m_goesToNumbers && m_shapePanel->shape())
+        m_shapePanel->setFocusToFirst();
+}
+
+void ProjectTab::changeShape() {
+    if (!isReady())
+        return;
+    const auto call = m_shapePanel->call();
+    if (!call)
+        return;
+    // What the arrow keys did comes first.
+    const std::vector<doc::Id> ids = takeSelected();
+    const doc::Id object = m_shapePanel->shape()->id();
+    // The numbers are worked out from how it is turned and scaled, so that must be known.
+    if (ids != std::vector{object} || m_numbered.object != object || !m_numbered.revision ||
+        m_numbered.view != m_client->view()->revision || m_copy->isBehind() || !m_waiting.empty())
+        return emit said(tr("Something before this is still being worked out. Try it again."));
+    QJsonObject args = call->args;
+    args.insert(text("object"), object);
+    m_shapePanel->follow(*call);
+    m_copy->asSeen(*m_numbered.revision, [&] {
+        m_copy->changeAt({object}, call->command, args, tr("Nothing was changed."));
+    });
 }
 
 // ---- Moving, turning and sizing by numbers

@@ -33,6 +33,9 @@ public:
     Lettering lettering() const;
     // Says nothing about it, and leaves alone what is the same already.
     void showText(const QString& text);
+    // The same for all of it, as something new that Undo does not go behind. False if this font is
+    // not installed. Then it shows one that is.
+    bool show(const Lettering& lettering);
     void setFocusToText();
     static void remember(const Lettering& lettering);
 

@@ -1745,6 +1745,129 @@ Takes either ids or select. Ids that are gone or inside a group are ignored and 
 | `generation` | integer | required | Grows whenever other objects are selected. |
 | `ignored` | object |  | With ids: the total and the ids that were not selected. |
 
+## shape
+
+### shape.ellipse
+
+Change the radii of a circle or an ellipse.
+
+```
+hobel shape ellipse <project.hbl>
+```
+
+What is not given stays, and so does the matrix: the values are those that query.get shows, before the matrix turns or scales them. The centre stays. A circle has two equal radii, so give both to keep it one.
+
+| Argument | Type | Notes | |
+|---|---|---|---|
+| `object` | id | required | The shape, on a layer or in a group. |
+| `rx` | number | mm, above 0 and at most 1e+09 | Radius along x. |
+| `ry` | number | mm, above 0 and at most 1e+09 | Radius along y. |
+
+| Result | Type | Notes | |
+|---|---|---|---|
+| `id` | id | required | The object. |
+
+Changes the document. One undo step.
+
+### shape.polygon
+
+Change the numbers of a regular polygon.
+
+```
+hobel shape polygon <project.hbl>
+```
+
+What is not given stays, and so does the matrix: the values are those that query.get shows, before the matrix turns or scales them. The centre stays.
+
+| Argument | Type | Notes | |
+|---|---|---|---|
+| `object` | id | required | The shape, on a layer or in a group. |
+| `radius` | number | mm, above 0 and at most 1e+09 | Distance from the centre to the vertices. |
+| `vertices` | integer | at least 3 and at most 10000 | Number of vertices. |
+| `angle` | number | degrees, at least -360 and at most 360 | Direction of the first vertex. |
+
+| Result | Type | Notes | |
+|---|---|---|---|
+| `id` | id | required | The object. |
+
+Changes the document. One undo step.
+
+### shape.rectangle
+
+Change the size or the corners of a rectangle.
+
+```
+hobel shape rectangle <project.hbl>
+```
+
+What is not given stays, and so does the matrix: the values are those that query.get shows, before the matrix turns or scales them. The lower left corner stays.
+
+| Argument | Type | Notes | |
+|---|---|---|---|
+| `object` | id | required | The shape, on a layer or in a group. |
+| `width` | number | mm, above 0 and at most 1e+09 | Width. |
+| `height` | number | mm, above 0 and at most 1e+09 | Height. |
+| `radius` | number | mm, at least 0 and at most 1e+09 | Radius of the corners, at most half the shorter side. |
+
+| Result | Type | Notes | |
+|---|---|---|---|
+| `id` | id | required | The object. |
+
+Changes the document. One undo step.
+
+### shape.star
+
+Change the numbers of a star.
+
+```
+hobel shape star <project.hbl>
+```
+
+What is not given stays, and so does the matrix: the values are those that query.get shows, before the matrix turns or scales them. The centre stays.
+
+| Argument | Type | Notes | |
+|---|---|---|---|
+| `object` | id | required | The shape, on a layer or in a group. |
+| `outer` | number | mm, above 0 and at most 1e+09 | Distance from the centre to the tips. |
+| `inner` | number | mm, above 0 and at most 1e+09 | Distance to the valleys, below outer. |
+| `tips` | integer | at least 3 and at most 10000 | Number of tips. |
+| `angle` | number | degrees, at least -360 and at most 360 | Direction of the first tip. |
+
+| Result | Type | Notes | |
+|---|---|---|---|
+| `id` | id | required | The object. |
+
+Changes the document. One undo step.
+
+### shape.text
+
+Change a text, its font or its numbers.
+
+```
+hobel shape text <project.hbl>
+```
+
+What is not given stays, and so does the matrix: the values are those that query.get shows, before the matrix turns or scales them. The anchor stays. A weight or italic without a style empties the style, which would decide alone. The letters are made again with the font that is installed now, so a text whose font is missing takes no change without another family. Refused like draw.text.
+
+| Argument | Type | Notes | |
+|---|---|---|---|
+| `object` | id | required | The shape, on a layer or in a group. |
+| `text` | text |  | The text, lines separated by LF. |
+| `family` | text |  | An installed font family. |
+| `style` | text |  | A style of the family. Empty: weight and italic choose. |
+| `weight` | integer | at least 1 and at most 1000 | From 1 to 1000: 400 is regular, 700 bold. |
+| `italic` | true\|false |  | Italic or oblique letters. |
+| `em` | number | mm, above 0 and at most 1e+09 | Height of the em square. |
+| `align` | left\|center\|right |  | Which point of every line lies at x: its left end, its middle or its right end. |
+| `letter_spacing` | number | at least -1 and at most 10 | Extra distance between neighbouring letters, as a multiple of em. |
+| `line_spacing` | number | above 0 and at most 10 | From one baseline to the next, as a multiple of em. |
+
+| Result | Type | Notes | |
+|---|---|---|---|
+| `id` | id | required | The object. |
+
+Changes the document. One undo step.
+
 ## sheet
 
 ### sheet.add

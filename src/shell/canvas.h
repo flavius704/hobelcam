@@ -139,6 +139,9 @@ signals:
     void moveAsked(const std::vector<hobel::doc::Id>& ids, hobel::geom::Vec2 by);
     void removeAsked(const std::vector<hobel::doc::Id>& ids);
 
+    // An object was double-clicked. The first click has selected it.
+    void openAsked();
+
     void drawingChanged();
     void drawAsked(const hobel::shell::DrawCall& call, int number);
     void drawBlocked();                     // someone tried

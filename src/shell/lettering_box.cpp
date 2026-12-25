@@ -152,6 +152,28 @@ void LetteringBox::showText(const QString& text) {
     m_text->moveCursor(QTextCursor::End);
 }
 
+bool LetteringBox::show(const Lettering& lettering) {
+    const QSignalBlocker blocker(this);
+    showText(lettering.text);
+    m_text->document()->clearUndoRedoStacks();
+    m_align->setCurrentIndex(std::max(0, m_align->findData(doc::alignName(lettering.align))));
+    if (m_family->findText(lettering.family) < 0)
+        return false;
+    m_family->setCurrentFont(QFont(lettering.family));
+    QString same = lettering.style;
+    if (same.isEmpty()) {
+        // These two say which one it is. The plainest has the shortest name: "Condensed Bold" is
+        // as bold as "Bold".
+        for (const QString& style : QFontDatabase::styles(lettering.family))
+            if (QFontDatabase::weight(lettering.family, style) == lettering.weight &&
+                QFontDatabase::italic(lettering.family, style) == lettering.isItalic &&
+                (same.isEmpty() || style.size() < same.size()))
+                same = style;
+    }
+    showStyles(same);
+    return !same.isEmpty() && m_style->currentText() == same;
+}
+
 void LetteringBox::setFocusToText() {
     m_text->setFocus();
 }

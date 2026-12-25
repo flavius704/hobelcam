@@ -5,6 +5,7 @@
 #include "shell/corner_picker.h"
 #include "shell/project_client.h"
 #include "shell/scissors.h"
+#include "shell/shape_panel.h"
 #include "shell/sheet_index.h"
 #include "shell/tool.h"
 #include "shell/transformer.h"
@@ -141,6 +142,11 @@ private:
     void showTransformer();
     void pickReference(bool isPicking);
     void transform(const TransformOrder& order);
+    void beginToChangeShape();
+    void showShape(); // the numbers of the selected object
+    void askForNumbers(const doc::Id& object);
+    void changeShape();
+    void goToNumbers(); // with the keyboard, as soon as they are there
     void beginToEditNodes();
     void showNodes(); // of the selected object, if it has any to change
     void showNodePanel();
@@ -249,6 +255,15 @@ private:
     CornerPicker m_corners;
     Transformer m_transformer;
     QPointer<TransformPanel> m_transformPanel;
+    QPointer<ShapePanel> m_shapePanel;
+    // What the host was asked about last, and the revision that its answer is from.
+    struct Numbered {
+        doc::Id object;
+        std::int64_t view = 0; // when it was asked
+        std::optional<std::int64_t> revision;
+    };
+    Numbered m_numbered;
+    bool m_goesToNumbers = false;
     std::unique_ptr<NodeHand> m_nodeHand;
     QPointer<NodePanel> m_nodePanel;
     QString m_noNodes; // why there are none
