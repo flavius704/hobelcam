@@ -515,7 +515,12 @@ private slots:
                 for (const Contour& contour : *outcome.contours[i])
                     left += contour.length();
         QVERIFY(std::abs(left - 2 * 101 * 100) < 1e-6);
-        QVERIFY(timer.elapsed() < 20000);
+#ifdef __SANITIZE_ADDRESS__
+        constexpr int kMost = 100'000; // about 20 s of work there
+#else
+        constexpr int kMost = 20'000;
+#endif
+        QVERIFY2(timer.elapsed() < kMost, QByteArray::number(timer.elapsed()));
     }
 };
 

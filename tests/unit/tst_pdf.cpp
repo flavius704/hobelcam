@@ -1097,7 +1097,12 @@ private slots:
         work.mostWork /= 16; // All of it takes more than four minutes there.
 #endif
         QCOMPARE(shapes(readPdf(file("/F Do", parts), work)), u"error limit"_s);
-        QVERIFY2(timer.elapsed() < 60'000, qPrintable(QString::number(timer.elapsed())));
+#ifdef __SANITIZE_ADDRESS__
+        constexpr int kMost = 180'000;
+#else
+        constexpr int kMost = 60'000;
+#endif
+        QVERIFY2(timer.elapsed() < kMost, qPrintable(QString::number(timer.elapsed())));
         // And packed ones very much text.
         PdfOptions small;
         small.mostWork = 100'000;

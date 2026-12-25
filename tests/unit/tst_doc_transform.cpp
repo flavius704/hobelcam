@@ -353,6 +353,116 @@ private slots:
                  boundsOf(session, "v5").min.y + boundsOf(session, "v5").max.y);
     }
 
+    // Each edge, measured on the boxes before and after. Without `as` nothing is different.
+    void alignsAsAGroup() {
+        const std::vector<const char*> ids{"v1", "v2", "v5", "v7"}; // v7 is on another sheet
+        const auto all = [&](const Session& session, std::size_t count) {
+            Bounds box;
+            for (std::size_t i = 0; i < count; ++i)
+                box.include(boundsOf(session, ids[i]));
+            return box;
+        };
+        const auto place = [](const Bounds& box, const QString& edge) {
+            const Vec2 middle{(box.min.x + box.max.x) / 2.0, (box.min.y + box.max.y) / 2.0};
+            return edge == u"left"       ? Vec2{box.min.x, 0.0}
+                   : edge == u"right"    ? Vec2{box.max.x, 0.0}
+                   : edge == u"bottom"   ? Vec2{0.0, box.min.y}
+                   : edge == u"top"      ? Vec2{0.0, box.max.y}
+                   : edge == u"centre-x" ? Vec2{middle.x, 0.0}
+                   : edge == u"centre-y" ? Vec2{0.0, middle.y}
+                                         : middle;
+        };
+        for (const char* edge :
+             {"left", "right", "bottom", "top", "centre-x", "centre-y", "centre"}) {
+            for (const char* to : {"sheet", "together"}) {
+                Session session(registry(), sample());
+                const Bounds sheet{{0.0, 0.0}, {600.0, 400.0}};
+                const Bounds target = str(to) == u"sheet" ? sheet : all(session, 4);
+                const Bounds three = all(session, 3);
+                std::vector<Vec2> by(4, place(target, str(edge)) - place(three, str(edge)));
+                by[3] = place(target, str(edge)) - place(boundsOf(session, "v7"), str(edge));
+                std::vector<Bounds> before;
+                for (const char* id : ids)
+                    before.push_back(boundsOf(session, id));
+                // The order in which they are named makes no difference.
+                const Run run{session};
+                QVERIFY(run("transform.align", {{str("objects"), str("v7 v5 v1 v2")},
+                                                {str("edge"), str(edge)},
+                                                {str("to"), str(to)},
+                                                {str("as"), str("group")}}));
+                for (std::size_t i = 0; i < ids.size(); ++i) {
+                    const Bounds now = boundsOf(session, ids[i]);
+                    QVERIFY2(near(now.min, before[i].min + by[i]), edge);
+                    QVERIFY2(near(now.max, before[i].max + by[i]), edge);
+                }
+                Session plain(registry(), sample());
+                Session named(registry(), sample());
+                const QJsonObject without{{str("objects"), str("v1 v2 v5 v7")},
+                                        {str("edge"), str(edge)},
+                                        {str("to"), str(to)}};
+                QJsonObject with = without;
+                with.insert(str("as"), str("each"));
+                QVERIFY(Run{plain}("transform.align", without));
+                QVERIFY(Run{named}("transform.align", with));
+                for (const char* id : ids) {
+                    QCOMPARE(boundsOf(plain, id).min, boundsOf(named, id).min);
+                    const Vec2 there = place(boundsOf(plain, id), str(edge));
+                    QVERIFY2(near(there, place(target, str(edge))), edge);
+                }
+            }
+        }
+    }
+
+    void centreOnTheSheet() {
+        Session session(registry(), sample());
+        const Run run{session};
+        const auto middle = [&](const char* id) {
+            const Bounds box = boundsOf(session, id);
+            return Vec2{(box.min.x + box.max.x) / 2.0, (box.min.y + box.max.y) / 2.0};
+        };
+        const auto centred = [&](const char* objects, const char* as) {
+            return run("transform.align", {{str("objects"), str(objects)},
+                                           {str("edge"), str("centre")},
+                                           {str("to"), str("sheet")},
+                                           {str("as"), str(as)}});
+        };
+        // The box around v1, v2 and v5 runs from (0, 0) to (22, 12). v7 is alone on its sheet.
+        const Vec2 moved{300.0 - 11.0, 200.0 - 6.0};
+        const std::vector<const char*> ids{"v1", "v3", "v4", "v5"};
+        std::vector<Vec2> before;
+        for (const char* id : ids)
+            before.push_back(middle(id));
+        const auto first = centred("v1 v2 v5 v7", "group");
+        QVERIFY(first);
+        for (std::size_t i = 0; i < ids.size(); ++i)
+            QVERIFY2(near(middle(ids[i]), before[i] + moved), ids[i]);
+        QVERIFY(near(middle("v7"), {300.0, 200.0}));
+
+        // Once more is nothing to undo.
+        const auto again = centred("v1 v2 v5 v7", "group");
+        QVERIFY(again);
+        QCOMPARE(again.value().revision, first.value().revision);
+
+        // A group moves with everything in it.
+        QVERIFY(centred("v2", "group"));
+        QVERIFY(near(middle("v2"), {300.0, 200.0}));
+        QVERIFY(near(middle("v4") - middle("v3"), before[2] - before[1]));
+
+        // Each by itself.
+        QVERIFY(centred("v1 v5", "each"));
+        QVERIFY(near(middle("v1"), {300.0, 200.0}));
+        QVERIFY(near(middle("v5"), {300.0, 200.0}));
+
+        // As a group along one axis only.
+        QVERIFY(run("transform.align", {{str("objects"), str("v1 v2")},
+                                        {str("edge"), str("left")},
+                                        {str("to"), str("sheet")},
+                                        {str("as"), str("group")}}));
+        QCOMPARE(std::min(boundsOf(session, "v1").min.x, boundsOf(session, "v2").min.x), 0.0);
+        QVERIFY(near(middle("v1") - middle("v2"), {0.0, 0.0}));
+        QCOMPARE(code(centred("v1 v6", "group")), str("locked"));
+    }
+
     void distributeCentresAndGaps() {
         Project p = test::emptyProject();
         // Sizes 1, 3, 1, 2 at uneven places, given out of order.

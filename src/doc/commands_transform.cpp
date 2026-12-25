@@ -352,37 +352,47 @@ Transform along(Axis axis, double distance) {
     return Transform::translation(axis == Axis::X ? Vec2{distance, 0.0} : Vec2{0.0, distance});
 }
 
-// Where an edge or centre of a box is, along its axis.
-struct Edge {
-    Axis axis = Axis::X;
-    double (*of)(const Bounds&, Axis) = low;
-};
-
-Edge edgeArgument(const Arguments& arguments) {
-    const QString edge = arguments.text("edge");
-    const Axis axis = edge == u"left" || edge == u"centre-x" || edge == u"right" ? Axis::X : Axis::Y;
-    if (edge == u"left" || edge == u"bottom")
-        return {axis, low};
-    if (edge == u"right" || edge == u"top")
-        return {axis, high};
-    return {axis, middle};
+// How far a box has to move to put the edge named, or the centre, where that of `target` is.
+Vec2 moveTo(const Bounds& target, const Bounds& box, const QString& edge) {
+    const Vec2 middles = centre(target) - centre(box);
+    if (edge == u"centre")
+        return middles;
+    if (edge == u"centre-x")
+        return {middles.x, 0.0};
+    if (edge == u"centre-y")
+        return {0.0, middles.y};
+    if (edge == u"left")
+        return {target.min.x - box.min.x, 0.0};
+    if (edge == u"right")
+        return {target.max.x - box.max.x, 0.0};
+    if (edge == u"bottom")
+        return {0.0, target.min.y - box.min.y};
+    return {0.0, target.max.y - box.max.y};
 }
 
 Result<QJsonObject> align(CommandContext& context, const Arguments& arguments) {
     const auto places = editableObjects(context, arguments);
     if (!places)
         return places.error();
-    const Edge edge = edgeArgument(arguments);
+    const QString edge = arguments.text("edge");
     const bool toSheet = arguments.text("to") == u"sheet";
+    const bool asGroup = arguments.text("as") == u"group";
     const Bounds together = boundsOf(places.value());
+    std::map<const Sheet*, Bounds> onSheet;
+    if (asGroup)
+        for (const ObjectPlace& place : places.value())
+            onSheet[place.sheet].include(objectBounds(*place.object));
     return applyEach(context, places.value(), [&](const ObjectPlace& place) {
-        const Bounds bounds = objectBounds(*place.object);
+        const Bounds bounds = asGroup ? onSheet[place.sheet] : objectBounds(*place.object);
         if (bounds.empty())
             return Transform{};
         Bounds target = together;
         if (toSheet)
             target = {{0.0, 0.0}, {place.sheet->size.width, place.sheet->size.height}};
-        return along(edge.axis, edge.of(target, edge.axis) - edge.of(bounds, edge.axis));
+        const Vec2 move = moveTo(target, bounds, edge);
+        // The middle of a box that was moved there can be off by the last digit. Doing it again
+        // would then be a step to undo that nobody can see.
+        return length(move) <= geom::tol::kSamePoint ? Transform{} : Transform::translation(move);
     });
 }
 
@@ -651,17 +661,24 @@ std::vector<Command> transformCommands() {
         {Field::of(ValueType::Id, "ids", "The copies, object by object, in order.").many()}));
     all.push_back(transform(
         "transform.align", "Line up an edge or the centre of each object.",
-        {Field::choice("edge", "Which edge or centre.",
-                       {QStringLiteral("left"), QStringLiteral("centre-x"),
-                        QStringLiteral("right"), QStringLiteral("bottom"),
-                        QStringLiteral("centre-y"), QStringLiteral("top")})
+        {Field::choice("edge", "Which edge or centre. centre is both ways at once.",
+                       {QStringLiteral("left"), QStringLiteral("centre-x"), QStringLiteral("right"),
+                        QStringLiteral("bottom"), QStringLiteral("centre-y"), QStringLiteral("top"),
+                        QStringLiteral("centre")})
              .require(),
          Field::choice("to", "With the box around all the objects, or with each one's sheet.",
                        {QStringLiteral("together"), QStringLiteral("sheet")})
-             .orElse(QStringLiteral("together"))},
+             .orElse(QStringLiteral("together")),
+         Field::choice("as",
+                       "Each object by itself, or all those on one sheet as a group, which keeps "
+                       "their places in relation to each other.",
+                       {QStringLiteral("each"), QStringLiteral("group")})
+             .orElse(QStringLiteral("each"))},
         align,
-        "Each object moves along one axis only, by the box around its contours. An object "
-        "without contours stays where it is."));
+        "What moves goes by the box around its contours, and along one axis only, except with "
+        "centre. Together is the box around the objects of all sheets. An object without contours "
+        "stays where it is if it moves by itself. So does what is there already, to a millionth "
+        "of a millimetre."));
     all.push_back(transform(
         "transform.distribute", "Space objects evenly along x or y.",
         {Field::choice("axis", "Along which axis.", {QStringLiteral("x"), QStringLiteral("y")})

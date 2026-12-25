@@ -189,7 +189,7 @@ private slots:
     void toolsAreComplete() {
         QCOMPARE(pathTools().size(), std::size_t(13));
         QCOMPARE(shapeTools().size(), std::size_t(8));
-        QCOMPARE(transformTools().size(), std::size_t(9));
+        QCOMPARE(transformTools().size(), std::size_t(10));
         QCOMPARE(arrangeTools().size(), std::size_t(6));
         doc::Registry registry;
         QVERIFY(doc::addShapeCommands(registry));
