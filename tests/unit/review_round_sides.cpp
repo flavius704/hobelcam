@@ -192,6 +192,26 @@ void shortEdges(Random& random, int count, bool isArc) {
     tally.report();
 }
 
+// Almost a whole circle, which ends close to the corner it starts from. The edge is long all the
+// same. Next to the corner the line is a hair inside it, less than what counts as the same place,
+// and outside for the rest of its way.
+void comesBack(Random& random, int count) {
+    Tally tally{"circles that end near the corner"};
+    for (int i = 0; i < count; ++i) {
+        const double r = inLog(random, 1, 200);
+        const double deep = inLog(random, 1e-10, 5e-7);
+        const double open = std::sqrt(2.0 * deep / r);
+        const double gap = inLog(random, 2e-6, 0.1);
+        const double a = 2.0 * pi - gap / r;
+        const double size = in(random, 1, 50);
+        tally.look(
+            Segment::line({0, 0}, {-size, size * open}),
+            Segment::arc({0, 0}, {-r * std::sin(a), r * (1 - std::cos(a))}, -std::tan(a / 4)),
+            anyPose(random, 1, 1, 100), "gap", gap);
+    }
+    tally.report();
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -208,6 +228,7 @@ int main(int argc, char** argv) {
     shortEdges(random, count, true);
     shortEdges(random, count, false);
     noHandle(random, count);
+    comesBack(random, count);
     std::printf("%d failures\n", failures);
     return failures == 0 ? 0 : 1;
 }
