@@ -640,7 +640,7 @@ void ProjectTab::moveBy(const std::vector<doc::Id>& ids, int layers, const doc::
 
 void ProjectTab::usePathTool(const PathTool& tool) {
     const bool takesClicks = tool.clicks != PathTool::Clicks::None;
-    if (!isReady() || (!takesClicks && takeSelected().empty()))
+    if (!isReady() || (!takesClicks && !tool.isAboutSheet && takeSelected().empty()))
         return;
     m_canvas->leaveGesture();
     if (tool.fields.empty()) {
@@ -680,8 +680,23 @@ void ProjectTab::usePathTool(const PathTool& tool) {
 }
 
 void ProjectTab::runPathTool(const PathTool& tool, QJsonObject args) {
-    const std::vector<doc::Id> ids = takeSelected();
     const QString failed = QCoreApplication::translate("hobel::shell::PathTool", tool.failed);
+    if (tool.isAboutSheet) {
+        const auto shared = toolArguments(tool, args, {m_canvas->sheet()});
+        const auto reply = [this, &tool, failed,
+                            before = m_copy->selection()](const ProjectClient::Outcome& outcome) {
+            if (const auto* error = refusal(outcome))
+                return sayRefused(error->message + u' ' + failed);
+            pathDone(tool, *before, std::get<QJsonObject>(outcome));
+            showView(); // the one with the line may have come first
+        };
+        // It looks at the sheet as it is by then, so there is nothing to guard against.
+        inTurn({Waiting::Kind::Edit, [this, command = text(tool.command), args = *shared, reply] {
+                    m_copy->run(command, args, reply);
+                }});
+        return;
+    }
+    const std::vector<doc::Id> ids = takeSelected();
     if (args.contains(text("cutters"))) {
         const auto shared = pathArguments(args, ids);
         if (!shared)
@@ -701,7 +716,7 @@ void ProjectTab::pathDone(const PathTool& tool, const IdSet& before, const QJson
     const QJsonObject value = result.value(text("value")).toObject();
     QString message = pathResult(tool, result);
     if (!changedAnything(result))
-        message = QCoreApplication::translate("hobel::shell::PathTool", tool.nothing);
+        message = pathNothing(tool, value);
     if (const QString left = pathLeft(value); !left.isEmpty())
         message += u' ' + left;
     // That something was turned can be seen.
@@ -756,7 +771,9 @@ void ProjectTab::showPanels() {
         return;
     // Only a change of these can change what it would do.
     const std::int64_t revision = m_client->view()->revision;
-    std::vector<doc::Id> ids = m_canvas->selectedHere();
+    std::vector<doc::Id> ids = m_pathPanel->tool().isAboutSheet
+                                   ? std::vector<doc::Id>{m_canvas->sheet()}
+                                   : m_canvas->selectedHere();
     if (ids == m_pathObjects && revision == m_pathSeen)
         return;
     m_pathObjects = ids;

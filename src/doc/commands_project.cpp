@@ -211,7 +211,9 @@ Result<bool> addShapeCommands(Registry& registry) {
     for (auto* group : {booleanCommands, cornerCommands, pathCommands, nodeCommands})
         if (const auto added = addAll(registry, group()); !added)
             return added;
-    return registry.add(removeDoubledCommand());
+    if (const auto added = registry.add(removeDoubledCommand()); !added)
+        return added;
+    return registry.add(cutLeftoverCommand());
 }
 
 Result<bool> addTextCommands(Registry& registry, TextOutliner outliner) {

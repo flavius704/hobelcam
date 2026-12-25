@@ -21,6 +21,10 @@ inline constexpr double kFlatArc = 1e-9;
 // Default gap that "join" closes. The user can change it for each call.
 inline constexpr double kJoinGap = 1e-2;
 
+// How much each side of the leftover of a sheet may be shorter than the largest one possible.
+// Finding it exactly along slanted and round outlines would be work for less than a saw takes.
+inline constexpr double kLeftoverStep = 0.1;
+
 // Radians. An arc of a file that lacks less than this to a full turn is a circle or a whole
 // ellipse: some programs write the angle with six digits. On a 1 m circle it is 0.01 mm.
 inline constexpr double kFullTurn = 1e-5;

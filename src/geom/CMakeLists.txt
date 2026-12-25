@@ -9,6 +9,7 @@ hobel_module(geom SOURCES
   fit.cpp fit.h
   contour.cpp contour.h
   intersect.cpp intersect.h
+  leftover.cpp leftover.h
   nodes.cpp nodes.h
   number.cpp number.h
   offset.cpp offset.h

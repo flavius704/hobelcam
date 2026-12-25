@@ -263,6 +263,7 @@ int main() {
                              "-")["id"]
                              .toString();
     run("arrange.copy", on(qPrintable(twin), {{"by", at(1, 0)}}), "-");
+    run("path.cut-leftover", {{"sheet", "s1"}, {"distance", 5}}, "- -"); // a layer and a line
     run("path.remove-doubled", on("inside=0,90,99,110"));
     run("arrange.delete", on("inside=0,90,99,110"));
 

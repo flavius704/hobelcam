@@ -16,6 +16,7 @@ hobel_test(tst_polynomial SOURCES unit/tst_polynomial.cpp DEPENDS hobel_geom)
 hobel_test(tst_fit SOURCES unit/tst_fit.cpp DEPENDS hobel_geom)
 hobel_test(tst_check SOURCES unit/tst_check.cpp DEPENDS hobel_geom)
 hobel_test(tst_doubled SOURCES unit/tst_doubled.cpp DEPENDS hobel_geom)
+hobel_test(tst_leftover SOURCES unit/tst_leftover.cpp DEPENDS hobel_geom)
 hobel_test(tst_shapes SOURCES unit/tst_shapes.cpp DEPENDS hobel_geom)
 hobel_test(tst_bspline SOURCES unit/tst_bspline.cpp DEPENDS hobel_geom)
 hobel_test(tst_fillet SOURCES unit/tst_fillet.cpp DEPENDS hobel_geom)
@@ -58,6 +59,8 @@ target_compile_options(review_node_commands PRIVATE -UQT_NO_CAST_FROM_ASCII)
 hobel_test(tst_node_commands SOURCES unit/tst_node_commands.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
 hobel_test(tst_doubled_commands SOURCES unit/tst_doubled_commands.cpp unit/doc_samples.h
+    DEPENDS hobel_doc)
+hobel_test(tst_leftover_commands SOURCES unit/tst_leftover_commands.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
 hobel_test(tst_shape_commands SOURCES unit/tst_shape_commands.cpp unit/doc_samples.h
     DEPENDS hobel_doc)

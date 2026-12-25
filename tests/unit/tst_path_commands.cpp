@@ -238,9 +238,11 @@ private slots:
             QCOMPARE(declarationProblems(*c), QStringList());
             QVERIFY(canBeStep(*c));
         }
-        QCOMPARE(names, str("path.break-apart path.close path.extend path.fit-arcs path.join "
-                            "path.offset path.remove-doubled path.simplify path.split path.trim")
-                            .split(u' '));
+        QCOMPARE(
+            names,
+            str("path.break-apart path.close path.cut-leftover path.extend path.fit-arcs path.join "
+                "path.offset path.remove-doubled path.simplify path.split path.trim")
+                .split(u' '));
     }
 
     // ---- Joining

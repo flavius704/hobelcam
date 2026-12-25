@@ -1011,6 +1011,35 @@ Each by itself: by moving both ends to the middle between them, with a line from
 
 Changes the document. One undo step.
 
+### path.cut-leftover
+
+Draw the line that cuts the largest unused rectangle off a sheet.
+
+```
+hobel path cut-leftover <project.hbl>
+```
+
+Everything on visible layers counts, whatever is selected, and the size of the sheet is the usable area. The line is straight and runs along X or Y from one edge of the sheet to the opposite one, or with allow_corner to the one beside it. It is an open path on a layer named "Cut Leftover", which is made if there is none. A line that an earlier call drew there does not count as drawn, and is changed, or removed if nothing can be kept any more. The distance is measured along X and Y. Refused with locked if that layer is locked.
+
+| Argument | Type | Notes | |
+|---|---|---|---|
+| `sheet` | id | required | The sheet. |
+| `distance` | number | required, mm, at least 0 | The line stays at least this far from everything drawn. |
+| `allow_corner` | true\|false | default false | Allow one right angle in the line, if that keeps a larger rectangle. |
+
+| Result | Type | Notes | |
+|---|---|---|---|
+| `id` | id |  | The line. Left out if there is no such rectangle. |
+| `layer` | id |  | The layer that it is on. |
+| `kept` | WxH | mm | The rectangle that stays, up to the line. The cutter takes its part of it. |
+| `at` | x,y | mm | Its lower left corner. |
+| `with_corner` | WxH | mm | What a line with a corner would keep, if that is more and not allowed. |
+| `removed` | id |  | The line of an earlier call, if there is no such rectangle any more. |
+| `all_free` | true\|false | required | Whether nothing on the sheet has to be cut off. |
+| `hidden` | integer | required | Objects on hidden layers, which do not count. |
+
+Changes the document. One undo step.
+
 ### path.extend
 
 Lengthen the end of an open contour until it meets something.

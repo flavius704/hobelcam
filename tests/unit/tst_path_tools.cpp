@@ -186,8 +186,52 @@ private slots:
     }
 
     // Each is a command of the project, with arguments that it has, and the usual ones are taken.
+    void tellsAboutTheLeftover_data() {
+        QTest::addColumn<QJsonObject>("value");
+        QTest::addColumn<bool>("isChange");
+        QTest::addColumn<QString>("said");
+        const auto sides = [](double x, double y) { return QJsonArray{x, y}; };
+        QTest::newRow("a line")
+            << obj({{"all_free", false}, {"id", str("v2")}, {"kept", sides(1680, 1250)}}) << true
+            << QStringLiteral("Leftover up to the line: 1680 \u00d7 1250 mm.");
+        QTest::newRow("more with a corner")
+            << obj({{"all_free", false},
+                    {"id", str("v2")},
+                    {"kept", sides(490, 1250)},
+                    {"with_corner", sides(2000, 1000)}})
+            << true
+            << QStringLiteral("Leftover up to the line: 490 \u00d7 1250 mm. An L-shaped line would "
+                              "keep 2000 \u00d7 1000 mm.");
+        QTest::newRow("the same line")
+            << obj({{"all_free", false}, {"id", str("v2")}, {"kept", sides(1680, 1250)}}) << false
+            << QStringLiteral("The line is there already. Leftover up to "
+                              "the line: 1680 \u00d7 1250 mm.");
+        QTest::newRow("only with a corner")
+            << obj({{"all_free", false}, {"with_corner", sides(2000, 1000)}}) << false
+            << QStringLiteral("No straight line keeps this distance and leaves a rectangle. An "
+                              "L-shaped line would keep 2000 \u00d7 1000 mm.");
+        QTest::newRow("none")
+            << obj({{"all_free", false}}) << false
+            << str("No straight line keeps this distance and leaves a rectangle.");
+        QTest::newRow("empty") << obj({{"all_free", true}}) << false
+                               << str("Nothing is drawn on this sheet, so there is nothing to cut "
+                                      "off.");
+        QTest::newRow("gone") << obj({{"all_free", false}, {"removed", str("v2")}}) << true
+                              << str("No leftover is possible any more, so the earlier line goes.");
+    }
+    void tellsAboutTheLeftover() {
+        QFETCH(QJsonObject, value);
+        QFETCH(bool, isChange);
+        const PathTool& tool = *toolFor(str("path.cut-leftover"));
+        QTEST(isChange ? pathResult(tool, obj({{"value", value}})) : pathNothing(tool, value),
+              "said");
+        QCOMPARE(pathLeft(value), QString());
+        QCOMPARE(pathLeft(obj({{"hidden", 3}})),
+                 str("Objects on hidden layers, which do not count: 3."));
+    }
+
     void toolsAreComplete() {
-        QCOMPARE(pathTools().size(), std::size_t(13));
+        QCOMPARE(pathTools().size(), std::size_t(14));
         QCOMPARE(shapeTools().size(), std::size_t(8));
         QCOMPARE(transformTools().size(), std::size_t(10));
         QCOMPARE(arrangeTools().size(), std::size_t(6));
@@ -226,7 +270,9 @@ private slots:
                             QVERIFY2(registry.check(*command, *all), choice.value);
                     }
                 }
-                const auto all = pathArguments(args, {str("v1"), str("v2")});
+                const auto all = tool.isAboutSheet
+                                     ? toolArguments(tool, args, {str("s1")})
+                                     : toolArguments(tool, args, {str("v1"), str("v2")});
                 QVERIFY2(all && registry.check(*command, *all), tool.command);
                 // The ends of what may be typed are values that the command takes.
                 for (const PathField& field : tool.fields)

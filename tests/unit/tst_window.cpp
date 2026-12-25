@@ -3214,6 +3214,53 @@ private slots:
     }
 
     // The sheet is 600 by 400 mm. What is selected keeps its places in relation to each other.
+    void cutsTheLeftover() {
+        QSettings().remove(str("path"));
+        Workshop shop(1);
+        action(shop.window, "Select None")->trigger();
+        QAction* cut = action(shop.window, "Cut Leftover...");
+        QVERIFY(until([&] { return shop.selected().isEmpty() && cut->isEnabled(); }));
+        cut->trigger();
+        Below panel{shop};
+        QCOMPARE(panel.number().text(), str("20"));
+        auto& turns = panel.part<QCheckBox>("allowCorner");
+        QVERIFY(!turns.isChecked());
+        // The rectangle ends at 60, 40, and the sheet is 600 x 400.
+        QVERIFY(panel.says("Leftover up to the line: 520 \xd7 400 mm."));
+        panel.number().setText(str("30"));
+        QVERIFY(panel.says("Leftover up to the line: 510 \xd7 400 mm."));
+        // It follows what is drawn, though nothing is selected.
+        rectangleAt(shop, {0, 0}, 500, 20);
+        QVERIFY(panel.says("Leftover up to the line: 600 \xd7 330 mm."));
+        rectangleAt(shop, {0, 0}, 20, 390);
+        QVERIFY(panel.says("Leftover up to the line: 70 \xd7 400 mm. An L-shaped line would keep "
+                           "550 \xd7 330 mm."));
+        turns.click();
+        QVERIFY(panel.says("Leftover up to the line: 550 \xd7 330 mm."));
+        const std::size_t before = objectsIn(shop.project());
+        panel.apply().click();
+        QVERIFY(shop.settles());
+        QVERIFY(until([&] { return objectsIn(shop.project()) == before + 1; }));
+        QVERIFY(!panel.path());
+        QVERIFY(until([&] { return shop.selected().size() == 1; }));
+        QCOMPARE(shop.messages.last(), str("Leftover up to the line: 550 \xd7 330 mm."));
+
+        // Both choices are there the next time, and the line is not drawn twice.
+        cut->trigger();
+        QCOMPARE(panel.number().text(), str("30"));
+        QVERIFY(panel.part<QCheckBox>("allowCorner").isChecked());
+        QVERIFY(panel.says("The line is there already. Leftover up to the line: 550 \xd7 330 mm."));
+        QVERIFY(!panel.apply().isEnabled());
+        panel.path()->findChild<QCheckBox*>(str("allowCorner"))->click();
+        QTest::keyClick(&panel.number(), Qt::Key_Return);
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), before + 1);
+        action(shop.window, "Undo")->trigger();
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(until([&] { return objectsIn(shop.project()) == before; }));
+        QSettings().remove(str("path"));
+    }
+
     void centresOnTheSheet() {
         Workshop shop(2);
         rectangleAt(shop, {10, 100}, 20, 20);

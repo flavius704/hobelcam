@@ -181,6 +181,7 @@ std::vector<Command> cornerCommands();
 std::vector<Command> pathCommands();
 std::vector<Command> nodeCommands();
 Command removeDoubledCommand();
+Command cutLeftoverCommand();
 std::vector<Command> textCommands(TextOutliner outliner);
 Command importCommand(DrawingReader reader);
 Command exportCommand(DrawingWriter writer);
