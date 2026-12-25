@@ -17,6 +17,7 @@
 #include "doc_samples.h"
 #include "geom/chop.h"
 #include "geom/tolerance.h"
+#include "geom/transform.h"
 #include "support/test_parts.h"
 
 #include <QElapsedTimer>
@@ -221,6 +222,47 @@ std::optional<double> wayThrough(const std::vector<Outline>& parts, const Bounds
     return std::nullopt;
 }
 
+// Not more than the distance of anything in the box to the line from `a` to `b`.
+double boxDistance(const Bounds& box, Vec2 a, Vec2 b) {
+    const double x =
+        std::max({box.min.x - std::max(a.x, b.x), std::min(a.x, b.x) - box.max.x, 0.0});
+    const double y =
+        std::max({box.min.y - std::max(a.y, b.y), std::min(a.y, b.y) - box.max.y, 0.0});
+    return std::hypot(x, y);
+}
+
+// The least distance from the lines to the outlines themselves, not to places on them. The
+// nearest of many places on a segment is looked for more and more closely.
+double exactDistance(const std::vector<ChopLine>& lines, const std::vector<Contour>& parts) {
+    constexpr int kSteps = 256;
+    double least = 1e300;
+    const auto measure = [&](const Segment& s, Vec2 a, Vec2 b) {
+        const auto at = [&](double t) { return pointToSegment(s.pointAt(t), a, b); };
+        std::vector<double> all;
+        for (int i = 0; i <= kSteps; ++i)
+            all.push_back(at(double(i) / kSteps));
+        const auto nearest = std::ranges::min_element(all) - all.begin();
+        double low = double(std::max<std::ptrdiff_t>(nearest - 1, 0)) / kSteps;
+        double high = double(std::min<std::ptrdiff_t>(nearest + 1, kSteps)) / kSteps;
+        for (int i = 0; i < 60; ++i) {
+            const double third = (high - low) / 3.0;
+            if (at(low + third) < at(high - third))
+                high -= third;
+            else
+                low += third;
+        }
+        least = std::min({least, all[std::size_t(nearest)], at(0.5 * (low + high))});
+    };
+    for (const ChopLine& line : lines)
+        for (const auto& piece : line.pieces)
+            for (std::size_t i = 1; i < piece.size(); ++i)
+                for (const Contour& part : parts)
+                    for (const Segment& s : part.segments())
+                        if (boxDistance(s.bounds(), piece[i - 1], piece[i]) < least)
+                            measure(s, piece[i - 1], piece[i]);
+    return least;
+}
+
 struct Verdict {
     QString wrong;    // the first thing that is
     QString crossing; // the first place where two of one direction do
@@ -242,7 +284,8 @@ Verdict judge(const std::vector<ChopLine>& lines, const std::vector<Contour>& dr
     Verdict verdict;
     const std::vector<Outline> parts = outlines(drawn);
     const bool isCurved = std::ranges::any_of(parts, &Outline::isCurved);
-    const double least = chops.clearance - (isCurved ? 1.1e-3 : 2e-6);
+    // The outlines are drawn with short lines here, which is not enough to judge curves by.
+    const double least = chops.clearance - (isCurved ? 1.1e-3 : 2 * tol::kSamePoint);
     const auto fail = [&](const QString& what) {
         if (verdict.wrong.isEmpty())
             verdict.wrong = what;
@@ -282,6 +325,9 @@ Verdict judge(const std::vector<ChopLine>& lines, const std::vector<Contour>& dr
                 ++verdict.avoidable;
         }
     }
+    if (isCurved)
+        if (const double d = exactDistance(lines, drawn); d < chops.clearance - 2 * tol::kSamePoint)
+            fail(place("too near to a curve", 0, {}, d));
     for (std::size_t a = 0; a < lines.size(); ++a)
         for (std::size_t b = a + 1; b < lines.size(); ++b)
             if (lines[a].isUpright == lines[b].isUpright)
@@ -369,6 +415,10 @@ private slots:
     void armsOverTheEdge();
     void lineBetweenTwoArms();
     void intoAPartThatIsOpen();
+    void curveJustOverTheEdge_data();
+    void curveJustOverTheEdge();
+    void nearlyFlatArcs_data();
+    void nearlyFlatArcs();
     void noClearance_data();
     void noClearance();
     void aShortWayRound_data();
@@ -550,6 +600,59 @@ void ReviewChop::intoAPartThatIsOpen() {
         way += distance(lines[0].pieces[0][i - 1], lines[0].pieces[0][i]);
     // Straight up, and twice the way to the side of the part.
     QVERIFY2(way < 1250 + 2 * 290 + 100, qPrintable(QString::number(way)));
+}
+
+// Its lowest point is a little nearer to the edge of the sheet than the clearance, so no line can
+// end below it. The ends of the pieces that the curve is made of may all be far enough away.
+void ReviewChop::curveJustOverTheEdge_data() {
+    QTest::addColumn<double>("radius");
+    QTest::addColumn<double>("more");
+    for (const double radius : {20.0, 50.0, 120.0, 200.0, 3000.0})
+        for (const double more : {0.001, 0.04})
+            QTest::addRow("radius %g, %g too near", radius, more) << radius << more;
+}
+
+void ReviewChop::curveJustOverTheEdge() {
+    QFETCH(double, radius);
+    QFETCH(double, more);
+    const Bounds area{{0, 0}, {1000, 800}};
+    const Chops chops{1, 0, 10};
+    const std::vector<Contour> parts{circle({500, 810 - more + radius}, radius)};
+    const double room = exactDistance(chopLines(parts, area, std::nullopt, chops), parts);
+    QVERIFY2(room >= 10 - 2 * tol::kSamePoint, qPrintable(QString::number(room, 'g', 12)));
+}
+
+// Arcs that rise less than a hundredth of a millimetre have centres so far away that a distance to
+// them has not enough digits. The gap is exactly as wide as it has to be all the way.
+void ReviewChop::nearlyFlatArcs_data() {
+    QTest::addColumn<double>("size");
+    QTest::addColumn<double>("rise");
+    QTest::newRow("1 m, 2e-9") << 1000.0 << 2e-9;
+    QTest::newRow("1 m, 1e-6") << 1000.0 << 1e-6;
+    QTest::newRow("2 m, 1e-7") << 2000.0 << -1e-7;
+    QTest::newRow("2 m, 1e-5") << 2000.0 << -1e-5;
+}
+
+void ReviewChop::nearlyFlatArcs() {
+    QFETCH(double, size);
+    QFETCH(double, rise);
+    const Bounds area{{0, 0}, {2500, 2300}};
+    const Chops chops{1, 0, 10};
+    const auto part = [&](double x) {
+        const double bulge = 2.0 * rise / size;
+        return ContourBuilder({x, 100})
+            .arcTo({x, 100 + size}, bulge)
+            .lineTo({x + 40, 100 + size})
+            .arcTo({x + 40, 100}, bulge)
+            .close()
+            ->transformed(Transform::rotationDegrees(3.0, {1250, 1100}));
+    };
+    // Arcs that rise into the gap would make it narrower.
+    const std::vector<Contour> parts{part(1200), part(1260 + std::max(0.0, -2.0 * rise))};
+    const auto lines = chopLines(parts, area, std::nullopt, chops);
+    const double room = exactDistance(lines, parts);
+    QVERIFY2(room >= 10 - 2 * tol::kSamePoint, qPrintable(QString::number(room, 'g', 12)));
+    QCOMPARE(lines[0].pieces.size(), 1u);
 }
 
 // With no clearance at all there is still a way beside a part that stands alone.

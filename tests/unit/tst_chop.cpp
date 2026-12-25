@@ -124,11 +124,11 @@ private slots:
                                     .transformed(turned));
         const auto lines = chopLines(parts, kSheet, {}, {1, 0, 10.0});
         QVERIFY2(runsThrough(lines[0], kSheet), told(lines[0]));
-        QVERIFY(nearest(lines, parts) >= 10.0 - 1e-6);
+        QVERIFY(nearest(lines, parts) >= 10.0 - tol::kSamePoint);
         QVERIFY2(lines[0].pieces[0].size() <= 14, told(lines[0]));
         // A thousandth more and there is no way through.
         const auto wider = chopLines(parts, kSheet, {}, {1, 0, 10.001});
-        QVERIFY(nearest(wider, parts) >= 10.001 - 1e-6);
+        QVERIFY(nearest(wider, parts) >= 10.001 - tol::kSamePoint);
     }
 
     void circlesAtExactlyTwiceTheClearance() {
@@ -139,7 +139,7 @@ private slots:
         const auto lines = chopLines(parts, kSheet, {}, {1, 1, 10.0});
         for (const ChopLine& line : lines)
             QVERIFY2(runsThrough(line, kSheet), told(line));
-        QVERIFY(nearest(lines, parts) >= 10.0 - 2e-6);
+        QVERIFY(nearest(lines, parts) >= 10.0 - 2.0 * tol::kSamePoint);
     }
 
     // Measured to the circles themselves, not to places on them.
@@ -163,7 +163,8 @@ private slots:
                         const double t = std::clamp(
                             dot(centre - piece[i - 1], along) / dot(along, along), 0.0, 1.0);
                         const double room = distance(centre, piece[i - 1] + along * t) - radius;
-                        QVERIFY2(room >= clearance - 2e-6, QByteArray::number(room, 'g', 12));
+                        QVERIFY2(room >= clearance - 2.0 * tol::kSamePoint,
+                                 QByteArray::number(room, 'g', 12));
                     }
         }
     }
@@ -209,7 +210,7 @@ private slots:
                                 least = std::min(least, distance(p, piece[k - 1] + along * t));
                             }
                 }
-        QVERIFY2(least >= 45.0 - 2e-6, QByteArray::number(least, 'g', 12));
+        QVERIFY2(least >= 45.0 - 2.0 * tol::kSamePoint, QByteArray::number(least, 'g', 12));
         QVERIFY2(least < 45.001, QByteArray::number(least, 'g', 12));
     }
 
@@ -230,9 +231,10 @@ private slots:
             QVERIFY(lines[0].pieces.size() < 3);
             for (const auto& piece : lines[0].pieces)
                 for (std::size_t i = 1; i < piece.size(); ++i) {
-                    QVERIFY(distance(piece[i], {1250.0, 625.0}) >= 210.0 - 2e-6);
+                    QVERIFY(distance(piece[i], {1250.0, 625.0}) >= 210.0 - 2.0 * tol::kSamePoint);
                     if (piece[i].x > 1250.0 && std::abs(piece[i].y - 625.0) < 210.0)
-                        QVERIFY(distance(piece[i], {1250.0, 625.0}) <= outer - 10.0 + 2e-6);
+                        QVERIFY(distance(piece[i], {1250.0, 625.0}) <=
+                                outer - 10.0 + 2.0 * tol::kSamePoint);
                 }
         }
     }
@@ -263,15 +265,13 @@ private slots:
             part = part.transformed(Transform::rotationDegrees(180.0, {1250.0, 625.0}));
         const auto lines = chopLines({part}, kSheet, {}, {1, 0, 10.0});
         QVERIFY2(runsThrough(lines[0], kSheet), told(lines[0]));
-        QVERIFY(nearest(lines, {part}) >= 10.0 - 1e-6);
+        QVERIFY(nearest(lines, {part}) >= 10.0 - tol::kSamePoint);
         double way = 0.0;
         for (std::size_t i = 1; i < lines[0].pieces[0].size(); ++i)
             way += distance(lines[0].pieces[0][i - 1], lines[0].pieces[0][i]);
         QVERIFY2(way < 1250.0 + 2.0 * (310.0 - std::abs(shift)) + 100.0, told(lines[0]));
     }
 
-    // The arms hang together above the sheet only. Where their back comes nearer to its edge than
-    // the clearance, nothing can end between them.
     void throughSmallParts_data() {
         QTest::addColumn<unsigned>("seed");
         for (const unsigned seed : {1u, 2u, 3u, 4u, 5u, 6u})
@@ -313,9 +313,11 @@ private slots:
         QCOMPARE(lines.size(), 1u);
         QVERIFY(!lines.front().isInterrupted);
         QCOMPARE(lines.front().pieces.size(), 1u);
-        QVERIFY(nearest(lines, parts) >= kClearance - 2e-6);
+        QVERIFY(nearest(lines, parts) >= kClearance - 2.0 * tol::kSamePoint);
     }
 
+    // The arms hang together above the sheet only. Where their back comes nearer to its edge than
+    // the clearance, nothing can end between them.
     void endsBetweenArms_data() {
         QTest::addColumn<double>("back");
         QTest::addColumn<bool>("isBetween");
@@ -344,7 +346,7 @@ private slots:
             QVERIFY2(lines[0].isInterrupted || lines[0].pieces[0].back().x < 490.0 ||
                          lines[0].pieces[0].back().x > 2010.0,
                      told(lines[0]));
-        QVERIFY(nearest(lines, parts) >= 10.0 - 1e-6);
+        QVERIFY(nearest(lines, parts) >= 10.0 - tol::kSamePoint);
     }
 
     void throughAPartThatIsInTheWay() {
@@ -363,7 +365,7 @@ private slots:
         const auto lines = chopLines(parts, kSheet, {}, {1, 1, 10.0});
         for (const ChopLine& line : lines)
             QVERIFY2(runsThrough(line, kSheet), told(line));
-        QVERIFY(nearest(lines, parts) >= 10.0 - 1e-6);
+        QVERIFY(nearest(lines, parts) >= 10.0 - tol::kSamePoint);
     }
 
     // Where a gap ends, a line goes back to its place without a fold, also when that place lies in
@@ -397,7 +399,7 @@ private slots:
                 QVERIFY2(way.x > 0.0 && std::abs(way.y) <= 2.0 * way.x, told(line));
             }
         }
-        QVERIFY(nearest(lines, parts) >= 10.0 - 2e-6);
+        QVERIFY(nearest(lines, parts) >= 10.0 - 2.0 * tol::kSamePoint);
     }
 
     // The same outline twice, as files of clients have it, and one that overlaps.
@@ -417,7 +419,7 @@ private slots:
                                          box(2505.0, 500.0, 300.0, 250.0)};
         const auto lines = chopLines(parts, kSheet, {}, {1, 1, 10.0});
         QVERIFY2(runsThrough(lines[0], kSheet), told(lines[0]));
-        QVERIFY(nearest(lines, parts) >= 10.0 - 1e-6);
+        QVERIFY(nearest(lines, parts) >= 10.0 - tol::kSamePoint);
     }
 
     // The last line has the area up to the edge to itself, also the last half share of it.
@@ -426,7 +428,7 @@ private slots:
         const auto lines = chopLines(parts, kSheet, {}, {2, 0, 10.0});
         QVERIFY2(runsThrough(lines[0], kSheet), told(lines[0]));
         QVERIFY2(runsThrough(lines[1], kSheet), told(lines[1]));
-        QVERIFY(nearest(lines, parts) >= 10.0 - 1e-6);
+        QVERIFY(nearest(lines, parts) >= 10.0 - tol::kSamePoint);
     }
 
     // Beginning far beside its place would be as long a way round as any other.
@@ -449,7 +451,7 @@ private slots:
             const std::vector<Contour> parts{box(1050.0, y, 400.0, 0.5)};
             const auto lines = chopLines(parts, kSheet, {}, {1, 0, 0.2});
             QVERIFY2(runsThrough(lines[0], kSheet), told(lines[0]));
-            QVERIFY(nearest(lines, parts) >= 0.2 - 1e-6);
+            QVERIFY(nearest(lines, parts) >= 0.2 - tol::kSamePoint);
         }
     }
 
@@ -466,7 +468,7 @@ private slots:
                                              diamond({1250.0 + 109.99, y})};
             const auto lines = chopLines(parts, kSheet, {}, {1, 0, 10.0});
             QVERIFY2(runsThrough(lines[0], kSheet), told(lines[0]));
-            QVERIFY(nearest(lines, parts) >= 10.0 - 1e-6);
+            QVERIFY(nearest(lines, parts) >= 10.0 - tol::kSamePoint);
         }
     }
 
@@ -492,7 +494,7 @@ private slots:
                                                   true)};
         const auto lines = chopLines(parts, kSheet, {}, {1, 0, 10.0});
         QVERIFY2(runsThrough(lines[0], kSheet), told(lines[0]));
-        QVERIFY(nearest(lines, parts) >= 10.0 - 1e-6);
+        QVERIFY(nearest(lines, parts) >= 10.0 - tol::kSamePoint);
     }
 
     // No way round, so nothing may be drawn inside either.
@@ -512,12 +514,29 @@ private slots:
             const auto lines = chopLines({part}, kSheet, {}, {1, 0, clearance});
             QVERIFY2(lines[0].isInterrupted, told(lines[0]));
             QCOMPARE(lines[0].pieces.size(), 2u);
-            QVERIFY(nearest(lines, {part}) >= clearance - 1e-6);
+            QVERIFY(nearest(lines, {part}) >= clearance - tol::kSamePoint);
         }
     }
 
+    void stops_data() {
+        QTest::addColumn<std::vector<Contour>>("parts");
+        QTest::addColumn<int>("times");
+        QTest::newRow("a box") << std::vector{box(1200.0, 500.0, 200.0, 200.0)} << 40;
+        // Only comparing these two with each other is long enough for questions of its own.
+        const auto zigzag = [](double from, double to) {
+            std::vector<Vec2> corners{{from, 100.0}};
+            for (int i = 1; i < 300; ++i)
+                corners.push_back({i % 2 == 0 ? to : 0.5 * (from + to), 100.0 + 3.0 * i});
+            corners.push_back({from, 1000.0});
+            return polyline(corners, true);
+        };
+        QTest::newRow("many corners")
+            << std::vector{zigzag(500.0, 1240.0), zigzag(2000.0, 1270.0)} << 5;
+    }
+
     void stops() {
-        const std::vector<Contour> parts{box(1200.0, 500.0, 200.0, 200.0)};
+        QFETCH(std::vector<Contour>, parts);
+        QFETCH(int, times);
         std::vector<double> told;
         const auto listen = [&](std::size_t most) {
             return [&told, most](double done) {
@@ -530,7 +549,7 @@ private slots:
         QVERIFY(all > 20);
         QVERIFY(std::ranges::is_sorted(told));
         QVERIFY(told.front() >= 0.0 && told.back() <= 1.0);
-        for (std::size_t most = 1; most < all; most += 1 + all / 40) {
+        for (std::size_t most = 1; most < all; most += 1 + all / std::size_t(times)) {
             told.clear();
             QVERIFY(chopLines(parts, kSheet, {}, {2, 2, 10.0}, listen(most)).empty());
             QCOMPARE(told.size(), most);
@@ -581,7 +600,7 @@ private slots:
             for (const auto& piece : line.pieces)
                 for (const Vec2 p : piece)
                     QVERIFY2(p.x <= kept.min.x + 1e-9 || p.y <= kept.min.y + 1e-9, told(line));
-        QVERIFY(nearest(lines, parts) >= 10.0 - 1e-6);
+        QVERIFY(nearest(lines, parts) >= 10.0 - tol::kSamePoint);
     }
 
     void randomParts() {
@@ -621,7 +640,7 @@ private slots:
                 through += line.isInterrupted ? 0 : 1;
             }
             const double least = nearest(lines, parts);
-            QVERIFY2(least >= clearance - 2e-6,
+            QVERIFY2(least >= clearance - 2.0 * tol::kSamePoint,
                      qPrintable(QStringLiteral("%1: %2 < %3").arg(i).arg(least).arg(clearance)));
         }
         QVERIFY2(through > count / 2, qPrintable(QString::number(through)));

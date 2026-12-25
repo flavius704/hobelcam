@@ -69,7 +69,28 @@ double distanceToLine(Vec2 a, Vec2 b, Vec2 p) {
     return distance(nearestOn(a, b, p), p);
 }
 
-// A piece of an outline: a line, or an arc of an eighth of a turn at most.
+struct Span {
+    double from;
+    double to;
+};
+
+// Where square * t * t + 2 * half * t + rest is below 0. Neither end is a difference of two
+// numbers that are nearly the same. `square` is above 0.
+std::optional<Span> belowZero(double square, double half, double rest) {
+    const double root = half * half - square * rest;
+    if (!(root > 0.0))
+        return std::nullopt;
+    if (std::isinf(root)) // with a clearance beyond all measure
+        return Span{-kInfinity, kInfinity};
+    const double sum = -(half + std::copysign(std::sqrt(root), half));
+    const double one = sum / square;
+    const double two = rest / sum;
+    return Span{std::min(one, two), std::max(one, two)};
+}
+
+// A piece of an outline: a line, or an arc of an eighth of a turn at most. The centre of a nearly
+// flat arc is so far away that no distance to it has digits enough. Its direction has, so all is
+// reckoned from the beginning of the arc.
 struct Piece {
     Vec2 from;
     Vec2 to;
@@ -81,31 +102,43 @@ struct Piece {
 
     // Whether the way from the centre to `p` or on from there leads over the arc.
     bool faces(Vec2 p) const {
-        return turn * cross(from - centre, p - centre) >= 0.0 &&
-               turn * cross(p - centre, to - centre) >= 0.0;
+        return turn * cross(from - centre, p - from) >= 0.0 &&
+               turn * cross(p - to, to - centre) >= 0.0;
     }
+    // The square of the distance from the centre to `p`, less that of the radius.
+    double beyond(Vec2 p) const {
+        const Vec2 way = p - from;
+        return dot(way, way) + 2.0 * dot(way, from - centre);
+    }
+    // How far `p` is outside the circle.
+    double outside(Vec2 p) const { return beyond(p) / (distance(p, centre) + radius); }
     // Whether `p` is between the arc and the line from its beginning to its end.
     bool holds(Vec2 p) const {
-        return isArc() && turn * cross(to - from, p - from) < 0.0 && distance(p, centre) < radius;
+        return isArc() && turn * cross(to - from, p - from) < 0.0 && beyond(p) < 0.0;
     }
     Vec2 nearestTo(Vec2 p) const {
         if (!isArc())
             return nearestOn(from, to, p);
         const double away = distance(p, centre);
         if (away > 0.0 && faces(p))
-            return centre + (p - centre) * (radius / away);
+            return p - (p - centre) * (outside(p) / away);
         return distance(p, from) <= distance(p, to) ? from : to;
     }
     double distanceTo(Vec2 p) const {
         if (isArc() && faces(p))
-            return std::abs(distance(p, centre) - radius);
+            return std::abs(outside(p));
         return isArc() ? std::min(distance(p, from), distance(p, to)) : distanceToLine(from, to, p);
     }
     Bounds box() const {
         Bounds box;
         box.include(from);
         box.include(to);
-        return isArc() ? grown(box, radius - distance(midpoint(from, to), centre)) : box;
+        if (!isArc())
+            return box;
+        const Vec2 half = (to - from) * 0.5;
+        const double square = dot(half, half);
+        const double toChord = std::sqrt(std::max(radius * radius - square, 0.0));
+        return grown(box, square / (radius + toChord));
     }
 };
 
@@ -154,7 +187,8 @@ std::vector<Piece> piecesOf(const Contour& contour, double rise) {
             addCurve(segment, 0.0, 1.0, rise, 0, pieces);
         } else {
             const double sweep = std::abs(segment.sweep());
-            const double most = 2.0 * std::acos(1.0 - std::min(rise / segment.radius(), 1.0));
+            const double most =
+                4.0 * std::asin(std::sqrt(std::min(0.5 * rise / segment.radius(), 0.5)));
             constexpr double kEighth = 0.785;
             const auto count =
                 std::size_t(std::clamp(std::ceil(sweep / std::min(most, kEighth)), 1.0, 1e5));
@@ -199,6 +233,21 @@ struct Part {
         return turns != 0;
     }
 
+    Vec2 nearestTo(Vec2 p) const {
+        Vec2 nearest = pieces.front().from;
+        double least = distance(nearest, p);
+        edges.nearest(
+            p, [&] { return least; },
+            [&](std::size_t i) {
+                const Vec2 q = pieces[i].nearestTo(p);
+                if (const double d = distance(p, q); d < least) {
+                    least = d;
+                    nearest = q;
+                }
+            });
+        return nearest;
+    }
+
     // The distance to the outline, or `least` if that is smaller.
     double distanceTo(Vec2 p, double least) const {
         edges.nearest(
@@ -218,16 +267,29 @@ double reachOf(double clearance) {
 }
 
 // What of an outline lies where `depth` is not above 0, as outlines of their own. `depth` is linear
-// and `along` counts along the line where it is 0. An arc with both ends inside stays as it is.
+// and `along` counts along the line where it is 0. `inward`
+// is the direction in which `depth` falls. An arc with both ends inside stays as it is.
 template <typename Depth, typename Along>
-void addClipped(const std::vector<Piece>& outline, Depth depth, Along along,
+void addClipped(std::vector<Piece> outline, Vec2 inward, Depth depth, Along along,
                 std::vector<std::vector<Piece>>& to) {
+    // An arc that only reaches in between its ends is two, with an end where it is furthest in.
+    for (std::size_t i = 0; i < outline.size(); ++i) {
+        Piece& piece = outline[i];
+        if (!piece.isArc() || depth(piece.from) <= 0.0 || depth(piece.to) <= 0.0)
+            continue;
+        const Vec2 furthest = piece.nearestTo(piece.centre + inward * piece.radius);
+        if (depth(furthest) > 0.0)
+            continue;
+        Piece rest = piece;
+        piece.to = rest.from = furthest;
+        outline.insert(outline.begin() + std::ptrdiff_t(i) + 1, rest);
+    }
     const std::size_t count = outline.size();
     std::size_t first = 0; // a piece that begins outside
     while (first < count && depth(outline[first].from) <= 0.0)
         ++first;
     if (first == count) {
-        to.push_back(outline);
+        to.push_back(std::move(outline));
         return;
     }
     // The stretches inside, each from where it comes in to where it leaves.
@@ -304,18 +366,18 @@ std::vector<Part> clipped(std::vector<Part> parts, const Bounds& box) {
             continue;
         }
         std::vector<std::vector<Piece>> outlines{std::move(part.pieces)};
-        const auto clip = [&](auto depth, auto along) {
+        const auto clip = [&](Vec2 inward, auto depth, auto along) {
             std::vector<std::vector<Piece>> next;
-            for (const std::vector<Piece>& outline : outlines)
-                addClipped(outline, depth, along, next);
+            for (std::vector<Piece>& outline : outlines)
+                addClipped(std::move(outline), inward, depth, along, next);
             outlines = std::move(next);
         };
         const auto x = [](Vec2 p) { return p.x; };
         const auto y = [](Vec2 p) { return p.y; };
-        clip([&](Vec2 p) { return box.min.x - p.x; }, y);
-        clip([&](Vec2 p) { return p.x - box.max.x; }, y);
-        clip([&](Vec2 p) { return box.min.y - p.y; }, x);
-        clip([&](Vec2 p) { return p.y - box.max.y; }, x);
+        clip({1, 0}, [&](Vec2 p) { return box.min.x - p.x; }, y);
+        clip({-1, 0}, [&](Vec2 p) { return p.x - box.max.x; }, y);
+        clip({0, 1}, [&](Vec2 p) { return box.min.y - p.y; }, x);
+        clip({0, -1}, [&](Vec2 p) { return p.y - box.max.y; }, x);
         for (std::vector<Piece>& outline : outlines)
             result.emplace_back(std::move(outline));
     }
@@ -330,18 +392,22 @@ BoxTree boxesOf(const std::vector<Part>& parts) {
     return BoxTree(std::move(boxes));
 }
 
-std::vector<Part> outermost(const std::vector<Contour>& drawn, const Bounds& near) {
+// Not all of them if `goesOn` says false.
+std::vector<Part> outermost(const std::vector<Contour>& drawn, const Bounds& near,
+                            const std::function<bool()>& goesOn) {
     std::vector<Part> all;
     for (const Contour& contour : drawn) {
         if (!contour.closed() || !detail::touch(contour.bounds(), near))
             continue;
+        if (!goesOn())
+            return {};
         all.emplace_back(piecesOf(contour, tol::kChopRise));
     }
     std::ranges::stable_sort(all, std::greater{},
                              [](const Part& part) { return part.box.width() * part.box.height(); });
     const BoxTree boxes = boxesOf(all);
     std::vector<bool> isInner(all.size(), false);
-    for (std::size_t i = 0; i < all.size(); ++i)
+    for (std::size_t i = 0; i < all.size() && goesOn(); ++i)
         boxes.at({all[i].pieces.front().from, all[i].pieces.front().from}, [&](std::size_t outer) {
             if (outer < i && !isInner[outer])
                 isInner[i] = std::ranges::all_of(
@@ -378,45 +444,53 @@ std::optional<Vec2> meeting(const Piece& a, const Piece& b) {
     }
     if (!a.isArc())
         return meeting(b, a);
-    // Both places where the circle of `a` meets that of `b` or its line: `foot` is between them.
-    Vec2 foot;
-    Vec2 across;
+    // Both places where the circle of `a` meets the line of `b`, or the line through the places
+    // where it meets the circle of `b`.
+    Vec2 start = b.from;
+    Vec2 way = b.to - b.from;
     if (b.isArc()) {
-        const Vec2 way = b.centre - a.centre;
-        const double square = dot(way, way);
+        const Vec2 between = b.centre - a.centre;
+        const double square = dot(between, between);
         if (square == 0.0)
             return std::nullopt;
-        const double share = 0.5 * (1.0 + (a.radius - b.radius) * (a.radius + b.radius) / square);
-        foot = a.centre + way * share;
-        across = perpendicular(way) / std::sqrt(square);
-    } else {
-        const Vec2 way = b.to - b.from;
-        const double square = dot(way, way);
-        if (square == 0.0)
-            return std::nullopt;
-        foot = b.from + way * (dot(a.centre - b.from, way) / square);
-        across = way / std::sqrt(square);
+        start = a.from + between * (0.5 * b.beyond(a.from) / square);
+        way = perpendicular(between) / std::sqrt(square);
     }
-    const double aside = distance(foot, a.centre);
-    if (aside > a.radius)
+    const double square = dot(way, way);
+    if (square == 0.0)
         return std::nullopt;
-    const double half = std::sqrt((a.radius - aside) * (a.radius + aside));
-    for (const double by : {half, -half}) {
-        const Vec2 p = foot + across * by;
-        const bool isOnB = b.isArc() ? b.faces(p) : dot(p - b.from, p - b.to) <= 0.0;
-        if (isOnB && a.faces(p))
+    const auto within = belowZero(square, dot(way, start - a.centre), a.beyond(start));
+    if (!within)
+        return std::nullopt;
+    for (const double at : {within->from, within->to}) {
+        const Vec2 p = start + way * at;
+        if ((b.isArc() ? b.faces(p) : at >= 0.0 && at <= 1.0) && a.faces(p))
             return p;
     }
     return std::nullopt;
 }
 
-// Where two parts are nearest to each other, if that is nearer than `limit`.
-Closest closest(const Part& a, const Part& b, double limit) {
+// Where two parts are nearest to each other, if that is nearer than `limit`. False from `goesOn`
+// stops the work.
+template <typename GoesOn>
+Closest closest(const Part& a, const Part& b, double limit, GoesOn goesOn) {
     // With a good guess to begin with most edges need no look.
-    const Vec2 guess = std::ranges::min_element(a.pieces, {}, [&](const Piece& piece) {
-                           return detail::distanceTo(b.box, piece.from);
-                       })->from;
-    Closest best{std::min(limit, b.distanceTo(guess, limit) + tol::kSamePoint), {}, {}};
+    Vec2 guess = std::ranges::min_element(a.pieces, {}, [&](const Piece& piece) {
+                     return detail::distanceTo(b.box, piece.from);
+                 })->from;
+    double guessed = kInfinity;
+    for (int i = 0; i < 8; ++i) {
+        const Vec2 there = b.nearestTo(guess);
+        const Vec2 back = a.nearestTo(there);
+        if (!(distance(there, back) < guessed))
+            break;
+        guessed = distance(there, back);
+        guess = back;
+    }
+    Closest best{std::min(limit, guessed + tol::kSamePoint), {}, {}};
+    constexpr int kAtOnce = 4096;
+    int looks = 0;
+    const auto mayGoOn = [&] { return ++looks % kAtOnce != 0 || goesOn(); };
     const auto measure = [&](Vec2 p, const Piece& to, bool isOfA) {
         const Vec2 q = to.nearestTo(p);
         if (const double d = distance(p, q); d < best.distance)
@@ -433,9 +507,10 @@ Closest closest(const Part& a, const Part& b, double limit) {
             return;
         for (const double by : {arc.radius / size, -arc.radius / size})
             if (const Vec2 p = arc.centre + way * by; arc.faces(p))
-                measure(p, to, isOfA);
+                measure(arc.nearestTo(p), to, isOfA);
     };
-    for (std::size_t i = 0; i < a.pieces.size() && best.distance > 0.0; ++i) {
+    bool isStopped = false;
+    for (std::size_t i = 0; i < a.pieces.size() && best.distance > 0.0 && !isStopped; ++i) {
         const Piece& one = a.pieces[i];
         b.edges.at(grown(a.edges.box(i), best.distance), [&](std::size_t k) {
             const Piece& two = b.pieces[k];
@@ -449,8 +524,10 @@ Closest closest(const Part& a, const Part& b, double limit) {
             measure(two.to, one, false);
             measureMiddle(one, two, true);
             measureMiddle(two, one, false);
-            return true;
+            isStopped = !mayGoOn();
+            return !isStopped;
         });
+        isStopped = isStopped || !mayGoOn();
     }
     return best;
 }
@@ -473,11 +550,6 @@ private:
     std::vector<int> m_parent;
 };
 
-struct Span {
-    double from;
-    double to;
-};
-
 // add(span) for the places where the way from `a` to `b` is nearer than `reach` to a piece, as
 // shares of the way. They can overlap.
 template <typename Add> void addTooNear(Vec2 a, Vec2 b, const Piece& piece, double reach, Add add) {
@@ -489,17 +561,12 @@ template <typename Add> void addTooNear(Vec2 a, Vec2 b, const Piece& piece, doub
     };
     const Vec2 way = b - a;
     const double square = dot(way, way);
-    const auto inCircle = [&](Vec2 centre, double radius) -> std::optional<Span> {
-        const double middle = dot(centre - a, way) / square;
-        const double aside = distance(a + way * middle, centre);
-        if (aside >= radius)
-            return std::nullopt;
-        const double half = std::sqrt((radius - aside) * (radius + aside) / square);
-        return Span{middle - half, middle + half};
-    };
-    for (const Vec2 end : {piece.from, piece.to})
-        if (const auto span = inCircle(end, reach))
+    for (const Vec2 end : {piece.from, piece.to}) {
+        const Vec2 toStart = a - end;
+        if (const auto span =
+                belowZero(square, dot(way, toStart), dot(toStart, toStart) - reach * reach))
             offer(span->from, span->to);
+    }
 
     double from = 0.0;
     double to = 1.0;
@@ -516,17 +583,21 @@ template <typename Add> void addTooNear(Vec2 a, Vec2 b, const Piece& piece, doub
         to = std::min(to, std::max(one, two));
     };
     if (piece.isArc()) {
-        const auto outer = inCircle(piece.centre, piece.radius + reach);
+        // Nearer to the centre than the radius and `more`.
+        const auto inCircle = [&](double more) {
+            return belowZero(square, dot(way, a - piece.centre),
+                             piece.beyond(a) - more * (2.0 * piece.radius + more));
+        };
+        const auto outer = inCircle(reach);
         if (!outer)
             return;
-        const Vec2 start = a - piece.centre;
         const Vec2 first = (piece.from - piece.centre) * piece.turn;
         const Vec2 last = (piece.to - piece.centre) * -piece.turn;
-        keep(cross(first, start), cross(first, way), 0.0, kInfinity);
-        keep(cross(last, start), cross(last, way), 0.0, kInfinity);
+        keep(cross(first, a - piece.from), cross(first, way), 0.0, kInfinity);
+        keep(cross(last, a - piece.to), cross(last, way), 0.0, kInfinity);
         from = std::max(from, outer->from);
         to = std::min(to, outer->to);
-        if (const auto inner = inCircle(piece.centre, piece.radius - reach)) {
+        if (const auto inner = piece.radius > reach ? inCircle(-reach) : std::nullopt) {
             offer(from, std::min(to, inner->from));
             offer(std::max(from, inner->to), to);
         } else {
@@ -753,7 +824,8 @@ private:
                     m_clusters.join(int(i), int(k));
                     return true;
                 }
-                const Closest gap = closest(m_parts[i], m_parts[k], narrow);
+                const Closest gap =
+                    closest(m_parts[i], m_parts[k], narrow, [&] { return mayGoOn(); });
                 if (gap.distance < narrow) {
                     m_clusters.join(int(i), int(k));
                     if (gap.distance < tol::kSamePoint)
@@ -1590,11 +1662,16 @@ std::vector<ChopLine> chopLines(const std::vector<Contour>& drawn, const Bounds&
         return result;
     // What lies further out keeps no line away, and two arms that hang together only there can have
     // the end of a line between them.
-    const std::vector<Part> parts = clipped(outermost(drawn, grown(area, chops.clearance)),
+    bool isStopped = false;
+    const auto begin = [&] {
+        isStopped = isStopped || !goesOn(0.0);
+        return !isStopped;
+    };
+    const std::vector<Part> parts = clipped(outermost(drawn, grown(area, chops.clearance), begin),
                                             grown(area, reachOf(chops.clearance)));
     // A line of one direction is as much work as one of the other.
     const double upright = double(chops.upright) / std::max(1, chops.upright + chops.level);
-    bool isStopped = !goesOn(0.0);
+    begin();
     const std::function<bool(double)> first = [&](double part) {
         isStopped = isStopped || !goesOn(upright * part);
         return !isStopped;
@@ -1608,6 +1685,8 @@ std::vector<ChopLine> chopLines(const std::vector<Contour>& drawn, const Bounds&
     if (chops.level > 0 && !isStopped) {
         std::vector<Part> turned;
         for (const Part& part : parts) {
+            if (!second(0.0))
+                return {};
             std::vector<Piece> pieces;
             for (const Piece& piece : part.pieces)
                 pieces.push_back(swapped(piece));
