@@ -459,16 +459,21 @@ private slots:
     // refused.
     void longUriForManyObjects_data() {
         QTest::addColumn<QByteArray>("attribute");
-        QTest::newRow("in values") << QByteArray(" a=\"p:\"");
-        QTest::newRow("in names") << QByteArray(" p:a=\"\"");
+        QTest::addColumn<int>("objects");
+        // Writing the URI for each of the many would take longer than a test may.
+        for (const int objects : {65, 40000}) {
+            QTest::addRow("in values of %d", objects) << QByteArray(" a=\"p:\"") << objects;
+            QTest::addRow("in names of %d", objects) << QByteArray(" p:a=\"\"") << objects;
+        }
     }
     void longUriForManyObjects() {
 #ifdef __SANITIZE_ADDRESS__
         QSKIP("Counting 130 MiB several times takes minutes under the sanitizer");
 #endif
         QFETCH(QByteArray, attribute);
+        QFETCH(int, objects);
         QByteArray paths;
-        for (int i = 1; i <= 65; ++i)
+        for (int i = 1; i <= objects; ++i)
             paths += "<path id=\"v" + QByteArray::number(i) + "\" d=\"M 0 0 L 1 1\"" + attribute +
                      "/>\n";
         const Entries entries = project(svg(layer("l1", paths) + layer("l2", {}),
@@ -487,6 +492,45 @@ private slots:
         const auto refused = read.sizes.check(session.project(), kWriter);
         QVERIFY(refused);
         QCOMPARE(refused->code, str("limit"));
+
+        // With less in it, everything has its proper size again.
+        QJsonArray most;
+        for (int i = 4; i <= objects; ++i)
+            most.append(QStringLiteral("v%1").arg(i));
+        QVERIFY(session.run(str("arrange.delete"), {{str("objects"), most}}, doc::Author::Gui));
+        QVERIFY(!read.sizes.check(session.project(), kWriter));
+        const HblEntries rest = hblEntries(session.project(), kWriter, {});
+        QVERIFY(!rest.error);
+        const auto size = std::ranges::find(read.sizes.entries(), str(kSvg), &ZipSize::name);
+        QCOMPARE(size->size, qint64(bytes(rest.entries, kSvg).size()));
+    }
+
+    // Objects and segments count to the last one, also in a sheet that is known to be too
+    // large before.
+    void totalsBehindTheLargestEntry() {
+#ifdef __SANITIZE_ADDRESS__
+        QSKIP("Counting 130 MiB takes minutes under the sanitizer");
+#endif
+        const QByteArray large = "<path id=\"v1\" d=\"M 0 0 L 1 1\" a=\"p:\"/>\n";
+        HblRead read = open(project(svg(layer("l1", large) + layer("l2", {}),
+                                        " xmlns:p=\"" + QByteArray(8 << 20, 'u') + '"')));
+        QCOMPARE(codeOf(read), str("accepted"));
+        doc::Sheet sheet = *read.project.sheets.front();
+        doc::Layer filled = *sheet.layers.front();
+        const doc::ObjectPtr first = filled.objects.front();
+        geom::ContourBuilder line({0, 0});
+        for (int i = 1; i <= 1000; ++i)
+            line.lineTo({double(i), double(i % 2)});
+        const auto more = std::make_shared<const doc::Object>(
+            doc::Object{str("v2"), doc::Path{{*line.open()}, {}, {}, {}}, {}});
+        filled.objects.assign(17, first);
+        filled.objects.insert(filled.objects.end(), 4000, more);
+        sheet.layers.front() = std::make_shared<const doc::Layer>(filled);
+        read.project.sheets.front() = std::make_shared<const doc::Sheet>(sheet);
+        const auto refused = HblSizes().check(read.project, kWriter);
+        QVERIFY(refused);
+        QCOMPARE(refused->allowed.value_or(0), qint64(doc::kMostSegments));
+        QCOMPARE(refused->measured.value_or(0), qint64(4000 * 1000 + 17));
     }
 
     // The declaration that a value needs is one attribute more when it is written.

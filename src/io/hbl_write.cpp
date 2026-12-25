@@ -686,6 +686,7 @@ public:
         if (json.error)
             return fail(*json.error);
         SheetSize size{sheet, {}, json.bytes.size(), {}};
+        m_printed = 0;
         const auto lines = [&](SvgLines& svg) {
             svg.openRoot(*sheet);
             svg.openWrapper(*sheet);
@@ -703,7 +704,9 @@ public:
         for (const LayerSize& layer : layers)
             inside.addInside(layer.count);
         size.count.addInside(inside);
-        size.inside = std::make_shared<const std::vector<LayerSize>>(std::move(layers));
+        // What is in the sheet has no proper sizes then, so it is counted anew after an edit.
+        if (!isFull())
+            size.inside = std::make_shared<const std::vector<LayerSize>>(std::move(layers));
         return size;
     }
 
@@ -713,8 +716,14 @@ private:
         return std::nullopt;
     }
 
+    // Whether the sheet is certain to be too large. From there on only its objects and
+    // segments count, because every object can need a declaration that is megabytes long.
+    bool isFull() const { return m_printed > m_limits.entry; }
+
     // Adds what `write` writes, which is `lines` lines and no objects.
     template <typename Write> bool count(Write write, qint64 lines, Count& count) {
+        if (isFull())
+            return true;
         m_buffer.resize(0); // keeps the memory
         SvgLines svg(m_buffer);
         write(svg);
@@ -723,6 +732,7 @@ private:
             return false;
         }
         count.bytes += m_buffer.size();
+        m_printed += m_buffer.size();
         count.lines += lines;
         count.segments += svg.segments();
         return true;
@@ -764,6 +774,11 @@ private:
         ObjectSize size{object, {}, {}};
         size.count.objects = 1;
         if (const auto* path = std::get_if<doc::Path>(&object->content)) {
+            if (isFull()) {
+                for (const geom::Contour& contour : path->contours)
+                    size.count.segments += qint64(contour.segments().size());
+                return size;
+            }
             if (!count([&](SvgLines& svg) { svg.path(*object, *path); }, 1, size.count))
                 return std::nullopt;
             return size;
@@ -781,6 +796,8 @@ private:
     }
 
     QByteArray m_buffer;
+    const ZipLimits m_limits = hblLimits();
+    qint64 m_printed = 0; // bytes of the sheet that is counted, without what was known
 };
 
 std::vector<QString> extensionNames(const doc::Project& project) {
