@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "shell/draw_tool.h"
 
-#include "doc/document.h"
 #include "geom/shapes.h"
 #include "geom/tolerance.h"
 #include "shell/camera.h"
@@ -105,6 +104,9 @@ constexpr PathField kArc[] = {
 constexpr std::size_t kEndX = 2;
 constexpr std::size_t kEndY = 3;
 constexpr std::size_t kArcRadius = 4;
+// In mm. The command takes a centre and angles, and with a larger radius their last digits would
+// move the ends by more than tol::kSamePoint.
+constexpr double kLargestArc = 1e8;
 constexpr PathField kEllipse[] = {kMiddle, kY, kWidth, kHeight};
 constexpr PathField kPolygon[] = {
     kMiddle,
@@ -363,7 +365,7 @@ void Drawing::followArc() {
     const double radius = 0.5 * chord / std::abs(std::sin(half));
     m_bend.reset();
     // On the line through both ends, or so near that there is no arc.
-    if (!(radius <= doc::kLargestCoordinate))
+    if (!(radius <= kLargestArc))
         return;
     m_bend = Bend{half > 0.0, std::abs(half) > 0.5 * std::numbers::pi};
     // Rounded, a half circle must not become less than one.
@@ -654,6 +656,8 @@ QString Drawing::why() const {
     if (m_tool->shape == Shape::Rectangle &&
         m_numbers[4] > 0.5 * std::min(m_numbers[2], m_numbers[3]))
         return Say::tr("The corner radius can be at most half of the shorter side.");
+    if (m_tool->shape == Shape::Arc && m_numbers[kArcRadius] > kLargestArc)
+        return Say::tr("The radius can be at most %1 mm.").arg(lengthText(kLargestArc));
     if (m_tool->shape == Shape::Arc && m_held[kArcRadius] == Held::Typed && hasArcEnd() &&
         !isSame(place(), {m_numbers[kEndX], m_numbers[kEndY]}) && !arc())
         return Say::tr("The radius has to be at least half of the distance between the ends.");

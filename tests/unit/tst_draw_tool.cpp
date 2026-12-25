@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 // What the mouse and typed numbers make of each other while something is drawn.
 #include "geom/shapes.h"
+#include "geom/tolerance.h"
 #include "geom/transform.h"
 #include "shell/draw_tool.h"
 #include "support/peer.h"
@@ -474,6 +475,69 @@ private slots:
         type(drawing, "end-y", 0);
         QVERIFY(drawing.press({{30, 30}}));
         QVERIFY(isFrom(drawing.call()->outline, {0, 0}, {60, 30}));
+
+        // Also if it was typed before the start was clicked. The next arc has its own end.
+        for (const bool isMade : {true, false}) {
+            Drawing typed = start(Shape::Arc);
+            type(typed, "end-x", 60);
+            type(typed, "end-y", 0);
+            QVERIFY(!typed.press({{0, 0}}));
+            QVERIFY(typed.why().isEmpty());
+            QVERIFY(typed.press({{30, 30}}));
+            if (isMade)
+                typed.made();
+            else
+                QVERIFY(typed.giveUp());
+            QVERIFY(typed.nextNumber() != fieldOf(typed, "radius"));
+            // Numbers alone don't go to the side that the mouse chose for the last one.
+            Drawing numbers = typed;
+            type(numbers, "x", 0);
+            type(numbers, "y", 0);
+            type(numbers, "end-x", 60);
+            type(numbers, "end-y", 0);
+            type(numbers, "radius", 50);
+            QVERIFY(isFrom(numbers.call()->outline, {0, -10}, {60, 0}));
+            QVERIFY(!typed.press({{0, 0}}));
+            QVERIFY(!typed.press({{0, 40}}));
+            typed.moveTo({{20, 20}});
+            QVERIFY(isFrom(typed.call()->outline, {0, 0}, {20, 40}));
+        }
+
+        // An end that is no number is none.
+        Drawing wrong = start(Shape::Arc);
+        wrong.press({{0, 0}});
+        wrong.type(fieldOf(wrong, "end-x"), std::nullopt);
+        QVERIFY(!wrong.press({{60, 5}}));
+        type(wrong, "end-x", 50);
+        wrong.moveTo({{70, 10}});
+        QCOMPARE(number(wrong, "end-y"), 10.0);
+    }
+
+    void arcsAsFlatAsCanBe() {
+        for (const double x : {1500.0, 1000.0, 1.0}) {
+            Drawing drawing = start(Shape::Arc);
+            drawing.press({{1234.567, 2345.678}});
+            drawing.press({{1234.567 + 2.0 * x, 45.678}});
+            type(drawing, "radius", 1e8);
+            const auto call = drawing.call();
+            QVERIFY(call);
+            QVERIFY(geom::distance(call->outline.start(), {1234.567, 2345.678}) <
+                    geom::tol::kSamePoint);
+            QVERIFY(geom::distance(call->outline.end(), {1234.567 + 2.0 * x, 45.678}) <
+                    geom::tol::kSamePoint);
+            type(drawing, "radius", 1.1e8);
+            QVERIFY(drawing.why().contains(str("at most")));
+            QCOMPARE(madeBy(drawing), str("nothing"));
+        }
+        // By mouse it is no arc then.
+        Drawing drawing = start(Shape::Arc);
+        drawing.press({{0, 0}});
+        drawing.press({{1000, 0}});
+        drawing.moveTo({{500, 1e-4}});
+        QCOMPARE(madeBy(drawing), str("nothing"));
+        QVERIFY(drawing.why().isEmpty());
+        drawing.moveTo({{500, 0.01}});
+        QVERIFY(drawing.call());
     }
 
     // ---- Point after point
