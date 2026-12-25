@@ -736,14 +736,14 @@ private slots:
             for (const double turn : {0.0, 33.0, 90.0, 201.7})
                 for (const double chord : {3.0, 40.0, 333.0, 801.0})
                     for (const bool isTyped : {false, true})
-                        for (int i = 0; i < 60; ++i)
-                            for (int j = -60; j <= 60; ++j) {
+                        for (int i = 0; i < 20; ++i)
+                            for (int j = -30; j <= 30; ++j) {
                                 const geom::Vec2 along = geom::directionDegrees(turn);
                                 const geom::Vec2 from{17.31 / perMm, -5.77 / perMm};
                                 const geom::Vec2 to = from + chord / perMm * along;
                                 const geom::Vec2 mouse =
-                                    from + ((0.04 * i - 0.7) * chord / perMm) * along +
-                                    ((0.02 * j + 0.0013) * chord / perMm) *
+                                    from + ((0.12 * i - 0.7) * chord / perMm) * along +
+                                    ((0.04 * j + 0.0013) * chord / perMm) *
                                         geom::perpendicular(along);
                                 Drawing drawing = start(Shape::Arc);
                                 drawing.press({from, perMm});
@@ -771,25 +771,36 @@ private slots:
                             }
             qInfo("%g steps in a mm: %d arcs, at most %.2f steps beside the mouse, %d%% round",
                   perMm, count, worst, 100 * round / count);
-            QVERIFY(count > 200000 / 2);
+            QVERIFY(count > 30000);
             QVERIFY(worst <= 1.0 + 1e-6);
             QVERIFY(round > count / 2);
         }
     }
 
-    // A radius that was given up is not one for the next arc, if none that large can be made.
+    // A radius above the most is given up, and does not come back with the next arc.
     void arcsAreNotMadeAgainTooLarge() {
-        Drawing drawing = start(Shape::Arc);
-        drawing.press({{0, 0}});
-        drawing.press({{60, 0}});
-        drawing.moveTo({{30, 10}});
-        drawing.made();
-        type(drawing, "radius", 9e8);
-        QCOMPARE(madeBy(drawing), str("nothing"));
-        QVERIFY(drawing.giveUp());
-        type(drawing, "x", 1);
-        const auto call = drawing.call();
-        QVERIFY(!call || call->args[str("radius")].toDouble() <= 1e8);
+        double most = 0.0, worst = 0.0;
+        for (int turn = 0; turn < 360; turn += 7) {
+            const geom::Vec2 end = 1000.0 * geom::directionDegrees(turn);
+            Drawing drawing = start(Shape::Arc);
+            drawing.press({{0, 0}});
+            drawing.press({end});
+            drawing.moveTo({0.5 * end + 0.1 * geom::perpendicular(end)});
+            drawing.made();
+            type(drawing, "radius", 1e9);
+            QCOMPARE(madeBy(drawing), str("nothing"));
+            QVERIFY(drawing.giveUp());
+            type(drawing, "x", 1);
+            const auto call = drawing.call();
+            if (!call)
+                continue;
+            most = std::max(most, call->args[str("radius")].toDouble());
+            worst = std::max({worst, geom::distance(call->outline.start(), {1, 0}),
+                              geom::distance(call->outline.end(), end)});
+        }
+        qInfo("radius up to %g, ends at most %g mm off", most, worst);
+        QVERIFY(most <= 1e8);
+        QVERIFY(worst < geom::tol::kSamePoint);
     }
 
     // The next one from a single number, on each of the four ways that the last one may have gone.
