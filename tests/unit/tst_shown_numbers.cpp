@@ -174,6 +174,9 @@ private slots:
         row("polygon", kPolygon, "", "radius 10 vertices 5 angle 20");
         row("polygon turned", kPolygon, R"(transform.rotate {"angle":30})",
             "radius 10 vertices 5 angle 50");
+        row("polygon turned beyond a turn",
+            R"({"draw":"draw.polygon","centre":[9,9],"radius":10,"vertices":5,"angle":350})",
+            R"(transform.rotate {"angle":100})", "radius 10 vertices 5 angle 90");
         // Left and right swapped, 20 degrees become 160.
         row("polygon mirrored", kPolygon, R"(transform.mirror {"angle":90})",
             "radius 10 vertices 5 angle 160");
@@ -242,6 +245,22 @@ private slots:
                 if (should)
                     QVERIFY(std::abs(*now.numbers()[j].value - *should) < 1e-6);
             }
+        }
+    }
+
+    // Together with how far it is turned already it is more than a turn, which no command takes.
+    void anglesBeyondATurn() {
+        Desk desk(kPolygon, str(R"(transform.rotate {"angle":-100})"));
+        for (const double angle : {350.0, -355.0}) {
+            const auto before = *desk.numbers();
+            Typed wanted(before.numbers().size());
+            wanted.back() = angle;
+            QString why;
+            const auto call = before.call(wanted, {}, why);
+            QVERIFY2(call, qPrintable(why));
+            desk.change(*call);
+            const double now = *desk.numbers()->numbers().back().value;
+            QVERIFY(std::abs(std::remainder(now - angle, 360.0)) < 1e-6);
         }
     }
 
@@ -353,6 +372,18 @@ private slots:
             QVERIFY2(call, qPrintable(why));
             desk.change(*call);
             QCOMPARE(shown(*desk.numbers()), str("width 33.3 height 11.1 radius 5.55"));
+        }
+        // The height stays as it was drawn, and only the radius is worked out.
+        for (int percent = 101; percent < 400; ++percent) {
+            Desk desk(kRectangle, str(R"(transform.scale {"x":%1})").arg(percent / 100.0));
+            const auto shape = *desk.numbers();
+            Typed wanted(shape.numbers().size());
+            wanted.back() = percent / 10.0;
+            QString why;
+            const auto call = shape.call(wanted, {}, why);
+            QVERIFY2(call, qPrintable(why));
+            desk.change(*call);
+            QVERIFY(std::abs(*desk.numbers()->numbers().back().value - percent / 10.0) < 1e-6);
         }
     }
 

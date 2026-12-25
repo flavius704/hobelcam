@@ -1133,7 +1133,8 @@ void Canvas::drawRelease(const QMouseEvent& event) {
     drawTo(event.position(), event.modifiers().testFlag(Qt::ControlModifier));
     m_drawnFrom.reset();
     // Otherwise it was a click, and another one gives the other end.
-    if (!m_isPulled || !m_drawing->isBegun() || m_drawing->tool().shape == DrawTool::Shape::Curve)
+    if (!m_isPulled || !m_drawing->isBegun() || m_drawing->isEndSet() ||
+        m_drawing->tool().shape == DrawTool::Shape::Curve)
         return;
     if (m_drawing->press(
             pointAt(event.position(), event.modifiers().testFlag(Qt::ControlModifier))))
@@ -1206,8 +1207,12 @@ void Canvas::addPoint() {
 
 void Canvas::finishDrawing() {
     const auto call = m_drawing ? m_drawing->call() : std::nullopt;
-    if (!call)
+    if (!call) {
+        // The click has taken the keyboard, and what is typed next would be shortcuts.
+        if (m_drawing && m_drawing->tool().shape == DrawTool::Shape::Text)
+            emit textMissed();
         return;
+    }
     if (!m_canDraw) {
         emit drawBlocked();
         return;
@@ -1250,7 +1255,11 @@ void Canvas::drawn(int number, std::optional<std::int64_t> revision) {
         // Unless there is something new already.
         if (before && m_drawing && &m_drawing->tool() == &before->tool() && !m_drawing->isBegun() &&
             !m_drawing->isAnyTyped() && m_drawing->lettering().text.isEmpty()) {
+            // The boxes may say something else about its letters by now.
+            Lettering lettering = m_drawing->lettering();
+            lettering.text = before->lettering().text;
             m_drawing = before;
+            m_drawing->write(lettering);
             pointAgain(); // the mouse may have moved since
             drawingMoved();
         }
