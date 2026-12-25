@@ -32,18 +32,6 @@ bool apart(const Bounds& a, const Bounds& b) {
            b.max.y + gap < a.min.y;
 }
 
-Segment withStart(const Segment& s, Vec2 p) {
-    switch (s.kind()) {
-    case Segment::Kind::Line:
-        return Segment::line(p, s.end());
-    case Segment::Kind::Arc:
-        return Segment::arc(p, s.end(), s.bulge());
-    case Segment::Kind::Cubic:
-        break;
-    }
-    return Segment::cubic(p, s.control1() + (p - s.start()), s.control2(), s.end());
-}
-
 // A position along a contour. Always t < 1: the end of segment i is (i + 1, 0),
 // and the end of an open contour is (n, 0). On a closed one (n, 0) is (0, 0).
 struct Position {
@@ -88,7 +76,7 @@ public:
         if (b >= 1.0)
             return s.split(a).second;
         const Segment first = s.split(b).first;
-        return a <= 0.0 ? first : withStart(first.split(a / b).second, s.pointAt(a));
+        return a <= 0.0 ? first : first.split(a / b).second.withEnds(s.pointAt(a), first.end());
     }
 
     // The segments from a forward to b. On a closed contour it wraps past the
@@ -236,7 +224,7 @@ std::optional<std::vector<Segment>> movedStart(const Segment& s, Vec2 p) {
         const auto [first, second] = s.split(0.5);
         parts = {first, second};
     }
-    parts.front() = withStart(parts.front(), p);
+    parts.front() = parts.front().withEnds(p, parts.front().end());
     if (samePlace(parts.front().start(), parts.front().end()))
         return std::nullopt;
     return parts;

@@ -142,19 +142,6 @@ std::optional<Vec2> atDistance(const Segment& edge, Vec2 p, double r, bool atEnd
     return best->point;
 }
 
-Segment rebuilt(const Segment& segment, Vec2 start, Vec2 end) {
-    switch (segment.kind()) {
-    case Segment::Kind::Line:
-        return Segment::line(start, end);
-    case Segment::Kind::Arc:
-        return Segment::arc(start, end, segment.bulge());
-    case Segment::Kind::Cubic:
-        break;
-    }
-    return Segment::cubic(start, segment.control1() + (start - segment.start()),
-                          segment.control2() + (end - segment.end()), end);
-}
-
 // Pieces that meet within rounding, made to meet exactly and to run from start to
 // end. Pieces shorter than kSamePoint are left out, so that a crossing found at the
 // very end of a piece does not leave a sliver.
@@ -167,7 +154,7 @@ std::vector<Segment> chained(const std::vector<Segment>& pieces, Vec2 start, Vec
     Vec2 at = start;
     for (std::size_t i = 0; i < kept.size(); ++i) {
         const Vec2 to = i + 1 == kept.size() ? end : kept[i].end();
-        result.push_back(rebuilt(kept[i], at, to));
+        result.push_back(kept[i].withEnds(at, to));
         at = to;
     }
     return result;
@@ -965,12 +952,12 @@ CornerResult Corners::replace(std::size_t vertex, double turn) {
     if (inRoom == Room::UsedUp) {
         tIn = inStart;
         shared.push_back(in.pointAt(tIn));
-        piece = rebuilt(piece, shared.back(), piece.end());
+        piece = piece.withEnds(shared.back(), piece.end());
     }
     if (outRoom == Room::UsedUp) {
         tOut = outEnd;
         shared.push_back(out.pointAt(tOut));
-        piece = rebuilt(piece, piece.start(), shared.back());
+        piece = piece.withEnds(piece.start(), shared.back());
     }
     const std::vector<Segment> cut{piece};
     if (!clearOfContour(cut, inIndex, vertex, corner, piece.start(), piece.end(), shared))

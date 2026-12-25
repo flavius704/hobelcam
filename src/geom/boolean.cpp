@@ -90,8 +90,7 @@ Segment partOf(const Segment& s, double from, double to, Vec2 p, Vec2 q) {
         Segment part = to < 1.0 ? s.split(to).first : s;
         if (from > 0.0)
             part = part.split(from / to).second;
-        return Segment::cubic(p, part.control1() + (p - part.start()),
-                              part.control2() + (q - part.end()), q);
+        return part.withEnds(p, q);
     }
     }
     return Segment::line(p, q);
