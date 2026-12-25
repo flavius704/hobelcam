@@ -23,7 +23,7 @@ std::optional<QByteArray> fileHash(const QString& path);
 // A new file beside the one it is meant for, gone again unless replace() has worked.
 class StagedFile {
 public:
-    explicit StagedFile(QString destination);
+    explicit StagedFile(const QString& destination);
     ~StagedFile();
     StagedFile(const StagedFile&) = delete;
     StagedFile& operator=(const StagedFile&) = delete;
@@ -46,7 +46,6 @@ private:
     class Device;
     std::optional<FileError> begin(const std::function<bool()>& isCancelled);
     std::optional<FileError> finish();
-    QString m_destination;
     std::unique_ptr<Device> m_device;
     QByteArray m_hash;
 };

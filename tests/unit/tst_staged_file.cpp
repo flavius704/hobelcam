@@ -6,6 +6,7 @@
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QTemporaryDir>
 #include <QTest>
 
@@ -163,6 +164,74 @@ private slots:
         }
         (void)std::signal(SIGXFSZ, before);
 #endif
+    }
+
+    // Most disks take names of up to 255 bytes, and the new file needs one beside the old.
+    void longNames_data() {
+        QTest::addColumn<QString>("name");
+        QTest::newRow("248") << QString(248, u'x');
+        QTest::newRow("249") << QString(249, u'x');
+        QTest::newRow("255") << QString(255, u'x');
+        QTest::newRow("254 in two bytes each") << QString(127, QChar(0x17e));
+    }
+
+    void longNames() {
+        QFETCH(const QString, name);
+        QVERIFY(QFile::remove(path()));
+        const QString file = m_dir->filePath(name);
+        for (const char* text : {"first", "second"}) {
+            const QByteArray before = bytesOf(file);
+            StagedFile staged(file);
+            QVERIFY(!staged.writeBytes(text, goesOn));
+            QCOMPARE(bytesOf(file), before);
+            QVERIFY(!staged.replace());
+            QCOMPARE(bytesOf(file), text);
+            QCOMPARE(files(), QStringList{name});
+        }
+        {
+            StagedFile staged(file);
+            QVERIFY(!staged.writeBytes("third", goesOn));
+        }
+        QCOMPARE(bytesOf(file), "second");
+        QCOMPARE(files(), QStringList{name});
+#ifndef Q_OS_WIN
+        const auto kept = QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner | QFile::ReadGroup;
+        QVERIFY(QFile::setPermissions(file, kept));
+        // A link stays one, and what it leads to is replaced.
+        const QString link = m_dir->filePath(str("link"));
+        QVERIFY(QFile::link(file, link));
+        StagedFile staged(link);
+        QVERIFY(!staged.writeBytes("fourth", goesOn));
+        QVERIFY(!staged.replace());
+        QVERIFY(QFileInfo(link).isSymLink());
+        QCOMPARE(bytesOf(file), "fourth");
+        QCOMPARE(QFile::permissions(file) & ~(QFile::ReadUser | QFile::WriteUser | QFile::ExeUser),
+                 kept);
+        QCOMPARE(files().size(), 2);
+
+        QVERIFY(QFile::setPermissions(file, QFile::ReadOwner));
+        if (QFileInfo(file).isWritable())
+            QSKIP("Nothing is write-protected for this user.");
+        StagedFile refused(file);
+        const auto error = refused.writeBytes("fifth", goesOn);
+        QVERIFY(error);
+        QCOMPARE(error->code, str("write_failed"));
+        QCOMPARE(bytesOf(file), "fourth");
+        QCOMPARE(files().size(), 2);
+#endif
+    }
+
+    // Something else has the name by the time of the replacing.
+    void longNameOfAFolder() {
+        const QString file = m_dir->filePath(QString(255, u'x'));
+        StagedFile staged(file);
+        QVERIFY(!staged.writeBytes("text", goesOn));
+        QVERIFY(QDir().mkdir(file) && QDir().mkdir(file + str("/inside")));
+        const auto error = staged.replace();
+        QVERIFY(error);
+        QCOMPARE(error->code, str("write_failed"));
+        QVERIFY(QFileInfo(file + str("/inside")).isDir());
+        QCOMPARE(files(), QStringList{str("job.hbl")});
     }
 
     void noFolder() {

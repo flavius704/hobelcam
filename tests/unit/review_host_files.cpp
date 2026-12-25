@@ -612,8 +612,6 @@ private slots:
         QVERIFY(gui && doneAt(draw(*gui)) == 1);
         const QString again = codeOf(save(*gui));
         QVERIFY(objectsIn(file(name)) == (again.isEmpty() ? 2 : 1));
-        if (name.size() > 248)
-            QEXPECT_FAIL("", "Before it replaces a file the new one has a longer name.", Abort);
         QCOMPARE(again, QString());
         QCOMPARE(objectsIn(file(name)), 2);
     }
