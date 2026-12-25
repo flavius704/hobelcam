@@ -10957,8 +10957,6 @@ private slots:
             row("check", "project.check", obj({{"objects", str("v99")}}), false);
             row("query", "query.nodes", obj({{"object", str("v99")}}), false);
             row("nothing", "project.redo", {}, false);
-            if (isBetween)
-                continue;
             row("save", "project.save-as", obj({{"path", str("there.hbl")}}), true);
             row("export", "project.export", obj({{"sheet", str("s1")}, {"file", str("a.svg")}}),
                 true);
@@ -10996,6 +10994,27 @@ private slots:
         QVERIFY(answersAll(*c));
         QVERIFY2(!code.isEmpty() && code != u"done", qPrintable(code));
         QCOMPARE(objectsIn(*c), std::size_t(isLeftOut ? 1 : 0));
+    }
+
+    // In the window: Save, a click on an object, and Undo, while the saving is on its way and then
+    // refused. The person is asked whether to save, and that is about what they saw then.
+    void undoBehindARefusedSaveAndAClick() {
+        Workshop shop(2);
+        savedOnce(shop);
+        QCOMPARE(run(shop.project(), "transform.move",
+                     obj({{"objects", str("v1")}, {"by", QJsonArray{0, 100}}})),
+                 QString());
+        QVERIFY(shop.settles());
+        QFile f(file("w.hbl"));
+        QVERIFY(f.open(QIODevice::Append) && f.write("x") == 1);
+        f.close();
+        action(shop.window, "Save")->trigger();
+        shop.click({110, 25});
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(press(question(shop.window), "Cancel"));
+        settleAll(shop);
+        QCOMPARE(shop.selected(), QStringList{str("v2")});
+        QCOMPARE(frameOf(shop, 0), str("10.00,110.00 60.00,140.00"));
     }
 };
 
