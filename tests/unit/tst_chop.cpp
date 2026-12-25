@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "geom/chop.h"
+#include "geom/shapes.h"
 #include "geom/tolerance.h"
 #include "geom/transform.h"
 #include "support/test_parts.h"
@@ -138,7 +139,212 @@ private slots:
         const auto lines = chopLines(parts, kSheet, {}, {1, 1, 10.0});
         for (const ChopLine& line : lines)
             QVERIFY2(runsThrough(line, kSheet), told(line));
-        QVERIFY(nearest(lines, parts) >= 10.0 - tol::kCurve);
+        QVERIFY(nearest(lines, parts) >= 10.0 - 2e-6);
+    }
+
+    // Measured to the circles themselves, not to places on them.
+    void neverNearerBesideCircles() {
+        std::vector<Contour> parts;
+        std::vector<std::pair<Vec2, double>> circles;
+        for (int i = 0; i < 12; ++i) {
+            const double radius = 30.0 + 7.0 * i;
+            const Vec2 centre{1250.0 + (i % 2 == 0 ? -1.0 : 1.0) * (radius - 11.0 + i),
+                              60.0 + 100.0 * i};
+            circles.emplace_back(centre, radius);
+            parts.push_back(circle(centre, radius));
+        }
+        for (const double clearance : {3.0, 8.0, 12.5, 40.0}) {
+            const auto lines = chopLines(parts, kSheet, {}, {1, 0, clearance});
+            QVERIFY(!lines[0].pieces.empty());
+            for (const auto& piece : lines[0].pieces)
+                for (std::size_t i = 1; i < piece.size(); ++i)
+                    for (const auto& [centre, radius] : circles) {
+                        const Vec2 along = piece[i] - piece[i - 1];
+                        const double t = std::clamp(
+                            dot(centre - piece[i - 1], along) / dot(along, along), 0.0, 1.0);
+                        const double room = distance(centre, piece[i - 1] + along * t) - radius;
+                        QVERIFY2(room >= clearance - 2e-6, QByteArray::number(room, 'g', 12));
+                    }
+        }
+    }
+
+    void neverNearerBesideCurves_data() {
+        QTest::addColumn<double>("turn");
+        for (const double turn : {0.0, 37.0, 90.0, 201.0})
+            QTest::addRow("%g degrees", turn) << turn;
+    }
+
+    void neverNearerBesideCurves() {
+        QFETCH(double, turn);
+        // One bulges out and is hollow, one has a loop, and one is an ellipse.
+        const std::vector<Contour> shapes{
+            *ContourBuilder({0.0, 0.0})
+                 .cubicTo({90.0, -60.0}, {200.0, 130.0}, {300.0, 0.0})
+                 .cubicTo({340.0, 90.0}, {260.0, 120.0}, {310.0, 210.0})
+                 .cubicTo({200.0, 150.0}, {90.0, 330.0}, {0.0, 0.0})
+                 .close(),
+            *ContourBuilder({0.0, 0.0})
+                 .cubicTo({400.0, 260.0}, {-120.0, 260.0}, {280.0, 0.0})
+                 .close(),
+            *ellipseOutline({150.0, 100.0}, 150.0, 60.0)};
+        std::vector<Contour> parts;
+        for (int i = 0; i < 12; ++i)
+            parts.push_back(
+                shapes[std::size_t(i % 3)]
+                    .transformed(Transform::rotationDegrees(turn, {150.0, 100.0}))
+                    .transformed(Transform::translation(
+                        {30.0 + 350.0 * (i % 7) + 40.0 * (i / 7), 30.0 + 300.0 * (i / 7)})));
+        const auto lines = chopLines(parts, kSheet, {}, {3, 2, 45.0});
+        double least = 1e9;
+        for (const Contour& part : parts)
+            for (const Segment& s : part.segments())
+                for (int i = 0; i < 4000; ++i) {
+                    const Vec2 p = s.pointAt(i / 4000.0);
+                    for (const ChopLine& line : lines)
+                        for (const auto& piece : line.pieces)
+                            for (std::size_t k = 1; k < piece.size(); ++k) {
+                                const Vec2 along = piece[k] - piece[k - 1];
+                                const double t = std::clamp(
+                                    dot(p - piece[k - 1], along) / dot(along, along), 0.0, 1.0);
+                                least = std::min(least, distance(p, piece[k - 1] + along * t));
+                            }
+                }
+        QVERIFY2(least >= 45.0 - 2e-6, QByteArray::number(least, 'g', 12));
+        QVERIFY2(least < 45.001, QByteArray::number(least, 'g', 12));
+    }
+
+    // A straight line does not fit between them, and every bend needs its room.
+    void betweenARoundEdgeAndAHollowOne() {
+        for (const double more : {0.0, 1e-4, 0.01}) {
+            const double outer = 220.0 + more;
+            const std::vector<Contour> parts{circle({1250.0, 625.0}, 200.0),
+                                             *ContourBuilder({1250.0, 625.0 - outer})
+                                                  .arcTo({1250.0, 625.0 + outer}, 1.0)
+                                                  .lineTo({1250.0, 1000.0})
+                                                  .lineTo({1700.0, 1000.0})
+                                                  .lineTo({1700.0, 250.0})
+                                                  .lineTo({1250.0, 250.0})
+                                                  .close(),
+                                             box(0.0, 0.0, 1040.0, 1250.0)};
+            const auto lines = chopLines(parts, kSheet, {}, {1, 0, 10.0});
+            QVERIFY(lines[0].pieces.size() < 3);
+            for (const auto& piece : lines[0].pieces)
+                for (std::size_t i = 1; i < piece.size(); ++i) {
+                    QVERIFY(distance(piece[i], {1250.0, 625.0}) >= 210.0 - 2e-6);
+                    if (piece[i].x > 1250.0 && std::abs(piece[i].y - 625.0) < 210.0)
+                        QVERIFY(distance(piece[i], {1250.0, 625.0}) <= outer - 10.0 + 2e-6);
+                }
+        }
+    }
+
+    // It is open below, so without care the line goes in at its place, and out again.
+    void notIntoAHollowPart_data() {
+        QTest::addColumn<double>("shift");
+        QTest::addColumn<bool>("isTurned");
+        for (const double shift : {-100.0, 0.0, 100.0})
+            for (const bool isTurned : {false, true})
+                QTest::addRow("%g%s", shift, isTurned ? " turned" : "") << shift << isTurned;
+    }
+
+    void notIntoAHollowPart() {
+        QFETCH(double, shift);
+        QFETCH(bool, isTurned);
+        Contour part = polyline({{990.0, 300.0},
+                                 {1040.0, 300.0},
+                                 {1040.0, 900.0},
+                                 {1540.0, 900.0},
+                                 {1540.0, 300.0},
+                                 {1590.0, 300.0},
+                                 {1590.0, 960.0},
+                                 {990.0, 960.0}},
+                                true)
+                           .transformed(Transform::translation({shift - 40.0, 0.0}));
+        if (isTurned)
+            part = part.transformed(Transform::rotationDegrees(180.0, {1250.0, 625.0}));
+        const auto lines = chopLines({part}, kSheet, {}, {1, 0, 10.0});
+        QVERIFY2(runsThrough(lines[0], kSheet), told(lines[0]));
+        QVERIFY(nearest(lines, {part}) >= 10.0 - 1e-6);
+        double way = 0.0;
+        for (std::size_t i = 1; i < lines[0].pieces[0].size(); ++i)
+            way += distance(lines[0].pieces[0][i - 1], lines[0].pieces[0][i]);
+        QVERIFY2(way < 1250.0 + 2.0 * (310.0 - std::abs(shift)) + 100.0, told(lines[0]));
+    }
+
+    // The arms hang together above the sheet only. Where their back comes nearer to its edge than
+    // the clearance, nothing can end between them.
+    void throughSmallParts_data() {
+        QTest::addColumn<unsigned>("seed");
+        for (const unsigned seed : {1u, 2u, 3u, 4u, 5u, 6u})
+            QTest::addRow("%u", seed) << seed;
+    }
+
+    // Two large parts, and between them many of 2 to 10 mm, but none that is too near to one
+    // winding way from below to above. So there is a way, hardly wider than it has to be.
+    void throughSmallParts() {
+        QFETCH(unsigned, seed);
+        std::mt19937 random(seed);
+        const auto number = [&](double from, double to) {
+            return from + (to - from) * (double(random()) / 4294967296.0);
+        };
+        constexpr double kClearance = 0.5;
+        // As wide as this, the cells are as large as the parts.
+        const Bounds sheet{{0.0, 0.0}, {12000.0, 200.0}};
+        std::vector<Vec2> way{{number(5970.0, 6030.0), 0.0}};
+        while (way.back().y < sheet.max.y)
+            way.push_back({std::clamp(way.back().x + number(-25.0, 25.0), 5920.0, 6080.0),
+                           std::min(way.back().y + number(8.0, 30.0), sheet.max.y)});
+        const std::vector<ChopLine> known{{true, {way}, false}};
+        std::vector<Contour> parts{box(0.0, 0.0, 5900.0, 200.0), box(6100.0, 0.0, 5900.0, 200.0)};
+        for (double x = 5901.0; x < 6095.0; x += 7.0)
+            for (double y = -3.0; y < 200.0; y += 7.0) {
+                const Contour part =
+                    box(x, y, number(4.0, 6.5), number(4.0, 6.5))
+                        .transformed(Transform::rotationDegrees(number(-5.0, 5.0), {x, y}));
+                for (const double size : {1.0, 0.75, 0.5}) {
+                    const Contour smaller =
+                        part.transformed(Transform::scaling(size, size, part.start()));
+                    if (nearest(known, {smaller}) >= kClearance + 0.01) {
+                        parts.push_back(smaller);
+                        break;
+                    }
+                }
+            }
+        const auto lines = chopLines(parts, sheet, {}, {1, 0, kClearance});
+        QCOMPARE(lines.size(), 1u);
+        QVERIFY(!lines.front().isInterrupted);
+        QCOMPARE(lines.front().pieces.size(), 1u);
+        QVERIFY(nearest(lines, parts) >= kClearance - 2e-6);
+    }
+
+    void endsBetweenArms_data() {
+        QTest::addColumn<double>("back");
+        QTest::addColumn<bool>("isBetween");
+        QTest::newRow("far out") << 1300.0 << true;
+        QTest::newRow("just far enough") << 1260.0 << true;
+        QTest::newRow("just too near") << 1259.99 << false;
+        QTest::newRow("on the sheet") << 1240.0 << false;
+    }
+
+    void endsBetweenArms() {
+        QFETCH(double, back);
+        QFETCH(bool, isBetween);
+        const std::vector<Contour> parts{polyline({{500.0, 400.0},
+                                                   {1200.0, 400.0},
+                                                   {1200.0, back},
+                                                   {1300.0, back},
+                                                   {1300.0, 400.0},
+                                                   {2000.0, 400.0},
+                                                   {2000.0, 1400.0},
+                                                   {500.0, 1400.0}},
+                                                  true)};
+        const auto lines = chopLines(parts, kSheet, {}, {1, 0, 10.0});
+        if (isBetween)
+            QCOMPARE(told(lines[0]), "upright | 1250.00,0.00 1250.00,1250.00");
+        else
+            QVERIFY2(lines[0].isInterrupted || lines[0].pieces[0].back().x < 490.0 ||
+                         lines[0].pieces[0].back().x > 2010.0,
+                     told(lines[0]));
+        QVERIFY(nearest(lines, parts) >= 10.0 - 1e-6);
     }
 
     void throughAPartThatIsInTheWay() {
@@ -191,7 +397,7 @@ private slots:
                 QVERIFY2(way.x > 0.0 && std::abs(way.y) <= 2.0 * way.x, told(line));
             }
         }
-        QVERIFY(nearest(lines, parts) >= 10.0 - tol::kCurve);
+        QVERIFY(nearest(lines, parts) >= 10.0 - 2e-6);
     }
 
     // The same outline twice, as files of clients have it, and one that overlaps.
@@ -415,7 +621,7 @@ private slots:
                 through += line.isInterrupted ? 0 : 1;
             }
             const double least = nearest(lines, parts);
-            QVERIFY2(least >= clearance - tol::kCurve - tol::kSamePoint,
+            QVERIFY2(least >= clearance - 2e-6,
                      qPrintable(QStringLiteral("%1: %2 < %3").arg(i).arg(least).arg(clearance)));
         }
         QVERIFY2(through > count / 2, qPrintable(QString::number(through)));

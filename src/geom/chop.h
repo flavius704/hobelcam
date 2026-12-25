@@ -27,7 +27,7 @@ struct ChopLine {
 // Lines that cut into pieces what is left of `area` when the parts are out of it.
 //
 // The parts are the closed contours of `drawn` that lie in no other one. No line comes nearer to a
-// part than the clearance, up to tol::kSamePoint, and up to tol::kCurve beside an arc or a cubic.
+// part than the clearance, up to tol::kSamePoint.
 //
 // The lines start evenly spread, and each has the share of the area around its place to itself,
 // the outer ones up to the edge. In its share it looks for the way that is short, near its place
@@ -37,8 +37,9 @@ struct ChopLine {
 //
 // `kept` is a rectangle of the area that is no waste: lines end at it, which is no interruption.
 //
-// The ways are looked for on a grid (tol::kChopNodes), so a part of about the size of its cells can
-// make a line take a longer way than necessary, or be interrupted. Never does it come too near.
+// The ways are looked for on a grid (tol::kChopNodes), so parts of about the size of its cells can
+// make a line take a longer way than necessary. Where they leave no way at all, finer cells are
+// tried, up to an eighth of the usual size. Never does a line come too near.
 //
 // `goesOn` gets how far it is, from 0 to 1. Once it returns false, the result is empty.
 std::vector<ChopLine> chopLines(

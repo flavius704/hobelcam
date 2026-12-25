@@ -524,7 +524,6 @@ void ReviewChop::lineBetweenTwoArms() {
     const Verdict verdict =
         judge(chopLines(comb, area, std::nullopt, chops), comb, area, chops, 3.0);
     QVERIFY2(verdict.wrong.isEmpty(), qPrintable(verdict.wrong));
-    QEXPECT_FAIL("", "A known limit, for M5-20", Continue);
     QCOMPARE(verdict.avoidable, 0);
 }
 
@@ -550,7 +549,6 @@ void ReviewChop::intoAPartThatIsOpen() {
     for (std::size_t i = 1; i < lines[0].pieces[0].size(); ++i)
         way += distance(lines[0].pieces[0][i - 1], lines[0].pieces[0][i]);
     // Straight up, and twice the way to the side of the part.
-    QEXPECT_FAIL("", "A known limit, for M5-20", Continue);
     QVERIFY2(way < 1250 + 2 * 290 + 100, qPrintable(QString::number(way)));
 }
 
