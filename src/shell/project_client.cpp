@@ -341,13 +341,21 @@ void ProjectClient::finished(const Outcome& outcome) {
         fate = Asked::Fate::Nothing;
     }
     note(done.number, fate);
-    // An undo behind a refused saving goes too, as the state before it was to be saved. Questions
-    // and an undo of nothing leave all as it was.
+    // An undo behind a refused saving goes too, as the state before it was to be saved, also with
+    // a question in between, such as a click. Questions and an undo of nothing leave all as it was.
     bool isDropping = false;
     if (fate == Asked::Fate::Missing && !done.isPreview && !isQuestion(done.name)) {
-        for (; !m_waiting.empty() && isHistory(m_waiting.front().name); isDropping = true) {
-            note(m_waiting.front().number, Asked::Fate::Missing);
-            m_waiting.pop_front();
+        const bool looksFurther = !isStep(done.name) && !isHistory(done.name);
+        for (auto at = m_waiting.begin(); at != m_waiting.end();) {
+            if (isHistory(at->name)) {
+                note(at->number, Asked::Fate::Missing);
+                at = m_waiting.erase(at);
+                isDropping = true;
+            } else if (looksFurther && (at->isPreview || isQuestion(at->name))) {
+                ++at;
+            } else {
+                break;
+            }
         }
     }
     if (done.reply)
