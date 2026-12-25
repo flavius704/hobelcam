@@ -1,0 +1,49 @@
+# HobelCAM
+
+A free, open-source program for CNC router work, in one place from the drawing to the cut.
+
+**Early development.** The part for 2D vectors works and is being completed. Toolpaths come next and do not exist yet,
+so HobelCAM cannot run a job on its own today.
+
+## What it does now
+
+- **Draw:** lines, curves, rectangles, circles, ellipses, polygons and stars. Arcs and text so far only by command.
+- **Edit:** nodes and segments, snapping, exact moving, turning, scaling and mirroring by numbers.
+- **Shape:** union, subtract, intersect, offsets with round, sharp or bevelled corners, fillets, chamfers, dogbones and
+  T-bones.
+- **Repair:** join and close open vectors in several ways, find doubled ones. Import joins nothing by itself.
+- **Prepare the sheet:** Cut Leftover draws the line that keeps the largest rectangle of a sheet, Chop Contour the lines
+  that cut the waste around the parts into pieces.
+- **Import** SVG, DXF, DWG, PDF, AI, EPS, CDR and WMF. **Export** SVG and DXF.
+- **Three ways in:** the window, the command line and an MCP server for AI agents. All use the same commands and
+  the same undo, so what a person changes in the window an agent or a script can change too.
+
+## Building
+
+Needed: a C++20 compiler, CMake 3.25 or later, Ninja and Qt 6.8 or later.
+
+```
+cmake --preset release
+cmake --build --preset release
+build/release/bin/hobelcam
+```
+
+`build/release/bin/hobel` is the command line. To build for development and run the tests, use the preset `dev`, then
+`ctest --preset dev`. The tests also run with Lithuanian number formats and need the locale `lt_LT.UTF-8`.
+
+Some imports need another program, which is called if it is installed: Ghostscript for EPS, LibreDWG for DWG, and
+cdr2xhtml from libcdr or Inkscape for CDR.
+
+Developed and tested on Linux. Windows and macOS are planned, but the program has not been built there yet.
+
+## Documentation
+
+- [Command line](docs/command-line.md)
+- [All commands](docs/commands.md)
+- [MCP server for agents](docs/mcp.md)
+- [The .hbl file format](docs/hbl-format.md)
+- [Protocol between the programs](docs/protocol.md)
+
+## Licence
+
+[EUPL-1.2](LICENSE). The only library used is Qt.
