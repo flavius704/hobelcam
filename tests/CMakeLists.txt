@@ -243,6 +243,12 @@ if(UNIX) # hosts are stopped with signals
   target_compile_definitions(tst_window PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>"
       HOBEL_SLOW_HOST="$<TARGET_FILE:slow_host>")
   add_dependencies(tst_window hobel slow_host)
+  hobel_test(review_layers_by SOURCES unit/review_layers_by.cpp support/small_pdf.h
+      support/widget_test_main.h unit/doc_samples.h
+      DEPENDS hobel_shell hobel_hobel)
+  target_compile_definitions(review_layers_by PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>"
+      HOBEL_STUB_CDR="$<TARGET_FILE:stub_cdr>" HOBEL_STUB_DWG2DXF="$<TARGET_FILE:stub_dwg2dxf>")
+  add_dependencies(review_layers_by hobel stub_cdr stub_dwg2dxf)
 endif()
 # Full of command names and arguments, so with plain string literals.
 hobel_test(review_preconditions SOURCES unit/review_preconditions.cpp unit/doc_samples.h DEPENDS hobel_doc)
