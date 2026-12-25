@@ -35,6 +35,7 @@
 #include <QFileInfo>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListView>
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
@@ -45,6 +46,7 @@
 #include <QSettings>
 #include <QSignalSpy>
 #include <QSpinBox>
+#include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
 #include <QToolButton>
@@ -3235,6 +3237,70 @@ private slots:
         action(shop.window, "Undo")->trigger();
         QVERIFY(until([&] { return frameOf(shop, 0) == str("10.00,10.00 60.00,40.00"); }));
         QCOMPARE(frameOf(shop, 2), str("10.00,100.00 30.00,120.00"));
+    }
+
+    // The key, with whatever else is going on in the window.
+    void centresAtAnyMoment() {
+        Workshop shop(3);
+        QAction* centre = action(shop.window, "Centre on Sheet");
+        action(shop.window, "Select None")->trigger();
+        QVERIFY(until([&] { return !centre->isEnabled(); }));
+        const auto revision = shop.project().view()->revision;
+        QTest::keyClick(&shop.window, Qt::Key_F9);
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.project().view()->revision, revision);
+
+        // What the arrow keys do comes first, and is a step of its own.
+        shop.click({10, 25});
+        QVERIFY(until([&] { return centre->isEnabled(); }));
+        shop.key(Qt::Key_Right);
+        shop.key(Qt::Key_F9);
+        QVERIFY(until([&] { return frameOf(shop, 0) == str("275.00,185.00 325.00,215.00"); }));
+        QCOMPARE(frameOf(shop, 1), str("110.00,10.00 160.00,40.00"));
+        shop.key(Qt::Key_F9);
+        QVERIFY(until([&] { return shop.messages.contains(str("It is in the middle already.")); }));
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(until([&] { return frameOf(shop, 0).startsWith(u"11.00,10.00"); }));
+
+        // The keyboard is in a field for numbers, and one object is locked meanwhile.
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Transform Tool")->trigger();
+        const Numbers numbers{shop};
+        numbers.field("toX").setFocus();
+        QTest::keyClick(&numbers.field("toX"), Qt::Key_F9);
+        QVERIFY(until([&] { return frameOf(shop, 2) == str("374.50,185.00 424.50,215.00"); }));
+        QCOMPARE(frameOf(shop, 0), str("175.50,185.00 225.50,215.00"));
+        QCOMPARE(run(shop.project(), "layer.lock", obj({{"id", layerIds(shop)[0]}})), QString());
+        const auto locked = shop.project().view()->revision;
+        QTest::keyClick(&shop.window, Qt::Key_F9);
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.project().view()->revision, locked);
+    }
+
+    // Old files have names in capitals. This is the dialog of Qt, not one of a desktop.
+    void listsNamesInCapitals() {
+        QTemporaryDir folder;
+        for (const char* name : {"A.WMF", "b.Dwg", "c.eps", "d.txt"}) {
+            QFile file(folder.filePath(str(name)));
+            QVERIFY(file.open(QIODevice::WriteOnly));
+        }
+        Workshop shop(0);
+        action(shop.window, "Import...")->trigger();
+        auto* dialog = shop.window.findChild<QFileDialog*>();
+        QVERIFY(dialog);
+        dialog->setDirectory(folder.path());
+        const auto* list = dialog->findChild<QListView*>(str("listView"));
+        QVERIFY(list);
+        const auto listed = [&] {
+            QStringList names;
+            for (int row = 0; row < list->model()->rowCount(list->rootIndex()); ++row)
+                names << list->model()->index(row, 0, list->rootIndex()).data().toString();
+            names.sort();
+            return names;
+        };
+        QVERIFY(until([&] { return listed().size() == 3; }));
+        QCOMPARE(listed(), (QStringList{str("A.WMF"), str("b.Dwg"), str("c.eps")}));
+        dialog->reject();
     }
 
     void distributes() {
