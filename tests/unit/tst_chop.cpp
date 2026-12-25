@@ -2,7 +2,7 @@
 #include "geom/chop.h"
 #include "geom/tolerance.h"
 #include "geom/transform.h"
-#include "support/test_main.h"
+#include "support/test_parts.h"
 
 #include <QElapsedTimer>
 #include <QTest>
@@ -435,6 +435,6 @@ private slots:
     }
 };
 
-HOBEL_TEST_MAIN(ChopTest)
+HOBEL_PARTS_TEST_MAIN(ChopTest)
 
 #include "tst_chop.moc"

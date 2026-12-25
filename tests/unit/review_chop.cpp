@@ -17,7 +17,7 @@
 #include "doc_samples.h"
 #include "geom/chop.h"
 #include "geom/tolerance.h"
-#include "support/test_main.h"
+#include "support/test_parts.h"
 
 #include <QElapsedTimer>
 #include <QFile>
@@ -360,8 +360,11 @@ class ReviewChop : public QObject {
     Q_OBJECT
 
 private slots:
+    // In two halves, as are the insides below: with the sanitizers one alone took over 360 s.
     void keepsTheClearance_data();
     void keepsTheClearance();
+    void keepsTheClearanceToo_data();
+    void keepsTheClearanceToo();
     void armsOverTheEdge_data();
     void armsOverTheEdge();
     void lineBetweenTwoArms();
@@ -382,27 +385,54 @@ private slots:
     void coveredSheet();
     void insidesAndCopiesChangeNothing_data();
     void insidesAndCopiesChangeNothing();
+    void insidesAndCopiesChangeNothingToo_data();
+    void insidesAndCopiesChangeNothingToo();
     void linesDrawnByHandGo();
     void leftoverAfterTheLines();
     void coveredSheetByCommand();
     void time_data();
     void time();
+
+private:
+    static void clearanceKept();
+    static void nothingChanged();
 };
 
-void ReviewChop::keepsTheClearance_data() {
+namespace {
+
+// Every other seed, from the first or from the second on.
+void halfOfTheSeeds(int half) {
     QTest::addColumn<int>("seed");
     const int from = qEnvironmentVariableIntValue("REVIEW_FROM");
     for (int seed = from; seed < from + (qEnvironmentVariableIsSet("REVIEW_MANY") ? 300 : 20);
          ++seed)
-        QTest::addRow("%d", seed) << seed;
+        if ((seed - from) % 2 == half)
+            QTest::addRow("%d", seed) << seed;
     // 53: lines cross if a bend may be outside the share of its line. 179: two arms of one part
     // reach onto the sheet, and the shortest way ends between them.
     if (!qEnvironmentVariableIsSet("REVIEW_MANY"))
-        for (const int seed : {53, 179})
-            QTest::addRow("%d", seed) << seed;
+        QTest::addRow("%d", half == 0 ? 53 : 179) << (half == 0 ? 53 : 179);
+}
+
+} // namespace
+
+void ReviewChop::keepsTheClearance_data() {
+    halfOfTheSeeds(0);
 }
 
 void ReviewChop::keepsTheClearance() {
+    clearanceKept();
+}
+
+void ReviewChop::keepsTheClearanceToo_data() {
+    halfOfTheSeeds(1);
+}
+
+void ReviewChop::keepsTheClearanceToo() {
+    clearanceKept();
+}
+
+void ReviewChop::clearanceKept() {
     QFETCH(int, seed);
     Random random(unsigned(seed) * 7919u + 1u);
     const Bounds area{{0, 0}, {pick(random, 400, 1500), pick(random, 400, 1500)}};
@@ -712,10 +742,22 @@ void ReviewChop::coveredSheet() {
 }
 
 void ReviewChop::insidesAndCopiesChangeNothing_data() {
-    keepsTheClearance_data();
+    halfOfTheSeeds(0);
 }
 
 void ReviewChop::insidesAndCopiesChangeNothing() {
+    nothingChanged();
+}
+
+void ReviewChop::insidesAndCopiesChangeNothingToo_data() {
+    halfOfTheSeeds(1);
+}
+
+void ReviewChop::insidesAndCopiesChangeNothingToo() {
+    nothingChanged();
+}
+
+void ReviewChop::nothingChanged() {
     QFETCH(int, seed);
     Random random(unsigned(seed) * 31u + 9u);
     const Bounds area{{0, 0}, {1000, 700}};
@@ -907,5 +949,5 @@ void ReviewChop::time() {
           int(std::ranges::count_if(result, &ChopLine::isInterrupted)));
 }
 
-HOBEL_TEST_MAIN(ReviewChop)
+HOBEL_PARTS_TEST_MAIN(ReviewChop)
 #include "review_chop.moc"
