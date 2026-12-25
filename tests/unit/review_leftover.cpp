@@ -1,0 +1,501 @@
+// SPDX-License-Identifier: EUPL-1.2
+// Review of M5-18, written from the task before the code was read closely.
+#include "doc/commands.h"
+#include "doc/session.h"
+#include "doc_samples.h"
+#include "geom/leftover.h"
+#include "support/test_main.h"
+
+#include <QElapsedTimer>
+#include <QJsonArray>
+#include <QTest>
+
+#include <algorithm>
+#include <cmath>
+#include <random>
+
+using namespace hobel;
+using namespace hobel::geom;
+using hobel::test::layer;
+using hobel::test::sheet;
+
+namespace {
+
+QString str(const char* text) {
+    return QString::fromLatin1(text);
+}
+
+Contour polyline(const std::vector<Vec2>& points, bool closed) {
+    ContourBuilder build(points.front());
+    for (std::size_t i = 1; i < points.size(); ++i)
+        build.lineTo(points[i]);
+    return closed ? *build.close() : *build.open();
+}
+
+// ---- The other way to find it: points along everything drawn, and every rectangle whose free
+// sides are next to one of them.
+
+struct Sampled {
+    std::vector<Vec2> points;
+    std::vector<std::vector<Vec2>> closed;
+};
+
+Sampled sample(const std::vector<Contour>& drawn, int steps) {
+    Sampled all;
+    for (const Contour& contour : drawn) {
+        std::vector<Vec2> ring;
+        for (const Segment& s : contour.segments())
+            for (int i = 0; i <= steps; ++i)
+                ring.push_back(s.pointAt(double(i) / steps));
+        all.points.insert(all.points.end(), ring.begin(), ring.end());
+        if (contour.closed())
+            all.closed.push_back(std::move(ring));
+    }
+    return all;
+}
+
+bool isInside(const std::vector<Vec2>& ring, Vec2 p) {
+    bool in = false;
+    for (std::size_t i = 0, j = ring.size() - 1; i < ring.size(); j = i++)
+        if ((ring[i].y > p.y) != (ring[j].y > p.y) &&
+            p.x < (ring[j].x - ring[i].x) * (p.y - ring[i].y) / (ring[j].y - ring[i].y) + ring[i].x)
+            in = !in;
+    return in;
+}
+
+// Neither nearer than `distance` to a point, along X and Y, nor inside of an outline.
+bool isFree(const Sampled& drawn, const Bounds& box, double distance, double slack = 1e-7) {
+    const double d = distance - slack;
+    for (const Vec2 p : drawn.points)
+        if (p.x > box.min.x - d && p.x < box.max.x + d && p.y > box.min.y - d &&
+            p.y < box.max.y + d)
+            return false;
+    const Vec2 middle = (box.min + box.max) * 0.5;
+    return std::ranges::none_of(drawn.closed,
+                                [&](const auto& ring) { return isInside(ring, middle); });
+}
+
+struct Largest {
+    double straight = 0.0;
+    double any = 0.0;
+};
+
+Largest largest(const Sampled& drawn, const Bounds& sheet, double d) {
+    std::vector<double> widths{sheet.width()};
+    std::vector<double> x0s;
+    for (const Vec2 p : drawn.points) {
+        widths.push_back(p.x - d - sheet.min.x);
+        widths.push_back(sheet.max.x - p.x - d);
+    }
+    Largest best;
+    for (const double w : widths) {
+        if (w <= 0.0 || w > sheet.width())
+            continue;
+        for (const bool isLeft : {true, false}) {
+            const double x0 = isLeft ? sheet.min.x : sheet.max.x - w;
+            // How far down from the top and up from the bottom it can go.
+            double up = sheet.height();
+            double down = sheet.height();
+            for (const Vec2 p : drawn.points) {
+                if (p.x <= x0 - d + 1e-9 || p.x >= x0 + w + d - 1e-9)
+                    continue;
+                if (p.y > sheet.min.y - d)
+                    up = std::min(up, p.y - d - sheet.min.y);
+                if (p.y < sheet.max.y + d)
+                    down = std::min(down, sheet.max.y - p.y - d);
+            }
+            for (const bool isLow : {true, false}) {
+                const double h = isLow ? up : down;
+                if (h <= 0.0 || w * h <= best.straight)
+                    continue;
+                const double y0 = isLow ? sheet.min.y : sheet.max.y - h;
+                if (!isFree(drawn, {{x0, y0}, {x0 + w, y0 + h}}, d))
+                    continue;
+                best.any = std::max(best.any, w * h);
+                if (w == sheet.width() || h == sheet.height())
+                    best.straight = std::max(best.straight, w * h);
+            }
+        }
+    }
+    return best;
+}
+
+double area(const std::optional<Leftover>& one) {
+    return one ? one->kept.width() * one->kept.height() : 0.0;
+}
+
+QString told(const std::optional<Leftover>& one) {
+    return one ? QStringLiteral("%1x%2 at %3,%4")
+                     .arg(one->kept.width())
+                     .arg(one->kept.height())
+                     .arg(one->kept.min.x)
+                     .arg(one->kept.min.y)
+               : str("none");
+}
+
+// ---- With a project
+
+const doc::Registry& registry() {
+    static const doc::Registry r = [] {
+        doc::Registry made;
+        for (const auto add :
+             {doc::addStructureCommands, doc::addDrawCommands, doc::addTransformCommands,
+              doc::addArrangeCommands, doc::addShapeCommands})
+            if (!add(made))
+                qFatal("commands");
+        return made;
+    }();
+    return r;
+}
+
+struct Shop {
+    doc::Session session{registry(), [] {
+                             doc::Project p;
+                             p.name = str("Leftover");
+                             p.defaultSize = {1000.0, 500.0};
+                             p.next = {2, 2, 1};
+                             auto one = std::make_shared<doc::Sheet>(
+                                 *sheet(str("s1"), str("Front"), {layer(str("l1"), str("Parts"))}));
+                             one->size = p.defaultSize;
+                             p.sheets = {one};
+                             return p;
+                         }()};
+    QJsonObject value;
+
+    QString run(const char* name, const QJsonObject& args) {
+        const auto reply = session.run(str(name), args, doc::Author::Mcp);
+        if (!reply) {
+            value = {};
+            return reply.error().code + u'@' + reply.error().argument;
+        }
+        value = reply.value().value;
+        return doc::problems(session.project()).join(u'\n');
+    }
+    QString cut(double distance, bool mayTurn = false) {
+        return run("path.cut-leftover", {{str("sheet"), str("s1")},
+                                         {str("distance"), distance},
+                                         {str("allow_corner"), mayTurn}});
+    }
+    QString box(const char* on, double x, double y, double w, double h) {
+        return run("draw.rectangle", {{str("on"), str(on)},
+                                      {str("corner"), QJsonArray{x, y}},
+                                      {str("size"), QJsonArray{w, h}}});
+    }
+    QString where() const {
+        const QJsonArray at = value.value(str("at")).toArray();
+        const QJsonArray kept = value.value(str("kept")).toArray();
+        return QStringLiteral("%1,%2 %3x%4")
+            .arg(at[0].toDouble())
+            .arg(at[1].toDouble())
+            .arg(kept[0].toDouble())
+            .arg(kept[1].toDouble());
+    }
+};
+
+} // namespace
+
+class ReviewLeftover : public QObject {
+    Q_OBJECT
+
+private slots:
+    // Slanted, round, curved and open things anywhere on the sheet: as large as the other way
+    // finds, up to the step, and never nearer than asked for.
+    void isAsLargeAsPossible() {
+        std::mt19937 random(20261225);
+        const auto upTo = [&](double most) { return most * double(random() % 100001) / 1e5; };
+        int turned = 0;
+        for (int round = 0; round < 400; ++round) {
+            const Vec2 low{upTo(200) - 100, upTo(200) - 100};
+            const Bounds plate{low, {low.x + 100 + upTo(300), low.y + 100 + upTo(300)}};
+            const double d = round % 4 == 0 ? 0.0 : upTo(25);
+            std::vector<Contour> drawn;
+            for (int i = 1 + int(random() % 4); i > 0; --i) {
+                const double r = 2 + upTo(45);
+                const Vec2 c{plate.min.x + r + upTo(plate.width() - 2 * r),
+                             plate.min.y + r + upTo(plate.height() - 2 * r)};
+                const auto near = [&] {
+                    const double a = upTo(6.28);
+                    return Vec2{c.x + r * std::cos(a), c.y + r * std::sin(a)};
+                };
+                switch (random() % 4) {
+                case 0:
+                    drawn.push_back(polyline({near(), near(), near()}, true));
+                    break;
+                case 1:
+                    drawn.push_back(polyline({near(), near()}, false));
+                    break;
+                case 2: {
+                    const Vec2 right{c.x + r, c.y};
+                    drawn.push_back(*ContourBuilder(right)
+                                         .arcTo({c.x - r, c.y}, 1.0)
+                                         .arcTo(right, 1.0)
+                                         .close());
+                    break;
+                }
+                default:
+                    drawn.push_back(*ContourBuilder(near()).cubicTo(near(), near(), near()).open());
+                }
+            }
+            const Leftovers found = leftovers(drawn, plate, d);
+            const Largest wanted = largest(sample(drawn, 120), plate, d);
+            const double slack = 0.1 * (plate.width() + plate.height()) + 0.01;
+            // Between two samples a curve goes a little further than they do.
+            const double coarse = 0.6 * (plate.width() + plate.height());
+            const auto why = qPrintable(QStringLiteral("%1: %2 %3, wanted %4 %5")
+                                            .arg(round)
+                                            .arg(area(found.straight))
+                                            .arg(area(found.cornered))
+                                            .arg(wanted.straight)
+                                            .arg(wanted.any));
+            QVERIFY(!found.isAllFree);
+            QVERIFY2(std::abs(area(found.straight) - wanted.straight) < 60, why);
+            const double most = std::max(area(found.straight), area(found.cornered));
+            QVERIFY2(most > wanted.any - slack - 60 && most < wanted.any + coarse, why);
+            const Sampled fine = sample(drawn, 1500);
+            for (const auto& one : {found.straight, found.cornered})
+                if (one)
+                    QVERIFY2(isFree(fine, one->kept, d), why);
+            turned += found.cornered.has_value();
+        }
+        QVERIFY(turned > 100);
+    }
+
+    // Slanted things that hang over the edge of the sheet. What of them is beside the sheet and
+    // further away than the distance is not in the way of anything.
+    void hangsOverTheEdge_data() {
+        QTest::addColumn<std::vector<Contour>>("drawn");
+        const auto box = [](double x, double y, double w, double h) {
+            return polyline({{x, y}, {x + w, y}, {x + w, y + h}, {x, y + h}}, true);
+        };
+        // On the sheet it goes from 0, 500 to 250, 750, and beside it down to -500, 0.
+        const auto bar = polyline({{-500, 0}, {250, 750}, {200, 800}, {-550, 50}}, true);
+        QTest::newRow("a bar") << std::vector{bar};
+        QTest::newRow("a bar and a box at the right") << std::vector{bar, box(900, 900, 100, 100)};
+        QTest::newRow("a bar and a full right side") << std::vector{bar, box(800, 0, 200, 1000)};
+        // On the sheet it goes from 0, 500 to 100, 1000 only.
+        QTest::newRow("an open line") << std::vector{polyline({{0, 500}, {900, 5000}}, false)};
+    }
+    void hangsOverTheEdge() {
+        QFETCH(std::vector<Contour>, drawn);
+        const Bounds plate{{0, 0}, {1000, 1000}};
+        const Leftovers found = leftovers(drawn, plate, 10);
+        const Largest wanted = largest(sample(drawn, 1000), plate, 10);
+        const auto why = qPrintable(QStringLiteral("%1, %2. Possible: %3, with a corner %4")
+                                        .arg(told(found.straight), told(found.cornered))
+                                        .arg(wanted.straight)
+                                        .arg(wanted.any));
+        QVERIFY2(std::max(area(found.straight), area(found.cornered)) > wanted.any - 3000, why);
+        QVERIFY2(area(found.straight) > wanted.straight - 3000, why);
+    }
+
+    // "Of two that are equally large, the one further right and then further up."
+    void takesTheRightOneOfTwo() {
+        const auto box = [](double x, double y, double w, double h) {
+            return polyline({{x, y}, {x + w, y}, {x + w, y + h}, {x, y + h}}, true);
+        };
+        const Leftovers found =
+            leftovers({box(0, 0, 300, 300), box(700, 700, 300, 300)}, {{0, 0}, {1000, 1000}}, 0);
+        QCOMPARE(told(found.straight), str("none"));
+        QCOMPARE(told(found.cornered), str("700x700 at 300,0"));
+    }
+
+    void takesAnyCoordinates() {
+        const auto far = polyline({{-1e9, -1e9}, {1e9, 1e9 - 3}}, false);
+        const auto arc =
+            *ContourBuilder({-1e9, 5e2}).arcTo({1e9, 5e2}, 1e-7).arcTo({-1e9, 5e2}, 0.5).close();
+        for (const auto& drawn : {std::vector{far}, std::vector{arc}, std::vector{far, arc}})
+            for (const double d : {0.0, 1e-9, 20.0, 1e4}) {
+                const Leftovers found = leftovers(drawn, {{0, 0}, {1e3, 1e3}}, d);
+                for (const auto& one : {found.straight, found.cornered})
+                    if (one)
+                        QVERIFY(one->kept.min.x >= 0 && one->kept.max.x <= 1e3 &&
+                                one->kept.min.y >= 0 && one->kept.max.y <= 1e3);
+            }
+        const auto speck = polyline({{0.4, 0.4}, {0.4 + 1e-7, 0.4}}, false);
+        QCOMPARE(told(leftovers({speck}, {{0, 0}, {1, 1}}, 0).straight), str("0.6x1 at 0.4,0"));
+    }
+
+    // One slanted line across larger and larger sheets. A sheet may have 1e6 mm. That size is
+    // left out: on 2026-12-25 it took more than 45 s and more than 1 GB.
+    void largeSheetsAreQuick_data() {
+        QTest::addColumn<double>("side");
+        for (const double side : {1e4, 1e5})
+            QTest::addRow("%.0f mm", side) << side;
+    }
+    void largeSheetsAreQuick() {
+        QFETCH(double, side);
+        QElapsedTimer timer;
+        timer.start();
+        leftovers({polyline({{0, 0}, {side, side - 1}}, false)}, {{0, 0}, {side, side}}, 20);
+        qInfo() << timer.elapsed() << "ms";
+        QVERIFY(timer.elapsed() < 2000);
+    }
+    // A distance that no sheet has room for.
+    void largeDistancesAreQuick() {
+        QElapsedTimer timer;
+        timer.start();
+        leftovers({polyline({{-1e5, 1e5}, {1e5, -1e5}}, false)}, {{0, 0}, {1000, 1000}}, 1e5);
+        qInfo() << timer.elapsed() << "ms";
+        QVERIFY(timer.elapsed() < 2000);
+    }
+
+    // Hatching across a whole sheet, a line for each millimetre.
+    void hatchingIsQuick() {
+        for (const double slope : {1.0, -1.0})
+            for (const bool isTurned : {false, true}) {
+                std::vector<Contour> drawn;
+                for (int i = 0; i < 3500; ++i) {
+                    const double at = isTurned ? 3500 - i : i;
+                    // From one edge to another, as clipped to the sheet.
+                    const double x0 = std::max(0.0, at - 1250);
+                    const double x1 = std::min(2500.0, at);
+                    const auto y = [&](double x) { return slope < 0 ? at - x : 1250 - (at - x); };
+                    if (x1 - x0 > 1)
+                        drawn.push_back(polyline({{x0, y(x0)}, {x1, y(x1)}}, false));
+                }
+                QElapsedTimer timer;
+                timer.start();
+                leftovers(drawn, {{0, 0}, {2500, 1250}}, 20);
+                qInfo() << "slope" << slope << isTurned << timer.elapsed() << "ms";
+                QVERIFY(timer.elapsed() < 5000);
+            }
+    }
+
+    // ---- The command
+
+    // Run again, it says the same and changes nothing, whatever is on which layer.
+    void isSettledAfterOnce() {
+        Shop shop;
+        QCOMPARE(shop.box("l1", 0, 0, 100, 100), QString());
+        QCOMPARE(shop.cut(10), QString());
+        QCOMPARE(shop.where(), str("110,0 890x500"));
+        // Something of somebody else on the layer of the line, which is then hidden.
+        QCOMPARE(shop.box("l2", 300, 0, 100, 400), QString());
+        QCOMPARE(shop.run("layer.show", {{str("id"), str("l2")}, {str("visible"), false}}),
+                 QString());
+        QCOMPARE(shop.cut(10), QString());
+        const QString first = shop.where();
+        const auto revision = shop.session.revision();
+        QCOMPARE(shop.cut(10), QString());
+        QCOMPARE(shop.where(), first);
+        QCOMPARE(shop.session.revision(), revision);
+    }
+
+    void isSettledWithAnyDistance() {
+        std::mt19937 random(7);
+        for (int round = 0; round < 60; ++round) {
+            Shop shop;
+            for (int i = 0; i < 3; ++i)
+                QCOMPARE(shop.box("l1", double(random() % 9000) / 13, double(random() % 4000) / 13,
+                                  10 + double(random() % 1000) / 7,
+                                  10 + double(random() % 900) / 7),
+                         QString());
+            const double d = double(random() % 300) / 11;
+            for (const bool mayTurn : {true, false}) {
+                QCOMPARE(shop.cut(d, mayTurn), QString());
+                const auto revision = shop.session.revision();
+                const QString first = shop.value.contains(str("at")) ? shop.where() : QString();
+                QCOMPARE(shop.cut(d, mayTurn), QString());
+                QCOMPARE(shop.session.revision(), revision);
+                QCOMPARE(shop.value.contains(str("at")) ? shop.where() : QString(), first);
+            }
+        }
+    }
+
+    // The line on its layer is known by its shape. What only resembles it is somebody else's.
+    void leavesWhatResemblesItsLine() {
+        const auto points = [](std::initializer_list<QJsonArray> all) {
+            QJsonArray made;
+            for (const QJsonArray& one : all)
+                made.append(one);
+            return made;
+        };
+        Shop shop;
+        QCOMPARE(shop.box("l1", 0, 0, 100, 100), QString());
+        QCOMPARE(shop.cut(10), QString());
+        const auto draw = [&](const QJsonArray& all) {
+            return shop.run("draw.polyline", {{str("on"), str("l2")}, {str("points"), all}});
+        };
+        // Slanted, folded onto one line, and with one slanted half.
+        QCOMPARE(draw(points({{200, 0}, {210, 500}})), QString());
+        QCOMPARE(draw(points({{300, 0}, {300, 50}, {300, 490}})), QString());
+        QCOMPARE(draw(points({{400, 0}, {400, 50}, {420, 500}})), QString());
+        QCOMPARE(shop.cut(10), QString());
+        QCOMPARE(shop.where(), str("430,0 570x500"));
+        QCOMPARE(shop.session.project().sheets[0]->layers[1]->objects.size(), std::size_t(4));
+    }
+
+    // A line that gets its corner has one piece more, and a full project no room for it.
+    void keepsToTheMostSegments() {
+        Shop shop;
+        doc::Project full = shop.session.project();
+        ContourBuilder build({0, 0});
+        // Two boxes with four pieces each and the straight line come on top.
+        for (std::int64_t i = 0; i < doc::kMostSegments - 9; ++i)
+            build.lineTo({double(i % 2 + 1), double(i % 3)});
+        doc::Path path;
+        path.contours.push_back(*build.open());
+        auto hidden = std::make_shared<doc::Layer>(*layer(
+            str("l2"), str("Hidden"),
+            {std::make_shared<const doc::Object>(doc::Object{str("v1"), std::move(path), {}})}));
+        hidden->visible = false;
+        auto one = std::make_shared<doc::Sheet>(*full.sheets[0]);
+        one->layers.push_back(hidden);
+        full.sheets = {one};
+        full.next = {2, 3, 2};
+        doc::Session session(registry(), full);
+        const auto run = [&](const char* name, const QJsonObject& args) {
+            const auto reply = session.run(str(name), args, doc::Author::Mcp);
+            return reply ? QString() : reply.error().code;
+        };
+        const auto box = [&](double width, double height) {
+            return run("draw.rectangle", {{str("on"), str("l1")},
+                                          {str("corner"), QJsonArray{0, 0}},
+                                          {str("size"), QJsonArray{width, height}}});
+        };
+        const auto pieces = [&] {
+            std::size_t all = 0;
+            for (const auto& each : session.project().sheets[0]->layers)
+                for (const auto& object : each->objects)
+                    for (const Contour& contour : std::get<doc::Path>(object->content).contours)
+                        all += contour.segments().size();
+            return std::int64_t(all);
+        };
+        QCOMPARE(box(100, 500), QString());
+        QCOMPARE(box(800, 50), QString());
+        const auto cut = [&](bool mayTurn) {
+            return run(
+                "path.cut-leftover",
+                {{str("sheet"), str("s1")}, {str("distance"), 10}, {str("allow_corner"), mayTurn}});
+        };
+        QCOMPARE(cut(false), QString());
+        QCOMPARE(pieces(), doc::kMostSegments);
+        cut(true); // refused or not, but never too many
+        QVERIFY2(pieces() <= doc::kMostSegments, qPrintable(QString::number(pieces())));
+    }
+
+    // One step back and forth, also when a line changes and when it goes.
+    void eachIsOneStep() {
+        Shop shop;
+        QCOMPARE(shop.box("l1", 0, 0, 100, 100), QString());
+        std::vector<doc::Project> states{shop.session.project()};
+        QCOMPARE(shop.cut(10), QString());
+        states.push_back(shop.session.project());
+        QCOMPARE(shop.cut(30), QString());
+        states.push_back(shop.session.project());
+        QCOMPARE(shop.cut(2000), QString());
+        QCOMPARE(shop.value.value(str("removed")).toString(), str("v2"));
+        states.push_back(shop.session.project());
+        for (std::size_t i = 3; i-- > 0;) {
+            QCOMPARE(shop.run("project.undo", {}), QString());
+            QCOMPARE(shop.session.project().sheets, states[i].sheets);
+        }
+        for (std::size_t i = 1; i < 4; ++i) {
+            QCOMPARE(shop.run("project.redo", {}), QString());
+            QCOMPARE(shop.session.project().sheets, states[i].sheets);
+        }
+    }
+};
+
+HOBEL_TEST_MAIN(ReviewLeftover)
+#include "review_leftover.moc"

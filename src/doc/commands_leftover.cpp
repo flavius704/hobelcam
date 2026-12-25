@@ -40,7 +40,8 @@ Result<QJsonObject> cutLeftover(CommandContext& context, const Arguments& argume
                 others.push_back(object);
             if (layer.get() == chops && isChopLine(*object))
                 continue;
-            if (!layer->visible) {
+            // The layer of the line is shown with it, so what else is on it counts in any case.
+            if (!layer->visible && !isOwn) {
                 ++hidden;
                 continue;
             }
@@ -58,13 +59,16 @@ Result<QJsonObject> cutLeftover(CommandContext& context, const Arguments& argume
                        {QStringLiteral("hidden"), hidden}};
     if (all.cornered && !mayTurn)
         result.insert(QStringLiteral("with_corner"), sides(all.cornered->kept));
-    if (own && own->locked && (best || before))
+    const auto locked = [&] {
         return refusal("locked", QStringLiteral("Layer %1 is locked.").arg(own->id),
                        QStringLiteral("Unlock it with layer.lock, or give it another name."),
                        "sheet");
+    };
     if (!best) {
         // The old line would be taken for one that still keeps its distance.
         if (before) {
+            if (own->locked)
+                return locked();
             result.insert(QStringLiteral("removed"), before->id);
             replaceLayer(project,
                          edited(*own, [&](Layer& layer) { layer.objects = std::move(others); }));
@@ -77,23 +81,29 @@ Result<QJsonObject> cutLeftover(CommandContext& context, const Arguments& argume
         line.lineTo(best->line[i]);
     Path path;
     path.contours.push_back(*line.open());
-    Object made;
-    bool isThere = false;
-    if (before) {
-        isThere = own->visible && others.size() + 1 == own->objects.size() &&
-                  std::get<Path>(before->content) == path;
-        made = *before;
-        made.content = std::move(path);
-    } else {
-        const auto added = Totals{1, qint64(path.contours.front().segments().size())};
+    const bool isThere = before && own->visible && others.size() + 1 == own->objects.size() &&
+                         std::get<Path>(before->content) == path;
+    if (own && own->locked && !isThere)
+        return locked();
+    const auto pieces = [](const Path& of) {
+        return qint64(of.contours.front().segments().size());
+    };
+    // Also an earlier line can get longer by a piece.
+    const Totals added{before ? 0 : 1,
+                       pieces(path) - (before ? pieces(std::get<Path>(before->content)) : 0)};
+    if (added.objects > 0 || added.segments > 0)
         if (const auto room = roomFor(project, added, "sheet"); !room)
             return room.error();
+    Object made;
+    if (before) {
+        made = *before;
+    } else {
         const auto id = context.newId(IdKind::Object);
         if (!id)
             return id.error();
         made.id = id.value();
-        made.content = std::move(path);
     }
+    made.content = std::move(path);
     result.insert(QStringLiteral("id"), made.id);
     result.insert(QStringLiteral("kept"), sides(best->kept));
     result.insert(QStringLiteral("at"), json(best->kept.min));
@@ -144,7 +154,8 @@ Command cutLeftoverCommand() {
                    "What a line with a corner would keep, if that is more and not allowed.")
              .mm(),
          Field::of(ValueType::Id, "removed",
-                   "The line of an earlier call, if there is no such rectangle any more."),
+                   "The line of an earlier call, if no line is drawn any more: there is no such "
+                   "rectangle, or nothing has to be cut off."),
          Field::boolean("all_free", "Whether nothing on the sheet has to be cut off.").require(),
          Field::integer("hidden", "Objects on hidden layers, which do not count.").require()},
         cutLeftover);
@@ -153,10 +164,10 @@ Command cutLeftoverCommand() {
         "the usable area. The line is straight and runs along X or Y from one edge of the sheet to "
         "the opposite one, or with allow_corner to the one beside it. It is an open path on a "
         "layer named \"Cut Leftover\", which is made if there is none. A line that an earlier call "
-        "drew there does not count as drawn, and is changed, or removed if nothing can be kept any "
-        "more. The lines of path.chop-contour do not count either. The distance is measured along "
-        "X "
-        "and Y. Refused with locked if that layer is locked.");
+        "drew there does not count as drawn, and is changed, or removed if no line is drawn "
+        "any more. Anything else on that layer counts, even if it is hidden, as the layer is shown "
+        "with the line. The lines of path.chop-contour do not count. The distance is measured "
+        "along X and Y. Refused with locked if that layer is locked and the line would change.");
     return command;
 }
 

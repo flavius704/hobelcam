@@ -994,7 +994,7 @@ Draw lines between the parts of a sheet that cut the waste into pieces.
 hobel path chop-contour <project.hbl>
 ```
 
-Everything on visible layers counts, whatever is selected. A part is a closed contour that lies in no other one, with everything in it. Open contours are no parts. The size of the sheet is the usable area. Each line looks for a way near its place that keeps the clearance, in the middle between the parts on its two sides, and stops at a part only if there is no such way or a very long one. The lines are open paths on a layer named "Chop Contour", which is made if there is none. The lines that earlier calls drew there are replaced, also when they were edited since. What path.cut-leftover keeps is not cut up, as long as nothing is drawn in it. Refused with locked if the layer is locked.
+Everything on visible layers counts, whatever is selected. A part is a closed contour that lies in no other one, with everything in it. Open contours are no parts. The size of the sheet is the usable area. Each line looks for a way near its place that keeps the clearance, in the middle between the parts on its two sides, and stops at a part only if there is no such way or a very long one. The lines are open paths on a layer named "Chop Contour", which is made if there is none. The lines that earlier calls drew there are replaced, also when they were edited since. What path.cut-leftover keeps is not cut up, as long as nothing is drawn in it. Refused with locked if the layer is locked and the lines would change.
 
 | Argument | Type | Notes | |
 |---|---|---|---|
@@ -1049,7 +1049,7 @@ Draw the line that cuts the largest unused rectangle off a sheet.
 hobel path cut-leftover <project.hbl>
 ```
 
-Everything on visible layers counts, whatever is selected, and the size of the sheet is the usable area. The line is straight and runs along X or Y from one edge of the sheet to the opposite one, or with allow_corner to the one beside it. It is an open path on a layer named "Cut Leftover", which is made if there is none. A line that an earlier call drew there does not count as drawn, and is changed, or removed if nothing can be kept any more. The lines of path.chop-contour do not count either. The distance is measured along X and Y. Refused with locked if that layer is locked.
+Everything on visible layers counts, whatever is selected, and the size of the sheet is the usable area. The line is straight and runs along X or Y from one edge of the sheet to the opposite one, or with allow_corner to the one beside it. It is an open path on a layer named "Cut Leftover", which is made if there is none. A line that an earlier call drew there does not count as drawn, and is changed, or removed if no line is drawn any more. Anything else on that layer counts, even if it is hidden, as the layer is shown with the line. The lines of path.chop-contour do not count. The distance is measured along X and Y. Refused with locked if that layer is locked and the line would change.
 
 | Argument | Type | Notes | |
 |---|---|---|---|
@@ -1064,7 +1064,7 @@ Everything on visible layers counts, whatever is selected, and the size of the s
 | `kept` | WxH | mm | The rectangle that stays, up to the line. The cutter takes its part of it. |
 | `at` | x,y | mm | Its lower left corner. |
 | `with_corner` | WxH | mm | What a line with a corner would keep, if that is more and not allowed. |
-| `removed` | id |  | The line of an earlier call, if there is no such rectangle any more. |
+| `removed` | id |  | The line of an earlier call, if no line is drawn any more: there is no such rectangle, or nothing has to be cut off. |
 | `all_free` | true\|false | required | Whether nothing on the sheet has to be cut off. |
 | `hidden` | integer | required | Objects on hidden layers, which do not count. |
 

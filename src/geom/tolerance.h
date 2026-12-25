@@ -24,6 +24,9 @@ inline constexpr double kJoinGap = 1e-2;
 // How much each side of the leftover of a sheet may be shorter than the largest one possible.
 // Finding it exactly along slanted and round outlines would be work for less than a saw takes.
 inline constexpr double kLeftoverStep = 0.1;
+// On sheets longer than 10 m this share of the longer side instead, or it would take minutes and
+// gigabytes on the largest ones.
+inline constexpr double kLeftoverShare = 1e-5;
 
 // Lines that chop waste look for their ways on a grid of about this many nodes: 5 mm apart on a
 // sheet of 2.5 m by 1.25 m. Only which gaps they take depends on it, not how near they come.

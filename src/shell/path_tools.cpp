@@ -65,7 +65,7 @@ constexpr PathField kLeftover[] = {
     {.kind = Kind::Flag,
      .name = "allowCorner",
      .argument = "allow_corner",
-     .label = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "&Allow L-shape"),
+     .label = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Allow &L-shape"),
      .tip = QT_TRANSLATE_NOOP("hobel::shell::PathTool",
                               "The line may turn once, if that keeps a larger rectangle.")},
 };
@@ -199,7 +199,7 @@ constexpr PathTool kPathTools[] = {
      .selects = Selects::OnlyWhatIsNew,
      .failed = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "No line was drawn."),
      .nothing = QT_TRANSLATE_NOOP("hobel::shell::PathTool",
-                                  "No straight line keeps this distance and leaves a rectangle."),
+                                  "No line keeps this distance and leaves a rectangle."),
      .isAboutSheet = true},
     {.title = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "C&hop Contour..."),
      .command = "path.chop-contour",
@@ -801,9 +801,16 @@ QString leftoverResult(const QJsonObject& value) {
     if (const QJsonArray kept = value.value(text("kept")).toArray(); kept.size() == 2)
         said << Say::tr("Leftover up to the line: %1 \u00d7 %2 mm.")
                     .arg(lengthText(kept[0].toDouble()), lengthText(kept[1].toDouble()));
-    else if (value.contains(text("removed")))
-        said << Say::tr("No leftover is possible any more, so the earlier line goes.");
-    if (const QString more = withCorner(value); !more.isEmpty())
+    const QString more = withCorner(value);
+    if (value.contains(text("removed"))) {
+        if (value.value(text("all_free")).toBool())
+            said << Say::tr("Nothing has to be cut off any more, so the earlier line goes.");
+        else if (more.isEmpty())
+            said << Say::tr("No leftover is possible any more, so the earlier line goes.");
+        else
+            said << Say::tr("No straight line is possible any more, so the earlier line goes.");
+    }
+    if (!more.isEmpty())
         said << more;
     return said.join(u' ');
 }
@@ -830,8 +837,10 @@ QString pathNothing(const PathTool& tool, const QJsonObject& value) {
         return Say::tr("The lines are there already.") + u' ' + chopResult(value);
     if (value.contains(text("kept")))
         return Say::tr("The line is there already.") + u' ' + leftoverResult(value);
-    const QString more = withCorner(value);
-    return more.isEmpty() ? Say::tr(tool.nothing) : Say::tr(tool.nothing) + u' ' + more;
+    if (const QString more = withCorner(value); !more.isEmpty())
+        return Say::tr("No straight line keeps this distance and leaves a rectangle.") + u' ' +
+               more;
+    return Say::tr(tool.nothing);
 }
 
 // With the few differences below no two commands use one name for different things, so this need
