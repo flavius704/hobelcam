@@ -78,6 +78,7 @@ struct PathTool {
     const char* made = nullptr;    // of what is new, with the number, if the command counts nothing
     const char* keys = nullptr;
     Clicks clicks = Clicks::None;
+    bool isAboutSheet = false;  // and takes no objects, whatever is selected
     const char* menu = nullptr; // the one inside the menu that it is in, with others of its kind
 };
 
@@ -94,6 +95,9 @@ inline constexpr const char* kAllButLowest = "all_but_lowest";
 // The arguments with the objects in them, which are in the order of the drawing from the back.
 // Nothing if one of them is to cut and no other is left to be cut.
 std::optional<QJsonObject> pathArguments(QJsonObject chosen, const std::vector<doc::Id>& objects);
+// The same for a tool that may be about a sheet instead, which is then the only one of `about`.
+std::optional<QJsonObject> toolArguments(const PathTool& tool, QJsonObject chosen,
+                                         const std::vector<doc::Id>& about);
 
 // What a preview runs: the command, and for one that measures also the measuring after it.
 struct PathPreview {
@@ -108,6 +112,8 @@ QJsonObject previewed(const PathTool& tool, QJsonObject result);
 // each thing that it says. Empty if it changes nothing, and also if there is no more to say than
 // that it is done.
 QString pathResult(const PathTool& tool, const QJsonObject& result);
+// Said if it changes nothing.
+QString pathNothing(const PathTool& tool, const QJsonObject& value);
 // What it left as it was, and why. Empty if there is nothing of that kind.
 QString pathLeft(const QJsonObject& value);
 // Places to look at: what was left alone, or what goes.

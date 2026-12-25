@@ -16,6 +16,8 @@ hobel_test(tst_polynomial SOURCES unit/tst_polynomial.cpp DEPENDS hobel_geom)
 hobel_test(tst_fit SOURCES unit/tst_fit.cpp DEPENDS hobel_geom)
 hobel_test(tst_check SOURCES unit/tst_check.cpp DEPENDS hobel_geom)
 hobel_test(tst_doubled SOURCES unit/tst_doubled.cpp DEPENDS hobel_geom)
+hobel_test(tst_chop SOURCES unit/tst_chop.cpp DEPENDS hobel_geom PARTS 2)
+hobel_test(tst_leftover SOURCES unit/tst_leftover.cpp DEPENDS hobel_geom)
 hobel_test(tst_shapes SOURCES unit/tst_shapes.cpp DEPENDS hobel_geom)
 hobel_test(tst_bspline SOURCES unit/tst_bspline.cpp DEPENDS hobel_geom)
 hobel_test(tst_fillet SOURCES unit/tst_fillet.cpp DEPENDS hobel_geom)
@@ -33,7 +35,7 @@ if(HOBEL_SANITIZE)
   set_property(SOURCE oracle/oracle.cpp APPEND PROPERTY COMPILE_OPTIONS -O2)
 endif()
 hobel_test(tst_corner SOURCES unit/tst_corner.cpp DEPENDS hobel_geom)
-hobel_test(tst_offset SOURCES unit/tst_offset.cpp DEPENDS hobel_geom)
+hobel_test(tst_offset SOURCES unit/tst_offset.cpp DEPENDS hobel_geom PARTS 4)
 hobel_test(tst_command SOURCES unit/tst_command.cpp DEPENDS hobel_doc)
 hobel_test(tst_document SOURCES unit/tst_document.cpp unit/doc_samples.h DEPENDS hobel_doc)
 hobel_test(tst_many_objects SOURCES unit/tst_many_objects.cpp unit/doc_samples.h DEPENDS hobel_doc)
@@ -59,6 +61,14 @@ hobel_test(tst_node_commands SOURCES unit/tst_node_commands.cpp unit/doc_samples
     DEPENDS hobel_doc)
 hobel_test(tst_doubled_commands SOURCES unit/tst_doubled_commands.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
+hobel_test(tst_chop_commands SOURCES unit/tst_chop_commands.cpp unit/doc_samples.h
+    DEPENDS hobel_doc)
+hobel_test(tst_leftover_commands SOURCES unit/tst_leftover_commands.cpp unit/doc_samples.h
+    DEPENDS hobel_doc)
+hobel_test(review_chop SOURCES unit/review_chop.cpp unit/doc_samples.h
+    DEPENDS hobel_doc PARTS 11)
+hobel_test(review_leftover SOURCES unit/review_leftover.cpp unit/doc_samples.h
+    DEPENDS hobel_doc PARTS 3)
 hobel_test(tst_shape_commands SOURCES unit/tst_shape_commands.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
 hobel_test(tst_doc_text SOURCES unit/tst_doc_text.cpp unit/doc_samples.h
@@ -243,6 +253,12 @@ if(UNIX) # hosts are stopped with signals
   target_compile_definitions(tst_window PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>"
       HOBEL_SLOW_HOST="$<TARGET_FILE:slow_host>")
   add_dependencies(tst_window hobel slow_host)
+  hobel_test(review_layers_by SOURCES unit/review_layers_by.cpp support/small_pdf.h
+      support/widget_test_main.h unit/doc_samples.h
+      DEPENDS hobel_shell hobel_hobel)
+  target_compile_definitions(review_layers_by PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>"
+      HOBEL_STUB_CDR="$<TARGET_FILE:stub_cdr>" HOBEL_STUB_DWG2DXF="$<TARGET_FILE:stub_dwg2dxf>")
+  add_dependencies(review_layers_by hobel stub_cdr stub_dwg2dxf)
 endif()
 # Full of command names and arguments, so with plain string literals.
 hobel_test(review_preconditions SOURCES unit/review_preconditions.cpp unit/doc_samples.h DEPENDS hobel_doc)

@@ -221,9 +221,10 @@ ProjectClient::Reply WorkingCopy::step(ProjectClient::Reply reply) {
     m_steps.push_back(isWaiting);
     return [this, isWaiting, reply = std::move(reply)](const ProjectClient::Outcome& outcome) {
         *isWaiting = false;
-        if (!refusal(outcome))
+        const proto::RpcError* error = refusal(outcome);
+        if (!error)
             wasRun(std::get<QJsonObject>(outcome).value(text("revision")).toInteger());
-        if (refusal(outcome))
+        else if (error->code() != u"no_history") // Then all is as whoever goes on thinks it is.
             emit stepRefused();
         reply(outcome);
         // The view with it comes later than the reply, and says so itself.

@@ -126,7 +126,8 @@ void MainWindow::makeMenus() {
                 if (ProjectTab* tab = currentProject())
                     tab->usePathTool(tool);
             });
-            m_path.emplace_back(action, tool.clicks == PathTool::Clicks::None);
+            m_path.emplace_back(action,
+                                tool.clicks == PathTool::Clicks::None && !tool.isAboutSheet);
         }
     };
 

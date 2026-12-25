@@ -41,6 +41,7 @@
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QPlainTextEdit>
+#include <QPointer>
 #include <QProcess>
 #include <QPushButton>
 #include <QSettings>
@@ -57,6 +58,7 @@
 
 #include <memory>
 #include <numbers>
+#include <numeric>
 #include <random>
 
 using namespace hobel;
@@ -1979,7 +1981,7 @@ private slots:
         QCOMPARE(import.warning(), QString());
         QVERIFY(!import.part<QSpinBox>("page").isVisible());
         QCOMPARE(import.part<QComboBox>("layersBy").isVisible(),
-                 name.endsWith(u"pdf") || name == u"a.ai");
+                 name.endsWith(u"pdf") || name.endsWith(u"ai"));
         // Until then nothing has changed.
         QCOMPARE(shop.project().view()->revision, revision);
         QCOMPARE(objectsIn(shop.project()), std::size_t(1));
@@ -2145,6 +2147,27 @@ private slots:
         page.setValue(2);
         QVERIFY(import.isShown());
         QCOMPARE(import.size(), str("20 \xd7 10 mm"));
+        QCOMPARE(import.layers(), QStringList{str("Panel|2|new")});
+        import.choose("layersBy", "colour");
+        QVERIFY(import.isShown());
+        QCOMPARE(import.layers().size(), 2);
+        QVERIFY(import.isDone());
+        QVERIFY(until([&] { return shop.selected().size() == 2; }));
+        QCOMPARE(shop.project().view()->sheets[0].layers.size(), std::size_t(3));
+    }
+
+    // An old Illustrator file has no pages, but layers that can be sorted.
+    void sortsAnOldFileByColour() {
+        write("old.ai", "%!PS-Adobe-3.0 EPSF-3.0\n%%Creator: Adobe Illustrator(TM) 5.0\n"
+                        "%AI5_FileFormat 1.2\n%%EndSetup\n"
+                        "%AI5_BeginLayer\n1 1 1 1 0 0 0 79 128 255 Lb\n(Panel) Ln\n"
+                        "1 0 0 XA\n0 0 m 72 0 L S\n0 1 0 XA\n0 72 m 72 72 L S\n"
+                        "LB\n%AI5_EndLayer--\n%%Trailer\n%%EOF\n");
+        Workshop shop(0);
+        Import import(shop, file("old.ai"));
+        QVERIFY(import.isShown());
+        QVERIFY(!import.part<QSpinBox>("page").isVisible());
+        QVERIFY(import.part<QComboBox>("layersBy").isVisible());
         QCOMPARE(import.layers(), QStringList{str("Panel|2|new")});
         import.choose("layersBy", "colour");
         QVERIFY(import.isShown());
@@ -3211,6 +3234,287 @@ private slots:
         action(shop.window, "Align...")->trigger();
         QCOMPARE(panel.part<QComboBox>("edge").currentIndex(), 5);
         QCOMPARE(panel.part<QComboBox>("to").currentIndex(), 1);
+    }
+
+    void cutsTheLeftover() {
+        QSettings().remove(str("path"));
+        Workshop shop(1);
+        action(shop.window, "Select None")->trigger();
+        QAction* cut = action(shop.window, "Cut Leftover...");
+        QVERIFY(until([&] { return shop.selected().isEmpty() && cut->isEnabled(); }));
+        cut->trigger();
+        Below panel{shop};
+        QCOMPARE(panel.number().text(), str("20"));
+        auto& turns = panel.part<QCheckBox>("allowCorner");
+        QVERIFY(!turns.isChecked());
+        // The rectangle ends at 60, 40, and the sheet is 600 x 400.
+        QVERIFY(panel.says("Leftover up to the line: 520 \xd7 400 mm."));
+        panel.number().setText(str("30"));
+        QVERIFY(panel.says("Leftover up to the line: 510 \xd7 400 mm."));
+        // It follows what is drawn, though nothing is selected.
+        rectangleAt(shop, {0, 0}, 500, 20);
+        QVERIFY(panel.says("Leftover up to the line: 600 \xd7 330 mm."));
+        rectangleAt(shop, {0, 0}, 20, 390);
+        QVERIFY(panel.says("Leftover up to the line: 70 \xd7 400 mm. An L-shaped line would keep "
+                           "550 \xd7 330 mm."));
+        turns.click();
+        QVERIFY(panel.says("Leftover up to the line: 550 \xd7 330 mm."));
+        const std::size_t before = objectsIn(shop.project());
+        panel.apply().click();
+        QVERIFY(shop.settles());
+        QVERIFY(until([&] { return objectsIn(shop.project()) == before + 1; }));
+        QVERIFY(!panel.path());
+        QVERIFY(until([&] { return shop.selected().size() == 1; }));
+        QCOMPARE(shop.messages.last(), str("Leftover up to the line: 550 \xd7 330 mm."));
+
+        // Both choices are there the next time, and the line is not drawn twice.
+        cut->trigger();
+        QCOMPARE(panel.number().text(), str("30"));
+        QVERIFY(panel.part<QCheckBox>("allowCorner").isChecked());
+        QVERIFY(panel.says("The line is there already. Leftover up to the line: 550 \xd7 330 mm."));
+        QVERIFY(!panel.apply().isEnabled());
+        panel.path()->findChild<QCheckBox*>(str("allowCorner"))->click();
+        QTest::keyClick(&panel.number(), Qt::Key_Return);
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), before + 1);
+        action(shop.window, "Undo")->trigger();
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(until([&] { return objectsIn(shop.project()) == before; }));
+        QSettings().remove(str("path"));
+    }
+
+    // Review of M5-17: with a part as large as the sheet there is no line, and none was there.
+    void chopsACoveredSheet() {
+        QSettings().remove(str("path"));
+        Workshop shop(2);
+        rectangleAt(shop, {0, 0}, 600, 400);
+        action(shop.window, "Select None")->trigger();
+        QAction* chop = action(shop.window, "Chop Contour...");
+        QVERIFY(until([&] { return shop.selected().isEmpty() && chop->isEnabled(); }));
+        chop->trigger();
+        QVERIFY(until([&] {
+            const auto labels = shop.window.findChildren<QLabel*>();
+            return std::ranges::any_of(labels, [](const QLabel* l) {
+                return l->text().contains(str("leave no room for a line"));
+            });
+        }));
+        for (const QLabel* label : shop.window.findChildren<QLabel*>())
+            QVERIFY2(!label->text().contains(str("The lines are there already")),
+                     qPrintable(label->text()));
+        QSettings().remove(str("path"));
+    }
+
+    // The sheet is 600 x 400, and two rectangles of 50 x 30 are at 10, 10 and 110, 10.
+    void chopsTheContour() {
+        QSettings().remove(str("path"));
+        Workshop shop(2);
+        action(shop.window, "Select None")->trigger();
+        QAction* chop = action(shop.window, "Chop Contour...");
+        QVERIFY(until([&] { return shop.selected().isEmpty() && chop->isEnabled(); }));
+        chop->trigger();
+        Below panel{shop};
+        auto& perX = panel.part<QLineEdit>("perX");
+        auto& perY = panel.part<QLineEdit>("perY");
+        QCOMPARE(perX.text(), str("2"));
+        QCOMPARE(perY.text(), str("1"));
+        QCOMPARE(panel.number().text(), str("10"));
+        QVERIFY(panel.says("Lines: 3."));
+        // A bar from edge to edge is in the way of every upright line.
+        rectangleAt(shop, {0, 300}, 600, 20);
+        QVERIFY(panel.says("Lines: 3. Lines that stop at a part, where the waste may still hang "
+                           "together: 2."));
+        perX.setText(str("0"));
+        QVERIFY(panel.says("Lines: 1."));
+        perY.setText(str("2"));
+        QVERIFY(panel.says("Lines: 2."));
+        panel.number().setText(str("12"));
+        const std::size_t before = objectsIn(shop.project());
+        panel.apply().click();
+        QVERIFY(shop.settles());
+        QVERIFY(until([&] { return objectsIn(shop.project()) == before + 2; }));
+        QVERIFY(!panel.path());
+        QVERIFY(until([&] { return shop.selected().size() == 2; }));
+        QCOMPARE(shop.messages.last(), str("Lines: 2."));
+
+        // All three are there the next time, and nothing is drawn twice.
+        chop->trigger();
+        QCOMPARE(panel.part<QLineEdit>("perX").text(), str("0"));
+        QCOMPARE(panel.part<QLineEdit>("perY").text(), str("2"));
+        QCOMPARE(panel.number().text(), str("12"));
+        QVERIFY(panel.says("The lines are there already. Lines: 2."));
+        QVERIFY(!panel.apply().isEnabled());
+        QTest::keyClick(&panel.number(), Qt::Key_Escape);
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(until([&] { return objectsIn(shop.project()) == before; }));
+        QSettings().remove(str("path"));
+    }
+
+    // The panel is about the sheet that is shown, whatever becomes of that.
+    void leftoverFollowsTheSheet() {
+        QSettings().remove(str("path"));
+        Workshop shop(1);
+        QCOMPARE(run(shop.project(), "sheet.add", obj({{"name", "Other"}})), QString());
+        QVERIFY(until([&] { return shop.project().view()->sheets.size() == 2; }));
+        const auto objectsOn = [&](std::size_t sheet) {
+            std::size_t n = 0;
+            for (const auto& layer : shop.project().view()->sheets.at(sheet).layers)
+                n += layer.drawables.size();
+            return n;
+        };
+        action(shop.window, "Cut Leftover...")->trigger();
+        const Below panel{shop};
+        QVERIFY(panel.says("Leftover up to the line: 520 \xd7 400 mm."));
+        Lists{shop}.choose("sheets", 1);
+        QVERIFY(until([&] { return shop.canvas().sheet() != str("s1"); }));
+        QVERIFY(panel.path());
+        QVERIFY(panel.says("Nothing is drawn on this sheet, so there is nothing to cut off."));
+        QVERIFY(!panel.apply().isEnabled());
+        QTest::keyClick(&panel.number(), Qt::Key_Return);
+        QVERIFY(panel.path());
+        // Another program draws there, and the panel sees it.
+        const doc::Id other = shop.canvas().sheet();
+        const doc::Id on = shop.project().view()->sheets.at(1).layers.at(0).id;
+        QVERIFY(
+            doneAt(shop.agent->command(
+                "draw.rectangle",
+                obj({{"on", on}, {"corner", QJsonArray{0, 0}}, {"size", QJsonArray{600, 100}}}))) >
+            0);
+        QVERIFY(panel.says("Leftover up to the line: 600 \xd7 280 mm."));
+        QTest::keyClick(&panel.number(), Qt::Key_Return);
+        QVERIFY(shop.settles());
+        QVERIFY(until([&] { return objectsOn(1) == 2; }));
+        QCOMPARE(objectsOn(0), std::size_t(1));
+        QCOMPARE(shop.canvas().sheet(), other);
+
+        // Deleted while the panel is open: it is about the one that is shown then.
+        action(shop.window, "Cut Leftover...")->trigger();
+        QVERIFY(doneAt(shop.agent->command("sheet.remove", obj({{"id", other}}))) > 0);
+        QVERIFY(until([&] { return shop.canvas().sheet() == str("s1"); }));
+        QVERIFY(panel.path());
+        QVERIFY(panel.says("Leftover up to the line: 520 \xd7 400 mm."));
+        QSettings().remove(str("path"));
+    }
+
+    // Deleted before the command arrives.
+    void leftoverOfASheetThatIsGone() {
+        QSettings().remove(str("path"));
+        Workshop shop(1);
+        QCOMPARE(run(shop.project(), "sheet.add", obj({{"name", "Other"}})), QString());
+        QVERIFY(until([&] { return shop.project().view()->sheets.size() == 2; }));
+        action(shop.window, "Cut Leftover...")->trigger();
+        const Below panel{shop};
+        QVERIFY(panel.says("Leftover up to the line: 520 \xd7 400 mm."));
+        QVERIFY(shop.isDoneUnseen("sheet.remove", obj({{"id", "s1"}})));
+        panel.apply().click();
+        QVERIFY(until([&] { return !shop.messages.isEmpty(); }));
+        QVERIFY(shop.settles());
+        QVERIFY2(shop.messages.last().contains(str("No line was drawn.")),
+                 qPrintable(shop.messages.last()));
+        QCOMPARE(shop.project().view()->sheets.size(), std::size_t(1));
+        QCOMPARE(objectsIn(shop.project()), std::size_t(0));
+        QVERIFY(action(shop.window, "Cut Leftover...")->isEnabled());
+    }
+
+    // Twice before the first answer, and then taken back at once.
+    void cutsTheLeftoverInAHurry() {
+        QSettings().remove(str("path"));
+        Workshop shop(1);
+        QAction* cut = action(shop.window, "Cut Leftover...");
+        const Below panel{shop};
+        for (int i = 0; i < 2; ++i) {
+            cut->trigger();
+            panel.number().setText(str(i == 0 ? "20" : "30"));
+            QTest::keyClick(&panel.number(), Qt::Key_Return);
+            QVERIFY(!panel.path());
+        }
+        QVERIFY(shop.settles());
+        QVERIFY(until([&] { return objectsIn(shop.project()) == 2; }));
+        QCOMPARE(shop.messages.last(), str("Leftover up to the line: 510 \xd7 400 mm."));
+        cut->trigger();
+        panel.number().setText(str("40"));
+        QTest::keyClick(&panel.number(), Qt::Key_Return);
+        action(shop.window, "Undo")->trigger();
+        action(shop.window, "Undo")->trigger();
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(shop.settles());
+        QVERIFY(until([&] { return objectsIn(shop.project()) == 1; }));
+        QCOMPARE(shop.project().view()->sheets[0].layers.size(), std::size_t(1));
+        QSettings().remove(str("path"));
+    }
+
+    // The host is gone while the panel is open.
+    void leftoverAfterACrash() {
+        Workshop shop(1);
+        action(shop.window, "Cut Leftover...")->trigger();
+        const Below panel{shop};
+        QVERIFY(panel.apply().isEnabled());
+        ProjectTab* tab = shop.window.project(0);
+        QVERIFY(killHost(tab));
+        if (panel.path())
+            panel.apply().click();
+        QVERIFY(!action(shop.window, "Cut Leftover...")->isEnabled());
+        QVERIFY(press(tab, "Reopen"));
+        QVERIFY(shows(shop.window, 0));
+        QVERIFY(!panel.path());
+    }
+
+    // Everything was taken off the sheet, and all of it is free.
+    void leftoverOfAnEmptiedSheet() {
+        QSettings().remove(str("path"));
+        Workshop shop(1);
+        QCOMPARE(run(shop.project(), "path.cut-leftover", obj({{"sheet", "s1"}, {"distance", 20}})),
+                 QString());
+        QCOMPARE(run(shop.project(), "arrange.delete", obj({{"objects", "v1"}})), QString());
+        QVERIFY(shop.settles());
+        action(shop.window, "Cut Leftover...")->trigger();
+        const Below panel{shop};
+        const auto& shown = panel.part<QLabel>("result");
+        QVERIFY(until([&] {
+            shop.agent->pump();
+            return shown.text() != str("Looking...");
+        }));
+        QVERIFY2(!shown.text().contains(str("No leftover is possible")), qPrintable(shown.text()));
+    }
+
+    // The line has a corner, and without one there is none.
+    void leftoverWithoutItsCorner() {
+        QSettings().remove(str("path"));
+        Workshop shop(0);
+        rectangleAt(shop, {0, 0}, 600, 50);
+        rectangleAt(shop, {0, 0}, 50, 400);
+        QCOMPARE(run(shop.project(), "path.cut-leftover",
+                     obj({{"sheet", "s1"}, {"distance", 20}, {"allow_corner", true}})),
+                 QString());
+        QVERIFY(shop.settles());
+        action(shop.window, "Cut Leftover...")->trigger();
+        const Below panel{shop};
+        const auto& shown = panel.part<QLabel>("result");
+        QVERIFY(until([&] {
+            shop.agent->pump();
+            return shown.text() != str("Looking...");
+        }));
+        // It must not say in one breath that there is none, and how large it would be.
+        QVERIFY2(!shown.text().contains(str("No leftover is possible")) ||
+                     !shown.text().contains(str("would keep")),
+                 qPrintable(shown.text()));
+    }
+
+    // The other tools of the panel still need something selected.
+    void otherToolsStillNeedASelection() {
+        Workshop shop(1);
+        action(shop.window, "Select None")->trigger();
+        QVERIFY(until([&] { return shop.selected().isEmpty(); }));
+        QVERIFY(until([&] { return !action(shop.window, "Offset...")->isEnabled(); }));
+        action(shop.window, "Cut Leftover...")->trigger();
+        const Below panel{shop};
+        action(shop.window, "Select All")->trigger();
+        QVERIFY(until([&] { return action(shop.window, "Offset...")->isEnabled(); }));
+        action(shop.window, "Offset...")->trigger();
+        QVERIFY(panel.path());
+        action(shop.window, "Select None")->trigger();
+        QVERIFY(panel.says("Select what it should be done with."));
+        QTest::keyClick(&panel.number(), Qt::Key_Escape);
+        QVERIFY(!panel.path());
     }
 
     // The sheet is 600 by 400 mm. What is selected keeps its places in relation to each other.
@@ -10498,13 +10802,26 @@ private slots:
         c->command(str("project.info"), {}, nothing);
         c->redo(nothing);
         QVERIFY(answersAll(*c));
-        QVERIFY(objectsIn(*c) <= 1);
+        QCOMPARE(objectsIn(*c), std::size_t(1));
         c->redo(nothing);
         QVERIFY(answersAll(*c));
-        QVERIFY(objectsIn(*c) >= 1);
+        QCOMPARE(objectsIn(*c), std::size_t(2));
+        // Also directly behind it, in both directions.
+        c->command(str("project.info"), {}, nothing);
+        for (int i = 0; i < 3; ++i)
+            c->undo(nothing);
+        c->redo(nothing);
+        QVERIFY(answersAll(*c));
+        QCOMPARE(objectsIn(*c), std::size_t(1));
+        c->command(str("project.info"), {}, nothing);
+        for (int i = 0; i < 3; ++i)
+            c->redo(nothing);
+        c->undo(nothing);
+        QVERIFY(answersAll(*c));
+        QCOMPARE(objectsIn(*c), std::size_t(1));
     }
 
-    // The first undo goes with a refused question. The one further back must not go too far.
+    // A refused question is no step, so both undos take back what they were meant for.
     void undoFurtherBehindARefusedQuestion() {
         auto c = ready(ProjectPath::untitled(), Mode::New);
         const auto nothing = [](const auto&) {};
@@ -10516,11 +10833,15 @@ private slots:
         c->command(str("project.info"), {}, nothing);
         c->undo(nothing);
         QVERIFY(answersAll(*c));
-        QVERIFY(objectsIn(*c) >= 1);
-        const std::size_t left = objectsIn(*c);
+        QCOMPARE(objectsIn(*c), std::size_t(1));
+        // The same with a refused preview, and the undos directly behind it.
+        c->preview(str("transform.move"), obj({{"objects", str("v99")}, {"by", QJsonArray{1, 0}}}),
+                   nothing);
         c->undo(nothing);
+        c->redo(nothing);
+        c->redo(nothing);
         QVERIFY(answersAll(*c));
-        QCOMPARE(objectsIn(*c), left - 1);
+        QCOMPARE(objectsIn(*c), std::size_t(2));
     }
 
     // Nothing is asked for after it. An undo is meant for the refused step, and behind a new step
@@ -10583,6 +10904,472 @@ private slots:
         c->undo(nothing);
         QVERIFY(answersAll(*c));
         QCOMPARE(objectsIn(*c), std::size_t(1));
+    }
+
+    // ---- Review of ad2e3ea
+
+    // Refused questions and previews, undos and redos with nothing to take, and what changes
+    // nothing, before the first answer. None of them is in doubt, so all goes as if the person
+    // had waited each time.
+    void historyWithNothingInDoubt() {
+        std::mt19937 random(19);
+        const auto pick = [&](int n) { return std::uniform_int_distribution(0, n - 1)(random); };
+        const auto nothing = [](const auto&) {};
+        for (int run = 0; run < 12; ++run) {
+            auto c = ready(ProjectPath::untitled(), Mode::New);
+            int dropped = 0;
+            connect(c.get(), &ProjectClient::historyDropped, c.get(), [&] { ++dropped; });
+            std::vector<int> steps;
+            std::vector<int> undone;
+            std::map<int, QString> made;
+            int last = 0;
+            int emptyWanted = 0;
+            int emptyGiven = 0;
+            QString story;
+            c->command(str("project.info"), {}, nothing);
+            for (int i = 0, n = 6 + pick(14); i < n; ++i) {
+                const int what = pick(12);
+                if (what < 3) {
+                    story += str("step ");
+                    steps.push_back(++last);
+                    undone.clear();
+                    c->command(str("draw.rectangle"), rectangle(),
+                               [&made, tag = last](const auto& outcome) {
+                                   made[tag] = std::get<QJsonObject>(outcome)[str("created")]
+                                                   .toArray()[0]
+                                                   .toString();
+                               });
+                } else if (what == 3) {
+                    story += str("refused-query ");
+                    c->command(str("query.nodes"), obj({{"object", "v99999"}}), nothing);
+                } else if (what == 4) {
+                    story += str("refused-preview ");
+                    c->preview(str("transform.move"),
+                               obj({{"objects", str("v99999")}, {"by", QJsonArray{1, 0}}}),
+                               nothing);
+                } else {
+                    const bool isUndo = what < 9;
+                    story += isUndo ? str("undo ") : str("redo ");
+                    std::vector<int>& from = isUndo ? steps : undone;
+                    if (from.empty()) {
+                        ++emptyWanted;
+                    } else {
+                        (isUndo ? undone : steps).push_back(from.back());
+                        from.pop_back();
+                    }
+                    const auto reply = [&](const auto& outcome) {
+                        const auto* error = std::get_if<proto::RpcError>(&outcome);
+                        emptyGiven += error && error->code() == u"no_history" ? 1 : 0;
+                    };
+                    isUndo ? c->undo(reply) : c->redo(reply);
+                }
+            }
+            QVERIFY(answersAll(*c));
+            const QByteArray told = (str("Run %1: ").arg(run) + story).toUtf8();
+            QVERIFY2(dropped == 0 && emptyGiven == emptyWanted, told.constData());
+            for (const auto& [tag, id] : made)
+                QVERIFY2((objectIn(c->view(), qPrintable(id)) != nullptr) ==
+                             (std::ranges::find(steps, tag) != steps.end()),
+                         told.constData());
+        }
+    }
+
+    // In the window: the person hears once that there was nothing more, and the redo comes.
+    void redoesBehindOneUndoTooMany() {
+        Workshop shop(2);
+        for (int i = 0; i < 20; ++i)
+            shop.project().command(str("project.info"), {}, [](const auto&) {});
+        for (int i = 0; i < 3; ++i)
+            action(shop.window, "Undo")->trigger();
+        action(shop.window, "Redo")->trigger();
+        QVERIFY(shop.settles() && shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(1));
+        QCOMPARE(shop.messages, QStringList{str("Nothing to undo.")});
+    }
+
+    // An undo that finds nothing says nothing about what another program does meanwhile.
+    void undoTooManyBeforeAStepOfAnother() {
+        makeFile("a.hbl");
+        const auto path = ProjectPath::of(file("a.hbl"), ProjectPath::For::Existing).value();
+        auto c = ready(path, Mode::Open);
+        auto agent = join(path);
+        QVERIFY(agent);
+        QVERIFY(until([&] { return c->others().size() == 1; }));
+        QStringList codes;
+        const auto reply = [&](const auto& outcome) {
+            const auto* error = std::get_if<proto::RpcError>(&outcome);
+            codes << (error ? error->code() : str("done"));
+        };
+        c->undo(reply);
+        for (int i = 0; i < 50; ++i)
+            c->command(str("project.info"), {}, [](const auto&) {});
+        c->undo(reply);
+        c->undo(reply);
+        QVERIFY(until([&] { return !codes.isEmpty(); }));
+        const std::size_t before = objectsIn(*c);
+        const std::int64_t id = agent->sendCommand("draw.rectangle", rectangle(200));
+        QVERIFY(answersAll(*c));
+        QVERIFY(std::holds_alternative<QJsonObject>(agent->reply(id).outcome));
+        QVERIFY2(codes == QStringList({str("no_history"), str("revision_conflict")}),
+                 qPrintable(codes.join(u' ')));
+        QCOMPARE(objectsIn(*c), before + 1);
+        agent.reset();
+        QVERIFY(until([&] { return c->others().empty(); }));
+    }
+
+    // The look for mistakes in a drawing changes nothing either, so an undo behind it is not in
+    // doubt if it is refused.
+    void undoBehindARefusedCheck() {
+        auto c = ready(ProjectPath::untitled(), Mode::New);
+        const auto nothing = [](const auto&) {};
+        QCOMPARE(run(*c, "draw.rectangle", rectangle()), QString());
+        QVERIFY(answersAll(*c));
+        bool isRefused = false;
+        c->command(str("project.check"), obj({{"objects", str("v99")}}), [&](const auto& outcome) {
+            isRefused = std::holds_alternative<proto::RpcError>(outcome);
+        });
+        c->undo(nothing);
+        QVERIFY(answersAll(*c));
+        QVERIFY(isRefused);
+        QCOMPARE(objectsIn(*c), std::size_t(0));
+    }
+
+    // The person does not wait for a long check: they press Undo and close the panel.
+    void undoWhileACheckIsClosed() {
+        QList<std::pair<QByteArray, QLineF>> lines;
+        for (int i = 0; i < 3300; ++i) // every box meets every other
+            lines.append({"L", QLineF(10, 10 + 0.012 * i, 590, 350 + 0.012 * i)});
+        write("long.dxf", dxf(4, lines));
+        Workshop shop(0);
+        QCOMPARE(run(shop.project(), "project.import",
+                     obj({{"sheet", "s1"}, {"file", file("long.dxf")}})),
+                 QString());
+        QVERIFY(shop.settles());
+        QVERIFY(draw(shop.window, 0, 400));
+        QVERIFY(shop.settles());
+        const std::size_t before = objectsIn(shop.project());
+        action(shop.window, "Check Sheet")->trigger();
+        QTest::qWait(20); // It is on its way.
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(press(shop.window.findChild<CheckPanel*>(), "Close"));
+        QVERIFY(shop.settles() && shop.settles());
+        QCOMPARE(shop.messages, QStringList());
+        QCOMPARE(objectsIn(shop.project()), before - 1);
+    }
+
+    // Nothing to redo, so what was typed behind it is as clear as before.
+    void numbersBehindNothingToRedo() {
+        Workshop shop(1);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        numbers.part<QComboBox>("unit").setCurrentIndex(0);
+        action(shop.window, "Redo")->trigger();
+        numbers.enter("byX", "10");
+        for (int i = 0; i < 3; ++i)
+            QVERIFY(shop.settles());
+        QCOMPARE(shop.messages, QStringList{str("Nothing to redo.")});
+        QCOMPARE(frameOf(shop, 0), str("20.00,10.00 70.00,40.00"));
+    }
+
+    // ---- Review of e45f18e
+
+    // Nothing to redo, and behind it an order, a saving that waits for it, and an undo that waits
+    // for both. The undo takes back the order and no more.
+    void undoOfNumbersBehindNothingToRedo() {
+        Workshop shop(1);
+        savedOnce(shop);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        numbers.enter("byX", "10");
+        QVERIFY(numbers.brings("20.00,10.00 70.00,40.00"));
+        action(shop.window, "Redo")->trigger();
+        numbers.enter("byX", "20");
+        QVERIFY(action(shop.window, "Save")->isEnabled());
+        action(shop.window, "Save")->trigger();
+        action(shop.window, "Undo")->trigger();
+        settleAll(shop);
+        QCOMPARE(shop.messages, QStringList{str("Nothing to redo.")});
+        QCOMPARE(frameOf(shop, 0), str("20.00,10.00 70.00,40.00"));
+        action(shop.window, "Redo")->trigger();
+        settleAll(shop);
+        QCOMPARE(frameOf(shop, 0), str("40.00,10.00 90.00,40.00"));
+        QCOMPARE(shop.messages.size(), 1);
+    }
+
+    void nodesBehindNothingToRedo() {
+        Workshop shop(1);
+        takeNodes(shop);
+        shop.click({60, 40});
+        action(shop.window, "Redo")->trigger();
+        shop.key(Qt::Key_Delete);
+        settleAll(shop);
+        QCOMPARE(shop.messages, QStringList{str("Nothing to redo.")});
+        QCOMPARE(Nodes::of(shop.project().view(), 0), str("10,10 60,10 10,40"));
+    }
+
+    // What was left out once is not told again with the next that finds nothing, nor the other
+    // way round.
+    void leftOutIsToldOnce() {
+        Workshop shop(1);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        numbers.enter("byX", "10");
+        QVERIFY(numbers.brings("20.00,10.00 70.00,40.00"));
+        const QJsonObject move = obj({{"objects", str("v1")}, {"by", QJsonArray{100, 0}}});
+        QVERIFY(shop.isDoneUnseen("transform.move", move));
+        action(shop.window, "Undo")->trigger();
+        numbers.enter("byX", "10");
+        QVERIFY(numbers.brings("120.00,10.00 170.00,40.00"));
+        const QString changed = str("Someone else changed the project meanwhile. Look at it, then "
+                                    "try again.");
+        const QString leftOut = str(" What was to follow was left out too.");
+        const QString nothing = str("Nothing to redo.");
+        QCOMPARE(std::exchange(shop.messages, {}), QStringList{changed + leftOut});
+        action(shop.window, "Redo")->trigger();
+        settleAll(shop);
+        QCOMPARE(std::exchange(shop.messages, {}), QStringList{nothing});
+        QVERIFY(shop.isDoneUnseen("transform.move", move));
+        action(shop.window, "Undo")->trigger();
+        settleAll(shop);
+        QCOMPARE(std::exchange(shop.messages, {}), QStringList{changed});
+        // A redo behind an undo that is refused still goes with it.
+        QVERIFY(shop.isDoneUnseen("transform.move", move));
+        action(shop.window, "Undo")->trigger();
+        action(shop.window, "Redo")->trigger();
+        numbers.enter("byX", "10");
+        settleAll(shop);
+        QCOMPARE(shop.messages, QStringList{changed + leftOut});
+        QCOMPARE(frameOf(shop, 0), str("320.00,10.00 370.00,40.00"));
+    }
+
+    // A project from a file has nothing to undo, but something in it.
+    void opened(Workshop& shop, const char* name) const {
+        shop.agent.reset();
+        // The window asks before it closes a project that others use.
+        QVERIFY(until([&] { return shop.project().others().empty(); }));
+        const auto closed = QPointer(shop.window.project(0));
+        action(shop.window, "Close Project")->trigger();
+        QVERIFY(until([&] { return !closed; }));
+        shop.window.openProject(file(name));
+        QVERIFY(shows(shop.window, 0));
+        connect(shop.window.project(0), &ProjectTab::said, &shop.window,
+                [&shop](const QString& message) { shop.messages << message; });
+        shop.agent = join(ProjectPath::of(file(name), ProjectPath::For::Existing).value());
+        QVERIFY(shop.agent);
+    }
+
+    // Numbers, undos, redos and savings before anything is answered, often more undos and redos
+    // than there are steps. All goes as if the person had waited each time.
+    void pressesWithNothingInDoubt() {
+        std::mt19937 random(21);
+        const auto pick = [&](int n) { return std::uniform_int_distribution(0, n - 1)(random); };
+        for (int run = 0; run < 8; ++run) {
+            Workshop shop(0);
+            // Its own, as the one before is left with changes that are not saved.
+            const QByteArray name = QByteArray::number(run) + ".hbl";
+            makeFile(name.constData());
+            opened(shop, name.constData());
+            if (QTest::currentTestFailed())
+                return;
+            takeTool(shop);
+            const Numbers numbers{shop};
+            std::vector<int> steps;
+            std::vector<int> undone;
+            QStringList wanted;
+            QString story;
+            bool isAfterNumbers = false; // Undo would take them back instead, which is no step.
+            for (int i = 0, n = 5 + pick(8); i < n; ++i) {
+                const int what = pick(10);
+                if (what < 3) {
+                    const int by = 1 + pick(9);
+                    story += str("%1 ").arg(by);
+                    numbers.enter("byX", qPrintable(QString::number(by)));
+                    steps.push_back(by);
+                    undone.clear();
+                    isAfterNumbers = true;
+                } else if (what == 3 && action(shop.window, "Save")->isEnabled()) {
+                    story += str("save ");
+                    action(shop.window, "Save")->trigger();
+                    isAfterNumbers = false;
+                } else {
+                    const bool isUndo = what < 7 && !isAfterNumbers;
+                    story += isUndo ? str("undo ") : str("redo ");
+                    std::vector<int>& from = isUndo ? steps : undone;
+                    if (from.empty()) {
+                        wanted << (isUndo ? str("Nothing to undo.") : str("Nothing to redo."));
+                    } else {
+                        (isUndo ? undone : steps).push_back(from.back());
+                        from.pop_back();
+                    }
+                    action(shop.window, isUndo ? "Undo" : "Redo")->trigger();
+                }
+            }
+            settleAll(shop);
+            const int x = std::accumulate(steps.begin(), steps.end(), 10);
+            // One that is known at once is told before those that the host is asked about.
+            wanted.sort();
+            shop.messages.sort();
+            const QByteArray told = (str("Run %1: ").arg(run) + story + frameOf(shop, 0) + u' ' +
+                                     shop.messages.join(u'|'))
+                                        .toUtf8();
+            QVERIFY2(frameOf(shop, 0) == str("%1.00,10.00 %2.00,40.00").arg(x).arg(x + 50),
+                     told.constData());
+            QVERIFY2(shop.messages == wanted, told.constData());
+        }
+    }
+
+    // What docs/protocol.md says about an undo that waits while something before it is refused:
+    // directly behind it, and with a selection in between, as from a click.
+    void undoBehindWhatIsRefused_data() {
+        QTest::addColumn<QString>("name");
+        QTest::addColumn<QJsonObject>("args");
+        QTest::addColumn<bool>("isPreview");
+        QTest::addColumn<bool>("isBetween");
+        QTest::addColumn<bool>("isLeftOut");
+        const QJsonObject far = obj({{"objects", str("v99")}, {"by", QJsonArray{1, 0}}});
+        for (const bool isBetween : {false, true}) {
+            const auto row = [&](const char* what, const char* name, const QJsonObject& args,
+                                 bool isLeftOut, bool isPreview = false) {
+                QTest::newRow(qPrintable(str(what) + (isBetween ? str("_selection") : QString())))
+                    << str(name) << args << isPreview << isBetween << isLeftOut;
+            };
+            row("step", "transform.move", far, true);
+            row("dry_run", "transform.move", far, false, true);
+            row("check", "project.check", obj({{"objects", str("v99")}}), false);
+            row("query", "query.nodes", obj({{"object", str("v99")}}), false);
+            row("nothing", "project.redo", {}, false);
+            row("save", "project.save-as", obj({{"path", str("there.hbl")}}), true);
+            row("export", "project.export", obj({{"sheet", str("s1")}, {"file", str("a.svg")}}),
+                true);
+        }
+    }
+    void undoBehindWhatIsRefused() {
+        QFETCH(const QString, name);
+        QFETCH(QJsonObject, args);
+        QFETCH(const bool, isPreview);
+        QFETCH(const bool, isBetween);
+        QFETCH(const bool, isLeftOut);
+        write("there.hbl", "mine");
+        write("a.svg", "mine");
+        for (const char* key : {"path", "file"})
+            if (args.contains(str(key)))
+                args[str(key)] = file(qPrintable(args[str(key)].toString()));
+        auto c = ready(ProjectPath::untitled(), Mode::New);
+        QCOMPARE(run(*c, "draw.rectangle", rectangle()), QString());
+        QVERIFY(answersAll(*c));
+        const auto nothing = [](const auto&) {};
+        QString code;
+        const auto refused = [&](const auto& outcome) {
+            const auto* error = std::get_if<proto::RpcError>(&outcome);
+            code = error ? error->code() : str("done");
+        };
+        if (name == u"project.redo")
+            c->redo(refused);
+        else if (isPreview)
+            c->preview(name, args, refused);
+        else
+            c->command(name, args, refused);
+        if (isBetween)
+            c->command(str("selection.set"), obj({{"ids", QJsonArray{str("v1")}}}), nothing);
+        c->undo(nothing);
+        QVERIFY(answersAll(*c));
+        QVERIFY2(!code.isEmpty() && code != u"done", qPrintable(code));
+        QCOMPARE(objectsIn(*c), std::size_t(isLeftOut ? 1 : 0));
+    }
+
+    // In the window: Save, a click on an object, and Undo, while the saving is on its way and then
+    // refused. The person is asked whether to save, and that is about what they saw then.
+    void undoBehindARefusedSaveAndAClick() {
+        Workshop shop(2);
+        savedOnce(shop);
+        QCOMPARE(run(shop.project(), "transform.move",
+                     obj({{"objects", str("v1")}, {"by", QJsonArray{0, 100}}})),
+                 QString());
+        QVERIFY(shop.settles());
+        QFile f(file("w.hbl"));
+        QVERIFY(f.open(QIODevice::Append) && f.write("x") == 1);
+        f.close();
+        action(shop.window, "Save")->trigger();
+        shop.click({110, 25});
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(press(question(shop.window), "Cancel"));
+        settleAll(shop);
+        QCOMPARE(shop.selected(), QStringList{str("v2")});
+        QCOMPARE(frameOf(shop, 0), str("10.00,110.00 60.00,140.00"));
+    }
+
+    // ---- Review of dd58ed4
+
+    // A saving that is refused, and behind it, before it is answered, s: a selection, d: a new
+    // object, u: undo, r: redo. Then there are so many of the objects from before, and new ones.
+    void severalBehindARefusedSave_data() {
+        QTest::addColumn<QString>("presses");
+        QTest::addColumn<int>("old");
+        QTest::addColumn<int>("drawn");
+        QTest::addColumn<int>("dropped");
+        const auto row = [](const char* presses, int old, int drawn, int dropped) {
+            QTest::newRow(presses) << str(presses) << old << drawn << dropped;
+        };
+        row("susu", 3, 0, 2);
+        row("sussur", 3, 0, 3);
+        row("ssssu", 3, 0, 1);
+        row("sr", 3, 0, 1);
+        row("sudu", 3, 0, 1); // the last one is about the new object
+        row("sud", 3, 1, 1);
+        row("du", 3, 0, 0);
+    }
+    void severalBehindARefusedSave() {
+        QFETCH(const QString, presses);
+        QFETCH(const int, old);
+        QFETCH(const int, drawn);
+        QFETCH(const int, dropped);
+        for (const char* name : {"project.save-as", "project.export"}) {
+            write("there.hbl", "mine");
+            write("a.svg", "mine");
+            auto c = ready(ProjectPath::untitled(), Mode::New);
+            for (int i = 0; i < 4; ++i)
+                QCOMPARE(run(*c, "draw.rectangle", rectangle()), QString());
+            const auto nothing = [](const auto&) {};
+            c->undo(nothing); // so that there is one to redo
+            QVERIFY(answersAll(*c));
+            QCOMPARE(objectsIn(*c), std::size_t(3));
+            bool isRefused = false;
+            c->command(str(name),
+                       str(name) == u"project.export"
+                           ? obj({{"sheet", str("s1")}, {"file", file("a.svg")}})
+                           : obj({{"path", file("there.hbl")}}),
+                       [&](const auto& outcome) {
+                           isRefused = std::holds_alternative<proto::RpcError>(outcome);
+                       });
+            int asked = 0;
+            int answered = 0;
+            const auto reply = [&](const auto&) { ++answered; };
+            for (const QChar press : presses) {
+                if (press == u's') {
+                    c->command(str("selection.set"), obj({{"ids", QJsonArray{str("v1")}}}),
+                               nothing);
+                } else if (press == u'd') {
+                    c->command(str("draw.rectangle"), rectangle(200), nothing);
+                } else {
+                    ++asked;
+                    press == u'u' ? c->undo(reply) : c->redo(reply);
+                }
+            }
+            QVERIFY(answersAll(*c));
+            QVERIFY(isRefused);
+            const QByteArray told = str("%1: %2 objects, %3 of %4 dropped")
+                                        .arg(str(name))
+                                        .arg(objectsIn(*c))
+                                        .arg(asked - answered)
+                                        .arg(asked)
+                                        .toUtf8();
+            QVERIFY2(objectsIn(*c) == std::size_t(old + drawn), told.constData());
+            QVERIFY2(asked - answered == dropped, told.constData());
+            // Once all is answered, the next one is about what there is.
+            QCOMPARE(run(*c, "project.undo", {}), QString());
+            QVERIFY(answersAll(*c));
+            QCOMPARE(objectsIn(*c), std::size_t(old + drawn - 1));
+        }
     }
 };
 

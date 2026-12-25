@@ -100,6 +100,16 @@ QJsonArray json(geom::Vec2 p);
 // Every path in an object, its children's included, in drawing order.
 void eachPath(const Object& object, const std::function<void(const Object&, const Path&)>& visit);
 
+// What path.cut-leftover and path.chop-contour draw is known by the name of its layer and by its
+// shape, so that a later call finds it and neither takes it for a part. Anything else that somebody
+// put on such a layer is theirs.
+inline constexpr QLatin1StringView kLeftoverLayer("Cut Leftover");
+inline constexpr QLatin1StringView kChopLayer("Chop Contour");
+// The first layer of a sheet with that name, or none.
+const Layer* ownLayer(const Sheet& sheet, QLatin1StringView name);
+bool isLeftoverLine(const Object& object); // one line, or two at a right angle
+bool isChopLine(const Object& object);     // open, and made of lines only
+
 // What an object adds to a project, counting it and everything in it.
 struct Totals {
     std::int64_t objects = 0;
@@ -181,6 +191,8 @@ std::vector<Command> cornerCommands();
 std::vector<Command> pathCommands();
 std::vector<Command> nodeCommands();
 Command removeDoubledCommand();
+Command cutLeftoverCommand();
+Command chopContourCommand();
 std::vector<Command> textCommands(TextOutliner outliner);
 Command importCommand(DrawingReader reader);
 Command exportCommand(DrawingWriter writer);

@@ -18,7 +18,7 @@ On Unix, before listen, connect or stale cleanup, encode the **entire**
 absolute socket pathname in filesystem bytes. Allow at most 106 bytes on
 Linux and 100 on other Unix systems including macOS, excluding the final
 NUL. These conservative protocol limits include the directory, slash and
-35-byte socket name. See the [Linux trial](../tasks/M0-06-exp-two-hosts.md)
+35-byte socket name. See the Linux trial (M0-06)
 and [Unix socket address rules](https://man7.org/linux/man-pages/man7/unix.7.html).
 If too long, both peers use `/tmp/hc-<uid>` (decimal effective uid) for
 the socket alone. Keep locks and records in the original registry. Create
@@ -284,8 +284,10 @@ works. On revision_conflict the GUI waits until its view has reached the
 revision in the error, says that the project changed meanwhile, and leaves it
 to the person to press again. It never retries automatically. If undo or redo is
 pressed while a command is outstanding, it waits with the revision seen at the
-press, which only replies to the GUI's own commands can advance. If the command before
-it is refused, the waiting press is dropped.
+press, which only replies to the GUI's own commands can advance. If a command before it
+that would have changed the project or its file is refused, the waiting press is
+dropped. A refused question or preview, or an undo or redo with nothing to take,
+leaves it waiting.
 
 ## References between batch steps
 

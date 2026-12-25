@@ -127,6 +127,7 @@ private slots:
         QCOMPARE(summary(reply), u"0,12.7 25.4,12.7"_s);
         QCOMPARE(notesOf(reply), QStringList());
         QCOMPARE(reply.value().value.value(u"pages"_s).toInteger(), 1);
+        QCOMPARE(reply.value().value.value(u"takes_layers_by"_s), QJsonValue(false));
         QCOMPARE(summary(import(kStart + page(), {{u"units"_s, u"mm"_s}})), u"0,36 72,36"_s);
         const auto byColour = import(kStart + page(), {{u"layers_by"_s, u"colour"_s}});
         QCOMPARE(summary(byColour), u"unsupported_option layers_by"_s);

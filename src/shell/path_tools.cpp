@@ -53,6 +53,58 @@ constexpr PathField kDoubled[] = {
                               "Otherwise only what is on the same layer is compared."),
      .isRemembered = false},
 };
+constexpr PathField kLeftover[] = {
+    {.kind = Kind::Number,
+     .name = "number",
+     .argument = "distance",
+     .label = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Safe distance:"),
+     .tip = QT_TRANSLATE_NOOP("hobel::shell::PathTool",
+                              "The line comes no nearer than this to anything on the sheet."),
+     .range = Range::NotNegative,
+     .usual = 20.0},
+    {.kind = Kind::Flag,
+     .name = "allowCorner",
+     .argument = "allow_corner",
+     .label = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Allow &L-shape"),
+     .tip = QT_TRANSLATE_NOOP("hobel::shell::PathTool",
+                              "The line may turn once, if that keeps a larger rectangle.")},
+};
+constexpr PathField kChop[] = {
+    {.kind = Kind::Whole,
+     .name = "perX",
+     .argument = "per_x",
+     .label = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Lines per X:"),
+     .tip = QT_TRANSLATE_NOOP("hobel::shell::PathTool",
+                              "Side by side, each from the lower edge of the sheet to the upper "
+                              "one. Two make three columns."),
+     .unit = Unit::None,
+     .range = Range::Between,
+     .least = 0.0,
+     .most = 100.0,
+     .usual = 2.0},
+    {.kind = Kind::Whole,
+     .name = "perY",
+     .argument = "per_y",
+     .label = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Lines per Y:"),
+     .tip = QT_TRANSLATE_NOOP("hobel::shell::PathTool",
+                              "One above the other, each from the left edge of the sheet to the "
+                              "right one. One makes two rows."),
+     .unit = Unit::None,
+     .range = Range::Between,
+     .least = 0.0,
+     .most = 100.0,
+     .usual = 1.0},
+    {.kind = Kind::Number,
+     .name = "number",
+     .argument = "clearance",
+     .label = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Safe tolerance:"),
+     .tip = QT_TRANSLATE_NOOP("hobel::shell::PathTool",
+                              "No line comes nearer than this to any part. Parts can move a "
+                              "little when they are cut free, so take more than the cutter is "
+                              "wide."),
+     .range = Range::NotNegative,
+     .usual = 10.0},
+};
 constexpr PathField kTolerance[] = {
     {.kind = Kind::Number,
      .name = "number",
@@ -141,6 +193,21 @@ constexpr PathTool kPathTools[] = {
      .failed = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "No arcs were fitted."),
      .nothing =
          QT_TRANSLATE_NOOP("hobel::shell::PathTool", "There is nothing that arcs could replace.")},
+    {.title = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Cut Lefto&ver..."),
+     .command = "path.cut-leftover",
+     .fields = kLeftover,
+     .selects = Selects::OnlyWhatIsNew,
+     .failed = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "No line was drawn."),
+     .nothing = QT_TRANSLATE_NOOP("hobel::shell::PathTool",
+                                  "No line keeps this distance and leaves a rectangle."),
+     .isAboutSheet = true},
+    {.title = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "C&hop Contour..."),
+     .command = "path.chop-contour",
+     .fields = kChop,
+     .selects = Selects::OnlyWhatIsNew,
+     .failed = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "No lines were drawn."),
+     .nothing = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "There are no lines to draw."),
+     .isAboutSheet = true},
 };
 
 constexpr PathChoice kCutters[] = {
@@ -708,6 +775,83 @@ std::optional<QJsonObject> pathArguments(QJsonObject chosen, const std::vector<d
     return chosen;
 }
 
+std::optional<QJsonObject> toolArguments(const PathTool& tool, QJsonObject chosen,
+                                         const std::vector<doc::Id>& about) {
+    if (!tool.isAboutSheet)
+        return pathArguments(std::move(chosen), about);
+    if (about.size() != 1)
+        return std::nullopt;
+    chosen.insert(text("sheet"), about.front());
+    return chosen;
+}
+
+namespace {
+
+// Empty if a corner in the line would keep no more, or is allowed.
+QString withCorner(const QJsonObject& value) {
+    const QJsonArray sides = value.value(text("with_corner")).toArray();
+    if (sides.size() != 2)
+        return {};
+    return Say::tr("An L-shaped line would keep %1 \u00d7 %2 mm.")
+        .arg(lengthText(sides[0].toDouble()), lengthText(sides[1].toDouble()));
+}
+
+QString leftoverResult(const QJsonObject& value) {
+    QStringList said;
+    if (const QJsonArray kept = value.value(text("kept")).toArray(); kept.size() == 2)
+        said << Say::tr("Leftover up to the line: %1 \u00d7 %2 mm.")
+                    .arg(lengthText(kept[0].toDouble()), lengthText(kept[1].toDouble()));
+    if (value.contains(text("chopped")))
+        said << Say::tr("Lines of Chop Contour lead into it. Use Chop Contour again, and they end "
+                        "at it.");
+    const QString more = withCorner(value);
+    if (value.contains(text("removed"))) {
+        if (value.value(text("all_free")).toBool())
+            said << Say::tr("Nothing has to be cut off any more, so the earlier line goes.");
+        else if (more.isEmpty())
+            said << Say::tr("No leftover is possible any more, so the earlier line goes.");
+        else
+            said << Say::tr("No straight line is possible any more, so the earlier line goes.");
+    }
+    if (!more.isEmpty())
+        said << more;
+    return said.join(u' ');
+}
+
+QString chopResult(const QJsonObject& value) {
+    const auto number = [&](const char* name) { return value.value(text(name)).toInteger(); };
+    if (number("lines") == 0)
+        return number("removed") > 0 ? Say::tr("The earlier lines go.") : QString();
+    if (value.value(text("ids")).toArray().isEmpty()) {
+        const QString none = Say::tr("The parts leave no room for a line.");
+        return number("removed") > 0 ? none + u' ' + Say::tr("The earlier lines go.") : none;
+    }
+    QStringList said{Say::tr("Lines: %1.").arg(number("lines"))};
+    if (number("interrupted") > 0)
+        said << Say::tr("Lines that stop at a part, where the waste may still hang together: %1.")
+                    .arg(number("interrupted"));
+    if (value.contains(text("leftover")))
+        said << Say::tr("The rectangle of Cut Leftover stays whole.");
+    return said.join(u' ');
+}
+
+} // namespace
+
+QString pathNothing(const PathTool& tool, const QJsonObject& value) {
+    if (value.value(text("all_free")).toBool())
+        return Say::tr("Nothing is drawn on this sheet, so there is nothing to cut off.");
+    if (value.value(text("lines")).toInteger() > 0 && value.value(text("ids")).toArray().isEmpty())
+        return chopResult(value);
+    if (value.value(text("lines")).toInteger() > 0)
+        return Say::tr("The lines are there already.") + u' ' + chopResult(value);
+    if (value.contains(text("kept")))
+        return Say::tr("The line is there already.") + u' ' + leftoverResult(value);
+    if (const QString more = withCorner(value); !more.isEmpty())
+        return Say::tr("No straight line keeps this distance and leaves a rectangle.") + u' ' +
+               more;
+    return Say::tr(tool.nothing);
+}
+
 // With the few differences below no two commands use one name for different things, so this need
 // not know which it was.
 QString pathResult(const PathTool& tool, const QJsonObject& result) {
@@ -727,6 +871,10 @@ QString pathResult(const PathTool& tool, const QJsonObject& result) {
         return sentence.contains(text("%1")) ? sentence.arg(count) : sentence;
     };
     const auto number = [&](const char* name) { return value.value(text(name)).toInteger(); };
+    if (value.contains(text("all_free")))
+        return leftoverResult(value);
+    if (value.contains(text("open_near")))
+        return chopResult(value);
     if (value.contains(text("id")))
         return made(1);
     if (value.contains(text("converted")))
@@ -822,6 +970,14 @@ QString pathLeft(const QJsonObject& value) {
     // The host names only the first ones.
     if (rest > 0)
         said << Say::tr("Left as they were besides these: %1.").arg(rest);
+    if (const qint64 hidden = value.value(text("hidden")).toInteger(); hidden > 0)
+        said << Say::tr("Objects on hidden layers, which do not count: %1.").arg(hidden);
+    if (const qint64 open = value.value(text("open_near")).toInteger(); open > 0)
+        said << Say::tr("Open outlines that a line crosses or comes too near to, as only closed "
+                        "ones are parts: %1.")
+                    .arg(open);
+    if (const qint64 unseen = value.value(text("unseen")).toInteger(); unseen > 0)
+        said << Say::tr("Objects on the hidden layer of the line, which count: %1.").arg(unseen);
     if (const auto none = value.value(text("vanished")).toArray().size(); none > 0)
         said << Say::tr("Too narrow for this distance: %1.").arg(none);
     return said.join(u' ');

@@ -223,7 +223,7 @@ void PathPanel::look() {
                        // As a click on it is about one of its sides.
                        : tr("For all corners of an object, click it with Shift held down."),
                    {}, false);
-    } else if (!pathArguments(*chosen, m_objects)) {
+    } else if (!toolArguments(m_tool, *chosen, m_objects)) {
         m_soon.stop();
         showResult(tr("Select what is to be cut as well as what cuts it."), {}, false);
     } else {
@@ -235,7 +235,7 @@ void PathPanel::look() {
 
 void PathPanel::lookNow() {
     const auto chosen = args();
-    const auto all = chosen ? pathArguments(*chosen, m_objects) : std::nullopt;
+    const auto all = chosen ? toolArguments(m_tool, *chosen, m_objects) : std::nullopt;
     if (!all || !m_client)
         return;
     const PathPreview preview = pathPreview(m_tool, *all);
@@ -255,7 +255,7 @@ void PathPanel::looked(const ProjectClient::Outcome& outcome) {
     const QJsonObject value = all.value(text("value")).toObject();
     const bool isChange = changedAnything(all);
     const QString result = pathResult(m_tool, all);
-    showResult(isChange ? result : toolText(m_tool.nothing), pathLeft(value), isChange);
+    showResult(isChange ? result : pathNothing(m_tool, value), pathLeft(value), isChange);
     emit placesFound(pathPlaces(value));
 }
 

@@ -29,12 +29,18 @@ bool isHistory(const QString& name) {
     return name == u"project.undo" || name == u"project.redo";
 }
 
+// Whether it leaves the project and its files as they are.
+bool isQuestion(const QString& name) {
+    return name.startsWith(u"query.") || name.startsWith(u"selection.") ||
+           name.startsWith(u"view.") || name == u"project.check" || name == u"project.info" ||
+           name == u"project.history";
+}
+
 // Whether a person would think of undoing it.
 bool isStep(const QString& name) {
     if (name.startsWith(u"project."))
         return name == u"project.import" || name == u"project.batch";
-    return !name.startsWith(u"query.") && !name.startsWith(u"selection.") &&
-           !name.startsWith(u"view.");
+    return !isQuestion(name);
 }
 
 } // namespace
@@ -331,13 +337,25 @@ void ProjectClient::finished(const Outcome& outcome) {
                 if (const Seen seen = each.lock(); seen && revision == *seen + 1)
                     *seen = revision;
         }
+    } else if (std::get<proto::RpcError>(outcome).code() == u"no_history") {
+        fate = Asked::Fate::Nothing;
     }
     note(done.number, fate);
+    // An undo behind a refused saving goes too, as the state before it was to be saved, also with
+    // a question in between, such as a click. Questions and an undo of nothing leave all as it was.
     bool isDropping = false;
-    if (std::holds_alternative<proto::RpcError>(outcome)) {
-        for (; !m_waiting.empty() && isHistory(m_waiting.front().name); isDropping = true) {
-            note(m_waiting.front().number, Asked::Fate::Missing);
-            m_waiting.pop_front();
+    if (fate == Asked::Fate::Missing && !done.isPreview && !isQuestion(done.name)) {
+        const bool looksFurther = !isStep(done.name) && !isHistory(done.name);
+        for (auto at = m_waiting.begin(); at != m_waiting.end();) {
+            if (isHistory(at->name)) {
+                note(at->number, Asked::Fate::Missing);
+                at = m_waiting.erase(at);
+                isDropping = true;
+            } else if (looksFurther && (at->isPreview || isQuestion(at->name))) {
+                ++at;
+            } else {
+                break;
+            }
         }
     }
     if (done.reply)
