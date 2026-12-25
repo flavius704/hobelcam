@@ -3271,8 +3271,9 @@ private slots:
         chop->trigger();
         QVERIFY(until([&] {
             const auto labels = shop.window.findChildren<QLabel*>();
-            return std::ranges::any_of(
-                labels, [](const QLabel* l) { return l->text().contains(str("stop at a part")); });
+            return std::ranges::any_of(labels, [](const QLabel* l) {
+                return l->text().contains(str("leave no room for a line"));
+            });
         }));
         for (const QLabel* label : shop.window.findChildren<QLabel*>())
             QVERIFY2(!label->text().contains(str("The lines are there already")),
