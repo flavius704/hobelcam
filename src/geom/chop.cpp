@@ -74,6 +74,15 @@ void addPoints(const Segment& segment, std::vector<Vec2>& to) {
         to.push_back(segment.pointAt(double(i) / double(count)));
 }
 
+std::vector<Vec2> flattened(const Contour& contour) {
+    std::vector<Vec2> points;
+    for (const Segment& segment : contour.segments())
+        addPoints(segment, points);
+    if (!contour.closed() && !contour.segments().empty())
+        points.push_back(contour.segments().back().end());
+    return points;
+}
+
 std::vector<Bounds> edgeBoxes(const std::vector<Vec2>& points) {
     std::vector<Bounds> boxes(points.size());
     for (std::size_t i = 0; i < points.size(); ++i) {
@@ -131,10 +140,7 @@ std::vector<Part> outermost(const std::vector<Contour>& drawn, const Bounds& nea
     for (const Contour& contour : drawn) {
         if (!contour.closed() || !detail::touch(contour.bounds(), near))
             continue;
-        std::vector<Vec2> points;
-        for (const Segment& segment : contour.segments())
-            addPoints(segment, points);
-        all.emplace_back(std::move(points));
+        all.emplace_back(flattened(contour));
     }
     std::ranges::stable_sort(all, std::greater{},
                              [](const Part& part) { return part.box.width() * part.box.height(); });
@@ -262,6 +268,43 @@ std::optional<Span> tooNear(Vec2 a, Vec2 b, Vec2 p, Vec2 q, double reach) {
     if (all.from < all.to)
         return all;
     return std::nullopt;
+}
+
+// Where the way from `a` to `b` is inside the box, not only at its edge.
+std::optional<Span> inside(const Bounds& box, Vec2 a, Vec2 b) {
+    Span span{0.0, 1.0};
+    const auto cut = [&](double from, double to, double low, double high) {
+        if (from == to) {
+            if (from <= low || from >= high)
+                span.to = span.from;
+            return;
+        }
+        const double one = (low - from) / (to - from);
+        const double two = (high - from) / (to - from);
+        span = {std::max(span.from, std::min(one, two)), std::min(span.to, std::max(one, two))};
+    };
+    cut(a.x, b.x, box.min.x, box.max.x);
+    cut(a.y, b.y, box.min.y, box.max.y);
+    if (span.from < span.to)
+        return span;
+    return std::nullopt;
+}
+
+bool isFreeOf(const std::vector<Contour>& drawn, const Bounds& box) {
+    // What only touches the edge is not in it, also where rounding moved it.
+    const Bounds inner = grown(box, -tol::kCurve);
+    if (inner.width() <= 0.0 || inner.height() <= 0.0)
+        return false;
+    return std::ranges::none_of(drawn, [&](const Contour& contour) {
+        if (!detail::touch(contour.bounds(), inner))
+            return false;
+        std::vector<Vec2> points = flattened(contour);
+        for (std::size_t i = 0; i + 1 < points.size(); ++i)
+            if (inside(inner, points[i], points[i + 1]))
+                return true;
+        return contour.closed() && (inside(inner, points.back(), points.front()) ||
+                                    Part(std::move(points)).contains((box.min + box.max) * 0.5));
+    });
 }
 
 struct Node {
@@ -619,20 +662,27 @@ private:
         double margin = 0.0; // so far around everything belongs to the same side
     };
 
-    // In a gap the nearer side counts. Where only one side is near, there is no gap to be in the
-    // middle of, and the line stays at its place unless it would be close to that side.
+    // In a gap the nearer side counts, and always beside a part. Where only one side is near, there
+    // is no gap to be in the middle of, and the line stays at its place.
     Verdict judged(Vec2 p, double home) const {
         const double left = distanceTo(Side::Left, p, 2.0 * most());
         const double right = distanceTo(Side::Right, p, 2.0 * most());
         const double near = std::min(left, right);
         const double far = std::max(left, right);
-        if (far < most())
-            return {left != right ? left < right : p.x < home,
-                    std::min(0.5 * (far - near), most() - far)};
         const double beside = std::min(kBesideOne * m_clearance, most());
         if (near < beside)
-            return {left < right, std::min(beside - near, 0.5 * (most() - near))};
-        return {p.x < home, std::min({near - beside, far - most(), std::abs(p.x - home)})};
+            return {left != right ? left < right : p.x < home,
+                    std::min(beside - near, 0.5 * (far - near))};
+        // From one to the other step by step, or the line would jump where a gap ends.
+        const double middle = right - left;
+        const double place = home - p.x;
+        const double stretch = 1.5 * most();
+        const double share = std::clamp((2.0 * most() - far) / stretch, 0.0, 1.0);
+        const double both = share * middle + (1.0 - share) * place;
+        // On a way d the middle changes by 2 d at most, the place by d and the share by d in a
+        // stretch. For no more than half of most() that makes less than this for each millimetre.
+        const double change = 3.0 + std::abs(middle - place) / stretch;
+        return {both > 0.0, std::min({near - beside, 0.5 * most(), std::abs(both) / change})};
     }
     bool belongsLeft(Vec2 p, double home) const { return judged(p, home).isLeft; }
 
@@ -738,24 +788,7 @@ private:
 
     // The share of the way that lies in the rectangle to keep.
     std::optional<Span> inKept(Vec2 a, Vec2 b) const {
-        if (!m_kept)
-            return std::nullopt;
-        Span span{0.0, 1.0};
-        const auto cut = [&](double from, double to, double low, double high) {
-            if (from == to) {
-                if (from <= low || from >= high)
-                    span.to = span.from;
-                return;
-            }
-            const double one = (low - from) / (to - from);
-            const double two = (high - from) / (to - from);
-            span = {std::max(span.from, std::min(one, two)), std::min(span.to, std::max(one, two))};
-        };
-        cut(a.x, b.x, m_kept->min.x, m_kept->max.x);
-        cut(a.y, b.y, m_kept->min.y, m_kept->max.y);
-        if (span.from < span.to)
-            return span;
-        return std::nullopt;
+        return m_kept ? inside(*m_kept, a, b) : std::nullopt;
     }
 
     // Between two places of the middle line it can bend, and be nearer to a part on the straight
@@ -1036,6 +1069,71 @@ std::vector<ChopLine> chopLines(const std::vector<Contour>& drawn, const Bounds&
         }
     }
     return result;
+}
+
+std::size_t openOnesNear(const std::vector<ChopLine>& lines, const std::vector<Contour>& drawn,
+                         double clearance) {
+    std::vector<std::pair<Vec2, Vec2>> pieces;
+    std::vector<Bounds> boxes;
+    for (const ChopLine& line : lines)
+        for (const std::vector<Vec2>& piece : line.pieces)
+            for (std::size_t i = 0; i + 1 < piece.size(); ++i) {
+                pieces.emplace_back(piece[i], piece[i + 1]);
+                boxes.emplace_back();
+                boxes.back().include(piece[i]);
+                boxes.back().include(piece[i + 1]);
+            }
+    const BoxTree tree(std::move(boxes));
+    const double reach = std::max(clearance - tol::kSamePoint, tol::kSamePoint);
+    return std::size_t(std::ranges::count_if(drawn, [&](const Contour& contour) {
+        if (contour.closed())
+            return false;
+        const std::vector<Vec2> points = flattened(contour);
+        bool isNear = false;
+        for (std::size_t i = 0; i + 1 < points.size() && !isNear; ++i) {
+            Bounds box;
+            box.include(points[i]);
+            box.include(points[i + 1]);
+            tree.at(grown(box, reach), [&](std::size_t k) {
+                isNear = tooNear(pieces[k].first, pieces[k].second, points[i], points[i + 1], reach)
+                             .has_value();
+                return !isNear;
+            });
+        }
+        return isNear;
+    }));
+}
+
+std::optional<Waste> wasteBeside(const std::vector<Vec2>& line, const Bounds& sheet,
+                                 const std::vector<Contour>& drawn) {
+    const auto same = [](double a, double b) { return std::abs(a - b) <= tol::kSamePoint; };
+    const auto isEdgeX = [&](double x) { return same(x, sheet.min.x) || same(x, sheet.max.x); };
+    const auto isEdgeY = [&](double y) { return same(y, sheet.min.y) || same(y, sheet.max.y); };
+    Bounds box;
+    for (const Vec2 p : line)
+        box.include(p);
+    if (line.size() == 3) {
+        const bool isLevelFirst = line[0].y == line[1].y;
+        const Vec2 level = isLevelFirst ? line[0] : line[2];
+        const Vec2 upright = isLevelFirst ? line[2] : line[0];
+        if (!isEdgeX(level.x) || !isEdgeY(upright.y) || !isFreeOf(drawn, box))
+            return std::nullopt;
+        return Waste{sheet, box};
+    }
+    if (line.size() != 2)
+        return std::nullopt;
+    Bounds one = sheet;
+    Bounds two = sheet;
+    if (same(box.min.y, sheet.min.y) && same(box.max.y, sheet.max.y) && box.width() == 0.0)
+        one.max.x = two.min.x = box.min.x;
+    else if (same(box.min.x, sheet.min.x) && same(box.max.x, sheet.max.x) && box.height() == 0.0)
+        one.max.y = two.min.y = box.min.y;
+    else
+        return std::nullopt;
+    const bool isOneFree = isFreeOf(drawn, one);
+    if (isOneFree == isFreeOf(drawn, two))
+        return std::nullopt;
+    return Waste{isOneFree ? two : one, std::nullopt};
 }
 
 } // namespace hobel::geom

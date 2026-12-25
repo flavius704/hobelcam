@@ -264,6 +264,8 @@ int main() {
                              .toString();
     run("arrange.copy", on(qPrintable(twin), {{"by", at(1, 0)}}), "-");
     run("path.cut-leftover", {{"sheet", "s1"}, {"distance", 5}}, "- -"); // a layer and a line
+    run("path.chop-contour", {{"sheet", "s1"}, {"per_x", 1}, {"per_y", 0}, {"clearance", 0}},
+        "- -"); // a layer and a line
     run("path.remove-doubled", on("inside=0,90,99,110"));
     run("arrange.delete", on("inside=0,90,99,110"));
 

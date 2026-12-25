@@ -2,6 +2,7 @@
 hobel_module(doc
     SOURCES
     command.cpp command.h commands.h commands_arrange.cpp commands_boolean.cpp commands_check.cpp
+    commands_chop.cpp
     commands_common.cpp commands_common.h commands_corner.cpp commands_doubled.cpp commands_draw.cpp
     commands_export.cpp commands_file.cpp commands_import.cpp commands_layer.cpp
     commands_leftover.cpp commands_node.cpp

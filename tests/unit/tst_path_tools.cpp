@@ -230,8 +230,52 @@ private slots:
                  str("Objects on hidden layers, which do not count: 3."));
     }
 
+    void tellsAboutTheChops_data() {
+        QTest::addColumn<QJsonObject>("value");
+        QTest::addColumn<bool>("isChange");
+        QTest::addColumn<QString>("said");
+        QTest::addColumn<QString>("left");
+        const auto value = [](int lines, int interrupted, int near, int removed) {
+            return obj({{"ids", lines > 0 ? QJsonArray{str("v2")} : QJsonArray{}},
+                        {"lines", lines},
+                        {"interrupted", interrupted},
+                        {"open_near", near},
+                        {"removed", removed},
+                        {"hidden", 0}});
+        };
+        QTest::newRow("lines") << value(3, 0, 0, 0) << true << str("Lines: 3.") << QString();
+        QTest::newRow("interrupted")
+            << value(3, 1, 0, 2) << true
+            << str("Lines: 3. Lines that stop at a part, where the waste may still hang together: "
+                   "1.")
+            << QString();
+        QTest::newRow("open ones")
+            << value(3, 0, 2, 0) << true << str("Lines: 3.")
+            << str("Open outlines that a line crosses or comes too near to, as only closed ones "
+                   "are parts: 2.");
+        QJsonObject beside = value(1, 0, 0, 0);
+        beside.insert(str("leftover"), str("v1"));
+        QTest::newRow("beside a leftover")
+            << beside << true << str("Lines: 1. The rectangle of Cut Leftover stays whole.")
+            << QString();
+        QTest::newRow("the same") << value(3, 0, 0, 0) << false
+                                  << str("The lines are there already. Lines: 3.") << QString();
+        QTest::newRow("gone") << value(0, 0, 0, 3) << true << str("The earlier lines go.")
+                              << QString();
+        QTest::newRow("none") << value(0, 0, 0, 0) << false << str("There are no lines to draw.")
+                              << QString();
+    }
+    void tellsAboutTheChops() {
+        QFETCH(QJsonObject, value);
+        QFETCH(bool, isChange);
+        const PathTool& tool = *toolFor(str("path.chop-contour"));
+        QTEST(isChange ? pathResult(tool, obj({{"value", value}})) : pathNothing(tool, value),
+              "said");
+        QTEST(pathLeft(value), "left");
+    }
+
     void toolsAreComplete() {
-        QCOMPARE(pathTools().size(), std::size_t(14));
+        QCOMPARE(pathTools().size(), std::size_t(15));
         QCOMPARE(shapeTools().size(), std::size_t(8));
         QCOMPARE(transformTools().size(), std::size_t(10));
         QCOMPARE(arrangeTools().size(), std::size_t(6));

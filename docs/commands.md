@@ -986,6 +986,36 @@ The first one keeps the id, and the others are put directly above it in their or
 
 Changes the document. One undo step.
 
+### path.chop-contour
+
+Draw lines between the parts of a sheet that cut the waste into pieces.
+
+```
+hobel path chop-contour <project.hbl>
+```
+
+Everything on visible layers counts, whatever is selected. A part is a closed contour that lies in no other one, with everything in it. Open contours are no parts. The size of the sheet is the usable area. Each line looks for a way near its place that keeps the clearance, in the middle between the parts on its two sides, and stops at a part only if there is no such way or a very long one. The lines are open paths on a layer named "Chop Contour", which is made if there is none. The lines that earlier calls drew there are replaced, also when they were edited since. What path.cut-leftover keeps is not cut up, as long as nothing is drawn in it. Refused with locked if the layer is locked.
+
+| Argument | Type | Notes | |
+|---|---|---|---|
+| `sheet` | id | required | The sheet. |
+| `per_x` | integer | required, at least 0 and at most 100 | Lines side by side along X. Two make three columns. |
+| `per_y` | integer | required, at least 0 and at most 100 | Lines one above the other along Y. One makes two rows. |
+| `clearance` | number | required, mm, at least 0 | No line comes nearer than this to any part. |
+
+| Result | Type | Notes | |
+|---|---|---|---|
+| `ids` | id | required, can be repeated | The pieces of all lines. |
+| `layer` | id |  | The layer that they are on. |
+| `lines` | integer | required | How many lines there are, also those of which nothing is left. |
+| `interrupted` | integer | required | How many of them had to stop at a part, so that the waste may still hang together there. |
+| `open_near` | integer | required | Open contours that a line crosses or comes nearer to than the clearance. |
+| `removed` | integer | required | Pieces of an earlier call that are not needed any more. |
+| `leftover` | id |  | The line of path.cut-leftover, if only the waste beside it was cut up. |
+| `hidden` | integer | required | Objects on hidden layers, which do not count. |
+
+Changes the document. One undo step.
+
 ### path.close
 
 Close open contours.
@@ -1019,7 +1049,7 @@ Draw the line that cuts the largest unused rectangle off a sheet.
 hobel path cut-leftover <project.hbl>
 ```
 
-Everything on visible layers counts, whatever is selected, and the size of the sheet is the usable area. The line is straight and runs along X or Y from one edge of the sheet to the opposite one, or with allow_corner to the one beside it. It is an open path on a layer named "Cut Leftover", which is made if there is none. A line that an earlier call drew there does not count as drawn, and is changed, or removed if nothing can be kept any more. The distance is measured along X and Y. Refused with locked if that layer is locked.
+Everything on visible layers counts, whatever is selected, and the size of the sheet is the usable area. The line is straight and runs along X or Y from one edge of the sheet to the opposite one, or with allow_corner to the one beside it. It is an open path on a layer named "Cut Leftover", which is made if there is none. A line that an earlier call drew there does not count as drawn, and is changed, or removed if nothing can be kept any more. The lines of path.chop-contour do not count either. The distance is measured along X and Y. Refused with locked if that layer is locked.
 
 | Argument | Type | Notes | |
 |---|---|---|---|

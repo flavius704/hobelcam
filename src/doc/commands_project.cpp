@@ -213,7 +213,9 @@ Result<bool> addShapeCommands(Registry& registry) {
             return added;
     if (const auto added = registry.add(removeDoubledCommand()); !added)
         return added;
-    return registry.add(cutLeftoverCommand());
+    if (const auto added = registry.add(cutLeftoverCommand()); !added)
+        return added;
+    return registry.add(chopContourCommand());
 }
 
 Result<bool> addTextCommands(Registry& registry, TextOutliner outliner) {

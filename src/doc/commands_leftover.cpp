@@ -9,28 +9,7 @@
 namespace hobel::doc::detail {
 namespace {
 
-// The layer is known by this name, so that a second run finds the line of the first one.
-constexpr QLatin1StringView kLayerName("Cut Leftover");
 constexpr Colour kLayerColour{0, 128, 96};
-
-// Whether this command can have drawn it: one line, or two with a right angle between them.
-// Anything else that somebody put on the layer is theirs.
-bool isOwnLine(const Object& object) {
-    const Path* path = std::get_if<Path>(&object.content);
-    if (!path || !std::holds_alternative<std::monostate>(path->live) || path->contours.size() != 1)
-        return false;
-    const geom::Contour& contour = path->contours.front();
-    const auto& segments = contour.segments();
-    if (contour.closed() || segments.size() > 2)
-        return false;
-    const auto isLevel = [](const geom::Segment& s) { return s.start().y == s.end().y; };
-    const auto isUpright = [](const geom::Segment& s) { return s.start().x == s.end().x; };
-    if (!std::ranges::all_of(segments, [&](const geom::Segment& s) {
-            return s.kind() == geom::Segment::Kind::Line && isLevel(s) != isUpright(s);
-        }))
-        return false;
-    return segments.size() == 1 || isLevel(segments[0]) != isLevel(segments[1]);
-}
 
 QJsonArray sides(const geom::Bounds& box) {
     return {box.width(), box.height()};
@@ -43,23 +22,24 @@ Result<QJsonObject> cutLeftover(CommandContext& context, const Arguments& argume
         return found.error();
     const Sheet& sheet = *found.value();
 
-    const Layer* own = nullptr;
+    const Layer* own = ownLayer(sheet, kLeftoverLayer);
+    const Layer* chops = ownLayer(sheet, kChopLayer);
     ObjectPtr before;              // the line of an earlier call
     std::vector<ObjectPtr> others; // on the same layer
     std::vector<geom::Contour> drawn;
     qint64 hidden = 0;
     for (const LayerPtr& layer : sheet.layers) {
-        const bool isOwn = !own && layer->name == kLayerName;
-        if (isOwn)
-            own = layer.get();
+        const bool isOwn = layer.get() == own;
         for (const ObjectPtr& object : layer->objects) {
-            if (isOwn && isOwnLine(*object)) {
+            if (isOwn && isLeftoverLine(*object)) {
                 if (!before)
                     before = object;
                 continue;
             }
             if (isOwn)
                 others.push_back(object);
+            if (layer.get() == chops && isChopLine(*object))
+                continue;
             if (!layer->visible) {
                 ++hidden;
                 continue;
@@ -129,7 +109,7 @@ Result<QJsonObject> cutLeftover(CommandContext& context, const Arguments& argume
                      }));
         return result;
     }
-    auto layer = newLayer(context, kLayerName, kLayerColour);
+    auto layer = newLayer(context, kLeftoverLayer, kLayerColour);
     if (!layer)
         return layer.error();
     result.insert(QStringLiteral("layer"), layer.value()->id);
@@ -174,8 +154,9 @@ Command cutLeftoverCommand() {
         "the opposite one, or with allow_corner to the one beside it. It is an open path on a "
         "layer named \"Cut Leftover\", which is made if there is none. A line that an earlier call "
         "drew there does not count as drawn, and is changed, or removed if nothing can be kept any "
-        "more. The distance is measured along X and "
-        "Y. Refused with locked if that layer is locked.");
+        "more. The lines of path.chop-contour do not count either. The distance is measured along "
+        "X "
+        "and Y. Refused with locked if that layer is locked.");
     return command;
 }
 

@@ -160,6 +160,40 @@ private slots:
         QVERIFY(nearest(lines, parts) >= 10.0 - 1e-6);
     }
 
+    // Where a gap ends, a line goes back to its place without a fold, also when that place lies in
+    // a part. It had such folds at the right end of this nesting.
+    void noFoldsWhereAGapEnds() {
+        const std::vector<Contour> parts{
+            box(30.0, 30.0, 260.0, 330.0),    box(314.0, 30.0, 420.0, 330.0),
+            circle({848.0, 195.0}, 90.0),     box(962.0, 30.0, 420.0, 330.0),
+            box(1406.0, 30.0, 340.0, 231.0),  circle({1860.0, 195.0}, 90.0),
+            box(1974.0, 30.0, 300.0, 330.0),  box(30.0, 384.0, 180.0, 250.0),
+            box(234.0, 384.0, 180.0, 175.0),  box(438.0, 384.0, 340.0, 175.0),
+            circle({927.0, 509.0}, 125.0),    box(1076.0, 384.0, 340.0, 250.0),
+            circle({1565.0, 509.0}, 125.0),   box(1714.0, 384.0, 300.0, 250.0),
+            box(2038.0, 384.0, 420.0, 250.0), circle({160.0, 808.0}, 130.0),
+            circle({464.0, 808.0}, 150.0),    box(638.0, 658.0, 300.0, 210.0),
+            box(962.0, 658.0, 180.0, 210.0),  box(1166.0, 658.0, 300.0, 210.0),
+            box(1490.0, 658.0, 340.0, 210.0), circle({2004.0, 808.0}, 150.0),
+            box(30.0, 982.0, 300.0, 200.0),   circle({454.0, 1082.0}, 100.0),
+            box(578.0, 982.0, 340.0, 200.0),  circle({1032.0, 1082.0}, 90.0),
+            box(1146.0, 982.0, 420.0, 200.0), box(1590.0, 982.0, 340.0, 200.0),
+            box(1954.0, 982.0, 420.0, 140.0),
+        };
+        const auto lines = chopLines(parts, kSheet, {}, {4, 3, 10.0});
+        for (const ChopLine& line : lines) {
+            if (line.isUpright)
+                continue;
+            QVERIFY2(runsThrough(line, kSheet), told(line));
+            const auto& points = line.pieces[0];
+            for (std::size_t i = 1; i < points.size(); ++i) {
+                const Vec2 way = points[i] - points[i - 1];
+                QVERIFY2(way.x > 0.0 && std::abs(way.y) <= 2.0 * way.x, told(line));
+            }
+        }
+        QVERIFY(nearest(lines, parts) >= 10.0 - tol::kCurve);
+    }
+
     // The same outline twice, as files of clients have it, and one that overlaps.
     void doubledAndOverlapping() {
         const std::vector<Contour> parts{box(50.0, 50.0, 2400.0, 1150.0),

@@ -3261,6 +3261,51 @@ private slots:
         QSettings().remove(str("path"));
     }
 
+    // The sheet is 600 x 400, and two rectangles of 50 x 30 are at 10, 10 and 110, 10.
+    void chopsTheContour() {
+        QSettings().remove(str("path"));
+        Workshop shop(2);
+        action(shop.window, "Select None")->trigger();
+        QAction* chop = action(shop.window, "Chop Contour...");
+        QVERIFY(until([&] { return shop.selected().isEmpty() && chop->isEnabled(); }));
+        chop->trigger();
+        Below panel{shop};
+        auto& perX = panel.part<QLineEdit>("perX");
+        auto& perY = panel.part<QLineEdit>("perY");
+        QCOMPARE(perX.text(), str("2"));
+        QCOMPARE(perY.text(), str("1"));
+        QCOMPARE(panel.number().text(), str("10"));
+        QVERIFY(panel.says("Lines: 3."));
+        // A bar from edge to edge is in the way of every upright line.
+        rectangleAt(shop, {0, 300}, 600, 20);
+        QVERIFY(panel.says("Lines: 3. Lines that stop at a part, where the waste may still hang "
+                           "together: 2."));
+        perX.setText(str("0"));
+        QVERIFY(panel.says("Lines: 1."));
+        perY.setText(str("2"));
+        QVERIFY(panel.says("Lines: 2."));
+        panel.number().setText(str("12"));
+        const std::size_t before = objectsIn(shop.project());
+        panel.apply().click();
+        QVERIFY(shop.settles());
+        QVERIFY(until([&] { return objectsIn(shop.project()) == before + 2; }));
+        QVERIFY(!panel.path());
+        QVERIFY(until([&] { return shop.selected().size() == 2; }));
+        QCOMPARE(shop.messages.last(), str("Lines: 2."));
+
+        // All three are there the next time, and nothing is drawn twice.
+        chop->trigger();
+        QCOMPARE(panel.part<QLineEdit>("perX").text(), str("0"));
+        QCOMPARE(panel.part<QLineEdit>("perY").text(), str("2"));
+        QCOMPARE(panel.number().text(), str("12"));
+        QVERIFY(panel.says("The lines are there already. Lines: 2."));
+        QVERIFY(!panel.apply().isEnabled());
+        QTest::keyClick(&panel.number(), Qt::Key_Escape);
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(until([&] { return objectsIn(shop.project()) == before; }));
+        QSettings().remove(str("path"));
+    }
+
     void centresOnTheSheet() {
         Workshop shop(2);
         rectangleAt(shop, {10, 100}, 20, 20);

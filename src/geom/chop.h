@@ -41,4 +41,20 @@ struct ChopLine {
 std::vector<ChopLine> chopLines(const std::vector<Contour>& drawn, const Bounds& area,
                                 const std::optional<Bounds>& kept, const Chops& chops);
 
+// How many open contours come nearer to one of the lines than the clearance. They are no parts, so
+// the lines do not avoid them, and one of them can be an outline that was meant to be closed.
+std::size_t openOnesNear(const std::vector<ChopLine>& lines, const std::vector<Contour>& drawn,
+                         double clearance);
+
+struct Waste {
+    Bounds area;                // the box around it
+    std::optional<Bounds> kept; // what of the box is no waste
+};
+
+// What the line of leftovers() separates from the rectangle that it keeps. Nothing if the line does
+// not lead from edge to edge of the sheet, or if something of `drawn` lies on both sides or
+// neither.
+std::optional<Waste> wasteBeside(const std::vector<Vec2>& line, const Bounds& sheet,
+                                 const std::vector<Contour>& drawn);
+
 } // namespace hobel::geom

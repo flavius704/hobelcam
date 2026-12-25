@@ -5,6 +5,7 @@
 #include <QSet>
 
 #include <algorithm>
+#include <variant>
 
 namespace hobel::doc::detail {
 
@@ -281,6 +282,33 @@ void eachPath(const Object& object, const std::function<void(const Object&, cons
     } else {
         visit(object, std::get<Path>(object.content));
     }
+}
+
+const Layer* ownLayer(const Sheet& sheet, QLatin1StringView name) {
+    const auto found =
+        std::ranges::find_if(sheet.layers, [&](const LayerPtr& l) { return l->name == name; });
+    return found == sheet.layers.end() ? nullptr : found->get();
+}
+
+bool isChopLine(const Object& object) {
+    const Path* path = std::get_if<Path>(&object.content);
+    return path && std::holds_alternative<std::monostate>(path->live) &&
+           path->contours.size() == 1 && !path->contours.front().closed() &&
+           std::ranges::all_of(path->contours.front().segments(), [](const geom::Segment& s) {
+               return s.kind() == geom::Segment::Kind::Line;
+           });
+}
+
+bool isLeftoverLine(const Object& object) {
+    if (!isChopLine(object))
+        return false;
+    const auto& segments = std::get<Path>(object.content).contours.front().segments();
+    const auto isLevel = [](const geom::Segment& s) { return s.start().y == s.end().y; };
+    const auto isUpright = [](const geom::Segment& s) { return s.start().x == s.end().x; };
+    return segments.size() <= 2 &&
+           std::ranges::all_of(
+               segments, [&](const geom::Segment& s) { return isLevel(s) != isUpright(s); }) &&
+           (segments.size() == 1 || isLevel(segments[0]) != isLevel(segments[1]));
 }
 
 } // namespace hobel::doc::detail

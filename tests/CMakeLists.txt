@@ -61,6 +61,8 @@ hobel_test(tst_node_commands SOURCES unit/tst_node_commands.cpp unit/doc_samples
     DEPENDS hobel_doc)
 hobel_test(tst_doubled_commands SOURCES unit/tst_doubled_commands.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
+hobel_test(tst_chop_commands SOURCES unit/tst_chop_commands.cpp unit/doc_samples.h
+    DEPENDS hobel_doc)
 hobel_test(tst_leftover_commands SOURCES unit/tst_leftover_commands.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
 hobel_test(tst_shape_commands SOURCES unit/tst_shape_commands.cpp unit/doc_samples.h
