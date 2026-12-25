@@ -224,6 +224,7 @@ Command removeDoubledCommand();
 Command cutLeftoverCommand();
 Command chopContourCommand();
 std::vector<Command> textCommands(TextOutliner outliner);
+std::vector<Command> curveTextCommands(CurveTextOutliner outliner);
 Command importCommand(DrawingReader reader);
 Command exportCommand(DrawingWriter writer);
 Command renderCommand(SheetPainter painter, FileWriter files);

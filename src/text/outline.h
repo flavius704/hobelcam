@@ -41,4 +41,10 @@ doc::Result<Outline> outline(const QString& text, const Style& style);
 // weight and italic, which choose only if there is none.
 doc::Result<std::vector<geom::Contour>> outlineOf(const doc::TextShape& shape);
 
+// A doc::CurveTextOutliner: the same for one line of text along a curve, before the matrix. The
+// section "Text along a curve" of that file says where every letter stands. Refuses with
+// "text_too_long" what does not fit on the curve, with `width` and `length` in mm as data and, on
+// an open curve, how far the text reaches beyond its ends as `before` and `after`.
+doc::Result<std::vector<geom::Contour>> outlineAlong(const doc::CurveTextShape& shape);
+
 } // namespace hobel::text

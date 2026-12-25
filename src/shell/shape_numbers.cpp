@@ -96,6 +96,9 @@ std::optional<ShapeNumbers> ShapeNumbers::of(const QJsonObject& object, QString&
         why = Say::tr("This is a group. Ungroup it to change the shapes in it.");
     else if (kind == u"path")
         why = Say::tr("This is an ordinary path, which has no numbers. Its nodes can be changed.");
+    else if (kind == u"curvetext" && !object.contains(text("stored_kind")))
+        why = Say::tr("The numbers of a text along a curve can only be changed with the command "
+                      "shape.curvetext. Here it can be moved and transformed.");
     else if (!drawn || !matrix)
         why = Say::tr("A newer version of the program made this shape. Here it can only be moved "
                       "and transformed.");

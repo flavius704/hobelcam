@@ -35,6 +35,10 @@ const doc::Registry& commands() {
         const auto noFonts = [](const doc::TextShape&) -> doc::Result<std::vector<geom::Contour>> {
             qFatal("Nothing here may draw text");
         };
+        const auto noCurves =
+            [](const doc::CurveTextShape&) -> doc::Result<std::vector<geom::Contour>> {
+            qFatal("Nothing here may draw text");
+        };
         const auto noFiles = [](const doc::CommandContext&,
                                 const doc::ImportRequest&) -> doc::Result<doc::ImportedDrawing> {
             qFatal("Nothing here may read a drawing");
@@ -52,7 +56,8 @@ const doc::Registry& commands() {
                                  const doc::FileRequest&) -> doc::Result<bool> {
             qFatal("Nothing here may write a file");
         };
-        if (!doc::addProgramCommands(all, {noFonts, noFiles, noWriting, noPictures, noSaving}))
+        if (!doc::addProgramCommands(all,
+                                     {noFonts, noCurves, noFiles, noWriting, noPictures, noSaving}))
             qFatal("The commands do not fit together");
         return all;
     }();

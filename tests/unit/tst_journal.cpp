@@ -142,6 +142,7 @@ class JournalTest : public QObject {
 
     const Registry m_registry = commands();
     std::unique_ptr<QTemporaryDir> m_dir;
+    History m_before;
 
     QString file(const char* name) const { return m_dir->path() + u'/' + str(name); }
     JournalFolder folder() const { return JournalFolder(file("state/hobelcam/recovery")); }
@@ -553,6 +554,51 @@ private slots:
         QCOMPARE(codeOfFind("a.hbl"), str("other_version"));
         QCOMPARE(codeOfWay("a.hbl"), str("recovery_required"));
         QCOMPARE(bytesOf(journalOf("a.hbl")), bytes);
+    }
+
+    // What the version before wrote, which knew no text along a curve and is the same otherwise.
+    void versionBefore() {
+        const auto written = [&](int format) {
+            {
+                Open open(m_registry, folder(), {path("a.hbl"), {}, {}});
+                for (int seed = 1; seed < 4; ++seed)
+                    QCOMPARE(open.random(seed), QString());
+                m_before = open.session->history();
+            }
+            std::vector<FileRecord> records;
+            {
+                auto opened = RecordFile::open(journalOf("a.hbl"));
+                QVERIFY(opened.index() == 0);
+                FileRecord record;
+                while (std::get<0>(opened)->read(record) == RecordFile::Read::Record)
+                    records.push_back(record);
+            }
+            QVERIFY(records.size() > 3 && QFile::remove(journalOf("a.hbl")));
+            QCborMap start = QCborValue::fromCbor(records[0].bytes).toMap();
+            QCOMPARE(start[str("format")].toInteger(), 2);
+            start[str("format")] = format;
+            records[0].bytes = start.toCborValue().toCbor();
+            auto made = RecordFile::create(journalOf("a.hbl"));
+            QVERIFY(made.index() == 0);
+            for (const FileRecord& record : records)
+                QVERIFY(!std::get<0>(made)->append(record.kind, record.bytes));
+        };
+        written(1);
+        if (QTest::currentTestFailed())
+            return;
+        {
+            auto found = find("a.hbl");
+            QVERIFY(found && found.value());
+            QVERIFY(same(m_before, found.value()->session->history()));
+        }
+        QVERIFY(QFile::remove(journalOf("a.hbl")));
+        for (const int format : {0, 3}) {
+            written(format);
+            if (QTest::currentTestFailed())
+                return;
+            QCOMPARE(codeOfFind("a.hbl"), str("other_version"));
+            QVERIFY(QFile::remove(journalOf("a.hbl")));
+        }
     }
 
     // The one that was running is told, and has done nothing.

@@ -39,6 +39,10 @@ const doc::Registry& commands() {
         const auto noFonts = [](const doc::TextShape&) -> doc::Result<std::vector<geom::Contour>> {
             qFatal("Nothing here may draw text");
         };
+        const auto noCurves =
+            [](const doc::CurveTextShape&) -> doc::Result<std::vector<geom::Contour>> {
+            qFatal("Nothing here may draw text");
+        };
         const auto noFiles = [](const doc::CommandContext&,
                                 const doc::ImportRequest&) -> doc::Result<doc::ImportedDrawing> {
             qFatal("Nothing here may read a drawing");
@@ -56,7 +60,8 @@ const doc::Registry& commands() {
                                  const doc::FileRequest&) -> doc::Result<bool> {
             qFatal("Nothing here may write a file");
         };
-        if (!doc::addProgramCommands(all, {noFonts, noFiles, noWriting, noPictures, noSaving}))
+        if (!doc::addProgramCommands(all,
+                                     {noFonts, noCurves, noFiles, noWriting, noPictures, noSaving}))
             qFatal("The commands do not fit together");
         // Only the slow host knows them.
         for (const char* name : {"test.slow", "test.deaf"}) {
@@ -560,6 +565,12 @@ private slots:
             {str("layer.add"), obj({{"sheet", "s1"}, {"name", "New"}})},
             {str("path.trim"), obj({{"object", "v1"}, {"at", QJsonArray{0, 0}}, {"radius", 1}})},
             {str("path.extend"), obj({{"object", "v1"}, {"at", QJsonArray{0, 0}}, {"radius", 1}})},
+            {str("shape.curvetext"), obj({{"object", "v1"}, {"em", 7}})},
+            {str("shape.ellipse"), obj({{"object", "v1"}, {"rx", 7}})},
+            {str("shape.polygon"), obj({{"object", "v1"}, {"radius", 7}})},
+            {str("shape.rectangle"), obj({{"object", "v1"}, {"width", 7}})},
+            {str("shape.star"), obj({{"object", "v1"}, {"outer", 7}})},
+            {str("shape.text"), obj({{"object", "v1"}, {"em", 7}})},
             {str("transform.move"), obj({{"objects", "v1"}, {"by", QJsonArray{1, 2}}})}};
         int done = 0;
         for (const doc::Command* command : commands().all()) {

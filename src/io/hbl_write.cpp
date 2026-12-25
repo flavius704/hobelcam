@@ -161,13 +161,99 @@ JsonText sheetText(const doc::Sheet& sheet) {
     return finished(json, std::nullopt, entry);
 }
 
+// Contours as the attributes d and h:bulges have them.
+class PathText {
+public:
+    explicit PathText(QByteArray& d) : m_out(d) {}
+
+    QByteArray bulges;
+    qint64 segments = 0; // commands written, without the M of each contour
+    // Whether all coordinates are, as the format wants. If not, the text means nothing.
+    bool isInRange = true;
+
+    void add(const geom::Contour& contour, bool first) {
+        m_out += first ? "M" : " M";
+        point(contour.start());
+        for (const geom::Segment& segment : contour.segments())
+            add(segment);
+        // The last segment of a closed contour ends at its start, as the format wants.
+        if (contour.closed())
+            m_out += " Z";
+    }
+
+private:
+    void add(const geom::Segment& segment) {
+        const geom::Vec2 end = segment.end();
+        if (segment.kind() == geom::Segment::Kind::Cubic) {
+            ++segments;
+            m_out += " C";
+            point(segment.control1());
+            point(segment.control2());
+            point(end);
+            return;
+        }
+        if (segment.kind() == geom::Segment::Kind::Arc) {
+            const double bulge = segment.bulge();
+            if (std::abs(bulge) > 1.0) {
+                const auto [before, after] = segment.split(0.5);
+                add(before);
+                add(after);
+                return;
+            }
+            const StoredArc arc = storedArc(segment.start(), end, bulge);
+            if (arc.rise >= geom::tol::kFlatArc && std::isfinite(arc.radius)) {
+                ++segments;
+                const std::string radius = geom::formatNumber(arc.radius);
+                m_out += " A ";
+                m_out += radius;
+                m_out += ' ';
+                m_out += radius;
+                m_out += bulge > 0.0 ? " 0 0 1" : " 0 0 0";
+                point(end);
+                if (!bulges.isEmpty())
+                    bulges += ' ';
+                bulges += geom::formatNumber(bulge);
+                return;
+            }
+        }
+        ++segments;
+        m_out += " L";
+        point(end);
+    }
+    void number(double value) {
+        // Also false for what is not a number.
+        if (!(std::abs(value) <= doc::kLargestCoordinate)) {
+            isInRange = false;
+            return;
+        }
+        m_out += ' ';
+        m_out += geom::formatNumber(value);
+    }
+    void point(geom::Vec2 p) {
+        number(p.x);
+        number(p.y);
+    }
+
+    QByteArray& m_out;
+};
+
+QString farCoordinate() {
+    return QStringLiteral("A coordinate is not between -%1 and %1 mm.")
+        .arg(doc::kLargestCoordinate, 0, 'f', 0);
+}
+
 // The parameters of a live shape or text, before XML escaping.
 class Parameters {
 public:
     explicit Parameters(const doc::Path& path) { std::visit(*this, path.live); }
 
+    // Of a curve among them.
+    qint64 segments() const { return m_segments; }
+
     // Not for an ordinary path.
     std::optional<QString> finish(const doc::Path& path, QByteArray& text) {
+        if (m_problem)
+            return m_problem;
         if (const auto* unknown = std::get_if<doc::UnknownShape>(&path.live)) {
             for (const doc::Member& member : unknown->params) {
                 if (auto problem = checkKept(member))
@@ -224,6 +310,38 @@ public:
     }
     void operator()(const doc::TextShape& shape) {
         m_json.beginObject();
+        lettering(shape);
+        number(u"line_spacing", shape.lineSpacing);
+        number(u"x", shape.x).number(u"y", shape.y);
+    }
+    void operator()(const doc::CurveTextShape& shape) {
+        m_json.beginObject();
+        lettering(shape);
+        name(u"curve").beginObject();
+        QByteArray d;
+        PathText curve(d);
+        curve.add(shape.curve, true);
+        m_segments = curve.segments;
+        if (!curve.isInRange)
+            m_problem = farCoordinate();
+        m_json.name(u"d").string(QString::fromLatin1(d));
+        if (!curve.bulges.isEmpty())
+            m_json.name(u"bulges").string(QString::fromLatin1(curve.bulges));
+        for (const doc::Member& member : shape.unknownCurve)
+            if (!m_problem && !isXmlText(QString::fromUtf8(member.json)))
+                m_problem = notXml(member);
+        if (auto problem = addUnknown(m_json, shape.unknownCurve, {"d", "bulges"}, 2);
+            problem && !m_problem)
+            m_problem = problem;
+        m_json.endObject();
+        number(u"offset", shape.offset);
+        name(u"side").string(doc::sideName(shape.side));
+        number(u"distance", shape.distance);
+    }
+
+private:
+    // What both kinds of text begin with.
+    template <typename Shape> void lettering(const Shape& shape) {
         name(u"text").string(shape.text);
         name(u"family").string(shape.family);
         name(u"style").string(shape.style);
@@ -232,11 +350,7 @@ public:
         number(u"em", shape.em);
         name(u"align").string(doc::alignName(shape.align));
         number(u"letter_spacing", shape.letterSpacing);
-        number(u"line_spacing", shape.lineSpacing);
-        number(u"x", shape.x).number(u"y", shape.y);
     }
-
-private:
     void matrix(const geom::Transform& m) {
         name(u"matrix").beginArray();
         for (const double value : {m.a, m.b, m.c, m.d, m.e, m.f})
@@ -248,9 +362,11 @@ private:
             return QStringLiteral("The member \"%1\" is there twice.").arg(member.name);
         // Strings of our own have escapes for what XML cannot hold.
         if (!isXmlText(QString::fromUtf8(member.json)))
-            return QStringLiteral("XML cannot hold the value of the member \"%1\".")
-                .arg(member.name);
+            return notXml(member);
         return std::nullopt;
+    }
+    static QString notXml(const doc::Member& member) {
+        return QStringLiteral("XML cannot hold the value of the member \"%1\".").arg(member.name);
     }
     JsonWriter& name(QStringView name) {
         m_names.insert(name.toString());
@@ -263,6 +379,8 @@ private:
 
     JsonWriter m_json;
     QSet<QString> m_names;
+    qint64 m_segments = 0;
+    std::optional<QString> m_problem; // the first one so far
 };
 
 // ---- SVG
@@ -309,7 +427,7 @@ public:
     explicit SvgLines(QByteArray& out) : m_out(out) {}
 
     const std::optional<FileError>& error() const { return m_error; }
-    // Commands written, without the M of each contour.
+    // Of all outlines and of the curves that text stands along.
     qint64 segments() const { return m_segments; }
 
     void openRoot(const doc::Sheet& sheet) {
@@ -361,21 +479,27 @@ public:
         attribute("id", object.id.toUtf8());
 
         beginValue("d");
-        m_bulges.clear();
+        PathText outline(m_out);
         for (const geom::Contour& contour : path.contours)
-            add(contour, &contour == &path.contours.front());
+            outline.add(contour, &contour == &path.contours.front());
+        m_segments += outline.segments;
+        if (!outline.isInRange)
+            refuse(farCoordinate());
         endValue(kLargestAttribute, "Bytes in the outline of an object");
-        if (!m_bulges.isEmpty()) {
+        if (!outline.bulges.isEmpty()) {
             beginValue("h:bulges");
-            m_out += m_bulges;
+            m_out += outline.bulges;
             endValue(kLargestAttribute, "Bytes in the bulges of an object");
         }
 
         if (!std::holds_alternative<std::monostate>(path.live)) {
             QByteArray parameters;
             std::optional<QString> problem = parameterProblem(path);
-            if (!problem)
-                problem = Parameters(path).finish(path, parameters);
+            if (!problem) {
+                Parameters written(path);
+                problem = written.finish(path, parameters);
+                m_segments += written.segments();
+            }
             if (problem)
                 refuse(*problem);
             attribute("h:kind", kindName(path.live).toUtf8());
@@ -514,71 +638,7 @@ private:
                declarations.try_emplace(attribute.prefix, uri).first->second == uri;
     }
 
-    void number(double value) {
-        // Also false for what is not a number.
-        if (!(std::abs(value) <= doc::kLargestCoordinate)) {
-            refuse(QStringLiteral("A coordinate is not between -%1 and %1 mm.")
-                       .arg(doc::kLargestCoordinate, 0, 'f', 0));
-            return;
-        }
-        m_out += ' ';
-        m_out += geom::formatNumber(value);
-    }
-    void point(geom::Vec2 p) {
-        number(p.x);
-        number(p.y);
-    }
-
-    void add(const geom::Contour& contour, bool first) {
-        m_out += first ? "M" : " M";
-        point(contour.start());
-        for (const geom::Segment& segment : contour.segments())
-            add(segment);
-        // The last segment of a closed contour ends at its start, as the format wants.
-        if (contour.closed())
-            m_out += " Z";
-    }
-    void add(const geom::Segment& segment) {
-        const geom::Vec2 end = segment.end();
-        if (segment.kind() == geom::Segment::Kind::Cubic) {
-            ++m_segments;
-            m_out += " C";
-            point(segment.control1());
-            point(segment.control2());
-            point(end);
-            return;
-        }
-        if (segment.kind() == geom::Segment::Kind::Arc) {
-            const double bulge = segment.bulge();
-            if (std::abs(bulge) > 1.0) {
-                const auto [before, after] = segment.split(0.5);
-                add(before);
-                add(after);
-                return;
-            }
-            const StoredArc arc = storedArc(segment.start(), end, bulge);
-            if (arc.rise >= geom::tol::kFlatArc && std::isfinite(arc.radius)) {
-                ++m_segments;
-                const std::string radius = geom::formatNumber(arc.radius);
-                m_out += " A ";
-                m_out += radius;
-                m_out += ' ';
-                m_out += radius;
-                m_out += bulge > 0.0 ? " 0 0 1" : " 0 0 0";
-                point(end);
-                if (!m_bulges.isEmpty())
-                    m_bulges += ' ';
-                m_bulges += geom::formatNumber(bulge);
-                return;
-            }
-        }
-        ++m_segments;
-        m_out += " L";
-        point(end);
-    }
-
     QByteArray& m_out;
-    QByteArray m_bulges;
     std::optional<FileError> m_error;
     qint64 m_segments = 0;
     int m_depth = 0;

@@ -196,8 +196,11 @@ Totals totals(const Object& object) {
         }
         return all;
     }
-    for (const geom::Contour& contour : std::get<Path>(object.content).contours)
+    const Path& path = std::get<Path>(object.content);
+    for (const geom::Contour& contour : path.contours)
         all.segments += std::int64_t(contour.segments().size());
+    if (const auto* text = std::get_if<CurveTextShape>(&path.live))
+        all.segments += std::int64_t(text->curve.segments().size());
     return all;
 }
 

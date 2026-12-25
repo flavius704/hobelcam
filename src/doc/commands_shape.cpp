@@ -27,6 +27,8 @@ QString commandFor(ObjectKind kind) {
         return QStringLiteral("shape.star");
     case ObjectKind::Text:
         return QStringLiteral("shape.text");
+    case ObjectKind::CurveText:
+        return QStringLiteral("shape.curvetext");
     case ObjectKind::Path:
     case ObjectKind::Group:
     case ObjectKind::Unknown:
@@ -89,7 +91,7 @@ Result<ObjectPlace> editableShape(const Project& project, const Arguments& argum
         return place;
     const Object& object = *place.value().object;
     const Path& path = std::get<Path>(object.content);
-    if (std::holds_alternative<UnknownShape>(path.live) || !path.unknownParams.empty())
+    if (path.isFromNewer())
         return refusal(
             "unknown_kind",
             QStringLiteral("Object %1 was made by a newer version, and this one does not "
@@ -103,6 +105,7 @@ Result<ObjectPlace> editableShape(const Project& project, const Arguments& argum
     return place;
 }
 template Result<ObjectPlace> editableShape<TextShape>(const Project&, const Arguments&);
+template Result<ObjectPlace> editableShape<CurveTextShape>(const Project&, const Arguments&);
 
 Result<QJsonObject> changeShape(CommandContext& context, const ObjectPlace& place, Live live,
                                 std::vector<Contour> contours, const char* shapeArgument) {

@@ -230,39 +230,43 @@ void fields(Out& s, const Contour& contour) {
 void contours(Out& s, const std::vector<Contour>& all) {
     list(s, all);
 }
+// Nothing if it failed.
+std::optional<Contour> contour(In& s) {
+    bool closed = false;
+    Vec2 at;
+    s(closed, at);
+    std::vector<Segment> segments;
+    const qsizetype size = s.count();
+    for (qsizetype i = 0; i < size && s.isGood(); ++i) {
+        auto kind = Segment::Kind::Line;
+        double bulge = 0.0;
+        Vec2 control1, control2, end;
+        s(kind);
+        if (kind == Segment::Kind::Arc)
+            s(bulge);
+        if (kind == Segment::Kind::Cubic)
+            s(control1, control2);
+        s(end);
+        segments.push_back(kind == Segment::Kind::Arc ? Segment::arc(at, end, bulge)
+                           : kind == Segment::Kind::Cubic
+                               ? Segment::cubic(at, control1, control2, end)
+                               : Segment::line(at, end));
+        // Makes a line of an arc that is too flat, which was none before.
+        if (segments.back().kind() != kind)
+            s.fail();
+        at = end;
+    }
+    auto made = Contour::fromSegments(std::move(segments), closed);
+    if (!made)
+        s.fail();
+    return s.isGood() ? made : std::nullopt;
+}
 void contours(In& s, std::vector<Contour>& all) {
     all.clear();
     const qsizetype n = s.count();
-    for (qsizetype i = 0; i < n && s.isGood(); ++i) {
-        bool closed = false;
-        Vec2 at;
-        s(closed, at);
-        std::vector<Segment> segments;
-        const qsizetype size = s.count();
-        for (qsizetype k = 0; k < size && s.isGood(); ++k) {
-            auto kind = Segment::Kind::Line;
-            double bulge = 0.0;
-            Vec2 control1, control2, end;
-            s(kind);
-            if (kind == Segment::Kind::Arc)
-                s(bulge);
-            if (kind == Segment::Kind::Cubic)
-                s(control1, control2);
-            s(end);
-            segments.push_back(kind == Segment::Kind::Arc ? Segment::arc(at, end, bulge)
-                               : kind == Segment::Kind::Cubic
-                                   ? Segment::cubic(at, control1, control2, end)
-                                   : Segment::line(at, end));
-            // Makes a line of an arc that is too flat, which was none before.
-            if (segments.back().kind() != kind)
-                s.fail();
-            at = end;
-        }
-        auto contour = Contour::fromSegments(std::move(segments), closed);
-        if (!s.isGood() || !contour)
-            return s.fail();
-        all.push_back(std::move(*contour));
-    }
+    for (qsizetype i = 0; i < n && s.isGood(); ++i)
+        if (auto made = contour(s))
+            all.push_back(std::move(*made));
 }
 
 template <class S> void fields(S& s, Is<Attribute> auto& attribute) {
@@ -302,6 +306,18 @@ template <class S> void fields(S& s, Is<TextShape> auto& shape) {
         shape;
     s(text, family, style, weight, italic, em, align, letterSpacing, lineSpacing, x, y);
 }
+template <class S> void fields(S& s, Is<CurveSide> auto& value) {
+    choice(s, value, CurveSide::Right);
+}
+// Reading, the curve is there already: without one there is no such shape.
+template <class S> void fields(S& s, Is<CurveTextShape> auto& shape) {
+    auto& [curve, text, family, style, weight, italic, em, align, letterSpacing, offset, side,
+           distance, unknownCurve] = shape;
+    if constexpr (!S::kReads)
+        s(curve);
+    s(text, family, style, weight, italic, em, align, letterSpacing, offset, side, distance,
+      unknownCurve);
+}
 template <class S> void fields(S& s, Is<UnknownShape> auto& shape) {
     auto& [kind, params, hasMatrix] = shape;
     s(kind, params, hasMatrix);
@@ -309,10 +325,14 @@ template <class S> void fields(S& s, Is<UnknownShape> auto& shape) {
 
 template <std::size_t I = 0> void liveOf(In& s, std::size_t index, Live& live) {
     if constexpr (I < std::variant_size_v<Live>) {
-        if (index == I)
-            s(live.emplace<I>());
-        else
+        if (index != I) {
             liveOf<I + 1>(s, index, live);
+        } else if constexpr (std::is_same_v<std::variant_alternative_t<I, Live>, CurveTextShape>) {
+            if (auto curve = contour(s))
+                s(live.emplace<I>(CurveTextShape{std::move(*curve)}));
+        } else {
+            s(live.emplace<I>());
+        }
     } else {
         s.fail();
     }

@@ -140,6 +140,28 @@ struct TextShape {
 // "left", "center" and "right", as the .hbl format and the commands spell them.
 QString alignName(TextAlign align);
 std::optional<TextAlign> alignNamed(QStringView name);
+// Of a curve, seen along its direction.
+enum class CurveSide { Left, Right };
+QString sideName(CurveSide side); // "left" and "right"
+std::optional<CurveSide> sideNamed(QStringView name);
+// One line of text whose letters stand along a curve, turned but not bent.
+struct CurveTextShape {
+    geom::Contour curve; // a copy of its own, of some length
+    QString text = {};   // without LF
+    QString family = {};
+    QString style = {};
+    int weight = 400;
+    bool italic = false;
+    double em = 0.0;
+    TextAlign align = TextAlign::Left; // from the start, the middle or the end of the curve
+    double letterSpacing = 0.0;
+    double offset = 0.0; // along the curve in mm, in the reading direction
+    // On the right the text reads against the direction of the curve.
+    CurveSide side = CurveSide::Left;
+    double distance = 0.0;     // in mm, from the curve to the baseline, away on that side
+    Members unknownCurve = {}; // of the member "curve" of the .hbl format
+    friend bool operator==(const CurveTextShape&, const CurveTextShape&) = default;
+};
 // Outlining is slow enough for a long text to stall the host, and nobody engraves
 // a book: a mistaken call should be refused rather than hang the project.
 inline constexpr qsizetype kMostTextCharacters = 10000;
@@ -157,7 +179,7 @@ struct UnknownShape {
 };
 // monostate: an ordinary path.
 using Live = std::variant<std::monostate, RectangleShape, EllipseShape, PolygonShape, StarShape,
-                          TextShape, UnknownShape>;
+                          TextShape, UnknownShape, CurveTextShape>;
 
 struct Object;
 using ObjectPtr = std::shared_ptr<const Object>;
@@ -170,6 +192,8 @@ struct Path {
     Live live;
     geom::Transform matrix;    // local to sheet coordinates, for live shapes and text
     Members unknownParams;     // of a known kind, those this version does not know
+    // Whether something that this version does not know may shape it.
+    bool isFromNewer() const;
     friend bool operator==(const Path&, const Path&) = default;
 };
 

@@ -325,10 +325,18 @@ private slots:
                           "\"italic\":false,\"em\":1.0,\"align\":\"justify\","
                           "\"letter_spacing\":0,\"line_spacing\":1.2,\"x\":0,\"y\":0,"
                           "\"matrix\":%1,\"wrap\":7}");
-        QTest::newRow("text along a curve")
-            << str("curvetext")
-            << QByteArray("{\"text\":\"HOBEL\",\"curve\":{\"d\":\"M 0 0 A 50 50 0 0 0 100 0\","
-                          "\"bulges\":\"-1\"},\"side\":\"left\",\"matrix\":%1}");
+        const auto onCurve = [](const char* align, const char* side, const char* more) {
+            return QByteArray("{\"text\":\"A\",\"family\":\"F\",\"style\":\"\",\"weight\":400,"
+                              "\"italic\":false,\"em\":1.0,\"align\":\"") +
+                   align +
+                   "\",\"letter_spacing\":0,\"curve\":{\"d\":\"M 0 0 A 50.0 50 0 0 0 100 0\","
+                   "\"bulges\":\"-1\"},\"offset\":0,\"side\":\"" +
+                   side + "\",\"distance\":0,\"matrix\":%1" + more + "}";
+        };
+        QTest::newRow("unknown side")
+            << str("curvetext") << onCurve("left", "above", ",\"wrap\":7.0");
+        QTest::newRow("unknown align of text along a curve")
+            << str("curvetext") << onCurve("justify", "left", "");
         QTest::newRow("unknown member")
             << str("rectangle")
             << QByteArray("{\"x\":0,\"y\":0,\"width\":2,\"height\":1,\"radius\":0,\"matrix\":%1,"
@@ -753,6 +761,86 @@ private slots:
         const HblRead second = open(again);
         QVERIFY(second.notes.empty());
         QCOMPARE(unlike(second.project, read.project), QString());
+    }
+
+    // ---- Text along a curve
+
+    static QByteArray curveText(const QByteArray& curve) {
+        return shaped("curvetext",
+                      escaped("{\"text\":\"A\",\"family\":\"F\",\"style\":\"\",\"weight\":400,"
+                              "\"italic\":false,\"em\":1,\"align\":\"left\",\"letter_spacing\":0,"
+                              "\"curve\":" +
+                              curve +
+                              ",\"offset\":0,\"side\":\"right\",\"distance\":-2,"
+                              "\"matrix\":[1,0,0,1,0,0]}"));
+    }
+
+    // What a newer version keeps beside the curve stays, whatever else changes.
+    void unknownOfACurve() {
+        const QByteArray curve = "{\"d\":\"M 0 0 L 9 0\",\"a\":[1.0, 2],\"source\":\"\\u0041\"}";
+        const Entries entries = withPath(curveText(curve));
+        HblRead read = open(entries);
+        QCOMPARE(codeOf(read), str("accepted"));
+        QCOMPARE(codes(read), QStringList{str("unknown_kind")});
+        const doc::Path& one = path(read.project, "v1");
+        QVERIFY(std::get<doc::CurveTextShape>(one.live).unknownCurve.size() == 2);
+        QVERIFY(one.isFromNewer());
+        Entries again;
+        QCOMPARE(saved(read.project, read, again), QString());
+        QVERIFY(again == entries);
+        doc::Session session(registry(), read.project);
+        QVERIFY(session.run(str("transform.move"),
+                            {{str("objects"), str("v1")}, {str("by"), QJsonArray{5, 0}}},
+                            doc::Author::Gui));
+        QCOMPARE(saved(session.project(), read, again), QString());
+        QVERIFY2(entry(again, kSvg).contains(escaped("\"curve\":" + curve)),
+                 entry(again, kSvg).constData());
+    }
+
+    void arcsOfACurve_data() {
+        QTest::addColumn<QByteArray>("curve");
+        QTest::addColumn<bool>("isRepaired");
+        const QByteArray d = "{\"d\":\"M 0 0 A 1 1 0 0 1 2 0\"";
+        QTest::newRow("right") << QByteArray(d + ",\"bulges\":\"1\"}") << false;
+        QTest::newRow("none") << QByteArray(d + '}') << true;
+        QTest::newRow("empty") << QByteArray(d + ",\"bulges\":\"\"}") << true;
+        QTest::newRow("wrong") << QByteArray(d + ",\"bulges\":\"-1\"}") << true;
+        QTest::newRow("too many") << QByteArray(d + ",\"bulges\":\"1 1\"}") << true;
+    }
+    void arcsOfACurve() {
+        QFETCH(QByteArray, curve);
+        QFETCH(bool, isRepaired);
+        HblRead read = open(withPath(curveText(curve)));
+        QCOMPARE(codeOf(read), str("accepted"));
+        QCOMPARE(codes(read), isRepaired ? QStringList{str("repaired_arcs")} : QStringList{});
+        const auto& shape = std::get<doc::CurveTextShape>(path(read.project, "v1").live);
+        QCOMPARE(shape.curve.segments().size(), std::size_t(1));
+        QVERIFY(std::abs(shape.curve.segments().front().bulge() - 1.0) < 1e-12);
+        QCOMPARE(shape.distance, -2.0);
+        QVERIFY(shape.side == doc::CurveSide::Right);
+        Entries again;
+        QCOMPARE(saved(read.project, read, again), QString());
+        const HblRead second = open(again);
+        QVERIFY(second.notes.empty());
+        QCOMPARE(unlike(second.project, read.project), QString());
+    }
+
+    void refusedCurves_data() {
+        QTest::addColumn<QByteArray>("curve");
+        QTest::newRow("no object") << QByteArray("\"M 0 0 L 1 0\"");
+        QTest::newRow("no d") << QByteArray("{}");
+        QTest::newRow("empty") << QByteArray("{\"d\":\"\"}");
+        QTest::newRow("no path") << QByteArray("{\"d\":\"M 0 0 X 1 0\"}");
+        QTest::newRow("two") << QByteArray("{\"d\":\"M 0 0 L 1 0 M 0 0 L 1 0\"}");
+        QTest::newRow("no length") << QByteArray("{\"d\":\"M 1 0 L 1 0\"}");
+        QTest::newRow("too far") << QByteArray("{\"d\":\"M 0 0 L 1.1e9 0\"}");
+        QTest::newRow("bulges not text") << QByteArray("{\"d\":\"M 0 0 L 1 0\",\"bulges\":1}");
+    }
+    void refusedCurves() {
+        QFETCH(QByteArray, curve);
+        const HblRead read = open(withPath(curveText(curve)));
+        QVERIFY(read.error);
+        QCOMPARE(read.error->object, QStringLiteral("v1"));
     }
 
     // ---- Refusals

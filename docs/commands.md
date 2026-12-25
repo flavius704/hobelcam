@@ -385,6 +385,39 @@ The number of points is 1 + 3 per piece. Closed, it ends exactly at its start if
 
 Changes the document. One undo step.
 
+### draw.curvetext
+
+Draw one line of text along a curve.
+
+```
+hobel draw curvetext <project.hbl>
+```
+
+Letters are turned and not bent, each with the middle of its width on the curve. The path stays as it is and is not linked: changing or deleting it does not change the text. It may be on a locked layer. A text that does not fit is refused with text_too_long, with its width, the length of the curve and, on an open curve, how far it reaches before and after it, all in mm. The curve can have at most 5000 segments. Refused like draw.text for the rest.
+
+| Argument | Type | Notes | |
+|---|---|---|---|
+| `on` | id | required | A layer, or a sheet to draw on its active layer. |
+| `text` | text | required | The text, without a line break. |
+| `family` | text | required | An installed font family. |
+| `style` | text | default  | A style of the family, such as "Bold Condensed". Empty: the one weight and italic choose. |
+| `weight` | integer | at least 1 and at most 1000, default 400 | From 1 to 1000: 400 is regular, 700 bold. |
+| `italic` | true\|false | default false | Italic or oblique letters. |
+| `em` | number | required, mm, above 0 and at most 1e+09 | Height of the em square. |
+| `align` | left\|center\|right | default left | On an open curve the text begins at its start, sits in its middle or ends at its end. On a closed one that is all about its start point. |
+| `letter_spacing` | number | at least -1 and at most 10, default 0 | Extra distance between neighbouring letters, as a multiple of em. |
+| `along` | id | required | The path to stand on. The text keeps a copy of it. |
+| `contour` | integer | at least 0 | Which contour of that path, from 0. Needed only if it has several. |
+| `offset` | number | mm, at least -1e+09 and at most 1e+09, default 0 | How far the text moves on along the curve, in the direction it reads. |
+| `side` | left\|right | default left | The side of the curve, seen along its direction. On the right the text reads against that direction. |
+| `distance` | number | mm, at least -1e+09 and at most 1e+09, default 0 | From the curve to the baseline. Below zero the baseline is across the curve. |
+
+| Result | Type | Notes | |
+|---|---|---|---|
+| `id` | id | required | The new object. |
+
+Changes the document. One undo step.
+
 ### draw.ellipse
 
 Draw an ellipse with axes along x and y.
@@ -1602,7 +1635,7 @@ Describe one object without its coordinates.
 hobel query get <project.hbl>
 ```
 
-closed is true when every contour is closed. kind is the most specific one, so a circle is not called an ellipse. bounds has min and max corners in mm. shape holds the parameters as the .hbl format names them, with the matrix [a,b,c,d,e,f] from their local coordinates to the sheet. An object of a kind that only a newer version knows is unknown: stored_kind names it, and it can be transformed, if its shape has a matrix, and made an ordinary path with arrange.convert-to-path.
+closed is true when every contour is closed. kind is the most specific one, so a circle is not called an ellipse. bounds has min and max corners in mm. shape holds the parameters as the .hbl format names them, with the matrix [a,b,c,d,e,f] from their local coordinates to the sheet. The curve of a curvetext is only described: closed, segments and its length before the matrix. An object of a kind that only a newer version knows is unknown: stored_kind names it, and it can be transformed, if its shape has a matrix, and made an ordinary path with arrange.convert-to-path.
 
 | Argument | Type | Notes | |
 |---|---|---|---|
@@ -1746,6 +1779,39 @@ Takes either ids or select. Ids that are gone or inside a group are ignored and 
 | `ignored` | object |  | With ids: the total and the ids that were not selected. |
 
 ## shape
+
+### shape.curvetext
+
+Change a text along a curve, its font, its curve or its place on it.
+
+```
+hobel shape curvetext <project.hbl>
+```
+
+What is not given stays, and so does the matrix: the values are those that query.get shows, before the matrix turns or scales them. Without along it stays on the curve it has, which moved and turned with it. Sizes and distances are those before its matrix, as query.get gives them; a new curve is taken as it is on the sheet. A weight or italic without a style empties the style, which would decide alone. Refused like draw.curvetext.
+
+| Argument | Type | Notes | |
+|---|---|---|---|
+| `object` | id | required | The shape, on a layer or in a group. |
+| `text` | text |  | The text, without a line break. |
+| `family` | text |  | An installed font family. |
+| `style` | text |  | A style of the family. Empty: weight and italic choose. |
+| `weight` | integer | at least 1 and at most 1000 | From 1 to 1000: 400 is regular, 700 bold. |
+| `italic` | true\|false |  | Italic or oblique letters. |
+| `em` | number | mm, above 0 and at most 1e+09 | Height of the em square. |
+| `align` | left\|center\|right |  | On an open curve the text begins at its start, sits in its middle or ends at its end. On a closed one that is all about its start point. |
+| `letter_spacing` | number | at least -1 and at most 10 | Extra distance between neighbouring letters, as a multiple of em. |
+| `along` | id |  | The path to stand on. The text keeps a copy of it. |
+| `contour` | integer | at least 0 | Which contour of that path, from 0. Needed only if it has several. |
+| `offset` | number | mm, at least -1e+09 and at most 1e+09 | How far the text moves on along the curve, in the direction it reads. |
+| `side` | left\|right |  | The side of the curve, seen along its direction. On the right the text reads against that direction. |
+| `distance` | number | mm, at least -1e+09 and at most 1e+09 | From the curve to the baseline. Below zero the baseline is across the curve. |
+
+| Result | Type | Notes | |
+|---|---|---|---|
+| `id` | id | required | The object. |
+
+Changes the document. One undo step.
 
 ### shape.ellipse
 
