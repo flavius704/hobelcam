@@ -44,6 +44,15 @@ QString text(const char* latin1) {
     return QString::fromLatin1(latin1);
 }
 
+const PathTool& transformTool(QStringView command) {
+    return *std::ranges::find(transformTools(), command,
+                              [](const PathTool& each) { return text(each.command); });
+}
+
+QString whyNot(const PathTool& tool) {
+    return QCoreApplication::translate("hobel::shell::PathTool", tool.failed);
+}
+
 // Names and messages come from files and other programs, and must not be read as HTML.
 QLabel* plainLabel() {
     auto* label = new QLabel;
@@ -183,6 +192,24 @@ ProjectTab::ProjectTab(Hosts hosts, proto::ProjectPath path, proto::Mode mode, Q
             [this](const std::vector<doc::Id>& ids, geom::Vec2 by) {
                 inTurn({Waiting::Kind::Edit, [this, ids, by] { m_copy->move(ids, by); }});
             });
+    connect(m_canvas, &Canvas::pullAsked, this,
+            [this](const std::vector<doc::Id>& ids, const Pull& pull) {
+                inTurn({Waiting::Kind::Edit, [this, ids, pull] {
+                            const PathTool& tool = transformTool(pull.command());
+                            m_copy->pull(ids, pull.command(), pull.args(), pull.transform(),
+                                         whyNot(tool), whenDone(tool));
+                        }});
+            });
+    connect(m_canvas, &Canvas::pulled, this, [this] {
+        if (m_transformPanel)
+            m_transformPanel->follow(m_canvas->pull(), m_canvas->pulledPoint());
+    });
+    connect(m_canvas, &Canvas::referenceAsked, this, [this](geom::Vec2 point) {
+        if (!m_transformPanel)
+            return;
+        m_transformer.put(point);
+        m_canvas->setReference(m_transformer.point());
+    });
     connect(m_canvas, &Canvas::removeAsked, this, [this](const std::vector<doc::Id>& ids) {
         inTurn({Waiting::Kind::Edit, [this, ids] { m_copy->remove(ids); }});
     });
@@ -1001,6 +1028,7 @@ void ProjectTab::leaveTool() {
         m_transformer = {};
         giveUp(Waiting::Kind::Order);
         m_canvas->setReference({});
+        m_canvas->setBox({});
     }
     if (m_shapePanel) {
         m_shapePanel->hide();
@@ -1274,6 +1302,9 @@ void ProjectTab::beginToTransform() {
     m_transformPanel->show(); // now, so that it can have the keyboard
     connect(m_transformPanel, &TransformPanel::asked, this, &ProjectTab::transform);
     connect(m_transformPanel, &TransformPanel::pickAsked, this, &ProjectTab::pickReference);
+    m_canvas->setProportional(m_transformPanel->isProportional());
+    connect(m_transformPanel, &TransformPanel::proportionalChanged, m_canvas,
+            &Canvas::setProportional);
     connect(m_transformPanel, &TransformPanel::anchorAsked, this, [this](Anchor anchor) {
         m_transformer.choose(anchor);
         pickReference(false);
@@ -1301,6 +1332,7 @@ void ProjectTab::showTransformer() {
     if (m_transformer.isEmpty() && m_transformPanel->isAncestorOf(window()->focusWidget()))
         m_canvas->setFocus();
     m_canvas->setReference(m_transformer.point());
+    m_canvas->setBox(m_transformer.isEmpty() ? std::nullopt : std::optional(m_transformer.box()));
     m_transformPanel->refresh(areOthers);
     if (m_transformer.isEmpty() && m_canvas->isPicking())
         pickReference(false);
@@ -1336,13 +1368,14 @@ void ProjectTab::carryOut(const TransformOrder& order) {
         return m_copy->move(ids, *call->by);
     if (order.kind == TransformOrder::Kind::CopyBy)
         return copyBy(ids, *call, {order.x.value_or(0.0), order.y.value_or(0.0)});
-    const PathTool& tool = *std::ranges::find(
-        transformTools(), call->command, [](const PathTool& each) { return text(each.command); });
-    m_copy->change(ids, call->command, call->args,
-                   QCoreApplication::translate("hobel::shell::PathTool", tool.failed),
-                   [this, &tool, before = *m_copy->selection()](const QJsonObject& result) {
-                       pathDone(tool, before, result);
-                   });
+    const PathTool& tool = transformTool(call->command);
+    m_copy->change(ids, call->command, call->args, whyNot(tool), whenDone(tool));
+}
+
+std::function<void(const QJsonObject& result)> ProjectTab::whenDone(const PathTool& tool) {
+    return [this, &tool, before = *m_copy->selection()](const QJsonObject& result) {
+        pathDone(tool, before, result);
+    };
 }
 
 void ProjectTab::copyBy(const std::vector<doc::Id>& ids, const Transformer::Call& call,

@@ -8,6 +8,7 @@
 #include "shell/canvas.h"
 #include "shell/check_panel.h"
 #include "shell/draw_panel.h"
+#include "shell/handles.h"
 #include "shell/import_dialog.h"
 #include "shell/main_window.h"
 #include "shell/new_project_dialog.h"
@@ -703,6 +704,70 @@ class WindowTest : public QObject {
             return str(number).replace(u'.', QLocale().decimalPoint());
         }
     };
+
+    static constexpr Handle kUpperRight{Handle::Kind::Size, Anchor::UpperRight};
+    static constexpr Handle kRight{Handle::Kind::Size, Anchor::Right};
+    static constexpr Handle kLeft{Handle::Kind::Size, Anchor::Left};
+    static constexpr Handle kTurn{Handle::Kind::Turn, Anchor::UpperRight};
+
+    // The handles around what is selected, with the transform tool.
+    struct Pulling {
+        Workshop& shop;
+        Handle handle;
+        QPointF grip = {}; // on the canvas
+
+        void send(QEvent::Type type, QPointF at, Qt::KeyboardModifiers keys) const {
+            const bool isMove = type == QEvent::MouseMove;
+            const bool isUp = type == QEvent::MouseButtonRelease;
+            QMouseEvent event(type, at, shop.canvas().mapToGlobal(at),
+                              isMove ? Qt::NoButton : Qt::LeftButton,
+                              isUp ? Qt::NoButton : Qt::LeftButton, keys);
+            QCoreApplication::sendEvent(&shop.canvas(), &event);
+        }
+        void take(Qt::KeyboardModifiers keys = {}) {
+            const auto shown = shop.canvas().handles();
+            if (!shown)
+                qFatal("no handles");
+            const auto places = shown->places(shop.canvas().camera());
+            const auto found = std::ranges::find(places, handle, &Handles::Place::handle);
+            if (found == places.end())
+                qFatal("not this handle");
+            grip = found->at;
+            send(QEvent::MouseButtonPress, grip, keys);
+        }
+        // The place that it holds, or the pointer itself for one that turns.
+        void go(geom::Vec2 to, Qt::KeyboardModifiers keys = {}) {
+            const Camera& camera = shop.canvas().camera();
+            if (!shop.canvas().pull() && !shop.canvas().pulledPoint()) {
+                const auto shown = shop.canvas().handles();
+                held = shown ? shown->held(handle) : std::nullopt;
+            }
+            last = camera.toCanvas(to);
+            if (held)
+                last += grip - camera.toCanvas(*held);
+            send(QEvent::MouseMove, last, keys);
+        }
+        void release(Qt::KeyboardModifiers keys = {}) const {
+            send(QEvent::MouseButtonRelease, last, keys);
+        }
+        void drag(geom::Vec2 to, Qt::KeyboardModifiers keys = {}) {
+            take(keys);
+            go(to, keys);
+            release(keys);
+        }
+
+        std::optional<geom::Vec2> held = {};
+        QPointF last = {};
+    };
+    // Of the first object, as the picture has it before the host answers.
+    static QString pictured(Workshop& shop) {
+        geom::Bounds all;
+        for (const auto& contour : shop.canvas().view()->sheets[0].layers[0].drawables[0]->contours)
+            all.include(contour.bounds());
+        return str("%1,%2 %3,%4")
+            .arg(QString::number(all.min.x, 'f', 2), QString::number(all.min.y, 'f', 2),
+                 QString::number(all.max.x, 'f', 2), QString::number(all.max.y, 'f', 2));
+    }
 
     // The strip of the node tool.
     struct Nodes {
@@ -7061,6 +7126,243 @@ private slots:
         QCOMPARE(run(shop.project(), "arrange.delete", obj({{"objects", str("v2")}})), QString());
         QVERIFY(until([&] { return !pick.isEnabled(); }));
         QVERIFY(!pick.isChecked() && !shop.canvas().isPicking());
+    }
+
+    // ---- The same with handles
+
+    void sizesByHandles() {
+        QSettings().remove(str("transformTool"));
+        Workshop shop(1);
+        rectangleAt(shop, {200, 100}, 20, 20);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        const std::int64_t before = shop.project().view()->revision;
+        // Its upper right corner onto the lower left one of the other. What asks for more counts.
+        Pulling corner{shop, kUpperRight};
+        corner.take();
+        corner.go({200.3, 99.8});
+        QVERIFY(shop.canvas().snap());
+        QVERIFY(shop.canvas().pull());
+        QVERIFY(!shop.canvas().handles());
+        QCOMPARE(numbers.shows("width"), Numbers::shown(190));
+        QCOMPARE(numbers.shows("height"), Numbers::shown(114));
+        QVERIFY(numbers.hint().contains(str("Alt")));
+        QCOMPARE(frameOf(shop, 0), str("10.00,10.00 60.00,40.00"));
+        corner.release();
+        QVERIFY(!numbers.hint().contains(str("Alt")));
+        QCOMPARE(pictured(shop), str("10.00,10.00 200.00,124.00"));
+        QVERIFY(!shop.canvas().pull());
+        QVERIFY(numbers.brings("10.00,10.00 200.00,124.00"));
+        QCOMPARE(shop.project().view()->revision, before + 1);
+        QVERIFY(numbers.isAt({10, 10}));
+        QCOMPARE(numbers.shows("width"), Numbers::shown(190));
+        QCOMPARE(shop.selected(), QStringList{str("v1")});
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(numbers.brings("10.00,10.00 60.00,40.00"));
+        // With Shift only along one of the two.
+        Pulling right{shop, kRight};
+        right.drag({200, 10}, Qt::ShiftModifier);
+        QVERIFY(numbers.brings("10.00,10.00 200.00,40.00"));
+        // The other side stays, not the point, which goes along.
+        numbers.anchor(Anchor::LowerLeft);
+        Pulling left{shop, kLeft};
+        left.drag({60, 10}, Qt::ShiftModifier | Qt::ControlModifier);
+        QVERIFY(shop.settles());
+        QVERIFY(frameOf(shop, 0).endsWith(str(" 200.00,40.00")));
+        const double now = contoursOf(shop, 0).front().bounds().min.x;
+        QVERIFY(std::abs(now - 60) < 1.0 && now != 10.0);
+        QVERIFY(numbers.isAt({now, 10}));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    // A key that is pressed or let go meanwhile counts at once.
+    void sizesAboutTheReference() {
+        QSettings().remove(str("transformTool"));
+        Workshop shop(1);
+        rectangleAt(shop, {200, 100}, 20, 20);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        numbers.anchor(Anchor::Centre);
+        Pulling right{shop, kRight};
+        right.take();
+        right.go({200, 25});
+        QCOMPARE(numbers.shows("width"), Numbers::shown(190));
+        QTest::keyPress(&shop.canvas(), Qt::Key_Alt);
+        QCOMPARE(numbers.shows("width"), Numbers::shown(330));
+        QCOMPARE(numbers.shows("height"), Numbers::shown(198));
+        QTest::keyPress(&shop.canvas(), Qt::Key_Shift, Qt::AltModifier);
+        QCOMPARE(numbers.shows("height"), Numbers::shown(30));
+        QTest::keyRelease(&shop.canvas(), Qt::Key_Alt, Qt::AltModifier | Qt::ShiftModifier);
+        QCOMPARE(numbers.shows("width"), Numbers::shown(190));
+        QTest::keyPress(&shop.canvas(), Qt::Key_Alt, Qt::ShiftModifier);
+        right.release(Qt::AltModifier | Qt::ShiftModifier);
+        QCOMPARE(pictured(shop), str("-130.00,10.00 200.00,40.00"));
+        QVERIFY(numbers.brings("-130.00,10.00 200.00,40.00"));
+        QVERIFY(numbers.isAt({35, 25}));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    void turnsByHandles() {
+        QSettings().remove(str("transformTool"));
+        Workshop shop(1);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        const QString before = numbers.shows("angle");
+        Pulling turn{shop, kTurn};
+        turn.take();
+        // It began about as far to the right as up from (10, 10).
+        turn.go({-30, 40}, Qt::ShiftModifier);
+        QVERIFY(shop.canvas().pull());
+        const double stepped = shop.canvas().pull()->angle;
+        QCOMPARE(stepped, 15.0 * std::round(stepped / 15.0));
+        QVERIFY(stepped > 90.0 && stepped < 150.0);
+        QCOMPARE(numbers.shows("angle"), Numbers::shown(stepped));
+        turn.go({-30, 40});
+        const Pull pull = *shop.canvas().pull();
+        QVERIFY(std::abs(pull.angle - stepped) <= 7.5);
+        turn.release();
+        const geom::Contour wanted = *geom::ContourBuilder(pull.transform()({10, 10}))
+                                          .lineTo(pull.transform()({60, 10}))
+                                          .lineTo(pull.transform()({60, 40}))
+                                          .lineTo(pull.transform()({10, 40}))
+                                          .close();
+        const auto isAsWanted = [&](const geom::Bounds& is) {
+            return geom::distance(is.min, wanted.bounds().min) < 1e-3 &&
+                   geom::distance(is.max, wanted.bounds().max) < 1e-3;
+        };
+        QVERIFY(isAsWanted(
+            shop.canvas().view()->sheets[0].layers[0].drawables[0]->contours.front().bounds()));
+        QVERIFY(shop.settles());
+        QVERIFY(isAsWanted(contoursOf(shop, 0).front().bounds()));
+        QVERIFY(numbers.isAt({10, 10}));
+        QCOMPARE(numbers.shows("angle"), before);
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(numbers.brings("10.00,10.00 60.00,40.00"));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    void movesTheReferenceByHand() {
+        QSettings().remove(str("transformTool"));
+        Workshop shop(1);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        const std::int64_t before = shop.project().view()->revision;
+        Pulling point{shop, {Handle::Kind::Point}};
+        point.take();
+        point.go({59.6, 40.3});
+        QVERIFY(shop.canvas().pulledPoint());
+        QCOMPARE(*shop.canvas().pulledPoint(), (geom::Vec2{60, 40}));
+        QCOMPARE(numbers.shows("toX"), Numbers::shown(60));
+        QTest::keyClick(&shop.canvas(), Qt::Key_Escape);
+        QVERIFY(!shop.canvas().pulledPoint());
+        QVERIFY(numbers.isAt({10, 10}));
+        point.release();
+        QVERIFY(numbers.isAt({10, 10}));
+        point.drag({59.6, 40.3});
+        QVERIFY(numbers.isAt({60, 40}));
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.project().view()->revision, before);
+        QCOMPARE(shop.selected(), QStringList{str("v1")});
+        numbers.enter("angle", "90");
+        QVERIFY(numbers.brings("60.00,-10.00 90.00,40.00") ||
+                frameOf(shop, 0) == str("60.00,-10.00 90.00,40.00"));
+    }
+
+    void handlesAreInNobodysWay() {
+        QSettings().remove(str("transformTool"));
+        Workshop shop(1);
+        shop.click({10, 25});
+        QVERIFY(isSelected(shop, {str("v1")}));
+        QVERIFY(!shop.canvas().handles());
+        takeTool(shop);
+        const Numbers numbers{shop};
+        const std::int64_t before = shop.project().view()->revision;
+        // A click on one says nothing, and neither does a double click.
+        Pulling corner{shop, kUpperRight};
+        corner.take();
+        corner.last = corner.grip;
+        corner.release();
+        QCOMPARE(shop.selected(), QStringList{str("v1")});
+        corner.send(QEvent::MouseButtonDblClick, corner.grip, {});
+        corner.release();
+        QVERIFY(numbers.panel());
+        QVERIFY(!ShapeStrip{shop}.panel());
+        QCOMPARE(shop.selected(), QStringList{str("v1")});
+        // Escape gives it up, and the next one leaves the selection.
+        corner.take();
+        corner.go({150, 90}, Qt::ControlModifier);
+        QVERIFY(shop.canvas().pull());
+        shop.key(Qt::Key_Escape);
+        QVERIFY(!shop.canvas().pull());
+        corner.release();
+        QCOMPARE(numbers.shows("width"), Numbers::shown(50));
+        QCOMPARE(shop.selected(), QStringList{str("v1")});
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.project().view()->revision, before);
+        // The outline on a corner of the box is still what moves it.
+        shop.press({60, 40});
+        QVERIFY(!shop.canvas().pull());
+        shop.go({80, 60});
+        QVERIFY(!shop.canvas().pull());
+        shop.release({80, 60});
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.project().view()->revision, before + 1);
+        action(shop.window, "Select")->trigger();
+        QVERIFY(!shop.canvas().handles());
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    // What someone else did meanwhile.
+    void refusedPulls() {
+        QSettings().remove(str("transformTool"));
+        Workshop shop(1);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        Pulling corner{shop, kUpperRight};
+        corner.take();
+        corner.go({150, 90}, Qt::ControlModifier);
+        QVERIFY(shop.isDoneUnseen("transform.move",
+                                  obj({{"objects", str("v1")}, {"by", QJsonArray{0.0, 5.0}}})));
+        corner.release();
+        QVERIFY(pictured(shop) != str("10.00,10.00 60.00,40.00"));
+        QVERIFY(numbers.brings("10.00,15.00 60.00,45.00"));
+        QCOMPARE(pictured(shop), str("10.00,15.00 60.00,45.00"));
+        QCOMPARE(shop.messages.size(), 1);
+        QVERIFY(numbers.isAt({10, 15}));
+        QCOMPARE(numbers.shows("width"), Numbers::shown(50));
+    }
+
+    // A circle is one afterwards, and has its number.
+    void shapesStayWhatTheyAre() {
+        QSettings().remove(str("transformTool"));
+        Workshop shop(0);
+        QCOMPARE(run(shop.project(), "draw.circle",
+                     obj({{"on", layerIds(shop)[0]},
+                          {"centre", QJsonArray{100.0, 100.0}},
+                          {"radius", 20}})),
+                 QString());
+        QVERIFY(hasObjects(shop, 1));
+        shop.click({80, 100});
+        QCOMPARE(shop.selected().size(), 1);
+        action(shop.window, "Transform Tool")->trigger();
+        Pulling corner{shop, kUpperRight};
+        corner.drag({171.3, 158.9}, Qt::ControlModifier);
+        QVERIFY(shop.settles());
+        Pulling turn{shop, kTurn};
+        turn.drag({60, 170});
+        QVERIFY(shop.settles());
+        const QJsonObject one =
+            shop.agent->command("query.get", obj({{"object", shop.selected().front()}}));
+        const QJsonObject shape = one.value(str("value"))[str("object")][str("shape")].toObject();
+        // Its numbers are those it was drawn with, and the matrix has what became of them.
+        QCOMPARE(shape.value(str("rx")).toDouble(), shape.value(str("ry")).toDouble());
+        const QJsonArray m = shape.value(str("matrix")).toArray();
+        QCOMPARE(m.size(), 6);
+        const geom::Transform matrix{m[0].toDouble(), m[1].toDouble(), m[2].toDouble(),
+                                     m[3].toDouble(), m[4].toDouble(), m[5].toDouble()};
+        QVERIFY(matrix.keepsCircles());
+        QVERIFY2(matrix.largestScale() > 1.9, qPrintable(QString::number(matrix.largestScale())));
+        QCOMPARE(shop.messages, QStringList{});
     }
 
     // The mouse and the arrow keys go on working, and the numbers follow.

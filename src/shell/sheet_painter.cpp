@@ -120,7 +120,7 @@ private:
         double deviation = 0.0;
     };
     static Brushwork begin(QPainter& painter, const Camera& camera, const QRectF& area,
-                           geom::Vec2 moved);
+                           const geom::Transform& way);
     static void setPen(QPainter& painter, const QColor& colour, double width);
     void draw(QPainter& painter, const Brushwork& work, const proto::DrawablePtr& drawable);
     template <typename F> void forMarked(const IdSet& ids, F&& f) const;
@@ -151,19 +151,22 @@ void LinePainter::show(proto::ViewPtr view, const doc::Id& sheet) {
 }
 
 LinePainter::Brushwork LinePainter::begin(QPainter& painter, const Camera& camera,
-                                          const QRectF& area, geom::Vec2 moved) {
-    const double pixel = 1.0 / camera.scale();
+                                          const QRectF& area, const geom::Transform& way) {
+    // Of the objects as they are before they go that way.
+    const double pixel = 1.0 / (camera.scale() * way.largestScale());
     // Two pixels more, as drawn lines have a width.
-    const geom::Vec2 more{2.0 * pixel, 2.0 * pixel};
+    const QRectF wide = area.adjusted(-2.0, -2.0, 2.0, 2.0);
     Brushwork work;
-    work.shown.include(camera.toSheet(area.bottomLeft()) - more - moved);
-    work.shown.include(camera.toSheet(area.topRight()) + more - moved);
+    if (const auto back = way.inverse())
+        for (const QPointF corner :
+             {wide.topLeft(), wide.topRight(), wide.bottomLeft(), wide.bottomRight()})
+            work.shown.include((*back)(camera.toSheet(corner)));
     work.pixel = pixel;
     // In steps of two, so that a little zooming does not make all lines anew.
     work.deviation = std::exp2(std::floor(std::log2(kDeviation * pixel)));
     painter.setRenderHint(QPainter::Antialiasing);
     painter.setTransform(camera.transform(), true);
-    painter.translate(moved.x, moved.y);
+    painter.setTransform(QTransform(way.a, way.b, way.c, way.d, way.e, way.f), true);
     painter.setBrush(Qt::NoBrush);
     return work;
 }
@@ -226,7 +229,7 @@ template <typename F> void LinePainter::forMarked(const IdSet& ids, F&& f) const
 void LinePainter::paintMarks(QPainter& painter, const Camera& camera, const QRectF& area,
                              const Marks& marks, const std::atomic<bool>& stop) {
     painter.save();
-    const Brushwork work = begin(painter, camera, area, marks.moved);
+    const Brushwork work = begin(painter, camera, area, marks.way);
     setPen(painter, marks.colour, kMarkWidth);
     forMarked(*marks.ids, [&](const proto::DrawablePtr& drawable) {
         if (!stop)

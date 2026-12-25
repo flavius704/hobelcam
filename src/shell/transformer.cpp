@@ -59,6 +59,51 @@ std::optional<geom::Vec2> wayOf(const std::vector<SheetIndex::Object>& before,
     return by;
 }
 
+// An outline that is made anew for its size can be so far from the one before that was enlarged.
+bool isNear(geom::Vec2 a, geom::Vec2 b) {
+    return geom::distance(a, b) <= 2.0 * geom::tol::kCurve;
+}
+
+bool isSizedBy(const geom::Transform& size, const SheetIndex::Object& before,
+               const SheetIndex::Object& after) {
+    const auto goes = [&](geom::Vec2 from, geom::Vec2 to) { return isNear(size(from), to); };
+    // Curves can have become others, and more of them. A turn is told by where they begin.
+    return goes(before.bounds.min, after.bounds.min) && goes(before.bounds.max, after.bounds.max) &&
+           std::ranges::equal(
+               before.drawable->contours, after.drawable->contours,
+               [&](const geom::Contour& a, const geom::Contour& b) {
+                   const auto& old = a.segments();
+                   const auto& now = b.segments();
+                   return goes(old.front().start(), now.front().start()) &&
+                          goes(old.back().end(), now.back().end()) &&
+                          (old.size() != now.size() ||
+                           std::ranges::equal(
+                               old, now, [&](const geom::Segment& one, const geom::Segment& other) {
+                                   return goes(one.end(), other.end());
+                               }));
+               });
+}
+
+// How all of them were sized, if that is the same for each. A place that stayed where it was
+// stays there exactly.
+std::optional<geom::Transform> sizeOf(const std::vector<SheetIndex::Object>& before,
+                                      const geom::Bounds& from,
+                                      const std::vector<SheetIndex::Object>& after,
+                                      const geom::Bounds& to) {
+    if (before.empty())
+        return std::nullopt;
+    const auto factor = [](double was, double is) {
+        return was > geom::tol::kSamePoint && is > geom::tol::kSamePoint ? is / was : 1.0;
+    };
+    const double x = factor(from.width(), to.width());
+    const double y = factor(from.height(), to.height());
+    const geom::Transform size{x, 0, 0, y, to.min.x - x * from.min.x, to.min.y - y * from.min.y};
+    for (std::size_t i = 0; i < before.size(); ++i)
+        if (!isSizedBy(size, before[i], after[i]))
+            return std::nullopt;
+    return size;
+}
+
 } // namespace
 
 geom::Vec2 placeOf(Anchor anchor, const geom::Bounds& box) {
@@ -71,14 +116,20 @@ geom::Vec2 placeOf(Anchor anchor, const geom::Bounds& box) {
 
 bool Transformer::take(std::vector<SheetIndex::Object> objects) {
     const std::vector<SheetIndex::Object> before = m_objects;
+    const geom::Bounds box = m_box;
     const std::optional<Anchor> on = anchor();
     set(std::move(objects));
     if (!areSame(before, m_objects)) {
         choose(m_anchor);
         return true;
     }
-    if (const auto by = wayOf(before, m_objects); by && m_point)
-        moveAlong(on, *by);
+    if (!m_point)
+        return false;
+    if (const auto by = wayOf(before, m_objects))
+        goAlong(on, geom::Transform::translation(*by));
+    else if (const auto size = sizeOf(before, box, m_objects, m_box);
+             size && (on || !isNear((*size)(*m_point), *m_point)))
+        goAlong(on, *size);
     return false;
 }
 
@@ -88,7 +139,7 @@ void Transformer::follow(std::vector<SheetIndex::Object> objects, geom::Vec2 by)
     // Without a point there is none that could go along.
     if (isEmpty() || !m_point)
         return choose(m_anchor);
-    moveAlong(on, by);
+    goAlong(on, geom::Transform::translation(by));
 }
 
 void Transformer::set(std::vector<SheetIndex::Object> objects) {
@@ -99,9 +150,9 @@ void Transformer::set(std::vector<SheetIndex::Object> objects) {
         m_box.include(object.bounds);
 }
 
-void Transformer::moveAlong(const std::optional<Anchor>& on, geom::Vec2 by) {
+void Transformer::goAlong(const std::optional<Anchor>& on, const geom::Transform& way) {
     // From the box if it can be, so that many small moves do not add up to an error.
-    m_point = on ? placeOf(*on, m_box) : *m_point + by;
+    m_point = on ? placeOf(*on, m_box) : way(*m_point);
 }
 
 void Transformer::choose(Anchor anchor) {

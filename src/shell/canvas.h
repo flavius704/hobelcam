@@ -4,6 +4,7 @@
 #include "shell/draw_tool.h"
 #include "shell/frame_maker.h"
 #include "shell/hand.h"
+#include "shell/handles.h"
 
 #include <QWidget>
 
@@ -120,6 +121,16 @@ public:
     // The point that numbers about the selected objects refer to. It goes along with a drag.
     void setReference(std::optional<geom::Vec2> point);
     const std::optional<geom::Vec2>& reference() const { return m_reference; }
+    // With a box around them they have handles, to turn and size them and to move that point.
+    // Nothing for none. What is being pulled goes on as it began.
+    void setBox(const std::optional<geom::Bounds>& box);
+    // Whether a size keeps the proportions. A held Shift means the other.
+    void setProportional(bool isProportional) { m_isProportional = isProportional; }
+    // The handles that show now, which is none while one is being pulled.
+    std::optional<Handles> handles() const;
+    // What it has come to so far. The point is where it would be.
+    const std::optional<Pull>& pull() const { return m_pull; }
+    std::optional<geom::Vec2> pulledPoint() const;
 
     const SheetIndex& index(); // of what is shown
     double reach() const;      // of the pointer, in mm
@@ -138,6 +149,9 @@ signals:
     void selectAsked(const std::vector<hobel::doc::Id>& ids); // instead of what is selected
     void moveAsked(const std::vector<hobel::doc::Id>& ids, hobel::geom::Vec2 by);
     void removeAsked(const std::vector<hobel::doc::Id>& ids);
+    void pulled(); // pull() or pulledPoint() is another one, or there is none any more
+    void pullAsked(const std::vector<hobel::doc::Id>& ids, const hobel::shell::Pull& pull);
+    void referenceAsked(hobel::geom::Vec2 point);
 
     // An object was double-clicked. The first click has selected it.
     void openAsked();
@@ -171,8 +185,10 @@ protected:
 
 private:
     void take(const Frame& frame);
-    // `travel` is how far, in mm, what is in the picture has gone since.
-    void paintFrame(QPainter& painter, const Frame& frame, geom::Vec2 travel) const;
+    // `before` and `now` are the travel of what is in the picture then and now.
+    void paintFrame(QPainter& painter, const Frame& frame, const geom::Transform& before,
+                    const geom::Transform& now) const;
+    void paintHandles(QPainter& painter) const;
     void paintSelectionFrame(QPainter& painter) const;
     void paintPlaces(QPainter& painter) const;
     void paintDrawing(QPainter& painter) const;
@@ -186,7 +202,8 @@ private:
         Press, // the left button is down, and has not moved far enough to mean anything
         Frame, // around objects to select
         Move,  // of the selected objects
-        Nudge  // of them with the arrow keys
+        Nudge, // of them with the arrow keys
+        Pull   // at a handle
     };
     void press(const QMouseEvent& event);
     void drag(const QMouseEvent& event);
@@ -196,7 +213,12 @@ private:
     void finishMove();
     void endGesture();
     void moveTo(QPointF to, bool isOther); // than setSnapping() says
-    void setMoved(geom::Vec2 moved);
+    void setMoved(const geom::Transform& moved);
+    void moveBy(geom::Vec2 by) { setMoved(geom::Transform::translation(by)); }
+    geom::Transform takeMoved(); // from here on the view has it
+    void pullTo(QPointF to, Qt::KeyboardModifiers held);
+    void finishPull();
+    bool pullKey(const QKeyEvent& event, bool isDown); // false if it means nothing for it
     bool nudge(const QKeyEvent& event); // false if there is nothing to move
     void ask(const std::vector<doc::Id>& ids);
 
@@ -228,6 +250,7 @@ private:
         std::optional<doc::Id> hit; // the object there
         bool isMove = false;        // it moves the selected objects if it goes on
         bool isAdding = false;      // to what is selected
+        std::optional<Handle> handle;
     } m_press;
     std::vector<doc::Id> m_moving;
     IdSet m_held;                     // the same
@@ -239,6 +262,13 @@ private:
     int m_nudgedX = 0;
     int m_nudgedY = 0;
     bool m_isOverSelected = false;
+
+    std::optional<geom::Bounds> m_box;
+    bool m_isProportional = false;
+    std::optional<Handle> m_over;     // where the pointer is
+    std::optional<Handles> m_pulling; // as they were when it began
+    std::optional<Pull> m_pull;
+    std::optional<geom::Vec2> m_pulledPoint;
 
     std::vector<geom::Vec2> m_places;
 
@@ -276,7 +306,8 @@ private:
     SheetIndex m_index;
     bool m_isIndexed = false; // it is made when it is needed
     // What travel was when the objects before these were selected no longer.
-    geom::Vec2 m_travelBefore;
+    geom::Transform m_travelBefore;
+    geom::Transform m_settled; // the travel without what is being done now
 
     std::optional<Frame> m_objects;
     std::optional<Frame> m_marks;

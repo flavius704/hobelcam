@@ -153,6 +153,8 @@ private:
     void askWhetherPath(const doc::Id& object);
     void carryOut(const TransformOrder& order);
     void copyBy(const std::vector<doc::Id>& ids, const Transformer::Call& call, geom::Vec2 by);
+    // What follows one of these tools once the host has done it to what is selected now.
+    std::function<void(const QJsonObject& result)> whenDone(const PathTool& tool);
     // For the strip of a tool that a single corner can be clicked for.
     bool isAtCorners() const;
     CornerPicker::Look showCorner(std::optional<geom::Vec2> point); // the pointer is there

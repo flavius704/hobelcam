@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <span>
+#include <utility>
 
 namespace hobel::shell {
 namespace {
@@ -259,6 +260,7 @@ TransformPanel::TransformPanel(const Transformer& transformer, QWidget* parent)
     });
     connect(m_isProportional, &QCheckBox::toggled, this, [this](bool isChecked) {
         QSettings().setValue(setting("proportional"), isChecked);
+        emit proportionalChanged(isChecked);
         // Only one of them counts from now on, and the other one has to say so.
         if (isChecked && m_parts[Width].state == State::Typed)
             m_parts[Height].state = State::Shown;
@@ -324,6 +326,48 @@ void TransformPanel::setFocusToFirst() {
 void TransformPanel::setPicking(bool isPicking) {
     m_pick->setChecked(isPicking);
     look();
+}
+
+bool TransformPanel::isProportional() const {
+    return m_isProportional->isChecked();
+}
+
+void TransformPanel::follow(const std::optional<Pull>& pull,
+                            const std::optional<geom::Vec2>& point) {
+    if (!pull && !point) {
+        if (m_angleBefore)
+            m_parts[Angle].line->showText(*std::exchange(m_angleBefore, std::nullopt));
+        return refresh(false);
+    }
+    const auto show = [&](std::size_t part, double value) {
+        // What was typed there was about what is no longer so.
+        m_parts[part].state = State::Shown;
+        m_parts[part].line->showText(shown(value));
+    };
+    if (pull && pull->kind == Pull::Kind::Turn) {
+        if (!m_angleBefore)
+            m_angleBefore = m_parts[Angle].line->text();
+        m_parts[Angle].line->showText(shown(isClockwise() ? -pull->angle : pull->angle));
+        look();
+        return m_hint->setText(tr("With Shift it turns in steps of 15 degrees."));
+    }
+    if (pull) {
+        const bool isPercent = m_unit->currentIndex() == 1;
+        const geom::Bounds& box = m_transformer.box();
+        show(Width, pull->factors.x * (isPercent ? kPercent : box.width()));
+        show(Height, pull->factors.y * (isPercent ? kPercent : box.height()));
+    }
+    if (point) {
+        show(ToX, point->x);
+        show(ToY, point->y);
+    }
+    look();
+    if (pull)
+        m_hint->setText(isProportional()
+                            ? tr("With Shift it is sized without keeping the proportions, with "
+                                 "Alt about the marked point.")
+                            : tr("With Shift the proportions are kept, with Alt it is sized about "
+                                 "the marked point."));
 }
 
 std::optional<double> TransformPanel::shownValue(std::size_t part) const {
