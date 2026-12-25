@@ -26,8 +26,8 @@ namespace {
 // With the address sanitizer the slowest of these takes 3.9 s alone, and other tests run beside it.
 #ifdef __SANITIZE_ADDRESS__
 constexpr qint64 kSlower = 6;
-// Each kind of things around takes over half a minute with all rounds. The first of them go through
-// the same code.
+// All rounds of all kinds of things around take minutes. The first of them, all kinds together, go
+// through the same code.
 constexpr int kRoundsAround = 50;
 #else
 constexpr qint64 kSlower = 1;
