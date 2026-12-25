@@ -859,6 +859,8 @@ private slots:
         type(drawing, "letter-spacing", -12.5);
         type(drawing, "line-spacing", 150.0);
         QVERIFY(madeBy(drawing).contains(str(R"("letter_spacing":-0.125,"line_spacing":1.5)")));
+        // Nor does typing bring the place back.
+        QVERIFY(madeBy(drawing).contains(str(R"("at":[5.5,0])")));
         type(drawing, "line-spacing", 0.0);
         QCOMPARE(madeBy(drawing), str("nothing"));
         QVERIFY(drawing.why().startsWith(str("From line to line:")));
