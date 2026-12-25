@@ -177,20 +177,21 @@ private slots:
                                {u"new"_s, true},
                                {u"objects"_s, objects}};
         };
-        QCOMPARE(reply.value().value,
-                 (QJsonObject{{u"total"_s, 3},
-                              {u"ids"_s, QJsonArray{u"v3"_s, u"v4"_s, u"v5"_s}},
-                              {u"layers"_s,
-                               QJsonArray{line("l4", "Grooves", 2), line("l5", "Empty", 0),
-                                          line("l6", "Notes", 1)}},
-                              {u"layers_total"_s, 3},
-                              {u"notes"_s, QJsonArray{QJsonObject{{u"code"_s, u"unsupported"_s},
-                                                                  {u"what"_s, u"HATCH"_s},
-                                                                  {u"count"_s, 3},
-                                                                  {u"message"_s, u"Left out."_s}}}},
-                              {u"notes_total"_s, 1},
-                              {u"min"_s, QJsonArray{-3, 1}},
-                              {u"max"_s, QJsonArray{12, 21}}}));
+        QCOMPARE(
+            reply.value().value,
+            (QJsonObject{{u"total"_s, 3},
+                         {u"ids"_s, QJsonArray{u"v3"_s, u"v4"_s, u"v5"_s}},
+                         {u"layers"_s, QJsonArray{line("l4", "Grooves", 2), line("l5", "Empty", 0),
+                                                  line("l6", "Notes", 1)}},
+                         {u"layers_total"_s, 3},
+                         {u"notes"_s, QJsonArray{QJsonObject{{u"code"_s, u"unsupported"_s},
+                                                             {u"what"_s, u"HATCH"_s},
+                                                             {u"count"_s, 3},
+                                                             {u"message"_s, u"Left out."_s}}}},
+                         {u"notes_total"_s, 1},
+                         {u"takes_layers_by"_s, false},
+                         {u"min"_s, QJsonArray{-3, 1}},
+                         {u"max"_s, QJsonArray{12, 21}}}));
 
         QVERIFY(session.run(u"project.undo"_s, {}, Author::Mcp));
         QCOMPARE(layersOf(session), u"l1 Cut: v1; l2 Holes: ");
@@ -346,13 +347,16 @@ private slots:
         const auto plain = Run{session}();
         QVERIFY(plain);
         QVERIFY(!plain.value().value.contains(u"pages"_s));
+        QCOMPARE(plain.value().value.value(u"takes_layers_by"_s), QJsonValue(false));
         QVERIFY(!file().asked.page);
         QVERIFY(!file().asked.layersByColour);
 
         file().drawing.pageCount = 12;
+        file().drawing.canSortByColour = true;
         const auto reply = Run{session}({{u"page"_s, 7}, {u"layers_by"_s, u"colour"_s}});
         QVERIFY(reply);
         QCOMPARE(reply.value().value.value(u"pages"_s), QJsonValue(12));
+        QCOMPARE(reply.value().value.value(u"takes_layers_by"_s), QJsonValue(true));
         QCOMPARE(file().asked.page, std::optional<qint64>(7));
         QVERIFY(file().asked.layersByColour);
         QVERIFY(Run{session}({{u"layers_by"_s, u"file"_s}}));

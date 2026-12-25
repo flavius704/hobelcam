@@ -170,11 +170,11 @@ QJsonObject ImportDialog::args() const {
                      {text("same_layers"), m_merge->isChecked() ? text("merge") : text("new")}};
     if (const QString units = m_units->currentData().toString(); !units.isEmpty())
         args.insert(text("units"), units);
-    // Refused for a file without pages.
-    if (m_hasPages) {
+    // Refused for other files.
+    if (m_hasPages)
         args.insert(text("page"), m_page->value());
+    if (m_takesLayersBy)
         args.insert(text("layers_by"), m_layersBy->currentData().toString());
-    }
     return args;
 }
 
@@ -242,6 +242,9 @@ void ImportDialog::showResult(const QJsonObject& value) {
         m_page->setMaximum(pages);
         m_page->setSuffix(tr(" of %1").arg(pages));
         m_form->setRowVisible(m_page, pages > 1);
+    }
+    if (value.value(text("takes_layers_by")).toBool()) {
+        m_takesLayersBy = true;
         m_form->setRowVisible(m_layersBy, true);
     }
 

@@ -41,6 +41,7 @@ struct ImportedDrawing {
     std::vector<ImportNote> notes;
     geom::Bounds bounds; // of all objects, also those on hidden layers
     std::optional<qint64> pageCount; // of the file, for formats with pages
+    bool canSortByColour = false;    // or by the layers of the file, as ImportRequest asks
 };
 
 } // namespace hobel::doc

@@ -157,6 +157,7 @@ Result<doc::ImportedDrawing> asResult(io::ImportedPdf read, const doc::ImportReq
     const qint64 pages = read.pages;
     doc::ImportedDrawing drawing(std::move(read));
     drawing.pageCount = pages;
+    drawing.canSortByColour = true;
     tellOtherPages(drawing, request, pages);
     return drawing;
 }
@@ -294,7 +295,9 @@ Result<doc::ImportedDrawing> readDrawing(const doc::CommandContext& context,
         uncoloured.layersByColour = false;
         if (auto unsupported = refusedOption(uncoloured, QStringLiteral("Old Illustrator")))
             return std::move(*unsupported);
-        return doc::ImportedDrawing(std::move(drawing));
+        doc::ImportedDrawing sortable(std::move(drawing));
+        sortable.canSortByColour = true;
+        return sortable;
     }
     const bool isSvg = looksLikeSvg(bytes.value());
     if (!isSvg) {

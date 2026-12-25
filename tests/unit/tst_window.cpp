@@ -1979,7 +1979,7 @@ private slots:
         QCOMPARE(import.warning(), QString());
         QVERIFY(!import.part<QSpinBox>("page").isVisible());
         QCOMPARE(import.part<QComboBox>("layersBy").isVisible(),
-                 name.endsWith(u"pdf") || name == u"a.ai");
+                 name.endsWith(u"pdf") || name.endsWith(u"ai"));
         // Until then nothing has changed.
         QCOMPARE(shop.project().view()->revision, revision);
         QCOMPARE(objectsIn(shop.project()), std::size_t(1));
@@ -2145,6 +2145,27 @@ private slots:
         page.setValue(2);
         QVERIFY(import.isShown());
         QCOMPARE(import.size(), str("20 \xd7 10 mm"));
+        QCOMPARE(import.layers(), QStringList{str("Panel|2|new")});
+        import.choose("layersBy", "colour");
+        QVERIFY(import.isShown());
+        QCOMPARE(import.layers().size(), 2);
+        QVERIFY(import.isDone());
+        QVERIFY(until([&] { return shop.selected().size() == 2; }));
+        QCOMPARE(shop.project().view()->sheets[0].layers.size(), std::size_t(3));
+    }
+
+    // An old Illustrator file has no pages, but layers that can be sorted.
+    void sortsAnOldFileByColour() {
+        write("old.ai", "%!PS-Adobe-3.0 EPSF-3.0\n%%Creator: Adobe Illustrator(TM) 5.0\n"
+                        "%AI5_FileFormat 1.2\n%%EndSetup\n"
+                        "%AI5_BeginLayer\n1 1 1 1 0 0 0 79 128 255 Lb\n(Panel) Ln\n"
+                        "1 0 0 XA\n0 0 m 72 0 L S\n0 1 0 XA\n0 72 m 72 72 L S\n"
+                        "LB\n%AI5_EndLayer--\n%%Trailer\n%%EOF\n");
+        Workshop shop(0);
+        Import import(shop, file("old.ai"));
+        QVERIFY(import.isShown());
+        QVERIFY(!import.part<QSpinBox>("page").isVisible());
+        QVERIFY(import.part<QComboBox>("layersBy").isVisible());
         QCOMPARE(import.layers(), QStringList{str("Panel|2|new")});
         import.choose("layersBy", "colour");
         QVERIFY(import.isShown());
