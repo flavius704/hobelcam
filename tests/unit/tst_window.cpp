@@ -10162,6 +10162,318 @@ private slots:
         QVERIFY(answersAll(*c));
         QCOMPARE(objectsIn(*c), std::size_t(1));
     }
+
+    // ---- Review of a0721c6
+
+    // The same mixture with waits in between, so that some refusals are known when the person
+    // goes on, while other things still wait. Whoever knows of all that went wrong gets exactly
+    // what they asked for, and nothing is left out.
+    void historyOnceItIsKnown() {
+        auto c = ready(ProjectPath::untitled(), Mode::New);
+        std::mt19937 random(5);
+        const auto pick = [&](int n) { return std::uniform_int_distribution(0, n - 1)(random); };
+        const auto nothing = [](const auto&) {};
+        const QJsonObject bad =
+            obj({{"on", str("l99")}, {"corner", QJsonArray{0, 0}}, {"size", QJsonArray{50, 30}}});
+        const auto batch = [](const QJsonObject& last) {
+            const QString name = str("draw.rectangle");
+            return obj({{"steps", QJsonArray{obj({{"name", name}, {"args", rectangle()}}),
+                                             obj({{"name", name}, {"args", last}})}}});
+        };
+        int dropped = 0;
+        connect(c.get(), &ProjectClient::historyDropped, c.get(), [&] { ++dropped; });
+        int exact = 0;
+        for (int run = 0; run < 16; ++run) {
+            std::vector<int> steps;
+            std::vector<int> undone;
+            std::map<int, QStringList> made;
+            int last = 0;
+            int unknown = 0; // refusals that are still to come
+            int refusedHistory = 0;
+            bool isBlind = false; // for an undo or redo
+            QString story;
+            dropped = 0;
+            const auto wait = [&] {
+                for (int i = 0; i < 5; ++i)
+                    c->command(str("project.info"), {}, nothing);
+            };
+            const auto ask = [&](const QString& name, const QJsonObject& args, bool isStep) {
+                const int tag = ++last;
+                if (isStep) {
+                    steps.push_back(tag);
+                    undone.clear();
+                }
+                return c->command(name, args, [&, tag](const auto& outcome) {
+                    if (const auto* result = std::get_if<QJsonObject>(&outcome)) {
+                        for (const auto& id : result->value(str("created")).toArray())
+                            made[tag] += id.toString();
+                        return;
+                    }
+                    --unknown;
+                    std::erase(steps, tag);
+                    std::erase(undone, tag);
+                });
+            };
+            wait();
+            for (int i = 0, n = 4 + pick(12); i < n; ++i) {
+                const int what = pick(14);
+                if (what < 3) {
+                    story += str("step ");
+                    ask(str("draw.rectangle"), rectangle(), true);
+                } else if (what == 3) {
+                    story += str("batch ");
+                    ask(str("project.batch"), batch(rectangle()), true);
+                } else if (what < 6) {
+                    ++unknown;
+                    const int kind = pick(3);
+                    story += str("refused%1 ").arg(kind);
+                    if (kind == 0)
+                        ask(str("draw.rectangle"), bad, true);
+                    else if (kind == 1)
+                        ask(str("project.batch"), batch(bad), true);
+                    else
+                        ask(str("query.nodes"), obj({{"object", "v99999"}}), false);
+                } else if (what == 6) {
+                    story += str("cancelled ");
+                    c->cancel(c->command(str("draw.rectangle"), rectangle(), nothing));
+                } else if (what < 9) {
+                    story += str("known ");
+                    wait();
+                    QVERIFY(until([&] { return unknown == 0; }));
+                } else {
+                    const bool isUndo = what < 12;
+                    std::vector<int>& from = isUndo ? steps : undone;
+                    if (from.empty())
+                        continue;
+                    story += isUndo ? str("undo ") : str("redo ");
+                    isBlind = isBlind || unknown > 0;
+                    (isUndo ? undone : steps).push_back(from.back());
+                    from.pop_back();
+                    const auto reply = [&](const auto& outcome) {
+                        refusedHistory += std::holds_alternative<proto::RpcError>(outcome) ? 1 : 0;
+                    };
+                    isUndo ? c->undo(reply) : c->redo(reply);
+                }
+            }
+            QVERIFY(answersAll(*c));
+            const QByteArray what = (str("Run %1: ").arg(run) + story).toUtf8();
+            QVERIFY2(isBlind || (dropped == 0 && refusedHistory == 0), what.constData());
+            if (isBlind)
+                continue;
+            ++exact;
+            for (const auto& [tag, ids] : made)
+                for (const QString& id : ids)
+                    QVERIFY2((objectIn(c->view(), qPrintable(id)) != nullptr) ==
+                                 (std::ranges::find(steps, tag) != steps.end()),
+                             what.constData());
+        }
+        QVERIFY(exact >= 5);
+    }
+
+    // Two refused ones and an older step: the first two undos are meant for the refused ones, and
+    // only the third for the older one.
+    void undosOfSeveralRefusedOnes_data() {
+        QTest::addColumn<int>("undos");
+        QTest::addColumn<int>("left");
+        QTest::newRow("one") << 1 << 2;
+        QTest::newRow("two") << 2 << 2;
+        QTest::newRow("three") << 3 << 1;
+        QTest::newRow("four") << 4 << 0;
+    }
+    void undosOfSeveralRefusedOnes() {
+        QFETCH(const int, undos);
+        QFETCH(const int, left);
+        auto c = ready(ProjectPath::untitled(), Mode::New);
+        const auto nothing = [](const auto&) {};
+        const QJsonObject bad =
+            obj({{"on", str("l99")}, {"corner", QJsonArray{0, 0}}, {"size", QJsonArray{50, 30}}});
+        QCOMPARE(run(*c, "draw.rectangle", rectangle()), QString());
+        QCOMPARE(run(*c, "draw.rectangle", rectangle()), QString());
+        QVERIFY(answersAll(*c));
+        c->command(str("draw.rectangle"), bad, nothing);
+        c->command(str("draw.rectangle"), bad, nothing);
+        c->command(str("project.info"), {}, nothing);
+        for (int i = 0; i < undos; ++i)
+            c->undo(nothing);
+        QVERIFY(answersAll(*c));
+        QCOMPARE(objectsIn(*c), std::size_t(left));
+    }
+
+    // What changes nothing is no step for the host. The undo takes the last one that is, and the
+    // redo of what was undone before is still there.
+    void historyAroundWhatChangesNothing() {
+        auto c = ready(ProjectPath::untitled(), Mode::New);
+        const auto nothing = [](const auto&) {};
+        const auto still = [&] {
+            c->command(
+                str("transform.move"), obj({{"objects", str("v1")}, {"by", QJsonArray{0, 0}}}),
+                [](const auto& outcome) { QVERIFY(std::holds_alternative<QJsonObject>(outcome)); });
+        };
+        QCOMPARE(run(*c, "draw.rectangle", rectangle()), QString());
+        QCOMPARE(run(*c, "draw.rectangle", rectangle()), QString());
+        QVERIFY(answersAll(*c));
+        c->command(str("project.info"), {}, nothing);
+        still();
+        c->undo(nothing);
+        still();
+        c->redo(nothing);
+        c->undo(nothing);
+        still();
+        QVERIFY(answersAll(*c));
+        QCOMPARE(objectsIn(*c), std::size_t(1));
+        QCOMPARE(run(*c, "project.redo"), QString());
+    }
+
+    // Another program makes a step while something waits here. Whoever knows of the refusal sees
+    // that step as the last one, whoever does not still means the refused one.
+    void undoWithAStepOfAnother_data() {
+        QTest::addColumn<bool>("isKnown");
+        QTest::newRow("known") << true;
+        QTest::newRow("not_known") << false;
+    }
+    void undoWithAStepOfAnother() {
+        QFETCH(const bool, isKnown);
+        makeFile("a.hbl");
+        const auto path = ProjectPath::of(file("a.hbl"), ProjectPath::For::Existing).value();
+        auto c = ready(path, Mode::Open);
+        const auto nothing = [](const auto&) {};
+        QCOMPARE(run(*c, "draw.rectangle", rectangle(100)), QString());
+        auto agent = join(path);
+        QVERIFY(agent);
+        QVERIFY(until([&] { return objectsIn(*c) == 2; }));
+        const auto refused = [&](bool& isAnswered) {
+            c->command(str("draw.rectangle"),
+                       obj({{"on", str("l99")},
+                            {"corner", QJsonArray{0, 0}},
+                            {"size", QJsonArray{50, 30}}}),
+                       [&isAnswered](const auto&) { isAnswered = true; });
+        };
+        int left = 150;
+        const auto slow = [&](int n) {
+            for (int i = 0; i < n; ++i)
+                c->command(str("project.info"), {}, [&](const auto&) { --left; });
+        };
+        bool isAnswered = false;
+        if (isKnown)
+            refused(isAnswered);
+        slow(150);
+        if (!isKnown)
+            refused(isAnswered);
+        c->command(str("project.info"), {}, nothing);
+        const std::int64_t id = agent->sendCommand("draw.rectangle", rectangle(200));
+        QVERIFY(until([&] { return objectsIn(*c) == 3 && c->seen() == c->view()->revision; }));
+        QVERIFY(!isKnown || until([&] { return isAnswered; }));
+        QCOMPARE(isAnswered, isKnown);
+        QVERIFY(left > 0);
+        c->undo(nothing);
+        QVERIFY(answersAll(*c));
+        QVERIFY(std::holds_alternative<QJsonObject>(agent->reply(id).outcome));
+        QCOMPARE(objectsIn(*c), std::size_t(isKnown ? 2 : 3));
+        agent.reset();
+        QVERIFY(until([&] { return c->others().empty(); }));
+    }
+
+    // One undo more than there are steps is refused by the host. What waits directly behind it is
+    // left out, and so is a redo a little further back. Nothing older comes back.
+    void redoBehindOneUndoTooMany() {
+        auto c = ready(ProjectPath::untitled(), Mode::New);
+        const auto nothing = [](const auto&) {};
+        QCOMPARE(run(*c, "draw.rectangle", rectangle()), QString());
+        QCOMPARE(run(*c, "draw.rectangle", rectangle()), QString());
+        c->undo(nothing);
+        QVERIFY(answersAll(*c));
+        c->command(str("project.info"), {}, nothing);
+        c->undo(nothing);
+        c->undo(nothing);
+        c->command(str("project.info"), {}, nothing);
+        c->redo(nothing);
+        QVERIFY(answersAll(*c));
+        QVERIFY(objectsIn(*c) <= 1);
+        c->redo(nothing);
+        QVERIFY(answersAll(*c));
+        QVERIFY(objectsIn(*c) >= 1);
+    }
+
+    // The first undo goes with a refused question. The one further back must not go too far.
+    void undoFurtherBehindARefusedQuestion() {
+        auto c = ready(ProjectPath::untitled(), Mode::New);
+        const auto nothing = [](const auto&) {};
+        for (int i = 0; i < 3; ++i)
+            QCOMPARE(run(*c, "draw.rectangle", rectangle()), QString());
+        QVERIFY(answersAll(*c));
+        c->command(str("query.nodes"), obj({{"object", "v99"}}), nothing);
+        c->undo(nothing);
+        c->command(str("project.info"), {}, nothing);
+        c->undo(nothing);
+        QVERIFY(answersAll(*c));
+        QVERIFY(objectsIn(*c) >= 1);
+        const std::size_t left = objectsIn(*c);
+        c->undo(nothing);
+        QVERIFY(answersAll(*c));
+        QCOMPARE(objectsIn(*c), left - 1);
+    }
+
+    // Nothing is asked for after it. An undo is meant for the refused step, and behind a new step
+    // there was nothing to redo.
+    void historyLastBehindARefusedStep_data() {
+        QTest::addColumn<bool>("isBatch");
+        QTest::addColumn<bool>("isUndo");
+        QTest::newRow("draw_undo") << false << true;
+        QTest::newRow("draw_redo") << false << false;
+        QTest::newRow("batch_undo") << true << true;
+        QTest::newRow("batch_redo") << true << false;
+    }
+    void historyLastBehindARefusedStep() {
+        QFETCH(const bool, isBatch);
+        QFETCH(const bool, isUndo);
+        auto c = ready(ProjectPath::untitled(), Mode::New);
+        const auto nothing = [](const auto&) {};
+        for (int i = 0; i < 3; ++i)
+            QCOMPARE(run(*c, "draw.rectangle", rectangle()), QString());
+        c->undo(nothing);
+        QVERIFY(answersAll(*c));
+        int dropped = 0;
+        int answered = 0;
+        connect(c.get(), &ProjectClient::historyDropped, c.get(), [&] { ++dropped; });
+        const QJsonObject bad =
+            obj({{"on", str("l99")}, {"corner", QJsonArray{0, 0}}, {"size", QJsonArray{50, 30}}});
+        const QString draw = str("draw.rectangle");
+        if (isBatch)
+            c->command(str("project.batch"),
+                       obj({{"steps", QJsonArray{obj({{"name", draw}, {"args", bad}})}}}), nothing);
+        else
+            c->command(draw, bad, nothing);
+        c->command(str("project.info"), {}, nothing);
+        const auto reply = [&](const auto&) { ++answered; };
+        isUndo ? c->undo(reply) : c->redo(reply);
+        QVERIFY(until([&] { return dropped + answered > 0; }));
+        QCOMPARE(dropped, 1);
+        QVERIFY(answersAll(*c));
+        QCOMPARE(objectsIn(*c), std::size_t(2));
+    }
+
+    // The first undo goes with the refused step. The next one is asked for when that is known.
+    void undoAgainOnceTheRefusalIsKnown() {
+        auto c = ready(ProjectPath::untitled(), Mode::New);
+        const auto nothing = [](const auto&) {};
+        QCOMPARE(run(*c, "draw.rectangle", rectangle()), QString());
+        QCOMPARE(run(*c, "draw.rectangle", rectangle()), QString());
+        QVERIFY(answersAll(*c));
+        bool isRefused = false;
+        int left = 100;
+        c->command(
+            str("draw.rectangle"),
+            obj({{"on", str("l99")}, {"corner", QJsonArray{0, 0}}, {"size", QJsonArray{50, 30}}}),
+            [&](const auto&) { isRefused = true; });
+        c->undo(nothing);
+        for (int i = 0; i < 100; ++i)
+            c->command(str("project.info"), {}, [&](const auto&) { --left; });
+        QVERIFY(until([&] { return isRefused; }));
+        QVERIFY(left > 0);
+        c->undo(nothing);
+        QVERIFY(answersAll(*c));
+        QCOMPARE(objectsIn(*c), std::size_t(1));
+    }
 };
 
 HOBEL_WIDGET_TEST_MAIN(WindowTest)
