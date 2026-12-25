@@ -32,7 +32,8 @@ endfunction()
 # Every test runs once under C and once under Lithuanian, which uses a decimal comma.
 # With CASES, function or function:row, each runs as a test of its own, for those that would
 # take too long one after the other. One left out of the list is not run at all.
-# With PARTS, for widget tests only, the functions are dealt out to that many tests, all of them.
+# With PARTS the functions are dealt out to that many tests, all of them. The program needs the main
+# function of HOBEL_PARTS_TEST_MAIN or HOBEL_WIDGET_TEST_MAIN: another runs everything in each part.
 function(hobel_test name)
   cmake_parse_arguments(PARSE_ARGV 1 arg "" "PARTS" "SOURCES;DEPENDS;CASES")
   add_executable(${name} ${arg_SOURCES})

@@ -26,8 +26,12 @@ namespace {
 // With the address sanitizer the slowest of these takes 3.9 s alone, and other tests run beside it.
 #ifdef __SANITIZE_ADDRESS__
 constexpr qint64 kSlower = 6;
+// Each kind of things around takes over half a minute with all rounds. The first of them go through
+// the same code.
+constexpr int kRoundsAround = 50;
 #else
 constexpr qint64 kSlower = 1;
+constexpr int kRoundsAround = 200;
 #endif
 
 QString str(const char* text) {
@@ -289,7 +293,7 @@ private slots:
         int free = 0;
         int turned = 0;
         QString first;
-        for (int round = 0; round < 200; ++round) {
+        for (int round = 0; round < kRoundsAround; ++round) {
             const Vec2 low{upTo(200) - 100, upTo(200) - 100};
             const Bounds plate{low, {low.x + 50 + upTo(100), low.y + 50 + upTo(100)}};
             const double d = std::array{
