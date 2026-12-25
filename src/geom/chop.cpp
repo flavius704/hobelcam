@@ -267,8 +267,8 @@ double reachOf(double clearance) {
 }
 
 // What of an outline lies where `depth` is not above 0, as outlines of their own. `depth` is linear
-// and `along` counts along the line where it is 0. `inward`
-// is the direction in which `depth` falls. An arc with both ends inside stays as it is.
+// and `along` counts along the line where it is 0. `inward` is the direction in which `depth`
+// falls. An arc with both ends inside stays as it is.
 template <typename Depth, typename Along>
 void addClipped(std::vector<Piece> outline, Vec2 inward, Depth depth, Along along,
                 std::vector<std::vector<Piece>>& to) {
@@ -442,7 +442,8 @@ std::optional<Vec2> meeting(const Piece& a, const Piece& b) {
             return p + (q - p) * (side3 / (side3 - side4));
         return std::nullopt;
     }
-    if (!a.isArc())
+    // The smaller circle first: beside it nothing is far away, and no digits are lost.
+    if (!a.isArc() || (b.isArc() && b.radius < a.radius))
         return meeting(b, a);
     // Both places where the circle of `a` meets the line of `b`, or the line through the places
     // where it meets the circle of `b`.
@@ -479,6 +480,7 @@ Closest closest(const Part& a, const Part& b, double limit, GoesOn goesOn) {
                      return detail::distanceTo(b.box, piece.from);
                  })->from;
     double guessed = kInfinity;
+    Vec2 guessedOnB = guess;
     for (int i = 0; i < 8; ++i) {
         const Vec2 there = b.nearestTo(guess);
         const Vec2 back = a.nearestTo(there);
@@ -486,8 +488,9 @@ Closest closest(const Part& a, const Part& b, double limit, GoesOn goesOn) {
             break;
         guessed = distance(there, back);
         guess = back;
+        guessedOnB = there;
     }
-    Closest best{std::min(limit, guessed + tol::kSamePoint), {}, {}};
+    Closest best{std::min(limit, guessed + tol::kSamePoint), guess, guessedOnB};
     constexpr int kAtOnce = 4096;
     int looks = 0;
     const auto mayGoOn = [&] { return ++looks % kAtOnce != 0 || goesOn(); };
