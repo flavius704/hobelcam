@@ -11016,6 +11016,80 @@ private slots:
         QCOMPARE(shop.selected(), QStringList{str("v2")});
         QCOMPARE(frameOf(shop, 0), str("10.00,110.00 60.00,140.00"));
     }
+
+    // ---- Review of dd58ed4
+
+    // A saving that is refused, and behind it, before it is answered, s: a selection, d: a new
+    // object, u: undo, r: redo. Then there are so many of the objects from before, and new ones.
+    void severalBehindARefusedSave_data() {
+        QTest::addColumn<QString>("presses");
+        QTest::addColumn<int>("old");
+        QTest::addColumn<int>("drawn");
+        QTest::addColumn<int>("dropped");
+        const auto row = [](const char* presses, int old, int drawn, int dropped) {
+            QTest::newRow(presses) << str(presses) << old << drawn << dropped;
+        };
+        row("susu", 3, 0, 2);
+        row("sussur", 3, 0, 3);
+        row("ssssu", 3, 0, 1);
+        row("sr", 3, 0, 1);
+        row("sudu", 3, 0, 1); // the last one is about the new object
+        row("sud", 3, 1, 1);
+        row("du", 3, 0, 0);
+    }
+    void severalBehindARefusedSave() {
+        QFETCH(const QString, presses);
+        QFETCH(const int, old);
+        QFETCH(const int, drawn);
+        QFETCH(const int, dropped);
+        for (const char* name : {"project.save-as", "project.export"}) {
+            write("there.hbl", "mine");
+            write("a.svg", "mine");
+            auto c = ready(ProjectPath::untitled(), Mode::New);
+            for (int i = 0; i < 4; ++i)
+                QCOMPARE(run(*c, "draw.rectangle", rectangle()), QString());
+            const auto nothing = [](const auto&) {};
+            c->undo(nothing); // so that there is one to redo
+            QVERIFY(answersAll(*c));
+            QCOMPARE(objectsIn(*c), std::size_t(3));
+            bool isRefused = false;
+            c->command(str(name),
+                       str(name) == u"project.export"
+                           ? obj({{"sheet", str("s1")}, {"file", file("a.svg")}})
+                           : obj({{"path", file("there.hbl")}}),
+                       [&](const auto& outcome) {
+                           isRefused = std::holds_alternative<proto::RpcError>(outcome);
+                       });
+            int asked = 0;
+            int answered = 0;
+            const auto reply = [&](const auto&) { ++answered; };
+            for (const QChar press : presses) {
+                if (press == u's') {
+                    c->command(str("selection.set"), obj({{"ids", QJsonArray{str("v1")}}}),
+                               nothing);
+                } else if (press == u'd') {
+                    c->command(str("draw.rectangle"), rectangle(200), nothing);
+                } else {
+                    ++asked;
+                    press == u'u' ? c->undo(reply) : c->redo(reply);
+                }
+            }
+            QVERIFY(answersAll(*c));
+            QVERIFY(isRefused);
+            const QByteArray told = str("%1: %2 objects, %3 of %4 dropped")
+                                        .arg(str(name))
+                                        .arg(objectsIn(*c))
+                                        .arg(asked - answered)
+                                        .arg(asked)
+                                        .toUtf8();
+            QVERIFY2(objectsIn(*c) == std::size_t(old + drawn), told.constData());
+            QVERIFY2(asked - answered == dropped, told.constData());
+            // Once all is answered, the next one is about what there is.
+            QCOMPARE(run(*c, "project.undo", {}), QString());
+            QVERIFY(answersAll(*c));
+            QCOMPARE(objectsIn(*c), std::size_t(old + drawn - 1));
+        }
+    }
 };
 
 HOBEL_WIDGET_TEST_MAIN(WindowTest)
