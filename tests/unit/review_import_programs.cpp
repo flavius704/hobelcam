@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <cmath>
 #include <memory>
+#include <numbers>
 
 using namespace hobel;
 using namespace hobel::doc;
@@ -395,6 +396,12 @@ private slots:
         row("turned in between", "gsave << /Orientation 1 >> setpagedevice grestore");
         row("no device in between", "gsave nulldevice 0 0 moveto 500 5 lineto stroke grestore");
         row("own end of the page", "<< /EndPage { exch pop 2 ne } /Orientation 1 >> setpagedevice");
+        row("left in a mess",
+            "save 1 2 3 20 { 5 dict begin } repeat /known 1 def /get { pop } def "
+            "/currentpagedevice { 5 } def /eq { stop } def",
+            "showpage 4 5 mark");
+        row("a mess without an end", "gsave 7 dict begin /not { stop } def /and 5 def", "[ 1 2");
+        row("ends without a device", "", "showpage nulldevice");
         row("global stays", "true setglobal << /PageSize [595 842] >> setpagedevice "
                             "currentglobal not { 5 5 translate } if false setglobal");
         row("local stays",
@@ -458,6 +465,34 @@ private slots:
             // The note rounds to two digits.
             QVERIFY2(off <= 1.05 * told, qPrintable(u"%1 mm off, told %2"_s.arg(off).arg(told)));
         }
+    }
+
+    // Lines that are scaled more in one direction than in the other are written with a matrix of
+    // their own. With what it loses, places still have to be as good as is said.
+    void turnedAndScaled_data() {
+        QTest::addColumn<double>("size"); // points
+        for (const double metres : {0.5, 2.0, 5.0, 10.0})
+            QTest::addRow("%g m", metres) << metres * 1000.0 / kPoint;
+    }
+    void turnedAndScaled() {
+        if (QStandardPaths::findExecutable(u"gs"_s).isEmpty())
+            QSKIP("Ghostscript is not installed");
+        QFETCH(const double, size);
+        const double length = std::round(size / 1.7);
+        const auto reply =
+            import("%!PS-Adobe-3.0\n33 rotate 1.7 1 scale 0 0 moveto " +
+                   QByteArray::number(length, 'f', 0) + " 0 lineto stroke showpage\n");
+        QVERIFY(reply);
+        const QJsonValue max = reply.value().value.value("max"_L1);
+        const double angle = 33.0 * std::numbers::pi / 180.0;
+        const double along = length * 1.7 * kPoint;
+        const double off = std::max(std::abs(max[0].toDouble() - along * std::cos(angle)),
+                                    std::abs(max[1].toDouble() - along * std::sin(angle)));
+        double told = 0.01; // without a note
+        for (const QJsonValue& note : reply.value().value.value(u"notes"_s).toArray())
+            if (note[u"code"_s].toString() == u"coarse")
+                told = note[u"what"_s].toString().toDouble();
+        QVERIFY2(off <= 1.05 * told, qPrintable(u"%1 mm off, told %2"_s.arg(off).arg(told)));
     }
 
     // Both notes about what Ghostscript gave, for one page of several.
