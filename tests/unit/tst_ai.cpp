@@ -91,7 +91,7 @@ private slots:
         row("the same, smooth", "0 0 m 2 1 3 0 v S", black + u"0,0 C(0,0 2,1)3,0"_s);
         row("curve without a handle at its end", "0 0 m 1 1 3 0 Y S",
             black + u"0,0 C(1,1 3,0)3,0"_s);
-        row("the same, smooth", "0 0 m 1 1 3 0 y S", black + u"0,0 C(1,1 3,0)3,0"_s);
+        row("the same end, smooth", "0 0 m 1 1 3 0 y S", black + u"0,0 C(1,1 3,0)3,0"_s);
 
         const QByteArray corner = "0 0 m 5 0 L 5 5 L ";
         row("line, open", corner + "S", black + u"0,0 L5,0 L5,5"_s);

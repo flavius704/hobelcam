@@ -12,7 +12,9 @@
 #include <algorithm>
 
 #ifdef Q_OS_UNIX
+#include <csignal>
 #include <sys/resource.h>
+#include <unistd.h>
 #endif
 
 namespace hobel::host {
@@ -88,6 +90,8 @@ void allowAtMost(decltype(RLIMIT_CPU) what, qint64 most) {
 void limit([[maybe_unused]] QProcess& process, [[maybe_unused]] const ConverterLimits& limits) {
 #ifdef Q_OS_UNIX
     process.setChildProcessModifier([limits] {
+        // A group of its own, so that what it starts can be ended together with it.
+        (void)::setpgid(0, 0);
         allowAtMost(RLIMIT_CPU, limits.milliseconds / 1000 + 1);
         allowAtMost(RLIMIT_FSIZE, limits.mostWritten);
         allowAtMost(RLIMIT_AS, limits.mostMemory);
@@ -176,6 +180,11 @@ Result<QByteArray> runConverter(const doc::CommandContext& context, const Conver
     process.start(run.program, run.arguments, QIODevice::ReadOnly);
 
     const auto stop = [&] {
+#ifdef Q_OS_UNIX
+        // Its number is not given to anybody else before waitForFinished().
+        if (process.state() == QProcess::Running)
+            (void)::kill(-pid_t(process.processId()), SIGKILL);
+#endif
         process.kill();
         process.waitForFinished(-1);
     };
@@ -185,6 +194,10 @@ Result<QByteArray> runConverter(const doc::CommandContext& context, const Conver
     while (process.state() != QProcess::NotRunning) {
         (void)process.waitForFinished(kWaitMs);
         printed += process.readAll();
+        if (printed.size() > run.limits.mostPrinted) {
+            stop();
+            return converterFailed(converter, QStringLiteral("it had too much to say."));
+        }
         if (process.state() == QProcess::NotRunning)
             break;
         if (!context.goesOn(std::nullopt, doing)) {
@@ -195,10 +208,6 @@ Result<QByteArray> runConverter(const doc::CommandContext& context, const Conver
             stop();
             return converterFailed(converter, QStringLiteral("it took longer than %1 seconds.")
                                                   .arg(run.limits.milliseconds / 1000));
-        }
-        if (printed.size() > run.limits.mostPrinted) {
-            stop();
-            return converterFailed(converter, QStringLiteral("it had too much to say."));
         }
     }
     if (process.error() == QProcess::FailedToStart)

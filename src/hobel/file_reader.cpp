@@ -2,6 +2,7 @@
 #include "hobel/file_reader.h"
 
 #include "doc/session.h"
+#include "geom/tolerance.h"
 #include "hobel/cdr.h"
 #include "hobel/dwg.h"
 #include "hobel/file_error.h"
@@ -28,6 +29,10 @@ using doc::Error;
 using doc::Result;
 
 constexpr qint64 kBlock = qint64(4) << 20;
+constexpr double kMillimetresPerPoint = 25.4 / 72.0;
+// Steps in millimetres. With coarser ones, ends that meet in the file can be too far apart for
+// joining them without another gap than the usual one.
+constexpr double kCoarse = 2.0 * geom::tol::kJoinGap;
 
 Error aboutFile(const char* code, const QString& message, const QString& hint = {}) {
     return {QString::fromLatin1(code), message, hint, QStringLiteral("file")};
@@ -156,6 +161,22 @@ Result<doc::ImportedDrawing> asResult(io::ImportedPdf read, const doc::ImportReq
     return drawing;
 }
 
+// Ghostscript itself says nothing in both cases. `step` in millimetres.
+void tellPoorResult(doc::ImportedDrawing& drawing, double step) {
+    if (drawing.bounds.empty() && drawing.notes.empty())
+        drawing.notes.push_back({QStringLiteral("nothing_drawn"),
+                                 {},
+                                 1,
+                                 QStringLiteral("Ghostscript found nothing drawn in the file.")});
+    if (!drawing.bounds.empty() && step > kCoarse) {
+        const QString most = QString::number(step / 2.0, 'g', 2);
+        drawing.notes.push_back(
+            {QStringLiteral("coarse"), most, 1,
+             QStringLiteral("What the file draws is so large that places can be up to %1 mm off.")
+                 .arg(most)});
+    }
+}
+
 Result<doc::ImportedDrawing> readPostScript(const doc::CommandContext& context,
                                             const QByteArray& file, io::PdfOptions options,
                                             const doc::ImportRequest& request) {
@@ -176,7 +197,13 @@ Result<doc::ImportedDrawing> readPostScript(const doc::CommandContext& context,
         return doc::CommandContext::cancelled();
     options.origin = converted.value().origin;
     options.closesFilled = true;
-    return asResult(io::readPdf(converted.value().pdf, options), request);
+    auto read = asResult(io::readPdf(converted.value().pdf, options), request);
+    if (!read)
+        return read;
+    doc::ImportedDrawing drawing = std::move(read).value();
+    const double unit = options.millimetresPerUnit.value_or(kMillimetresPerPoint);
+    tellPoorResult(drawing, converted.value().step * unit);
+    return drawing;
 }
 
 Result<doc::ImportedDrawing> readDwg(const doc::CommandContext& context, QByteArrayView file,

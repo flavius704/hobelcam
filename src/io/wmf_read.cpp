@@ -32,6 +32,11 @@ constexpr std::array kTexts{
                "%1 %2 objects were left out, because they have neither a line nor a filling."},
     ImportText{"clipped", "1 object shows perhaps only in part in the file. All of it was read.",
                "%1 objects show perhaps only in part in the file. All of them were read."},
+    ImportText{
+        "right_to_left",
+        "The file is drawn from right to left, which was not looked at. The drawing may be a "
+        "mirror image.",
+        ""},
     ImportText{"dashed", "1 dashed line was read as a whole one.",
                "%1 dashed lines were read as whole ones."},
 };
@@ -86,6 +91,7 @@ enum class Order : quint8 {
     Chord = 0x30,
     ExtTextOut = 0x32,
     SetDibToDevice = 0x33,
+    SetLayout = 0x49,
     PolyPolygon = 0x38,
     DibBitBlt = 0x40,
     DibStretchBlt = 0x41,
@@ -256,7 +262,8 @@ bool isUsable(Vec2 extent) {
 struct Drawing {
     const char* kind;
     std::vector<std::vector<Segment>> contours;
-    bool closed = true; // and so filled
+    bool closed = true;  // and so filled
+    bool isLine = false; // never filled, even if it is closed
 };
 
 std::vector<Segment> straight(const std::vector<Vec2>& points, bool closed) {
@@ -434,7 +441,8 @@ Transform Player::toSheet() {
 bool Player::add(Drawing&& drawing) {
     const QString kind = QString::fromLatin1(drawing.kind);
     const std::optional<doc::Colour> line = m_state.pen.colour;
-    const std::optional<doc::Colour> filling = drawing.closed ? m_state.brush.colour : std::nullopt;
+    const std::optional<doc::Colour> filling =
+        drawing.closed && !drawing.isLine ? m_state.brush.colour : std::nullopt;
     if (!m_state.draws || (!line && !filling)) {
         m_builder.note("invisible", kind);
         return true;
@@ -544,6 +552,12 @@ bool Player::changeState(const Record& record) {
             return false;
         if (values.word(0) >= 1 && values.word(0) <= 8)
             m_state.mode = static_cast<MapMode>(values.word(0));
+        return true;
+    case Order::SetLayout:
+        if (!hasAtLeast(1))
+            return false;
+        if (values.word(0) & 1)
+            m_builder.note("right_to_left");
         return true;
     case Order::SetRop2: {
         constexpr int kLeaveAsItIs = 11;
@@ -816,6 +830,7 @@ std::optional<Drawing> Player::roundShape(Order order, const Values& values) {
     }
     if (order == Order::Ellipse || sweep == 0.0) {
         drawing.closed = true;
+        drawing.isLine = order == Order::Arc;
         return take(geom::ellipseOutline({}, radius, radius, stretch));
     }
     const auto arc = geom::arcPath({}, radius, start, sweep);

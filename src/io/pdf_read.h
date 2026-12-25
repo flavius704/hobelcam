@@ -18,7 +18,8 @@ struct PdfOptions {
     // One layer for each colour even if the file has layers. Without any, that is always so.
     bool layersByColour = false;
     // Where 0, 0 is on the page, in its units, instead of the lower left corner. For pages that
-    // were made around a drawing, so their size means nothing.
+    // were made around a drawing, so their size means nothing. A path that goes along all edges of
+    // such a page is the page, which some files paint first, and is left out.
     std::optional<geom::Vec2> origin;
     // What is only filled gets its last side and is closed. For files from Ghostscript, which
     // leaves out the closing there, as filling an area means the same without it.
@@ -60,6 +61,7 @@ struct ImportedPdf : Imported {
 //   too_far         paths beyond the largest coordinate        "path"
 //   missing_form    what the page uses and the file lacks      its name
 //   recursive_form  forms in themselves, or nested too deep    its name
+//   whole_page      paths that are the page itself, if it was made around the drawing
 //   All these are left out. Those that follow are in the result:
 //   clipped         paths that perhaps show only in part. All of them is there
 //   dashed          dashed lines, read as whole ones
