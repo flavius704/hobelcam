@@ -3260,6 +3260,26 @@ private slots:
         QSettings().remove(str("path"));
     }
 
+    // Review of M5-17: with a part as large as the sheet there is no line, and none was there.
+    void chopsACoveredSheet() {
+        QSettings().remove(str("path"));
+        Workshop shop(2);
+        rectangleAt(shop, {0, 0}, 600, 400);
+        action(shop.window, "Select None")->trigger();
+        QAction* chop = action(shop.window, "Chop Contour...");
+        QVERIFY(until([&] { return shop.selected().isEmpty() && chop->isEnabled(); }));
+        chop->trigger();
+        QVERIFY(until([&] {
+            const auto labels = shop.window.findChildren<QLabel*>();
+            return std::ranges::any_of(
+                labels, [](const QLabel* l) { return l->text().contains(str("stop at a part")); });
+        }));
+        for (const QLabel* label : shop.window.findChildren<QLabel*>())
+            QVERIFY2(!label->text().contains(str("The lines are there already")),
+                     qPrintable(label->text()));
+        QSettings().remove(str("path"));
+    }
+
     // The sheet is 600 x 400, and two rectangles of 50 x 30 are at 10, 10 and 110, 10.
     void chopsTheContour() {
         QSettings().remove(str("path"));
