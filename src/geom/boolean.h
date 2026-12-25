@@ -3,6 +3,7 @@
 
 #include "geom/contour.h"
 
+#include <functional>
 #include <optional>
 #include <vector>
 
@@ -34,7 +35,9 @@ struct Region {
 std::optional<std::vector<Contour>> combine(BooleanOperation operation, const Region& a,
                                             const Region& b);
 
-// The same area without overlaps, for example for the outlines of a letter.
-std::optional<std::vector<Contour>> mergeOverlaps(const Region& region);
+// The same area without overlaps, for example for the outlines of a letter. `goesOn` is asked
+// again and again. Once it returns false, there is no result.
+std::optional<std::vector<Contour>>
+mergeOverlaps(const Region& region, const std::function<bool()>& goesOn = [] { return true; });
 
 } // namespace hobel::geom

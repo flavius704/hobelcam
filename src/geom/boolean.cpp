@@ -208,6 +208,8 @@ private:
 
 class Combiner {
 public:
+    explicit Combiner(const std::function<bool()>& goesOn) : m_goesOn(goesOn) {}
+
     bool add(const Region& region, std::size_t operand);
     std::optional<std::vector<Contour>> run(BooleanOperation operation,
                                             std::array<FillRule, 2> rules);
@@ -265,6 +267,7 @@ private:
     std::vector<std::vector<Step>> link(const std::vector<Step>& steps) const;
     std::optional<Contour> contourOf(const std::vector<Step>& loop) const;
 
+    const std::function<bool()>& m_goesOn;
     std::vector<Source> m_sources;
     std::vector<Piece> m_pieces;
     Nodes m_nodes;
@@ -339,6 +342,8 @@ bool Combiner::cutOnce() {
     };
     std::vector<std::size_t> active;
     for (std::size_t i : order) {
+        if (!m_goesOn())
+            return false;
         const Piece& p = m_pieces[i];
         std::erase_if(active, [&](std::size_t j) {
             return m_pieces[j].box.max.x + tol::kSamePoint < p.box.min.x;
@@ -503,6 +508,8 @@ void Combiner::countAlong(bool vertical, double probe, std::vector<Count>& count
     std::size_t next = 0;
     std::size_t gone = 0;
     for (const Ray& ray : rays) {
+        if (!m_goesOn())
+            return;
         for (; next < order.size() && lowest(order[next]) <= ray.level; ++next) {
             const std::size_t i = order[next];
             active[i] = true;
@@ -712,11 +719,15 @@ std::optional<std::vector<Contour>> Combiner::run(BooleanOperation operation,
         addPieces(i, 0.0, 1.0, m_sources[i].start, m_sources[i].end, std::move(cuts), m_pieces);
     }
     cutWhereTheyMeet();
+    if (!m_goesOn())
+        return std::nullopt;
     mergeEqual();
 
     // Another place on the pieces can help where they run very close to others.
     for (double probe : {0.5, 0.3, 0.8}) {
         const std::vector<Step> steps = outline(operation, rules, probe);
+        if (!m_goesOn())
+            return std::nullopt;
         if (!balanced(steps))
             continue;
         std::vector<Contour> result;
@@ -737,14 +748,19 @@ std::optional<std::vector<Contour>> Combiner::run(BooleanOperation operation,
 
 std::optional<std::vector<Contour>> combine(BooleanOperation operation, const Region& a,
                                             const Region& b) {
-    Combiner combiner;
+    const std::function<bool()> goesOn = [] { return true; };
+    Combiner combiner(goesOn);
     if (!combiner.add(a, 0) || !combiner.add(b, 1))
         return std::nullopt;
     return combiner.run(operation, {a.rule, b.rule});
 }
 
-std::optional<std::vector<Contour>> mergeOverlaps(const Region& region) {
-    return combine(BooleanOperation::Union, region, {});
+std::optional<std::vector<Contour>> mergeOverlaps(const Region& region,
+                                                  const std::function<bool()>& goesOn) {
+    Combiner combiner(goesOn);
+    if (!combiner.add(region, 0))
+        return std::nullopt;
+    return combiner.run(BooleanOperation::Union, {region.rule, FillRule::EvenOdd});
 }
 
 } // namespace hobel::geom

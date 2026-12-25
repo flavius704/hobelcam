@@ -7,6 +7,7 @@
 
 #include <QString>
 
+#include <functional>
 #include <vector>
 
 namespace hobel::text {
@@ -46,5 +47,11 @@ doc::Result<std::vector<geom::Contour>> outlineOf(const doc::TextShape& shape);
 // "text_too_long" what does not fit on the curve, with `width` and `length` in mm as data and, on
 // an open curve, how far the text reaches beyond its ends as `before` and `after`.
 doc::Result<std::vector<geom::Contour>> outlineAlong(const doc::CurveTextShape& shape);
+
+// The same, for letters that nobody may want any more before they are done: those that lie on top
+// of each other can take minutes. `goesOn` is asked again and again, and once it returns false the
+// text is refused with "cancelled".
+doc::Result<std::vector<geom::Contour>> outlineWhile(const std::function<bool()>& goesOn,
+                                                     const doc::TextShape& shape);
 
 } // namespace hobel::text
