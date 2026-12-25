@@ -238,6 +238,29 @@ private slots:
         QVERIFY(d.session.project().sheets[0]->layers.back()->visible);
         ACCEPTED(d.run("layer.lock", {{str("id"), str("l4")}, {str("locked"), true}}));
         QCOMPARE(d.chop(2, 0, 10), str("locked@sheet"));
+        QCOMPARE(d.chop(0, 0, 10), str("locked@sheet"));
+        // The same lines once more change nothing, so nothing has to be unlocked.
+        const auto revision = d.session.revision();
+        ACCEPTED(d.chop(1, 0, 10));
+        QCOMPARE(d.session.revision(), revision);
+    }
+
+    // The layer is shown with the lines, so what others put on it is in their way.
+    void itsHiddenLayer() {
+        Drawing d;
+        ACCEPTED(d.chop(1, 0, 10));
+        d.rectangle(1000, 500, 600, 200, "l4");
+        ACCEPTED(d.run("layer.show", {{str("id"), str("l4")}, {str("visible"), false}}));
+        ACCEPTED(d.chop(1, 0, 10));
+        QCOMPARE(d.said("hidden"), str("0"));
+        QVERIFY2(!d.drawn().contains(str("1250,0 1250,1250")), qPrintable(d.drawn()));
+        const auto revision = d.session.revision();
+        ACCEPTED(d.chop(1, 0, 10));
+        QCOMPARE(d.session.revision(), revision);
+        // Without lines there is no reason to show it.
+        ACCEPTED(d.run("layer.show", {{str("id"), str("l4")}, {str("visible"), false}}));
+        ACCEPTED(d.chop(0, 0, 10));
+        QVERIFY(!d.session.project().sheets[0]->layers.back()->visible);
     }
 
     void besideAStraightLeftover() {

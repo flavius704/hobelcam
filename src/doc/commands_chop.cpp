@@ -40,7 +40,8 @@ Drawn drawnOn(const Sheet& sheet) {
                     found.leftover = object.get();
                 continue;
             }
-            if (!layer->visible) {
+            // The layer of the lines is shown with them, so what else is on it counts in any case.
+            if (!layer->visible && layer.get() != own) {
                 ++found.hidden;
                 continue;
             }
@@ -67,10 +68,6 @@ Result<QJsonObject> chopContour(CommandContext& context, const Arguments& argume
         return found.error();
     const Sheet& sheet = *found.value();
     const Layer* own = ownLayer(sheet, kChopLayer);
-    if (own && own->locked)
-        return refusal("locked", QStringLiteral("Layer %1 is locked.").arg(own->id),
-                       QStringLiteral("Unlock it with layer.lock, or give it another name."),
-                       "sheet");
     Drawn drawn = drawnOn(sheet);
 
     const geom::Bounds whole{{0.0, 0.0}, {sheet.size.width, sheet.size.height}};
@@ -140,11 +137,17 @@ Result<QJsonObject> chopContour(CommandContext& context, const Arguments& argume
     if (own) {
         result.insert(QStringLiteral("layer"), own->id);
         const bool isThere = (own->visible || ids.isEmpty()) && now == own->objects;
-        if (!isThere)
-            replaceLayer(project, edited(*own, [&](Layer& layer) {
-                             layer.objects = std::move(now);
-                             layer.visible = true; // whoever asks for lines wants to see them
-                         }));
+        if (isThere)
+            return result;
+        if (own->locked)
+            return refusal("locked", QStringLiteral("Layer %1 is locked.").arg(own->id),
+                           QStringLiteral("Unlock it with layer.lock, or give it another name."),
+                           "sheet");
+        replaceLayer(project, edited(*own, [&](Layer& layer) {
+                         layer.objects = std::move(now);
+                         // Whoever asks for lines wants to see them.
+                         layer.visible = layer.visible || !ids.isEmpty();
+                     }));
         return result;
     }
     if (paths.empty())
@@ -205,7 +208,8 @@ Command chopContourCommand() {
         "there is no such way or a very long one. The lines are open paths on a layer named \"Chop "
         "Contour\", which is made if there is none. The lines that earlier calls drew there are "
         "replaced, also when they were edited since. What path.cut-leftover keeps is not cut up, "
-        "as long as nothing is drawn in it. Refused with locked if the layer is locked.");
+        "as long as nothing is drawn in it. Refused with locked if the layer is locked and the "
+        "lines would change.");
     return command;
 }
 
