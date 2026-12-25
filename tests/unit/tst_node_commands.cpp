@@ -430,6 +430,8 @@ private slots:
         QCOMPARE(add({{str("segment"), 100}}), str("out_of_range@segment"));
         QCOMPARE(add({}), str("missing_argument@at"));
         QCOMPARE(add({{str("segment"), 0}, {str("at"), at(5, 0)}}), str("invalid_format@segment"));
+        QCOMPARE(add({{str("segment"), 0}, {str("radius"), 2}}), str("invalid_format@radius"));
+        QCOMPARE(add({{str("at"), at(5, 0)}, {str("t"), 0.5}}), str("invalid_format@t"));
     }
 
     void removes() {
