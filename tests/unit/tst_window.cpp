@@ -3261,6 +3261,174 @@ private slots:
         QSettings().remove(str("path"));
     }
 
+    // The panel is about the sheet that is shown, whatever becomes of that.
+    void leftoverFollowsTheSheet() {
+        QSettings().remove(str("path"));
+        Workshop shop(1);
+        QCOMPARE(run(shop.project(), "sheet.add", obj({{"name", "Other"}})), QString());
+        QVERIFY(until([&] { return shop.project().view()->sheets.size() == 2; }));
+        const auto objectsOn = [&](std::size_t sheet) {
+            std::size_t n = 0;
+            for (const auto& layer : shop.project().view()->sheets.at(sheet).layers)
+                n += layer.drawables.size();
+            return n;
+        };
+        action(shop.window, "Cut Leftover...")->trigger();
+        const Below panel{shop};
+        QVERIFY(panel.says("Leftover up to the line: 520 \xd7 400 mm."));
+        Lists{shop}.choose("sheets", 1);
+        QVERIFY(until([&] { return shop.canvas().sheet() != str("s1"); }));
+        QVERIFY(panel.path());
+        QVERIFY(panel.says("Nothing is drawn on this sheet, so there is nothing to cut off."));
+        QVERIFY(!panel.apply().isEnabled());
+        QTest::keyClick(&panel.number(), Qt::Key_Return);
+        QVERIFY(panel.path());
+        // Another program draws there, and the panel sees it.
+        const doc::Id other = shop.canvas().sheet();
+        const doc::Id on = shop.project().view()->sheets.at(1).layers.at(0).id;
+        QVERIFY(
+            doneAt(shop.agent->command(
+                "draw.rectangle",
+                obj({{"on", on}, {"corner", QJsonArray{0, 0}}, {"size", QJsonArray{600, 100}}}))) >
+            0);
+        QVERIFY(panel.says("Leftover up to the line: 600 \xd7 280 mm."));
+        QTest::keyClick(&panel.number(), Qt::Key_Return);
+        QVERIFY(shop.settles());
+        QVERIFY(until([&] { return objectsOn(1) == 2; }));
+        QCOMPARE(objectsOn(0), std::size_t(1));
+        QCOMPARE(shop.canvas().sheet(), other);
+
+        // Deleted while the panel is open: it is about the one that is shown then.
+        action(shop.window, "Cut Leftover...")->trigger();
+        QVERIFY(doneAt(shop.agent->command("sheet.remove", obj({{"id", other}}))) > 0);
+        QVERIFY(until([&] { return shop.canvas().sheet() == str("s1"); }));
+        QVERIFY(panel.path());
+        QVERIFY(panel.says("Leftover up to the line: 520 \xd7 400 mm."));
+        QSettings().remove(str("path"));
+    }
+
+    // Deleted before the command arrives.
+    void leftoverOfASheetThatIsGone() {
+        QSettings().remove(str("path"));
+        Workshop shop(1);
+        QCOMPARE(run(shop.project(), "sheet.add", obj({{"name", "Other"}})), QString());
+        QVERIFY(until([&] { return shop.project().view()->sheets.size() == 2; }));
+        action(shop.window, "Cut Leftover...")->trigger();
+        const Below panel{shop};
+        QVERIFY(panel.says("Leftover up to the line: 520 \xd7 400 mm."));
+        QVERIFY(shop.isDoneUnseen("sheet.remove", obj({{"id", "s1"}})));
+        panel.apply().click();
+        QVERIFY(until([&] { return !shop.messages.isEmpty(); }));
+        QVERIFY(shop.settles());
+        QVERIFY2(shop.messages.last().contains(str("No line was drawn.")),
+                 qPrintable(shop.messages.last()));
+        QCOMPARE(shop.project().view()->sheets.size(), std::size_t(1));
+        QCOMPARE(objectsIn(shop.project()), std::size_t(0));
+        QVERIFY(action(shop.window, "Cut Leftover...")->isEnabled());
+    }
+
+    // Twice before the first answer, and then taken back at once.
+    void cutsTheLeftoverInAHurry() {
+        QSettings().remove(str("path"));
+        Workshop shop(1);
+        QAction* cut = action(shop.window, "Cut Leftover...");
+        const Below panel{shop};
+        for (int i = 0; i < 2; ++i) {
+            cut->trigger();
+            panel.number().setText(str(i == 0 ? "20" : "30"));
+            QTest::keyClick(&panel.number(), Qt::Key_Return);
+            QVERIFY(!panel.path());
+        }
+        QVERIFY(shop.settles());
+        QVERIFY(until([&] { return objectsIn(shop.project()) == 2; }));
+        QCOMPARE(shop.messages.last(), str("Leftover up to the line: 510 \xd7 400 mm."));
+        cut->trigger();
+        panel.number().setText(str("40"));
+        QTest::keyClick(&panel.number(), Qt::Key_Return);
+        action(shop.window, "Undo")->trigger();
+        action(shop.window, "Undo")->trigger();
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(shop.settles());
+        QVERIFY(until([&] { return objectsIn(shop.project()) == 1; }));
+        QCOMPARE(shop.project().view()->sheets[0].layers.size(), std::size_t(1));
+        QSettings().remove(str("path"));
+    }
+
+    // The host is gone while the panel is open.
+    void leftoverAfterACrash() {
+        Workshop shop(1);
+        action(shop.window, "Cut Leftover...")->trigger();
+        const Below panel{shop};
+        QVERIFY(panel.apply().isEnabled());
+        ProjectTab* tab = shop.window.project(0);
+        QVERIFY(killHost(tab));
+        if (panel.path())
+            panel.apply().click();
+        QVERIFY(!action(shop.window, "Cut Leftover...")->isEnabled());
+        QVERIFY(press(tab, "Reopen"));
+        QVERIFY(shows(shop.window, 0));
+        QVERIFY(!panel.path());
+    }
+
+    // Everything was taken off the sheet, and all of it is free.
+    void leftoverOfAnEmptiedSheet() {
+        QSettings().remove(str("path"));
+        Workshop shop(1);
+        QCOMPARE(run(shop.project(), "path.cut-leftover", obj({{"sheet", "s1"}, {"distance", 20}})),
+                 QString());
+        QCOMPARE(run(shop.project(), "arrange.delete", obj({{"objects", "v1"}})), QString());
+        QVERIFY(shop.settles());
+        action(shop.window, "Cut Leftover...")->trigger();
+        const Below panel{shop};
+        const auto& shown = panel.part<QLabel>("result");
+        QVERIFY(until([&] {
+            shop.agent->pump();
+            return shown.text() != str("Looking...");
+        }));
+        QVERIFY2(!shown.text().contains(str("No leftover is possible")), qPrintable(shown.text()));
+    }
+
+    // The line has a corner, and without one there is none.
+    void leftoverWithoutItsCorner() {
+        QSettings().remove(str("path"));
+        Workshop shop(0);
+        rectangleAt(shop, {0, 0}, 600, 50);
+        rectangleAt(shop, {0, 0}, 50, 400);
+        QCOMPARE(run(shop.project(), "path.cut-leftover",
+                     obj({{"sheet", "s1"}, {"distance", 20}, {"allow_corner", true}})),
+                 QString());
+        QVERIFY(shop.settles());
+        action(shop.window, "Cut Leftover...")->trigger();
+        const Below panel{shop};
+        const auto& shown = panel.part<QLabel>("result");
+        QVERIFY(until([&] {
+            shop.agent->pump();
+            return shown.text() != str("Looking...");
+        }));
+        // It must not say in one breath that there is none, and how large it would be.
+        QVERIFY2(!shown.text().contains(str("No leftover is possible")) ||
+                     !shown.text().contains(str("would keep")),
+                 qPrintable(shown.text()));
+    }
+
+    // The other tools of the panel still need something selected.
+    void otherToolsStillNeedASelection() {
+        Workshop shop(1);
+        action(shop.window, "Select None")->trigger();
+        QVERIFY(until([&] { return shop.selected().isEmpty(); }));
+        QVERIFY(until([&] { return !action(shop.window, "Offset...")->isEnabled(); }));
+        action(shop.window, "Cut Leftover...")->trigger();
+        const Below panel{shop};
+        action(shop.window, "Select All")->trigger();
+        QVERIFY(until([&] { return action(shop.window, "Offset...")->isEnabled(); }));
+        action(shop.window, "Offset...")->trigger();
+        QVERIFY(panel.path());
+        action(shop.window, "Select None")->trigger();
+        QVERIFY(panel.says("Select what it should be done with."));
+        QTest::keyClick(&panel.number(), Qt::Key_Escape);
+        QVERIFY(!panel.path());
+    }
+
     void centresOnTheSheet() {
         Workshop shop(2);
         rectangleAt(shop, {10, 100}, 20, 20);
