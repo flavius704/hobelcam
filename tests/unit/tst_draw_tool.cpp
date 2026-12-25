@@ -4,16 +4,21 @@
 #include "geom/tolerance.h"
 #include "geom/transform.h"
 #include "shell/draw_tool.h"
+#include "shell/letter_maker.h"
 #include "support/peer.h"
 #include "support/widget_test_main.h"
 
+#include <QFontDatabase>
+#include <QFontInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QSettings>
 #include <QTest>
+#include <QThread>
 
 #include <algorithm>
 #include <cmath>
+#include <memory>
 #include <numbers>
 
 using namespace hobel;
@@ -1236,6 +1241,60 @@ private slots:
         QCOMPARE(drawing.why(),
                  str("The text can have at most 10000 characters. Draw it in parts."));
         QVERIFY(!drawing.call() && !drawing.lettersWanted());
+    }
+
+    // Only the last one of many is made, nothing is made known after forget(), and the maker may
+    // go at any moment.
+    void lettersFromTheThread() {
+        doc::TextShape shape;
+        shape.family = QFontInfo(QFont()).family();
+        shape.style = QFontDatabase::styles(shape.family).value(0);
+        shape.em = 20.0;
+        const auto saying = [&](const QString& words) {
+            doc::TextShape one = shape;
+            one.text = words;
+            return one;
+        };
+        QStringList made;
+        const auto listen = [&](const LetterMaker& maker) {
+            connect(&maker, &LetterMaker::made, this,
+                    [&](const std::shared_ptr<const Letters>& letters) {
+                        QVERIFY(QThread::currentThread() == thread());
+                        QCOMPARE(letters->refused, QString());
+                        made << letters->of.text;
+                    });
+        };
+        {
+            LetterMaker maker;
+            listen(maker);
+            for (const char* words : {"A", "AB", "ABC", "ABCD"})
+                maker.request(saying(str(words)));
+            QVERIFY(QTest::qWaitFor([&] { return made.contains(str("ABCD")); }));
+            QCOMPARE(made, (QStringList{str("A"), str("ABCD")}));
+            // The same is not made again, unless it was forgotten.
+            made.clear();
+            maker.request(saying(str("ABCD")));
+            QTest::qWait(100);
+            QCOMPARE(made, QStringList{});
+            maker.request(saying(str("E").repeated(200)));
+            maker.request(saying(str("F")));
+            maker.forget();
+            maker.request(saying(str("ABCD")));
+            QVERIFY(QTest::qWaitFor([&] { return !made.isEmpty(); }));
+            QTest::qWait(100);
+            QCOMPARE(made, QStringList{str("ABCD")});
+        }
+        made.clear();
+        for (int i = 0; i < 30; ++i) {
+            LetterMaker maker;
+            listen(maker);
+            maker.request(saying(str("AB").repeated(20)));
+            maker.request(saying(str("B")));
+            QTest::qWait(i % 5);
+            made.clear();
+        }
+        QTest::qWait(20);
+        QCOMPARE(made, QStringList{});
     }
 
     // What the button would make is in sight, also with a size from the last time.

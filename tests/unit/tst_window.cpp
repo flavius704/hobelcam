@@ -25,6 +25,7 @@
 #include <QAction>
 #include <QBuffer>
 #include <QCheckBox>
+#include <QClipboard>
 #include <QCloseEvent>
 #include <QColorDialog>
 #include <QComboBox>
@@ -35,6 +36,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFontComboBox>
+#include <QFontDatabase>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListView>
@@ -5342,6 +5344,253 @@ private slots:
         writing.text().setPlainText(str("H").repeated(10001));
         QVERIFY(writing.strip.hint().contains(str("10000")));
         QVERIFY(!writing.strip.button("finish").isEnabled());
+    }
+
+    // The review of the text tool.
+
+    // Only spaces for a moment, as when all is replaced: the letters come back with the text.
+    void lettersComeBackAfterSpaces() {
+        QSettings().remove(str("draw"));
+        Workshop shop(0);
+        action(shop.window, "Text")->trigger();
+        const Writing writing{shop};
+        writing.write("H");
+        QVERIFY(writing.hasLetters());
+        writing.text().selectAll();
+        writing.write(" ");
+        QVERIFY(!shop.canvas().drawing()->letters());
+        QTest::keyClick(&writing.text(), Qt::Key_Z, Qt::ControlModifier);
+        QCOMPARE(shop.canvas().drawing()->lettering().text, str("H"));
+        QVERIFY(QTest::qWaitFor([&] { return shop.canvas().drawing()->letters().has_value(); }));
+    }
+
+    // Many people click first and write then. A letter is no key of the window there either.
+    void clickBeforeWriting() {
+        QSettings().remove(str("draw"));
+        Workshop shop(0);
+        action(shop.window, "Text")->trigger();
+        const Writing writing{shop};
+        shop.click({300, 200});
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_N);
+        QVERIFY(shop.canvas().drawing());
+        QCOMPARE(writing.text().toPlainText(), str("n"));
+    }
+
+    // Clicked before the letters were there, and the font turned out to lack one. What the boxes
+    // say is what the next click draws, also if they were changed in between.
+    void refusedTextAndItsBoxes() {
+        QSettings().remove(str("draw"));
+        Workshop shop(0);
+        action(shop.window, "Text")->trigger();
+        const Writing writing{shop};
+        const QString lacking(QChar(0xE123));
+        writing.text().setPlainText(lacking);
+        shop.click({300, 200});
+        QCOMPARE(writing.text().toPlainText(), QString());
+        writing.choose("align", 2);
+        QVERIFY(until([&] { return !shop.messages.isEmpty(); }));
+        QVERIFY(shop.messages[0].contains(str("has no")));
+        QCOMPARE(writing.text().toPlainText(), lacking);
+        QCOMPARE(objectsIn(shop.project()), std::size_t(0));
+        QCOMPARE(doc::alignName(shop.canvas().drawing()->lettering().align),
+                 writing.box<QComboBox>("align").currentData().toString());
+    }
+
+    // What the host makes is the preview, for all that a font can do to a line.
+    void allSortsOfText_data() {
+        QTest::addColumn<QString>("words");
+        QTest::newRow("outside the BMP") << QStringLiteral("a\U0001d538b");
+        QTest::newRow("combining marks") << QStringLiteral("e\u0301a\u0328\u0304s\u030c");
+        QTest::newRow("Lithuanian") << QStringLiteral("\u0104\u017euol\u0173 \u0118\u0116");
+        QTest::newRow("Hebrew") << QStringLiteral("\u05e9\u05dc\u05d5\u05dd 12 ab");
+        QTest::newRow("Arabic") << QStringLiteral("\u0633\u0644\u0627\u0645\nab");
+        QTest::newRow("no break") << QStringLiteral("1\u00a0000 \u202f5");
+        QTest::newRow("empty lines") << QStringLiteral("\n\nA\n\n B \n");
+    }
+    void allSortsOfText() {
+        QFETCH(const QString, words);
+        QSettings().remove(str("draw"));
+        const QString family = str("DejaVu Sans");
+        if (!QFontDatabase::families().contains(family))
+            QSKIP("needs a font with many scripts");
+        Workshop shop(0);
+        action(shop.window, "Text")->trigger();
+        const Writing writing{shop};
+        writing.box<QFontComboBox>("family").setCurrentFont(QFont(family));
+        writing.text().insertPlainText(words);
+        QCOMPARE(shop.canvas().drawing()->lettering().text, words);
+        writing.strip.type(str("size 12.5 letter-spacing 7.5"));
+        writing.choose("align", 2);
+        QVERIFY2(writing.hasLetters(), qPrintable(writing.strip.hint()));
+        shop.go({300, 200});
+        const auto shown = *shop.canvas().drawing()->letters();
+        shop.click({300, 200});
+        QVERIFY(hasObjects(shop, 1));
+        QCOMPARE(writing.shape(0)[str("text")].toString(), words);
+        QCOMPARE(writing.shape(0)[str("em")].toDouble(), 12.5);
+        QCOMPARE(writing.shape(0)[str("letter_spacing")].toDouble(), 0.075);
+        const auto& made = contoursOf(shop, 0);
+        QCOMPARE(made.size(), shown.letters->contours.size());
+        for (std::size_t i = 0; i < made.size(); ++i) {
+            const geom::Bounds one = made[i].bounds();
+            const geom::Bounds other = shown.letters->contours[i].bounds();
+            QVERIFY(geom::distance(one.min, other.min + shown.at) < 1e-6);
+            QVERIFY(geom::distance(one.max, other.max + shown.at) < 1e-6);
+        }
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    void pastedText() {
+        QSettings().remove(str("draw"));
+        Workshop shop(0);
+        action(shop.window, "Text")->trigger();
+        const Writing writing{shop};
+        const auto paste = [&](const QString& words) {
+            QApplication::clipboard()->setText(words);
+            writing.text().selectAll();
+            writing.text().paste();
+            return shop.canvas().drawing()->lettering().text;
+        };
+        QCOMPARE(paste(str("A\r\nB\rC\nD")), str("A\nB\nC\nD"));
+        QCOMPARE(paste(QStringLiteral("A\u2028B\u2029C")), str("A\nB\nC"));
+        QVERIFY(writing.hasLetters());
+        // Refused before a click, and with a reason.
+        for (const QString& bad :
+             {str("A\tB"), str("A\x01") + u'B', QString(QChar(0xD835)) + u'A'}) {
+            QVERIFY(!paste(bad).isEmpty());
+            QVERIFY(until([&] { return !shop.canvas().drawing()->why().isEmpty(); }));
+            QVERIFY(!writing.strip.button("finish").isEnabled());
+        }
+        // Clicked at once, the host says so, and the text is there again.
+        const QString bad = paste(str("A\tC"));
+        shop.click({300, 200});
+        QVERIFY(until([&] { return !shop.messages.isEmpty(); }));
+        QCOMPARE(writing.text().toPlainText(), bad);
+        QCOMPARE(objectsIn(shop.project()), std::size_t(0));
+    }
+
+    // The list has names that only stand for a font. Why such a one is refused is said with the
+    // name of the font it stands for.
+    void fontsThatStandForAnother() {
+        QSettings().remove(str("draw"));
+        Workshop shop(0);
+        action(shop.window, "Text")->trigger();
+        const Writing writing{shop};
+        writing.write("H");
+        QVERIFY(writing.hasLetters());
+        auto& fonts = writing.box<QFontComboBox>("family");
+        for (const char* name : {"Sans Serif", "Serif", "Monospace"}) {
+            const int row = fonts.findText(str(name));
+            const QString real = QFontInfo(QFont(str(name))).family();
+            if (row < 0 || real == str(name))
+                continue;
+            fonts.setCurrentIndex(row);
+            QVERIFY(until([&] { return !shop.canvas().drawing()->why().isEmpty(); }));
+            QVERIFY2(writing.strip.hint().contains(real), qPrintable(writing.strip.hint()));
+            return;
+        }
+        QSKIP("no such name here");
+    }
+
+    // Fonts whose family names a width or a weight as well, as "DejaVu Sans Condensed" does. What
+    // the boxes offer can be drawn.
+    void fontsNamedAfterTheirStyle() {
+        QSettings().remove(str("draw"));
+        Workshop shop(0);
+        action(shop.window, "Text")->trigger();
+        const Writing writing{shop};
+        writing.write(" .");
+        auto& fonts = writing.box<QFontComboBox>("family");
+        int tried = 0;
+        for (const char* name : {"DejaVu Sans Condensed", "DejaVu Serif Condensed",
+                                 "Noto Sans Light", "Noto Sans Medium", "Noto Serif Condensed"}) {
+            const int row = fonts.findText(str(name));
+            if (row < 0)
+                continue;
+            ++tried;
+            fonts.setCurrentIndex(row);
+            QVERIFY(until([&] { return !shop.canvas().drawing()->lettersWanted(); }));
+            QVERIFY2(shop.canvas().drawing()->why().isEmpty(),
+                     qPrintable(writing.strip.hint() + str(" Offered: ") +
+                                writing.box<QComboBox>("style").currentText()));
+        }
+        if (tried == 0)
+            QSKIP("no such font here");
+    }
+
+    // The name of a font can be typed.
+    void fontsByTheirTypedName() {
+        QSettings().remove(str("draw"));
+        const QStringList all = QFontDatabase::families();
+        if (!all.contains(str("DejaVu Sans")) || !all.contains(str("DejaVu Serif")))
+            QSKIP("needs these two fonts");
+        Workshop shop(0);
+        action(shop.window, "Text")->trigger();
+        const Writing writing{shop};
+        writing.write("H");
+        auto& fonts = writing.box<QFontComboBox>("family");
+        auto& styles = writing.box<QComboBox>("style");
+        fonts.setCurrentFont(QFont(str("DejaVu Sans")));
+        writing.choose("style", styles.findText(str("Bold")));
+        fonts.lineEdit()->setFocus();
+        fonts.lineEdit()->selectAll();
+        QTest::keyClicks(fonts.lineEdit(), str("DejaVu Serif"));
+        QTest::keyClick(fonts.lineEdit(), Qt::Key_Tab);
+        const Lettering& now = shop.canvas().drawing()->lettering();
+        QCOMPARE(now.family, str("DejaVu Serif"));
+        QCOMPARE(now.style, styles.currentText());
+        QVERIFY(writing.hasLetters());
+        // No font: nothing is drawn with it, and it is said.
+        fonts.lineEdit()->selectAll();
+        QTest::keyClicks(fonts.lineEdit(), str("Qqq"));
+        QTest::keyClick(fonts.lineEdit(), Qt::Key_Tab);
+        QVERIFY(until([&] { return !shop.canvas().drawing()->lettersWanted(); }));
+        QVERIFY(shop.canvas().drawing()->lettering().family == fonts.currentText());
+    }
+
+    void lockedLayerKeepsTheText() {
+        QSettings().remove(str("draw"));
+        Workshop shop(0);
+        action(shop.window, "Text")->trigger();
+        const Writing writing{shop};
+        writing.write("H");
+        QVERIFY(writing.hasLetters());
+        QCOMPARE(run(shop.project(), "layer.lock", obj({{"id", layerIds(shop)[0]}})), QString());
+        QVERIFY(until([&] { return writing.strip.hint().contains(str("locked")); }));
+        shop.click({300, 200});
+        QCOMPARE(writing.text().toPlainText(), str("H"));
+        QCOMPARE(
+            run(shop.project(), "layer.lock", obj({{"id", layerIds(shop)[0]}, {"locked", false}})),
+            QString());
+        QVERIFY(until([&] { return !writing.strip.hint().contains(str("locked")); }));
+        QVERIFY(shop.canvas().drawing()->letters());
+        shop.click({300, 200});
+        QVERIFY(hasObjects(shop, 1));
+    }
+
+    // The window, the tab and the tool may go while letters are being made.
+    void leavesWhileLettersAreMade() {
+        QSettings().remove(str("draw"));
+        for (int way = 0; way < 4; ++way) {
+            auto shop = std::make_unique<Workshop>(0);
+            action(shop->window, "Text")->trigger();
+            const Writing writing{*shop};
+            for (int i = 0; i < 5; ++i)
+                writing.text().setPlainText(str("Ab c").repeated(100 + i));
+            QTest::qWait(5 * way);
+            if (way == 1) {
+                action(shop->window, "Select")->trigger();
+                action(shop->window, "Text")->trigger();
+                QVERIFY(writing.hasLetters());
+                QCOMPARE(shop->canvas().drawing()->letters()->letters->of.text,
+                         str("Ab c").repeated(104));
+            } else if (way == 2) {
+                QVERIFY(killHost(shop->window.project(0)));
+            } else if (way == 3) {
+                action(shop->window, "Select")->trigger();
+            }
+            shop.reset();
+        }
     }
 
     // What is in the project afterwards is what was seen, and it goes through the third corner.
