@@ -2,7 +2,7 @@
 #include "geom/intersect.h"
 #include "geom/offset.h"
 #include "geom/tolerance.h"
-#include "support/test_main.h"
+#include "support/test_parts.h"
 
 #include <algorithm>
 #include <cmath>
@@ -820,5 +820,5 @@ private slots:
     }
 };
 
-HOBEL_TEST_MAIN(TestOffset)
+HOBEL_PARTS_TEST_MAIN(TestOffset)
 #include "tst_offset.moc"

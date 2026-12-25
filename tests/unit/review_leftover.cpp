@@ -4,7 +4,7 @@
 #include "doc/session.h"
 #include "doc_samples.h"
 #include "geom/leftover.h"
-#include "support/test_main.h"
+#include "support/test_parts.h"
 
 #include <QElapsedTimer>
 #include <QJsonArray>
@@ -1010,5 +1010,5 @@ private slots:
     }
 };
 
-HOBEL_TEST_MAIN(ReviewLeftover)
+HOBEL_PARTS_TEST_MAIN(ReviewLeftover)
 #include "review_leftover.moc"

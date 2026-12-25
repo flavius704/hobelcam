@@ -35,7 +35,7 @@ if(HOBEL_SANITIZE)
   set_property(SOURCE oracle/oracle.cpp APPEND PROPERTY COMPILE_OPTIONS -O2)
 endif()
 hobel_test(tst_corner SOURCES unit/tst_corner.cpp DEPENDS hobel_geom)
-hobel_test(tst_offset SOURCES unit/tst_offset.cpp DEPENDS hobel_geom)
+hobel_test(tst_offset SOURCES unit/tst_offset.cpp DEPENDS hobel_geom PARTS 4)
 hobel_test(tst_command SOURCES unit/tst_command.cpp DEPENDS hobel_doc)
 hobel_test(tst_document SOURCES unit/tst_document.cpp unit/doc_samples.h DEPENDS hobel_doc)
 hobel_test(tst_many_objects SOURCES unit/tst_many_objects.cpp unit/doc_samples.h DEPENDS hobel_doc)
@@ -68,7 +68,7 @@ hobel_test(tst_leftover_commands SOURCES unit/tst_leftover_commands.cpp unit/doc
 hobel_test(review_chop SOURCES unit/review_chop.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
 hobel_test(review_leftover SOURCES unit/review_leftover.cpp unit/doc_samples.h
-    DEPENDS hobel_doc)
+    DEPENDS hobel_doc PARTS 3)
 hobel_test(tst_shape_commands SOURCES unit/tst_shape_commands.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
 hobel_test(tst_doc_text SOURCES unit/tst_doc_text.cpp unit/doc_samples.h
