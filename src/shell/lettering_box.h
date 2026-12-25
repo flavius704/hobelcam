@@ -40,11 +40,12 @@ signals:
     void changed();
 
 private:
-    void showStyles(const QString& wanted);
+    void showStyles();
 
     TextLines* m_text;
     QFontComboBox* m_family;
     QComboBox* m_style;
+    QString m_wanted; // the style that was chosen, also while a font without it is there
     QComboBox* m_align;
 };
 

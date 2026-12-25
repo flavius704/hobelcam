@@ -117,6 +117,7 @@ public:
     // Only for a text. It stays what it is until it is made, whatever is given up.
     void write(const Lettering& lettering);
     const Lettering& lettering() const { return m_lettering; }
+    bool hasText() const; // not only spaces
     // What somebody has to make the letters of, as that takes long. Until then the last ones show.
     std::optional<doc::TextShape> lettersWanted() const;
     void setLetters(std::shared_ptr<const Letters> letters);
@@ -180,8 +181,7 @@ private:
     bool add(geom::Vec2 point);
     bool canClose() const;
     bool has(Held held) const;
-    void release(); // what was typed
-    bool hasText() const;             // not only spaces
+    void release();                   // what was typed
     doc::TextShape textShape() const; // at the origin
     std::optional<DrawCall> textCall() const;
     std::optional<geom::Contour> path(std::vector<Node> nodes) const;

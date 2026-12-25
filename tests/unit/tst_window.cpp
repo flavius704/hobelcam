@@ -5539,6 +5539,8 @@ private slots:
         const Lettering& now = shop.canvas().drawing()->lettering();
         QCOMPARE(now.family, str("DejaVu Serif"));
         QCOMPARE(now.style, styles.currentText());
+        // Not lost to another font on the way there.
+        QCOMPARE(now.style, str("Bold"));
         QVERIFY(writing.hasLetters());
         // No font: nothing is drawn with it, and it is said.
         fonts.lineEdit()->selectAll();

@@ -201,6 +201,8 @@ private slots:
     void missingLetters();
     void pictures();
     void drawsText();
+    void otherNames();
+    void givesUp();
     void onAnotherThread();
     void needsAnApplication();
 };
@@ -726,6 +728,63 @@ void TestText::drawsText() {
     QVERIFY(distance(have.min, want.min + Vec2{50, 60}) < geom::tol::kSamePoint);
     QVERIFY(distance(have.max, want.max + Vec2{50, 60}) < geom::tol::kSamePoint);
     QVERIFY(have.max.x < 50.0 && have.min.y < 60.0 - 20.0);
+}
+
+// "DejaVu Sans", "Condensed" is also "DejaVu Sans Condensed", "Book", and the list of installed
+// fonts has both. They are the same letters, and not those of a neighbour.
+void TestText::otherNames() {
+    if (!installed(kDejaVu) || !installed(kDejaVu + QStringLiteral(" Condensed")))
+        QSKIP("DejaVu Sans Condensed is not installed");
+    const auto of = [](const QString& family, const QString& style, int weight, bool isItalic) {
+        doc::TextShape shape = shapeOf(family, QStringLiteral("Rag"));
+        shape.style = style;
+        shape.weight = weight;
+        shape.italic = isItalic;
+        return shape;
+    };
+    const QString narrow = kDejaVu + QStringLiteral(" Condensed");
+    const std::vector<std::tuple<const char*, const char*, int, bool>> pairs{
+        {"Book", "Condensed", 400, false},
+        {"Bold", "Condensed Bold", 700, false},
+        {"Oblique", "Condensed Oblique", 400, true},
+        {"Bold Oblique", "Condensed Bold Oblique", 700, true}};
+    std::vector<std::vector<Contour>> all;
+    for (const auto& [style, main, weight, isItalic] : pairs) {
+        const auto made = text::outlineOf(of(narrow, QString::fromLatin1(style), weight, isItalic));
+        QVERIFY2(made, made ? "" : qPrintable(made.error().message));
+        const auto same = text::outlineOf(of(kDejaVu, QString::fromLatin1(main), weight, isItalic));
+        QVERIFY2(same, same ? "" : qPrintable(same.error().message));
+        QVERIFY(made.value() == same.value());
+        for (const auto& other : all)
+            QVERIFY(made.value() != other);
+        all.push_back(made.value());
+    }
+    // But not one that no font has of that family, whatever the system takes instead.
+    QCOMPARE(refusalOf(of(narrow, QStringLiteral("Condensed Bold"), 700, false)),
+             QStringLiteral("font_not_found style"));
+    QCOMPARE(refusalOf(of(narrow, QStringLiteral("book"), 400, false)),
+             QStringLiteral("font_not_found style"));
+    QCOMPARE(refusalOf(of(narrow, QStringLiteral("ExtraLight"), 200, false)),
+             QStringLiteral("font_not_found style"));
+}
+
+void TestText::givesUp() {
+    if (!installed(kDejaVu))
+        QSKIP("DejaVu Sans is not installed");
+    const doc::TextShape shape = shapeOf(kDejaVu, QStringLiteral("Rag\nRag"));
+    int asked = 0;
+    const auto whole = text::outlineWhile([&] { return ++asked > 0; }, shape);
+    QVERIFY(whole);
+    QVERIFY(whole.value() == text::outlineOf(shape).value());
+    QVERIFY(asked > 20);
+    // Wherever it is.
+    for (int last = 0; last < asked; ++last) {
+        int now = 0;
+        const auto made = text::outlineWhile([&] { return now++ < last; }, shape);
+        QVERIFY2(!made, qPrintable(QString::number(last)));
+        QCOMPARE(made.error().code, QStringLiteral("cancelled"));
+        QVERIFY(now <= last + 4);
+    }
 }
 
 // The host runs its commands on a thread of its own.

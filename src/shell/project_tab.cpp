@@ -189,6 +189,10 @@ ProjectTab::ProjectTab(Hosts hosts, proto::ProjectPath path, proto::Mode mode, Q
     connect(m_canvas, &Canvas::drawingChanged, this, &ProjectTab::showDrawing);
     connect(m_canvas, &Canvas::drawAsked, this, &ProjectTab::draw);
     connect(m_letterMaker, &LetterMaker::made, m_canvas, &Canvas::setLetters);
+    connect(m_canvas, &Canvas::textMissed, this, [this] {
+        if (m_drawPanel && m_drawPanel->lettering())
+            m_drawPanel->lettering()->setFocusToText();
+    });
     connect(m_canvas, &Canvas::drawBlocked, this, [this] { emit said(whyNotDrawn()); });
     connect(m_canvas, &Canvas::drawingLeft, this, [this] { useTool({}); });
     connect(m_canvas, &Canvas::pointedAt, this, [this](geom::Vec2 point) {
@@ -1030,7 +1034,7 @@ void ProjectTab::showDrawing() {
         return;
     if (const auto wanted = m_canvas->drawing()->lettersWanted())
         m_letterMaker->request(*wanted);
-    else if (m_canvas->drawing()->lettering().text.isEmpty())
+    else if (!m_canvas->drawing()->hasText())
         m_letterMaker->forget();
 }
 

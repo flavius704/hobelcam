@@ -8,6 +8,7 @@
 #include "support/peer.h"
 #include "support/widget_test_main.h"
 
+#include <QElapsedTimer>
 #include <QFontDatabase>
 #include <QFontInfo>
 #include <QJsonArray>
@@ -1243,8 +1244,8 @@ private slots:
         QVERIFY(!drawing.call() && !drawing.lettersWanted());
     }
 
-    // Only the last one of many is made, nothing is made known after forget(), and the maker may
-    // go at any moment.
+    // Only the last one of many is made known, nothing is made known after forget(), and the maker
+    // may go at any moment.
     void lettersFromTheThread() {
         doc::TextShape shape;
         shape.family = QFontInfo(QFont()).family();
@@ -1270,7 +1271,7 @@ private slots:
             for (const char* words : {"A", "AB", "ABC", "ABCD"})
                 maker.request(saying(str(words)));
             QVERIFY(QTest::qWaitFor([&] { return made.contains(str("ABCD")); }));
-            QCOMPARE(made, (QStringList{str("A"), str("ABCD")}));
+            QCOMPARE(made, QStringList{str("ABCD")});
             // The same is not made again, unless it was forgotten.
             made.clear();
             maker.request(saying(str("ABCD")));
@@ -1295,6 +1296,40 @@ private slots:
         }
         QTest::qWait(20);
         QCOMPARE(made, QStringList{});
+    }
+
+    // Lines that lie on top of each other, as after the first digit of a line spacing, take
+    // minutes here. Neither the next text nor the end of the maker waits for them.
+    void lettersThatNobodyWaitsFor() {
+        doc::TextShape slow;
+        slow.family = QFontInfo(QFont()).family();
+        slow.style = QFontDatabase::styles(slow.family).value(0);
+        slow.em = 20.0;
+        slow.text = (str("Hamburgefonstiv ").repeated(4) + u'\n').repeated(100);
+        slow.lineSpacing = 0.01;
+        doc::TextShape quick = slow;
+        quick.text = str("A");
+        QString made;
+        LetterMaker maker;
+        connect(&maker, &LetterMaker::made, this,
+                [&](const std::shared_ptr<const Letters>& letters) { made = letters->of.text; });
+        for (const int wait : {0, 50, 500}) {
+            made.clear();
+            maker.request(slow);
+            QTest::qWait(wait);
+            QCOMPARE(made, QString());
+            maker.request(quick);
+            QVERIFY(QTest::qWaitFor([&] { return !made.isEmpty(); }, 5000));
+            QCOMPARE(made, str("A"));
+        }
+        QElapsedTimer timer;
+        {
+            LetterMaker leaves;
+            leaves.request(slow);
+            QTest::qWait(500);
+            timer.start();
+        }
+        QVERIFY2(timer.elapsed() < 5000, qPrintable(QString::number(timer.elapsed())));
     }
 
     // What the button would make is in sight, also with a size from the last time.

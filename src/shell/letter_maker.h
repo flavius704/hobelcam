@@ -7,18 +7,20 @@
 #include <QObject>
 #include <QThread>
 
+#include <atomic>
 #include <memory>
 #include <optional>
 
 namespace hobel::shell {
 
-// Makes the letters of a text in a thread of its own, as a long text takes seconds. Only the last
-// one that was asked for is made next.
+// Makes the letters of a text in a thread of its own, as a long text takes seconds, and one whose
+// lines lie on top of each other for a moment takes minutes. So the one that is being made is given
+// up as soon as another one is asked for.
 class LetterMaker : public QObject {
     Q_OBJECT
 public:
     explicit LetterMaker(QObject* parent = nullptr);
-    ~LetterMaker() override; // waits for the one that is being made
+    ~LetterMaker() override;
 
     // Does nothing for the text that was asked for last.
     void request(const doc::TextShape& shape);
@@ -35,8 +37,8 @@ private:
     QObject m_worker; // lives there
     std::optional<doc::TextShape> m_last;
     std::optional<doc::TextShape> m_next;
-    bool m_isMaking = false;
-    bool m_isForgotten = false; // the one that is being made
+    // For the one that is being made: whether it is given up.
+    std::shared_ptr<std::atomic<bool>> m_stop;
 };
 
 } // namespace hobel::shell
