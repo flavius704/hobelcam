@@ -2,6 +2,7 @@
 // The window and its projects, with the real host program.
 #include "doc_samples.h"
 #include "geom/nodes.h"
+#include "geom/tolerance.h"
 #include "io/hbl_format.h"
 #include "io/hbl_write.h"
 #include "proto/registry.h"
@@ -5154,6 +5155,90 @@ private slots:
         strip.type(str("end-x 60 end-y 90 radius 25"));
         strip.enter("radius");
         isDrawn(shop, before, str("60.00,40.00 85.00,90.00"));
+    }
+
+    // What is in the project afterwards is what was seen, and it goes through the third corner.
+    void arcsAreKeptAsShown() {
+        Workshop shop(2);
+        QVERIFY(shop.settles());
+        action(shop.window, "Arc")->trigger();
+        shop.click({60, 40});
+        shop.click({110, 40});
+        shop.go({110, 10});
+        const auto shown = shop.canvas().drawing()->outline();
+        QVERIFY(shown);
+        shop.click({110, 10});
+        QVERIFY(hasObjects(shop, 3));
+        const geom::Contour kept = contoursOf(shop, 2)[0];
+        QCOMPARE(kept.segments().size(), shown->segments().size());
+        for (std::size_t i = 0; i < kept.segments().size(); ++i) {
+            QVERIFY(kept.segments()[i].start() == shown->segments()[i].start());
+            QVERIFY(kept.segments()[i].end() == shown->segments()[i].end());
+            // As far from the middle as the ends are.
+            QVERIFY(std::abs(geom::distance(kept.segments()[i].end(), {85, 25}) -
+                             geom::distance({110, 10}, {85, 25})) < geom::tol::kSamePoint);
+        }
+        QVERIFY(geom::distance(kept.start(), {60, 40}) < geom::tol::kSamePoint);
+        QVERIFY(geom::distance(kept.end(), {110, 40}) < geom::tol::kSamePoint);
+        QCOMPARE(frameOf(shop, 2), str("55.85,-4.15 114.15,40.00"));
+    }
+
+    // Left in the middle, nothing of an arc is left for the next one.
+    void arcsAreLeftInTheMiddle() {
+        Workshop shop(2);
+        QVERIFY(shop.settles());
+        const auto before = shop.project().view()->revision;
+        action(shop.window, "Arc")->trigger();
+        const Strip strip{shop};
+        shop.click({60, 40});
+        shop.click({110, 40});
+        shop.go({85, 60});
+        QVERIFY(shop.canvas().drawing()->call());
+        action(shop.window, "Circle")->trigger();
+        QVERIFY(!shop.canvas().drawing()->isBegun());
+        action(shop.window, "Arc")->trigger();
+        QVERIFY(!shop.canvas().drawing()->isBegun());
+        QVERIFY(!strip.button("finish").isEnabled());
+
+        // Escape gives up the arc and then the tool, Backspace one place after the other.
+        shop.click({60, 40});
+        shop.click({110, 40});
+        shop.key(Qt::Key_Backspace);
+        QVERIFY(shop.canvas().drawing()->isBegun());
+        shop.key(Qt::Key_Backspace);
+        QVERIFY(!shop.canvas().drawing()->isBegun());
+        shop.click({60, 40});
+        shop.click({110, 40});
+        strip.type(str("radius 40.5"));
+        QVERIFY(strip.button("finish").isEnabled());
+        QTest::keyClick(&strip.number("radius"), Qt::Key_Escape);
+        QVERIFY(shop.canvas().drawing() && !shop.canvas().drawing()->isBegun());
+        QVERIFY(!shop.canvas().drawing()->isAnyTyped());
+        shop.key(Qt::Key_Escape);
+        QVERIFY(!shop.canvas().drawing());
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.project().view()->revision, before);
+    }
+
+    // The hand slips by a few pixels while it clicks the end. That is no bend yet.
+    void arcsWaitForTheBend() {
+        Workshop shop(2);
+        QVERIFY(shop.settles());
+        action(shop.window, "Arc")->trigger();
+        shop.click({60, 40});
+        // Twice on the same place says nothing more.
+        shop.click({60, 40});
+        QTest::mouseDClick(&shop.canvas(), Qt::LeftButton, {}, shop.at({60, 40}));
+        QVERIFY(shop.canvas().drawing()->isBegun());
+        shop.go({300, 200});
+        const QPoint end = shop.at({300, 200});
+        const QPoint slipped = end + QPoint(3, 4);
+        QTest::mousePress(&shop.canvas(), Qt::LeftButton, {}, end);
+        QTest::mouseMove(&shop.canvas(), slipped);
+        QTest::mouseRelease(&shop.canvas(), Qt::LeftButton, {}, slipped);
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(2));
+        QVERIFY(shop.canvas().drawing()->isBegun());
     }
 
     void takesBackBeforeItUndoes() {
