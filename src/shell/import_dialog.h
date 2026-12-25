@@ -71,6 +71,7 @@ private:
     // What was shown last: where the file has it, in mm.
     geom::Bounds m_bounds;
     bool m_hasPages = false;
+    bool m_takesLayersBy = false;
 
     QFormLayout* m_form;
     QLabel* m_size;

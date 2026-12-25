@@ -112,8 +112,9 @@ public:
     // Refused if the project has changes that were not seen when the person asked for it. Each is
     // meant for the step that was the last one for the person at that moment. It is dropped
     // without a reply if the host would take another one, as when that step was refused, and if it
-    // waits directly behind any command that is refused, see historyDropped(). Without `seen`
-    // they are asked for now.
+    // waits directly behind something that is refused, see historyDropped(). That is not so for
+    // questions, previews, and an undo or redo with nothing to take. Without `seen` they are asked
+    // for now.
     void undo(Reply reply, Seen seen = {});
     void redo(Reply reply, Seen seen = {});
     // Asks the host to close, ahead of all commands. The args are those of project.close. If
@@ -158,7 +159,7 @@ private:
         enum class Fate {
             Open,
             Done,
-            Nothing, // done, and it changed nothing
+            Nothing, // it changed nothing, or had nothing to undo or redo
             Missing  // refused or dropped
         };
         std::int64_t number = 0;

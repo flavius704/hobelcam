@@ -80,6 +80,7 @@ signals:
     // changed(), so that whoever waits for that knows what became of it.
     void refused(const QString& message);
     // The same for run(), undo() and redo(). What the host said goes to their reply, after this.
+    // Not sent if there was nothing to undo or redo, as nothing is in doubt then.
     void stepRefused();
 
 private:

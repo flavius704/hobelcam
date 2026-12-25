@@ -120,6 +120,11 @@ class TestFileReader : public QObject {
         return names.join(u'|') + u' ' + corner("min") + u' ' + corner("max");
     }
 
+    bool takesLayersBy(const QString& path) const {
+        const auto reply = import(path);
+        return reply && reply.value().value.value(u"takes_layers_by"_s).toBool();
+    }
+
 private slots:
     void initTestCase() {
         QVERIFY(m_dir.isValid());
@@ -245,6 +250,7 @@ private slots:
         QCOMPARE(summary(importWith(path, {{u"layers_by"_s, u"file"_s}})), u"Cut 1,1 4,4");
         QCOMPARE(summary(importWith(path, {{u"layers_by"_s, u"colour"_s}})),
                  u"Cut #ff0000|Cut #00ff00 1,1 4,4");
+        QVERIFY(takesLayersBy(path));
     }
 
     void optionsOfOtherFormats() {
@@ -256,6 +262,7 @@ private slots:
             QCOMPARE(summary(importWith(path, {{u"layers_by"_s, u"colour"_s}})),
                      u"unsupported_option layers_by");
             QVERIFY(importWith(path, {{u"layers_by"_s, u"file"_s}}));
+            QVERIFY(!takesLayersBy(path));
         }
         // The layers of these are by colour anyway.
         const QString wmf = write(u"o.wmf"_s, smallWmf());
@@ -264,6 +271,7 @@ private slots:
         QCOMPARE(page.error().message, u"WMF files have no pages.");
         for (const QString& by : {u"file"_s, u"colour"_s})
             QCOMPARE(summary(importWith(wmf, {{u"layers_by"_s, by}})), u"#000000 25.4,0 50.8,25.4");
+        QVERIFY(!takesLayersBy(wmf));
         const QString ai = write(u"o.ai"_s, oldAi());
         const auto pageOfAi = importWith(ai, {{u"page"_s, 1}});
         QCOMPARE(summary(pageOfAi), u"unsupported_option page");
@@ -271,6 +279,7 @@ private slots:
         QCOMPARE(summary(importWith(ai, {{u"layers_by"_s, u"file"_s}})), u"Cut 0,0 50.8,25.4");
         QCOMPARE(summary(importWith(ai, {{u"layers_by"_s, u"colour"_s}})),
                  u"Cut #ff0000 0,0 50.8,25.4");
+        QVERIFY(takesLayersBy(ai));
         QCOMPARE(summary(importWith(ai, {{u"units"_s, u"mm"_s}})), u"Cut 0,0 144,72");
         // What is wrong with the file comes first.
         const auto other = importWith(write(u"o.txt"_s, "Hello"), {{u"page"_s, 1}});

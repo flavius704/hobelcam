@@ -220,6 +220,7 @@ Result<QJsonObject> importFile(CommandContext& context, const Arguments& argumen
     }
     if (drawing.pageCount)
         result.insert(QStringLiteral("pages"), *drawing.pageCount);
+    result.insert(QStringLiteral("takes_layers_by"), drawing.canSortByColour);
     return result;
 }
 
@@ -277,7 +278,10 @@ Command importCommand(DrawingReader reader) {
          Field::integer("notes_total", "How many kinds there are.").require(),
          Field::of(ValueType::Point, "min", "Lower left corner, if there are any objects.").mm(),
          Field::of(ValueType::Point, "max", "Upper right corner, if there are any objects.").mm(),
-         Field::integer("pages", "How many pages a PDF, PostScript or CDR file has.")},
+         Field::integer("pages", "How many pages a PDF, PostScript or CDR file has."),
+         Field::of(ValueType::Boolean, "takes_layers_by",
+                   "Whether layers_by makes a difference for this kind of file.")
+             .require()},
         [reader = std::move(reader)](CommandContext& context, const Arguments& arguments) {
             return importFile(context, arguments, reader);
         });

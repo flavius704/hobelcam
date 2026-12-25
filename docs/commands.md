@@ -1404,6 +1404,7 @@ The format is recognised by the content of the file. New layers come on top, in 
 | `min` | x,y | mm | Lower left corner, if there are any objects. |
 | `max` | x,y | mm | Upper right corner, if there are any objects. |
 | `pages` | integer |  | How many pages a PDF, PostScript or CDR file has. |
+| `takes_layers_by` | true\|false | required | Whether layers_by makes a difference for this kind of file. |
 
 Changes the document. One undo step.
 
