@@ -395,9 +395,11 @@ void ReviewChop::keepsTheClearance_data() {
     for (int seed = from; seed < from + (qEnvironmentVariableIsSet("REVIEW_MANY") ? 300 : 20);
          ++seed)
         QTest::addRow("%d", seed) << seed;
-    // Two arms of one part reach onto the sheet, and the shortest way ends between them.
+    // 53: lines cross if a bend may be outside the share of its line. 179: two arms of one part
+    // reach onto the sheet, and the shortest way ends between them.
     if (!qEnvironmentVariableIsSet("REVIEW_MANY"))
-        QTest::addRow("%d", 179) << 179;
+        for (const int seed : {53, 179})
+            QTest::addRow("%d", seed) << seed;
 }
 
 void ReviewChop::keepsTheClearance() {
