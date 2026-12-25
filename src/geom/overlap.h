@@ -60,6 +60,33 @@ public:
                 });
     }
 
+    // The same, but nearer boxes come roughly first. Quicker if reach() shrinks to what was found.
+    template <typename Reach, typename Visit> void nearest(Vec2 p, Reach reach, Visit visit) const {
+        if (m_nodes.empty())
+            return;
+        std::array<std::pair<double, std::uint32_t>, 64> open;
+        open[0] = {distanceTo(m_nodes[0].box, p), 0};
+        std::size_t count = 1;
+        while (count > 0) {
+            const auto [distance, self] = open[--count];
+            if (distance >= reach())
+                continue;
+            const Node& node = m_nodes[self];
+            if (node.right != 0) {
+                std::pair left(distanceTo(m_nodes[self + 1].box, p), self + 1);
+                std::pair right(distanceTo(m_nodes[node.right].box, p), node.right);
+                if (left < right)
+                    std::swap(left, right);
+                open[count++] = left;
+                open[count++] = right;
+                continue;
+            }
+            for (std::uint32_t i = node.begin; i < node.end; ++i)
+                if (distanceTo(m_boxes[m_order[i]], p) < reach())
+                    visit(std::size_t(m_order[i]));
+        }
+    }
+
 private:
     static constexpr std::uint32_t kLeaf = 4;
 

@@ -1,0 +1,261 @@
+// SPDX-License-Identifier: EUPL-1.2
+#include "geom/chop.h"
+#include "geom/tolerance.h"
+#include "geom/transform.h"
+#include "support/test_main.h"
+
+#include <QElapsedTimer>
+#include <QTest>
+
+#include <algorithm>
+#include <cmath>
+#include <random>
+
+using namespace hobel::geom;
+
+namespace {
+
+Contour polyline(const std::vector<Vec2>& points, bool closed) {
+    ContourBuilder build(points.front());
+    for (std::size_t i = 1; i < points.size(); ++i)
+        build.lineTo(points[i]);
+    return closed ? *build.close() : *build.open();
+}
+
+Contour box(double x, double y, double width, double height) {
+    return polyline({{x, y}, {x + width, y}, {x + width, y + height}, {x, y + height}}, true);
+}
+
+Contour circle(Vec2 centre, double radius) {
+    const Vec2 right{centre.x + radius, centre.y};
+    return *ContourBuilder(right)
+                .arcTo({centre.x - radius, centre.y}, 1.0)
+                .arcTo(right, 1.0)
+                .close();
+}
+
+const Bounds kSheet{{0.0, 0.0}, {2500.0, 1250.0}};
+
+// Measured in its own way: places along the lines against places along the outlines.
+double nearest(const std::vector<ChopLine>& lines, const std::vector<Contour>& parts) {
+    std::vector<Vec2> outline;
+    for (const Contour& part : parts)
+        for (const Segment& s : part.segments()) {
+            const int count = std::max(1, int(s.length() / 2.0));
+            for (int i = 0; i < count; ++i)
+                outline.push_back(s.pointAt(double(i) / count));
+        }
+    double least = 1e9;
+    for (const ChopLine& line : lines)
+        for (const auto& piece : line.pieces)
+            for (std::size_t i = 1; i < piece.size(); ++i) {
+                const Vec2 along = piece[i] - piece[i - 1];
+                for (const Vec2 p : outline) {
+                    const double t =
+                        std::clamp(dot(p - piece[i - 1], along) / dot(along, along), 0.0, 1.0);
+                    least = std::min(least, distance(p, piece[i - 1] + along * t));
+                }
+            }
+    return least;
+}
+
+bool runsThrough(const ChopLine& line, const Bounds& area) {
+    if (line.isInterrupted || line.pieces.size() != 1)
+        return false;
+    const Vec2 a = line.pieces[0].front();
+    const Vec2 b = line.pieces[0].back();
+    return line.isUpright ? a.y == area.min.y && b.y == area.max.y
+                          : a.x == area.min.x && b.x == area.max.x;
+}
+
+QByteArray told(const ChopLine& line) {
+    QByteArray text(line.isUpright ? "upright" : "level");
+    if (line.isInterrupted)
+        text += " interrupted";
+    for (const auto& piece : line.pieces) {
+        text += " |";
+        for (const Vec2 p : piece)
+            text += ' ' + QByteArray::number(p.x, 'f', 2) + ',' + QByteArray::number(p.y, 'f', 2);
+    }
+    return text;
+}
+
+} // namespace
+
+class ChopTest : public QObject {
+    Q_OBJECT
+
+private slots:
+    void emptySheet() {
+        const auto lines = chopLines({}, kSheet, {}, {2, 1, 10.0});
+        QCOMPARE(lines.size(), 3u);
+        QCOMPARE(told(lines[0]), "upright | 833.33,0.00 833.33,1250.00");
+        QCOMPARE(told(lines[1]), "upright | 1666.67,0.00 1666.67,1250.00");
+        QCOMPARE(told(lines[2]), "level | 0.00,625.00 2500.00,625.00");
+    }
+
+    // The gaps are off the places where the lines start.
+    void middleOfTheGaps() {
+        std::vector<Contour> parts;
+        for (int column = 0; column < 3; ++column)
+            for (int row = 0; row < 2; ++row)
+                parts.push_back(box(20.0 + column * 730.0, 20.0 + row * 560.0, 700.0, 520.0));
+        const auto lines = chopLines(parts, kSheet, {}, {2, 1, 10.0});
+        QCOMPARE(told(lines[0]), "upright | 735.00,0.00 735.00,1250.00");
+        QCOMPARE(told(lines[1]), "upright | 1465.00,0.00 1465.00,1250.00");
+        QCOMPARE(told(lines[2]), "level | 0.00,560.00 2500.00,560.00");
+    }
+
+    void gapOfExactlyTwiceTheClearance_data() {
+        QTest::addColumn<double>("angle");
+        for (const double angle : {0.0, 1.0, 13.0, 30.0, 44.9})
+            QTest::addRow("%g degrees", angle) << angle;
+    }
+
+    void gapOfExactlyTwiceTheClearance() {
+        QFETCH(double, angle);
+        const Transform turned = Transform::rotationDegrees(angle, {1250.0, 625.0});
+        std::vector<Contour> parts;
+        for (int column = 0; column < 4; ++column)
+            for (int row = 0; row < 3; ++row)
+                parts.push_back(box(620.0 + column * 320.0, 180.0 + row * 300.0 + column % 2 * 60.0,
+                                    300.0, 280.0)
+                                    .transformed(turned));
+        const auto lines = chopLines(parts, kSheet, {}, {1, 0, 10.0});
+        QVERIFY2(runsThrough(lines[0], kSheet), told(lines[0]));
+        QVERIFY(nearest(lines, parts) >= 10.0 - 1e-6);
+        QVERIFY2(lines[0].pieces[0].size() <= 12, told(lines[0]));
+        // A thousandth more and there is no way through.
+        const auto wider = chopLines(parts, kSheet, {}, {1, 0, 10.001});
+        QVERIFY(nearest(wider, parts) >= 10.001 - 1e-6);
+    }
+
+    void circlesAtExactlyTwiceTheClearance() {
+        std::vector<Contour> parts;
+        for (int column = 0; column < 4; ++column)
+            for (int row = 0; row < 4; ++row)
+                parts.push_back(circle({600.0 + 220.0 * column, 250.0 + 220.0 * row}, 100.0));
+        const auto lines = chopLines(parts, kSheet, {}, {1, 1, 10.0});
+        for (const ChopLine& line : lines)
+            QVERIFY2(runsThrough(line, kSheet), told(line));
+        QVERIFY(nearest(lines, parts) >= 10.0 - tol::kCurve);
+    }
+
+    void throughAPartThatIsInTheWay() {
+        const std::vector<Contour> parts{box(50.0, 50.0, 2400.0, 1150.0),
+                                         circle({1250.0, 600.0}, 300.0)};
+        const auto lines = chopLines(parts, kSheet, {}, {1, 1, 10.0});
+        QCOMPARE(
+            told(lines[0]),
+            "upright interrupted | 1250.00,0.00 1250.00,40.00 | 1250.00,1210.00 1250.00,1250.00");
+        QCOMPARE(told(lines[1]),
+                 "level interrupted | 0.00,625.00 40.00,625.00 | 2460.00,625.00 2500.00,625.00");
+    }
+
+    void aroundASmallPart() {
+        const std::vector<Contour> parts{box(1200.0, 500.0, 200.0, 200.0)};
+        const auto lines = chopLines(parts, kSheet, {}, {1, 1, 10.0});
+        for (const ChopLine& line : lines)
+            QVERIFY2(runsThrough(line, kSheet), told(line));
+        QVERIFY(nearest(lines, parts) >= 10.0 - 1e-6);
+    }
+
+    // The same outline twice, as files of clients have it, and one that overlaps.
+    void doubledAndOverlapping() {
+        const std::vector<Contour> parts{box(50.0, 50.0, 2400.0, 1150.0),
+                                         box(50.0, 50.0, 2400.0, 1150.0),
+                                         box(40.0, 300.0, 2400.0, 600.0)};
+        const auto lines = chopLines(parts, kSheet, {}, {1, 0, 10.0});
+        QCOMPARE(
+            told(lines[0]),
+            "upright interrupted | 1250.00,0.00 1250.00,40.00 | 1250.00,1210.00 1250.00,1250.00");
+    }
+
+    void overTheEdgeAndBeside() {
+        const std::vector<Contour> parts{box(1100.0, -100.0, 300.0, 400.0),
+                                         box(3000.0, 0.0, 300.0, 400.0),
+                                         box(2505.0, 500.0, 300.0, 250.0)};
+        const auto lines = chopLines(parts, kSheet, {}, {1, 1, 10.0});
+        QVERIFY2(runsThrough(lines[0], kSheet), told(lines[0]));
+        QVERIFY(nearest(lines, parts) >= 10.0 - 1e-6);
+    }
+
+    void openOnesAreNoParts() {
+        const auto lines = chopLines({polyline({{100.0, 300.0}, {2400.0, 300.0}}, false)}, kSheet,
+                                     {}, {1, 0, 10.0});
+        QCOMPARE(told(lines[0]), "upright | 1250.00,0.00 1250.00,1250.00");
+    }
+
+    void nothingInTheKeptRectangle() {
+        const std::vector<Contour> parts{box(30.0, 30.0, 600.0, 1100.0),
+                                         box(660.0, 30.0, 900.0, 250.0)};
+        const Bounds kept{{650.0, 300.0}, {2500.0, 1250.0}};
+        const auto lines = chopLines(parts, kSheet, kept, {2, 1, 10.0});
+        QCOMPARE(told(lines[1]), "upright | 1666.67,0.00 1666.67,300.00");
+        for (const ChopLine& line : lines)
+            for (const auto& piece : line.pieces)
+                for (const Vec2 p : piece)
+                    QVERIFY2(p.x <= kept.min.x + 1e-9 || p.y <= kept.min.y + 1e-9, told(line));
+        QVERIFY(nearest(lines, parts) >= 10.0 - 1e-6);
+    }
+
+    void randomParts() {
+#ifdef __SANITIZE_ADDRESS__
+        const int count = 10;
+#else
+        const int count = 30;
+#endif
+        std::mt19937 random(17);
+        const auto between = [&](double from, double to) {
+            return std::uniform_real_distribution<double>(from, to)(random);
+        };
+        int through = 0;
+        for (int i = 0; i < count; ++i) {
+            const Bounds area{{0.0, 0.0}, {between(200.0, 3000.0), between(200.0, 2000.0)}};
+            std::vector<Contour> parts;
+            const int many = int(between(0.0, 25.0));
+            for (int k = 0; k < many; ++k) {
+                const Vec2 at{between(-50.0, area.max.x), between(-50.0, area.max.y)};
+                if (k % 4 == 0)
+                    parts.push_back(circle(at, between(1.0, 200.0)));
+                else
+                    parts.push_back(
+                        box(at.x, at.y, between(1.0, 400.0), between(1.0, 400.0))
+                            .transformed(Transform::rotationDegrees(between(0.0, 180.0), at)));
+            }
+            const double clearance = i % 10 == 0 ? 0.0 : between(0.0, 40.0);
+            const auto lines = chopLines(parts, area, {}, {i % 4, i % 3, clearance});
+            QCOMPARE(lines.size(), std::size_t(i % 4 + i % 3));
+            for (const ChopLine& line : lines) {
+                for (const auto& piece : line.pieces) {
+                    QVERIFY(piece.size() >= 2);
+                    for (const Vec2 p : piece)
+                        QVERIFY(p.x >= 0.0 && p.y >= 0.0 && p.x <= area.max.x && p.y <= area.max.y);
+                }
+                QVERIFY2(line.isInterrupted || runsThrough(line, area), told(line));
+                through += line.isInterrupted ? 0 : 1;
+            }
+            const double least = nearest(lines, parts);
+            QVERIFY2(least >= clearance - tol::kCurve - tol::kSamePoint,
+                     qPrintable(QStringLiteral("%1: %2 < %3").arg(i).arg(least).arg(clearance)));
+        }
+        QVERIFY2(through > count / 2, qPrintable(QString::number(through)));
+    }
+
+    void manyParts() {
+        std::vector<Contour> parts;
+        for (int column = 0; column < 40; ++column)
+            for (int row = 0; row < 25; ++row)
+                parts.push_back(circle({30.0 + 62.0 * column, 25.0 + 50.0 * row}, 20.0));
+        QElapsedTimer clock;
+        clock.start();
+        const auto lines = chopLines(parts, kSheet, {}, {4, 3, 5.0});
+        qInfo("%lld ms", static_cast<long long>(clock.elapsed()));
+        for (const ChopLine& line : lines)
+            QVERIFY2(runsThrough(line, kSheet), told(line));
+    }
+};
+
+HOBEL_TEST_MAIN(ChopTest)
+
+#include "tst_chop.moc"
