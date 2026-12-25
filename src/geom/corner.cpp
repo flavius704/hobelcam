@@ -561,10 +561,12 @@ double turnBetween(const Segment& in, const Segment& out) {
     // A curve with a short handle bends sharply, but not for long, and may never cross. So
     // look where they are: here they are more than kSamePoint apart if they went on like that.
     double away = 4.0 * std::sqrt(tol::kSamePoint / std::abs(bend));
-    // An edge that ends before that says it with its far end, unless that is the corner again.
+    // An edge that never gets that far says it with its far end. A long one may also end near
+    // the corner, as nearly a full circle does, and that end says nothing.
     for (const Segment* edge : {&in, &out})
-        if (const double far = distance(edge->start(), edge->end()); far > tol::kSamePoint)
-            away = std::min(away, far);
+        if (const double far = distance(edge->start(), edge->end());
+            far > tol::kSamePoint && far < away && !pointAway(*edge, edge == &in, away))
+            away = far;
     const auto back = pointAway(in, true, away);
     const auto on = pointAway(out, false, away);
     if (back && on && turn * cross(*back - in.end(), *on - out.start()) > 0.0)
