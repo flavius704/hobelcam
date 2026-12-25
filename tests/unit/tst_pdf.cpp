@@ -684,6 +684,37 @@ private slots:
         QCOMPARE(notes(readPdf(file(kLine, {{}, "/MediaBox [0 0 595 842]"}), options)), QString());
     }
 
+    // A page made around the drawing is no part of it, even if the file paints it.
+    void wholePage() {
+        const Parts page{{}, "/MediaBox [0 0 200 100]"};
+        const auto read = [&](const QByteArray& content, bool isMadeAround = true) {
+            PdfOptions options;
+            options.millimetresPerUnit = 10.0;
+            if (isMadeAround)
+                options.origin = geom::Vec2{100.0, 50.0};
+            return readPdf(file(content, page), options);
+        };
+        const QByteArray line = " 101 52 m 103 54 l S";
+        const ImportedPdf painted = read("0 0 200 100 re f" + line);
+        QCOMPARE(drawn(painted), u"10,20 L30,40"_s);
+        QVERIFY(notes(painted).contains(u"whole_pagex1"));
+        // It does not count for the size either.
+        QCOMPARE(painted.bounds.width(), 20.0);
+        QCOMPARE(notes(read("0.5 0.5 199 99 re S")).count(u"whole_page"), 1);
+        // Two units away from the edges, on one side only, round, or with a hole.
+        for (const char* const own :
+             {"2 2 196 96 re f", "0 0 m 200 100 l S", "0 0 m 200 100 l 200 0 l h f",
+              "0 0 200 98 re f", "2 0 198 100 re f",
+              "0 50 m 0 100 0 100 100 100 c 200 100 200 100 200 50 c 200 0 200 0 100 0 c "
+              "0 0 0 0 0 50 c f",
+              "0 0 200 100 re 9 9 9 9 re f*"}) {
+            const ImportedPdf kept = read(own);
+            QVERIFY2(!notes(kept).contains(u"whole_page") && kept.layers.size() == 1, own);
+        }
+        // Any other page has its own size.
+        QVERIFY(!notes(read("0 0 200 100 re f", false)).contains(u"whole_page"));
+    }
+
     // Only what has no line, and only if asked to.
     void closesFilled() {
         const QByteArray open = "1 1 m 5 1 l 5 4 l ";

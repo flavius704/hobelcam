@@ -740,9 +740,9 @@ The shape stays the same. Where several segments are at one place, a point does 
 |---|---|---|---|
 | `object` | id | required | A path. One in a group can be named too. |
 | `at` | x,y | mm | Add it where the path is nearest to this point. |
-| `radius` | number | mm, at least 0, default 1 | How far from the point to look. |
+| `radius` | number | mm, at least 0 | How far from the point to look, 1 if not given. |
 | `segment` | integer | at least 0 | In place of a point, the number of a segment, as query.segments gives it. |
-| `t` | number | at least 0 and at most 1, default 0.5 | The place on this segment, from 0 at its start to 1 at its end. |
+| `t` | number | at least 0 and at most 1 | The place on this segment, from 0 at its start to 1 at its end, 0.5 if not given. |
 
 | Result | Type | Notes | |
 |---|---|---|---|

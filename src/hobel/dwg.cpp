@@ -84,10 +84,11 @@ std::vector<doc::ImportNote> notesFrom(const QByteArray& printed) {
              (numbers.size() == 1
                   ? QStringLiteral(
                         "1 %1 object was left out, because LibreDWG does not convert it.")
+                        .arg(kind)
                   : QStringLiteral(
-                        "%2 %1 objects were left out, because LibreDWG does not convert them."))
-                 .arg(kind)
-                 .arg(numbers.size())});
+                        "%2 %1 objects were left out, because LibreDWG does not convert them.")
+                        .arg(kind)
+                        .arg(numbers.size()))});
     if (errors > 0)
         notes.push_back({QStringLiteral("converter_errors"),
                          {},
