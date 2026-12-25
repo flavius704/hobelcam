@@ -10498,13 +10498,26 @@ private slots:
         c->command(str("project.info"), {}, nothing);
         c->redo(nothing);
         QVERIFY(answersAll(*c));
-        QVERIFY(objectsIn(*c) <= 1);
+        QCOMPARE(objectsIn(*c), std::size_t(1));
         c->redo(nothing);
         QVERIFY(answersAll(*c));
-        QVERIFY(objectsIn(*c) >= 1);
+        QCOMPARE(objectsIn(*c), std::size_t(2));
+        // Also directly behind it, in both directions.
+        c->command(str("project.info"), {}, nothing);
+        for (int i = 0; i < 3; ++i)
+            c->undo(nothing);
+        c->redo(nothing);
+        QVERIFY(answersAll(*c));
+        QCOMPARE(objectsIn(*c), std::size_t(1));
+        c->command(str("project.info"), {}, nothing);
+        for (int i = 0; i < 3; ++i)
+            c->redo(nothing);
+        c->undo(nothing);
+        QVERIFY(answersAll(*c));
+        QCOMPARE(objectsIn(*c), std::size_t(1));
     }
 
-    // The first undo goes with a refused question. The one further back must not go too far.
+    // A refused question is no step, so both undos take back what they were meant for.
     void undoFurtherBehindARefusedQuestion() {
         auto c = ready(ProjectPath::untitled(), Mode::New);
         const auto nothing = [](const auto&) {};
@@ -10516,11 +10529,15 @@ private slots:
         c->command(str("project.info"), {}, nothing);
         c->undo(nothing);
         QVERIFY(answersAll(*c));
-        QVERIFY(objectsIn(*c) >= 1);
-        const std::size_t left = objectsIn(*c);
+        QCOMPARE(objectsIn(*c), std::size_t(1));
+        // The same with a refused preview, and the undos directly behind it.
+        c->preview(str("transform.move"), obj({{"objects", str("v99")}, {"by", QJsonArray{1, 0}}}),
+                   nothing);
         c->undo(nothing);
+        c->redo(nothing);
+        c->redo(nothing);
         QVERIFY(answersAll(*c));
-        QCOMPARE(objectsIn(*c), left - 1);
+        QCOMPARE(objectsIn(*c), std::size_t(2));
     }
 
     // Nothing is asked for after it. An undo is meant for the refused step, and behind a new step
