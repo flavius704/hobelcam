@@ -18,7 +18,7 @@ On Unix, before listen, connect or stale cleanup, encode the **entire**
 absolute socket pathname in filesystem bytes. Allow at most 106 bytes on
 Linux and 100 on other Unix systems including macOS, excluding the final
 NUL. These conservative protocol limits include the directory, slash and
-35-byte socket name. See the [Linux trial](../tasks/M0-06-exp-two-hosts.md)
+35-byte socket name. See the Linux trial (M0-06)
 and [Unix socket address rules](https://man7.org/linux/man-pages/man7/unix.7.html).
 If too long, both peers use `/tmp/hc-<uid>` (decimal effective uid) for
 the socket alone. Keep locks and records in the original registry. Create
