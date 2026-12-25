@@ -455,6 +455,12 @@ constexpr PathTool kTransformTools[] = {
      .failed = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Nothing was moved."),
      .nothing =
          QT_TRANSLATE_NOOP("hobel::shell::PathTool", "They are lined up like this already.")},
+    {.title = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "&Centre on Sheet"),
+     .command = "transform.align",
+     .fixed = "{\"edge\":\"centre\",\"to\":\"sheet\",\"as\":\"group\"}",
+     .failed = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Nothing was moved."),
+     .nothing = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "It is in the middle already."),
+     .keys = "F9"},
     {.title = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "&Distribute..."),
      .command = "transform.distribute",
      .fields = kDistribute,

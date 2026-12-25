@@ -1389,7 +1389,8 @@ void ProjectTab::importFile() {
     auto* dialog = new QFileDialog(this, tr("Import"), QSettings().value(folder).toString());
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->setFileMode(QFileDialog::ExistingFile);
-    dialog->setNameFilters({tr("Drawings (*.svg *.dxf *.pdf *.ai)"), tr("All files (*)")});
+    dialog->setNameFilters({tr("Drawings (*.svg *.dxf *.dwg *.pdf *.ai *.eps *.ps *.cdr *.wmf)"),
+                            tr("All files (*)")});
     connect(dialog, &QFileDialog::fileSelected, this, [this, folder](const QString& path) {
         QSettings().setValue(folder, QFileInfo(path).absolutePath());
         askImport(path);

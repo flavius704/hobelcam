@@ -35,6 +35,7 @@
 #include <QFileInfo>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListView>
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
@@ -45,6 +46,7 @@
 #include <QSettings>
 #include <QSignalSpy>
 #include <QSpinBox>
+#include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
 #include <QToolButton>
@@ -1953,6 +1955,12 @@ private slots:
         QTest::newRow("pdf") << str("a.pdf")
                              << hobel::test::smallPdf({"10 10 m 40 10 l 40 30 l S"});
         QTest::newRow("ai") << str("a.ai") << hobel::test::smallPdf({"10 10 m 40 10 l 40 30 l S"});
+        // 85.04 and 56.69 points are 30 and 20 mm.
+        QTest::newRow("old ai") << str("old.ai")
+                                << QByteArray("%!PS-Adobe-2.0 EPSF-1.2\n"
+                                              "%%Creator: Adobe Illustrator 88(TM)\n%%EndSetup\n"
+                                              "0 0 m 85.03937 0 L 85.03937 56.69291 L S\n"
+                                              "%%Trailer\n%%EOF\n");
     }
     void importsDrawings() {
         QFETCH(QString, name);
@@ -1971,7 +1979,7 @@ private slots:
         QCOMPARE(import.warning(), QString());
         QVERIFY(!import.part<QSpinBox>("page").isVisible());
         QCOMPARE(import.part<QComboBox>("layersBy").isVisible(),
-                 name.endsWith(u"pdf") || name.endsWith(u"ai"));
+                 name.endsWith(u"pdf") || name == u"a.ai");
         // Until then nothing has changed.
         QCOMPARE(shop.project().view()->revision, revision);
         QCOMPARE(objectsIn(shop.project()), std::size_t(1));
@@ -1991,6 +1999,18 @@ private slots:
 
         action(shop.window, "Undo")->trigger();
         QVERIFY(until([&] { return objectsIn(shop.project()) == 1; }));
+    }
+
+    void offersAllKindsOfFiles() {
+        Workshop shop(0);
+        action(shop.window, "Import...")->trigger();
+        auto* dialog = shop.window.findChild<QFileDialog*>();
+        QVERIFY(dialog);
+        QString filter = dialog->nameFilters().constFirst();
+        const QStringList kinds = filter.remove(u')').section(u'(', 1).split(u' ');
+        for (const char* kind : {"svg", "dxf", "dwg", "pdf", "ai", "eps", "ps", "cdr", "wmf"})
+            QVERIFY2(kinds.contains(str("*.") + str(kind)), kind);
+        dialog->reject();
     }
 
     void importsWherePeopleWant() {
@@ -3191,6 +3211,96 @@ private slots:
         action(shop.window, "Align...")->trigger();
         QCOMPARE(panel.part<QComboBox>("edge").currentIndex(), 5);
         QCOMPARE(panel.part<QComboBox>("to").currentIndex(), 1);
+    }
+
+    // The sheet is 600 by 400 mm. What is selected keeps its places in relation to each other.
+    void centresOnTheSheet() {
+        Workshop shop(2);
+        rectangleAt(shop, {10, 100}, 20, 20);
+        action(shop.window, "Select All")->trigger();
+        QAction* centre = action(shop.window, "Centre on Sheet");
+        QCOMPARE(centre->shortcut(), QKeySequence(Qt::Key_F9));
+        QTest::keyClick(&shop.window, Qt::Key_F9);
+        QVERIFY(shop.settles());
+        // The box around all three was from 10, 10 to 160, 120.
+        QCOMPARE(frameOf(shop, 0), str("225.00,145.00 275.00,175.00"));
+        QCOMPARE(frameOf(shop, 1), str("325.00,145.00 375.00,175.00"));
+        QCOMPARE(frameOf(shop, 2), str("225.00,235.00 245.00,255.00"));
+        QCOMPARE(shop.selected().size(), 3);
+        QCOMPARE(shop.messages, QStringList());
+
+        const auto revision = shop.project().view()->revision;
+        centre->trigger();
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.project().view()->revision, revision);
+
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(until([&] { return frameOf(shop, 0) == str("10.00,10.00 60.00,40.00"); }));
+        QCOMPARE(frameOf(shop, 2), str("10.00,100.00 30.00,120.00"));
+    }
+
+    // The key, with whatever else is going on in the window.
+    void centresAtAnyMoment() {
+        Workshop shop(3);
+        QAction* centre = action(shop.window, "Centre on Sheet");
+        action(shop.window, "Select None")->trigger();
+        QVERIFY(until([&] { return !centre->isEnabled(); }));
+        const auto revision = shop.project().view()->revision;
+        QTest::keyClick(&shop.window, Qt::Key_F9);
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.project().view()->revision, revision);
+
+        // What the arrow keys do comes first, and is a step of its own.
+        shop.click({10, 25});
+        QVERIFY(until([&] { return centre->isEnabled(); }));
+        shop.key(Qt::Key_Right);
+        shop.key(Qt::Key_F9);
+        QVERIFY(until([&] { return frameOf(shop, 0) == str("275.00,185.00 325.00,215.00"); }));
+        QCOMPARE(frameOf(shop, 1), str("110.00,10.00 160.00,40.00"));
+        shop.key(Qt::Key_F9);
+        QVERIFY(until([&] { return shop.messages.contains(str("It is in the middle already.")); }));
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(until([&] { return frameOf(shop, 0).startsWith(u"11.00,10.00"); }));
+
+        // The keyboard is in a field for numbers, and one object is locked meanwhile.
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Transform Tool")->trigger();
+        const Numbers numbers{shop};
+        numbers.field("toX").setFocus();
+        QTest::keyClick(&numbers.field("toX"), Qt::Key_F9);
+        QVERIFY(until([&] { return frameOf(shop, 2) == str("374.50,185.00 424.50,215.00"); }));
+        QCOMPARE(frameOf(shop, 0), str("175.50,185.00 225.50,215.00"));
+        QCOMPARE(run(shop.project(), "layer.lock", obj({{"id", layerIds(shop)[0]}})), QString());
+        const auto locked = shop.project().view()->revision;
+        QTest::keyClick(&shop.window, Qt::Key_F9);
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.project().view()->revision, locked);
+    }
+
+    // Old files have names in capitals. This is the dialog of Qt, not one of a desktop.
+    void listsNamesInCapitals() {
+        QTemporaryDir folder;
+        for (const char* name : {"A.WMF", "b.Dwg", "c.eps", "d.txt"}) {
+            QFile file(folder.filePath(str(name)));
+            QVERIFY(file.open(QIODevice::WriteOnly));
+        }
+        Workshop shop(0);
+        action(shop.window, "Import...")->trigger();
+        auto* dialog = shop.window.findChild<QFileDialog*>();
+        QVERIFY(dialog);
+        dialog->setDirectory(folder.path());
+        const auto* list = dialog->findChild<QListView*>(str("listView"));
+        QVERIFY(list);
+        const auto listed = [&] {
+            QStringList names;
+            for (int row = 0; row < list->model()->rowCount(list->rootIndex()); ++row)
+                names << list->model()->index(row, 0, list->rootIndex()).data().toString();
+            names.sort();
+            return names;
+        };
+        QVERIFY(until([&] { return listed().size() == 3; }));
+        QCOMPARE(listed(), (QStringList{str("A.WMF"), str("b.Dwg"), str("c.eps")}));
+        dialog->reject();
     }
 
     void distributes() {
