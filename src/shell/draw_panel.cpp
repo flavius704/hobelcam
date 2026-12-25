@@ -100,6 +100,7 @@ void DrawPanel::take(const Drawing& drawing, const QString& blocked) {
         line.showText(numberText(roundedTo(drawing.numbers()[i], kShownPerMm) + 0.0));
     }
     m_hasTypedPoint = drawing.hasTypedPoint();
+    m_nextNumber = drawing.nextNumber();
     const QString why = blocked.isEmpty() ? drawing.why() : blocked;
     m_hint->setText(
         why.isEmpty() ? QCoreApplication::translate("hobel::shell::Drawing", m_tool.hint) : why);
@@ -119,7 +120,7 @@ void DrawPanel::enable(QPushButton& button, bool isEnabled) {
 
 void DrawPanel::beginNumber(const QString& first) {
     // The mouse says where, so what is typed is more likely to be how large.
-    const std::size_t i = m_lines[2]->isEnabled() ? 2 : 0;
+    const std::size_t i = m_nextNumber;
     m_lines[i]->setFocus();
     {
         // It would say nothing about a digit that is there already.

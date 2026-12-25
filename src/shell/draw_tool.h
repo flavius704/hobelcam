@@ -18,7 +18,7 @@ namespace hobel::shell {
 
 // What draws a new object. All that the window knows about it is here and in Drawing.
 struct DrawTool {
-    enum class Shape { Rectangle, Circle, Ellipse, Polygon, Star, Line, Curve };
+    enum class Shape { Rectangle, Circle, Arc, Ellipse, Polygon, Star, Line, Curve };
     Shape shape;
     const char* title; // these two not translated yet
     const char* hint;  // how the mouse does it
@@ -57,6 +57,8 @@ public:
     bool isAnyTyped() const { return has(Held::Typed) || has(Held::Wrong); }
     // Length and angle mean nothing before there is a point to go on from.
     bool isOfUse(std::size_t field) const;
+    // Where a digit goes that is typed without choosing a field: how large, or else where.
+    std::size_t nextNumber() const;
     // Nothing if what was typed is not what the field needs.
     void type(std::size_t field, std::optional<double> number);
 
@@ -74,11 +76,13 @@ public:
     bool hasPointer() const { return m_pointer.has_value(); }
     // Bends the curve at the point that was pressed, if it is the last one now.
     void pull(const Pointer& pointer);
-    // False if there is none.
+    // Or the end of an arc. False if there is none.
     bool takeBackPoint();
     // Nothing is begun and nothing typed any more. False if that was so already.
     bool giveUp();
 
+    // Both ends of an arc are there. Its bend takes a press of its own.
+    bool isEndSet() const { return m_isEndSet; }
     std::optional<geom::Vec2> firstPoint() const; // of several
     // The same, if a click there would close it.
     std::optional<geom::Vec2> closesAt() const;
@@ -113,6 +117,23 @@ private:
     void begin(const Pointer& pointer);
     void follow();
     void followPoint();
+    void followArc();
+    bool pressArc();
+    // The four arcs of a radius between two points.
+    struct Bend {
+        bool isLeft = true; // counter-clockwise from the start
+        bool isLong = false;
+    };
+    struct Arc {
+        geom::Vec2 centre;
+        double radius, start, sweep; // degrees
+    };
+    void roundRadius(double radius);
+    bool hasArcEnd() const; // which may still follow the mouse
+    std::optional<Bend> bend() const;
+    // Nothing if there is no bend yet, or no such arc.
+    std::optional<Arc> arc() const;
+    std::optional<geom::Contour> arcOutline() const;
     double number(std::size_t field, double fromMouse); // the typed one if there is one
     geom::Vec2 place() const { return {m_numbers[0], m_numbers[1]}; }
     bool add(geom::Vec2 point);
@@ -129,6 +150,9 @@ private:
     std::optional<geom::Vec2> m_anchor;
     std::optional<Pointer> m_pointer;
     std::vector<Node> m_nodes;
+    bool m_isEndSet = false;          // of an arc
+    std::optional<Bend> m_bend;       // as the mouse says
+    std::optional<Bend> m_bendBefore; // of the last arc, which may be made again somewhere else
     bool m_isClosed = false;
     bool m_canBend = false; // the last press was on the last point
 };
