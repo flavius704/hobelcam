@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numbers>
 #include <random>
 
 using namespace hobel::geom;
@@ -210,8 +211,7 @@ private slots:
             const double r = 100.0;
             const double c = -20.0 + (by - r) / std::numbers::sqrt2;
             std::vector<Contour> drawn = others;
-            drawn.push_back(
-                *ContourBuilder({c + r, c}).arcTo({c - r, c}, 1.0).arcTo({c + r, c}, 1.0).close());
+            drawn.push_back(circle({c, c}, r));
             const auto found = leftovers(drawn, square, 20);
             const bool hasRoom = found.cornered && found.cornered->kept.min.x == 0.0 &&
                                  found.cornered->kept.min.y == 0.0;
@@ -224,11 +224,7 @@ private slots:
         std::vector<Contour> drawn;
         for (int i = 1; i <= 2000; ++i) {
             const double r = 1750.0 * i / 2000;
-            const Vec2 c{1250 + r, 1250};
-            drawn.push_back(*ContourBuilder({c.x + r, c.y})
-                                 .arcTo({c.x - r, c.y}, 1.0)
-                                 .arcTo({c.x + r, c.y}, 1.0)
-                                 .close());
+            drawn.push_back(circle({1250 + r, 1250}, r));
         }
         QElapsedTimer timer;
         timer.start();
