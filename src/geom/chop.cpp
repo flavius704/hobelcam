@@ -511,8 +511,8 @@ private:
                 }
                 m_owner[n] = owner == kNone ? kNone : m_bodies.of(owner);
             }
-        // Two arms of a part that hangs over the edge are on one side of every line, so none can
-        // end between them.
+        // Two arms of a part that hangs over the edge are on one side of every line, so an end
+        // between them is not looked for.
         for (const int row : {0, m_rows}) {
             std::vector<int> last(m_parts.size(), kNone);
             for (int column = 0; column <= m_columns; ++column) {
