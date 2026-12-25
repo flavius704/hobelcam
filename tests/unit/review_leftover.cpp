@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <numbers>
 #include <random>
 
 using namespace hobel;
@@ -352,7 +353,7 @@ private slots:
             for (const Contour& contour : drawn) {
                 std::vector<Vec2> ring;
                 for (const Segment& s : contour.segments()) {
-                    const int steps = int(std::ceil(3 * s.length() / each));
+                    const int steps = 1 + int(3 * s.length() / each); // a circle may be a point
                     for (int i = 0; i <= steps; ++i)
                         ring.push_back(s.pointAt(double(i) / steps));
                 }
@@ -596,6 +597,162 @@ private slots:
         qInfo() << timer.elapsed() << "ms";
         QVERIFY(timer.elapsed() < 2000);
     }
+    // Curves that touch the edge of the area that counts, from outside or a little over it.
+    void touchesTheEdge_data() {
+        QTest::addColumn<int>("kind");
+        QTest::addColumn<double>("distance");
+        const std::array names{"circle", "flat arc", "cubic"};
+        for (int kind = 0; kind < 3; ++kind)
+            for (const double d : {0.0, 1e-7, 1e-6, 20.0, 3000.0})
+                QTest::addRow("%s, %g mm", names[std::size_t(kind)], d) << kind << d;
+    }
+    void touchesTheEdge() {
+        QFETCH(int, kind);
+        QFETCH(double, distance);
+        const Bounds plate{{0, 0}, {1000, 1000}};
+        for (int side = 0; side < 4; ++side)
+            for (const double over : {-1e-3, -1e-6, -1e-9, 0.0, 1e-9, 1e-3, 0.2, 5.0}) {
+                // Drawn for the left edge, its furthest point at y = 400, then turned.
+                const double x = over - distance;
+                const auto at = [&](double px, double py) {
+                    const Vec2 p{px - 500, py - 500};
+                    const std::array turned{p, Vec2{-p.y, p.x}, Vec2{-p.x, -p.y}, Vec2{p.y, -p.x}};
+                    return turned[std::size_t(side)] + Vec2{500, 500};
+                };
+                const auto drawn = [&] {
+                    if (kind == 0)
+                        return *ContourBuilder(at(x - 100, 300))
+                                    .arcTo(at(x - 100, 500), 1.0)
+                                    .arcTo(at(x - 100, 300), 1.0)
+                                    .close();
+                    if (kind == 1)
+                        return *ContourBuilder(at(x - 0.5, 300))
+                                    .arcTo(at(x - 0.5, 500), 0.005)
+                                    .open();
+                    return *ContourBuilder(at(x - 30, 200))
+                                .cubicTo(at(x + 10, 300), at(x + 10, 500), at(x - 30, 600))
+                                .open();
+                }();
+                const Leftovers found = leftovers({drawn}, plate, distance);
+                const auto why = QStringLiteral("side %1, over by %2: %3, %4")
+                                     .arg(side)
+                                     .arg(over)
+                                     .arg(told(found.straight), told(found.cornered));
+                QVERIFY2(found.isAllFree == (over < 1e-6), qPrintable(why));
+                if (!found.isAllFree)
+                    QVERIFY2(std::abs(area(found.straight) - 1000 * (1000 - over)) < 1e-2 ||
+                                 distance > 1000,
+                             qPrintable(why));
+            }
+    }
+
+    // A circle that passes diagonally by the corner of the area, by much less than its box.
+    void touchesTheCorner() {
+        for (const double over : {-1e-3, -1e-4, -1e-5, 1e-5, 1e-4, 1e-3}) {
+            const double c = -20 + (over - 100) / std::numbers::sqrt2;
+            // Not cut in halves just where it is nearest.
+            const Vec2 way{100 * std::cos(0.3), 100 * std::sin(0.3)};
+            const auto drawn = *ContourBuilder(Vec2{c, c} + way)
+                                    .arcTo(Vec2{c, c} - way, 1.0)
+                                    .arcTo(Vec2{c, c} + way, 1.0)
+                                    .close();
+            const auto found = leftovers({drawn}, {{0, 0}, {1000, 1000}}, 20);
+            QVERIFY2(found.isAllFree == (over < 0), qPrintable(QString::number(over)));
+        }
+    }
+
+    // Thousands that run along the edge of what counts, over and under it.
+    void alongTheEdgeIsQuick_data() {
+        QTest::addColumn<int>("kind");
+        QTest::addColumn<double>("side");
+        for (const double side : {2.5e3, 1e6})
+            for (int kind = 0; kind < 3; ++kind)
+                QTest::addRow("%.0f mm, kind %d", side, kind) << kind << side;
+    }
+    void alongTheEdgeIsQuick() {
+        QFETCH(int, kind);
+        QFETCH(double, side);
+        std::vector<Contour> drawn;
+        const int count = 2000;
+        for (int i = 0; i < count; ++i) {
+            const double over = 1e-3 * (i % 40 - 20) + 1e-5;
+            const double x = -20 + over;
+            const double r = side * (0.1 + 0.3 * i / count);
+            const double y = side * 0.5 + i * 0.01;
+            if (kind == 0)
+                drawn.push_back(*ContourBuilder({x - r, y - r})
+                                     .arcTo({x - r, y + r}, 1.0)
+                                     .arcTo({x - r, y - r}, 1.0)
+                                     .close());
+            else if (kind == 1)
+                drawn.push_back(
+                    *ContourBuilder({x - 1e-2, y - r}).arcTo({x - 1e-2, y + r}, 1e-2 / r).open());
+            else
+                drawn.push_back(
+                    *ContourBuilder({x - 1e-2, y - r})
+                         .cubicTo({x + 5e-2, y - r / 3}, {x - 5e-2, y + r / 3}, {x + 1e-2, y + r})
+                         .open());
+        }
+        QElapsedTimer timer;
+        timer.start();
+        leftovers(drawn, {{0, 0}, {side, side}}, 20);
+        qInfo() << timer.elapsed() << "ms";
+        QVERIFY(timer.elapsed() < 2000);
+    }
+
+    // Circles through one point that begin anywhere, so that the point nearest to a corner is not
+    // one of the few by which they are put in order.
+    void anyOrderIsQuick_data() {
+        QTest::addColumn<double>("side");
+        QTest::addColumn<double>("turn");
+        for (const double side : {2.5e3, 1e6})
+            for (const double turn : {0.0, 11.25, 22.5, 30.0})
+                QTest::addRow("%.0f mm, %g degrees", side, turn) << side << turn;
+    }
+    void anyOrderIsQuick() {
+        QFETCH(double, side);
+        QFETCH(double, turn);
+        const Vec2 way{std::cos(turn * std::numbers::pi / 180),
+                       std::sin(turn * std::numbers::pi / 180)};
+        std::vector<Contour> drawn;
+        for (int i = 1; i <= 2000; ++i) {
+            const double r = side * 0.7 * i / 2000;
+            const Vec2 c{side / 2 + r, side / 2};
+            drawn.push_back(*ContourBuilder(c + way * r)
+                                 .arcTo(c - way * r, 1.0)
+                                 .arcTo(c + way * r, 1.0)
+                                 .close());
+        }
+        QElapsedTimer timer;
+        timer.start();
+        leftovers(drawn, {{0, 0}, {side, side}}, 20);
+        qInfo() << timer.elapsed() << "ms";
+        QVERIFY(timer.elapsed() < 5000);
+    }
+
+    // So far out that neighbouring numbers are further apart than what counts as thin.
+    void endsFarOut_data() {
+        QTest::addColumn<double>("distance");
+        QTest::addColumn<bool>("isCubic");
+        for (const double d : {1e8, 1e9, 1e10, 1e12, 1e15})
+            for (const bool isCubic : {false, true})
+                QTest::addRow("%g, %s", d, isCubic ? "cubic" : "arc") << d << isCubic;
+    }
+    void endsFarOut() {
+        QFETCH(double, distance);
+        QFETCH(bool, isCubic);
+        const double d = distance;
+        for (const double y : {500.0, d * 0.3}) {
+            ContourBuilder build({-d * 1.1, y});
+            const auto drawn =
+                isCubic
+                    ? *build.cubicTo({-d * 1.01, y + 300}, {-d * 0.99, y + 0.7 * d}, {-d * 0.9, y})
+                           .open()
+                    : *build.arcTo({-d * 0.9, y + 0.1 * d}, 0.7).open();
+            leftovers({drawn}, {{0, 0}, {1000, 1000}}, d);
+        }
+    }
+
     // Lines through one point, each nearer to a corner on one side and further on the other.
     void aFanIsQuick() {
         std::vector<Contour> drawn;
@@ -741,6 +898,37 @@ private slots:
         QCOMPARE(shop.cut(10), QString());
         QCOMPARE(shop.where(), str("430,0 570x500"));
         QCOMPARE(shop.session.project().sheets[0]->layers[1]->objects.size(), std::size_t(4));
+    }
+
+    // What is on the hidden layer is told only if it stays there unseen.
+    void tellsWhatStaysUnseen() {
+        Shop shop;
+        const auto show = [&](bool isShown) {
+            return shop.run("layer.show", {{str("id"), str("l2")}, {str("visible"), isShown}});
+        };
+        QCOMPARE(shop.box("l1", 0, 0, 100, 100), QString());
+        QCOMPARE(shop.cut(10), QString());
+        QCOMPARE(shop.box("l2", 0, 0, 1000, 500), QString());
+        QCOMPARE(shop.box("l2", 300, 0, 100, 100), QString());
+        // Shown, it can be seen, also when the line goes.
+        QCOMPARE(shop.cut(10), QString());
+        QVERIFY(shop.value.contains(str("removed")));
+        QVERIFY(!shop.value.contains(str("unseen")));
+        QCOMPARE(show(false), QString());
+        QCOMPARE(shop.cut(10), QString());
+        QCOMPARE(shop.value.value(str("unseen")).toInteger(), 2);
+        QCOMPARE(shop.value.value(str("hidden")).toInteger(), 0);
+        QVERIFY(!shop.session.project().sheets[0]->layers[1]->visible);
+        // The line of an earlier call is not one of the others.
+        Shop again;
+        QCOMPARE(again.box("l1", 0, 0, 100, 100), QString());
+        QCOMPARE(again.cut(10), QString());
+        QCOMPARE(again.box("l2", 0, 0, 1000, 500), QString());
+        QCOMPARE(again.run("layer.show", {{str("id"), str("l2")}, {str("visible"), false}}),
+                 QString());
+        QCOMPARE(again.cut(10), QString());
+        QVERIFY(again.value.contains(str("removed")));
+        QCOMPARE(again.value.value(str("unseen")).toInteger(), 1);
     }
 
     // A line that gets its corner has one piece more, and a full project no room for it.
