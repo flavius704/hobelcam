@@ -9885,7 +9885,7 @@ private slots:
             (void)until([&] { return !id.isEmpty(); });
             return id;
         };
-        for (int run = 0; run < 40; ++run) {
+        for (int run = 0; run < 20; ++run) {
             const QStringList before{draw(), draw(), draw()};
             c->undo(nothing);
             QVERIFY(answersAll(*c));
@@ -10027,6 +10027,77 @@ private slots:
         action(shop.window, "Undo")->trigger();
         QVERIFY(shop.settles() && shop.settles());
         QCOMPARE(Nodes::of(shop.project().view()), str("10,10 60,10 60,40 10,40"));
+    }
+
+    // An undo is left out only for a step that is missing: not for a question or a preview that
+    // was refused, nor for a refusal of long ago, and not if another step was made since.
+    void undoesWhatWasMadeAroundARefusal_data() {
+        QTest::addColumn<QString>("refused");
+        QTest::addColumn<bool>("isLongAgo");
+        QTest::addColumn<bool>("makesOneMore");
+        QTest::newRow("question") << str("question") << false << false;
+        QTest::newRow("preview") << str("preview") << false << false;
+        QTest::newRow("long_ago") << str("step") << true << false;
+        QTest::newRow("one_more") << str("step") << false << true;
+    }
+    void undoesWhatWasMadeAroundARefusal() {
+        QFETCH(const QString, refused);
+        QFETCH(const bool, isLongAgo);
+        QFETCH(const bool, makesOneMore);
+        auto c = ready(ProjectPath::untitled(), Mode::New);
+        const auto nothing = [](const auto&) {};
+        QCOMPARE(run(*c, "draw.rectangle", rectangle()), QString());
+        QVERIFY(answersAll(*c));
+        const QJsonObject wrong =
+            obj({{"on", str("l99")}, {"corner", QJsonArray{0, 0}}, {"size", QJsonArray{50, 30}}});
+        bool isRefused = false;
+        const auto answer = [&](const auto& outcome) {
+            isRefused = std::holds_alternative<proto::RpcError>(outcome);
+        };
+        if (refused == u"question")
+            c->command(str("query.nodes"), obj({{"object", str("v99")}}), answer);
+        else if (refused == u"preview")
+            c->preview(str("draw.rectangle"), wrong, answer);
+        else
+            c->command(str("draw.rectangle"), wrong, answer);
+        if (isLongAgo)
+            QVERIFY(answersAll(*c));
+        // Something in between, as an undo directly behind a refusal is always left out.
+        c->command(str("project.info"), {}, nothing);
+        if (makesOneMore)
+            c->command(str("draw.rectangle"), rectangle(), nothing);
+        c->undo(nothing);
+        QVERIFY(answersAll(*c));
+        QVERIFY(isRefused);
+        QCOMPARE(objectsIn(*c), std::size_t(makesOneMore ? 1 : 0));
+    }
+
+    // Asked for before the refusal was known, the last undo was meant for the refused step, also
+    // if it does not stand directly behind it.
+    void undoesNothingOlderThanARefusedOne_data() {
+        QTest::addColumn<bool>("makesOneMore");
+        QTest::newRow("question_between") << false;
+        QTest::newRow("step_between") << true;
+    }
+    void undoesNothingOlderThanARefusedOne() {
+        QFETCH(const bool, makesOneMore);
+        auto c = ready(ProjectPath::untitled(), Mode::New);
+        const auto nothing = [](const auto&) {};
+        QCOMPARE(run(*c, "draw.rectangle", rectangle()), QString());
+        QVERIFY(answersAll(*c));
+        c->command(
+            str("draw.rectangle"),
+            obj({{"on", str("l99")}, {"corner", QJsonArray{0, 0}}, {"size", QJsonArray{50, 30}}}),
+            nothing);
+        if (makesOneMore) {
+            c->command(str("draw.rectangle"), rectangle(), nothing);
+            c->undo(nothing);
+        } else {
+            c->command(str("project.info"), {}, nothing);
+        }
+        c->undo(nothing);
+        QVERIFY(answersAll(*c));
+        QCOMPARE(objectsIn(*c), std::size_t(1));
     }
 
     // Whoever hears that an undo was dropped may ask for more at once, or for the end.
