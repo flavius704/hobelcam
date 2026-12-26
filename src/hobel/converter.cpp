@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "hobel/converter.h"
 
+#include <QDeadlineTimer>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -199,8 +200,14 @@ Result<QByteArray> runConverter(const doc::CommandContext& context, const Conver
     clock.start();
     QByteArray printed;
     while (process.state() != QProcess::NotRunning) {
-        (void)process.waitForFinished(kWaitMs);
-        printed += process.readAll();
+        // Until the next look at the clock, but no longer than until it says something: in that
+        // time a fast one can say more than fits in memory.
+        const QDeadlineTimer look(kWaitMs);
+        do {
+            (void)process.waitForReadyRead(int(look.remainingTime()));
+            printed += process.readAll();
+        } while (process.state() != QProcess::NotRunning && !look.hasExpired() &&
+                 printed.size() <= run.limits.mostPrinted);
         if (printed.size() > run.limits.mostPrinted) {
             stop();
             return converterFailed(converter, QStringLiteral("it had too much to say."));
