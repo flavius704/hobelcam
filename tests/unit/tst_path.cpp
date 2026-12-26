@@ -687,8 +687,6 @@ private slots:
                                .arcTo({radius, radius}, std::tan(std::numbers::pi / 8.0))
                                .open();
         const PathOutcome out = extend(c, ContourEnd::End, {});
-        QEXPECT_FAIL("", "Found in the review of M4-31: only the straight piece is looked at.",
-                     Abort);
         QCOMPARE(out.result, R::Done);
         const Vec2 end = out.contours[0].end();
         QVERIFY2(end.x > -1.4 && end.x < -1.2, qPrintable(QString::number(end.x)));
@@ -711,8 +709,6 @@ private slots:
                                .arcTo({0, 0}, -std::tan(0.125))
                                .arcTo({radius, radius}, std::tan(std::numbers::pi / 8.0))
                                .open();
-        QEXPECT_FAIL("", "Found in the review of M4-31: together for half as far as they are one.",
-                     Continue);
         QCOMPARE(extend(c, ContourEnd::End, {}).result, R::NoBoundary);
     }
 
@@ -729,8 +725,6 @@ private slots:
                  .arcTo({0, 0}, std::tan(turn / 4.0))
                  .arcTo({radius, radius}, std::tan(std::numbers::pi / 8.0))
                  .open();
-        QEXPECT_FAIL("", "Found in the review of M4-31: the line counts from the start of the arc.",
-                     Continue);
         QCOMPARE(extend(c, ContourEnd::End, {}).result, R::NoBoundary);
     }
 

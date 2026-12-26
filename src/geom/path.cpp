@@ -572,7 +572,11 @@ PathOutcome extend(const Contour& contour, ContourEnd end, const std::vector<Con
 
     // What comes before an arc often runs smoothly into it. The larger the circle, the farther from
     // there rounding can find the two to meet, but no farther than they stay together. `joined` are
-    // the segments that do, the nearest first, each with how far that is at most.
+    // the segments that do, the nearest first, each with how far from the arc that is at most.
+    // With curvatures that differ by d, and tol::kSamePoint = s, two that part without a kink stay
+    // together for sqrt(2 s / d). With a tiny one to the other side they are at most s apart, meet
+    // again, and part for good after 1 + sqrt(2) times that.
+    constexpr double kWithAKink = 2.5;
     struct Joined {
         const Segment* segment;
         double together;
@@ -580,6 +584,12 @@ PathOutcome extend(const Contour& contour, ContourEnd end, const std::vector<Con
     std::vector<Joined> joined;
     const auto touches = [](const Segment& segment, Vec2 p) {
         return samePlace(segment.pointAt(nearestParameter(segment, p)), p);
+    };
+    // Whether `a` runs along `b` between two of its places, themselves left out.
+    const auto runsAlong = [&](const Segment& a, double from, double to, const Segment& b) {
+        return std::ranges::all_of(std::array{0.25, 0.5, 0.75}, [&](double part) {
+            return touches(b, a.pointAt(std::lerp(from, to, part)));
+        });
     };
     for (std::size_t i = segments.size() - 1; isArc && i-- > 0;) {
         const Segment& before = contour.segments()[i];
@@ -589,12 +599,14 @@ PathOutcome extend(const Contour& contour, ContourEnd end, const std::vector<Con
             apartBy = std::abs(curvature - std::copysign(1.0 / before.radius(), before.sweep()));
         // On the same circle it is no neighbour but in the way.
         const bool isSame = apartBy < tol::kSameCurvature * std::abs(curvature);
-        joined.push_back({&before, isSame ? tol::kJoinGap
-                                          : std::max(tol::kJoinGap,
-                                                     std::sqrt(2.0 * tol::kSamePoint / apartBy))});
+        const double together = isSame
+                                    ? 0.0
+                                    : distance(before.end(), last.start()) +
+                                          kWithAKink * std::sqrt(2.0 * tol::kSamePoint / apartBy);
+        joined.push_back({&before, std::max(tol::kJoinGap, together)});
         // The one before that counts only if this one is on the circle from end to end.
         const Segment& way = runs.back().way;
-        if (isSame || !touches(way, before.start()) || !touches(way, before.pointAt(0.5)))
+        if (isSame || !touches(way, before.start()) || !runsAlong(before, 0.0, 1.0, way))
             break;
     }
 
@@ -606,30 +618,26 @@ PathOutcome extend(const Contour& contour, ContourEnd end, const std::vector<Con
         for (const Segment* obstacle : obstacles) {
             if (apart(way.bounds(), obstacle->bounds()))
                 continue;
-            const auto neighbour =
-                std::find_if(joined.begin(), joined.end(),
-                             [&](const Joined& each) { return each.segment == obstacle; });
-            const bool isJoined = neighbour != joined.end();
-            const double together = isJoined ? neighbour->together : tol::kJoinGap;
-            // On the obstacle, or on what leads from it to the arc.
-            const auto isOnIt = [&](Vec2 p) {
-                return isJoined ? std::any_of(
-                                      joined.begin(), neighbour + 1,
-                                      [&](const Joined& each) { return touches(*each.segment, p); })
-                                : touches(*obstacle, p);
-            };
             // Two that touch smoothly are so close there that rounding moves the place where they
             // are found to meet along both. It is still the one place.
             const auto meetsAt = [&](const Meeting& m, double t) {
                 const Vec2 place = way.pointAt(t);
                 return samePlace(m.point, place) ||
-                       (distance(m.point, place) < together && isOnIt(place) &&
-                        isOnIt(way.pointAt((m.ta + t) / 2.0)));
+                       (distance(m.point, place) < tol::kJoinGap && touches(*obstacle, place) &&
+                        runsAlong(way, m.ta, t, *obstacle));
+            };
+            const auto neighbour = std::ranges::find(
+                joined, obstacle, [](const Joined& each) { return each.segment; });
+            // What lies between a neighbour and the arc is on the circle, or it would not be one.
+            const auto leadsToTheStart = [&](const Meeting& m) {
+                return neighbour != joined.end() &&
+                       distance(m.point, last.start()) < neighbour->together &&
+                       runsAlong(way, m.ta, nearestParameter(way, obstacle->end()), *obstacle);
             };
             for (const Meeting& m : meetings(way, *obstacle)) {
                 // Not where it already ends; and an arc never closes on itself.
                 if ((&run == &runs.front() && meetsAt(m, 0.0)) ||
-                    (isArc && &run == &runs.back() && meetsAt(m, 1.0)))
+                    (isArc && &run == &runs.back() && (meetsAt(m, 1.0) || leadsToTheStart(m))))
                     continue;
                 if (!first || m.ta < first->ta)
                     first = m;
