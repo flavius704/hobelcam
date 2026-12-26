@@ -159,6 +159,17 @@ Piece arcOver(Vec2 a, Vec2 b, Vec2 c) {
     return {a, c, a + toCentre, length(toCentre), area > 0.0 ? 1.0 : -1.0};
 }
 
+// Whether this stretch of a curve goes on along the line from its beginning to its end. If it turns
+// back it can reach past them, and that is not to be seen at a few places on it.
+bool goesForward(const Segment& curve, double from, double to) {
+    const Segment upToEnd = to < 1.0 ? curve.split(to).first : curve;
+    const Segment own = from > 0.0 ? upToEnd.split(from / to).second : upToEnd;
+    const Vec2 along = own.end() - own.start();
+    return dot(own.control1() - own.start(), along) >= 0.0 &&
+           dot(own.control2() - own.control1(), along) >= 0.0 &&
+           dot(own.end() - own.control2(), along) >= 0.0;
+}
+
 void addCurve(const Segment& curve, double from, double to, double rise, int depth,
               std::vector<Piece>& pieces) {
     const auto at = [&](double share) { return curve.pointAt(from + (to - from) * share); };
@@ -168,7 +179,8 @@ void addCurve(const Segment& curve, double from, double to, double rise, int dep
     // A piece of a curve that turns back or bends both ways can have its middle on a line.
     const double size = distance(piece.from, piece.to);
     const bool isShort = distanceToLine(piece.from, piece.to, middle) <= std::min(rise, 0.1 * size);
-    if (depth >= 20 || (depth >= 2 && isShort && isOn(at(0.25)) && isOn(at(0.75)))) {
+    if (depth >= 20 || (depth >= 2 && isShort && goesForward(curve, from, to) && isOn(at(0.25)) &&
+                        isOn(at(0.75)))) {
         pieces.push_back(isShort ? piece : Piece{piece.from, piece.to, {}, 0.0, 0.0});
         return;
     }

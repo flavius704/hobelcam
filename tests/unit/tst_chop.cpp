@@ -523,15 +523,21 @@ private slots:
         QTest::addColumn<int>("times");
         QTest::newRow("a box") << std::vector{box(1200.0, 500.0, 200.0, 200.0)} << 40;
         // Only comparing these two with each other is long enough for questions of its own.
-        const auto zigzag = [](double from, double to) {
-            std::vector<Vec2> corners{{from, 100.0}};
-            for (int i = 1; i < 300; ++i)
-                corners.push_back({i % 2 == 0 ? to : 0.5 * (from + to), 100.0 + 3.0 * i});
-            corners.push_back({from, 1000.0});
+        // Each edge of one is as near to the other as the next, so none can be left out. With more
+        // than twice the clearance between them they would not be compared.
+        const auto alongACircle = [](double radius, double back) {
+            std::vector<Vec2> corners;
+            for (int i = 0; i <= 2000; ++i) {
+                const double angle = 0.0006 * (i - 1000);
+                corners.push_back(
+                    {600.0 + radius * std::cos(angle), 600.0 + radius * std::sin(angle)});
+            }
+            corners.push_back({back, corners.back().y});
+            corners.push_back({back, corners.front().y});
             return polyline(corners, true);
         };
         QTest::newRow("many corners")
-            << std::vector{zigzag(500.0, 1240.0), zigzag(2000.0, 1270.0)} << 5;
+            << std::vector{alongACircle(500.0, 300.0), alongACircle(515.0, 2000.0)} << 5;
     }
 
     void stops() {
