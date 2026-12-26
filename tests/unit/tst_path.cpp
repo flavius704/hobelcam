@@ -728,6 +728,31 @@ private slots:
         QCOMPARE(extend(c, ContourEnd::End, {}).result, R::NoBoundary);
     }
 
+    // Second review of M4-31. Less is left of the circle than the line before the arc stays with
+    // it: the two are found to meet in the middle, nearer to the tip than to the start.
+    void extendNeverIntoAGapTheLineBeforeFills_data() {
+        QTest::addColumn<double>("radius");
+        QTest::newRow("1 m") << 1e3;
+        QTest::newRow("10 m") << 1e4;
+        QTest::newRow("1 km") << 1e6;
+    }
+    void extendNeverIntoAGapTheLineBeforeFills() {
+        QFETCH(double, radius);
+        const double gap = 0.5 * std::sqrt(2.0 * radius * tol::kSamePoint);
+        const double sweep = 2.0 * std::numbers::pi - gap / radius;
+        const Vec2 tip = Vec2{std::sin(sweep), 1.0 - std::cos(sweep)} * radius;
+        const Contour c = *ContourBuilder(Vec2{-radius, 0.0})
+                               .lineTo({0, 0})
+                               .arcTo(tip, std::tan(sweep / 4.0))
+                               .open();
+        QEXPECT_FAIL("", "Found in the second review of M4-31: only looked at behind the start.",
+                     Continue);
+        QCOMPARE(extend(c, ContourEnd::End, {}).result, R::NoBoundary);
+        QEXPECT_FAIL("", "Found in the second review of M4-31: only looked at behind the start.",
+                     Continue);
+        QCOMPARE(extend(c.reversed(), ContourEnd::Start, {}).result, R::NoBoundary);
+    }
+
     // One that lies on the circle up to the start is met where it begins.
     void extendStopsAtAnArcOnItsCircle() {
         const auto on = [](double angle) { return Vec2{std::cos(angle), std::sin(angle)} * 100.0; };
