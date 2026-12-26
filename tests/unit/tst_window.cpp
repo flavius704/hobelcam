@@ -12871,7 +12871,8 @@ private slots:
     // ---- Review of dd58ed4
 
     // A saving that is refused, and behind it, before it is answered, s: a selection, d: a new
-    // object, u: undo, r: redo. Then there are so many of the objects from before, and new ones.
+    // object, p: a preview, u: undo, r: redo. Then there are so many of the objects from before,
+    // and new ones.
     void severalBehindARefusedSave_data() {
         QTest::addColumn<QString>("presses");
         QTest::addColumn<int>("old");
@@ -12887,6 +12888,13 @@ private slots:
         row("sudu", 3, 0, 1); // the last one is about the new object
         row("sud", 3, 1, 1);
         row("du", 3, 0, 0);
+        row("duu", 3, 0, 1); // the second would take something from the state to be saved
+        row("dusu", 3, 0, 1);
+        row("ddsuuu", 3, 0, 1);
+        row("dur", 3, 1, 0);
+        row("duur", 3, 0, 2); // it would bring back what was to be undone, not the new object
+        row("pu", 3, 0, 1);
+        row("dpuu", 3, 0, 1);
     }
     void severalBehindARefusedSave() {
         QFETCH(const QString, presses);
@@ -12920,6 +12928,8 @@ private slots:
                                nothing);
                 } else if (press == u'd') {
                     c->command(str("draw.rectangle"), rectangle(200), nothing);
+                } else if (press == u'p') {
+                    c->preview(str("draw.rectangle"), rectangle(200), nothing);
                 } else {
                     ++asked;
                     press == u'u' ? c->undo(reply) : c->redo(reply);
@@ -12940,6 +12950,29 @@ private slots:
             QVERIFY(answersAll(*c));
             QCOMPARE(objectsIn(*c), std::size_t(old + drawn - 1));
         }
+    }
+    // Behind a refused step only the undo that was about it goes. The next one, after a click, is
+    // about the step before, and that is there.
+    void clicksBehindARefusedStep() {
+        auto c = ready(ProjectPath::untitled(), Mode::New);
+        for (int i = 0; i < 3; ++i)
+            QCOMPARE(run(*c, "draw.rectangle", rectangle()), QString());
+        QVERIFY(answersAll(*c));
+        const auto nothing = [](const auto&) {};
+        bool isRefused = false;
+        c->command(str("transform.move"), obj({{"objects", str("v99")}, {"by", QJsonArray{1, 1}}}),
+                   [&](const auto& outcome) {
+                       isRefused = std::holds_alternative<proto::RpcError>(outcome);
+                   });
+        int answered = 0;
+        for (int i = 0; i < 2; ++i) {
+            c->command(str("selection.set"), obj({{"ids", QJsonArray{str("v1")}}}), nothing);
+            c->undo([&](const auto&) { ++answered; });
+        }
+        QVERIFY(answersAll(*c));
+        QVERIFY(isRefused);
+        QCOMPARE(answered, 1);
+        QCOMPARE(objectsIn(*c), std::size_t(2));
     }
 };
 

@@ -177,6 +177,7 @@ private:
     std::int64_t add(Waiting waiting);
     void sendNext();
     void note(std::int64_t command, Asked::Fate fate);
+    bool dropBehind(const Waiting& refused); // undos and redos; whether there were any
     std::int64_t stepFor(const Asked& history, By by) const;
     bool isMeantForAnother(std::int64_t history) const;
     void finished(const Outcome& outcome);
