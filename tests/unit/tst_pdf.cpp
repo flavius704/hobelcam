@@ -186,6 +186,14 @@ private slots:
         row("filled the other way", "0 0 m 5 0 l 5 5 l f*", "0,0 L5,0 L5,5");
         row("filled and drawn", "0 0 m 5 0 l 5 5 l B", "0,0 L5,0 L5,5");
         row("filled and drawn the other way", "0 0 m 5 0 l 5 5 l B*", "0,0 L5,0 L5,5");
+        row("filled, ends meet", "0 0 m 5 0 l 5 5 l 0 0 l f", "0,0 L5,0 L5,5 L0,0", "open_endsx1");
+        row("filled, only the first closed", "0 0 m 5 0 l 5 5 l h 6 0 m 9 0 l 9 9 l f",
+            "0,0 L5,0 L5,5 L0,0 z; 6,0 L9,0 L9,9");
+        row("filled, only the second closed", "0 0 m 5 0 l 5 5 l 6 0 m 9 0 l 9 9 l h f",
+            "0,0 L5,0 L5,5; 6,0 L9,0 L9,9 L6,0 z");
+        row("the painting closes only the last", "0 0 m 5 0 l 5 5 l 6 0 m 9 0 l 9 9 l b",
+            "0,0 L5,0 L5,5; 6,0 L9,0 L9,9 L6,0 z");
+        row("filled and clipping", "0 0 m 5 0 l 5 5 l W f", "0,0 L5,0 L5,5");
         row("ends meet", "0 0 m 5 0 l 5 5 l 0 0 l S", "0,0 L5,0 L5,5 L0,0", "open_endsx1");
         row("curve", "0 0 m 1 2 3 4 5 0 c S", "0,0 C(1,2 3,4)5,0");
         row("curve from here", "0 0 m 3 4 5 0 v S", "0,0 C(0,0 3,4)5,0");
