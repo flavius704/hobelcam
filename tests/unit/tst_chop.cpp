@@ -760,9 +760,24 @@ private slots:
                                                   true),
                                          box(250.0, 600.0, 500.0, 50.0)};
         const auto lines = chopLines(parts, {{0.0, 0.0}, {1000.0, 1000.0}}, {}, {0, 1, 5.0});
-        QEXPECT_FAIL("", "The bar counts as lying in the other part, and the line crosses it.",
-                     Continue);
         QVERIFY2(nearest(lines, parts) >= 5.0 - tol::kSamePoint, told(lines[0]));
+    }
+
+    // A hole on the edge or touching it changes nothing.
+    void holesThatTouchTheEdge() {
+        const Bounds area{{0.0, 0.0}, {1000.0, 1000.0}};
+        const std::vector<Contour> whole{box(100.0, 100.0, 300.0, 800.0),
+                                         box(600.0, 100.0, 300.0, 800.0)};
+        std::vector<Contour> holed = whole;
+        holed.push_back(box(100.0, 300.0, 100.0, 100.0));               // on the edge
+        holed.push_back(*ellipseOutline({800.0, 500.0}, 100.0, 100.0)); // touches it
+        holed.push_back(box(650.0, 700.0, 100.0, 100.0));
+        const Chops chops{1, 1, 5.0};
+        const auto expected = chopLines(whole, area, {}, chops);
+        const auto lines = chopLines(holed, area, {}, chops);
+        QCOMPARE(lines.size(), expected.size());
+        for (std::size_t i = 0; i < lines.size(); ++i)
+            QVERIFY2(lines[i].pieces == expected[i].pieces, told(lines[i]));
     }
 
     // With curves, and with a line that finds no way and is looked for again in finer cells.

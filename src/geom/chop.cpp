@@ -404,35 +404,6 @@ BoxTree boxesOf(const std::vector<Part>& parts) {
     return BoxTree(std::move(boxes));
 }
 
-// Not all of them if `goesOn` says false.
-std::vector<Part> outermost(const std::vector<Contour>& drawn, const Bounds& near,
-                            const std::function<bool()>& goesOn) {
-    std::vector<Part> all;
-    for (const Contour& contour : drawn) {
-        if (!contour.closed() || !detail::touch(contour.bounds(), near))
-            continue;
-        if (!goesOn())
-            return {};
-        all.emplace_back(piecesOf(contour, tol::kChopRise));
-    }
-    std::ranges::stable_sort(all, std::greater{},
-                             [](const Part& part) { return part.box.width() * part.box.height(); });
-    const BoxTree boxes = boxesOf(all);
-    std::vector<bool> isInner(all.size(), false);
-    for (std::size_t i = 0; i < all.size() && goesOn(); ++i)
-        boxes.at({all[i].pieces.front().from, all[i].pieces.front().from}, [&](std::size_t outer) {
-            if (outer < i && !isInner[outer])
-                isInner[i] = std::ranges::all_of(
-                    all[i].pieces, [&](Vec2 p) { return all[outer].contains(p); }, &Piece::from);
-            return !isInner[i];
-        });
-    std::vector<Part> parts;
-    for (std::size_t i = 0; i < all.size(); ++i)
-        if (!isInner[i])
-            parts.push_back(std::move(all[i]));
-    return parts;
-}
-
 struct Closest {
     double distance = kInfinity;
     Vec2 a;
@@ -481,6 +452,52 @@ std::optional<Vec2> meeting(const Piece& a, const Piece& b) {
             return p;
     }
     return std::nullopt;
+}
+
+// Whether nothing of `inner` is outside `outer`. Where the outlines touch it may say no, and that
+// does no harm: a part that is kept beside one around it only takes a little time.
+bool liesIn(const Part& inner, const Part& outer, const std::function<bool()>& goesOn) {
+    if (!std::ranges::all_of(inner.pieces, [&](Vec2 p) { return outer.contains(p); }, &Piece::from))
+        return false;
+    // With all its corners inside it can still cross a hollow in between.
+    constexpr int kAtOnce = 4096;
+    int looks = 0;
+    bool isInside = true;
+    for (std::size_t i = 0; i < inner.pieces.size() && isInside; ++i)
+        outer.edges.at(inner.edges.box(i), [&](std::size_t k) {
+            isInside =
+                !meeting(inner.pieces[i], outer.pieces[k]) && (++looks % kAtOnce != 0 || goesOn());
+            return isInside;
+        });
+    return isInside;
+}
+
+// Not all of them if `goesOn` says false.
+std::vector<Part> outermost(const std::vector<Contour>& drawn, const Bounds& near,
+                            const std::function<bool()>& goesOn) {
+    std::vector<Part> all;
+    for (const Contour& contour : drawn) {
+        if (!contour.closed() || !detail::touch(contour.bounds(), near))
+            continue;
+        if (!goesOn())
+            return {};
+        all.emplace_back(piecesOf(contour, tol::kChopRise));
+    }
+    std::ranges::stable_sort(all, std::greater{},
+                             [](const Part& part) { return part.box.width() * part.box.height(); });
+    const BoxTree boxes = boxesOf(all);
+    std::vector<bool> isInner(all.size(), false);
+    for (std::size_t i = 0; i < all.size() && goesOn(); ++i)
+        boxes.at({all[i].pieces.front().from, all[i].pieces.front().from}, [&](std::size_t outer) {
+            if (outer < i && !isInner[outer])
+                isInner[i] = liesIn(all[i], all[outer], goesOn);
+            return !isInner[i];
+        });
+    std::vector<Part> parts;
+    for (std::size_t i = 0; i < all.size(); ++i)
+        if (!isInner[i])
+            parts.push_back(std::move(all[i]));
+    return parts;
 }
 
 // Where two parts are nearest to each other, if that is nearer than `limit`. False from `goesOn`
