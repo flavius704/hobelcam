@@ -37,8 +37,8 @@ using PdfReader = std::function<doc::Result<PdfContent>(const ConvertedPostScrip
 // All that the file draws within 1.4 km of its 0, 0, with text as outlines. `read` gets a rough
 // version first, to find the page for the fine one, sometimes a second rough one, and then the fine
 // one. If that lacks paths, another fine one follows. The one with the most paths counts, the first
-// one if they have the same. The result is how many it has fewer than the rough version. What is
-// clipped there does not count, as the rough version also has what lies just outside.
+// one if they have the same. The result is how many it has fewer than the rough version, without
+// those that are clipped, as the rough version also has what lies just outside.
 //
 // Refused like findConverter(), runConverter() and `read`. `limits` count for each time that
 // Ghostscript runs: usually two or three, more if the file asks for too much or if paths are

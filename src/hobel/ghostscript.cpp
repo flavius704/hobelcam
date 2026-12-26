@@ -16,6 +16,7 @@
 namespace hobel::host {
 namespace {
 
+using doc::Error;
 using doc::Result;
 using geom::Vec2;
 
@@ -107,6 +108,8 @@ const char* const kKeepsPlace =
 //
 // The names of the operators get names and not procedures as their values. A file can put the value
 // of "fill" into a procedure of its own, and there a procedure would not run but be left lying.
+// The cell of a pattern is painted by the same operators, but not where it is seen: its places are
+// those of the cell. It has no marks and no bounds. `elsewhere` tells how many are being painted.
 const char* const kPaths = "paths.txt";
 const char* const kWritesPaths =
     "userdict /HobelCAM 20 dict dup begin "
@@ -117,12 +120,13 @@ const char* const kWritesPaths =
     // The file can give its page another scale, and only this fits what is in the PDF then.
     "/home matrix currentmatrix def "
     "/w { out exch writestring } bind def "
+    "/elsewhere 0 def "
     // As whole numbers, because cvs gives a real only six digits.
     "/number { %2 mul round cvi digits cvs w ( ) w } bind def "
     "/xy { exch number number } bind def "
     // Leaves the name of the mark, or null. With the plain matrix of the page the places come as
     // they are wanted. By way of the scale of the file they would lose digits.
-    "/gives { gsave mark { home setmatrix out fileposition "
+    "/gives { gsave mark { elsewhere 0 gt { stop } if home setmatrix out fileposition "
     "{ (m ) w xy } { (l ) w xy } { (c ) w 6 2 roll 4 2 roll xy xy xy } { (h ) w } pathforall "
     "(e\n) w name 9 10 getinterval cvs length 9 add name 0 3 -1 roll getinterval cvn } stopped "
     "{ cleartomark $error /newerror false put null } { exch pop } ifelse grestore } bind def "
@@ -134,13 +138,14 @@ const char* const kWritesPaths =
 // of the page white, whatever size it has. That is no drawing, and io::readPdf() leaves it out too.
 //
 // An "n" stands where the next page of the PDF begins. A page has come out if Ghostscript counts
-// more of them than before, by however many, as it counts the copies too. That is kept where
-// "restore" does not reach, as many files have one after each page.
+// more of them than before, by however many, as it counts the copies too. That and the bounds are
+// kept where "restore" does not reach, as many files have one after each page.
+//
+// A letter that is only measured is painted without a page.
 const char* const kWritesBounds =
     "userdict /HobelCAM get begin "
     "/least { 2 copy gt { exch } if pop } bind def "
     "/greatest { 2 copy lt { exch } if pop } bind def "
-    "/L 1e9 def /B 1e9 def /R -1e9 def /T -1e9 def "
     "/at { dup b least /b exch def t greatest /t exch def "
     "dup l least /l exch def r greatest /r exch def } bind def "
     // "pathbbox" may tell a box that the file has set, far around what is drawn.
@@ -150,19 +155,21 @@ const char* const kWritesBounds =
     "b greatest /b exch def l greatest /l exch def "
     "gsave initclip clippath pathbbox grestore "
     "t sub abs 1 gt exch r sub abs 1 gt or exch b sub abs 1 gt or exch l sub abs 1 gt or "
-    "l r le and b t le and { L l least /L exch def B b least /B exch def "
-    "R r greatest /R exch def T t greatest /T exch def "
+    "l r le and b t le and { pages /L 2 copy get l least put pages /B 2 copy get b least put "
+    "pages /R 2 copy get r greatest put pages /T 2 copy get t greatest put "
     "[ l floor b floor r ceiling t ceiling ] { cvi digits cvs w ( ) w } forall (\n) w } if } "
     "bind def "
-    "/gives { gsave mark { pages /ended get { turns pages /ended false put } if home setmatrix "
-    "pathbbox T gt exch R "
-    "gt or exch B lt or exch L lt or "
-    "{ measures } if } stopped { cleartomark $error /newerror false put } { pop } ifelse "
+    "/gives { gsave mark { elsewhere 0 gt currentpagedevice length 0 eq or not { "
+    "pages /ended get { turns pages /ended false put } if home setmatrix "
+    "pathbbox pages /T get gt exch pages /R get "
+    "gt or exch pages /B get lt or exch pages /L get lt or "
+    "{ measures } if } if } stopped { cleartomark $error /newerror false put } { pop } ifelse "
     "grestore null } bind def "
-    "currentglobal true setglobal /pages 2 dict def setglobal "
-    "pages /last 0 put pages /ended false put "
+    "/anew { pages /L 1e9 put pages /B 1e9 put pages /R -1e9 put pages /T -1e9 put } bind def "
+    "currentglobal true setglobal /pages 6 dict def setglobal "
+    "pages /last 0 put pages /ended false put anew "
     "/turns { currentpagedevice /PageCount 2 copy known { get dup pages /last get eq { pop } "
-    "{ pages /last 3 -1 roll put (n\n) w /L 1e9 def /B 1e9 def /R -1e9 def /T -1e9 def } ifelse } "
+    "{ pages /last 3 -1 roll put (n\n) w anew } ifelse } "
     "{ pop pop } ifelse } bind def end "
     "userdict /HobelCAMchecks [ userdict /HobelCAMchecks get /exec cvx "
     "{ //HobelCAM begin mark { turns } stopped "
@@ -195,6 +202,16 @@ const char* const kPlainPen =
     "gsave { //HobelCAM begin thin plain end rectstroke } stopped grestore "
     "{ pop //HobelCAM begin returns end stop } if } bind put userdict /rectstroke "
     "/HobelCAMrectstroke cvx put";
+// The pattern is a copy in any case, so what is changed here is one too.
+const char* const kMarksCells =
+    "userdict /HobelCAMmakepattern { 1 index type /dicttype eq "
+    "{ 1 index dup rcheck { /PaintProc known } { pop false } ifelse } { false } ifelse "
+    "{ exch currentglobal exch dup gcheck setglobal dup length dict copy "
+    "dup /PaintProc [ 2 index /PaintProc get /HobelCAMcell cvx ] cvx put "
+    "exch setglobal exch } if makepattern } bind put "
+    "userdict /HobelCAMcell { //HobelCAM /elsewhere 2 copy get 1 add put stopped "
+    "//HobelCAM /elsewhere 2 copy get 1 sub put { stop } if } bind put "
+    "userdict /makepattern /HobelCAMmakepattern cvx put";
 const char* const kPaintsBetweenMarks =
     "userdict /HobelCAM%1 { //HobelCAM begin gives end dup null eq { pop %2 } "
     "{ //HobelCAM /begins get exec %2 //HobelCAM /ends get exec } ifelse } bind put "
@@ -221,7 +238,8 @@ const char* const kInSteps =
 // changed, and a copy takes its place.
 const char* const kBindsPaints =
     "//HobelCAM begin "
-    "/settled << [ /fill /eofill /stroke /ufill /ueofill /ustroke /rectstroke /bind ] "
+    "/settled << [ /fill /eofill /stroke /ufill /ueofill /ustroke /rectstroke "
+    "/makepattern /bind ] "
     "{ dup 30 string cvs (HobelCAM) length 1 index length add string "
     "dup 0 (HobelCAM) putinterval dup 8 4 -1 roll putinterval cvn cvx } forall >> def "
     "/copied { currentglobal exch dup gcheck setglobal dup length array copy cvx "
@@ -263,8 +281,8 @@ const char* const kBindsPaints =
 // may also end itself, without the end of a page.
 //
 // In the same way it can take away what makes the page larger, and then that is the error. It can
-// also give back what it was given. So that this counts once, it is marked as done while the page
-// is set up.
+// also give back what it was given, even several times. So that this counts once, the depth is kept
+// while the page is set up.
 const char* const kChecksPlace =
     "userdict /HobelCAMchecks { currentpagedevice /PageOffset known "
     "{ currentpagedevice /PageOffset get aload pop %2 eq exch %1 eq and } { true } ifelse "
@@ -277,10 +295,10 @@ const char* const kChecksPlace =
     "userdict /HobelCAMfinds { dup type dup /arraytype eq exch /packedarraytype eq or "
     "{ dup rcheck { false exch { HobelCAMfinds or } forall } { pop false } ifelse } "
     "{ /HobelCAMmagnifies eq } ifelse } bind put "
-    "userdict /HobelCAMdone false put "
-    "userdict /HobelCAMmagnifies { userdict /HobelCAMdone get not "
-    "{ %3 dup scale userdict /HobelCAMdone true put } if } bind put "
-    "userdict /HobelCAMends { userdict /HobelCAMdone false put { stop } if } bind put "
+    "userdict /HobelCAMdepth 0 put "
+    "userdict /HobelCAMmagnifies { userdict /HobelCAMdepth get dup 0 eq { %3 dup scale } if "
+    "userdict /HobelCAMdepth 3 -1 roll 1 add put } bind put "
+    "userdict /HobelCAMends { userdict /HobelCAMdepth 2 copy get 1 sub put { stop } if } bind put "
     "userdict /quit { HobelCAMchecks systemdict /quit get exec } bind put";
 
 // Where 0, 0 is, with the check at the end of each page. The last line is the usual answer: a page
@@ -323,7 +341,7 @@ QStringList argumentsFor(const Page& page, bool writesPaths) {
                      .arg(pathStepsPerPoint(page) * page.magnified);
     if (!writesPaths)
         arguments << QLatin1String(kWritesBounds);
-    arguments << QLatin1String(kPlainPen);
+    arguments << QLatin1String(kPlainPen) << QLatin1String(kMarksCells);
     for (const auto& [name, paints] : kPaintsPath)
         arguments << QString::fromLatin1(kPaintsBetweenMarks)
                          .arg(QLatin1String(name), QLatin1String(paints));
@@ -404,6 +422,17 @@ geom::Bounds writtenBounds(const QByteArray& written, qint64 page) {
     return bounds;
 }
 
+qint64 whole(const PdfContent& content) {
+    return content.paths - content.clipped;
+}
+
+// How many paths a final version surely lacks. The rough one also has what lies just outside of a
+// clip, and with its rounding one that is cut by a hair can seem whole. So fewer have to be there
+// both of those that are whole and of all.
+qint64 missingIn(const PdfContent& fine, const PdfContent& rough) {
+    return std::max(qint64(0), std::min(whole(rough) - whole(fine), rough.paths - fine.paths));
+}
+
 // The same page with fewer dots, for a file that asks for more than there are, such as by a
 // "setbbox" far around what it draws. Nothing if that cannot help.
 std::optional<Page> coarser(Page page) {
@@ -479,11 +508,13 @@ Result<qint64> convertPostScript(const doc::CommandContext& context, QByteArrayV
                 content.bounds.include(painted);
                 return content;
             }
+            // The drawing has come through without being made larger. So if it is refused now, that
+            // is the cause, and not always with words of kChecksPlace.
+            const Error& error = converted.error();
+            const bool canHelp = error.message.contains(u"limitcheck") ||
+                                 (page->magnified > 1 && error.code == u"converter_failed");
             page = coarser(*page);
-            // The second is from kChecksPlace.
-            const QString& message = converted.error().message;
-            if (!page ||
-                !(message.contains(u"limitcheck") || message.contains(u"HobelCAMmagnifies")))
+            if (!page || !canHelp)
                 return converted.error();
         }
     };
@@ -491,19 +522,19 @@ Result<qint64> convertPostScript(const doc::CommandContext& context, QByteArrayV
     if (!rough)
         return rough.error();
     geom::Bounds bounds = rough.value().bounds;
-    qint64 expected = rough.value().paths - rough.value().clipped;
+    PdfContent expected = rough.value();
     double margin = kMargin;
     if (pageAround(bounds, margin, millimetresPerPoint).magnified > 1) {
         // In a unit as large as that, what is drawn is as small as the dots of the rough version.
         const auto closer = contentOf(pageAround(bounds, margin, 0.0), false);
         if (!closer)
             return closer.error();
-        const qint64 found = closer.value().paths - closer.value().clipped;
-        if (found >= expected)
+        if (whole(closer.value()) >= whole(expected)) {
             bounds = closer.value().bounds;
-        else
+            expected = closer.value();
+        } else {
             bounds.include(closer.value().bounds);
-        expected = std::max(expected, found);
+        }
         margin = kNarrowMargin;
     }
     qint64 missing = 0;
@@ -511,7 +542,7 @@ Result<qint64> convertPostScript(const doc::CommandContext& context, QByteArrayV
         const auto fine = contentOf(pageAround(bounds, around, millimetresPerPoint), true);
         if (!fine)
             return fine.error();
-        const qint64 now = std::max(qint64(0), expected - fine.value().paths);
+        const qint64 now = missingIn(fine.value(), expected);
         missing = around == margin ? now : std::min(missing, now);
         if (missing == 0)
             break;
