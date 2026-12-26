@@ -605,10 +605,34 @@ PathOutcome extend(const Contour& contour, ContourEnd end, const std::vector<Con
                                           kWithAKink * std::sqrt(2.0 * tol::kSamePoint / apartBy);
         joined.push_back({&before, std::max(tol::kJoinGap, together)});
         // The one before that counts only if this one is on the circle from end to end.
-        const Segment& way = runs.back().way;
-        if (isSame || !touches(way, before.start()) || !runsAlong(before, 0.0, 1.0, way))
+        // If little is left of the circle, the last run can be shorter than this one.
+        const bool isOnCircle =
+            std::ranges::all_of(std::array{0.0, 0.25, 0.5, 0.75}, [&](double t) {
+                return std::ranges::any_of(
+                    runs, [&](const Run& run) { return touches(run.way, before.pointAt(t)); });
+            });
+        if (isSame || !isOnCircle)
             break;
     }
+
+    // The circle is only cut in two for the sake of accuracy. What runs along it over the cut does
+    // not end there, though each half finds the end of what they have in common.
+    const Vec2 cut = runs.front().way.end();
+    const bool isCut = isArc && samePlace(cut, runs.back().way.start());
+    const auto leadsToTheCut = [&](const Segment& way, double cutAt, const Segment& obstacle) {
+        // Between the nearest one and the cut nothing begins or ends. From one further away there
+        // could be a gap on the way.
+        std::optional<double> nearest;
+        for (const Meeting& m : meetings(way, obstacle))
+            if (!samePlace(m.point, cut) &&
+                (!nearest || std::abs(m.ta - cutAt) < std::abs(*nearest - cutAt)))
+                nearest = m.ta;
+        return nearest && runsAlong(way, *nearest, cutAt, obstacle);
+    };
+    const auto runsOverTheCut = [&](const Segment& obstacle) {
+        return isCut && touches(obstacle, cut) && leadsToTheCut(runs.front().way, 1.0, obstacle) &&
+               leadsToTheCut(runs.back().way, 0.0, obstacle);
+    };
 
     for (const Run& run : runs) {
         const Segment& way = run.way;
@@ -634,7 +658,10 @@ PathOutcome extend(const Contour& contour, ContourEnd end, const std::vector<Con
                        distance(m.point, last.start()) < neighbour->together &&
                        runsAlong(way, m.ta, nearestParameter(way, obstacle->end()), *obstacle);
             };
+            const bool isOverTheCut = runsOverTheCut(*obstacle);
             for (const Meeting& m : meetings(way, *obstacle)) {
+                if (isOverTheCut && samePlace(m.point, cut))
+                    continue;
                 // Not where it already ends; and an arc never closes on itself. If little is left
                 // of the circle, a neighbour can be along all of it, so every run has to ask.
                 if ((&run == &runs.front() && meetsAt(m, 0.0)) ||
