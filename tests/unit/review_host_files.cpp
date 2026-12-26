@@ -877,8 +877,8 @@ private slots:
         QTest::addColumn<QString>("typed");
         for (const char* what : {"nothing", "dangling link", "link", "link to a folder", "folder",
                                  "pipe", "other file", "same file"})
-            for (const char* typed :
-                 {"job.hbl", "folder/job.hbl", "./job.hbl", "run/../job.hbl", "/job.hbl"})
+            for (const char* typed : {"job.hbl", "folder/job.hbl", "./job.hbl", "run/../job.hbl",
+                                      "/job.hbl", "job.hbl/", "folder/job.hbl//"})
                 QTest::addRow("%s as %s", what, typed) << str(what) << str(typed);
     }
     void ownPathIsSomethingElse() {
