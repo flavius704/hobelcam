@@ -94,17 +94,17 @@ const char* const kWritesPaths =
     "/out null def mark { (%1) (w) file /out exch def } stopped "
     "cleartomark $error /newerror false put "
     "/digits 20 string def /name (HobelPath0123456789) def "
-    "/a matrix def /b matrix def /c matrix def /all matrix def "
+    "/a matrix def /b matrix def /c matrix def "
     "/w { out exch writestring } bind def "
     // As whole numbers, because cvs gives a real only six digits.
     "/number { %2 mul round cvi digits cvs w ( ) w } bind def "
-    "/xy { all transform exch number number } bind def "
-    // Leaves the name of the mark, or null.
-    "/gives { mark { out fileposition "
-    "a currentmatrix b defaultmatrix c invertmatrix all concatmatrix pop "
+    "/xy { exch number number } bind def "
+    // Leaves the name of the mark, or null. With the plain matrix of the page the places come as
+    // they are wanted. By way of the scale of the file they would lose digits.
+    "/gives { gsave mark { initmatrix out fileposition "
     "{ (m ) w xy } { (l ) w xy } { (c ) w 6 2 roll 4 2 roll xy xy xy } { (h ) w } pathforall "
     "(e\n) w name 9 10 getinterval cvs length 9 add name 0 3 -1 roll getinterval cvn } stopped "
-    "{ cleartomark $error /newerror false put null } { exch pop } ifelse } bind def "
+    "{ cleartomark $error /newerror false put null } { exch pop } ifelse grestore } bind def "
     "/begins { [ exch /BMC systemdict /pdfmark get exec } bind def "
     "/ends { [ /EMC systemdict /pdfmark get exec } bind def end put";
 // The rough version is only there for its bounds. It draws the same way, but writes nothing.
@@ -112,20 +112,28 @@ const char* const kWritesNoPaths = "userdict /HobelCAM get /gives { null } put";
 // Only the path of a line counts and not the form of the pen. If the pen is scaled unevenly,
 // Ghostscript writes it with a matrix of six digits, and that moves the line: by many points on
 // the page of the rough version, and then it may lie outside of the final one. So all lines are
-// drawn with the plain matrix of the page. The path is no longer changed by that.
+// drawn with the plain matrix of the page. The path is no longer changed by that. The width and
+// the dashes are numbers in the scale of the file, and with a pen that is far too wide Ghostscript
+// leaves lines out.
 const char* const kPlainPen =
     "userdict /HobelCAM get begin "
-    "/strokes { gsave { initmatrix stroke } stopped grestore { stop } if newpath } bind def "
+    "/strokes { gsave { initmatrix 1 setlinewidth [] 0 setdash stroke } stopped grestore "
+    "{ stop } if newpath } bind def "
     // Whether the last operand is a matrix, which changes only the pen here.
     "/pen? { dup type dup /arraytype eq exch /packedarraytype eq or { dup rcheck "
-    "{ dup length 6 eq { dup 5 get type dup /realtype eq exch /integertype eq or } "
+    "{ dup length 6 eq { true 1 index "
+    "{ type dup /realtype eq exch /integertype eq or and } forall } "
     "{ false } ifelse } { false } ifelse } { false } ifelse } bind def "
+    // Takes it away, and puts it back if the painting fails.
+    "/pen null def /takes { pen? not { null } if /pen exch def } bind def "
+    "/returns { pen dup null eq { pop } if } bind def "
     // Leaves the matrix that makes the pen of "rectstroke" the plain one.
     "/plain { mark { b defaultmatrix a currentmatrix c invertmatrix matrix concatmatrix } stopped "
     "{ cleartomark $error /newerror false put matrix } { exch pop } ifelse } bind def end "
-    "userdict /HobelCAMrectstroke { //HobelCAM /pen? get exec { pop } if //HobelCAM begin plain "
-    "end rectstroke } "
-    "bind put userdict /rectstroke /HobelCAMrectstroke cvx put";
+    "userdict /HobelCAMrectstroke { //HobelCAM begin takes end "
+    "gsave { 1 setlinewidth [] 0 setdash //HobelCAM begin plain end rectstroke } stopped grestore "
+    "{ pop //HobelCAM begin returns end stop } if } bind put userdict /rectstroke "
+    "/HobelCAMrectstroke cvx put";
 const char* const kPaintsBetweenMarks =
     "userdict /HobelCAM%1 { //HobelCAM begin gives end dup null eq { pop %2 } "
     "{ //HobelCAM /begins get exec %2 //HobelCAM /ends get exec } ifelse } bind put "
@@ -133,13 +141,17 @@ const char* const kPaintsBetweenMarks =
 constexpr std::array kPaintsPath{std::pair{"fill", "fill"}, std::pair{"eofill", "eofill"},
                                  std::pair{"stroke", "//HobelCAM /strokes get exec"}};
 // These paint the path in their operand, and do it here in the steps that the PostScript manual
-// gives for them. If one fails, the state of the graphics is as before.
-constexpr std::array kPaintsOperand{
-    std::array{"ufill", "", "fill"}, std::array{"ueofill", "", "eofill"},
-    std::array{"ustroke", "//HobelCAM /pen? get exec { pop } if ", "stroke"}};
-const char* const kInSteps = "userdict /HobelCAM%1 { gsave { %2newpath uappend HobelCAM%3 }"
-                             " stopped grestore { stop } if } "
-                             "bind put userdict /%1 /HobelCAM%1 cvx put";
+// gives for them. If one fails, the state of the graphics and the operands are as before.
+constexpr std::array kPaintsOperand{std::array{"ufill", "/pen null def", "fill"},
+                                    std::array{"ueofill", "/pen null def", "eofill"},
+                                    std::array{"ustroke", "takes", "stroke"}};
+const char* const kInSteps =
+    "//HobelCAM /path null put //HobelCAM /depth 0 put "
+    "userdict /HobelCAM%1 { //HobelCAM begin %2 dup /path exch def /depth count 1 sub def end "
+    "gsave { newpath uappend HobelCAM%3 } stopped grestore "
+    // The path is still there if it could not be read.
+    "{ //HobelCAM begin count depth lt { path } if returns end stop } if } "
+    "bind put userdict /%1 /HobelCAM%1 cvx put";
 // "bind" settles for good what an operator in a procedure means, also if the file gives its name
 // to something else later, which may well use that procedure. It does so only for true operators,
 // so before that the names from above are put in place of theirs. A packed procedure cannot be
@@ -151,21 +163,28 @@ const char* const kBindsPaints =
     "dup 0 (HobelCAM) putinterval dup 8 4 -1 roll putinterval cvn cvx } forall >> def "
     "/copied { currentglobal exch dup gcheck setglobal dup length array copy cvx "
     "exch setglobal } bind def "
+    // Packed ones are copied, and each can be in many places: without the copies made before,
+    // twenty inside each other can be a million. Such a key is slow to find, so only some are kept.
+    "/most 100 def /copies most dict def "
+    "/again { copies 1 index known { copies exch get } { dup settles readonly "
+    "copies length most ge { /copies most dict def } if "
+    "copies 3 -1 roll 2 index put } ifelse } bind def "
     "/settles { dup rcheck { 0 1 2 index length 1 sub { 1 index 1 index get "
     "dup type /nametype eq "
     "{ dup xcheck { settled 1 index known { dup load settled 2 index get eq "
     "{ settled exch get } if } if } if } "
     // As "bind" does it: one inside may not be written afterwards, and one that may not be is
     // done. So one that contains itself comes to an end.
-    "{ dup type dup /packedarraytype eq exch /arraytype eq 2 index wcheck and or "
+    // Numbers and operators cannot be asked for that.
+    "{ dup type /arraytype eq { dup wcheck } { dup type /packedarraytype eq } ifelse "
     "1 index xcheck and { 2 index wcheck 1 index wcheck and { 3 copy readonly put } if "
-    "settles readonly } if } ifelse "
+    "dup type /packedarraytype eq { again } { settles readonly } ifelse } if } ifelse "
     "2 index 2 index get 1 index eq { pop pop } "
     "{ 2 index wcheck not { 3 -1 roll copied 3 1 roll } if 2 index 3 1 roll put } ifelse "
     "} for bind } if } bind def end "
     // If that fails, as with thousands inside each other, "bind" alone has to do.
     "userdict /HobelCAMbind { dup type dup /arraytype eq exch /packedarraytype eq or "
-    "{ dup mark exch //HobelCAM begin { settles } stopped end "
+    "{ dup mark exch //HobelCAM begin /copies most dict def { settles } stopped end "
     "{ cleartomark $error /newerror false put } { exch pop exch pop } ifelse } if bind } bind put "
     "userdict /bind /HobelCAMbind cvx put";
 
