@@ -180,12 +180,16 @@ private:
         Kind kind;
         std::function<void()> act;
         std::function<void()> giveUp = {}; // called if Undo takes it back
+        bool isRedo = false;               // of the kind History
     };
     void inTurn(Waiting next);            // at once if nothing is in its way
     void carryOutWaiting();               // as far as it can be
     bool dropWaiting(Waiting::Kind kind); // whether there was one
     // All of the kind, with every Undo behind the first one, as that may be about it.
     void giveUp(Waiting::Kind kind);
+    // Every Undo and Redo that is about the one whose turn it is, or about something before it.
+    // One about a step in between stays. Whether there was one to drop.
+    bool dropHistoryOfThis();
     // The one whose turn it is, for this reason.
     void giveUpThis(const QString& why);
     void cameToNothing(); // the one whose turn it is

@@ -542,8 +542,29 @@ void ProjectTab::giveUp(Waiting::Kind kind) {
     sayRefused(tr("What was still waiting to be done was left out."));
 }
 
+bool ProjectTab::dropHistoryOfThis() {
+    // Of the steps that wait behind it, those that would be there to undo, and to redo.
+    int made = 0;
+    int undone = 0;
+    return std::erase_if(m_waiting, [&](const Waiting& each) {
+               if (isEdit(each.kind)) {
+                   ++made;
+                   undone = 0;
+               }
+               if (each.kind != Waiting::Kind::History)
+                   return false;
+               int& from = each.isRedo ? undone : made;
+               int& to = each.isRedo ? made : undone;
+               if (from == 0)
+                   return true;
+               --from;
+               ++to;
+               return false;
+           }) > 0;
+}
+
 void ProjectTab::giveUpThis(const QString& why) {
-    m_hasLeftOut = dropWaiting(Waiting::Kind::History);
+    m_hasLeftOut = dropHistoryOfThis();
     sayRefused(why);
 }
 
@@ -901,7 +922,9 @@ void ProjectTab::pickNext(const NextClick& next) {
     if (next.first)
         m_corners.keep(m_canvas->index(), *next.first, m_canvas->reach());
     const CornerPicker::Look now = showCorner(next.point);
-    if (now.cut && isSamePiece(*now.cut, next.piece))
+    if (QString why; !m_pathPanel->args(&why)) // without a number nothing is cut anywhere
+        giveUpThis(why);
+    else if (now.cut && isSamePiece(*now.cut, next.piece))
         carryOut(now, next.point);
     else
         giveUpThis(tr("What was clicked has changed meanwhile. The corner was left as it was."));
@@ -1456,8 +1479,9 @@ bool ProjectTab::followCopies() {
 
 void ProjectTab::cameToNothing() {
     // It may have become so by what was done before it. No need to say so, but for an Undo.
-    if (std::ranges::find(m_waiting, Waiting::Kind::History, &Waiting::kind) != m_waiting.end())
-        giveUpThis(tr("Nothing was changed."));
+    m_hasLeftOut = dropHistoryOfThis();
+    if (m_hasLeftOut)
+        sayRefused(tr("Nothing was changed."));
 }
 
 // ---- Nodes
@@ -1834,11 +1858,14 @@ void ProjectTab::redo() {
         emit said(tr("Nothing to redo."));
         return;
     }
-    inTurn({Waiting::Kind::History, [this, seen = m_client->seenNow()] {
+    inTurn({Waiting::Kind::History,
+            [this, seen = m_client->seenNow()] {
                 m_copy->redo(
                     [this](const auto& outcome) { historyReply(outcome, tr("Nothing to redo.")); },
                     seen);
-            }});
+            },
+            {},
+            true});
 }
 
 void ProjectTab::historyReply(const ProjectClient::Outcome& outcome, const QString& nothing) {

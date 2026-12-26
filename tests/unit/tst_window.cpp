@@ -10488,10 +10488,10 @@ private slots:
         settleAll(shop);
         QCOMPARE(shop.project().view()->revision, revision + 1);
         QCOMPARE(shop.messages.removeAll(str("Corners changed: 1.")), 1);
-        QCOMPARE(shop.messages,
-                 QStringList{str("What was clicked has changed meanwhile. The corner "
-                                 "was left as it was. What was to follow was left "
-                                 "out too.")});
+        QCOMPARE(shop.messages.size(), 1);
+        QVERIFY2(shop.messages[0].endsWith(str("What was to follow was left out too.")),
+                 qPrintable(shop.messages[0]));
+        QVERIFY2(!shop.messages[0].contains(str("clicked")), qPrintable(shop.messages[0]));
     }
 
     // An order that is too far by then is like one that is refused.
@@ -10514,6 +10514,78 @@ private slots:
         QCOMPARE(shop.messages,
                  QStringList{str("That is too far away. Coordinates reach to 1000000000 mm. What "
                                  "was to follow was left out too.")});
+    }
+
+    // An undo of what was deleted, behind an order that had nothing to do.
+    void undoOfADeleteBehindAnOrderForNothing_data() {
+        QTest::addColumn<QString>("width");
+        QTest::addColumn<int>("undos");
+        QTest::addColumn<QString>("frame");
+        QTest::addColumn<QStringList>("said");
+        const QString turned = str("20.00,0.00 50.00,50.00");
+        const QString leftOut = str("Nothing was changed. What was to follow was left out too.");
+        QTest::newRow("nothing to do") << str("30") << 1 << turned << QStringList();
+        QTest::newRow("something to do")
+            << str("90") << 1 << str("-10.00,0.00 80.00,50.00") << QStringList();
+        // The second one is about the order.
+        QTest::newRow("nothing, twice") << str("30") << 2 << turned << QStringList{leftOut};
+        QTest::newRow("something, twice") << str("90") << 2 << turned << QStringList();
+    }
+    void undoOfADeleteBehindAnOrderForNothing() {
+        QFETCH(const QString, width);
+        QFETCH(const int, undos);
+        QFETCH(const QString, frame);
+        QFETCH(const QStringList, said);
+        Workshop shop(1);
+        savedOnce(shop);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        numbers.part<QCheckBox>("proportional").setChecked(false);
+        numbers.part<QComboBox>("unit").setCurrentIndex(0);
+        numbers.enter("angle", "90");
+        numbers.enter("width", qPrintable(width));
+        shop.canvas().setFocus();
+        shop.key(Qt::Key_Delete);
+        action(shop.window, "Save")->trigger();
+        for (int i = 0; i < undos; ++i)
+            action(shop.window, "Undo")->trigger();
+        settleAll(shop);
+        QCOMPARE(objectsIn(shop.project()), std::size_t(1));
+        QCOMPARE(frameOf(shop, 0), frame);
+        QCOMPARE(shop.messages, said);
+    }
+    // And a redo of it is about the deleting too.
+    void redoOfADeleteBehindAnOrderForNothing() {
+        Workshop shop(1);
+        savedOnce(shop);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        numbers.part<QCheckBox>("proportional").setChecked(false);
+        numbers.part<QComboBox>("unit").setCurrentIndex(0);
+        numbers.enter("angle", "90");
+        numbers.enter("width", "30");
+        shop.canvas().setFocus();
+        shop.key(Qt::Key_Delete);
+        action(shop.window, "Save")->trigger();
+        action(shop.window, "Undo")->trigger();
+        action(shop.window, "Redo")->trigger();
+        settleAll(shop);
+        QCOMPARE(objectsIn(shop.project()), std::size_t(0));
+        QCOMPARE(shop.messages, QStringList());
+    }
+
+    // A redo that finds nothing leaves everything as it is, so what was asked for behind it goes
+    // on.
+    void orderBehindARedoOfNothing() {
+        Workshop shop(1);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        action(shop.window, "Redo")->trigger();
+        numbers.enter("byX", "100");
+        numbers.enter("byX", "20");
+        settleAll(shop);
+        QCOMPARE(frameOf(shop, 0), str("130.00,10.00 180.00,40.00"));
+        QCOMPARE(shop.messages, QStringList{str("Nothing to redo.")});
     }
 
     // It has that width since the turn, so there is nothing to take back.
