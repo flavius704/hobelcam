@@ -175,7 +175,8 @@ bool LetteringBox::show(const Lettering& lettering) {
                 (same.isEmpty() || style.size() < same.size()))
                 same = style;
     }
-    showStyles(same);
+    m_wanted = same;
+    showStyles();
     return !same.isEmpty() && m_style->currentText() == same;
 }
 
