@@ -131,7 +131,8 @@ struct JoinOutcome {
     // For each contour, the inputs it was made from, in order along it.
     std::vector<std::vector<std::size_t>> sources;
     // Where OnlyPairs left ends apart: a place with more than two near each other, given once,
-    // by one of them; and one between two ends that run back along each other.
+    // by one of them; and one between two ends that run back along each other, or that would close
+    // a contour that encloses nothing.
     std::vector<Vec2> crowded;
     std::vector<Vec2> doubled;
     // Between ends for which Bridge::Curve has no curve.
@@ -153,6 +154,14 @@ struct JoinOutcome {
 // gaps get their line or curve after everything has been moved.
 JoinOutcome join(const std::vector<Contour>& contours, double gap,
                  JoinRule rule = JoinRule::OnlyPairs, Bridge bridge = Bridge::Move);
+
+// Whether it runs along one straight line, also when it turns back.
+bool isStraight(const Contour& contour);
+
+// Whether a closed contour is straight or runs back over all of its way, up to tol::kCurve beside
+// it: everywhere it goes as often one way as the other. It may turn anywhere and be cut into other
+// segments on the way back. One that takes too long to tell is said to enclose something.
+bool enclosesNothing(const Contour& contour);
 
 // Whether `after`, which starts where `before` ends, runs back along it: the middle of the
 // shorter one and the places a quarter from its ends lie within `width` of the other, or within

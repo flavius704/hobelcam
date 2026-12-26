@@ -767,8 +767,9 @@ private slots:
                     .contours[0]
                     .closed());
         // Each part is shorter than the gap, but not the chain.
-        QVERIFY(join({polyline({{0, 0}, {0.006, 0}}), polyline({{0.006, 0}, {0, 0.003}})}, 0.01,
-                     JoinRule::NearestOfTwo)
+        QVERIFY(join({polyline({{0, 0}, {0.006, 0}}),
+                      polyline({{0.006, 0}, {0.005, 0.004}, {0, 0.003}})},
+                     0.01, JoinRule::NearestOfTwo)
                     .contours[0]
                     .closed());
         QVERIFY(join({polyline({{0, 0}, {5, 0}}), polyline({{5, 0}, {5, 3}, {0, 0.001}})}, 0.01)
@@ -1073,6 +1074,87 @@ private slots:
                     QVERIFY(near(curved.segments()[1].startDirection(), {1, 0}));
                     QVERIFY(near(curved.segments()[1].endDirection(), {0, 1}));
                 }
+    }
+
+    // The way back may turn elsewhere, be cut in other places and lie within the tolerance.
+    void enclosesNothingRunsBack() {
+        QVERIFY(enclosesNothing(polygon({{0, 0}, {10, 0}, {10, 10}, {10, 0}, {5, 0}})));
+        // Three arms, and one of them in two steps.
+        QVERIFY(enclosesNothing(
+            polygon({{0, 0}, {10, 0}, {10, 10}, {10, 4}, {10, 0}, {17, -3}, {10, 0}, {3, 0}})));
+        const auto out = Segment::arc({0, 0}, {10, 0}, 0.7);
+        const auto [half, otherHalf] = out.reversed().split(0.3);
+        QVERIFY(enclosesNothing(*Contour::fromSegments({out, half, otherHalf}, true)));
+        const auto curve = Segment::cubic({0, 0}, {0, 8}, {9, -5}, {10, 3});
+        const auto [first, second] = curve.reversed().split(0.6);
+        QVERIFY(enclosesNothing(*Contour::fromSegments({curve, first, second}, true)));
+        QVERIFY(
+            enclosesNothing(polygon({{0, 0}, {10, 0}, {10, 10}, {10.0005, 0.0005}, {5, 0.0005}})));
+        // All the way round and back again.
+        const std::vector<Segment> round = square().segments();
+        std::vector<Segment> both = round;
+        for (auto s = round.rbegin(); s != round.rend(); ++s)
+            both.push_back(s->reversed());
+        QVERIFY(enclosesNothing(*Contour::fromSegments(both, true)));
+    }
+
+    void enclosesSomething() {
+        QVERIFY(!enclosesNothing(square()));
+        QVERIFY(!enclosesNothing(circle({0, 0}, 5)));
+        // Twice round the same way, a figure eight, and a square with an arm.
+        const std::vector<Segment> round = square().segments();
+        std::vector<Segment> twice = round;
+        twice.insert(twice.end(), round.begin(), round.end());
+        QVERIFY(!enclosesNothing(*Contour::fromSegments(twice, true)));
+        QVERIFY(!enclosesNothing(polygon({{0, 0}, {10, 10}, {10, 0}, {0, 10}})));
+        QVERIFY(
+            !enclosesNothing(polygon({{0, 0}, {10, 0}, {10, 10}, {20, 10}, {10, 10}, {0, 10}})));
+        // A long arm with something small at its end.
+        QVERIFY(!enclosesNothing(polygon({{0, 0}, {100, 0}, {100, 0.1}, {100.1, 0}, {100, 0}})));
+        // Thin ones: a lens 0.01 high, and a strip.
+        QVERIFY(!enclosesNothing(*Contour::fromSegments(
+            {Segment::arc({0, 0}, {10, 0}, 0.001), Segment::arc({10, 0}, {0, 0}, 0.001)}, true)));
+        QVERIFY(!enclosesNothing(polygon({{0, 0}, {10, 0}, {10, 0.003}, {0, 0.003}})));
+        // Smaller than the tolerance, far from the origin too.
+        for (const double size : {1e-2, 1e-3, 1e-4})
+            for (const Vec2 at : {Vec2{0, 0}, Vec2{3000, -2000}})
+                QVERIFY(!enclosesNothing(
+                    polygon({at, at + Vec2{size, 0}, at + Vec2{size, size}, at + Vec2{0, size}})));
+    }
+
+    // It looks at many pairs and gives up, instead of taking hours.
+    void enclosesNothingEndsSoon() {
+        std::vector<Segment> segments;
+        const auto there = Segment::arc({0, 0}, {10, 0}, 0.5);
+        for (int i = 0; i < 2'000; ++i) {
+            segments.push_back(there);
+            segments.push_back(there.reversed());
+        }
+        QVERIFY(!enclosesNothing(*Contour::fromSegments(std::move(segments), true)));
+    }
+
+    // Ends that would meet to close something without an area stay apart where the gap is widest.
+    void joinClosesNothingWithoutAnArea() {
+        const Contour bent = *ContourBuilder({0, 0}).arcTo({5, 5}, 0.4).arcTo({10, 0}, -0.4).open();
+        const JoinOutcome one = join({bent}, 11.0);
+        QCOMPARE(one.contours, std::vector{bent});
+        QCOMPARE(one.doubled.size(), std::size_t{1});
+        QVERIFY(near(one.doubled[0], {5, 0}));
+        // The same line drawn twice, the second one in two parts and with a small gap.
+        const Contour whole = polyline({{0, 0}, {10, 0}, {10, 10}});
+        for (const Bridge bridge : {Bridge::Move, Bridge::Line}) {
+            const JoinOutcome made =
+                join({polyline({{0, 0}, {10, 0}}),
+                      polyline({{10, 0}, {4, 0}, {4, 8}, {4, 0.001}, {0, 0.001}})},
+                     0.5, JoinRule::OnlyPairs, bridge);
+            for (const Contour& contour : made.contours)
+                QVERIFY(!contour.closed());
+        }
+        // These have an area.
+        QVERIFY(join({*ContourBuilder({0, 0}).arcTo({5, 5}, 0.4).arcTo({10, 0}, 0.4).open()}, 11.0)
+                    .contours[0]
+                    .closed());
+        QVERIFY(join({whole}, 15.0, JoinRule::OnlyPairs, Bridge::Line).contours[0].closed());
     }
 
     void joinTheNearestGuessesNothing() {

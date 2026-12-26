@@ -614,14 +614,94 @@ PathOutcome extend(const Contour& contour, ContourEnd end, const std::vector<Con
     return {PathResult::NoBoundary, {}};
 }
 
+bool isStraight(const Contour& contour) {
+    const auto& segments = contour.segments();
+    if (!std::ranges::all_of(segments,
+                             [](const Segment& s) { return s.kind() == Segment::Kind::Line; }))
+        return false;
+    const Vec2 start = contour.start();
+    Vec2 farthest = start;
+    for (const Segment& s : segments)
+        if (distance(start, s.end()) > distance(start, farthest))
+            farthest = s.end();
+    const Vec2 along = farthest - start;
+    const double size = length(along);
+    return std::ranges::all_of(segments, [&](const Segment& s) {
+        return std::abs(cross(along, s.end() - start)) <= tol::kCurve * size;
+    });
+}
+
+bool enclosesNothing(const Contour& contour) {
+    const double size = contour.length();
+    if (!(size > 0.0))
+        return true;
+    // In a tiny shape everything is within the tolerance of everything else, so it is looked at
+    // enlarged.
+    constexpr double kLargeEnough = 100.0 * tol::kCurve;
+    const double scale = std::max(1.0, kLargeEnough / size);
+    const Contour large =
+        scale > 1.0 ? contour.transformed(Transform::scaling(scale, scale, contour.start()))
+                    : contour;
+    if (isStraight(large))
+        return true;
+    const std::vector<Segment>& segments = large.segments();
+    std::vector<Bounds> boxes;
+    boxes.reserve(segments.size());
+    for (const Segment& s : segments)
+        boxes.push_back(s.bounds());
+    const detail::BoxTree tree(std::move(boxes));
+
+    // Most contours are told by their first segment. Only one that runs over the same place
+    // thousands of times gets here.
+    const std::size_t mostPairs = 100'000 + 16 * segments.size();
+    std::size_t pairs = 0;
+    double alone = 0.0; // the length of what has no way back
+    for (std::size_t i = 0; i < segments.size(); ++i) {
+        const Segment& segment = segments[i];
+        // Where others begin (or end) to run along this one, and which way they go.
+        std::vector<std::pair<double, int>> changes{{0.0, 0}, {1.0, 0}};
+        tree.at(detail::grown(tree.box(i), detail::kSame), [&](std::size_t k) {
+            if (k == i)
+                return true;
+            const Segment& other = segments[k];
+            if (++pairs > mostPairs)
+                return false;
+            if (!detail::canOverlap(segment, tree.box(i), other, tree.box(k)))
+                return true;
+            for (const detail::Stretch& along : detail::commonStretches(segment, other)) {
+                const auto on = [&](double part) {
+                    return nearestParameter(other,
+                                            segment.pointAt(std::lerp(along.from, along.to, part)));
+                };
+                const int way = on(0.25) < on(0.75) ? 1 : -1;
+                changes.emplace_back(along.from, way);
+                changes.emplace_back(along.to, -way);
+            }
+            return true;
+        });
+        if (pairs > mostPairs)
+            return false;
+        std::ranges::sort(changes);
+        int ways = 1;
+        for (std::size_t c = 0; c + 1 < changes.size(); ++c) {
+            ways += changes[c].second;
+            if (ways != 0 && changes[c + 1].first > changes[c].first)
+                alone += detail::part(segment, changes[c].first, changes[c + 1].first).length();
+        }
+        if (alone > tol::kJoinGap)
+            return false;
+    }
+    return true;
+}
+
 bool runsBack(const Segment& before, const Segment& after, double width) {
     const bool beforeIsShorter = before.length() <= after.length();
     const Segment& shorter = beforeIsShorter ? before : after;
     const Segment& longer = beforeIsShorter ? after : before;
     // Near where they meet everything is close, so a short one has to be closer.
     width = std::min(width, shorter.length() / 8.0);
-    // One that only crosses the other is beside it in one of these places at most. Directions
-    // would not tell: in a tight bend a true copy has another one at the nearest point.
+    // One that only crosses the other is not beside it in all of these places. Directions would
+    // not tell: in a tight bend a true copy has another one at the nearest point.
     return std::ranges::all_of(std::array{0.5, 0.25, 0.75}, [&](double t) {
         const Vec2 place = shorter.pointAt(t);
         return distance(longer.pointAt(nearestParameter(longer, place)), place) <= width;
@@ -878,6 +958,22 @@ JoinOutcome join(const std::vector<Contour>& contours, double gap, JoinRule rule
                 outcome.straight.push_back(midpoint(endPoint(a), endPoint(b)));
                 linked[a] = linked[b] = kNone;
             }
+            continue;
+        }
+        if (closed && enclosesNothing(*made.contour)) {
+            // Open it says the same, so the ends that are farthest apart stay as they are.
+            using Joint = std::tuple<double, double, double, std::size_t>;
+            Joint widest{-1.0, 0.0, 0.0, 0};
+            for (std::size_t joint = 0; joint < order.size(); ++joint) {
+                const Vec2 a = endPoint(order[joint].tail());
+                const Vec2 b = endPoint(order[(joint + 1) % order.size()].head());
+                const Vec2 middle = midpoint(a, b);
+                widest = std::max(widest, Joint{distance(a, b), middle.x, middle.y, joint});
+            }
+            const auto [apart, x, y, joint] = widest;
+            outcome.doubled.push_back({x, y});
+            linked[order[joint].tail()] = kNone;
+            linked[order[(joint + 1) % order.size()].head()] = kNone;
             continue;
         }
         for (const std::size_t source : sources)

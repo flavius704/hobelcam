@@ -271,45 +271,6 @@ Result<QJsonObject> join(CommandContext& context, const Arguments& arguments) {
     return joining.report(std::move(ids).value());
 }
 
-// Whether it runs along one straight line, also when it turns back, so that closing it would
-// enclose nothing.
-bool isStraight(const Contour& contour) {
-    const auto& segments = contour.segments();
-    if (!std::ranges::all_of(
-            segments, [](const geom::Segment& s) { return s.kind() == geom::Segment::Kind::Line; }))
-        return false;
-    const Vec2 start = contour.start();
-    Vec2 farthest = start;
-    for (const geom::Segment& s : segments)
-        if (geom::distance(start, s.end()) > geom::distance(start, farthest))
-            farthest = s.end();
-    const Vec2 along = farthest - start;
-    const double length = geom::length(along);
-    return std::ranges::all_of(segments, [&](const geom::Segment& s) {
-        return std::abs(geom::cross(along, s.end() - start)) <= geom::tol::kCurve * length;
-    });
-}
-
-// Whether `after` is the way back along `before`.
-bool isWayBack(const geom::Segment& before, const geom::Segment& after) {
-    // Of short ones that follow each other all places are close.
-    const double width = std::min(geom::tol::kCurve, before.length() / 8.0);
-    return std::ranges::all_of(std::array{0.0, 0.25, 0.5, 0.75, 1.0}, [&](double t) {
-        return geom::distance(before.pointAt(t), after.pointAt(1.0 - t)) <= width;
-    });
-}
-
-// Whether a closed contour runs along a straight line, or back over every segment it is made of.
-bool enclosesNothing(const Contour& contour) {
-    std::vector<const geom::Segment*> outward;
-    for (const geom::Segment& s : contour.segments())
-        if (!outward.empty() && isWayBack(*outward.back(), s))
-            outward.pop_back();
-        else
-            outward.push_back(&s);
-    return outward.empty() || isStraight(contour);
-}
-
 // Edits every chosen object by itself. `make` is as for withPaths().
 Result<QJsonArray> editEach(CommandContext& context, const Arguments& arguments,
                             const PathEdit& make) {
@@ -339,7 +300,7 @@ Result<QJsonObject> close(CommandContext& context, const Arguments& arguments) {
                             for (Contour& contour : contours) {
                                 if (contour.closed())
                                     continue;
-                                if (isStraight(contour)) {
+                                if (geom::isStraight(contour)) {
                                     skipped.add(contour.start(), "straight", object.id);
                                     continue;
                                 }
@@ -355,7 +316,7 @@ Result<QJsonObject> close(CommandContext& context, const Arguments& arguments) {
                                 }
                                 // Two edges whose far ends are moved together can fall on each
                                 // other.
-                                if (enclosesNothing(made.contours.front())) {
+                                if (geom::enclosesNothing(made.contours.front())) {
                                     skipped.add(contour.start(), "straight", object.id);
                                     continue;
                                 }
@@ -896,7 +857,7 @@ std::vector<Command> pathCommands() {
                        "line from its end to its start, or with a curve that goes on in the "
                        "direction of both. With none, only ends within gap are closed and the "
                        "others stay open, with the reason too_far. One that would enclose nothing, "
-                       "as it runs along a straight line or back over each of its segments, stays "
+                       "as it runs along a straight line or back over all of its way, stays "
                        "open, with the reason straight. So does one whose ends run along one line "
                        "without pointing at each other, if a curve is asked for, with the reason "
                        "no_curve. To join contours with each other, use path.join.") +
