@@ -19,8 +19,8 @@ namespace hobel::io {
 // on none, or one for each colour. See readPdf().
 class LayerSorter {
 public:
-    // `closesFilled` as in PdfOptions.
-    LayerSorter(ImportBuilder& builder, bool byColour, bool closesFilled = false);
+    // `fromPostScript` as in PdfOptions.
+    LayerSorter(ImportBuilder& builder, bool byColour, bool fromPostScript = false);
 
     // On top of those before. The first one is group 0 of the paths.
     void addLayer(const pdf::Group& layer);
@@ -33,7 +33,7 @@ private:
 
     ImportBuilder& m_builder;
     bool m_byColour;
-    bool m_closesFilled;
+    bool m_fromPostScript;
     bool m_hasUsedLayers = false;
     std::vector<pdf::Group> m_fileLayers;
     std::vector<char> m_hasColour; // for each layer of the result

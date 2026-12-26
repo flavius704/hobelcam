@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "geom/intersect.h"
 
+#include "geom/overlap.h"
 #include "geom/polynomial.h"
 #include "geom/tolerance.h"
 
@@ -256,19 +257,31 @@ double nearestFrom(const Segment& s, Vec2 p, double hint) {
     std::vector<double> gaps;
     for (double t : turns)
         gaps.push_back(distance(p, s.pointAt(t)));
-    // Between neighbouring turns the distance only rises or only falls.
+    // Between neighbouring turns the distance only rises or only falls. Where the cubic
+    // stands still, or p is a centre of its curvature, many turns lie so close together
+    // that rounding decides which of them is nearer. A rise that small does not end the way.
+    const Bounds box = s.bounds();
+    const double size = std::max({std::abs(box.min.x), std::abs(box.min.y), std::abs(box.max.x),
+                                  std::abs(box.max.y), std::abs(p.x), std::abs(p.y)});
+    const double rounding = 64.0 * std::numeric_limits<double>::epsilon() * size;
+    const auto walk = [&](std::size_t from, int step) {
+        std::size_t best = from;
+        for (std::size_t k = from; k < turns.size() && gaps[k] <= gaps[best] + rounding;
+             k += static_cast<std::size_t>(step))
+            if (gaps[k] < gaps[best])
+                best = k;
+        return best;
+    };
     const auto after = std::upper_bound(turns.begin(), turns.end(), hint);
-    std::size_t k =
+    const std::size_t right =
         after == turns.end() ? turns.size() - 1 : static_cast<std::size_t>(after - turns.begin());
-    if (k > 0 && gaps[k - 1] < gaps[k]) {
-        --k;
-        while (k > 0 && gaps[k - 1] < gaps[k])
-            --k;
-    } else {
-        while (k + 1 < turns.size() && gaps[k + 1] < gaps[k])
-            ++k;
-    }
-    return turns[k];
+    const std::size_t left = right > 0 ? right - 1 : 0;
+    const std::size_t back = walk(left, -1);
+    const std::size_t on = walk(right, 1);
+    const double rise = gaps[right] - gaps[left];
+    if (std::abs(rise) <= rounding)
+        return turns[gaps[back] < gaps[on] ? back : on];
+    return turns[rise > 0.0 ? back : on];
 }
 
 // Every place where s comes within kSamePoint of p and is nearer than on both sides:
@@ -857,23 +870,27 @@ private:
                   [](const Touch& x, const Touch& y) { return x.fromA < y.fromA; });
         const std::vector<Meeting> certain = m_found;
         std::vector<bool> used(m_touches.size(), false);
+        // Of two curves that nearly coincide there are tens of thousands.
+        std::vector<Bounds> stretches;
+        for (const Touch& touch : m_touches)
+            stretches.push_back({{touch.fromA, touch.fromB}, {touch.toA, touch.toB}});
+        const detail::BoxTree tree(std::move(stretches));
         for (std::size_t first = 0; first < m_touches.size(); ++first) {
             if (used[first])
                 continue;
             used[first] = true;
             std::vector<std::size_t> group{first};
             for (std::size_t next = 0; next < group.size(); ++next) {
-                const Touch here = m_touches[group[next]];
-                for (std::size_t i = first; i < m_touches.size(); ++i) {
-                    const Touch& other = m_touches[i];
-                    if (other.fromA > here.toA)
-                        break;
-                    if (!used[i] && other.toA >= here.fromA && other.fromB <= here.toB &&
-                        other.toB >= here.fromB) {
+                const std::size_t known = group.size();
+                tree.at(tree.box(group[next]), [&](std::size_t i) {
+                    if (!used[i]) {
                         used[i] = true;
                         group.push_back(i);
                     }
-                }
+                    return true;
+                });
+                // Of equally narrow ones the first counts, whatever the shape of the tree.
+                std::sort(group.begin() + std::ptrdiff_t(known), group.end());
             }
             Touch best = m_touches[first];
             for (std::size_t i : group) {

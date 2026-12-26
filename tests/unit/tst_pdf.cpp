@@ -186,6 +186,14 @@ private slots:
         row("filled the other way", "0 0 m 5 0 l 5 5 l f*", "0,0 L5,0 L5,5");
         row("filled and drawn", "0 0 m 5 0 l 5 5 l B", "0,0 L5,0 L5,5");
         row("filled and drawn the other way", "0 0 m 5 0 l 5 5 l B*", "0,0 L5,0 L5,5");
+        row("filled, ends meet", "0 0 m 5 0 l 5 5 l 0 0 l f", "0,0 L5,0 L5,5 L0,0", "open_endsx1");
+        row("filled, only the first closed", "0 0 m 5 0 l 5 5 l h 6 0 m 9 0 l 9 9 l f",
+            "0,0 L5,0 L5,5 L0,0 z; 6,0 L9,0 L9,9");
+        row("filled, only the second closed", "0 0 m 5 0 l 5 5 l 6 0 m 9 0 l 9 9 l h f",
+            "0,0 L5,0 L5,5; 6,0 L9,0 L9,9 L6,0 z");
+        row("the painting closes only the last", "0 0 m 5 0 l 5 5 l 6 0 m 9 0 l 9 9 l b",
+            "0,0 L5,0 L5,5; 6,0 L9,0 L9,9 L6,0 z");
+        row("filled and clipping", "0 0 m 5 0 l 5 5 l W f", "0,0 L5,0 L5,5");
         row("ends meet", "0 0 m 5 0 l 5 5 l 0 0 l S", "0,0 L5,0 L5,5 L0,0", "open_endsx1");
         row("curve", "0 0 m 1 2 3 4 5 0 c S", "0,0 C(1,2 3,4)5,0");
         row("curve from here", "0 0 m 3 4 5 0 v S", "0,0 C(0,0 3,4)5,0");
@@ -715,12 +723,11 @@ private slots:
         QVERIFY(!notes(read("0 0 200 100 re f", false)).contains(u"whole_page"));
     }
 
-    // Only what has no line, and only if asked to.
-    void closesFilled() {
+    void fromPostScript() {
         const QByteArray open = "1 1 m 5 1 l 5 4 l ";
         const auto shape = [&](const QByteArray& end, bool closes) {
             PdfOptions options;
-            options.closesFilled = closes;
+            options.fromPostScript = closes;
             const ImportedPdf read = readPdf(file(open + end), options);
             if (read.error || read.layers.empty())
                 return u"nothing"_s;
@@ -734,7 +741,126 @@ private slots:
         QCOMPARE(shape("1 1 l f", true), u"3 closed"_s);
         QCOMPARE(shape("h f", true), u"3 closed"_s);
         QCOMPARE(shape("S", true), u"2 open"_s);
+        // Without a line more, and exactly there.
+        QCOMPARE(shape("1 1 l S", true), u"3 closed"_s);
+        QCOMPARE(shape("1 1 l S", false), u"3 open"_s);
+        QCOMPARE(shape("1.0001 1 l S", true), u"3 open"_s);
         QCOMPARE(shape("B", true), u"2 open"_s);
+    }
+
+    // The path in the PDF then only says that there is something, and in which colour and place.
+    void exactPaths() {
+        const auto shapes = [](const QByteArray& content, const QByteArray& paths,
+                               double within = 100.0, hobel::geom::Vec2 origin = {}) {
+            PdfOptions options;
+            options.fromPostScript = true;
+            options.millimetresPerUnit = 1.0;
+            options.origin = origin;
+            options.paths = paths;
+            options.pathsWithin = within;
+            const ImportedPdf read = readPdf(file(content), options);
+            QStringList all;
+            if (read.error)
+                all << read.error->code;
+            for (const auto& layer : read.layers)
+                for (const auto& object : layer.objects)
+                    for (const auto& contour : object.contours)
+                        all << u"%1 %2 from %3 %4 to %5 %6"_s.arg(contour.segments().size())
+                                   .arg(contour.closed() ? u"closed"_s : u"open"_s)
+                                   .arg(contour.start().x)
+                                   .arg(contour.start().y)
+                                   .arg(contour.segments().front().end().x)
+                                   .arg(contour.segments().front().end().y);
+            return all.join(u", "_s);
+        };
+        // 1, 2 and 4 are 8192, 16384 and 32768.
+        const QByteArray open = "m 8192 8192 l 16384 8192 l 32768 8192 l 32768 32768 e\n";
+        const QByteArray inPdf = "1 1 m 4 1 l 4 4 l ";
+        const auto marked = [&](int from, const QByteArray& paints) {
+            return "/HobelPath" + QByteArray::number(from) + " BMC " + inPdf + paints + " EMC ";
+        };
+        const QString kept = u"3 open from 1 1 to 2 1"_s;
+        QCOMPARE(shapes(marked(0, "f"), open), kept);
+        QCOMPARE(shapes(marked(0, "f*"), open), kept);
+        QCOMPARE(shapes(marked(0, "S"), open), kept);
+        QCOMPARE(shapes("/HobelPath0 BMC 11 6 m 14 6 l 14 9 l f EMC", open, 0.001, {10, 5}), kept);
+        // Only if it is at the same place, as a form is written once and used several times.
+        QCOMPARE(shapes(marked(0, "f"), open, 0.001), kept);
+        const auto moved = [&](const QByteArray& by) {
+            return "/HobelPath0 BMC q 1 0 0 1 " + by + " cm " + inPdf + "S Q EMC ";
+        };
+        QCOMPARE(shapes(moved("0.0005 0"), open, 0.001), kept);
+        for (const char* const by : {"0.002 0", "0 0.002", "-0.002 0", "0 -0.002", "100 0"})
+            QVERIFY(shapes(moved(by), open, 0.001).startsWith(u"2 open from "_s));
+        QCOMPARE(shapes(moved("0 0") + moved("3 0") + moved("0 0"), open, 0.001),
+                 kept + u", 2 open from 4 1 to 7 1, "_s + kept);
+        // Closed, or ending where it begins, and several in one.
+        QCOMPARE(shapes(marked(0, "f"), "m 0 0 l 8192 0 l 8192 8192 h e\n"),
+                 u"3 closed from 0 0 to 1 0"_s);
+        QCOMPARE(shapes(marked(0, "S"), "m 0 0 l 8192 0 l 8192 8192 l 0 0 e\n"),
+                 u"3 closed from 0 0 to 1 0"_s);
+        QCOMPARE(shapes(marked(0, "S"), "m 0 0 l 8192 0 l 8192 8192 l 0 1 e\n"),
+                 u"3 open from 0 0 to 1 0"_s);
+        QCOMPARE(shapes(marked(0, "f"), "m 0 0 c 8192 0 8192 8192 0 8192 m -8192 0 l 0 0 h e\n"),
+                 u"1 open from 0 0 to 0 1, 2 closed from -1 0 to 0 0"_s);
+        // Not in a form: it is written once and may be turned about its own middle.
+        {
+            PdfOptions options;
+            options.fromPostScript = true;
+            options.millimetresPerUnit = 1.0;
+            options.origin = hobel::geom::Vec2{};
+            options.paths = open;
+            options.pathsWithin = 100.0;
+            const Parts parts{"/XObject << /F 10 0 R >>",
+                              kPageSize,
+                              {},
+                              {},
+                              {{10, "/Subtype /Form /BBox [0 0 99 99]", marked(0, "S")}}};
+            QCOMPARE(::drawn(readPdf(file("/F Do", parts), options)), u"1,1 L4,1 L4,4"_s);
+        }
+        // Each finds its own, and what has no mark is as it is without.
+        QCOMPARE(shapes(marked(int(open.size()), "S") + marked(0, "S") + inPdf + "f",
+                        open + "m 0 0 l 8192 0 e\n"),
+                 u"1 open from 0 0 to 1 0, 3 open from 1 1 to 2 1, 3 closed from 1 1 to 4 1"_s);
+        // Painted in two pieces.
+        QCOMPARE(shapes("/HobelPath0 BMC " + inPdf + "S " + inPdf + "S EMC", open), kept);
+        QCOMPARE(shapes("/HobelPath0 BMC 1 1 m 4 1 l S 4 1 m 4 4 l S EMC", open, 0.001),
+                 u"1 open from 1 1 to 4 1, 1 open from 4 1 to 4 4"_s);
+        // Not painted at all.
+        QCOMPARE(shapes(marked(0, "n") + inPdf + "S", open), u"2 open from 1 1 to 4 1"_s);
+        // Marks and paths that are none.
+        const QString own = u"3 closed from 1 1 to 4 1"_s;
+        for (const char* const mark : {"HobelPath", "HobelPath-1", "HobelPath9999", "HobelPathx",
+                                       "HobelPath99999999999999999999", "Hobel", "HobelPath 0"})
+            QCOMPARE(shapes("/" + QByteArray(mark) + " BMC " + inPdf + "f EMC", open), own);
+        for (const char* const path :
+             {"m", "m ", "m 1", "m 1 ", "m 1 2", "m 1 2 ", "e", "l 1 2 e\n", "m 1 2 l 3 e\n",
+              "m 1 2 l 3 x e\n", "m 1 2 c 3 4 5 6 e\n", "m 0 0 l 9 9 z e\n", "m 0 0 l 9 9",
+              "m 0 0 l 9 9 ", "h e\n", "m 0 0 l 99999999999999999999 9 e\n"})
+            QCOMPARE(shapes(marked(0, "f"), path), own);
+        QCOMPARE(shapes(marked(0, "f"), {}), own);
+    }
+
+    // The same long path again and again would keep the reader busy for days.
+    void exactPathsAreWork() {
+        PdfOptions options;
+        options.fromPostScript = true;
+        QByteArray path = "m 0 0 ";
+        for (int i = 0; i < 1000; ++i)
+            path += "l 1 1 l 0 0 ";
+        path += "e\n";
+        options.mostWork = 200'000;
+        const QByteArray once = "/HobelPath0 BMC 1 1 m 2 2 l S EMC ";
+        // Also one at another place and a damaged one, which are not used.
+        for (const double within : {100.0, 0.001})
+            for (const QByteArray& paths : {path, path.chopped(2) + "x"}) {
+                options.pathsWithin = within;
+                options.paths = paths;
+                QVERIFY(!readPdf(file(once.repeated(5)), options).error);
+                const ImportedPdf read = readPdf(file(once.repeated(100)), options);
+                QVERIFY(read.error);
+                QCOMPARE(read.error->code, u"limit"_s);
+            }
     }
 
     void severalPages() {
@@ -1109,7 +1235,11 @@ private slots:
         QCOMPARE(shapes(readPdf(bytes, options)), u"error limit"_s);
         ++options.mostObjects;
         --options.mostSegments;
-        QCOMPARE(shapes(readPdf(bytes, options)), u"error limit"_s);
+        result = readPdf(bytes, options);
+        QCOMPARE(shapes(result), u"error limit"_s);
+        // The limit of the drawing, not what the objects before have left of it.
+        QCOMPARE(result.error->measured, 3);
+        QCOMPARE(result.error->allowed, 2);
         // Before a path is painted, too.
         QCOMPARE(shapes(readPdf(file("0 0 m 1 0 l 2 0 l 3 0 l n"), options)), u"error limit"_s);
 

@@ -50,6 +50,8 @@ public:
     const geom::Bounds& bounds() const { return m_result.bounds; }
     qint64 objects() const { return m_objects; }
     qint64 segmentsLeft() const;
+    // For an object that is still being made, so that it cannot grow without end. Fails if not.
+    bool hasRoomFor(qint64 segments);
 
     enum class Added {
         Yes,

@@ -562,6 +562,15 @@ private slots:
                                      .arcTo({10, 0}, -0.4)
                                      .open()),
                  str("0 1"));
+        // The way back is cut elsewhere.
+        QCOMPARE(closedByMoving(*Build({0, 0})
+                                     .lineTo({10, 0})
+                                     .lineTo({10, 10})
+                                     .lineTo({10, 0})
+                                     .lineTo({5, 0})
+                                     .lineTo({0, 0})
+                                     .open()),
+                 str("0 1"));
         // Straight only once its ends are moved, and it does not go back over whole segments.
         QCOMPARE(
             closedByMoving(*Build({0, 1}).lineTo({10, 0}).lineTo({3, 0}).lineTo({0, -1}).open()),

@@ -35,7 +35,6 @@ int main() {
             check(a, line, want, depth);
             check(a, arc, want, depth);
         }
-#ifdef END_SNAP
     for (double d : {.6, .8, .95, .99}) {
         const double back = .9 * e;
         check(Segment::line({1 - back, d * e}, {1 - back, 2}), Segment::line({0, 0}, {1, 0}), 1, d);
@@ -45,7 +44,6 @@ int main() {
     const auto b = Segment::arc({4.0000002587419194, 8.3481452444573817e-07},
                                 {2.0518594325835693e-06, 8.3481452444573817e-07}, 1);
     check(a, b, 3, 0);
-#endif
     std::printf("%d cases, %d failures\n", n, failed);
     return failed != 0;
 }

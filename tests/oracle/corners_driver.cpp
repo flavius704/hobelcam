@@ -301,9 +301,7 @@ void every(const std::string& label, const Region& source, const std::vector<dou
     for (double d : distances)
         for (Side side : {Side::outwards, Side::inwards})
             for (Corners c : {Corners::sharp, Corners::bevel, Corners::round}) {
-                // Round is only here to judge the oracle, and slow on cubics (M4-20).
-                if (c != Corners::round || !cubics || d < 1)
-                    run({label, source, d, side, c});
+                run({label, source, d, side, c});
                 if (c != Corners::round && !cubics)
                     run({label + " askew", askew, d, side, c});
             }

@@ -90,8 +90,7 @@ Segment partOf(const Segment& s, double from, double to, Vec2 p, Vec2 q) {
         Segment part = to < 1.0 ? s.split(to).first : s;
         if (from > 0.0)
             part = part.split(from / to).second;
-        return Segment::cubic(p, part.control1() + (p - part.start()),
-                              part.control2() + (q - part.end()), q);
+        return part.withEnds(p, q);
     }
     }
     return Segment::line(p, q);
@@ -253,7 +252,9 @@ private:
     void addPieces(std::size_t source, double from, double to, std::size_t start, std::size_t end,
                    std::vector<Cut> cuts, std::vector<Piece>& pieces) const;
     void cutWhereTheyMeet();
-    bool cutOnce();
+    bool cutOnce(bool onlyShorter);
+    std::vector<Cut> shortening(const Piece& piece, std::vector<Cut> cuts) const;
+    static bool partSlowly(const Piece& a, const Piece& b, const Meeting& meeting);
     bool sameCourse(const Piece& a, const Piece& b) const;
     bool mergeEqual();
     std::vector<Count> countRight(double probe) const;
@@ -323,11 +324,63 @@ void Combiner::addPieces(std::size_t source, double from, double to, std::size_t
 // decides.
 void Combiner::cutWhereTheyMeet() {
     constexpr int kPasses = 16;
-    for (int pass = 0; pass < kPasses && cutOnce(); ++pass) {
+    // Pieces not much longer than the tolerance may need a cut that leaves none shorter, as a node
+    // can lie on the other side of a neighbour. Two passes make at most four times as many pieces.
+    constexpr int kFreePasses = 2;
+    for (int pass = 0; pass < kPasses && cutOnce(pass >= kFreePasses); ++pass) {
     }
 }
 
-bool Combiner::cutOnce() {
+// Whether two pieces with a common node have only run along each other from there to
+// where they meet. A cut there would not change the outline, but it would move both
+// ends by up to the tolerance. Where two large arcs of nearly the same radius touch,
+// that brings them closer beyond the cut, so that the next pass finds another place a
+// little further on, up to thousands of times with radii of a few metres.
+bool Combiner::partSlowly(const Piece& a, const Piece& b, const Meeting& meeting) {
+    // Nearer to the node than any place where the winding numbers are counted, so that
+    // these agree on which piece is on which side, even if the two cross on the way.
+    constexpr double kNearNode = 0.1;
+    constexpr int kChecks = 7;
+    const auto fromNode = [&](bool startOfA, bool startOfB) {
+        if ((startOfA ? a.start : a.end) != (startOfB ? b.start : b.end))
+            return false;
+        const double onA = startOfA ? meeting.ta : 1.0 - meeting.ta;
+        const double onB = startOfB ? meeting.tb : 1.0 - meeting.tb;
+        if (!(onA > 0.0 && onA < kNearNode && onB > 0.0 && onB < kNearNode))
+            return false;
+        for (int i = 1; i <= kChecks; ++i) {
+            const double t = onA * i / (kChecks + 1);
+            const Vec2 p = a.shape.pointAt(startOfA ? t : 1.0 - t);
+            if (distance(p, b.shape.pointAt(nearestParameter(b.shape, p))) > 2.0 * tol::kSamePoint)
+                return false;
+        }
+        return true;
+    };
+    return fromNode(true, true) || fromNode(true, false) || fromNode(false, true) ||
+           fromNode(false, false);
+}
+
+// The cuts that leave only parts shorter than the piece. Nodes little more than the tolerance
+// apart can lie on the pieces between each other: of three, every one on the piece between
+// the other two. Cut there, each piece would become the other two and those would be cut
+// again, twice as many in every pass.
+std::vector<Combiner::Cut> Combiner::shortening(const Piece& piece, std::vector<Cut> cuts) const {
+    std::ranges::stable_sort(cuts, {}, &Cut::t);
+    const Vec2 end = m_nodes[piece.end];
+    const double whole = distance(m_nodes[piece.start], end);
+    Cut last{piece.from, piece.start};
+    std::erase_if(cuts, [&](const Cut& cut) {
+        const Vec2 at = m_nodes[cut.node];
+        if (!(cut.t > last.t) || cut.node == last.node ||
+            distance(m_nodes[last.node], at) >= whole || distance(at, end) >= whole)
+            return true;
+        last = cut;
+        return false;
+    });
+    return cuts;
+}
+
+bool Combiner::cutOnce(bool onlyShorter) {
     std::vector<std::size_t> order(m_pieces.size());
     for (std::size_t i = 0; i < order.size(); ++i)
         order[i] = i;
@@ -356,12 +409,20 @@ bool Combiner::cutOnce() {
                 p.box.max.y + tol::kSamePoint < q.box.min.y)
                 continue;
             for (const Meeting& m : meetings(p.shape, q.shape)) {
+                if (partSlowly(p, q, m))
+                    continue;
                 const std::size_t node = m_nodes.at(m.point);
                 cut(i, m.ta, node);
                 cut(j, m.tb, node);
             }
         }
         active.push_back(i);
+    }
+    count = m_pieces.size();
+    for (std::size_t i = 0; i < m_pieces.size(); ++i) {
+        if (onlyShorter && !cuts[i].empty())
+            cuts[i] = shortening(m_pieces[i], std::move(cuts[i]));
+        count += cuts[i].size();
     }
     if (count == m_pieces.size())
         return false;

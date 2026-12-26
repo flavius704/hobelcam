@@ -147,6 +147,7 @@ void curved() {
         const auto result =
             tbone(input, {reverse ? Side::Right : Side::Left, 1., 2., {reverse ? 3u : 1u}},
                   TboneEdge::Horizontal, .2);
+        // Refused today, which is right too. The area counts once such a corner is made.
         if (treated(result)) {
             compare(disc(input, {-1, 0}, 1, result.contour), 90);
             const double gained = std::abs(result.contour.signedArea()) - c.signedArea();

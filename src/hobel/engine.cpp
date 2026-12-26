@@ -57,9 +57,20 @@ doc::Result<proto::ProjectPath> destination(const QString& path) {
     return found;
 }
 
-// Whether the path leads to the project's own place, and not only to the same file.
+// Whether the path leads to the project's own place, and not only to the same file. It is still
+// that place if something else has got there: a link, or nothing.
 bool isAt(const proto::ProjectPath& project, const QString& path) {
-    return !project.isUntitled() && QFileInfo(path).canonicalFilePath() == project.file();
+    if (project.isUntitled())
+        return false;
+    // A separator at the end counts for nothing, as in ProjectPath.
+    QString name = QDir::fromNativeSeparators(path);
+    while (name.endsWith(u'/'))
+        name.chop(1);
+    const QFileInfo asked(name);
+    if (asked.canonicalFilePath() == project.file())
+        return true;
+    const QString folder = QFileInfo(asked.path()).canonicalFilePath();
+    return !folder.isEmpty() && QDir(folder).filePath(asked.fileName()) == project.file();
 }
 
 // The registry's folder may have been removed and made again while this host runs. Whoever looks
@@ -429,12 +440,16 @@ std::optional<RpcError> Engine::saveProject(const Job& job, const doc::Command& 
     std::optional<proto::PathLock> lock;
     if (call.name == u"project.save-as") {
         const QString asked = arguments.text("path");
-        // Its own file may have got a second name since it was opened. That does not stop
-        // project.save either.
-        if (const auto given = destination(asked))
-            target = given.value();
-        else if (given.error().code != u"several_names" || !isAt(current, asked))
+        const auto given = destination(asked);
+        if (!given && given.error().code == u"invalid_path")
             return rpcError(given.error());
+        // Whatever is at its own path by now, a second name for the file, a link or a pipe,
+        // project.save deals with it, and so does this.
+        if (!isAt(current, asked)) {
+            if (!given)
+                return rpcError(given.error());
+            target = given.value();
+        }
         if (!(target == current)) {
             auto taken = lockAsNow(m_registration.registry(), target);
             if (!taken)

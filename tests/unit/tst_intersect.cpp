@@ -133,6 +133,8 @@ private slots:
     void swappedAndReversed();
     void nestedRetracingCubics();
     void turnAtStart();
+    void cubicsThatStandStill();
+    void nearlyTheSameCubics();
 };
 
 void TestIntersect::nearestOnEachKind() {
@@ -808,6 +810,81 @@ void TestIntersect::turnAtStart() {
                 QVERIFY(std::abs(xs[0] - nearest) < 1e-9);
                 QVERIFY(std::abs(xs[1]) < 1e-9);
                 QVERIFY(std::abs(xs[2] - 1) < 1e-12);
+            }
+        }
+    }
+}
+
+// Where a cubic stands still, many places are equally near up to rounding. Two cubics that run
+// along each other past such a place share one stretch, and finding that takes no time.
+void TestIntersect::cubicsThatStandStill() {
+    const auto onlyTheEnds = [](const Segment& a, const Segment& b) {
+        for (const auto& found : {meetings(a, b), meetings(b, a)}) {
+            if (found.size() != 2 || found[0].ta != 0.0 || found[0].tb != 0.0 ||
+                found[1].ta != 1.0 || found[1].tb != 1.0)
+                return false;
+        }
+        return true;
+    };
+    const auto begun = std::chrono::steady_clock::now();
+    // A place inside the shared stretch was reported too.
+    QVERIFY(onlyTheEnds(Segment::cubic({-5.1007402637161547, -5.4853482208332469},
+                                       {-5.1008537802742966, -5.4857149552220976},
+                                       {-5.1046727322286145, -5.4980522400530711},
+                                       {-5.1073823449860178, -5.5068057907975989}),
+                        Segment::cubic({-5.1007402637161547, -5.4853482208332469},
+                                       {-5.1025320166327566, -5.491136566685209},
+                                       {-5.0985550389748893, -5.478288744914714},
+                                       {-5.1073823449860178, -5.5068057907975989})));
+    // Right, but it took 15 seconds.
+    QVERIFY(onlyTheEnds(
+        Segment::cubic(
+            {9.3276321454260085, -37.802806573141773}, {82.45484269095958, -50.850505708977678},
+            {92.587614729946765, -52.658442316848067}, {99.899401877494299, -53.963045598373057}),
+        Segment::cubic(
+            {9.3276321454260085, -37.802806573141773}, {100.07818993511989, -53.994945800330399},
+            {9.5067738288974315, -37.834769870677469}, {99.899401877494299, -53.963045598373057})));
+    Random random;
+    for (int i = 0; i < 200; ++i) {
+        const double size = std::pow(10.0, random.between(-2, 2));
+        const Vec2 start = random.point(size);
+        const double angle = random.between(0, 2 * pi);
+        const Vec2 along = Vec2{std::cos(angle), std::sin(angle)} * size;
+        const auto onLine = [&](double first, double second) {
+            return Segment::cubic(start, start + along * first, start + along * second,
+                                  start + along);
+        };
+        // ((t - r)^3 + r^3) / ((1 - r)^3 + r^3) stands still at r and never turns back.
+        const double r = random.between(0.2, 0.8);
+        const double all = std::pow(1 - r, 3) + std::pow(r, 3);
+        const Segment still = onLine(r * r / all, (2 * r * r - r) / all);
+        const Segment steady = onLine(random.between(0.01, 0.34), random.between(0.67, 0.99));
+        QVERIFY2(onlyTheEnds(steady, still), qPrintable(QString::number(i)));
+    }
+    // The second pair alone took longer. All of this takes far less, also with sanitizers.
+    QVERIFY(std::chrono::steady_clock::now() - begun < std::chrono::seconds(10));
+}
+
+// The same curve twice, one a few nanometres beside the other. They are within the tolerance of
+// each other in tens of thousands of short pieces, and comparing each with all took minutes.
+void TestIntersect::nearlyTheSameCubics() {
+    Random r;
+    for (const double off : {1e-6, 1.5e-6, 3e-6, 1e-5}) {
+        for (int i = 0; i < 6; ++i) {
+            const double w = r.between(1, 200);
+            const double h = r.between(1, 200);
+            const auto moved = [&](Vec2 p) {
+                return p + Vec2{r.between(-off, off), r.between(-off, off)};
+            };
+            const Vec2 p[] = {{0, 0}, {0.3 * w, -0.2 * h}, {0.7 * w, -0.2 * h}, {w, 0}};
+            const Segment one = Segment::cubic(p[0], p[1], p[2], p[3]);
+            const Segment other =
+                Segment::cubic(moved(p[0]), moved(p[1]), moved(p[2]), moved(p[3]));
+            const auto found = meetings(one, other);
+            QVERIFY(found.size() < 10);
+            for (const Meeting& m : found) {
+                QVERIFY(distance(one.pointAt(m.ta), m.point) <= tol::kSamePoint);
+                QVERIFY(distance(other.pointAt(m.tb), m.point) <= tol::kSamePoint);
             }
         }
     }

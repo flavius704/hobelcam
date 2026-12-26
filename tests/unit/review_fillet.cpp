@@ -5,9 +5,11 @@
 #include "geom/shapes.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
+#include <initializer_list>
 #include <iterator>
 #include <numbers>
 #include <vector>
@@ -320,6 +322,181 @@ void dartWithAnOvershoot(double angle) {
     }
 }
 
+// Refused both ways round, and nothing is moved.
+void expectRefused(const char* name, const Contour& contour, double size) {
+    for (const Contour& way : {contour, contour.reversed()})
+        for (const CornerOutcome& outcome : {chamfer(way, size, {0}), fillet(way, size, {0})}) {
+            if (outcome.contour == way && count(outcome, CornerResult::CutsContour) == 1)
+                continue;
+            ++failures;
+            std::printf("FAIL %s, size %g: changed or not refused\n", name, size);
+        }
+}
+
+// Another part of the contour passes through the corner, but does not simply cross both edges:
+// it first runs along them, comes in where two of its own edges join, or through the vertex.
+void passesInOtherWays(double angle) {
+    expectRefused("along one edge, then across the corner",
+                  placed(*ContourBuilder({0, 0})
+                              .lineTo({10, 0})
+                              .lineTo({10, -5})
+                              .lineTo({3, -5})
+                              .lineTo({3, 0})
+                              .lineTo({4, 0})
+                              .lineTo({-4, 2})
+                              .lineTo({-5, 10})
+                              .lineTo({0, 10})
+                              .close(),
+                         angle),
+                  5);
+    expectRefused("along both edges, and inside between them",
+                  placed(*ContourBuilder({0, 0})
+                              .lineTo({10, 0})
+                              .lineTo({10, -5})
+                              .lineTo({3, -5})
+                              .lineTo({3, 0})
+                              .lineTo({4, 0})
+                              .lineTo({0, 2})
+                              .lineTo({0, 1})
+                              .lineTo({-5, 1})
+                              .lineTo({-5, 10})
+                              .lineTo({0, 10})
+                              .close(),
+                         angle),
+                  6);
+    // Two arcs meet on the lower edge, and again on the left one.
+    expectRefused("joins on the edges",
+                  placed(*ContourBuilder({0, 0})
+                              .lineTo({20, 0})
+                              .lineTo({20, -5})
+                              .arcTo({2, 0}, -0.2)
+                              .arcTo({0, 2}, 0.3)
+                              .arcTo({-5, 20}, -0.2)
+                              .lineTo({0, 20})
+                              .close(),
+                         angle),
+                  8);
+}
+
+// Two unit squares that touch in one point, drawn as one contour that turns there twice and
+// does not cross itself. The cuts at the point lie in the two empty quarters.
+void squaresThatTouch(double angle) {
+    const Contour squares = placed(*ContourBuilder({0, 0})
+                                        .lineTo({1, 0})
+                                        .lineTo({1, 1})
+                                        .lineTo({2, 1})
+                                        .lineTo({2, 2})
+                                        .lineTo({1, 2})
+                                        .lineTo({1, 1})
+                                        .lineTo({0, 1})
+                                        .close(),
+                                   angle);
+    expect("squares that touch, chamfer 0.4", chamfer(squares, 0.4, {}), 8, 2 - 4 * 0.08);
+    expect("squares that touch, fillet 0.4", fillet(squares, 0.4, {}), 8,
+           2 - 4 * (1 - kPi / 4) * 0.16);
+}
+
+// The two loops of this eight nearly cancel each other: 2500/99.5 against 2450.25/99.5. A clean
+// cut takes more than the difference from the larger one, and the sign of the area changes
+// though nothing is turned inside out.
+void cleanCutThatChangesTheSign(double angle) {
+    const Contour eight = placed(
+        *ContourBuilder({0, 0}).lineTo({10, 0}).lineTo({0, 10}).lineTo({9.9, 10}).close(), angle);
+    const double before = 0.5 * 10 * 1000 / 199 - 0.5 * 9.9 * 990 / 199;
+    const double lost = 0.5 * 2 * 2 * 10 / std::hypot(9.9, 10);
+    expect("eight with nearly equal loops, whole", chamfer(eight, 1e-3, {0}), 1, before);
+    expect("eight with nearly equal loops, chamfer 2", chamfer(eight, 2, {0}), 1, before - lost);
+}
+
+// An open contour has no inside to turn out, so what passes through a corner does not matter.
+// What meets the cut does.
+void openContourThatPassesThrough(double angle) {
+    const auto open = [angle](std::initializer_list<Vec2> rest) {
+        ContourBuilder b(rotated(Vec2{0, 10}, angle));
+        for (const Vec2 p : {Vec2{0, 0}, Vec2{10, 0}, Vec2{10, -5}})
+            b.lineTo(rotated(p, angle));
+        for (const Vec2 p : rest)
+            b.lineTo(rotated(p, angle));
+        return *b.open();
+    };
+    const Contour through = open({{-5, 3}});
+    const Contour acrossTheCut = open({{3, -5}, {3, 8}});
+    if (count(chamfer(through, 5, {1}), CornerResult::Treated) == 1 &&
+        count(chamfer(acrossTheCut, 5, {1}), CornerResult::CutsContour) == 1)
+        return;
+    ++failures;
+    std::printf("FAIL open contour through its own corner\n");
+}
+
+// Whether the contour crosses itself is asked here, and seen from the left the only crossing
+// comes after 60000 long level lines. The loop there takes away nearly all of the area.
+void crossingBehindACombOfLongLines() {
+    constexpr int kTeeth = 30000;
+    constexpr double kPitch = 0.01;
+    // Drawn from right to left, so the comb lies on the left.
+    const auto at = [](double x, double y) { return Vec2{40 - x, y}; };
+    ContourBuilder b(at(30, 10));
+    double y = 11;
+    b.lineTo(at(30, y));
+    for (int i = 0; i < kTeeth; ++i) {
+        b.lineTo(at(1030, y));
+        b.lineTo(at(1030, y + kPitch / 2));
+        b.lineTo(at(30, y + kPitch / 2));
+        y += kPitch;
+        b.lineTo(at(30, y));
+    }
+    const double comb = kTeeth * 1000 * kPitch / 2 + 5 * (kTeeth * kPitch + 1);
+    // The triangle takes 495 times its width and leaves 20.
+    const double width = (400 + comb - 20) / 495;
+    b.lineTo(at(25, y)).lineTo(at(25, 10)).lineTo(at(20, 10));
+    b.lineTo(at(20 - width, 10 + width)).lineTo(at(20, 1000));
+    b.lineTo(at(20, 10)).lineTo(at(0, 10)).lineTo(at(0, 0)).lineTo(at(40, 0)).lineTo(at(40, 10));
+    const Contour contour = *b.close();
+    const std::size_t last = contour.segments().size() - 1;
+    const auto begun = std::chrono::steady_clock::now();
+    const CornerOutcome outcome = chamfer(contour, 5, {last - 3, last - 2, last - 1, last});
+    const std::chrono::duration<double> took = std::chrono::steady_clock::now() - begun;
+    const double lost = outcome.contour.signedArea() - contour.signedArea();
+    if (count(outcome, CornerResult::Treated) == 4 && std::abs(lost - 50) < 1e-4 &&
+        took.count() < 20)
+        return;
+    ++failures;
+    std::printf("FAIL comb of long lines: %zu of 4 corners treated, lost %.6g of 50, %.1f s\n",
+                count(outcome, CornerResult::Treated), lost, took.count());
+}
+
+// Rounded plates of many sizes and places as a file with six decimals has them.
+void roundedPlatesWithSixDecimals() {
+    const auto six = [](double x) { return std::round(x * 1e6) / 1e6; };
+    for (const double angle : kAngles)
+        for (const double radius : {0.5, 3.0, 20.0, 400.0}) {
+            const double w = 3 * radius, h = 2.5 * radius;
+            const auto at = [&](double x, double y) {
+                const Vec2 p = rotated(Vec2{x, y}, angle) + Vec2{1234.5, -678.9};
+                return Vec2{six(p.x), six(p.y)};
+            };
+            const double bulge = six(std::tan(kPi / 8));
+            const Contour plate = *ContourBuilder(at(radius, 0))
+                                       .lineTo(at(w - radius, 0))
+                                       .arcTo(at(w, radius), bulge)
+                                       .lineTo(at(w, h - radius))
+                                       .arcTo(at(w - radius, h), bulge)
+                                       .lineTo(at(radius, h))
+                                       .arcTo(at(0, h - radius), bulge)
+                                       .lineTo(at(0, radius))
+                                       .arcTo(at(radius, 0), bulge)
+                                       .close();
+            for (const double size : {0.1 * radius, 0.24 * radius, 0.9 * radius})
+                for (const CornerOutcome& outcome :
+                     {chamfer(plate, size, {}), fillet(plate, size, {})}) {
+                    if (outcome.corners.empty() && outcome.contour == plate)
+                        continue;
+                    ++failures;
+                    std::printf("FAIL plate with six decimals, radius %g, size %g\n", radius, size);
+                }
+        }
+}
+
 } // namespace
 
 int main() {
@@ -336,7 +513,13 @@ int main() {
         crossingBesideADart(angle);
         slatWithALoop(angle);
         dartWithAnOvershoot(angle);
+        passesInOtherWays(angle);
+        squaresThatTouch(angle);
+        cleanCutThatChangesTheSign(angle);
+        openContourThatPassesThrough(angle);
     }
+    crossingBehindACombOfLongLines();
+    roundedPlatesWithSixDecimals();
     tangentTip();
     chamferAsLongAsTheShape();
     if (failures == 0)

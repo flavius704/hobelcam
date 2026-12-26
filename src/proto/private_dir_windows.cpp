@@ -142,6 +142,14 @@ class WindowsLock : public HeldLock {
 public:
     explicit WindowsLock(Handle file) : m_file(std::move(file)) {}
 
+    bool isAt(const std::filesystem::path& file) const override {
+        BY_HANDLE_FILE_INFORMATION mine;
+        const auto there = fileFacts(file);
+        return there && ::GetFileInformationByHandle(m_file.get(), &mine) &&
+               there->device == mine.dwVolumeSerialNumber &&
+               there->number == (std::uint64_t(mine.nFileIndexHigh) << 32 | mine.nFileIndexLow);
+    }
+
 private:
     Handle m_file; // closing it gives the lock up
 };

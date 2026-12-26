@@ -28,6 +28,7 @@ namespace hobel::host {
 struct HostTimes {
     std::chrono::milliseconds starter{10000};
     std::chrono::milliseconds progress{900}; // at least once per second
+    std::chrono::milliseconds registration{3000}; // between two looks whether it is in place
     ConnectionLimits connection;
 };
 
@@ -87,6 +88,10 @@ private:
     using Message = std::variant<proto::Request, proto::BadRequest>;
 
     // ---- Connections
+    // Listens, unless it already does where others look for it, and publishes that.
+    std::optional<doc::Error> beFound();
+    // Someone may have removed the folder that others find this host in.
+    void checkRegistration();
     void accept();
     void arrived(doc::ClientId number, const QByteArray& payload);
     void understood(doc::ClientId number, std::int64_t receipt, const Message& message);
@@ -131,7 +136,7 @@ private:
     void close(const QString& reason, int exitCode);
     void continueClosing();
 
-    // The engine's from its first command on. The host keeps what it needs of it.
+    // The engine's while a command runs. The host keeps what it needs of it.
     std::optional<proto::Registration> m_registration;
     proto::ProjectPath m_path;
     const QString m_instance;
@@ -152,6 +157,8 @@ private:
     QLocalServer m_server;
     QTimer m_starterTimer;
     QTimer m_progressTimer;
+    QTimer m_registrationTimer;
+    bool m_isLost = false; // nobody finds this host, and that has been said
 
     std::map<doc::ClientId, Client> m_clients;
     doc::ClientId m_lastClient = 0;

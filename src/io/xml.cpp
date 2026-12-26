@@ -402,6 +402,18 @@ const QString* XmlReader::uriOf(QByteArrayView prefix) const {
     return uris == m_uris.cend() || uris->empty() ? nullptr : &uris->back();
 }
 
+namespace {
+
+constexpr qsizetype kShortUri = 64; // characters
+
+// Of an element's attributes. A URI can be megabytes long and stand for thousands of
+// elements, so only short ones are compared by their characters.
+bool isSameUri(const QString& a, const QString& b) {
+    return a.constData() == b.constData() || (a.size() <= kShortUri && a == b);
+}
+
+} // namespace
+
 // Gives the element and its attributes their namespaces.
 bool XmlReader::resolve() {
     const QString xml = QLatin1String(kXmlNamespace);
@@ -421,7 +433,7 @@ bool XmlReader::resolve() {
         attribute.namespaceUri = xmlns;
         if (!isXml) {
             m_bindings.push_back(prefix);
-            m_uris[prefix].push_back(uri);
+            m_uris[prefix].push_back(uri.size() > kShortUri ? *m_longUris.insert(uri) : uri);
         }
     }
     const auto find = [&](QByteArrayView prefix, QString& uri) {
@@ -452,7 +464,8 @@ bool XmlReader::resolve() {
         // At most kMostAttributes, so comparing each with each is fine.
         for (std::size_t before = 0; before < i; ++before) {
             const XmlAttribute& other = m_attributes[before];
-            if (other.name == attribute.name && other.namespaceUri == attribute.namespaceUri) {
+            if (other.name == attribute.name &&
+                isSameUri(other.namespaceUri, attribute.namespaceUri)) {
                 wrong("an attribute is there twice", attribute.offset);
                 return false;
             }

@@ -372,8 +372,13 @@ Segment Segment::withEnds(Vec2 start, Vec2 end) const {
     switch (m_kind) {
     case Kind::Arc:
         return arc(start, end, m_bulge);
-    case Kind::Cubic:
-        return cubic(start, m_control1 + (start - m_start), m_control2 + (end - m_end), end);
+    case Kind::Cubic: {
+        // A control point at its end stays exactly there, as in split().
+        const auto moved = [](Vec2 control, Vec2 from, Vec2 to) {
+            return control == from ? to : control + (to - from);
+        };
+        return cubic(start, moved(m_control1, m_start, start), moved(m_control2, m_end, end), end);
+    }
     case Kind::Line:
         break;
     }
