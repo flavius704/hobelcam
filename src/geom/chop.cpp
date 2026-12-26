@@ -564,11 +564,17 @@ template <typename Add> void addTooNear(Vec2 a, Vec2 b, const Piece& piece, doub
     };
     const Vec2 way = b - a;
     const double square = dot(way, way);
+    const double size = std::sqrt(square);
     for (const Vec2 end : {piece.from, piece.to}) {
+        // From the foot of the end on the way. The squares of its distances to the ends of the way
+        // are so much larger than that of a tiny reach that its digits would be lost in them.
         const Vec2 toStart = a - end;
-        if (const auto span =
-                belowZero(square, dot(way, toStart), dot(toStart, toStart) - reach * reach))
-            offer(span->from, span->to);
+        const double beside = std::abs(cross(way, toStart)) / size;
+        if (!(beside < reach))
+            continue;
+        const double foot = -dot(way, toStart) / square;
+        const double half = std::sqrt((reach - beside) * (reach + beside)) / size;
+        offer(foot - half, foot + half);
     }
 
     double from = 0.0;
@@ -606,10 +612,10 @@ template <typename Add> void addTooNear(Vec2 a, Vec2 b, const Piece& piece, doub
         } else {
             offer(from, to);
         }
-    } else if (const double size = distance(piece.from, piece.to); size > 0.0) {
-        const Vec2 along = (piece.to - piece.from) / size;
+    } else if (const double reaches = distance(piece.from, piece.to); reaches > 0.0) {
+        const Vec2 along = (piece.to - piece.from) / reaches;
         keep(cross(along, a - piece.from), cross(along, way), -reach, reach);
-        keep(dot(along, a - piece.from), dot(along, way), 0.0, size);
+        keep(dot(along, a - piece.from), dot(along, way), 0.0, reaches);
         offer(from, to);
     }
 }

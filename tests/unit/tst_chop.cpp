@@ -571,6 +571,61 @@ private slots:
         QCOMPARE(openOnesNear(lines, {open(1500.0), open(1239.0)}, 10.0), 1u);
     }
 
+    // How near an end is to a long line has to be known better than the clearance is small.
+    void openOnesNearByAHair() {
+        std::mt19937 random(5);
+        const auto between = [&](double low, double high) {
+            return low + (high - low) * (double(random()) / 4294967296.0);
+        };
+        const double clearance = 1e-4;
+        const double reach = clearance - tol::kSamePoint;
+        for (int i = 0; i < 500; ++i) {
+            const Vec2 from{between(-9000.0, 0.0), between(-4000.0, 0.0)};
+            const Vec2 to{between(1000.0, 9000.0), between(1000.0, 4000.0)};
+            const Vec2 along = (to - from) / distance(from, to);
+            const Vec2 aside{-along.y, along.x};
+            const Vec2 foot = from + (to - from) * between(0.1, 0.9);
+            const std::vector<ChopLine> lines{{.pieces = {{from, to}}}};
+            const auto open = [&](double room) {
+                return polyline({foot + aside * room, foot + aside * 50.0}, false);
+            };
+            QCOMPARE(openOnesNear(lines, {open(0.99 * reach)}, clearance), 1u);
+            QCOMPARE(openOnesNear(lines, {open(1.01 * reach)}, clearance), 0u);
+        }
+    }
+
+    // The circle lies over both plates, whose edges are nearly flat arcs. If one of the crossings
+    // is missed, the line takes another way.
+    void crossingsOfFlatArcsAreFoundFarOut() {
+        const auto told = [](double out) {
+            const auto at = [&](double x, double y) { return Vec2{out + x, out + y}; };
+            const std::vector<Contour> parts{
+                *ContourBuilder(at(10.0, 10.0))
+                     .arcTo(at(490.0, 10.92844616), -3.7665767808534119e-10)
+                     .arcTo(at(490.0, 210.0), 1.0323259675274952e-10)
+                     .arcTo(at(10.0, 210.0), 5.3017090049069228e-11)
+                     .arcTo(at(10.0, 10.0), 1.3130279895114485e-11)
+                     .close(),
+                *ContourBuilder(at(10.0, 290.0))
+                     .arcTo(at(490.0, 291.45894115), -8.3542706556438829e-12)
+                     .lineTo(at(490.0, 490.0))
+                     .lineTo(at(10.0, 490.0))
+                     .close(),
+                circle(at(250.29294201, 250.0), 59.62887836)};
+            const auto lines =
+                chopLines(parts, {at(0.0, 0.0), at(500.0, 500.0)}, {}, {0, 1, 16.25105});
+            QByteArray all = lines[0].isInterrupted ? "interrupted" : "";
+            for (const auto& piece : lines[0].pieces) {
+                all += " |";
+                for (const Vec2 p : piece)
+                    all += ' ' + QByteArray::number(p.x - out, 'f', 3) + ',' +
+                           QByteArray::number(p.y - out, 'f', 3);
+            }
+            return all;
+        };
+        QCOMPARE(told(1e6), told(0.0));
+    }
+
     void wasteOnlyBesideWhatIsFree() {
         const std::vector<Vec2> straight{{1000.0, 0.0}, {1000.0, 1250.0}};
         const std::vector<Vec2> bent{{1000.0, 0.0}, {1000.0, 700.0}, {0.0, 700.0}};
