@@ -320,7 +320,7 @@ void Combiner::addPieces(std::size_t source, double from, double to, std::size_t
 void Combiner::cutWhereTheyMeet() {
     constexpr int kPasses = 16;
     // Pieces not much longer than the tolerance may need a cut that leaves none shorter, as a node
-    // can lie on the other side of a neighbour. Two passes make at most four times as many pieces.
+    // can lie on the other side of a neighbour. Two passes do not make too many pieces yet.
     constexpr int kFreePasses = 2;
     for (int pass = 0; pass < kPasses && cutOnce(pass >= kFreePasses); ++pass) {
     }
