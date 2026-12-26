@@ -1,0 +1,56 @@
+# SPDX-License-Identifier: EUPL-1.2
+name: Build
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md']
+  pull_request:
+    paths-ignore: ['**.md']
+  workflow_dispatch:
+
+# Only the newest state of a branch is worth the time.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CCACHE_DIR: ${{ github.workspace }}/.ccache
+  CCACHE_MAXSIZE: 600M
+  # Otherwise Qt starts a debugger at every failure, and that may take minutes.
+  QTEST_DISABLE_STACK_DUMP: 1
+
+jobs:
+  linux:
+    name: Linux
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Every test also runs in Lithuanian, which writes a decimal comma.
+      - name: Install Qt, fonts and the second language
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qt6-base-dev ninja-build ccache locales fonts-dejavu-core fonts-dejavu-extra fonts-noto-core
+          sudo locale-gen lt_LT.UTF-8
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: linux-${{ github.sha }}-${{ github.run_attempt }}
+          restore-keys: linux-
+      - name: Build
+        run: |
+          cmake --preset dev -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          cmake --build --preset dev
+          ccache -s
+      # Before the tests, so that a failing one does not cost the next run its cache.
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: linux-${{ github.sha }}-${{ github.run_attempt }}
+      - name: Test
+        run: ctest --preset dev -j 2
