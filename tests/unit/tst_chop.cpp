@@ -598,6 +598,16 @@ private slots:
         QVERIFY(nearest(lines, parts) >= 10.0 - tol::kSamePoint);
     }
 
+    // At its place this line lies in the disc from edge to edge, but beside the disc it has a way.
+    void aroundALargeDiscBeforeAnEnd() {
+        const Bounds area{{0.0, 0.0}, {411.7, 300.7}};
+        const std::vector<Contour> parts{circle({38.0, 196.0}, 300.0)};
+        const auto lines = chopLines(parts, area, {}, {2, 0, 12.75});
+        QCOMPARE(lines.size(), 2u);
+        QVERIFY2(runsThrough(lines[1], area), told(lines[1]));
+        QVERIFY(nearest(lines, parts) >= 12.75 - tol::kSamePoint);
+    }
+
     void stops_data() {
         QTest::addColumn<std::vector<Contour>>("parts");
         QTest::addColumn<int>("times");
