@@ -725,7 +725,9 @@ void ProjectTab::pathDone(const PathTool& tool, const IdSet& before, const QJson
     QJsonArray made = value.value(text("ids")).toArray();
     if (value.contains(text("id")))
         made.append(value.value(text("id")));
-    if (tool.selects == PathTool::Selects::TheSame || made.isEmpty())
+    // Nothing rather than a part of them, if there are too many for one result.
+    if (tool.selects == PathTool::Selects::TheSame || made.isEmpty() ||
+        value.contains(text("ids_total")))
         return;
     Broken broken{result.value(text("revision")).toInteger(), before, before};
     if (tool.selects == PathTool::Selects::OnlyWhatIsNew)
@@ -1208,8 +1210,10 @@ void ProjectTab::copyBy(const std::vector<doc::Id>& ids, const Transformer::Call
                        // What was undone cannot come back after this.
                        std::erase_if(m_copied, [](const Copied& each) { return !each.isThere; });
                        Copied copied{from, {}, by};
-                       for (const QJsonValue& id :
-                            result.value(text("value")).toObject().value(text("ids")).toArray())
+                       const QJsonObject value = result.value(text("value")).toObject();
+                       if (value.contains(text("ids_total")))
+                           return; // too many for one result
+                       for (const QJsonValue& id : value.value(text("ids")).toArray())
                            copied.made.insert(id.toString());
                        if (!copied.made.isEmpty())
                            m_copied.push_back(std::move(copied));

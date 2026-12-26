@@ -1011,6 +1011,56 @@ private slots:
         QCOMPARE(revisionOf(mcp->command("project.undo")), 2);
     }
 
+    // What a change made is said as far as it fits. It is no reason to refuse the change.
+    void tooManyIds() {
+        auto mcp = open(Role::Mcp);
+        QVERIFY(mcp);
+        constexpr int most = 7 * 1024 * 1024;
+        // {"ids":[],"last":true} and eleven for each id.
+        constexpr int fits = (most - 22 + 1) / 11;
+        const auto run = [&](const char* name, const QJsonObject& arguments) {
+            return mcp->command(name, arguments).value(str("value")).toObject();
+        };
+        const QJsonObject all = run("test.many-ids", obj({{"count", fits}}));
+        QCOMPARE(all.value(str("ids")).toArray().size(), fits);
+        QVERIFY(!all.contains(str("ids_total")));
+        for (const int count : {fits + 1, 1000000}) {
+            const QJsonObject cut = run("test.many-ids", obj({{"count", count}}));
+            const QJsonArray ids = cut.value(str("ids")).toArray();
+            QCOMPARE(cut.value(str("ids_total")), QJsonValue(count));
+            QCOMPARE(cut.value(str("last")), QJsonValue(true));
+            QVERIFY(ids.size() < fits);
+            QVERIFY(ids.size() > fits - 20);
+            QCOMPARE(ids.last(), QJsonValue(str("v%1").arg(ids.size() - 1, 7, 10, u'0')));
+        }
+
+        // In a batch the longest lists give way.
+        const auto step = [](int count) {
+            return QJsonObject{{str("name"), str("test.many-ids")},
+                               {str("args"), obj({{"count", count}})}};
+        };
+        const QJsonArray results =
+            run("project.batch",
+                obj({{"steps", QJsonArray{step(400000), step(1000), step(500000)}}}))
+                .value(str("results"))
+                .toArray();
+        QCOMPARE(results.size(), 3);
+        const auto size = [&](int i) { return results[i][str("ids")].toArray().size(); };
+        QCOMPARE(size(0), size(2));
+        QCOMPARE(size(1), 1000);
+        QVERIFY(2 * size(0) + 1000 < fits && 2 * size(0) + 1000 > fits - 50);
+        QCOMPARE(results[0][str("ids_total")], QJsonValue(400000));
+        QCOMPARE(results[1][str("ids_total")], QJsonValue(QJsonValue::Undefined));
+        QCOMPARE(results[2][str("ids_total")], QJsonValue(500000));
+        for (const char* name : {"vanished", "gone"}) {
+            const QString list = str(name);
+            const QJsonObject cut = run("test.many-ids", obj({{"count", 700000}, {"list", list}}));
+            QVERIFY(cut.value(list).toArray().size() > fits - 20);
+            QCOMPARE(cut.value(list + str("_total")), QJsonValue(700000));
+        }
+        QCOMPARE(revisionOf(mcp->command("project.undo")), 7);
+    }
+
     // Nobody works on what the file format could not hold.
     void notSavable() {
         auto mcp = open(Role::Mcp);
