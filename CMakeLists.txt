@@ -4,6 +4,7 @@ project(HobelCAM VERSION 0.1.0 LANGUAGES CXX)
 
 option(HOBEL_GEOM_ONLY "Build only src/geom, which needs no Qt" OFF)
 option(HOBEL_SANITIZE "Build with AddressSanitizer and UBSan" OFF)
+set(HOBEL_TEST_TIME 1 CACHE STRING "Times the usual limit that a test may take on a slower computer")
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
