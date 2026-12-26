@@ -414,6 +414,7 @@ private slots:
     void armsOverTheEdge_data();
     void armsOverTheEdge();
     void lineBetweenTwoArms();
+    void intoAPartThatIsOpen_data();
     void intoAPartThatIsOpen();
     void curveJustOverTheEdge_data();
     void curveJustOverTheEdge();
@@ -577,10 +578,18 @@ void ReviewChop::lineBetweenTwoArms() {
     QCOMPARE(verdict.avoidable, 0);
 }
 
-// A part like a U that is open towards the line. The way past it needs no more than its width, but
-// the line goes to the bottom of the U, out again and then around.
+// A part like a U, which can be open towards the line. It must not go to the bottom of the U, out
+// again and then around.
+void ReviewChop::intoAPartThatIsOpen_data() {
+    QTest::addColumn<double>("degrees");
+    for (int degrees = 0; degrees < 360; degrees += 15)
+        QTest::addRow("%d degrees", degrees) << double(degrees);
+}
+
 void ReviewChop::intoAPartThatIsOpen() {
+    QFETCH(double, degrees);
     const Bounds area{{0, 0}, {2500, 1250}};
+    const Transform turn = Transform::rotationDegrees(degrees, {1290, 630});
     const std::vector<Contour> part{polyline({{990, 300},
                                               {1040, 300},
                                               {1040, 900},
@@ -589,7 +598,8 @@ void ReviewChop::intoAPartThatIsOpen() {
                                               {1590, 300},
                                               {1590, 960},
                                               {990, 960}},
-                                             true)};
+                                             true)
+                                        .transformed(turn)};
     const Chops chops{1, 0, 10};
     const auto lines = chopLines(part, area, std::nullopt, chops);
     const Verdict verdict = judge(lines, part, area, chops);
@@ -598,8 +608,27 @@ void ReviewChop::intoAPartThatIsOpen() {
     double way = 0.0;
     for (std::size_t i = 1; i < lines[0].pieces[0].size(); ++i)
         way += distance(lines[0].pieces[0][i - 1], lines[0].pieces[0][i]);
-    // Straight up, and twice the way to the side of the part.
-    QVERIFY2(way < 1250 + 2 * 290 + 100, qPrintable(QString::number(way)));
+
+    // The shortest from the place of the line at one edge to its place at the other, around the
+    // corners of the U with the clearance to each of its sides.
+    const auto shortest = [&](double side) {
+        std::vector<Vec2> places{{1250, 1250}};
+        for (const Vec2 corner : {Vec2{980, 290}, {1600, 290}, {1600, 970}, {980, 970}})
+            places.push_back(turn(corner));
+        Vec2 at{1250, 0};
+        double length = 0.0;
+        while (at != places.front()) {
+            Vec2 next = places.front();
+            for (const Vec2 place : places)
+                if (place.y > at.y && side * cross(next - at, place - at) > 0.0)
+                    next = place;
+            length += distance(at, next);
+            at = next;
+        }
+        return length;
+    };
+    const double least = std::min(shortest(1.0), shortest(-1.0));
+    QVERIFY2(way < 1.1 * least, qPrintable(QStringLiteral("%1 instead of %2").arg(way).arg(least)));
 }
 
 // Its lowest point is a little nearer to the edge of the sheet than the clearance, so no line can

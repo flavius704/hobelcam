@@ -1082,8 +1082,84 @@ private:
         return isReached;
     }
 
+    // What a straight piece costs, weighed like a step from cell to cell.
+    double costOf(Vec2 a, Vec2 b, double home) const {
+        const double u = (a.x - home) / m_share;
+        const double v = (b.x - home) / m_share;
+        return distance(a, b) * (1.0 + kAside * (u * u + u * v + v * v) / 3.0);
+    }
+
+    // Whether something lies between a stretch of the way and the straight piece from its first
+    // place to its last one, so that the piece passes it on the other side.
+    bool isAround(const std::vector<Vec2>& way, std::size_t first, std::size_t last) const {
+        Bounds box;
+        for (std::size_t i = first; i <= last; ++i)
+            box.include(way[i]);
+        bool isFound = false;
+        m_boxes.at(box, [&](std::size_t k) {
+            const Vec2 p = m_parts[k].pieces.front().from;
+            for (std::size_t i = first, before = last; i <= last; before = i++) {
+                const Vec2 a = way[before];
+                const Vec2 b = way[i];
+                if ((a.y > p.y) != (b.y > p.y) &&
+                    a.x + (b.x - a.x) * ((p.y - a.y) / (b.y - a.y)) < p.x)
+                    isFound = !isFound;
+            }
+            return !isFound;
+        });
+        return isFound;
+    }
+
+    // The way through the gates, from below to above. The cells know eight directions only, so it
+    // has corners that nothing asks for: the cheapest straight pieces from place to place of it.
+    std::vector<Vec2> wayThrough(const std::vector<std::pair<Node, Node>>& gates, double home) {
+        std::vector<Vec2> all;
+        const double half = 0.5 * m_area.width() / m_columns + tol::kSamePoint;
+        for (const auto& [a, b] : gates) {
+            all.push_back(midpoint(place(a), place(b)));
+            // The nearest that the cells come to the place of the line stands for the place itself.
+            if (std::abs(all.back().x - home) <= half)
+                all.back().x = home;
+        }
+        std::ranges::reverse(all);
+        // Between two corners not each cell counts.
+        constexpr std::size_t kStride = 4;
+        std::vector<Vec2> way{all.front()};
+        for (std::size_t i = 1, since = 1; i < all.size(); ++i, ++since)
+            if (i + 1 == all.size() || since == kStride ||
+                distanceToLine(all[i - 1], all[i + 1], all[i]) > tol::kSamePoint) {
+                way.push_back(all[i]);
+                since = 0;
+            }
+
+        std::vector<double> costs(way.size(), 0.0);
+        std::vector<std::size_t> before(way.size(), 0);
+        std::vector<std::pair<double, std::size_t>> offers;
+        for (std::size_t to = 1; to < way.size(); ++to) {
+            if (!mayGoOn())
+                return way;
+            offers.clear();
+            for (std::size_t from = 0; from < to; ++from)
+                offers.emplace_back(costs[from] + costOf(way[from], way[to], home), from);
+            std::ranges::sort(offers);
+            for (const auto& [cost, from] : offers)
+                if (from + 1 == to || (isClear(way[from], way[to]) && !isAround(way, from, to))) {
+                    costs[to] = cost;
+                    before[to] = from;
+                    break;
+                }
+        }
+        std::vector<Vec2> result{way.back()};
+        for (std::size_t i = way.size() - 1; i != 0; i = before[i])
+            result.push_back(way[before[i]]);
+        std::ranges::reverse(result);
+        return result;
+    }
+
     void chooseSides(double home) {
         const auto gates = cheapestWay(home);
+        m_way = wayThrough(gates, home);
+        m_nearest = 1;
         m_isThroughClosed = std::ranges::any_of(
             gates, [&](const auto& passed) { return isClosed(passed.first, passed.second); });
         std::vector<bool> closedRight(std::size_t(nodes()), false);
@@ -1133,47 +1209,33 @@ private:
         double margin = 0.0; // so far around everything belongs to the same side
     };
 
-    // How far a place where nothing is near is to the left of the line, which runs at `home`. But
-    // not in the hollow of a part that it has to go around: there it would only have to come out
-    // again, so all of the hollow is well on the side of the part.
-    double toTheLeft(Vec2 p, double home) const {
-        const bool isLeft = p.x < home;
-        const Bounds share = shareOfLine();
-        // Whether what is next to it in its row, to the left or to the right, is on that side.
-        const auto isNext = [&](Side side, bool isToLeft) {
-            double least = kInfinity;
-            Side next = Side::Crossed;
-            const Bounds row{{isToLeft ? share.min.x : p.x, p.y},
-                             {isToLeft ? p.x : share.max.x, p.y}};
-            m_boxes.at(row, [&](std::size_t k) {
-                m_parts[k].edges.at(row, [&](std::size_t i) {
-                    const Vec2 a = m_parts[k].pieces[i].from;
-                    const Vec2 b = m_parts[k].pieces[i].to;
-                    if ((a.y > p.y) == (b.y > p.y))
-                        return true;
-                    const double x = a.x + (b.x - a.x) * ((p.y - a.y) / (b.y - a.y));
-                    const double away = isToLeft ? p.x - x : x - p.x;
-                    if (away >= 0.0 && away < least) {
-                        least = away;
-                        next = m_sides[k];
-                    }
-                    return true;
-                });
-                return true;
-            });
-            return next == side;
-        };
-        const bool isBehind = isNext(isLeft ? Side::Right : Side::Left, isLeft) &&
-                              !isNext(isLeft ? Side::Left : Side::Right, !isLeft);
-        const double off = home - p.x;
-        if (!isBehind)
-            return off;
-        return isLeft ? -off - most() : -off + most();
+    // How far a place where nothing is near is to the left of the line, which runs along the
+    // cheapest way there. That goes back to its place behind a part, but not into the hollow of one
+    // that it would only have to come out of again.
+    double toTheLeft(Vec2 p) const {
+        // The piece nearest to the last place is often the nearest one again. With that known, most
+        // of the others need no more than a look at how far above or below they are.
+        double away = distanceToLine(m_way[m_nearest - 1], m_way[m_nearest], p);
+        // Beyond its ends the way goes on straight up and down.
+        bool isRight = (p.y < m_way.front().y && m_way.front().x < p.x) !=
+                       (p.y >= m_way.back().y && m_way.back().x < p.x);
+        for (std::size_t i = 1; i < m_way.size(); ++i) {
+            const Vec2 a = m_way[i - 1];
+            const Vec2 b = m_way[i];
+            if (std::min(a.y, b.y) - p.y < away && p.y - std::max(a.y, b.y) < away)
+                if (const double here = distanceToLine(a, b, p); here < away) {
+                    away = here;
+                    m_nearest = i;
+                }
+            if ((a.y > p.y) != (b.y > p.y) && a.x + (b.x - a.x) * ((p.y - a.y) / (b.y - a.y)) < p.x)
+                isRight = !isRight;
+        }
+        return isRight ? -away : away;
     }
 
     // In a gap the nearer side counts, and always beside a part. Where only one side is near, there
     // is no gap to be in the middle of, and the line stays at its place.
-    Verdict judged(Vec2 p, double home) const {
+    Verdict judged(Vec2 p) const {
         const double left = distanceTo(Side::Left, p, 2.0 * most());
         const double right = distanceTo(Side::Right, p, 2.0 * most());
         const double near = std::min(left, right);
@@ -1182,12 +1244,16 @@ private:
         const double cell = std::max(m_area.width() / m_columns, m_area.height() / m_rows);
         const double beside = std::min(std::max(kBesideOne * m_clearance, cell), most());
         if (near < beside)
-            return {left != right ? left < right : p.x < home,
+            return {left != right ? left < right : toTheLeft(p) > 0.0,
                     std::min(beside - near, 0.5 * (far - near))};
         // From one to the other step by step, or the line would jump where a gap ends.
         const double middle = right - left;
-        const double place = toTheLeft(p, home);
         const double stretch = 1.5 * most();
+        // In a narrow gap the place of the line does not matter.
+        const double narrow = 0.5 * most() - far;
+        if (narrow > cell)
+            return {middle > 0.0, std::min({near - beside, narrow, 0.5 * std::abs(middle)})};
+        const double place = toTheLeft(p);
         const double share = std::clamp((2.0 * most() - far) / stretch, 0.0, 1.0);
         const double both = share * middle + (1.0 - share) * place;
         // On a way d the middle changes by 2 d at most, the place by d and the share by d in a
@@ -1195,20 +1261,20 @@ private:
         const double change = 3.0 + std::abs(middle - place) / stretch;
         return {both > 0.0, std::min({near - beside, 0.5 * most(), std::abs(both) / change})};
     }
-    bool belongsLeft(Vec2 p, double home) const { return judged(p, home).isLeft; }
+    bool belongsLeft(Vec2 p) const { return judged(p).isLeft; }
 
     // Between a place that belongs to the left and one that belongs to the right.
-    Vec2 border(Vec2 left, Vec2 right, double home) const {
+    Vec2 border(Vec2 left, Vec2 right) const {
         for (int i = 0; i < 60 && distance(left, right) > 1e-3 * tol::kSamePoint; ++i) {
             const Vec2 middle = midpoint(left, right);
             if (middle == left || middle == right)
                 break;
-            (belongsLeft(middle, home) ? left : right) = middle;
+            (belongsLeft(middle) ? left : right) = middle;
         }
         return midpoint(left, right);
     }
 
-    std::vector<Vec2> middleLine(double home) {
+    std::vector<Vec2> middleLine() {
         std::vector<bool> isLeft(std::size_t(nodes()), false);
         const double step = m_area.width() / m_columns;
         for (int row = 0; row <= m_rows && mayGoOn(); ++row) {
@@ -1223,7 +1289,7 @@ private:
                     isLeft[at(n)] = m_sides[std::size_t(inside)] == Side::Left;
                 } else {
                     if (column >= known) {
-                        last = judged(place(n), home);
+                        last = judged(place(n));
                         known = column + 1 + int(0.99 * last.margin / step);
                     }
                     isLeft[at(n)] = last.isLeft;
@@ -1244,7 +1310,7 @@ private:
         Node right = left + Node{1, 0};
         std::vector<Vec2> line;
         for (int i = 0; i < 4 * nodes() && mayGoOn(); ++i) {
-            line.push_back(border(place(left), place(right), home));
+            line.push_back(border(place(left), place(right)));
             const Node across = right - left;
             const Node ahead{-across.row, across.column};
             const Node nextLeft = left + ahead;
@@ -1310,17 +1376,17 @@ private:
 
     // Between two places of the middle line it can bend, and be nearer to a part on the straight
     // way than on its own. Adds places until that no longer matters.
-    void addBetween(Vec2 a, Vec2 b, double home, std::vector<Vec2>& to) {
+    void addBetween(Vec2 a, Vec2 b, std::vector<Vec2>& to) {
         const double size = distance(a, b);
         if (size > tol::kCurve && mayGoOn()) {
             const std::vector<Span> spans = blocked(a, b, m_cutReach);
             if (!spans.empty() && spans.front().from > 0.0 && spans.back().to < 1.0) {
                 const Vec2 middle = midpoint(a, b);
                 const Vec2 aside = perpendicular(b - a) * 0.5;
-                if (belongsLeft(middle + aside, home) && !belongsLeft(middle - aside, home)) {
-                    const Vec2 between = border(middle + aside, middle - aside, home);
-                    addBetween(a, between, home, to);
-                    addBetween(between, b, home, to);
+                if (belongsLeft(middle + aside) && !belongsLeft(middle - aside)) {
+                    const Vec2 between = border(middle + aside, middle - aside);
+                    addBetween(a, between, to);
+                    addBetween(between, b, to);
                     return;
                 }
             }
@@ -1582,12 +1648,12 @@ private:
         std::tie(m_first, m_last) = columnsOf(number);
         chooseSides(home);
 
-        const std::vector<Vec2> rough = m_isStopped ? std::vector<Vec2>{} : middleLine(home);
+        const std::vector<Vec2> rough = m_isStopped ? std::vector<Vec2>{} : middleLine();
         if (m_isStopped)
             return {};
         std::vector<Vec2> middle{rough.front()};
         for (std::size_t i = 1; i < rough.size(); ++i)
-            addBetween(rough[i - 1], rough[i], home, middle);
+            addBetween(rough[i - 1], rough[i], middle);
         if (m_isStopped)
             return {};
 
@@ -1676,6 +1742,8 @@ private:
     int m_first = 0;
     int m_last = 0;
     std::vector<Side> m_sides;
+    std::vector<Vec2> m_way;           // the cheapest one, from below to above
+    mutable std::size_t m_nearest = 1; // the piece of it that ended the last search
     bool m_isThroughClosed = false; // whether the way through the cells is an interrupted one
 };
 
