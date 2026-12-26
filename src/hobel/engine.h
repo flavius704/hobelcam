@@ -90,8 +90,8 @@ struct Done {
 
 class Engine {
 public:
-    // `deliver` is called in the thread of the engine. From the first run() until the end of
-    // the engine nobody else may use the registration, which follows the project's path.
+    // `deliver` is called in the thread of the engine. From run() until it has been called for
+    // that job nobody else may use the registration, which follows the project's path.
     Engine(const doc::Registry& commands, proto::Registration& registration, proto::Mode mode,
            Loader load, JournalFolder journals, std::function<void(Done)> deliver);
     // Waits for the command that is running. If there are unsaved changes the journal stays.
