@@ -405,6 +405,10 @@ std::vector<Command> cornerCommands() {
         " The reasons for a skipped corner: no_corner, edge_too_short, cuts_contour (the cut "
         "would meet another part of the contour)");
 
+    const QString through = QStringLiteral(
+        " Also cuts_contour: another part of the contour passes through the corner that would be "
+        "cut off.");
+
     const Field side =
         Field::choice(
             "side",
@@ -427,7 +431,7 @@ std::vector<Command> cornerCommands() {
         QStringLiteral("The arc touches both edges, on corners that point outwards and inwards "
                        "alike.") +
             smooth + common + reasons +
-            QStringLiteral(" and no_fit (no such arc touches both edges).")));
+            QStringLiteral(" and no_fit (no such arc touches both edges).") + through));
     all.push_back(withDetails(
         declare("corner.chamfer", "Cut corners off with a line.", kModifies,
                 {objectsField(),
@@ -435,7 +439,7 @@ std::vector<Command> cornerCommands() {
                  segments},
                 results, rounding("distance", &geom::chamfer)),
         QStringLiteral("Corners that point outwards and inwards are treated alike.") + smooth +
-            common + reasons + QStringLiteral(".")));
+            common + reasons + QStringLiteral(".") + through));
     all.push_back(withDetails(
         declare("corner.dogbone",
                 "Cut corners out so that a round cutter leaves room for a "

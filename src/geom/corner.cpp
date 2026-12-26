@@ -2,6 +2,7 @@
 #include "geom/corner.h"
 
 #include "geom/intersect.h"
+#include "geom/overlap.h"
 #include "geom/tolerance.h"
 
 #include <algorithm>
@@ -10,7 +11,6 @@
 #include <cmath>
 #include <limits>
 #include <numbers>
-#include <numeric>
 #include <optional>
 #include <utility>
 
@@ -584,17 +584,62 @@ bool changesSides(const Passage& a, const Passage& b) {
     return (angle(b.back) < on) != (angle(b.on) < on);
 }
 
+// How a contour that ends where it starts passes through a point of segment i.
+Passage passageAt(const std::vector<Segment>& segments, std::size_t i, double t) {
+    const std::size_t n = segments.size();
+    const Segment& s = segments[i];
+    if (samePlace(s.pointAt(t), s.start()))
+        return {segments[(i + n - 1) % n].endDirection() * -1.0, s.startDirection()};
+    if (samePlace(s.pointAt(t), s.end()))
+        return {s.endDirection() * -1.0, segments[(i + 1) % n].startDirection()};
+    const auto [back, on] = s.split(t);
+    return {back.endDirection() * -1.0, on.startDirection()};
+}
+
+std::vector<Bounds> boundsOfEach(const std::vector<Segment>& segments) {
+    std::vector<Bounds> bounds;
+    bounds.reserve(segments.size());
+    for (const Segment& segment : segments)
+        bounds.push_back(segment.bounds());
+    return bounds;
+}
+
+// The angle a segment covers, seen from a point that is not on it.
+double angleSeen(const Segment& segment, Vec2 from, int splits = 60) {
+    const Bounds box = segment.bounds();
+    const bool isBeside =
+        from.x < box.min.x || from.x > box.max.x || from.y < box.min.y || from.y > box.max.y;
+    // From beside a box, what is in it covers less than half a turn. The box of a slanting
+    // line says nothing, but the line covers less than that from everywhere.
+    if (isBeside || segment.kind() == Segment::Kind::Line || splits == 0) {
+        const Vec2 a = segment.start() - from;
+        const Vec2 b = segment.end() - from;
+        return std::atan2(cross(a, b), dot(a, b));
+    }
+    const auto [before, after] = segment.split(0.5);
+    return angleSeen(before, from, splits - 1) + angleSeen(after, from, splits - 1);
+}
+
+// Whether the second of two lines stays on one side of the first. The boxes of long slanting
+// lines side by side all overlap, and this is much quicker to see than that they do not meet.
+bool staysBeside(const Segment& a, const Segment& b) {
+    if (a.kind() != Segment::Kind::Line || b.kind() != Segment::Kind::Line)
+        return false;
+    const Vec2 along = a.end() - a.start();
+    const double gap = tol::kSamePoint * length(along);
+    const double from = cross(along, b.start() - a.start());
+    const double to = cross(along, b.end() - a.start());
+    return (from > gap && to > gap) || (from < -gap && to < -gap);
+}
+
 // Whether a contour that ends where it starts crosses itself. Touching itself is not enough.
 // Not found where it runs along itself, or almost, before it changes sides.
-bool crossesItself(const std::vector<Segment>& segments) {
+bool crossesItself(const std::vector<Segment>& segments, const detail::BoxTree& boxes) {
     const std::size_t n = segments.size();
-    std::vector<Bounds> bounds;
     std::vector<double> startsAt; // the length of the contour up to each segment
-    bounds.reserve(n);
     startsAt.reserve(n);
     double total = 0.0;
     for (const Segment& segment : segments) {
-        bounds.push_back(segment.bounds());
         startsAt.push_back(total);
         total += segment.length();
     }
@@ -603,40 +648,29 @@ bool crossesItself(const std::vector<Segment>& segments) {
             return startsAt[i];
         return startsAt[i] + (t < 1.0 ? part(segments[i], 0.0, t) : segments[i]).length();
     };
-    const auto passage = [&](std::size_t i, double t) {
-        const Segment& s = segments[i];
-        if (samePlace(s.pointAt(t), s.start()))
-            return Passage{segments[(i + n - 1) % n].endDirection() * -1.0, s.startDirection()};
-        if (samePlace(s.pointAt(t), s.end()))
-            return Passage{s.endDirection() * -1.0, segments[(i + 1) % n].startDirection()};
-        const auto [back, on] = s.split(t);
-        return Passage{back.endDirection() * -1.0, on.startDirection()};
-    };
-    // From left to right, so that each edge is only compared with those beside it.
-    std::vector<std::size_t> order(n);
-    std::iota(order.begin(), order.end(), std::size_t(0));
-    std::sort(order.begin(), order.end(), [&bounds](std::size_t a, std::size_t b) {
-        return bounds[a].min.x < bounds[b].min.x;
-    });
-    for (std::size_t a = 0; a < n; ++a)
-        for (std::size_t b = a + 1; b < n; ++b) {
-            if (bounds[order[b]].min.x > bounds[order[a]].max.x + tol::kSamePoint)
-                break;
-            const auto [i, j] = std::minmax(order[a], order[b]);
-            if (apart(bounds[i], bounds[j]))
+    const auto cross = [&](std::size_t i, std::size_t j) {
+        if (staysBeside(segments[i], segments[j]))
+            return false;
+        for (const Meeting& meeting : meetings(segments[i], segments[j])) {
+            // A loop this short has no area that counts. Where one edge goes over into the
+            // next, also across a tiny one, or where the contour turns back in a sharp
+            // tip, the two meet near there without crossing.
+            const double between = along(j, meeting.tb) - along(i, meeting.ta);
+            if (std::min(between, total - between) <= 2.0 * tol::kCurve)
                 continue;
-            for (const Meeting& meeting : meetings(segments[i], segments[j])) {
-                // A loop this short has no area that counts. Where one edge goes over into the
-                // next, also across a tiny one, or where the contour turns back in a sharp
-                // tip, the two meet near there without crossing.
-                const double between = along(j, meeting.tb) - along(i, meeting.ta);
-                if (std::min(between, total - between) <= 2.0 * tol::kCurve)
-                    continue;
-                if (changesSides(passage(i, meeting.ta), passage(j, meeting.tb)))
-                    return true;
-            }
+            if (changesSides(passageAt(segments, i, meeting.ta),
+                             passageAt(segments, j, meeting.tb)))
+                return true;
         }
-    return false;
+        return false;
+    };
+    bool found = false;
+    for (std::size_t i = 0; i < n && !found; ++i)
+        boxes.at(detail::grown(boxes.box(i), tol::kSamePoint), [&](std::size_t j) {
+            found = j > i && cross(i, j);
+            return !found;
+        });
+    return found;
 }
 
 struct Accepted {
@@ -693,12 +727,16 @@ private:
     // `shared` are the points where a neighbour's cut may join this one.
     bool meetsAccepted(const Accepted& accepted, const std::vector<Vec2>& shared) const;
     bool clearOfContour(const std::vector<Segment>& shape, std::size_t in, std::size_t out,
-                        Vec2 corner, Vec2 inExit, Vec2 outExit,
-                        const std::vector<Vec2>& shared) const;
+                        Vec2 corner, Vec2 inExit, Vec2 outExit, const std::vector<Vec2>& shared);
     // Whether the contour, where it goes on from an end of `piece` whose edge is used up,
     // runs into the corner that is cut off.
     bool runsIntoCorner(std::size_t vertex, double turn, const Segment& piece, bool inUsedUp,
                         bool outUsedUp) const;
+    // Whether the contour also passes elsewhere through the corner that `piece` cuts off.
+    // It cannot cross `piece`, so it comes in and leaves across the parts of the edges that
+    // go, or starts from a used-up edge.
+    bool passesThroughCorner(std::size_t vertex, double tIn, double tOut, const Segment& piece);
+    const detail::BoxTree& boxes();
     // The area that goes with a corner cut off by `piece`, negative if the contour
     // gains it, as at a concave corner.
     double lostArea(const Segment& in, double tIn, const Segment& out, double tOut,
@@ -719,7 +757,9 @@ private:
     bool m_returns = false;
     double m_area = 0.0;
     double m_orientation = 1.0;
-    std::optional<bool> m_crossesItself; // worked out when it is first asked for
+    // Worked out when they are first asked for.
+    std::optional<bool> m_crossesItself;
+    std::optional<detail::BoxTree> m_boxes;
 };
 
 void Corners::look(std::size_t vertex, bool chosen) {
@@ -968,6 +1008,8 @@ CornerResult Corners::replace(std::size_t vertex, double turn) {
     Accepted accepted{vertex, cut, boundsOf(cut)};
     if (meetsAccepted(accepted, shared))
         return CornerResult::CutsContour;
+    if (m_returns && passesThroughCorner(vertex, tIn, tOut, piece))
+        return CornerResult::CutsContour;
     // If an edge is used up, the rest of the contour can run beside the cut without
     // crossing it, or within the corner that is cut off. Then nothing is left, or a shape
     // turned inside out. One edge is enough: where the other meets a steep third side,
@@ -982,7 +1024,7 @@ CornerResult Corners::replace(std::size_t vertex, double turn) {
         const bool intoCorner = runsIntoCorner(vertex, turn, piece, inUsedUp, outUsedUp);
         // Looking for a crossing takes long, and mostly both say the same.
         if (nothingLeft != intoCorner && !m_crossesItself)
-            m_crossesItself = crossesItself(m_segments);
+            m_crossesItself = crossesItself(m_segments, boxes());
         if (nothingLeft == intoCorner ? nothingLeft : *m_crossesItself ? intoCorner : nothingLeft)
             return CornerResult::CutsContour;
     }
@@ -1036,6 +1078,63 @@ bool Corners::runsIntoCorner(std::size_t vertex, double turn, const Segment& pie
     return false;
 }
 
+const detail::BoxTree& Corners::boxes() {
+    if (!m_boxes)
+        m_boxes.emplace(boundsOfEach(m_segments));
+    return *m_boxes;
+}
+
+bool Corners::passesThroughCorner(std::size_t vertex, double tIn, double tOut,
+                                  const Segment& piece) {
+    const std::size_t n = m_segments.size();
+    const std::size_t inIndex = vertex == 0 ? n - 1 : vertex - 1;
+    if (inIndex == vertex)
+        return false; // there is nothing else
+    const Segment& in = m_segments[inIndex];
+    const Segment& out = m_segments[vertex];
+    const Vec2 corner = out.start();
+    std::vector<Segment> outline{piece.reversed()};
+    if (tIn < 1.0)
+        outline.push_back(part(in, tIn, 1.0));
+    if (tOut > 0.0)
+        outline.push_back(part(out, 0.0, tOut));
+
+    // Edges that join, or almost, meet near there without crossing.
+    const auto isAtAnEnd = [&](Vec2 p) {
+        const double least =
+            std::min({distance(p, corner), distance(p, piece.start()), distance(p, piece.end())});
+        return least <= 2.0 * tol::kCurve;
+    };
+    const auto crosses = [&](std::size_t j, std::size_t edge, double from, double to) {
+        for (const Meeting& meeting : meetings(m_segments[j], m_segments[edge]))
+            if (meeting.tb > from && meeting.tb < to && !isAtAnEnd(meeting.point) &&
+                changesSides(passageAt(m_segments, j, meeting.ta),
+                             passageAt(m_segments, edge, meeting.tb)))
+                return true;
+        return false;
+    };
+    const auto isInside = [&](Vec2 p) {
+        double seen = 0.0;
+        for (const Segment& side : outline) {
+            if (distance(side.pointAt(nearestParameter(side, p)), p) <= tol::kCurve)
+                return false;
+            seen += angleSeen(side, p);
+        }
+        return std::abs(seen) > std::numbers::pi;
+    };
+    bool found = false;
+    boxes().at(detail::grown(boundsOf(outline), tol::kSamePoint), [&](std::size_t j) {
+        found = (j != inIndex && crosses(j, inIndex, tIn, 1.0)) ||
+                (j != vertex && crosses(j, vertex, 0.0, tOut));
+        // Not of the two edges: they can bend into the corner behind a fillet between them.
+        if (!found && j != inIndex && j != vertex)
+            for (const double t : {0.25, 0.5, 0.75})
+                found = found || isInside(m_segments[j].pointAt(t));
+        return !found;
+    });
+    return found;
+}
+
 double Corners::lostArea(const Segment& in, double tIn, const Segment& out, double tOut,
                          const Segment& piece) const {
     const Vec2 corner = out.start();
@@ -1062,18 +1161,15 @@ Corners::Room Corners::room(std::size_t segment, double start, double end) const
 // union.
 bool Corners::clearOfContour(const std::vector<Segment>& shape, std::size_t in, std::size_t out,
                              Vec2 corner, Vec2 inExit, Vec2 outExit,
-                             const std::vector<Vec2>& shared) const {
-    const Bounds box = boundsOf(shape);
-    for (std::size_t j = 0; j < m_segments.size(); ++j) {
-        const Segment& segment = m_segments[j];
-        if (apart(box, segment.bounds()))
-            continue;
+                             const std::vector<Vec2>& shared) {
+    const auto isClear = [&](std::size_t j) {
         // A fillet is tangent to the line or circle each of its edges lies on, or its disc
         // has nothing of them inside, so it touches them only where it joins them. Asking
         // meetings() would only measure how flat that touch is: with a large radius the two stay
         // within kSamePoint for a long way and the meeting can land far from the join.
         if (m_method.kind == Method::Kind::Fillet && (j == in || j == out))
-            continue;
+            return true;
+        const Segment& segment = m_segments[j];
         for (const Segment& piece : shape) {
             if (sameLine(segment, piece))
                 return false;
@@ -1086,8 +1182,14 @@ bool Corners::clearOfContour(const std::vector<Segment>& shape, std::size_t in, 
                     return false;
             }
         }
-    }
-    return true;
+        return true;
+    };
+    bool clear = true;
+    boxes().at(detail::grown(boundsOf(shape), tol::kSamePoint), [&](std::size_t j) {
+        clear = isClear(j);
+        return clear;
+    });
+    return clear;
 }
 
 std::pair<std::vector<Segment>, std::size_t> Corners::result() const {

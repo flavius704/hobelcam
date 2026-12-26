@@ -981,6 +981,110 @@ private slots:
         QVERIFY(std::abs(concave.contour.signedArea() - 50.0) < kAreaSlack);
     }
 
+    // Another part of the contour crosses what would be cut away, and would be left hanging
+    // outside the shape: its area would even change its sign.
+    void cornersThatAreCrossed() {
+        const double bulge = -std::tan(std::asin(8.23 / 20.0) / 4.0);
+        const auto crossed = [bulge](double over, int pose) {
+            const auto at = [pose](double x, double y) {
+                return rotated(Vec2{x, y}, 0.157 * pose) + Vec2{13.0 * pose, 7.0 * pose};
+            };
+            return std::vector<std::pair<bool, Contour>>{
+                // Both ends reach over the edges of the corner.
+                {false, *ContourBuilder(at(0, 0))
+                             .lineTo(at(10, 0))
+                             .lineTo(at(10, -over))
+                             .lineTo(at(3, 3))
+                             .lineTo(at(-over, 10))
+                             .lineTo(at(0, 10))
+                             .close()},
+                // The rest leaves along the edges, or along the cut, bends into the corner and
+                // has a small loop there.
+                {true, *ContourBuilder(at(0, 0))
+                            .lineTo(at(10, 0))
+                            .arcTo(at(1.77, 1.77), bulge)
+                            .lineTo(at(1.77 + over / 4, 1.77))
+                            .lineTo(at(1.77 + over / 5, 1.77 + over / 7))
+                            .lineTo(at(1.77, 1.77))
+                            .arcTo(at(0, 10), bulge)
+                            .close()},
+                {false, *ContourBuilder(at(0, 0))
+                             .lineTo(at(10, 0))
+                             .cubicTo(at(8, 2), at(4, 2), at(2, 2))
+                             .lineTo(at(2 + over / 4, 2))
+                             .lineTo(at(2 + over / 5, 2 - over / 7))
+                             .lineTo(at(2, 2))
+                             .cubicTo(at(2, 4), at(2, 8), at(0, 10))
+                             .close()}};
+        };
+        for (int pose = 0; pose < 40; ++pose)
+            for (const double over : {0.01, 0.1, 1.0})
+                for (const auto& [round, shape] : crossed(over, pose))
+                    for (const Contour& contour : {shape, shape.reversed()})
+                        for (const double size : {10.0, 9.9}) {
+                            const auto outcome =
+                                round ? fillet(contour, size, {0}) : chamfer(contour, size, {0});
+                            QVERIFY(outcome.corners == reports({{0, R::CutsContour}}) ||
+                                    (round && outcome.corners == reports({{0, R::NoFit}})));
+                            QCOMPARE(outcome.contour, contour);
+                        }
+    }
+
+    // Random contours of straight edges that cross each other as they like. Whether another
+    // edge passes through the triangle that a chamfer cuts off is asked by a plain test of
+    // which side points are on.
+    void chamferOfRandomCrossingContours() {
+        std::mt19937 random(11);
+        std::uniform_real_distribution<double> place(0.0, 10.0);
+        const auto cross3 = [](Vec2 a, Vec2 b, Vec2 c) { return cross(b - a, c - a); };
+        const auto meets = [&](Vec2 a, Vec2 b, Vec2 c, Vec2 d) {
+            return cross3(a, b, c) * cross3(a, b, d) < 0.0 &&
+                   cross3(c, d, a) * cross3(c, d, b) < 0.0;
+        };
+        int treated = 0;
+        int refused = 0;
+        for (int i = 0; i < 3000; ++i) {
+            std::vector<Vec2> points;
+            const int count = 4 + i % 6;
+            for (int k = 0; k < count; ++k)
+                points.push_back({place(random), place(random)});
+            const double size = 0.2 + place(random) / 2.0;
+            const Vec2 corner = points[0];
+            if (distance(points[1], corner) < size || distance(points.back(), corner) < size)
+                continue;
+            const auto along = [&](Vec2 end, double reach) {
+                return corner + (end - corner) * (reach / distance(end, corner));
+            };
+            const Vec2 out = along(points[1], size);
+            const Vec2 in = along(points.back(), size);
+            bool throughCut = false;
+            bool throughCorner = false;
+            // What passes only through the last few thousandths of the tip does not count.
+            bool throughTip = false;
+            for (std::size_t k = 1; k + 1 < points.size(); ++k) {
+                const Vec2 a = points[k];
+                const Vec2 b = points[k + 1];
+                throughCut = throughCut || meets(a, b, in, out);
+                throughCorner =
+                    throughCorner || meets(a, b, corner, in) || meets(a, b, corner, out);
+                throughTip = throughTip || meets(a, b, corner, along(points[1], 0.01)) ||
+                             meets(a, b, corner, along(points.back(), 0.01));
+            }
+            if (throughTip)
+                continue;
+            ContourBuilder builder(corner);
+            for (std::size_t k = 1; k < points.size(); ++k)
+                builder.lineTo(points[k]);
+            const auto outcome = chamfer(*builder.close(), size, {0});
+            const R expected = throughCut || throughCorner ? R::CutsContour : R::Treated;
+            QCOMPARE(outcome.corners, reports({{0, expected}}));
+            treated += expected == R::Treated ? 1 : 0;
+            refused += throughCorner && !throughCut ? 1 : 0;
+        }
+        QVERIFY(treated > 300);
+        QVERIFY(refused > 50);
+    }
+
     // The largest circle in a half disc and in a lens uses up both edges, half
     // from either end, and the edges moved by its radius only just touch. Rounding must
     // not decide whether they do, wherever on the sheet the shape lies.
