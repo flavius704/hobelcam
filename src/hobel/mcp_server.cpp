@@ -298,7 +298,7 @@ void Server::run(const Key& key, const Command& command, const QString& target, 
     Project::Call call{command.name,
                        args,
                        {},
-                       replyTo(key, command),
+                       replyTo(key, command, args),
                        progressOf(key),
                        command.effect == Command::Effect::Modifies};
     if (command.effect == Command::Effect::Modifies)
@@ -363,7 +363,7 @@ void Server::open(const Key& key, const Command& command, const QString& path,
             return project->leave(*error);
         }
         const QJsonObject reply = std::get<QJsonObject>(outcome);
-        QJsonObject value = commandResult(command, reply);
+        QJsonObject value = commandResult(m_commands, command, {}, reply);
         value.insert(text("project"), handle);
         value.insert(text("file"), project->file());
         m_projects.at(handle).isOpen = true;
@@ -425,12 +425,12 @@ void Server::end() {
 
 // ---- Answers
 
-Project::Reply Server::replyTo(const Key& key, const Command& command) {
-    return [this, key, &command](const Project::Outcome& outcome) {
+Project::Reply Server::replyTo(const Key& key, const Command& command, const QJsonObject& args) {
+    return [this, key, &command, args](const Project::Outcome& outcome) {
         if (const auto* error = std::get_if<RpcError>(&outcome))
             refuse(key, *error);
         else
-            succeed(key, commandResult(command, std::get<QJsonObject>(outcome)));
+            succeed(key, commandResult(m_commands, command, args, std::get<QJsonObject>(outcome)));
     };
 }
 
