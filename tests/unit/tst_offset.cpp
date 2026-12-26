@@ -844,6 +844,9 @@ private slots:
         QTest::newRow("up") << Vec2{0.0, 0.001};
         QTest::newRow("right") << Vec2{0.001, 0.0};
         QTest::newRow("left") << Vec2{-0.001, 0.0};
+        // A drawing with one decimal in points.
+        QTest::newRow("0.1 pt down") << Vec2{0.0, -0.0353};
+        QTest::newRow("0.1 pt down and to the right") << Vec2{0.0353, -0.0353};
     }
     void shortHandlesMakeNoSpikes() {
         QFETCH(Vec2, handle);
@@ -861,7 +864,7 @@ private slots:
             QVERIFY(hooked && plain);
             QCOMPARE(hooked->size(), std::size_t{1});
             // The curve between them moves too, by less than the handle along its length.
-            QVERIFY2(std::abs(area(*hooked) - area(*plain)) < 0.001 * 110.0,
+            QVERIFY2(std::abs(area(*hooked) - area(*plain)) < length(handle) * 110.0,
                      qPrintable(QString::number(area(*hooked) - area(*plain))));
         }
     }

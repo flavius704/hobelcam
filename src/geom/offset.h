@@ -31,8 +31,10 @@ inline constexpr double kSharpReach = 10.0;
 // combine() gives it: no crossings, outer contours counter-clockwise, holes clockwise. Lines stay
 // lines and arcs stay arcs. Cubics are followed by arcs within tol::kCurve; only bevelled results
 // can be off by some more where they end beyond the centre of a bend, 0.008 mm at worst so far.
-// Where a cubic ends in a hook smaller than about that, corners are what they would be without the
-// hook.
+// Where a cubic ends in a hook, bent more tightly than what it is followed with (a radius of 0.001
+// mm, beside bevels a sixteenth of that), corners are what they would be without the hook. It is
+// none if the corner would be larger then and the handles there are longer than eight times that
+// radius, or both edges are cubics that go on smoothly, as at the end of a long thin ellipse.
 //
 // A distance smaller than tol::kSamePoint only merges overlaps. Empty if shrinking
 // leaves nothing. Nothing if a contour is open, distance is not
