@@ -333,6 +333,24 @@ private slots:
         row("user path", "{0 0 99 99 setbbox 10 10 moveto 40 10 lineto 40 30 lineto} ufill", open);
         row("user path closed",
             "{0 0 99 99 setbbox 10 10 moveto 40 10 lineto 40 30 lineto closepath} ueofill", closed);
+        // Ghostscript paints these in other ways, or leaves out a part of them.
+        row("a box without its last side",
+            "10.0037 10.0063 moveto 40.0121 10.0063 lineto 40.0121 30.0042 lineto "
+            "10.0037 30.0042 lineto fill",
+            u"3 open"_s);
+        row("a place without a length far away", "corner 90 90 moveto 90 90 lineto fill", open);
+        row("a line there and back", "10 10 moveto 20 10 lineto fill", u"1 open"_s);
+        row("clipped", "0 0 20 20 rectclip corner fill", open);
+        row("on after a closing", "corner closepath 20 20 lineto 30 5 lineto fill",
+            closed + u", 2 open"_s);
+        row("in a letter that draws a form",
+            (QByteArray(form) +
+             "/T 8 dict def T begin /FontType 3 def /FontMatrix [1 0 0 1 0 0] def "
+             "/FontBBox [0 0 0 0] def /Encoding 256 array def "
+             "0 1 255 {Encoding exch /A put} for /BuildChar {pop pop 0 0 0 0 99 99 setcachedevice "
+             "F execform corner fill} def end /T T definefont setfont 50 50 moveto (A) show")
+                .constData(),
+            open + u", 3 closed, 2 open"_s);
         // What goes past the marks is closed: a side too many is better than one that is lost.
         row("closed under the full names", "corner systemdict /closepath get exec fill", closed);
         row("filled under the full name", "corner closepath systemdict /fill get exec", closed);
@@ -459,6 +477,47 @@ private slots:
         QCOMPARE(contours.size(), std::size_t(3));
         QVERIFY(geom::distance(contours[0].start(), geom::Vec2{3, 3} * kPoint) < 0.001);
         QVERIFY(geom::distance(contours[1].start(), geom::Vec2{23, 23} * kPoint) < 0.001);
+    }
+
+    // What the first, rough version shows must be all that is drawn, and all of it in its size.
+    void paintedInSteps_data() {
+        QTest::addColumn<QByteArray>("drawing");
+        QTest::addColumn<std::vector<geom::Vec2>>("starts"); // of the contours, in points
+        // Each use is drawn at a place of its own. Such a form is not what the manual asks for, but
+        // nothing of it may be lost without a word.
+        QTest::newRow("a form that draws something else each time")
+            << QByteArray("/n 0 def /F << /FormType 1 /BBox [0 0 999 999] /Matrix [1 0 0 1 0 0] "
+                          "/PaintProc {pop /n n 100 add def n 0 translate corner stroke} >> def "
+                          "F execform F execform F execform")
+            << std::vector<geom::Vec2>{{110, 10}, {210, 10}, {310, 10}};
+        // An operator that fails leaves the state of the graphics as it was.
+        QTest::newRow("after a form that fails")
+            << QByteArray("corner stroke 90 90 moveto 99 99 lineto stroke "
+                          "/F << /FormType 1 /BBox [0 0 99 99] /Matrix [2 0 0 2 0 0] "
+                          "/PaintProc {pop nonsense} >> def "
+                          "{F execform} stopped {clear} if corner stroke")
+            << std::vector<geom::Vec2>{{10, 10}, {90, 90}, {10, 10}};
+        QTest::newRow("after a user path that fails")
+            << QByteArray("gsave 2 2 scale {{0 0 99 99 setbbox 10 10 moveto (a) lineto} ufill} "
+                          "stopped {clear} if grestore corner stroke")
+            << std::vector<geom::Vec2>{{10, 10}};
+    }
+    void paintedInSteps() {
+        if (!m_isThere)
+            QSKIP("Ghostscript is not installed");
+        QFETCH(const QByteArray, drawing);
+        QFETCH(const std::vector<geom::Vec2>, starts);
+        const QByteArray shapes = "/corner {10 10 moveto 40 10 lineto 40 30 lineto} bind def ";
+        Session session(m_registry, hobel::test::emptyProject());
+        QVERIFY(session.run(
+            u"project.import"_s,
+            {{u"sheet"_s, u"s1"_s}, {u"file"_s, write(u"in.eps"_s, eps(shapes + drawing))}},
+            Author::Mcp));
+        const auto contours = contoursIn(session.project());
+        QCOMPARE(contours.size(), starts.size());
+        for (std::size_t i = 0; i < starts.size(); ++i)
+            QVERIFY2(geom::distance(contours[i].start(), starts[i] * kPoint) < 0.001,
+                     qPrintable(QString::number(i)));
     }
 
     // The letters come from the font and not from the file, so they never pass the marks.
