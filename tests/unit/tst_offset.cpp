@@ -835,6 +835,77 @@ private slots:
             }
     }
 
+    // Numbers rounded to a few places leave handles that point anywhere. The corner is what the
+    // curve looks like without its hook.
+    void shortHandlesMakeNoSpikes_data() {
+        QTest::addColumn<Vec2>("handle");
+        QTest::newRow("down") << Vec2{0.0, -0.001};
+        QTest::newRow("down and to the left") << Vec2{-0.001, -0.001};
+        QTest::newRow("up") << Vec2{0.0, 0.001};
+        QTest::newRow("right") << Vec2{0.001, 0.0};
+        QTest::newRow("left") << Vec2{-0.001, 0.0};
+    }
+    void shortHandlesMakeNoSpikes() {
+        QFETCH(Vec2, handle);
+        const auto plate = [](Vec2 by) {
+            const Vec2 corner{0, 60};
+            return *ContourBuilder({0, 0})
+                        .lineTo({100, 0})
+                        .lineTo({100, 60})
+                        .cubicTo({70, 80}, corner + by, corner)
+                        .close();
+        };
+        for (const double by : {3.0, -3.0}) {
+            const auto hooked = offset({{plate(handle)}}, by, OffsetCorners::Sharp);
+            const auto plain = offset({{plate({})}}, by, OffsetCorners::Sharp);
+            QVERIFY(hooked && plain);
+            QCOMPARE(hooked->size(), std::size_t{1});
+            // The curve between them moves too, by less than the handle along its length.
+            QVERIFY2(std::abs(area(*hooked) - area(*plain)) < 0.001 * 110.0,
+                     qPrintable(QString::number(area(*hooked) - area(*plain))));
+        }
+    }
+
+    // Two curves that touch in a tip and leave it by a little more than that on the wrong sides of
+    // each other, as rounding can make them. The tip opens all the same.
+    void tipsOfTouchingCurves_data() {
+        QTest::addColumn<double>("wrong");
+        QTest::addColumn<double>("distance");
+        for (const double wrong : {0.0, 1e-7, 1e-6})
+            for (const double distance : {3.0, 300.0})
+                QTest::addRow("%g, %g", wrong, distance) << wrong << distance;
+    }
+    void tipsOfTouchingCurves() {
+        QFETCH(double, wrong);
+        QFETCH(double, distance);
+        const Contour leaf = *ContourBuilder({0, -5})
+                                  .cubicTo({3, -5}, {7, 0}, {10, 0})
+                                  .cubicTo({7, -wrong}, {3, 5}, {0, 5})
+                                  .close();
+        for (const auto& [corners, reach] :
+             {std::pair(OffsetCorners::Round, 1.0), std::pair(OffsetCorners::Sharp, kSharpReach)}) {
+            const auto made = offset({{leaf}}, distance, corners);
+            QVERIFY(made);
+            QCOMPARE(made->size(), std::size_t{1});
+            const double right = made->front().bounds().max.x - 10.0;
+            QVERIFY2(std::abs(right - reach * distance) < 1e-4, qPrintable(QString::number(right)));
+        }
+    }
+
+    // Where a curve ends in a tiny hook, nothing stays open between it and the corner.
+    void noSpecksBesideHooks() {
+        const Contour shape = *ContourBuilder({6.278, 2.499})
+                                   .lineTo({-3.941, 2.853})
+                                   .cubicTo({-3.941, 2.853}, {-0.974, -3.057}, {-0.976, -3.057})
+                                   .cubicTo({-0.976, -3.056}, {6.291, 2.505}, {6.278, 2.499})
+                                   .close();
+        for (const auto corners : {OffsetCorners::Round, OffsetCorners::Sharp}) {
+            const auto made = offset({{shape}}, 0.12717203636662258, corners);
+            QVERIFY(made);
+            QCOMPARE(made->size(), std::size_t{1});
+        }
+    }
+
     // Round covers all that bevel does and sharp all that round does, and they differ only
     // near corners.
     void cornersLieWithinEachOther_data() { mixedShapeMatchesDistances_data(); }
