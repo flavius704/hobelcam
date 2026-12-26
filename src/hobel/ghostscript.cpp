@@ -155,64 +155,118 @@ const char* const kWritesBounds =
     "b greatest /b exch def l greatest /l exch def "
     "gsave initclip clippath pathbbox grestore "
     "t sub abs 1 gt exch r sub abs 1 gt or exch b sub abs 1 gt or exch l sub abs 1 gt or "
-    "l r le and b t le and { pages /L 2 copy get l least put pages /B 2 copy get b least put "
-    "pages /R 2 copy get r greatest put pages /T 2 copy get t greatest put "
-    "[ l floor b floor r ceiling t ceiling ] { cvi digits cvs w ( ) w } forall (\n) w } if } "
-    "bind def "
-    "/isSeen { elsewhere 0 gt currentpagedevice length 0 eq or not } bind def "
-    "/starts { pages /ended get { turns pages /ended false put } if } bind def "
+    // What is smaller than a dot can lie beside a clip that goes around it, as both are rounded.
+    "l r 1 add le and b t 1 add le and { isSeen { "
+    "pages /L 2 copy get l r least least put pages /B 2 copy get b t least least put "
+    "pages /R 2 copy get l r greatest greatest put pages /T 2 copy get b t greatest greatest put "
+    "[ l r least floor b t least floor l r greatest ceiling b t greatest ceiling ] "
+    "{ cvi digits cvs w ( ) w } forall (\n) w } if } if } bind def "
+    // Asking for the device takes longer than all the rest, so that is done for new places only.
+    "/isSeen { currentpagedevice length 0 ne } bind def "
+    "/starts { pages /ended get { isSeen { turns pages /ended false put } if } if } bind def "
     "/counts { starts home setmatrix "
     "pathbbox pages /T get gt exch pages /R get "
     "gt or exch pages /B get lt or exch pages /L get lt or { measures } if } bind def "
     "/tries { gsave mark exch stopped { cleartomark $error /newerror false put } { pop } ifelse "
     "grestore } bind def "
-    "/gives { { isSeen { counts } if } tries null } bind def "
+    "/gives { elsewhere 0 le { { counts } tries } if null } bind def "
     "/anew { pages /L 1e9 put pages /B 1e9 put pages /R -1e9 put pages /T -1e9 put } bind def "
     "currentglobal true setglobal /pages 6 dict def setglobal "
     "pages /last 0 put pages /ended false put anew "
     "/turns { currentpagedevice /PageCount 2 copy known { get dup pages /last get eq { pop } "
     "{ pages /last 3 -1 roll put (n\n) w anew } ifelse } "
-    "{ pop pop } ifelse } bind def end "
+    "{ pop pop } ifelse } bind def end";
+// A page ends. In a part of its own, as Ghostscript takes no command of more than 2048 characters.
+const char* const kEndsPages =
     "userdict /HobelCAMchecks [ userdict /HobelCAMchecks get /exec cvx "
     "{ //HobelCAM begin mark { turns } stopped "
     "{ cleartomark $error /newerror false put } { pop } ifelse pages /ended true put end } "
-    "/exec cvx ] cvx put";
+    "/exec cvx ] cvx put "
+    // A file can also set the end of its pages past what is replaced here.
+    "userdict /HobelCAMshowpage { systemdict /showpage get exec "
+    "//HobelCAM /pages get /ended true put } bind put userdict /showpage /HobelCAMshowpage cvx put "
+    "userdict /HobelCAMcopypage { systemdict /copypage get exec "
+    "//HobelCAM /pages get /ended true put } bind put userdict /copypage /HobelCAMcopypage cvx put";
 // The letters of a font do not come by the operators above, and small ones have no dots. So their
-// outlines are measured too, before they are painted. Where letters are spread out, those at the
-// end are not where they would be otherwise, so the text is also measured as it ends there. Letters
-// that the file draws itself, those of type 3, do come by. Blanks count for nothing.
+// outlines are measured too, before they are painted. Letters that the file draws itself, those of
+// type 3, do come by. Blanks count for nothing.
 //
 // Measuring takes long, and is only for letters that begin or end outside of what is known. Such
-// small ones do not reach far from there.
+// small ones do not reach far from there. The letters of "show" are in line, so it is enough to
+// look at both ends. Where a file spreads them out, each can be anywhere.
 const char* const kMeasuresLetters =
-    "userdict /HobelCAM get begin /text null def "
-    "/outlined { currentpoint newpath moveto text false charpath /isBlank true def "
+    "userdict /HobelCAM get begin "
+    "/outlined { currentpoint newpath moveto false charpath /isBlank true def "
     "{ pop pop } { pop pop /isBlank false def } { 6 { pop } repeat /isBlank false def } { } "
     "pathforall isBlank not { counts } if } bind def "
-    "/spot { currentpoint newpath moveto 0 0 rlineto counts } bind def "
-    "/isNew { isSeen { currentfont /FontType get 3 ne } { false } ifelse "
-    "{ starts currentpoint transform home itransform "
-    "dup pages /T get gt exch pages /B get lt or exch "
-    "dup pages /R get gt exch pages /L get lt or or } { false } ifelse } bind def "
     // An outline that may not be read still has a place.
-    "/letters { /text exch def { isNew { { outlined } stopped { $error /newerror false put "
-    "grestore gsave spot } if } if } tries } bind def "
-    "/ending { { isNew { text stringwidth neg exch neg exch rmoveto outlined } if } tries "
-    "/text null def } bind def "
-    "/glyph { dup /space eq exch /.notdef eq or not { { isNew { spot } if } tries } if } bind "
-    "def end";
-const char* const kPaintsLetters = "userdict /HobelCAM%1 { %2 //HobelCAM begin %3 end %1 %4 } bind "
-                                   "put userdict /%1 /HobelCAM%1 cvx put";
-constexpr const char* kEnding = "//HobelCAM begin ending end";
-constexpr std::array kShowsLetters{std::array{"show", "dup", "letters", kEnding},
-                                   std::array{"ashow", "dup", "letters", kEnding},
-                                   std::array{"widthshow", "dup", "letters", kEnding},
-                                   std::array{"awidthshow", "dup", "letters", kEnding},
-                                   std::array{"kshow", "dup", "letters", kEnding},
-                                   std::array{"xshow", "1 index", "letters", kEnding},
-                                   std::array{"yshow", "1 index", "letters", kEnding},
-                                   std::array{"xyshow", "1 index", "letters", kEnding},
-                                   std::array{"glyphshow", "dup", "glyph", ""}};
+    "/spot { currentpoint newpath moveto 0 0 rlineto counts } bind def "
+    "/measured { { exec outlined } stopped "
+    "{ $error /newerror false put grestore gsave spot } if } bind def "
+    // What a letter of type 3 paints while it is only measured can come by here once more.
+    "/isMeasuring false def "
+    "/looks { isMeasuring { pop } { /isMeasuring true def tries "
+    "//HobelCAM /isMeasuring false put } ifelse } bind def "
+    "/isLetter { elsewhere 0 le currentfont /FontType get 3 ne and } bind def "
+    "/isNew { starts transform home itransform "
+    "dup pages /T get gt exch pages /B get lt or exch "
+    "dup pages /R get gt exch pages /L get lt or or } bind def "
+    "/letters { /text exch def { isLetter { currentpoint isNew { true } "
+    "{ text stringwidth currentpoint 3 -1 roll add 3 1 roll add exch isNew } ifelse "
+    "{ { text } measured } if } if } looks } bind def "
+    "/one 1 string def /letter { one 0 code put one } bind def "
+    // The outline of a letter by its name comes by a code that stands for it.
+    "/named [ 256 { /.notdef } repeat ] def /recodedFont null def "
+    "/recoded { currentfont recodedFont ne { /recodedAs currentfont dup length dict begin "
+    "{ 1 index /FID eq { pop pop } { def } ifelse } forall /Encoding named def currentdict end "
+    "/HobelCAMnamed exch definefont def /recodedFont currentfont def } if "
+    "named 32 glyphName put recodedAs setfont ( ) } bind def "
+    "/glyph { isMeasuring { pop } { /glyphName exch def { isLetter { currentpoint isNew "
+    "{ { recoded } measured } if } if } looks } ifelse } bind def end";
+// The same for letters that a file spreads out.
+const char* const kMeasuresSpread =
+    "userdict /HobelCAM get begin "
+    // Takes a procedure that keeps the operands, and one that tells from them how far it is from a
+    // letter to the next. "cshow" knows the letters of all kinds of fonts, and their widths.
+    "/walks { isMeasuring { pop pop } { /step exch def /below count 2 sub def stopped "
+    "{ count below sub { pop } repeat $error /newerror false put } "
+    "{ { isLetter { currentpoint /y exch def /x exch def /nth 0 def "
+    "{ /wy exch def /wx exch def /code exch def "
+    "x y isNew { { x y moveto { letter } measured } tries } if "
+    "step y add /y exch def x add /x exch def /nth nth 1 add def } text cshow } if } looks } "
+    "ifelse } ifelse } bind def "
+    "/spread { /ay exch def /ax exch def } bind def "
+    "/special { /char exch def /cy exch def /cx exch def } bind def "
+    // In fonts made of several, "cshow" tells only the lower half of a code.
+    "/ifSpecial { code char 255 and eq { cy add exch cx add exch } if } bind def "
+    // They can also come as numbers in binary form.
+    "/keeps { dup type /stringtype eq { token { exch pop } { stop } ifelse } if /steps exch def "
+    "/text exch def } bind def "
+    // The procedure of "kshow" can move to anywhere, and show letters of its own. The code of the
+    // next letter is kept beside it, as there can be another "kshow" in it.
+    "/follows { { 2 copy /text exch def pop } { stop } walks "
+    "count 2 ge { dup type /stringtype eq 2 index type dup /arraytype eq exch "
+    "/packedarraytype eq or and { exch dup xcheck { currentglobal false setglobal exch "
+    "[ 1 array dup /HobelCAMkeeps cvx 5 -1 roll /exec cvx 4 -1 roll /HobelCAMnext cvx ] cvx "
+    "exch setglobal } if exch } if } if } bind def "
+    "/next { isMeasuring { pop } { 0 get /code exch def { isLetter { currentpoint isNew "
+    "{ { letter } measured } if } if } looks } ifelse } bind def "
+    "end userdict /HobelCAMkeeps { 0 2 index put } bind put "
+    "userdict /HobelCAMnext { //HobelCAM begin next end } bind put";
+const char* const kPaintsLetters = "userdict /HobelCAM%1 { //HobelCAM begin %2 end %1 } bind put "
+                                   "userdict /%1 /HobelCAM%1 cvx put";
+constexpr std::array kShowsLetters{
+    std::pair{"show", "dup letters"},
+    std::pair{"ashow", "{ 3 copy /text exch def spread } { wx ax add wy ay add } walks"},
+    std::pair{"widthshow", "{ 4 copy /text exch def special } { wx wy ifSpecial } walks"},
+    std::pair{"awidthshow", "{ 6 copy /text exch def spread special } "
+                            "{ wx ax add wy ay add ifSpecial } walks"},
+    std::pair{"kshow", "follows"},
+    std::pair{"xshow", "{ 2 copy keeps } { steps nth get 0 } walks"},
+    std::pair{"yshow", "{ 2 copy keeps } { 0 steps nth get } walks"},
+    std::pair{"xyshow", "{ 2 copy keeps } "
+                        "{ steps nth 2 mul get steps nth 2 mul 1 add get } walks"},
+    std::pair{"glyphshow", "dup glyph"}};
 // Only the path of a line counts and not the form of the pen. If the pen is scaled unevenly,
 // Ghostscript writes it with a matrix of six digits, and that moves the line: by many points on
 // the page of the rough version, and then it may lie outside of the final one. So all lines are
@@ -379,11 +433,11 @@ QStringList argumentsFor(const Page& page, bool writesPaths) {
                      .arg(QLatin1String(kPaths))
                      .arg(pathStepsPerPoint(page) * page.magnified);
     if (!writesPaths) {
-        arguments << QLatin1String(kWritesBounds) << QLatin1String(kMeasuresLetters);
-        for (const auto& [name, finds, measures, after] : kShowsLetters)
+        arguments << QLatin1String(kWritesBounds) << QLatin1String(kEndsPages)
+                  << QLatin1String(kMeasuresLetters) << QLatin1String(kMeasuresSpread);
+        for (const auto& [name, measures] : kShowsLetters)
             arguments << QString::fromLatin1(kPaintsLetters)
-                             .arg(QLatin1String(name), QLatin1String(finds),
-                                  QLatin1String(measures), QLatin1String(after));
+                             .arg(QLatin1String(name), QLatin1String(measures));
     }
     arguments << QLatin1String(kPlainPen) << QLatin1String(kMarksCells);
     for (const auto& [name, paints] : kPaintsPath)

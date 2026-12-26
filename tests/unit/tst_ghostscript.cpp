@@ -530,6 +530,30 @@ private slots:
         QTest::newRow("a procedure that uses what lies below")
             << font + "300 200 { pop pop 2 copy rmoveto } (ll) kshow rlineto stroke" << QString()
             << 4;
+        // Both ends of these are where the rest is, one letter between them is not.
+        const QByteArray back = font + "50 0 moveto ";
+        QTest::newRow("xshow, there and back")
+            << back + "(lll) [300 -300 0] xshow" << QString() << 4;
+        QTest::newRow("yshow, there and back")
+            << back + "(lll) [400 -400 0] yshow" << QString() << 4;
+        QTest::newRow("xyshow, there and back")
+            << back + "(lll) [300 400 -300 -400 0 0] xyshow" << QString() << 4;
+        QTest::newRow("kshow, there and back")
+            << back + "/n 1 def { pop pop 300 n mul 400 n mul rmoveto /n -1 def } (lll) kshow"
+            << QString() << 4;
+        QTest::newRow("show in the procedure of kshow")
+            << font + "{ pop pop (l) show 300 200 rmoveto } (ll) kshow" << QString() << 4;
+        // The place is no whole number of points: the box of the letter and its outline are
+        // rounded in different ways.
+        const QByteArray drawn =
+            "0 0 moveto 100 0 lineto stroke /D << /FontType 3 /FontMatrix [.01 0 0 .01 0 0] "
+            "/FontBBox [0 0 100 100] /Encoding 256 array 0 1 255 { 1 index exch /a put } for "
+            "/BuildChar { pop pop 100 0 0 0 100 100 setcachedevice 0 0 moveto 90 0 lineto "
+            "90 90 lineto fill } >> definefont .05 scalefont setfont ";
+        QTest::newRow("a letter drawn by a procedure")
+            << drawn + "300.3 400 moveto (a) show" << QString() << 2;
+        QTest::newRow("letters drawn by a procedure")
+            << drawn + "300 200 300 400 moveto (aaa) ashow" << QString() << 4;
     }
     void smallThingsOutsideOfTheRest() {
         if (!m_isThere)
@@ -1069,6 +1093,14 @@ private slots:
                                   "showpage\n%%EOF\n",
                                   {{u"page"_s, 2}});
         QCOMPARE(differs(small, {{10, 10}, {500.1, 500.1}}, 0.0025), QString());
+        // The same where the file decides itself which pages come out, past what stands in for
+        // "setpagedevice".
+        const auto own = import("%!PS-Adobe-3.0\n%%Pages: 2\nsystemdict begin << /EndPage "
+                                "{ exch pop 2 ne } >> setpagedevice end 0 0 moveto 1000 0 lineto "
+                                "1000 1000 lineto stroke showpage\n10 10 moveto 20 20 lineto "
+                                "stroke 500 500 .1 0 360 arc fill showpage\n%%EOF\n",
+                                {{u"page"_s, 2}});
+        QCOMPARE(differs(own, {{10, 10}, {500.1, 500.1}}, 0.0025), QString());
     }
 
     // A small picture for Windows around it, as old programs wrote.
