@@ -300,6 +300,9 @@ target_link_libraries(review_round_sides PRIVATE hobel_flags hobel_geom)
 add_test(NAME review_round_sides COMMAND review_round_sides)
 
 # Checks of earlier reviewers, small programs that return 0 if all is well. TIMEOUT as in hobel_test().
+# All need less than a second but review_corners (13 s, 9 of them to measure the reliefs of 32 corners
+# without the code under test), review_winding (5 s, every cell of 64 crossing drawings) and
+# review_letters (5 s, a row of 10000 letters made one region).
 foreach(check IN ITEMS carriers corners double_visits intersection_fixtures regions signs turns winding)
   add_executable(review_${check} unit/review_${check}.cpp)
   target_include_directories(review_${check} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
@@ -334,9 +337,13 @@ set_tests_properties(review_letters review_text PROPERTIES ENVIRONMENT "QT_QPA_P
 if(UNIX)
   get_property(targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
   set(tested)
+  get_property(tests DIRECTORY PROPERTY TESTS)
   foreach(target IN LISTS targets)
-    get_target_property(sources ${target} SOURCES)
-    list(APPEND tested ${sources})
+    # In both languages a test has the name of its program and an ending.
+    if(tests MATCHES "(^|;)${target}(\\.|;|$)")
+      get_target_property(sources ${target} SOURCES)
+      list(APPEND tested ${sources})
+    endif()
   endforeach()
   file(GLOB files RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} CONFIGURE_DEPENDS unit/*.cpp)
   # Compares two versions of a class and needs both, see there.
