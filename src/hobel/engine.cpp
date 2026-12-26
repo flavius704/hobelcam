@@ -44,6 +44,61 @@ RpcError internalError(const QString& message) {
     return rpcError(QStringLiteral("internal_error"), message);
 }
 
+const QString kResults = QStringLiteral("results"); // of project.batch
+
+// Takes ids off the ends of the longest lists of ids in what a command changed and what the
+// steps of a batch changed, until the value is smaller by `excess` bytes. For `ids`, `ids_total`
+// then says how many there are, and so on. Such a list is a convenience: which objects a change
+// made or changed can be asked for in pages. Refusing the change for it would be worse.
+QJsonObject withShorterLists(QJsonObject value, qint64 excess) {
+    const QStringList names{QStringLiteral("ids"), QStringLiteral("vanished"),
+                            QStringLiteral("gone")};
+    // How many bytes the ids at each place take, over all lists: quotes and a comma around each.
+    std::vector<qint64> bytes;
+    const auto measure = [&](const QJsonObject& of) {
+        for (const QString& name : names) {
+            const QJsonArray ids = of.value(name).toArray();
+            if (std::size_t(ids.size()) > bytes.size())
+                bytes.resize(std::size_t(ids.size()));
+            for (qsizetype i = 0; i < ids.size(); ++i)
+                bytes[std::size_t(i)] += ids[i].toString().toUtf8().size() + 3;
+            // A total takes some itself.
+            if (!ids.isEmpty())
+                excess += 32;
+        }
+    };
+    QJsonArray results = value.value(kResults).toArray();
+    measure(value);
+    for (const QJsonValue& step : std::as_const(results))
+        measure(step.toObject());
+    while (!bytes.empty() && excess > 0) {
+        excess -= bytes.back();
+        bytes.pop_back();
+    }
+
+    const auto shorten = [&](QJsonObject& of) {
+        for (const QString& name : names) {
+            const QJsonArray ids = of.value(name).toArray();
+            if (std::size_t(ids.size()) <= bytes.size())
+                continue;
+            QJsonArray first;
+            for (qsizetype i = 0; i < qsizetype(bytes.size()); ++i)
+                first.append(ids[i]);
+            of.insert(name, first);
+            of.insert(name + QStringLiteral("_total"), qint64(ids.size()));
+        }
+    };
+    shorten(value);
+    for (qsizetype i = 0; i < results.size(); ++i) {
+        QJsonObject step = results[i].toObject();
+        shorten(step);
+        results[i] = step;
+    }
+    if (value.contains(kResults))
+        value.insert(kResults, results);
+    return value;
+}
+
 // Where project.save-as shall write. The file may exist or not.
 doc::Result<proto::ProjectPath> destination(const QString& path) {
     using proto::ProjectPath;
@@ -203,13 +258,19 @@ std::optional<doc::Error> Engine::Watch::admit(const doc::Reply& reply, const do
     const auto without = proto::resultPayload(m_job.call().request, result);
     result.insert(QStringLiteral("value"), reply.value);
     auto whole = proto::resultPayload(m_job.call().request, result);
+    // 2 for the {} that stands for the value in `without`.
+    const auto sizeOfValue = [&] { return whole->size() - without->size() + 2; };
+    if (reply.modifies && without && whole && sizeOfValue() > kLargestValue) {
+        result.insert(QStringLiteral("value"),
+                      withShorterLists(reply.value, sizeOfValue() - kLargestValue));
+        whole = proto::resultPayload(m_job.call().request, result);
+    }
     if (!without || !whole)
         return doc::Error{QStringLiteral("internal_error"),
                           QStringLiteral("The result of %1 cannot be sent.").arg(m_job.call().name),
                           {},
                           {}};
-    // 2 for the {} that stands for the value in `without`.
-    if (const qint64 size = whole->size() - without->size() + 2;
+    if (const qint64 size = sizeOfValue();
         size > kLargestValue || whole->size() > proto::kLargestMessage)
         return doc::Error{
             QStringLiteral("limit"),

@@ -835,6 +835,12 @@ QString chopResult(const QJsonObject& value) {
     return said.join(u' ');
 }
 
+// How many ids there are, also if the list came cut short.
+qint64 listed(const QJsonObject& value, const char* name) {
+    const QJsonValue total = value.value(text(name) + text("_total"));
+    return total.isDouble() ? total.toInteger() : value.value(text(name)).toArray().size();
+}
+
 } // namespace
 
 QString pathNothing(const PathTool& tool, const QJsonObject& value) {
@@ -914,7 +920,7 @@ QString pathResult(const PathTool& tool, const QJsonObject& result) {
                     .arg(before.toInteger())
                     .arg(value.value(text("after")).toInteger());
     if (said.isEmpty() && tool.made)
-        said << made(value.value(text("ids")).toArray().size());
+        said << made(listed(value, "ids"));
     return said.join(u' ');
 }
 
@@ -979,7 +985,7 @@ QString pathLeft(const QJsonObject& value) {
                     .arg(open);
     if (const qint64 unseen = value.value(text("unseen")).toInteger(); unseen > 0)
         said << Say::tr("Objects on the hidden layer of the line, which count: %1.").arg(unseen);
-    if (const auto none = value.value(text("vanished")).toArray().size(); none > 0)
+    if (const qint64 none = listed(value, "vanished"); none > 0)
         said << Say::tr("Too narrow for this distance: %1.").arg(none);
     return said.join(u' ');
 }

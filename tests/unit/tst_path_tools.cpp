@@ -176,6 +176,8 @@ private slots:
         QCOMPARE(
             pathLeft(obj({{"ids", QJsonArray{}}, {"vanished", QJsonArray{str("v1"), str("v2")}}})),
             str("Too narrow for this distance: 2."));
+        QCOMPARE(pathLeft(obj({{"vanished", QJsonArray{str("v1")}}, {"vanished_total", 700000}})),
+                 str("Too narrow for this distance: 700000."));
     }
 
     void findsThePlaces() {
