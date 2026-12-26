@@ -534,10 +534,12 @@ PathOutcome extend(const Contour& contour, ContourEnd end, const std::vector<Con
     const double past = 2.0 * farthest;
 
     // The way the end may run, in order. An arc has turned by `before` where the run starts,
-    // counted from its own start, and has `left` to go to a full circle where it ends.
+    // counted from its own start, turns by `turn` along it, and has `left` to go to a full circle
+    // where it ends. The segment cannot tell its turn: a very flat arc is made a line.
     struct Run {
         Segment way;
         double before = 0.0;
+        double turn = 0.0;
         double left = 0.0;
     };
     std::vector<Run> runs;
@@ -555,16 +557,17 @@ PathOutcome extend(const Contour& contour, ContourEnd end, const std::vector<Con
         const double bulge = side * std::tan(turn / 4.0);
         const Vec2 ahead = rotated(last.endDirection(), side * turn / 2.0) * past;
         const Vec2 behind = rotated(last.startDirection(), -side * turn / 2.0) * past;
-        runs.push_back({Segment::arc(tip, tip + ahead, bulge), turned, rest - turn});
+        runs.push_back({Segment::arc(tip, tip + ahead, bulge), turned, turn, rest - turn});
         runs.push_back({Segment::arc(last.start() - behind, last.start(), bulge),
-                        2.0 * std::numbers::pi - turn, 0.0});
+                        2.0 * std::numbers::pi - turn, turn, 0.0});
     } else {
         // In two halves, so neither is close to a full turn.
         const Vec2 centre = last.centre();
         const Vec2 half = centre + rotated(tip - centre, side * rest / 2.0);
         const double bulge = side * std::tan(rest / 8.0);
-        runs.push_back({Segment::arc(tip, half, bulge), turned, rest / 2.0});
-        runs.push_back({Segment::arc(half, last.start(), bulge), turned + rest / 2.0, 0.0});
+        runs.push_back({Segment::arc(tip, half, bulge), turned, rest / 2.0, rest / 2.0});
+        runs.push_back(
+            {Segment::arc(half, last.start(), bulge), turned + rest / 2.0, rest / 2.0, 0.0});
     }
 
     for (const Run& run : runs) {
@@ -600,10 +603,9 @@ PathOutcome extend(const Contour& contour, ContourEnd end, const std::vector<Con
         if (!isArc) {
             segments.back() = Segment::line(last.start(), first->point);
         } else {
-            const double turn = std::abs(way.sweep());
-            const double sweep = run.before + turn * first->ta;
+            const double sweep = run.before + run.turn * first->ta;
             // Near a full circle what is left says it more exactly.
-            const double left = run.left + turn * (1.0 - first->ta);
+            const double left = run.left + run.turn * (1.0 - first->ta);
             const double bulge = sweep < left ? std::tan(sweep / 4.0) : 1.0 / std::tan(left / 4.0);
             segments.back() = Segment::arc(last.start(), first->point, side * bulge);
         }
