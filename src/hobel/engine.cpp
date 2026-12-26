@@ -84,10 +84,10 @@ bool isAt(const proto::ProjectPath& project, const QString& path) {
     const QFileInfo asked(name);
     if (name == project.file() || asked.canonicalFilePath() == project.file())
         return true;
-    // The project's folder can have been moved, and a link leads there.
+    // If the project's folder has been moved and a link leads there, the file's new path is not the
+    // project's: another host can have it open under that.
     const QFileInfo own(project.file());
-    const QString folder = QFileInfo(asked.path()).canonicalFilePath();
-    if (folder.isEmpty() || folder != QFileInfo(own.path()).canonicalFilePath())
+    if (QFileInfo(asked.path()).canonicalFilePath() != own.path())
         return false;
     return asked.fileName() == own.fileName() || isOneEntry(name, project.file());
 }

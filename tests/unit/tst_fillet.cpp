@@ -1081,7 +1081,7 @@ private slots:
     }
 
     // Review of M4-24. The middle of the upper edge lies exactly on a corner with a curved edge, as
-    // snapping to a middle gives. Far from the origin the angle seen from there takes seconds.
+    // snapping to a middle gives. Far from the origin the angle seen from there took seconds.
     void anotherEdgeTouchesTheCornerOfACurve() {
         const Vec2 corner{200000, 100000};
         const auto at = [&](double x, double y) { return corner + Vec2{x, y}; };
@@ -1097,9 +1097,6 @@ private slots:
         timer.start();
         QCOMPARE(chamfer(outline, 1.0, {0}).corners, reports({{0, R::Treated}}));
         const qint64 taken = timer.elapsed();
-        QEXPECT_FAIL("",
-                     "Found in the review of M4-24: the winding is asked on the outline itself.",
-                     Continue);
         QVERIFY2(taken < 500, qPrintable(QStringLiteral("%1 ms").arg(taken)));
     }
 

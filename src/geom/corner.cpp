@@ -604,14 +604,16 @@ std::vector<Bounds> boundsOfEach(const std::vector<Segment>& segments) {
     return bounds;
 }
 
-// The angle a segment covers, seen from a point that is not on it.
+// The angle a segment covers, seen from a point. It means nothing if the point is within kCurve of
+// the segment: there the halving ends, or it would go on in both halves of ever smaller curves.
 double angleSeen(const Segment& segment, Vec2 from, int splits = 60) {
     const Bounds box = segment.bounds();
     const bool isBeside =
         from.x < box.min.x || from.x > box.max.x || from.y < box.min.y || from.y > box.max.y;
     // From beside a box, what is in it covers less than half a turn. The box of a slanting
     // line says nothing, but the line covers less than that from everywhere.
-    if (isBeside || segment.kind() == Segment::Kind::Line || splits == 0) {
+    if (isBeside || segment.kind() == Segment::Kind::Line || splits == 0 ||
+        distance(box.min, box.max) <= tol::kCurve) {
         const Vec2 a = segment.start() - from;
         const Vec2 b = segment.end() - from;
         return std::atan2(cross(a, b), dot(a, b));

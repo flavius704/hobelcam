@@ -943,8 +943,9 @@ private slots:
         const QString expected = codeOf(save(*gui));
         const QString code = codeOf(saveAs(*gui, str("jobs/own.hbl")));
         QCOMPARE(code, expected);
-        QCOMPARE(codeOf(saveAs(*gui, str("moved/own.hbl"))), expected);
-        // Another name there is another path.
+        // Where the folder is now is another path, and there is a file.
+        QCOMPARE(codeOf(saveAs(*gui, str("moved/own.hbl"))), str("already_exists"));
+        QCOMPARE(doneAt(saveAs(*gui, str("moved/own.hbl"), true)), 2);
         QCOMPARE(doneAt(saveAs(*gui, str("moved/other.hbl"))), 2);
     }
 
@@ -972,9 +973,7 @@ private slots:
         const QString theirs = codeOf(save(*other));
         qInfo("save-as: \"%s\", untouched: %d, the other host's save: \"%s\"", qPrintable(code),
               int(isUntouched), qPrintable(theirs));
-        QEXPECT_FAIL("", "Found in the review of M1-61: it is taken for the own path.", Continue);
         QCOMPARE(code, str("busy"));
-        QEXPECT_FAIL("", "Found in the review of M1-61: it is taken for the own path.", Continue);
         QVERIFY(isUntouched);
     }
 
