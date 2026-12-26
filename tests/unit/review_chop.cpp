@@ -452,6 +452,8 @@ private slots:
     void roundPartsAtTheEdges();
     void smallPartsAtTheEdges_data();
     void smallPartsAtTheEdges();
+    void oneGapInARowOutside_data();
+    void oneGapInARowOutside();
     void alongALargeDiscToAWall();
     void specksAcrossTheEdge_data();
     void specksAcrossTheEdge();
@@ -1309,6 +1311,59 @@ void ReviewChop::smallPartsAtTheEdges() {
         }
     }
     judged(drawn, area, chops);
+}
+
+// A row of small parts beyond the whole edge, with one gap. The line gets through it if the place
+// of the edge between the two is as far from them as the clearance, however near they are to each
+// other.
+void ReviewChop::oneGapInARowOutside_data() {
+    QTest::addColumn<unsigned>("side");
+    QTest::addColumn<double>("depth"); // of the row, in clearances
+    QTest::addColumn<double>("size");
+    QTest::addColumn<double>("room"); // from the middle of the gap, more or less than the clearance
+    for (const unsigned side : {0u, 1u, 2u, 3u})
+        for (const double depth : {0.02, 0.3, 0.6, 0.9, 0.98})
+            for (const double size : {0.004, 0.1, 0.4})
+                for (const double room : {-0.1, -0.01, -0.001, 0.001, 0.01, 0.1, 0.25})
+                    QTest::addRow("side %u, depth %g, size %g, room %g", side, depth, size, room)
+                        << side << depth << size << room;
+}
+
+void ReviewChop::oneGapInARowOutside() {
+    QFETCH(unsigned, side);
+    QFETCH(double, depth);
+    QFETCH(double, size);
+    QFETCH(double, room);
+    const Bounds area{{0, 0}, {600, 500}};
+    const double clearance = 50;
+    const double way = side % 2 == 1 ? area.height() : area.width();
+    const double middle = 0.52 * way;
+    const double d = depth * clearance;
+    const double s = size * clearance;
+    // Half the gap, so that the middle of it on the edge has this distance from the corners.
+    const double half = std::sqrt(std::pow(clearance * (1 + room), 2) - d * d);
+    if (!(half > 0.01 * clearance))
+        QSKIP("There is no gap like this.");
+    std::vector<Contour> drawn;
+    const auto part = [&](double x) {
+        Ring ring{{x, -d - s}, {x + s, -d - s}, {x + s, -d}, {x, -d}};
+        for (Vec2& p : ring)
+            p = atSide(p, side, area);
+        drawn.push_back(polyline(ring, true));
+    };
+    // The others leave no room between them.
+    const double step = s + 0.15 * std::sqrt(clearance * clearance - d * d);
+    for (double x = middle + half; x < way + clearance; x += step)
+        part(x);
+    for (double x = middle - half - s; x > -clearance - s; x -= step)
+        part(x);
+    const bool isUpright = side % 2 == 0;
+    const Chops chops{isUpright ? 1 : 0, isUpright ? 0 : 1, clearance};
+    const auto lines = chopLines(drawn, area, std::nullopt, chops);
+    const Verdict verdict = judge(lines, drawn, area, chops);
+    QVERIFY2(verdict.wrong.isEmpty(), qPrintable(verdict.wrong));
+    QCOMPARE(lines.size(), std::size_t(1));
+    QCOMPARE(lines[0].isInterrupted, room < 0);
 }
 
 // The second line has to end at the box. At its place it lies in the disc from edge to edge, so
