@@ -701,6 +701,86 @@ private slots:
         QVERIFY2(through > count / 2, qPrintable(QString::number(through)));
     }
 
+    // The lower side is one straight curve that first goes back past its corner, and so reaches
+    // out beyond it. That tip belongs to the part like everything else.
+    void curvesThatTurnBack_data() {
+        QTest::addColumn<double>("side");
+        QTest::addColumn<double>("back");
+        for (const double side : {100.0, 400.0, 2000.0})
+            for (const double back : {0.02, 0.045, 0.1, 0.3})
+                QTest::addRow("%g long, %g back", side, back) << side << back;
+    }
+
+    void curvesThatTurnBack() {
+        QFETCH(double, side);
+        QFETCH(double, back);
+        const double corner = 2450.0 - side;
+        const Contour part = *ContourBuilder({corner, 300.0})
+                                  .cubicTo({corner - back * side, 300.0},
+                                           {corner + side * 2.0 / 3.0, 300.0}, {2450.0, 300.0})
+                                  .lineTo({2450.0, 500.0})
+                                  .lineTo({corner, 500.0})
+                                  .close();
+        const Vec2 tip{part.bounds().min.x, 300.0};
+        QVERIFY(tip.x < corner);
+        // Leaves a gap of just twice the clearance beside the tip.
+        const double clearance = 10.0;
+        const double edge = tip.x - 2.0 * clearance;
+        const Contour other = box(edge - 40.0, 250.0, 40.0, 300.0);
+        const Bounds area{{2.0 * (tip.x - clearance) - 2500.0, 0.0}, {2500.0, 1250.0}};
+        const auto lines = chopLines({part, other}, area, {}, {1, 0, clearance});
+        QVERIFY(!lines[0].pieces.empty());
+        double least = 1e9;
+        for (const auto& piece : lines[0].pieces)
+            for (std::size_t i = 1; i < piece.size(); ++i) {
+                const Vec2 along = piece[i] - piece[i - 1];
+                const double t =
+                    std::clamp(dot(tip - piece[i - 1], along) / dot(along, along), 0.0, 1.0);
+                least = std::min(least, distance(tip, piece[i - 1] + along * t));
+            }
+        QVERIFY2(least >= clearance - 2.0 * tol::kSamePoint, QByteArray::number(least, 'g', 12));
+    }
+
+    // All corners of the bar lie in the arms of the other part, but what is between them does not.
+    void aBarAcrossTheArms() {
+        const std::vector<Contour> parts{polyline({{200.0, 200.0},
+                                                   {800.0, 200.0},
+                                                   {800.0, 800.0},
+                                                   {700.0, 800.0},
+                                                   {700.0, 300.0},
+                                                   {300.0, 300.0},
+                                                   {300.0, 800.0},
+                                                   {200.0, 800.0}},
+                                                  true),
+                                         box(250.0, 600.0, 500.0, 50.0)};
+        const auto lines = chopLines(parts, {{0.0, 0.0}, {1000.0, 1000.0}}, {}, {0, 1, 5.0});
+        QEXPECT_FAIL("", "The bar counts as lying in the other part, and the line crosses it.",
+                     Continue);
+        QVERIFY2(nearest(lines, parts) >= 5.0 - tol::kSamePoint, told(lines[0]));
+    }
+
+    // With curves, and with a line that finds no way and is looked for again in finer cells.
+    void stopsBesideCurvesAndWithoutAWay() {
+        const Bounds area{{0.0, 0.0}, {600.0, 400.0}};
+        std::vector<Contour> parts{box(-10.0, 180.0, 620.0, 40.0)};
+        for (int i = 0; i < 5; ++i)
+            parts.push_back(*ellipseOutline({60.0 + 120.0 * i, 90.0}, 50.0, 30.0));
+        long asked = 0;
+        long most = -1;
+        const auto listen = [&](double) { return ++asked != most; };
+        const Chops chops{1, 1, 4.0};
+        const auto whole = chopLines(parts, area, {}, chops, listen);
+        QCOMPARE(whole.size(), 2u);
+        QVERIFY(whole[0].isInterrupted);
+        const long all = asked;
+        for (int i = 0; i <= 12; ++i) {
+            most = i == 12 ? all : 1 + all * i / 12;
+            asked = 0;
+            QVERIFY(chopLines(parts, area, {}, chops, listen).empty());
+            QCOMPARE(asked, most);
+        }
+    }
+
     void manyParts() {
         std::vector<Contour> parts;
         for (int column = 0; column < 40; ++column)
