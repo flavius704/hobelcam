@@ -450,6 +450,9 @@ private slots:
     void gapsAtTheEdges();
     void roundPartsAtTheEdges_data();
     void roundPartsAtTheEdges();
+    void smallPartsAtTheEdges_data();
+    void smallPartsAtTheEdges();
+    void alongALargeDiscToAWall();
     void specksAcrossTheEdge_data();
     void specksAcrossTheEdge();
     void time_data();
@@ -1274,6 +1277,56 @@ void ReviewChop::roundPartsAtTheEdges() {
                             .transformed(Transform::rotationDegrees(pick(random, 0, 360), middle)));
     }
     judged(drawn, area, chops);
+}
+
+// Clusters of parts smaller than the clearance, on, across and beyond the edges: no line gets
+// between most of them, and there must be no wall where one does.
+void ReviewChop::smallPartsAtTheEdges_data() {
+    seeds(40);
+}
+
+void ReviewChop::smallPartsAtTheEdges() {
+    QFETCH(int, seed);
+    Random random(unsigned(seed) * 6007u + 3u);
+    const Bounds area{{0, 0}, {pick(random, 200, 500), pick(random, 150, 400)}};
+    const Chops chops{1 + int(random() % 2), int(random() % 3), pick(random, 8, 60)};
+    std::vector<Contour> drawn;
+    for (int cluster = 3 + int(random() % 6); cluster > 0; --cluster) {
+        const unsigned side = unsigned(random() % 4);
+        const double way = side % 2 == 1 ? area.height() : area.width();
+        const Vec2 middle{pick(random, 0, way), pick(random, -1.3, 1.3) * chops.clearance};
+        const double spread = pick(random, 0.1, 1.6) * chops.clearance;
+        for (int i = 1 + int(random() % 7); i > 0; --i) {
+            const double w = std::exp(pick(random, std::log(0.02), std::log(1.2)));
+            const double h = std::exp(pick(random, std::log(0.02), std::log(1.2)));
+            const Vec2 low{middle.x + pick(random, -spread, spread),
+                           middle.y + pick(random, -spread, spread)};
+            const Vec2 high = low + Vec2{w, h} * chops.clearance;
+            Ring ring{low, {high.x, low.y}, high, {low.x, high.y}};
+            for (Vec2& p : ring)
+                p = atSide(p, side, area);
+            drawn.push_back(polyline(ring, true));
+        }
+    }
+    judged(drawn, area, chops);
+}
+
+// The second line has to end at the box. At its place it lies in the disc from edge to edge, so
+// that nothing of it would be left; along the disc there is much to cut.
+void ReviewChop::alongALargeDiscToAWall() {
+    const Bounds area{{0, 0}, {411.7, 300.7}};
+    const std::vector<Contour> drawn{circle({38, 196}, 300), rect(300, 200, 150, 10)};
+    const Chops chops{2, 0, 12.75};
+    const auto lines = chopLines(drawn, area, std::nullopt, chops);
+    const Verdict verdict = judge(lines, drawn, area, chops);
+    QVERIFY2(verdict.wrong.isEmpty(), qPrintable(verdict.wrong));
+    QCOMPARE(lines.size(), std::size_t(2));
+    QVERIFY(lines[1].isInterrupted);
+    double length = 0;
+    for (const auto& piece : lines[1].pieces)
+        for (std::size_t i = 1; i < piece.size(); ++i)
+            length += distance(piece[i - 1], piece[i]);
+    QVERIFY2(length > 200, qPrintable(QString::number(length)));
 }
 
 // Very many tiny parts, like the dots of a pattern, that lie across the edge or just outside: no
