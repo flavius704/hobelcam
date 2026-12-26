@@ -185,7 +185,8 @@ Result<doc::ImportedDrawing> readPostScript(const doc::CommandContext& context,
                                             const QByteArray& file, io::PdfOptions options,
                                             const doc::ImportRequest& request) {
     const double unit = options.millimetresPerUnit.value_or(kMillimetresPerPoint);
-    io::ImportedPdf found;
+    io::ImportedPdf best;
+    qint64 mostPaths = -1;
     double step = 0.0;
     const auto readOne = [&](const ConvertedPostScript& converted) -> Result<PdfContent> {
         if (!context.goesOn(std::nullopt, QStringLiteral("Reading the drawing")))
@@ -201,19 +202,26 @@ Result<doc::ImportedDrawing> readPostScript(const doc::CommandContext& context,
             now.pathSteps = converted.pathSteps;
             now.pathsWithin = 2.0 * converted.step;
         }
-        found = io::readPdf(converted.pdf, now);
+        io::ImportedPdf found = io::readPdf(converted.pdf, now);
         if (found.error)
             return asResult(std::move(found), request).error();
-        step = (found.isExact ? converted.pathStep : converted.step) / converted.magnified;
-        PdfContent content{found.bounds, 0};
+        PdfContent content{found.bounds, 0, 0};
         for (const doc::ImportedLayer& layer : found.layers)
             content.paths += qint64(layer.objects.size());
+        for (const doc::ImportNote& note : found.notes)
+            if (note.code == u"clipped")
+                content.clipped += note.count;
+        if (!converted.isRough && content.paths > mostPaths) {
+            mostPaths = content.paths;
+            step = (found.isExact ? converted.pathStep : converted.step) / converted.magnified;
+            best = std::move(found);
+        }
         return content;
     };
-    const auto missing = convertPostScript(context, file, unit, readOne);
+    const auto missing = convertPostScript(context, file, unit, options.page, readOne);
     if (!missing)
         return missing.error();
-    auto read = asResult(std::move(found), request);
+    auto read = asResult(std::move(best), request);
     if (!read)
         return read;
     doc::ImportedDrawing drawing = std::move(read).value();

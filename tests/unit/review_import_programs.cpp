@@ -507,6 +507,41 @@ private slots:
         QCOMPARE(noteCodes(import(file, {{u"page"_s, 3}})), u"coarse"_s);
     }
 
+    // Only what is on the page that is asked for says how large it is.
+    void pageBesideALargeOne_data() {
+        QTest::addColumn<QByteArray>("before");
+        QTest::addColumn<QByteArray>("after");
+        const auto row = [](const char* name, const char* before, const char* after) {
+            QTest::newRow(name) << QByteArray(before) << QByteArray(after);
+        };
+        row("plain", "", " showpage ");
+        row("saved", "save ", " showpage restore ");
+        row("saved, shown after it", "save ", " restore showpage ");
+        row("copies", "/#copies 3 def ", " showpage ");
+        row("own end of the page", "<< /EndPage { exch pop 2 ne } >> setpagedevice ", " showpage ");
+        row("painted white", "gsave clippath 1 setgray fill grestore ", " showpage ");
+    }
+    void pageBesideALargeOne() {
+        if (QStandardPaths::findExecutable(u"gs"_s).isEmpty())
+            QSKIP("Ghostscript is not installed");
+        QFETCH(const QByteArray, before);
+        QFETCH(const QByteArray, after);
+        const QByteArray large = before + "0 0 moveto 900000 0 lineto stroke" + after;
+        const QByteArray small = before + kDrawing + after;
+        const QByteArray file = "%!PS-Adobe-3.0\n" + large + small + "showpage " + small + large;
+        const auto noted = [&](int page) {
+            QStringList codes = noteCodes(import(file, {{u"page"_s, page}})).split(u' ');
+            codes.removeAll(u"whole_page"_s);
+            return codes.join(u' ');
+        };
+        QCOMPARE(noted(1), u"coarse"_s);
+        QCOMPARE(noted(2), u""_s);
+        QCOMPARE(noted(3), u"nothing_drawn"_s);
+        QCOMPARE(noted(4), u""_s);
+        QCOMPARE(noted(5), u"coarse"_s);
+        QCOMPARE(boxOf(import(file, {{u"page"_s, 4}})), u"10 20 60 80"_s);
+    }
+
     // The end of the page is not looked at if the file does not say showpage, or catches the error.
     // Many EPS files leave showpage out, and their page comes out all the same.
     void movedPagesWithoutAnEnd_data() {

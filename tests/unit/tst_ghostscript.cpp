@@ -504,6 +504,11 @@ private slots:
             << QByteArray("0 0 moveto 1 0 lineto stroke 40 { .1 0 translate } repeat "
                           "0 0 moveto .1 0 lineto .1 .1 lineto stroke")
             << u"inch"_s << 2;
+        // In points they are lost only if they are further out than the margin of the page.
+        QTest::newRow("holes far away")
+            << QByteArray("0 0 moveto 100 0 lineto stroke "
+                          "0 1 4 { 20 mul 10 add 52 .1 0 360 arc fill } for")
+            << QString() << 6;
     }
     void smallThingsOutsideOfTheRest() {
         if (!m_isThere)
@@ -512,11 +517,10 @@ private slots:
         QFETCH(const QString, units);
         QFETCH(const int, contours);
         Session session(m_registry, hobel::test::emptyProject());
-        const auto reply = session.run(u"project.import"_s,
-                                       {{u"sheet"_s, u"s1"_s},
-                                        {u"file"_s, write(u"in.eps"_s, eps(drawing))},
-                                        {u"units"_s, units}},
-                                       Author::Mcp);
+        QJsonObject arguments{{u"sheet"_s, u"s1"_s}, {u"file"_s, write(u"in.eps"_s, eps(drawing))}};
+        if (!units.isEmpty())
+            arguments.insert(u"units"_s, units);
+        const auto reply = session.run(u"project.import"_s, arguments, Author::Mcp);
         QVERIFY2(reply, reply ? "" : qPrintable(reply.error().message));
         QCOMPARE(int(contoursIn(session.project()).size()), contours);
     }
@@ -620,27 +624,37 @@ private slots:
     void movedPagesAreRefused_data() {
         QTest::addColumn<QByteArray>("before");
         QTest::addColumn<QByteArray>("after");
+        QTest::addColumn<QByteArray>("afterNoMove");
         const QByteArray moves = "<< /PageOffset [300 300] >> systemdict /setpagedevice get exec ";
-        QTest::newRow("to its end") << moves << QByteArray();
-        QTest::newRow("showpage") << moves << QByteArray(" showpage");
-        QTest::newRow("quit") << moves << QByteArray(" quit");
-        QTest::newRow("showpage and quit") << moves << QByteArray(" showpage quit");
+        QTest::newRow("to its end") << moves << QByteArray() << QByteArray();
+        QTest::newRow("showpage") << moves << QByteArray(" showpage") << QByteArray(" showpage");
+        QTest::newRow("quit") << moves << QByteArray(" quit") << QByteArray(" quit");
+        QTest::newRow("showpage and quit")
+            << moves << QByteArray(" showpage quit") << QByteArray(" showpage quit");
         QTest::newRow("an end of the page of its own")
             << "<< /EndPage { pop pop true } >> setpagedevice " + moves
-            << QByteArray(" showpage quit");
+            << QByteArray(" showpage quit") << QByteArray(" showpage quit");
+        // At the end of the file all is in its place again.
+        QTest::newRow("an end of its own, moved back")
+            << "/was currentpagedevice /PageOffset get aload pop 2 array astore def "
+               "<< /EndPage { pop pop true } >> setpagedevice " +
+                   moves
+            << QByteArray(" showpage << /PageOffset was >> systemdict /setpagedevice get exec")
+            << QByteArray(" showpage");
     }
     void movedPagesAreRefused() {
         if (!m_isThere)
             QSKIP("Ghostscript is not installed");
         QFETCH(const QByteArray, before);
         QFETCH(const QByteArray, after);
+        QFETCH(const QByteArray, afterNoMove);
         const auto reply = import(eps(before + "10 10 moveto 20 30 lineto stroke" + after));
         QVERIFY(!reply);
         QCOMPARE(reply.error().code, u"converter_failed"_s);
-        // The same end without the move.
+        // The end of such a file is no reason by itself.
         QCOMPARE(differs(import(eps("<< /EndPage { exch pop 2 ne } >> setpagedevice "
                                     "10 10 moveto 20 30 lineto stroke" +
-                                    after)),
+                                    afterNoMove)),
                          {{10, 10}, {20, 30}}, 0.0025),
                  QString());
     }
