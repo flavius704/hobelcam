@@ -7,6 +7,7 @@
 #include "support/test_main.h"
 
 #include <QBuffer>
+#include <QElapsedTimer>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QXmlStreamReader>
@@ -534,6 +535,136 @@ private slots:
         QVERIFY(refused);
         QCOMPARE(refused->allowed.value_or(0), qint64(doc::kMostSegments));
         QCOMPARE(refused->measured.value_or(0), qint64(4000 * 1000 + 17));
+    }
+
+    // By the reviewer of M1-43. What is counted after edits on both sides of the limit is what
+    // a count from nothing says and what is written, also after taking an edit back.
+    void sizesAroundTheLimit() {
+#ifdef __SANITIZE_ADDRESS__
+        QSKIP("Counting 130 MiB several times takes minutes under the sanitizer");
+#endif
+        QByteArray paths;
+        for (int i = 1; i <= 200; ++i)
+            paths += "<path id=\"v" + QByteArray::number(i) + "\" d=\"M 0 0 L 1 1\" a=\"p:\"/>\n";
+        const Entries entries = project(svg(layer("l1", paths) + layer("l2", {}),
+                                            " xmlns:p=\"" + QByteArray(1 << 20, 'u') + '"'),
+                                        {}, "{\"s\":3,\"l\":4,\"v\":300}");
+        HblRead read = open(entries);
+        QCOMPARE(codeOf(read), str("accepted"));
+        QVERIFY(!read.readOnly);
+        const auto leave = [](doc::Session& session, int count) {
+            QStringList rest;
+            for (int i = count + 1; i <= 200; ++i)
+                rest.append(QStringLiteral("v%1").arg(i));
+            return bool(session.run(str("arrange.delete"), {{str("objects"), rest.join(u' ')}},
+                                    doc::Author::Gui));
+        };
+        const auto sizeOf = [](const HblSizes& sizes) {
+            const auto size = std::ranges::find(sizes.entries(), str(kSvg), &ZipSize::name);
+            return size == sizes.entries().end() ? -1 : size->size;
+        };
+        const qint64 original = sizeOf(read.sizes);
+        QCOMPARE(original, qint64(bytes(entries, kSvg).size()));
+        // The root has the URI once as well, so 126 more fit and 127 do not.
+        for (const int count : {128, 127, 126, 1}) {
+            doc::Session session(registry(), read.project);
+            QVERIFY(leave(session, count));
+            HblSizes anew;
+            const auto refused = read.sizes.check(session.project(), kWriter);
+            const auto alsoRefused = anew.check(session.project(), kWriter);
+            QCOMPARE(bool(refused), count > 126);
+            QCOMPARE(bool(alsoRefused), count > 126);
+            if (refused) {
+                QCOMPARE(refused->code, str("limit"));
+                QVERIFY(refused->measured.value_or(0) > refused->allowed.value_or(0));
+            } else {
+                QCOMPARE(sizeOf(read.sizes), sizeOf(anew));
+                const HblEntries made = hblEntries(session.project(), kWriter, {});
+                QVERIFY(!made.error);
+                QCOMPARE(sizeOf(read.sizes), qint64(bytes(made.entries, kSvg).size()));
+            }
+            // What undo goes back to.
+            QVERIFY(!read.sizes.check(read.project, kWriter));
+            QCOMPARE(sizeOf(read.sizes), original);
+        }
+        const HblEntries same = hblEntries(read.project, kWriter, {}, read.sizes);
+        QVERIFY(!same.error);
+        QVERIFY(bytes(same.entries, kSvg) == bytes(entries, kSvg));
+    }
+
+    // An object that cannot be written, behind the place where the counting stops. The file
+    // must never be written wrong, whatever else is done.
+    void problemBehindTheLimit() {
+#ifdef __SANITIZE_ADDRESS__
+        QSKIP("Counting 130 MiB several times takes minutes under the sanitizer");
+#endif
+        QByteArray paths;
+        for (int i = 1; i <= 140; ++i)
+            paths += "<path id=\"v" + QByteArray::number(i) + "\" d=\"M 0 0 L 1 1\" a=\"p:\"/>\n";
+        QByteArray many;
+        for (int i = 0; i < 126; ++i)
+            many += " a" + QByteArray::number(i) + "=\"p:x\"";
+        paths += "<path id=\"v141\" d=\"M 0 0 L 1 1\"" + many + "/>\n";
+        const Entries entries = project(svg(layer("l1", paths) + layer("l2", {}),
+                                            " xmlns:p=\"" + QByteArray(1 << 20, 'u') + '"'),
+                                        {}, "{\"s\":3,\"l\":4,\"v\":300}");
+        HblRead read = open(entries);
+        QCOMPARE(codeOf(read), str("accepted"));
+        doc::Session session(registry(), read.project);
+        QStringList most;
+        for (int i = 1; i <= 140; ++i)
+            most.append(QStringLiteral("v%1").arg(i));
+        QVERIFY(session.run(str("arrange.delete"), {{str("objects"), most.join(u' ')}},
+                            doc::Author::Gui));
+        const auto refused = read.sizes.check(session.project(), kWriter);
+        QVERIFY(refused);
+        QCOMPARE(refused->object, str("v141"));
+        const HblEntries same = hblEntries(read.project, kWriter, {}, read.sizes);
+        if (!same.error)
+            QVERIFY(bytes(same.entries, kSvg) == bytes(entries, kSvg));
+    }
+
+    // To measure how long it takes to open a file with a URI of 1 MiB in each of REVIEW_SHEETS
+    // sheets, used by REVIEW_OBJECTS objects with REVIEW_NAMES names each. At a62ddea 1 150 1
+    // takes 1 s, 8 150 1 takes 8 s, 1 10 120 takes 8 s and 4 10 120 takes 41 s.
+    void manySheetsWithLongNamespaces() {
+#ifdef __SANITIZE_ADDRESS__
+        QSKIP("Takes minutes under the sanitizer");
+#endif
+        const int sheets = qEnvironmentVariableIntValue("REVIEW_SHEETS");
+        if (!sheets)
+            QSKIP("Only to measure.");
+        QByteArray ids;
+        Entries entries = project({});
+        entries.resize(3);
+        QByteArray names;
+        for (int i = 0; i < qEnvironmentVariableIntValue("REVIEW_NAMES"); ++i)
+            names += " p:a" + QByteArray::number(i) + "=\"\"";
+        int next = 1;
+        for (int i = 1; i <= sheets; ++i) {
+            const QByteArray n = QByteArray::number(i);
+            QByteArray paths;
+            for (int k = 0; k < qEnvironmentVariableIntValue("REVIEW_OBJECTS"); ++k)
+                paths += "<path id=\"v" + QByteArray::number(next++) + "\" d=\"M 0 0 L 1 1\"" +
+                         names + "/>\n";
+            ids += (i > 1 ? ",\"s" : "\"s") + n + '"';
+            entries.push_back({str("sheets/s" + n + "/sheet.json"),
+                               sheetJson("s" + n, layerJson("l" + n), "l" + n)});
+            entries.push_back(
+                {str("sheets/s" + n + "/vectors.svg"),
+                 svg(layer("l" + n, paths), " xmlns:p=\"" + QByteArray(1 << 20, 'u') + '"')});
+        }
+        entries[2].bytes = "{\"name\":\"\",\"units\":\"mm\",\"size\":[10,20],\"sheets\":[" + ids +
+                           "],\"next\":{\"s\":2000,\"l\":2000,\"v\":1000000}}\n";
+        QElapsedTimer timer;
+        timer.start();
+        const HblRead read = open(entries);
+        const qint64 both = timer.restart();
+        (void)HblSizes().check(read.project, kWriter);
+        qInfo("%d sheets: %lld ms to open, %lld of it to count, %s, read only: %s", sheets,
+              static_cast<long long>(both), static_cast<long long>(timer.elapsed()),
+              qPrintable(read.error ? read.error->message : str("accepted")),
+              read.readOnly ? qPrintable(read.readOnly->message) : "no");
     }
 
     // The declaration that a value needs is one attribute more when it is written.

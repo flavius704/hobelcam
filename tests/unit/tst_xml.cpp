@@ -230,6 +230,34 @@ private slots:
         QCOMPARE(refused.error()->allowed, qint64(most.size()));
     }
 
+    // By the reviewer of M1-43: around the length from which namespaces are kept once.
+    void namespacesOfAnyLength() {
+        for (const int length : {1, 63, 64, 65, 66, 1000}) {
+            const QByteArray uri(length, 'u');
+            const auto twice = [&](const QByteArray& text) {
+                XmlReader reader(text);
+                Token token = reader.next();
+                while (token != Token::Failed && token != Token::Finished)
+                    token = reader.next();
+                return token == Token::Failed;
+            };
+            const QByteArray p = " xmlns:p=\"" + uri + '"';
+            const QByteArray q = " xmlns:q=\"" + uri + '"';
+            const QByteArray both = " p:b=\"1\" q:b=\"2\"";
+            QVERIFY(twice("<a" + p + q + both + "/>"));
+            // Declared by different elements, one of them after the first was closed.
+            QVERIFY(twice("<a" + p + "><c" + q + "><d" + both + "/></c></a>"));
+            QVERIFY(twice("<a" + p + "><c" + p + "/><c" + q + both + "/></a>"));
+            // Written with a reference, which is the same character.
+            QVERIFY(twice("<a" + p + " xmlns:q=\"&#117;" + uri.sliced(1) + '"' + both + "/>"));
+            // Others of the same length, a longer one, and one hidden by another.
+            QVERIFY(!twice("<a" + p + " xmlns:q=\"" + uri.sliced(1) + "v\"" + both + "/>"));
+            QVERIFY(!twice("<a" + p + " xmlns:q=\"" + uri + "u\"" + both + "/>"));
+            QVERIFY(!twice("<a" + p + q + "><c xmlns:q=\"" + uri + "w\"" + both + "/></a>"));
+            QVERIFY(!twice("<a" + p + q + " p:b=\"1\" q:c=\"2\" b=\"3\"/>"));
+        }
+    }
+
     // The names of attributes are compared with their namespaces, each with each. Comparing
     // these by their characters would take longer than a test may.
     void longNamespaces() {

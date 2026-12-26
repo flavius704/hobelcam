@@ -392,6 +392,71 @@ private slots:
             QVERIFY(import.part<QSpinBox>("page").isVisible());
         }
     }
+
+    // By the reviewer of M6-11, all in the same dialog: the pages go and come back, and a file
+    // that has pages keeps the chosen one.
+    void pagesGoAndComeBack() {
+        Import import(write(u"in"_s, pdf(3)));
+        QVERIFY(import.answers());
+        auto& page = import.part<QSpinBox>("page");
+        auto& units = import.part<QComboBox>("units");
+        const auto look = [&](const char16_t* unit) {
+            units.setCurrentIndex(units.findData(QString(unit)));
+            return import.answers();
+        };
+        page.setValue(3);
+        QVERIFY(import.answers());
+        QVERIFY2(look(u"mm"), qPrintable(import.warning()));
+        QCOMPARE(page.value(), 3);
+        for (const QByteArray& pageless : {dxf(), kSvg, wmf(), oldAi(onLayer(kAiLines))}) {
+            write(u"in"_s, pageless);
+            QVERIFY2(look(u"in"), qPrintable(import.warning()));
+            QVERIFY(!page.isVisible());
+            write(u"in"_s, pdf(2));
+            QVERIFY2(look(u"mm"), qPrintable(import.warning()));
+            QVERIFY(page.isVisible());
+            QCOMPARE(page.maximum(), 2);
+            QCOMPARE(page.value(), 1);
+            page.setValue(2);
+            QVERIFY2(import.answers(), qPrintable(import.warning()));
+        }
+    }
+
+    // Two things of the old file do not fit the new one, which must not go round in circles.
+    void neitherPagesNorColours() {
+        Import import(write(u"in"_s, pdf(2)));
+        QVERIFY(import.answers());
+        import.byColour();
+        QVERIFY(import.answers());
+        write(u"in"_s, dxf());
+        auto& units = import.part<QComboBox>("units");
+        units.setCurrentIndex(units.findData(u"mm"_s));
+        QVERIFY(!import.answers());
+        QVERIFY2(import.warning().contains(u"colour"), qPrintable(import.warning()));
+        QVERIFY(!import.part<QSpinBox>("page").isVisible());
+        import.layersBy().setCurrentIndex(import.layersBy().findData(u"file"_s));
+        QVERIFY2(import.answers(), qPrintable(import.warning()));
+        QSignalSpy imported(import.dialog.get(), &ImportDialog::imported);
+        import.button().click();
+        QVERIFY(until([&] { return !imported.isEmpty(); }));
+    }
+
+    // Fewer pages than the chosen one: that is no reason to forget them.
+    void fewerPages() {
+        Import import(write(u"in"_s, pdf(3)));
+        QVERIFY(import.answers());
+        auto& page = import.part<QSpinBox>("page");
+        page.setValue(3);
+        QVERIFY(import.answers());
+        write(u"in"_s, pdf(2));
+        auto& units = import.part<QComboBox>("units");
+        units.setCurrentIndex(units.findData(u"mm"_s));
+        QVERIFY(!import.answers());
+        QVERIFY(page.isVisible() && page.isEnabled());
+        page.setValue(2);
+        QVERIFY2(import.answers(), qPrintable(import.warning()));
+        QCOMPARE(page.maximum(), 2);
+    }
 };
 
 HOBEL_WIDGET_TEST_MAIN(ReviewLayersBy)

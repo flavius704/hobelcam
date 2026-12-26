@@ -10,6 +10,7 @@
 #include <QTemporaryDir>
 #include <QTest>
 
+#include <exception>
 #include <random>
 
 #ifndef Q_OS_WIN
@@ -219,6 +220,130 @@ private slots:
         QCOMPARE(bytesOf(file), "fourth");
         QCOMPARE(files().size(), 2);
 #endif
+    }
+
+    // By the reviewer of M1-51: what must not differ between a short and a long name.
+    void anyNameTheSame_data() {
+        QTest::addColumn<int>("length");
+        for (const int length : {8, 247, 248, 249, 255})
+            QTest::addRow("%d", length) << length;
+    }
+    void anyNameTheSame() {
+#ifdef Q_OS_WIN
+        QSKIP("Links and permissions work differently there.");
+#else
+        QFETCH(const int, length);
+        QVERIFY(QFile::remove(path()));
+        const QString name(length, u'x');
+        const QString file = m_dir->filePath(name);
+        const auto save = [](const QString& to, const QByteArray& text) {
+            StagedFile staged(to);
+            return !staged.writeBytes(text, goesOn) && !staged.replace();
+        };
+
+        // A new file may be read by whoever the umask lets read it, as any other.
+        QVERIFY(save(file, "new"));
+        const QString plain = m_dir->filePath(str("plain"));
+        QFile other(plain);
+        QVERIFY(other.open(QIODevice::WriteOnly));
+        other.close();
+        QCOMPARE(QFile::permissions(file), QFile::permissions(plain));
+        QVERIFY(QFile::remove(plain));
+
+        // One that only its owner may read is not readable by others while it is replaced.
+        QVERIFY(QFile::setPermissions(file, QFile::ReadOwner | QFile::WriteOwner));
+        {
+            StagedFile staged(file);
+            QVERIFY(!staged.writeBytes("secret", goesOn));
+            for (const QFileInfo& each :
+                 QDir(m_dir->path()).entryInfoList(QDir::Files | QDir::Hidden))
+                QVERIFY(!(each.permissions() & (QFile::ReadGroup | QFile::ReadOther)));
+            QVERIFY(!staged.replace());
+        }
+        QVERIFY(!(QFile::permissions(file) & (QFile::ReadGroup | QFile::ReadOther)));
+
+        // Two at once do not disturb each other, and the last one wins.
+        {
+            StagedFile one(file);
+            StagedFile two(file);
+            QVERIFY(!one.writeBytes("one", goesOn));
+            QVERIFY(!two.writeBytes("two", goesOn));
+            QVERIFY(!two.replace());
+            QCOMPARE(bytesOf(file), "two");
+            QVERIFY(!one.replace());
+            QCOMPARE(bytesOf(file), "one");
+        }
+
+        // Cancelled halfway.
+        {
+            StagedFile staged(file);
+            int calls = 0;
+            QVERIFY(staged.writeBytes(noise(9'000'000), [&] { return ++calls > 2; }));
+        }
+        QCOMPARE(bytesOf(file), "one");
+        QCOMPARE(files(), QStringList{name});
+
+        // A relative name, and a relative link in another folder.
+        const QString before = QDir::currentPath();
+        QVERIFY(QDir::setCurrent(m_dir->path()));
+        const bool isSaved = save(name, "relative");
+        QVERIFY(QDir::setCurrent(before));
+        QVERIFY(isSaved);
+        QCOMPARE(bytesOf(file), "relative");
+        QVERIFY(QDir(m_dir->path()).mkdir(str("inside")));
+        const QString link = m_dir->filePath(str("inside/link"));
+        QVERIFY(QFile::link(str("../") + name, link));
+        QVERIFY(save(link, "by link"));
+        QVERIFY(QFileInfo(link).isSymLink());
+        QCOMPARE(bytesOf(file), "by link");
+        QCOMPARE(files(), QStringList{name});
+
+        // The folder refuses new files.
+        const auto all = QFile::permissions(m_dir->path());
+        QVERIFY(QFile::setPermissions(m_dir->path(), QFile::ReadOwner | QFile::ExeOwner));
+        const bool isRefused = !save(file, "no");
+        QVERIFY(QFile::setPermissions(m_dir->path(), all));
+        QVERIFY(isRefused);
+        QCOMPARE(bytesOf(file), "by link");
+#endif
+    }
+
+    // A link to a link to a file that is not there yet.
+    void linksToNothing_data() { anyNameTheSame_data(); }
+    void linksToNothing() {
+#ifdef Q_OS_WIN
+        QSKIP("Links work differently there.");
+#else
+        QFETCH(const int, length);
+        const QString file = m_dir->filePath(QString(length, u'x'));
+        QVERIFY(QFile::link(file, m_dir->filePath(str("second"))));
+        QVERIFY(QFile::link(m_dir->filePath(str("second")), m_dir->filePath(str("first"))));
+        for (const char* text : {"once", "again"}) {
+            StagedFile staged(m_dir->filePath(str("first")));
+            const auto error = staged.writeBytes(text, goesOn);
+            QVERIFY2(!error, error ? qPrintable(error->message) : "");
+            QVERIFY(!staged.replace());
+            QCOMPARE(bytesOf(file), text);
+            QVERIFY(QFileInfo(m_dir->filePath(str("first"))).isSymLink());
+            QVERIFY(QFileInfo(m_dir->filePath(str("second"))).isSymLink());
+        }
+#endif
+    }
+
+    // Not Unicode. Whether it can be saved is up to the system, but it must not throw.
+    void halfACharacter() {
+        const QString file = m_dir->filePath(QString(250, u'x') + QChar(0xd800));
+        for (int i = 0; i < 2; ++i) {
+            bool hasThrown = false;
+            try {
+                StagedFile staged(file);
+                if (!staged.writeBytes("text", goesOn))
+                    (void)staged.replace();
+            } catch (const std::exception&) {
+                hasThrown = true;
+            }
+            QVERIFY(!hasThrown);
+        }
     }
 
     // Something else has the name by the time of the replacing.
