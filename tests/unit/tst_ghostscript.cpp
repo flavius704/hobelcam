@@ -483,6 +483,111 @@ private slots:
         QCOMPARE(sides, (std::vector<std::size_t>{6, 4, 4, 1}));
     }
 
+    // What is small in points is smaller than a dot of the rough version, and is not in its bounds.
+    // In a larger unit it is a part of the drawing like any other.
+    void smallThingsOutsideOfTheRest_data() {
+        QTest::addColumn<QByteArray>("drawing");
+        QTest::addColumn<QString>("units");
+        QTest::addColumn<int>("contours");
+        const QByteArray line = "0 0 moveto 10 0 lineto stroke ";
+        const QByteArray holes = "1 2 9 { 5 .06 0 360 arc fill } for";
+        QTest::newRow("alone") << QByteArray("3 3 .05 0 360 arc fill") << u"inch"_s << 1;
+        QTest::newRow("holes, inch") << line + holes << u"inch"_s << 6;
+        QTest::newRow("holes, cm") << line + holes << u"cm"_s << 6;
+        QTest::newRow("holes, m") << line + holes << u"m"_s << 6;
+        QTest::newRow("letters")
+            << QByteArray("0 0 moveto 3 0 lineto stroke /Helvetica findfont .05 scalefont setfont "
+                          "1 2.5 moveto (Hello) show")
+            << u"m"_s << 8;
+        // So far from the middle of the rough version, one alone is less than its steps.
+        QTest::newRow("moved in small steps")
+            << QByteArray("0 0 moveto 1 0 lineto stroke 40 { .1 0 translate } repeat "
+                          "0 0 moveto .1 0 lineto .1 .1 lineto stroke")
+            << u"inch"_s << 2;
+    }
+    void smallThingsOutsideOfTheRest() {
+        if (!m_isThere)
+            QSKIP("Ghostscript is not installed");
+        QFETCH(const QByteArray, drawing);
+        QFETCH(const QString, units);
+        QFETCH(const int, contours);
+        Session session(m_registry, hobel::test::emptyProject());
+        const auto reply = session.run(u"project.import"_s,
+                                       {{u"sheet"_s, u"s1"_s},
+                                        {u"file"_s, write(u"in.eps"_s, eps(drawing))},
+                                        {u"units"_s, units}},
+                                       Author::Mcp);
+        QVERIFY2(reply, reply ? "" : qPrintable(reply.error().message));
+        QCOMPARE(int(contoursIn(session.project()).size()), contours);
+    }
+
+    // The magnification has to be there once, whatever the file does to its page.
+    void sizeStays_data() {
+        QTest::addColumn<QByteArray>("before");
+        QTest::addColumn<QString>("units");
+        QTest::addColumn<double>("times");
+        const QByteArray again = "currentpagedevice setpagedevice ";
+        QTest::newRow("the same page again, cm") << again << u"cm"_s << 1.0;
+        QTest::newRow("the same page again, inch") << again << u"inch"_s << 1.0;
+        QTest::newRow("a changed copy")
+            << QByteArray("currentpagedevice dup length dict copy dup /Install [ { 2 2 scale } "
+                          "/exec load currentpagedevice /Install get /exec load ] cvx put "
+                          "setpagedevice ")
+            << u"cm"_s << 2.0;
+        QTest::newRow("in systemdict")
+            << QByteArray("systemdict begin << /Install { 2 2 scale } >> setpagedevice end ")
+            << u"m"_s << 2.0;
+        QTest::newRow("another page and back")
+            << QByteArray("save << /Install { 2 2 scale } >> setpagedevice restore ") << u"m"_s
+            << 1.0;
+    }
+    void sizeStays() {
+        if (!m_isThere)
+            QSKIP("Ghostscript is not installed");
+        QFETCH(const QByteArray, before);
+        QFETCH(const QString, units);
+        QFETCH(const double, times);
+        const auto reply =
+            import(eps(before + ".1 .1 moveto .4 .3 lineto stroke"), {{u"units"_s, units}});
+        const double unit = units == u"m" ? 1000.0 : units == u"cm" ? 10.0 : 25.4;
+        const double points = times * unit / kPoint;
+        QCOMPARE(differs(reply, {{0.1 * points, 0.1 * points}, {0.4 * points, 0.3 * points}}, 0.02),
+                 QString());
+    }
+
+    // What the clipping of the file hides is not missing. Rounded, the rough version shows some of
+    // what lies just outside.
+    void hiddenIsNotLeftOut_data() {
+        QTest::addColumn<QByteArray>("drawing");
+        QTest::newRow("beside the clip")
+            << QByteArray(".3 .3 99.4 99.4 rectclip 99.9 10 5 5 rectfill "
+                          "20 20 moveto 30 20 lineto 30 40 lineto fill");
+        QTest::newRow("hatched box") << QByteArray(
+            "20.3 20.3 30.4 30.4 rectclip 0 .7 100 { dup 0 moveto 100 lineto stroke } for");
+        QTest::newRow("hatched circle")
+            << QByteArray("50 50 20 0 360 arc clip newpath "
+                          "0 .7 100 { dup 0 moveto 100 lineto stroke } for");
+    }
+    void hiddenIsNotLeftOut() {
+        if (!m_isThere)
+            QSKIP("Ghostscript is not installed");
+        QFETCH(const QByteArray, drawing);
+        const auto reply = import(eps(drawing));
+        QVERIFY(reply);
+        QVERIFY(!notesOf(reply.value()).contains(u"left_out"_s));
+    }
+
+    // PostScript has 24 bits for a place, wherever the drawing begins. These are 0.4 mm off.
+    void coarseIfItIsFarOut() {
+        if (!m_isThere)
+            QSKIP("Ghostscript is not installed");
+        const auto reply = import(eps("20001.0371 5000.5111 moveto 20004.0777 5000.5111 lineto "
+                                      "20004.0777 5003.5333 lineto stroke"),
+                                  {{u"units"_s, u"m"_s}});
+        QVERIFY(reply);
+        QVERIFY(notesOf(reply.value()).contains(u"coarse"_s));
+    }
+
     // What the file does to its page itself counts, and the paths are still those of the file.
     void pageScaledByTheFile() {
         if (!m_isThere)
