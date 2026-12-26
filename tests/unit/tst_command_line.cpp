@@ -17,6 +17,7 @@
 #include <QTest>
 
 #include <csignal>
+#include <map>
 #include <memory>
 #include <thread>
 
@@ -996,6 +997,53 @@ private slots:
         QCOMPARE(nameIn("job.hbl"), inFile);
         QCOMPARE(nameIn("other.hbl"), inOther);
     }
+    // Review of M1-62: the changes to two projects. Whatever is said about the one, those to the
+    // other are neither overwritten nor given up, also if it is reached through a link.
+    void leavesTheOtherRecord() {
+        qputenv("XDG_STATE_HOME", file("state").toUtf8());
+        for (const char* name : {"a.hbl", "b.hbl"}) {
+            makeProject(name);
+            const auto gui = opened(name);
+            QVERIFY(gui);
+            QCOMPARE(doneAt(gui->command("layer.rename", obj({{"id", "l1"}, {"name", "Oak"}}))), 1);
+            gui->process->kill();
+            QVERIFY(gui->process->waitForFinished(kLong));
+        }
+        const auto records = [&] {
+            std::map<QString, QByteArray> all;
+            const QDir folder(file("state/hobelcam/recovery"));
+            for (const QString& name : folder.entryList(QDir::Files)) {
+                QFile record(folder.filePath(name));
+                all[name] = record.open(QIODevice::ReadOnly) ? record.readAll() : "unreadable";
+            }
+            return all;
+        };
+        const auto both = records();
+        QCOMPARE(both.size(), std::size_t(2));
+        QVERIFY(QFile::link(m_dir->path(), file("link")));
+        for (const char* other : {"b.hbl", "./b.hbl", "link/b.hbl"}) {
+            for (const bool overwrite : {false, true}) {
+                QStringList typed =
+                    words({"project", "save-as", "a.hbl", "--path", other, "--json"});
+                if (overwrite)
+                    typed << str("--overwrite");
+                const Ran ran = hobel(typed);
+                QCOMPARE(ran.exit, 1);
+                QCOMPARE(ran.error().value(str("code")).toString(), str("recovery_required"));
+                QVERIFY(ran.err.contains("still_unsaved"));
+                QVERIFY(records() == both);
+            }
+        }
+        QCOMPARE(hobel(words({"project", "close", "link/b.hbl", "--discard"})).exit, 0);
+        const auto left = records();
+        QCOMPARE(left.size(), std::size_t(1));
+        QVERIFY(both.at(left.begin()->first) == left.begin()->second);
+        QCOMPARE(
+            hobel(words({"project", "save-as", "a.hbl", "--path", "b.hbl", "--overwrite"})).exit,
+            0);
+        QVERIFY(records().empty());
+    }
+
     void nothingToSettle() {
         qputenv("XDG_STATE_HOME", file("state").toUtf8());
         for (const char* command : {"recover", "save", "close"}) {

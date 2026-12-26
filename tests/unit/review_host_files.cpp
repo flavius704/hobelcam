@@ -989,6 +989,44 @@ private slots:
         QVERIFY(isUntouched);
     }
 
+    // Review of M1-63. The same, but the path is the project's own, in some spelling: all of them
+    // do what project.save does, and the other host learns of it before it writes over the file.
+    void ownPathWhileMovedFileIsOpen_data() {
+        QTest::addColumn<QString>("name");
+        QTest::addColumn<bool>("overwrite");
+        for (const char* name : {"", "jobs/own.hbl", "jobs//own.hbl", "moved/../jobs/./own.hbl"})
+            for (const bool overwrite : {false, true})
+                QTest::addRow("%s%s", *name ? name : "save", overwrite ? ", overwrite" : "")
+                    << str(name) << overwrite;
+    }
+    void ownPathWhileMovedFileIsOpen() {
+        QFETCH(QString, name);
+        QFETCH(bool, overwrite);
+        auto gui = edited();
+        QVERIFY(gui && QDir(m_dir->path()).mkdir(str("jobs")));
+        QCOMPARE(doneAt(saveAs(*gui, str("jobs/own.hbl"))), 2);
+        QCOMPARE(doneAt(draw(*gui)), 3);
+        QVERIFY(QDir(m_dir->path()).rename(str("jobs"), str("moved")) &&
+                QFile::link(file("moved"), file("jobs")));
+        auto other = start(existing(str("moved/own.hbl")), Mode::Open);
+        QVERIFY(other && other->record.instance != gui->record.instance);
+        QCOMPARE(doneAt(draw(*other)), 1);
+        const QByteArray old = bytesOf(file("moved/own.hbl"));
+        const QString code =
+            codeOf(name.isEmpty() ? save(*gui, overwrite) : saveAs(*gui, name, overwrite));
+        const bool isUntouched = bytesOf(file("moved/own.hbl")) == old;
+        const QString theirs = codeOf(save(*other));
+        qInfo("\"%s\", untouched: %d, the other host's save: \"%s\"", qPrintable(code),
+              int(isUntouched), qPrintable(theirs));
+        QCOMPARE(isUntouched, !code.isEmpty());
+        QCOMPARE(theirs, isUntouched ? QString() : str("file_changed"));
+        // Neither has lost its own changes.
+        QCOMPARE(doneAt(saveAs(*other, str("theirs.hbl"))), 1);
+        QCOMPARE(doneAt(saveAs(*gui, str("ours.hbl"))), 3);
+        QCOMPARE(objectsIn(file("theirs.hbl")), 3);
+        QCOMPARE(objectsIn(file("ours.hbl")), 3);
+    }
+
     // Second review of M1-61. Once that host is gone the project can go to its folder's new path,
     // unless the host left changes there. Its old path is free then.
     void movedProjectFollowsItsFolder_data() {
