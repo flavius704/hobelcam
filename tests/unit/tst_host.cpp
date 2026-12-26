@@ -1061,6 +1061,85 @@ private slots:
         QCOMPARE(revisionOf(mcp->command("project.undo")), 7);
     }
 
+    // Only the answer is cut. What a batch refers to, and what result.ids gives, stay whole.
+    void cutIdsAreStillThere() {
+        auto mcp = open(Role::Mcp, obj({{"rows", 15}}));
+        QVERIFY(mcp);
+        const auto step = [](const char* name, const QJsonObject& args) {
+            return QJsonObject{{str("name"), str(name)}, {str("args"), args}};
+        };
+        // Leaves the ids some 8000 of the bytes that there are.
+        const QJsonObject large = step("test.big-edit", obj({{"size", 7 * 1024 * 1024 - 8000}}));
+        const QJsonObject copy = step("arrange.copy", obj({{"objects", "all"}}));
+        const auto batch = [&](const QJsonArray& steps, bool isPreview = false) {
+            return mcp->sendCommand("project.batch", obj({{"steps", steps}}),
+                                    isPreview ? obj({{"dry_run", true}}) : QJsonObject());
+        };
+        const auto resultsOf = [](const QJsonObject& reply) {
+            return reply.value(str("value"))[str("results")].toArray();
+        };
+
+        const QJsonObject deleted = Peer::content(
+            mcp->reply(batch({large, copy, step("arrange.delete", obj({{"objects", "$1.ids"}}))})));
+        QCOMPARE(revisionOf(deleted), 1);
+        // The first step has added one.
+        QCOMPARE(resultsOf(deleted)[1][str("ids_total")], QJsonValue(1501));
+        QVERIFY(resultsOf(deleted)[1][str("ids")].toArray().size() < 1024);
+        QCOMPARE(resultsOf(deleted)[2][str("removed")], QJsonValue(1501));
+
+        for (const bool isPreview : {true, false}) {
+            const auto id = batch({large, copy}, isPreview);
+            const QJsonObject copied = Peer::content(mcp->reply(id));
+            QCOMPARE(revisionOf(copied), isPreview ? 1 : 2);
+            QCOMPARE(resultsOf(copied)[1][str("ids_total")], QJsonValue(1502));
+            const QStringList some = textsOf(resultsOf(copied)[1][str("ids")]);
+            QStringList all;
+            for (const int offset : {0, 1024})
+                all += textsOf(mcp->call("result.ids", obj({{"request", id},
+                                                            {"list", "created"},
+                                                            {"offset", offset},
+                                                            {"limit", 1024}}))
+                                   .value(str("ids")));
+            QCOMPARE(all.size(), 1503); // with the new one of the first step
+            QVERIFY(!some.isEmpty());
+            for (const QString& each : some)
+                QVERIFY(all.contains(each));
+        }
+        QCOMPARE(revisionOf(mcp->command("project.undo")), 3);
+        QCOMPARE(revisionOf(mcp->command("project.redo")), 4);
+
+        // What is too large without any ids is refused as before.
+        const QJsonObject tooLarge = step("test.big-edit", obj({{"size", 7 * 1024 * 1024}}));
+        const QJsonObject refused = Peer::content(mcp->reply(batch({tooLarge, copy})));
+        QCOMPARE(codeOf(refused), str("limit"));
+        QCOMPARE(revisionOf(mcp->call("ping")), 4);
+    }
+
+    void manyStepsWithManyIds() {
+        auto mcp = open(Role::Mcp);
+        QVERIFY(mcp);
+        QJsonArray steps;
+        for (int i = 0; i < 1024; ++i)
+            steps.append(i % 2 == 0
+                             ? QJsonObject{{str("name"), str("test.many-ids")},
+                                           {str("args"), obj({{"count", i == 0 ? 0 : 2000}})}}
+                             : QJsonObject{{str("name"), str("layer.rename")},
+                                           {str("args"),
+                                            obj({{"id", "l1"}, {"name", QString::number(i)}})}});
+        const QJsonArray results = mcp->command("project.batch", obj({{"steps", steps}}))
+                                       .value(str("value"))[str("results")]
+                                       .toArray();
+        QCOMPARE(results.size(), 1024);
+        QCOMPARE(results[0], QJsonValue(obj({{"ids", QJsonArray()}, {"last", true}})));
+        QCOMPARE(results[1], QJsonValue(QJsonObject()));
+        const auto left = results[2][str("ids")].toArray().size();
+        QVERIFY(left > 1200 && left < 1310); // 7 MiB / 511 / 11
+        for (int i = 2; i < 1024; i += 2) {
+            QCOMPARE(results[i][str("ids")].toArray().size(), left);
+            QCOMPARE(results[i][str("ids_total")], QJsonValue(2000));
+        }
+    }
+
     // Nobody works on what the file format could not hold.
     void notSavable() {
         auto mcp = open(Role::Mcp);
