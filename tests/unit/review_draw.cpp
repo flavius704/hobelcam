@@ -18,9 +18,11 @@ int main() {
         const auto initial = s.version();
         args["on"] = "s1";
         auto r = s.run(name, args, Author::Cli);
-        if (r || s.version() != initial || s.lastCommit()) {
+        if (r || r.error().code != "degenerate" || s.version() != initial || s.lastCommit()) {
             const auto leaf = findObject(s.project(), "v1");
-            std::printf("expected refusal for %s", qPrintable(name));
+            std::printf("expected refusal as degenerate for %s", qPrintable(name));
+            if (!r)
+                std::printf(", got %s", qPrintable(r.error().code));
             if (leaf) {
                 const auto& contour = std::get<Path>(leaf->object->content).contours.front();
                 std::printf(", committed length %.12g area %.12g", contour.length(),
