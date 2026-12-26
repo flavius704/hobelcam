@@ -1030,6 +1030,21 @@ private slots:
                         }
     }
 
+    // An edge that passes through the last thousandth of the tip leaves nothing that counts.
+    void tipThatIsCrossed() {
+        const auto crossed = [](double from) {
+            return *ContourBuilder({0, 0})
+                        .lineTo({10, 0})
+                        .lineTo({10, -5})
+                        .lineTo({5, from - 5})
+                        .lineTo({from - 5, 5})
+                        .lineTo({0, 10})
+                        .close();
+        };
+        QCOMPARE(chamfer(crossed(0.001), 2.0, {0}).corners, reports({{0, R::Treated}}));
+        QCOMPARE(chamfer(crossed(0.01), 2.0, {0}).corners, reports({{0, R::CutsContour}}));
+    }
+
     // Random contours of straight edges that cross each other as they like. Whether another
     // edge passes through the triangle that a chamfer cuts off is asked by a plain test of
     // which side points are on.
