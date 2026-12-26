@@ -840,6 +840,117 @@ private slots:
         QCOMPARE(ran.error().value(str("code")).toString(), str("unexpected_argument"));
     }
 
+    // What becomes of them, by a command that says so. In JSON, the notes are lines of their own.
+    void settlesWhatACrashLeft_data() {
+        QTest::addColumn<QString>("file");
+        QTest::addColumn<QStringList>("typed");
+        QTest::addColumn<QString>("fails");
+        QTest::addColumn<QString>("note");
+        QTest::addColumn<QString>("inFile"); // the name of the layer there, empty if there is none
+        QTest::addColumn<QString>("inOther");
+        QTest::addColumn<int>("left");
+        const auto row = [](const char* name, const char* file, const QStringList& typed,
+                            const char* fails, const char* note, const char* inFile,
+                            const char* inOther, int left) {
+            QTest::newRow(name) << str(file) << typed << str(fails) << str(note) << str(inFile)
+                                << str(inOther) << left;
+        };
+        const QStringList discard = words({"project", "close", "job.hbl", "--discard"});
+        const QStringList save = words({"project", "save", "job.hbl"});
+        const QStringList over = words({"project", "save", "job.hbl", "--overwrite"});
+        const QStringList saveAs = words({"project", "save-as", "job.hbl", "--path", "other.hbl"});
+        const QStringList recover = words({"project", "recover", "job.hbl"});
+        row("give up", "same", discard, "", "given_up", "Pine", "", 0);
+        row("save", "same", save, "", "recovered", "Oak", "", 0);
+        row("save as", "same", saveAs, "", "recovered", "Pine", "Oak", 0);
+        row("no word about them", "same", words({"project", "close", "job.hbl"}),
+            "recovery_required", "", "Pine", "", 1);
+        row("both words", "same", words({"project", "close", "job.hbl", "--discard", "--save"}),
+            "recovery_required", "", "Pine", "", 1);
+        row("replaced, recover", "replaced", recover, "file_changed", "still_unsaved", "Ash", "",
+            1);
+        row("replaced, save", "replaced", save, "file_changed", "still_unsaved", "Ash", "", 1);
+        row("replaced, overwrite", "replaced", over, "", "recovered", "Oak", "", 0);
+        row("replaced, save as", "replaced", saveAs, "", "recovered", "Ash", "Oak", 0);
+        row("replaced, give up", "replaced", discard, "", "given_up", "Ash", "", 0);
+        row("gone, recover", "gone", recover, "file_changed", "still_unsaved", "", "", 1);
+        row("gone, overwrite", "gone", over, "", "recovered", "Oak", "", 0);
+        row("gone, save as", "gone", saveAs, "", "recovered", "", "Oak", 0);
+        row("gone, give up", "gone", discard, "", "given_up", "", "", 0);
+        row("nowhere to save", "same",
+            words({"project", "save-as", "job.hbl", "--path", "none/other.hbl"}), "not_found",
+            "still_unsaved", "Pine", "", 1);
+    }
+    void settlesWhatACrashLeft() {
+        QFETCH(const QString, file);
+        QFETCH(const QStringList, typed);
+        QFETCH(const QString, fails);
+        QFETCH(const QString, note);
+        QFETCH(const QString, inFile);
+        QFETCH(const QString, inOther);
+        QFETCH(const int, left);
+        const auto named = [](const char* path, const char* name) {
+            return words({"layer", "rename", path, "--id", "l1", "--name", name});
+        };
+        const QString own = this->file("job.hbl");
+        qputenv("XDG_STATE_HOME", this->file("state").toUtf8());
+        makeProject("job.hbl");
+        QCOMPARE(hobel(named("job.hbl", "Pine")).exit, 0);
+        const auto gui = opened("job.hbl");
+        QVERIFY(gui);
+        QCOMPARE(doneAt(gui->command("layer.rename", obj({{"id", "l1"}, {"name", "Oak"}}))), 1);
+        gui->process->kill();
+        QVERIFY(gui->process->waitForFinished(kLong));
+        if (file != str("same"))
+            QVERIFY(QFile::remove(own));
+        if (file == str("replaced")) {
+            makeProject("new.hbl");
+            QCOMPARE(hobel(named("new.hbl", "Ash")).exit, 0);
+            QVERIFY(QFile::rename(this->file("new.hbl"), own));
+        }
+
+        const Ran ran = hobel(typed + words({"--json"}));
+        QVERIFY2(ran.exit == (fails.isEmpty() ? 0 : 1), ran.err.constData());
+        if (!fails.isEmpty())
+            QCOMPARE(ran.error().value(str("code")).toString(), fails);
+        for (const char* code : {"given_up", "recovered", "still_unsaved"})
+            QCOMPARE(ran.err.contains(QByteArray("\"code\":\"") + code + '"'), note == str(code));
+        QTRY_COMPARE(int(ask(words({"unsaved"})).value(str("projects")).toArray().size()), left);
+
+        const auto nameIn = [&](const char* path) {
+            if (!QFileInfo::exists(this->file(path)))
+                return QString();
+            const QString copy = this->file("look.hbl");
+            QFile::remove(copy);
+            if (!QFile::copy(this->file(path), copy))
+                return str("not copied");
+            const QByteArray about = hobel(words({"project", "info", "look.hbl", "--json"})).out;
+            for (const char* name : {"Oak", "Pine", "Ash"})
+                if (about.contains(name))
+                    return str(name);
+            return str("none of them");
+        };
+        QCOMPARE(nameIn("job.hbl"), inFile);
+        QCOMPARE(nameIn("other.hbl"), inOther);
+    }
+    void nothingToSettle() {
+        qputenv("XDG_STATE_HOME", file("state").toUtf8());
+        for (const char* command : {"recover", "save", "close"}) {
+            QStringList typed = words({"project", command, "gone.hbl", "--json"});
+            if (str(command) == str("close"))
+                typed << str("--discard");
+            const Ran ran = hobel(typed);
+            QCOMPARE(ran.exit, 1);
+            QCOMPARE(ran.error().value(str("code")).toString(), str("not_found"));
+            QVERIFY2(ran.err.contains("gone.hbl"), ran.err.constData());
+        }
+        QVERIFY(!QFileInfo::exists(file("gone.hbl")));
+        // As ever, if all is saved.
+        makeProject("job.hbl");
+        const Ran ran = hobel(words({"project", "close", "job.hbl", "--discard", "--json"}));
+        QVERIFY2(ran.exit == 0 && ran.err.isEmpty(), ran.err.constData());
+    }
+
     void openElsewhere() {
         makeProject("job.hbl");
         const auto gui = opened("job.hbl");

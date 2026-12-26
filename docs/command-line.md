@@ -63,9 +63,17 @@ What an EPS or PostScript file draws more than 1.4 km from its 0, 0 is missing.
 of the program stopped, the latest first. `hobel project recover <project.hbl>` brings them back and
 saves them. A project that never had a file (`untitled=true`) is recovered in the window. `state` is
 `unsaved`; or `damaged`, then recovering puts the changes aside and says why; or `other_version`,
-then only the version of the program that wrote them can recover them. If they cannot be saved,
-for example because somebody has replaced the file, they stay in this list, and the window can deal
-with them. Projects that are open are not listed. With `--json` the list is `projects`.
+then only the version of the program that wrote them can recover them. Projects that are open are not
+listed. With `--json` the list is `projects`.
+
+If they cannot be saved, for example because somebody has replaced or deleted the file, they stay in
+this list. Then, and also instead of `recover`, three commands say what becomes of them:
+
+- `hobel project save job.hbl --overwrite` writes them over the file that is there now.
+- `hobel project save-as job.hbl --path other.hbl` writes the project with them to another file.
+- `hobel project close job.hbl --discard` gives them up. The file stays as it is.
+
+Every other command is refused with `recovery_required` and leaves them alone.
 
 ## When it is saved
 
