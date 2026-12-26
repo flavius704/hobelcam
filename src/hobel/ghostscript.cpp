@@ -115,24 +115,25 @@ const char* const kWritesNoPaths = "userdict /HobelCAM get /gives { null } put";
 // the page of the rough version, and then it may lie outside of the final one. So all lines are
 // drawn with the plain matrix of the page. The path is no longer changed by that. The width and
 // the dashes are numbers in the scale of the file, and with a pen that is far too wide Ghostscript
-// leaves lines out.
+// leaves lines out. Whether there are dashes has to stay, as the user is told of them.
 const char* const kPlainPen =
     "userdict /HobelCAM get begin "
-    "/strokes { gsave { initmatrix 1 setlinewidth [] 0 setdash stroke } stopped grestore "
+    "/thin { 1 setlinewidth currentdash pop length 0 eq { [] } { [1] } ifelse 0 setdash } bind def "
+    "/strokes { gsave { initmatrix //HobelCAM /thin get exec stroke } stopped grestore "
     "{ stop } if newpath } bind def "
     // Whether the last operand is a matrix, which changes only the pen here.
     "/pen? { dup type dup /arraytype eq exch /packedarraytype eq or { dup rcheck "
     "{ dup length 6 eq { true 1 index "
     "{ type dup /realtype eq exch /integertype eq or and } forall } "
     "{ false } ifelse } { false } ifelse } { false } ifelse } bind def "
-    // Takes it away, and puts it back if the painting fails.
-    "/pen null def /takes { pen? not { null } if /pen exch def } bind def "
-    "/returns { pen dup null eq { pop } if } bind def "
+    // Takes it away, and puts it back if the painting fails. It may be executable.
+    "/takes { /pen null def pen? not { null } if /pen exch def } bind def "
+    "/returns { /pen load dup null eq { pop } if } bind def "
     // Leaves the matrix that makes the pen of "rectstroke" the plain one.
     "/plain { mark { b defaultmatrix a currentmatrix c invertmatrix matrix concatmatrix } stopped "
     "{ cleartomark $error /newerror false put matrix } { exch pop } ifelse } bind def end "
-    "userdict /HobelCAMrectstroke { //HobelCAM begin takes end "
-    "gsave { 1 setlinewidth [] 0 setdash //HobelCAM begin plain end rectstroke } stopped grestore "
+    "userdict /HobelCAMrectstroke { //HobelCAM begin { takes } stopped end { stop } if "
+    "gsave { //HobelCAM begin thin plain end rectstroke } stopped grestore "
     "{ pop //HobelCAM begin returns end stop } if } bind put userdict /rectstroke "
     "/HobelCAMrectstroke cvx put";
 const char* const kPaintsBetweenMarks =
@@ -148,10 +149,12 @@ constexpr std::array kPaintsOperand{std::array{"ufill", "/pen null def", "fill"}
                                     std::array{"ustroke", "takes", "stroke"}};
 const char* const kInSteps =
     "//HobelCAM /path null put //HobelCAM /depth 0 put "
-    "userdict /HobelCAM%1 { //HobelCAM begin %2 dup /path exch def /depth count 1 sub def end "
+    "userdict /HobelCAM%1 { //HobelCAM begin "
+    "{ %2 dup /path exch def /depth count 1 sub def } stopped dup { pop returns true } if end "
+    "{ stop } if "
     "gsave { newpath uappend HobelCAM%3 } stopped grestore "
     // The path is still there if it could not be read.
-    "{ //HobelCAM begin count depth lt { path } if returns end stop } if } "
+    "{ //HobelCAM begin count depth lt { /path load } if returns end stop } if } "
     "bind put userdict /%1 /HobelCAM%1 cvx put";
 // "bind" settles for good what an operator in a procedure means, also if the file gives its name
 // to something else later, which may well use that procedure. It does so only for true operators,
@@ -166,9 +169,11 @@ const char* const kBindsPaints =
     "exch setglobal } bind def "
     // Packed ones are copied, and each can be in many places: without the copies made before,
     // twenty inside each other can be a million. Such a key is slow to find, so only some are kept.
-    "/most 100 def /copies most dict def "
+    "/most 100 def "
+    // What is global cannot hold what is local.
+    "/forgets { currentglobal false setglobal /copies most dict def setglobal } bind def forgets "
     "/again { copies 1 index known { copies exch get } { dup settles readonly "
-    "copies length most ge { /copies most dict def } if "
+    "copies length most ge { forgets } if "
     "copies 3 -1 roll 2 index put } ifelse } bind def "
     "/settles { dup rcheck { 0 1 2 index length 1 sub { 1 index 1 index get "
     "dup type /nametype eq "
@@ -185,7 +190,7 @@ const char* const kBindsPaints =
     "} for bind } if } bind def end "
     // If that fails, as with thousands inside each other, "bind" alone has to do.
     "userdict /HobelCAMbind { dup type dup /arraytype eq exch /packedarraytype eq or "
-    "{ dup mark exch //HobelCAM begin /copies most dict def { settles } stopped end "
+    "{ dup mark exch //HobelCAM begin forgets { settles } stopped end "
     "{ cleartomark $error /newerror false put } { exch pop exch pop } ifelse } if bind } bind put "
     "userdict /bind /HobelCAMbind cvx put";
 
