@@ -92,8 +92,8 @@ enum class ContourEnd { Start, End };
 // Lengthens the first or last segment of an open contour, a line along its line
 // and an arc along its circle, to the first place where it meets one of
 // `boundaries` or the contour itself. A meeting at the present end does not
-// count, so extending again goes on to the next boundary. An arc stops before it
-// becomes a full circle.
+// count, so extending again goes on to the next boundary. Neither does one at the start
+// of an arc: it stops before it becomes a full circle.
 PathOutcome extend(const Contour& contour, ContourEnd end, const std::vector<Contour>& boundaries);
 
 // Which ends join() joins, of those that are near each other.

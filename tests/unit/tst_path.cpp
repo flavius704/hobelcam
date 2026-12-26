@@ -567,6 +567,44 @@ private slots:
                  R::CubicEnd);
     }
 
+    // Rounding must not take the place where a circle touches a line for one further on.
+    void extendGoesOnFromASmoothTouch() {
+        int stuck = 0;
+        for (const double radius : {5.0, 100.0, 1000.0, 1e5})
+            for (int turn = 0; turn < 24; ++turn) {
+                const double way = turn * std::numbers::pi / 12.0 + 0.1;
+                const auto on = [&](double angle) {
+                    return Vec2{std::cos(way + angle), std::sin(way + angle)} * radius;
+                };
+                const Vec2 along{-std::sin(way), std::cos(way)};
+                // Ends where the line touches its circle.
+                const Contour arc =
+                    *ContourBuilder(on(-0.5)).arcTo(on(0.0), std::tan(0.125)).open();
+                const Contour touching = *ContourBuilder(on(0.0) - along * (0.7 * radius))
+                                              .lineTo(on(0.0) + along * (0.9 * radius))
+                                              .open();
+                stuck += extend(arc, ContourEnd::End, {touching}).result != PathResult::NoBoundary;
+                stuck += extend(arc.reversed(), ContourEnd::Start, {touching.reversed()}).result !=
+                         PathResult::NoBoundary;
+                // One that crosses the circle further on still stops it.
+                const Contour wall = *ContourBuilder(on(1.0) * 0.8).lineTo(on(1.0) * 1.2).open();
+                const PathOutcome out = extend(arc, ContourEnd::End, {touching, wall});
+                QCOMPARE(out.result, PathResult::Done);
+                QVERIFY(distance(out.contours[0].end(), on(1.0)) < tol::kSamePoint);
+            }
+        QCOMPARE(stuck, 0);
+    }
+
+    // One that lies on the circle up to the start is met where it begins.
+    void extendStopsAtAnArcOnItsCircle() {
+        const auto on = [](double angle) { return Vec2{std::cos(angle), std::sin(angle)} * 100.0; };
+        const Contour arc = *ContourBuilder(on(0.0)).arcTo(on(1.0), std::tan(0.25)).open();
+        const Contour before = *ContourBuilder(on(-0.8)).arcTo(on(0.0), std::tan(0.2)).open();
+        const PathOutcome out = extend(arc, ContourEnd::End, {before});
+        QCOMPARE(out.result, PathResult::Done);
+        QVERIFY(distance(out.contours[0].end(), on(-0.8)) < tol::kSamePoint);
+    }
+
     void joinInAnyOrderAndDirection() {
         const Contour a = polyline({{0, 0}, {1, 0}});
         const Contour b = polyline({{2, 0}, {1, 0}});

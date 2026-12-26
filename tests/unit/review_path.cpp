@@ -636,8 +636,6 @@ private slots:
                 QCOMPARE(out.result, R::Done);
                 worst = std::max(worst, std::abs(dot2(out.contours[0].end() - foot, way)));
             }
-        QEXPECT_FAIL("", "found from a centre 10,000 km away and more: about 1e-4 mm off",
-                     Continue);
         QVERIFY(worst < tol::kSamePoint);
     }
 
@@ -654,7 +652,6 @@ private slots:
                     *ContourBuilder(way * -50.0).lineTo({0, 0}).arcTo(tip, std::tan(0.125)).open();
                 closedRound += extend(path, ContourEnd::End, {}).result != R::NoBoundary;
             }
-        QEXPECT_FAIL("", "older than M4-14: ends a hair beside its own start instead", Continue);
         QCOMPARE(closedRound, 0);
     }
 
