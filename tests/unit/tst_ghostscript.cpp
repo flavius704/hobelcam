@@ -604,6 +604,29 @@ private slots:
               "7 {0 0 99 99 setbbox 10 10 moveto (a) lineto} [1 0 0 1 0 0] {ustroke} stopped "
               "{pop pop} if 7 eq {corner stroke} if",
               {10, 10});
+        bound("operands of a rectangle with an executable matrix that failed",
+              "7 (a) 20 30 40 {1 0 0 1 0 0} {rectstroke} stopped "
+              "{count 6 eq {clear corner stroke} if} if",
+              {10, 10});
+        // The path has been read already when its pattern fails.
+        bound("operands of a user path whose pattern failed",
+              "corner /P << /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 5 5] /XStep 5 "
+              "/YStep 5 /PaintProc {pop stop} >> matrix makepattern def gsave P setpattern "
+              "{0 0 99 99 setbbox 50 50 moveto 90 50 lineto} {ustroke} stopped grestore {pop} if "
+              "stroke",
+              {10, 10});
+        // Without any operand it fails too, and then no dictionary of ours may stay open.
+        for (const char* const name : {"rectstroke", "ustroke", "ufill", "ueofill"})
+            bound(qPrintable(u"a dictionary after a failed "_s + QLatin1String(name)),
+                  "5 dict begin /corner {20 20 moveto 60 20 lineto} def {" + QByteArray(name) +
+                      "} stopped {clear} if end corner stroke",
+                  {10, 10});
+        // The copies of packed procedures are kept in the kind of memory that can hold them.
+        bound("bound while global memory is in use",
+              "true setpacking /p {1 pop {2 pop stroke} exec} def false setpacking "
+              "true setglobal /p load bind false setglobal /q exch def /stroke {newpath} def "
+              "corner q",
+              {10, 10});
         // Nearly flat, so that the matrix of the pen has almost no inverse.
         uneven("a rectangle that is nearly flat",
                "[1 .6 3.0001 1.8002 0 0] concat 0 0 700 170 rectstroke");
@@ -650,6 +673,24 @@ private slots:
         for (std::size_t i = 0; i < starts.size(); ++i)
             QVERIFY2(geom::distance(contours[i].start(), starts[i] * kPoint) < 0.001,
                      qPrintable(QString::number(i)));
+    }
+
+    // Dashed lines come in as whole ones, and the user is told so.
+    void dashesAreTold() {
+        if (!m_isThere)
+            QSKIP("Ghostscript is not installed");
+        for (const char* const drawing :
+             {"10 10 moveto 40 10 lineto stroke", "20 30 40 50 rectstroke",
+              "{0 0 99 99 setbbox 10 10 moveto 40 10 lineto} ustroke"}) {
+            Session session(m_registry, hobel::test::emptyProject());
+            const auto reply = session.run(
+                u"project.import"_s,
+                {{u"sheet"_s, u"s1"_s},
+                 {u"file"_s, write(u"in.eps"_s, eps("[3 2] 0 setdash " + QByteArray(drawing)))}},
+                Author::Mcp);
+            QVERIFY(reply);
+            QCOMPARE(notesOf(reply.value()), QStringList{u"dashed"_s});
+        }
     }
 
     // The letters come from the font and not from the file, so they never pass the marks.
