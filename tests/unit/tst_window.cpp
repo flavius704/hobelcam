@@ -4687,6 +4687,47 @@ private slots:
         QCOMPARE(frameOf(shop, 0), str("100.00,100.00 200.00,205.00"));
     }
 
+    // The first side is clicked before the host has answered to a move, and the second after.
+    void sideOfWhatWasJustMoved() {
+        Workshop shop(1);
+        shop.click({10, 25});
+        action(shop.window, "T-Bones...")->trigger();
+        Below{shop}.number().setText(str("3"));
+        shop.key(Qt::Key_Right, Qt::ShiftModifier);
+        QVERIFY(shop.settles());
+        const double by = contoursOf(shop, 0)[0].bounds().min.x - 10.0;
+        shop.key(Qt::Key_Right, Qt::ShiftModifier);
+        shop.click({35 + 2 * by, 40});
+        QCOMPARE(shop.canvas().marks().sides.size(), std::size_t(1));
+        QVERIFY(shop.settles());
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.messages, QStringList());
+        shop.click({60 + 2 * by, 25});
+        QVERIFY(shop.settles());
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.messages, QStringList{str("Corners changed: 1.")});
+    }
+
+    // Four parts that touch. Each side of a corner is one that another part has too, but only one
+    // part has both.
+    void tBonesAmongFour() {
+        for (int part = 0; part < 4; ++part) {
+            Workshop shop(0);
+            for (const geom::Vec2 at : {geom::Vec2{100, 100}, {200, 100}, {100, 200}, {200, 200}})
+                rectangleAt(shop, at, 100, 100);
+            action(shop.window, "T-Bones...")->trigger();
+            Below{shop}.number().setText(str("5"));
+            shop.click({200, part < 2 ? 150.0 : 250.0});
+            shop.click({part % 2 ? 250.0 : 150.0, 200});
+            QVERIFY(shop.settles());
+            QVERIFY(shop.settles());
+            QVERIFY2(shop.messages == QStringList{str("Corners changed: 1.")},
+                     qPrintable(QString::number(part) + shop.messages.join(u'|')));
+            for (int i = 0; i < 4; ++i)
+                QCOMPARE(segmentsOf(shop, std::size_t(i)) > 4, i == part);
+        }
+    }
+
     // Whoever clicks faster than the host answers may lose a corner, but does not get another.
     void tBonesFast() {
         Workshop shop(2);

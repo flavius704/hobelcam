@@ -251,6 +251,10 @@ bool WorkingCopy::isBehind() const {
            (m_client.view() && m_client.view()->revision < m_stepped);
 }
 
+bool WorkingCopy::isAhead() const {
+    return std::ranges::any_of(m_edits, &WorkingCopy::isShown);
+}
+
 bool WorkingCopy::isShown(const Edit& edit) {
     return edit.way || edit.isRemoval || edit.shape || !edit.layer.isEmpty();
 }

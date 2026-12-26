@@ -474,7 +474,8 @@ std::vector<Command> cornerCommands() {
                            "Instead of edge, which then means nothing: of the two edges of a "
                            "corner, the centre lies on the one nearer to this point. If both are "
                            "equally near, on the one that reaches further left at the corner, "
-                           "or else further down.")
+                           "or else further down. A single closed curve counts as two edges, "
+                           "one from each end to its middle.")
                      .mm(),
                  Field::number("largest_deviation",
                                "How far from 90 degrees a corner may be to be cut.")

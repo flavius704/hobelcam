@@ -681,10 +681,23 @@ struct Accepted {
     Bounds bounds;
 };
 
+// A single curve that comes back to its start is both edges of the corner there. Which of them a
+// point is near to, its halves tell.
+Segment halfAtCorner(const Segment& edge, bool isIn, bool isOnlyOne) {
+    if (!isOnlyOne)
+        return edge;
+    const auto halves = edge.split(0.5);
+    return isIn ? halves.second : halves.first;
+}
+
 // The edge of a corner for which this is larger carries the T-bone's centre.
-double fitness(const Segment& edge, Vec2 direction, const Method& method) {
-    if (method.near)
-        return -distance(edge.pointAt(nearestParameter(edge, *method.near)), *method.near);
+double fitness(const Segment& edge, Vec2 direction, const Method& method, bool isIn,
+               bool isOnlyOne) {
+    if (method.near) {
+        const Vec2 near = *method.near;
+        const Segment part = halfAtCorner(edge, isIn, isOnlyOne);
+        return -distance(part.pointAt(nearestParameter(part, near)), near);
+    }
     switch (method.edge) {
     case TboneEdge::Longer:
         return edge.length();
@@ -807,8 +820,8 @@ CornerResult Corners::treat(std::size_t vertex, double angle) {
     if (m_method.kind == Method::Kind::Tbone) {
         if (std::abs(angle - std::numbers::pi / 2.0) > m_method.largestDeviation)
             return CornerResult::NotRightAngle;
-        const double keyIn = fitness(in, dIn, m_method);
-        const double keyOut = fitness(out, dOut, m_method);
+        const double keyIn = fitness(in, dIn, m_method, true, n == 1);
+        const double keyOut = fitness(out, dOut, m_method, false, n == 1);
         const auto onIn = atDistance(in, corner, r, true);
         const auto onOut = atDistance(out, corner, r, false);
         if (keyIn > keyOut || keyOut > keyIn)

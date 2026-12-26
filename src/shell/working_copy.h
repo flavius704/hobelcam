@@ -75,6 +75,9 @@ public:
     void redo(ProjectClient::Reply reply, ProjectClient::Seen seen);
     // Whether something that the person did is on its way that view() does not show yet.
     bool isBehind() const;
+    // Whether view() shows something of theirs that the view of the host does not have yet. What
+    // is changed that way is there anew once the host has done it, at the same place.
+    bool isAhead() const;
     // The revision that the person can have seen.
     std::int64_t seen() const { return m_asSeen.value_or(m_began.value_or(m_client.seen())); }
     // Runs `act`, whose edits are about the project as it was seen in this revision.

@@ -878,7 +878,7 @@ bool ProjectTab::isAtCorners() const {
 CornerPicker::Look ProjectTab::showCorner(std::optional<geom::Vec2> point) {
     const PathTool& tool = m_pathPanel->tool();
     const bool wasHeld = m_corners.kept().has_value();
-    m_corners.check(m_canvas->index(), m_copy->isBehind());
+    m_corners.check(m_canvas->index(), m_copy->isBehind() || m_copy->isAhead());
     if (wasHeld && !m_corners.kept())
         emit said(tr("The side that was clicked first has changed. Click it again."));
     CornerPicker::Look look;
@@ -948,7 +948,8 @@ void ProjectTab::carryOut(const CornerPicker::Look& look, geom::Vec2 point) {
     case Kind::Nothing:
         return;
     case Kind::Side:
-        m_corners.keep(m_canvas->index(), point, m_canvas->reach(), m_copy->isBehind());
+        m_corners.keep(m_canvas->index(), point, m_canvas->reach(),
+                       m_copy->isBehind() || m_copy->isAhead());
         showCorner(point);
         return;
     case Kind::Same:
