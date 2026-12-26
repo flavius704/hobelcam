@@ -370,10 +370,14 @@ std::optional<Contour> moveHandle(const Contour& contour, std::size_t node, Node
         to = now.at + way;
     }
     segments[*own] = withHandle(segments[*own], side, to);
-    // Of the two only what changed: a line of no length may stay beside the handle.
-    if (isPoint(segments[*own], 2.0 * kLeast) ||
-        (isTurning && isPoint(segments[*beside(contour, node, opposite)], 2.0 * kLeast)))
+    // Of the two only what changed: a very short line may stay beside the handle.
+    if (isPoint(segments[*own], 2.0 * kLeast))
         return std::nullopt;
+    if (isTurning) {
+        const Segment& other = segments[*beside(contour, node, opposite)];
+        if (other.kind() == Kind::Cubic && isPoint(other, 2.0 * kLeast))
+            return std::nullopt;
+    }
     return Contour::fromSegments(std::move(segments), contour.closed());
 }
 
