@@ -1040,6 +1040,14 @@ private slots:
         const auto third = import(two, {{u"page"_s, 3}});
         QVERIFY(!third);
         QCOMPARE(third.error().argument, u"page"_s);
+        // The first page is larger, and "restore" must not bring back what is known about it. The
+        // circle is smaller than a dot of the rough version, so it is found in no other way.
+        const auto small = import("%!PS-Adobe-3.0\n%%Pages: 2\n0 0 moveto 1000 0 lineto "
+                                  "1000 1000 lineto stroke showpage\nsave 10 10 moveto "
+                                  "20 20 lineto stroke restore 500 500 .1 0 360 arc fill "
+                                  "showpage\n%%EOF\n",
+                                  {{u"page"_s, 2}});
+        QCOMPARE(differs(small, {{10, 10}, {500.1, 500.1}}, 0.0025), QString());
     }
 
     // A small picture for Windows around it, as old programs wrote.
