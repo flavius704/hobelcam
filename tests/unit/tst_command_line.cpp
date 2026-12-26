@@ -840,6 +840,69 @@ private slots:
         QCOMPARE(ran.error().value(str("code")).toString(), str("unexpected_argument"));
     }
 
+    // Those that cannot be recovered now are named with the reason, and stay as they are.
+    void namesWhatCannotBeRecovered() {
+        qputenv("XDG_STATE_HOME", file("state").toUtf8());
+        QVERIFY(QDir().mkdir(file("stick")));
+        makeProject("stick/job.hbl");
+        const QString path = QFileInfo(file("stick/job.hbl")).canonicalFilePath();
+        const auto gui = opened("stick/job.hbl");
+        QVERIFY(gui);
+        QCOMPARE(doneAt(gui->command("layer.rename", obj({{"id", "l1"}, {"name", "Oak"}}))), 1);
+        gui->process->kill();
+        QVERIFY(gui->process->waitForFinished(kLong));
+        const auto only = [&] {
+            const QJsonArray all = ask(words({"unsaved"})).value(str("projects")).toArray();
+            return all.size() == 1 ? all[0].toObject() : QJsonObject();
+        };
+        QCOMPARE(only().value(str("state")).toString(), str("unsaved"));
+        QVERIFY(!only().contains(str("record")));
+
+        QVERIFY(QDir().rename(file("stick"), file("away")));
+        QJsonObject left = only();
+        QCOMPARE(left.value(str("state")).toString(), str("no_folder"));
+        QCOMPARE(left.value(str("path")).toString(), path);
+        const QString record = left.value(str("record")).toString();
+        const auto bytes = [&] {
+            QFile opened(record);
+            return opened.open(QIODevice::ReadOnly) ? opened.readAll() : QByteArray();
+        };
+        const QByteArray before = bytes();
+        QVERIFY(before.size() > 100);
+        const Ran shown = hobel(words({"unsaved"}));
+        QVERIFY2(shown.exit == 0 && shown.out.contains("state=no_folder") &&
+                     shown.out.contains(record.toUtf8()),
+                 shown.out.constData());
+
+        QVERIFY(QDir().rename(file("away"), file("stick")));
+        QVERIFY(QFile::rename(path, file("mine.hbl")) && QFile::link(file("mine.hbl"), path));
+        QCOMPARE(only().value(str("state")).toString(), str("other_file"));
+        QCOMPARE(only().value(str("record")).toString(), record);
+        QCOMPARE(bytes(), before);
+        QVERIFY(QFile::remove(path) && QFile::rename(file("mine.hbl"), path));
+
+        QByteArray wrong = before;
+        wrong[30] = char(wrong[30] ^ 1);
+        const auto put = [&](const QByteArray& all) {
+            QFile opened(record);
+            return opened.open(QIODevice::WriteOnly) && opened.write(all) == all.size();
+        };
+        QVERIFY(put(wrong));
+        QCOMPARE(only().value(str("state")).toString(), str("unreadable"));
+        QCOMPARE(only().value(str("path")).toString(), QString());
+        QCOMPARE(bytes(), wrong);
+        QVERIFY(put(before));
+        const Ran ran = hobel(words({"project", "recover", "stick/job.hbl", "--json"}));
+        QVERIFY2(ran.exit == 0, ran.err.constData());
+        QCOMPARE(ask(words({"unsaved"})), obj({{"projects", QJsonArray()}}));
+
+        const Ran help = hobel(words({"unsaved", "--help"}));
+        QCOMPARE(help.exit, 0);
+        for (const char* state :
+             {"unsaved", "damaged", "other_version", "no_folder", "other_file", "unreadable"})
+            QVERIFY2(help.out.contains(QByteArray("  ") + state), state);
+    }
+
     // What becomes of them, by a command that says so. In JSON, the notes are lines of their own.
     void settlesWhatACrashLeft_data() {
         QTest::addColumn<QString>("file");

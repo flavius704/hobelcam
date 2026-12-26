@@ -343,41 +343,53 @@ void MainWindow::lookForUnsaved(Unasked unasked) {
         m_unsaved->activateWindow();
         return;
     }
-    if (m_looking && m_looking->state() != QProcess::NotRunning)
+    if (unasked == Unasked::No)
+        statusBar()->showMessage(tr("Looking for unsaved projects..."));
+    if (m_looking) {
+        // The one that began with the program. From now on somebody waits for it.
+        if (unasked == Unasked::No)
+            m_unasked = unasked;
         return;
+    }
+    m_unasked = unasked;
     // Only `hobel` can read what a crash left.
     m_looking = std::make_unique<QProcess>();
     m_looking->setProgram(m_hosts.program);
     m_looking->setArguments({text("unsaved"), text("--json")});
     m_looking->setStandardInputFile(QProcess::nullDevice());
     connect(
-        m_looking.get(), &QProcess::finished, this, [this, unasked] { showUnsaved(unasked); },
+        m_looking.get(), &QProcess::finished, this, [this] { showUnsaved(); },
         Qt::QueuedConnection);
     connect(
         m_looking.get(), &QProcess::errorOccurred, this,
-        [this, unasked](QProcess::ProcessError error) {
+        [this](QProcess::ProcessError error) {
             if (error == QProcess::FailedToStart)
-                showUnsaved(unasked);
+                showUnsaved();
         },
         Qt::QueuedConnection);
     m_looking->start();
 }
 
-void MainWindow::showUnsaved(Unasked unasked) {
-    auto projects = readUnsaved(m_looking->readAllStandardOutput());
+void MainWindow::showUnsaved() {
+    auto unsaved = readUnsaved(m_looking->readAllStandardOutput());
+    m_looking.reset();
+    const bool isAsked = m_unasked == Unasked::No;
+    if (isAsked)
+        statusBar()->clearMessage();
     // A tab asks for itself.
-    if (projects)
-        std::erase_if(*projects,
+    if (unsaved)
+        std::erase_if(unsaved->projects,
                       [this](const UnsavedProject& each) { return indexOf(each.path) >= 0; });
-    if (!projects || projects->empty()) {
-        if (unasked == Unasked::No)
-            statusBar()->showMessage(projects
+    // What cannot be recovered is no reason to disturb anybody at every start.
+    if (!unsaved || (unsaved->projects.empty() && (!isAsked || unsaved->left.empty()))) {
+        if (isAsked)
+            statusBar()->showMessage(unsaved
                                          ? tr("There is nothing to recover.")
                                          : tr("It could not be found out what can be recovered."),
                                      kSaidFor);
         return;
     }
-    m_unsaved = new UnsavedDialog(*projects, this);
+    m_unsaved = new UnsavedDialog(*unsaved, this);
     m_unsaved->setAttribute(Qt::WA_DeleteOnClose);
     connect(m_unsaved, &QDialog::accepted, this, [this] {
         for (const proto::ProjectPath& path : m_unsaved->chosen())
