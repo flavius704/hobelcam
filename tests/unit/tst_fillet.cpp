@@ -1045,6 +1045,41 @@ private slots:
         QCOMPARE(chamfer(crossed(0.01), 2.0, {0}).corners, reports({{0, R::CutsContour}}));
     }
 
+    // The arc comes over the line 4 from the corner and round to it: no other part, but the
+    // corner is crossed all the same.
+    void edgesThatCrossEachOther() {
+        const Vec2 centre{2, -3};
+        const double radius = std::sqrt(13.0);
+        const Vec2 above = centre + Vec2{0, radius};
+        // Clockwise from above over (4, 0) and round below to the corner.
+        const double sweep = -2.0 * std::numbers::pi + std::atan2(2.0, 3.0);
+        const Contour loop = *ContourBuilder({0, 0})
+                                  .lineTo({20, 0})
+                                  .lineTo({20, 10})
+                                  .lineTo({2, 10})
+                                  .lineTo(above)
+                                  .arcTo({0, 0}, std::tan(sweep / 4.0))
+                                  .close();
+        const CornerOutcome past = chamfer(loop, 6.0, {0});
+        QCOMPARE(past.corners, reports({{0, R::CutsContour}}));
+        QCOMPARE(past.contour, loop);
+        QCOMPARE(chamfer(loop, 3.0, {0}).corners, reports({{0, R::Treated}}));
+    }
+
+    // An edge that runs along the cut, inside it, is another part that passes through.
+    void edgeAlongTheCut() {
+        const Contour crossed = *ContourBuilder({0, 0})
+                                     .lineTo({10, 0})
+                                     .lineTo({10, -5})
+                                     .lineTo({-5, 10})
+                                     .lineTo({0, 10})
+                                     .close();
+        QCOMPARE(chamfer(crossed, 4.999, {0}).corners, reports({{0, R::Treated}}));
+        const double deep = 5.0 + 2.0 * std::numbers::sqrt2 * tol::kCurve;
+        for (const double size : {1.0001 * deep, 5.1, 8.0})
+            QCOMPARE(chamfer(crossed, size, {0}).corners, reports({{0, R::CutsContour}}));
+    }
+
     // Random contours of straight edges that cross each other as they like. Whether another
     // edge passes through the triangle that a chamfer cuts off is asked by a plain test of
     // which side points are on.

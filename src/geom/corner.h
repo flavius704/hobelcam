@@ -49,7 +49,9 @@ enum class CornerResult {
     EdgeTooShort,
     // The cut would meet another part of the contour, or another corner's cut, or nothing
     // would be left of the contour. Fillet and chamfer: or another part of a closed contour passes
-    // through the corner that would be cut off, further than twice tol::kCurve from its tips.
+    // through the corner that would be cut off, further than twice tol::kCurve from its tips and
+    // from the cut, or the two edges cross each other there. A part that runs exactly along both
+    // edges all the way is not found.
     CutsContour,
     // T-bone only: the angle is further from 90 degrees than allowed.
     NotRightAngle,

@@ -115,7 +115,9 @@ QString whyLeft(CornerResult why) {
     case CornerResult::EdgeTooShort:
         return Say::tr("A side of this corner is too short for it.");
     case CornerResult::CutsContour:
-        return Say::tr("The cut would meet another part of the outline.");
+        return Say::tr(
+            "The cut would meet another part of the outline, or the outline crosses itself "
+            "here.");
     case CornerResult::NotRightAngle:
         return Say::tr("This corner is not at a right angle.");
     case CornerResult::NoFit:

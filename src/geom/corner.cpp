@@ -1106,6 +1106,8 @@ bool Corners::passesThroughCorner(std::size_t vertex, double tIn, double tOut,
         return least <= 2.0 * tol::kCurve;
     };
     const auto crosses = [&](std::size_t j, std::size_t edge, double from, double to) {
+        if (staysBeside(m_segments[edge], m_segments[j]))
+            return false;
         for (const Meeting& meeting : meetings(m_segments[j], m_segments[edge]))
             if (meeting.tb > from && meeting.tb < to && !isAtAnEnd(meeting.point) &&
                 changesSides(passageAt(m_segments, j, meeting.ta),
@@ -1113,17 +1115,20 @@ bool Corners::passesThroughCorner(std::size_t vertex, double tIn, double tOut,
                 return true;
         return false;
     };
+    const Bounds around = boundsOf(outline);
     const auto isInside = [&](Vec2 p) {
+        if (p.x < around.min.x || p.x > around.max.x || p.y < around.min.y || p.y > around.max.y)
+            return false;
         double seen = 0.0;
-        for (const Segment& side : outline) {
-            if (distance(side.pointAt(nearestParameter(side, p)), p) <= tol::kCurve)
-                return false;
+        for (const Segment& side : outline)
             seen += angleSeen(side, p);
-        }
-        return std::abs(seen) > std::numbers::pi;
+        return std::abs(seen) > std::numbers::pi &&
+               std::none_of(outline.begin(), outline.end(), [&](const Segment& side) {
+                   return distance(side.pointAt(nearestParameter(side, p)), p) <= tol::kCurve;
+               });
     };
     bool found = false;
-    boxes().at(detail::grown(boundsOf(outline), tol::kSamePoint), [&](std::size_t j) {
+    boxes().at(detail::grown(around, tol::kSamePoint), [&](std::size_t j) {
         found = (j != inIndex && crosses(j, inIndex, tIn, 1.0)) ||
                 (j != vertex && crosses(j, vertex, 0.0, tOut));
         // Not of the two edges: they can bend into the corner behind a fillet between them.
