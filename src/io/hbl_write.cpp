@@ -300,13 +300,62 @@ void escape(QByteArrayView value, QByteArray& out) {
     out += value.sliced(plain);
 }
 
+// What was found out about long namespace URIs. One can be megabytes long and stand for every
+// attribute of thousands of objects, so each is looked at once, however often it is used.
+class LongUris {
+public:
+    struct Uri {
+        QString text;         // keeps the memory from being used again
+        qsizetype number = 0; // the same for equal ones
+        qint64 bytes = 0;     // escaped
+        bool isXmlText = false;
+    };
+
+    static bool isLong(const QString& uri) { return uri.size() > 256; }
+
+    const Uri& look(const QString& uri) {
+        const auto known = m_byMemory.constFind(uri.constData());
+        if (known != m_byMemory.cend() && known->text.size() == uri.size())
+            return *known;
+        QByteArray escaped;
+        escape(uri.toUtf8(), escaped);
+        auto number = m_numbers.constFind(uri);
+        if (number == m_numbers.cend())
+            number = m_numbers.insert(uri, m_numbers.size());
+        return *m_byMemory.insert(uri.constData(),
+                                  {uri, *number, escaped.size(), io::isXmlText(uri)});
+    }
+
+    bool isXmlText(const QString& uri) {
+        return isLong(uri) ? look(uri).isXmlText : io::isXmlText(uri);
+    }
+    bool areEqual(const QString& a, const QString& b) {
+        if (a.size() != b.size())
+            return false;
+        return isLong(a) ? look(a).number == look(b).number : a == b;
+    }
+
+private:
+    QHash<const QChar*, Uri> m_byMemory;
+    QHash<QString, qsizetype> m_numbers;
+};
+
 constexpr int kIndentation = 2; // spaces for each level
 
 // Writes the lines of vectors.svg to a buffer, or stops at the first thing the format
 // cannot hold. The sizes come from the same lines, so they cannot differ.
 class SvgLines {
 public:
-    explicit SvgLines(QByteArray& out) : m_out(out) {}
+    enum class For {
+        File,
+        Size, // long namespace URIs are left out and only counted
+    };
+
+    SvgLines(QByteArray& out, LongUris& uris, For purpose)
+        : m_out(out), m_uris(uris), m_isForSize(purpose == For::Size) {}
+
+    // Bytes that are missing in the buffer.
+    qint64 leftOut() const { return m_leftOut; }
 
     const std::optional<FileError>& error() const { return m_error; }
     // Commands written, without the M of each contour.
@@ -433,8 +482,9 @@ private:
         m_out += "=\"";
         m_value = m_out.size();
     }
-    void endValue(qint64 allowed, const char* what) {
-        const qint64 size = m_out.size() - m_value;
+    void endValue(qint64 allowed, const char* what, qint64 leftOut = 0) {
+        const qint64 size = m_out.size() - m_value + leftOut;
+        m_leftOut += leftOut;
         if (size > allowed && !m_error)
             m_error = overLimit(what, size, allowed, {}, m_id);
         m_out += '"';
@@ -445,6 +495,23 @@ private:
         endValue(kLargestAttribute, "Bytes in an attribute");
     }
 
+    void declaration(const QString& prefix, const QString& uri) {
+        const QByteArray name = "xmlns:" + prefix.toUtf8();
+        if (!m_isForSize || !LongUris::isLong(uri))
+            return attribute(name, uri.toUtf8());
+        beginValue(name);
+        endValue(kLargestAttribute, "Bytes in an attribute", m_uris.look(uri).bytes);
+    }
+
+    // For a file the order in it, by the bytes of UTF-8. For a size any order will do.
+    bool isBefore(const doc::Attribute& a, const doc::Attribute& b) {
+        if (m_uris.areEqual(a.namespaceUri, b.namespaceUri))
+            return utf8Less(a.name, b.name);
+        if (m_isForSize && LongUris::isLong(a.namespaceUri) && LongUris::isLong(b.namespaceUri))
+            return m_uris.look(a.namespaceUri).number < m_uris.look(b.namespaceUri).number;
+        return utf8Less(a.namespaceUri, b.namespaceUri);
+    }
+
     // Every element declares the prefixes that its own unknown attributes use, even if an
     // element around it does too, so that moving it elsewhere loses no meaning.
     void unknown(const doc::Attributes& attributes) {
@@ -453,10 +520,13 @@ private:
         std::map<QString, QString, Utf8Order> declarations; // URI by prefix
         std::vector<const doc::Attribute*> others;
         for (const doc::Attribute& attribute : attributes) {
-            if (!isXmlName(attribute.name) || !isXmlText(attribute.value))
+            // The value of a declaration is a URI.
+            const bool declares = attribute.namespaceUri == QLatin1String(doc::kXmlnsNamespace);
+            if (!isXmlName(attribute.name) ||
+                !(declares ? m_uris.isXmlText(attribute.value) : isXmlText(attribute.value)))
                 return refuse(
                     QStringLiteral("XML cannot hold the attribute \"%1\".").arg(attribute.name));
-            if (attribute.namespaceUri != QLatin1String(doc::kXmlnsNamespace)) {
+            if (!declares) {
                 others.push_back(&attribute);
                 continue;
             }
@@ -466,14 +536,13 @@ private:
                 return refuse(QStringLiteral("The namespace prefix \"%1\" cannot be declared.")
                                   .arg(attribute.name));
         }
-        std::ranges::sort(others, [](const doc::Attribute* a, const doc::Attribute* b) {
-            return a->namespaceUri == b->namespaceUri ? utf8Less(a->name, b->name)
-                                                      : utf8Less(a->namespaceUri, b->namespaceUri);
+        std::ranges::sort(others, [this](const doc::Attribute* a, const doc::Attribute* b) {
+            return isBefore(*a, *b);
         });
         const doc::Attribute* before = nullptr;
         for (const doc::Attribute* attribute : others) {
-            const bool twice = before && before->namespaceUri == attribute->namespaceUri &&
-                               before->name == attribute->name;
+            const bool twice = before && before->name == attribute->name &&
+                               m_uris.areEqual(before->namespaceUri, attribute->namespaceUri);
             if (twice || isKnownAttribute(m_element, attribute->namespaceUri, attribute->name))
                 return refuse(
                     QStringLiteral("The attribute \"%1\" is there twice.").arg(attribute->name));
@@ -484,7 +553,7 @@ private:
                                   .arg(attribute->name));
         }
         for (const auto& [prefix, uri] : declarations)
-            this->attribute("xmlns:" + prefix.toUtf8(), uri.toUtf8());
+            declaration(prefix, uri);
         for (const doc::Attribute* attribute : others) {
             const QString name = attribute->prefix.isEmpty()
                                      ? attribute->name
@@ -494,15 +563,15 @@ private:
     }
 
     // By the rules of "Namespaces in XML 1.0", and "h" is ours everywhere.
-    static bool canDeclare(const QString& prefix, const QString& uri) {
+    bool canDeclare(const QString& prefix, const QString& uri) {
         return isXmlName(prefix) && prefix != u"xml" && prefix != u"xmlns" && !uri.isEmpty() &&
-               isXmlText(uri) && uri != QLatin1String(kXmlNamespace) &&
+               m_uris.isXmlText(uri) && uri != QLatin1String(kXmlNamespace) &&
                uri != QLatin1String(doc::kXmlnsNamespace) &&
                (prefix != u"h" || uri == QLatin1String(kHobelNamespace));
     }
     // Adds the declaration the prefix needs.
-    static bool canUsePrefix(const doc::Attribute& attribute,
-                             std::map<QString, QString, Utf8Order>& declarations) {
+    bool canUsePrefix(const doc::Attribute& attribute,
+                      std::map<QString, QString, Utf8Order>& declarations) {
         const QString& uri = attribute.namespaceUri;
         if (uri.isEmpty() || attribute.prefix.isEmpty())
             return uri.isEmpty() && attribute.prefix.isEmpty() && attribute.name != u"xmlns";
@@ -511,7 +580,7 @@ private:
         if (attribute.prefix == u"h")
             return uri == QLatin1String(kHobelNamespace);
         return canDeclare(attribute.prefix, uri) &&
-               declarations.try_emplace(attribute.prefix, uri).first->second == uri;
+               m_uris.areEqual(declarations.try_emplace(attribute.prefix, uri).first->second, uri);
     }
 
     void number(double value) {
@@ -578,6 +647,9 @@ private:
     }
 
     QByteArray& m_out;
+    LongUris& m_uris;
+    const bool m_isForSize;
+    qint64 m_leftOut = 0;
     QByteArray m_bulges;
     std::optional<FileError> m_error;
     qint64 m_segments = 0;
@@ -686,7 +758,6 @@ public:
         if (json.error)
             return fail(*json.error);
         SheetSize size{sheet, {}, json.bytes.size(), {}};
-        m_printed = 0;
         const auto lines = [&](SvgLines& svg) {
             svg.openRoot(*sheet);
             svg.openWrapper(*sheet);
@@ -704,9 +775,7 @@ public:
         for (const LayerSize& layer : layers)
             inside.addInside(layer.count);
         size.count.addInside(inside);
-        // What is in the sheet has no proper sizes then, so it is counted anew after an edit.
-        if (!isFull())
-            size.inside = std::make_shared<const std::vector<LayerSize>>(std::move(layers));
+        size.inside = std::make_shared<const std::vector<LayerSize>>(std::move(layers));
         return size;
     }
 
@@ -716,23 +785,16 @@ private:
         return std::nullopt;
     }
 
-    // Whether the sheet is certain to be too large. From there on only its objects and
-    // segments count, because every object can need a declaration that is megabytes long.
-    bool isFull() const { return m_printed > m_limits.entry; }
-
     // Adds what `write` writes, which is `lines` lines and no objects.
     template <typename Write> bool count(Write write, qint64 lines, Count& count) {
-        if (isFull())
-            return true;
         m_buffer.resize(0); // keeps the memory
-        SvgLines svg(m_buffer);
+        SvgLines svg(m_buffer, m_uris, SvgLines::For::Size);
         write(svg);
         if (svg.error()) {
             error = svg.error();
             return false;
         }
-        count.bytes += m_buffer.size();
-        m_printed += m_buffer.size();
+        count.bytes += m_buffer.size() + svg.leftOut();
         count.lines += lines;
         count.segments += svg.segments();
         return true;
@@ -774,11 +836,6 @@ private:
         ObjectSize size{object, {}, {}};
         size.count.objects = 1;
         if (const auto* path = std::get_if<doc::Path>(&object->content)) {
-            if (isFull()) {
-                for (const geom::Contour& contour : path->contours)
-                    size.count.segments += qint64(contour.segments().size());
-                return size;
-            }
             if (!count([&](SvgLines& svg) { svg.path(*object, *path); }, 1, size.count))
                 return std::nullopt;
             return size;
@@ -796,8 +853,7 @@ private:
     }
 
     QByteArray m_buffer;
-    const ZipLimits m_limits = hblLimits();
-    qint64 m_printed = 0; // bytes of the sheet that is counted, without what was known
+    LongUris m_uris;
 };
 
 std::vector<QString> extensionNames(const doc::Project& project) {
@@ -996,6 +1052,7 @@ HblEntries hblEntries(const doc::Project& project, const WriterInfo& writer,
 
     const KeptEntries kept(sizes.file().get(), project);
     HblEntries result;
+    LongUris uris;
     const auto add = [&](const QString& name, QByteArray bytes) {
         result.entries.push_back({name, std::move(bytes)});
     };
@@ -1019,7 +1076,7 @@ HblEntries hblEntries(const doc::Project& project, const WriterInfo& writer,
         const auto size = std::ranges::find(sizes.entries(), name, &ZipSize::name);
         QByteArray svg;
         svg.reserve(size->size);
-        SvgLines lines(svg);
+        SvgLines lines(svg, uris, SvgLines::For::File);
         lines.openRoot(*sheet);
         lines.openWrapper(*sheet);
         for (const doc::LayerPtr& layer : sheet->layers) {

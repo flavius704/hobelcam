@@ -566,7 +566,8 @@ private slots:
         const qint64 original = sizeOf(read.sizes);
         QCOMPARE(original, qint64(bytes(entries, kSvg).size()));
         // The root has the URI once as well, so 126 more fit and 127 do not.
-        for (const int count : {128, 127, 126, 1}) {
+        std::map<int, qint64> measured;
+        for (const int count : {128, 127, 126, 125, 1}) {
             doc::Session session(registry(), read.project);
             QVERIFY(leave(session, count));
             HblSizes anew;
@@ -577,7 +578,10 @@ private slots:
             if (refused) {
                 QCOMPARE(refused->code, str("limit"));
                 QVERIFY(refused->measured.value_or(0) > refused->allowed.value_or(0));
+                measured[count] = refused->measured.value_or(0);
+                QCOMPARE(alsoRefused->measured.value_or(0), measured[count]);
             } else {
+                measured[count] = sizeOf(read.sizes);
                 QCOMPARE(sizeOf(read.sizes), sizeOf(anew));
                 const HblEntries made = hblEntries(session.project(), kWriter, {});
                 QVERIFY(!made.error);
@@ -587,12 +591,17 @@ private slots:
             QVERIFY(!read.sizes.check(read.project, kWriter));
             QCOMPARE(sizeOf(read.sizes), original);
         }
+        // A refusal names the real size: each of these objects takes as much as the one before.
+        const qint64 each = measured[126] - measured[125];
+        QVERIFY(each > (1 << 20));
+        QCOMPARE(measured[127] - measured[126], each);
+        QCOMPARE(measured[128] - measured[127], each);
         const HblEntries same = hblEntries(read.project, kWriter, {}, read.sizes);
         QVERIFY(!same.error);
         QVERIFY(bytes(same.entries, kSvg) == bytes(entries, kSvg));
     }
 
-    // An object that cannot be written, behind the place where the counting stops. The file
+    // An object that cannot be written, behind more than a sheet may hold. The file
     // must never be written wrong, whatever else is done.
     void problemBehindTheLimit() {
 #ifdef __SANITIZE_ADDRESS__
@@ -610,6 +619,8 @@ private slots:
                                         {}, "{\"s\":3,\"l\":4,\"v\":300}");
         HblRead read = open(entries);
         QCOMPARE(codeOf(read), str("accepted"));
+        QVERIFY(read.readOnly);
+        QCOMPARE(read.readOnly->object, str("v141"));
         doc::Session session(registry(), read.project);
         QStringList most;
         for (int i = 1; i <= 140; ++i)
