@@ -1276,7 +1276,6 @@ private slots:
         const QJsonObject remove = step("arrange.delete", obj({{"objects", "$0.ids"}}));
         const QJsonObject done = agent.tool(
             "run_batch", obj({{"project", project}, {"steps", QJsonArray{copy, remove, look}}}));
-        QCOMPARE(done.value(str("truncated")), QJsonValue(true));
         const QJsonValue copied = done.value(str("results"))[0];
         QCOMPARE(copied[str("ids")].toArray().size(), kShortList);
         QCOMPARE(copied[str("ids_total")], QJsonValue(89));
@@ -1308,7 +1307,12 @@ private slots:
                                        {"created", many(2)},
                                        {"changed", many(0)},
                                        {"deleted", many(0)}});
-        const QJsonObject result = commandResult(batch, reply);
+        QJsonArray calls;
+        for (const char* name : {"path.offset", "path.remove-doubled", "path.join", "query.find",
+                                 "query.list", "path.close", "arrange.delete"})
+            calls.append(step(name, {}));
+        const QJsonObject args = obj({{"steps", calls}});
+        const QJsonObject result = commandResult(commands(), batch, args, reply);
         const QJsonArray cut = result.value(str("results")).toArray();
         QCOMPARE(cut.size(), steps.size());
         QCOMPARE(cut[0].toObject(),
@@ -1319,9 +1323,21 @@ private slots:
             QCOMPARE(cut[same], steps[same]);
         QCOMPARE(result.value(str("revision")), QJsonValue(7));
 
+        // An import has a "total" as well, but no limit. The layers of a copied sheet are cut too.
+        const QJsonObject changes = commandResult(
+            commands(), batch,
+            obj({{"steps", QJsonArray{step("project.import", {}), step("sheet.duplicate", {})}}}),
+            obj({{"value", obj({{"results", QJsonArray{obj({{"ids", many(1024)}, {"total", 5000}}),
+                                                       obj({{"layers", many(60)}})}}})}}));
+        QCOMPARE(changes.value(str("results"))[0].toObject(),
+                 obj({{"ids", many(50)}, {"total", 5000}}));
+        QCOMPARE(changes.value(str("results"))[1].toObject(),
+                 obj({{"layers", many(50)}, {"layers_total", 60}}));
+
         // Other commands may call something else "results".
         const doc::Command& undo = *commands().find(str("project.undo"));
-        QCOMPARE(commandResult(undo, reply).value(str("results")), QJsonValue(steps));
+        QCOMPARE(commandResult(commands(), undo, {}, reply).value(str("results")),
+                 QJsonValue(steps));
     }
 
     // An import has no limit that the agent could have asked for.

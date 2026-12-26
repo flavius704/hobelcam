@@ -130,18 +130,26 @@ QJsonArray firstOf(const QJsonArray& items) {
     return first;
 }
 
-// The same for a list of ids in the result of a change or of a step, with how many there are. If
-// true, some are missing.
-bool shorten(QJsonObject& result, const QString& list) {
+// The same for a list of ids in the result of a change or of a step, with how many there are.
+void shorten(QJsonObject& result, const QString& list) {
     const QJsonArray ids = result.value(list).toArray();
     if (ids.size() <= kShortList)
-        return false;
+        return;
     result.insert(list, firstOf(ids));
     // The host has shortened a very long one itself. A page tells by "total".
     if (const QString total = doc::totalOf(list);
         !result.contains(total) && !result.contains(u"total"))
         result.insert(total, ids.size());
-    return true;
+}
+
+// Those that the command of a change declares. What only reads gives pages, and they are as long as
+// the agent wants them.
+void shortenLists(QJsonObject& result, const Command& command) {
+    if (command.effect != Command::Effect::Modifies)
+        return;
+    for (const Field& field : command.results)
+        if (field.type == ValueType::Id && field.list)
+            shorten(result, field.name);
 }
 
 } // namespace
@@ -296,7 +304,8 @@ QJsonObject withShortLists(const doc::Registry& commands, const Command& command
     return args;
 }
 
-QJsonObject commandResult(const Command& command, const QJsonObject& reply) {
+QJsonObject commandResult(const doc::Registry& commands, const Command& command,
+                          const QJsonObject& args, const QJsonObject& reply) {
     QJsonObject result = reply.value(u"value").toObject();
     if (command.effect != Command::Effect::Modifies)
         return result;
@@ -311,21 +320,19 @@ QJsonObject commandResult(const Command& command, const QJsonObject& reply) {
         result.insert(text(name), firstOf(ids));
     }
     // Its own ids are among those created.
-    for (const Field& field : command.results)
-        if (field.type == ValueType::Id && field.list)
-            isCut = shorten(result, field.name) || isCut;
+    shortenLists(result, command);
     if (command.name == u"project.batch") {
-        QJsonArray steps;
-        const QJsonArray all = result.value(u"results").toArray();
-        for (const QJsonValue& value : all) {
-            // One without lists can be anything. A page is as long as the agent wants it.
-            QJsonObject step = value.toObject();
-            const QStringList lists = doc::shortenedLists(step.keys());
-            for (const QString& list : lists)
-                isCut = shorten(step, list) || isCut;
-            steps.append(lists.isEmpty() ? value : QJsonValue(step));
+        const QJsonArray steps = args.value(u"steps").toArray();
+        QJsonArray results = result.value(u"results").toArray();
+        for (qsizetype i = 0; i < std::min(steps.size(), results.size()); ++i) {
+            const Command* const inner = commands.find(steps[i][u"name"].toString());
+            QJsonObject step = results[i].toObject();
+            if (!inner || step.isEmpty())
+                continue;
+            shortenLists(step, *inner);
+            results[i] = step;
         }
-        result.insert(text("results"), steps);
+        result.insert(text("results"), results);
     }
     if (isCut) {
         result.insert(text("truncated"), true);

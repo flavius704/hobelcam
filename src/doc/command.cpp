@@ -641,7 +641,7 @@ std::vector<Field> Command::allArguments() const {
 QStringList shortenedLists(const QStringList& results) {
     QStringList lists;
     if (!results.contains(u"total"))
-        for (const char* const list : {"ids", "vanished", "gone"})
+        for (const char* const list : {"ids", "vanished", "gone", "layers"})
             if (results.contains(QLatin1String(list)))
                 lists << QLatin1String(list);
     return lists;

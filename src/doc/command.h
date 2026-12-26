@@ -136,8 +136,8 @@ struct Command {
 // call, never to a step of a batch, and no command may declare one of its own.
 const std::vector<Field>& controlFields();
 
-// The lists of ids in the result of a modifying command that come cut short if the message would be
-// too long, without those of a page, which has its `total`. totalOf() then says how many there are.
+// The lists of ids in the result of a modifying command that come cut short if they are too long,
+// without those of a page, which has its `total`. totalOf() then says how many there are.
 QStringList shortenedLists(const QStringList& results);
 QString totalOf(const QString& list); // "ids_total"
 

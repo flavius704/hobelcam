@@ -464,6 +464,9 @@ private slots:
         for (const char* name : {"arrange.ungroup", "arrange.copy", "path.break-apart"})
             QVERIFY2(with.contains(str(name)), name);
         QVERIFY(!with.contains(str("query.find")));
+        const std::vector<doc::Field> copied =
+            commands().find(str("sheet.duplicate"))->allResults();
+        QVERIFY(std::ranges::find(copied, str("layers_total"), &doc::Field::name) != copied.end());
     }
 
     // ---- Real files
