@@ -744,17 +744,20 @@ class WindowTest : public QObject {
             QTest::keyClick(&field(name), Qt::Key_Return);
         }
         // Of one object: the nodes, and behind each the kind of what goes on from there.
-        static QString of(const proto::ViewPtr& view, std::size_t object = 0) {
-            using Kind = geom::Segment::Kind;
-            QStringList all;
+        static QString place(geom::Vec2 at) {
             const auto number = [](double value) {
                 return QString::number(roundedTo(value, 10.0) + 0.0);
             };
+            return number(at.x) + u',' + number(at.y);
+        }
+        static QString of(const proto::ViewPtr& view, std::size_t object = 0) {
+            using Kind = geom::Segment::Kind;
+            QStringList all;
             for (const geom::Contour& contour :
                  view->sheets[0].layers[0].drawables[object]->contours) {
                 const auto nodes = geom::nodesOf(contour);
                 for (std::size_t i = 0; i < nodes.size(); ++i) {
-                    QString one = number(nodes[i].at.x) + u',' + number(nodes[i].at.y);
+                    QString one = place(nodes[i].at);
                     if (i < contour.segments().size()) {
                         const Kind kind = contour.segments()[i].kind();
                         one += kind == Kind::Line  ? str("")
@@ -6425,7 +6428,10 @@ private slots:
 
     void saysWhyItCutsNothing() {
         Workshop shop(3); // v1 to v3, which do not meet
-        // The mouse is on whole pixels, so they have to meet at one.
+        // The mouse is on whole pixels, so they have to meet at one. The strip of the tool can move
+        // the sheet, by as much as the font is large.
+        action(shop.window, "Scissors")->trigger();
+        QVERIFY(shop.settles());
         const geom::Vec2 pixel = shop.canvas().camera().toSheet(shop.at({30, 100}));
         line(shop, {pixel.x, pixel.y - 20}, {pixel.x, pixel.y + 20});
         line(shop, {260, 20}, {290, 20}); // touches v3
@@ -6450,9 +6456,10 @@ private slots:
             const char* says;
         };
         for (const auto& [at, says] :
-             {Case{{300, 30}, "This outline meets nothing, so there is no piece to cut off."},
+             // This one first: the message of a click can make the sheet a pixel lower.
+             {Case{pixel, "Outlines meet here. Point at the piece that is to go."},
+              Case{{300, 30}, "This outline meets nothing, so there is no piece to cut off."},
               Case{{400, 30}, "This outline is on a locked layer."},
-              Case{pixel, "Outlines meet here. Point at the piece that is to go."},
               Case{{210, 25},
                    "Nothing would be left of this outline. Break the object apart into "
                    "outlines to remove one of them."}}) {
@@ -7361,7 +7368,8 @@ private slots:
         shop.key(Qt::Key_N);
         QVERIFY(nodes.panel() && tool->isChecked() && shop.canvas().hasFocus());
         QVERIFY(!action(shop.window, "Select")->isChecked());
-        QVERIFY(nodes.panel()->minimumSizeHint().width() < 1000);
+        // 1000 pixels with letters of the usual size.
+        QVERIFY(nodes.panel()->minimumSizeHint().width() * 96 < 1000 * shop.window.logicalDpiX());
         QVERIFY(nodes.says("Click the outline"));
         for (const char* each : {"line", "arc", "curve", "corner", "smooth", "symmetric", "add",
                                  "remove", "cut", "start", "reverse"})
@@ -7517,13 +7525,22 @@ private slots:
         shop.release({35, -10});
         QVERIFY(nodes.brings("10,10a 60,10 60,40 10,40"));
         QVERIFY(isNear({35, -10}));
-        // It stays about where it is as a curve, and as an arc again.
+        // It stays about where it is as a curve, and as an arc again. How high the arc is depends
+        // on the pixel that the mouse was on.
+        const geom::Segment arc = contoursOf(shop, 0)[0].segments()[0];
+        const auto inThirds = [&](const char* kind) {
+            const geom::Vec2 one = arc.pointAt(1.0 / 3.0);
+            const geom::Vec2 two = arc.pointAt(2.0 / 3.0);
+            return (Nodes::place({10, 10}) + str(kind) + u' ' + Nodes::place(one) + str(kind) +
+                    u' ' + Nodes::place(two) + str(kind) + str(" 60,10 60,40 10,40"))
+                .toLatin1();
+        };
         nodes.push("curve");
-        QVERIFY(nodes.brings("10,10b 23.8,-7.6b 46.2,-7.6b 60,10 60,40 10,40"));
+        QVERIFY(nodes.brings(inThirds("b").constData()));
         shop.key(Qt::Key_A);
-        QVERIFY(nodes.brings("10,10a 23.8,-7.6a 46.2,-7.6a 60,10 60,40 10,40"));
+        QVERIFY(nodes.brings(inThirds("a").constData()));
         nodes.push("curve");
-        QVERIFY(nodes.brings("10,10b 23.8,-7.6b 46.2,-7.6b 60,10 60,40 10,40"));
+        QVERIFY(nodes.brings(inThirds("b").constData()));
         // The handles of a chosen node can be dragged. Those of a smooth one turn together.
         shop.click({60, 25});
         nodes.push("curve");
@@ -7961,8 +7978,9 @@ private slots:
         QVERIFY(nodes.says("2 node(s)"));
         const auto all = geom::nodesOf(contoursOf(shop, 0)[0]);
         QCOMPARE(all.size(), std::size_t(4));
-        QVERIFY(geom::distance(all[1].at, {80, 20}) < 0.5);
-        QVERIFY(geom::distance(all[2].at, {80, 50}) < 0.5);
+        // Both the grip and the place are on whole pixels, which are less than 1 mm.
+        QVERIFY(geom::distance(all[1].at, {80, 20}) < 1.0);
+        QVERIFY(geom::distance(all[2].at, {80, 50}) < 1.0);
         QCOMPARE(all[2].at - all[1].at, geom::Vec2(0, 30));
         QCOMPARE(all[0].at, geom::Vec2(10, 10));
         QCOMPARE(all[3].at, geom::Vec2(10, 40));
@@ -8002,7 +8020,8 @@ private slots:
         QTest::mouseRelease(&shop.canvas(), Qt::LeftButton, Qt::ControlModifier,
                             shop.at({110.8, 40.8}));
         QTest::keyRelease(&shop.canvas(), Qt::Key_Control);
-        QVERIFY(geom::distance(node(2).at, {110.8, 40.8}) < 0.5);
+        // Both the grip and the place are on whole pixels, which are less than 1 mm.
+        QVERIFY(geom::distance(node(2).at, {110.8, 40.8}) < 1.0);
         QVERIFY(node(2).at != geom::Vec2(110, 40));
         QVERIFY(shop.settles());
         action(shop.window, "Undo")->trigger();
@@ -8030,7 +8049,7 @@ private slots:
         shop.go({110.8, 40.8});
         QVERIFY(!shop.canvas().snap());
         shop.release({110.8, 40.8});
-        QVERIFY(geom::distance(*node(2).in, {110.8, 40.8}) < 0.5);
+        QVERIFY(geom::distance(*node(2).in, {110.8, 40.8}) < 1.0);
         QVERIFY(*node(2).in != geom::Vec2(110, 40));
         QCOMPARE(shop.messages, QStringList{});
     }
@@ -10139,7 +10158,7 @@ private slots:
         QVERIFY(shop.settles());
         QCOMPARE(lengthOf(shop), before);
 
-        // One that is drawn is on its way too.
+        // One that is drawn is on its way too. Its ends go to whole pixels.
         action(shop.window, "Line")->trigger();
         shop.click({30, 50});
         shop.click({30, 150});
@@ -10149,7 +10168,7 @@ private slots:
         QVERIFY(shop.settles());
         QVERIFY(shop.settles());
         QCOMPARE(shop.messages, changed);
-        QCOMPARE(lengthOf(shop), before + 100.0);
+        QVERIFY(std::abs(lengthOf(shop) - (before + 100.0)) < 2.0);
     }
 
     void cutsAfterARedo() {
