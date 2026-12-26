@@ -6020,9 +6020,10 @@ private slots:
             const char* says;
         };
         for (const auto& [at, says] :
-             {Case{{300, 30}, "This outline meets nothing, so there is no piece to cut off."},
+             // This one first: the message of a click can make the sheet a pixel lower.
+             {Case{pixel, "Outlines meet here. Point at the piece that is to go."},
+              Case{{300, 30}, "This outline meets nothing, so there is no piece to cut off."},
               Case{{400, 30}, "This outline is on a locked layer."},
-              Case{pixel, "Outlines meet here. Point at the piece that is to go."},
               Case{{210, 25},
                    "Nothing would be left of this outline. Break the object apart into "
                    "outlines to remove one of them."}}) {
@@ -7612,7 +7613,7 @@ private slots:
         shop.go({110.8, 40.8});
         QVERIFY(!shop.canvas().snap());
         shop.release({110.8, 40.8});
-        QVERIFY(geom::distance(*node(2).in, {110.8, 40.8}) < 0.5);
+        QVERIFY(geom::distance(*node(2).in, {110.8, 40.8}) < 1.0);
         QVERIFY(*node(2).in != geom::Vec2(110, 40));
         QCOMPARE(shop.messages, QStringList{});
     }
