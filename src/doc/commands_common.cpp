@@ -204,15 +204,19 @@ Totals totals(const Object& object) {
     return all;
 }
 
-Result<bool> roomFor(const Project& project, Totals made, const char* argument) {
-    Totals now;
+Totals totals(const Project& project) {
+    Totals all;
     for (const SheetPtr& sheet : project.sheets)
         for (const LayerPtr& layer : sheet->layers)
             for (const ObjectPtr& object : layer->objects) {
                 const Totals more = totals(*object);
-                now.objects += more.objects;
-                now.segments += more.segments;
+                all.objects += more.objects;
+                all.segments += more.segments;
             }
+    return all;
+}
+
+Result<bool> withinLimits(Totals all, const char* argument) {
     const auto tooMany = [&](std::int64_t count, std::int64_t most, const char* what) {
         return refusal("out_of_range",
                        QStringLiteral("This would make %1 %2 in the project, more than %3.")
@@ -222,11 +226,16 @@ Result<bool> roomFor(const Project& project, Totals made, const char* argument) 
                        QStringLiteral("Make fewer copies, or delete some objects first."),
                        argument);
     };
-    if (now.objects + made.objects > kMostObjects)
-        return tooMany(now.objects + made.objects, kMostObjects, "objects");
-    if (now.segments + made.segments > kMostSegments)
-        return tooMany(now.segments + made.segments, kMostSegments, "segments");
+    if (all.objects > kMostObjects)
+        return tooMany(all.objects, kMostObjects, "objects");
+    if (all.segments > kMostSegments)
+        return tooMany(all.segments, kMostSegments, "segments");
     return true;
+}
+
+Result<bool> roomFor(const Project& project, Totals made, const char* argument) {
+    const Totals now = totals(project);
+    return withinLimits({now.objects + made.objects, now.segments + made.segments}, argument);
 }
 
 int groupDepth(const Object& object) {

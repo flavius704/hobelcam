@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "doc/session.h"
 
+#include "doc/commands_common.h"
 #include "doc/references.h"
 
 #include <QJsonArray>
@@ -11,11 +12,9 @@
 
 namespace hobel::doc {
 
-namespace {
+using detail::refusal;
 
-Error refusal(const char* code, QString message, QString hint = {}) {
-    return {QString::fromLatin1(code), std::move(message), std::move(hint), QString()};
-}
+namespace {
 
 QJsonArray toJson(const std::vector<Id>& ids) {
     QJsonArray array;
@@ -472,6 +471,15 @@ Result<Reply> Session::run(const QString& name, const QJsonObject& given, Author
         return refusal(
             "internal_error",
             QStringLiteral("%1 changed the project besides undoing or redoing.").arg(name));
+
+    // Here, so that no command can forget it. What is there already may be too much, if somebody
+    // else wrote it: then it can still get less.
+    if (!moves && !delta.objects.empty())
+        if (const detail::Totals all = detail::totals(after); !detail::withinLimits(all)) {
+            const detail::Totals were = detail::totals(before);
+            if (all.objects > were.objects || all.segments > were.segments)
+                return detail::withinLimits(all).error();
+        }
 
     const bool commits = !dryRun && (moves || !delta.empty());
     if (commits)

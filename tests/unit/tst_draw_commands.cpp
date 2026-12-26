@@ -542,6 +542,82 @@ private slots:
         QCOMPARE(drawnNext.value().value.value(QStringLiteral("id")).toString(), str("v2"));
     }
 
+    // A project past the limits could be saved, but not opened again.
+    void nothingGoesPastTheLimits_data() {
+        QTest::addColumn<qint64>("objects");
+        QTest::addColumn<int>("sides");
+        // Room is left for one object, or for four segments.
+        QTest::newRow("objects") << qint64(kMostObjects - 1) << 1;
+        QTest::newRow("segments") << qint64(kMostSegments / 2000 - 1) << 2000;
+    }
+    void nothingGoesPastTheLimits() {
+        QFETCH(const qint64, objects);
+        QFETCH(const int, sides);
+        const auto zigzag = [](int lines) {
+            geom::ContourBuilder line({0, 0});
+            for (int i = 1; i <= lines; ++i)
+                line.lineTo({double(i), double(i % 2)});
+            Path path;
+            path.contours.push_back(*line.open());
+            return std::make_shared<const Object>(Object{str("v1"), std::move(path), {}});
+        };
+        // The same one many times takes little memory, and only its layer is to be left alone.
+        std::vector<ObjectPtr> many(std::size_t(objects), zigzag(sides));
+        if (sides > 1)
+            many.push_back(zigzag(sides - 4));
+        Project p = sample();
+        p.sheets.push_back(sheet(str("s3"), str("Full"), {layer(str("l4"), str("Full"), many)}));
+        p.sheets.erase(p.sheets.begin()); // with v1
+        p.next = {4, 5, 2};
+        Session session(registry(), std::move(p));
+        // Not Run, as problems() finds the same id many times.
+        const auto run = [&](const char* name, const QJsonObject& args) {
+            return session.run(str(name), args, Author::Mcp);
+        };
+        const QJsonObject square{
+            {str("on"), str("l3")}, {str("corner"), xy(0, 0)}, {str("size"), xy(2, 2)}};
+        const QJsonObject line{
+            {str("on"), str("l3")}, {str("from"), xy(0, 0)}, {str("to"), xy(1, 0)}};
+        QCOMPARE(code(run("draw.rectangle", square)), str("accepted"));
+
+        const ProjectPtr before = session.version();
+        QCOMPARE(code(run("draw.line", line)), str("out_of_range"));
+        QJsonObject dry = line;
+        dry.insert(str("dry_run"), true);
+        QCOMPARE(code(run("draw.line", dry)), str("out_of_range"));
+        const QJsonArray steps{QJsonObject{{str("name"), str("draw.line")}, {str("args"), line}}};
+        QCOMPARE(code(run("project.batch", {{str("steps"), steps}})), str("out_of_range"));
+        QCOMPARE(session.version(), before);
+
+        // What adds nothing goes on, and there is room again after it.
+        QCOMPARE(code(run("layer.rename", {{str("id"), str("l3")}, {str("name"), str("Room")}})),
+                 str("accepted"));
+        QCOMPARE(code(run("project.undo", {})), str("accepted"));
+        QCOMPARE(code(run("project.undo", {})), str("accepted"));
+        QCOMPARE(code(run("draw.line", line)), str("accepted"));
+    }
+
+    // Written by somebody else it may be past them, and has to get less somehow.
+    void tooLargeCanGetSmaller() {
+        Project p = sample();
+        const std::vector<ObjectPtr> many(std::size_t(kMostObjects) + 5, square(str("v9"), 0, 0));
+        p.sheets.push_back(sheet(str("s3"), str("Full"), {layer(str("l4"), str("Full"), many)}));
+        p.next = {4, 5, 10};
+        Registry more = registry();
+        QVERIFY(addTransformCommands(more) && addArrangeCommands(more));
+        Session session(more, std::move(p));
+        const auto run = [&](const char* name, const QJsonObject& args) {
+            return session.run(str(name), args, Author::Mcp);
+        };
+        QCOMPARE(
+            code(run("draw.line",
+                     {{str("on"), str("l3")}, {str("from"), xy(0, 0)}, {str("to"), xy(1, 0)}})),
+            str("out_of_range"));
+        QCOMPARE(code(run("transform.move", {{str("objects"), str("v1")}, {str("by"), xy(1, 0)}})),
+                 str("accepted"));
+        QCOMPARE(code(run("arrange.delete", {{str("objects"), str("v1")}})), str("accepted"));
+    }
+
     // From B's review: far from the origin these sizes are positive but smaller than
     // the spacing of numbers there, so the outline collapses when it is computed.
     void roundingCollapse() {

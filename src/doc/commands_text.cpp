@@ -248,11 +248,6 @@ Result<QJsonObject> drawCurveText(CommandContext& context, const Arguments& argu
     auto letters = onSheet(outliner(shape), {});
     if (!letters)
         return letters.error();
-    std::int64_t segments = std::int64_t(shape.curve.segments().size());
-    for (const Contour& letter : letters.value())
-        segments += std::int64_t(letter.segments().size());
-    if (const auto room = roomFor(context.project(), {1, segments}, "along"); !room)
-        return room.error();
     Path path;
     path.contours = std::move(letters).value();
     path.live = std::move(shape);
