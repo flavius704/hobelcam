@@ -416,6 +416,11 @@ private slots:
     void lineBetweenTwoArms();
     void intoAPartThatIsOpen_data();
     void intoAPartThatIsOpen();
+    void aSmallPartFarAway_data();
+    void aSmallPartFarAway();
+    void noSpikeBesideOnePart();
+    void openPartsInAnyOrder_data();
+    void openPartsInAnyOrder();
     void curveJustOverTheEdge_data();
     void curveJustOverTheEdge();
     void nearlyFlatArcs_data();
@@ -629,6 +634,135 @@ void ReviewChop::intoAPartThatIsOpen() {
     };
     const double least = std::min(shortest(1.0), shortest(-1.0));
     QVERIFY2(way < 1.1 * least, qPrintable(QStringLiteral("%1 instead of %2").arg(way).arg(least)));
+}
+
+double lengthOf(const ChopLine& line) {
+    double all = 0.0;
+    for (const auto& piece : line.pieces)
+        for (std::size_t i = 1; i < piece.size(); ++i)
+            all += distance(piece[i - 1], piece[i]);
+    return all;
+}
+
+// The line goes around a part, and far away on its other side is a small one. At 833 mm, twice half
+// a share, that one stops to matter. A little nearer it must hardly matter, as the line goes over
+// from its place to the middle of a gap little by little.
+void ReviewChop::aSmallPartFarAway_data() {
+    QTest::addColumn<double>("gap");
+    for (const int gap : {780, 800, 820, 830, 840, 860})
+        QTest::addRow("%d", gap) << double(gap);
+}
+
+void ReviewChop::aSmallPartFarAway() {
+    QFETCH(double, gap);
+    const Bounds area{{0, 0}, {2500, 1250}};
+    const Chops chops{2, 0, 10};
+    const std::vector<Contour> one{rect(1540, 500, 300, 250)};
+    const std::vector<Contour> both{one[0], rect(1540 - gap - 100, 600, 100, 50)};
+    const auto alone = chopLines(one, area, std::nullopt, chops);
+    const auto lines = chopLines(both, area, std::nullopt, chops);
+    const Verdict verdict = judge(lines, both, area, chops);
+    QVERIFY2(verdict.wrong.isEmpty(), qPrintable(verdict.wrong));
+    QCOMPARE(verdict.interrupted, 0);
+    const double usual = lengthOf(alone[1]);
+    const double way = lengthOf(lines[1]);
+    QVERIFY2(way < 1.25 * usual,
+             qPrintable(QStringLiteral("%1, and %2 without it").arg(way).arg(usual)));
+}
+
+// The same with two parts that are open to the side: at the corner of the L the second line went
+// 150 mm aside and back again, with an angle of 25 degrees at the end of that.
+void ReviewChop::noSpikeBesideOnePart() {
+    const Bounds area{{0, 0}, {2500, 1250}};
+    const Chops chops{2, 0, 14.582203};
+    const std::vector<Contour> parts{polyline({{1539.6, 661.3},
+                                               {1703.9, 325.4},
+                                               {1801.8, 373.3},
+                                               {1685.4, 611.3},
+                                               {1920.3, 726.2},
+                                               {1872.4, 824.1}},
+                                              true),
+                                     polyline({{565.0, 199.9},
+                                               {687.1, 656.5},
+                                               {329.0, 752.2},
+                                               {315.9, 703.5},
+                                               {625.3, 620.8},
+                                               {579.7, 450.4},
+                                               {310.7, 522.4},
+                                               {257.4, 484.4},
+                                               {566.7, 401.7},
+                                               {529.3, 261.7},
+                                               {219.9, 344.4},
+                                               {206.9, 295.7}},
+                                              true)};
+    const auto lines = chopLines(parts, area, std::nullopt, chops);
+    const Verdict verdict = judge(lines, parts, area, chops);
+    QVERIFY2(verdict.wrong.isEmpty(), qPrintable(verdict.wrong));
+    QCOMPARE(verdict.interrupted, 0);
+    for (const ChopLine& line : lines)
+        for (std::size_t i = 2; i < line.pieces[0].size(); ++i) {
+            const Vec2 before = line.pieces[0][i - 1] - line.pieces[0][i - 2];
+            const Vec2 behind = line.pieces[0][i] - line.pieces[0][i - 1];
+            QVERIFY2(dot(before, behind) > 0.0,
+                     qPrintable(place("turns back", i, line.pieces[0][i - 1], lengthOf(line))));
+        }
+}
+
+// Parts like a U, an L and a comb at any angle, some over the edge. The lines keep their distance
+// and stay apart, and are the same to the last digit whatever the order of the parts.
+void ReviewChop::openPartsInAnyOrder_data() {
+    QTest::addColumn<unsigned>("seed");
+    for (unsigned seed = 1; seed <= 12; ++seed)
+        QTest::addRow("%u", seed) << seed;
+}
+
+void ReviewChop::openPartsInAnyOrder() {
+    QFETCH(unsigned, seed);
+    const Bounds area{{0, 0}, {2500, 1250}};
+    Random random(seed);
+    const Chops chops{1 + int(seed % 3), int(seed % 2), pick(random, 2, 25)};
+    std::vector<Contour> parts;
+    std::vector<Bounds> taken;
+    for (int i = 0; i < 12; ++i) {
+        const double w = pick(random, 200, 700);
+        const double h = pick(random, 200, 700);
+        const double t = std::min(w, h) * pick(random, 0.08, 0.25);
+        Ring ring;
+        switch (random() % 3) {
+        case 0:
+            ring = {{0, 0}, {w, 0}, {w, h}, {w - t, h}, {w - t, t}, {t, t}, {t, h}, {0, h}};
+            break;
+        case 1:
+            ring = {{0, 0}, {w, 0}, {w, t}, {t, t}, {t, h}, {0, h}};
+            break;
+        default:
+            ring = {{0, 0},         {w, 0},     {w, h},     {w - t, h}, {w - t, t}, {w / 2 + t, t},
+                    {w / 2 + t, h}, {w / 2, h}, {w / 2, t}, {t, t},     {t, h},     {0, h}};
+        }
+        const Transform turn = Transform::rotationDegrees(pick(random, 0, 360), {w / 2, h / 2});
+        const Vec2 by = Vec2{pick(random, 0, 2500), pick(random, 0, 1250)} - Vec2{w / 2, h / 2};
+        Bounds box;
+        for (Vec2& p : ring) {
+            p = turn(p) + by;
+            box.include(p);
+        }
+        if (std::ranges::any_of(taken, [&](const Bounds& other) {
+                return box.min.x < other.max.x && other.min.x < box.max.x &&
+                       box.min.y < other.max.y && other.min.y < box.max.y;
+            }))
+            continue;
+        taken.push_back(box);
+        parts.push_back(polyline(ring, true));
+    }
+    const auto lines = chopLines(parts, area, std::nullopt, chops);
+    const Verdict verdict = judge(lines, parts, area, chops);
+    QVERIFY2(verdict.wrong.isEmpty(), qPrintable(verdict.wrong));
+    QVERIFY2(verdict.crossing.isEmpty(), qPrintable(verdict.crossing));
+    std::ranges::reverse(parts);
+    const auto again = chopLines(parts, area, std::nullopt, chops);
+    QCOMPARE(again.size(), lines.size());
+    for (std::size_t i = 0; i < lines.size(); ++i)
+        QVERIFY(again[i].pieces == lines[i].pieces);
 }
 
 // Its lowest point is a little nearer to the edge of the sheet than the clearance, so no line can
