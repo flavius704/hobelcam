@@ -333,6 +333,11 @@ private slots:
         row("user path", "{0 0 99 99 setbbox 10 10 moveto 40 10 lineto 40 30 lineto} ufill", open);
         row("user path closed",
             "{0 0 99 99 setbbox 10 10 moveto 40 10 lineto 40 30 lineto closepath} ueofill", closed);
+        row("user path in the short form", "[[0 0 99 99 10 10 40 10 40 30] <00010303>] ufill",
+            open);
+        row("user path in the short form closed",
+            "[<9520000A 0000 0000 0063 0063 000a 000a 0028 000a 0028 001e> <000103030A>] ueofill",
+            closed);
         // Ghostscript paints these in other ways, or leaves out a part of them.
         row("a box without its last side",
             "10.0037 10.0063 moveto 40.0121 10.0063 lineto 40.0121 30.0042 lineto "
@@ -501,6 +506,25 @@ private slots:
             << QByteArray("gsave 2 2 scale {{0 0 99 99 setbbox 10 10 moveto (a) lineto} ufill} "
                           "stopped {clear} if grestore corner stroke")
             << std::vector<geom::Vec2>{{10, 10}};
+        QTest::newRow("after a form that fails in a form")
+            << QByteArray("/F << /FormType 1 /BBox [0 0 99 99] /Matrix [2 0 0 2 0 0] "
+                          "/PaintProc {pop corner stroke nonsense} >> def "
+                          "/G << /FormType 1 /BBox [0 0 999 999] /Matrix [1 0 0 1 5 5] "
+                          "/PaintProc {pop {F execform} stopped {clear} if corner stroke} >> def "
+                          "G execform corner stroke")
+            << std::vector<geom::Vec2>{{25, 25}, {15, 15}, {10, 10}};
+        // Then Ghostscript repeats the form instead of drawing it anew.
+        QTest::newRow("a file that asks for forms to be kept")
+            << QByteArray("/F << /FormType 1 /BBox [0 0 99 99] /Matrix [1 0 0 1 5 5] "
+                          "/PaintProc {pop corner fill} >> def F execform "
+                          "/UNROLLFORMS false def 50 0 translate F execform F execform")
+            << std::vector<geom::Vec2>{{15, 15}, {65, 15}, {65, 15}};
+        // Ghostscript writes such a line with a matrix of six digits, and on the large page of the
+        // rough version that moves it by several points.
+        QTest::newRow("a line under an uneven scale")
+            << QByteArray("corner stroke 300 50 translate 1 0.5 scale "
+                          "0 0 moveto 0 800 lineto stroke")
+            << std::vector<geom::Vec2>{{10, 10}, {300, 50}};
     }
     void paintedInSteps() {
         if (!m_isThere)
