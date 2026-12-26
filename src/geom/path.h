@@ -99,7 +99,7 @@ enum class ContourEnd { Start, End };
 // tol::kSamePoint from the circle. For a line or a cubic and a radius r that is up to about
 // 2.5 sqrt(2 r tol::kSamePoint), 3.5 mm for 1 km, and more for an arc that is almost as large or
 // if several short segments follow each other. An arc on the same circle is in the way: the end
-// stops where that begins.
+// stops where that begins or, if it is on it already, where that ends.
 PathOutcome extend(const Contour& contour, ContourEnd end, const std::vector<Contour>& boundaries);
 
 // Which ends join() joins, of those that are near each other.
