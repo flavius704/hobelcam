@@ -32,6 +32,10 @@ inline constexpr double kLeftoverShare = 1e-5;
 // sheet of 2.5 m by 1.25 m. Only which gaps they take depends on it, not how near they come.
 inline constexpr double kChopNodes = 120000.0;
 
+// How far a piece of an arc may rise above the line between its ends while such lines are looked
+// for. Distances are measured to the arc itself, so only the time depends on it.
+inline constexpr double kChopRise = 0.05;
+
 // A piece of such a line that is shorter cuts nothing that is worth plunging for.
 inline constexpr double kShortestChop = 1.0;
 
