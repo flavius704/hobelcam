@@ -477,7 +477,8 @@ private slots:
             paths += "<path id=\"v" + QByteArray::number(i) + "\" d=\"M 0 0 L 1 1\"" + attribute +
                      "/>\n";
         const Entries entries = project(svg(layer("l1", paths) + layer("l2", {}),
-                                            " xmlns:p=\"" + QByteArray(2 << 20, 'u') + '"'));
+                                            " xmlns:p=\"" + QByteArray(2 << 20, 'u') + '"'),
+                                        {}, "{\"s\":3,\"l\":4,\"v\":50000}");
         HblRead read = open(entries);
         QCOMPARE(codeOf(read), str("accepted"));
         QVERIFY(!read.readOnly);
@@ -494,10 +495,12 @@ private slots:
         QCOMPARE(refused->code, str("limit"));
 
         // With less in it, everything has its proper size again.
-        QJsonArray most;
+        QStringList most;
         for (int i = 4; i <= objects; ++i)
             most.append(QStringLiteral("v%1").arg(i));
-        QVERIFY(session.run(str("arrange.delete"), {{str("objects"), most}}, doc::Author::Gui));
+        const auto less = session.run(str("arrange.delete"), {{str("objects"), most.join(u' ')}},
+                                      doc::Author::Gui);
+        QVERIFY2(less, less ? "" : qPrintable(less.error().message));
         QVERIFY(!read.sizes.check(session.project(), kWriter));
         const HblEntries rest = hblEntries(session.project(), kWriter, {});
         QVERIFY(!rest.error);
