@@ -165,6 +165,10 @@ struct CurveTextShape {
 // Outlining is slow enough for a long text to stall the host, and nobody engraves
 // a book: a mistaken call should be refused rather than hang the project.
 inline constexpr qsizetype kMostTextCharacters = 10000;
+// Segments of the curve that a text goes along. So that the parameters surely stay below the 1 MiB
+// that the .hbl format allows them: a segment takes at most 160 bytes there, and the longest text
+// 120 kB.
+inline constexpr std::size_t kMostCurveSegments = 5000;
 // Unicode code points, so a letter outside the BMP counts once. For valid UTF-16.
 qsizetype charactersIn(const QString& text);
 // A kind of a newer version, or a known kind with a value of a newer version, such as

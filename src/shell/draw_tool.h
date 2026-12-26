@@ -6,6 +6,7 @@
 #include "geom/contour.h"
 #include "geom/vec2.h"
 #include "shell/path_tools.h"
+#include "shell/sheet_index.h"
 
 #include <QJsonObject>
 #include <QString>
@@ -21,20 +22,37 @@ namespace hobel::shell {
 
 // What draws a new object. All that the window knows about it is here and in Drawing.
 struct DrawTool {
-    enum class Shape { Rectangle, Circle, Arc, Ellipse, Polygon, Star, Text, Line, Curve };
+    enum class Shape {
+        Rectangle,
+        Circle,
+        Arc,
+        Ellipse,
+        Polygon,
+        Star,
+        Text,
+        CurveText,
+        Line,
+        Curve
+    };
     Shape shape;
     const char* title; // these two not translated yet
     const char* hint;  // how the mouse does it
     const char* name;  // in the settings
-    // The first two are the place. After them come those that the mouse gives too.
+    // The first two are the place, except along a line. After them come those that the mouse
+    // gives too.
     std::span<const PathField> fields;
     std::size_t sizes;
 
     // Point after point, until someone says that it is enough.
     bool hasPoints() const { return shape == Shape::Line || shape == Shape::Curve; }
+    bool isText() const { return shape == Shape::Text || shape == Shape::CurveText; }
 };
 
+// Those that have a button.
 std::span<const DrawTool> drawTools();
+// The other way to place a text: on an outline that is there already. Whoever has the text tool
+// can change to it and back.
+const DrawTool& textTool(bool isAlong);
 
 // The numbers of the last time, or the usual ones.
 std::vector<double> rememberedNumbers(const DrawTool& tool);
@@ -48,13 +66,32 @@ struct Lettering {
     int weight = 400; // these two are those of the style
     bool isItalic = false;
     doc::TextAlign align = doc::TextAlign::Left;
+    doc::CurveSide side = doc::CurveSide::Left; // only along a line
 
     friend bool operator==(const Lettering&, const Lettering&) = default;
 };
 
+// Where a text along a line stands.
+struct AlongLine {
+    geom::Contour line;
+    double offset = 0.0;
+    doc::CurveSide side = doc::CurveSide::Left;
+    double distance = 0.0;
+    friend bool operator==(const AlongLine&, const AlongLine&) = default;
+};
+// What letters are made of: a text at the origin, or one line of it where it stands. That has no
+// use for the distance between lines.
+struct Wording : doc::TextShape {
+    std::optional<AlongLine> along;
+    Wording() = default;
+    // Every text at the origin is one of these.
+    Wording(doc::TextShape words) : doc::TextShape(std::move(words)) {}
+    friend bool operator==(const Wording&, const Wording&) = default;
+};
+
 // The outlines of a text, or why there are none.
 struct Letters {
-    doc::TextShape of; // at the origin
+    Wording of;
     std::vector<geom::Contour> contours;
     geom::Bounds bounds;
     QString refused;
@@ -95,11 +132,12 @@ public:
         geom::Vec2 at;
         // Steps in a mm to round to, or 0 for a place that is meant exactly.
         double perMm = 0.0;
+        std::optional<SheetIndex::Outline> line = {}; // under it, for a text along one
     };
     // There is a first point, and the rest follows the mouse.
     bool isBegun() const { return m_anchor || !m_nodes.empty(); }
     // A text does so from the start.
-    bool followsPointer() const { return isBegun() || m_tool->shape == DrawTool::Shape::Text; }
+    bool followsPointer() const { return isBegun() || m_tool->isText(); }
     void moveTo(const Pointer& pointer);
     // A text goes back to where it was before the mouse came. Anything else waits for it.
     void pointerLeft();
@@ -119,9 +157,13 @@ public:
     const Lettering& lettering() const { return m_lettering; }
     bool hasText() const; // not only spaces
     // What somebody has to make the letters of, as that takes long. Until then the last ones show.
-    std::optional<doc::TextShape> lettersWanted() const;
+    std::optional<Wording> lettersWanted() const;
     void setLetters(std::shared_ptr<const Letters> letters);
     std::optional<PlacedLetters> letters() const;
+    // The outline that it goes along: the last one that the pointer was over.
+    const std::optional<SheetIndex::Outline>& line() const { return m_line; }
+    // What has become of it in the sheet of now.
+    void setLine(std::optional<SheetIndex::Outline> line);
 
     // Both ends of an arc are there. Its bend takes a press of its own.
     bool isEndSet() const { return m_isEndSet; }
@@ -177,12 +219,15 @@ private:
     std::optional<Arc> arc() const;
     std::optional<geom::Contour> arcOutline() const;
     double number(std::size_t field, double fromMouse); // the typed one if there is one
-    geom::Vec2 place() const { return {m_numbers[0], m_numbers[1]}; }
+    geom::Vec2 place() const;                           // the origin for a text along a line
     bool add(geom::Vec2 point);
     bool canClose() const;
     bool has(Held held) const;
     void release();                   // what was typed
+    bool isAlong() const { return m_tool->shape == DrawTool::Shape::CurveText; }
     doc::TextShape textShape() const; // at the origin
+    Wording wording() const;          // with the line, which may be long
+    bool hasLettersOfLine() const;    // and not of the line that the pointer was over before
     std::optional<DrawCall> textCall() const;
     std::optional<geom::Contour> path(std::vector<Node> nodes) const;
     std::optional<geom::Contour> shape() const;
@@ -198,6 +243,7 @@ private:
     std::optional<Bend> m_bend;       // as the mouse says
     std::optional<Bend> m_bendBefore; // of the last arc, which may be made again somewhere else
     Lettering m_lettering;
+    std::optional<SheetIndex::Outline> m_line;
     std::shared_ptr<const Letters> m_letters; // may be those of what it was before
     bool m_isClosed = false;
     bool m_canBend = false; // the last press was on the last point

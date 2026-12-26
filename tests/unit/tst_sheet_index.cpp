@@ -264,6 +264,31 @@ private slots:
         QCOMPARE(index.at({60, 61}, 2), id("v3"));
     }
 
+    // What is only read may be locked. What is there to change goes first.
+    void linesToWriteAlong() {
+        auto hidden = layer("l2", {drawable("v2", {box({20, 60}, 10, 10)})});
+        hidden.visible = false;
+        const auto far = drawable("v3", {box({60, 60}, 10, 10), box({100, 60}, 10, 10)});
+        auto locked = layer("l3", {far, drawable("v4", {box({20, 21}, 10, 10)})});
+        locked.locked = true;
+        const auto near = drawable("v1", {box({20, 20}, 10, 10)});
+        SheetIndex index;
+        index.show(view({layer("l1", {near}), hidden, locked}), str("s1"));
+        using Outline = SheetIndex::Outline;
+        QVERIFY(index.lineAt({25, 20.8}, 2) == std::optional(Outline{near, 0}));
+        QVERIFY(index.lineAt({105, 61}, 2) == std::optional(Outline{far, 1}));
+        QVERIFY(!index.outlineAt({105, 61}, 2));
+        QVERIFY(!index.lineAt({25, 60}, 2) && !index.lineAt({150, 5}, 2));
+
+        // The same one after a change, wherever its layer is now.
+        const auto moved = drawable("v3", {box({0, 0}, 5, 5), box({9, 0}, 5, 5)});
+        index.show(view({layer("l1", {near, moved})}), str("s1"));
+        QVERIFY(index.now({far, 1}) == std::optional(Outline{moved, 1}));
+        QVERIFY(index.now({near, 0}) == std::optional(Outline{near, 0}));
+        index.show(view({layer("l1", {drawable("v3", {box({0, 0}, 5, 5)})})}), str("s1"));
+        QVERIFY(!index.now({far, 1}) && !index.now({near, 0}));
+    }
+
     // What is taken hold of: never a mere outline, and nothing of others or of the sheet.
     void grips() {
         SheetIndex index;

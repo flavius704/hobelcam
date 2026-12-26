@@ -932,7 +932,8 @@ void ProjectTab::useTool(const Tool& tool) {
         m_transformPanel->setFocusToFirst();
     if (m_shapePanel && tool.kind == Tool::Kind::Shape)
         goToNumbers();
-    if (tool == this->tool() || (tool != Tool{} && !isReady()))
+    // The button of the text tool leaves the way that was chosen to place it.
+    if (tool.hasButtonOf(this->tool()) || (tool != Tool{} && !isReady()))
         return;
     leaveTool();
     if (tool != Tool{})
@@ -957,6 +958,7 @@ void ProjectTab::useTool(const Tool& tool) {
             m_canvas->escapeDrawing();
         });
         connect(m_drawPanel, &DrawPanel::closed, this, [this] { useTool({}); });
+        connect(m_drawPanel, &DrawPanel::placeAsked, this, &ProjectTab::placeText);
         m_canvas->setDrawTool(tool.draw, rememberedNumbers(*tool.draw));
         if (LetteringBox* box = m_drawPanel->lettering()) {
             box->showText(m_unsentText);
@@ -972,6 +974,15 @@ void ProjectTab::useTool(const Tool& tool) {
     if (m_transformPanel && !m_transformer.isEmpty())
         m_transformPanel->setFocusToFirst();
     emit changed();
+}
+
+void ProjectTab::placeText(bool isAlong) {
+    // The other one begins with what was chosen here.
+    const Drawing& drawing = *m_canvas->drawing();
+    rememberNumbers(drawing.tool(), drawing.numbers());
+    LetteringBox::remember(drawing.lettering());
+    leaveTool();
+    useTool({Tool::Kind::Draw, &textTool(isAlong)});
 }
 
 void ProjectTab::leaveTool() {

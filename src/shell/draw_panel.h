@@ -38,6 +38,8 @@ signals:
     void finishAsked();
     void escaped();
     void closed();
+    // For a text: to place it the other way.
+    void placeAsked(bool isAlong);
 
 protected:
     void keyPressEvent(QKeyEvent* event) override;

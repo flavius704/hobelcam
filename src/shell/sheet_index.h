@@ -63,6 +63,11 @@ public:
     // point. Unlike at() it takes the nearer of two however little that is, so that both mean
     // the same one.
     std::optional<Outline> outlineAt(geom::Vec2 point, double reach) const;
+    // The same for what is only read: one on a locked layer too, where there is no other.
+    std::optional<Outline> lineAt(geom::Vec2 point, double reach) const;
+    // The contour of the same object with the same number, locked or not. The object may have
+    // been changed since, or be gone.
+    std::optional<Outline> now(const Outline& before) const;
     // The nearest place where a contour turns by at least so much, in radians. Vertex i is where
     // segment i starts.
     struct Corner {

@@ -31,6 +31,8 @@ QString text(const char* latin1) {
 }
 
 const DrawTool& toolFor(Shape shape) {
+    if (shape == Shape::CurveText)
+        return textTool(true);
     return *std::ranges::find(drawTools(), shape, &DrawTool::shape);
 }
 
@@ -47,6 +49,8 @@ std::optional<Shape> shapeOf(const QString& kind) {
         return Shape::Star;
     if (kind == u"text")
         return Shape::Text;
+    if (kind == u"curvetext")
+        return Shape::CurveText;
     return std::nullopt;
 }
 
@@ -63,6 +67,8 @@ const char* commandFor(Shape shape) {
         return "shape.star";
     case Shape::Text:
         return "shape.text";
+    case Shape::CurveText:
+        return "shape.curvetext";
     case Shape::Arc:
     case Shape::Line:
     case Shape::Curve:
@@ -96,10 +102,7 @@ std::optional<ShapeNumbers> ShapeNumbers::of(const QJsonObject& object, QString&
         why = Say::tr("This is a group. Ungroup it to change the shapes in it.");
     else if (kind == u"path")
         why = Say::tr("This is an ordinary path, which has no numbers. Its nodes can be changed.");
-    else if (kind == u"curvetext" && !object.contains(text("stored_kind")))
-        why = Say::tr("The numbers of a text along a curve can only be changed with the command "
-                      "shape.curvetext. Here it can be moved and transformed.");
-    else if (!drawn || !matrix)
+    else if (!drawn || !matrix || object.contains(text("stored_kind")))
         why = Say::tr("A newer version of the program made this shape. Here it can only be moved "
                       "and transformed.");
     if (!why.isEmpty())
@@ -134,10 +137,10 @@ void ShapeNumbers::work() {
         if (!isCircle && std::abs(across) > geom::tol::kSmooth * m_scaleX * m_scaleY)
             return;
     }
-    // The first two are the place, which the tools that move are for.
-    for (const PathField& field : m_tool->fields.subspan(2))
+    // The first two are the place, which the tools that move are for. Along a line there is none.
+    for (const PathField& field : m_tool->fields.subspan(shape == Shape::CurveText ? 0 : 2))
         m_numbers.push_back({&field, onSheet(field)});
-    if (shape != Shape::Text)
+    if (!m_tool->isText())
         return;
     m_lettering = Lettering{
         m_shape.value(text("text")).toString(),
@@ -145,7 +148,8 @@ void ShapeNumbers::work() {
         m_shape.value(text("style")).toString(),
         m_shape.value(text("weight")).toInt(400),
         m_shape.value(text("italic")).toBool(),
-        doc::alignNamed(m_shape.value(text("align")).toString()).value_or(doc::TextAlign::Left)};
+        doc::alignNamed(m_shape.value(text("align")).toString()).value_or(doc::TextAlign::Left),
+        doc::sideNamed(m_shape.value(text("side")).toString()).value_or(doc::CurveSide::Left)};
 }
 
 std::optional<double> ShapeNumbers::onSheet(const PathField& field) const {
@@ -174,6 +178,8 @@ std::optional<double> ShapeNumbers::onSheet(const PathField& field) const {
     }
     if (name == "size")
         return m_scaleX * stored("em");
+    if (name == "distance" || name == "offset")
+        return m_scaleX * stored(field.argument);
     return m_scaleX * stored(m_tool->shape == Shape::Star ? "outer" : "radius");
 }
 
@@ -203,6 +209,8 @@ void ShapeNumbers::store(const PathField& field, double value, QJsonObject& args
         args.insert(text("angle"), withinATurn(back));
     } else if (name == "size") {
         args.insert(text("em"), value / m_scaleX);
+    } else if (name == "distance" || name == "offset") {
+        args.insert(text(field.argument), value / m_scaleX);
     } else if (m_tool->shape == Shape::Star) {
         // The person knows the inner one as a part of this one, and that part stays.
         const double outer = value / m_scaleX;
@@ -262,6 +270,8 @@ ShapeNumbers::call(const std::vector<std::optional<double>>& typed,
             call.args.insert(text("text"), now.text);
         if (now.align != shown.align)
             call.args.insert(text("align"), doc::alignName(now.align));
+        if (now.side != shown.side)
+            call.args.insert(text("side"), doc::sideName(now.side));
         const auto fontOf = [](const Lettering& each) {
             return std::tie(each.family, each.style, each.weight, each.isItalic);
         };
@@ -276,6 +286,8 @@ ShapeNumbers::call(const std::vector<std::optional<double>>& typed,
             why = Say::tr("A text needs at least one letter.");
         else if (doc::charactersIn(now.text) > doc::kMostTextCharacters)
             why = Say::tr("The text can have at most %1 characters.").arg(doc::kMostTextCharacters);
+        else if (m_tool->shape == Shape::CurveText && now.text.contains(u'\n'))
+            why = Say::tr("A text along a line has only one line itself.");
         if (!why.isEmpty())
             return std::nullopt;
     }

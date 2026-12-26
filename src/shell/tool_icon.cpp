@@ -85,6 +85,7 @@ void paintShape(QPainter& painter, const DrawTool& tool) {
         painter.drawPolygon(corners(geom::starOutline(middle, 10.0, 4.2, 5, 90.0)));
         break;
     case DrawTool::Shape::Text:
+    case DrawTool::Shape::CurveText:
         painter.drawPolyline(QPolygonF({{4, 20}, {12, 4}, {20, 20}}));
         painter.drawLine(QPointF(7, 14), QPointF(17, 14));
         break;

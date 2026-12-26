@@ -167,10 +167,6 @@ Result<QJsonObject> changeText(CommandContext& context, const Arguments& argumen
 
 // ---- Along a curve
 
-// So that the parameters surely stay below the 1 MiB that the .hbl format allows them: a segment
-// takes at most 160 bytes there, and the longest text 120 kB.
-constexpr std::size_t kMostCurveSegments = 5000;
-
 // The contour that "along" and "contour" name, on the sheet. Errors name "along" or "contour".
 Result<Contour> namedCurve(const Project& project, const Arguments& arguments) {
     const Id id = arguments.text("along");

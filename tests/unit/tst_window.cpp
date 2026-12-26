@@ -5826,6 +5826,145 @@ private slots:
         QCOMPARE(shop.messages, QStringList{});
     }
 
+    void writesAlongALine_data() {
+        QTest::addColumn<QString>("command");
+        QTest::addColumn<QJsonObject>("args");
+        QTest::addColumn<geom::Vec2>("on");
+        QTest::newRow("an arc") << str("draw.arc")
+                                << QJsonObject{{str("centre"), QJsonArray{300, 100}},
+                                               {str("radius"), 200},
+                                               {str("start"), 0},
+                                               {str("sweep"), 180}}
+                                << geom::Vec2{300, 300};
+        QTest::newRow("a closed outline") << str("draw.rectangle")
+                                          << QJsonObject{{str("corner"), QJsonArray{100, 100}},
+                                                         {str("size"), QJsonArray{300, 200}}}
+                                          << geom::Vec2{250, 300};
+        QTest::newRow("a curve")
+            << str("draw.curve")
+            << QJsonObject{{str("points"), QJsonArray{QJsonArray{50, 100}, QJsonArray{200, 250},
+                                                      QJsonArray{350, 150}, QJsonArray{550, 250}}}}
+            << geom::Vec2{281.25, 193.75};
+    }
+    // What was seen is what the project has, and its numbers can be changed afterwards.
+    void writesAlongALine() {
+        QFETCH(QString, command);
+        QFETCH(QJsonObject, args);
+        QFETCH(geom::Vec2, on);
+        QSettings().remove(str("draw"));
+        Workshop shop(0);
+        args.insert(str("on"), layerIds(shop)[0]);
+        QCOMPARE(run(shop.project(), qPrintable(command), args), QString());
+        QVERIFY(hasObjects(shop, 1) && shop.settles());
+        QAction* tool = action(shop.window, "Text");
+        tool->trigger();
+        const Writing writing{shop};
+        writing.write("Hobel");
+        writing.strip.type(str("size 20"));
+        writing.choose("place", 1);
+        // The words and what was chosen went with it, and it is still the same button.
+        QCOMPARE(writing.text().toPlainText(), str("Hobel"));
+        QCOMPARE(writing.strip.number("size").text(), str("20"));
+        QVERIFY(tool->isChecked());
+        shop.go(on);
+        QVERIFY2(writing.hasLetters(), qPrintable(writing.strip.hint()));
+        writing.strip.type(str("distance 3 offset 12.5 letter-spacing 5"));
+        writing.choose("side", 1);
+        QVERIFY2(writing.hasLetters(), qPrintable(writing.strip.hint()));
+        const auto shown = *shop.canvas().drawing()->letters();
+        const auto isAsShown = [&](std::size_t object) {
+            const auto& made = contoursOf(shop, object);
+            if (made.size() != shown.letters->contours.size())
+                return false;
+            for (std::size_t i = 0; i < made.size(); ++i) {
+                const geom::Bounds one = made[i].bounds();
+                const geom::Bounds other = shown.letters->contours[i].bounds();
+                if (geom::distance(one.min, other.min) > 1e-6 ||
+                    geom::distance(one.max, other.max) > 1e-6)
+                    return false;
+            }
+            return true;
+        };
+        shop.click(on);
+        QVERIFY(hasObjects(shop, 2));
+        QCOMPARE(shop.messages, QStringList{});
+        QVERIFY(isAsShown(1));
+        QJsonObject shape = writing.shape(1);
+        QCOMPARE(shape[str("text")].toString(), str("Hobel"));
+        QCOMPARE(shape[str("em")].toDouble(), 20.0);
+        QCOMPARE(shape[str("distance")].toDouble(), 3.0);
+        QCOMPARE(shape[str("offset")].toDouble(), 12.5);
+        QCOMPARE(shape[str("side")].toString(), str("right"));
+        QVERIFY(writing.text().toPlainText().isEmpty());
+
+        QVERIFY(shop.settles());
+        const ShapeStrip strip{shop};
+        QTest::keyClick(&shop.canvas(), Qt::Key_F2);
+        QVERIFY(strip.becomes("Text Along a Line size 20 letter-spacing 5 distance 3 offset 12.5"));
+        auto& side = *strip.part<QComboBox>("side");
+        QCOMPARE(side.currentIndex(), 1);
+        side.setCurrentIndex(0);
+        emit side.activated(0);
+        strip.type("distance", "-4");
+        strip.type("offset", "7");
+        QVERIFY(strip.canApply());
+        strip.part<QPushButton>("apply")->click();
+        QVERIFY(strip.becomes("Text Along a Line size 20 letter-spacing 5 distance -4 offset 7"));
+        QVERIFY(shop.settles());
+        shape = writing.shape(1);
+        QCOMPARE(shape[str("distance")].toDouble(), -4.0);
+        QCOMPARE(shape[str("offset")].toDouble(), 7.0);
+        QCOMPARE(shape[str("side")].toString(), str("left"));
+        QVERIFY(!isAsShown(1));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    // A text that is too long is said before the click, and one on a locked layer can be used.
+    void whereATextCanGo() {
+        QSettings().remove(str("draw"));
+        Workshop shop(0);
+        const QString first = layerIds(shop)[0];
+        QCOMPARE(
+            run(shop.project(), "draw.line",
+                obj({{"on", first}, {"from", QJsonArray{100, 100}}, {"to", QJsonArray{200, 100}}})),
+            QString());
+        QCOMPARE(run(shop.project(), "layer.add", obj({{"sheet", "s1"}, {"name", "Two"}})),
+                 QString());
+        shop.agent->pump();
+        QVERIFY(until([&] { return layerIds(shop).size() == 2; }));
+        QCOMPARE(run(shop.project(), "layer.set-active", obj({{"id", layerIds(shop)[1]}})),
+                 QString());
+        QCOMPARE(run(shop.project(), "layer.lock", obj({{"id", first}})), QString());
+        QVERIFY(hasObjects(shop, 1) && shop.settles());
+        action(shop.window, "Text")->trigger();
+        const Writing writing{shop};
+        writing.choose("place", 1);
+        writing.write("Hobel");
+        writing.strip.type(str("size 100"));
+        shop.go({150, 100});
+        QVERIFY(until([&] { return !shop.canvas().drawing()->lettersWanted(); }));
+        QVERIFY(!shop.canvas().drawing()->letters());
+        QVERIFY(!shop.canvas().drawing()->why().isEmpty());
+        QCOMPARE(writing.strip.hint(), shop.canvas().drawing()->why());
+        shop.click({150, 100});
+        QCOMPARE(writing.text().toPlainText(), str("Hobel"));
+        // The mouse is still there. Return in the number draws it.
+        writing.strip.type(str("size 10"));
+        QVERIFY2(writing.hasLetters(), qPrintable(writing.strip.hint()));
+        writing.strip.enter("size");
+        QVERIFY(hasObjects(shop, 2));
+        QCOMPARE(shop.messages, QStringList{});
+        // Back to a point, and the button of the tool changes nothing.
+        writing.write("Next");
+        action(shop.window, "Text")->trigger();
+        QVERIFY(shop.canvas().drawing()->tool().shape == DrawTool::Shape::CurveText);
+        writing.choose("place", 0);
+        QVERIFY(shop.canvas().drawing()->tool().shape == DrawTool::Shape::Text);
+        QCOMPARE(writing.text().toPlainText(), str("Next"));
+        action(shop.window, "Select")->trigger();
+        QVERIFY(!shop.canvas().drawing());
+    }
+
     void pastedText() {
         QSettings().remove(str("draw"));
         Workshop shop(0);
@@ -6358,11 +6497,14 @@ private slots:
     }
 
     void drawStripsFitSmallScreens() {
-        for (const DrawTool& tool : drawTools()) {
-            const DrawPanel panel(tool);
+        std::vector<const DrawTool*> all{&textTool(true)};
+        for (const DrawTool& tool : drawTools())
+            all.push_back(&tool);
+        for (const DrawTool* tool : all) {
+            const DrawPanel panel(*tool);
             const int width = panel.minimumSizeHint().width();
             QVERIFY2(width > 0 && width <= 1000,
-                     qPrintable(str("%1: %2").arg(QLatin1String(tool.title)).arg(width)));
+                     qPrintable(str("%1: %2").arg(QLatin1String(tool->title)).arg(width)));
         }
     }
 
