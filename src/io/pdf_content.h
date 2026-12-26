@@ -29,12 +29,17 @@ struct PaintedPath {
     // A part may lie outside of what the file shows.
     bool isClipped = false;
     std::optional<std::size_t> group;
+    bool isExact = false; // from ContentOptions::paths
 };
 
 struct ContentOptions {
     geom::Transform toSheet;
     geom::Bounds page; // on the sheet. What lies outside is not shown
     qint64 mostWork;   // bytes of instructions, counted again for each use of a form
+    // As in PdfOptions, and how they come to the sheet.
+    QByteArrayView paths = {};
+    geom::Transform pathsToSheet = {};
+    double pathsWithin = 0.0; // on the sheet
 };
 
 // `paint` returns false to stop. Notes and errors go to the builder. False if there was an error

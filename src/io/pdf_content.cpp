@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cmath>
 #include <memory>
 #include <utility>
@@ -208,7 +209,8 @@ public:
     Drawing(File& file, const Groups& groups, const ContentOptions& options, ImportBuilder& builder,
             const std::function<bool(PaintedPath&&)>& paint)
         : m_file(file), m_groups(groups), m_builder(builder), m_paint(paint),
-          m_workLeft(options.mostWork), m_mostWork(options.mostWork) {}
+          m_workLeft(options.mostWork), m_mostWork(options.mostWork), m_paths(options.paths),
+          m_pathsToSheet(options.pathsToSheet), m_pathsWithin(options.pathsWithin) {}
 
     bool draw(QByteArrayView content, const Value& resources, State state,
               std::optional<std::size_t> group, int depth);
@@ -225,8 +227,12 @@ private:
         std::vector<Value> operands;
         std::vector<State> saved;
         std::size_t savedBeyond = 0;
-        // The layer that counts, for each mark that is open.
-        std::vector<std::optional<std::size_t>> marks;
+        struct Mark {
+            std::optional<std::size_t> group; // the layer that counts
+            std::optional<qint64> path = {};  // where in m_paths what is painted next begins
+            bool isPainted = false;           // that one already
+        };
+        std::vector<Mark> marks; // those not ended yet
         std::size_t marksBeyond = 0;
         std::vector<Subpath> path;
         std::optional<Vec2> start, current; // on the sheet
@@ -238,6 +244,10 @@ private:
     bool addSegment(Run& run, const Segment& segment);
     bool close(Run& run);
     bool finish(Run& run, bool stroke, bool fill);
+    std::optional<qint64> exactPathAt(const QByteArray& mark) const;
+    std::optional<bool> makeExactPath(Run& run, qint64 from);
+    std::optional<bool> readExactPath(Run& run, const char*& at);
+    bool isAlike(const geom::Bounds& exact, const geom::Bounds& rounded) const;
     bool drawObject(Run& run);
     void clipTo(State& state, const std::vector<Subpath>& path);
     void setSpace(Run& run, Colouring& colouring);
@@ -269,6 +279,9 @@ private:
     const std::function<bool(PaintedPath&&)>& m_paint;
     qint64 m_workLeft;
     qint64 m_mostWork;
+    QByteArrayView m_paths;
+    Transform m_pathsToSheet;
+    double m_pathsWithin;
     QHash<qint64, std::shared_ptr<const Form>> m_forms;
     QSet<qint64> m_open; // the forms that are being drawn
     // By the dictionary that names them, which is kept so that its address stays its own.
@@ -312,7 +325,7 @@ bool Drawing::draw(QByteArrayView content, const Value& resources, State state,
                    std::optional<std::size_t> group, int depth) {
     if (!work(content.size() + kWorkForForm))
         return false;
-    Run run{content, resources, std::move(state), depth, {}, {}, 0, {group}, 0, {}, {}, {},
+    Run run{content, resources, std::move(state), depth, {}, {}, 0, {{group}}, 0, {}, {}, {},
             true,    false};
     Lexer lexer(content, Lexer::References::Unread);
     while (auto next = lexer.next()) {
@@ -499,7 +512,7 @@ bool Drawing::carryOut(Operator what, Run& run, Lexer& lexer) {
         return true;
     case Operator::Mark:
     case Operator::MarkWith: {
-        std::optional<std::size_t> group = run.marks.back();
+        Run::Mark mark = run.marks.back();
         if (what == Operator::MarkWith && run.operands.size() >= 2 &&
             run.operands[run.operands.size() - 2].name() == "OC") {
             const QByteArray name = run.operands.back().name();
@@ -509,11 +522,16 @@ bool Drawing::carryOut(Operator what, Run& run, Lexer& lexer) {
                 if (known == m_namedGroups.cend())
                     known = m_namedGroups.insert(
                         key, {all, m_groups.of(m_file, entry(*all, name.constData()))});
-                group = innerGroup(group, known->membership);
+                mark.group = innerGroup(mark.group, known->membership);
             }
         }
+        if (what == Operator::Mark && !run.operands.empty())
+            if (const auto from = exactPathAt(run.operands.back().name())) {
+                mark.path = from;
+                mark.isPainted = false;
+            }
         if (run.marks.size() < kMostSaved)
-            run.marks.push_back(group);
+            run.marks.push_back(mark);
         else
             ++run.marksBeyond;
         return true;
@@ -548,10 +566,7 @@ bool Drawing::addSegment(Run& run, const Segment& segment) {
     run.startsAnew = false;
     run.path.back().segments.push_back(segment);
     run.current = segment.end();
-    ++m_segments;
-    return m_segments <= m_builder.segmentsLeft() ||
-           m_builder.stopAt(m_segments, m_builder.segmentsLeft(),
-                            QStringLiteral("lines and curves"));
+    return m_builder.hasRoomFor(++m_segments);
 }
 
 bool Drawing::close(Run& run) {
@@ -591,13 +606,96 @@ bool Drawing::finish(Run& run, bool stroke, bool fill) {
     PaintedPath painted;
     painted.isClipped = !before.clipIsBox || !contains(before.clip, boundsOf(path));
     painted.subpaths = std::move(path);
+    // Ghostscript keeps some forms once for all their uses, and what is written between their marks
+    // is only the place of the first one.
+    if (Run::Mark& mark = run.marks.back(); mark.path && run.depth == 0) {
+        if (mark.isPainted)
+            return true;
+        const auto isMade = makeExactPath(run, *mark.path);
+        std::vector<Subpath> exact = std::exchange(run.path, {});
+        run.start = run.current = std::nullopt;
+        run.startsAnew = true;
+        m_segments = 0;
+        if (isMade && !*isMade)
+            return false;
+        painted.isExact = isMade && isAlike(boundsOf(exact), boundsOf(painted.subpaths));
+        if (painted.isExact)
+            painted.subpaths = std::move(exact);
+        mark.isPainted = painted.isExact;
+    }
     if (stroke)
         painted.stroke = before.stroke.paint;
     if (fill)
         painted.fill = before.fill.paint;
     painted.isDashed = stroke && before.isDashed;
-    painted.group = run.marks.back();
+    painted.group = run.marks.back().group;
     return m_paint(std::move(painted));
+}
+
+std::optional<qint64> Drawing::exactPathAt(const QByteArray& mark) const {
+    const QByteArrayView start = "HobelPath";
+    if (!mark.startsWith(start))
+        return {};
+    bool isNumber = false;
+    const qint64 from = mark.sliced(start.size()).toLongLong(&isNumber);
+    if (!isNumber || from < 0 || from >= m_paths.size())
+        return {};
+    return from;
+}
+
+bool Drawing::isAlike(const geom::Bounds& exact, const geom::Bounds& rounded) const {
+    return !exact.empty() && !rounded.empty() &&
+           geom::distance(exact.min, rounded.min) <= m_pathsWithin &&
+           geom::distance(exact.max, rounded.max) <= m_pathsWithin;
+}
+
+// Makes the path of the run. False if it was stopped, and nothing if it is not one.
+std::optional<bool> Drawing::makeExactPath(Run& run, qint64 from) {
+    const char* const begin = m_paths.data() + from;
+    const char* at = begin;
+    const auto isMade = readExactPath(run, at);
+    // Also if it was none, or a damaged one could be read again and again.
+    return work(at - begin) ? isMade : false;
+}
+
+std::optional<bool> Drawing::readExactPath(Run& run, const char*& at) {
+    const char* const end = m_paths.data() + m_paths.size();
+    while (end - at >= 2 && *at != 'e') {
+        const char what = *at;
+        at += 2;
+        const std::size_t count = what == 'c' ? 3 : what == 'm' || what == 'l' ? 1 : 0;
+        std::array<Vec2, 3> points;
+        for (std::size_t i = 0; i < count; ++i) {
+            std::array<qint64, 2> steps{};
+            for (qint64& step : steps) {
+                const auto read = std::from_chars(at, end, step);
+                if (read.ec != std::errc() || read.ptr == end)
+                    return {};
+                at = read.ptr + 1;
+            }
+            points[i] = m_pathsToSheet(Vec2{double(steps[0]), double(steps[1])});
+        }
+        bool goesOn = true;
+        if (what == 'm') {
+            run.start = run.current = points[0];
+            run.startsAnew = true;
+        } else if (!run.current) {
+            return {};
+        } else if (what == 'l') {
+            goesOn = addSegment(run, Segment::line(*run.current, points[0]));
+        } else if (what == 'c') {
+            goesOn = addSegment(run, Segment::cubic(*run.current, points[0], points[1], points[2]));
+        } else if (what == 'h') {
+            goesOn = close(run);
+        } else {
+            return {};
+        }
+        if (!goesOn)
+            return false;
+    }
+    if (at == end || *at != 'e')
+        return {};
+    return true;
 }
 
 void Drawing::clipTo(State& state, const std::vector<Subpath>& path) {
@@ -735,7 +833,7 @@ bool Drawing::drawObject(Run& run) {
                 Segment::line(state.matrix(corners[i - 1]), state.matrix(corners[i])));
         clipTo(state, {outline});
     }
-    const std::optional<std::size_t> group = innerGroup(run.marks.back(), form->group);
+    const std::optional<std::size_t> group = innerGroup(run.marks.back().group, form->group);
     Value inner = m_file.resolved(dictionary, "Resources");
     if (!inner.dictionary()) // old files leave them to the page
         inner = run.resources;
