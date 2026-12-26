@@ -317,7 +317,7 @@ void Combiner::addPieces(std::size_t source, double from, double to, std::size_t
 // repeated until nothing changes. If it does not settle, the check of the outline
 // decides.
 void Combiner::cutWhereTheyMeet() {
-    constexpr int kPasses = 64;
+    constexpr int kPasses = 16;
     for (int pass = 0; pass < kPasses && cutOnce(); ++pass) {
     }
 }
