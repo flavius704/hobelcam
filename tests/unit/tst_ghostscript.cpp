@@ -587,6 +587,11 @@ private slots:
               "true setpacking /r {1 pop stroke} bind def false setpacking "
               "/stroke {newpath} def corner r",
               {10, 10});
+        // Copied one by one that would be sixteen million.
+        bound("bound and packed, each twice in the next",
+              "/a {1 pop stroke} def 24 {/a true /a load dup /ifelse cvx 4 packedarray cvx def} "
+              "repeat /r {a} bind def /a load bind /stroke {newpath} def corner exec",
+              {10, 10});
         bound("a rectangle that calls the bound one",
               "/r {1 setlinewidth rectstroke} bind def /rectstroke {r 1 pop} def 20 30 40 50 "
               "rectstroke",

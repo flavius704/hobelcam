@@ -31,7 +31,8 @@ constexpr std::array kResolutions{7200, 3600, 1440, 720, 360, 144, 72};
 // middle. This is 1.4 km in all directions.
 constexpr qint64 kMiddle = 4'000'000;
 // Around what is drawn, in points. The rough version rounds to a tenth of a point, but the matrix
-// that comes with some lines moves them by up to 20. Most such are avoided, see "strokes" below.
+// that comes with some lines moves them, by 20 and more. Most such are avoided, see "strokes"
+// below.
 constexpr double kMargin = 50.0;
 
 const Converter& ghostscript() {
