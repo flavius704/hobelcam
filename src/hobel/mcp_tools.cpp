@@ -130,6 +130,20 @@ QJsonArray firstOf(const QJsonArray& items) {
     return first;
 }
 
+// The same for a list of ids in the result of a change or of a step, with how many there are. If
+// true, some are missing.
+bool shorten(QJsonObject& result, const QString& list) {
+    const QJsonArray ids = result.value(list).toArray();
+    if (ids.size() <= kShortList)
+        return false;
+    result.insert(list, firstOf(ids));
+    // The host has shortened a very long one itself. A page tells by "total".
+    if (const QString total = doc::totalOf(list);
+        !result.contains(total) && !result.contains(u"total"))
+        result.insert(total, ids.size());
+    return true;
+}
+
 } // namespace
 
 QJsonObject Tool::description() const {
@@ -297,12 +311,21 @@ QJsonObject commandResult(const Command& command, const QJsonObject& reply) {
         result.insert(text(name), firstOf(ids));
     }
     // Its own ids are among those created.
-    for (const Field& field : command.results) {
-        const QJsonArray ids = result.value(field.name).toArray();
-        if (field.type == ValueType::Id && field.list && ids.size() > kShortList) {
-            isCut = true;
-            result.insert(field.name, firstOf(ids));
+    for (const Field& field : command.results)
+        if (field.type == ValueType::Id && field.list)
+            isCut = shorten(result, field.name) || isCut;
+    if (command.name == u"project.batch") {
+        QJsonArray steps;
+        const QJsonArray all = result.value(u"results").toArray();
+        for (const QJsonValue& value : all) {
+            // One without lists can be anything. A page is as long as the agent wants it.
+            QJsonObject step = value.toObject();
+            const QStringList lists = doc::shortenedLists(step.keys());
+            for (const QString& list : lists)
+                isCut = shorten(step, list) || isCut;
+            steps.append(lists.isEmpty() ? value : QJsonValue(step));
         }
+        result.insert(text("results"), steps);
     }
     if (isCut) {
         result.insert(text("truncated"), true);

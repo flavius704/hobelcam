@@ -1263,6 +1263,23 @@ private slots:
             "run_batch", obj({{"project", project}, {"steps", QJsonArray{look, delay}}}));
         QCOMPARE(both.value(str("results"))[0][str("ids")].toArray().size(), kShortList);
         QCOMPARE(both.value(str("results"))[1][str("ids")].toArray().size(), 70);
+        QVERIFY(!both.contains(str("truncated")));
+        QVERIFY(!both.value(str("results"))[1].toObject().contains(str("ids_total")));
+
+        // What a step made is cut too, but the next step gets all of it.
+        const QJsonObject copy = step("transform.array", obj({{"objects", "v1"},
+                                                              {"kind", "grid"},
+                                                              {"columns", 90},
+                                                              {"rows", 1},
+                                                              {"spacing", QJsonArray{3, 1.5}}}));
+        const QJsonObject remove = step("arrange.delete", obj({{"objects", "$0.ids"}}));
+        const QJsonObject done = agent.tool(
+            "run_batch", obj({{"project", project}, {"steps", QJsonArray{copy, remove, look}}}));
+        QCOMPARE(done.value(str("truncated")), QJsonValue(true));
+        const QJsonValue copied = done.value(str("results"))[0];
+        QCOMPARE(copied[str("ids")].toArray().size(), kShortList);
+        QCOMPARE(copied[str("ids_total")], QJsonValue(89));
+        QCOMPARE(done.value(str("results"))[2][str("total")], QJsonValue(3000));
     }
 
     // ---- Hosts that end or hang
