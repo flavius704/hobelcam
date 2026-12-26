@@ -398,16 +398,16 @@ std::vector<Command> cornerCommands() {
         "tell them apart. Objects keep their ids; one that changes becomes an ordinary path, and "
         "one without a corner to change stays as it is. Refused with locked if an object is on a "
         "locked layer.");
-    const QString smooth = QStringLiteral(
-        " Without at, a corner that turns by less than about 0.06 degrees is left alone: smooth "
-        "joins whose numbers were rounded look like that.");
+    const QString smooth = QStringLiteral(" Without at or segments, a corner that turns by less "
+                                          "than about 0.06 degrees is left alone: smooth "
+                                          "joins whose numbers were rounded look like that.");
     const QString reasons = QStringLiteral(
         " The reasons for a skipped corner: no_corner, edge_too_short, cuts_contour (the cut "
         "would meet another part of the contour)");
 
-    const QString through = QStringLiteral(
-        " Also cuts_contour: another part of the contour passes through the corner that would be "
-        "cut off.");
+    const QString through = QStringLiteral(" Also cuts_contour: another part of a closed contour "
+                                           "passes through the corner that would be "
+                                           "cut off.");
 
     const Field side =
         Field::choice(

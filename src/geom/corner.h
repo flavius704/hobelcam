@@ -48,7 +48,7 @@ enum class CornerResult {
     // When two cuts compete the corner further left keeps its cut, then the lower one.
     EdgeTooShort,
     // The cut would meet another part of the contour, or another corner's cut, or nothing
-    // would be left of the contour. Fillet and chamfer: or another part of the contour passes
+    // would be left of the contour. Fillet and chamfer: or another part of a closed contour passes
     // through the corner that would be cut off, further than twice tol::kCurve from its tips.
     CutsContour,
     // T-bone only: the angle is further from 90 degrees than allowed.
