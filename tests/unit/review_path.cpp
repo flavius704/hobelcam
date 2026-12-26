@@ -655,6 +655,53 @@ private slots:
         QCOMPARE(closedRound, 0);
     }
 
+    // A smooth touch is one place even where rounding finds it a little further on, but that
+    // must not hide a wall that really crosses a few thousandths of a millimetre away.
+    void extendStopsAtWallsCloseToTheEnds() {
+        const double radius = 40.0;
+        const auto on = [&](double angle) {
+            return Vec2{std::cos(angle), std::sin(angle)} * radius;
+        };
+        const Contour arc = *ContourBuilder(on(0.0)).arcTo(on(2.0), std::tan(0.5)).open();
+        const Contour line = polyline({{0, 0}, {radius, 0}});
+        for (const double gap : {5e-6, 1e-4, 2e-3, 0.009, 0.011, 0.1}) {
+            for (const bool before : {false, true}) {
+                const double angle = before ? -gap / radius : 2.0 + gap / radius;
+                const Contour wall = polyline({on(angle) * 0.9, on(angle) * 1.1});
+                const PathOutcome atEnd = extend(arc, ContourEnd::End, {wall});
+                const PathOutcome atStart = extend(arc.reversed(), ContourEnd::Start, {wall});
+                QCOMPARE(atEnd.result, R::Done);
+                QCOMPARE(atStart.result, R::Done);
+                QVERIFY(distance(atEnd.contours[0].end(), on(angle)) < tol::kSamePoint);
+                QVERIFY(distance(atStart.contours[0].start(), on(angle)) < tol::kSamePoint);
+            }
+            const Vec2 foot{radius + gap, 0.0};
+            const Contour wall = polyline({foot - Vec2{3, 5}, foot + Vec2{3, 5}});
+            const PathOutcome longer = extend(line, ContourEnd::End, {wall});
+            QCOMPARE(longer.result, R::Done);
+            QVERIFY(distance(longer.contours[0].end(), foot) < tol::kSamePoint);
+        }
+    }
+
+    // A few thousandths of a millimetre short of a full circle, half of what is left is so flat
+    // that Segment::arc() makes a line of it. It still has to end on the wall and stay round.
+    void extendInTheSlotOfAnAlmostFullCircle() {
+        for (const double radius : {10.0, 100.0, 1000.0})
+            for (const double slot : {2e-5 * std::sqrt(radius), 1e-4 * std::sqrt(radius), 0.02})
+                for (const double share : {0.3, 0.7}) {
+                    const Contour arc = slotted(radius, slot);
+                    // From the lower edge of the slot up to the upper one.
+                    const double y = slot * (share - 0.5);
+                    const Contour wall = polyline({{0.9 * radius, y}, {1.1 * radius, y}});
+                    const PathOutcome out = extend(arc, ContourEnd::End, {wall});
+                    QCOMPARE(out.result, R::Done);
+                    const Segment& made = out.contours[0].segments().back();
+                    QCOMPARE(made.kind(), Segment::Kind::Arc);
+                    QVERIFY(std::abs(made.end().y - y) < tol::kSamePoint);
+                    QVERIFY(distance(made.pointAt(0.5), {-radius, 0}) < slot);
+                }
+    }
+
     // What is joined once stays as it is, except where chains newly come together.
     void joinAndCloseAreSettled() {
         const Contour a = polyline({{0, 0}, {10, 0}});
