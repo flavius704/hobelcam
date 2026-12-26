@@ -26,8 +26,9 @@ QString reasonOf(QStringView state, const QString& record) {
         return UnsavedDialog::tr("Its folder is not there. If it is on a disk that is not "
                                  "connected, connect it and try again.");
     if (state == u"other_file")
-        return UnsavedDialog::tr("Something else is where its file was, such as a link. Move that "
-                                 "away and try again.");
+        return UnsavedDialog::tr("Its file cannot be used as it is: a link or something else is in "
+                                 "its place, it has a second name, or its folder cannot be "
+                                 "entered. Put that right and try again.");
     if (state == u"other_version")
         return UnsavedDialog::tr("Another version of the program has to recover it.");
     if (state == u"unreadable")
@@ -66,6 +67,8 @@ std::optional<Unsaved> readUnsaved(const QByteArray& written) {
             path = proto::ProjectPath::of(text, proto::ProjectPath::For::New);
         if (path)
             all.projects.push_back({path.value(), changed, isDamaged});
+        else // Its folder has gone since.
+            all.left.push_back({text, changed, path.error().message});
     }
     return all;
 }

@@ -9,6 +9,7 @@
 
 #include <QDateTime>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QJsonDocument>
 #include <QProcess>
@@ -1035,6 +1036,10 @@ private slots:
                 QCOMPARE(ran.error().value(str("code")).toString(), str("recovery_required"));
                 QVERIFY(ran.err.contains("still_unsaved"));
                 QVERIFY(records() == both);
+                // Each of the two is named where it is meant.
+                QVERIFY(ran.error().value(str("message")).toString().contains(str("/b.hbl")));
+                const qsizetype note = ran.err.indexOf("still_unsaved");
+                QVERIFY2(ran.err.indexOf("/a.hbl", note) > note, ran.err.constData());
             }
         }
         QCOMPARE(hobel(words({"project", "close", "link/b.hbl", "--discard"})).exit, 0);
@@ -1045,6 +1050,22 @@ private slots:
             hobel(words({"project", "save-as", "a.hbl", "--path", "b.hbl", "--overwrite"})).exit,
             0);
         QVERIFY(records().empty());
+    }
+
+    // The host has left by then, so there is nobody to say goodbye to.
+    void refusedOpeningIsQuick() {
+        QFile bad(file("bad.hbl"));
+        QVERIFY(bad.open(QIODevice::WriteOnly) && bad.write("no project") > 0);
+        bad.close();
+        qint64 quickest = kLong;
+        for (int i = 0; i < 3; ++i) {
+            QElapsedTimer clock;
+            clock.start();
+            QCOMPARE(hobel(words({"project", "open", "bad.hbl"})).exit, 1);
+            quickest = std::min(quickest, clock.elapsed());
+        }
+        // It was the two seconds that a client waits for a host to hang up.
+        QVERIFY2(quickest < 1900, qPrintable(QString::number(quickest)));
     }
 
     void nothingToSettle() {

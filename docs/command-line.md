@@ -70,7 +70,7 @@ that are open are not listed. With `--json` the list is `projects`. `state` is o
 | `damaged` | Recovering puts the changes aside and says why. |
 | `other_version` | Only the version of the program that wrote them can recover them. |
 | `no_folder` | The folder of the project is not there, such as that of a disk that is not in. They can be recovered when it is back. |
-| `other_file` | Something else is where the project was, such as a link. They can be recovered when it is gone. |
+| `other_file` | The project's file cannot be used as it is: a link or something else is in its place, it has a second name, or its folder cannot be entered. They can be recovered when that is put right. |
 | `unreadable` | What was written down cannot be read, not even for which project it was: `path` is empty. |
 
 For the last four, `record` is the file with the changes. The program never removes it by itself.
