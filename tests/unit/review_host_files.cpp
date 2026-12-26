@@ -942,8 +942,22 @@ private slots:
                 QFile::link(file("moved"), file("jobs")));
         const QString expected = codeOf(save(*gui));
         const QString code = codeOf(saveAs(*gui, str("jobs/own.hbl")));
-        QEXPECT_FAIL("", "The folder is compared by where it leads now.", Continue);
         QCOMPARE(code, expected);
+        QCOMPARE(codeOf(saveAs(*gui, str("moved/own.hbl"))), expected);
+        // Another name there is another path.
+        QCOMPARE(doneAt(saveAs(*gui, str("moved/other.hbl"))), 2);
+    }
+
+    // The folder of the project was removed or renamed.
+    void ownFolderIsGone() {
+        auto gui = edited();
+        QVERIFY(gui && QDir(m_dir->path()).mkdir(str("jobs")));
+        QCOMPARE(doneAt(saveAs(*gui, str("jobs/own.hbl"))), 2);
+        QVERIFY(QDir(m_dir->path()).rename(str("jobs"), str("moved")));
+        const QString expected = codeOf(save(*gui));
+        QVERIFY(!expected.isEmpty());
+        QCOMPARE(codeOf(saveAs(*gui, str("jobs/own.hbl"))), expected);
+        QCOMPARE(codeOf(saveAs(*gui, str("jobs/other.hbl"))), str("not_found"));
     }
 
     // The same name in another folder, and a link beside it, are not the own path.

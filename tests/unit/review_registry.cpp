@@ -510,7 +510,6 @@ private slots:
         host.cancelMove();
         const auto left = registry().find(to);
         QVERIFY(left);
-        QEXPECT_FAIL("", "Found in the review: the record of the new path stays.", Continue);
         QVERIFY(!left.value());
         QCOMPARE(registry().find(project()).value(), std::optional(host.record()));
     }

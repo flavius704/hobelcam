@@ -2,6 +2,8 @@
 #include "hobel/engine.h"
 
 #include "proto/frame.h"
+#include "proto/private_dir.h"
+#include "proto/system_path.h"
 
 #include <QDir>
 #include <QFileInfo>
@@ -57,6 +59,19 @@ doc::Result<proto::ProjectPath> destination(const QString& path) {
     return found;
 }
 
+// Whether two paths in one folder are the same entry of it, which a disk that ignores case finds
+// under both. A second name for a file is another entry.
+bool isOneEntry(const QString& a, const QString& b) {
+    const auto name = [](const QString& path) {
+        return QFileInfo(path).fileName().normalized(QString::NormalizationForm_C);
+    };
+    if (name(a).compare(name(b), Qt::CaseInsensitive) != 0)
+        return false;
+    const auto one = proto::fileFacts(proto::systemPath(a));
+    const auto other = proto::fileFacts(proto::systemPath(b));
+    return one && other && one->names == 1 && one->isSame(*other);
+}
+
 // Whether the path leads to the project's own place, and not only to the same file. It is still
 // that place if something else has got there: a link, or nothing.
 bool isAt(const proto::ProjectPath& project, const QString& path) {
@@ -67,10 +82,14 @@ bool isAt(const proto::ProjectPath& project, const QString& path) {
     while (name.endsWith(u'/'))
         name.chop(1);
     const QFileInfo asked(name);
-    if (asked.canonicalFilePath() == project.file())
+    if (name == project.file() || asked.canonicalFilePath() == project.file())
         return true;
+    // The project's folder can have been moved, and a link leads there.
+    const QFileInfo own(project.file());
     const QString folder = QFileInfo(asked.path()).canonicalFilePath();
-    return !folder.isEmpty() && QDir(folder).filePath(asked.fileName()) == project.file();
+    if (folder.isEmpty() || folder != QFileInfo(own.path()).canonicalFilePath())
+        return false;
+    return asked.fileName() == own.fileName() || isOneEntry(name, project.file());
 }
 
 // The registry's folder may have been removed and made again while this host runs. Whoever looks
