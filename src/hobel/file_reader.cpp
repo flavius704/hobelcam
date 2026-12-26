@@ -201,12 +201,14 @@ Result<doc::ImportedDrawing> readPostScript(const doc::CommandContext& context,
     options.paths = converted.value().paths;
     options.pathSteps = converted.value().pathSteps;
     options.pathsWithin = 2.0 * converted.value().step;
-    auto read = asResult(io::readPdf(converted.value().pdf, options), request);
+    io::ImportedPdf found = io::readPdf(converted.value().pdf, options);
+    const double step = found.isExact ? converted.value().pathStep : converted.value().step;
+    auto read = asResult(std::move(found), request);
     if (!read)
         return read;
     doc::ImportedDrawing drawing = std::move(read).value();
     const double unit = options.millimetresPerUnit.value_or(kMillimetresPerPoint);
-    tellPoorResult(drawing, converted.value().step * unit);
+    tellPoorResult(drawing, step * unit);
     return drawing;
 }
 

@@ -19,6 +19,7 @@ struct ConvertedPostScript {
     QByteArray paths;  // for io::PdfOptions. Not in the rough version
     geom::Vec2 origin; // where 0, 0 of the file is on each page, in points
     double step = 0.0; // places are rounded to such steps or finer ones, in points
+    double pathStep = 0.0; // the same for those in `paths`
     int pathSteps = 0; // those in `paths` are this many times as large as in points
 };
 

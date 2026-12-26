@@ -525,6 +525,46 @@ private slots:
             << QByteArray("corner stroke 300 50 translate 1 0.5 scale "
                           "0 0 moveto 0 800 lineto stroke")
             << std::vector<geom::Vec2>{{10, 10}, {300, 50}};
+        // The same for all that draws lines. The numbers are places before the uneven scale.
+        const auto uneven = [](const char* name, const QByteArray& drawing) {
+            QTest::newRow(name) << "corner stroke gsave 300 50 translate 1 0.5 scale " + drawing +
+                                       " grestore corner stroke"
+                                << std::vector<geom::Vec2>{{10, 10}, {300, 50}, {10, 10}};
+        };
+        uneven("a rectangle under an uneven scale", "0 0 7 800 rectstroke");
+        uneven("rectangles in an array", "[0 0 7 800] rectstroke");
+        uneven("a rectangle with a pen of its own", "0 0 7 800 [3 0 0 .1 0 0] rectstroke");
+        uneven("a rectangle with a pen that has no size", "0 0 7 800 [0 0 0 0 0 0] rectstroke");
+        uneven("a user path", "{0 0 7 800 setbbox 0 0 moveto 7 800 lineto} ustroke");
+        uneven("a user path with a pen of its own",
+               "{0 0 7 800 setbbox 0 0 moveto 7 800 lineto} [3 0 0 .1 0 0] ustroke");
+        uneven("in a procedure that is bound",
+               "/line {0 0 moveto 0 800 lineto stroke} bind def line");
+        uneven("a line that leans", "1 0 3 1 0 0 6 array astore concat 0 0 moveto 9 800 lineto "
+                                    "stroke");
+        uneven("dashes", "[3 2] 0 setdash 0 0 moveto 0 800 lineto stroke");
+        uneven("a line without a width", "0 setlinewidth 0 0 moveto 0 800 lineto stroke");
+        uneven("a circle of a small unit", "100 100 scale 0 0 moveto 1 0 1 180 540 arc stroke");
+        uneven("a path that is still there afterwards",
+               "0 0 moveto 0 800 lineto gsave stroke grestore "
+               "{currentpoint} stopped {(gone) print quit} if pop pop newpath");
+        // After a line the path is gone and the scale is as before.
+        QTest::newRow("two lines under one uneven scale")
+            << QByteArray("300 50 translate 1 .5 scale 0 0 moveto 0 800 lineto stroke "
+                          "10 20 moveto 0 800 lineto stroke")
+            << std::vector<geom::Vec2>{{300, 50}, {310, 60}};
+        // As many operands as without this are taken, whatever lies below them.
+        QTest::newRow("operands below those of a rectangle")
+            << QByteArray("[2 0 0 2 5 5] 20 30 40 50 rectstroke concat 0 0 moveto 9 9 lineto "
+                          "stroke")
+            << std::vector<geom::Vec2>{{20, 30}, {5, 5}};
+        QTest::newRow("a rectangle that fails")
+            << QByteArray("{(a) 20 30 40 rectstroke} stopped {clear} if corner stroke")
+            << std::vector<geom::Vec2>{{10, 10}};
+        QTest::newRow("a line where nothing has a size")
+            << QByteArray("gsave 0 0 scale {0 0 moveto 5 5 lineto stroke} stopped {clear} if "
+                          "grestore corner stroke")
+            << std::vector<geom::Vec2>{{10, 10}};
     }
     void paintedInSteps() {
         if (!m_isThere)

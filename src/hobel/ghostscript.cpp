@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <utility>
 
 namespace hobel::host {
@@ -29,8 +30,9 @@ constexpr std::array kResolutions{7200, 3600, 1440, 720, 360, 144, 72};
 // often wrong. So a rough version comes first, on a page as large as it can be, with 0, 0 in the
 // middle. This is 1.4 km in all directions.
 constexpr qint64 kMiddle = 4'000'000;
-// Around what is drawn, in points. The rough version rounds to a tenth of a point.
-constexpr double kMargin = 2.0;
+// Around what is drawn, in points. The rough version rounds to a tenth of a point, but the matrix
+// that comes with some lines moves them by up to 20. Most such are avoided, see "strokes" below.
+constexpr double kMargin = 50.0;
 
 const Converter& ghostscript() {
     static const Converter converter{
@@ -105,23 +107,46 @@ const char* const kWritesPaths =
     "{ cleartomark $error /newerror false put null } { exch pop } ifelse } bind def "
     "/begins { [ exch /BMC systemdict /pdfmark get exec } bind def "
     "/ends { [ /EMC systemdict /pdfmark get exec } bind def end put";
+// The rough version is only there for its bounds. It draws the same way, but writes nothing.
+const char* const kWritesNoPaths = "userdict /HobelCAM get /gives { null } put";
+// Only the path of a line counts and not the form of the pen. If the pen is scaled unevenly,
+// Ghostscript writes it with a matrix of six digits, and that moves the line: by many points on
+// the page of the rough version, and then it may lie outside of the final one. So all lines are
+// drawn with the plain matrix of the page. The path is no longer changed by that.
+const char* const kPlainPen =
+    "userdict /HobelCAM get begin "
+    "/strokes { gsave { initmatrix stroke } stopped grestore { stop } if newpath } bind def "
+    // Whether the last operand is a matrix, which changes only the pen here.
+    "/pen? { dup type dup /arraytype eq exch /packedarraytype eq or { dup rcheck "
+    "{ dup length 6 eq { dup 5 get type dup /realtype eq exch /integertype eq or } "
+    "{ false } ifelse } { false } ifelse } { false } ifelse } bind def "
+    // Leaves the matrix that makes the pen of "rectstroke" the plain one.
+    "/plain { mark { b defaultmatrix a currentmatrix c invertmatrix matrix concatmatrix } stopped "
+    "{ cleartomark $error /newerror false put matrix } { exch pop } ifelse } bind def end "
+    "userdict /HobelCAMrectstroke { //HobelCAM /pen? get exec { pop } if //HobelCAM begin plain "
+    "end rectstroke } "
+    "bind put userdict /rectstroke /HobelCAMrectstroke cvx put";
 const char* const kPaintsBetweenMarks =
-    "userdict /HobelCAM%1 { //HobelCAM begin gives end dup null eq { pop %1 } "
-    "{ //HobelCAM /begins get exec %1 //HobelCAM /ends get exec } ifelse } bind put "
+    "userdict /HobelCAM%1 { //HobelCAM begin gives end dup null eq { pop %2 } "
+    "{ //HobelCAM /begins get exec %2 //HobelCAM /ends get exec } ifelse } bind put "
     "userdict /%1 /HobelCAM%1 cvx put";
+constexpr std::array kPaintsPath{std::pair{"fill", "fill"}, std::pair{"eofill", "eofill"},
+                                 std::pair{"stroke", "//HobelCAM /strokes get exec"}};
 // These paint the path in their operand, and do it here in the steps that the PostScript manual
 // gives for them. If one fails, the state of the graphics is as before.
-constexpr std::array kPaintsOperand{std::pair{"ufill", "fill"}, std::pair{"ueofill", "eofill"}};
-const char* const kInSteps =
-    "userdict /HobelCAM%1 { gsave { newpath uappend HobelCAM%2 } stopped grestore { stop } if } "
-    "bind put userdict /%1 /HobelCAM%1 cvx put";
+constexpr std::array kPaintsOperand{
+    std::array{"ufill", "", "fill"}, std::array{"ueofill", "", "eofill"},
+    std::array{"ustroke", "//HobelCAM /pen? get exec { pop } if ", "stroke"}};
+const char* const kInSteps = "userdict /HobelCAM%1 { gsave { %2newpath uappend HobelCAM%3 }"
+                             " stopped grestore { stop } if } "
+                             "bind put userdict /%1 /HobelCAM%1 cvx put";
 // "bind" settles for good what an operator in a procedure means, also if the file gives its name
 // to something else later, which may well use that procedure. It does so only for true operators,
 // so before that the names from above are put in place of theirs. A packed procedure cannot be
 // changed, and a copy takes its place.
 const char* const kBindsPaints =
     "//HobelCAM begin "
-    "/settled << [ /fill /eofill /stroke /ufill /ueofill /bind ] "
+    "/settled << [ /fill /eofill /stroke /ufill /ueofill /ustroke /rectstroke /bind ] "
     "{ dup 30 string cvs (HobelCAM) length 1 index length add string "
     "dup 0 (HobelCAM) putinterval dup 8 4 -1 roll putinterval cvn cvx } forall >> def "
     "/copied { currentglobal exch dup gcheck setglobal dup length array copy cvx "
@@ -186,18 +211,21 @@ QStringList argumentsFor(const Page& page, bool writesPaths) {
         QStringLiteral("-sOutputFile=") + QLatin1String(kOut), QStringLiteral("-c"),
         QString::fromLatin1(kPlace).arg(page.x).arg(page.y).arg(checks),
         QLatin1String(kKeepsPlace)};
-    if (writesPaths) {
+    if (writesPaths)
         arguments.prepend(QStringLiteral("--permit-file-write=") + QLatin1String(kPaths));
-        arguments << QString::fromLatin1(kWritesPaths)
-                         .arg(QLatin1String(kPaths))
-                         .arg(pathStepsPerPoint(page));
-        for (const char* const paints : {"fill", "eofill", "stroke"})
-            arguments << QString::fromLatin1(kPaintsBetweenMarks).arg(QLatin1String(paints));
-        for (const auto& [paints, steps] : kPaintsOperand)
-            arguments << QString::fromLatin1(kInSteps).arg(QLatin1String(paints),
-                                                           QLatin1String(steps));
-        arguments << QLatin1String(kBindsPaints);
-    }
+    arguments << QString::fromLatin1(kWritesPaths)
+                     .arg(QLatin1String(kPaths))
+                     .arg(pathStepsPerPoint(page));
+    if (!writesPaths)
+        arguments << QLatin1String(kWritesNoPaths);
+    arguments << QLatin1String(kPlainPen);
+    for (const auto& [name, paints] : kPaintsPath)
+        arguments << QString::fromLatin1(kPaintsBetweenMarks)
+                         .arg(QLatin1String(name), QLatin1String(paints));
+    for (const auto& [name, takesPen, paints] : kPaintsOperand)
+        arguments << QString::fromLatin1(kInSteps).arg(QLatin1String(name), QLatin1String(takesPen),
+                                                       QLatin1String(paints));
+    arguments << QLatin1String(kBindsPaints);
     arguments << QStringLiteral("-f") << QLatin1String(kIn) << QStringLiteral("-c")
               << QString::fromLatin1(kAtTheEnd).arg(checks);
     return arguments;
@@ -209,6 +237,13 @@ double stepOn(const Page& page) {
     const double dot = kPointsPerInch / page.resolution;
     const double dots = double(std::max(page.width, page.height)) / dot;
     return dot * std::clamp(std::pow(10.0, std::ceil(std::log10(dots)) - 6.0), kFinestStep, 1.0);
+}
+
+// The same for the paths that are written as the PostScript has them. That counts with 24 bits.
+double pathStepOn(const Page& page) {
+    const auto largest = double(std::max(page.width, page.height));
+    return std::max(1.0 / pathStepsPerPoint(page),
+                    largest * double(std::numeric_limits<float>::epsilon()));
 }
 
 // Around all of it, as finely as it can be.
@@ -264,6 +299,7 @@ Result<ConvertedPostScript> pdfFromPostScript(const doc::CommandContext& context
                                       {},
                                       {double(page.x), double(page.y)},
                                       stepOn(page),
+                                      pathStepOn(page),
                                       pathStepsPerPoint(page)};
         // Empty if nothing is painted.
         const QFileInfo written(QDir(folder.path()).filePath(QLatin1String(kPaths)));

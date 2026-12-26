@@ -45,6 +45,7 @@ struct PdfOptions {
 
 struct ImportedPdf : Imported {
     qint64 pages = 0; // in the file, 0 if that is not known
+    bool isExact = false; // every path is from PdfOptions::paths
 };
 
 // Reads one page of a PDF file. The lower left corner of what a viewer shows of it comes to 0, 0.

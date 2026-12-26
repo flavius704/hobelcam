@@ -205,7 +205,12 @@ bool isAlongAllEdges(const pdf::PaintedPath& path, const geom::Bounds& page, dou
            std::abs(box.max.y - page.max.y) < edge;
 }
 
-Imported readPage(pdf::File& file, const PdfOptions& options, bool byColour, bool& hasGroups) {
+struct Found {
+    bool hasGroups = false;
+    bool isExact = true;
+};
+
+Imported readPage(pdf::File& file, const PdfOptions& options, bool byColour, Found& found) {
     ImportBuilder builder(kTexts, options.mostObjects, options.mostSegments);
     const pdf::Page& page = file.pages()[static_cast<std::size_t>(options.page - 1)];
     const pdf::Groups groups(file);
@@ -243,6 +248,7 @@ Imported readPage(pdf::File& file, const PdfOptions& options, bool byColour, boo
                               builder.note("whole_page");
                               return true;
                           }
+                          found.isExact = found.isExact && path.isExact;
                           return sorter.add(std::move(path));
                       });
     if (isDone)
@@ -253,7 +259,7 @@ Imported readPage(pdf::File& file, const PdfOptions& options, bool byColour, boo
         builder.fail(
             "limit",
             QStringLiteral("The file unpacks to more than %1 bytes.").arg(options.mostWork));
-    hasGroups = sorter.hasUsedLayers();
+    found.hasGroups = sorter.hasUsedLayers();
     Imported result = builder.take();
     if (byColour || result.error)
         return result;
@@ -340,11 +346,11 @@ ImportedPdf readPdf(QByteArrayView bytes, const PdfOptions& options) {
                                .arg(options.page)
                                .arg(pages),
                            pages);
-        bool hasGroups = false;
-        Imported result = readPage(file, options, byColour, hasGroups);
+        Found found;
+        Imported result = readPage(file, options, byColour, found);
         if (!result.error && file.repair())
             continue;
-        if (!result.error && !byColour && !hasGroups) {
+        if (!result.error && !byColour && !found.hasGroups) {
             byColour = true;
             continue;
         }
@@ -356,7 +362,7 @@ ImportedPdf readPdf(QByteArrayView bytes, const PdfOptions& options) {
                                "outlines. In Illustrator, turn on \"Create PDF Compatible "
                                "File\" when saving."),
                 pages);
-        return {std::move(result), static_cast<qint64>(file.pages().size())};
+        return {std::move(result), static_cast<qint64>(file.pages().size()), found.isExact};
     }
 }
 
