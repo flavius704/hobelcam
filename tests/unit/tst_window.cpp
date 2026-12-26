@@ -1238,6 +1238,128 @@ private slots:
         QCOMPARE(window.statusBar()->currentMessage(), QString());
     }
 
+    // What cannot be recovered now is said with the reason, but only to somebody who asks.
+    void saysWhatCannotBeRecovered() {
+        const QByteArray state = qgetenv("XDG_STATE_HOME");
+        const auto back = qScopeGuard([&] { qputenv("XDG_STATE_HOME", state); });
+        qputenv("XDG_STATE_HOME", file("state").toUtf8());
+        const auto recover = [](MainWindow& window) {
+            action(window, "Recover Unsaved...")->trigger();
+            UnsavedDialog* dialog = nullptr;
+            (void)until([&] {
+                dialog = window.findChild<UnsavedDialog*>();
+                return dialog && dialog->isVisible();
+            });
+            return dialog;
+        };
+        QVERIFY(QDir().mkdir(file("stick")));
+        makeFile("stick/a.hbl");
+        makeFile("b.hbl");
+        {
+            MainWindow window(hosts());
+            window.openProject(file("stick/a.hbl"));
+            window.openProject(file("b.hbl"));
+            for (int i = 0; i < 2; ++i) {
+                QVERIFY(shows(window, i) && draw(window, i));
+                QVERIFY(killHost(window.project(i)));
+            }
+        }
+        QVERIFY(QDir().rename(file("stick"), file("away")));
+        {
+            // Behind those that can be recovered, and without a box.
+            MainWindow window(hosts());
+            window.show();
+            window.offerUnsaved();
+            UnsavedDialog* dialog = nullptr;
+            QVERIFY(until([&] { return (dialog = window.findChild<UnsavedDialog*>()); }));
+            auto* list = dialog->findChild<QListWidget*>(str("projects"));
+            QCOMPARE(list->count(), 2);
+            QVERIFY(list->item(0)->text().startsWith(str("b, ")));
+            QCOMPARE(list->item(0)->checkState(), Qt::Checked);
+            QVERIFY(list->item(1)->text().startsWith(str("a, ")));
+            QVERIFY(list->item(1)->text().contains(str("Its folder is not there")));
+            QVERIFY(!(list->item(1)->flags() & Qt::ItemIsUserCheckable));
+            QVERIFY(!list->item(1)->data(Qt::CheckStateRole).isValid());
+            QCOMPARE(dialog->chosen().size(), std::size_t(1));
+            QVERIFY(press(dialog, "Recover"));
+            QCOMPARE(window.projectCount(), 1);
+            QVERIFY(shows(window, 0));
+            action(window, "Save")->trigger();
+            QVERIFY(until([&] { return window.project(0)->title() == u"b"; }));
+        }
+        {
+            // Not at every start. Asked for while that one still looks, it is.
+            MainWindow window(hosts());
+            window.show();
+            window.offerUnsaved();
+            QTest::qWait(1000);
+            QVERIFY(!window.findChild<UnsavedDialog*>());
+            QCOMPARE(window.statusBar()->currentMessage(), QString());
+            window.offerUnsaved();
+            UnsavedDialog* dialog = recover(window);
+            QVERIFY(dialog);
+            QCOMPARE(dialog->findChild<QListWidget*>(str("projects"))->count(), 1);
+            QVERIFY(!dialog->findChild<QPushButton*>(str("recover")));
+            QVERIFY(dialog->findChild<QLabel*>(str("about"))
+                        ->text()
+                        .contains(str("cannot be recovered")));
+            QVERIFY(dialog->chosen().empty());
+            QVERIFY(press(dialog, "Close"));
+            QVERIFY(until([&] { return !window.findChild<UnsavedDialog*>(); }));
+        }
+        QVERIFY(QDir().rename(file("away"), file("stick")));
+        MainWindow window(hosts());
+        window.show();
+        UnsavedDialog* dialog = recover(window);
+        QVERIFY(dialog && press(dialog, "Recover"));
+        QVERIFY(shows(window, 0));
+        QCOMPARE(window.project(0)->title(), str("a*"));
+    }
+
+    // The look of the start goes on for a moment. It is said that the program is at it.
+    void asksWhileItLooks() {
+        const QByteArray state = qgetenv("XDG_STATE_HOME");
+        const auto back = qScopeGuard([&] { qputenv("XDG_STATE_HOME", state); });
+        qputenv("XDG_STATE_HOME", file("state").toUtf8());
+        MainWindow window(hosts());
+        const auto message = [&] { return window.statusBar()->currentMessage(); };
+        for (int i = 0; i < 2; ++i) {
+            window.offerUnsaved();
+            QCOMPARE(message(), QString());
+            action(window, "Recover Unsaved...")->trigger();
+            action(window, "Recover Unsaved...")->trigger();
+            QVERIFY(message().startsWith(str("Looking")));
+            QVERIFY(until([&] { return message() == str("There is nothing to recover."); }));
+            window.statusBar()->clearMessage();
+        }
+    }
+
+    // Each of the states has its reason, also one that a later program has added.
+    void readsWhatIsUnsaved() {
+        QVERIFY(!shell::readUnsaved("Error"));
+        QVERIFY(!shell::readUnsaved("{}"));
+        const auto none = shell::readUnsaved(R"({"projects": []})");
+        QVERIFY(none && none->projects.empty() && none->left.empty());
+        QStringList reasons;
+        for (const char* state :
+             {"other_version", "no_folder", "other_file", "unreadable", "something_new"}) {
+            const QJsonObject each = obj({{"path", "/nowhere/a.hbl"},
+                                          {"untitled", false},
+                                          {"changed", "2026-12-26T10:00:00Z"},
+                                          {"state", state},
+                                          {"record", "/records/17.journal"}});
+            const auto read = shell::readUnsaved(
+                QJsonDocument(QJsonObject{{str("projects"), QJsonArray{each}}}).toJson());
+            QVERIFY(read && read->projects.empty());
+            QCOMPARE(read->left.size(), std::size_t(1));
+            QCOMPARE(read->left[0].file, str("/nowhere/a.hbl"));
+            QVERIFY(read->left[0].changed.isValid());
+            QVERIFY(!read->left[0].why.isEmpty() && !reasons.contains(read->left[0].why));
+            reasons << read->left[0].why;
+        }
+        QVERIFY(reasons[3].contains(str("17.journal")));
+    }
+
     // Somebody else has recovered it while the window was asking.
     void offeredButGone() {
         const QByteArray state = qgetenv("XDG_STATE_HOME");

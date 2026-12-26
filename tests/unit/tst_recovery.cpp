@@ -165,14 +165,16 @@ class RecoveryTest : public QObject {
             qFatal("no registry");
     }
 
-    // What is offered now, as "state name", the latest first.
-    static QStringList offered() {
-        const char* const names[] = {"unsaved", "nothing", "damaged", "other"};
+    // What is offered now, as "state name", the latest first. The others are left out.
+    static QStringList offered(bool ofOthers = false) {
+        const char* const names[] = {"unsaved",   "damaged",    "other",
+                                     "no folder", "other file", "unreadable"};
         QStringList all;
         for (const host::UnsavedProject& each :
              host::unsavedProjects(JournalFolder::ofUser(), Registry::open().value()))
-            all << str(names[std::size_t(each.state)]) + u' ' +
-                       (each.isUntitled ? str("untitled") : QFileInfo(each.path).fileName());
+            if (ofOthers == (each.state > host::UnsavedProject::State::OtherVersion))
+                all << str(names[std::size_t(each.state)]) + u' ' +
+                           (each.isUntitled ? str("untitled") : QFileInfo(each.path).fileName());
         return all;
     }
 
@@ -678,8 +680,106 @@ private slots:
         QVERIFY(QFile::remove(file("a.hbl")));
         QVERIFY(QDir(m_dir->path()).rename(str("stick"), str("away")));
         QCOMPARE(offered(), QStringList(str("unsaved a.hbl")));
+        QCOMPARE(offered(true), QStringList(str("no folder b.hbl")));
         QVERIFY(QDir(m_dir->path()).rename(str("away"), str("stick")));
         QCOMPARE(offered().size(), 2);
+    }
+
+    // What cannot be recovered now is named with the reason, and nothing changes it.
+    void leftOut() {
+        const auto all = [] {
+            return host::unsavedProjects(JournalFolder::ofUser(), Registry::open().value());
+        };
+        const auto crash = [&](const char* name) {
+            auto gui = start(path(name), Mode::New);
+            QVERIFY(gui.peer && draw(*gui.peer) == 1 && doneAt(save(*gui.peer)) == 1);
+            QCOMPARE(draw(*gui.peer), 2);
+            kill(gui);
+        };
+        const QString at = journalOf(path("job.hbl"));
+        crash("job.hbl");
+        const QByteArray before = bytesOf(at);
+        QCOMPARE(offered(true), QStringList());
+
+        write(file("theirs.hbl"), "of somebody else");
+        QVERIFY(QFile::rename(file("job.hbl"), file("mine.hbl")) &&
+                QFile::link(file("theirs.hbl"), file("job.hbl")));
+        QCOMPARE(offered(), QStringList());
+        QCOMPARE(offered(true), QStringList(str("other file job.hbl")));
+        QCOMPARE(all().front().path, file("job.hbl"));
+        QCOMPARE(all().front().record, at);
+        QVERIFY(QFile::remove(file("job.hbl")) && QDir(m_dir->path()).mkdir(str("job.hbl")));
+        QCOMPARE(offered(true), QStringList(str("other file job.hbl")));
+        QVERIFY(QDir(m_dir->path()).rmdir(str("job.hbl")) &&
+                QFile::rename(file("mine.hbl"), file("job.hbl")));
+        QCOMPARE(offered(), QStringList(str("unsaved job.hbl")));
+
+        // The start is damaged, with whole records behind it or without any.
+        QByteArray wrong = before;
+        wrong[30] = char(wrong[30] ^ 1);
+        for (const QByteArray& bytes : {wrong, QByteArray("x"), QByteArray()}) {
+            write(at, bytes);
+            QCOMPARE(offered(), QStringList());
+            QCOMPARE(offered(true), QStringList(str("unreadable ")));
+            QVERIFY(all().front().path.isEmpty());
+            QCOMPARE(all().front().record, at);
+            QCOMPARE(bytesOf(at), bytes);
+        }
+        write(at, before);
+        QCOMPARE(offered(true), QStringList());
+    }
+
+    // A folder that is moved while a host has its project open does not make that a left one.
+    void inUseWithoutItsFolder() {
+        QVERIFY(QDir(m_dir->path()).mkdir(str("stick")));
+        auto gui = start(path("stick/job.hbl"), Mode::New);
+        QVERIFY(gui.peer && draw(*gui.peer) == 1);
+        QVERIFY(QDir(m_dir->path()).rename(str("stick"), str("away")));
+        QCOMPARE(offered(true), QStringList());
+        QCOMPARE(draw(*gui.peer), 2);
+        kill(gui);
+        QCOMPARE(offered(), QStringList());
+        QCOMPARE(offered(true), QStringList(str("no folder job.hbl")));
+    }
+
+    // Large records are checked without being in the memory as a whole.
+    void looksAtLargeRecords() {
+        auto gui = start(path("job.hbl"), Mode::New);
+        QVERIFY(gui.peer && draw(*gui.peer) == 1);
+        kill(gui);
+        const QString at = journalOf(path("job.hbl"));
+        const qint64 size = qint64(24) << 20;
+        {
+            auto opened = io::RecordFile::open(at);
+            QVERIFY(opened.index() == 0);
+            io::RecordFile& journal = *std::get<0>(opened);
+            io::FileRecord record;
+            while (journal.read(record) == io::RecordFile::Read::Record)
+                ;
+            QVERIFY(!journal.append(5, QByteArray(size, 'a'))); // as a command that was running
+        }
+        {
+            const auto seen = io::RecordFile::look(at);
+            QVERIFY(seen);
+            io::FileRecord record;
+            qint64 most = 0;
+            int whole = 0;
+            while (seen->read(record, 1000) == io::RecordFile::Read::Record) {
+                most = std::max(most, qint64(record.bytes.size()));
+                ++whole;
+            }
+            QVERIFY(most <= 1000 && whole > 4);
+            QCOMPARE(record.kind, 5U);
+            QVERIFY(record.bytes.isEmpty());
+        }
+        QCOMPARE(offered(), QStringList(str("unsaved job.hbl")));
+        // A wrong byte in there is seen as before. At the end of the file a crash can do that.
+        QByteArray bytes = bytesOf(at);
+        write(at, bytes.chopped(1));
+        QCOMPARE(offered(), QStringList(str("unsaved job.hbl")));
+        bytes[bytes.size() - size / 2] = 'b';
+        write(at, bytes);
+        QCOMPARE(offered(), QStringList(str("unsaved job.hbl")));
     }
 
     // As recovery_required, also if it crashed between a save and its confirmation.

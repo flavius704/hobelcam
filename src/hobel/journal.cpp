@@ -49,6 +49,8 @@ enum Kind : quint32 {
 };
 
 constexpr qint64 kMostWaste = qint64(32) << 20;
+// What says where the project is and how far. The records with more hold parts of the project.
+constexpr qint64 kMostToLookAt = qint64(1) << 20;
 constexpr qsizetype kMostArguments = 64 * 1024; // enough to find a bug with
 
 QString text(const char* ascii) {
@@ -370,7 +372,8 @@ bool Journal::Found::hasUnsaved() const {
 std::optional<Journal::Glance> Journal::glance(const QString& path) {
     const std::unique_ptr<RecordFile> file = RecordFile::look(path);
     FileRecord record;
-    if (!file || file->read(record) != RecordFile::Read::Record || record.kind != kStart)
+    if (!file || file->read(record, kMostToLookAt) != RecordFile::Read::Record ||
+        record.kind != kStart)
         return std::nullopt;
     const QCborMap start = mapFrom(record.bytes);
     auto saved = namedFrom(start);
@@ -386,7 +389,7 @@ std::optional<Journal::Glance> Journal::glance(const QString& path) {
     std::optional<Named> announced;
     std::optional<std::int64_t> revision;
     RecordFile::Read read = RecordFile::Read::Record;
-    while ((read = file->read(record)) == RecordFile::Read::Record) {
+    while ((read = file->read(record, kMostToLookAt)) == RecordFile::Read::Record) {
         switch (record.kind) {
         case kReady:
             revision = number(mapFrom(record.bytes), "revision");

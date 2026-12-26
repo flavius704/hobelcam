@@ -15,15 +15,23 @@
 namespace hobel::host {
 
 struct UnsavedProject {
-    QString path; // as passed to a host
+    enum class State {
+        Unsaved,
+        Damaged, // recovering puts it aside and tells what is wrong
+        // These cannot be recovered as it is now.
+        OtherVersion, // of the program has written it
+        NoFolder,     // for the project's file, as if its disk is not in
+        OtherFile,    // or something else is where the project's file was, such as a link
+        Unreadable    // it does not say whose it is
+    };
+    QString path; // as passed to a host. Empty if it is not known
     bool isUntitled = false;
     QDateTime changed; // the last time
-    // Never NothingUnsaved. The others are named too: recovering tells what is wrong.
-    Journal::Glance::State state = Journal::Glance::State::Unsaved;
+    State state = State::Unsaved;
+    QString record; // the journal's file
 };
 
-// The one that was changed last comes first. Without those that a host has open, those whose
-// folder is not there at the moment, and those that do not say whose they are.
+// The one that was changed last comes first. Without those that a host has open.
 std::vector<UnsavedProject> unsavedProjects(const JournalFolder& folder,
                                             const proto::Registry& registry);
 

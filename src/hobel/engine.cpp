@@ -125,6 +125,16 @@ bool isOneEntry(const QString& a, const QString& b) {
     return one && other && one->names == 1 && one->isSame(*other);
 }
 
+// The path without empty parts, "." and "..". Up to the last ".." its links are followed, since
+// that is not the folder the text names if a link comes before it. The rest stays as it was given.
+QString tidied(const QString& path) {
+    const qsizetype up = path.lastIndexOf(u"/../");
+    if (up < 0)
+        return QDir::cleanPath(path);
+    const QString before = QFileInfo(path.first(up + 3)).canonicalFilePath();
+    return before.isEmpty() ? QString() : QDir::cleanPath(before + path.sliced(up + 3));
+}
+
 // Whether the path leads to the project's own place, and not only to the same file. It is still
 // that place if something else has got there: a link, or nothing.
 bool isAt(const proto::ProjectPath& project, const QString& path) {
@@ -135,7 +145,7 @@ bool isAt(const proto::ProjectPath& project, const QString& path) {
     while (name.endsWith(u'/'))
         name.chop(1);
     const QFileInfo asked(name);
-    if (name == project.file() || asked.canonicalFilePath() == project.file())
+    if (tidied(name) == project.file() || asked.canonicalFilePath() == project.file())
         return true;
     // If the project's folder has been moved and a link leads there, the file's new path is not the
     // project's: another host can have it open under that.

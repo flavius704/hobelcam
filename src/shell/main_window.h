@@ -51,7 +51,7 @@ private:
     int indexOf(const proto::ProjectPath& path) const; // of its tab, or -1
     enum class Unasked { No, Yes };
     void lookForUnsaved(Unasked unasked);
-    void showUnsaved(Unasked unasked);
+    void showUnsaved();
     void askNew();
     void askOpen();
     void showCurrent();
@@ -92,6 +92,7 @@ private:
     // The window closes once every project has agreed.
     bool m_isLeaving = false;
     std::unique_ptr<QProcess> m_looking; // for unsaved projects
+    Unasked m_unasked = Unasked::Yes;    // whether anybody waits for what it finds
     QPointer<UnsavedDialog> m_unsaved;
 };
 
