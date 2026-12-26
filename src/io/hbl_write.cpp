@@ -301,7 +301,9 @@ void escape(QByteArrayView value, QByteArray& out) {
 }
 
 // What was found out about long namespace URIs. One can be megabytes long and stand for every
-// attribute of thousands of objects, so each is looked at once, however often it is used.
+// attribute of thousands of objects, so each is looked at once, however often it is used. Long
+// is what takes much more room than its prefix does where a file uses it: many of a few
+// hundred characters on many objects add up to minutes just the same.
 class LongUris {
 public:
     struct Uri {
@@ -311,7 +313,7 @@ public:
         bool isXmlText = false;
     };
 
-    static bool isLong(const QString& uri) { return uri.size() > 256; }
+    static bool isLong(const QString& uri) { return uri.size() > 16; }
 
     const Uri& look(const QString& uri) {
         const auto known = m_byMemory.constFind(uri.constData());
@@ -332,10 +334,19 @@ public:
     bool areEqual(const QString& a, const QString& b) {
         if (a.size() != b.size())
             return false;
-        return isLong(a) ? look(a).number == look(b).number : a == b;
+        return isLong(a) ? number(a) == number(b) : a == b;
+    }
+    // An order for any URIs: the short ones by their characters, then the long ones by number.
+    bool isBefore(const QString& a, const QString& b) {
+        if (isLong(a) != isLong(b))
+            return isLong(b);
+        return isLong(a) ? number(a) < number(b) : a < b;
     }
 
 private:
+    // By value, because looking at another one can move what look() refers to.
+    qsizetype number(const QString& uri) { return look(uri).number; }
+
     QHash<const QChar*, Uri> m_byMemory;
     QHash<QString, qsizetype> m_numbers;
 };
@@ -507,9 +518,8 @@ private:
     bool isBefore(const doc::Attribute& a, const doc::Attribute& b) {
         if (m_uris.areEqual(a.namespaceUri, b.namespaceUri))
             return utf8Less(a.name, b.name);
-        if (m_isForSize && LongUris::isLong(a.namespaceUri) && LongUris::isLong(b.namespaceUri))
-            return m_uris.look(a.namespaceUri).number < m_uris.look(b.namespaceUri).number;
-        return utf8Less(a.namespaceUri, b.namespaceUri);
+        return m_isForSize ? m_uris.isBefore(a.namespaceUri, b.namespaceUri)
+                           : utf8Less(a.namespaceUri, b.namespaceUri);
     }
 
     // Every element declares the prefixes that its own unknown attributes use, even if an
@@ -1088,6 +1098,10 @@ HblEntries hblEntries(const doc::Project& project, const WriterInfo& writer,
         }
         lines.close("g");
         lines.close("svg");
+        // The sizes were counted without this, so it should not happen. If it does, the file
+        // would lack something.
+        if (lines.error())
+            return {lines.error(), {}};
         add(name, std::move(svg));
     }
     if (kept.all()) {
