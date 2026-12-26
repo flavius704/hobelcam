@@ -471,7 +471,7 @@ private slots:
     // their own. With what it loses, places still have to be as good as is said.
     void turnedAndScaled_data() {
         QTest::addColumn<double>("size"); // points
-        for (const double metres : {0.5, 2.0, 5.0, 10.0, 25.0, 50.0})
+        for (const double metres : {0.5, 2.0, 5.0, 10.0, 25.0, 50.0, 100.0})
             QTest::addRow("%g m", metres) << metres * 1000.0 / kPoint;
     }
     void turnedAndScaled() {

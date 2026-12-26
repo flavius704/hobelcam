@@ -457,12 +457,134 @@ private slots:
         QCOMPARE(contours.size(), std::size_t(1));
         QVERIFY(!contours[0].closed());
         QCOMPARE(contours[0].segments().size(), std::size_t(4));
-        // Ghostscript itself counts in steps of 0.04 mm here.
+        // At the size it has in the file, Ghostscript would count in steps of 0.04 mm.
         const std::array<geom::Vec2, 5> places{
             {{100, 100}, {300, 100}, {300.1, 100}, {300.1, 300}, {100, 100.1}}};
-        QVERIFY(geom::distance(contours[0].start(), places[0]) < 0.04);
+        QVERIFY(geom::distance(contours[0].start(), places[0]) < 0.001);
         for (std::size_t i = 1; i < places.size(); ++i)
-            QVERIFY(geom::distance(contours[0].segments()[i - 1].end(), places[i]) < 0.04);
+            QVERIFY(geom::distance(contours[0].segments()[i - 1].end(), places[i]) < 0.001);
+    }
+
+    // Such drawings are magnified for Ghostscript. With finer dots instead it leaves out letters.
+    void smallLettersAreThere() {
+        if (!m_isThere)
+            QSKIP("Ghostscript is not installed");
+        Session session(m_registry, hobel::test::emptyProject());
+        const QByteArray drawing = "/Helvetica findfont 0.4 scalefont setfont 0.1 0.1 moveto "
+                                   "(Li) show 0.1 0.05 moveto 0.5 0.05 lineto stroke";
+        QVERIFY(session.run(u"project.import"_s,
+                            {{u"sheet"_s, u"s1"_s},
+                             {u"file"_s, write(u"in.eps"_s, eps(drawing))},
+                             {u"units"_s, u"m"_s}},
+                            Author::Mcp));
+        std::vector<std::size_t> sides;
+        for (const geom::Contour& contour : contoursIn(session.project()))
+            sides.push_back(contour.segments().size());
+        QCOMPARE(sides, (std::vector<std::size_t>{6, 4, 4, 1}));
+    }
+
+    // What the file does to its page itself counts, and the paths are still those of the file.
+    void pageScaledByTheFile() {
+        if (!m_isThere)
+            QSKIP("Ghostscript is not installed");
+        for (const bool inMetres : {false, true}) {
+            Session session(m_registry, hobel::test::emptyProject());
+            const QByteArray drawing =
+                "<< /Install { 2 3 scale } >> setpagedevice "
+                "1 1 moveto 4 1 lineto 4 3 lineto fill 1 1 moveto 4 1 lineto 4 3 lineto stroke";
+            QJsonObject arguments{{u"sheet"_s, u"s1"_s},
+                                  {u"file"_s, write(u"in.eps"_s, eps(drawing))}};
+            if (inMetres)
+                arguments.insert(u"units"_s, u"m"_s);
+            const auto reply = session.run(u"project.import"_s, arguments, Author::Mcp);
+            QVERIFY2(reply, reply ? "" : qPrintable(reply.error().message));
+            const double unit = inMetres ? 1000.0 : kPoint;
+            const auto contours = contoursIn(session.project());
+            QCOMPARE(contours.size(), std::size_t(2));
+            for (const geom::Contour& contour : contours) {
+                QVERIFY(!contour.closed());
+                QCOMPARE(contour.segments().size(), std::size_t(2));
+                QVERIFY(geom::distance(contour.start(), geom::Vec2{2, 3} * unit) < 0.002);
+                QVERIFY(geom::distance(contour.segments()[1].end(), geom::Vec2{8, 9} * unit) <
+                        0.002);
+            }
+        }
+    }
+
+    // It would come in at a wrong place, or in part. These ways go around what keeps it.
+    void movedPagesAreRefused_data() {
+        QTest::addColumn<QByteArray>("before");
+        QTest::addColumn<QByteArray>("after");
+        const QByteArray moves = "<< /PageOffset [300 300] >> systemdict /setpagedevice get exec ";
+        QTest::newRow("to its end") << moves << QByteArray();
+        QTest::newRow("showpage") << moves << QByteArray(" showpage");
+        QTest::newRow("quit") << moves << QByteArray(" quit");
+        QTest::newRow("showpage and quit") << moves << QByteArray(" showpage quit");
+        QTest::newRow("an end of the page of its own")
+            << "<< /EndPage { pop pop true } >> setpagedevice " + moves
+            << QByteArray(" showpage quit");
+    }
+    void movedPagesAreRefused() {
+        if (!m_isThere)
+            QSKIP("Ghostscript is not installed");
+        QFETCH(const QByteArray, before);
+        QFETCH(const QByteArray, after);
+        const auto reply = import(eps(before + "10 10 moveto 20 30 lineto stroke" + after));
+        QVERIFY(!reply);
+        QCOMPARE(reply.error().code, u"converter_failed"_s);
+        // The same end without the move.
+        QCOMPARE(differs(import(eps("<< /EndPage { exch pop 2 ne } >> setpagedevice "
+                                    "10 10 moveto 20 30 lineto stroke" +
+                                    after)),
+                         {{10, 10}, {20, 30}}, 0.0025),
+                 QString());
+    }
+
+    // The final page is made to fit what is drawn, and has no dots for a box of 70 m then.
+    void hugeBoxAroundLittle() {
+        if (!m_isThere)
+            QSKIP("Ghostscript is not installed");
+        QCOMPARE(differs(import(eps("{ -100000 -100000 100000 100000 setbbox 10 10 moveto "
+                                    "20 30 lineto } ustroke")),
+                         {{10, 10}, {20, 30}}, 0.0025),
+                 QString());
+    }
+
+    // Their pen moves them far out of the final page.
+    void flatOutlinedLetters() {
+        if (!m_isThere)
+            QSKIP("Ghostscript is not installed");
+        const QString sides =
+            sidesIn("/Helvetica findfont dup length dict copy dup /FID undef dup /PaintType 2 put "
+                    "dup /StrokeWidth 20 put /Thin exch definefont 40 scalefont setfont "
+                    "[1 .3 3.1 .97 0 0] concat 10 10 moveto (Li) show");
+        QCOMPARE(sides, u"6 closed, 4 closed, 4 closed"_s);
+    }
+
+    // With other dots less is drawn here, which stands for what Ghostscript leaves out.
+    void missingPathsAreTold() {
+        if (!m_isThere)
+            QSKIP("Ghostscript is not installed");
+        const QByteArray lines = "10 10 moveto 20 30 lineto stroke "
+                                 "currentpagedevice /HWResolution get 0 get 100 lt "
+                                 "{ 5 { 10 10 moveto 20 30 lineto stroke } repeat } if";
+        const auto reply = import(eps(lines));
+        QVERIFY(reply);
+        QCOMPARE(notesOf(reply.value()), QStringList{u"left_out"_s});
+        QCOMPARE(reply.value().value.value(u"notes"_s)[0][u"count"_s].toInt(), 5);
+    }
+
+    // Each holds the one before ten times, with so many others between that none is remembered. All
+    // together they are a million, which "bind" itself does in seconds. What is put in front of it
+    // here must give up in time.
+    void proceduresInEachOther() {
+        if (!m_isThere)
+            QSKIP("Ghostscript is not installed");
+        const QByteArray drawing = "/p {10 10 moveto} def "
+                                   "6 { 10 { 150 { 0 1 packedarray cvx } repeat /p load } repeat "
+                                   "1510 packedarray cvx /p exch def } repeat "
+                                   "/q {//p pop 10 10 moveto 20 30 lineto stroke} bind def q";
+        QCOMPARE(differs(import(eps(drawing)), {{10, 10}, {20, 30}}, 0.0025), QString());
     }
 
     // Its bounds are the same after half a turn, and only its places tell that it is turned.
@@ -770,11 +892,12 @@ private slots:
     void coarseIfItIsHuge() {
         if (!m_isThere)
             QSKIP("Ghostscript is not installed");
-        // 106 m and 212 m.
-        const auto large = import(eps("0 0 moveto 300000 0 lineto stroke"));
+        // 35 m and 106 m. Each scale and turn in the file rounds the places once more, so with the
+        // second one they can be 0.02 mm off.
+        const auto large = import(eps("0 0 moveto 100000 0 lineto stroke"));
         QVERIFY(large);
         QCOMPARE(notesOf(large.value()), QStringList());
-        const auto huge = import(eps("0 0 moveto 600000 0 lineto stroke"));
+        const auto huge = import(eps("0 0 moveto 300000 0 lineto stroke"));
         QVERIFY(huge);
         QCOMPARE(notesOf(huge.value()), QStringList{u"coarse"_s});
     }

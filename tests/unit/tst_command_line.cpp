@@ -781,6 +781,46 @@ private slots:
         QVERIFY(gui->isConnected());
     }
 
+#ifdef Q_OS_LINUX
+    // A terminal sends Ctrl+C to the program and to its host, but the converter is in a group of
+    // its own and would go on for minutes.
+    void converterEndsToo() {
+        makeProject("job.hbl");
+        QVERIFY(QDir(m_dir->path()).mkdir(str("bin")));
+        QFile stub(file("bin/gs"));
+        QVERIFY(stub.open(QIODevice::WriteOnly));
+        stub.write("#!/bin/sh\necho $$ > \"" + QFile::encodeName(file("pid.new")) + "\"\nmv \"" +
+                   QFile::encodeName(file("pid.new")) + "\" \"" + QFile::encodeName(file("pid")) +
+                   "\"\nexec sleep 250\n");
+        stub.close();
+        QVERIFY(stub.setPermissions(kAll));
+        QFile drawing(file("sign.eps"));
+        QVERIFY(drawing.open(QIODevice::WriteOnly));
+        drawing.write("%!PS-Adobe-3.0 EPSF-3.0\n");
+        drawing.close();
+
+        QProcess process;
+        process.setWorkingDirectory(m_dir->path());
+        QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+        environment.insert(str("HOBEL_CONVERTERS"), file("bin"));
+        process.setProcessEnvironment(environment);
+        process.setChildProcessModifier([] { (void)::setpgid(0, 0); });
+        process.start(str(HOBEL_PROGRAM),
+                      words({"import", "job.hbl", "sign.eps", "--sheet", "s1"}));
+        const bool hasStarted = QTest::qWaitFor([&] { return QFile::exists(file("pid")); }, kLong);
+        QFile number(file("pid"));
+        const auto converter =
+            number.open(QIODevice::ReadOnly) ? pid_t(number.readAll().trimmed().toInt()) : 0;
+        (void)::kill(-pid_t(process.processId()), SIGINT);
+        QVERIFY(process.waitForFinished(kLong));
+        QVERIFY(hasStarted && converter > 0);
+        const bool hasEnded = QTest::qWaitFor([&] { return ::kill(converter, 0) != 0; }, kLong);
+        if (!hasEnded)
+            (void)::kill(converter, SIGKILL);
+        QVERIFY(hasEnded);
+    }
+#endif
+
     void hostGivesUp_data() {
         QTest::addColumn<int>("signal");
         QTest::addColumn<QString>("code");

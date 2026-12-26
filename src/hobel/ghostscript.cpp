@@ -34,6 +34,15 @@ constexpr qint64 kMiddle = 4'000'000;
 // that comes with some lines moves them, by 20 and more. Most such are avoided, see "strokes"
 // below.
 constexpr double kMargin = 50.0;
+// The pen of letters that are only outlined keeps its matrix, and a very flat and slanted one moves
+// them by hundreds of points. If less comes than in the rough version, this is tried.
+constexpr double kWideMargin = 5000.0;
+// A file whose units are metres makes much of the steps. Such a drawing is made larger instead of
+// taking more dots. In millimetres, and at most so many times.
+constexpr double kFineStep = 1e-4;
+// Around such a drawing. PostScript counts with 24 bits, and a wide margin would take most of them.
+constexpr double kNarrowMargin = 1.0;
+constexpr int kLargest = 512;
 
 const Converter& ghostscript() {
     static const Converter converter{
@@ -63,6 +72,7 @@ struct Page {
     qint64 height = 0;
     qint64 x = 0; // where 0, 0 of the file is
     qint64 y = 0;
+    int magnified = 1; // in the PDF, seen from 0, 0. x and y are that of the larger one
 };
 
 constexpr Page kRoughPage{kResolutions.back(), qint64(2) * kMiddle, qint64(2) * kMiddle, kMiddle,
@@ -74,9 +84,15 @@ const char* const kOut = "out.pdf";
 // A file can move and turn its page too, and then nobody knows where its 0, 0 is. It would also
 // be out of the middle, where nothing is lost. So what it says about that is left out. The copy
 // goes into the kind of memory where the original is, as global memory cannot hold local things.
+// What it wants to do at the end of a page or to scale it comes after what has to be done here.
 const char* const kKeepsPlace =
     "userdict /setpagedevice { dup type /dicttype eq { "
-    "currentglobal exch dup gcheck setglobal dup length dict copy exch setglobal "
+    "currentglobal exch dup gcheck setglobal dup length dict copy "
+    "dup /EndPage known { dup /EndPage "
+    "[ 2 index /EndPage get /exec cvx /HobelCAMchecks cvx 3 1 roll ] cvx put } if "
+    "dup /Install known { dup /Install "
+    "[ 2 index /Install get /exec cvx /HobelCAMmagnifies cvx 3 1 roll ] cvx put } if "
+    "exch setglobal "
     "[ /PageOffset /Orientation /Margins ] { 1 index exch undef } forall } if "
     "systemdict /setpagedevice get exec } bind put";
 
@@ -95,14 +111,16 @@ const char* const kWritesPaths =
     "/out null def mark { (%1) (w) file /out exch def } stopped "
     "cleartomark $error /newerror false put "
     "/digits 20 string def /name (HobelPath0123456789) def "
-    "/a matrix def /b matrix def /c matrix def "
+    "/a matrix def /c matrix def "
+    // The file can give its page another scale, and only this fits what is in the PDF then.
+    "/home matrix currentmatrix def "
     "/w { out exch writestring } bind def "
     // As whole numbers, because cvs gives a real only six digits.
     "/number { %2 mul round cvi digits cvs w ( ) w } bind def "
     "/xy { exch number number } bind def "
     // Leaves the name of the mark, or null. With the plain matrix of the page the places come as
     // they are wanted. By way of the scale of the file they would lose digits.
-    "/gives { gsave mark { initmatrix out fileposition "
+    "/gives { gsave mark { home setmatrix out fileposition "
     "{ (m ) w xy } { (l ) w xy } { (c ) w 6 2 roll 4 2 roll xy xy xy } { (h ) w } pathforall "
     "(e\n) w name 9 10 getinterval cvs length 9 add name 0 3 -1 roll getinterval cvn } stopped "
     "{ cleartomark $error /newerror false put null } { exch pop } ifelse grestore } bind def "
@@ -119,7 +137,8 @@ const char* const kWritesNoPaths = "userdict /HobelCAM get /gives { null } put";
 const char* const kPlainPen =
     "userdict /HobelCAM get begin "
     "/thin { 1 setlinewidth currentdash pop length 0 eq { [] } { [1] } ifelse 0 setdash } bind def "
-    "/strokes { gsave { initmatrix //HobelCAM /thin get exec stroke } stopped grestore "
+    "/strokes { gsave { //HobelCAM /home get setmatrix //HobelCAM /thin get exec stroke } stopped "
+    "grestore "
     "{ stop } if newpath } bind def "
     // Whether the last operand is a matrix, which changes only the pen here.
     "/pen? { dup type dup /arraytype eq exch /packedarraytype eq or { dup rcheck "
@@ -130,7 +149,7 @@ const char* const kPlainPen =
     "/takes { /pen null def pen? not { null } if /pen exch def } bind def "
     "/returns { /pen load dup null eq { pop } if } bind def "
     // Leaves the matrix that makes the pen of "rectstroke" the plain one.
-    "/plain { mark { b defaultmatrix a currentmatrix c invertmatrix matrix concatmatrix } stopped "
+    "/plain { mark { home a currentmatrix c invertmatrix matrix concatmatrix } stopped "
     "{ cleartomark $error /newerror false put matrix } { exch pop } ifelse } bind def end "
     "userdict /HobelCAMrectstroke { //HobelCAM begin { takes } stopped end { stop } if "
     "gsave { //HobelCAM begin thin plain end rectstroke } stopped grestore "
@@ -172,10 +191,14 @@ const char* const kBindsPaints =
     "/most 100 def "
     // What is global cannot hold what is local.
     "/forgets { currentglobal false setglobal /copies most dict def setglobal } bind def forgets "
-    "/again { copies 1 index known { copies exch get } { dup settles readonly "
+    // A copy takes as long as many other steps.
+    "/again { copies 1 index known { copies exch get } { /left left 50 sub def dup settles "
+    "readonly "
     "copies length most ge { forgets } if "
     "copies 3 -1 roll 2 index put } ifelse } bind def "
-    "/settles { dup rcheck { 0 1 2 index length 1 sub { 1 index 1 index get "
+    // Many that share each other can still be billions of steps.
+    "/settles { dup rcheck { /left left 2 index length sub def left 0 lt { stop } if "
+    "0 1 2 index length 1 sub { 1 index 1 index get "
     "dup type /nametype eq "
     "{ dup xcheck { settled 1 index known { dup load settled 2 index get eq "
     "{ settled exch get } if } if } if } "
@@ -188,29 +211,34 @@ const char* const kBindsPaints =
     "2 index 2 index get 1 index eq { pop pop } "
     "{ 2 index wcheck not { 3 -1 roll copied 3 1 roll } if 2 index 3 1 roll put } ifelse "
     "} for bind } if } bind def end "
-    // If that fails, as with thousands inside each other, "bind" alone has to do.
+    // If that fails, as with thousands inside each other or after too many steps, "bind" alone has
+    // to do.
     "userdict /HobelCAMbind { dup type dup /arraytype eq exch /packedarraytype eq or "
-    "{ dup mark exch //HobelCAM begin forgets { settles } stopped end "
+    "{ dup mark exch //HobelCAM begin /left 2000000 def forgets { settles } stopped end "
     "{ cleartomark $error /newerror false put } { exch pop exch pop } ifelse } if bind } bind put "
     "userdict /bind /HobelCAMbind cvx put";
 
 // An error if 0, 0 is no longer where it was put, or the page is turned. Both can still be done
-// by calling what is replaced above under its full name. A device without pages has neither.
+// by calling what is replaced above under its full name. A device without pages has neither. A file
+// may also end itself, without the end of a page.
 const char* const kChecksPlace =
-    "currentpagedevice /PageOffset known "
+    "userdict /HobelCAMchecks { currentpagedevice /PageOffset known "
     "{ currentpagedevice /PageOffset get aload pop %2 eq exch %1 eq and } { true } ifelse "
     "currentpagedevice /Orientation known "
     "{ currentpagedevice /Orientation get dup null eq exch 0 eq or and } if "
-    "not { /setpagedevice /configurationerror signalerror } if ";
+    "not { /setpagedevice /configurationerror signalerror } if } bind put "
+    "userdict /HobelCAMmagnifies { %3 dup scale } bind put "
+    "userdict /quit { HobelCAMchecks systemdict /quit get exec } bind put";
 
 // Where 0, 0 is, with the check at the end of each page. The last line is the usual answer: a page
 // comes out unless the device is only given up.
-const char* const kPlace = "<< /PageOffset [%1 %2] /EndPage { %3 exch pop 2 ne } bind >> "
-                           "setpagedevice";
+const char* const kPlace = "<< /PageOffset [%1 %2] /Install /HobelCAMmagnifies load "
+                           "/EndPage { HobelCAMchecks exch pop 2 ne } bind >> setpagedevice";
 
 // Once more after the file: many never say that their page ends, or go on after an error. The
 // file may have given the names used here a meaning of its own.
-const char* const kAtTheEnd = "systemdict begin clear cleardictstack systemdict begin %1 end";
+const char* const kAtTheEnd = "systemdict begin clear cleardictstack systemdict begin "
+                              "userdict /HobelCAMchecks get exec end";
 
 // The places of a path are whole numbers of these, in Ghostscript itself, so writing them like that
 // loses nothing.
@@ -220,7 +248,6 @@ int pathStepsPerPoint(const Page& page) {
 }
 
 QStringList argumentsFor(const Page& page, bool writesPaths) {
-    const QString checks = QString::fromLatin1(kChecksPlace).arg(page.x).arg(page.y);
     QStringList arguments{
         QStringLiteral("-dSAFER"), QStringLiteral("-dBATCH"), QStringLiteral("-dNOPAUSE"),
         QStringLiteral("-q"), QStringLiteral("-sDEVICE=pdfwrite"),
@@ -234,13 +261,13 @@ QStringList argumentsFor(const Page& page, bool writesPaths) {
         QStringLiteral("-dUNROLLFORMS"),
         QStringLiteral("-dColorConversionStrategy=/LeaveColorUnchanged"),
         QStringLiteral("-sOutputFile=") + QLatin1String(kOut), QStringLiteral("-c"),
-        QString::fromLatin1(kPlace).arg(page.x).arg(page.y).arg(checks),
-        QLatin1String(kKeepsPlace)};
+        QString::fromLatin1(kChecksPlace).arg(page.x).arg(page.y).arg(page.magnified),
+        QString::fromLatin1(kPlace).arg(page.x).arg(page.y), QLatin1String(kKeepsPlace)};
     if (writesPaths)
         arguments.prepend(QStringLiteral("--permit-file-write=") + QLatin1String(kPaths));
     arguments << QString::fromLatin1(kWritesPaths)
                      .arg(QLatin1String(kPaths))
-                     .arg(pathStepsPerPoint(page));
+                     .arg(pathStepsPerPoint(page) * page.magnified);
     if (!writesPaths)
         arguments << QLatin1String(kWritesNoPaths);
     arguments << QLatin1String(kPlainPen);
@@ -252,7 +279,7 @@ QStringList argumentsFor(const Page& page, bool writesPaths) {
                                                        QLatin1String(paints));
     arguments << QLatin1String(kBindsPaints);
     arguments << QStringLiteral("-f") << QLatin1String(kIn) << QStringLiteral("-c")
-              << QString::fromLatin1(kAtTheEnd).arg(checks);
+              << QLatin1String(kAtTheEnd);
     return arguments;
 }
 
@@ -264,31 +291,58 @@ double stepOn(const Page& page) {
     return dot * std::clamp(std::pow(10.0, std::ceil(std::log10(dots)) - 6.0), kFinestStep, 1.0);
 }
 
-// The same for the paths that are written as the PostScript has them. That counts with 24 bits.
+// The same for the paths that are written as the PostScript has them. That counts with 24 bits,
+// and rounds several times if the file turns and scales what it draws.
 double pathStepOn(const Page& page) {
+    constexpr double kRoundings = 4.0;
     const auto largest = double(std::max(page.width, page.height));
     return std::max(1.0 / pathStepsPerPoint(page),
-                    largest * double(std::numeric_limits<float>::epsilon()));
+                    kRoundings * largest * double(std::numeric_limits<float>::epsilon()));
 }
 
 // Around all of it, as finely as it can be.
-Page pageAround(geom::Bounds bounds) {
+Page pageAround(geom::Bounds bounds, double margin, double millimetresPerPoint) {
     if (bounds.empty())
         bounds.include(Vec2{});
-    const double left = std::floor(bounds.min.x) - kMargin;
-    const double bottom = std::floor(bounds.min.y) - kMargin;
+    const double left = std::floor(bounds.min.x) - margin;
+    const double bottom = std::floor(bounds.min.y) - margin;
     Page page;
     page.x = -qint64(left);
     page.y = -qint64(bottom);
-    page.width = qint64(std::ceil(bounds.max.x) + kMargin - left);
-    page.height = qint64(std::ceil(bounds.max.y) + kMargin - bottom);
+    page.width = qint64(std::ceil(bounds.max.x) + margin - left);
+    page.height = qint64(std::ceil(bounds.max.y) + margin - bottom);
     const double inches = double(std::max(page.width, page.height)) / kPointsPerInch;
     // The last one always fits, as nothing is further out than on the rough page.
     const auto* const fits =
         std::find_if(kResolutions.begin(), kResolutions.end() - 1,
                      [&](int resolution) { return inches * resolution <= kMostDots; });
     page.resolution = *fits;
+
+    int times = 1;
+    while (times < kLargest && 2 * times * inches * page.resolution <= kMostDots &&
+           millimetresPerPoint / (times * double(pathStepsPerPoint(page))) > kFineStep)
+        times *= 2;
+    page.magnified = times;
+    for (qint64* const size : {&page.x, &page.y, &page.width, &page.height})
+        *size *= times;
     return page;
+}
+
+// The same with fewer dots, for a file that asks for more than there are, such as by a "setbbox"
+// far around what it draws. Nothing if that cannot help.
+std::optional<Page> coarser(Page page) {
+    if (page.magnified > 1) {
+        for (qint64* const size : {&page.x, &page.y, &page.width, &page.height})
+            *size /= page.magnified;
+        page.magnified = 1;
+        return page;
+    }
+    for (const int resolution : {720, kResolutions.back()})
+        if (resolution < page.resolution) {
+            page.resolution = resolution;
+            return page;
+        }
+    return std::nullopt;
 }
 
 } // namespace
@@ -299,9 +353,9 @@ bool looksLikePostScript(QByteArrayView file) {
            file.startsWith("\xc5\xd0\xd3\xc6");
 }
 
-Result<ConvertedPostScript> pdfFromPostScript(const doc::CommandContext& context,
-                                              QByteArrayView file, const PdfMeasure& measure,
-                                              const ConverterLimits& limits) {
+Result<qint64> convertPostScript(const doc::CommandContext& context, QByteArrayView file,
+                                 double millimetresPerPoint, const PdfReader& read,
+                                 const ConverterLimits& limits) {
     const auto program = findConverter(ghostscript());
     if (!program)
         return program.error();
@@ -320,12 +374,10 @@ Result<ConvertedPostScript> pdfFromPostScript(const doc::CommandContext& context
         auto pdf = folder.take(ghostscript(), QLatin1String(kOut), mostBytes);
         if (!pdf)
             return pdf.error();
-        ConvertedPostScript converted{std::move(pdf.value()),
-                                      {},
-                                      {double(page.x), double(page.y)},
-                                      stepOn(page),
-                                      pathStepOn(page),
-                                      pathStepsPerPoint(page)};
+        ConvertedPostScript converted{
+            std::move(pdf.value()),  {},           {double(page.x), double(page.y)},
+            double(page.magnified),  stepOn(page), pathStepOn(page),
+            pathStepsPerPoint(page), !writesPaths};
         // Empty if nothing is painted.
         const QFileInfo written(QDir(folder.path()).filePath(QLatin1String(kPaths)));
         if (writesPaths && written.size() > 0) {
@@ -336,13 +388,33 @@ Result<ConvertedPostScript> pdfFromPostScript(const doc::CommandContext& context
         }
         return converted;
     };
-    const auto rough = convertedTo(kRoughPage, false);
+    const auto contentOf = [&](std::optional<Page> page, bool writesPaths) -> Result<PdfContent> {
+        while (true) {
+            const auto converted = convertedTo(*page, writesPaths);
+            if (converted)
+                return read(converted.value());
+            page = coarser(*page);
+            if (!page || !converted.error().message.contains(u"limitcheck"))
+                return converted.error();
+        }
+    };
+    const auto rough = contentOf(kRoughPage, false);
     if (!rough)
         return rough.error();
-    const auto bounds = measure(rough.value());
-    if (!bounds)
-        return bounds.error();
-    return convertedTo(pageAround(bounds.value()), true);
+    qint64 missing = 0;
+    for (const bool again : {false, true}) {
+        const geom::Bounds& bounds = rough.value().bounds;
+        Page page = pageAround(bounds, again ? kWideMargin : kMargin, millimetresPerPoint);
+        if (!again && page.magnified > 1)
+            page = pageAround(bounds, kNarrowMargin, millimetresPerPoint);
+        const auto fine = contentOf(page, true);
+        if (!fine)
+            return fine.error();
+        missing = std::max(qint64(0), rough.value().paths - fine.value().paths);
+        if (missing == 0)
+            break;
+    }
+    return missing;
 }
 
 } // namespace hobel::host
