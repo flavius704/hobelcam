@@ -288,6 +288,51 @@ private slots:
             "if corner closepath fill",
             u"2 open, 3 closed, 2 open, 3 closed"_s);
         row("a box", "10 10 30 20 rectfill", u"4 closed"_s);
+        // The value of the name is put into the procedure, not looked up when it runs.
+        row("taken by value", "/f {corner //fill corner //eofill corner //stroke} def f",
+            u"2 open, 2 open, 2 open"_s);
+        row("loaded into an array",
+            "/f [/corner cvx /closepath cvx /fill load /corner cvx /stroke load] cvx def f",
+            u"3 closed, 2 open"_s);
+        // Bound to the operator, whatever the name means later.
+        row("bound", "/f {corner fill} bind def /fill {nonsense} def f", open);
+        row("bound and used by its new meaning",
+            "/f {{fill} exec} bind def /fill {f} bind def corner fill corner closepath fill",
+            open + u", 3 closed"_s);
+        row("bound in a packed one",
+            "true setpacking /f {{fill} exec stroke} bind def /g {//f exec} bind def "
+            "false setpacking /fill {f} def /stroke {} def corner fill corner closepath g",
+            open + u", 3 closed"_s);
+        row("bound after a new meaning",
+            "/fill {eofill 1 pop} def /f {fill} bind def /eofill {nonsense} def "
+            "/eofill {systemdict /newpath get exec} def corner f corner stroke",
+            open);
+        row("binding by a bound name",
+            "/b {bind def} bind def /f {fill} b /bind {nonsense} def /g {fill} b "
+            "/fill {nonsense} def corner f corner g",
+            open + u", 2 open"_s);
+        row("bound and containing itself",
+            "/f {0 pop {corner fill} exec} def /f load 0 /f load put /f load 1 {pop} put "
+            "/f load bind pop /g {{f} pop corner fill} bind def /fill {nonsense} def g f",
+            open + u", 2 open"_s);
+        row("bound very deep",
+            "/f {corner fill} def 1 1 3000 {pop [/f load /exec cvx] cvx /f exch def} for "
+            "/f load bind pop corner fill",
+            open);
+        const char* const form = "/F << /FormType 1 /BBox [0 0 100 100] /Matrix [1 0 0 1 5 5] "
+                                 "/PaintProc {begin corner fill corner closepath fill end} "
+                                 "/corner /corner load >> def ";
+        row("form", (QByteArray(form) + "F execform").constData(), open + u", 3 closed"_s);
+        row("form taken by value", (QByteArray(form) + "/f {F //execform} def f").constData(),
+            open + u", 3 closed"_s);
+        row("form in a form",
+            (QByteArray(form) + "<< /FormType 1 /BBox [0 0 100 100] /Matrix [1 0 0 1 5 5] "
+                                "/PaintProc {pop F execform corner stroke} >> execform")
+                .constData(),
+            open + u", 3 closed, 2 open"_s);
+        row("user path", "{0 0 99 99 setbbox 10 10 moveto 40 10 lineto 40 30 lineto} ufill", open);
+        row("user path closed",
+            "{0 0 99 99 setbbox 10 10 moveto 40 10 lineto 40 30 lineto closepath} ueofill", closed);
         // What goes past the marks is closed: a side too many is better than one that is lost.
         row("closed under the full names", "corner systemdict /closepath get exec fill", closed);
         row("filled under the full name", "corner closepath systemdict /fill get exec", closed);
@@ -371,6 +416,49 @@ private slots:
             for (std::size_t i = 0; i < places.size(); ++i)
                 QVERIFY(geom::distance(contours[i].start(), places[i]) < 0.01);
         }
+    }
+
+    // With metres for a point, what is 0.1 mm there must neither be lost nor count as the same.
+    void smallDrawingsAreExact() {
+        if (!m_isThere)
+            QSKIP("Ghostscript is not installed");
+        Session session(m_registry, hobel::test::emptyProject());
+        const QByteArray drawing = "0.1 0.1 moveto 0.3 0.1 lineto 0.3001 0.1 lineto "
+                                   "0.3001 0.3 lineto 0.1 0.1001 lineto stroke";
+        QVERIFY(session.run(u"project.import"_s,
+                            {{u"sheet"_s, u"s1"_s},
+                             {u"file"_s, write(u"in.eps"_s, eps(drawing))},
+                             {u"units"_s, u"m"_s}},
+                            Author::Mcp));
+        const auto contours = contoursIn(session.project());
+        QCOMPARE(contours.size(), std::size_t(1));
+        QVERIFY(!contours[0].closed());
+        QCOMPARE(contours[0].segments().size(), std::size_t(4));
+        // Ghostscript itself counts in steps of 0.04 mm here.
+        const std::array<geom::Vec2, 5> places{
+            {{100, 100}, {300, 100}, {300.1, 100}, {300.1, 300}, {100, 100.1}}};
+        QVERIFY(geom::distance(contours[0].start(), places[0]) < 0.04);
+        for (std::size_t i = 1; i < places.size(); ++i)
+            QVERIFY(geom::distance(contours[0].segments()[i - 1].end(), places[i]) < 0.04);
+    }
+
+    // Its bounds are the same after half a turn, and only its places tell that it is turned.
+    void turnedForm() {
+        if (!m_isThere)
+            QSKIP("Ghostscript is not installed");
+        Session session(m_registry, hobel::test::emptyProject());
+        const QByteArray drawing =
+            "/F << /FormType 1 /BBox [-50 -50 100 100] /Matrix [1 0 0 1 0 0] /PaintProc { pop "
+            "newpath 3 3 moveto 23 3 lineto 23 8 lineto 8 8 lineto 8 23 lineto 3 23 lineto stroke "
+            "} >> def F execform gsave 26 26 translate 180 rotate F execform grestore "
+            "2.5 2.5 moveto 60 60 lineto stroke";
+        QVERIFY(session.run(u"project.import"_s,
+                            {{u"sheet"_s, u"s1"_s}, {u"file"_s, write(u"in.eps"_s, eps(drawing))}},
+                            Author::Mcp));
+        const auto contours = contoursIn(session.project());
+        QCOMPARE(contours.size(), std::size_t(3));
+        QVERIFY(geom::distance(contours[0].start(), geom::Vec2{3, 3} * kPoint) < 0.001);
+        QVERIFY(geom::distance(contours[1].start(), geom::Vec2{23, 23} * kPoint) < 0.001);
     }
 
     // The letters come from the font and not from the file, so they never pass the marks.

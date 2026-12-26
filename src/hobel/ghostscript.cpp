@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <utility>
 
 namespace hobel::host {
 namespace {
@@ -22,7 +23,7 @@ constexpr double kMostDots = 8.3e6;
 constexpr double kFinestStep = 1.0 / 256.0;
 constexpr double kPointsPerInch = 72.0;
 // More dots mean finer coordinates. It writes 72 / resolution with six digits, so only those for
-// which that is enough.
+// which that is enough. With 72000 it leaves out letters without a word.
 constexpr std::array kResolutions{7200, 3600, 1440, 720, 360, 144, 72};
 // What is outside of the page is left out without a word, and what a file says about its size is
 // often wrong. So a rough version comes first, on a page as large as it can be, with 0, 0 in the
@@ -82,6 +83,9 @@ const char* const kKeepsPlace =
 // io::PdfOptions::paths tells what is in that file. All it costs if something goes wrong here,
 // such as a path that may not be read, is that this path has no marks. The same goes for what does
 // not come by here, such as letters of a font and paintings under their full name.
+//
+// The names of the operators get names and not procedures as their values. A file can put the value
+// of "fill" into a procedure of its own, and there a procedure would not run but be left lying.
 const char* const kPaths = "paths.txt";
 const char* const kWritesPaths =
     "userdict /HobelCAM 20 dict dup begin "
@@ -102,8 +106,47 @@ const char* const kWritesPaths =
     "/begins { [ exch /BMC systemdict /pdfmark get exec } bind def "
     "/ends { [ /EMC systemdict /pdfmark get exec } bind def end put";
 const char* const kPaintsBetweenMarks =
-    "userdict /%1 { //HobelCAM begin gives end dup null eq { pop %1 } "
-    "{ //HobelCAM /begins get exec %1 //HobelCAM /ends get exec } ifelse } bind put";
+    "userdict /HobelCAM%1 { //HobelCAM begin gives end dup null eq { pop %1 } "
+    "{ //HobelCAM /begins get exec %1 //HobelCAM /ends get exec } ifelse } bind put "
+    "userdict /%1 /HobelCAM%1 cvx put";
+// These paint what is in their operand. Ghostscript writes some forms only once, with the first
+// place of their paths. So they do in steps what the PostScript manual says they do.
+constexpr std::array kPaintsOperand{
+    std::pair{"ufill", "gsave newpath uappend HobelCAMfill grestore"},
+    std::pair{"ueofill", "gsave newpath uappend HobelCAMeofill grestore"},
+    std::pair{"execform", "gsave dup /Matrix get concat dup /BBox get aload pop "
+                          "exch 3 index sub exch 2 index sub rectclip newpath "
+                          "dup /PaintProc get exec grestore"}};
+const char* const kInSteps = "userdict /HobelCAM%1 { %2 } bind put "
+                             "userdict /%1 /HobelCAM%1 cvx put";
+// "bind" settles for good what an operator in a procedure means, also if the file gives its name
+// to something else later, which may well use that procedure. It does so only for true operators,
+// so before that the names from above are put in place of theirs. A packed procedure cannot be
+// changed, and a copy takes its place.
+const char* const kBindsPaints =
+    "//HobelCAM begin "
+    "/settled << [ /fill /eofill /stroke /ufill /ueofill /execform /bind ] "
+    "{ dup 30 string cvs (HobelCAM) length 1 index length add string "
+    "dup 0 (HobelCAM) putinterval dup 8 4 -1 roll putinterval cvn cvx } forall >> def "
+    "/copied { currentglobal exch dup gcheck setglobal dup length array copy cvx "
+    "exch setglobal } bind def "
+    "/settles { dup rcheck { 0 1 2 index length 1 sub { 1 index 1 index get "
+    "dup type /nametype eq "
+    "{ dup xcheck { settled 1 index known { dup load settled 2 index get eq "
+    "{ settled exch get } if } if } if } "
+    // As "bind" does it: one inside may not be written afterwards, and one that may not be is
+    // done. So one that contains itself comes to an end.
+    "{ dup type dup /packedarraytype eq exch /arraytype eq 2 index wcheck and or "
+    "1 index xcheck and { 2 index wcheck 1 index wcheck and { 3 copy readonly put } if "
+    "settles readonly } if } ifelse "
+    "2 index 2 index get 1 index eq { pop pop } "
+    "{ 2 index wcheck not { 3 -1 roll copied 3 1 roll } if 2 index 3 1 roll put } ifelse "
+    "} for bind } if } bind def end "
+    // If that fails, as with thousands inside each other, "bind" alone has to do.
+    "userdict /HobelCAMbind { dup type dup /arraytype eq exch /packedarraytype eq or "
+    "{ dup mark exch //HobelCAM begin { settles } stopped end "
+    "{ cleartomark $error /newerror false put } { exch pop exch pop } ifelse } if bind } bind put "
+    "userdict /bind /HobelCAMbind cvx put";
 
 // An error if 0, 0 is no longer where it was put, or the page is turned. Both can still be done
 // by calling what is replaced above under its full name. A device without pages has neither.
@@ -123,6 +166,13 @@ const char* const kPlace = "<< /PageOffset [%1 %2] /EndPage { %3 exch pop 2 ne }
 // file may have given the names used here a meaning of its own.
 const char* const kAtTheEnd = "systemdict begin clear cleardictstack systemdict begin %1 end";
 
+// The places of a path are whole numbers of these, in Ghostscript itself, so writing them like that
+// loses nothing.
+int pathStepsPerPoint(const Page& page) {
+    constexpr int kStepsPerDot = 256;
+    return page.resolution / int(kPointsPerInch) * kStepsPerDot;
+}
+
 QStringList argumentsFor(const Page& page, bool writesPaths) {
     const QString checks = QString::fromLatin1(kChecksPlace).arg(page.x).arg(page.y);
     QStringList arguments{
@@ -141,9 +191,13 @@ QStringList argumentsFor(const Page& page, bool writesPaths) {
         arguments.prepend(QStringLiteral("--permit-file-write=") + QLatin1String(kPaths));
         arguments << QString::fromLatin1(kWritesPaths)
                          .arg(QLatin1String(kPaths))
-                         .arg(io::PdfOptions::kPathStepsPerPoint);
+                         .arg(pathStepsPerPoint(page));
         for (const char* const paints : {"fill", "eofill", "stroke"})
             arguments << QString::fromLatin1(kPaintsBetweenMarks).arg(QLatin1String(paints));
+        for (const auto& [paints, steps] : kPaintsOperand)
+            arguments << QString::fromLatin1(kInSteps).arg(QLatin1String(paints),
+                                                           QLatin1String(steps));
+        arguments << QLatin1String(kBindsPaints);
     }
     arguments << QStringLiteral("-f") << QLatin1String(kIn) << QStringLiteral("-c")
               << QString::fromLatin1(kAtTheEnd).arg(checks);
@@ -207,8 +261,11 @@ Result<ConvertedPostScript> pdfFromPostScript(const doc::CommandContext& context
         auto pdf = folder.take(ghostscript(), QLatin1String(kOut), mostBytes);
         if (!pdf)
             return pdf.error();
-        ConvertedPostScript converted{
-            std::move(pdf.value()), {}, {double(page.x), double(page.y)}, stepOn(page)};
+        ConvertedPostScript converted{std::move(pdf.value()),
+                                      {},
+                                      {double(page.x), double(page.y)},
+                                      stepOn(page),
+                                      pathStepsPerPoint(page)};
         // Empty if nothing is painted.
         const QFileInfo written(QDir(folder.path()).filePath(QLatin1String(kPaths)));
         if (writesPaths && written.size() > 0) {

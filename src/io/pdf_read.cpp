@@ -230,7 +230,7 @@ Imported readPage(pdf::File& file, const PdfOptions& options, bool byColour, boo
     LayerSorter sorter(builder, byColour, options.fromPostScript);
     for (const pdf::Group& group : groups.all())
         sorter.addLayer(group);
-    constexpr double step = 1.0 / PdfOptions::kPathStepsPerPoint;
+    const double step = 1.0 / options.pathSteps;
     const geom::Transform pathsToSheet = compose(
         sheet.toSheet, compose(geom::Transform::translation(options.origin.value_or(Vec2{})),
                                geom::Transform::scaling(step, step)));

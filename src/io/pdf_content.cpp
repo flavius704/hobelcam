@@ -606,7 +606,9 @@ bool Drawing::finish(Run& run, bool stroke, bool fill) {
     PaintedPath painted;
     painted.isClipped = !before.clipIsBox || !contains(before.clip, boundsOf(path));
     painted.subpaths = std::move(path);
-    if (Run::Mark& mark = run.marks.back(); mark.path) {
+    // Ghostscript keeps some forms once for all their uses, and what is written between their marks
+    // is only the place of the first one.
+    if (Run::Mark& mark = run.marks.back(); mark.path && run.depth == 0) {
         if (mark.isPainted)
             return true;
         const auto isMade = makeExactPath(run, *mark.path);
@@ -616,8 +618,6 @@ bool Drawing::finish(Run& run, bool stroke, bool fill) {
         m_segments = 0;
         if (isMade && !*isMade)
             return false;
-        // Ghostscript keeps some forms once for all their uses, so what is written between their
-        // marks is only the place of the first one.
         painted.isExact = isMade && isAlike(boundsOf(exact), boundsOf(painted.subpaths));
         if (painted.isExact)
             painted.subpaths = std::move(exact);

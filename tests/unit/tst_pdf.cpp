@@ -795,6 +795,21 @@ private slots:
                  u"3 open from 0 0 to 1 0"_s);
         QCOMPARE(shapes(marked(0, "f"), "m 0 0 c 8192 0 8192 8192 0 8192 m -8192 0 l 0 0 h e\n"),
                  u"1 open from 0 0 to 0 1, 2 closed from -1 0 to 0 0"_s);
+        // Not in a form: it is written once and may be turned about its own middle.
+        {
+            PdfOptions options;
+            options.fromPostScript = true;
+            options.millimetresPerUnit = 1.0;
+            options.origin = hobel::geom::Vec2{};
+            options.paths = open;
+            options.pathsWithin = 100.0;
+            const Parts parts{"/XObject << /F 10 0 R >>",
+                              kPageSize,
+                              {},
+                              {},
+                              {{10, "/Subtype /Form /BBox [0 0 99 99]", marked(0, "S")}}};
+            QCOMPARE(::drawn(readPdf(file("/F Do", parts), options)), u"1,1 L4,1 L4,4"_s);
+        }
         // Each finds its own, and what has no mark is as it is without.
         QCOMPARE(shapes(marked(int(open.size()), "S") + marked(0, "S") + inPdf + "f",
                         open + "m 0 0 l 8192 0 e\n"),

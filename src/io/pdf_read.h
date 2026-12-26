@@ -30,8 +30,8 @@ struct PdfOptions {
     // The paths as the PostScript had them, which are better than those in the PDF. What is painted
     // between "/HobelPath123 BMC" and "EMC" is the one that begins at byte 123: "m" and "l" with a
     // point, "c" with three, "h", and "e" at its end, with a space after each word. The points are
-    // in units of the page from `origin`, times kPathStepsPerPoint.
-    static constexpr int kPathStepsPerPoint = 8192;
+    // in units of the page from `origin`, times `pathSteps`.
+    double pathSteps = 8192.0;
     QByteArrayView paths;
     // How far the bounds of such a path may be from those in the PDF, in units of the page. If they
     // are further apart, the one in the PDF counts.

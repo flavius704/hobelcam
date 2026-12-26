@@ -199,6 +199,7 @@ Result<doc::ImportedDrawing> readPostScript(const doc::CommandContext& context,
     options.origin = converted.value().origin;
     options.fromPostScript = true;
     options.paths = converted.value().paths;
+    options.pathSteps = converted.value().pathSteps;
     options.pathsWithin = 2.0 * converted.value().step;
     auto read = asResult(io::readPdf(converted.value().pdf, options), request);
     if (!read)
