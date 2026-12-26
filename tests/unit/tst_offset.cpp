@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "geom/intersect.h"
 #include "geom/offset.h"
+#include "geom/shapes.h"
 #include "geom/tolerance.h"
+#include "geom/transform.h"
 #include "support/test_parts.h"
 
 #include <algorithm>
@@ -239,6 +241,51 @@ private slots:
         const auto circleGone = offset({{circle({0, 0}, 5)}}, -5.0);
         QVERIFY(circleGone);
         QVERIFY(circleGone->empty());
+    }
+
+    // The discs and bands around corners of radius 4 touch each other, and with a large
+    // distance their radii are nearly the same, so they run together for a long way.
+    // Positions where that once gave nothing.
+    void roundedCornersFarOut_data() {
+        QTest::addColumn<double>("distance");
+        QTest::addColumn<double>("angle");
+        QTest::addColumn<double>("x");
+        QTest::addColumn<double>("y");
+        const auto row = [](double distance, double degrees, double x, double y) {
+            QTest::addRow("%g at %g,%g", distance, x, y) << distance << degrees << x << y;
+        };
+        constexpr double kRadian = 180.0 / pi;
+        row(100, 4.1364667281336107 * kRadian, -36.300762091770622, 13.380643707944358);
+        row(200, 5.419783602134034 * kRadian, 74.51656512305982, -116.22227307968606);
+        const auto spread = [&](double distance, int i) {
+            row(distance, std::fmod(i * 137.50776, 360.0),
+                std::fmod(i * 61.803398875, 400.0) - 200.0, std::fmod(i * 24.13, 400.0) - 200.0);
+        };
+        for (int i : {5, 7, 92})
+            spread(200, i);
+        for (int i : {8, 27, 37, 48, 53, 58, 68, 89})
+            spread(500, i);
+        for (int i : {11, 13, 14, 15, 17, 18, 24, 26})
+            spread(3000, i);
+    }
+    void roundedCornersFarOut() {
+        QFETCH(double, distance);
+        QFETCH(double, angle);
+        QFETCH(double, x);
+        QFETCH(double, y);
+        const auto plain = rectangleOutline({-30, -40}, 60, 80, 4);
+        QVERIFY(plain);
+        const Contour turned = plain->transformed(
+            compose(Transform::translation({x, y}), Transform::rotationDegrees(angle)));
+        const auto grown = offset({{turned}}, distance);
+        QVERIFY(grown);
+        QCOMPARE(grown->size(), std::size_t{1});
+        // The area of what lies within a distance of a convex shape.
+        const double length = turned.length();
+        const double expected = turned.signedArea() + length * distance + pi * distance * distance;
+        const double slack = 2.0 * tol::kSamePoint * grown->front().length();
+        QVERIFY2(std::abs(area(*grown) - expected) < slack,
+                 qPrintable(QString::number(area(*grown) - expected)));
     }
 
     void circlesStayCircles() {
