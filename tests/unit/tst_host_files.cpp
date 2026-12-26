@@ -15,6 +15,11 @@
 #include <QTest>
 
 #include <memory>
+#include <string>
+
+#ifdef Q_OS_UNIX
+#include <sys/stat.h>
+#endif
 
 using namespace hobel;
 using namespace hobel::proto;
@@ -448,6 +453,51 @@ private slots:
         QVERIFY(!Registry::open().value().find(none).value());
         QCOMPARE(doneAt(draw(*cli)), 2);
         QCOMPARE(doneAt(save(*cli, obj({{"path", path.shared()}}))), 2);
+    }
+
+    // To its own path it does what project.save does, whatever is there by now.
+    void saveAsToOwnPath_data() {
+        QTest::addColumn<QString>("name");
+        QTest::newRow("as it was typed") << str("job.hbl");
+        QTest::newRow("through a linked folder") << str("jobs/job.hbl");
+    }
+    void saveAsToOwnPath() {
+#ifndef Q_OS_UNIX
+        QSKIP("Links and pipes need a system that has them.");
+#else
+        QFETCH(QString, name);
+        const std::string typed = name.toStdString();
+        auto gui = create("job.hbl");
+        QVERIFY(gui && doneAt(draw(*gui)) == 1 && doneAt(save(*gui)) == 1);
+        QVERIFY(QFile::link(m_dir->path(), file("jobs")));
+        const QString path = file("job.hbl");
+        const QByteArray before = bytesOf(path);
+        QVERIFY(QFile::rename(path, file("other.hbl")) && QFile::link(file("other.hbl"), path));
+        QVERIFY(doneAt(draw(*gui)) == 2);
+
+        QCOMPARE(codeOf(save(*gui)), str("file_changed"));
+        QCOMPARE(codeOf(saveAs(*gui, typed.c_str())), str("file_changed"));
+        QCOMPARE(codeOf(save(*gui, obj({{"overwrite", true}}))), str("not_a_file"));
+        QCOMPARE(codeOf(saveAs(*gui, typed.c_str(), true)), str("not_a_file"));
+        QCOMPARE(bytesOf(file("other.hbl")), before);
+        QVERIFY(QFileInfo(path).isSymLink());
+
+        const auto pipe = [&] {
+            return QFile::remove(path) && ::mkfifo(QFile::encodeName(path).constData(), 0600) == 0;
+        };
+        QVERIFY(pipe());
+        QCOMPARE(codeOf(save(*gui)), str("file_changed"));
+        QCOMPARE(codeOf(saveAs(*gui, typed.c_str())), str("file_changed"));
+        QCOMPARE(doneAt(save(*gui, obj({{"overwrite", true}}))), 2);
+        QVERIFY(pipe());
+        QCOMPARE(saveAs(*gui, typed.c_str(), true), saved(path, 2));
+        QCOMPARE(objectsIn(path), 2);
+        // It is still the same project at the same path.
+        QCOMPARE(doneAt(save(*gui, obj({{"path", path}}))), 2);
+        QVERIFY(QFile::remove(path));
+        QCOMPARE(codeOf(saveAs(*gui, typed.c_str())), str("file_changed"));
+        QCOMPARE(saveAs(*gui, typed.c_str(), true), saved(path, 2));
+#endif
     }
 
     void saveAsElsewhere() {
