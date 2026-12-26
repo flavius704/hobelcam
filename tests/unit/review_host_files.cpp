@@ -977,6 +977,57 @@ private slots:
         QVERIFY(isUntouched);
     }
 
+    // Second review of M1-61. Once that host is gone the project can go to its folder's new path,
+    // unless the host left changes there. Its old path is free then.
+    void movedProjectFollowsItsFolder_data() {
+        QTest::addColumn<bool>("hasCrashed");
+        QTest::newRow("the other host has ended") << false;
+        QTest::newRow("the other host has crashed") << true;
+    }
+    void movedProjectFollowsItsFolder() {
+        QFETCH(bool, hasCrashed);
+        auto gui = edited();
+        QVERIFY(gui && QDir(m_dir->path()).mkdir(str("jobs")));
+        QCOMPARE(doneAt(saveAs(*gui, str("jobs/own.hbl"))), 2);
+        QCOMPARE(doneAt(draw(*gui)), 3);
+        const ProjectPath before = existing(str("jobs/own.hbl"));
+        QVERIFY(QDir(m_dir->path()).rename(str("jobs"), str("moved")) &&
+                QFile::link(file("moved"), file("jobs")));
+        const ProjectPath after = existing(str("moved/own.hbl"));
+        auto other = start(after, Mode::Open);
+        QVERIFY(other);
+        if (hasCrashed) {
+            QCOMPARE(doneAt(draw(*other)), 1);
+            other->process->kill();
+            QVERIFY(ends(*other->process));
+        }
+        other.reset();
+        QTRY_COMPARE_WITH_TIMEOUT(lockedCode(after), QString(), 20000);
+        const QByteArray old = bytesOf(file("moved/own.hbl"));
+        if (hasCrashed) {
+            for (const bool overwrite : {false, true})
+                QCOMPARE(codeOf(saveAs(*gui, str("moved/own.hbl"), overwrite)),
+                         str("recovery_required"));
+            QCOMPARE(bytesOf(file("moved/own.hbl")), old);
+            QCOMPARE(lockedCode(before), str("busy"));
+            return;
+        }
+        QCOMPARE(codeOf(saveAs(*gui, str("moved/own.hbl"))), str("already_exists"));
+        QCOMPARE(bytesOf(file("moved/own.hbl")), old);
+        QCOMPARE(lockedCode(after), QString());
+        QCOMPARE(doneAt(saveAs(*gui, str("moved/own.hbl"), true)), 3);
+        QVERIFY(bytesOf(file("moved/own.hbl")) != old);
+        QCOMPARE(lockedCode(before), QString());
+        QCOMPARE(lockedCode(after), str("busy"));
+        // Whoever comes by the link finds this host, and save works on.
+        auto agent = join(existing(str("jobs/own.hbl")));
+        QVERIFY(agent && agent->record.instance == gui->record.instance);
+        QCOMPARE(doneAt(draw(*gui)), 4);
+        QCOMPARE(codeOf(save(*gui)), QString());
+        for (const char* name : {"jobs/own.hbl", "moved/own.hbl", "jobs/../moved//own.hbl"})
+            QCOMPARE(codeOf(saveAs(*gui, str(name))), QString());
+    }
+
     // The folder of the project was removed or renamed.
     void ownFolderIsGone() {
         auto gui = edited();
