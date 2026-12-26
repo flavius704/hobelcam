@@ -1115,6 +1115,23 @@ private slots:
         QCOMPARE(revisionOf(mcp->call("ping")), 4);
     }
 
+    // A page says with `total` how many there are, and nobody expects it to end early.
+    void pagesInABatchAreNotCut() {
+        auto mcp = open(Role::Mcp, obj({{"rows", 15}}));
+        QVERIFY(mcp);
+        const QJsonArray steps{
+            QJsonObject{{str("name"), str("test.big-edit")},
+                        {str("args"), obj({{"size", 7 * 1024 * 1024 - 6000}})}},
+            QJsonObject{{str("name"), str("query.find")},
+                        {str("args"), obj({{"objects", "all"}, {"limit", 1024}})}}};
+        const QJsonObject reply = mcp->command("project.batch", obj({{"steps", steps}}));
+        if (codeOf(reply) == u"limit")
+            return;
+        const QJsonObject found = reply.value(str("value"))[str("results")][1].toObject();
+        QCOMPARE(found.value(str("total")), QJsonValue(1501));
+        QCOMPARE(found.value(str("ids")).toArray().size(), 1024);
+    }
+
     void manyStepsWithManyIds() {
         auto mcp = open(Role::Mcp);
         QVERIFY(mcp);

@@ -426,6 +426,10 @@ private slots:
                  str("name: Two words\nsize: 0.1\nids: v1 v2\nlayers:\n"
                      "  id=l1 name=\"Two \\\"words\\\"\" colour=#102030\n"));
         QCOMPARE(readable(fields, obj({{"ids", QJsonArray()}})), str("ids: none\n"));
+        // A list that came cut short must not look like all of it.
+        const QString cut =
+            readable(fields, obj({{"ids", QJsonArray{str("v1")}}, {"ids_total", 800000}}));
+        QVERIFY2(cut.contains(str("800000")), qPrintable(cut));
         // Orders to the terminal, a second line, and text that turns around.
         const QString bad = QString::fromUtf8("a\x1b[2Jb\nc\xc2\x9b\xe2\x80\xae");
         for (const QJsonObject& result : {obj({{"name", bad}}), obj({{"ids", QJsonArray{bad}}}),
