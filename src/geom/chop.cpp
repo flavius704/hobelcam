@@ -1253,12 +1253,14 @@ private:
         const double narrow = 0.5 * most() - far;
         if (narrow > cell)
             return {middle > 0.0, std::min({near - beside, narrow, 0.5 * std::abs(middle)})};
-        const double place = toTheLeft(p);
+        // The place counts twice, so that it changes as fast as the middle does. Where a gap is
+        // almost too wide to be one, the middle would win a long way off otherwise.
+        const double place = 2.0 * toTheLeft(p);
         const double share = std::clamp((2.0 * most() - far) / stretch, 0.0, 1.0);
         const double both = share * middle + (1.0 - share) * place;
-        // On a way d the middle changes by 2 d at most, the place by d and the share by d in a
-        // stretch. For no more than half of most() that makes less than this for each millimetre.
-        const double change = 3.0 + std::abs(middle - place) / stretch;
+        // On a way d the middle and the place change by 2 d at most, and so does any mix of them.
+        // The share changes by d in a stretch, which counts for as much as they differ here.
+        const double change = 2.0 + std::abs(middle - place) / stretch;
         return {both > 0.0, std::min({near - beside, 0.5 * most(), std::abs(both) / change})};
     }
     bool belongsLeft(Vec2 p) const { return judged(p).isLeft; }
