@@ -109,23 +109,19 @@ const char* const kPaintsBetweenMarks =
     "userdict /HobelCAM%1 { //HobelCAM begin gives end dup null eq { pop %1 } "
     "{ //HobelCAM /begins get exec %1 //HobelCAM /ends get exec } ifelse } bind put "
     "userdict /%1 /HobelCAM%1 cvx put";
-// These paint what is in their operand. Ghostscript writes some forms only once, with the first
-// place of their paths. So they do in steps what the PostScript manual says they do.
-constexpr std::array kPaintsOperand{
-    std::pair{"ufill", "gsave newpath uappend HobelCAMfill grestore"},
-    std::pair{"ueofill", "gsave newpath uappend HobelCAMeofill grestore"},
-    std::pair{"execform", "gsave dup /Matrix get concat dup /BBox get aload pop "
-                          "exch 3 index sub exch 2 index sub rectclip newpath "
-                          "dup /PaintProc get exec grestore"}};
-const char* const kInSteps = "userdict /HobelCAM%1 { %2 } bind put "
-                             "userdict /%1 /HobelCAM%1 cvx put";
+// These paint the path in their operand, and do it here in the steps that the PostScript manual
+// gives for them. If one fails, the state of the graphics is as before.
+constexpr std::array kPaintsOperand{std::pair{"ufill", "fill"}, std::pair{"ueofill", "eofill"}};
+const char* const kInSteps =
+    "userdict /HobelCAM%1 { gsave { newpath uappend HobelCAM%2 } stopped grestore { stop } if } "
+    "bind put userdict /%1 /HobelCAM%1 cvx put";
 // "bind" settles for good what an operator in a procedure means, also if the file gives its name
 // to something else later, which may well use that procedure. It does so only for true operators,
 // so before that the names from above are put in place of theirs. A packed procedure cannot be
 // changed, and a copy takes its place.
 const char* const kBindsPaints =
     "//HobelCAM begin "
-    "/settled << [ /fill /eofill /stroke /ufill /ueofill /execform /bind ] "
+    "/settled << [ /fill /eofill /stroke /ufill /ueofill /bind ] "
     "{ dup 30 string cvs (HobelCAM) length 1 index length add string "
     "dup 0 (HobelCAM) putinterval dup 8 4 -1 roll putinterval cvn cvx } forall >> def "
     "/copied { currentglobal exch dup gcheck setglobal dup length array copy cvx "
@@ -183,6 +179,9 @@ QStringList argumentsFor(const Page& page, bool writesPaths) {
         QStringLiteral("-dFIXEDMEDIA"), QStringLiteral("-dDEVICEWIDTHPOINTS=%1").arg(page.width),
         QStringLiteral("-dDEVICEHEIGHTPOINTS=%1").arg(page.height),
         QStringLiteral("-dNoOutputFonts"), QStringLiteral("-dAutoRotatePages=/None"),
+        // Otherwise it draws a form once and then repeats it, with the marks of the first place.
+        // Also without marks, or the rough version might show less than what is drawn.
+        QStringLiteral("-dUNROLLFORMS"),
         QStringLiteral("-dColorConversionStrategy=/LeaveColorUnchanged"),
         QStringLiteral("-sOutputFile=") + QLatin1String(kOut), QStringLiteral("-c"),
         QString::fromLatin1(kPlace).arg(page.x).arg(page.y).arg(checks),
