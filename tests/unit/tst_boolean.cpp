@@ -235,6 +235,7 @@ private slots:
     void doubledShapes();
     void doubledShapesAtRandom_data();
     void doubledShapesAtRandom();
+    void sidesOfAFewTolerances();
 };
 
 void TestBoolean::overlappingSquares() {
@@ -859,6 +860,33 @@ void TestBoolean::doubledShapesAtRandom() {
         QVERIFY2(std::abs(area(*merged) - one) < 20 * off * (width + height),
                  qPrintable(QString::number(i)));
         QCOMPARE(merged->size(), 1u);
+    }
+}
+
+// Review of M4-26: a speck 0.000003 mm across needs its cuts too, and a drawing must not be
+// refused because of it.
+void TestBoolean::sidesOfAFewTolerances() {
+    const Contour speck = *ContourBuilder({1.5168563, 1.4816348})
+                               .arcTo({1.5168538, 1.4816367}, 0.7)
+                               .lineTo({1.5168571, 1.4816357})
+                               .close();
+    const Contour withTail = *ContourBuilder({1, 2})
+                                  .lineTo({1, 1.9})
+                                  .lineTo({1.414081, 1.933225})
+                                  .arcTo({1.414083, 1.933227}, 0.9)
+                                  .lineTo({1.414083, 1.933224})
+                                  .close();
+    for (const FillRule rule : {FillRule::NonZero, FillRule::EvenOdd}) {
+        const auto alone = mergeOverlaps(region({speck}, rule));
+        QVERIFY(alone);
+        QVERIFY(alone->empty());
+        const auto tail = mergeOverlaps(region({withTail}, rule));
+        QVERIFY(tail);
+        QVERIFY(std::abs(area(*tail) - withTail.signedArea()) <
+                tol::kSamePoint * withTail.length());
+        const auto beside = mergeOverlaps(region({rect(100, 100, 150, 150), speck}, rule));
+        QVERIFY(beside);
+        QVERIFY(std::abs(area(*beside) - 2500.0) < tol::kSamePoint * 200.0);
     }
 }
 
