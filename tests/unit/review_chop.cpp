@@ -649,7 +649,7 @@ double lengthOf(const ChopLine& line) {
 // from its place to the middle of a gap little by little.
 void ReviewChop::aSmallPartFarAway_data() {
     QTest::addColumn<double>("gap");
-    for (const int gap : {780, 800, 820, 830, 840, 860})
+    for (const int gap : {640, 680, 720, 740, 760, 780, 800, 820, 830, 840, 860})
         QTest::addRow("%d", gap) << double(gap);
 }
 
