@@ -635,6 +635,47 @@ private slots:
         QVERIFY(distance(out.contours[0].end(), {-1e5, -1e5 * std::sqrt(3.0)}) < 1e-6);
     }
 
+    // Also with short pieces before it, or with an arc of almost the same size.
+    void extendNeverRoundToWhatLeadsToIt() {
+        int stuck = 0;
+        int missed = 0;
+        for (const double radius : {1e3, 1e4, 1e5, 1e6, 1e7, 1e8})
+            for (int turn = 0; turn < 24; ++turn) {
+                const double way = turn * std::numbers::pi / 12.0 + 0.1;
+                const auto on = [&](double angle) {
+                    return Vec2{std::cos(way + angle), std::sin(way + angle)} * radius;
+                };
+                const Vec2 along{-std::sin(way), std::cos(way)};
+                std::vector<ContourBuilder> before;
+                for (const std::vector<double>& cuts :
+                     {std::vector{0.05}, {0.5}, {0.02, 0.05, 0.3, 0.9}, {3.0}}) {
+                    before.push_back(ContourBuilder(on(0.0) - along * (0.6 * radius)));
+                    for (auto cut = cuts.rbegin(); cut != cuts.rend(); ++cut)
+                        before.back().lineTo(on(0.0) - along * *cut);
+                    before.back().lineTo(on(0.0));
+                }
+                for (const double size : {0.99, 0.999, 0.9999, 1.0001, 1.001, 1.01}) {
+                    const Vec2 centre = on(0.0) * (1.0 - size);
+                    const Vec2 from = centre + (on(-0.7) - Vec2{}) * size;
+                    before.push_back(ContourBuilder(from).arcTo(on(0.0), std::tan(0.7 / 4.0)));
+                }
+                for (ContourBuilder& each : before) {
+                    const Contour c = *each.arcTo(on(0.5), std::tan(0.125)).open();
+                    stuck += extend(c, ContourEnd::End, {}).result != R::NoBoundary;
+                    stuck += extend(c.reversed(), ContourEnd::Start, {}).result != R::NoBoundary;
+                    // What crosses the circle shortly before its start still stops it.
+                    const Vec2 place = on(-20.0 / radius);
+                    const Vec2 out = (on(0.0) - Vec2{}) * (5.0 / radius);
+                    const Contour wall = *ContourBuilder(place - out).lineTo(place + out).open();
+                    const PathOutcome found = extend(c, ContourEnd::End, {wall});
+                    missed +=
+                        found.result != R::Done || distance(found.contours[0].end(), place) > 1e-3;
+                }
+            }
+        QCOMPARE(stuck, 0);
+        QCOMPARE(missed, 0);
+    }
+
     // One that lies on the circle up to the start is met where it begins.
     void extendStopsAtAnArcOnItsCircle() {
         const auto on = [](double angle) { return Vec2{std::cos(angle), std::sin(angle)} * 100.0; };

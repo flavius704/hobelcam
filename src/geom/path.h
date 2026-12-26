@@ -94,7 +94,10 @@ enum class ContourEnd { Start, End };
 // `boundaries` or the contour itself. A meeting at the present end does not
 // count, so extending again goes on to the next boundary; nor does one up to tol::kJoinGap
 // further on if the two run so flatly that they are one all the way there. Neither does one at the
-// start of an arc: it stops before it becomes a full circle.
+// start of an arc: it stops before it becomes a full circle. What the contour does before the arc
+// can run into it as flatly. It does not count as far as the two are one, which is up to
+// sqrt(2 r tol::kSamePoint) for a line and a radius r, 1.4 mm for 1 km, and more for an arc that
+// is almost as large.
 PathOutcome extend(const Contour& contour, ContourEnd end, const std::vector<Contour>& boundaries);
 
 // Which ends join() joins, of those that are near each other.
