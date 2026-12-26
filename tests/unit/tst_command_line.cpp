@@ -819,6 +819,55 @@ private slots:
             (void)::kill(converter, SIGKILL);
         QVERIFY(hasEnded);
     }
+
+    // The converter is a child of the project's host, not of the command. The host ends it when the
+    // command is gone, as above, but not when somebody ends the host itself.
+    void converterEndsWithItsHost_data() {
+        QTest::addColumn<int>("signal");
+        QTest::newRow("Ctrl+C") << SIGINT;
+        QTest::newRow("killed") << SIGKILL;
+    }
+    void converterEndsWithItsHost() {
+#ifndef Q_OS_LINUX
+        QSKIP("Only Linux can do that");
+#endif
+        QFETCH(const int, signal);
+        makeProject("job.hbl");
+        QVERIFY(QDir(m_dir->path()).mkdir(str("bin")));
+        QFile stub(file("bin/gs"));
+        QVERIFY(stub.open(QIODevice::WriteOnly));
+        const QByteArray pids = QFile::encodeName(file("pids"));
+        stub.write("#!/bin/sh\necho $$ $PPID > \"" + pids + ".new\"\nmv \"" + pids + ".new\" \"" +
+                   pids + "\"\nexec sleep 250\n");
+        stub.close();
+        QVERIFY(stub.setPermissions(kAll));
+        QFile drawing(file("sign.eps"));
+        QVERIFY(drawing.open(QIODevice::WriteOnly));
+        drawing.write("%!PS-Adobe-3.0 EPSF-3.0\n");
+        drawing.close();
+
+        QProcess process;
+        process.setWorkingDirectory(m_dir->path());
+        QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+        environment.insert(str("HOBEL_CONVERTERS"), file("bin"));
+        process.setProcessEnvironment(environment);
+        process.start(str(HOBEL_PROGRAM),
+                      words({"import", "job.hbl", "sign.eps", "--sheet", "s1"}));
+        QVERIFY(QTest::qWaitFor([&] { return QFile::exists(file("pids")); }, kLong));
+        QFile numbers(file("pids"));
+        QVERIFY(numbers.open(QIODevice::ReadOnly));
+        const QList<QByteArray> both = numbers.readAll().trimmed().split(' ');
+        QCOMPARE(both.size(), 2);
+        const auto converter = pid_t(both[0].toInt());
+        const auto host = pid_t(both[1].toInt());
+        QVERIFY(converter > 1 && host > 1);
+        (void)::kill(host, signal);
+        const bool hasEnded = QTest::qWaitFor([&] { return ::kill(converter, 0) != 0; }, kLong);
+        if (!hasEnded)
+            (void)::kill(converter, SIGKILL);
+        QVERIFY(process.state() == QProcess::NotRunning || process.waitForFinished(kLong));
+        QVERIFY(hasEnded);
+    }
 #endif
 
     void hostGivesUp_data() {
