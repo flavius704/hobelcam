@@ -49,8 +49,9 @@ constexpr QStringView kHelp =
     "  other_version  Only the version of the program that wrote them can recover them.\n"
     "  no_folder      The folder of the project is not there, such as that of a disk that is not\n"
     "                 in. They can be recovered when it is back.\n"
-    "  other_file     Something else is where the project was, such as a link. They can be\n"
-    "                 recovered when it is gone.\n"
+    "  other_file     The project's file cannot be used as it is: a link or something else is in\n"
+    "                 its place, it has a second name, or its folder cannot be entered. They can\n"
+    "                 be recovered when that is put right.\n"
     "  unreadable     What was written down cannot be read, not even for which project it was.\n"
     "\n"
     "record is the file with the changes, for those that cannot be recovered. Nothing removes "
@@ -104,7 +105,7 @@ std::optional<UnsavedProject> projectOf(const QString& file, const JournalFolder
         found.path = path.value().toPass();
         found.isUntitled = path.value().isUntitled();
         found.state = stateOf(glance->state);
-    } else if (!path || glance->state != Journal::Glance::State::Damaged) {
+    } else if (!path || glance->isItsOwn || glance->state != Journal::Glance::State::Damaged) {
         found.path = glance->project;
         found.state =
             !path && path.error().code == u"not_found" ? State::NoFolder : State::OtherFile;

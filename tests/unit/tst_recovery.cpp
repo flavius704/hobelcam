@@ -714,8 +714,18 @@ private slots:
                 QFile::rename(file("mine.hbl"), file("job.hbl")));
         QCOMPARE(offered(), QStringList(str("unsaved job.hbl")));
 
-        // The start is damaged, with whole records behind it or without any.
+        // What is damaged further on still says whose it is.
         QByteArray wrong = before;
+        wrong[wrong.size() / 2] = char(wrong[wrong.size() / 2] ^ 1);
+        write(at, wrong);
+        QVERIFY(QFile::rename(file("job.hbl"), file("mine.hbl")) &&
+                QFile::link(file("theirs.hbl"), file("job.hbl")));
+        QCOMPARE(offered(true), QStringList(str("other file job.hbl")));
+        QCOMPARE(all().front().path, file("job.hbl"));
+        QVERIFY(QFile::remove(file("job.hbl")) && QFile::rename(file("mine.hbl"), file("job.hbl")));
+
+        // The start is damaged, with whole records behind it or without any.
+        wrong = before;
         wrong[30] = char(wrong[30] ^ 1);
         for (const QByteArray& bytes : {wrong, QByteArray("x"), QByteArray()}) {
             write(at, bytes);
@@ -935,7 +945,20 @@ private slots:
         QVERIFY(refused.peer);
         QCOMPARE(codeOf(refused.loaded), str("damaged"));
         QCOMPARE(bytesOf(refused.loaded.value(str("kept")).toString()), bytes);
+        QVERIFY(refused.loaded.value(str("hint")).toString().contains(str("can be opened")));
         QCOMPARE(codeOfStart(path("job.hbl"), Mode::Open), QString());
+
+        // The same without the file. Then nothing can be opened.
+        write(at, bytes);
+        const proto::ProjectPath gone = path("job.hbl");
+        QVERIFY(QFile::remove(file("job.hbl")));
+        const Started without = start(gone, Mode::Recover);
+        QVERIFY(without.peer);
+        QCOMPARE(codeOf(without.loaded), str("damaged"));
+        QVERIFY(!without.loaded.value(str("hint")).toString().contains(str("can be opened")));
+        QVERIFY(without.loaded.value(str("hint"))
+                    .toString()
+                    .contains(without.loaded.value(str("kept")).toString()));
     }
 };
 

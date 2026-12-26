@@ -146,6 +146,7 @@ struct Journal::Glance {
     State state = State::Damaged;
     QString project; // ProjectPath::toPass()
     qint64 size = 0; // of the file, to see later whether it is still the same
+    bool isItsOwn = false; // the file is named for that project, so what it says of it is right
 };
 
 } // namespace hobel::host

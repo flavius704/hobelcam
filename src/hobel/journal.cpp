@@ -420,6 +420,7 @@ std::optional<Journal::Glance> Journal::glance(const QString& path) {
     if (saved->key != key && announced && announced->key == key)
         saved = std::exchange(announced, std::nullopt);
     glance.project = saved->file;
+    glance.isItsOwn = saved->key == key;
     if (read == RecordFile::Read::Damaged || saved->key != key || !revision)
         return glance;
     std::optional<Unconfirmed> unconfirmed;
@@ -442,7 +443,10 @@ std::optional<Error> Journal::makeWay(const JournalFolder& folder, const Project
         return std::nullopt;
     if (isUnreadable || found.value()->hasUnsaved())
         return Error{text("recovery_required"),
-                     text("A crash has left changes to this project that are not in its file."),
+                     path.isUntitled()
+                         ? text("A crash has left changes to this project that are not in a file.")
+                         : text("A crash has left changes to \"%1\" that are not in that file.")
+                               .arg(path.file()),
                      text("Recover it with project.recover, then save it, or close it with "
                           "discard."),
                      {}};

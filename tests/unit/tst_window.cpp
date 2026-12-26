@@ -1358,6 +1358,13 @@ private slots:
             reasons << read->left[0].why;
         }
         QVERIFY(reasons[3].contains(str("17.journal")));
+        // The folder was still there when the list was made.
+        const auto gone =
+            shell::readUnsaved(R"({"projects": [{"path": "/nowhere/a.hbl", "state": "unsaved"}]})");
+        QVERIFY(gone && gone->projects.empty());
+        QCOMPARE(gone->left.size(), std::size_t(1));
+        QCOMPARE(gone->left[0].file, str("/nowhere/a.hbl"));
+        QVERIFY(!gone->left[0].why.isEmpty());
     }
 
     // Somebody else has recovered it while the window was asking.

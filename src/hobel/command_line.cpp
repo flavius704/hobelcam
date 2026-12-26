@@ -278,11 +278,13 @@ public:
         // Recovered changes are the user's work. Without a word about them the host keeps their
         // record when this program leaves.
         if (m_isRecovery && m_isLoaded && !m_isSettled && std::holds_alternative<RpcError>(outcome))
-            m_teller.note(text("still_unsaved"),
-                          text("The changes that a crash left unsaved are still there. \"hobel "
-                               "project save\" with --overwrite writes them over the file, \"hobel "
-                               "project save-as\" writes them to another one, and \"hobel project "
-                               "close\" with --discard gives them up."));
+            m_teller.note(
+                text("still_unsaved"),
+                text("The changes to \"%1\" that a crash left unsaved are still there. \"hobel "
+                     "project save\" with --overwrite writes them over the file, \"hobel "
+                     "project save-as\" writes them to another one, and \"hobel project "
+                     "close\" with --discard gives them up.")
+                    .arg(m_path.toPass()));
         return outcome;
     }
 
@@ -304,7 +306,8 @@ private:
         }
         Outcome outcome = command();
         if (std::holds_alternative<RpcError>(outcome))
-            return m_isRecovery ? outcome : ending(std::move(outcome), true);
+            // Without a project the host has left already.
+            return m_isRecovery || isLoader ? outcome : ending(std::move(outcome), true);
         m_isLoaded = true;
         const bool isOpened = m_call.command->name == u"project.open";
         if (isLoader ? !isOpened : m_revision != m_loaded) {

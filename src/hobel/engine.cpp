@@ -458,9 +458,11 @@ doc::Result<Loaded> Engine::recover(const doc::Arguments& arguments, Watch& watc
         // Otherwise nobody could open the file either.
         if (error.code == u"damaged")
             if (const auto aside = Journal::setAside(m_journals, m_registration.path())) {
-                error.hint = QStringLiteral("The file can be opened as it was last saved. The "
-                                            "recovery data is kept in \"%1\".")
-                                 .arg(*aside);
+                error.hint = QStringLiteral("The recovery data is kept in \"%1\".").arg(*aside);
+                const proto::ProjectPath& path = m_registration.path();
+                if (!path.isUntitled() && QFileInfo::exists(path.file()))
+                    error.hint.prepend(
+                        QStringLiteral("The file can be opened as it was last saved. "));
                 error.data.insert(QStringLiteral("kept"), *aside);
             }
         return error;
