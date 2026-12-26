@@ -163,10 +163,12 @@ std::map<Id, QString> checked(const Project& p, const QString& call) {
 
 int main() {
     Registry registry;
-    const TextOutliner outliner = [](const TextShape&) -> Result<std::vector<Contour>> {
+    const TextOutliner outliner = [](const TextShape&,
+                                     const std::function<bool()>&) -> Result<std::vector<Contour>> {
         return std::vector<Contour>{*rectangleOutline({0, 0}, 1, 1, 0)};
     };
-    const CurveTextOutliner onCurve = [](const CurveTextShape&) -> Result<std::vector<Contour>> {
+    const CurveTextOutliner onCurve =
+        [](const CurveTextShape&, const std::function<bool()>&) -> Result<std::vector<Contour>> {
         return std::vector<Contour>{*rectangleOutline({0, 0}, 1, 1, 0)};
     };
     const DrawingReader reader = [](const CommandContext&,

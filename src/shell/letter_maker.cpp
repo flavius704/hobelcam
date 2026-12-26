@@ -12,7 +12,7 @@ std::shared_ptr<const Letters> lettersOf(const doc::TextShape& shape,
                                          const std::atomic<bool>& stop) {
     auto letters = std::make_shared<Letters>();
     letters->of = shape;
-    auto outline = text::outlineWhile([&stop] { return !stop; }, shape);
+    auto outline = text::outlineOf(shape, [&stop] { return !stop; });
     if (!outline) {
         const doc::Error& error = outline.error();
         letters->refused = error.hint.isEmpty() ? error.message : error.message + u' ' + error.hint;

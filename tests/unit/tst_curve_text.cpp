@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <limits>
 #include <numbers>
 #include <vector>
@@ -135,7 +136,7 @@ Contour box(double side) {
 // ---- Commands
 
 // Stands in for the fonts: every text is one box at the start of its curve.
-Result<std::vector<Contour>> boxAtStart(const CurveTextShape& shape) {
+Result<std::vector<Contour>> boxAtStart(const CurveTextShape& shape, const std::function<bool()>&) {
     if (shape.family != u"Fake")
         return Error{str("text_too_long"),  str("Too long."), {}, str("em"), {},
                      {{str("width"), 12.5}}};
@@ -404,6 +405,21 @@ private slots:
         QVERIFY(near(number(shape, "length"), w - 0.04));
         QVERIFY(!text::outlineAlong(shape).error().data.contains(str("before")));
         QVERIFY(!text::outlineAlong(shape).error().data.contains(str("after")));
+    }
+
+    // Letters on top of each other are united, and that can be stopped anywhere.
+    void givesUp() {
+        CurveTextShape shape = along(line({0, 0}, {200, 0}), str("ROGROGROG"));
+        shape.letterSpacing = -0.6;
+        int all = 0;
+        QVERIFY(text::outlineAlong(shape, [&] { return ++all > 0; }));
+        QVERIFY(all > 20);
+        for (int last = 0; last < all; last += all / 10) {
+            int asked = 0;
+            const auto made = text::outlineAlong(shape, [&] { return asked++ < last; });
+            QVERIFY(!made);
+            QCOMPARE(made.error().code, str("cancelled"));
+        }
     }
 
     void refusedTexts() {

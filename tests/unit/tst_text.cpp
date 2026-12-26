@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -203,6 +204,8 @@ private slots:
     void drawsText();
     void otherNames();
     void givesUp();
+    void commandsGiveUp();
+    void refusesTooManyCrossings();
     void onAnotherThread();
     void needsAnApplication();
 };
@@ -773,18 +776,78 @@ void TestText::givesUp() {
         QSKIP("DejaVu Sans is not installed");
     const doc::TextShape shape = shapeOf(kDejaVu, QStringLiteral("Rag\nRag"));
     int asked = 0;
-    const auto whole = text::outlineWhile([&] { return ++asked > 0; }, shape);
+    const auto whole = text::outlineOf(shape, [&] { return ++asked > 0; });
     QVERIFY(whole);
     QVERIFY(whole.value() == text::outlineOf(shape).value());
     QVERIFY(asked > 20);
     // Wherever it is.
     for (int last = 0; last < asked; ++last) {
         int now = 0;
-        const auto made = text::outlineWhile([&] { return now++ < last; }, shape);
+        const auto made = text::outlineOf(shape, [&] { return now++ < last; });
         QVERIFY2(!made, qPrintable(QString::number(last)));
         QCOMPARE(made.error().code, QStringLiteral("cancelled"));
         QVERIFY(now <= last + 4);
     }
+}
+
+// Letters on top of each other take long. The command stops soon, wherever it is.
+void TestText::commandsGiveUp() {
+    if (!installed(kDejaVu))
+        QSKIP("DejaVu Sans is not installed");
+    struct Watch final : doc::RunWatch {
+        bool isCancelled() const override { return asked >= last; }
+        void progress(std::optional<double>, const QString&) override { ++asked; }
+        std::optional<doc::Error> admit(const doc::Reply&, const doc::Project*) override {
+            return {};
+        }
+        int asked = 0;
+        int last = 0;
+    };
+    doc::Registry registry;
+    QVERIFY(doc::addTextCommands(registry, text::outlineOf));
+    doc::Session session(registry, test::emptyProject());
+    QJsonObject args{{QStringLiteral("on"), QStringLiteral("s1")},
+                     {QStringLiteral("text"), QStringLiteral("Rag\nRag")},
+                     {QStringLiteral("family"), kDejaVu},
+                     {QStringLiteral("em"), 20},
+                     {QStringLiteral("line_spacing"), 0.01},
+                     {QStringLiteral("at"), QJsonArray{50, 60}}};
+    const auto isGivenUp = [&](const QString& command) {
+        Watch all;
+        all.last = std::numeric_limits<int>::max();
+        doc::Session copy(registry, session.project());
+        if (!copy.run(command, args, doc::Author::Cli, {}, &all) || all.asked < 20)
+            return false;
+        for (const int last : {1, all.asked / 2, all.asked - 1}) {
+            Watch watch;
+            watch.last = last;
+            const auto revision = session.revision();
+            const auto done = session.run(command, args, doc::Author::Cli, {}, &watch);
+            if (done || done.error().code != QStringLiteral("cancelled") ||
+                session.revision() != revision || watch.asked != last)
+                return false;
+        }
+        return true;
+    };
+    QVERIFY(isGivenUp(QStringLiteral("draw.text")));
+    const auto drawn = session.run(QStringLiteral("draw.text"), args, doc::Author::Cli);
+    QVERIFY(drawn);
+    args = {{QStringLiteral("object"), drawn.value().value[QStringLiteral("id")]},
+            {QStringLiteral("text"), QStringLiteral("Rug\nRug")}};
+    QVERIFY(isGivenUp(QStringLiteral("shape.text")));
+}
+
+// 10,000 crosses on top of each other would need far more memory than there is.
+void TestText::refusesTooManyCrossings() {
+    if (!installed(kDejaVu))
+        QSKIP("DejaVu Sans is not installed");
+    QStringList lines;
+    for (int i = 0; i < 100; ++i)
+        lines << QString(99, u'X');
+    doc::TextShape shape = shapeOf(kDejaVu, lines.join(u'\n'));
+    shape.letterSpacing = -0.65;
+    shape.lineSpacing = 0.001;
+    QCOMPARE(refusalOf(shape), QStringLiteral("limit text"));
 }
 
 // The host runs its commands on a thread of its own.

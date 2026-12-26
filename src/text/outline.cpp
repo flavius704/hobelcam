@@ -461,6 +461,10 @@ doc::Result<Font> fontFor(const QString& text, const Face& face) {
     return find(face);
 }
 
+// So that uniting the letters takes less than 2 GB. The longest text of ornate letters that do not
+// touch has about half as many.
+constexpr std::size_t kMostPieces = 2000000;
+
 doc::Error cancelled() {
     return refusal("cancelled", QStringLiteral("The letters were not finished."), {}, "text");
 }
@@ -522,9 +526,20 @@ public:
 
     // Fonts fill by winding number. Contours of one letter, such as an ogonek on its
     // letter, and letters set close together may overlap.
-    doc::Result<std::vector<geom::Contour>> united(const std::function<bool()>& goesOn) {
+    doc::Result<std::vector<geom::Contour>> united(const GoesOn& goesOn) {
+        bool isTooMuch = false;
+        const auto cutting = [&](std::size_t pieces) {
+            isTooMuch = isTooMuch || pieces > kMostPieces;
+            return !isTooMuch && goesOn();
+        };
         std::optional<std::vector<geom::Contour>> all =
-            geom::mergeOverlaps({m_converter.take(), geom::FillRule::NonZero}, goesOn);
+            geom::mergeOverlaps({m_converter.take(), geom::FillRule::NonZero}, cutting);
+        if (isTooMuch)
+            return refusal("limit",
+                           QStringLiteral("The letters cross each other too often to be united."),
+                           QStringLiteral("Take more space between lines and letters, or draw "
+                                          "the text in several parts."),
+                           "text");
         if (!goesOn())
             return cancelled();
         if (!all)
@@ -543,7 +558,7 @@ private:
 };
 
 doc::Result<Outline> outlineAs(const QString& text, const Face& face, double size,
-                               const Setting& setting, const std::function<bool()>& goesOn) {
+                               const Setting& setting, const GoesOn& goesOn) {
     const auto found = fontFor(text, face);
     if (!found)
         return found.error();
@@ -641,15 +656,11 @@ doc::Result<Outline> outline(const QString& text, const Style& style) {
     if (!isSize(style.size))
         return badSize(style.size, "size");
     return outlineAs(text, {style.family, {}, style.bold ? 700 : 400, style.italic}, style.size, {},
-                     [] { return true; });
+                     toTheEnd);
 }
 
-doc::Result<std::vector<geom::Contour>> outlineOf(const doc::TextShape& shape) {
-    return outlineWhile([] { return true; }, shape);
-}
-
-doc::Result<std::vector<geom::Contour>> outlineWhile(const std::function<bool()>& goesOn,
-                                                     const doc::TextShape& shape) {
+doc::Result<std::vector<geom::Contour>> outlineOf(const doc::TextShape& shape,
+                                                  const GoesOn& goesOn) {
     if (!isSize(shape.em))
         return badSize(shape.em, "em");
     auto made = outlineAs(shape.text, {shape.family, shape.style, shape.weight, shape.italic},
@@ -659,7 +670,8 @@ doc::Result<std::vector<geom::Contour>> outlineWhile(const std::function<bool()>
     return std::move(made).value().contours;
 }
 
-doc::Result<std::vector<geom::Contour>> outlineAlong(const doc::CurveTextShape& shape) {
+doc::Result<std::vector<geom::Contour>> outlineAlong(const doc::CurveTextShape& shape,
+                                                     const GoesOn& goesOn) {
     if (!isSize(shape.em))
         return badSize(shape.em, "em");
     if (shape.text.contains(u'\n'))
@@ -705,7 +717,7 @@ doc::Result<std::vector<geom::Contour>> outlineAlong(const doc::CurveTextShape& 
         return *error;
     if (const auto error = tooLong(curve.closed(), track.length(), width, begin))
         return *error;
-    return letters.united([] { return true; });
+    return letters.united(goesOn);
 }
 
 } // namespace hobel::text

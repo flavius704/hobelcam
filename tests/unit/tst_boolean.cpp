@@ -5,6 +5,7 @@
 #include "oracle/oracle.h"
 #include "support/test_main.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <numbers>
@@ -225,6 +226,7 @@ private slots:
     void cutsAfterCuts();
     void shortEdgeAtCorner();
     void majorArcsAfterSnapping();
+    void givenUp();
     void refusals();
     void againstOracle();
     void areaIdentities();
@@ -765,6 +767,36 @@ void TestBoolean::longLineOfLetters() {
     QCOMPARE(merged->size(), std::size_t{kLetters});
     for (const Contour& c : *merged)
         QVERIFY(std::abs(c.signedArea() - letter) < kAreaSlack);
+}
+
+// 40 circles in a row, each across many of the others. Wherever it is given up, nothing
+// comes out, and the number of pieces only ever grows until all are cut.
+void TestBoolean::givenUp() {
+    std::vector<Contour> circles;
+    for (int i = 0; i < 40; ++i)
+        circles.push_back(circle({i * 0.7, 0}, 10));
+    const Region row = region(circles, FillRule::NonZero);
+    std::vector<std::size_t> pieces;
+    const auto whole = mergeOverlaps(row, [&](std::size_t count) {
+        pieces.push_back(count);
+        return true;
+    });
+    QVERIFY(whole);
+    QCOMPARE(whole->size(), std::size_t(1));
+    QVERIFY(pieces.size() > 100);
+    // Two circles less than 20 apart meet twice, which makes one piece more of each.
+    std::size_t most = 80;
+    for (int i = 0; i < 40; ++i)
+        for (int k = i + 1; k < 40; ++k)
+            if ((k - i) * 0.7 < 20)
+                most += 4;
+    const auto last = std::ranges::max_element(pieces);
+    QVERIFY(*last >= most);
+    QVERIFY(std::ranges::is_sorted(pieces.begin(), last));
+    for (std::size_t stop = 0; stop < pieces.size(); stop += 7) {
+        std::size_t asked = 0;
+        QVERIFY(!mergeOverlaps(row, [&](std::size_t) { return asked++ < stop; }));
+    }
 }
 
 HOBEL_TEST_MAIN(TestBoolean)

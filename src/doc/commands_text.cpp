@@ -93,9 +93,25 @@ Result<std::vector<Contour>> onSheet(Result<std::vector<Contour>> outline,
     return letters;
 }
 
-Result<std::vector<Contour>> lettersOf(const TextShape& shape, const geom::Transform& matrix,
+// The letters, or cancelled() if the call was given up meanwhile.
+template <typename Outliner, typename Shape>
+Result<std::vector<Contour>> made(const CommandContext& context, const Outliner& outliner,
+                                  const Shape& shape) {
+    bool isCancelled = false;
+    auto letters = outliner(shape, [&] {
+        isCancelled =
+            isCancelled || !context.goesOn(std::nullopt, QStringLiteral("Making the letters"));
+        return !isCancelled;
+    });
+    if (isCancelled)
+        return CommandContext::cancelled();
+    return letters;
+}
+
+Result<std::vector<Contour>> lettersOf(const CommandContext& context, const TextShape& shape,
+                                       const geom::Transform& matrix,
                                        const TextOutliner& outliner) {
-    return onSheet(outliner(shape),
+    return onSheet(made(context, outliner, shape),
                    geom::compose(matrix, geom::Transform::translation({shape.x, shape.y})));
 }
 
@@ -117,7 +133,7 @@ Result<QJsonObject> drawText(CommandContext& context, const Arguments& arguments
     if (const auto layer = targetLayer(context.project(), arguments); !layer)
         return layer.error();
 
-    auto letters = lettersOf(shape, {}, outliner);
+    auto letters = lettersOf(context, shape, {}, outliner);
     if (!letters)
         return letters.error();
     Path path;
@@ -143,7 +159,7 @@ Result<QJsonObject> changeText(CommandContext& context, const Arguments& argumen
         shape.lineSpacing = arguments.number("line_spacing");
     if (path.live == Live(shape))
         return changeShape(context, place.value(), shape, path.contours, "em");
-    auto letters = lettersOf(shape, path.matrix, outliner);
+    auto letters = lettersOf(context, shape, path.matrix, outliner);
     if (!letters)
         return letters.error();
     return changeShape(context, place.value(), shape, std::move(letters).value(), "em");
@@ -245,7 +261,7 @@ Result<QJsonObject> drawCurveText(CommandContext& context, const Arguments& argu
         return read.error();
     if (const auto read = readPlace(arguments, shape); !read)
         return read.error();
-    auto letters = onSheet(outliner(shape), {});
+    auto letters = onSheet(made(context, outliner, shape), {});
     if (!letters)
         return letters.error();
     Path path;
@@ -290,7 +306,7 @@ Result<QJsonObject> changeCurveText(CommandContext& context, const Arguments& ar
         return read.error();
     if (path.live == Live(shape))
         return changeShape(context, place.value(), shape, path.contours, "em");
-    auto letters = onSheet(outliner(shape), path.matrix);
+    auto letters = onSheet(made(context, outliner, shape), path.matrix);
     if (!letters)
         return letters.error();
     return changeShape(context, place.value(), shape, std::move(letters).value(), "em");

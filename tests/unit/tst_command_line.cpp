@@ -16,6 +16,7 @@
 #include <QTest>
 
 #include <csignal>
+#include <functional>
 #include <memory>
 #include <thread>
 
@@ -32,13 +33,10 @@ const doc::Registry& commands() {
     static const doc::Registry registry = [] {
         doc::Registry all;
         // Texts are drawn by the program itself, never in here.
-        const auto noFonts = [](const doc::TextShape&) -> doc::Result<std::vector<geom::Contour>> {
-            qFatal("Nothing here may draw text");
-        };
-        const auto noCurves =
-            [](const doc::CurveTextShape&) -> doc::Result<std::vector<geom::Contour>> {
-            qFatal("Nothing here may draw text");
-        };
+        const auto noFonts = [](const doc::TextShape&, const std::function<bool()>&)
+            -> doc::Result<std::vector<geom::Contour>> { qFatal("Nothing here may draw text"); };
+        const auto noCurves = [](const doc::CurveTextShape&, const std::function<bool()>&)
+            -> doc::Result<std::vector<geom::Contour>> { qFatal("Nothing here may draw text"); };
         const auto noFiles = [](const doc::CommandContext&,
                                 const doc::ImportRequest&) -> doc::Result<doc::ImportedDrawing> {
             qFatal("Nothing here may read a drawing");

@@ -42,15 +42,19 @@ Result<bool> addShapeCommands(Registry& registry);
 // is lineSpacing * em lower. docs/hbl-format.md, "Text", has the exact meaning.
 // The contours must not overlap or cross, each with the inside on its left. Refusals,
 // such as a missing font or letter, reach the caller unchanged.
+// Letters on top of each other can take minutes: it asks `goesOn` again and again, and once that
+// returns false it stops, whatever it gives back then.
 // Fonts need QtGui, which src/doc does not use, so the program passes this in.
-using TextOutliner = std::function<Result<std::vector<geom::Contour>>(const TextShape&)>;
+using TextOutliner = std::function<Result<std::vector<geom::Contour>>(
+    const TextShape&, const std::function<bool()>& goesOn)>;
 
 // draw.text and shape.text, which make their outlines with this.
 Result<bool> addTextCommands(Registry& registry, TextOutliner outliner);
 
 // The same for a text along a curve, in the coordinates of its curve. docs/hbl-format.md, "Text
 // along a curve", says where every letter stands and when the text does not fit.
-using CurveTextOutliner = std::function<Result<std::vector<geom::Contour>>(const CurveTextShape&)>;
+using CurveTextOutliner = std::function<Result<std::vector<geom::Contour>>(
+    const CurveTextShape&, const std::function<bool()>& goesOn)>;
 // draw.curvetext and shape.curvetext.
 Result<bool> addCurveTextCommands(Registry& registry, CurveTextOutliner outliner);
 
