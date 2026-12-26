@@ -57,6 +57,16 @@ in a window, the environment of the window counts.
 
 What an EPS or PostScript file draws more than 1.4 km from its 0, 0 is missing.
 
+## After a crash
+
+`hobel unsaved` lists the projects with changes that were not saved because the computer or a part
+of the program stopped, the latest first. `hobel project recover <project.hbl>` brings them back and
+saves them. A project that never had a file (`untitled=true`) is recovered in the window. `state` is
+`unsaved`; or `damaged`, then recovering puts the changes aside and says why; or `other_version`,
+then only the version of the program that wrote them can recover them. If they cannot be saved,
+for example because somebody has replaced the file, they stay in this list, and the window can deal
+with them. Projects that are open are not listed. With `--json` the list is `projects`.
+
 ## When it is saved
 
 - If no other program has the project open, `hobel` opens the file, runs the command and saves

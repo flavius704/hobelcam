@@ -7,6 +7,7 @@
 #include "support/small_pdf.h"
 #include "support/test_main.h"
 
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QJsonDocument>
@@ -751,6 +752,63 @@ private slots:
     }
 
     // ---- With another program
+
+    void unsavedAfterACrash() {
+        qputenv("XDG_STATE_HOME", file("state").toUtf8());
+        QCOMPARE(hobel(words({"unsaved"})).out, QByteArray("projects: none\n"));
+        QCOMPARE(ask(words({"unsaved"})), obj({{"projects", QJsonArray()}}));
+        makeProject("job.hbl");
+        const auto gui = opened("job.hbl");
+        QVERIFY(gui);
+        QCOMPARE(doneAt(gui->command("layer.rename", obj({{"id", "l1"}, {"name", "Oak"}}))), 1);
+        gui->process->kill();
+        QVERIFY(gui->process->waitForFinished(kLong));
+        const QString path = QFileInfo(file("job.hbl")).canonicalFilePath();
+        const QJsonArray found = ask(words({"unsaved"})).value(str("projects")).toArray();
+        QCOMPARE(found.size(), 1);
+        QCOMPARE(found[0][str("path")].toString(), path);
+        QCOMPARE(found[0][str("state")].toString(), str("unsaved"));
+        QCOMPARE(found[0][str("untitled")], QJsonValue(false));
+        const auto changed =
+            QDateTime::fromString(found[0][str("changed")].toString(), Qt::ISODate);
+        QVERIFY(std::abs(changed.secsTo(QDateTime::currentDateTime())) < 120);
+        const Ran shown = hobel(words({"unsaved"}));
+        QCOMPARE(shown.exit, 0);
+        QVERIFY2(shown.out.contains("state=unsaved") && shown.out.contains("job.hbl"),
+                 shown.out.constData());
+
+        // Every other command leaves them alone.
+        Ran ran = hobel(words({"project", "info", "job.hbl", "--json"}));
+        QCOMPARE(ran.exit, 1);
+        QCOMPARE(ran.error().value(str("code")).toString(), str("recovery_required"));
+        ran = hobel(words({"project", "recover", "job.hbl", "--json"}));
+        QVERIFY2(ran.exit == 0, ran.err.constData());
+        QCOMPARE(ask(words({"unsaved"})), obj({{"projects", QJsonArray()}}));
+        auto again = opened("job.hbl");
+        QVERIFY(again);
+        QVERIFY(QJsonDocument(again->command("project.info")).toJson().contains("Oak"));
+
+        // Somebody has replaced the file since. Then the changes stay where they are.
+        QCOMPARE(doneAt(again->command("layer.rename", obj({{"id", "l1"}, {"name", "Ash"}}))), 1);
+        again->process->kill();
+        QVERIFY(again->process->waitForFinished(kLong));
+        makeProject("other.hbl");
+        QVERIFY(QFile::remove(file("job.hbl")) &&
+                QFile::rename(file("other.hbl"), file("job.hbl")));
+        for (int i = 0; i < 2; ++i) {
+            ran = hobel(words({"project", "recover", "job.hbl", "--json"}));
+            QCOMPARE(ran.exit, 1);
+            QCOMPARE(ran.error().value(str("code")).toString(), str("file_changed"));
+            QTRY_COMPARE(ask(words({"unsaved"})).value(str("projects")).toArray().size(), 1);
+        }
+
+        ran = hobel(words({"unsaved", "job.hbl"}));
+        QCOMPARE(ran.exit, 2);
+        QVERIFY(ran.out.isEmpty() && ran.err.startsWith("Error: "));
+        ran = hobel(words({"unsaved", "job.hbl", "--json"}));
+        QCOMPARE(ran.exit, 2);
+        QCOMPARE(ran.error().value(str("code")).toString(), str("unexpected_argument"));
+    }
 
     void openElsewhere() {
         makeProject("job.hbl");

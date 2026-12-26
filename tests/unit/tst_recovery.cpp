@@ -2,6 +2,7 @@
 // docs/protocol.md, "After a crash", with real hosts that are killed. tst_journal looks at the
 // journal itself.
 #include "hobel/journal.h"
+#include "hobel/unsaved.h"
 #include "io/hbl_format.h"
 #include "io/hbl_read.h"
 #include "io/staged_file.h"
@@ -10,6 +11,7 @@
 #include "support/peer.h"
 #include "support/test_main.h"
 
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -160,6 +162,17 @@ class RecoveryTest : public QObject {
             qFatal("no registry");
     }
 
+    // What is offered now, as "state name", the latest first.
+    static QStringList offered() {
+        const char* const names[] = {"unsaved", "nothing", "damaged", "other"};
+        QStringList all;
+        for (const host::UnsavedProject& each :
+             host::unsavedProjects(JournalFolder::ofUser(), Registry::open().value()))
+            all << str(names[std::size_t(each.state)]) + u' ' +
+                       (each.isUntitled ? str("untitled") : QFileInfo(each.path).fileName());
+        return all;
+    }
+
 private slots:
     void init() {
         m_dir = std::make_unique<QTemporaryDir>();
@@ -171,6 +184,8 @@ private slots:
         qputenv("HOBEL_TEST_FILES", "1");
         // What these tests remove stays away until they end. For the repair see tst_host_files.
         qputenv("HOBEL_TEST_REGISTRATION", "600000");
+        // Not what the tests before have left.
+        qputenv("XDG_STATE_HOME", file("state").toUtf8());
     }
 
     // Acceptance test 8: open, edit, save, edit, crash, recover and save.
@@ -607,6 +622,127 @@ private slots:
         }
         QCOMPARE(doneAt(save(*gui.peer)), 2);
         QCOMPARE(objectsIn(file("job.hbl")), 2);
+    }
+
+    void offeredAfterACrash() {
+        QCOMPARE(offered(), QStringList());
+        auto first = start(path("a.hbl"), Mode::New);
+        QVERIFY(first.peer && draw(*first.peer) == 1);
+        // A host has it.
+        QCOMPARE(offered(), QStringList());
+        QCOMPARE(doneAt(save(*first.peer)), 1);
+        QCOMPARE(draw(*first.peer), 2);
+        kill(first);
+        QCOMPARE(offered(), QStringList(str("unsaved a.hbl")));
+
+        const ProjectPath none = ProjectPath::untitled();
+        QTest::qWait(20); // for another time of the file
+        auto second = start(none, Mode::New);
+        QVERIFY(second.peer && draw(*second.peer) == 1);
+        kill(second);
+        const QStringList both{str("unsaved untitled"), str("unsaved a.hbl")};
+        // Looking changes nothing.
+        const QByteArray before = bytesOf(journalOf(none));
+        QCOMPARE(offered(), both);
+        QCOMPARE(offered(), both);
+        QCOMPARE(bytesOf(journalOf(none)), before);
+        const auto all = host::unsavedProjects(JournalFolder::ofUser(), Registry::open().value());
+        QCOMPARE(all.front().path, none.toPass());
+        QVERIFY(std::abs(all.front().changed.secsTo(QDateTime::currentDateTime())) < 60);
+
+        // Recovered and saved, or given up.
+        first = start(path("a.hbl"), Mode::Recover);
+        QVERIFY(first.peer);
+        QCOMPARE(offered(), QStringList(str("unsaved untitled")));
+        QCOMPARE(doneAt(save(*first.peer)), 2);
+        kill(first);
+        QCOMPARE(offered(), QStringList(str("unsaved untitled")));
+        second = start(none, Mode::Recover);
+        QVERIFY(second.peer);
+        QCOMPARE(close(*second.peer, obj({{"discard", true}})), QString());
+        QCOMPARE(offered(), QStringList());
+    }
+
+    // The file was deleted, or its folder is gone, such as that of a disk that is not in.
+    void offeredWithoutAFile() {
+        QVERIFY(QDir(m_dir->path()).mkdir(str("stick")));
+        for (const char* name : {"a.hbl", "stick/b.hbl"}) {
+            auto gui = start(path(name), Mode::New);
+            QVERIFY(gui.peer && draw(*gui.peer) == 1 && doneAt(save(*gui.peer)) == 1);
+            QCOMPARE(draw(*gui.peer), 2);
+            kill(gui);
+        }
+        QVERIFY(QFile::remove(file("a.hbl")));
+        QVERIFY(QDir(m_dir->path()).rename(str("stick"), str("away")));
+        QCOMPARE(offered(), QStringList(str("unsaved a.hbl")));
+        QVERIFY(QDir(m_dir->path()).rename(str("away"), str("stick")));
+        QCOMPARE(offered().size(), 2);
+    }
+
+    // As recovery_required, also if it crashed between a save and its confirmation.
+    void offeredDuringASave() {
+        auto gui = start(path("job.hbl"), Mode::New);
+        QVERIFY(gui.peer && draw(*gui.peer) == 1 && doneAt(save(*gui.peer)) == 1);
+        const QByteArray first = bytesOf(file("job.hbl"));
+        QCOMPARE(draw(*gui.peer), 2);
+        const QByteArray before = bytesOf(journalOf(path("job.hbl")));
+        QCOMPARE(doneAt(save(*gui.peer)), 2);
+        const QByteArray second = bytesOf(file("job.hbl"));
+        kill(gui);
+        QCOMPARE(offered(), QStringList());
+        announce(path("job.hbl"), before, path("job.hbl"), 2);
+        QCOMPARE(offered(), QStringList());
+        write(file("job.hbl"), first);
+        QCOMPARE(offered(), QStringList(str("unsaved job.hbl")));
+        // Undoing is a change too.
+        write(file("job.hbl"), second);
+        gui = start(path("job.hbl"), Mode::Open);
+        QVERIFY(gui.peer && draw(*gui.peer) == 1 && doneAt(save(*gui.peer)) == 1);
+        QCOMPARE(doneAt(gui.peer->command("project.undo")), 2);
+        kill(gui);
+        QCOMPARE(offered(), QStringList(str("unsaved job.hbl")));
+    }
+
+    // The end is cut off, at every place, or a byte is wrong.
+    void offeredWhenDamaged() {
+        auto gui = start(path("job.hbl"), Mode::New);
+        QVERIFY(gui.peer && draw(*gui.peer) == 1 && draw(*gui.peer) == 2);
+        kill(gui);
+        const QString at = journalOf(path("job.hbl"));
+        const QByteArray whole = bytesOf(at);
+        const doc::Registry none;
+        int counts[4] = {};
+        for (qsizetype size = 0; size < whole.size(); size += 7) {
+            write(at, whole.first(size));
+            const QStringList now = offered();
+            // The same as what recovering would find, which changes the file.
+            const auto found = Journal::find(JournalFolder::ofUser(), path("job.hbl"), none);
+            QVERIFY(now.size() <= 1);
+            if (now.isEmpty())
+                ++counts[0];
+            else if (now.front().startsWith(str("damaged")))
+                ++counts[1];
+            else
+                ++counts[2];
+            const bool isWhole = found && found.value() && found.value()->hasUnsaved();
+            if (isWhole != (now == QStringList(str("unsaved job.hbl"))))
+                ++counts[3];
+        }
+        QVERIFY(counts[0] > 0 && counts[1] + counts[2] > 0);
+        QCOMPARE(counts[3], 0);
+
+        QByteArray wrong = whole;
+        wrong[wrong.size() / 2] = char(wrong[wrong.size() / 2] ^ 1);
+        write(at, wrong);
+        QCOMPARE(offered(), QStringList(str("damaged job.hbl")));
+        // Nobody can say whose it is.
+        write(at, "x");
+        QCOMPARE(offered(), QStringList());
+        write(at, whole);
+        QCOMPARE(offered(), QStringList(str("unsaved job.hbl")));
+        // Under another name it would not be found.
+        QVERIFY(QFile::copy(at, QFileInfo(at).path() + str("/0123.journal")));
+        QCOMPARE(offered(), QStringList(str("unsaved job.hbl")));
     }
 
     // Refused once with the reason. After that the file can be opened.

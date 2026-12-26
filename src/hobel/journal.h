@@ -8,6 +8,7 @@
 #include <QByteArray>
 #include <QJsonObject>
 #include <QString>
+#include <QStringList>
 
 #include <cstdint>
 #include <memory>
@@ -34,6 +35,7 @@ public:
 
     std::optional<doc::Error> make() const;
     QString file(const QString& key) const; // for ProjectPath::key()
+    QStringList files() const;              // all journals that are there, but none set aside
 
 private:
     QString m_path;
@@ -43,6 +45,7 @@ private:
 class Journal {
 public:
     struct Found;
+    struct Glance;
     // A save of which it is not known whether it took place.
     struct Unconfirmed {
         QString key; // of its path
@@ -62,6 +65,10 @@ public:
     static doc::Result<std::optional<Found>> find(const JournalFolder& folder,
                                                   const proto::ProjectPath& path,
                                                   const doc::Registry& commands);
+    // The same for a file of the folder, without carrying anything out, and without keeping
+    // away the host that may be using it. Nothing if it cannot be read, or if it does not say
+    // whose it is.
+    static std::optional<Glance> glance(const QString& file);
     // Whether a project may be opened, created or saved under this path: nothing, or
     // `recovery_required`, `busy` or `cannot_read`. A journal with nothing to recover is removed.
     static std::optional<doc::Error> makeWay(const JournalFolder& folder,
@@ -127,6 +134,18 @@ struct Journal::Found {
 
     // Whether something is in here that is not in the file under the journal's path.
     bool hasUnsaved() const;
+};
+
+struct Journal::Glance {
+    enum class State {
+        Unsaved, // something is in here that is not in the project's file
+        NothingUnsaved,
+        Damaged,
+        OtherVersion // of the program has written it
+    };
+    State state = State::Damaged;
+    QString project; // ProjectPath::toPass()
+    qint64 size = 0; // of the file, to see later whether it is still the same
 };
 
 } // namespace hobel::host

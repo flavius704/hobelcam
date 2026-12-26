@@ -47,6 +47,9 @@ public:
     // One that is there, for reading it from the start. It can be written to after the last
     // record has been read.
     static std::variant<std::unique_ptr<RecordFile>, Problem> open(const QString& path);
+    // Only for reading, and nobody is kept from opening it. If another process writes to it
+    // meanwhile, the end can look torn. Nothing if it cannot be opened.
+    static std::unique_ptr<RecordFile> look(const QString& path);
 
     ~RecordFile();
     RecordFile(const RecordFile&) = delete;

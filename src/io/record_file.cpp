@@ -118,6 +118,15 @@ RecordFile::open(const QString& path) {
     return found;
 }
 
+std::unique_ptr<RecordFile> RecordFile::look(const QString& path) {
+    std::unique_ptr<RecordFile> found(new RecordFile(path));
+    if (!found->m_file.open(QIODevice::ReadOnly | QIODevice::ExistingOnly | QIODevice::Unbuffered))
+        return nullptr;
+    // Without the descriptor nothing is written.
+    found->m_isSound = false;
+    return found;
+}
+
 RecordFile::~RecordFile() {
     {
         const std::lock_guard guard(m_mutex);

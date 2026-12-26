@@ -6,6 +6,7 @@
 #include "hobel/hbl_store.h"
 #include "hobel/run_host.h"
 #include "hobel/run_mcp.h"
+#include "hobel/unsaved.h"
 #include "proto/frame.h"
 #include "render/picture.h"
 #include "text/outline.h"
@@ -48,7 +49,7 @@ bool write(std::FILE* stream, const QByteArray& bytes) {
 } // namespace
 
 // `hobel host ...` is how the other parts of the program start a host, and `hobel mcp ...` serves
-// an agent. All else is the command line.
+// an agent. `hobel unsaved` asks no host. All else is the command line.
 int main(int argc, char** argv) {
     // In a locale such as C, which scripts like to set, Qt takes UTF-8 instead, as it should, and
     // warns. That would come between our own lines on stderr.
@@ -86,8 +87,11 @@ int main(int argc, char** argv) {
     if (arguments.value(0) == u"mcp")
         return mcp::runServer(arguments.mid(1), registry, QCoreApplication::applicationFilePath());
 
-    const cli::Answer answer = cli::runCommandLine(
-        registry, arguments, {QCoreApplication::applicationFilePath(), readInput, {}});
+    const cli::Answer answer =
+        arguments.value(0) == u"unsaved"
+            ? host::listUnsaved(arguments.mid(1))
+            : cli::runCommandLine(registry, arguments,
+                                  {QCoreApplication::applicationFilePath(), readInput, {}});
     const bool isWritten = write(stdout, answer.output);
     if (!isWritten)
         write(stderr, "The result could not be written. The command was carried out.\n");

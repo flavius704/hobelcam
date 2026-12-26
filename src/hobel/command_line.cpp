@@ -268,11 +268,17 @@ public:
         Outcome outcome = command();
         if (std::holds_alternative<RpcError>(outcome))
             return ending(std::move(outcome), true);
+        const bool isRecovery = m_call.command->name == u"project.recover";
         const bool isNew = m_call.command->name == u"project.new";
-        if (isNew || (!isLoader && m_revision != m_loaded)) {
+        if (isNew || isRecovery || (!isLoader && m_revision != m_loaded)) {
             Outcome saved = m_host.command(text("project.save"), {{text("path"), m_path.shared()}});
-            if (std::holds_alternative<RpcError>(saved))
+            if (std::holds_alternative<RpcError>(saved)) {
+                // Recovered changes are the user's work. Without a word about them the host keeps
+                // their record when this program leaves.
+                if (isRecovery)
+                    return saved;
                 return ending(std::move(saved), true);
+            }
         }
         return ending(std::move(outcome), false);
     }

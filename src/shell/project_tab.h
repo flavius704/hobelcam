@@ -54,6 +54,7 @@ struct Hosts {
 class ProjectTab : public QWidget {
     Q_OBJECT
 public:
+    // To recover it needs no arguments.
     ProjectTab(Hosts hosts, proto::ProjectPath path, proto::Mode mode, QJsonObject args,
                QWidget* parent = nullptr);
     ~ProjectTab() override;
@@ -206,7 +207,7 @@ private:
     Hosts m_hosts;
     // How to open it when there is nothing to recover.
     proto::ProjectPath m_path;
-    proto::Mode m_mode;
+    proto::Mode m_mode; // how to begin without recovering
     QJsonObject m_args;
     proto::Mode m_tried;          // by the client there is
     proto::Mode m_next = m_tried; // what the button on the page does

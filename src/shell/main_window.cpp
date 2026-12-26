@@ -7,6 +7,7 @@
 #include "shell/number_text.h"
 #include "shell/path_tools.h"
 #include "shell/tool_icon.h"
+#include "shell/unsaved_dialog.h"
 
 #include <QAction>
 #include <QActionGroup>
@@ -134,6 +135,7 @@ void MainWindow::makeMenus() {
     QMenu* file = menuBar()->addMenu(tr("&File"));
     add(file, tr("&New Project..."), QKeySequence::New, [this] { askNew(); });
     add(file, tr("&Open Project..."), QKeySequence::Open, [this] { askOpen(); });
+    add(file, tr("&Recover Unsaved..."), {}, [this] { lookForUnsaved(Unasked::No); });
     file->addSeparator();
     m_save = add(file, tr("&Save"), QKeySequence::Save, withProject(&ProjectTab::save));
     m_saveAs = add(file, tr("Save &As..."), QKeySequence::SaveAs, withProject(&ProjectTab::saveAs));
@@ -300,6 +302,12 @@ ProjectTab* MainWindow::currentProject() const {
     return qobject_cast<ProjectTab*>(m_tabs->currentWidget());
 }
 
+MainWindow::~MainWindow() {
+    // It would still tell a window that is half gone.
+    if (m_looking)
+        m_looking->disconnect(this);
+}
+
 void MainWindow::openProject(const QString& path) {
     const auto found = proto::ProjectPath::of(path, proto::ProjectPath::For::Existing);
     if (!found) {
@@ -312,13 +320,71 @@ void MainWindow::openProject(const QString& path) {
         box->open();
         return;
     }
-    for (int i = 0; i < m_tabs->count(); ++i) {
-        if (project(i)->client().path() == found.value().shared()) {
-            m_tabs->setCurrentIndex(i);
-            return;
-        }
+    if (const int index = indexOf(found.value()); index >= 0)
+        m_tabs->setCurrentIndex(index);
+    else
+        add(found.value(), proto::Mode::Open, {});
+}
+
+int MainWindow::indexOf(const proto::ProjectPath& path) const {
+    for (int i = 0; i < m_tabs->count(); ++i)
+        if (project(i)->client().path() == path.shared())
+            return i;
+    return -1;
+}
+
+void MainWindow::offerUnsaved() {
+    lookForUnsaved(Unasked::Yes);
+}
+
+void MainWindow::lookForUnsaved(Unasked unasked) {
+    if (m_unsaved) {
+        m_unsaved->raise();
+        m_unsaved->activateWindow();
+        return;
     }
-    add(found.value(), proto::Mode::Open, {});
+    if (m_looking && m_looking->state() != QProcess::NotRunning)
+        return;
+    // Only `hobel` can read what a crash left.
+    m_looking = std::make_unique<QProcess>();
+    m_looking->setProgram(m_hosts.program);
+    m_looking->setArguments({text("unsaved"), text("--json")});
+    m_looking->setStandardInputFile(QProcess::nullDevice());
+    connect(
+        m_looking.get(), &QProcess::finished, this, [this, unasked] { showUnsaved(unasked); },
+        Qt::QueuedConnection);
+    connect(
+        m_looking.get(), &QProcess::errorOccurred, this,
+        [this, unasked](QProcess::ProcessError error) {
+            if (error == QProcess::FailedToStart)
+                showUnsaved(unasked);
+        },
+        Qt::QueuedConnection);
+    m_looking->start();
+}
+
+void MainWindow::showUnsaved(Unasked unasked) {
+    auto projects = readUnsaved(m_looking->readAllStandardOutput());
+    // A tab asks for itself.
+    if (projects)
+        std::erase_if(*projects,
+                      [this](const UnsavedProject& each) { return indexOf(each.path) >= 0; });
+    if (!projects || projects->empty()) {
+        if (unasked == Unasked::No)
+            statusBar()->showMessage(projects
+                                         ? tr("There is nothing to recover.")
+                                         : tr("It could not be found out what can be recovered."),
+                                     kSaidFor);
+        return;
+    }
+    m_unsaved = new UnsavedDialog(*projects, this);
+    m_unsaved->setAttribute(Qt::WA_DeleteOnClose);
+    connect(m_unsaved, &QDialog::accepted, this, [this] {
+        for (const proto::ProjectPath& path : m_unsaved->chosen())
+            if (indexOf(path) < 0)
+                add(path, proto::Mode::Recover, {});
+    });
+    m_unsaved->open();
 }
 
 void MainWindow::newProject(doc::Size workArea) {
