@@ -862,10 +862,6 @@ private slots:
             for (const Contour& b : {boundary, boundary.reversed()}) {
                 const PathOutcome out = extend(part, ContourEnd::End, {b});
                 QCOMPARE(out.result, R::Done);
-                QEXPECT_FAIL("quarter circle, 2 degrees", "goes on over the gap", Abort);
-                QEXPECT_FAIL("quarter circle, 30 degrees", "goes on over the gap", Abort);
-                QEXPECT_FAIL("half circle, 15 degrees", "goes on over the gap", Abort);
-                QEXPECT_FAIL("three quarters, 10 degrees", "goes on over the gap", Abort);
                 QVERIFY(distance(out.contours[0].end(), on(half)) < tol::kSamePoint);
                 const PathOutcome back = extend(part.reversed(), ContourEnd::Start, {b});
                 QCOMPARE(back.result, R::Done);

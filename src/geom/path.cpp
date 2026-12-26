@@ -620,10 +620,14 @@ PathOutcome extend(const Contour& contour, ContourEnd end, const std::vector<Con
     const Vec2 cut = runs.front().way.end();
     const bool isCut = isArc && samePlace(cut, runs.back().way.start());
     const auto leadsToTheCut = [&](const Segment& way, double cutAt, const Segment& obstacle) {
-        const std::vector<Meeting> found = meetings(way, obstacle);
-        return std::ranges::any_of(found, [&](const Meeting& m) {
-            return !samePlace(m.point, cut) && runsAlong(way, m.ta, cutAt, obstacle);
-        });
+        // Between the nearest one and the cut nothing begins or ends. From one further away there
+        // could be a gap on the way.
+        std::optional<double> nearest;
+        for (const Meeting& m : meetings(way, obstacle))
+            if (!samePlace(m.point, cut) &&
+                (!nearest || std::abs(m.ta - cutAt) < std::abs(*nearest - cutAt)))
+                nearest = m.ta;
+        return nearest && runsAlong(way, *nearest, cutAt, obstacle);
     };
     const auto runsOverTheCut = [&](const Segment& obstacle) {
         return isCut && touches(obstacle, cut) && leadsToTheCut(runs.front().way, 1.0, obstacle) &&
