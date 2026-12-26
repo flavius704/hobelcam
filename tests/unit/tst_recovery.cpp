@@ -595,6 +595,12 @@ private slots:
             QCOMPARE(codeOf(gui.peer->command("project.save-as", obj({{"path", file("job.hbl")},
                                                                       {"overwrite", overwrite}}))),
                      str("recovery_required"));
+        // It names the other file, as this project has none.
+        const Response refused = gui.peer->reply(
+            gui.peer->sendCommand("project.save-as", obj({{"path", file("job.hbl")}})));
+        const auto* error = std::get_if<RpcError>(&refused.outcome);
+        QVERIFY(error);
+        QVERIFY2(error->message.contains(file("job.hbl")), qPrintable(error->message));
         QCOMPARE(bytesOf(file("job.hbl")), bytes);
         QCOMPARE(bytesOf(journalOf(path("job.hbl"))), journal);
         QCOMPARE(doneAt(gui.peer->command("project.save-as", obj({{"path", file("b.hbl")}}))), 1);
@@ -959,6 +965,54 @@ private slots:
         QVERIFY(without.loaded.value(str("hint"))
                     .toString()
                     .contains(without.loaded.value(str("kept")).toString()));
+    }
+
+    // Review of M1-67. Wherever a record is damaged that tells of two files, it is listed for the
+    // one that it is about now, or for none. In both places something else is in the way.
+    void damagedAfterSaveAs() {
+        auto gui = start(path("a.hbl"), Mode::New);
+        QVERIFY(gui.peer && draw(*gui.peer) == 1 && doneAt(save(*gui.peer)) == 1);
+        QCOMPARE(doneAt(gui.peer->command("project.save-as", obj({{"path", file("b.hbl")}}))), 1);
+        QCOMPARE(draw(*gui.peer), 2);
+        kill(gui);
+        const QString at = journalOf(path("b.hbl"));
+        const QByteArray before = bytesOf(at);
+        QVERIFY(before.contains("a.hbl") && before.contains("b.hbl"));
+        write(file("theirs.hbl"), "of somebody else");
+        for (const char* name : {"a.hbl", "b.hbl"})
+            QVERIFY(QFile::remove(file(name)) && QFile::link(file("theirs.hbl"), file(name)));
+        int named = 0, unnamed = 0;
+        for (qsizetype i = 0; i < before.size(); i += 7) {
+            QByteArray wrong = before;
+            wrong[i] = char(wrong[i] ^ 1);
+            write(at, wrong);
+            for (const host::UnsavedProject& each :
+                 host::unsavedProjects(JournalFolder::ofUser(), Registry::open().value())) {
+                QVERIFY2(each.path.isEmpty() || each.path == file("b.hbl"), qPrintable(each.path));
+                ++(each.path.isEmpty() ? unnamed : named);
+            }
+            QCOMPARE(bytesOf(at), wrong);
+        }
+        QVERIFY(named > 0 && unnamed > 0);
+    }
+
+    // Review of M1-67. A project that never had a file has none that could be opened.
+    void damagedWithoutAName() {
+        const ProjectPath none = ProjectPath::untitled();
+        auto gui = start(none, Mode::New);
+        QVERIFY(gui.peer && draw(*gui.peer) == 1 && draw(*gui.peer) == 2);
+        kill(gui);
+        const QString at = journalOf(none);
+        QByteArray bytes = bytesOf(at);
+        bytes[bytes.size() / 2] = char(bytes[bytes.size() / 2] ^ 1);
+        write(at, bytes);
+        const Started refused = start(none, Mode::Recover);
+        QVERIFY(refused.peer);
+        QCOMPARE(codeOf(refused.loaded), str("damaged"));
+        const QString hint = refused.loaded.value(str("hint")).toString();
+        const QString kept = refused.loaded.value(str("kept")).toString();
+        QVERIFY2(!hint.contains(str("can be opened")) && hint.contains(kept), qPrintable(hint));
+        QCOMPARE(bytesOf(kept), bytes);
     }
 };
 
