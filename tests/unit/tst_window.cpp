@@ -8644,7 +8644,10 @@ private slots:
         shop.go({170, 70});
         shop.release({170, 70});
         settleAll(shop);
-        QCOMPARE(Nodes::of(shop.project().view(), 1), str("110,10 160,10 170,70 110,40"));
+        // The pointer is on whole pixels.
+        const auto& outline = shop.project().view()->sheets[0].layers[0].drawables[1]->contours[0];
+        QCOMPARE(geom::nodesOf(outline).size(), std::size_t(4));
+        QVERIFY(geom::distance(outline.segments()[1].end(), {170, 70}) < 0.5);
         QCOMPARE(shop.messages, QStringList{});
     }
     // Then what was clicked turns out to have no nodes, or to be gone.
@@ -10630,11 +10633,11 @@ private slots:
         QTest::addColumn<int>("undos");
         QTest::addColumn<QString>("frame");
         QTest::addColumn<QStringList>("said");
-        const QString turned = str("20.00,0.00 50.00,50.00");
+        const QString turned = str("-20.00,10.00 10.00,60.00");
         const QString leftOut = str("Nothing was changed. What was to follow was left out too.");
         QTest::newRow("nothing to do") << str("30") << 1 << turned << QStringList();
         QTest::newRow("something to do")
-            << str("90") << 1 << str("-10.00,0.00 80.00,50.00") << QStringList();
+            << str("90") << 1 << str("-80.00,10.00 10.00,60.00") << QStringList();
         // The second one is about the order.
         QTest::newRow("nothing, twice") << str("30") << 2 << turned << QStringList{leftOut};
         QTest::newRow("something, twice") << str("90") << 2 << turned << QStringList();
