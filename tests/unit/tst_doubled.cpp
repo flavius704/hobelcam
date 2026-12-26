@@ -4,8 +4,8 @@
 #include "geom/intersect.h"
 #include "geom/shapes.h"
 #include "support/test_main.h"
+#include "support/work_timer.h"
 
-#include <QElapsedTimer>
 #include <QTest>
 
 #include <cmath>
@@ -502,8 +502,7 @@ private slots:
             for (int x = 0; x < 100; ++x)
                 for (int y = 0; y < 100; ++y)
                     contours.push_back(square(x, y, 1));
-        QElapsedTimer timer;
-        timer.start();
+        hobel::test::WorkTimer timer;
         const DoubledOutcome outcome = removed(contours);
         qInfo("%lld ms", timer.elapsed());
         QVERIFY(outcome.isComplete);

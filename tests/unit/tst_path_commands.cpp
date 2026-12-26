@@ -4,8 +4,8 @@
 #include "doc_samples.h"
 #include "geom/shapes.h"
 #include "support/test_main.h"
+#include "support/work_timer.h"
 
-#include <QElapsedTimer>
 #include <QJsonArray>
 #include <QTest>
 
@@ -1091,8 +1091,7 @@ private slots:
 #else
         const qint64 most = 5000;
 #endif
-        QElapsedTimer timer;
-        timer.start();
+        hobel::test::WorkTimer timer;
         ACCEPTED(d.on("path.join", "all"));
         QVERIFY2(timer.elapsed() < most, QByteArray::number(timer.elapsed()));
         QCOMPARE(d.counts("joined closed open"), str("39800 0 200"));

@@ -4,8 +4,7 @@
 #include "geom/tolerance.h"
 #include "geom/transform.h"
 #include "support/test_main.h"
-
-#include <QElapsedTimer>
+#include "support/work_timer.h"
 
 #include <cmath>
 #include <numbers>
@@ -527,8 +526,7 @@ private slots:
         for (int i = 0; i < kWaves; ++i)
             build.cubicTo({10.0 * i + 2, 6}, {10.0 * i + 8, 6}, {10.0 * i + 10, 0});
         const Contour waves = *build.open();
-        QElapsedTimer timer;
-        timer.start();
+        hobel::test::WorkTimer timer;
         const CornerOutcome out = fillet(waves, 1.0, {});
         qInfo("%lld ms", static_cast<long long>(timer.elapsed()));
         QCOMPARE(out.corners.size(), std::size_t(kWaves - 1));
@@ -1093,8 +1091,7 @@ private slots:
                                      .lineTo(at(-60, -40))
                                      .lineTo(at(-20, -40))
                                      .close();
-        QElapsedTimer timer;
-        timer.start();
+        hobel::test::WorkTimer timer;
         QCOMPARE(chamfer(outline, 1.0, {0}).corners, reports({{0, R::Treated}}));
         const qint64 taken = timer.elapsed();
         QVERIFY2(taken < 500, qPrintable(QStringLiteral("%1 ms").arg(taken)));
