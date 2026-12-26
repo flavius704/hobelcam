@@ -28,5 +28,6 @@ int main(int argc, char** argv) {
     const QStringList files = QApplication::arguments().mid(1);
     for (const QString& file : files)
         window.openProject(file);
+    window.offerUnsaved();
     return QApplication::exec();
 }
