@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "geom/intersect.h"
 
+#include "geom/overlap.h"
 #include "geom/polynomial.h"
 #include "geom/tolerance.h"
 
@@ -857,23 +858,27 @@ private:
                   [](const Touch& x, const Touch& y) { return x.fromA < y.fromA; });
         const std::vector<Meeting> certain = m_found;
         std::vector<bool> used(m_touches.size(), false);
+        // Of two curves that nearly coincide there are tens of thousands.
+        std::vector<Bounds> stretches;
+        for (const Touch& touch : m_touches)
+            stretches.push_back({{touch.fromA, touch.fromB}, {touch.toA, touch.toB}});
+        const detail::BoxTree tree(std::move(stretches));
         for (std::size_t first = 0; first < m_touches.size(); ++first) {
             if (used[first])
                 continue;
             used[first] = true;
             std::vector<std::size_t> group{first};
             for (std::size_t next = 0; next < group.size(); ++next) {
-                const Touch here = m_touches[group[next]];
-                for (std::size_t i = first; i < m_touches.size(); ++i) {
-                    const Touch& other = m_touches[i];
-                    if (other.fromA > here.toA)
-                        break;
-                    if (!used[i] && other.toA >= here.fromA && other.fromB <= here.toB &&
-                        other.toB >= here.fromB) {
+                const std::size_t known = group.size();
+                tree.at(tree.box(group[next]), [&](std::size_t i) {
+                    if (!used[i]) {
                         used[i] = true;
                         group.push_back(i);
                     }
-                }
+                    return true;
+                });
+                // Of equally narrow ones the first counts, whatever the shape of the tree.
+                std::sort(group.begin() + std::ptrdiff_t(known), group.end());
             }
             Touch best = m_touches[first];
             for (std::size_t i : group) {
