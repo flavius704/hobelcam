@@ -933,15 +933,17 @@ private:
             m_boxes.at(grown(m_parts[i].box, narrow), [&](std::size_t k) {
                 if (k <= i)
                     return true;
-                // Every node between two parts as near as this belongs to one of them anyway.
-                const Bounds& one = m_parts[i].box;
-                const Bounds& two = m_parts[k].box;
-                const double most =
-                    std::hypot(std::max(one.max.x, two.max.x) - std::min(one.min.x, two.min.x),
-                               std::max(one.max.y, two.max.y) - std::min(one.min.y, two.min.y));
-                if (most < narrow - 2.0 * cell && holds(m_area, one.min) &&
-                    holds(m_area, one.max) && holds(m_area, two.min) && holds(m_area, two.max) &&
-                    !detail::touch(grown(one, tol::kSamePoint), two)) {
+                // Where one place in the area is this near to all of both, no line gets between
+                // them, and every node there belongs to one of them anyway.
+                Bounds both = m_parts[i].box;
+                both.include(m_parts[k].box);
+                const Vec2 middle = midpoint(both.min, both.max);
+                const Vec2 p{std::clamp(middle.x, m_area.min.x, m_area.max.x),
+                             std::clamp(middle.y, m_area.min.y, m_area.max.y)};
+                const double farthest = std::hypot(std::max(both.max.x - p.x, p.x - both.min.x),
+                                                   std::max(both.max.y - p.y, p.y - both.min.y));
+                if (farthest < m_reach - cell &&
+                    !detail::touch(grown(m_parts[i].box, tol::kSamePoint), m_parts[k].box)) {
                     m_clusters.join(int(i), int(k));
                     return true;
                 }
@@ -975,6 +977,8 @@ private:
             }
         // So that nothing slips through between the nodes.
         for (const Bar& bar : bars) {
+            if (!mayGoOn())
+                return;
             addChain(bar.a, bar.middle, m_bodies.of(bar.first));
             addChain(bar.middle, bar.b, m_bodies.of(bar.second));
         }
@@ -1246,8 +1250,15 @@ private:
         m_isThroughClosed = isEnding(gates);
         // A line that ends at a part anyway goes straight there, unless there is much more to cut
         // on another way. Only then, or it would end where there is a long way round.
-        if (m_isThroughClosed)
-            gates = cheapestWay(home, kClosedAtPlace);
+        if (m_isThroughClosed) {
+            const auto open = [&](const std::vector<std::pair<Node, Node>>& passed) {
+                return std::ranges::count_if(
+                    passed, [&](const auto& gate) { return !isClosed(gate.first, gate.second); });
+            };
+            auto straight = cheapestWay(home, kClosedAtPlace);
+            if (2 * open(straight) >= open(gates))
+                gates = std::move(straight);
+        }
         m_way = wayThrough(gates, home);
         std::vector<Bounds> boxes(m_way.size() - 1);
         for (std::size_t i = 0; i < boxes.size(); ++i) {
