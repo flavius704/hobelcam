@@ -3,6 +3,7 @@
 // hosts. An agent is played by calling the server directly, and at the end over real pipes.
 #include "doc/commands.h"
 #include "hobel/mcp_server.h"
+#include "hobel/mcp_tools.h"
 #include "support/peer.h"
 #include "support/small_pdf.h"
 #include "support/test_main.h"
@@ -1280,6 +1281,97 @@ private slots:
         QCOMPARE(copied[str("ids")].toArray().size(), kShortList);
         QCOMPARE(copied[str("ids_total")], QJsonValue(89));
         QCOMPARE(done.value(str("results"))[2][str("total")], QJsonValue(3000));
+    }
+
+    // What the host can answer, also what takes too long to make here.
+    void listsOfSteps() {
+        const doc::Command& batch = *commands().find(str("project.batch"));
+        const auto many = [](int count) {
+            QJsonArray ids;
+            for (int i = 0; i < count; ++i)
+                ids.append(str("v%1").arg(i));
+            return ids;
+        };
+        const QJsonArray steps{
+            obj({{"ids", many(50)}, {"vanished", many(51)}}),
+            // Cut by the host, and still too long.
+            obj({{"ids", many(300)}, {"ids_total", 800000}, {"gone", many(2)}}),
+            // Cut by the host to less than that.
+            obj({{"ids", many(3)}, {"ids_total", 700000}}),
+            obj({{"ids", many(1024)}, {"total", 5000}}),
+            obj({{"objects", many(200)}, {"total", 200}}),
+            obj({}),
+            obj({{"id", "v1"}, {"removed", 4}}),
+        };
+        const QJsonObject reply = obj({{"revision", 7},
+                                       {"value", obj({{"results", steps}})},
+                                       {"created", many(2)},
+                                       {"changed", many(0)},
+                                       {"deleted", many(0)}});
+        const QJsonObject result = commandResult(batch, reply);
+        const QJsonArray cut = result.value(str("results")).toArray();
+        QCOMPARE(cut.size(), steps.size());
+        QCOMPARE(cut[0].toObject(),
+                 obj({{"ids", many(50)}, {"vanished", many(50)}, {"vanished_total", 51}}));
+        QCOMPARE(cut[1].toObject(),
+                 obj({{"ids", many(50)}, {"ids_total", 800000}, {"gone", many(2)}}));
+        for (int same = 2; same < steps.size(); ++same)
+            QCOMPARE(cut[same], steps[same]);
+        QCOMPARE(result.value(str("revision")), QJsonValue(7));
+
+        // Other commands may call something else "results".
+        const doc::Command& undo = *commands().find(str("project.undo"));
+        QCOMPARE(commandResult(undo, reply).value(str("results")), QJsonValue(steps));
+    }
+
+    // An import has no limit that the agent could have asked for.
+    void importAsAStep() {
+        QByteArray svg = R"(<svg xmlns="http://www.w3.org/2000/svg" width="300mm" height="300mm")"
+                         R"( viewBox="0 0 300 300">)";
+        for (int i = 0; i < 200; ++i)
+            svg += "<path fill='none' stroke='black' d='M" + QByteArray::number(i) + " 1 V9'/>";
+        const QString path = makeProject("w/job.hbl");
+        QVERIFY(write(file("w/a.svg"), svg + "</svg>"));
+        Agent agent(root());
+        agent.begin();
+        const QString project = agent.open(path);
+        const QJsonObject args = obj({{"sheet", "s1"}, {"file", file("w/a.svg")}});
+        const QJsonObject alone = agent.command("project.import", project, args);
+        QCOMPARE(alone.value(str("total")), QJsonValue(200));
+        QCOMPARE(alone.value(str("ids")).toArray().size(), kShortList);
+        const QJsonValue inBatch =
+            agent
+                .tool("run_batch", obj({{"project", project},
+                                        {"steps", QJsonArray{step("project.import", args)}}}))
+                .value(str("results"))[0];
+        QCOMPARE(inBatch[str("total")], QJsonValue(200));
+        QCOMPARE(inBatch[str("ids")].toArray().size(), kShortList);
+    }
+
+    // "truncated" sends the agent to get_changed_ids, which has to have something for it then.
+    void onlyAStepIsCut() {
+        const QString path = makeProject("w/job.hbl");
+        Agent agent(root());
+        agent.begin();
+        const QString project = agent.open(path);
+        const QJsonObject copy = step("transform.array", obj({{"objects", "v1"},
+                                                              {"kind", "grid"},
+                                                              {"columns", 90},
+                                                              {"rows", 1},
+                                                              {"spacing", QJsonArray{3, 1.5}}}));
+        const QJsonObject remove = step("arrange.delete", obj({{"objects", "$0.ids"}}));
+        const QJsonObject done = agent.tool(
+            "run_batch", obj({{"project", project}, {"steps", QJsonArray{copy, remove}}}));
+        QCOMPARE(done.value(str("results"))[0][str("ids_total")], QJsonValue(89));
+        QCOMPARE(done.value(str("results"))[1][str("removed")], QJsonValue(89));
+        bool isMore = false;
+        for (const char* list : {"created", "changed", "deleted"}) {
+            const QJsonObject page =
+                agent.tool("get_changed_ids", obj({{"project", project}, {"list", list}}));
+            isMore =
+                isMore || page.value(str("total")).toInt() > done.value(str(list)).toArray().size();
+        }
+        QCOMPARE(done.value(str("truncated")).toBool(), isMore);
     }
 
     // ---- Hosts that end or hang
