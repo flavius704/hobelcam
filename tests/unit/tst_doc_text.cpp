@@ -10,6 +10,7 @@
 #include <QTest>
 
 #include <cmath>
+#include <functional>
 
 using namespace hobel;
 using namespace hobel::doc;
@@ -37,7 +38,8 @@ struct FakeFonts {
     int calls = 0;
     TextShape last;
 
-    Result<std::vector<Contour>> operator()(const TextShape& shape) {
+    Result<std::vector<Contour>> operator()(const TextShape& shape,
+                                            const std::function<bool()>& = {}) {
         ++calls;
         last = shape;
         if (shape.family != u"Fake")
@@ -82,7 +84,8 @@ const Registry& registry() {
         if (added)
             added = addArrangeCommands(made);
         if (added)
-            added = addTextCommands(made, [](const TextShape& shape) { return fonts()(shape); });
+            added = addTextCommands(
+                made, [](const TextShape& shape, const auto&) { return fonts()(shape); });
         if (added)
             added = addQueryCommands(made);
         if (!added)

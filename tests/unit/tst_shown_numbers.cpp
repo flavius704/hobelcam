@@ -9,6 +9,7 @@
 #include <QTest>
 
 #include <cmath>
+#include <functional>
 #include <numbers>
 
 using namespace hobel;
@@ -23,7 +24,8 @@ QString str(const char* text) {
 }
 
 // Of any text: one box, half as wide as the size.
-doc::Result<std::vector<geom::Contour>> letters(const doc::TextShape& shape) {
+doc::Result<std::vector<geom::Contour>> letters(const doc::TextShape& shape,
+                                                const std::function<bool()>&) {
     return std::vector{*geom::rectangleOutline({0.0, 0.0}, 0.5 * shape.em, shape.em, 0.0)};
 }
 
