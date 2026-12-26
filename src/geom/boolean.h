@@ -31,7 +31,8 @@ struct Region {
 //
 // Nothing if a contour is open, if coordinates are so large that they cannot be told
 // apart at tol::kSamePoint, or if the parts found do not form closed contours. The
-// last one should not happen, but it is checked, so a wrong shape is not returned.
+// last one is checked, so a wrong shape is not returned. It is known only of drawings with
+// sides of one to a few tol::kSamePoint, and there of fewer than one in a thousand.
 std::optional<std::vector<Contour>> combine(BooleanOperation operation, const Region& a,
                                             const Region& b);
 

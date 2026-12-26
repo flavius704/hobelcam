@@ -57,6 +57,33 @@ in a window, the environment of the window counts.
 
 What an EPS or PostScript file draws more than 1.4 km from its 0, 0 is missing.
 
+## After a crash
+
+`hobel unsaved` lists the projects with changes that were not saved because the computer or a part
+of the program stopped, the latest first. `hobel project recover <project.hbl>` brings them back and
+saves them. A project that never had a file (`untitled=true`) is recovered in the window. Projects
+that are open are not listed. With `--json` the list is `projects`. `state` is one of these:
+
+| `state` | |
+|---|---|
+| `unsaved` | They can be recovered. |
+| `damaged` | Recovering puts the changes aside and says why. |
+| `other_version` | Only the version of the program that wrote them can recover them. |
+| `no_folder` | The folder of the project is not there, such as that of a disk that is not in. They can be recovered when it is back. |
+| `other_file` | Something else is where the project was, such as a link. They can be recovered when it is gone. |
+| `unreadable` | What was written down cannot be read, not even for which project it was: `path` is empty. |
+
+For the last four, `record` is the file with the changes. The program never removes it by itself.
+
+If they cannot be saved, for example because somebody has replaced or deleted the file, they stay in
+this list. Then, and also instead of `recover`, three commands say what becomes of them:
+
+- `hobel project save job.hbl --overwrite` writes them over the file that is there now.
+- `hobel project save-as job.hbl --path other.hbl` writes the project with them to another file.
+- `hobel project close job.hbl --discard` gives them up. The file stays as it is.
+
+Every other command is refused with `recovery_required` and leaves them alone.
+
 ## When it is saved
 
 - If no other program has the project open, `hobel` opens the file, runs the command and saves

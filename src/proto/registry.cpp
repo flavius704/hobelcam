@@ -237,15 +237,20 @@ std::optional<doc::Error> Registration::startMove(PathLock lock) {
     return std::nullopt;
 }
 
+void Registration::removeOwnRecord(const PathLock& lock) const {
+    lock.removeRecord();
+    HostRecord own = m_record;
+    own.path = lock.path().shared();
+    const auto left = lock.m_registry.find(lock.path());
+    if (left && left.value() == own)
+        lock.m_registry.m_folder->remove(recordName(lock.path()));
+}
+
 void Registration::finishMove() {
     // An old record that stays leads here, where hello refuses its path. Nobody could open that
     // file until this host ends, so it goes even if only its lock was removed by somebody.
-    if (m_isPublished) {
-        m_lock->removeRecord();
-        const auto left = registry().find(path());
-        if (left && left.value() == m_record)
-            registry().m_folder->remove(recordName(path()));
-    }
+    if (m_isPublished)
+        removeOwnRecord(*m_lock);
     m_record.path = m_next->path().shared();
     m_isPublished = true;
     m_lock.emplace(*std::move(m_next));
@@ -255,7 +260,7 @@ void Registration::finishMove() {
 void Registration::cancelMove() {
     if (!m_next)
         return;
-    m_next->removeRecord();
+    removeOwnRecord(*m_next);
     m_next.reset();
 }
 

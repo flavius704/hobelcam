@@ -10,7 +10,7 @@ hobel_module(shell SOURCES camera.cpp camera.h canvas.cpp canvas.h frame_maker.c
     shape_numbers.cpp shape_numbers.h shape_panel.cpp shape_panel.h
     path_panel.cpp path_panel.h path_tools.cpp path_tools.h side_panel.cpp side_panel.h
     tool.h tool_icon.cpp tool_icon.h transform_panel.cpp transform_panel.h
-    transformer.cpp transformer.h working_copy.cpp working_copy.h
+    transformer.cpp transformer.h unsaved_dialog.cpp unsaved_dialog.h working_copy.cpp working_copy.h
     DEPENDS Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network hobel_geom hobel_doc hobel_proto hobel_text)
 set_target_properties(hobel_shell PROPERTIES AUTOMOC ON)
 

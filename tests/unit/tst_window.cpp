@@ -18,6 +18,7 @@
 #include "shell/path_panel.h"
 #include "shell/shape_panel.h"
 #include "shell/transform_panel.h"
+#include "shell/unsaved_dialog.h"
 #include "shell/working_copy.h"
 #include "support/peer.h"
 #include "support/small_pdf.h"
@@ -42,6 +43,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListView>
+#include <QListWidget>
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
@@ -50,9 +52,11 @@
 #include <QPointer>
 #include <QProcess>
 #include <QPushButton>
+#include <QScopeGuard>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QSpinBox>
+#include <QStatusBar>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
@@ -1316,6 +1320,248 @@ private slots:
         window.openProject(file("a.hbl"));
         QVERIFY(shows(window, 0));
         QCOMPARE(objectsIn(window.project(0)->client()), std::size_t(1));
+    }
+
+    // At the start, for all of them and without knowing their names.
+    void offersWhatACrashLeft() {
+        const QByteArray state = qgetenv("XDG_STATE_HOME");
+        const auto back = qScopeGuard([&] { qputenv("XDG_STATE_HOME", state); });
+        qputenv("XDG_STATE_HOME", file("state").toUtf8());
+        const auto dialogIn = [](const MainWindow& window) {
+            UnsavedDialog* dialog = nullptr;
+            (void)until([&] {
+                dialog = window.findChild<UnsavedDialog*>();
+                return dialog && dialog->isVisible();
+            });
+            return dialog;
+        };
+        const auto isAsked = [](MainWindow& window) {
+            action(window, "Recover Unsaved...")->trigger();
+            return !until([&] {
+                return window.statusBar()->currentMessage().contains(str("nothing to recover"));
+            });
+        };
+        makeFile("a.hbl");
+        {
+            MainWindow window(hosts());
+            window.openProject(file("a.hbl"));
+            window.newProject({600, 400});
+            QVERIFY(shows(window, 0) && draw(window, 0));
+            QVERIFY(shows(window, 1) && draw(window, 1));
+            // Their hosts have them.
+            QVERIFY(!isAsked(window));
+            QVERIFY(killHost(window.project(0)));
+            QVERIFY(killHost(window.project(1)));
+        }
+        {
+            MainWindow window(hosts());
+            window.show();
+            window.offerUnsaved();
+            UnsavedDialog* dialog = dialogIn(window);
+            QVERIFY(dialog);
+            auto* list = dialog->findChild<QListWidget*>(str("projects"));
+            QCOMPARE(list->count(), 2);
+            QVERIFY(list->item(0)->text().startsWith(str("Untitled")));
+            QVERIFY(list->item(1)->text().startsWith(str("a, ")));
+            // One after the other.
+            list->item(0)->setCheckState(Qt::Unchecked);
+            QVERIFY(dialog->findChild<QPushButton*>(str("recover"))->isEnabled());
+            list->item(1)->setCheckState(Qt::Unchecked);
+            QVERIFY(!dialog->findChild<QPushButton*>(str("recover"))->isEnabled());
+            list->item(1)->setCheckState(Qt::Checked);
+            QVERIFY(press(dialog, "Recover"));
+            QCOMPARE(window.projectCount(), 1);
+            QVERIFY(shows(window, 0));
+            QCOMPARE(window.project(0)->title(), str("a*"));
+            QCOMPARE(objectsIn(window.project(0)->client()), std::size_t(2));
+            QVERIFY(until([&] { return !window.findChild<UnsavedDialog*>(); }));
+
+            // The other one is still there, now and later.
+            action(window, "Recover Unsaved...")->trigger();
+            dialog = dialogIn(window);
+            QVERIFY(dialog);
+            QCOMPARE(dialog->findChild<QListWidget*>(str("projects"))->count(), 1);
+            QVERIFY(press(dialog, "Not Now"));
+            QCOMPARE(window.projectCount(), 1);
+            action(window, "Save")->trigger();
+            QVERIFY(until([&] { return window.project(0)->title() == u"a"; }));
+        }
+        MainWindow window(hosts());
+        window.show();
+        window.offerUnsaved();
+        UnsavedDialog* dialog = dialogIn(window);
+        QVERIFY(dialog);
+        QVERIFY(press(dialog, "Recover"));
+        QVERIFY(shows(window, 0));
+        QCOMPARE(window.project(0)->title(), str("Untitled*"));
+        QCOMPARE(objectsIn(window.project(0)->client()), std::size_t(1));
+        action(window, "Close Project")->trigger();
+        QVERIFY(press(question(window), "Don't Save"));
+        QVERIFY(until([&] { return window.projectCount() == 0; }));
+        QVERIFY(!isAsked(window));
+        // At the start nothing is said about that.
+        window.statusBar()->clearMessage();
+        window.offerUnsaved();
+        QTest::qWait(500);
+        QVERIFY(!window.findChild<UnsavedDialog*>());
+        QCOMPARE(window.statusBar()->currentMessage(), QString());
+    }
+
+    // What cannot be recovered now is said with the reason, but only to somebody who asks.
+    void saysWhatCannotBeRecovered() {
+        const QByteArray state = qgetenv("XDG_STATE_HOME");
+        const auto back = qScopeGuard([&] { qputenv("XDG_STATE_HOME", state); });
+        qputenv("XDG_STATE_HOME", file("state").toUtf8());
+        const auto recover = [](MainWindow& window) {
+            action(window, "Recover Unsaved...")->trigger();
+            UnsavedDialog* dialog = nullptr;
+            (void)until([&] {
+                dialog = window.findChild<UnsavedDialog*>();
+                return dialog && dialog->isVisible();
+            });
+            return dialog;
+        };
+        QVERIFY(QDir().mkdir(file("stick")));
+        makeFile("stick/a.hbl");
+        makeFile("b.hbl");
+        {
+            MainWindow window(hosts());
+            window.openProject(file("stick/a.hbl"));
+            window.openProject(file("b.hbl"));
+            for (int i = 0; i < 2; ++i) {
+                QVERIFY(shows(window, i) && draw(window, i));
+                QVERIFY(killHost(window.project(i)));
+            }
+        }
+        QVERIFY(QDir().rename(file("stick"), file("away")));
+        {
+            // Behind those that can be recovered, and without a box.
+            MainWindow window(hosts());
+            window.show();
+            window.offerUnsaved();
+            UnsavedDialog* dialog = nullptr;
+            QVERIFY(until([&] { return (dialog = window.findChild<UnsavedDialog*>()); }));
+            auto* list = dialog->findChild<QListWidget*>(str("projects"));
+            QCOMPARE(list->count(), 2);
+            QVERIFY(list->item(0)->text().startsWith(str("b, ")));
+            QCOMPARE(list->item(0)->checkState(), Qt::Checked);
+            QVERIFY(list->item(1)->text().startsWith(str("a, ")));
+            QVERIFY(list->item(1)->text().contains(str("Its folder is not there")));
+            QVERIFY(!(list->item(1)->flags() & Qt::ItemIsUserCheckable));
+            QVERIFY(!list->item(1)->data(Qt::CheckStateRole).isValid());
+            QCOMPARE(dialog->chosen().size(), std::size_t(1));
+            QVERIFY(press(dialog, "Recover"));
+            QCOMPARE(window.projectCount(), 1);
+            QVERIFY(shows(window, 0));
+            action(window, "Save")->trigger();
+            QVERIFY(until([&] { return window.project(0)->title() == u"b"; }));
+        }
+        {
+            // Not at every start. Asked for while that one still looks, it is.
+            MainWindow window(hosts());
+            window.show();
+            window.offerUnsaved();
+            QTest::qWait(1000);
+            QVERIFY(!window.findChild<UnsavedDialog*>());
+            QCOMPARE(window.statusBar()->currentMessage(), QString());
+            window.offerUnsaved();
+            UnsavedDialog* dialog = recover(window);
+            QVERIFY(dialog);
+            QCOMPARE(dialog->findChild<QListWidget*>(str("projects"))->count(), 1);
+            QVERIFY(!dialog->findChild<QPushButton*>(str("recover")));
+            QVERIFY(dialog->findChild<QLabel*>(str("about"))
+                        ->text()
+                        .contains(str("cannot be recovered")));
+            QVERIFY(dialog->chosen().empty());
+            QVERIFY(press(dialog, "Close"));
+            QVERIFY(until([&] { return !window.findChild<UnsavedDialog*>(); }));
+        }
+        QVERIFY(QDir().rename(file("away"), file("stick")));
+        MainWindow window(hosts());
+        window.show();
+        UnsavedDialog* dialog = recover(window);
+        QVERIFY(dialog && press(dialog, "Recover"));
+        QVERIFY(shows(window, 0));
+        QCOMPARE(window.project(0)->title(), str("a*"));
+    }
+
+    // The look of the start goes on for a moment. It is said that the program is at it.
+    void asksWhileItLooks() {
+        const QByteArray state = qgetenv("XDG_STATE_HOME");
+        const auto back = qScopeGuard([&] { qputenv("XDG_STATE_HOME", state); });
+        qputenv("XDG_STATE_HOME", file("state").toUtf8());
+        MainWindow window(hosts());
+        const auto message = [&] { return window.statusBar()->currentMessage(); };
+        for (int i = 0; i < 2; ++i) {
+            window.offerUnsaved();
+            QCOMPARE(message(), QString());
+            action(window, "Recover Unsaved...")->trigger();
+            action(window, "Recover Unsaved...")->trigger();
+            QVERIFY(message().startsWith(str("Looking")));
+            QVERIFY(until([&] { return message() == str("There is nothing to recover."); }));
+            window.statusBar()->clearMessage();
+        }
+    }
+
+    // Each of the states has its reason, also one that a later program has added.
+    void readsWhatIsUnsaved() {
+        QVERIFY(!shell::readUnsaved("Error"));
+        QVERIFY(!shell::readUnsaved("{}"));
+        const auto none = shell::readUnsaved(R"({"projects": []})");
+        QVERIFY(none && none->projects.empty() && none->left.empty());
+        QStringList reasons;
+        for (const char* state :
+             {"other_version", "no_folder", "other_file", "unreadable", "something_new"}) {
+            const QJsonObject each = obj({{"path", "/nowhere/a.hbl"},
+                                          {"untitled", false},
+                                          {"changed", "2026-12-26T10:00:00Z"},
+                                          {"state", state},
+                                          {"record", "/records/17.journal"}});
+            const auto read = shell::readUnsaved(
+                QJsonDocument(QJsonObject{{str("projects"), QJsonArray{each}}}).toJson());
+            QVERIFY(read && read->projects.empty());
+            QCOMPARE(read->left.size(), std::size_t(1));
+            QCOMPARE(read->left[0].file, str("/nowhere/a.hbl"));
+            QVERIFY(read->left[0].changed.isValid());
+            QVERIFY(!read->left[0].why.isEmpty() && !reasons.contains(read->left[0].why));
+            reasons << read->left[0].why;
+        }
+        QVERIFY(reasons[3].contains(str("17.journal")));
+    }
+
+    // Somebody else has recovered it while the window was asking.
+    void offeredButGone() {
+        const QByteArray state = qgetenv("XDG_STATE_HOME");
+        const auto back = qScopeGuard([&] { qputenv("XDG_STATE_HOME", state); });
+        qputenv("XDG_STATE_HOME", file("state").toUtf8());
+        makeFile("a.hbl");
+        {
+            MainWindow window(hosts());
+            window.newProject({600, 400});
+            window.openProject(file("a.hbl"));
+            QVERIFY(shows(window, 0) && draw(window, 0));
+            QVERIFY(shows(window, 1) && draw(window, 1));
+            QVERIFY(killHost(window.project(0)) && killHost(window.project(1)));
+        }
+        MainWindow window(hosts());
+        window.show();
+        window.offerUnsaved();
+        QVERIFY(until([&] { return window.findChild<UnsavedDialog*>() != nullptr; }));
+        QVERIFY(QDir(file("state")).removeRecursively());
+        QVERIFY(press(window.findChild<UnsavedDialog*>(), "Recover"));
+        QCOMPARE(window.projectCount(), 2);
+        for (int i = 0; i < 2; ++i) {
+            ProjectTab* tab = window.project(i);
+            if (tab->client().isUntitled()) {
+                // No empty project that looks as if it were the one that was lost.
+                const auto* message = tab->findChild<QLabel*>(str("message"));
+                QVERIFY(
+                    until([&] { return message->text().contains(str("could not be recovered")); }));
+            } else {
+                QVERIFY(shows(window, i));
+                QCOMPARE(tab->title(), str("a"));
+            }
+        }
     }
 
     void savesAs() {

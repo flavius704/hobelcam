@@ -61,12 +61,14 @@ QString overview(const doc::Registry& commands) {
                 "       hobel check <project.hbl> [options]\n"
                 "       hobel render <project.hbl> <file.png> --sheet <id> [options]\n"
                 "       hobel mcp --root <directory>\n"
+                "       hobel unsaved\n"
                 "       hobel <group> <action> --help\n"
                 "       hobel reference\n"
                 "       hobel --version\n"
                 "\n"
                 "A project that is open in another program is changed there and not saved.\n"
                 "Otherwise the file is opened, changed and saved.\n"
+                "hobel unsaved lists the projects with changes from before a crash.\n"
                 "\n"
                 "Commands:\n") +
            commandList(commands, {}) +

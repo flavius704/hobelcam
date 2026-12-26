@@ -49,6 +49,8 @@ enum Kind : quint32 {
 };
 
 constexpr qint64 kMostWaste = qint64(32) << 20;
+// What says where the project is and how far. The records with more hold parts of the project.
+constexpr qint64 kMostToLookAt = qint64(1) << 20;
 constexpr qsizetype kMostArguments = 64 * 1024; // enough to find a bug with
 
 QString text(const char* ascii) {
@@ -272,6 +274,16 @@ QString JournalFolder::file(const QString& key) const {
     return m_path + u'/' + key + text(".journal");
 }
 
+QStringList JournalFolder::files() const {
+    QStringList all;
+    if (m_path.isEmpty())
+        return all;
+    const QDir folder(m_path);
+    for (const QString& name : folder.entryList({text("*.journal")}, QDir::Files, QDir::Name))
+        all << folder.filePath(name);
+    return all;
+}
+
 // ---- What a crash left
 
 Result<std::optional<Journal::Found>>
@@ -341,14 +353,82 @@ bool Journal::Unconfirmed::hasTakenPlace() const {
     return io::fileHash(file) == hash;
 }
 
-bool Journal::Found::hasUnsaved() const {
-    std::optional<std::int64_t> revision = journal->file().revision;
+// Whether the project is ahead of its file, which has this key and at least this revision.
+static bool isAhead(std::int64_t project, const QString& key, std::optional<std::int64_t> file,
+                    const std::optional<Journal::Unconfirmed>& unconfirmed) {
     if (unconfirmed && unconfirmed->hasTakenPlace()) {
-        if (unconfirmed->key != journal->file().path.key())
+        if (unconfirmed->key != key)
             return true; // it is about another file now
-        revision = unconfirmed->revision;
+        file = unconfirmed->revision;
     }
-    return session->revision() > revision.value_or(0);
+    return project > file.value_or(0);
+}
+
+bool Journal::Found::hasUnsaved() const {
+    return isAhead(session->revision(), journal->file().path.key(), journal->file().revision,
+                   unconfirmed);
+}
+
+std::optional<Journal::Glance> Journal::glance(const QString& path) {
+    const std::unique_ptr<RecordFile> file = RecordFile::look(path);
+    FileRecord record;
+    if (!file || file->read(record, kMostToLookAt) != RecordFile::Read::Record ||
+        record.kind != kStart)
+        return std::nullopt;
+    const QCborMap start = mapFrom(record.bytes);
+    auto saved = namedFrom(start);
+    if (!saved)
+        return std::nullopt;
+
+    using State = Glance::State;
+    Glance glance{State::Damaged, saved->file, QFileInfo(path).size()};
+    if (number(start, "format") != kFormat) {
+        glance.state = State::OtherVersion;
+        return glance;
+    }
+    std::optional<Named> announced;
+    std::optional<std::int64_t> revision;
+    RecordFile::Read read = RecordFile::Read::Record;
+    while ((read = file->read(record, kMostToLookAt)) == RecordFile::Read::Record) {
+        switch (record.kind) {
+        case kReady:
+            revision = number(mapFrom(record.bytes), "revision");
+            break;
+        case kCommit:
+            if (revision)
+                ++*revision;
+            break;
+        case kSaving:
+            announced = namedFrom(mapFrom(record.bytes));
+            break;
+        case kSaved:
+            if (announced)
+                saved = std::exchange(announced, std::nullopt);
+            break;
+        case kNotSaved:
+            announced.reset();
+            break;
+        default:
+            break;
+        }
+    }
+    if (read == RecordFile::Read::Failed)
+        return std::nullopt;
+
+    // As in find(), which looks for the project under this name.
+    const QString key = QFileInfo(path).completeBaseName();
+    if (saved->key != key && announced && announced->key == key)
+        saved = std::exchange(announced, std::nullopt);
+    glance.project = saved->file;
+    if (read == RecordFile::Read::Damaged || saved->key != key || !revision)
+        return glance;
+    std::optional<Unconfirmed> unconfirmed;
+    if (announced && announced->hash && announced->revision)
+        unconfirmed =
+            Unconfirmed{announced->key, announced->file, *announced->hash, *announced->revision};
+    glance.state = isAhead(*revision, key, saved->revision, unconfirmed) ? State::Unsaved
+                                                                         : State::NothingUnsaved;
+    return glance;
 }
 
 std::optional<Error> Journal::makeWay(const JournalFolder& folder, const ProjectPath& path,

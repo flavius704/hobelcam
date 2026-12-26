@@ -3,6 +3,7 @@
 // hosts. An agent is played by calling the server directly, and at the end over real pipes.
 #include "doc/commands.h"
 #include "hobel/mcp_server.h"
+#include "hobel/mcp_tools.h"
 #include "support/peer.h"
 #include "support/small_pdf.h"
 #include "support/test_main.h"
@@ -1268,6 +1269,219 @@ private slots:
             "run_batch", obj({{"project", project}, {"steps", QJsonArray{look, delay}}}));
         QCOMPARE(both.value(str("results"))[0][str("ids")].toArray().size(), kShortList);
         QCOMPARE(both.value(str("results"))[1][str("ids")].toArray().size(), 70);
+        QVERIFY(!both.contains(str("truncated")));
+        QVERIFY(!both.value(str("results"))[1].toObject().contains(str("ids_total")));
+
+        // What a step made is cut too, but the next step gets all of it.
+        const QJsonObject copy = step("transform.array", obj({{"objects", "v1"},
+                                                              {"kind", "grid"},
+                                                              {"columns", 90},
+                                                              {"rows", 1},
+                                                              {"spacing", QJsonArray{3, 1.5}}}));
+        const QJsonObject remove = step("arrange.delete", obj({{"objects", "$0.ids"}}));
+        const QJsonObject done = agent.tool(
+            "run_batch", obj({{"project", project}, {"steps", QJsonArray{copy, remove, look}}}));
+        const QJsonValue copied = done.value(str("results"))[0];
+        QCOMPARE(copied[str("ids")].toArray().size(), kShortList);
+        QCOMPARE(copied[str("ids_total")], QJsonValue(89));
+        QCOMPARE(done.value(str("results"))[2][str("total")], QJsonValue(3000));
+    }
+
+    // What the host can answer, also what takes too long to make here.
+    void listsOfSteps() {
+        const doc::Command& batch = *commands().find(str("project.batch"));
+        const auto many = [](int count) {
+            QJsonArray ids;
+            for (int i = 0; i < count; ++i)
+                ids.append(str("v%1").arg(i));
+            return ids;
+        };
+        const QJsonArray steps{
+            obj({{"ids", many(50)}, {"vanished", many(51)}}),
+            // Cut by the host, and still too long.
+            obj({{"ids", many(300)}, {"ids_total", 800000}, {"gone", many(2)}}),
+            // Cut by the host to less than that.
+            obj({{"ids", many(3)}, {"ids_total", 700000}}),
+            obj({{"ids", many(1024)}, {"total", 5000}}),
+            obj({{"objects", many(200)}, {"total", 200}}),
+            obj({}),
+            obj({{"id", "v1"}, {"removed", 4}}),
+        };
+        const QJsonObject reply = obj({{"revision", 7},
+                                       {"value", obj({{"results", steps}})},
+                                       {"created", many(2)},
+                                       {"changed", many(0)},
+                                       {"deleted", many(0)}});
+        QJsonArray calls;
+        for (const char* name : {"path.offset", "path.remove-doubled", "path.join", "query.find",
+                                 "query.list", "path.close", "arrange.delete"})
+            calls.append(step(name, {}));
+        const QJsonObject args = obj({{"steps", calls}});
+        const QJsonObject result = commandResult(commands(), batch, args, reply);
+        const QJsonArray cut = result.value(str("results")).toArray();
+        QCOMPARE(cut.size(), steps.size());
+        QCOMPARE(cut[0].toObject(),
+                 obj({{"ids", many(50)}, {"vanished", many(50)}, {"vanished_total", 51}}));
+        QCOMPARE(cut[1].toObject(),
+                 obj({{"ids", many(50)}, {"ids_total", 800000}, {"gone", many(2)}}));
+        for (int same = 2; same < steps.size(); ++same)
+            QCOMPARE(cut[same], steps[same]);
+        QCOMPARE(result.value(str("revision")), QJsonValue(7));
+
+        // An import has a "total" as well, but no limit. The layers of a copied sheet are cut too.
+        const QJsonObject changes = commandResult(
+            commands(), batch,
+            obj({{"steps", QJsonArray{step("project.import", {}), step("sheet.duplicate", {})}}}),
+            obj({{"value", obj({{"results", QJsonArray{obj({{"ids", many(1024)}, {"total", 5000}}),
+                                                       obj({{"layers", many(60)}})}}})}}));
+        QCOMPARE(changes.value(str("results"))[0].toObject(),
+                 obj({{"ids", many(50)}, {"total", 5000}}));
+        QCOMPARE(changes.value(str("results"))[1].toObject(),
+                 obj({{"layers", many(50)}, {"layers_total", 60}}));
+
+        // Other commands may call something else "results".
+        const doc::Command& undo = *commands().find(str("project.undo"));
+        QCOMPARE(commandResult(commands(), undo, {}, reply).value(str("results")),
+                 QJsonValue(steps));
+    }
+
+    // Whatever a command that changes something calls its lists of ids: they are cut in a step as
+    // they are alone, and what tells of it is declared.
+    void listsOfAllChanges() {
+        QJsonArray many;
+        for (int i = 0; i < 60; ++i)
+            many.append(str("v%1").arg(i));
+        const doc::Command& batch = *commands().find(str("project.batch"));
+        int lists = 0;
+        for (const doc::Command* command : commands().all()) {
+            if (command->effect != doc::Command::Effect::Modifies)
+                continue;
+            QJsonObject given;
+            bool isPage = false;
+            for (const doc::Field& field : command->results) {
+                if (field.type == doc::ValueType::Id && field.list)
+                    given.insert(field.name, many);
+                if (field.name == u"total") {
+                    given.insert(field.name, 60);
+                    isPage = true;
+                }
+            }
+            const QJsonObject alone =
+                commandResult(commands(), *command, {}, obj({{"value", given}}));
+            QVERIFY2(!alone.contains(str("truncated")), qPrintable(command->name));
+            const std::vector<doc::Field> declared = command->allResults();
+            QJsonObject own = given;
+            for (const QString& list : given.keys()) {
+                if (!given[list].isArray())
+                    continue;
+                ++lists;
+                QCOMPARE(alone[list].toArray().size(), kShortList);
+                own[list] = alone[list];
+                const QString total = doc::totalOf(list);
+                QCOMPARE(alone.contains(total), !isPage);
+                if (isPage)
+                    continue;
+                own[total] = 60;
+                QCOMPARE(alone[total], QJsonValue(60));
+                QVERIFY2(std::ranges::find(declared, total, &doc::Field::name) != declared.end(),
+                         qPrintable(command->name + u' ' + total));
+            }
+            // Between two steps that only read, to see that each goes by its own command.
+            const QJsonObject page = obj({{"ids", many}, {"total", 60}});
+            const QJsonObject steps = commandResult(
+                commands(), batch,
+                obj({{"steps", QJsonArray{step("query.find", {}),
+                                          step(command->name.toLatin1().constData(), {}),
+                                          step("query.find", {})}}}),
+                obj({{"value", obj({{"results", QJsonArray{page, given, page}}})}}));
+            QCOMPARE(steps[str("results")], QJsonValue(QJsonArray{page, own, page}));
+        }
+        QVERIFY(lists > 10);
+    }
+
+    void layersOfCopiedSheet() {
+        const QString path = makeProject("w/job.hbl");
+        Agent agent(root());
+        agent.begin();
+        const QString project = agent.open(path);
+        QJsonArray layers;
+        for (int i = 0; i < 59; ++i)
+            layers.append(step("layer.add", obj({{"sheet", "s1"}, {"name", str("L%1").arg(i)}})));
+        QVERIFY(!agent.tool("run_batch", obj({{"project", project}, {"steps", layers}}))
+                     .contains(str("code")));
+        const QJsonObject args = obj({{"id", "s1"}});
+        const QJsonObject both = obj(
+            {{"project", project},
+             {"steps",
+              QJsonArray{step("sheet.duplicate", args),
+                         step("layer.rename", obj({{"id", "$0.layers.59"}, {"name", "Topmost"}})),
+                         step("query.find", obj({{"objects", "all"}}))}}});
+        QJsonObject dry = both;
+        dry.insert(str("dry_run"), true);
+        for (const QJsonObject& call : {dry, both}) {
+            const QJsonObject done = agent.tool("run_batch", call);
+            QVERIFY2(done.contains(str("results")), QJsonDocument(done).toJson());
+            const QJsonValue copied = done.value(str("results"))[0];
+            QCOMPARE(copied[str("layers")].toArray().size(), kShortList);
+            QCOMPARE(copied[str("layers_total")], QJsonValue(60));
+            QCOMPARE(done.value(str("results"))[2][str("total")], QJsonValue(2));
+            // Here the lists of all changes are too long as well.
+            QCOMPARE(done.value(str("truncated")), QJsonValue(true));
+            QCOMPARE(done.value(str("counts"))[str("created")], QJsonValue(62));
+        }
+        const QJsonObject alone = agent.command("sheet.duplicate", project, args);
+        QCOMPARE(alone.value(str("layers")).toArray().size(), kShortList);
+        QCOMPARE(alone.value(str("layers_total")), QJsonValue(60));
+    }
+
+    // An import has no limit that the agent could have asked for.
+    void importAsAStep() {
+        QByteArray svg = R"(<svg xmlns="http://www.w3.org/2000/svg" width="300mm" height="300mm")"
+                         R"( viewBox="0 0 300 300">)";
+        for (int i = 0; i < 200; ++i)
+            svg += "<path fill='none' stroke='black' d='M" + QByteArray::number(i) + " 1 V9'/>";
+        const QString path = makeProject("w/job.hbl");
+        QVERIFY(write(file("w/a.svg"), svg + "</svg>"));
+        Agent agent(root());
+        agent.begin();
+        const QString project = agent.open(path);
+        const QJsonObject args = obj({{"sheet", "s1"}, {"file", file("w/a.svg")}});
+        const QJsonObject alone = agent.command("project.import", project, args);
+        QCOMPARE(alone.value(str("total")), QJsonValue(200));
+        QCOMPARE(alone.value(str("ids")).toArray().size(), kShortList);
+        const QJsonValue inBatch =
+            agent
+                .tool("run_batch", obj({{"project", project},
+                                        {"steps", QJsonArray{step("project.import", args)}}}))
+                .value(str("results"))[0];
+        QCOMPARE(inBatch[str("total")], QJsonValue(200));
+        QCOMPARE(inBatch[str("ids")].toArray().size(), kShortList);
+    }
+
+    // "truncated" sends the agent to get_changed_ids, which has to have something for it then.
+    void onlyAStepIsCut() {
+        const QString path = makeProject("w/job.hbl");
+        Agent agent(root());
+        agent.begin();
+        const QString project = agent.open(path);
+        const QJsonObject copy = step("transform.array", obj({{"objects", "v1"},
+                                                              {"kind", "grid"},
+                                                              {"columns", 90},
+                                                              {"rows", 1},
+                                                              {"spacing", QJsonArray{3, 1.5}}}));
+        const QJsonObject remove = step("arrange.delete", obj({{"objects", "$0.ids"}}));
+        const QJsonObject done = agent.tool(
+            "run_batch", obj({{"project", project}, {"steps", QJsonArray{copy, remove}}}));
+        QCOMPARE(done.value(str("results"))[0][str("ids_total")], QJsonValue(89));
+        QCOMPARE(done.value(str("results"))[1][str("removed")], QJsonValue(89));
+        bool isMore = false;
+        for (const char* list : {"created", "changed", "deleted"}) {
+            const QJsonObject page =
+                agent.tool("get_changed_ids", obj({{"project", project}, {"list", list}}));
+            isMore =
+                isMore || page.value(str("total")).toInt() > done.value(str(list)).toArray().size();
+        }
+        QCOMPARE(done.value(str("truncated")).toBool(), isMore);
     }
 
     // ---- Hosts that end or hang

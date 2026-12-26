@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <utility>
 
 namespace hobel::cli {
@@ -57,8 +58,14 @@ QString shown(const QJsonValue& value) {
     switch (value.type()) {
     case QJsonValue::Bool:
         return value.toBool() ? text("true") : text("false");
-    case QJsonValue::Double:
-        return QString::fromStdString(geom::formatNumber(value.toDouble()));
+    case QJsonValue::Double: {
+        // A count is easier to read as 800000 than as 8e+05, which is shorter.
+        constexpr double kReadable = 1e15;
+        const double number = value.toDouble();
+        if (std::abs(number) < kReadable && number == std::trunc(number))
+            return QString::number(qint64(number));
+        return QString::fromStdString(geom::formatNumber(number));
+    }
     case QJsonValue::String:
         return quoted(value.toString());
     case QJsonValue::Array: {
@@ -193,6 +200,15 @@ proto::Mode modeFor(const Command& command) {
     return command.name == u"project.recover" ? proto::Mode::Recover : proto::Mode::Open;
 }
 
+// Whether the command says by itself what becomes of the changes that a crash has left unsaved. Any
+// other one leaves them alone and is refused.
+bool settlesUnsaved(const TypedCall& call) {
+    const QString& name = call.command->name;
+    return name == u"project.save" || name == u"project.save-as" ||
+           (name == u"project.close" && call.args.value(u"discard").toBool() &&
+            !call.args.value(u"save").toBool());
+}
+
 bool savesByPath(const TypedCall& call) {
     return call.command->name == u"project.save" ||
            (call.command->name == u"project.close" && call.args.value(u"save").toBool());
@@ -237,8 +253,10 @@ bool changedAnything(const QJsonObject& result) {
 
 class Run {
 public:
-    Run(const TypedCall& call, HostCall& host, const proto::ProjectPath& path, Teller& teller)
-        : m_call(call), m_host(host), m_path(path), m_teller(teller) {}
+    Run(const TypedCall& call, HostCall& host, const proto::ProjectPath& path, proto::Mode mode,
+        Teller& teller)
+        : m_call(call), m_host(host), m_path(path), m_isRecovery(mode == proto::Mode::Recover),
+          m_teller(teller) {}
 
     // The result of the command, after everything it needs was done.
     Outcome attached() {
@@ -256,28 +274,59 @@ public:
     }
 
     Outcome alone() {
+        Outcome outcome = loadedAlone();
+        // Recovered changes are the user's work. Without a word about them the host keeps their
+        // record when this program leaves.
+        if (m_isRecovery && m_isLoaded && !m_isSettled && std::holds_alternative<RpcError>(outcome))
+            m_teller.note(text("still_unsaved"),
+                          text("The changes that a crash left unsaved are still there. \"hobel "
+                               "project save\" with --overwrite writes them over the file, \"hobel "
+                               "project save-as\" writes them to another one, and \"hobel project "
+                               "close\" with --discard gives them up."));
+        return outcome;
+    }
+
+    // Whether the project was there, whatever became of the command.
+    bool isLoaded() const { return m_isLoaded; }
+
+private:
+    Outcome loadedAlone() {
         const bool isLoader = m_call.command->scope == Command::Scope::Program;
         if (!isLoader) {
-            const Outcome opened = m_host.command(text("project.open"), {});
+            const Outcome opened =
+                m_host.command(text(m_isRecovery ? "project.recover" : "project.open"), {});
             if (std::holds_alternative<RpcError>(opened))
                 return opened;
+            m_isLoaded = true;
             const QJsonObject reply = std::get<QJsonObject>(opened);
             m_loaded = reply.value(u"revision").toInteger();
             tellNotes(reply.value(u"value").toObject());
         }
         Outcome outcome = command();
         if (std::holds_alternative<RpcError>(outcome))
-            return ending(std::move(outcome), true);
-        const bool isNew = m_call.command->name == u"project.new";
-        if (isNew || (!isLoader && m_revision != m_loaded)) {
+            return m_isRecovery ? outcome : ending(std::move(outcome), true);
+        m_isLoaded = true;
+        const bool isOpened = m_call.command->name == u"project.open";
+        if (isLoader ? !isOpened : m_revision != m_loaded) {
             Outcome saved = m_host.command(text("project.save"), {{text("path"), m_path.shared()}});
             if (std::holds_alternative<RpcError>(saved))
-                return ending(std::move(saved), true);
+                return m_isRecovery ? saved : ending(std::move(saved), true);
         }
+        m_isSettled = true;
+        if (m_isRecovery && !isLoader)
+            tellRecovered();
         return ending(std::move(outcome), false);
     }
 
-private:
+    void tellRecovered() {
+        if (m_call.command->name == u"project.close")
+            m_teller.note(text("given_up"),
+                          text("The changes that a crash left unsaved were given up."));
+        else
+            m_teller.note(text("recovered"),
+                          text("The changes that a crash left unsaved are saved with it."));
+    }
+
     bool isPreview() const { return m_call.controls.value(u"dry_run").toBool(); }
 
     Outcome command() {
@@ -319,7 +368,10 @@ private:
     const TypedCall& m_call;
     HostCall& m_host;
     const proto::ProjectPath& m_path;
+    bool m_isRecovery;
     Teller& m_teller;
+    bool m_isLoaded = false;
+    bool m_isSettled = false; // nothing that was recovered is unsaved any more
     std::int64_t m_loaded = 0;
     std::int64_t m_revision = 0;
 };
@@ -328,25 +380,53 @@ Answer carryOut(const TypedCall& call, const Setup& setup, Teller teller) {
     const auto refused = [&](const doc::Error& error) {
         return teller.failed(proto::rpcError(error), call);
     };
-    const proto::Mode mode = modeFor(*call.command);
-    const auto path = proto::ProjectPath::of(call.project, mode == proto::Mode::New
-                                                               ? proto::ProjectPath::For::New
-                                                               : proto::ProjectPath::For::Existing);
+    using proto::Mode;
+    using proto::ProjectPath;
+    Mode mode = modeFor(*call.command);
+    auto path = ProjectPath::of(call.project, mode == Mode::New ? ProjectPath::For::New
+                                                                : ProjectPath::For::Existing);
+    // The changes to a file that is gone can be there still.
+    std::optional<doc::Error> isGone;
+    if (!path && path.error().code == u"not_found" &&
+        (mode == Mode::Recover || settlesUnsaved(call))) {
+        isGone = path.error();
+        path = ProjectPath::of(call.project, ProjectPath::For::New);
+        if (!path)
+            return refused(*isGone);
+        mode = Mode::Recover;
+    }
     if (!path)
         return refused(path.error());
     const auto registry = proto::Registry::open();
     if (!registry)
         return refused(registry.error());
-    auto connected =
-        HostCall::connect(registry.value(), path.value(), mode, setup.program, setup.times);
-    if (!connected)
-        return refused(connected.error());
-    const std::unique_ptr<HostCall> host = std::move(connected).value();
-
-    Run run(call, *host, path.value(), teller);
-    const Outcome outcome = host->hello().isReady ? run.attached() : run.alone();
-    if (const QByteArray wrote = host->leave(); !wrote.isEmpty())
-        teller.note(text("host_wrote"), QString::fromUtf8(wrote).trimmed());
+    bool isLoaded = false;
+    const auto attempt = [&]() -> Outcome {
+        auto connected =
+            HostCall::connect(registry.value(), path.value(), mode, setup.program, setup.times);
+        if (!connected)
+            return proto::rpcError(connected.error());
+        const std::unique_ptr<HostCall> host = std::move(connected).value();
+        const bool isShared = host->hello().isReady;
+        Run run(call, *host, path.value(), mode, teller);
+        Outcome outcome = isShared ? run.attached() : run.alone();
+        isLoaded = isShared || run.isLoaded();
+        if (const QByteArray wrote = host->leave(); !wrote.isEmpty())
+            teller.note(text("host_wrote"), QString::fromUtf8(wrote).trimmed());
+        return outcome;
+    };
+    const auto isRefusal = [&](const Outcome& outcome, const char* code) {
+        const auto* error = std::get_if<RpcError>(&outcome);
+        return error && !isLoaded && error->code() == QLatin1String(code);
+    };
+    Outcome outcome = attempt();
+    // A host that has started to open a project cannot recover it.
+    if (mode == Mode::Open && settlesUnsaved(call) && isRefusal(outcome, "recovery_required")) {
+        mode = Mode::Recover;
+        outcome = attempt();
+    }
+    if (isGone && isRefusal(outcome, "not_found"))
+        return refused(*isGone);
     if (const auto* error = std::get_if<RpcError>(&outcome))
         return teller.failed(*error, call);
     return teller.done(call, std::get<QJsonObject>(outcome));
@@ -373,6 +453,11 @@ QString readable(const std::vector<Field>& fields, const QJsonObject& result) {
             for (const QJsonValue& item : items)
                 parts << shown(item);
             lines += field.name + text(": ") + parts.join(u' ') + u'\n';
+            // Whether it is declared or not: a part must not look like all of it.
+            const QString total = doc::totalOf(field.name);
+            if (result.contains(total) &&
+                std::ranges::find(fields, total, &Field::name) == fields.end())
+                lines += total + text(": ") + shown(result.value(total)) + u'\n';
         } else {
             // Alone on its line a text needs no quotes.
             lines += field.name + text(": ") +

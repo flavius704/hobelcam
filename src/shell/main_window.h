@@ -4,7 +4,10 @@
 #include "shell/project_tab.h"
 
 #include <QMainWindow>
+#include <QPointer>
+#include <QProcess>
 
+#include <memory>
 #include <utility>
 #include <vector>
 
@@ -15,15 +18,21 @@ class QTabWidget;
 
 namespace hobel::shell {
 
+class UnsavedDialog;
+
 // The window: menus, and a tab for each open project.
 class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
     explicit MainWindow(Hosts hosts, QWidget* parent = nullptr);
+    ~MainWindow() override;
 
     // Goes to its tab if it is open here already.
     void openProject(const QString& path);
     void newProject(doc::Size workArea);
+    // Asks which projects to recover, if a crash left changes that were not saved. It takes a
+    // moment to find out.
+    void offerUnsaved();
 
     int projectCount() const;
     ProjectTab* project(int index) const;
@@ -39,6 +48,10 @@ private:
     void paintToolIcons();
     ProjectTab* add(proto::ProjectPath path, proto::Mode mode, QJsonObject args);
     void remove(ProjectTab* tab);
+    int indexOf(const proto::ProjectPath& path) const; // of its tab, or -1
+    enum class Unasked { No, Yes };
+    void lookForUnsaved(Unasked unasked);
+    void showUnsaved();
     void askNew();
     void askOpen();
     void showCurrent();
@@ -78,6 +91,9 @@ private:
     QLabel* m_position;
     // The window closes once every project has agreed.
     bool m_isLeaving = false;
+    std::unique_ptr<QProcess> m_looking; // for unsaved projects
+    Unasked m_unasked = Unasked::Yes;    // whether anybody waits for what it finds
+    QPointer<UnsavedDialog> m_unsaved;
 };
 
 } // namespace hobel::shell

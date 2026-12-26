@@ -118,6 +118,20 @@ Registry commands(bool hasFiles) {
                                 return *error;
                             return big(a);
                         })));
+    check(r.add(declare("test.many-ids", kModifies,
+                        {Field::integer("count", "How many ids.").from(0).require(),
+                         Field::text("list", "Their name.").orElse(str("ids"))},
+                        {Field::of(ValueType::Id, "ids", "Of nothing.").many(),
+                         Field::of(ValueType::Id, "vanished", "Of nothing.").many(),
+                         Field::of(ValueType::Id, "gone", "Of nothing.").many()},
+                        [](CommandContext& ctx, const Arguments& a) -> Result<QJsonObject> {
+                            if (const auto error = addSquare(ctx))
+                                return *error;
+                            QJsonArray ids;
+                            for (qint64 i = 0; i < a.integer("count"); ++i)
+                                ids.append(QStringLiteral("v%1").arg(i, 7, 10, QLatin1Char('0')));
+                            return QJsonObject{{a.text("list"), ids}, {str("last"), true}};
+                        })));
     check(r.add(declare("test.throws", kModifies, {}, {},
                         [](CommandContext& ctx, const Arguments&) -> Result<QJsonObject> {
                             (void)addSquare(ctx);

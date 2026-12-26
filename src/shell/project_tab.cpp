@@ -125,16 +125,24 @@ bool isEdit(auto kind) {
     return kind == Kind::Order || kind == Kind::Click || kind == Kind::Edit;
 }
 
+// How a project begins that has nothing to recover.
+proto::Mode withoutRecovering(proto::Mode mode, const proto::ProjectPath& path) {
+    if (mode != proto::Mode::Recover)
+        return mode;
+    return path.isUntitled() ? proto::Mode::New : proto::Mode::Open;
+}
+
 } // namespace
 
 ProjectTab::ProjectTab(Hosts hosts, proto::ProjectPath path, proto::Mode mode, QJsonObject args,
                        QWidget* parent)
-    : QWidget(parent), m_hosts(std::move(hosts)), m_path(std::move(path)), m_mode(mode),
-      m_args(std::move(args)), m_tried(mode), m_pages(new QStackedLayout(this)),
-      m_page(new QWidget), m_message(plainLabel()), m_details(plainLabel()),
-      m_progress(new QProgressBar), m_again(new QPushButton), m_leave(new QPushButton),
-      m_work(new QWidget), m_stop(new QPushButton), m_noteText(plainLabel()), m_canvas(new Canvas),
-      m_letterMaker(new LetterMaker(this)), m_panel(new SidePanel), m_below(new QVBoxLayout) {
+    : QWidget(parent), m_hosts(std::move(hosts)), m_path(std::move(path)),
+      m_mode(withoutRecovering(mode, m_path)), m_args(std::move(args)), m_tried(mode),
+      m_pages(new QStackedLayout(this)), m_page(new QWidget), m_message(plainLabel()),
+      m_details(plainLabel()), m_progress(new QProgressBar), m_again(new QPushButton),
+      m_leave(new QPushButton), m_work(new QWidget), m_stop(new QPushButton),
+      m_noteText(plainLabel()), m_canvas(new Canvas), m_letterMaker(new LetterMaker(this)),
+      m_panel(new SidePanel), m_below(new QVBoxLayout) {
     m_message->setAlignment(Qt::AlignCenter);
     m_message->setObjectName(text("message"));
     m_details->setAlignment(Qt::AlignCenter);
@@ -258,7 +266,7 @@ ProjectTab::ProjectTab(Hosts hosts, proto::ProjectPath path, proto::Mode mode, Q
         if (m_drawPanel)
             m_drawPanel->beginNumber(typed);
     });
-    start(m_mode);
+    start(m_tried);
 }
 
 ProjectTab::~ProjectTab() = default;
@@ -383,9 +391,11 @@ void ProjectTab::showEnd() {
     const doc::Error& error = m_client->error();
     const bool wasRecovering = m_tried == Mode::Recover;
     if (end == End::Failed && wasRecovering && error.code == u"not_found" && !m_isLeaving) {
-        // It stopped before anything was changed.
-        start(m_mode);
-        return;
+        // It stopped before anything was changed, or somebody saved it meanwhile.
+        if (m_mode == Mode::Open || !m_args.isEmpty()) {
+            start(m_mode);
+            return;
+        }
     }
     m_silent->hide();
     m_notes->hide();
@@ -771,7 +781,9 @@ void ProjectTab::pathDone(const PathTool& tool, const IdSet& before, const QJson
     QJsonArray made = value.value(text("ids")).toArray();
     if (value.contains(text("id")))
         made.append(value.value(text("id")));
-    if (tool.selects == PathTool::Selects::TheSame || made.isEmpty())
+    // Nothing rather than a part of them, if there are too many for one result.
+    if (tool.selects == PathTool::Selects::TheSame || made.isEmpty() ||
+        value.contains(text("ids_total")))
         return;
     Broken broken{result.value(text("revision")).toInteger(), before, before};
     if (tool.selects == PathTool::Selects::OnlyWhatIsNew)
@@ -1389,8 +1401,10 @@ void ProjectTab::copyBy(const std::vector<doc::Id>& ids, const Transformer::Call
                        // What was undone cannot come back after this.
                        std::erase_if(m_copied, [](const Copied& each) { return !each.isThere; });
                        Copied copied{from, {}, by};
-                       for (const QJsonValue& id :
-                            result.value(text("value")).toObject().value(text("ids")).toArray())
+                       const QJsonObject value = result.value(text("value")).toObject();
+                       if (value.contains(text("ids_total")))
+                           return; // too many for one result
+                       for (const QJsonValue& id : value.value(text("ids")).toArray())
                            copied.made.insert(id.toString());
                        if (!copied.made.isEmpty())
                            m_copied.push_back(std::move(copied));

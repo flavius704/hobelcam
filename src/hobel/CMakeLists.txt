@@ -6,7 +6,7 @@ hobel_module(hobel
     hbl_store.h host.cpp host.h host_call.cpp host_call.h job.cpp job.h journal.cpp journal.h
     mcp_message.cpp mcp_message.h mcp_project.cpp mcp_project.h mcp_roots.cpp mcp_roots.h
     mcp_server.cpp mcp_server.h mcp_tools.cpp mcp_tools.h run_host.cpp run_host.h run_mcp.cpp
-    run_mcp.h typed_call.cpp typed_call.h
+    run_mcp.h typed_call.cpp typed_call.h unsaved.cpp unsaved.h
     DEPENDS Qt6::Core Qt6::Network hobel_doc hobel_io hobel_json hobel_proto)
 target_compile_definitions(hobel_hobel PRIVATE HOBEL_VERSION="${PROJECT_VERSION}")
 set_target_properties(hobel_hobel PROPERTIES AUTOMOC ON)
