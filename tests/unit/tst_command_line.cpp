@@ -443,6 +443,29 @@ private slots:
         }
     }
 
+    // A list of ids that can come cut short has a total to say so. What is a page has one anyway.
+    void listsHaveTotals() {
+        QStringList with;
+        for (const doc::Command* command : commands().all()) {
+            QStringList names;
+            for (const doc::Field& field : command->allResults())
+                names << field.name;
+            QVERIFY2(QStringList(names).removeDuplicates() == 0, qPrintable(command->name));
+            const bool changes = command->effect == doc::Command::Effect::Modifies;
+            for (const char* list : {"ids", "vanished", "gone"}) {
+                const bool hasTotal = names.contains(doc::totalOf(str(list)));
+                QVERIFY2(hasTotal == (changes && names.contains(str(list)) &&
+                                      !names.contains(str("total"))),
+                         qPrintable(command->name));
+                if (hasTotal)
+                    with << command->name;
+            }
+        }
+        for (const char* name : {"arrange.ungroup", "arrange.copy", "path.break-apart"})
+            QVERIFY2(with.contains(str(name)), name);
+        QVERIFY(!with.contains(str("query.find")));
+    }
+
     // ---- Real files
 
     void newEditAndLook() {

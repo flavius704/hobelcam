@@ -1132,6 +1132,35 @@ private slots:
         QCOMPARE(found.value(str("ids")).toArray().size(), 1024);
     }
 
+    // Other lists give way to pages. If there is nothing else to cut, the pages are too much.
+    void manyPagesInABatch() {
+        auto mcp = open(Role::Mcp, obj({{"rows", 30}}));
+        QVERIFY(mcp);
+        const auto stepsWith = [](int pages) {
+            QJsonArray steps{QJsonObject{{str("name"), str("test.many-ids")},
+                                         {str("args"), obj({{"count", 400000}})}}};
+            // Eight bytes for each of these ids.
+            const QJsonObject args = obj({{"objects", "all"}, {"offset", 1500}, {"limit", 1024}});
+            while (steps.size() <= pages)
+                steps.append(QJsonObject{{str("name"), str("query.find")}, {str("args"), args}});
+            return obj({{"steps", steps}});
+        };
+        const QJsonArray results = mcp->command("project.batch", stepsWith(500))
+                                       .value(str("value"))[str("results")]
+                                       .toArray();
+        QCOMPARE(results.size(), 501);
+        QCOMPARE(results[0][str("ids_total")], QJsonValue(400000));
+        const auto left = results[0][str("ids")].toArray().size();
+        QVERIFY(left > 280000 && left < 296000); // (7 MiB - 500 pages) / 11
+        for (int i = 1; i <= 500; ++i) {
+            QCOMPARE(results[i][str("ids")].toArray().size(), 1024);
+            QVERIFY(!results[i].toObject().contains(str("ids_total")));
+        }
+        const QJsonObject refused = mcp->command("project.batch", stepsWith(1000));
+        QCOMPARE(codeOf(refused), str("limit"));
+        QCOMPARE(revisionOf(refused), 1);
+    }
+
     void manyStepsWithManyIds() {
         auto mcp = open(Role::Mcp);
         QVERIFY(mcp);
