@@ -445,8 +445,8 @@ bool Player::construct(char word) {
         return true;
     }
     const Vec2 start = *std::exchange(m_position, end);
-    if (++m_waiting > m_builder.segmentsLeft())
-        return m_builder.stopAt(m_waiting, m_builder.segmentsLeft(), QStringLiteral("segments"));
+    if (!m_builder.hasRoomFor(++m_waiting))
+        return false;
     std::vector<Segment>& segments = m_path.back().segments;
     if (!isCurve) {
         segments.push_back(Segment::line(start * m_scale, end * m_scale));

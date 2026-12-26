@@ -15,6 +15,8 @@
 #include <QTemporaryDir>
 #include <QTest>
 
+#include <array>
+
 using namespace hobel;
 using namespace hobel::doc;
 using namespace Qt::StringLiterals;
@@ -80,6 +82,20 @@ class TestGhostscript : public QObject {
                 if (const Path* const path = std::get_if<Path>(&object->content))
                     all.insert(all.end(), path->contours.begin(), path->contours.end());
         return all;
+    }
+    // Like "3 closed, 2 open", or the error.
+    QString sidesIn(const QByteArray& drawing) const {
+        Session session(m_registry, hobel::test::emptyProject());
+        const QString path = write(u"in.eps"_s, eps(drawing));
+        const auto reply = session.run(u"project.import"_s,
+                                       {{u"sheet"_s, u"s1"_s}, {u"file"_s, path}}, Author::Mcp);
+        if (!reply)
+            return reply.error().code + u' ' + reply.error().message;
+        QStringList all;
+        for (const geom::Contour& contour : contoursIn(session.project()))
+            all << u"%1 %2"_s.arg(contour.segments().size())
+                       .arg(contour.closed() ? u"closed"_s : u"open"_s);
+        return all.join(u", "_s);
     }
     // Whether the drawing has these corners, in points.
     static QString differs(const Result<Reply>& reply, geom::Bounds points, double within) {
@@ -226,34 +242,467 @@ private slots:
         QCOMPARE(names, (QStringList{u"#0000ff"_s, u"#ff0000"_s}));
     }
 
-    // Ghostscript drops the closing of what is only filled, and with it the last side.
-    void closedStaysClosed_data() {
+    // Ghostscript drops the closing of what is only filled, and with it the last side. No side may
+    // be missing or be added.
+    void closedAndOpenStayApart_data() {
         QTest::addColumn<QByteArray>("drawing");
-        QTest::addColumn<bool>("isClosed");
-        QTest::newRow("filled") << QByteArray("closepath fill") << true;
-        QTest::newRow("filled the other way") << QByteArray("closepath eofill") << true;
-        // An area has no open side, whether the file says so or not.
-        QTest::newRow("filled without closing") << QByteArray("fill") << true;
-        QTest::newRow("drawn") << QByteArray("closepath stroke") << true;
-        QTest::newRow("drawn and open") << QByteArray("stroke") << false;
-        QTest::newRow("ends meet") << QByteArray("10 10 lineto stroke") << false;
+        QTest::addColumn<QString>("expected"); // how many sides, for each contour
+        const auto row = [](const char* name, const char* drawing, const QString& expected) {
+            QTest::newRow(name) << QByteArray(drawing) << expected;
+        };
+        const QString closed = u"3 closed"_s;
+        const QString open = u"2 open"_s;
+        row("filled", "corner closepath fill", closed);
+        row("filled the other way", "corner closepath eofill", closed);
+        row("filled without closing", "corner fill", open);
+        row("filled the other way without closing", "corner eofill", open);
+        row("ends meet", "corner 10 10 lineto fill", closed);
+        row("ends meet and closed", "corner 10 10 lineto closepath fill", closed);
+        // By 0.007 mm.
+        row("ends nearly meet", "corner 10.02 10 lineto fill", u"3 open"_s);
+        row("ends nearly meet and closed", "corner 10.02 10 lineto closepath fill", u"4 closed"_s);
+        row("ends of a curve meet", "10 10 moveto 40 10 40 30 10 10 curveto fill", u"1 closed"_s);
+        row("ends of a curve do not meet", "10 10 moveto 40 10 40 30 10 30 curveto fill",
+            u"1 open"_s);
+        row("closed and open in one", "corner closepath small fill", closed + u", 2 open"_s);
+        row("open and closed in one", "corner small closepath fill", u"2 open, 3 closed"_s);
+        row("three in one",
+            "corner closepath small 60 60 moveto 70 60 lineto 70 70 lineto "
+            "closepath eofill",
+            u"3 closed, 2 open, 3 closed"_s);
+        row("a point after it", "corner closepath 70 70 moveto fill", closed);
+        row("turned", "gsave 30 rotate 0.3 0.7 scale corner fill corner closepath fill grestore",
+            open + u", 3 closed"_s);
+        row("one after the other", "corner fill corner closepath fill corner fill",
+            u"2 open, 3 closed, 2 open"_s);
+        row("own names",
+            "/f {fill} bind def /h {closepath} bind def /g /eofill load def "
+            "corner f corner h f corner g corner h g",
+            u"2 open, 3 closed, 2 open, 3 closed"_s);
+        row("own names like those used here",
+            "/x 1 def /open 2 def /looks 3 def /pdfmark {cleartomark} def corner fill "
+            "x 1 ne open 2 ne or looks 3 ne or {nonsense} if corner closepath fill",
+            open + u", 3 closed"_s);
+        row("nothing stays behind",
+            "corner fill corner closepath small fill count 0 ne {nonsense} "
+            "if corner closepath fill",
+            u"2 open, 3 closed, 2 open, 3 closed"_s);
+        row("a box", "10 10 30 20 rectfill", u"4 closed"_s);
+        // The value of the name is put into the procedure, not looked up when it runs.
+        row("taken by value", "/f {corner //fill corner //eofill corner //stroke} def f",
+            u"2 open, 2 open, 2 open"_s);
+        row("loaded into an array",
+            "/f [/corner cvx /closepath cvx /fill load /corner cvx /stroke load] cvx def f",
+            u"3 closed, 2 open"_s);
+        // Bound to the operator, whatever the name means later.
+        row("bound", "/f {corner fill} bind def /fill {nonsense} def f", open);
+        row("bound and used by its new meaning",
+            "/f {{fill} exec} bind def /fill {f} bind def corner fill corner closepath fill",
+            open + u", 3 closed"_s);
+        row("bound in a packed one",
+            "true setpacking /f {{fill} exec stroke} bind def /g {//f exec} bind def "
+            "false setpacking /fill {f} def /stroke {} def corner fill corner closepath g",
+            open + u", 3 closed"_s);
+        row("bound after a new meaning",
+            "/fill {eofill 1 pop} def /f {fill} bind def /eofill {nonsense} def "
+            "/eofill {systemdict /newpath get exec} def corner f corner stroke",
+            open);
+        row("binding by a bound name",
+            "/b {bind def} bind def /f {fill} b /bind {nonsense} def /g {fill} b "
+            "/fill {nonsense} def corner f corner g",
+            open + u", 2 open"_s);
+        row("bound and containing itself",
+            "/f {0 pop {corner fill} exec} def /f load 0 /f load put /f load 1 {pop} put "
+            "/f load bind pop /g {{f} pop corner fill} bind def /fill {nonsense} def g f",
+            open + u", 2 open"_s);
+        row("bound very deep",
+            "/f {corner fill} def 1 1 3000 {pop [/f load /exec cvx] cvx /f exch def} for "
+            "/f load bind pop corner fill",
+            open);
+        const char* const form = "/F << /FormType 1 /BBox [0 0 100 100] /Matrix [1 0 0 1 5 5] "
+                                 "/PaintProc {begin corner fill corner closepath fill end} "
+                                 "/corner /corner load >> def ";
+        row("form", (QByteArray(form) + "F execform").constData(), open + u", 3 closed"_s);
+        row("form taken by value", (QByteArray(form) + "/f {F //execform} def f").constData(),
+            open + u", 3 closed"_s);
+        row("form in a form",
+            (QByteArray(form) + "<< /FormType 1 /BBox [0 0 100 100] /Matrix [1 0 0 1 5 5] "
+                                "/PaintProc {pop F execform corner stroke} >> execform")
+                .constData(),
+            open + u", 3 closed, 2 open"_s);
+        row("user path", "{0 0 99 99 setbbox 10 10 moveto 40 10 lineto 40 30 lineto} ufill", open);
+        row("user path closed",
+            "{0 0 99 99 setbbox 10 10 moveto 40 10 lineto 40 30 lineto closepath} ueofill", closed);
+        row("user path in the short form", "[[0 0 99 99 10 10 40 10 40 30] <00010303>] ufill",
+            open);
+        row("user path in the short form closed",
+            "[<9520000A 0000 0000 0063 0063 000a 000a 0028 000a 0028 001e> <000103030A>] ueofill",
+            closed);
+        // Ghostscript paints these in other ways, or leaves out a part of them.
+        row("a box without its last side",
+            "10.0037 10.0063 moveto 40.0121 10.0063 lineto 40.0121 30.0042 lineto "
+            "10.0037 30.0042 lineto fill",
+            u"3 open"_s);
+        row("a place without a length far away", "corner 90 90 moveto 90 90 lineto fill", open);
+        row("a line there and back", "10 10 moveto 20 10 lineto fill", u"1 open"_s);
+        row("clipped", "0 0 20 20 rectclip corner fill", open);
+        row("on after a closing", "corner closepath 20 20 lineto 30 5 lineto fill",
+            closed + u", 2 open"_s);
+        row("in a letter that draws a form",
+            (QByteArray(form) +
+             "/T 8 dict def T begin /FontType 3 def /FontMatrix [1 0 0 1 0 0] def "
+             "/FontBBox [0 0 0 0] def /Encoding 256 array def "
+             "0 1 255 {Encoding exch /A put} for /BuildChar {pop pop 0 0 0 0 99 99 setcachedevice "
+             "F execform corner fill} def end /T T definefont setfont 50 50 moveto (A) show")
+                .constData(),
+            open + u", 3 closed, 2 open"_s);
+        // What goes past the marks is closed: a side too many is better than one that is lost.
+        row("closed under the full names", "corner systemdict /closepath get exec fill", closed);
+        row("filled under the full name", "corner closepath systemdict /fill get exec", closed);
+        row("drawn", "corner closepath stroke", closed);
+        row("drawn and open", "corner stroke", open);
+        // So several programs write every closed contour.
+        row("drawn and ends meet", "corner 10 10 lineto stroke", closed);
+        row("drawn and ends nearly meet", "corner 10.02 10 lineto stroke", u"3 open"_s);
+        row("drawn there and back",
+            "10 10 moveto 40 10 lineto stroke 40 10 moveto 10 10 lineto "
+            "stroke",
+            u"1 open, 1 open"_s);
     }
-    void closedStaysClosed() {
+    void closedAndOpenStayApart() {
         if (!m_isThere)
             QSKIP("Ghostscript is not installed");
         QFETCH(const QByteArray, drawing);
-        QFETCH(const bool, isClosed);
+        QFETCH(const QString, expected);
+        const QByteArray shapes = "/corner {10 10 moveto 40 10 lineto 40 30 lineto} bind def "
+                                  "/small {30 12 moveto 35 12 lineto 35 16 lineto} bind def ";
+        QCOMPARE(sidesIn(shapes + drawing), expected);
+    }
+
+    // Ghostscript alone makes one line of those in the same direction, and is up to 0.0025 mm off.
+    void nodesStay() {
+        if (!m_isThere)
+            QSKIP("Ghostscript is not installed");
+        const std::vector<geom::Vec2> given{{4000.123, 7000.456},  {4010.123, 7000.456},
+                                            {4010.223, 7000.456},  {4090.5, 7000.456},
+                                            {4090.501, 7000.789},  {4090.501, 7100.001},
+                                            {4050.0625, 7050.001}, {4000.123, 7000.556}};
+        QByteArray drawing;
+        for (const geom::Vec2 p : given)
+            drawing += QByteArray::number(p.x, 'f', 4) + ' ' + QByteArray::number(p.y, 'f', 4) +
+                       (drawing.isEmpty() ? " moveto " : " lineto ");
+        for (const char* const paint : {"stroke", "fill", "eofill"}) {
+            Session session(m_registry, hobel::test::emptyProject());
+            QVERIFY(session.run(
+                u"project.import"_s,
+                {{u"sheet"_s, u"s1"_s}, {u"file"_s, write(u"in.eps"_s, eps(drawing + paint))}},
+                Author::Mcp));
+            const auto contours = contoursIn(session.project());
+            QCOMPARE(contours.size(), std::size_t(1));
+            QVERIFY(!contours[0].closed());
+            QCOMPARE(contours[0].segments().size(), given.size() - 1);
+            double worst = geom::distance(contours[0].start(), given[0] * (25.4 / 72.0));
+            for (std::size_t i = 1; i < given.size(); ++i)
+                worst = std::max(worst, geom::distance(contours[0].segments()[i - 1].end(),
+                                                       given[i] * (25.4 / 72.0)));
+            // PostScript itself counts with seven digits.
+            QVERIFY2(worst < 0.0004, qPrintable(QString::number(worst)));
+        }
+    }
+
+    // Ghostscript writes some forms once and then only where they are used.
+    void formsAreEverywhere() {
+        if (!m_isThere)
+            QSKIP("Ghostscript is not installed");
+        const QByteArray form = "/F << /FormType 1 /BBox [0 0 100 100] /Matrix [1 0 0 1 0 0] "
+                                "/PaintProc { pop 0 0 moveto 72 0 lineto 0 72 lineto stroke } "
+                                ">> def ";
+        const QByteArray letter =
+            "/F 8 dict def F begin /FontType 3 def /FontMatrix [1 0 0 1 0 0] def "
+            "/FontBBox [0 0 0 0] def /Encoding 256 array def "
+            "0 1 255 { Encoding exch /A put } for /BuildChar { pop pop 0 0 0 0 99 99 "
+            "setcachedevice 0 0 moveto 72 0 lineto 0 72 lineto fill } def end "
+            "/T F definefont pop /T findfont setfont ";
+        for (const auto& [before, use] : {std::pair(form, QByteArray("F execform")),
+                                          std::pair(letter, QByteArray("0 0 moveto (A) show"))}) {
+            Session session(m_registry, hobel::test::emptyProject());
+            QByteArray drawing = before;
+            for (const char* const place : {"0 0", "144 0", "0 288", "0 0"})
+                drawing += "gsave " + QByteArray(place) + " translate " + use + " grestore ";
+            QVERIFY(
+                session.run(u"project.import"_s,
+                            {{u"sheet"_s, u"s1"_s}, {u"file"_s, write(u"in.eps"_s, eps(drawing))}},
+                            Author::Mcp));
+            const auto contours = contoursIn(session.project());
+            QCOMPARE(contours.size(), std::size_t(4));
+            const std::array<geom::Vec2, 4> places{{{0, 0}, {50.8, 0}, {0, 101.6}, {0, 0}}};
+            for (std::size_t i = 0; i < places.size(); ++i)
+                QVERIFY(geom::distance(contours[i].start(), places[i]) < 0.01);
+        }
+    }
+
+    // With metres for a point, what is 0.1 mm there must neither be lost nor count as the same.
+    void smallDrawingsAreExact() {
+        if (!m_isThere)
+            QSKIP("Ghostscript is not installed");
         Session session(m_registry, hobel::test::emptyProject());
-        const QString path =
-            write(u"in.eps"_s, eps("10 10 moveto 40 10 lineto 40 30 lineto " + drawing));
-        const auto reply = session.run(u"project.import"_s,
-                                       {{u"sheet"_s, u"s1"_s}, {u"file"_s, path}}, Author::Mcp);
-        QVERIFY(reply);
+        const QByteArray drawing = "0.1 0.1 moveto 0.3 0.1 lineto 0.3001 0.1 lineto "
+                                   "0.3001 0.3 lineto 0.1 0.1001 lineto stroke";
+        QVERIFY(session.run(u"project.import"_s,
+                            {{u"sheet"_s, u"s1"_s},
+                             {u"file"_s, write(u"in.eps"_s, eps(drawing))},
+                             {u"units"_s, u"m"_s}},
+                            Author::Mcp));
         const auto contours = contoursIn(session.project());
         QCOMPARE(contours.size(), std::size_t(1));
-        QCOMPARE(contours[0].closed(), isClosed);
-        QCOMPARE(contours[0].segments().size(),
-                 std::size_t(isClosed || drawing.startsWith("10") ? 3 : 2));
+        QVERIFY(!contours[0].closed());
+        QCOMPARE(contours[0].segments().size(), std::size_t(4));
+        // Ghostscript itself counts in steps of 0.04 mm here.
+        const std::array<geom::Vec2, 5> places{
+            {{100, 100}, {300, 100}, {300.1, 100}, {300.1, 300}, {100, 100.1}}};
+        QVERIFY(geom::distance(contours[0].start(), places[0]) < 0.04);
+        for (std::size_t i = 1; i < places.size(); ++i)
+            QVERIFY(geom::distance(contours[0].segments()[i - 1].end(), places[i]) < 0.04);
+    }
+
+    // Its bounds are the same after half a turn, and only its places tell that it is turned.
+    void turnedForm() {
+        if (!m_isThere)
+            QSKIP("Ghostscript is not installed");
+        Session session(m_registry, hobel::test::emptyProject());
+        const QByteArray drawing =
+            "/F << /FormType 1 /BBox [-50 -50 100 100] /Matrix [1 0 0 1 0 0] /PaintProc { pop "
+            "newpath 3 3 moveto 23 3 lineto 23 8 lineto 8 8 lineto 8 23 lineto 3 23 lineto stroke "
+            "} >> def F execform gsave 26 26 translate 180 rotate F execform grestore "
+            "2.5 2.5 moveto 60 60 lineto stroke";
+        QVERIFY(session.run(u"project.import"_s,
+                            {{u"sheet"_s, u"s1"_s}, {u"file"_s, write(u"in.eps"_s, eps(drawing))}},
+                            Author::Mcp));
+        const auto contours = contoursIn(session.project());
+        QCOMPARE(contours.size(), std::size_t(3));
+        QVERIFY(geom::distance(contours[0].start(), geom::Vec2{3, 3} * kPoint) < 0.001);
+        QVERIFY(geom::distance(contours[1].start(), geom::Vec2{23, 23} * kPoint) < 0.001);
+    }
+
+    // What the first, rough version shows must be all that is drawn, and all of it in its size.
+    void paintedInSteps_data() {
+        QTest::addColumn<QByteArray>("drawing");
+        QTest::addColumn<std::vector<geom::Vec2>>("starts"); // of the contours, in points
+        // Each use is drawn at a place of its own. Such a form is not what the manual asks for, but
+        // nothing of it may be lost without a word.
+        QTest::newRow("a form that draws something else each time")
+            << QByteArray("/n 0 def /F << /FormType 1 /BBox [0 0 999 999] /Matrix [1 0 0 1 0 0] "
+                          "/PaintProc {pop /n n 100 add def n 0 translate corner stroke} >> def "
+                          "F execform F execform F execform")
+            << std::vector<geom::Vec2>{{110, 10}, {210, 10}, {310, 10}};
+        // An operator that fails leaves the state of the graphics as it was.
+        QTest::newRow("after a form that fails")
+            << QByteArray("corner stroke 90 90 moveto 99 99 lineto stroke "
+                          "/F << /FormType 1 /BBox [0 0 99 99] /Matrix [2 0 0 2 0 0] "
+                          "/PaintProc {pop nonsense} >> def "
+                          "{F execform} stopped {clear} if corner stroke")
+            << std::vector<geom::Vec2>{{10, 10}, {90, 90}, {10, 10}};
+        QTest::newRow("after a user path that fails")
+            << QByteArray("gsave 2 2 scale {{0 0 99 99 setbbox 10 10 moveto (a) lineto} ufill} "
+                          "stopped {clear} if grestore corner stroke")
+            << std::vector<geom::Vec2>{{10, 10}};
+        QTest::newRow("after a form that fails in a form")
+            << QByteArray("/F << /FormType 1 /BBox [0 0 99 99] /Matrix [2 0 0 2 0 0] "
+                          "/PaintProc {pop corner stroke nonsense} >> def "
+                          "/G << /FormType 1 /BBox [0 0 999 999] /Matrix [1 0 0 1 5 5] "
+                          "/PaintProc {pop {F execform} stopped {clear} if corner stroke} >> def "
+                          "G execform corner stroke")
+            << std::vector<geom::Vec2>{{25, 25}, {15, 15}, {10, 10}};
+        // Then Ghostscript repeats the form instead of drawing it anew.
+        QTest::newRow("a file that asks for forms to be kept")
+            << QByteArray("/F << /FormType 1 /BBox [0 0 99 99] /Matrix [1 0 0 1 5 5] "
+                          "/PaintProc {pop corner fill} >> def F execform "
+                          "/UNROLLFORMS false def 50 0 translate F execform F execform")
+            << std::vector<geom::Vec2>{{15, 15}, {65, 15}, {65, 15}};
+        // Ghostscript writes such a line with a matrix of six digits, and on the large page of the
+        // rough version that moves it by several points.
+        QTest::newRow("a line under an uneven scale")
+            << QByteArray("corner stroke 300 50 translate 1 0.5 scale "
+                          "0 0 moveto 0 800 lineto stroke")
+            << std::vector<geom::Vec2>{{10, 10}, {300, 50}};
+        // The same for all that draws lines. The numbers are places before the uneven scale.
+        const auto uneven = [](const char* name, const QByteArray& drawing) {
+            QTest::newRow(name) << "corner stroke gsave 300 50 translate 1 0.5 scale " + drawing +
+                                       " grestore corner stroke"
+                                << std::vector<geom::Vec2>{{10, 10}, {300, 50}, {10, 10}};
+        };
+        uneven("a rectangle under an uneven scale", "0 0 7 800 rectstroke");
+        uneven("rectangles in an array", "[0 0 7 800] rectstroke");
+        uneven("a rectangle with a pen of its own", "0 0 7 800 [3 0 0 .1 0 0] rectstroke");
+        uneven("a rectangle with a pen that has no size", "0 0 7 800 [0 0 0 0 0 0] rectstroke");
+        uneven("a user path", "{0 0 7 800 setbbox 0 0 moveto 7 800 lineto} ustroke");
+        uneven("a user path with a pen of its own",
+               "{0 0 7 800 setbbox 0 0 moveto 7 800 lineto} [3 0 0 .1 0 0] ustroke");
+        uneven("in a procedure that is bound",
+               "/line {0 0 moveto 0 800 lineto stroke} bind def line");
+        uneven("a line that leans", "1 0 3 1 0 0 6 array astore concat 0 0 moveto 9 800 lineto "
+                                    "stroke");
+        uneven("dashes", "[3 2] 0 setdash 0 0 moveto 0 800 lineto stroke");
+        uneven("a line without a width", "0 setlinewidth 0 0 moveto 0 800 lineto stroke");
+        uneven("a circle of a small unit", "100 100 scale 0 0 moveto 1 0 1 180 540 arc stroke");
+        uneven("a path that is still there afterwards",
+               "0 0 moveto 0 800 lineto gsave stroke grestore "
+               "{currentpoint} stopped {(gone) print quit} if pop pop newpath");
+        // After a line the path is gone and the scale is as before.
+        QTest::newRow("two lines under one uneven scale")
+            << QByteArray("300 50 translate 1 .5 scale 0 0 moveto 0 800 lineto stroke "
+                          "10 20 moveto 0 800 lineto stroke")
+            << std::vector<geom::Vec2>{{300, 50}, {310, 60}};
+        // As many operands as without this are taken, whatever lies below them.
+        QTest::newRow("operands below those of a rectangle")
+            << QByteArray("[2 0 0 2 5 5] 20 30 40 50 rectstroke concat 0 0 moveto 9 9 lineto "
+                          "stroke")
+            << std::vector<geom::Vec2>{{20, 30}, {5, 5}};
+        QTest::newRow("a rectangle that fails")
+            << QByteArray("{(a) 20 30 40 rectstroke} stopped {clear} if corner stroke")
+            << std::vector<geom::Vec2>{{10, 10}};
+        QTest::newRow("a line where nothing has a size")
+            << QByteArray("gsave 0 0 scale {0 0 moveto 5 5 lineto stroke} stopped {clear} if "
+                          "grestore corner stroke")
+            << std::vector<geom::Vec2>{{10, 10}};
+        // What "bind" has settled stays, also behind numbers and other things that are no names.
+        const auto bound = [](const char* name, const QByteArray& drawing, geom::Vec2 start) {
+            QTest::newRow(name) << drawing << std::vector<geom::Vec2>{start};
+        };
+        bound("a bound rectangle, and then another meaning",
+              "/r {20 30 40 50 rectstroke} bind def /rectstroke {pop pop pop pop} def r", {20, 30});
+        bound("a bound user path, and then another meaning",
+              "/r {1 setlinewidth {0 0 99 99 setbbox 10 10 moveto 40 10 lineto} ustroke} bind def "
+              "/ustroke {pop} def r",
+              {10, 10});
+        bound("a bound line, and then another meaning",
+              "/r {1 setlinewidth stroke} bind def /stroke {newpath} def corner r", {10, 10});
+        bound("a bound filling, and then another meaning",
+              "/r {.5 setgray fill} bind def /fill {newpath} def corner closepath r", {10, 10});
+        bound("bound behind all kinds of things",
+              "/r {true (a) 1.5 [null] pop pop pop pop {2 pop stroke} exec} bind def "
+              "/stroke {newpath} def corner r",
+              {10, 10});
+        bound("bound and packed behind a number",
+              "true setpacking /r {1 pop stroke} bind def false setpacking "
+              "/stroke {newpath} def corner r",
+              {10, 10});
+        // Copied one by one that would be sixteen million.
+        bound("bound and packed, each twice in the next",
+              "/a {1 pop stroke} def 24 {/a true /a load dup /ifelse cvx 4 packedarray cvx def} "
+              "repeat /r {a} bind def /a load bind /stroke {newpath} def corner exec",
+              {10, 10});
+        bound("a rectangle that calls the bound one",
+              "/r {1 setlinewidth rectstroke} bind def /rectstroke {r 1 pop} def 20 30 40 50 "
+              "rectstroke",
+              {20, 30});
+        // If one of these fails, its operands are still there, as many as before.
+        bound("operands of a rectangle that failed",
+              "7 (a) 20 30 40 {rectstroke} stopped {pop pop pop pop} if 7 eq {corner stroke} if",
+              {10, 10});
+        bound("operands of a user path that failed",
+              "7 {0 0 99 99 setbbox 10 10 moveto (a) lineto} [1 0 0 1 0 0] {ustroke} stopped "
+              "{pop pop} if 7 eq {corner stroke} if",
+              {10, 10});
+        bound("operands of a rectangle with an executable matrix that failed",
+              "7 (a) 20 30 40 {1 0 0 1 0 0} {rectstroke} stopped "
+              "{count 6 eq {clear corner stroke} if} if",
+              {10, 10});
+        // The path has been read already when its pattern fails.
+        bound("operands of a user path whose pattern failed",
+              "corner /P << /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 5 5] /XStep 5 "
+              "/YStep 5 /PaintProc {pop stop} >> matrix makepattern def gsave P setpattern "
+              "{0 0 99 99 setbbox 50 50 moveto 90 50 lineto} {ustroke} stopped grestore {pop} if "
+              "stroke",
+              {10, 10});
+        // Without any operand it fails too, and then no dictionary of ours may stay open.
+        for (const char* const name : {"rectstroke", "ustroke", "ufill", "ueofill"})
+            bound(qPrintable(u"a dictionary after a failed "_s + QLatin1String(name)),
+                  "5 dict begin /corner {20 20 moveto 60 20 lineto} def {" + QByteArray(name) +
+                      "} stopped {clear} if end corner stroke",
+                  {10, 10});
+        // The copies of packed procedures are kept in the kind of memory that can hold them.
+        bound("bound while global memory is in use",
+              "true setpacking /p {1 pop {2 pop stroke} exec} def false setpacking "
+              "true setglobal /p load bind false setglobal /q exch def /stroke {newpath} def "
+              "corner q",
+              {10, 10});
+        // Nearly flat, so that the matrix of the pen has almost no inverse.
+        uneven("a rectangle that is nearly flat",
+               "[1 .6 3.0001 1.8002 0 0] concat 0 0 700 170 rectstroke");
+        uneven("a rectangle that is flat", "[1 .6 3 1.8 0 0] concat 0 0 700 170 rectstroke");
+        uneven("a line that is nearly flat",
+               "[1 .6 3.0001 1.8002 0 0] concat 0 0 moveto 700 170 lineto stroke");
+        uneven("a line under the full name of its operator",
+               "0 0 moveto 0 800 lineto systemdict /stroke get exec");
+        uneven("in a letter of the file",
+               "/T 8 dict def T begin /FontType 3 def /FontMatrix [1 0 0 1 0 0] def "
+               "/FontBBox [0 0 0 0] def /Encoding 256 array def 0 1 255 {Encoding exch /A put} for "
+               "/BuildChar {pop pop 0 0 0 0 7 800 setcachedevice 0 0 moveto 7 800 lineto stroke} "
+               "def end /T T definefont setfont 0 0 moveto (A) show");
+        // A pen of 540 points. With the plain matrix of the page, it is one of 135800.
+        QTest::newRow("a wide pen in small units")
+            << QByteArray("gsave .004 dup scale 135800 setlinewidth 2500 2500 moveto 25000 10000 "
+                          "lineto stroke grestore 20000 -30000 moveto 100 0 rlineto stroke")
+            << std::vector<geom::Vec2>{{10, 10}, {20000, -30000}};
+        QTest::newRow("a rectangle with a wide pen in small units")
+            << QByteArray("gsave .004 dup scale 135800 setlinewidth 2500 2500 20000 9000 "
+                          "rectstroke grestore 20000 -30000 moveto 100 0 rlineto stroke")
+            << std::vector<geom::Vec2>{{10, 10}, {20000, -30000}};
+        // By itself, as objects of one colour come together and not in the order of the file.
+        bound("with a pattern under an uneven scale",
+              "300 50 translate 1 .5 scale << /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 "
+              "5 5] /XStep 5 /YStep 5 "
+              "/PaintProc {pop 0 0 moveto 5 5 lineto stroke} >> matrix makepattern setpattern "
+              "0 0 moveto 7 800 lineto stroke",
+              {300, 50});
+    }
+    void paintedInSteps() {
+        if (!m_isThere)
+            QSKIP("Ghostscript is not installed");
+        QFETCH(const QByteArray, drawing);
+        QFETCH(const std::vector<geom::Vec2>, starts);
+        const QByteArray shapes = "/corner {10 10 moveto 40 10 lineto 40 30 lineto} bind def ";
+        Session session(m_registry, hobel::test::emptyProject());
+        QVERIFY(session.run(
+            u"project.import"_s,
+            {{u"sheet"_s, u"s1"_s}, {u"file"_s, write(u"in.eps"_s, eps(shapes + drawing))}},
+            Author::Mcp));
+        const auto contours = contoursIn(session.project());
+        QCOMPARE(contours.size(), starts.size());
+        for (std::size_t i = 0; i < starts.size(); ++i)
+            QVERIFY2(geom::distance(contours[i].start(), starts[i] * kPoint) < 0.001,
+                     qPrintable(QString::number(i)));
+    }
+
+    // Dashed lines come in as whole ones, and the user is told so.
+    void dashesAreTold() {
+        if (!m_isThere)
+            QSKIP("Ghostscript is not installed");
+        for (const char* const drawing :
+             {"10 10 moveto 40 10 lineto stroke", "20 30 40 50 rectstroke",
+              "{0 0 99 99 setbbox 10 10 moveto 40 10 lineto} ustroke"}) {
+            Session session(m_registry, hobel::test::emptyProject());
+            const auto reply = session.run(
+                u"project.import"_s,
+                {{u"sheet"_s, u"s1"_s},
+                 {u"file"_s, write(u"in.eps"_s, eps("[3 2] 0 setdash " + QByteArray(drawing)))}},
+                Author::Mcp);
+            QVERIFY(reply);
+            QCOMPARE(notesOf(reply.value()), QStringList{u"dashed"_s});
+        }
+    }
+
+    // The letters come from the font and not from the file, so they never pass the marks.
+    void lettersAreClosed() {
+        if (!m_isThere)
+            QSKIP("Ghostscript is not installed");
+        for (const char* const drawing :
+             {"(Li) show", "(Li) true charpath fill", "(Li) false charpath eofill"}) {
+            const QString sides = sidesIn("/Helvetica findfont 40 scalefont setfont 10 10 moveto " +
+                                          QByteArray(drawing));
+            QCOMPARE(sides, u"6 closed, 4 closed, 4 closed"_s);
+        }
     }
 
     void unitsCanBeGiven() {

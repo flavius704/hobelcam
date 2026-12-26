@@ -5,8 +5,8 @@ namespace hobel::io {
 
 using geom::Vec2;
 
-LayerSorter::LayerSorter(ImportBuilder& builder, bool byColour, bool closesFilled)
-    : m_builder(builder), m_byColour(byColour), m_closesFilled(closesFilled) {
+LayerSorter::LayerSorter(ImportBuilder& builder, bool byColour, bool fromPostScript)
+    : m_builder(builder), m_byColour(byColour), m_fromPostScript(fromPostScript) {
     if (byColour)
         return;
     builder.layers().emplace_back();
@@ -55,12 +55,13 @@ bool LayerSorter::add(pdf::PaintedPath&& path) {
     qint64 tinyPieces = 0;
     bool isInvalid = false;
     for (pdf::Subpath& subpath : path.subpaths) {
-        if (m_closesFilled && !path.stroke && !subpath.closed && !subpath.segments.empty()) {
+        if (m_fromPostScript && !subpath.closed && !subpath.segments.empty()) {
             const Vec2 start = subpath.segments.front().start();
             const Vec2 end = subpath.segments.back().end();
-            if (start != end)
+            const bool losesItsSide = !path.stroke && !path.isExact;
+            if (start != end && losesItsSide)
                 subpath.segments.push_back(geom::Segment::line(end, start));
-            subpath.closed = true;
+            subpath.closed = start == end || losesItsSide;
         }
         CleanContour clean = cleanContour(subpath.segments, subpath.closed);
         tinyPieces += clean.tinyPieces;
