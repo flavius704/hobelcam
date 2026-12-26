@@ -936,6 +936,54 @@ private slots:
         QVERIFY(distance(out.contours[0].end(), on(to)) < 2.0 * tol::kSamePoint);
     }
 
+    // An arc that is almost closed, and a boundary that runs along the circle over all that is left
+    // of it. Nothing begins or ends in the gap, however small it is.
+    void extendAlongAnArcOverASmallGap_data() {
+        QTest::addColumn<double>("gap");
+        QTest::newRow("0.01 mm") << 0.01;
+        QTest::newRow("0.022 mm") << 0.022;
+        QTest::newRow("0.03 mm") << 0.03;
+        QTest::newRow("0.038 mm") << 0.038;
+        QTest::newRow("0.05 mm") << 0.05;
+    }
+    void extendAlongAnArcOverASmallGap() {
+        QFETCH(double, gap);
+        constexpr double kRadius = 100.0;
+        const double left = gap / kRadius;
+        const auto on = [&](double angle) {
+            return Vec2{std::cos(angle), std::sin(angle)} * kRadius;
+        };
+        // The bulge of the arc from what is left, as its own angle is close to a full turn.
+        const Contour almost =
+            *ContourBuilder(on(0.0)).arcTo(on(-left), 1.0 / std::tan(left / 4.0)).open();
+        const Contour boundary = *ContourBuilder(on(-1.0)).arcTo(on(1.0), std::tan(0.5)).open();
+        for (const Contour& b : {boundary, boundary.reversed()}) {
+            const PathResult result = extend(almost, ContourEnd::End, {b}).result;
+            QCOMPARE(result, R::NoBoundary);
+            const PathResult back = extend(almost.reversed(), ContourEnd::Start, {b}).result;
+            QCOMPARE(back, R::NoBoundary);
+        }
+    }
+
+    // From the review: a line, then short arcs of the circle of the last one, all rounded to six
+    // decimals. Each alone could be a line, all together cannot. The corner is 0.86 um off.
+    void extendStopsAtShortArcsOnItsCircle() {
+        constexpr double kShort = -0.00032836730959967032;
+        const Contour spiral = *ContourBuilder({88.411673, 369.136163})
+                                    .lineTo({89.293819, 369.199782})
+                                    .arcTo({89.293405, 369.205576}, kShort)
+                                    .arcTo({89.292999, 369.21137}, kShort)
+                                    .arcTo({89.2926, 369.217164}, kShort)
+                                    .arcTo({89.292209, 369.22296}, kShort)
+                                    .arcTo({89.291826, 369.228755}, kShort)
+                                    .arcTo({89.29145, 369.234552}, kShort)
+                                    .arcTo({97.76691, 367.770604}, -1.2678850907669583)
+                                    .open();
+        const PathOutcome out = extend(spiral, ContourEnd::End, {});
+        QCOMPARE(out.result, R::Done);
+        QVERIFY(distance(out.contours[0].end(), {89.293819, 369.199782}) < 2.0 * tol::kSamePoint);
+    }
+
     void joinInAnyOrderAndDirection() {
         const Contour a = polyline({{0, 0}, {1, 0}});
         const Contour b = polyline({{2, 0}, {1, 0}});

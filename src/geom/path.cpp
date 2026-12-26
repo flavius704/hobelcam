@@ -571,10 +571,11 @@ PathOutcome extend(const Contour& contour, ContourEnd end, const std::vector<Con
             {Segment::arc(half, last.start(), bulge), turned + rest / 2.0, rest / 2.0, 0.0});
         // The end of a half counts as met by everything within tol::kSamePoint of it, also by
         // what runs along there and neither begins nor ends. So what meets something at the cut
-        // is asked for with a third half, for which the cut is a place like any other.
+        // is asked for with a third half, for which the cut is a place like any other. Only if it
+        // is so short that all of it counts as met by one place, it cannot tell.
         const Vec2 from = centre + rotated(tip - centre, side * rest / 4.0);
         const Vec2 to = centre + rotated(half - centre, side * rest / 4.0);
-        if (distance(from, tip) > tol::kJoinGap)
+        if (distance(from, tip) > 4.0 * tol::kSamePoint)
             overTheCut = {Segment::arc(from, to, bulge), turned + rest / 4.0, rest / 2.0,
                           rest / 4.0};
     }
@@ -600,6 +601,7 @@ PathOutcome extend(const Contour& contour, ContourEnd end, const std::vector<Con
             return touches(b, a.pointAt(std::lerp(from, to, part)));
         });
     };
+    double alongTheCircle = 0.0;
     for (std::size_t i = segments.size() - 1; isArc && i-- > 0;) {
         const Segment& before = contour.segments()[i];
         const double curvature = side / last.radius();
@@ -615,12 +617,13 @@ PathOutcome extend(const Contour& contour, ContourEnd end, const std::vector<Con
             });
         // On the same circle it is no neighbour but in the way. Rounded coordinates give it a
         // slightly other radius. It is the same circle still if it stays there for much longer
-        // than a line could.
+        // than a line could, together with those after it.
         constexpr double kMuchLonger = 10.0;
+        alongTheCircle += before.length();
         const bool isSame =
             apartBy < tol::kSameCurvature * std::abs(curvature) ||
-            (isOnCircle && before.length() > kMuchLonger * std::sqrt(2.0 * tol::kSamePoint /
-                                                                     std::abs(curvature)));
+            (isOnCircle &&
+             alongTheCircle > kMuchLonger * std::sqrt(2.0 * tol::kSamePoint / std::abs(curvature)));
         const double together = isSame
                                     ? 0.0
                                     : distance(before.end(), last.start()) +
