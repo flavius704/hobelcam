@@ -454,10 +454,19 @@ std::optional<Vec2> meeting(const Piece& a, const Piece& b) {
     return std::nullopt;
 }
 
-// Whether nothing of `inner` is outside `outer`. Where the outlines touch it may say no, and that
-// does no harm: a part that is kept beside one around it only takes a little time.
+// Whether `inner` is inside `outer`. If a corner of one lies on the other it is no, as there
+// contains() and meeting() depend on rounding and on how the outlines are drawn. For a hole that
+// is wrong but does no harm: a part that is kept beside one around it only takes a little time.
 bool liesIn(const Part& inner, const Part& outer, const std::function<bool()>& goesOn) {
     if (!std::ranges::all_of(inner.pieces, [&](Vec2 p) { return outer.contains(p); }, &Piece::from))
+        return false;
+    // Outlines that lie on each other for a while always have a corner there.
+    const auto touches = [](const Part& part, const Part& other) {
+        constexpr double kNear = 2.0 * tol::kSamePoint;
+        return std::ranges::any_of(
+            part.pieces, [&](Vec2 p) { return other.distanceTo(p, kNear) < kNear; }, &Piece::from);
+    };
+    if (touches(inner, outer) || touches(outer, inner))
         return false;
     // With all its corners inside it can still cross a hollow in between.
     constexpr int kAtOnce = 4096;

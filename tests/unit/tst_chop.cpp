@@ -797,7 +797,6 @@ private slots:
                 if (nearest(lines, parts) < 10.0 - tol::kSamePoint)
                     wrong << QByteArray::number(turned) + (isReversed ? " reversed" : "");
             }
-        QEXPECT_FAIL("", "The part in the notch counts as lying in the other one.", Continue);
         QVERIFY2(wrong.isEmpty(), wrong.join(", ").constData());
     }
 
