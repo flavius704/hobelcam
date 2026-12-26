@@ -595,6 +595,46 @@ private slots:
         QCOMPARE(stuck, 0);
     }
 
+    // On very large circles rounding finds the place where the segment before touches the arc
+    // far from where they join.
+    void extendNeverRoundToTheOwnStart() {
+        int stuck = 0;
+        for (const double radius : {1e4, 3e5, 2e6, 7e6, 4e7, 9e8})
+            for (int turn = 0; turn < 24; ++turn) {
+                const double way = turn * std::numbers::pi / 12.0 + 0.1;
+                const auto on = [&](double angle) {
+                    return Vec2{std::cos(way + angle), std::sin(way + angle)} * radius;
+                };
+                const Vec2 along{-std::sin(way), std::cos(way)};
+                for (const double sweep : {0.3, 2.5, 5.0}) {
+                    const auto from = [&](ContourBuilder before) {
+                        return *before.arcTo(on(sweep), std::tan(sweep / 4.0)).open();
+                    };
+                    const Contour line =
+                        from(ContourBuilder(on(0.0) - along * (0.6 * radius)).lineTo(on(0.0)));
+                    const Vec2 inner = on(0.0) * 0.4;
+                    const Contour arc = from(ContourBuilder(inner + (on(-1.0) - Vec2{}) * 0.6)
+                                                 .arcTo(on(0.0), std::tan(0.25)));
+                    for (const Contour& c : {line, arc}) {
+                        stuck += extend(c, ContourEnd::End, {}).result != R::NoBoundary;
+                        stuck +=
+                            extend(c.reversed(), ContourEnd::Start, {}).result != R::NoBoundary;
+                    }
+                }
+            }
+        QCOMPARE(stuck, 0);
+        // The segment before still stops an arc that really runs into it.
+        const Contour hook = *ContourBuilder({3e5, -2e5})
+                                  .lineTo({3e5, 0})
+                                  .lineTo({2e5, 0})
+                                  .arcTo({-2e5, 0}, 1.0)
+                                  .open();
+        const PathOutcome out =
+            extend(hook, ContourEnd::End, {polyline({{-1e5, -3e5}, {-1e5, 0}})});
+        QCOMPARE(out.result, R::Done);
+        QVERIFY(distance(out.contours[0].end(), {-1e5, -1e5 * std::sqrt(3.0)}) < 1e-6);
+    }
+
     // One that lies on the circle up to the start is met where it begins.
     void extendStopsAtAnArcOnItsCircle() {
         const auto on = [](double angle) { return Vec2{std::cos(angle), std::sin(angle)} * 100.0; };
@@ -1123,6 +1163,61 @@ private slots:
     }
 
     // It looks at many pairs and gives up, instead of taking hours.
+    // The limits path.h names.
+    void enclosesNothingUpToItsLimits() {
+        // Out and back over a wave of curves.
+        const auto wave = [](int count) {
+            std::vector<Segment> all;
+            for (int i = 0; i < count; ++i)
+                all.push_back(Segment::cubic({2.0 * i, 0}, {2.0 * i + 0.6, 3}, {2.0 * i + 1.4, -3},
+                                             {2.0 * i + 2, 0}));
+            for (int i = count; i-- > 0;)
+                all.push_back(all[std::size_t(i)].reversed());
+            return *Contour::fromSegments(std::move(all), true);
+        };
+        QVERIFY(enclosesNothing(wave(1000)));
+        // One curve again and again.
+        const Segment curve = Segment::cubic({0, 0}, {3, 7}, {6, -5}, {10, 3});
+        const auto again = [&](int count) {
+            std::vector<Segment> all;
+            for (int i = 0; i < count; ++i) {
+                all.push_back(curve);
+                all.push_back(curve.reversed());
+            }
+            return *Contour::fromSegments(std::move(all), true);
+        };
+        QVERIFY(enclosesNothing(again(20)));
+
+        // A zigzag and the way back 0.0005 mm beside it.
+        const auto zigzag = [](int turns) {
+            std::vector<Vec2> points;
+            for (int i = 0; i <= turns + 1; ++i)
+                points.push_back({5.0 * i, i % 2 == 0 ? 0.0 : 10.0});
+            for (int i = turns + 1; i >= 0; --i)
+                points.push_back({5.0 * i, (i % 2 == 0 ? 0.0 : 10.0) + 0.0005});
+            ContourBuilder outline(points.front());
+            for (std::size_t i = 1; i < points.size(); ++i)
+                outline.lineTo(points[i]);
+            return *outline.close();
+        };
+        QVERIFY(enclosesNothing(zigzag(3)));
+        QVERIFY(!enclosesNothing(zigzag(100)));
+
+        // A loop on the way back, by its way round.
+        const auto withLoop = [](double size, double loop) {
+            const double side = loop / 4.0;
+            return polygon({{0, 0},
+                            {size, 0},
+                            {size, side},
+                            {size + side, side},
+                            {size + side, 0},
+                            {size, 0}});
+        };
+        QVERIFY(enclosesNothing(withLoop(1.0, 0.9 * tol::kJoinGap)));
+        QVERIFY(!enclosesNothing(withLoop(1.0, 1.1 * tol::kJoinGap)));
+        QVERIFY(!enclosesNothing(withLoop(0.01, 0.5 * tol::kJoinGap)));
+    }
+
     void enclosesNothingEndsSoon() {
         std::vector<Segment> segments;
         const auto there = Segment::arc({0, 0}, {10, 0}, 0.5);

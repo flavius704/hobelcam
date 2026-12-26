@@ -570,6 +570,14 @@ PathOutcome extend(const Contour& contour, ContourEnd end, const std::vector<Con
             {Segment::arc(half, last.start(), bulge), turned + rest / 2.0, rest / 2.0, 0.0});
     }
 
+    // The segment before an arc often runs smoothly into it. The larger the circle, the farther
+    // from there rounding can find the two to meet, but no farther than they stay together.
+    const Segment* const joined = isArc && contour.segments().size() > 1
+                                      ? &contour.segments()[contour.segments().size() - 2]
+                                      : nullptr;
+    const double together =
+        isArc ? std::max(tol::kJoinGap, std::sqrt(2.0 * last.radius() * tol::kSamePoint)) : 0.0;
+
     for (const Run& run : runs) {
         const Segment& way = run.way;
         if (samePlace(way.start(), way.end()))
@@ -586,8 +594,9 @@ PathOutcome extend(const Contour& contour, ContourEnd end, const std::vector<Con
             const auto meetsAt = [&](const Meeting& m, double t) {
                 const Vec2 place = way.pointAt(t);
                 return samePlace(m.point, place) ||
-                       (distance(m.point, place) < tol::kJoinGap && touches(place) &&
-                        touches(way.pointAt((m.ta + t) / 2.0)));
+                       (distance(m.point, place) <
+                            (obstacle == joined ? together : tol::kJoinGap) &&
+                        touches(place) && touches(way.pointAt((m.ta + t) / 2.0)));
             };
             for (const Meeting& m : meetings(way, *obstacle)) {
                 // Not where it already ends; and an arc never closes on itself.
@@ -655,6 +664,10 @@ bool enclosesNothing(const Contour& contour) {
     // thousands of times gets here.
     const std::size_t mostPairs = 100'000 + 16 * segments.size();
     std::size_t pairs = 0;
+    // To compare curves takes a hundred times as long as lines, so their number does not grow with
+    // the contour. This many take a few seconds.
+    constexpr std::size_t kMostCurves = 100'000;
+    std::size_t curves = 0;
     double alone = 0.0; // the length of what has no way back
     for (std::size_t i = 0; i < segments.size(); ++i) {
         const Segment& segment = segments[i];
@@ -668,6 +681,10 @@ bool enclosesNothing(const Contour& contour) {
                 return false;
             if (!detail::canOverlap(segment, tree.box(i), other, tree.box(k)))
                 return true;
+            const bool areLines =
+                segment.kind() == Segment::Kind::Line && other.kind() == Segment::Kind::Line;
+            if (!areLines && ++curves > kMostCurves)
+                return false;
             for (const detail::Stretch& along : detail::commonStretches(segment, other)) {
                 const auto on = [&](double part) {
                     return nearestParameter(other,
@@ -679,7 +696,7 @@ bool enclosesNothing(const Contour& contour) {
             }
             return true;
         });
-        if (pairs > mostPairs)
+        if (pairs > mostPairs || curves > kMostCurves)
             return false;
         std::ranges::sort(changes);
         int ways = 1;

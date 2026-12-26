@@ -160,8 +160,13 @@ bool isStraight(const Contour& contour);
 
 // Whether a closed contour is straight or runs back over all of its way, up to tol::kCurve beside
 // it: everywhere it goes as often one way as the other. It may turn anywhere and be cut into other
-// segments on the way back. A loop whose way round is shorter than tol::kJoinGap does not count.
-// One that takes too long to tell is said to enclose something.
+// segments on the way back. A loop whose way round is shorter than tol::kJoinGap does not count,
+// or than a tenth of the contour if that is less than 0.1 mm long.
+// It is said to enclose something, though it does not, if
+// - it takes too long to tell: with more than about 20,000 curves, there and back, or a few
+//   hundred that lie on each other;
+// - the way back is beside the way out and turns sharply more than about 7 times: at each turn a
+//   little of one has nothing beside it, and that counts like loops, all together.
 bool enclosesNothing(const Contour& contour);
 
 // Whether `after`, which starts where `before` ends, runs back along it: the middle of the
