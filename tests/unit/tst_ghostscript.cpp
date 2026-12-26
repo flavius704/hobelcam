@@ -680,6 +680,77 @@ private slots:
         QCOMPARE(sides, u"6 closed, 4 closed, 4 closed"_s);
     }
 
+    // The cell of a pattern and a letter that is only measured are painted, but not on the page.
+    // Their places are other ones, and must not make the page large, as that rounds the drawing.
+    void paintedElsewhere_data() {
+        QTest::addColumn<QByteArray>("before");
+        const QByteArray cell = "/PatternType 1 /TilingType 1 /BBox [0 0 10 10] /XStep 10 "
+                                "/YStep 10 ";
+        QTest::newRow("coloured pattern")
+            << "<< " + cell +
+                   "/PaintType 1 /PaintProc { pop 1 0 0 setrgbcolor 2 2 moveto 8 8 lineto "
+                   "stroke } >> matrix makepattern setpattern";
+        QTest::newRow("hatch without colour")
+            << "<< " + cell +
+                   "/PaintType 2 /PaintProc { pop 0 0 moveto 10 10 lineto stroke } >> matrix "
+                   "makepattern [/Pattern /DeviceGray] setcolorspace 0 exch setcolor";
+        const QByteArray font =
+            "/Drawn << /FontType 3 /FontMatrix [.01 0 0 .01 0 0] /FontBBox [0 0 100 100] "
+            "/Encoding 256 array 0 1 255 { 1 index exch /a put } for /BuildChar { pop pop "
+            "100 0 0 0 100 100 setcachedevice 0 0 moveto 90 0 lineto 90 90 lineto fill } >> "
+            "definefont 10 scalefont setfont ";
+        QTest::newRow("measured letter") << font + "(abc) stringwidth pop pop";
+    }
+    void paintedElsewhere() {
+        if (!m_isThere)
+            QSKIP("Ghostscript is not installed");
+        QFETCH(const QByteArray, before);
+        const auto reply = import(
+            eps(before + " 10.123 10.377 moveto 60.123 10.377 lineto 60.123 60.611 lineto fill"));
+        QCOMPARE(differs(reply, {{10.123, 10.377}, {60.123, 60.611}}, 0.002), QString());
+        QVERIFY(!notesOf(reply.value()).contains(u"coarse"_s));
+    }
+
+    // Lines that are cut must not stand in for letters that are missing.
+    void missingPathsBesideClippedOnes() {
+        if (!m_isThere)
+            QSKIP("Ghostscript is not installed");
+        const QByteArray clipped = "gsave 0 0 20 20 rectclip 0 1 4 { 2 mul 1 add dup 0 moveto "
+                                   "50 lineto stroke } for grestore ";
+        const QByteArray letters =
+            "gsave /Helvetica findfont dup length dict copy dup /FID undef dup /PaintType 2 put "
+            "dup /StrokeWidth 20 put /Thin exch definefont 40 scalefont setfont "
+            "[1 .3 3.1 .97 0 0] concat 10 10 moveto (Li) show grestore";
+        const auto count = [](const QString& sides) { return sides.split(u", "_s).size(); };
+        const auto alone = count(sidesIn(letters));
+        QCOMPARE(alone, 3);
+        QCOMPARE(count(sidesIn(clipped + letters)), alone + 5);
+    }
+
+    // With units the drawing is magnified, which has to happen once and to end well.
+    void ownInstallWithUnits_data() {
+        QTest::addColumn<QByteArray>("drawing");
+        QTest::newRow("taken back by restore")
+            << QByteArray("save systemdict begin << /Install { 2 2 scale } >> setpagedevice end "
+                          ".1 .1 moveto .4 .3 lineto stroke restore "
+                          ".5 .5 moveto .8 .6 lineto stroke");
+        QTest::newRow("ours twice")
+            << QByteArray("<< /Install [ currentpagedevice /Install get /exec load "
+                          "currentpagedevice /Install get /exec load ] cvx >> setpagedevice "
+                          ".2 .2 moveto .8 .6 lineto stroke");
+    }
+    void ownInstallWithUnits() {
+        if (!m_isThere)
+            QSKIP("Ghostscript is not installed");
+        QFETCH(const QByteArray, drawing);
+        const auto reply = import(eps(drawing), {{u"units"_s, u"cm"_s}});
+        const double centimetre = 72.0 / 2.54;
+        QCOMPARE(differs(reply,
+                         {{.2 * centimetre, .2 * centimetre}, {.8 * centimetre, .6 * centimetre}},
+                         0.002),
+                 QString());
+    }
+
     // With other dots less is drawn here, which stands for what Ghostscript leaves out.
     void missingPathsAreTold() {
         if (!m_isThere)
