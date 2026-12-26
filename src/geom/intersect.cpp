@@ -256,19 +256,31 @@ double nearestFrom(const Segment& s, Vec2 p, double hint) {
     std::vector<double> gaps;
     for (double t : turns)
         gaps.push_back(distance(p, s.pointAt(t)));
-    // Between neighbouring turns the distance only rises or only falls.
+    // Between neighbouring turns the distance only rises or only falls. Where the cubic
+    // stands still, or p is a centre of its curvature, many turns lie so close together
+    // that rounding decides which of them is nearer. A rise that small does not end the way.
+    const Bounds box = s.bounds();
+    const double size = std::max({std::abs(box.min.x), std::abs(box.min.y), std::abs(box.max.x),
+                                  std::abs(box.max.y), std::abs(p.x), std::abs(p.y)});
+    const double rounding = 64.0 * std::numeric_limits<double>::epsilon() * size;
+    const auto walk = [&](std::size_t from, int step) {
+        std::size_t best = from;
+        for (std::size_t k = from; k < turns.size() && gaps[k] <= gaps[best] + rounding;
+             k += static_cast<std::size_t>(step))
+            if (gaps[k] < gaps[best])
+                best = k;
+        return best;
+    };
     const auto after = std::upper_bound(turns.begin(), turns.end(), hint);
-    std::size_t k =
+    const std::size_t right =
         after == turns.end() ? turns.size() - 1 : static_cast<std::size_t>(after - turns.begin());
-    if (k > 0 && gaps[k - 1] < gaps[k]) {
-        --k;
-        while (k > 0 && gaps[k - 1] < gaps[k])
-            --k;
-    } else {
-        while (k + 1 < turns.size() && gaps[k + 1] < gaps[k])
-            ++k;
-    }
-    return turns[k];
+    const std::size_t left = right > 0 ? right - 1 : 0;
+    const std::size_t back = walk(left, -1);
+    const std::size_t on = walk(right, 1);
+    const double rise = gaps[right] - gaps[left];
+    if (std::abs(rise) <= rounding)
+        return turns[gaps[back] < gaps[on] ? back : on];
+    return turns[rise > 0.0 ? back : on];
 }
 
 // Every place where s comes within kSamePoint of p and is nearer than on both sides:

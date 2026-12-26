@@ -90,8 +90,7 @@ Segment partOf(const Segment& s, double from, double to, Vec2 p, Vec2 q) {
         Segment part = to < 1.0 ? s.split(to).first : s;
         if (from > 0.0)
             part = part.split(from / to).second;
-        return Segment::cubic(p, part.control1() + (p - part.start()),
-                              part.control2() + (q - part.end()), q);
+        return part.withEnds(p, q);
     }
     }
     return Segment::line(p, q);
@@ -250,6 +249,7 @@ private:
                    std::vector<Cut> cuts, std::vector<Piece>& pieces) const;
     void cutWhereTheyMeet();
     bool cutOnce();
+    static bool partSlowly(const Piece& a, const Piece& b, const Meeting& meeting);
     bool sameCourse(const Piece& a, const Piece& b) const;
     void mergeEqual();
     std::vector<Count> countRight(double probe) const;
@@ -317,9 +317,38 @@ void Combiner::addPieces(std::size_t source, double from, double to, std::size_t
 // repeated until nothing changes. If it does not settle, the check of the outline
 // decides.
 void Combiner::cutWhereTheyMeet() {
-    constexpr int kPasses = 16;
+    constexpr int kPasses = 64;
     for (int pass = 0; pass < kPasses && cutOnce(); ++pass) {
     }
+}
+
+// Whether two pieces with a common node have only run along each other from there to
+// where they meet. A cut there would not change the outline, but it would move both
+// ends by up to the tolerance. Where two large arcs of nearly the same radius touch,
+// that brings them closer beyond the cut, so that the next pass finds another place a
+// little further on, up to thousands of times with radii of a few metres.
+bool Combiner::partSlowly(const Piece& a, const Piece& b, const Meeting& meeting) {
+    // Nearer to the node than any place where the winding numbers are counted, so that
+    // these agree on which piece is on which side, even if the two cross on the way.
+    constexpr double kNearNode = 0.1;
+    constexpr int kChecks = 7;
+    const auto fromNode = [&](bool startOfA, bool startOfB) {
+        if ((startOfA ? a.start : a.end) != (startOfB ? b.start : b.end))
+            return false;
+        const double onA = startOfA ? meeting.ta : 1.0 - meeting.ta;
+        const double onB = startOfB ? meeting.tb : 1.0 - meeting.tb;
+        if (!(onA > 0.0 && onA < kNearNode && onB > 0.0 && onB < kNearNode))
+            return false;
+        for (int i = 1; i <= kChecks; ++i) {
+            const double t = onA * i / (kChecks + 1);
+            const Vec2 p = a.shape.pointAt(startOfA ? t : 1.0 - t);
+            if (distance(p, b.shape.pointAt(nearestParameter(b.shape, p))) > 2.0 * tol::kSamePoint)
+                return false;
+        }
+        return true;
+    };
+    return fromNode(true, true) || fromNode(true, false) || fromNode(false, true) ||
+           fromNode(false, false);
 }
 
 bool Combiner::cutOnce() {
@@ -349,6 +378,8 @@ bool Combiner::cutOnce() {
                 p.box.max.y + tol::kSamePoint < q.box.min.y)
                 continue;
             for (const Meeting& m : meetings(p.shape, q.shape)) {
+                if (partSlowly(p, q, m))
+                    continue;
                 const std::size_t node = m_nodes.at(m.point);
                 cut(i, m.ta, node);
                 cut(j, m.tb, node);

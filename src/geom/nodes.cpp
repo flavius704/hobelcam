@@ -349,7 +349,8 @@ std::optional<Contour> moveHandle(const Contour& contour, std::size_t node, Node
     constexpr double kLeast = 2.0 * tol::kSamePoint;
     const Node now = nodeAt(contour, node);
     const bool isSymmetric = now.type == NodeType::Symmetric;
-    if (!alone && (isSymmetric || now.type == NodeType::Smooth)) {
+    const bool isTurning = !alone && (isSymmetric || now.type == NodeType::Smooth);
+    if (isTurning) {
         const std::size_t other = *beside(contour, node, opposite);
         Vec2 way = to - now.at;
         if (length(way) < kLeast)
@@ -369,8 +370,9 @@ std::optional<Contour> moveHandle(const Contour& contour, std::size_t node, Node
         to = now.at + way;
     }
     segments[*own] = withHandle(segments[*own], side, to);
-    const auto next = beside(contour, node, opposite);
-    if (isPoint(segments[*own], 2.0 * kLeast) || (next && isPoint(segments[*next], 2.0 * kLeast)))
+    // Of the two only what changed: a line of no length may stay beside the handle.
+    if (isPoint(segments[*own], 2.0 * kLeast) ||
+        (isTurning && isPoint(segments[*beside(contour, node, opposite)], 2.0 * kLeast)))
         return std::nullopt;
     return Contour::fromSegments(std::move(segments), contour.closed());
 }
