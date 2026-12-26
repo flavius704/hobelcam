@@ -702,6 +702,48 @@ private slots:
         QCOMPARE(missed, 0);
     }
 
+    // The same with any number of attributes and namespaces of any length, also none. Without
+    // the second one all are accepted and written.
+    void theSameAttributeTwiceAmongAnyNamespaces() {
+        const HblRead read = open(withPath("d=\"M 0 0 L 1 1\""));
+        QCOMPARE(codeOf(read), str("accepted"));
+        std::mt19937 random(45);
+        for (int round = 0; round < 1500; ++round) {
+            std::vector<QString> uris{QString()};
+            for (int i = int(random() % 12); i >= 0; --i) {
+                const int length = std::array{1, 2, 15, 16, 17, 18, 40, 300}[random() % 8];
+                const QString uri =
+                    QString(length, QChar(char16_t('a' + random() % 26))) + QString::number(i);
+                uris.push_back(uri);
+                uris.push_back(QString(uri.constData(), uri.size())); // equal in other memory
+            }
+            doc::Attributes attributes;
+            const int count = 1 + int(random() % 90);
+            for (int i = 0; i < count; ++i) {
+                const std::size_t uri = random() % uris.size();
+                attributes.push_back({uris[uri],
+                                      QStringLiteral("a%1").arg(i),
+                                      {},
+                                      uri ? QStringLiteral("p%1").arg(uri) : QString()});
+            }
+            std::ranges::shuffle(attributes, random);
+            const doc::Project good = withUnknown(read.project, attributes);
+            const auto refused = HblSizes().check(good, kWriter);
+            QVERIFY2(!refused, qPrintable(refused ? refused->message : QString()));
+            QVERIFY(!hblEntries(good, kWriter, {}).error);
+
+            attributes.push_back(attributes[random() % attributes.size()]);
+            std::ranges::shuffle(attributes, random);
+            const doc::Project bad = withUnknown(read.project, attributes);
+            const auto twice = HblSizes().check(bad, kWriter);
+            QVERIFY2(twice, qPrintable(QStringLiteral("round %1").arg(round)));
+            QCOMPARE(twice->code, str("invalid_project"));
+            const HblEntries made = hblEntries(bad, kWriter, {});
+            QVERIFY(made.error);
+            QVERIFY(made.entries.empty());
+        }
+    }
+
     // What is counted is what is written, and the attributes are in the order of the format.
     void countedAndWrittenWithAnyNamespace() {
         const HblRead read = open(withPath("d=\"M 0 0 L 1 1\""));
@@ -723,7 +765,7 @@ private slots:
         for (int round = 0; round < 100; ++round) {
             std::vector<QString> uris;
             for (int i = 0; i < 6; ++i) {
-                const int length = std::array{1, 128, 255, 256, 257, 258, 1000}[random() % 7];
+                const int length = std::array{1, 15, 16, 17, 18, 64, 65, 256, 1000}[random() % 9];
                 QString uri;
                 while (uri.size() < length)
                     uri += letters[random() % letters.size()];
@@ -859,9 +901,10 @@ private slots:
               read.readOnly ? qPrintable(read.readOnly->message) : "no");
     }
 
-    // To measure the same for 120 namespaces of 256 characters, too short to be looked at only
-    // once, with 5 bytes for each character in the file. Each of REVIEW_SHORT_OBJECTS objects in
-    // one sheet names them all in a value.
+    // To measure the same for 120 namespaces of REVIEW_SHORT_LENGTH characters (256 if not set),
+    // with 5 bytes for each character in the file. Each of REVIEW_SHORT_OBJECTS objects in one
+    // sheet names them all in a value. With REVIEW_SHORT_OWN=1 each object declares them itself,
+    // so that no two have the memory of a namespace in common.
     void manyObjectsWithShorterNamespaces() {
 #ifdef __SANITIZE_ADDRESS__
         QSKIP("Takes minutes under the sanitizer");
@@ -869,19 +912,23 @@ private slots:
         const int objects = qEnvironmentVariableIntValue("REVIEW_SHORT_OBJECTS");
         if (!objects)
             QSKIP("Only to measure.");
+        const int length = qEnvironmentVariableIntValue("REVIEW_SHORT_LENGTH");
+        const bool own = qEnvironmentVariableIntValue("REVIEW_SHORT_OWN") != 0;
         QByteArray declarations;
         QByteArray value;
         for (int i = 0; i < 120; ++i) {
             const QByteArray prefix{1, char('A' + i % 26)};
             const QByteArray name = prefix + QByteArray::number(i / 26);
-            declarations += " xmlns:" + name + "=\"" + QByteArray("&amp;").repeated(256) + '"';
+            declarations += " xmlns:" + name + "=\"" +
+                            QByteArray(own ? "u" : "&amp;").repeated(length ? length : 256) + '"';
             value += name + ": ";
         }
         QByteArray paths;
         for (int i = 1; i <= objects; ++i)
-            paths += "<path id=\"v" + QByteArray::number(i) + "\" d=\"M 0 0 L 1 1\" a=\"" + value +
-                     "\"/>\n";
-        const QByteArray text = svg(layer("l1", paths) + layer("l2", {}), declarations);
+            paths += "<path id=\"v" + QByteArray::number(i) + "\" d=\"M 0 0 L 1 1\"" +
+                     (own ? declarations : QByteArray()) + " a=\"" + value + "\"/>\n";
+        const QByteArray text =
+            svg(layer("l1", paths) + layer("l2", {}), own ? QByteArray() : declarations);
         const qint64 size = text.size();
         QElapsedTimer timer;
         timer.start();
