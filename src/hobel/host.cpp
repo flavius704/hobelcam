@@ -144,7 +144,8 @@ std::optional<doc::Error> Host::beFound() {
         const auto address = m_registration->address();
         if (!address)
             return address.error();
-        // Closing would drop those that have connected and are not accepted yet.
+        // Closing drops those that have connected and are not accepted yet. This saves the ones
+        // Qt knows of. The others are still with the system and try again.
         accept();
         m_server.close();
         if (!proto::listenPrivately(m_server, address.value()))

@@ -238,9 +238,14 @@ std::optional<doc::Error> Registration::startMove(PathLock lock) {
 }
 
 void Registration::finishMove() {
-    // If the old record stays, it leads here, and hello refuses its path.
-    if (m_isPublished)
+    // An old record that stays leads here, where hello refuses its path. Nobody could open that
+    // file until this host ends, so it goes even if only its lock was removed by somebody.
+    if (m_isPublished) {
         m_lock->removeRecord();
+        const auto left = registry().find(path());
+        if (left && left.value() == m_record)
+            registry().m_folder->remove(recordName(path()));
+    }
     m_record.path = m_next->path().shared();
     m_isPublished = true;
     m_lock.emplace(*std::move(m_next));

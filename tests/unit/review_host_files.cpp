@@ -929,12 +929,9 @@ private slots:
         write(file("theirs"), "of somebody else");
         QVERIFY(QFile::remove(file("job.hbl")) && QFile::link(file("theirs"), file("job.hbl")));
         const QString code = codeOf(saveAs(*gui, str("job.hbl/")));
-        QEXPECT_FAIL("", "Found in the review: the own path is not recognised.", Continue);
         QCOMPARE(code, str("file_changed"));
         const QString overwritten = codeOf(saveAs(*gui, str("job.hbl/"), true));
-        QEXPECT_FAIL("", "Found in the review: it follows the link.", Continue);
         QCOMPARE(overwritten, str("not_a_file"));
-        QEXPECT_FAIL("", "Found in the review: the file at its end is overwritten.", Continue);
         QCOMPARE(bytesOf(file("theirs")), "of somebody else");
     }
 
@@ -978,8 +975,6 @@ private slots:
         QVERIFY(QFile::remove(file("run/hobelcam/") + from.key() + str(".lock")));
         QCOMPARE(doneAt(saveAs(*gui, str("new.hbl"))), 2);
         auto next = start(from, Mode::Open);
-        QEXPECT_FAIL("", "Found in the review: the old record stays and leads to the first host.",
-                     Abort);
         QVERIFY(next);
         QCOMPARE(doneAt(draw(*next)), 1);
     }

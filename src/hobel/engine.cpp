@@ -62,7 +62,11 @@ doc::Result<proto::ProjectPath> destination(const QString& path) {
 bool isAt(const proto::ProjectPath& project, const QString& path) {
     if (project.isUntitled())
         return false;
-    const QFileInfo asked(path);
+    // A separator at the end counts for nothing, as in ProjectPath.
+    QString name = QDir::fromNativeSeparators(path);
+    while (name.endsWith(u'/'))
+        name.chop(1);
+    const QFileInfo asked(name);
     if (asked.canonicalFilePath() == project.file())
         return true;
     const QString folder = QFileInfo(asked.path()).canonicalFilePath();
