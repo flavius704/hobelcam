@@ -635,6 +635,120 @@ private slots:
         QVERIFY(distance(out.contours[0].end(), {-1e5, -1e5 * std::sqrt(3.0)}) < 1e-6);
     }
 
+    // Also with short pieces before it, or with an arc of almost the same size.
+    void extendNeverRoundToWhatLeadsToIt() {
+        int stuck = 0;
+        int missed = 0;
+        for (const double radius : {1e3, 1e4, 1e5, 1e6, 1e7, 1e8})
+            for (int turn = 0; turn < 24; ++turn) {
+                const double way = turn * std::numbers::pi / 12.0 + 0.1;
+                const auto on = [&](double angle) {
+                    return Vec2{std::cos(way + angle), std::sin(way + angle)} * radius;
+                };
+                const Vec2 along{-std::sin(way), std::cos(way)};
+                std::vector<ContourBuilder> before;
+                for (const std::vector<double>& cuts :
+                     {std::vector{0.05}, {0.5}, {0.02, 0.05, 0.3, 0.9}, {3.0}}) {
+                    before.push_back(ContourBuilder(on(0.0) - along * (0.6 * radius)));
+                    for (auto cut = cuts.rbegin(); cut != cuts.rend(); ++cut)
+                        before.back().lineTo(on(0.0) - along * *cut);
+                    before.back().lineTo(on(0.0));
+                }
+                for (const double size : {0.99, 0.999, 0.9999, 1.0001, 1.001, 1.01}) {
+                    const Vec2 centre = on(0.0) * (1.0 - size);
+                    const Vec2 from = centre + (on(-0.7) - Vec2{}) * size;
+                    before.push_back(ContourBuilder(from).arcTo(on(0.0), std::tan(0.7 / 4.0)));
+                }
+                for (ContourBuilder& each : before) {
+                    const Contour c = *each.arcTo(on(0.5), std::tan(0.125)).open();
+                    stuck += extend(c, ContourEnd::End, {}).result != R::NoBoundary;
+                    stuck += extend(c.reversed(), ContourEnd::Start, {}).result != R::NoBoundary;
+                    // What crosses the circle shortly before its start still stops it.
+                    const Vec2 place = on(-20.0 / radius);
+                    const Vec2 out = (on(0.0) - Vec2{}) * (5.0 / radius);
+                    const Contour wall = *ContourBuilder(place - out).lineTo(place + out).open();
+                    const PathOutcome found = extend(c, ContourEnd::End, {wall});
+                    missed +=
+                        found.result != R::Done || distance(found.contours[0].end(), place) > 1e-3;
+                }
+            }
+        QCOMPARE(stuck, 0);
+        QCOMPARE(missed, 0);
+    }
+
+    // Review of M4-31. A short straight piece leads to the arc, and before that a loop goes 0.4 mm
+    // to both sides of the circle. That crosses it as clearly as any wall.
+    void extendStopsAtALoopBesideItsStart() {
+        const double radius = 1e6;
+        const Contour c = *ContourBuilder({-4.2, -4.2})
+                               .lineTo({-1.4, -0.4})
+                               .cubicTo({-1.26, 0.4}, {-1.0, 0.4}, {-0.85, 0.0})
+                               .lineTo({0, 0})
+                               .arcTo({radius, radius}, std::tan(std::numbers::pi / 8.0))
+                               .open();
+        const PathOutcome out = extend(c, ContourEnd::End, {});
+        QCOMPARE(out.result, R::Done);
+        const Vec2 end = out.contours[0].end();
+        QVERIFY2(end.x > -1.4 && end.x < -1.2, qPrintable(QString::number(end.x)));
+    }
+
+    // Review of M4-31. An S of two arcs with a kink as rounded numbers make it. They meet again
+    // shortly before the start and are nowhere more than 0.0000004 mm apart until there.
+    void extendNeverRoundToAnSWithATinyKink_data() {
+        QTest::addColumn<double>("radius");
+        QTest::newRow("100 mm") << 100.0;
+        QTest::newRow("1 m") << 1e3;
+        QTest::newRow("10 m") << 1e4;
+        QTest::newRow("100 m") << 1e5;
+    }
+    void extendNeverRoundToAnSWithATinyKink() {
+        QFETCH(double, radius);
+        const double kink = -1.1e-3 / std::sqrt(radius);
+        const Vec2 from = rotated({-radius * std::sin(0.5), radius * (std::cos(0.5) - 1.0)}, kink);
+        const Contour c = *ContourBuilder(from)
+                               .arcTo({0, 0}, -std::tan(0.125))
+                               .arcTo({radius, radius}, std::tan(std::numbers::pi / 8.0))
+                               .open();
+        QCOMPARE(extend(c, ContourEnd::End, {}).result, R::NoBoundary);
+    }
+
+    // Review of M4-31. A line, 0.3 mm of an arc of almost the same size, and the arc. All that is
+    // less than 0.000001 mm from the circle until the line crosses it 0.31 mm before the start.
+    void extendNeverRoundToALineBeforeAShortArc() {
+        const double radius = 1e3;
+        const double other = 0.999 * radius;
+        const double turn = 0.3 / other;
+        const Vec2 joint{-other * std::sin(turn), other * (1.0 - std::cos(turn))};
+        const Contour c =
+            *ContourBuilder(joint - Vec2{std::cos(turn), -std::sin(turn)} * (0.4 * radius))
+                 .lineTo(joint)
+                 .arcTo({0, 0}, std::tan(turn / 4.0))
+                 .arcTo({radius, radius}, std::tan(std::numbers::pi / 8.0))
+                 .open();
+        QCOMPARE(extend(c, ContourEnd::End, {}).result, R::NoBoundary);
+    }
+
+    // Second review of M4-31. Less is left of the circle than the line before the arc stays with
+    // it: the two are found to meet in the middle, nearer to the tip than to the start.
+    void extendNeverIntoAGapTheLineBeforeFills_data() {
+        QTest::addColumn<double>("radius");
+        QTest::newRow("1 m") << 1e3;
+        QTest::newRow("10 m") << 1e4;
+        QTest::newRow("1 km") << 1e6;
+    }
+    void extendNeverIntoAGapTheLineBeforeFills() {
+        QFETCH(double, radius);
+        const double gap = 0.5 * std::sqrt(2.0 * radius * tol::kSamePoint);
+        const double sweep = 2.0 * std::numbers::pi - gap / radius;
+        const Vec2 tip = Vec2{std::sin(sweep), 1.0 - std::cos(sweep)} * radius;
+        const Contour c = *ContourBuilder(Vec2{-radius, 0.0})
+                               .lineTo({0, 0})
+                               .arcTo(tip, std::tan(sweep / 4.0))
+                               .open();
+        QCOMPARE(extend(c, ContourEnd::End, {}).result, R::NoBoundary);
+        QCOMPARE(extend(c.reversed(), ContourEnd::Start, {}).result, R::NoBoundary);
+    }
+
     // One that lies on the circle up to the start is met where it begins.
     void extendStopsAtAnArcOnItsCircle() {
         const auto on = [](double angle) { return Vec2{std::cos(angle), std::sin(angle)} * 100.0; };
