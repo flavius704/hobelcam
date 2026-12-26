@@ -472,14 +472,16 @@ private slots:
     }
 
     // A line shorter than the gap is no loop. It must not become a closed contour
-    // without area, and here it is the link between two longer lines.
+    // without area. Between two longer lines, its own ends are near each other too, so nobody can
+    // say which belong together: they stay apart, and the place is named.
     void joinDoesNotCloseATinyLineOntoItself() {
         const Contour tiny = polyline({{10.008, 0}, {10.013, 0}});
         const JoinOutcome alone = join({tiny}, tol::kJoinGap);
         QVERIFY(!alone.contours[0].closed());
         const JoinOutcome chain = join(
             {polyline({{0, 0}, {10, 0}}), tiny, polyline({{10.021, 0}, {20, 0}})}, tol::kJoinGap);
-        QCOMPARE(chain.contours.size(), std::size_t{1});
+        QCOMPARE(chain.contours.size(), std::size_t{3});
+        QVERIFY(!chain.crowded.empty());
     }
 
     // The input order must not decide which ends are joined. A grid of points with a

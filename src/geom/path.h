@@ -98,8 +98,6 @@ PathOutcome extend(const Contour& contour, ContourEnd end, const std::vector<Con
 
 // Which ends join() joins, of those that are near each other.
 enum class JoinRule {
-    // Each end with the nearest one that is still free.
-    NearestFirst,
     // Only two ends that have no third one near either of them, so that nobody has to guess
     // which was meant, and that do not run back along each other from there, as doubled lines
     // do.
@@ -140,13 +138,11 @@ struct JoinOutcome {
 };
 
 // Joins open contours end to end where their ends lie within `gap`, or within
-// tol::kSamePoint whatever `gap` is, reversing contours where needed. Pairs are
-// taken nearest first; exact ties go to the pair whose midpoint is further
-// left, then lower, then to the lower input indices. Each end joins at most
-// once, and a chain whose own two ends are paired is closed. That does not happen if
+// tol::kSamePoint whatever `gap` is, reversing contours where needed. Which ones, `rule`
+// says. A chain whose own two ends are paired is closed. That does not happen if
 // the whole chain is no longer than the gap, as its ends are then always near each
 // other. A `gap` that is not finite or below 0 counts as 0. Closed inputs pass
-// through unchanged. With another JoinRule the pairs are chosen as said there.
+// through unchanged.
 //
 // Ends within tol::kJoinGap are moved to their midpoint, and with Bridge::Move all are: a
 // line's end moves, an arc keeps its bulge and a cubic's end control point moves with its
@@ -155,7 +151,7 @@ struct JoinOutcome {
 // segment's ends within tol::kSamePoint of each other, a line closes the gap instead. Other
 // gaps get their line or curve after everything has been moved.
 JoinOutcome join(const std::vector<Contour>& contours, double gap,
-                 JoinRule rule = JoinRule::NearestFirst, Bridge bridge = Bridge::Move);
+                 JoinRule rule = JoinRule::OnlyPairs, Bridge bridge = Bridge::Move);
 
 // Whether `after`, which starts where `before` ends, runs back along it: the middle of the
 // shorter one and the places a quarter from its ends lie within `width` of the other, or within
