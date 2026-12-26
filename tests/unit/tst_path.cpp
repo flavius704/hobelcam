@@ -832,6 +832,48 @@ private slots:
         }
     }
 
+    // A boundary that goes almost all the way round and ends exactly half way: the end stops there,
+    // though the boundary begins again a little further on and goes on to the start.
+    void extendStopsWhereAnArcEndsHalfWayRound_data() {
+        QTest::addColumn<double>("sweep");
+        QTest::addColumn<double>("gap");
+        QTest::newRow("quarter circle, 2 degrees") << 90.0 << 2.0;
+        QTest::newRow("quarter circle, 30 degrees") << 90.0 << 30.0;
+        QTest::newRow("quarter circle, 40 degrees") << 90.0 << 40.0;
+        QTest::newRow("half circle, 15 degrees") << 180.0 << 15.0;
+        QTest::newRow("three quarters, 10 degrees") << 270.0 << 10.0;
+    }
+    void extendStopsWhereAnArcEndsHalfWayRound() {
+        QFETCH(double, sweep);
+        QFETCH(double, gap);
+        const double half = 180.0 + sweep / 2.0;
+        for (const double side : {1.0, -1.0}) {
+            const auto on = [&](double degrees) {
+                const double angle = side * degrees * std::numbers::pi / 180.0;
+                return Vec2{std::cos(angle), std::sin(angle)} * 100.0;
+            };
+            const auto arc = [&](double a, double b) {
+                return *ContourBuilder(on(a))
+                            .arcTo(on(b), side * std::tan((b - a) * std::numbers::pi / 720.0))
+                            .open();
+            };
+            const Contour part = arc(0.0, sweep);
+            const Contour boundary = arc(half + gap - 360.0, half);
+            for (const Contour& b : {boundary, boundary.reversed()}) {
+                const PathOutcome out = extend(part, ContourEnd::End, {b});
+                QCOMPARE(out.result, R::Done);
+                QEXPECT_FAIL("quarter circle, 2 degrees", "goes on over the gap", Abort);
+                QEXPECT_FAIL("quarter circle, 30 degrees", "goes on over the gap", Abort);
+                QEXPECT_FAIL("half circle, 15 degrees", "goes on over the gap", Abort);
+                QEXPECT_FAIL("three quarters, 10 degrees", "goes on over the gap", Abort);
+                QVERIFY(distance(out.contours[0].end(), on(half)) < tol::kSamePoint);
+                const PathOutcome back = extend(part.reversed(), ContourEnd::Start, {b});
+                QCOMPARE(back.result, R::Done);
+                QVERIFY(distance(back.contours[0].start(), on(half)) < tol::kSamePoint);
+            }
+        }
+    }
+
     // The arc before is on the same circle and longer than what is left of it. The end is on it
     // already and meets nothing before its own start.
     void extendNeverIntoAGapOnAnArcOfItsCircle() {
