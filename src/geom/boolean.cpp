@@ -249,6 +249,7 @@ private:
                    std::vector<Cut> cuts, std::vector<Piece>& pieces) const;
     void cutWhereTheyMeet();
     bool cutOnce();
+    std::vector<Cut> shortening(const Piece& piece, std::vector<Cut> cuts) const;
     static bool partSlowly(const Piece& a, const Piece& b, const Meeting& meeting);
     bool sameCourse(const Piece& a, const Piece& b) const;
     void mergeEqual();
@@ -351,6 +352,26 @@ bool Combiner::partSlowly(const Piece& a, const Piece& b, const Meeting& meeting
            fromNode(false, false);
 }
 
+// The cuts that leave only parts shorter than the piece. Nodes little more than the tolerance
+// apart can lie on the pieces between each other: of three, every one on the piece between
+// the other two. Cut there, each piece would become the other two and those would be cut
+// again, twice as many in every pass.
+std::vector<Combiner::Cut> Combiner::shortening(const Piece& piece, std::vector<Cut> cuts) const {
+    std::ranges::stable_sort(cuts, {}, &Cut::t);
+    const Vec2 end = m_nodes[piece.end];
+    const double whole = distance(m_nodes[piece.start], end);
+    Cut last{piece.from, piece.start};
+    std::erase_if(cuts, [&](const Cut& cut) {
+        const Vec2 at = m_nodes[cut.node];
+        if (!(cut.t > last.t) || cut.node == last.node ||
+            distance(m_nodes[last.node], at) >= whole || distance(at, end) >= whole)
+            return true;
+        last = cut;
+        return false;
+    });
+    return cuts;
+}
+
 bool Combiner::cutOnce() {
     std::vector<std::size_t> order(m_pieces.size());
     for (std::size_t i = 0; i < order.size(); ++i)
@@ -358,13 +379,11 @@ bool Combiner::cutOnce() {
     std::ranges::stable_sort(order, {}, [&](std::size_t i) { return m_pieces[i].box.min.x; });
 
     std::vector<std::vector<Cut>> cuts(m_pieces.size());
-    bool any = false;
     const auto cut = [&](std::size_t i, double t, std::size_t node) {
         const Piece& p = m_pieces[i];
         if (t <= 0.0 || t >= 1.0 || node == p.start || node == p.end)
             return;
         cuts[i].push_back({std::lerp(p.from, p.to, t), node});
-        any = true;
     };
     std::vector<std::size_t> active;
     for (std::size_t i : order) {
@@ -386,6 +405,13 @@ bool Combiner::cutOnce() {
             }
         }
         active.push_back(i);
+    }
+    bool any = false;
+    for (std::size_t i = 0; i < m_pieces.size(); ++i) {
+        if (cuts[i].empty())
+            continue;
+        cuts[i] = shortening(m_pieces[i], std::move(cuts[i]));
+        any = any || !cuts[i].empty();
     }
     if (!any)
         return false;
