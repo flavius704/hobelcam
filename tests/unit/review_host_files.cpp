@@ -943,6 +943,18 @@ private slots:
         const QString expected = codeOf(save(*gui));
         const QString code = codeOf(saveAs(*gui, str("jobs/own.hbl")));
         QCOMPARE(code, expected);
+        QVERIFY(QDir(m_dir->path()).mkpath(str("deep/in")) &&
+                QDir(m_dir->path()).mkdir(str("deep/jobs")) &&
+                QFile::link(file("deep/in"), file("in")));
+        write(file("deep/jobs/own.hbl"), "of somebody else");
+        for (const char* name : {"jobs//own.hbl", "jobs/./own.hbl", ".//jobs/own.hbl/",
+                                 "moved/../jobs/own.hbl", "deep/../moved/.././jobs//own.hbl"}) {
+            const QString spelled = codeOf(saveAs(*gui, str(name)));
+            QVERIFY2(spelled == expected, qPrintable(str(name) + str(": ") + spelled));
+        }
+        // By its text this would be the own path, but the link leads elsewhere.
+        QCOMPARE(codeOf(saveAs(*gui, str("in/../jobs/own.hbl"))), str("already_exists"));
+        QCOMPARE(bytesOf(file("deep/jobs/own.hbl")), "of somebody else");
         // Where the folder is now is another path, and there is a file.
         QCOMPARE(codeOf(saveAs(*gui, str("moved/own.hbl"))), str("already_exists"));
         QCOMPARE(doneAt(saveAs(*gui, str("moved/own.hbl"), true)), 2);
