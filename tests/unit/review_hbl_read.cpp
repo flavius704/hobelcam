@@ -13,6 +13,7 @@
 #include <QXmlStreamReader>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <functional>
 #include <map>
@@ -141,6 +142,31 @@ std::multimap<QString, QString> meanings(const QByteArray& text) {
     if (xml.hasError())
         found.emplace(str("error"), xml.errorString());
     return found;
+}
+
+// The object v1 of `project` with other unknown attributes.
+void changeObject(doc::Project& project, const doc::Attributes& attributes) {
+    auto sheet = std::make_shared<doc::Sheet>(*project.sheets.front());
+    auto layer = std::make_shared<doc::Layer>(*sheet->layers.front());
+    auto object = std::make_shared<doc::Object>(*layer->objects.front());
+    object->unknown = attributes;
+    layer->objects.front() = object;
+    sheet->layers.front() = layer;
+    project.sheets.front() = sheet;
+}
+// The attributes on the root, wrapper and first layer, on v1 and on a new group around v1.
+doc::Project withUnknown(doc::Project project, const doc::Attributes& attributes) {
+    changeObject(project, attributes);
+    auto sheet = std::make_shared<doc::Sheet>(*project.sheets.front());
+    auto layer = std::make_shared<doc::Layer>(*sheet->layers.front());
+    layer->objects.front() = std::make_shared<doc::Object>(
+        doc::Object{str("v2"), doc::Group{{layer->objects.front()}}, attributes});
+    layer->unknownAttributes = attributes;
+    sheet->layers.front() = layer;
+    sheet->rootAttributes = attributes;
+    sheet->wrapperAttributes = attributes;
+    project.sheets.front() = sheet;
+    return project;
 }
 
 const doc::Registry& registry() {
@@ -635,6 +661,161 @@ private slots:
             QVERIFY(bytes(same.entries, kSvg) == bytes(entries, kSvg));
     }
 
+    // By the reviewer of M1-43, as the next three. Two attributes of one name in one namespace
+    // are found in whatever order they and others come. A long namespace ("z…", seen first), a
+    // short one and another long one ("a…") must not go round in a circle when sorted.
+    void theSameAttributeTwiceBetweenLongNamespaces() {
+        const HblRead read = open(withPath("d=\"M 0 0 L 1 1\""));
+        QCOMPARE(codeOf(read), str("accepted"));
+        const std::vector<QString> uris{QString(300, u'z'), str("m"), QString(300, u'a')};
+        std::mt19937 random(43);
+        int missed = 0;
+        for (int round = 0; round < 500; ++round) {
+            doc::Attributes attributes;
+            for (int i = 0; i < 12; ++i) {
+                const int uri = int(random() % 3);
+                attributes.push_back({uris[std::size_t(uri)],
+                                      QStringLiteral("a%1").arg(i),
+                                      {},
+                                      QStringLiteral("p%1").arg(uri)});
+            }
+            attributes.push_back(attributes[random() % attributes.size()]);
+            std::ranges::shuffle(attributes, random);
+            const doc::Project project = withUnknown(read.project, attributes);
+            const auto refused = HblSizes().check(project, kWriter);
+            if (refused) {
+                QCOMPARE(refused->code, str("invalid_project"));
+                continue;
+            }
+            if (!missed++) { // what a save writes then
+                const HblEntries made = hblEntries(project, kWriter, {});
+                const HblRead again = open(made.entries);
+                qInfo("Written without an error: %s. Read again: %s, attributes of v1: %lld of 13",
+                      made.error ? "no" : "yes", qPrintable(codeOf(again)),
+                      static_cast<long long>(
+                          again.error
+                              ? -1
+                              : std::ssize(
+                                    doc::findObject(again.project, str("v1"))->object->unknown)));
+            }
+        }
+        QCOMPARE(missed, 0);
+    }
+
+    // What is counted is what is written, and the attributes are in the order of the format.
+    void countedAndWrittenWithAnyNamespace() {
+        const HblRead read = open(withPath("d=\"M 0 0 L 1 1\""));
+        QCOMPARE(codeOf(read), str("accepted"));
+        const std::vector<QString> letters{str("u"),
+                                           str("&"),
+                                           str("<"),
+                                           str(">"),
+                                           str("\""),
+                                           str("'"),
+                                           str("\t"),
+                                           str("\n"),
+                                           str("\r"),
+                                           str("\xC3\xA9"),
+                                           str("\xE2\x82\xAC"),
+                                           str("\xF0\x9F\x98\x80"),
+                                           str("\xEF\xBF\xBD")};
+        std::mt19937 random(44);
+        for (int round = 0; round < 100; ++round) {
+            std::vector<QString> uris;
+            for (int i = 0; i < 6; ++i) {
+                const int length = std::array{1, 128, 255, 256, 257, 258, 1000}[random() % 7];
+                QString uri;
+                while (uri.size() < length)
+                    uri += letters[random() % letters.size()];
+                uris.push_back(uri);
+                if (random() % 2) // equal in other memory
+                    uris.push_back(QString(uri.constData(), uri.size()));
+                if (random() % 2) { // differs only at the end
+                    uri.chop(uri.back().isLowSurrogate() ? 2 : 1);
+                    uris.push_back(uri + u'x');
+                }
+            }
+            doc::Attributes attributes;
+            for (int i = 0; i < 40; ++i) {
+                const std::size_t uri = random() % uris.size();
+                const QString prefix = QStringLiteral("p%1").arg(uri);
+                attributes.push_back(
+                    {uris[uri], QStringLiteral("a%1").arg(i), str("p0:<&"), prefix});
+                if (i == int(uri)) // also one that is declared by itself
+                    attributes.push_back({str(doc::kXmlnsNamespace), prefix, uris[uri], {}});
+            }
+            attributes.push_back({str(doc::kXmlnsNamespace), str("alone"), uris[0], {}});
+            std::ranges::shuffle(attributes, random);
+            const doc::Project project = withUnknown(read.project, attributes);
+            HblSizes sizes;
+            const auto refused = sizes.check(project, kWriter);
+            QVERIFY2(!refused, qPrintable(refused ? refused->message : QString()));
+            const HblEntries made = hblEntries(project, kWriter, {});
+            QVERIFY(!made.error);
+            const QByteArray text = bytes(made.entries, kSvg);
+            const auto size = std::ranges::find(sizes.entries(), str(kSvg), &ZipSize::name);
+            QCOMPARE(size->size, qint64(text.size()));
+
+            // Read by Qt: all elements have them, in order, in the right namespace.
+            std::vector<std::pair<QByteArray, QByteArray>> expected;
+            for (const doc::Attribute& attribute : attributes)
+                if (attribute.namespaceUri != QLatin1String(doc::kXmlnsNamespace))
+                    expected.emplace_back(attribute.namespaceUri.toUtf8(), attribute.name.toUtf8());
+            std::ranges::sort(expected);
+            QXmlStreamReader xml(text);
+            int elements = 0;
+            while (!xml.atEnd()) {
+                if (xml.readNext() != QXmlStreamReader::StartElement)
+                    continue;
+                std::vector<std::pair<QByteArray, QByteArray>> found;
+                for (const auto& attribute : xml.attributes())
+                    if (attribute.name().startsWith(u'a'))
+                        found.emplace_back(attribute.namespaceUri().toUtf8(),
+                                           attribute.name().toUtf8());
+                if (found.empty())
+                    continue;
+                ++elements;
+                QVERIFY(found == expected);
+            }
+            QVERIFY2(!xml.hasError(), qPrintable(xml.errorString()));
+            QCOMPARE(elements, 5); // root, wrapper, layer, group and path
+            const HblRead again = open(made.entries);
+            QCOMPARE(codeOf(again), str("accepted"));
+            const HblEntries same = hblEntries(again.project, kWriter, {});
+            QVERIFY(bytes(same.entries, kSvg) == text);
+        }
+    }
+
+    // 16 MiB for an attribute, as it is written, also for the namespace of a prefix.
+    void longestNamespace() {
+        const HblRead read = open(withPath("d=\"M 0 0 L 1 1\""));
+        const qsizetype most = 16 << 20;
+        struct Case {
+            QString letter;
+            int bytes;
+        };
+        for (const Case& c : {Case{str("u"), 1}, Case{str("&"), 5}, Case{str("\xE2\x82\xAC"), 3}})
+            for (const bool over : {false, true}) {
+                const qsizetype count = most / c.bytes + (over ? 1 : 0);
+                doc::Project project = read.project;
+                changeObject(project, {{c.letter.repeated(count), str("a"), {}, str("p")}});
+                HblSizes sizes;
+                const auto refused = sizes.check(project, kWriter);
+                QCOMPARE(bool(refused), over);
+                if (over) {
+                    QCOMPARE(refused->code, str("limit"));
+                    QCOMPARE(refused->object, str("v1"));
+                    QCOMPARE(refused->allowed.value_or(0), qint64(most));
+                    QCOMPARE(refused->measured.value_or(0), qint64(count * c.bytes));
+                    continue;
+                }
+                const HblEntries made = hblEntries(project, kWriter, {});
+                QVERIFY(!made.error);
+                const auto size = std::ranges::find(sizes.entries(), str(kSvg), &ZipSize::name);
+                QCOMPARE(size->size, qint64(bytes(made.entries, kSvg).size()));
+            }
+    }
+
     // To measure how long it takes to open a file with a URI of 1 MiB in each of REVIEW_SHEETS
     // sheets, used by REVIEW_OBJECTS objects with REVIEW_NAMES names each. At a62ddea 1 150 1
     // takes 1 s, 8 150 1 takes 8 s, 1 10 120 takes 8 s and 4 10 120 takes 41 s.
@@ -674,6 +855,42 @@ private slots:
         (void)HblSizes().check(read.project, kWriter);
         qInfo("%d sheets: %lld ms to open, %lld of it to count, %s, read only: %s", sheets,
               static_cast<long long>(both), static_cast<long long>(timer.elapsed()),
+              qPrintable(read.error ? read.error->message : str("accepted")),
+              read.readOnly ? qPrintable(read.readOnly->message) : "no");
+    }
+
+    // To measure the same for 120 namespaces of 256 characters, too short to be looked at only
+    // once, with 5 bytes for each character in the file. Each of REVIEW_SHORT_OBJECTS objects in
+    // one sheet names them all in a value.
+    void manyObjectsWithShorterNamespaces() {
+#ifdef __SANITIZE_ADDRESS__
+        QSKIP("Takes minutes under the sanitizer");
+#endif
+        const int objects = qEnvironmentVariableIntValue("REVIEW_SHORT_OBJECTS");
+        if (!objects)
+            QSKIP("Only to measure.");
+        QByteArray declarations;
+        QByteArray value;
+        for (int i = 0; i < 120; ++i) {
+            const QByteArray prefix{1, char('A' + i % 26)};
+            const QByteArray name = prefix + QByteArray::number(i / 26);
+            declarations += " xmlns:" + name + "=\"" + QByteArray("&amp;").repeated(256) + '"';
+            value += name + ": ";
+        }
+        QByteArray paths;
+        for (int i = 1; i <= objects; ++i)
+            paths += "<path id=\"v" + QByteArray::number(i) + "\" d=\"M 0 0 L 1 1\" a=\"" + value +
+                     "\"/>\n";
+        const QByteArray text = svg(layer("l1", paths) + layer("l2", {}), declarations);
+        const qint64 size = text.size();
+        QElapsedTimer timer;
+        timer.start();
+        const HblRead read = open(project(text, {}, "{\"s\":3,\"l\":4,\"v\":1000000}"));
+        const qint64 both = timer.restart();
+        (void)HblSizes().check(read.project, kWriter);
+        qInfo("%lld bytes: %lld ms to open, %lld of it to count, %s, read only: %s",
+              static_cast<long long>(size), static_cast<long long>(both),
+              static_cast<long long>(timer.elapsed()),
               qPrintable(read.error ? read.error->message : str("accepted")),
               read.readOnly ? qPrintable(read.readOnly->message) : "no");
     }
