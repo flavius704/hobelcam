@@ -760,9 +760,61 @@ private slots:
                                                   true),
                                          box(250.0, 600.0, 500.0, 50.0)};
         const auto lines = chopLines(parts, {{0.0, 0.0}, {1000.0, 1000.0}}, {}, {0, 1, 5.0});
-        QEXPECT_FAIL("", "The bar counts as lying in the other part, and the line crosses it.",
-                     Continue);
         QVERIFY2(nearest(lines, parts) >= 5.0 - tol::kSamePoint, told(lines[0]));
+    }
+
+    // Two parts with a common edge, one in the notch of the other: neither lies in the other.
+    void aPartThatFillsTheNotchOfAnother() {
+        const Bounds area{{0.0, 0.0}, {1000.0, 1000.0}};
+        const Contour notched = polyline({{500.0, 20.0},
+                                          {980.0, 20.0},
+                                          {980.0, 980.0},
+                                          {500.0, 980.0},
+                                          {500.0, 800.0},
+                                          {750.0, 500.0},
+                                          {500.0, 200.0}},
+                                         true);
+        const Contour filling = polyline({{500.0, 200.0}, {750.0, 500.0}, {500.0, 800.0}}, true);
+        // Leaves no other way than through the notch.
+        const Contour nose = polyline({{20.0, 20.0},
+                                       {470.0, 20.0},
+                                       {470.0, 400.0},
+                                       {560.0, 500.0},
+                                       {470.0, 600.0},
+                                       {470.0, 980.0},
+                                       {20.0, 980.0}},
+                                      true);
+        QByteArrayList wrong;
+        for (const double turned : {0.0, 90.0, 180.0, 270.0})
+            for (const bool isReversed : {false, true}) {
+                const Transform turn = Transform::rotationDegrees(turned, {500.0, 500.0});
+                std::vector<Contour> parts;
+                for (const Contour& part : {notched, filling, nose})
+                    parts.push_back((isReversed ? part.reversed() : part).transformed(turn));
+                const bool isUpright = turned == 0.0 || turned == 180.0;
+                const Chops chops{isUpright ? 1 : 0, isUpright ? 0 : 1, 10.0};
+                const auto lines = chopLines(parts, area, {}, chops);
+                if (nearest(lines, parts) < 10.0 - tol::kSamePoint)
+                    wrong << QByteArray::number(turned) + (isReversed ? " reversed" : "");
+            }
+        QVERIFY2(wrong.isEmpty(), wrong.join(", ").constData());
+    }
+
+    // A hole on the edge or touching it changes nothing.
+    void holesThatTouchTheEdge() {
+        const Bounds area{{0.0, 0.0}, {1000.0, 1000.0}};
+        const std::vector<Contour> whole{box(100.0, 100.0, 300.0, 800.0),
+                                         box(600.0, 100.0, 300.0, 800.0)};
+        std::vector<Contour> holed = whole;
+        holed.push_back(box(100.0, 300.0, 100.0, 100.0));               // on the edge
+        holed.push_back(*ellipseOutline({800.0, 500.0}, 100.0, 100.0)); // touches it
+        holed.push_back(box(650.0, 700.0, 100.0, 100.0));
+        const Chops chops{1, 1, 5.0};
+        const auto expected = chopLines(whole, area, {}, chops);
+        const auto lines = chopLines(holed, area, {}, chops);
+        QCOMPARE(lines.size(), expected.size());
+        for (std::size_t i = 0; i < lines.size(); ++i)
+            QVERIFY2(lines[i].pieces == expected[i].pieces, told(lines[i]));
     }
 
     // With curves, and with a line that finds no way and is looked for again in finer cells.

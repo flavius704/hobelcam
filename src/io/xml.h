@@ -6,6 +6,7 @@
 #include <QByteArray>
 #include <QByteArrayView>
 #include <QHash>
+#include <QSet>
 #include <QString>
 
 #include <cstdint>
@@ -96,6 +97,7 @@ private:
     std::vector<Element> m_open;
     std::vector<QByteArrayView> m_bindings;             // the prefixes, in the order declared
     QHash<QByteArrayView, std::vector<QString>> m_uris; // by prefix, the innermost last
+    QSet<QString> m_longUris;                           // so that equal ones are the same memory
     std::vector<XmlAttribute> m_attributes;
     std::optional<FileError> m_error;
 };

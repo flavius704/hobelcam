@@ -5,10 +5,10 @@
 #include "geom/vec2.h"
 #include "io/zip.h"
 
-#include <QSet>
 #include <QString>
 #include <QStringView>
 
+#include <functional>
 #include <optional>
 
 // What the reader and the writer of .hbl files must agree on. docs/hbl-format.md defines
@@ -72,8 +72,9 @@ std::optional<QString> parameterProblem(const doc::Path& path);
 
 // Names without a colon, as "Namespaces in XML 1.0" defines them.
 bool isXmlName(QStringView text);
-// The names in front of a colon, which may be namespace prefixes: p and q in "p:a 5-q:b".
-QSet<QString> possiblePrefixes(QStringView text);
+// Tells the names in front of a colon, which may be namespace prefixes: p and q in
+// "p:a 5-q:b". A long text can have millions, and the same one often.
+void eachPossiblePrefix(QStringView text, const std::function<void(QStringView)>& tell);
 // Whether XML 1.0 can hold the text, with escapes. It cannot hold most control characters,
 // U+FFFE, U+FFFF and unpaired surrogates.
 bool isXmlText(QStringView text);

@@ -9,6 +9,8 @@
 #include <cmath>
 #include <numbers>
 #include <random>
+#include <tuple>
+#include <utility>
 
 using namespace hobel::geom;
 using std::numbers::pi;
@@ -472,20 +474,24 @@ private slots:
     }
 
     // A line shorter than the gap is no loop. It must not become a closed contour
-    // without area, and here it is the link between two longer lines.
+    // without area. Between two longer lines, its own ends are near each other too, so nobody can
+    // say which belong together: they stay apart, and the place is named.
     void joinDoesNotCloseATinyLineOntoItself() {
         const Contour tiny = polyline({{10.008, 0}, {10.013, 0}});
         const JoinOutcome alone = join({tiny}, tol::kJoinGap);
         QVERIFY(!alone.contours[0].closed());
-        const JoinOutcome chain = join(
-            {polyline({{0, 0}, {10, 0}}), tiny, polyline({{10.021, 0}, {20, 0}})}, tol::kJoinGap);
-        QCOMPARE(chain.contours.size(), std::size_t{1});
+        const std::vector<Contour> inputs{polyline({{0, 0}, {10, 0}}), tiny,
+                                          polyline({{10.021, 0}, {20, 0}})};
+        const JoinOutcome chain = join(inputs, tol::kJoinGap);
+        QCOMPARE(chain.contours, inputs);
+        QVERIFY(!chain.crowded.empty());
     }
 
     // The input order must not decide which ends are joined. A grid of points with a
     // few ends near each, at random distances.
     void joinDoesNotDependOnTheOrder() {
         Random random(127);
+        std::size_t joined = 0;
         for (int round = 0; round < 200; ++round) {
             std::vector<Contour> inputs;
             const auto end = [&] {
@@ -518,12 +524,182 @@ private slots:
             };
             const auto expected = groups();
             QVERIFY(!expected.empty());
+            joined += inputs.size() - expected.size();
             for (int k = 0; k < 5; ++k) {
                 for (std::size_t i = order.size() - 1; i > 0; --i)
                     std::swap(order[i], order[random.below(i + 1)]);
                 QCOMPARE(groups(), expected);
             }
         }
+        // Most places have more or fewer than two ends. It must not be all of them.
+        QVERIFY(joined > 200);
+    }
+
+    // Three ends near each other stay apart in any order, also where two of them are nearer or
+    // where the pairs are equally far.
+    void joinLeavesThreeEndsApartInAnyOrder() {
+        const Contour left = polyline({{-1, 0}, {0, 0}});
+        for (const auto& [b, c] :
+             {std::pair{polyline({{0.003, 0}, {1, 0}}), polyline({{0, 0.002}, {0, 1}})},
+              {polyline({{0.002, 0.001}, {1, 0}}), polyline({{0.002, -0.001}, {1, -1}})}}) {
+            const std::vector<Contour> inputs{left, b, c};
+            std::vector<std::size_t> order{0, 1, 2};
+            do {
+                for (unsigned turned = 0; turned < 8; ++turned) {
+                    std::vector<Contour> shuffled;
+                    for (const std::size_t i : order)
+                        shuffled.push_back(turned >> i & 1U ? inputs[i].reversed() : inputs[i]);
+                    const JoinOutcome out = join(shuffled, tol::kJoinGap);
+                    QCOMPARE(out.contours, shuffled);
+                    QCOMPARE(out.crowded.size(), std::size_t{1});
+                }
+            } while (std::next_permutation(order.begin(), order.end()));
+        }
+    }
+
+    // Of two pairs at the same distance the left one, then the lower one, however they are given.
+    void nearestOfTwoTiesInAnyOrder() {
+        for (const auto& [a, b, at] :
+             {std::tuple{polyline({{0, 0}, {10, 0}}), polyline({{0, 5}, {10, 5}}), Vec2{0, 2.5}},
+              std::tuple{polyline({{0, 0}, {0, 10}}), polyline({{5, 0}, {5, 10}}), Vec2{2.5, 0}}})
+            for (const Contour& one : {a, a.reversed()})
+                for (const Contour& other : {b, b.reversed()})
+                    for (const bool swapped : {false, true}) {
+                        const JoinOutcome out =
+                            join(swapped ? std::vector{other, one} : std::vector{one, other}, 0.0,
+                                 JoinRule::NearestOfTwo);
+                        QCOMPARE(out.contours.size(), std::size_t{1});
+                        QCOMPARE(out.contours[0].segments().size(), std::size_t{2});
+                        QVERIFY(distance(out.contours[0].segments()[0].end(), at) < 1e-9);
+                    }
+    }
+
+    // The middle of the gap is where the short first piece ends, so moving would leave nothing of
+    // it. That can happen to a pair that nothing else is near, too.
+    void onlyPairsBridgesWhenMovingWouldCollapse() {
+        const Contour a = polyline({{-1, 0}, {0, 0}});
+        const Contour b = polyline({{0.004, 0}, {0.002, 0}, {0.002, 1}});
+        const JoinOutcome out = join({a, b}, tol::kJoinGap);
+        QCOMPARE(out.contours.size(), std::size_t{1});
+        QCOMPARE(out.contours[0].segments().size(), std::size_t{4});
+        QCOMPARE(out.contours[0].segments()[1], Segment::line({0, 0}, {0.004, 0}));
+    }
+
+    // The circle through (0, 0) and (c, 0) that rises h between them has the equation
+    // x² + y² - c x - k y = 0, which gives the height at any x without its centre.
+    void extendFlatArcsAgainstTheEquation() {
+        const double c = 100.0;
+        for (const double h : {3e-9, 1e-8, 1e-6, 1e-4, 1e-2, 1.0, 20.0})
+            for (const double on : {5e-6, 0.5, 20.0, 300.0, 2e5}) {
+                const double k = (c * c / 4.0 - h * h) / h;
+                const double x = c + on;
+                const double q = x * (x - c);
+                if (k * k < 4.5 * q)
+                    continue; // The circle does not get there, or runs along the wall.
+                const double y = 2.0 * q / (k + std::sqrt(k * k - 4.0 * q));
+                for (const double side : {1.0, -1.0}) {
+                    const Contour arc =
+                        *ContourBuilder({0, 0}).arcTo({c, 0}, side * 2.0 * h / c).open();
+                    const double tall = 2.0 * y + 10.0;
+                    for (const bool atStart : {false, true}) {
+                        // Beyond the start it is the same, the other way round.
+                        const double wallAt = atStart ? c - x : x;
+                        const Contour wall = polyline({{wallAt, -tall}, {wallAt, tall}});
+                        const PathOutcome out =
+                            extend(arc, atStart ? ContourEnd::Start : ContourEnd::End, {wall});
+                        QCOMPARE(out.result, R::Done);
+                        const Contour& longer = out.contours[0];
+                        const Vec2 met = atStart ? longer.start() : longer.end();
+                        QVERIFY(distance(met, {wallAt, side * y}) < 1e-8 * std::max(1.0, x / 1e3));
+                        QCOMPARE(atStart ? longer.end() : longer.start(),
+                                 atStart ? arc.end() : arc.start());
+                        const double radius = std::hypot(c, k) / 2.0;
+                        QVERIFY(std::abs(longer.segments()[0].radius() / radius - 1.0) < 1e-6);
+                    }
+                }
+            }
+    }
+
+    // The same with the wall behind the other end, where the arc comes to all round the circle.
+    void extendFlatArcsAllRoundToTheBoundary() {
+        double worst = 0.0;
+        for (const double h : {3e-9, 1e-8, 3e-8, 1e-7})
+            for (int turn = 0; turn < 12; ++turn) {
+                const Vec2 way = rotated(Vec2{1, 0}, turn * pi / 6.0 + 0.1);
+                const Vec2 across{-way.y, way.x};
+                const Contour arc =
+                    *ContourBuilder({0, 0}).arcTo(way * 100.0, 2.0 * h / 100.0).open();
+                const Vec2 foot = way * -50.0;
+                const PathOutcome out =
+                    extend(arc, ContourEnd::End,
+                           {polyline({foot + across * 5000.0, foot - across * 5000.0})});
+                QCOMPARE(out.result, R::Done);
+                worst = std::max(worst, std::abs(dot2(out.contours[0].end() - foot, way)));
+            }
+        QVERIFY(worst < tol::kSamePoint);
+    }
+
+    // path.h: "An arc stops before it becomes a full circle." With a line before the arc that
+    // runs into it smoothly, as at every rounded corner, the end of the stretch where circle and
+    // line are within tol::kSamePoint counts as a place where the arc meets the line.
+    void extendRoundedEndsWithNothingInTheWay() {
+        int closedRound = 0;
+        for (const double radius : {5.0, 100.0, 1000.0, 1e5})
+            for (int turn = 0; turn < 24; ++turn) {
+                const Vec2 way = rotated(Vec2{1, 0}, turn * pi / 12.0 + 0.1);
+                const Vec2 tip = rotated(way, 0.25) * (2.0 * radius * std::sin(0.25));
+                const Contour path =
+                    *ContourBuilder(way * -50.0).lineTo({0, 0}).arcTo(tip, std::tan(0.125)).open();
+                closedRound += extend(path, ContourEnd::End, {}).result != R::NoBoundary;
+            }
+        QCOMPARE(closedRound, 0);
+    }
+
+    // A smooth touch is one place even where rounding finds it a little further on, but that
+    // must not hide a wall that really crosses a few thousandths of a millimetre away.
+    void extendStopsAtWallsCloseToTheEnds() {
+        const double radius = 40.0;
+        const auto on = [&](double angle) {
+            return Vec2{std::cos(angle), std::sin(angle)} * radius;
+        };
+        const Contour arc = *ContourBuilder(on(0.0)).arcTo(on(2.0), std::tan(0.5)).open();
+        const Contour line = polyline({{0, 0}, {radius, 0}});
+        for (const double gap : {5e-6, 1e-4, 2e-3, 0.009, 0.011, 0.1}) {
+            for (const bool before : {false, true}) {
+                const double angle = before ? -gap / radius : 2.0 + gap / radius;
+                const Contour wall = polyline({on(angle) * 0.9, on(angle) * 1.1});
+                const PathOutcome atEnd = extend(arc, ContourEnd::End, {wall});
+                const PathOutcome atStart = extend(arc.reversed(), ContourEnd::Start, {wall});
+                QCOMPARE(atEnd.result, R::Done);
+                QCOMPARE(atStart.result, R::Done);
+                QVERIFY(distance(atEnd.contours[0].end(), on(angle)) < tol::kSamePoint);
+                QVERIFY(distance(atStart.contours[0].start(), on(angle)) < tol::kSamePoint);
+            }
+            const Vec2 foot{radius + gap, 0.0};
+            const Contour wall = polyline({foot - Vec2{3, 5}, foot + Vec2{3, 5}});
+            const PathOutcome longer = extend(line, ContourEnd::End, {wall});
+            QCOMPARE(longer.result, R::Done);
+            QVERIFY(distance(longer.contours[0].end(), foot) < tol::kSamePoint);
+        }
+    }
+
+    // A few thousandths of a millimetre short of a full circle, half of what is left is so flat
+    // that Segment::arc() makes a line of it. It still has to end on the wall and stay round.
+    void extendInTheSlotOfAnAlmostFullCircle() {
+        for (const double radius : {10.0, 100.0, 1000.0})
+            for (const double slot : {2e-5 * std::sqrt(radius), 1e-4 * std::sqrt(radius), 0.02})
+                for (const double share : {0.3, 0.7}) {
+                    const Contour arc = slotted(radius, slot);
+                    // From the lower edge of the slot up to the upper one.
+                    const double y = slot * (share - 0.5);
+                    const Contour wall = polyline({{0.9 * radius, y}, {1.1 * radius, y}});
+                    const PathOutcome out = extend(arc, ContourEnd::End, {wall});
+                    QCOMPARE(out.result, R::Done);
+                    const Segment& made = out.contours[0].segments().back();
+                    QCOMPARE(made.kind(), Segment::Kind::Arc);
+                    QVERIFY(std::abs(made.end().y - y) < tol::kSamePoint);
+                    QVERIFY(distance(made.pointAt(0.5), {-radius, 0}) < slot);
+                }
     }
 
     // What is joined once stays as it is, except where chains newly come together.
@@ -537,6 +713,84 @@ private slots:
         QCOMPARE(ring.result, R::Done);
         QCOMPARE(join(ring.contours, tol::kJoinGap).contours, ring.contours);
         QCOMPARE(close(ring.contours[0], tol::kJoinGap).result, R::Closed);
+    }
+
+    // Thin shapes just wider than what counts as beside each other, small, large and far away.
+    void enclosesNothingSparesWhatHasAnArea() {
+        for (const Vec2 at : {Vec2{0, 0}, Vec2{-3e3, 2e3}, Vec2{1e5, -7e4}})
+            for (const double size : {1e-3, 0.05, 1.0, 100.0, 1e4}) {
+                // Below 0.1 mm of length the tolerance shrinks with the contour.
+                const double beside = tol::kCurve * std::min(1.0, 2.0 * size / 0.1);
+                const double width = std::min(1.5 * beside, size);
+                const auto place = [&](double x, double y) {
+                    return at + rotated(Vec2{x, y}, 0.7);
+                };
+                const Contour strip = *ContourBuilder(place(0, 0))
+                                           .lineTo(place(0.3 * size, 0))
+                                           .lineTo(place(size, 0))
+                                           .lineTo(place(size, width))
+                                           .lineTo(place(0, width))
+                                           .close();
+                QVERIFY2(!enclosesNothing(strip), qPrintable(QString::number(size)));
+                const double bulge = 3.0 * beside / size;
+                const Contour lens = *ContourBuilder(place(0, 0))
+                                          .arcTo(place(size, 0), bulge)
+                                          .arcTo(place(0, 0), bulge)
+                                          .close();
+                QVERIFY2(!enclosesNothing(lens), qPrintable(QString::number(size)));
+            }
+    }
+
+    // Lines, arcs and cubics out and back again, cut in other places on the way back.
+    void enclosesNothingFindsEveryWayBack() {
+        std::mt19937 random(421);
+        const auto from = [&](double low, double high) {
+            return std::uniform_real_distribution<double>(low, high)(random);
+        };
+        for (int i = 0; i < 400; ++i) {
+            const double size = std::pow(10.0, from(-1.0, 3.0));
+            Vec2 at{from(-1e4, 1e4), from(-1e4, 1e4)};
+            std::vector<Segment> out;
+            for (int k = 0; k < 1 + i % 4; ++k) {
+                const Vec2 next = at + Vec2{size, size * from(-1.0, 1.0)};
+                const Vec2 aside{0, size * from(-0.5, 0.5)};
+                out.push_back(k % 3 == 0   ? Segment::arc(at, next, from(0.1, 0.9))
+                              : k % 3 == 1 ? Segment::line(at, next)
+                                           : Segment::cubic(at, at + (next - at) * 0.3 + aside,
+                                                            at + (next - at) * 0.7 - aside, next));
+                at = next;
+            }
+            std::vector<Segment> all = out;
+            for (auto it = out.rbegin(); it != out.rend(); ++it) {
+                const auto [first, second] = it->reversed().split(from(0.1, 0.9));
+                all.push_back(first);
+                all.push_back(second);
+            }
+            const auto turned = static_cast<std::ptrdiff_t>(random() % all.size());
+            std::rotate(all.begin(), all.begin() + turned, all.end());
+            const auto contour = Contour::fromSegments(all, true);
+            QVERIFY(contour);
+            QVERIFY2(enclosesNothing(*contour), qPrintable(QString::number(i)));
+        }
+    }
+
+    // The parts of a way out and back stay open in whatever order they come. With one arc
+    // bulging to the other side there is an area, and they close.
+    void joinTellsAWayBackFromAnOutline() {
+        const Segment arc = Segment::arc({0, 0}, {10, 0}, 0.5);
+        const auto [back1, back2] = arc.reversed().split(0.3);
+        const Segment other = Segment::arc({10, 0}, {0, 0}, 0.5);
+        const auto alone = [](const Segment& s) { return *Contour::fromSegments({s}, false); };
+        std::vector<Contour> way{alone(arc), alone(back1), alone(back2)};
+        for (int i = 0; i < 3; ++i) {
+            const JoinOutcome out = join(way, tol::kJoinGap);
+            QVERIFY(std::ranges::none_of(out.contours, &Contour::closed));
+            QVERIFY(!out.doubled.empty());
+            std::ranges::rotate(way, way.begin() + 1);
+        }
+        const JoinOutcome ring = join({alone(arc), alone(other)}, tol::kJoinGap);
+        QCOMPARE(ring.contours.size(), std::size_t{1});
+        QVERIFY(ring.contours[0].closed() && ring.doubled.empty());
     }
 };
 

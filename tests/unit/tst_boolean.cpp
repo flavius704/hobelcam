@@ -5,6 +5,7 @@
 #include "oracle/oracle.h"
 #include "support/test_main.h"
 
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <numbers>
@@ -230,6 +231,11 @@ private slots:
     void areaIdentities();
     void pieceAtTheMarginOfARay();
     void longLineOfLetters();
+    void doubledShapes_data();
+    void doubledShapes();
+    void doubledShapesAtRandom_data();
+    void doubledShapesAtRandom();
+    void sidesOfAFewTolerances();
 };
 
 void TestBoolean::overlappingSquares() {
@@ -765,6 +771,123 @@ void TestBoolean::longLineOfLetters() {
     QCOMPARE(merged->size(), std::size_t{kLetters});
     for (const Contour& c : *merged)
         QVERIFY(std::abs(c.signedArea() - letter) < kAreaSlack);
+}
+
+// The same rectangle several times, with corners a little more than the tolerance apart: they
+// lie on the sides of the others, and those were cut there again and again.
+void TestBoolean::doubledShapes_data() {
+    QTest::addColumn<std::vector<std::vector<Vec2>>>("outlines");
+    using Outlines = std::vector<std::vector<Vec2>>;
+    const std::vector<Vec2> plain{{10, 20}, {110, 20}, {110, 80}, {10, 80}};
+    QTest::newRow("three") << Outlines{plain,
+                                       {{10.0000014, 19.999999},
+                                        {110.0000005, 20.0000009},
+                                        {109.9999999, 80.0000016},
+                                        {10.0000007, 80.0000016}},
+                                       {{9.9999994, 19.9999978},
+                                        {109.9999994, 19.9999978},
+                                        {110.0000022, 79.9999986},
+                                        {10.000001, 80.0000017}}};
+    QTest::newRow("four") << Outlines{plain,
+                                      {{10.0000013, 19.9999985},
+                                       {110.0000024, 20.0000017},
+                                       {110.0000025, 80.0000004},
+                                       {10.000002, 80}},
+                                      {{10.0000023, 19.9999999},
+                                       {109.9999977, 19.9999985},
+                                       {109.9999992, 79.9999979},
+                                       {9.9999997, 80.0000018}},
+                                      {{9.9999979, 20.0000017},
+                                       {110.0000021, 20.0000024},
+                                       {109.9999991, 80.0000024},
+                                       {9.9999995, 79.9999992}}};
+}
+
+void TestBoolean::doubledShapes() {
+    QFETCH(std::vector<std::vector<Vec2>>, outlines);
+    Region doubled = region({}, FillRule::NonZero);
+    for (const std::vector<Vec2>& p : outlines)
+        doubled.contours.push_back(
+            *ContourBuilder(p[0]).lineTo(p[1]).lineTo(p[2]).lineTo(p[3]).close());
+    const auto merged = mergeOverlaps(doubled);
+    QVERIFY(merged);
+    QCOMPARE(merged->size(), 1u);
+    QVERIFY(std::abs(area(*merged) - 6000.0) < 1e-3);
+}
+
+void TestBoolean::doubledShapesAtRandom_data() {
+    QTest::addColumn<int>("sides"); // Lines, arcs, cubics
+    QTest::addColumn<int>("cases");
+    QTest::newRow("lines") << 0 << 300;
+    QTest::newRow("arcs") << 1 << 300;
+    QTest::newRow("cubics") << 2 << 8;
+}
+
+void TestBoolean::doubledShapesAtRandom() {
+    QFETCH(int, sides);
+    QFETCH(int, cases);
+    std::mt19937_64 engine(20261226);
+    const auto between = [&](double low, double high) {
+        return low + (high - low) * (double(engine() >> 11) * 0x1p-53);
+    };
+    for (int i = 0; i < cases; ++i) {
+        const double off = std::array{5e-7, 1e-6, 2e-6, 5e-6}[std::size_t(i % 4)];
+        const double width = between(5, 200);
+        const double height = between(5, 200);
+        const double turn = i % 8 < 4 ? 0.0 : between(0, pi);
+        const int copies = 2 + int(engine() % 4);
+        Region doubled = region({}, FillRule::NonZero);
+        for (int copy = 0; copy < copies; ++copy) {
+            std::array<Vec2, 4> p{{{0, 0}, {width, 0}, {width, height}, {0, height}}};
+            for (Vec2& corner : p) {
+                corner = rotated(corner, turn) + Vec2{300, 200};
+                if (copy > 0)
+                    corner = corner + Vec2{between(-off, off), between(-off, off)};
+            }
+            ContourBuilder outline(p[0]);
+            if (sides == 0)
+                outline.lineTo(p[1]);
+            else if (sides == 1)
+                outline.arcTo(p[1], 0.3);
+            else
+                outline.cubicTo(p[0] + (p[1] - p[0]) * 0.3 + (p[0] - p[3]) * 0.2,
+                                p[1] + (p[0] - p[1]) * 0.3 + (p[1] - p[2]) * 0.2, p[1]);
+            doubled.contours.push_back(*outline.lineTo(p[2]).lineTo(p[3]).close());
+        }
+        const double one = doubled.contours.front().signedArea();
+        const auto merged = mergeOverlaps(doubled);
+        QVERIFY2(merged, qPrintable(QString::number(i)));
+        QVERIFY2(std::abs(area(*merged) - one) < 20 * off * (width + height),
+                 qPrintable(QString::number(i)));
+        QCOMPARE(merged->size(), 1u);
+    }
+}
+
+// Review of M4-26: a speck 0.000003 mm across needs its cuts too, and a drawing must not be
+// refused because of it.
+void TestBoolean::sidesOfAFewTolerances() {
+    const Contour speck = *ContourBuilder({1.5168563, 1.4816348})
+                               .arcTo({1.5168538, 1.4816367}, 0.7)
+                               .lineTo({1.5168571, 1.4816357})
+                               .close();
+    const Contour withTail = *ContourBuilder({1, 2})
+                                  .lineTo({1, 1.9})
+                                  .lineTo({1.414081, 1.933225})
+                                  .arcTo({1.414083, 1.933227}, 0.9)
+                                  .lineTo({1.414083, 1.933224})
+                                  .close();
+    for (const FillRule rule : {FillRule::NonZero, FillRule::EvenOdd}) {
+        const auto alone = mergeOverlaps(region({speck}, rule));
+        QVERIFY(alone);
+        QVERIFY(alone->empty());
+        const auto tail = mergeOverlaps(region({withTail}, rule));
+        QVERIFY(tail);
+        QVERIFY(std::abs(area(*tail) - withTail.signedArea()) <
+                tol::kSamePoint * withTail.length());
+        const auto beside = mergeOverlaps(region({rect(100, 100, 150, 150), speck}, rule));
+        QVERIFY(beside);
+        QVERIFY(std::abs(area(*beside) - 2500.0) < tol::kSamePoint * 200.0);
+    }
 }
 
 HOBEL_TEST_MAIN(TestBoolean)

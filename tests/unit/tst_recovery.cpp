@@ -169,6 +169,8 @@ private slots:
                                       QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
         qputenv("XDG_RUNTIME_DIR", file("run").toUtf8());
         qputenv("HOBEL_TEST_FILES", "1");
+        // What these tests remove stays away until they end. For the repair see tst_host_files.
+        qputenv("HOBEL_TEST_REGISTRATION", "600000");
     }
 
     // Acceptance test 8: open, edit, save, edit, crash, recover and save.
@@ -406,7 +408,6 @@ private slots:
         QVERIFY(second.peer);
         QCOMPARE(registry.entryList({str("*.json")}, QDir::Files).size(), 1);
         QCOMPARE(close(*first.peer), QString());
-        QEXPECT_FAIL("", "The first host removes the record of the second, M1-52", Continue);
         QCOMPARE(registry.entryList({str("*.json")}, QDir::Files).size(), 1);
         QCOMPARE(draw(*second.peer), 1);
     }
