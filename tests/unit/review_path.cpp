@@ -714,6 +714,84 @@ private slots:
         QCOMPARE(join(ring.contours, tol::kJoinGap).contours, ring.contours);
         QCOMPARE(close(ring.contours[0], tol::kJoinGap).result, R::Closed);
     }
+
+    // Thin shapes just wider than what counts as beside each other, small, large and far away.
+    void enclosesNothingSparesWhatHasAnArea() {
+        for (const Vec2 at : {Vec2{0, 0}, Vec2{-3e3, 2e3}, Vec2{1e5, -7e4}})
+            for (const double size : {1e-3, 0.05, 1.0, 100.0, 1e4}) {
+                // Below 0.1 mm of length the tolerance shrinks with the contour.
+                const double beside = tol::kCurve * std::min(1.0, 2.0 * size / 0.1);
+                const double width = std::min(1.5 * beside, size);
+                const auto place = [&](double x, double y) {
+                    return at + rotated(Vec2{x, y}, 0.7);
+                };
+                const Contour strip = *ContourBuilder(place(0, 0))
+                                           .lineTo(place(0.3 * size, 0))
+                                           .lineTo(place(size, 0))
+                                           .lineTo(place(size, width))
+                                           .lineTo(place(0, width))
+                                           .close();
+                QVERIFY2(!enclosesNothing(strip), qPrintable(QString::number(size)));
+                const double bulge = 3.0 * beside / size;
+                const Contour lens = *ContourBuilder(place(0, 0))
+                                          .arcTo(place(size, 0), bulge)
+                                          .arcTo(place(0, 0), bulge)
+                                          .close();
+                QVERIFY2(!enclosesNothing(lens), qPrintable(QString::number(size)));
+            }
+    }
+
+    // Lines, arcs and cubics out and back again, cut in other places on the way back.
+    void enclosesNothingFindsEveryWayBack() {
+        std::mt19937 random(421);
+        const auto from = [&](double low, double high) {
+            return std::uniform_real_distribution<double>(low, high)(random);
+        };
+        for (int i = 0; i < 400; ++i) {
+            const double size = std::pow(10.0, from(-1.0, 3.0));
+            Vec2 at{from(-1e4, 1e4), from(-1e4, 1e4)};
+            std::vector<Segment> out;
+            for (int k = 0; k < 1 + i % 4; ++k) {
+                const Vec2 next = at + Vec2{size, size * from(-1.0, 1.0)};
+                const Vec2 aside{0, size * from(-0.5, 0.5)};
+                out.push_back(k % 3 == 0   ? Segment::arc(at, next, from(0.1, 0.9))
+                              : k % 3 == 1 ? Segment::line(at, next)
+                                           : Segment::cubic(at, at + (next - at) * 0.3 + aside,
+                                                            at + (next - at) * 0.7 - aside, next));
+                at = next;
+            }
+            std::vector<Segment> all = out;
+            for (auto it = out.rbegin(); it != out.rend(); ++it) {
+                const auto [first, second] = it->reversed().split(from(0.1, 0.9));
+                all.push_back(first);
+                all.push_back(second);
+            }
+            const auto turned = static_cast<std::ptrdiff_t>(random() % all.size());
+            std::rotate(all.begin(), all.begin() + turned, all.end());
+            const auto contour = Contour::fromSegments(all, true);
+            QVERIFY(contour);
+            QVERIFY2(enclosesNothing(*contour), qPrintable(QString::number(i)));
+        }
+    }
+
+    // The parts of a way out and back stay open in whatever order they come. With one arc
+    // bulging to the other side there is an area, and they close.
+    void joinTellsAWayBackFromAnOutline() {
+        const Segment arc = Segment::arc({0, 0}, {10, 0}, 0.5);
+        const auto [back1, back2] = arc.reversed().split(0.3);
+        const Segment other = Segment::arc({10, 0}, {0, 0}, 0.5);
+        const auto alone = [](const Segment& s) { return *Contour::fromSegments({s}, false); };
+        std::vector<Contour> way{alone(arc), alone(back1), alone(back2)};
+        for (int i = 0; i < 3; ++i) {
+            const JoinOutcome out = join(way, tol::kJoinGap);
+            QVERIFY(std::ranges::none_of(out.contours, &Contour::closed));
+            QVERIFY(!out.doubled.empty());
+            std::ranges::rotate(way, way.begin() + 1);
+        }
+        const JoinOutcome ring = join({alone(arc), alone(other)}, tol::kJoinGap);
+        QCOMPARE(ring.contours.size(), std::size_t{1});
+        QVERIFY(ring.contours[0].closed() && ring.doubled.empty());
+    }
 };
 
 HOBEL_TEST_MAIN(ReviewPath)
