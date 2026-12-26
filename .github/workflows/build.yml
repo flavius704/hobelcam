@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: EUPL-1.2
 name: Build
 
+# The other pages count: a test compares docs/commands.md with the program.
 on:
   push:
     branches: [main]
-    paths-ignore: ['**.md']
+    paths-ignore: [README.md, tests/oracle/README.md]
   pull_request:
-    paths-ignore: ['**.md']
+    paths-ignore: [README.md, tests/oracle/README.md]
   workflow_dispatch:
 
 # Only the newest state of a branch is worth the time.
@@ -30,12 +31,14 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       # Every test also runs in Lithuanian, which writes a decimal comma.
       - name: Install Qt, fonts and the second language
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            qt6-base-dev ninja-build ccache locales fonts-dejavu-core fonts-dejavu-extra fonts-noto-core
+            qt6-base-dev ninja-build ccache ghostscript locales fonts-dejavu-core fonts-dejavu-extra fonts-noto-core
           sudo locale-gen lt_LT.UTF-8
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -43,12 +46,15 @@ jobs:
           key: linux-${{ github.sha }}-${{ github.run_attempt }}
           restore-keys: linux-
       - name: Build
+        id: build
         run: |
-          cmake --preset dev -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          cmake --preset dev -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DHOBEL_TEST_TIME=3
+          ccache -z
           cmake --build --preset dev
           ccache -s
-      # Before the tests, so that a failing one does not cost the next run its cache.
+      # Before the tests and also after a failed build, so that the next run is quick.
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: always() && steps.build.outcome != 'skipped'
         with:
           path: .ccache
           key: linux-${{ github.sha }}-${{ github.run_attempt }}
