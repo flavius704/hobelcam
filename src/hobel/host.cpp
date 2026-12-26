@@ -113,6 +113,7 @@ Host::Host(proto::Registration registration, const doc::Registry& commands, Host
     });
     m_progressTimer.setTimerType(Qt::PreciseTimer);
     connect(&m_progressTimer, &QTimer::timeout, this, &Host::tellProgress);
+    connect(&m_registrationTimer, &QTimer::timeout, this, &Host::checkRegistration);
 }
 
 Host::~Host() {
@@ -128,21 +129,46 @@ Host::~Host() {
 }
 
 std::optional<doc::Error> Host::open() {
-    const auto address = m_registration->address();
-    if (!address)
-        return address.error();
-    if (!proto::listenPrivately(m_server, address.value()))
-        return doc::Error{text("listen_failed"),
-                          text("The host cannot be reached: %1").arg(m_server.errorString()),
-                          {},
-                          {}};
-    if (auto error = m_registration->publish())
+    if (auto error = beFound())
         return error;
     m_starterTimer.start(m_setup.times.starter);
+    m_registrationTimer.start(m_setup.times.registration);
     return std::nullopt;
 }
 
 // ---- Connections
+
+std::optional<doc::Error> Host::beFound() {
+    if (!m_server.isListening() ||
+        !m_registration->registry().hasSocket(m_registration->record())) {
+        const auto address = m_registration->address();
+        if (!address)
+            return address.error();
+        // Closing would drop those that have connected and are not accepted yet.
+        accept();
+        m_server.close();
+        if (!proto::listenPrivately(m_server, address.value()))
+            return doc::Error{text("listen_failed"),
+                              text("The host cannot be reached: %1").arg(m_server.errorString()),
+                              {},
+                              {}};
+    }
+    return m_registration->publish();
+}
+
+void Host::checkRegistration() {
+    if (m_running || (m_state != State::Empty && m_state != State::Ready))
+        return;
+    if (m_server.isListening() && m_registration->isInPlace())
+        return;
+    auto error = m_registration->renew();
+    if (!error)
+        error = beFound();
+    // Tried again each time: the other host of the path ends some day, or the folder comes back.
+    if (error && !m_isLost)
+        qWarning("Other programs cannot find this host: %s", qPrintable(error->message));
+    m_isLost = error.has_value();
+}
 
 void Host::accept() {
     while (QLocalSocket* const socket = m_server.nextPendingConnection()) {
@@ -771,6 +797,7 @@ void Host::close(const QString& reason, int exitCode) {
     m_reason = reason;
     m_exitCode = exitCode;
     m_starterTimer.stop();
+    m_registrationTimer.stop();
     m_server.close();
     cancelAll();
     continueClosing();

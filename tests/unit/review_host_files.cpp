@@ -187,6 +187,8 @@ private slots:
         QVERIFY(QFile::setPermissions(file("run"), kAll));
         qputenv("XDG_RUNTIME_DIR", file("run").toUtf8());
         qputenv("HOBEL_TEST_FILES", "1");
+        // What these tests remove stays away until they end. For the repair see tst_host_files.
+        qputenv("HOBEL_TEST_REGISTRATION", "600000");
     }
 
     // ---- Writes that fail

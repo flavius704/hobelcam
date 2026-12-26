@@ -154,6 +154,23 @@ std::optional<doc::Error> Registry::checkSocket(const QString& address) const {
     return std::nullopt;
 }
 
+bool Registry::hasSocket(const HostRecord& record) const {
+    if (!m_rules.inFolder)
+        return true;
+    const auto where = address(record);
+    return where && fileFacts(systemPath(where.value()));
+}
+
+bool PathLock::isInPlace() const {
+    return m_lock->isAt(systemPath(m_registry.m_path) / lockName(m_path));
+}
+
+void PathLock::removeRecord() const {
+    // One that stays is removed by the next host of the path.
+    if (isInPlace())
+        m_registry.m_folder->remove(recordName(m_path));
+}
+
 doc::Result<PathLock> PathLock::take(const Registry& registry, const ProjectPath& path) {
     auto locked = registry.m_folder->lock(lockName(path));
     if (const auto* error = std::get_if<SystemError>(&locked)) {
@@ -195,7 +212,7 @@ Registration::~Registration() {
     cancelMove();
     const Registry& registry = m_lock->m_registry;
     if (m_isPublished)
-        registry.m_folder->remove(recordName(m_lock->path()));
+        m_lock->removeRecord();
     if (const auto sockets = registry.sockets(); sockets && sockets.value().folder)
         sockets.value().folder->removeSocket(m_record.socket().toStdString());
 }
@@ -223,7 +240,7 @@ std::optional<doc::Error> Registration::startMove(PathLock lock) {
 void Registration::finishMove() {
     // If the old record stays, it leads here, and hello refuses its path.
     if (m_isPublished)
-        m_lock->m_registry.m_folder->remove(recordName(m_lock->path()));
+        m_lock->removeRecord();
     m_record.path = m_next->path().shared();
     m_isPublished = true;
     m_lock.emplace(*std::move(m_next));
@@ -233,8 +250,29 @@ void Registration::finishMove() {
 void Registration::cancelMove() {
     if (!m_next)
         return;
-    m_next->m_registry.m_folder->remove(recordName(m_next->path()));
+    m_next->removeRecord();
     m_next.reset();
+}
+
+bool Registration::isInPlace() const {
+    if (!m_isPublished || !m_lock->isInPlace() || !registry().hasSocket(m_record))
+        return false;
+    const auto found = registry().find(path());
+    return found && found.value() == m_record;
+}
+
+std::optional<doc::Error> Registration::renew() {
+    if (m_lock->isInPlace())
+        return std::nullopt;
+    const auto now = registry().reopened();
+    if (!now)
+        return now.error();
+    auto lock = PathLock::take(now.value(), path());
+    if (!lock)
+        return lock.error();
+    m_lock.emplace(std::move(lock).value());
+    m_isPublished = false;
+    return std::nullopt;
 }
 
 } // namespace hobel::proto
