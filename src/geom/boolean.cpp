@@ -248,7 +248,7 @@ private:
     void addPieces(std::size_t source, double from, double to, std::size_t start, std::size_t end,
                    std::vector<Cut> cuts, std::vector<Piece>& pieces) const;
     void cutWhereTheyMeet();
-    bool cutOnce();
+    bool cutOnce(bool onlyShorter);
     std::vector<Cut> shortening(const Piece& piece, std::vector<Cut> cuts) const;
     static bool partSlowly(const Piece& a, const Piece& b, const Meeting& meeting);
     bool sameCourse(const Piece& a, const Piece& b) const;
@@ -319,7 +319,10 @@ void Combiner::addPieces(std::size_t source, double from, double to, std::size_t
 // decides.
 void Combiner::cutWhereTheyMeet() {
     constexpr int kPasses = 16;
-    for (int pass = 0; pass < kPasses && cutOnce(); ++pass) {
+    // Pieces not much longer than the tolerance may need a cut that leaves none shorter, as a node
+    // can lie on the other side of a neighbour. Two passes make at most four times as many pieces.
+    constexpr int kFreePasses = 2;
+    for (int pass = 0; pass < kPasses && cutOnce(pass >= kFreePasses); ++pass) {
     }
 }
 
@@ -372,7 +375,7 @@ std::vector<Combiner::Cut> Combiner::shortening(const Piece& piece, std::vector<
     return cuts;
 }
 
-bool Combiner::cutOnce() {
+bool Combiner::cutOnce(bool onlyShorter) {
     std::vector<std::size_t> order(m_pieces.size());
     for (std::size_t i = 0; i < order.size(); ++i)
         order[i] = i;
@@ -410,7 +413,8 @@ bool Combiner::cutOnce() {
     for (std::size_t i = 0; i < m_pieces.size(); ++i) {
         if (cuts[i].empty())
             continue;
-        cuts[i] = shortening(m_pieces[i], std::move(cuts[i]));
+        if (onlyShorter)
+            cuts[i] = shortening(m_pieces[i], std::move(cuts[i]));
         any = any || !cuts[i].empty();
     }
     if (!any)
