@@ -398,6 +398,9 @@ std::vector<Command> cornerCommands() {
         "tell them apart. Objects keep their ids; one that changes becomes an ordinary path, and "
         "one without a corner to change stays as it is. Refused with locked if an object is on a "
         "locked layer.");
+    const QString smooth = QStringLiteral(
+        " Without at, a corner that turns by less than about 0.06 degrees is left alone: smooth "
+        "joins whose numbers were rounded look like that.");
     const QString reasons = QStringLiteral(
         " The reasons for a skipped corner: no_corner, edge_too_short, cuts_contour (the cut "
         "would meet another part of the contour)");
@@ -423,15 +426,16 @@ std::vector<Command> cornerCommands() {
                 rounding("radius", &geom::fillet)),
         QStringLiteral("The arc touches both edges, on corners that point outwards and inwards "
                        "alike.") +
-            common + reasons + QStringLiteral(" and no_fit (no such arc touches both edges).")));
+            smooth + common + reasons +
+            QStringLiteral(" and no_fit (no such arc touches both edges).")));
     all.push_back(withDetails(
         declare("corner.chamfer", "Cut corners off with a line.", kModifies,
                 {objectsField(),
                  length("distance", "From the corner to the cut, straight, on both edges."), at,
                  segments},
                 results, rounding("distance", &geom::chamfer)),
-        QStringLiteral("Corners that point outwards and inwards are treated alike.") + common +
-            reasons + QStringLiteral(".")));
+        QStringLiteral("Corners that point outwards and inwards are treated alike.") + smooth +
+            common + reasons + QStringLiteral(".")));
     all.push_back(withDetails(
         declare("corner.dogbone",
                 "Cut corners out so that a round cutter leaves room for a "

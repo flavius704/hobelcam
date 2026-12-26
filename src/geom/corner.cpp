@@ -728,6 +728,9 @@ void Corners::look(std::size_t vertex, bool chosen) {
     const Segment& out = m_segments[vertex];
     const double turn = turnBetween(in, out);
     if (m_method.replaces()) {
+        // Numbers written with few digits bend smooth joins a little.
+        if (!chosen && std::abs(turn) <= tol::kSmooth)
+            return;
         const CornerResult result = replace(vertex, turn);
         // A vertex too smooth to treat is no corner, and only reported if chosen.
         if (result != CornerResult::NoCorner || chosen)

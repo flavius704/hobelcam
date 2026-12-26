@@ -96,8 +96,9 @@ CornerOutcome tbone(const Contour& contour, const CornerOptions& options, TboneE
 // tol::kSamePoint were its edges straight, so only the bend at the vertex counts; a
 // chosen vertex that is smoother is reported as NoCorner. An edge may be used up
 // exactly, which makes the round end of a slat. Vertex
-// i is where segment i starts; empty `vertices` means every corner. When two
-// corners compete for an edge the one further left keeps its arc, then the lower
+// i is where segment i starts; empty `vertices` means every corner that turns by more than
+// tol::kSmooth: a smooth join whose numbers were rounded turns a little, and nobody means it.
+// When two corners compete for an edge the one further left keeps its arc, then the lower
 // one. radius must be above tol::kSamePoint.
 CornerOutcome fillet(const Contour& contour, double radius,
                      const std::vector<std::size_t>& vertices);

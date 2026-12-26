@@ -890,6 +890,44 @@ private slots:
             QVERIFY(result != R::EdgeTooShort);
     }
 
+    // Many programs write six decimals, which bends every smooth join of a rounded plate.
+    // Only a corner somebody asks for is cut there.
+    void joinsBentByRounding() {
+        const double bulge = 0.414214;
+        const Contour plate = *ContourBuilder({20, 0})
+                                   .lineTo({80, 0})
+                                   .arcTo({100, 20}, bulge)
+                                   .lineTo({100, 60})
+                                   .arcTo({80, 80}, bulge)
+                                   .lineTo({20, 80})
+                                   .arcTo({0, 60}, bulge)
+                                   .lineTo({0, 20})
+                                   .arcTo({20, 0}, bulge)
+                                   .close();
+        for (const Contour& contour : {plate, plate.reversed()})
+            for (const double size : {1.0, 3.0, 10.0, 19.0}) {
+                for (const auto& outcome :
+                     {chamfer(contour, size, {}), fillet(contour, size, {})}) {
+                    QCOMPARE(outcome.corners, reports({}));
+                    QCOMPARE(outcome.contour, contour);
+                }
+            }
+        QCOMPARE(chamfer(plate, 3.0, {1}).corners, reports({{1, R::Treated}}));
+
+        // A blunt corner that somebody drew is one, and a blunter one can be chosen.
+        const auto roof = [](double rise) {
+            return *ContourBuilder({0, 0})
+                        .lineTo({100, 0})
+                        .lineTo({100, 50})
+                        .lineTo({50, 50 + rise})
+                        .lineTo({0, 50})
+                        .close();
+        };
+        QCOMPARE(chamfer(roof(0.03), 3.0, {}).corners.size(), std::size_t(5)); // 0.0012 rad
+        QCOMPARE(chamfer(roof(0.02), 3.0, {}).corners.size(), std::size_t(4)); // 0.0008 rad
+        QCOMPARE(chamfer(roof(0.02), 3.0, {3}).corners, reports({{3, R::Treated}}));
+    }
+
     // Both edges are used up and the rest of the contour is what the corner would get.
     void restOnTheCut_data() {
         QTest::addColumn<bool>("round");
