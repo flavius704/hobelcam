@@ -150,6 +150,7 @@ private:
     void goToNumbers(); // with the keyboard, as soon as they are there
     void beginToEditNodes();
     void showNodes(); // of the selected object, if it has any to change
+    void changeNodesOf(const doc::Id& object);
     void showNodePanel();
     void askWhetherPath(const doc::Id& object);
     void carryOut(const TransformOrder& order);
@@ -184,6 +185,7 @@ private:
     };
     void inTurn(Waiting next);            // at once if nothing is in its way
     void carryOutWaiting();               // as far as it can be
+    bool isHeldUp(Waiting::Kind kind) const; // by what has yet to come from the host
     bool dropWaiting(Waiting::Kind kind); // whether there was one
     // All of the kind, with every Undo behind the first one, as that may be about it.
     void giveUp(Waiting::Kind kind);
@@ -280,6 +282,7 @@ private:
         std::optional<bool> isPath; // once it has answered
     };
     Asked m_asked;
+    doc::Id m_nodesOf; // the object that is changed in the node tool, or may be if it is a path
     std::deque<Waiting> m_waiting;
     bool m_isCarryingOut = false; // one of them
     bool m_hasLeftOut = false;    // some of them, because of what was refused last

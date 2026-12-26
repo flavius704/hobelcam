@@ -204,7 +204,9 @@ void NodeHand::move(const QMouseEvent& event) {
     if (m_doing == Doing::Press) {
         if (!isFarFromPress(event.position()))
             return;
-        // It goes along once the picture has caught up.
+        // It goes along once the picture has caught up, or once it is known what is there.
+        if (!m_press->hadItsTurn && !m_editor.object())
+            return;
         if (m_press->spot.kind != Kind::None && (m_isBehind() || !m_press->hadItsTurn))
             return;
         m_doing = m_editor.grab(m_press->spot, m_press->from) ? Doing::Drag : Doing::Frame;
@@ -271,8 +273,9 @@ bool NodeHand::isFarFromPress(QPointF at) const {
 
 void NodeHand::click() {
     if (m_press->spot.kind == Kind::None && !m_press->isAdding)
-        // Something else that is there is edited next.
-        if (const auto hit = m_canvas.index().at(m_press->from, m_canvas.reach()))
+        // Something else that is there is edited next. If its nodes are not known yet, this waits.
+        if (const auto hit = m_canvas.index().at(m_press->from, m_canvas.reach());
+            hit && (m_editor.object() || m_canvas.selectedHere() != std::vector{*hit}))
             return m_canvas.selectOnly({*hit});
     m_afterOrders([this, press = m_press] {
         const NodeEditor::Spot spot = m_editor.spotAt(press->from, m_canvas.reach());

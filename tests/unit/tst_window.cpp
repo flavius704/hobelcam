@@ -8571,6 +8571,73 @@ private slots:
         QCOMPARE(shop.messages, QStringList{});
     }
 
+    // The outline of another object, and a node of it before the host has said whether it has any.
+    void clicksANodeOfAnotherAtOnce() {
+        Workshop shop(2);
+        takeNodes(shop);
+        const Nodes nodes{shop};
+        shop.click({135, 10});
+        shop.click({160, 40});
+        QVERIFY(until([&] { return nodes.field("x").isEnabled(); }));
+        QVERIFY(nodes.isAt("160", "40"));
+        // And what is asked for behind that is about this node.
+        shop.click({35, 10});
+        shop.click({60, 40});
+        shop.key(Qt::Key_Delete);
+        settleAll(shop);
+        QCOMPARE(Nodes::of(shop.project().view(), 0), str("10,10 60,10 10,40"));
+        QCOMPARE(Nodes::of(shop.project().view(), 1), str("110,10 160,10 160,40 110,40"));
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(nodes.brings("10,10 60,10 60,40 10,40"));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+    // The button is still held when the answer comes. From then on the node goes along.
+    void dragsANodeOfAnotherAtOnce() {
+        Workshop shop(2);
+        takeNodes(shop);
+        const Nodes nodes{shop};
+        shop.click({135, 10});
+        shop.press({160, 40});
+        shop.go({180, 60});
+        QVERIFY(until([&] { return nodes.field("x").isEnabled(); }));
+        shop.go({170, 70});
+        shop.release({170, 70});
+        settleAll(shop);
+        QCOMPARE(Nodes::of(shop.project().view(), 1), str("110,10 160,10 170,70 110,40"));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+    // Then what was clicked turns out to have no nodes, or to be gone.
+    void clicksANodeThatIsNone_data() {
+        QTest::addColumn<bool>("isGone");
+        QTest::newRow("group") << false;
+        QTest::newRow("gone") << true;
+    }
+    void clicksANodeThatIsNone() {
+        QFETCH(const bool, isGone);
+        Workshop shop(3);
+        QVERIFY(doneAt(shop.agent->command("arrange.group", obj({{"objects", str("v2 v3")}}))) > 0);
+        QVERIFY(shop.settles());
+        takeNodes(shop);
+        const Nodes nodes{shop};
+        const doc::Id group = shop.canvas().view()->sheets[0].layers[0].drawables[1]->id;
+        if (isGone)
+            QVERIFY(shop.isDoneUnseen("arrange.delete", obj({{"objects", group}})));
+        shop.click({135, 10});
+        shop.click({160, 40});
+        settleAll(shop);
+        QVERIFY(nodes.says(isGone ? "Click the outline" : "This is a group."));
+        QVERIFY(!nodes.field("x").isEnabled());
+        QCOMPARE(shop.messages, QStringList{});
+        // Nothing of it is left for the next one.
+        shop.click({35, 10});
+        QVERIFY(nodes.says("Click a node"));
+        shop.click({60, 40});
+        QVERIFY(nodes.isAt("60", "40"));
+        shop.key(Qt::Key_Delete);
+        QVERIFY(nodes.brings("10,10 60,10 10,40"));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
     void removesSegments() {
         Workshop shop(1);
         takeNodes(shop);

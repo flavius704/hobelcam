@@ -497,9 +497,17 @@ void ProjectTab::showSheet(const doc::Id& sheet) {
 
 // ---- What waits
 
+bool ProjectTab::isHeldUp(Waiting::Kind kind) const {
+    using Kind = Waiting::Kind;
+    if (needsPicture(kind) && m_copy->isBehind())
+        return true;
+    // Whether there are nodes at all, the host has yet to say.
+    return (kind == Kind::Order || kind == Kind::Choice) && !m_nodesOf.isEmpty() && !m_asked.isPath;
+}
+
 void ProjectTab::inTurn(Waiting next) {
     using Kind = Waiting::Kind;
-    if (m_waiting.empty() && !m_isCarryingOut && !(needsPicture(next.kind) && m_copy->isBehind()))
+    if (m_waiting.empty() && !m_isCarryingOut && !isHeldUp(next.kind))
         return next.act();
     // Others may change what it is about before its turn comes.
     if (next.kind == Kind::Edit)
@@ -514,7 +522,7 @@ void ProjectTab::carryOutWaiting() {
     if (m_isCarryingOut)
         return;
     m_isCarryingOut = true;
-    while (!m_waiting.empty() && !(needsPicture(m_waiting.front().kind) && m_copy->isBehind())) {
+    while (!m_waiting.empty() && !isHeldUp(m_waiting.front().kind)) {
         const Waiting next = std::move(m_waiting.front());
         m_waiting.pop_front();
         next.act();
@@ -1058,6 +1066,7 @@ void ProjectTab::leaveTool() {
         m_nodePanel->deleteLater();
         m_nodePanel = nullptr;
         m_asked = {};
+        m_nodesOf.clear();
     }
     if (m_transformPanel) {
         m_transformPanel->hide();
@@ -1530,6 +1539,7 @@ void ProjectTab::showNodes() {
         return;
     const std::vector<doc::Id> ids = m_canvas->selectedHere();
     proto::DrawablePtr object;
+    doc::Id nodesOf;
     m_noNodes.clear();
     if (ids.empty()) {
         m_noNodes = tr("Click the outline that is to be changed.");
@@ -1538,19 +1548,24 @@ void ProjectTab::showNodes() {
     } else {
         if (ids.front() != m_asked.object)
             askWhetherPath(ids.front());
+        if (m_asked.isPath != false)
+            nodesOf = ids.front();
         if (m_asked.isPath == true)
             object = m_canvas->index().objects({ids.front()}).front().drawable;
         else if (m_asked.isPath == false)
             m_noNodes = tr("This is a group. Ungroup it to change the nodes of what is in it.");
     }
-    const auto idOf = [](const proto::DrawablePtr& each) { return each ? each->id : doc::Id(); };
-    // What waits is about the nodes of the one that was there.
-    if (!object || object->id != idOf(m_nodeHand->editor().object())) {
-        giveUp(Waiting::Kind::Order);
-        dropWaiting(Waiting::Kind::Choice);
-    }
+    changeNodesOf(nodesOf);
     m_nodeHand->take(std::move(object));
     showNodePanel();
+}
+
+void ProjectTab::changeNodesOf(const doc::Id& object) {
+    if (std::exchange(m_nodesOf, object) == object)
+        return;
+    // What waits is about the nodes of the one before.
+    giveUp(Waiting::Kind::Order);
+    dropWaiting(Waiting::Kind::Choice);
 }
 
 void ProjectTab::showNodePanel() {
@@ -1568,10 +1583,13 @@ void ProjectTab::askWhetherPath(const doc::Id& object) {
                           if (error && error->code() != u"not_a_path") {
                               // Gone, for one. If it is ever shown again, it is asked about again.
                               m_asked = {};
-                              return;
+                              changeNodesOf({});
+                          } else {
+                              m_asked.isPath = !error;
+                              showNodes();
                           }
-                          m_asked.isPath = !error;
-                          showNodes();
+                          // What was done to its nodes meanwhile.
+                          carryOutWaiting();
                       });
 }
 
