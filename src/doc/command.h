@@ -127,7 +127,7 @@ struct Command {
     // The declared arguments and controlFields() for a command that modifies.
     std::vector<Field> allArguments() const;
     // The same for results: a modifying command always reports the revision and
-    // the ids it created, changed and deleted.
+    // the ids it created, changed and deleted. And the totals of shortenedLists().
     std::vector<Field> allResults() const;
 };
 
@@ -135,6 +135,11 @@ struct Command {
 // unchanged_ ones (docs/protocol.md, "Preconditions for edits"). They belong to a whole
 // call, never to a step of a batch, and no command may declare one of its own.
 const std::vector<Field>& controlFields();
+
+// The lists of ids in the result of a modifying command that come cut short if the message would be
+// too long, without those of a page, which has its `total`. totalOf() then says how many there are.
+QStringList shortenedLists(const QStringList& results);
+QString totalOf(const QString& list); // "ids_total"
 
 // Whether project.batch may run this command as a step. A batch is undone as a
 // whole, so its steps may not write files, use other projects or nest.

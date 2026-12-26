@@ -51,12 +51,10 @@ const QString kResults = QStringLiteral("results"); // of project.batch
 // then says how many there are, and so on. Such a list is a convenience: which objects a change
 // made or changed can be asked for in pages. Refusing the change for it would be worse.
 QJsonObject withShorterLists(QJsonObject value, qint64 excess) {
-    const QStringList names{QStringLiteral("ids"), QStringLiteral("vanished"),
-                            QStringLiteral("gone")};
     // How many bytes the ids at each place take, over all lists: quotes and a comma around each.
     std::vector<qint64> bytes;
     const auto measure = [&](const QJsonObject& of) {
-        for (const QString& name : names) {
+        for (const QString& name : doc::shortenedLists(of.keys())) {
             const QJsonArray ids = of.value(name).toArray();
             if (std::size_t(ids.size()) > bytes.size())
                 bytes.resize(std::size_t(ids.size()));
@@ -77,7 +75,7 @@ QJsonObject withShorterLists(QJsonObject value, qint64 excess) {
     }
 
     const auto shorten = [&](QJsonObject& of) {
-        for (const QString& name : names) {
+        for (const QString& name : doc::shortenedLists(of.keys())) {
             const QJsonArray ids = of.value(name).toArray();
             if (std::size_t(ids.size()) <= bytes.size())
                 continue;
@@ -85,7 +83,7 @@ QJsonObject withShorterLists(QJsonObject value, qint64 excess) {
             for (qsizetype i = 0; i < qsizetype(bytes.size()); ++i)
                 first.append(ids[i]);
             of.insert(name, first);
-            of.insert(name + QStringLiteral("_total"), qint64(ids.size()));
+            of.insert(doc::totalOf(name), qint64(ids.size()));
         }
     };
     shorten(value);

@@ -426,6 +426,13 @@ private slots:
                  str("name: Two words\nsize: 0.1\nids: v1 v2\nlayers:\n"
                      "  id=l1 name=\"Two \\\"words\\\"\" colour=#102030\n"));
         QCOMPARE(readable(fields, obj({{"ids", QJsonArray()}})), str("ids: none\n"));
+        // A list that came cut short must not look like all of it.
+        const QString cut =
+            readable(fields, obj({{"ids", QJsonArray{str("v1")}}, {"ids_total", 800000}}));
+        QVERIFY2(cut.contains(str("800000")), qPrintable(cut));
+        QCOMPARE(readable(fields, obj({{"size", 1e6}})), str("size: 1000000\n"));
+        QCOMPARE(readable(fields, obj({{"size", -0.0}})), str("size: 0\n"));
+        QCOMPARE(readable(fields, obj({{"size", 1e300}})), str("size: 1e+300\n"));
         // Orders to the terminal, a second line, and text that turns around.
         const QString bad = QString::fromUtf8("a\x1b[2Jb\nc\xc2\x9b\xe2\x80\xae");
         for (const QJsonObject& result : {obj({{"name", bad}}), obj({{"ids", QJsonArray{bad}}}),
@@ -434,6 +441,29 @@ private slots:
             QVERIFY2(shown.contains(str("a\\u001b[2Jb\\u000ac\\u009b\\u202e")), qPrintable(shown));
             QVERIFY(!shown.contains(QChar(0x1b)));
         }
+    }
+
+    // A list of ids that can come cut short has a total to say so. What is a page has one anyway.
+    void listsHaveTotals() {
+        QStringList with;
+        for (const doc::Command* command : commands().all()) {
+            QStringList names;
+            for (const doc::Field& field : command->allResults())
+                names << field.name;
+            QVERIFY2(QStringList(names).removeDuplicates() == 0, qPrintable(command->name));
+            const bool changes = command->effect == doc::Command::Effect::Modifies;
+            for (const char* list : {"ids", "vanished", "gone"}) {
+                const bool hasTotal = names.contains(doc::totalOf(str(list)));
+                QVERIFY2(hasTotal == (changes && names.contains(str(list)) &&
+                                      !names.contains(str("total"))),
+                         qPrintable(command->name));
+                if (hasTotal)
+                    with << command->name;
+            }
+        }
+        for (const char* name : {"arrange.ungroup", "arrange.copy", "path.break-apart"})
+            QVERIFY2(with.contains(str(name)), name);
+        QVERIFY(!with.contains(str("query.find")));
     }
 
     // ---- Real files
