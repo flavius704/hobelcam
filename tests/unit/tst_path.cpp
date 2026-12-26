@@ -897,6 +897,45 @@ private slots:
         QVERIFY(distance(out.contours[0].end(), on(-0.8)) < tol::kSamePoint);
     }
 
+    // The same with coordinates as a file has them. They give the arc before a slightly other
+    // radius, but it is the same circle still, and the end does not run through its first corner.
+    void extendStopsAtAnArcOnItsCircleWhenRounded() {
+        const Vec2 corner{-396.95947, 288.28173};
+        const auto arcs = [&](ContourBuilder builder) {
+            return *builder.arcTo({-394.6283, 289.21893}, std::tan(0.525221137 / 4.0))
+                        .arcTo({-398.74817, 288.40114}, std::tan(5.38535701 / 4.0))
+                        .open();
+        };
+        const Contour withALine = arcs(ContourBuilder({-397.1905, 290.20355}).lineTo(corner));
+        for (const Contour& c : {withALine, arcs(ContourBuilder(corner))}) {
+            const PathOutcome out = extend(c, ContourEnd::End, {});
+            QCOMPARE(out.result, R::Done);
+            QVERIFY(distance(out.contours[0].end(), corner) < 2.0 * tol::kSamePoint);
+            const PathOutcome back = extend(c.reversed(), ContourEnd::Start, {});
+            QCOMPARE(back.result, R::Done);
+            QVERIFY(distance(back.contours[0].start(), corner) < 2.0 * tol::kSamePoint);
+        }
+    }
+
+    // A boundary that rounding has moved about as far as tol::kSamePoint beside the circle begins
+    // before the end and goes on past the place half way round, where nothing is.
+    void extendAlongARoundedArcOnItsCircle() {
+        const Vec2 centre{-51998.904512, -16168.052708};
+        const auto on = [&](double angle) {
+            const double at = 3.4042363392949082 + angle;
+            const Vec2 p = centre + Vec2{std::cos(at), std::sin(at)} * 11.393088280291687;
+            return Vec2{std::round(p.x * 1e6) / 1e6, std::round(p.y * 1e6) / 1e6};
+        };
+        const double from = 6.0905261695709889 - 2.0 * std::numbers::pi;
+        const double to = 11.203770651584087 - 2.0 * std::numbers::pi;
+        const Contour half = *ContourBuilder(on(0.0)).arcTo(on(std::numbers::pi), 1.0).open();
+        const Contour boundary =
+            *ContourBuilder(on(to)).arcTo(on(from), -std::tan((to - from) / 4.0)).open();
+        const PathOutcome out = extend(half, ContourEnd::End, {boundary});
+        QCOMPARE(out.result, R::Done);
+        QVERIFY(distance(out.contours[0].end(), on(to)) < 2.0 * tol::kSamePoint);
+    }
+
     void joinInAnyOrderAndDirection() {
         const Contour a = polyline({{0, 0}, {1, 0}});
         const Contour b = polyline({{2, 0}, {1, 0}});

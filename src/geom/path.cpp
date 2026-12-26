@@ -543,12 +543,13 @@ PathOutcome extend(const Contour& contour, ContourEnd end, const std::vector<Con
         double left = 0.0;
     };
     std::vector<Run> runs;
+    std::optional<Run> overTheCut;
     const bool isArc = last.kind() == Segment::Kind::Arc;
     const double side = isArc && last.sweep() < 0.0 ? -1.0 : 1.0;
     const double turned = isArc ? std::abs(last.sweep()) : 0.0;
     const double rest = 2.0 * std::numbers::pi - turned;
     if (!isArc) {
-        runs.push_back({Segment::line(tip, tip + last.endDirection() * past)});
+        runs.push_back({Segment::line(tip, tip + last.endDirection() * past), 0.0, 1.0});
     } else if (const double radius = last.radius(); past < 0.5 * radius) {
         // An almost flat arc has its centre so far away that places found from there are off by
         // more than tol::kSamePoint. So the parts near all the others, after the end and before
@@ -568,6 +569,14 @@ PathOutcome extend(const Contour& contour, ContourEnd end, const std::vector<Con
         runs.push_back({Segment::arc(tip, half, bulge), turned, rest / 2.0, rest / 2.0});
         runs.push_back(
             {Segment::arc(half, last.start(), bulge), turned + rest / 2.0, rest / 2.0, 0.0});
+        // The end of a half counts as met by everything within tol::kSamePoint of it, also by
+        // what runs along there and neither begins nor ends. So what meets something at the cut
+        // is asked for with a third half, for which the cut is a place like any other.
+        const Vec2 from = centre + rotated(tip - centre, side * rest / 4.0);
+        const Vec2 to = centre + rotated(half - centre, side * rest / 4.0);
+        if (distance(from, tip) > tol::kJoinGap)
+            overTheCut = {Segment::arc(from, to, bulge), turned + rest / 4.0, rest / 2.0,
+                          rest / 4.0};
     }
 
     // What comes before an arc often runs smoothly into it. The larger the circle, the farther from
@@ -597,13 +606,6 @@ PathOutcome extend(const Contour& contour, ContourEnd end, const std::vector<Con
         double apartBy = std::abs(curvature);
         if (before.kind() == Segment::Kind::Arc)
             apartBy = std::abs(curvature - std::copysign(1.0 / before.radius(), before.sweep()));
-        // On the same circle it is no neighbour but in the way.
-        const bool isSame = apartBy < tol::kSameCurvature * std::abs(curvature);
-        const double together = isSame
-                                    ? 0.0
-                                    : distance(before.end(), last.start()) +
-                                          kWithAKink * std::sqrt(2.0 * tol::kSamePoint / apartBy);
-        joined.push_back({&before, std::max(tol::kJoinGap, together)});
         // The one before that counts only if this one is on the circle from end to end.
         // If little is left of the circle, the last run can be shorter than this one.
         const bool isOnCircle =
@@ -611,37 +613,40 @@ PathOutcome extend(const Contour& contour, ContourEnd end, const std::vector<Con
                 return std::ranges::any_of(
                     runs, [&](const Run& run) { return touches(run.way, before.pointAt(t)); });
             });
+        // On the same circle it is no neighbour but in the way. Rounded coordinates give it a
+        // slightly other radius. It is the same circle still if it stays there for much longer
+        // than a line could.
+        constexpr double kMuchLonger = 10.0;
+        const bool isSame =
+            apartBy < tol::kSameCurvature * std::abs(curvature) ||
+            (isOnCircle && before.length() > kMuchLonger * std::sqrt(2.0 * tol::kSamePoint /
+                                                                     std::abs(curvature)));
+        const double together = isSame
+                                    ? 0.0
+                                    : distance(before.end(), last.start()) +
+                                          kWithAKink * std::sqrt(2.0 * tol::kSamePoint / apartBy);
+        joined.push_back({&before, std::max(tol::kJoinGap, together)});
         if (isSame || !isOnCircle)
             break;
     }
 
-    // The circle is only cut in two for the sake of accuracy. What runs along it over the cut does
-    // not end there, though each half finds the end of what they have in common.
-    const Vec2 cut = runs.front().way.end();
-    const bool isCut = isArc && samePlace(cut, runs.back().way.start());
-    const auto leadsToTheCut = [&](const Segment& way, double cutAt, const Segment& obstacle) {
-        // Between the nearest one and the cut nothing begins or ends. From one further away there
-        // could be a gap on the way.
-        std::optional<double> nearest;
-        for (const Meeting& m : meetings(way, obstacle))
-            if (!samePlace(m.point, cut) &&
-                (!nearest || std::abs(m.ta - cutAt) < std::abs(*nearest - cutAt)))
-                nearest = m.ta;
-        return nearest && runsAlong(way, *nearest, cutAt, obstacle);
+    const std::optional<Vec2> cut =
+        overTheCut ? std::optional(runs.front().way.end()) : std::nullopt;
+    struct Stop {
+        Vec2 point;
+        double sweep; // of the arc up to there
+        double left;  // to a full circle
     };
-    const auto runsOverTheCut = [&](const Segment& obstacle) {
-        return isCut && touches(obstacle, cut) && leadsToTheCut(runs.front().way, 1.0, obstacle) &&
-               leadsToTheCut(runs.back().way, 0.0, obstacle);
-    };
-
-    for (const Run& run : runs) {
-        const Segment& way = run.way;
-        if (samePlace(way.start(), way.end()))
-            continue;
-        std::optional<Meeting> first;
-        for (const Segment* obstacle : obstacles) {
-            if (apart(way.bounds(), obstacle->bounds()))
-                continue;
+    std::optional<Stop> first;
+    for (const Segment* obstacle : obstacles) {
+        const auto neighbour =
+            std::ranges::find(joined, obstacle, [](const Joined& each) { return each.segment; });
+        // Takes the first meeting on the run that counts. Says whether there was one at the cut.
+        const auto look = [&](const Run& run) {
+            const Segment& way = run.way;
+            if (samePlace(way.start(), way.end()) || (first && first->sweep <= run.before) ||
+                apart(way.bounds(), obstacle->bounds()))
+                return false;
             // Two that touch smoothly are so close there that rounding moves the place where they
             // are found to meet along both. It is still the one place.
             const auto meetsAt = [&](const Meeting& m, double t) {
@@ -650,41 +655,52 @@ PathOutcome extend(const Contour& contour, ContourEnd end, const std::vector<Con
                        (distance(m.point, place) < tol::kJoinGap && touches(*obstacle, place) &&
                         runsAlong(way, m.ta, t, *obstacle));
             };
-            const auto neighbour = std::ranges::find(
-                joined, obstacle, [](const Joined& each) { return each.segment; });
             // What lies between a neighbour and the arc is on the circle, or it would not be one.
             const auto leadsToTheStart = [&](const Meeting& m) {
                 return neighbour != joined.end() &&
                        distance(m.point, last.start()) < neighbour->together &&
                        runsAlong(way, m.ta, nearestParameter(way, obstacle->end()), *obstacle);
             };
-            const bool isOverTheCut = runsOverTheCut(*obstacle);
+            const bool isOverTheCut = overTheCut && &run == &*overTheCut;
+            bool isAtTheCut = false;
             for (const Meeting& m : meetings(way, *obstacle)) {
-                if (isOverTheCut && samePlace(m.point, cut))
+                if (isOverTheCut) {
+                    // It has ends of its own, and there the halves know better.
+                    if (samePlace(m.point, way.start()) || samePlace(m.point, way.end()))
+                        continue;
+                } else if (cut && samePlace(m.point, *cut)) {
+                    isAtTheCut = true;
+                    continue;
+                }
+                const double sweep = run.before + run.turn * m.ta;
+                if (first && first->sweep <= sweep)
                     continue;
                 // Not where it already ends; and an arc never closes on itself. If little is left
                 // of the circle, a neighbour can be along all of it, so every run has to ask.
                 if ((&run == &runs.front() && meetsAt(m, 0.0)) ||
                     (isArc && &run == &runs.back() && meetsAt(m, 1.0)) || leadsToTheStart(m))
                     continue;
-                if (!first || m.ta < first->ta)
-                    first = m;
+                // Near a full circle what is left says it more exactly.
+                first = {m.point, sweep, run.left + run.turn * (1.0 - m.ta)};
             }
-        }
-        if (!first)
-            continue;
-        if (!isArc) {
-            segments.back() = Segment::line(last.start(), first->point);
-        } else {
-            const double sweep = run.before + run.turn * first->ta;
-            // Near a full circle what is left says it more exactly.
-            const double left = run.left + run.turn * (1.0 - first->ta);
-            const double bulge = sweep < left ? std::tan(sweep / 4.0) : 1.0 / std::tan(left / 4.0);
-            segments.back() = Segment::arc(last.start(), first->point, side * bulge);
-        }
-        return {PathResult::Done, {contourOf(std::move(segments), false)}};
+            return isAtTheCut;
+        };
+        bool isAtTheCut = false;
+        for (const Run& run : runs)
+            isAtTheCut = look(run) || isAtTheCut;
+        if (isAtTheCut)
+            look(*overTheCut);
     }
-    return {PathResult::NoBoundary, {}};
+    if (!first)
+        return {PathResult::NoBoundary, {}};
+    if (!isArc) {
+        segments.back() = Segment::line(last.start(), first->point);
+    } else {
+        const double bulge = first->sweep < first->left ? std::tan(first->sweep / 4.0)
+                                                        : 1.0 / std::tan(first->left / 4.0);
+        segments.back() = Segment::arc(last.start(), first->point, side * bulge);
+    }
+    return {PathResult::Done, {contourOf(std::move(segments), false)}};
 }
 
 bool isStraight(const Contour& contour) {
