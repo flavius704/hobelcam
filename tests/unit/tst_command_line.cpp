@@ -430,6 +430,9 @@ private slots:
         const QString cut =
             readable(fields, obj({{"ids", QJsonArray{str("v1")}}, {"ids_total", 800000}}));
         QVERIFY2(cut.contains(str("800000")), qPrintable(cut));
+        QCOMPARE(readable(fields, obj({{"size", 1e6}})), str("size: 1000000\n"));
+        QCOMPARE(readable(fields, obj({{"size", -0.0}})), str("size: 0\n"));
+        QCOMPARE(readable(fields, obj({{"size", 1e300}})), str("size: 1e+300\n"));
         // Orders to the terminal, a second line, and text that turns around.
         const QString bad = QString::fromUtf8("a\x1b[2Jb\nc\xc2\x9b\xe2\x80\xae");
         for (const QJsonObject& result : {obj({{"name", bad}}), obj({{"ids", QJsonArray{bad}}}),

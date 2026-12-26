@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <utility>
 
 namespace hobel::cli {
@@ -57,8 +58,14 @@ QString shown(const QJsonValue& value) {
     switch (value.type()) {
     case QJsonValue::Bool:
         return value.toBool() ? text("true") : text("false");
-    case QJsonValue::Double:
-        return QString::fromStdString(geom::formatNumber(value.toDouble()));
+    case QJsonValue::Double: {
+        // A count is easier to read as 800000 than as 8e+05, which is shorter.
+        constexpr double kReadable = 1e15;
+        const double number = value.toDouble();
+        if (std::abs(number) < kReadable && number == std::trunc(number))
+            return QString::number(qint64(number));
+        return QString::fromStdString(geom::formatNumber(number));
+    }
     case QJsonValue::String:
         return quoted(value.toString());
     case QJsonValue::Array: {
@@ -373,6 +380,11 @@ QString readable(const std::vector<Field>& fields, const QJsonObject& result) {
             for (const QJsonValue& item : items)
                 parts << shown(item);
             lines += field.name + text(": ") + parts.join(u' ') + u'\n';
+            // Whether it is declared or not: a part must not look like all of it.
+            const QString total = doc::totalOf(field.name);
+            if (result.contains(total) &&
+                std::ranges::find(fields, total, &Field::name) == fields.end())
+                lines += total + text(": ") + shown(result.value(total)) + u'\n';
         } else {
             // Alone on its line a text needs no quotes.
             lines += field.name + text(": ") +
