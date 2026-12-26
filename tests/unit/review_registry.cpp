@@ -159,15 +159,17 @@ private slots:
     // Every name a file can have comes through the record unchanged.
     void oddNames_data() {
         QTest::addColumn<QString>("name");
+#ifdef Q_OS_UNIX // Windows allows none of these in a name
         QTest::newRow("line break") << QStringLiteral("a\n\r\tb.hbl");
         QTest::newRow("control") << QStringLiteral("a\x01\x1f\x7f.hbl");
         QTest::newRow("quotes") << QStringLiteral("a\"\\'$`%.hbl");
+        QTest::newRow("as untitled") << QStringLiteral("untitled:0123456789abcdef0123456789abcdef");
+        QTest::newRow("spaces") << QStringLiteral(" a . ");
+#endif
         QTest::newRow("byte order mark") << QString(QChar(0xfeff)) + QStringLiteral("a.hbl");
         QTest::newRow("no character") << QString(QChar(0xffff)) + QChar(0xfdd0);
         QTest::newRow("beyond 16 bits") << QString::fromUcs4(U"\U0001F600\U0010FFFF.hbl");
         QTest::newRow("as an option") << QStringLiteral("--mode");
-        QTest::newRow("as untitled") << QStringLiteral("untitled:0123456789abcdef0123456789abcdef");
-        QTest::newRow("spaces") << QStringLiteral(" a . ");
         QTest::newRow("longest") << QString(255, u'x');
     }
     void oddNames() {
