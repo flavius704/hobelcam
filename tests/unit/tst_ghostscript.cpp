@@ -509,6 +509,27 @@ private slots:
             << QByteArray("0 0 moveto 100 0 lineto stroke "
                           "0 1 4 { 20 mul 10 add 52 .1 0 360 arc fill } for")
             << QString() << 6;
+        // Letters of a font are painted in ways of their own.
+        const QByteArray font = "0 0 moveto 100 0 lineto stroke "
+                                "/Helvetica findfont .05 scalefont setfont 300 400 moveto ";
+        for (const auto& [name, shows] :
+             {std::pair("show", "(ll) show"), std::pair("ashow", "300 200 (ll) ashow"),
+              std::pair("widthshow", "300 200 108 (ll) widthshow"),
+              std::pair("awidthshow", "100 0 108 200 200 (ll) awidthshow"),
+              std::pair("kshow", "{ pop pop 300 200 rmoveto } (ll) kshow"),
+              std::pair("xshow", "(ll) [300 0] xshow"), std::pair("yshow", "(ll) [300 0] yshow"),
+              std::pair("xyshow", "(ll) [300 200 0 0] xyshow"),
+              std::pair("glyphshow", "/l glyphshow 700 500 moveto /l glyphshow"),
+              std::pair("in a procedure", "/S { show } bind def (ll) S"),
+              std::pair("of a font that is only outlined",
+                        "currentfont dup length dict begin { 1 index /FID ne { def } { pop pop } "
+                        "ifelse } forall /PaintType 2 def /StrokeWidth 1 def currentdict end "
+                        "/O exch definefont setfont (ll) show")})
+            QTest::newRow(name) << font + shows << QString() << 3;
+        // What follows finds the operands and the state as it would without the measuring.
+        QTest::newRow("a procedure that uses what lies below")
+            << font + "300 200 { pop pop 2 copy rmoveto } (ll) kshow rlineto stroke" << QString()
+            << 4;
     }
     void smallThingsOutsideOfTheRest() {
         if (!m_isThere)

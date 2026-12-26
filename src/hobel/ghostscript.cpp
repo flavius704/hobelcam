@@ -159,12 +159,14 @@ const char* const kWritesBounds =
     "pages /R 2 copy get r greatest put pages /T 2 copy get t greatest put "
     "[ l floor b floor r ceiling t ceiling ] { cvi digits cvs w ( ) w } forall (\n) w } if } "
     "bind def "
-    "/gives { gsave mark { elsewhere 0 gt currentpagedevice length 0 eq or not { "
-    "pages /ended get { turns pages /ended false put } if home setmatrix "
+    "/isSeen { elsewhere 0 gt currentpagedevice length 0 eq or not } bind def "
+    "/starts { pages /ended get { turns pages /ended false put } if } bind def "
+    "/counts { starts home setmatrix "
     "pathbbox pages /T get gt exch pages /R get "
-    "gt or exch pages /B get lt or exch pages /L get lt or "
-    "{ measures } if } if } stopped { cleartomark $error /newerror false put } { pop } ifelse "
-    "grestore null } bind def "
+    "gt or exch pages /B get lt or exch pages /L get lt or { measures } if } bind def "
+    "/tries { gsave mark exch stopped { cleartomark $error /newerror false put } { pop } ifelse "
+    "grestore } bind def "
+    "/gives { { isSeen { counts } if } tries null } bind def "
     "/anew { pages /L 1e9 put pages /B 1e9 put pages /R -1e9 put pages /T -1e9 put } bind def "
     "currentglobal true setglobal /pages 6 dict def setglobal "
     "pages /last 0 put pages /ended false put anew "
@@ -175,6 +177,42 @@ const char* const kWritesBounds =
     "{ //HobelCAM begin mark { turns } stopped "
     "{ cleartomark $error /newerror false put } { pop } ifelse pages /ended true put end } "
     "/exec cvx ] cvx put";
+// The letters of a font do not come by the operators above, and small ones have no dots. So their
+// outlines are measured too, before they are painted. Where letters are spread out, those at the
+// end are not where they would be otherwise, so the text is also measured as it ends there. Letters
+// that the file draws itself, those of type 3, do come by. Blanks count for nothing.
+//
+// Measuring takes long, and is only for letters that begin or end outside of what is known. Such
+// small ones do not reach far from there.
+const char* const kMeasuresLetters =
+    "userdict /HobelCAM get begin /text null def "
+    "/outlined { currentpoint newpath moveto text false charpath /isBlank true def "
+    "{ pop pop } { pop pop /isBlank false def } { 6 { pop } repeat /isBlank false def } { } "
+    "pathforall isBlank not { counts } if } bind def "
+    "/spot { currentpoint newpath moveto 0 0 rlineto counts } bind def "
+    "/isNew { isSeen { currentfont /FontType get 3 ne } { false } ifelse "
+    "{ starts currentpoint transform home itransform "
+    "dup pages /T get gt exch pages /B get lt or exch "
+    "dup pages /R get gt exch pages /L get lt or or } { false } ifelse } bind def "
+    // An outline that may not be read still has a place.
+    "/letters { /text exch def { isNew { { outlined } stopped { $error /newerror false put "
+    "grestore gsave spot } if } if } tries } bind def "
+    "/ending { { isNew { text stringwidth neg exch neg exch rmoveto outlined } if } tries "
+    "/text null def } bind def "
+    "/glyph { dup /space eq exch /.notdef eq or not { { isNew { spot } if } tries } if } bind "
+    "def end";
+const char* const kPaintsLetters = "userdict /HobelCAM%1 { %2 //HobelCAM begin %3 end %1 %4 } bind "
+                                   "put userdict /%1 /HobelCAM%1 cvx put";
+constexpr const char* kEnding = "//HobelCAM begin ending end";
+constexpr std::array kShowsLetters{std::array{"show", "dup", "letters", kEnding},
+                                   std::array{"ashow", "dup", "letters", kEnding},
+                                   std::array{"widthshow", "dup", "letters", kEnding},
+                                   std::array{"awidthshow", "dup", "letters", kEnding},
+                                   std::array{"kshow", "dup", "letters", kEnding},
+                                   std::array{"xshow", "1 index", "letters", kEnding},
+                                   std::array{"yshow", "1 index", "letters", kEnding},
+                                   std::array{"xyshow", "1 index", "letters", kEnding},
+                                   std::array{"glyphshow", "dup", "glyph", ""}};
 // Only the path of a line counts and not the form of the pen. If the pen is scaled unevenly,
 // Ghostscript writes it with a matrix of six digits, and that moves the line: by many points on
 // the page of the rough version, and then it may lie outside of the final one. So all lines are
@@ -239,7 +277,8 @@ const char* const kInSteps =
 const char* const kBindsPaints =
     "//HobelCAM begin "
     "/settled << [ /fill /eofill /stroke /ufill /ueofill /ustroke /rectstroke "
-    "/makepattern /bind ] "
+    "/makepattern /bind /show /ashow /widthshow /awidthshow /kshow /xshow /yshow /xyshow "
+    "/glyphshow ] "
     "{ dup 30 string cvs (HobelCAM) length 1 index length add string "
     "dup 0 (HobelCAM) putinterval dup 8 4 -1 roll putinterval cvn cvx } forall >> def "
     "/copied { currentglobal exch dup gcheck setglobal dup length array copy cvx "
@@ -339,8 +378,13 @@ QStringList argumentsFor(const Page& page, bool writesPaths) {
     arguments << QString::fromLatin1(kWritesPaths)
                      .arg(QLatin1String(kPaths))
                      .arg(pathStepsPerPoint(page) * page.magnified);
-    if (!writesPaths)
-        arguments << QLatin1String(kWritesBounds);
+    if (!writesPaths) {
+        arguments << QLatin1String(kWritesBounds) << QLatin1String(kMeasuresLetters);
+        for (const auto& [name, finds, measures, after] : kShowsLetters)
+            arguments << QString::fromLatin1(kPaintsLetters)
+                             .arg(QLatin1String(name), QLatin1String(finds),
+                                  QLatin1String(measures), QLatin1String(after));
+    }
     arguments << QLatin1String(kPlainPen) << QLatin1String(kMarksCells);
     for (const auto& [name, paints] : kPaintsPath)
         arguments << QString::fromLatin1(kPaintsBetweenMarks)
