@@ -11,6 +11,7 @@
 #include "support/peer.h"
 #include "support/test_main.h"
 
+#include <QCborMap>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -18,8 +19,10 @@
 #include <QTemporaryDir>
 #include <QTest>
 
+#include <atomic>
 #include <functional>
 #include <memory>
+#include <thread>
 
 using namespace hobel;
 using namespace hobel::proto;
@@ -742,6 +745,78 @@ private slots:
         QCOMPARE(offered(), QStringList(str("unsaved job.hbl")));
         // Under another name it would not be found.
         QVERIFY(QFile::copy(at, QFileInfo(at).path() + str("/0123.journal")));
+        QCOMPARE(offered(), QStringList(str("unsaved job.hbl")));
+    }
+
+    // Written by another version of the program. It is named, and nothing takes it away.
+    void offeredOfAnotherVersion() {
+        auto gui = start(path("job.hbl"), Mode::New);
+        QVERIFY(gui.peer && draw(*gui.peer) == 1);
+        kill(gui);
+        const ProjectPath project = path("job.hbl");
+        const QString at = journalOf(project);
+        QVERIFY(QFile::remove(at));
+        {
+            auto made = io::RecordFile::create(at);
+            QVERIFY(made.index() == 0);
+            const QCborMap start{{str("format"), 1000},
+                                 {str("key"), project.key()},
+                                 {str("file"), project.toPass()}};
+            // What follows is not for this version to read.
+            QVERIFY(!std::get<0>(made)->append(1, start.toCborValue().toCbor()));
+            QVERIFY(!std::get<0>(made)->append(200, "something new"));
+        }
+        const QByteArray before = bytesOf(at);
+        QCOMPARE(offered(), QStringList(str("other job.hbl")));
+        QCOMPARE(codeOfStart(project, Mode::Recover), str("other_version"));
+        QCOMPARE(offered(), QStringList(str("other job.hbl")));
+        QCOMPARE(bytesOf(at), before);
+    }
+
+    // One that cannot be read, and what is no record at all, do not hide the others.
+    void offeredBesideOthers() {
+        for (const char* name : {"a.hbl", "b.hbl"}) {
+            auto gui = start(path(name), Mode::New);
+            QVERIFY(gui.peer && draw(*gui.peer) == 1);
+            kill(gui);
+        }
+        const QString folder = QFileInfo(journalOf(path("a.hbl"))).path();
+        write(folder + str("/empty.journal"), {});
+        write(folder + str("/foreign.journal"), QByteArray(5000, 'x'));
+        write(folder + str("/zeros.journal"), QByteArray(5000, '\0'));
+        QVERIFY(QDir(folder).mkdir(str("folder.journal")));
+        QVERIFY(QFile::link(str("/nowhere"), folder + str("/link.journal")));
+        QVERIFY(QFile::copy(journalOf(path("a.hbl")), journalOf(path("a.hbl")) + str(".new")));
+        QCOMPARE(offered().size(), 2);
+#ifdef Q_OS_UNIX
+        QVERIFY(QFile::setPermissions(journalOf(path("a.hbl")), {}));
+        if (!QFile(journalOf(path("a.hbl"))).open(QIODevice::ReadOnly)) // not for root
+            QCOMPARE(offered(), QStringList(str("unsaved b.hbl")));
+#endif
+    }
+
+    // Looking again and again gets in nobody's way.
+    void lookedAtWhileHostsStart() {
+        auto gui = start(path("job.hbl"), Mode::New);
+        QVERIFY(gui.peer && draw(*gui.peer) == 1);
+        kill(gui);
+        std::atomic<bool> isOver = false;
+        std::thread other([&] {
+            while (!isOver)
+                static_cast<void>(offered());
+        });
+        std::int64_t revision = 1;
+        QStringList problems;
+        for (int i = 0; i < 8 && problems.isEmpty(); ++i) {
+            gui = start(path("job.hbl"), Mode::Recover);
+            if (!gui.peer || draw(*gui.peer) != ++revision)
+                problems << str("round %1").arg(i);
+            else
+                kill(gui);
+        }
+        isOver = true;
+        other.join();
+        QCOMPARE(problems, QStringList());
         QCOMPARE(offered(), QStringList(str("unsaved job.hbl")));
     }
 
