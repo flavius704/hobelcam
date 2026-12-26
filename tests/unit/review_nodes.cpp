@@ -494,6 +494,22 @@ private slots:
         }
     }
 
+    // The same at a smooth node: the line only gives the direction there, it is not changed.
+    void handleBesideAShortLineAtASmoothNode() {
+        for (const double size : {1e-7, 3e-6, 3.9e-6, 4.1e-6, 1e-5}) {
+            const Contour contour = *ContourBuilder({0, 0})
+                                         .cubicTo({0, 5}, {7, 0}, {10, 0})
+                                         .lineTo({10 + size, 0})
+                                         .lineTo({20, 3})
+                                         .open();
+            QCOMPARE(nodesOf(contour)[1].type, T::Smooth);
+            const auto moved = moveHandle(contour, 1, NodeSide::In, {8, 6}, false);
+            QVERIFY2(moved, qPrintable(QStringLiteral("refused beside %1 mm").arg(size)));
+            QVERIFY(far(moved->segments()[0].control2(), {8, 0}) < tol::kSamePoint);
+            QCOMPARE(moved->segments()[1].end(), contour.segments()[1].end());
+        }
+    }
+
     // What is small but not a point is still taken.
     void smallLoops() {
         for (const double size : {1e-5, 1e-4, 1e-3, 1.0}) {

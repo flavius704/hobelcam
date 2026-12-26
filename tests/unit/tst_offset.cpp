@@ -288,6 +288,46 @@ private slots:
                  qPrintable(QString::number(area(*grown) - expected)));
     }
 
+    // Review of M4-10: other convex shapes, up to a hundred metres, further out.
+    void convexShapesFarOut_data() {
+        QTest::addColumn<double>("width");
+        QTest::addColumn<double>("height");
+        QTest::addColumn<double>("radius");
+        QTest::newRow("nearly sharp") << 60.0 << 80.0 << 0.001;
+        QTest::newRow("small radius") << 60.0 << 80.0 << 0.5;
+        QTest::newRow("sheet") << 2500.0 << 1250.0 << 30.0;
+        QTest::newRow("strip") << 6.0 << 3000.0 << 1.5;
+        QTest::newRow("tiny") << 0.5 << 0.8 << 0.1;
+        QTest::newRow("circle") << 40.0 << 40.0 << 20.0;
+    }
+    void convexShapesFarOut() {
+        QFETCH(double, width);
+        QFETCH(double, height);
+        QFETCH(double, radius);
+        const auto plain = radius * 2.0 < width
+                               ? rectangleOutline({-width / 2, -height / 2}, width, height, radius)
+                               : std::optional<Contour>(circle({0, 0}, radius));
+        QVERIFY(plain);
+        // Before M4-10 each of the shapes was refused at one or more of these.
+        for (const double distance : {0.01, 1000.0, 10000.0, 100000.0})
+            for (const int i : {1, 3, 8}) {
+                const Vec2 to{std::fmod(i * 618.03398875, 4000.0) - 2000.0,
+                              std::fmod(i * 1241.3, 4000.0) - 2000.0};
+                const Contour turned = plain->transformed(
+                    compose(Transform::translation(to),
+                            Transform::rotationDegrees(std::fmod(i * 137.50776, 360.0))));
+                const auto grown = offset({{turned}}, distance);
+                const QByteArray at =
+                    QStringLiteral("%1, position %2").arg(distance).arg(i).toUtf8();
+                QVERIFY2(grown, at.constData());
+                QVERIFY2(grown->size() == 1, at.constData());
+                const double expected =
+                    turned.signedArea() + turned.length() * distance + pi * distance * distance;
+                const double slack = 2.0 * tol::kSamePoint * grown->front().length();
+                QVERIFY2(std::abs(area(*grown) - expected) < slack, at.constData());
+            }
+    }
+
     void circlesStayCircles() {
         const auto grown = offset({{circle({1, 2}, 5)}}, 2.0);
         QVERIFY(grown);

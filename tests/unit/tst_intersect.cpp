@@ -134,6 +134,7 @@ private slots:
     void nestedRetracingCubics();
     void turnAtStart();
     void cubicsThatStandStill();
+    void nearlyTheSameCubics();
 };
 
 void TestIntersect::nearestOnEachKind() {
@@ -862,6 +863,31 @@ void TestIntersect::cubicsThatStandStill() {
     }
     // The second pair alone took longer. All of this takes far less, also with sanitizers.
     QVERIFY(std::chrono::steady_clock::now() - begun < std::chrono::seconds(10));
+}
+
+// The same curve twice, one a few nanometres beside the other. They are within the tolerance of
+// each other in tens of thousands of short pieces, and comparing each with all took minutes.
+void TestIntersect::nearlyTheSameCubics() {
+    Random r;
+    for (const double off : {1e-6, 1.5e-6, 3e-6, 1e-5}) {
+        for (int i = 0; i < 6; ++i) {
+            const double w = r.between(1, 200);
+            const double h = r.between(1, 200);
+            const auto moved = [&](Vec2 p) {
+                return p + Vec2{r.between(-off, off), r.between(-off, off)};
+            };
+            const Vec2 p[] = {{0, 0}, {0.3 * w, -0.2 * h}, {0.7 * w, -0.2 * h}, {w, 0}};
+            const Segment one = Segment::cubic(p[0], p[1], p[2], p[3]);
+            const Segment other =
+                Segment::cubic(moved(p[0]), moved(p[1]), moved(p[2]), moved(p[3]));
+            const auto found = meetings(one, other);
+            QVERIFY(found.size() < 10);
+            for (const Meeting& m : found) {
+                QVERIFY(distance(one.pointAt(m.ta), m.point) <= tol::kSamePoint);
+                QVERIFY(distance(other.pointAt(m.tb), m.point) <= tol::kSamePoint);
+            }
+        }
+    }
 }
 
 HOBEL_TEST_MAIN(TestIntersect)
