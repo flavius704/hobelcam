@@ -612,6 +612,15 @@ private slots:
                "/FontBBox [0 0 0 0] def /Encoding 256 array def 0 1 255 {Encoding exch /A put} for "
                "/BuildChar {pop pop 0 0 0 0 7 800 setcachedevice 0 0 moveto 7 800 lineto stroke} "
                "def end /T T definefont setfont 0 0 moveto (A) show");
+        // A pen of 540 points. With the plain matrix of the page, it is one of 135800.
+        QTest::newRow("a wide pen in small units")
+            << QByteArray("gsave .004 dup scale 135800 setlinewidth 2500 2500 moveto 25000 10000 "
+                          "lineto stroke grestore 20000 -30000 moveto 100 0 rlineto stroke")
+            << std::vector<geom::Vec2>{{10, 10}, {20000, -30000}};
+        QTest::newRow("a rectangle with a wide pen in small units")
+            << QByteArray("gsave .004 dup scale 135800 setlinewidth 2500 2500 20000 9000 "
+                          "rectstroke grestore 20000 -30000 moveto 100 0 rlineto stroke")
+            << std::vector<geom::Vec2>{{10, 10}, {20000, -30000}};
         // By itself, as objects of one colour come together and not in the order of the file.
         bound("with a pattern under an uneven scale",
               "300 50 translate 1 .5 scale << /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 "
