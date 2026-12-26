@@ -759,7 +759,7 @@ private slots:
     }
 
     // The line at right angles to a curve covers all that it passes over, also beyond the centre of
-    // a bend, where the short lines that follow the curve spread out again.
+    // a bend, where the arcs that follow the curve spread out again.
     void tightBendsLeaveNoGaps_data() {
         QTest::addColumn<double>("distance");
         QTest::addColumn<double>("height"); // of the bend: into the shape, or out of it
@@ -787,16 +787,52 @@ private slots:
         for (const OffsetCorners corners : {OffsetCorners::Bevel, OffsetCorners::Sharp}) {
             const auto made = offset({{bent}}, distance, corners);
             QVERIFY(made);
+            QCOMPARE(made->size(), std::size_t{1});
             const Polyline edges = polyline(*made);
             const int steps = 400;
             for (int i = 1; i < steps; ++i) {
                 const double at = double(i) / steps;
                 const Vec2 along = curve.pointAt(at + 0.0005) - curve.pointAt(at - 0.0005);
                 const Vec2 away = perpendicular(along / length(along)) * -distance;
-                for (int k = 1; k < 100; k += kEach)
-                    QCOMPARE(inside(edges, curve.pointAt(at) + away * (k / 100.0)), distance > 0.0);
+                for (int k = 1; k < 100; k += kEach) {
+                    // The edge may run between two places of the curve, as exactly as it is
+                    // followed.
+                    const Vec2 place = curve.pointAt(at) + away * (k / 100.0);
+                    if (inside(edges, place) != (distance > 0.0))
+                        QVERIFY(distanceTo(*made, place) <= tol::kCurve);
+                }
             }
         }
+    }
+
+    // Beside a curve the result is a few arcs, not hundreds of short lines.
+    void curvesBecomeArcs() {
+        const Contour bow = *ContourBuilder({3, 0})
+                                 .cubicTo({3, 10}, {0, 10}, {0, 0})
+                                 .lineTo({0, -5})
+                                 .lineTo({3, -5})
+                                 .close();
+        const Segment curve = bow.segments().front();
+        for (const OffsetCorners corners :
+             {OffsetCorners::Round, OffsetCorners::Sharp, OffsetCorners::Bevel})
+            for (const double by : {-0.5, 0.5, 5.0}) {
+                const auto made = offset({{bow}}, by, corners);
+                QVERIFY(made);
+                QCOMPARE(made->size(), std::size_t{1});
+                const bool isBevelled = corners == OffsetCorners::Bevel;
+                QVERIFY(made->front().segments().size() <= (isBevelled ? 130u : 45u));
+                // Three sides, and as many bevels as open corners.
+                QCOMPARE(countKind(*made, Segment::Kind::Line), isBevelled && by > 0.0 ? 5 : 3);
+                for (const Segment& s : made->front().segments()) {
+                    if (s.kind() != Segment::Kind::Arc || s.start().y < 0.0 || s.end().y < 0.0)
+                        continue;
+                    for (const double t : {0.25, 0.5, 0.75, 1.0}) {
+                        const Vec2 p = s.pointAt(t);
+                        const double away = distance(p, curve.pointAt(nearestParameter(curve, p)));
+                        QVERIFY(std::abs(away - std::abs(by)) <= 1.1 * tol::kCurve);
+                    }
+                }
+            }
     }
 
     // Round covers all that bevel does and sharp all that round does, and they differ only

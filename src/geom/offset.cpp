@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "geom/offset.h"
 
+#include "geom/fit.h"
 #include "geom/intersect.h"
 #include "geom/tolerance.h"
 
@@ -104,24 +105,10 @@ double distanceToChord(Vec2 p, Vec2 a, Vec2 b) {
     return distance(p, a + chord * t);
 }
 
-// Whether a point lies beside the line from a to b, not beyond its ends.
-bool isBeside(Vec2 p, Vec2 a, Vec2 b) {
-    const double length = distance(a, b);
-    const double along = dot(p - a, b - a);
-    return along >= -tol::kSamePoint * length && along <= (length + tol::kSamePoint) * length;
-}
-
-enum class Follow {
-    Within,    // no farther from the lines than the tolerance
-    AndBeside, // and nowhere beyond the ends of its line, as where it turns back in little width
-};
-
 // Adds the ends of the lines that follow the cubic, without its start.
-void flatten(std::vector<Vec2>& points, const Segment& cubic, double tolerance,
-             Follow follow = Follow::Within, int depth = 0) {
+void flatten(std::vector<Vec2>& points, const Segment& cubic, double tolerance, int depth = 0) {
     const auto follows = [&](Vec2 control) {
-        return distanceToChord(control, cubic.start(), cubic.end()) <= tolerance &&
-               (follow == Follow::Within || isBeside(control, cubic.start(), cubic.end()));
+        return distanceToChord(control, cubic.start(), cubic.end()) <= tolerance;
     };
     const bool flat = follows(cubic.control1()) && follows(cubic.control2());
     if (flat || depth >= kDeepestSplit) {
@@ -129,8 +116,8 @@ void flatten(std::vector<Vec2>& points, const Segment& cubic, double tolerance,
         return;
     }
     const auto [first, second] = cubic.split(0.5);
-    flatten(points, first, tolerance, follow, depth + 1);
-    flatten(points, second, tolerance, follow, depth + 1);
+    flatten(points, first, tolerance, depth + 1);
+    flatten(points, second, tolerance, depth + 1);
 }
 
 void addCubic(std::vector<Contour>& pieces, const Segment& cubic, double radius) {
@@ -163,8 +150,14 @@ void addSwept(std::vector<Contour>& pieces, const Contour& contour, double radiu
 // How far along two edges that touch in a corner it is told which of them is on which side.
 constexpr double kNearCorner = 1.0 / 16.0;
 
+// Beside a bevel the result can end beyond the centre of a bend, where the lines at right angles to
+// the curve cross each other. How the curve bends counts there, and arcs follow that less closely
+// than its points. Next to any other corner these places are covered as a rule.
+constexpr double kCurveBesideBevel = tol::kCurve / 16.0;
+
 // What the edges of a merged region cover when they move to one side, and what is at their
-// corners. The disc around a corner that a round cutter leaves would stand out beyond a bevel.
+// corners. With round ones that is every point on that side within the distance: the place of the
+// boundary nearest to it is within an edge, at right angles to it, or a corner that opens.
 class OneSided {
 public:
     enum class Side { Out, In };
@@ -229,23 +222,29 @@ private:
             return addLineBand(edge.start(), edge.end());
         if (edge.kind() == Segment::Kind::Arc)
             return addArcBand(edge);
-        std::vector<Vec2> points;
         // Finer where the edge moves by little, but not so fine that rounding shows.
-        const double tolerance = std::clamp(m_distance / 4.0, 10.0 * tol::kSamePoint, tol::kCurve);
-        flatten(points, edge, tolerance, Follow::AndBeside);
-        Vec2 at = edge.start();
+        const double most = m_corners == OffsetCorners::Bevel ? kCurveBesideBevel : tol::kCurve;
+        const double tolerance = std::clamp(m_distance / 4.0, 10.0 * tol::kSamePoint, most);
+        // Reaching back over the curve, or slivers would stay between it and its arcs.
+        const double back = 2.0 * tolerance;
         Vec2 along = edge.startDirection();
-        for (const Vec2 next : points) {
-            if (geom::distance(at, next) < tol::kSamePoint)
+        const Contour arcs = fitArcs(*Contour::fromSegments({edge}, false), tolerance);
+        for (const Segment& piece : arcs.segments()) {
+            if (geom::distance(piece.start(), piece.end()) < tol::kSamePoint)
                 continue;
-            const Vec2 on = (next - at) / geom::distance(at, next);
-            addRound(at, along, on);
-            // Reaching back over the curve, or slivers would stay between it and its lines.
-            addLineBand(at, next, 2.0 * tolerance);
-            at = next;
-            along = on;
+            addRound(piece.start(), along, piece.startDirection());
+            if (piece.kind() == Segment::Kind::Line)
+                addLineBand(piece.start(), piece.end(), back);
+            else
+                addPartOfCurve(piece, back);
+            along = piece.endDirection();
         }
-        addRound(at, along, edge.endDirection());
+        addRound(edge.end(), along, edge.endDirection());
+    }
+
+    bool reachesBeyondCentre(const Segment& arc) const {
+        return arc.kind() == Segment::Kind::Arc && (arc.bulge() > 0.0) != (m_side > 0.0) &&
+               m_distance - arc.radius() >= tol::kSamePoint;
     }
 
     void addLineBand(Vec2 a, Vec2 b, double back = 0.0) {
@@ -255,22 +254,34 @@ private:
         addPiece(ContourBuilder(a + behind).lineTo(b + behind).lineTo(b + away).lineTo(a + away));
     }
 
-    void addArcBand(const Segment& arc) {
+    // The line at right angles to a curve passes over what is beyond the centre of a bend too.
+    void addPartOfCurve(const Segment& arc, double back) {
+        addArcBand(arc, back);
+        if (m_corners == OffsetCorners::Round || !reachesBeyondCentre(arc))
+            return;
+        const auto [from, to] = fromCentre(arc);
+        addPiece(ContourBuilder(arc.centre())
+                     .lineTo(arc.start() - from * m_distance)
+                     .arcTo(arc.end() - to * m_distance, arc.bulge()));
+    }
+
+    void addArcBand(const Segment& arc, double back = 0.0) {
         const double b = arc.bulge();
         if (std::abs(b) > 1.0) {
             const auto [first, second] = arc.split(0.5);
-            addArcBand(first);
-            addArcBand(second);
+            addArcBand(first, back);
+            addArcBand(second, back);
             return;
         }
         const auto [from, to] = fromCentre(arc);
-        ContourBuilder band(arc.start());
-        band.arcTo(arc.end(), b);
         const bool isGrowing = (b > 0.0) == (m_side > 0.0);
-        const double by = isGrowing ? m_distance : -m_distance;
+        const double outer = isGrowing ? m_distance : back;
+        const double inner = isGrowing ? back : m_distance;
+        ContourBuilder band(arc.start() + from * outer);
+        band.arcTo(arc.end() + to * outer, b);
         // Beyond the centre another place of the edge is nearer.
-        if (isGrowing || arc.radius() - m_distance >= tol::kSamePoint)
-            band.lineTo(arc.end() + to * by).arcTo(arc.start() + from * by, -b);
+        if (arc.radius() - inner >= tol::kSamePoint)
+            band.lineTo(arc.end() - to * inner).arcTo(arc.start() - from * inner, -b);
         else
             band.lineTo(arc.centre());
         addPiece(band);
@@ -278,9 +289,11 @@ private:
 
     // What the line at right angles to a curve passes over where the curve turns. Where it turns to
     // the other side, that line has turned back beyond the centre of the bend, and the bands of
-    // short lines would leave gaps there.
+    // short lines would leave gaps there. A round cutter does not reach that far beyond the centre.
     void addRound(Vec2 at, Vec2 from, Vec2 to) {
         const double angle = turn(from, to);
+        if (m_corners == OffsetCorners::Round && angle <= 0.0)
+            return;
         const Vec2 a = at + outwards(from) * m_distance;
         const Vec2 b = at + outwards(to) * m_distance;
         if (geom::distance(a, b) >= tol::kSamePoint)
@@ -291,6 +304,8 @@ private:
         const Vec2 at = after.start();
         const Vec2 from = before.endDirection();
         const Vec2 to = after.startDirection();
+        if (m_corners == OffsetCorners::Round)
+            return addRound(at, from, to);
         const double angle = turn(from, to);
         const Vec2 a = at + outwards(from) * m_distance;
         const Vec2 b = at + outwards(to) * m_distance;
@@ -369,12 +384,8 @@ std::optional<std::vector<Contour>> offset(const Region& region, double distance
                    corners);
     Region swept{{}, FillRule::NonZero};
     for (const Contour& contour : *merged)
-        if (corners == OffsetCorners::Round)
-            addSwept(swept.contours, contour, std::abs(distance));
-        else
-            moved.add(contour);
-    if (corners != OffsetCorners::Round)
-        swept.contours = std::move(moved.pieces());
+        moved.add(contour);
+    swept.contours = std::move(moved.pieces());
     const auto tidied = [&](std::optional<std::vector<Contour>> made) {
         return made ? moved.withoutJoints(*made) : made;
     };
