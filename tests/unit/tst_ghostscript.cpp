@@ -565,6 +565,60 @@ private slots:
             << QByteArray("gsave 0 0 scale {0 0 moveto 5 5 lineto stroke} stopped {clear} if "
                           "grestore corner stroke")
             << std::vector<geom::Vec2>{{10, 10}};
+        // What "bind" has settled stays, also behind numbers and other things that are no names.
+        const auto bound = [](const char* name, const QByteArray& drawing, geom::Vec2 start) {
+            QTest::newRow(name) << drawing << std::vector<geom::Vec2>{start};
+        };
+        bound("a bound rectangle, and then another meaning",
+              "/r {20 30 40 50 rectstroke} bind def /rectstroke {pop pop pop pop} def r", {20, 30});
+        bound("a bound user path, and then another meaning",
+              "/r {1 setlinewidth {0 0 99 99 setbbox 10 10 moveto 40 10 lineto} ustroke} bind def "
+              "/ustroke {pop} def r",
+              {10, 10});
+        bound("a bound line, and then another meaning",
+              "/r {1 setlinewidth stroke} bind def /stroke {newpath} def corner r", {10, 10});
+        bound("a bound filling, and then another meaning",
+              "/r {.5 setgray fill} bind def /fill {newpath} def corner closepath r", {10, 10});
+        bound("bound behind all kinds of things",
+              "/r {true (a) 1.5 [null] pop pop pop pop {2 pop stroke} exec} bind def "
+              "/stroke {newpath} def corner r",
+              {10, 10});
+        bound("bound and packed behind a number",
+              "true setpacking /r {1 pop stroke} bind def false setpacking "
+              "/stroke {newpath} def corner r",
+              {10, 10});
+        bound("a rectangle that calls the bound one",
+              "/r {1 setlinewidth rectstroke} bind def /rectstroke {r 1 pop} def 20 30 40 50 "
+              "rectstroke",
+              {20, 30});
+        // If one of these fails, its operands are still there, as many as before.
+        bound("operands of a rectangle that failed",
+              "7 (a) 20 30 40 {rectstroke} stopped {pop pop pop pop} if 7 eq {corner stroke} if",
+              {10, 10});
+        bound("operands of a user path that failed",
+              "7 {0 0 99 99 setbbox 10 10 moveto (a) lineto} [1 0 0 1 0 0] {ustroke} stopped "
+              "{pop pop} if 7 eq {corner stroke} if",
+              {10, 10});
+        // Nearly flat, so that the matrix of the pen has almost no inverse.
+        uneven("a rectangle that is nearly flat",
+               "[1 .6 3.0001 1.8002 0 0] concat 0 0 700 170 rectstroke");
+        uneven("a rectangle that is flat", "[1 .6 3 1.8 0 0] concat 0 0 700 170 rectstroke");
+        uneven("a line that is nearly flat",
+               "[1 .6 3.0001 1.8002 0 0] concat 0 0 moveto 700 170 lineto stroke");
+        uneven("a line under the full name of its operator",
+               "0 0 moveto 0 800 lineto systemdict /stroke get exec");
+        uneven("in a letter of the file",
+               "/T 8 dict def T begin /FontType 3 def /FontMatrix [1 0 0 1 0 0] def "
+               "/FontBBox [0 0 0 0] def /Encoding 256 array def 0 1 255 {Encoding exch /A put} for "
+               "/BuildChar {pop pop 0 0 0 0 7 800 setcachedevice 0 0 moveto 7 800 lineto stroke} "
+               "def end /T T definefont setfont 0 0 moveto (A) show");
+        // By itself, as objects of one colour come together and not in the order of the file.
+        bound("with a pattern under an uneven scale",
+              "300 50 translate 1 .5 scale << /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 "
+              "5 5] /XStep 5 /YStep 5 "
+              "/PaintProc {pop 0 0 moveto 5 5 lineto stroke} >> matrix makepattern setpattern "
+              "0 0 moveto 7 800 lineto stroke",
+              {300, 50});
     }
     void paintedInSteps() {
         if (!m_isThere)
