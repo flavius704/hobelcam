@@ -263,8 +263,10 @@ private:
         // direction of the curve.
         const Ends ends = m_corners == OffsetCorners::Round
                               ? Ends{pieces.front().startDirection(), pieces.back().endDirection()}
-                              : Ends{leaving(edge, tight), -leaving(edge.reversed(), tight)};
+                              : Ends{leaving(edge, tolerance, tight),
+                                     -leaving(edge.reversed(), tolerance, tight)};
         Vec2 along = ends.first;
+        std::optional<Vec2> lastTight;
         for (const Segment& piece : pieces) {
             addRound(piece.start(), along, piece.startDirection());
             if (piece.kind() == Segment::Kind::Line)
@@ -273,8 +275,11 @@ private:
                 addPartOfCurve(piece, back);
             if (geom::distance(piece.start(), piece.end()) < tight ||
                 (piece.kind() == Segment::Kind::Arc && piece.radius() < tight)) {
-                addTightBend(piece.start(), back);
+                // Tight pieces follow each other.
+                if (!lastTight || *lastTight != piece.start())
+                    addTightBend(piece.start(), back);
                 addTightBend(piece.end(), back);
+                lastTight = piece.end();
             }
             along = piece.endDirection();
         }
@@ -282,11 +287,23 @@ private:
         return ends;
     }
 
-    // The direction in which a cubic leaves its start, without a hook smaller than `tight`.
-    static Vec2 leaving(const Segment& cubic, double tight) {
-        const double handle = geom::distance(cubic.start(), cubic.control1());
-        if (handle >= tight)
+    // Whether a cubic bends more at its start than anybody can see or mean. Short handles alone
+    // are no sign of it: small fillets have them, and curves that were cut near a bend.
+    static bool startsWithHook(const Segment& cubic, double tolerance, double tight) {
+        const Vec2 handle = cubic.control1() - cubic.start();
+        const Vec2 next = cubic.control2() - cubic.control1();
+        const double size = length(handle);
+        if (size < tight && dot(handle, next) <= 0.0)
+            return true;
+        // The radius of the curve at its start is 1.5 size^3 / |cross|.
+        return 1.5 * size * size * size < tolerance * std::abs(cross(handle, next));
+    }
+
+    // The direction in which a cubic leaves its start, without a hook that it may have there.
+    static Vec2 leaving(const Segment& cubic, double tolerance, double tight) {
+        if (!startsWithHook(cubic, tolerance, tight))
             return cubic.startDirection();
+        const double handle = geom::distance(cubic.start(), cubic.control1());
         if (const Vec2 to = cubic.control2() - cubic.start();
             handle < tol::kSamePoint && length(to) >= tight)
             return to / length(to);
@@ -418,7 +435,16 @@ private:
     // Of two edges that run back beside each other: whether what is between them is on the other
     // side than the one that they move to.
     bool opens(const Segment& before, Vec2 from, const Segment& after) const {
-        const Vec2 p = before.pointAt(1.0 - kNearCorner);
+        // So near that the second edge is still beside the first. What that does farther away has
+        // nothing to do with the corner.
+        const Vec2 corner = after.start();
+        const Bounds around = after.bounds();
+        const double most = geom::distance(around.min, around.max) / 4.0;
+        double back = kNearCorner;
+        for (int i = 0;
+             i < kDeepestSplit && geom::distance(before.pointAt(1.0 - back), corner) > most; ++i)
+            back /= 2.0;
+        const Vec2 p = before.pointAt(1.0 - back);
         const Vec2 q = after.pointAt(nearestParameter(after, p));
         return cross(from, q - p) * m_side > 0.0;
     }
