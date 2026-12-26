@@ -164,7 +164,8 @@ void addSwept(std::vector<Contour>& pieces, const Contour& contour, double radiu
 constexpr double kNearCorner = 1.0 / 16.0;
 
 // What the edges of a merged region cover when they move to one side, and what is at their
-// corners. The disc around a corner that a round cutter leaves would stand out beyond a bevel.
+// corners. With round ones that is every point on that side within the distance: the place of the
+// boundary nearest to it is within an edge, at right angles to it, or a corner that opens.
 class OneSided {
 public:
     enum class Side { Out, In };
@@ -278,9 +279,11 @@ private:
 
     // What the line at right angles to a curve passes over where the curve turns. Where it turns to
     // the other side, that line has turned back beyond the centre of the bend, and the bands of
-    // short lines would leave gaps there.
+    // short lines would leave gaps there. A round cutter does not reach that far beyond the centre.
     void addRound(Vec2 at, Vec2 from, Vec2 to) {
         const double angle = turn(from, to);
+        if (m_corners == OffsetCorners::Round && angle <= 0.0)
+            return;
         const Vec2 a = at + outwards(from) * m_distance;
         const Vec2 b = at + outwards(to) * m_distance;
         if (geom::distance(a, b) >= tol::kSamePoint)
@@ -291,6 +294,8 @@ private:
         const Vec2 at = after.start();
         const Vec2 from = before.endDirection();
         const Vec2 to = after.startDirection();
+        if (m_corners == OffsetCorners::Round)
+            return addRound(at, from, to);
         const double angle = turn(from, to);
         const Vec2 a = at + outwards(from) * m_distance;
         const Vec2 b = at + outwards(to) * m_distance;
@@ -369,12 +374,8 @@ std::optional<std::vector<Contour>> offset(const Region& region, double distance
                    corners);
     Region swept{{}, FillRule::NonZero};
     for (const Contour& contour : *merged)
-        if (corners == OffsetCorners::Round)
-            addSwept(swept.contours, contour, std::abs(distance));
-        else
-            moved.add(contour);
-    if (corners != OffsetCorners::Round)
-        swept.contours = std::move(moved.pieces());
+        moved.add(contour);
+    swept.contours = std::move(moved.pieces());
     const auto tidied = [&](std::optional<std::vector<Contour>> made) {
         return made ? moved.withoutJoints(*made) : made;
     };
