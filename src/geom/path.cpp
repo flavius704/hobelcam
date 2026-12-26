@@ -635,9 +635,10 @@ PathOutcome extend(const Contour& contour, ContourEnd end, const std::vector<Con
                        runsAlong(way, m.ta, nearestParameter(way, obstacle->end()), *obstacle);
             };
             for (const Meeting& m : meetings(way, *obstacle)) {
-                // Not where it already ends; and an arc never closes on itself.
+                // Not where it already ends; and an arc never closes on itself. If little is left
+                // of the circle, a neighbour can be along all of it, so every run has to ask.
                 if ((&run == &runs.front() && meetsAt(m, 0.0)) ||
-                    (isArc && &run == &runs.back() && (meetsAt(m, 1.0) || leadsToTheStart(m))))
+                    (isArc && &run == &runs.back() && meetsAt(m, 1.0)) || leadsToTheStart(m))
                     continue;
                 if (!first || m.ta < first->ta)
                     first = m;

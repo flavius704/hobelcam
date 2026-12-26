@@ -745,11 +745,7 @@ private slots:
                                .lineTo({0, 0})
                                .arcTo(tip, std::tan(sweep / 4.0))
                                .open();
-        QEXPECT_FAIL("", "Found in the second review of M4-31: only looked at behind the start.",
-                     Continue);
         QCOMPARE(extend(c, ContourEnd::End, {}).result, R::NoBoundary);
-        QEXPECT_FAIL("", "Found in the second review of M4-31: only looked at behind the start.",
-                     Continue);
         QCOMPARE(extend(c.reversed(), ContourEnd::Start, {}).result, R::NoBoundary);
     }
 
