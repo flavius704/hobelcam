@@ -225,6 +225,22 @@ private slots:
         QCOMPARE(about(import(write(u"a.svg"_s, kSvg))), u"-1");
     }
 
+    // By the file it would be filled up to the missing side. Closing it is left to the user.
+    void filledStaysOpen() {
+        Session session(m_registry, hobel::test::emptyProject());
+        const QString path =
+            write(u"filled.pdf"_s, smallPdf({"1 1 m 5 1 l 5 4 l f 1 1 m 5 1 l 5 4 l h f"}));
+        QVERIFY(session.run(u"project.import"_s, {{u"sheet"_s, u"s1"_s}, {u"file"_s, path}},
+                            Author::Mcp));
+        QStringList kinds;
+        for (const auto& layer : session.project().sheets.front()->layers)
+            for (const auto& object : layer->objects)
+                for (const auto& contour : std::get<Path>(object->content).contours)
+                    kinds << u"%1 %2"_s.arg(contour.segments().size())
+                                 .arg(contour.closed() ? u"closed"_s : u"open"_s);
+        QCOMPARE(kinds, QStringList({u"2 open"_s, u"3 closed"_s}));
+    }
+
     void unitsOfPdf() {
         const QString path = write(u"a.pdf"_s, smallPdf({"1 1 m 2 3 l S"}));
         const auto larger = import(path, u"cm"_s);

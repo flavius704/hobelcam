@@ -663,9 +663,10 @@ private:
             used.insert(others.back().prefix);
         }
         for (const doc::Attribute& attribute : others)
-            for (const QString& prefix : possiblePrefixes(attribute.value))
+            eachPossiblePrefix(attribute.value, [&](QStringView prefix) {
                 if (const QString* uri = m_xml.uriOf(prefix.toUtf8()))
-                    declared.emplace(prefix, *uri);
+                    declared.emplace(prefix.toString(), *uri);
+            });
         for (const auto& [prefix, uri] : declared)
             if (prefix != u"h" && !used.contains(prefix)) // every sheet declares "h"
                 kept.push_back({QLatin1String(doc::kXmlnsNamespace), prefix, uri, {}});

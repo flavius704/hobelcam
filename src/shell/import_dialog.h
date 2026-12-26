@@ -52,6 +52,7 @@ private:
     void import();
     void looked(const ProjectClient::Outcome& outcome);
     void finished(const ProjectClient::Outcome& outcome, const proto::ViewPtr& before);
+    bool forgetPages(const ProjectClient::Outcome& outcome);
     void showResult(const QJsonObject& value);
     void showPlace();
     void showRefusal(const proto::RpcError& error);

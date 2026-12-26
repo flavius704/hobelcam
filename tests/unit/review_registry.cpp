@@ -443,6 +443,110 @@ private slots:
         const auto next = PathLock::take(registry(), from);
         QVERIFY(QFile::exists(socket));
     }
+
+    // Review of M1-52. The path of the registry is too long for a socket, which is in /tmp then,
+    // and that is what is cleaned up.
+    void socketElsewhereIsRemoved() {
+        SocketRules rules = socketRules();
+        rules.shortFolder = file(QStringLiteral("s")).toStdString();
+        rules.longest = std::size_t(QFile::encodeName(folder()).size()) + 35;
+        QVERIFY(rules.shortFolder.native().size() + 36 <= rules.longest);
+        const ProjectPath path = project();
+        std::optional<Registration> host(
+            PathLock::take(Registry::open(folder(), rules).value(), path).value());
+        QLocalServer server;
+        const QString address = host->address().value();
+        QVERIFY(address.startsWith(file(QStringLiteral("s/"))));
+        QVERIFY(listenPrivately(server, address) && !host->publish());
+        QVERIFY(host->isInPlace());
+        QVERIFY(QDir(file(QStringLiteral("s"))).removeRecursively());
+        QVERIFY(!host->isInPlace());
+        QVERIFY(!host->renew());
+        QVERIFY(!host->registry().hasSocket(host->record()));
+        server.close();
+        QVERIFY(listenPrivately(server, host->address().value()));
+        QVERIFY(host->isInPlace());
+        host.reset();
+        QVERIFY(!QFile::exists(address));
+    }
+
+    // Only the lock of the old path is gone when a host moves on. It takes its own record along,
+    // but not the one of a host that has got the path meanwhile.
+    void movedWithoutItsLock_data() {
+        QTest::addColumn<bool>("isTaken");
+        QTest::newRow("nobody has the path") << false;
+        QTest::newRow("another host has the path") << true;
+    }
+    void movedWithoutItsLock() {
+        QFETCH(bool, isTaken);
+        const ProjectPath from = project();
+        const ProjectPath to = project(QStringLiteral("new.hbl"));
+        std::optional<Registration> host(PathLock::take(registry(), from).value());
+        QVERIFY(!host->publish());
+        QVERIFY(QFile::remove(recordFile(from).chopped(5) + QStringLiteral(".lock")));
+        std::optional<Registration> other;
+        if (isTaken) {
+            other.emplace(PathLock::take(registry(), from).value());
+            QVERIFY(!other->publish());
+        }
+        QVERIFY(!host->startMove(PathLock::take(registry(), to).value()));
+        host->finishMove();
+        QCOMPARE(registry().find(from).value(),
+                 isTaken ? std::optional(other->record()) : std::nullopt);
+        QCOMPARE(registry().find(to).value(), std::optional(host->record()));
+        QVERIFY(!PathLock::take(registry(), to));
+        host.reset();
+        QVERIFY(!registry().find(to).value());
+        QCOMPARE(registry().find(from).value().has_value(), isTaken);
+    }
+
+    // The same with the new path, when the save fails after all.
+    void notMovedAndTheLockIsGone() {
+        const ProjectPath to = project(QStringLiteral("new.hbl"));
+        Registration host(PathLock::take(registry(), project()).value());
+        QVERIFY(!host.publish());
+        QVERIFY(!host.startMove(PathLock::take(registry(), to).value()));
+        QVERIFY(QFile::remove(recordFile(to).chopped(5) + QStringLiteral(".lock")));
+        host.cancelMove();
+        const auto left = registry().find(to);
+        QVERIFY(left);
+        QEXPECT_FAIL("", "Found in the review: the record of the new path stays.", Continue);
+        QVERIFY(!left.value());
+        QCOMPARE(registry().find(project()).value(), std::optional(host.record()));
+    }
+
+    // Everything is copied to another place and back, so that all names are there again.
+    void registryIsRestored() {
+        const ProjectPath path = project();
+        std::optional<Registration> host(PathLock::take(registry(), path).value());
+        QLocalServer server;
+        QVERIFY(listenPrivately(server, host->address().value()) && !host->publish());
+        QVERIFY(host->isInPlace());
+        const QString moved = file(QStringLiteral("moved"));
+        QVERIFY(QDir().rename(folder(), moved));
+        QVERIFY(!host->isInPlace());
+        QVERIFY(QDir().rename(moved, folder()));
+        QVERIFY(host->isInPlace()); // the very same
+        const QString name = recordFile(path).chopped(5) + QStringLiteral(".lock");
+        QVERIFY(QFile::copy(name, name + u'2') && QFile::remove(name) &&
+                QFile::rename(name + u'2', name));
+        QVERIFY(!host->isInPlace());
+        // Somebody else is faster, and nothing of theirs is touched.
+        std::optional<Registration> other(PathLock::take(registry(), path).value());
+        QVERIFY(!other->publish());
+        const auto refused = host->renew();
+        QVERIFY(refused);
+        QCOMPARE(refused->code, QStringLiteral("busy"));
+        QCOMPARE(*registry().find(path).value(), other->record());
+        QVERIFY(QFile::exists(host->address().value()));
+        other.reset();
+        QVERIFY(!host->renew());
+        QVERIFY(QFile::exists(host->address().value()));
+        QVERIFY(!host->isInPlace() && !host->publish() && host->isInPlace());
+        host.reset();
+        QVERIFY(!registry().find(path).value());
+        QVERIFY(PathLock::take(registry(), path));
+    }
 #endif
 
     // --- Clients -------------------------------------------------------------------------

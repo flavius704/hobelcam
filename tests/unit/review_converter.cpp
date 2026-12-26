@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: EUPL-1.2
-// Differential probe for M1-18. See the task log for how to put both
-// private converters in this translation unit without exporting them.
+// Compares two versions of the private converter of src/text, both put into this file by hand
+// (that was for M1-18). It is in no test, since the older version is gone from the sources.
 #include <QFontDatabase>
 #include <QGuiApplication>
 #include <QPainterPath>

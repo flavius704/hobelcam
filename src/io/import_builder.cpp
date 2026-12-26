@@ -141,6 +141,11 @@ qint64 ImportBuilder::segmentsLeft() const {
     return std::max<qint64>(m_mostSegments - m_segments, 0);
 }
 
+bool ImportBuilder::hasRoomFor(qint64 segments) {
+    return segments <= segmentsLeft() ||
+           stopAt(m_segments + segments, m_mostSegments, QStringLiteral("lines and curves"));
+}
+
 ImportBuilder::Added ImportBuilder::add(ImportedLayer& layer, const QString& kind,
                                         std::vector<geom::Contour> contours, qint64 tinyPieces,
                                         const std::optional<doc::Colour>& colour) {

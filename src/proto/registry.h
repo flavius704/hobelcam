@@ -54,6 +54,8 @@ public:
     doc::Result<QString> address(const HostRecord& record) const;
     // Before connecting. A link could lead out of the folder that nobody else can enter.
     std::optional<doc::Error> checkSocket(const QString& address) const;
+    // Whether there is one, no matter who listens. Always true for pipes, which are in no folder.
+    bool hasSocket(const HostRecord& record) const;
 
 private:
     friend class PathLock;
@@ -81,9 +83,13 @@ public:
     static doc::Result<PathLock> take(const Registry& registry, const ProjectPath& path);
 
     const ProjectPath& path() const { return m_path; }
+    // False once the lock's file or the whole folder was removed. Then it keeps nobody away.
+    bool isInPlace() const;
 
 private:
     friend class Registration;
+    // Only while the lock is in place, or it could be the record of another host.
+    void removeRecord() const;
     PathLock(Registry registry, ProjectPath path, std::unique_ptr<HeldLock> lock)
         : m_registry(std::move(registry)), m_path(std::move(path)), m_lock(std::move(lock)) {}
 
@@ -116,6 +122,14 @@ public:
     std::optional<doc::Error> startMove(PathLock lock);
     void finishMove(); // found under the new path only, as the same instance
     void cancelMove(); // found under the old path only
+
+    // Whether other programs find the host. Someone may have removed the folder or what is in it,
+    // as is done with old files and at the end of a login.
+    bool isInPlace() const;
+    // Takes the lock again if it is no longer in place. Refused with `busy` if another host has
+    // the path by now, and then nothing changes. After it listen at address() if there is no
+    // socket, and publish().
+    std::optional<doc::Error> renew();
 
 private:
     std::optional<PathLock> m_lock;

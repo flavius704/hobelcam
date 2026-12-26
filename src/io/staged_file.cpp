@@ -8,9 +8,11 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QSaveFile>
+#include <QUuid>
 
 #include <algorithm>
-#include <utility>
+#include <filesystem>
+#include <system_error>
 
 namespace hobel::io {
 namespace {
@@ -24,13 +26,35 @@ FileError writeFailed(const QString& why) {
             {}};
 }
 
+// Where a link leads, as only that is replaced.
+QString behindLinks(const QString& path) {
+    const QFileInfo info(path);
+    if (!info.isSymLink())
+        return path;
+    const QString end = info.canonicalFilePath();
+    return end.isEmpty() ? info.symLinkTarget() : end;
+}
+
+// QSaveFile adds seven bytes to the name while it writes, and most disks take no more than 255.
+QString besideLongName(const QString& path) {
+    constexpr qsizetype kMost = 255 - 7;
+    const QFileInfo info(path);
+    if (QFile::encodeName(info.fileName()).size() <= kMost)
+        return {};
+    return info.path() + QStringLiteral("/.hobelcam-") + QUuid::createUuid().toString(QUuid::Id128);
+}
+
 } // namespace
 
 // Hashes what goes into the file, so that it need not be read again.
 class StagedFile::Device final : public QIODevice {
 public:
-    explicit Device(const QString& destination) : file(destination) {}
+    explicit Device(const QString& path)
+        : destination(behindLinks(path)), shortName(besideLongName(destination)),
+          file(shortName.isEmpty() ? destination : shortName) {}
 
+    const QString destination;
+    const QString shortName; // which it has until the end. Empty if there is no need.
     QSaveFile file;
     QCryptographicHash sum{kHash};
     std::function<bool()> isCancelled;
@@ -69,15 +93,22 @@ std::optional<QByteArray> fileHash(const QString& path) {
     return sum.result();
 }
 
-StagedFile::StagedFile(QString destination)
-    : m_destination(std::move(destination)), m_device(std::make_unique<Device>(m_destination)) {}
+StagedFile::StagedFile(const QString& destination)
+    : m_device(std::make_unique<Device>(destination)) {}
 
 StagedFile::~StagedFile() = default;
 
 std::optional<FileError> StagedFile::begin(const std::function<bool()>& isCancelled) {
     QSaveFile& file = m_device->file;
+    const QFileInfo old(m_device->destination);
+    const bool isShort = !m_device->shortName.isEmpty();
+    // QSaveFile sees to both itself if it knows the old file.
+    if (isShort && old.exists() && !old.isWritable())
+        return writeFailed(QStringLiteral("it is write-protected."));
     if (!file.open(QIODevice::WriteOnly))
         return writeFailed(file.errorString());
+    if (isShort && old.exists())
+        file.setPermissions(old.permissions());
     m_device->isCancelled = isCancelled;
     m_device->open(QIODevice::WriteOnly | QIODevice::Unbuffered);
     return std::nullopt;
@@ -120,7 +151,16 @@ std::optional<FileError> StagedFile::finish() {
 std::optional<FileError> StagedFile::replace() {
     if (!m_device->file.commit())
         return writeFailed(m_device->file.errorString());
-    syncFolder(QFileInfo(m_destination).path());
+    if (const QString& from = m_device->shortName; !from.isEmpty()) {
+        std::error_code failed;
+        std::filesystem::rename(QFileInfo(from).filesystemFilePath(),
+                                QFileInfo(m_device->destination).filesystemFilePath(), failed);
+        if (failed) {
+            QFile::remove(from);
+            return writeFailed(QString::fromLocal8Bit(failed.message()));
+        }
+    }
+    syncFolder(QFileInfo(m_device->destination).path());
     return std::nullopt;
 }
 

@@ -187,6 +187,8 @@ private slots:
         QVERIFY(QFile::setPermissions(file("run"), kAll));
         qputenv("XDG_RUNTIME_DIR", file("run").toUtf8());
         qputenv("HOBEL_TEST_FILES", "1");
+        // What these tests remove stays away until they end. For the repair see tst_host_files.
+        qputenv("HOBEL_TEST_REGISTRATION", "600000");
     }
 
     // ---- Writes that fail
@@ -612,8 +614,6 @@ private slots:
         QVERIFY(gui && doneAt(draw(*gui)) == 1);
         const QString again = codeOf(save(*gui));
         QVERIFY(objectsIn(file(name)) == (again.isEmpty() ? 2 : 1));
-        if (name.size() > 248)
-            QEXPECT_FAIL("", "Before it replaces a file the new one has a longer name.", Abort);
         QCOMPARE(again, QString());
         QCOMPARE(objectsIn(file(name)), 2);
     }
@@ -866,6 +866,284 @@ private slots:
         QCOMPARE(doneAt(save(*gui)), 2);
         QCOMPARE(objectsIn(file("job.hbl")), 2);
     }
+
+#ifdef Q_OS_LINUX
+    // ---- Review of M1-53: both commands say and do the same at the project's own path
+
+    void ownPathIsSomethingElse_data() {
+        QTest::addColumn<QString>("what");
+        QTest::addColumn<QString>("typed");
+        for (const char* what : {"nothing", "dangling link", "link", "link to a folder", "folder",
+                                 "pipe", "other file", "same file"})
+            for (const char* typed : {"job.hbl", "folder/job.hbl", "./job.hbl", "run/../job.hbl",
+                                      "/job.hbl", "job.hbl/", "folder/job.hbl//"})
+                QTest::addRow("%s as %s", what, typed) << str(what) << str(typed);
+    }
+    void ownPathIsSomethingElse() {
+        QFETCH(QString, what);
+        QFETCH(QString, typed);
+        auto gui = edited();
+        QVERIFY(gui && QFile::link(m_dir->path(), file("folder")));
+        QByteArray saved = bytesOf(file("job.hbl"));
+        write(file("theirs"), "of somebody else");
+        QVERIFY(QDir(m_dir->path()).mkdir(str("jobs")));
+        const auto put = [&] {
+            (void)QDir(m_dir->path()).rmdir(str("job.hbl"));
+            (void)QFile::remove(file("job.hbl"));
+            if (what == u"dangling link")
+                return QFile::link(file("nowhere"), file("job.hbl"));
+            if (what == u"link")
+                return QFile::link(file("theirs"), file("job.hbl"));
+            if (what == u"link to a folder")
+                return QFile::link(file("jobs"), file("job.hbl"));
+            if (what == u"folder")
+                return QDir(m_dir->path()).mkdir(str("job.hbl"));
+            if (what == u"pipe")
+                return ::mkfifo(QFile::encodeName(file("job.hbl")).constData(), 0600) == 0;
+            if (what != u"nothing")
+                write(file("job.hbl"), what == u"same file" ? saved : "of another program");
+            return true;
+        };
+        for (const bool overwrite : {false, true}) {
+            QVERIFY(put());
+            const QString expected = codeOf(save(*gui, overwrite));
+            if (expected.isEmpty())
+                saved = bytesOf(file("job.hbl"));
+            QVERIFY(put());
+            QCOMPARE(codeOf(saveAs(*gui, typed, overwrite)), expected);
+            QCOMPARE(bytesOf(file("theirs")), "of somebody else");
+            QVERIFY(!QFileInfo::exists(file("nowhere")));
+            QVERIFY(QDir(file("jobs")).isEmpty());
+            QCOMPARE(
+                lockedCode(ProjectPath::of(file("theirs"), ProjectPath::For::Existing).value()),
+                QString());
+        }
+    }
+
+    // A separator at the end is taken off, so this is the own path too.
+    void ownPathWithASeparator() {
+        auto gui = edited();
+        QVERIFY(gui);
+        write(file("theirs"), "of somebody else");
+        QVERIFY(QFile::remove(file("job.hbl")) && QFile::link(file("theirs"), file("job.hbl")));
+        const QString code = codeOf(saveAs(*gui, str("job.hbl/")));
+        QCOMPARE(code, str("file_changed"));
+        const QString overwritten = codeOf(saveAs(*gui, str("job.hbl/"), true));
+        QCOMPARE(overwritten, str("not_a_file"));
+        QCOMPARE(bytesOf(file("theirs")), "of somebody else");
+    }
+
+    // The folder of the project was moved, and a link leads to its new place.
+    void ownFolderIsALink() {
+        auto gui = edited();
+        QVERIFY(gui && QDir(m_dir->path()).mkdir(str("jobs")));
+        QCOMPARE(doneAt(saveAs(*gui, str("jobs/own.hbl"))), 2);
+        QVERIFY(QDir(m_dir->path()).rename(str("jobs"), str("moved")) &&
+                QFile::link(file("moved"), file("jobs")));
+        const QString expected = codeOf(save(*gui));
+        const QString code = codeOf(saveAs(*gui, str("jobs/own.hbl")));
+        QEXPECT_FAIL("", "The folder is compared by where it leads now.", Continue);
+        QCOMPARE(code, expected);
+    }
+
+    // The same name in another folder, and a link beside it, are not the own path.
+    void nearlyTheOwnPath() {
+        auto gui = edited();
+        QVERIFY(gui && QDir(m_dir->path()).mkdir(str("jobs")));
+        write(file("jobs/job.hbl"), "of somebody else");
+        write(file("JOB.hbl"), "of somebody else");
+        QVERIFY(QFile::link(file("jobs/job.hbl"), file("link")));
+        for (const char* name : {"jobs/job.hbl", "JOB.hbl", "link"})
+            QCOMPARE(codeOf(saveAs(*gui, str(name))), str("already_exists"));
+        // Also when the own path leads there.
+        QVERIFY(QFile::remove(file("job.hbl")) &&
+                QFile::link(file("jobs/job.hbl"), file("job.hbl")));
+        for (const char* name : {"jobs/job.hbl", "link"})
+            QCOMPARE(codeOf(saveAs(*gui, str(name))), str("already_exists"));
+        QCOMPARE(bytesOf(file("jobs/job.hbl")), "of somebody else");
+    }
+
+    // ---- Review of M1-52
+
+    // Only the lock is gone when the project moves on. Its old path must not lead to it for ever.
+    void lockIsRemovedBeforeAMove() {
+        auto gui = edited();
+        QVERIFY(gui);
+        const ProjectPath from = existing(str("job.hbl"));
+        QVERIFY(QFile::remove(file("run/hobelcam/") + from.key() + str(".lock")));
+        QCOMPARE(doneAt(saveAs(*gui, str("new.hbl"))), 2);
+        auto next = start(from, Mode::Open);
+        QVERIFY(next);
+        QCOMPARE(doneAt(draw(*next)), 1);
+    }
+
+    // Those who have connected and wait to be let in come through the repair, or find it again.
+    void joiningWhileItIsRepaired() {
+        qputenv("HOBEL_TEST_REGISTRATION", "50");
+        auto gui = edited();
+        QVERIFY(gui);
+        const ProjectPath path = existing(str("job.hbl"));
+        const auto number = pid_t(gui->process->processId());
+        for (int round = 0; round < 5; ++round) {
+            QCOMPARE(::kill(number, SIGSTOP), 0);
+            std::vector<std::unique_ptr<HostFinder>> finders;
+            QStringList instances;
+            for (int i = 0; i < 6; ++i) {
+                finders.push_back(std::make_unique<HostFinder>(Registry::open().value(), path,
+                                                               Role::Mcp, Mode::Open, QString()));
+                HostFinder* const finder = finders.back().get();
+                connect(finder, &HostFinder::found, finder, [&instances, finder] {
+                    instances.append(Peer(finder->take()).record.instance);
+                });
+                finder->start();
+            }
+            QTest::qWait(100); // connected, and nobody answers
+            const bool isGone = QDir(file("run/hobelcam")).removeRecursively();
+            QCOMPARE(::kill(number, SIGCONT), 0);
+            QVERIFY(isGone);
+            QTRY_COMPARE_WITH_TIMEOUT(instances.size(), 6, 20000);
+            QCOMPARE(instances.count(gui->record.instance), 6);
+        }
+        QCOMPARE(doneAt(draw(*gui)), 3);
+    }
+
+    // Whatever is put there, the host leaves it alone, goes on, and is found once it is gone.
+    void somethingElseIsTheRegistry_data() {
+        QTest::addColumn<QString>("what");
+        for (const char* what : {"nothing above", "link", "file", "open to all", "read only"})
+            QTest::newRow(what) << str(what);
+    }
+    void somethingElseIsTheRegistry() {
+        QFETCH(QString, what);
+        qputenv("HOBEL_TEST_REGISTRATION", "20");
+        auto gui = edited();
+        QVERIFY(gui && QDir(m_dir->path()).mkdir(str("theirs")));
+        const ProjectPath path = existing(str("job.hbl"));
+        const HostRecord record = Registry::open().value().find(path).value().value();
+        const QString registry = file("run/hobelcam");
+        QVERIFY(QFile::setPermissions(file("theirs"), kAll));
+        write(file("theirs/") + path.key() + str(".json"), "of somebody else");
+        write(file("theirs/") + path.key() + str(".lock"), "of somebody else");
+        QVERIFY(QDir(registry).removeRecursively());
+        if (what == u"nothing above")
+            QVERIFY(QDir(m_dir->path()).rmdir(str("run")));
+        else if (what == u"link")
+            QVERIFY(QFile::link(file("theirs"), registry));
+        else if (what == u"file")
+            write(registry, "of somebody else");
+        else
+            QVERIFY(QDir().mkdir(registry) && ::chmod(QFile::encodeName(registry).constData(),
+                                                      what == u"read only" ? 0500 : 0777) == 0);
+        QTest::qWait(300);
+        QCOMPARE(doneAt(draw(*gui)), 3);
+        QCOMPARE(doneAt(save(*gui)), 3);
+        QCOMPARE(bytesOf(file("theirs/") + path.key() + str(".json")), "of somebody else");
+        QCOMPARE(files(file("theirs")).size(), 2);
+        // Said once, and not at every look.
+        const QString said = QString::fromUtf8(gui->process->readAllStandardError());
+        QCOMPARE(said.count(str("cannot find this host")), 1);
+        (void)::chmod(QFile::encodeName(registry).constData(), 0700);
+        if (what == u"link" || what == u"file")
+            QVERIFY(QFile::remove(registry));
+        else if (what == u"nothing above")
+            QVERIFY(QDir(m_dir->path()).mkdir(str("run")) &&
+                    QFile::setPermissions(file("run"), kAll));
+        else
+            (void)QDir(registry).removeRecursively();
+        std::unique_ptr<Peer> late;
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(registry + u'/' + path.key() + str(".json")),
+                                 20000);
+        QVERIFY((late = join(path)));
+        QCOMPARE(late->record, record);
+    }
+
+    // The folder goes again and again while commands run and the project moves to and fro.
+    void removedAllTheTime() {
+        qputenv("HOBEL_TEST_REGISTRATION", "1");
+        auto gui = edited();
+        QVERIFY(gui);
+        const QString instance = gui->record.instance;
+        std::int64_t revision = 2;
+        for (int i = 0; i < 150; ++i) {
+            const QDir registry(file("run/hobelcam"));
+            if (i % 3 == 0)
+                (void)QDir(registry).removeRecursively();
+            else if (const QStringList all = registry.entryList(QDir::Files | QDir::System);
+                     !all.isEmpty())
+                (void)QFile::remove(registry.filePath(all[i % all.size()]));
+            const auto id = gui->sendCommand("project.save-as",
+                                             saveAsArgs(str(i % 2 ? "job.hbl" : "b.hbl"), true));
+            if (i % 5 == 0)
+                (void)QDir(registry).removeRecursively();
+            const QJsonObject done = Peer::content(gui->reply(id));
+            // The folder can be removed between any two steps, and then the save is refused.
+            if (!codeOf(done).isEmpty())
+                qInfo("%d: %s", i, qPrintable(codeOf(done)));
+            QCOMPARE(doneAt(draw(*gui)), ++revision);
+        }
+        QCOMPARE(doneAt(saveAs(*gui, str("end.hbl"))), revision);
+        const ProjectPath end = existing(str("end.hbl"));
+        QTRY_COMPARE_WITH_TIMEOUT(files(file("run/hobelcam")).filter(end.key()).size(), 2, 20000);
+        auto late = join(end);
+        QVERIFY(late);
+        QCOMPARE(late->record.instance, instance);
+        // The other paths are free.
+        for (const char* name : {"job.hbl", "b.hbl"}) {
+            QCOMPARE(lockedCode(existing(str(name))), QString());
+            QVERIFY(!Registry::open().value().find(existing(str(name))).value());
+        }
+        late.reset();
+        const auto process = std::move(gui->process);
+        gui.reset();
+        QVERIFY(ends(*process));
+        QCOMPARE(process->exitCode(), 0);
+        QVERIFY(files(file("run/hobelcam")).filter(str("hc-")).isEmpty());
+        QVERIFY(files(file("run/hobelcam")).filter(str(".json")).isEmpty());
+    }
+
+    // Two hosts of one path, and whichever ends first leaves the other one as it is.
+    void twoHostsAndOneEnds_data() {
+        QTest::addColumn<bool>("isFolder");
+        QTest::addColumn<bool>("isSecond");
+        for (const bool isFolder : {true, false})
+            for (const bool isSecond : {true, false})
+                QTest::addRow("%s, the %s one ends", isFolder ? "folder" : "lock",
+                              isSecond ? "second" : "first")
+                    << isFolder << isSecond;
+    }
+    void twoHostsAndOneEnds() {
+        QFETCH(bool, isFolder);
+        QFETCH(bool, isSecond);
+        {
+            auto gui = edited();
+            QVERIFY(gui && doneAt(save(*gui)) == 2);
+        }
+        const ProjectPath path = existing(str("job.hbl"));
+        auto first = start(path, Mode::Open);
+        QVERIFY(first);
+        qputenv("HOBEL_TEST_REGISTRATION", "20");
+        const QString registry = file("run/hobelcam");
+        if (isFolder)
+            QVERIFY(QDir(registry).removeRecursively());
+        else // the record too, or it leads to the first one
+            QVERIFY(QFile::remove(registry + u'/' + path.key() + str(".lock")) &&
+                    QFile::remove(registry + u'/' + path.key() + str(".json")));
+        auto second = start(path, Mode::Open);
+        QVERIFY(second && second->record.instance != first->record.instance);
+        auto& ending = isSecond ? second : first;
+        auto& other = isSecond ? first : second;
+        QCOMPARE(codeOf(ending->command("project.close")), QString());
+        QVERIFY(ends(*ending->process));
+        QCOMPARE(doneAt(draw(*other)), 1);
+        QCOMPARE(doneAt(save(*other)), 1);
+        if (!isSecond) {
+            QCOMPARE(Registry::open().value().find(path).value(), std::optional(other->record));
+            auto late = join(path);
+            QVERIFY(late);
+            QCOMPARE(late->record.instance, other->record.instance);
+        }
+    }
+#endif
 
     void tooLarge() {
         QFile f(file("job.hbl"));

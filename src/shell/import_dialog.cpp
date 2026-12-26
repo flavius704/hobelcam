@@ -215,7 +215,25 @@ void ImportDialog::reject() {
 
 // ---- What it says
 
+// Another file without pages can be under the name by now. The one who chooses could not leave the
+// page out. True if it has to be looked at again.
+bool ImportDialog::forgetPages(const ProjectClient::Outcome& outcome) {
+    const auto* error = std::get_if<proto::RpcError>(&outcome);
+    if (!m_hasPages || !error || error->code() != u"unsupported_option" ||
+        error->data.value(text("field")).toString() != u"page")
+        return false;
+    m_hasPages = false;
+    const QSignalBlocker blocker(m_page);
+    m_page->setMaximum(1);
+    m_form->setRowVisible(m_page, false);
+    return true;
+}
+
 void ImportDialog::looked(const ProjectClient::Outcome& outcome) {
+    if (forgetPages(outcome)) {
+        look();
+        return;
+    }
     if (const auto* error = std::get_if<proto::RpcError>(&outcome)) {
         showRefusal(*error);
         return;
@@ -229,6 +247,8 @@ void ImportDialog::finished(const ProjectClient::Outcome& outcome, const proto::
         accept();
     } else if (m_isLeaving) {
         QDialog::reject();
+    } else if (forgetPages(outcome)) {
+        look(); // and not at once into the project, as nobody has seen it
     } else {
         showRefusal(std::get<proto::RpcError>(outcome));
     }

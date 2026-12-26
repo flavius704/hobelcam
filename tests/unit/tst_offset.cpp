@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "geom/intersect.h"
 #include "geom/offset.h"
+#include "geom/shapes.h"
 #include "geom/tolerance.h"
+#include "geom/transform.h"
 #include "support/test_parts.h"
 
 #include <algorithm>
@@ -239,6 +241,91 @@ private slots:
         const auto circleGone = offset({{circle({0, 0}, 5)}}, -5.0);
         QVERIFY(circleGone);
         QVERIFY(circleGone->empty());
+    }
+
+    // The discs and bands around corners of radius 4 touch each other, and with a large
+    // distance their radii are nearly the same, so they run together for a long way.
+    // Positions where that once gave nothing.
+    void roundedCornersFarOut_data() {
+        QTest::addColumn<double>("distance");
+        QTest::addColumn<double>("angle");
+        QTest::addColumn<double>("x");
+        QTest::addColumn<double>("y");
+        const auto row = [](double distance, double degrees, double x, double y) {
+            QTest::addRow("%g at %g,%g", distance, x, y) << distance << degrees << x << y;
+        };
+        constexpr double kRadian = 180.0 / pi;
+        row(100, 4.1364667281336107 * kRadian, -36.300762091770622, 13.380643707944358);
+        row(200, 5.419783602134034 * kRadian, 74.51656512305982, -116.22227307968606);
+        const auto spread = [&](double distance, int i) {
+            row(distance, std::fmod(i * 137.50776, 360.0),
+                std::fmod(i * 61.803398875, 400.0) - 200.0, std::fmod(i * 24.13, 400.0) - 200.0);
+        };
+        for (int i : {5, 7, 92})
+            spread(200, i);
+        for (int i : {8, 27, 37, 48, 53, 58, 68, 89})
+            spread(500, i);
+        for (int i : {11, 13, 14, 15, 17, 18, 24, 26})
+            spread(3000, i);
+    }
+    void roundedCornersFarOut() {
+        QFETCH(double, distance);
+        QFETCH(double, angle);
+        QFETCH(double, x);
+        QFETCH(double, y);
+        const auto plain = rectangleOutline({-30, -40}, 60, 80, 4);
+        QVERIFY(plain);
+        const Contour turned = plain->transformed(
+            compose(Transform::translation({x, y}), Transform::rotationDegrees(angle)));
+        const auto grown = offset({{turned}}, distance);
+        QVERIFY(grown);
+        QCOMPARE(grown->size(), std::size_t{1});
+        // The area of what lies within a distance of a convex shape.
+        const double length = turned.length();
+        const double expected = turned.signedArea() + length * distance + pi * distance * distance;
+        const double slack = 2.0 * tol::kSamePoint * grown->front().length();
+        QVERIFY2(std::abs(area(*grown) - expected) < slack,
+                 qPrintable(QString::number(area(*grown) - expected)));
+    }
+
+    // Review of M4-10: other convex shapes, up to a hundred metres, further out.
+    void convexShapesFarOut_data() {
+        QTest::addColumn<double>("width");
+        QTest::addColumn<double>("height");
+        QTest::addColumn<double>("radius");
+        QTest::newRow("nearly sharp") << 60.0 << 80.0 << 0.001;
+        QTest::newRow("small radius") << 60.0 << 80.0 << 0.5;
+        QTest::newRow("sheet") << 2500.0 << 1250.0 << 30.0;
+        QTest::newRow("strip") << 6.0 << 3000.0 << 1.5;
+        QTest::newRow("tiny") << 0.5 << 0.8 << 0.1;
+        QTest::newRow("circle") << 40.0 << 40.0 << 20.0;
+    }
+    void convexShapesFarOut() {
+        QFETCH(double, width);
+        QFETCH(double, height);
+        QFETCH(double, radius);
+        const auto plain = radius * 2.0 < width
+                               ? rectangleOutline({-width / 2, -height / 2}, width, height, radius)
+                               : std::optional<Contour>(circle({0, 0}, radius));
+        QVERIFY(plain);
+        // Before M4-10 each of the shapes was refused at one or more of these.
+        for (const double distance : {0.01, 1000.0, 10000.0, 100000.0})
+            for (const int i : {1, 3, 8}) {
+                const Vec2 to{std::fmod(i * 618.03398875, 4000.0) - 2000.0,
+                              std::fmod(i * 1241.3, 4000.0) - 2000.0};
+                const Contour turned = plain->transformed(
+                    compose(Transform::translation(to),
+                            Transform::rotationDegrees(std::fmod(i * 137.50776, 360.0))));
+                const auto grown = offset({{turned}}, distance);
+                const QByteArray at =
+                    QStringLiteral("%1, position %2").arg(distance).arg(i).toUtf8();
+                QVERIFY2(grown, at.constData());
+                QVERIFY2(grown->size() == 1, at.constData());
+                const double expected =
+                    turned.signedArea() + turned.length() * distance + pi * distance * distance;
+                const double slack = 2.0 * tol::kSamePoint * grown->front().length();
+                QVERIFY2(std::abs(area(*grown) - expected) < slack, at.constData());
+            }
     }
 
     void circlesStayCircles() {
@@ -672,7 +759,7 @@ private slots:
     }
 
     // The line at right angles to a curve covers all that it passes over, also beyond the centre of
-    // a bend, where the short lines that follow the curve spread out again.
+    // a bend, where the arcs that follow the curve spread out again.
     void tightBendsLeaveNoGaps_data() {
         QTest::addColumn<double>("distance");
         QTest::addColumn<double>("height"); // of the bend: into the shape, or out of it
@@ -700,15 +787,122 @@ private slots:
         for (const OffsetCorners corners : {OffsetCorners::Bevel, OffsetCorners::Sharp}) {
             const auto made = offset({{bent}}, distance, corners);
             QVERIFY(made);
+            QCOMPARE(made->size(), std::size_t{1});
             const Polyline edges = polyline(*made);
             const int steps = 400;
             for (int i = 1; i < steps; ++i) {
                 const double at = double(i) / steps;
                 const Vec2 along = curve.pointAt(at + 0.0005) - curve.pointAt(at - 0.0005);
                 const Vec2 away = perpendicular(along / length(along)) * -distance;
-                for (int k = 1; k < 100; k += kEach)
-                    QCOMPARE(inside(edges, curve.pointAt(at) + away * (k / 100.0)), distance > 0.0);
+                for (int k = 1; k < 100; k += kEach) {
+                    // The edge may run between two places of the curve, as exactly as it is
+                    // followed.
+                    const Vec2 place = curve.pointAt(at) + away * (k / 100.0);
+                    if (inside(edges, place) != (distance > 0.0))
+                        QVERIFY(distanceTo(*made, place) <= tol::kCurve);
+                }
             }
+        }
+    }
+
+    // Beside a curve the result is a few arcs, not hundreds of short lines.
+    void curvesBecomeArcs() {
+        const Contour bow = *ContourBuilder({3, 0})
+                                 .cubicTo({3, 10}, {0, 10}, {0, 0})
+                                 .lineTo({0, -5})
+                                 .lineTo({3, -5})
+                                 .close();
+        const Segment curve = bow.segments().front();
+        for (const OffsetCorners corners :
+             {OffsetCorners::Round, OffsetCorners::Sharp, OffsetCorners::Bevel})
+            for (const double by : {-0.5, 0.5, 5.0}) {
+                const auto made = offset({{bow}}, by, corners);
+                QVERIFY(made);
+                QCOMPARE(made->size(), std::size_t{1});
+                const bool isBevelled = corners == OffsetCorners::Bevel;
+                QVERIFY(made->front().segments().size() <= (isBevelled ? 130u : 45u));
+                // Three sides, and as many bevels as open corners.
+                QCOMPARE(countKind(*made, Segment::Kind::Line), isBevelled && by > 0.0 ? 5 : 3);
+                for (const Segment& s : made->front().segments()) {
+                    if (s.kind() != Segment::Kind::Arc || s.start().y < 0.0 || s.end().y < 0.0)
+                        continue;
+                    for (const double t : {0.25, 0.5, 0.75, 1.0}) {
+                        const Vec2 p = s.pointAt(t);
+                        const double away = distance(p, curve.pointAt(nearestParameter(curve, p)));
+                        QVERIFY(std::abs(away - std::abs(by)) <= 1.1 * tol::kCurve);
+                    }
+                }
+            }
+    }
+
+    // Numbers rounded to a few places leave handles that point anywhere. The corner is what the
+    // curve looks like without its hook.
+    void shortHandlesMakeNoSpikes_data() {
+        QTest::addColumn<Vec2>("handle");
+        QTest::newRow("down") << Vec2{0.0, -0.001};
+        QTest::newRow("down and to the left") << Vec2{-0.001, -0.001};
+        QTest::newRow("up") << Vec2{0.0, 0.001};
+        QTest::newRow("right") << Vec2{0.001, 0.0};
+        QTest::newRow("left") << Vec2{-0.001, 0.0};
+    }
+    void shortHandlesMakeNoSpikes() {
+        QFETCH(Vec2, handle);
+        const auto plate = [](Vec2 by) {
+            const Vec2 corner{0, 60};
+            return *ContourBuilder({0, 0})
+                        .lineTo({100, 0})
+                        .lineTo({100, 60})
+                        .cubicTo({70, 80}, corner + by, corner)
+                        .close();
+        };
+        for (const double by : {3.0, -3.0}) {
+            const auto hooked = offset({{plate(handle)}}, by, OffsetCorners::Sharp);
+            const auto plain = offset({{plate({})}}, by, OffsetCorners::Sharp);
+            QVERIFY(hooked && plain);
+            QCOMPARE(hooked->size(), std::size_t{1});
+            // The curve between them moves too, by less than the handle along its length.
+            QVERIFY2(std::abs(area(*hooked) - area(*plain)) < 0.001 * 110.0,
+                     qPrintable(QString::number(area(*hooked) - area(*plain))));
+        }
+    }
+
+    // Two curves that touch in a tip and leave it by a little more than that on the wrong sides of
+    // each other, as rounding can make them. The tip opens all the same.
+    void tipsOfTouchingCurves_data() {
+        QTest::addColumn<double>("wrong");
+        QTest::addColumn<double>("distance");
+        for (const double wrong : {0.0, 1e-7, 1e-6})
+            for (const double distance : {3.0, 300.0})
+                QTest::addRow("%g, %g", wrong, distance) << wrong << distance;
+    }
+    void tipsOfTouchingCurves() {
+        QFETCH(double, wrong);
+        QFETCH(double, distance);
+        const Contour leaf = *ContourBuilder({0, -5})
+                                  .cubicTo({3, -5}, {7, 0}, {10, 0})
+                                  .cubicTo({7, -wrong}, {3, 5}, {0, 5})
+                                  .close();
+        for (const auto& [corners, reach] :
+             {std::pair(OffsetCorners::Round, 1.0), std::pair(OffsetCorners::Sharp, kSharpReach)}) {
+            const auto made = offset({{leaf}}, distance, corners);
+            QVERIFY(made);
+            QCOMPARE(made->size(), std::size_t{1});
+            const double right = made->front().bounds().max.x - 10.0;
+            QVERIFY2(std::abs(right - reach * distance) < 1e-4, qPrintable(QString::number(right)));
+        }
+    }
+
+    // Where a curve ends in a tiny hook, nothing stays open between it and the corner.
+    void noSpecksBesideHooks() {
+        const Contour shape = *ContourBuilder({6.278, 2.499})
+                                   .lineTo({-3.941, 2.853})
+                                   .cubicTo({-3.941, 2.853}, {-0.974, -3.057}, {-0.976, -3.057})
+                                   .cubicTo({-0.976, -3.056}, {6.291, 2.505}, {6.278, 2.499})
+                                   .close();
+        for (const auto corners : {OffsetCorners::Round, OffsetCorners::Sharp}) {
+            const auto made = offset({{shape}}, 0.12717203636662258, corners);
+            QVERIFY(made);
+            QCOMPARE(made->size(), std::size_t{1});
         }
     }
 
