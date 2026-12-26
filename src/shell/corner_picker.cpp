@@ -138,13 +138,12 @@ QString whyLeft(CornerResult why) {
 Contour CornerPicker::Side::contour() const {
     const std::vector<Segment>& all = (*outline).segments();
     std::vector<Segment> own;
-    if (part != Part::Whole) {
-        const auto halves = all[first].split(0.5);
-        own.push_back(part == Part::FirstHalf ? halves.first : halves.second);
-        return *Contour::fromSegments(std::move(own), false);
-    }
     for (std::size_t i = 0; i < count; ++i)
         own.push_back(all[(first + i) % all.size()]);
+    if (part == Part::FirstHalf)
+        own.back() = own.back().split(0.5).first;
+    else if (part == Part::SecondHalf)
+        own.front() = own.front().split(0.5).second;
     // They follow each other as they do in the outline.
     return *Contour::fromSegments(std::move(own), false);
 }
@@ -173,10 +172,6 @@ CornerPicker::Side CornerPicker::sideOf(const SheetIndex::Outline& outline, Vec2
     }
     // All of it goes from one corner back to the same one. To a person these are two sides, that
     // meet in the middle.
-    if (n == 1) {
-        side.part = place.t < 0.5 ? Side::Part::FirstHalf : Side::Part::SecondHalf;
-        return side;
-    }
     const auto& segments = contour.segments();
     std::vector<double> ends;
     double length = 0.0;
@@ -186,7 +181,19 @@ CornerPicker::Side CornerPicker::sideOf(const SheetIndex::Outline& outline, Vec2
     while (half + 1 < n &&
            std::abs(ends[half] - length / 2) < std::abs(ends[half - 1] - length / 2))
         ++half;
-    const bool isBehind = (nearest + n - side.first) % n >= half;
+    const std::size_t at = (nearest + n - side.first) % n;
+    if (std::min(ends[half - 1], length - ends[half - 1]) < length / 4) {
+        // No two segments meet anywhere near the middle, so one is longer than all the others
+        // together. Shared out whole, it would be nearly everything there is to click.
+        std::size_t longest = 0;
+        while (ends[longest] < length / 2)
+            ++longest;
+        const bool isSecond = at > longest || (at == longest && place.t >= 0.5);
+        if (isSecond)
+            return {outline, (side.first + longest) % n, n - longest, Side::Part::SecondHalf};
+        return {outline, side.first, longest + 1, Side::Part::FirstHalf};
+    }
+    const bool isBehind = at >= half;
     return {outline, isBehind ? (side.first + half) % n : side.first, isBehind ? n - half : half};
 }
 
@@ -228,9 +235,10 @@ std::optional<CornerPicker::Corner> CornerPicker::between(const Side& first, con
     const std::size_t n = segments.size();
     if (first == second)
         return std::nullopt;
-    const double middle = first.part == Side::Part::FirstHalf    ? 0.25
-                          : first.part == Side::Part::SecondHalf ? 0.75
-                                                                 : 0.5;
+    // Of what the first side has of the segment at the corner.
+    const double middle = first.count > 1 || first.part == Side::Part::Whole ? 0.5
+                          : first.part == Side::Part::FirstHalf              ? 0.25
+                                                                             : 0.75;
     std::optional<Corner> found;
     const auto offer = [&](std::size_t end, std::size_t start, std::size_t ofFirst) {
         // An open contour does not go on at its end. Two sides can also meet where there is no

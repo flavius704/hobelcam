@@ -59,7 +59,8 @@ public:
 private:
     // From one corner of a contour to the next. A line that is made of several is one side.
     struct Side {
-        // Of its only segment, if that goes from the corner back to it.
+        // The halves of an outline with one corner that meet in the middle of a segment: the
+        // first ends there with its last one, the second begins there with its first one.
         enum class Part { Whole, FirstHalf, SecondHalf };
         SheetIndex::Outline outline;
         std::size_t first = 0; // segment

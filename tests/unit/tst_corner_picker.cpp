@@ -368,6 +368,50 @@ private slots:
             }
     }
 
+    // The same with a short line between the corner and the curve, at either end of it. The curve
+    // is nearly all of the outline, and both of its ends can be clicked.
+    void shortLineAndLongCurve() {
+        for (const double size : {0.002, 0.3, 6.0})
+            for (int variant = 0; variant < 8; ++variant) {
+                const bool isTurned = variant & 1;
+                const bool isLowFirst = variant & 2;
+                std::vector<geom::Segment> all{
+                    geom::Segment::line({0, 0}, {size, 0}),
+                    geom::Segment::cubic({size, 0}, {60 + size, 0}, {0, 60}, {0, 0})};
+                const Vec2 low = all[1].pointAt(0.2);
+                const Vec2 high = all[1].pointAt(0.8);
+                if (variant & 4)
+                    std::ranges::rotate(all, all.begin() + 1);
+                const Contour leaf = *Contour::fromSegments(std::move(all), true);
+                Sheet sheet({isTurned ? leaf.reversed() : leaf});
+                sheet.keep(isLowFirst ? low : high);
+                const double kept = sheet.picker.kept()->length();
+                const Look same =
+                    sheet.at("corner.t-bone", isLowFirst ? Vec2{size / 2, 0} : high, cutter(1));
+                QCOMPARE(same.kind, Kind::Same);
+                const Look look = sheet.at("corner.t-bone", isLowFirst ? high : low, cutter(1));
+                QCOMPARE(*look.corner, (Vec2{0, 0}));
+                QVERIFY(look.side);
+                QVERIFY(std::abs(look.side->length() + kept - leaf.length()) < 1e-6);
+                QVERIFY(std::min(look.side->length(), kept) > leaf.length() / 4);
+                // The edge that was clicked first is the one that the command is told.
+                const auto near = look.args.value(str("edge_near")).toArray();
+                const Vec2 told{near[0].toDouble(), near[1].toDouble()};
+                if (isLowFirst)
+                    QVERIFY(geom::distance(told, {size / 2, 0}) < 1e-9);
+                else
+                    QVERIFY(told.y > told.x);
+                if (size < 1.0) {
+                    QVERIFY(look.kind == Kind::Corner || look.kind == Kind::Left);
+                    continue;
+                }
+                QCOMPARE(look.kind, Kind::Corner);
+                const geom::Bounds cut = look.cut->bounds();
+                QVERIFY((cut.min.y < -0.9) == isLowFirst);
+                QVERIFY((cut.min.x < -0.9) == !isLowFirst);
+            }
+    }
+
     // Four parts that touch. Each side of a corner is one that another part has too, but only one
     // part has both.
     void oneOfFour() {
