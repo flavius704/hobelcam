@@ -1080,6 +1080,29 @@ private slots:
             QCOMPARE(chamfer(crossed, size, {0}).corners, reports({{0, R::CutsContour}}));
     }
 
+    // Review of M4-24. The middle of the upper edge lies exactly on a corner with a curved edge, as
+    // snapping to a middle gives. Far from the origin the angle seen from there takes seconds.
+    void anotherEdgeTouchesTheCornerOfACurve() {
+        const Vec2 corner{200000, 100000};
+        const auto at = [&](double x, double y) { return corner + Vec2{x, y}; };
+        const Contour outline = *ContourBuilder(corner)
+                                     .cubicTo(at(4, -14), at(8, -24), at(20, -40))
+                                     .lineTo(at(60, -40))
+                                     .lineTo(at(60, 0))
+                                     .lineTo(at(-60, 0))
+                                     .lineTo(at(-60, -40))
+                                     .lineTo(at(-20, -40))
+                                     .close();
+        QElapsedTimer timer;
+        timer.start();
+        QCOMPARE(chamfer(outline, 1.0, {0}).corners, reports({{0, R::Treated}}));
+        const qint64 taken = timer.elapsed();
+        QEXPECT_FAIL("",
+                     "Found in the review of M4-24: the winding is asked on the outline itself.",
+                     Continue);
+        QVERIFY2(taken < 500, qPrintable(QStringLiteral("%1 ms").arg(taken)));
+    }
+
     // Random contours of straight edges that cross each other as they like. Whether another
     // edge passes through the triangle that a chamfer cuts off is asked by a plain test of
     // which side points are on.

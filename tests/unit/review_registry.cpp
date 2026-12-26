@@ -514,6 +514,20 @@ private slots:
         QCOMPARE(registry().find(project()).value(), std::optional(host.record()));
     }
 
+    // And if another host has taken the new path by then, its record stays.
+    void notMovedAndAnotherHasThePath() {
+        const ProjectPath to = project(QStringLiteral("new.hbl"));
+        Registration host(PathLock::take(registry(), project()).value());
+        QVERIFY(!host.publish());
+        QVERIFY(!host.startMove(PathLock::take(registry(), to).value()));
+        QVERIFY(QFile::remove(recordFile(to).chopped(5) + QStringLiteral(".lock")));
+        Registration other(PathLock::take(registry(), to).value());
+        QVERIFY(!other.publish());
+        host.cancelMove();
+        QCOMPARE(registry().find(to).value(), std::optional(other.record()));
+        QCOMPARE(registry().find(project()).value(), std::optional(host.record()));
+    }
+
     // Everything is copied to another place and back, so that all names are there again.
     void registryIsRestored() {
         const ProjectPath path = project();

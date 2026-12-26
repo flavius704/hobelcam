@@ -948,6 +948,36 @@ private slots:
         QCOMPARE(doneAt(saveAs(*gui, str("moved/other.hbl"))), 2);
     }
 
+    // Review of M1-61. Another host may have opened the file under its new path in the meantime:
+    // save-as to that path is refused with busy in any case (docs/protocol.md, "Save as").
+    void movedFileIsOpenElsewhere_data() {
+        QTest::addColumn<bool>("overwrite");
+        QTest::newRow("as it is") << false;
+        QTest::newRow("overwrite") << true;
+    }
+    void movedFileIsOpenElsewhere() {
+        QFETCH(bool, overwrite);
+        auto gui = edited();
+        QVERIFY(gui && QDir(m_dir->path()).mkdir(str("jobs")));
+        QCOMPARE(doneAt(saveAs(*gui, str("jobs/own.hbl"))), 2);
+        QCOMPARE(doneAt(draw(*gui)), 3);
+        QVERIFY(QDir(m_dir->path()).rename(str("jobs"), str("moved")) &&
+                QFile::link(file("moved"), file("jobs")));
+        auto other = start(existing(str("moved/own.hbl")), Mode::Open);
+        QVERIFY(other && other->record.instance != gui->record.instance);
+        QCOMPARE(doneAt(draw(*other)), 1);
+        const QByteArray old = bytesOf(file("moved/own.hbl"));
+        const QString code = codeOf(saveAs(*gui, str("moved/own.hbl"), overwrite));
+        const bool isUntouched = bytesOf(file("moved/own.hbl")) == old;
+        const QString theirs = codeOf(save(*other));
+        qInfo("save-as: \"%s\", untouched: %d, the other host's save: \"%s\"", qPrintable(code),
+              int(isUntouched), qPrintable(theirs));
+        QEXPECT_FAIL("", "Found in the review of M1-61: it is taken for the own path.", Continue);
+        QCOMPARE(code, str("busy"));
+        QEXPECT_FAIL("", "Found in the review of M1-61: it is taken for the own path.", Continue);
+        QVERIFY(isUntouched);
+    }
+
     // The folder of the project was removed or renamed.
     void ownFolderIsGone() {
         auto gui = edited();
