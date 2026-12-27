@@ -174,7 +174,7 @@ void MainWindow::makeMenus() {
     };
     reorder(tr("Bring to &Front"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_PageUp), "front");
     reorder(tr("Bring For&ward"), QKeySequence(Qt::CTRL | Qt::Key_PageUp), "up");
-    reorder(tr("Send Back&ward"), QKeySequence(Qt::CTRL | Qt::Key_PageDown), "down");
+    reorder(tr("Send Bac&kward"), QKeySequence(Qt::CTRL | Qt::Key_PageDown), "down");
     reorder(tr("Send to &Back"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_PageDown), "back");
     arrange->addSeparator();
     m_toLayer = arrange->addMenu(tr("Move to &Layer"));
