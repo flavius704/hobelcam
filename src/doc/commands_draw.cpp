@@ -17,9 +17,6 @@ using geom::Vec2;
 
 constexpr auto kModifies = Command::Effect::Modifies;
 
-// The .hbl limit on polygon vertices and star tips.
-constexpr int kMostCorners = 10000;
-
 // A list of points with no upper limit of its own.
 Field pointList(const char* summary, qsizetype least) {
     Field field = Field::of(ValueType::Point, "points", summary).mm().many().require();
@@ -73,12 +70,8 @@ Result<const Layer*> targetLayer(const Project& project, const Arguments& argume
     return layer;
 }
 
-Result<QJsonObject> putOnTop(CommandContext& context, const Arguments& arguments, Path path,
-                             const char* shapeArgument) {
-    const auto layer = targetLayer(context.project(), arguments);
-    if (!layer)
-        return layer.error();
-    for (const Contour& contour : path.contours) {
+Result<bool> storableOutline(const std::vector<Contour>& contours, const char* shapeArgument) {
+    for (const Contour& contour : contours) {
         const geom::Bounds bounds = contour.bounds();
         if (!storable(bounds.min) || !storable(bounds.max))
             return tooBig(shapeArgument);
@@ -91,8 +84,18 @@ Result<QJsonObject> putOnTop(CommandContext& context, const Arguments& arguments
         return std::ranges::any_of(contour.segments(),
                                    [](const geom::Segment& s) { return s.length() == 0.0; });
     };
-    if (std::ranges::any_of(path.contours, collapsed))
+    if (std::ranges::any_of(contours, collapsed))
         return degenerate(QStringLiteral("These values do not make a shape."), shapeArgument);
+    return true;
+}
+
+Result<QJsonObject> putOnTop(CommandContext& context, const Arguments& arguments, Path path,
+                             const char* shapeArgument) {
+    const auto layer = targetLayer(context.project(), arguments);
+    if (!layer)
+        return layer.error();
+    if (const auto checked = storableOutline(path.contours, shapeArgument); !checked)
+        return checked.error();
     const auto id = context.newId(IdKind::Object);
     if (!id)
         return id.error();
@@ -118,6 +121,11 @@ Result<QJsonObject> place(CommandContext& context, const Arguments& arguments,
     path.contours.push_back(*std::move(outline));
     path.live = std::move(live);
     return putOnTop(context, arguments, std::move(path), shapeArgument);
+}
+
+Result<QJsonObject> place(CommandContext& context, const Arguments& arguments, const Live& shape,
+                          const char* shapeArgument) {
+    return place(context, arguments, outlineOf(shape, {}), shape, shapeArgument);
 }
 
 Result<Vec2> pointArgument(const Arguments& arguments, const char* name) {
@@ -225,14 +233,10 @@ Result<QJsonObject> rectangle(CommandContext& context, const Arguments& argument
     const Vec2 corner = cornerGiven.value();
     const Size size = sizeArgument(arguments, "size");
     const double radius = arguments.number("radius");
-    if (radius > 0.5 * std::min(size.width, size.height))
-        return refusal("out_of_range",
-                       QStringLiteral("The radius can be at most half the shorter side, %1 mm.")
-                           .arg(0.5 * std::min(size.width, size.height)),
-                       {}, "radius");
-    return place(context, arguments,
-                 geom::rectangleOutline(corner, size.width, size.height, radius),
-                 RectangleShape{corner.x, corner.y, size.width, size.height, radius}, "size");
+    const RectangleShape shape{corner.x, corner.y, size.width, size.height, radius};
+    if (const auto fits = fitting(shape); !fits)
+        return fits.error();
+    return place(context, arguments, shape, "size");
 }
 
 Result<QJsonObject> circle(CommandContext& context, const Arguments& arguments) {
@@ -241,8 +245,7 @@ Result<QJsonObject> circle(CommandContext& context, const Arguments& arguments) 
         return centreGiven.error();
     const Vec2 centre = centreGiven.value();
     const double radius = arguments.number("radius");
-    return place(context, arguments, geom::ellipseOutline(centre, radius, radius),
-                 EllipseShape{centre.x, centre.y, radius, radius}, "radius");
+    return place(context, arguments, EllipseShape{centre.x, centre.y, radius, radius}, "radius");
 }
 
 Result<QJsonObject> ellipse(CommandContext& context, const Arguments& arguments) {
@@ -251,8 +254,8 @@ Result<QJsonObject> ellipse(CommandContext& context, const Arguments& arguments)
         return centreGiven.error();
     const Vec2 centre = centreGiven.value();
     const Size radii = sizeArgument(arguments, "radii");
-    return place(context, arguments, geom::ellipseOutline(centre, radii.width, radii.height),
-                 EllipseShape{centre.x, centre.y, radii.width, radii.height}, "radii");
+    return place(context, arguments, EllipseShape{centre.x, centre.y, radii.width, radii.height},
+                 "radii");
 }
 
 Result<QJsonObject> arc(CommandContext& context, const Arguments& arguments) {
@@ -279,8 +282,8 @@ Result<QJsonObject> polygon(CommandContext& context, const Arguments& arguments)
     const double radius = arguments.number("radius");
     const int vertices = static_cast<int>(arguments.integer("vertices"));
     const double angle = arguments.number("angle");
-    return place(context, arguments, geom::polygonOutline(centre, radius, vertices, angle),
-                 PolygonShape{centre.x, centre.y, radius, vertices, angle}, "radius");
+    return place(context, arguments, PolygonShape{centre.x, centre.y, radius, vertices, angle},
+                 "radius");
 }
 
 Result<QJsonObject> star(CommandContext& context, const Arguments& arguments) {
@@ -292,11 +295,10 @@ Result<QJsonObject> star(CommandContext& context, const Arguments& arguments) {
     const double inner = arguments.number("inner");
     const int tips = static_cast<int>(arguments.integer("tips"));
     const double angle = arguments.number("angle");
-    if (!(inner < outer))
-        return refusal("out_of_range", QStringLiteral("The inner radius must be below the outer."),
-                       {}, "inner");
-    return place(context, arguments, geom::starOutline(centre, outer, inner, tips, angle),
-                 StarShape{centre.x, centre.y, outer, inner, tips, angle}, "outer");
+    const StarShape shape{centre.x, centre.y, outer, inner, tips, angle};
+    if (const auto fits = fitting(shape); !fits)
+        return fits.error();
+    return place(context, arguments, shape, "outer");
 }
 
 Field pointField(const char* name, const char* summary) {

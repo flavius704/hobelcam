@@ -88,9 +88,12 @@ private:
     void finish(const std::optional<NodeEdit>& edit);
     void carryOut(const std::optional<NodeEdit>& edit); // of an order
     void dragTo(QPointF at);
+    std::optional<Snap> dragGrabbed(geom::Vec2 way, bool isOther, bool isAlone);
+    void dragLate(QPointF at);
     void done(Doing what, QPointF at);
     void click();
     bool isFarFromPress(QPointF at) const;
+    bool canBeNodeAt(geom::Vec2 place) const;
     void addAt(geom::Vec2 point);
     void nudge(const QKeyEvent& event);
     void look(QPointF at); // what the pointer is over
@@ -113,9 +116,13 @@ private:
         bool isAdding = false;  // to what is chosen
         bool wasChosen = false; // the spot
         bool hadItsTurn = false;
+        bool wasUnknown = false; // what nodes there are
     };
     void choosePressed(Press& press);
     std::shared_ptr<Press> m_press = std::make_shared<Press>(); // the last one
+    // Held by the order of a late drag, so it expires when that was carried out or given up. Until
+    // then the outline that is shown does not tell where the nodes will be.
+    std::weak_ptr<int> m_lateDrag;
     QPointF m_to;           // where the pointer is in a drag
     bool m_isOther = false; // Ctrl is held: it snaps if it would not, and the other way round
     bool m_isAlone = false; // Shift is

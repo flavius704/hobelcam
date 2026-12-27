@@ -117,11 +117,14 @@ std::vector<QTreeWidgetItem*> NamedList::setRows(const std::vector<doc::Id>& ids
 }
 
 bool NamedList::event(QEvent* event) {
-    // Here the key is about the list, not about the drawing as in the menu.
-    if (event->type() == QEvent::ShortcutOverride &&
-        static_cast<QKeyEvent*>(event)->matches(QKeySequence::Delete)) {
-        event->accept();
-        return true;
+    // Here these keys are about the list, not about the drawing as in the menu.
+    if (event->type() == QEvent::ShortcutOverride) {
+        const auto* key = static_cast<QKeyEvent*>(event);
+        if (key->matches(QKeySequence::Delete) ||
+            (key->key() == Qt::Key_F2 && key->modifiers() == Qt::NoModifier)) {
+            event->accept();
+            return true;
+        }
     }
     return QTreeWidget::event(event);
 }

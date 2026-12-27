@@ -81,12 +81,6 @@ Bounds boundsOf(const std::vector<Segment>& segments) {
     return box;
 }
 
-bool apart(const Bounds& a, const Bounds& b) {
-    const double gap = tol::kSamePoint;
-    return a.max.x + gap < b.min.x || b.max.x + gap < a.min.x || a.max.y + gap < b.min.y ||
-           b.max.y + gap < a.min.y;
-}
-
 // The points within r of the spine from a to b, the area of a cut. For a disc a and b
 // are its centre.
 struct Swept {
@@ -498,67 +492,173 @@ Fitted fitted(const Segment& in, const Segment& out, bool sameEdge, double by) {
     return {result, fit};
 }
 
-// How sharply the segment bends to the left at one of its ends.
-double curvature(const Segment& s, bool atEnd) {
-    if (s.kind() == Segment::Kind::Line)
+// An edge as it leads away from the corner, which is at its end or at its start.
+class WayOut {
+public:
+    WayOut(const Segment& edge, bool atEnd) : m_edge(atEnd ? edge.reversed() : edge) {
+        const Vec2 corner = m_edge.start();
+        m_whole = m_edge.end() - corner;
+        if (m_edge.kind() != Segment::Kind::Cubic)
+            return;
+        // The square of the distance from the corner, as a polynomial of degree six in the form of
+        // Bernstein. With its corner at 0 the curve has three points left.
+        m_first = m_edge.control1() - corner;
+        m_second = m_edge.control2() - corner;
+        m_squares = {0.0,
+                     0.0,
+                     0.6 * dot(m_first, m_first),
+                     0.9 * dot(m_first, m_second),
+                     0.6 * dot(m_second, m_second) + 0.4 * dot(m_first, m_whole),
+                     dot(m_second, m_whole),
+                     wholeDistance() * wholeDistance()};
+    }
+
+    // Where the edge first gets this far from the corner, seen from there.
+    std::optional<Vec2> at(double away) const {
+        const double whole = wholeDistance();
+        switch (m_edge.kind()) {
+        case Segment::Kind::Line:
+            if (whole < away)
+                return {};
+            return m_whole * (away / whole);
+        case Segment::Kind::Arc: {
+            // It gets as far as its end does, or from half a circle on as the circle is wide.
+            const double half = 0.5 * std::abs(m_edge.sweep());
+            const double wide = 2.0 * m_edge.radius();
+            if (away > whole && (half <= 0.5 * std::numbers::pi || away > wide))
+                return {};
+            const double turn = half - std::min(half, std::asin(std::min(1.0, away / wide)));
+            return rotated(m_whole * (away / whole), std::copysign(turn, -m_edge.sweep()));
+        }
+        case Segment::Kind::Cubic:
+            break;
+        }
+        const auto t = firstReaching(m_squares, 0.0, 1.0, away * away);
+        if (!t)
+            return {};
+        const double rest = 1.0 - *t;
+        return (m_first * (3.0 * rest * rest) + m_second * (3.0 * rest * *t) +
+                m_whole * (*t * *t)) *
+               *t;
+    }
+
+    double wholeDistance() const { return length(m_whole); }
+
+private:
+    using Squares = std::array<double, 7>;
+
+    // The first place between t0 and t1 where the square is this large. The polynomial is never
+    // larger than its largest coefficient there, so halves without such a place are soon left out.
+    static std::optional<double> firstReaching(const Squares& squares, double t0, double t1,
+                                               double square) {
+        if (squares.front() >= square)
+            return t0;
+        if (*std::max_element(squares.begin(), squares.end()) < square)
+            return {};
+        // To a billionth of the way: where the edges are long, they have to be compared at the same
+        // place to see the smallest distance between them.
+        if (t1 - t0 <= 1e-9 * t1)
+            return t1;
+        Squares first = squares;
+        Squares second = squares;
+        for (std::size_t k = 1; k < squares.size(); ++k) {
+            for (std::size_t i = 0; i + k < squares.size(); ++i)
+                second[i] = 0.5 * (second[i] + second[i + 1]);
+            first[k] = second[0];
+        }
+        const double middle = 0.5 * (t0 + t1);
+        if (const auto found = firstReaching(first, t0, middle, square))
+            return found;
+        return firstReaching(second, middle, t1, square);
+    }
+
+    Segment m_edge;
+    Vec2 m_first;
+    Vec2 m_second;
+    Vec2 m_whole;
+    Squares m_squares{};
+};
+
+// How much a sharp tip may miss half a turn by, in radians.
+constexpr double kSharpTip = 0.25;
+
+// From here on it is looked where the edges of a tip are.
+constexpr double kTipStart = 4.0 * tol::kSamePoint;
+
+// So short is a handle, against the other one and the edge, if it may stand for none at all.
+constexpr double kShortHandle = 0.06;
+
+// Which edge is on the left of the other where they first are more than kSamePoint apart, seen
+// from the corner: positive if the contour turns left there. 0 if they never are.
+double sideOfTip(const Segment& in, const Segment& out) {
+    if (in == out.reversed()) // which strokes often are, and it would take long to see
         return 0.0;
-    if (s.kind() == Segment::Kind::Arc)
-        return (s.sweep() > 0.0 ? 1.0 : -1.0) / s.radius();
-    const Vec2 handle = atEnd ? s.end() - s.control2() : s.control1() - s.start();
-    const Vec2 middle = s.control2() - s.control1();
-    const double size = length(handle);
-    if (size < tol::kSamePoint) // then it can be anything
-        return 0.0;
-    const double across = atEnd ? cross(middle, handle) : cross(handle, middle);
-    return 2.0 / 3.0 * (across / size) / (size * size);
+    const WayOut wayBack(in, true);
+    const WayOut wayOn(out, false);
+    double away = kTipStart;
+    while (true) {
+        const auto back = wayBack.at(away);
+        const auto on = wayOn.at(away);
+        if (back && on) {
+            const double apart = cross(*on, *back) / away;
+            if (std::abs(apart) > tol::kSamePoint)
+                return apart;
+            away *= 1.25; // larger steps miss a side that is only taken for a short way
+            continue;
+        }
+        // An edge that never gets that far says it with its far end. A long one may also end near
+        // the corner, as nearly a full circle does, but it gets that far.
+        double end = away;
+        if (!back)
+            end = std::min(end, wayBack.wholeDistance());
+        if (!on)
+            end = std::min(end, wayOn.wholeDistance());
+        const auto lastBack = wayBack.at(end);
+        const auto lastOn = wayOn.at(end);
+        if (end <= tol::kSamePoint || !lastBack || !lastOn)
+            return 0.0;
+        return cross(*lastOn, *lastBack);
+    }
 }
 
-// Where the edge first is this far from the corner, which is at its end or at its start.
-std::optional<Vec2> pointAway(const Segment& s, bool atEnd, double away) {
-    const Vec2 corner = atEnd ? s.end() : s.start();
-    const auto at = [&](double t) { return s.pointAt(atEnd ? 1.0 - t : t); };
-    double high = 1.0 / double(1ULL << 40U);
-    while (distance(at(high), corner) < away) {
-        if (high >= 1.0)
-            return {};
-        high *= 2.0;
+// Where an edge leads from the corner, as anybody would see it. A curve begins towards the end of
+// its handle, but with a very short one, often only the last digit of a file, it turns away before
+// it is kTipStart from the corner. It is as if there were no handle then: the second one counts,
+// or the far end if that is as short.
+Vec2 wayFrom(const Segment& s, bool atEnd) {
+    if (s.kind() == Segment::Kind::Cubic) {
+        const Vec2 corner = atEnd ? s.end() : s.start();
+        const Vec2 first = (atEnd ? s.control2() : s.control1()) - corner;
+        const Vec2 second = (atEnd ? s.control1() : s.control2()) - corner;
+        const Vec2 far = (atEnd ? s.start() : s.end()) - corner;
+        const double one = length(first);
+        const double two = length(second);
+        const double three = length(far);
+        // The first handle leads to kTipStart at t = kTipStart / (3 one). What the rest adds up to
+        // then is less than t * (two + three) / one of that, and may be a tenth. A handle as long
+        // as others of its edge does count: there the whole edge is tiny.
+        if (kTipStart * (two + three) > 0.1 * one * one && one < kShortHandle * (two + three)) {
+            // The same for the second one, at t * t = kTipStart / (3 two).
+            const bool isSecondShort = kTipStart * three * three > 0.27 * two * two * two;
+            return isSecondShort ? far / three : second / two;
+        }
     }
-    double low = 0.0;
-    for (int k = 0; k < std::numeric_limits<double>::digits; ++k) {
-        const double middle = 0.5 * (low + high);
-        (distance(at(middle), corner) < away ? low : high) = middle;
-    }
-    return at(high);
+    return atEnd ? s.endDirection() * -1.0 : s.startDirection();
 }
 
 // The turn from one edge to the next, to the left if positive.
 double turnBetween(const Segment& in, const Segment& out) {
-    const Vec2 dIn = in.endDirection();
-    const Vec2 dOut = out.startDirection();
+    const Vec2 dIn = wayFrom(in, true) * -1.0;
+    const Vec2 dOut = wayFrom(out, false);
     const double turn = std::atan2(cross(dIn, dOut), dot(dIn, dOut));
-    // Close to 180 degrees, as between a circle and its tangent, rounding may give
-    // the wrong side. The edges leave the corner `open` apart in direction and bend
-    // toward the other side by `bend`, so they should cross again, and until then
-    // they are at most open² / (2 bend) apart. If that is nothing, the side is the one
-    // they are on after it.
-    const double open = std::numbers::pi - std::abs(turn);
-    const double bend = -(curvature(in, true) + curvature(out, false)); // for a turn to the left
-    if (turn * bend >= 0.0 || open * open >= 2.0 * std::abs(bend) * tol::kSamePoint)
+    // In a sharp tip the directions may give the wrong side: by rounding if one edge is tangent to
+    // the other, and as they say nothing of where a curve goes next. What counts is on which side
+    // the edges are as soon as they can be told apart. Not where the tip is wider, though: there
+    // the directions are sure, and next to the corner a handle that does not count can still lead.
+    const bool isStraight = in.kind() == Segment::Kind::Line && out.kind() == Segment::Kind::Line;
+    if (isStraight || std::abs(turn) < std::numbers::pi - kSharpTip)
         return turn;
-    // A curve with a short handle bends sharply, but not for long, and may never cross. So
-    // look where they are: here they are more than kSamePoint apart if they went on like that.
-    double away = 4.0 * std::sqrt(tol::kSamePoint / std::abs(bend));
-    // An edge that never gets that far says it with its far end. A long one may also end near
-    // the corner, as nearly a full circle does, and that end says nothing.
-    for (const Segment* edge : {&in, &out})
-        if (const double far = distance(edge->start(), edge->end());
-            far > tol::kSamePoint && far < away && !pointAway(*edge, edge == &in, away))
-            away = far;
-    const auto back = pointAway(in, true, away);
-    const auto on = pointAway(out, false, away);
-    if (back && on && turn * cross(*back - in.end(), *on - out.start()) > 0.0)
-        return -turn;
-    return turn;
+    return turn * sideOfTip(in, out) < 0.0 ? -turn : turn;
 }
 
 // Where the contour passes through a point, as unit vectors that lead away from it: back
@@ -681,10 +781,23 @@ struct Accepted {
     Bounds bounds;
 };
 
+// A single curve that comes back to its start is both edges of the corner there. Which of them a
+// point is near to, its halves tell.
+Segment halfAtCorner(const Segment& edge, bool isIn, bool isOnlyOne) {
+    if (!isOnlyOne)
+        return edge;
+    const auto halves = edge.split(0.5);
+    return isIn ? halves.second : halves.first;
+}
+
 // The edge of a corner for which this is larger carries the T-bone's centre.
-double fitness(const Segment& edge, Vec2 direction, const Method& method) {
-    if (method.near)
-        return -distance(edge.pointAt(nearestParameter(edge, *method.near)), *method.near);
+double fitness(const Segment& edge, Vec2 direction, const Method& method, bool isIn,
+               bool isOnlyOne) {
+    if (method.near) {
+        const Vec2 near = *method.near;
+        const Segment part = halfAtCorner(edge, isIn, isOnlyOne);
+        return -distance(part.pointAt(nearestParameter(part, near)), near);
+    }
     switch (method.edge) {
     case TboneEdge::Longer:
         return edge.length();
@@ -728,6 +841,7 @@ private:
     bool smooth(double turn) const;
     // `shared` are the points where a neighbour's cut may join this one.
     bool meetsAccepted(const Accepted& accepted, const std::vector<Vec2>& shared) const;
+    void accept(Accepted accepted);
     bool clearOfContour(const std::vector<Segment>& shape, std::size_t in, std::size_t out,
                         Vec2 corner, Vec2 inExit, Vec2 outExit, const std::vector<Vec2>& shared);
     // Whether the contour, where it goes on from an end of `piece` whose edge is used up,
@@ -754,6 +868,14 @@ private:
     std::vector<double> m_trimStart;
     std::vector<double> m_trimEnd;
     std::vector<Accepted> m_accepted;
+    // Finds accepted cuts by place, though more keep coming: each tree has the boxes of those from
+    // `first` up to the next tree, and is made anew together with the one before once it is as
+    // large. So there are never many trees, and no box is sorted often.
+    struct Stretch {
+        std::size_t first;
+        detail::BoxTree boxes;
+    };
+    std::vector<Stretch> m_stretches;
     // Of a contour that ends where it starts, for replace(): the area it still
     // encloses, counted as positive, and the sign it had.
     bool m_returns = false;
@@ -794,8 +916,8 @@ CornerResult Corners::treat(std::size_t vertex, double angle) {
     const Segment& in = m_segments[inIndex];
     const Segment& out = m_segments[vertex];
     const Vec2 corner = out.start();
-    const Vec2 dIn = in.endDirection();
-    const Vec2 dOut = out.startDirection();
+    const Vec2 dIn = wayFrom(in, true) * -1.0;
+    const Vec2 dOut = wayFrom(out, false);
     const double r = m_options.radius;
 
     std::vector<Segment> shape;
@@ -807,8 +929,8 @@ CornerResult Corners::treat(std::size_t vertex, double angle) {
     if (m_method.kind == Method::Kind::Tbone) {
         if (std::abs(angle - std::numbers::pi / 2.0) > m_method.largestDeviation)
             return CornerResult::NotRightAngle;
-        const double keyIn = fitness(in, dIn, m_method);
-        const double keyOut = fitness(out, dOut, m_method);
+        const double keyIn = fitness(in, dIn, m_method, true, n == 1);
+        const double keyOut = fitness(out, dOut, m_method, false, n == 1);
         const auto onIn = atDistance(in, corner, r, true);
         const auto onOut = atDistance(out, corner, r, false);
         if (keyIn > keyOut || keyOut > keyIn)
@@ -892,7 +1014,7 @@ CornerResult Corners::treat(std::size_t vertex, double angle) {
         return CornerResult::CutsContour;
     m_trimEnd[inIndex] = inExit->t;
     m_trimStart[vertex] = outExit->t;
-    m_accepted.push_back(std::move(accepted));
+    accept(std::move(accepted));
     return CornerResult::Treated;
 }
 
@@ -907,9 +1029,7 @@ bool holds(const std::vector<Vec2>& points, Vec2 p) {
 }
 
 bool Corners::meetsAccepted(const Accepted& accepted, const std::vector<Vec2>& shared) const {
-    for (const Accepted& other : m_accepted) {
-        if (apart(accepted.bounds, other.bounds))
-            continue;
+    const auto meets = [&](const Accepted& other) {
         for (const Segment& mine : accepted.cut)
             for (const Segment& theirs : other.cut) {
                 if (sameLine(mine, theirs))
@@ -918,8 +1038,33 @@ bool Corners::meetsAccepted(const Accepted& accepted, const std::vector<Vec2>& s
                     if (!holds(shared, meeting.point))
                         return true;
             }
+        return false;
+    };
+    const Bounds place = detail::grown(accepted.bounds, tol::kSamePoint);
+    bool found = false;
+    for (const Stretch& stretch : m_stretches) {
+        stretch.boxes.at(place, [&](std::size_t i) {
+            found = meets(m_accepted[stretch.first + i]);
+            return !found;
+        });
+        if (found)
+            break;
     }
-    return false;
+    return found;
+}
+
+void Corners::accept(Accepted accepted) {
+    std::size_t first = m_accepted.size();
+    m_accepted.push_back(std::move(accepted));
+    while (!m_stretches.empty() && first - m_stretches.back().first <= m_accepted.size() - first) {
+        first = m_stretches.back().first;
+        m_stretches.pop_back();
+    }
+    std::vector<Bounds> boxes;
+    boxes.reserve(m_accepted.size() - first);
+    for (std::size_t i = first; i < m_accepted.size(); ++i)
+        boxes.push_back(m_accepted[i].bounds);
+    m_stretches.push_back({first, detail::BoxTree(std::move(boxes))});
 }
 
 bool Corners::smooth(double turn) const {
@@ -1033,7 +1178,7 @@ CornerResult Corners::replace(std::size_t vertex, double turn) {
     m_area = area;
     m_trimEnd[inIndex] = tIn;
     m_trimStart[vertex] = tOut;
-    m_accepted.push_back(std::move(accepted));
+    accept(std::move(accepted));
     return CornerResult::Treated;
 }
 

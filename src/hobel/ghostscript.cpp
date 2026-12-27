@@ -11,6 +11,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <string_view>
 #include <utility>
 
 namespace hobel::host {
@@ -173,7 +174,10 @@ const char* const kWritesBounds =
     "pathbbox pages /T get gt exch pages /R get "
     "gt or exch pages /B get lt or exch pages /L get lt or { measures } if } bind def "
     "/counts { home compares } bind def "
-    "/tries { gsave mark exch stopped { $error /newerror false put } if cleartomark grestore } "
+    // Takes everything away down to `pages`. A mark would not do, as a procedure of the file can
+    // leave marks of its own.
+    "/clears { { dup type /dicttype eq { pages eq { exit } if } { pop } ifelse } loop } bind def "
+    "/tries { gsave pages exch stopped { $error /newerror false put } if clears grestore } "
     "bind def "
     // What a procedure of a font paints while its letter is only measured, in a much larger size,
     // is not in the drawing.
@@ -210,19 +214,24 @@ const char* const kEndsPages =
 //
 // A letter of type 3 in a font made of several is drawn by a procedure of the file, also to find
 // out its width, and that can give anything a name. So none may run while the names used here are
-// on top.
+// on top. The dictionary of the file is there twice then, for one that says "end" too often.
+// Letters are measured while others are gone through, so each level has a number of dictionaries of
+// its own.
 const char* const kMeasuresLetters =
     "userdict /HobelCAM get begin "
-    "/without { end //HobelCAM /depths countdictstack put stopped "
-    "countdictstack //HobelCAM /depths get sub dup 0 gt { { end } repeat } { pop } ifelse "
+    "/level 0 def /depths 8 dict def "
+    "/without { end //HobelCAM /level 2 copy get 1 add put "
+    "//HobelCAM /depths get //HobelCAM /level get countdictstack put currentdict begin stopped "
+    "countdictstack //HobelCAM /depths get //HobelCAM /level get get sub "
+    "dup 0 gt { { end } repeat } { pop } ifelse //HobelCAM /level 2 copy get 1 sub put "
     "//HobelCAM begin { stop } if } bind def "
     "/outlined { currentpoint 2 copy transform /dy exch def /dx exch def "
     "newpath translate larger dup scale 0 0 moveto { false charpath } without /isBlank true def "
     "{ pop pop } { pop pop /isBlank false def } { 6 { pop } repeat /isBlank false def } { } "
     "pathforall isBlank not { home [ larger 0 0 larger 1 larger sub dup dx mul exch dy mul ] "
     "matrix concatmatrix compares } if } bind def "
-    "/fails { /larger exch def gsave mark exch { exec outlined } stopped /hasFailed exch def "
-    "cleartomark grestore hasFailed dup { $error /newerror false put } if } bind def "
+    "/fails { /larger exch def gsave pages exch { exec outlined } stopped /hasFailed exch def "
+    "clears grestore hasFailed dup { $error /newerror false put } if } bind def "
     // An outline that may not be read still has a place.
     "/measured { dup 1000 fails { 1 fails { currentpoint newpath moveto 0 0 rlineto counts } if } "
     "{ pop } ifelse } bind def "
@@ -281,12 +290,23 @@ const char* const kMeasuresSpread =
     "exch setglobal } if exch } if } if } bind def "
     "/next { isMeasuring { pop } { 0 get /code exch def { isLetter { currentpoint isNew "
     "{ { letter } measured } if } if } looks } ifelse } bind def "
+    // Where the font itself can send letters away from the line of the others, or away and back,
+    // it takes more than a look at both ends.
+    "/strays { dup /Metrics known 1 index /Metrics2 known or 1 index /CDevProc known or "
+    "{ pop true } { dup /FontType get 0 eq "
+    "{ false exch /FDepVector get { dup /FontMatrix get dup 4 get 0 ne exch 5 get 0 ne or "
+    "exch strays or or } forall } { pop false } ifelse } ifelse } bind def "
+    "/seenFont null def /line { currentfont seenFont ne { /isStraying false def "
+    "{ /isStraying currentfont strays def } tries /seenFont currentfont def } if "
+    "isStraying { { dup keepsText } { wx wy } walks pop } { letters } ifelse } bind def "
     "end userdict /HobelCAMkeeps { 0 2 index put } bind put "
     "userdict /HobelCAMnext { //HobelCAM begin next end } bind put";
-const char* const kPaintsLetters = "userdict /HobelCAM%1 { //HobelCAM begin %2 end %1 } bind put "
-                                   "userdict /%1 /HobelCAM%1 cvx put";
+// What can fail for want of an operand comes before the names used here are on top.
+const char* const kPaintsLetters =
+    "userdict /HobelCAM%1 { %3 //HobelCAM begin %2 end %1 } bind put "
+    "userdict /%1 /HobelCAM%1 cvx put";
 constexpr std::array kShowsLetters{
-    std::pair{"show", "dup letters"},
+    std::pair{"show", "line"},
     std::pair{"ashow", "{ 3 copy keepsText spread } { wx ax add wy ay add } walks"},
     std::pair{"widthshow", "{ 4 copy keepsText special } { wx wy ifSpecial } walks"},
     std::pair{"awidthshow", "{ 6 copy keepsText spread special } "
@@ -296,7 +316,30 @@ constexpr std::array kShowsLetters{
     std::pair{"yshow", "{ 2 copy keeps } { 0 steps nth get } walks"},
     std::pair{"xyshow", "{ 2 copy keeps } "
                         "{ steps nth 2 mul get steps nth 2 mul 1 add get } walks"},
-    std::pair{"glyphshow", "dup glyph"}};
+    std::pair{"glyphshow", "glyph"}};
+constexpr bool takesOne(std::string_view name) {
+    return name == "show" || name == "glyphshow";
+}
+// Ghostscript clips what a letter of type 3 paints to the box that it gives, and forgets there that
+// the matrix of the font can move the letter, or that of a font made of several, which the letter
+// cannot ask for its matrix. Without a box nothing is clipped. A letter with a box for two ways of
+// writing has two widths, and for the second way a place of its own too, which is forgotten in the
+// same way. So that one never keeps its box.
+//
+// Known limit: a procedure that takes the operator out of systemdict, or makes that the current
+// dictionary, gets past this, and what Ghostscript clips of its letter is missing.
+const char* const kUnboxesLetters =
+    "userdict /HobelCAMstays { currentfont /FontMatrix get dup 4 get 0 eq exch 5 get 0 eq "
+    "and currentfont rootfont eq and } bind put "
+    "userdict /HobelCAMsetcachedevice { HobelCAMstays "
+    "{ setcachedevice } { 4 { pop } repeat setcharwidth } ifelse } bind put "
+    "userdict /setcachedevice /HobelCAMsetcachedevice cvx put "
+    "userdict /HobelCAMsetcachedevice2 { "
+    "rootfont /WMode 2 copy known { get } { pop pop 0 } ifelse 1 eq "
+    "{ neg exch neg exch translate 8 2 roll 6 { pop } repeat setcharwidth } "
+    "{ HobelCAMstays { setcachedevice2 } { 8 { pop } repeat setcharwidth } ifelse } "
+    "ifelse } bind put "
+    "userdict /setcachedevice2 /HobelCAMsetcachedevice2 cvx put";
 // Only the path of a line counts and not the form of the pen. If the pen is scaled unevenly,
 // Ghostscript writes it with a matrix of six digits, and that moves the line: by many points on
 // the page of the rough version, and then it may lie outside of the final one. So all lines are
@@ -363,7 +406,7 @@ const char* const kBindsPaints =
     "/settled << [ /fill /eofill /stroke /ufill /ueofill /ustroke /rectstroke "
     "/makepattern /bind /showpage /copypage /show /ashow /widthshow /awidthshow /kshow /xshow "
     "/yshow /xyshow "
-    "/glyphshow ] "
+    "/glyphshow /setcachedevice /setcachedevice2 ] "
     "{ dup 30 string cvs (HobelCAM) length 1 index length add string "
     "dup 0 (HobelCAM) putinterval dup 8 4 -1 roll putinterval cvn cvx } forall >> def "
     "/copied { currentglobal exch dup gcheck setglobal dup length array copy cvx "
@@ -469,9 +512,11 @@ QStringList argumentsFor(const Page& page, bool writesPaths) {
                   << QLatin1String(kMeasuresSpread);
         for (const auto& [name, measures] : kShowsLetters)
             arguments << QString::fromLatin1(kPaintsLetters)
-                             .arg(QLatin1String(name), QLatin1String(measures));
+                             .arg(QLatin1String(name), QLatin1String(measures),
+                                  QLatin1String(takesOne(name) ? "dup" : ""));
     }
-    arguments << QLatin1String(kPlainPen) << QLatin1String(kMarksCells);
+    arguments << QLatin1String(kPlainPen) << QLatin1String(kMarksCells)
+              << QLatin1String(kUnboxesLetters);
     for (const auto& [name, paints] : kPaintsPath)
         arguments << QString::fromLatin1(kPaintsBetweenMarks)
                          .arg(QLatin1String(name), QLatin1String(paints));

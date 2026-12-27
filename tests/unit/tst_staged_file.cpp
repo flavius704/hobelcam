@@ -462,6 +462,37 @@ private slots:
         QCOMPARE(QDir(folder).entryList(QDir::Files | QDir::Hidden).size(), 4);
     }
 
+    // The last step takes the path in its own way, and has to come to the same file.
+    void longNameSpelled() {
+        const QString folder = m_dir->path();
+        const QString name(255, u'x');
+        QVERIFY(QDir(folder).mkpath(str("sub")));
+        QStringList spellings{name, str("./") + name, str("sub/../") + name,
+                              folder + str("/sub/../") + name, folder + str("//.//") + name};
+#ifdef Q_OS_WIN
+        const QString native = QDir::toNativeSeparators(folder);
+        spellings << native + u'\\' + name << native + str("\\sub/..\\") + name
+                  << folder.first(2) + name << folder.sliced(2) + u'/' + name
+                  << native.sliced(2) + u'\\' + name
+                  << folder.first(1).toLower() + folder.sliced(1) + u'/' + name
+                  << str("\\\\?\\") + native + u'\\' + name
+                  << folder.first(2) + str("/..") + folder.sliced(2) + u'/' + name;
+#endif
+        const QString before = QDir::currentPath();
+        QVERIFY(QDir::setCurrent(folder));
+        QStringList wrong;
+        for (const QString& spelling : spellings) {
+            const QByteArray text = spelling.toUtf8();
+            StagedFile staged(spelling);
+            if (staged.writeBytes(text, goesOn) || staged.replace() ||
+                bytesOf(folder + u'/' + name) != text)
+                wrong << spelling;
+        }
+        QVERIFY(QDir::setCurrent(before));
+        QVERIFY2(wrong.isEmpty(), qPrintable(wrong.join(u'\n')));
+        QCOMPARE(files().size(), 2); // it and job.hbl
+    }
+
     void longestNames() {
         QCOMPARE(longestName(m_dir->path()), 255);
         QCOMPARE(longestName(m_dir->filePath(str("nowhere"))), 255);

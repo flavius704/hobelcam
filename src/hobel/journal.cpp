@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "hobel/journal.h"
 
+#include "doc/system_path.h"
 #include "io/doc_bytes.h"
 #include "io/staged_file.h"
 #include "proto/private_dir.h"
-#include "proto/system_path.h"
 
 #include <QCborMap>
 #include <QCborValue>
@@ -261,7 +261,7 @@ std::optional<Error> JournalFolder::make() const {
         return cannotWrite(text("there is no folder for it."));
     if (!QDir().mkpath(QFileInfo(m_path).path()))
         return cannotWrite(text("the folder \"%1\" cannot be made.").arg(m_path));
-    const auto opened = proto::PrivateDir::open(proto::systemPath(m_path));
+    const auto opened = proto::PrivateDir::open(doc::systemPath(m_path));
     if (const auto* error = std::get_if<proto::SystemError>(&opened))
         return cannotWrite((*error == proto::SystemError::Unsafe
                                 ? text("others can enter the folder \"%1\", or it is a link.")

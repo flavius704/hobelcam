@@ -73,6 +73,8 @@ hobel_test(review_leftover SOURCES unit/review_leftover.cpp unit/doc_samples.h
     DEPENDS hobel_doc PARTS 3)
 hobel_test(tst_shape_commands SOURCES unit/tst_shape_commands.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
+hobel_test(tst_shape_numbers SOURCES unit/tst_shape_numbers.cpp unit/doc_samples.h
+    DEPENDS hobel_doc)
 hobel_test(tst_doc_text SOURCES unit/tst_doc_text.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
 hobel_test(tst_doc_import SOURCES unit/tst_doc_import.cpp unit/doc_samples.h
@@ -261,9 +263,20 @@ add_executable(review_open_offsets unit/review_open_offsets.cpp)
 target_link_libraries(review_open_offsets PRIVATE hobel_flags hobel_doc)
 target_compile_options(review_open_offsets PRIVATE -UQT_NO_CAST_FROM_ASCII)
 add_test(NAME review_open_offsets COMMAND review_open_offsets)
+hobel_test(tst_file_inbox SOURCES unit/tst_file_inbox.cpp support/widget_test_main.h
+    DEPENDS hobel_shell)
+target_compile_definitions(tst_file_inbox PRIVATE HOBEL_WINDOW="$<TARGET_FILE:hobelcam>")
+add_dependencies(tst_file_inbox hobelcam)
+hobel_test(review_open_window SOURCES unit/review_open_window.cpp support/widget_test_main.h
+    DEPENDS hobel_shell)
+target_compile_definitions(review_open_window PRIVATE HOBEL_WINDOW="$<TARGET_FILE:hobelcam>"
+    HOBEL_PROGRAM="$<TARGET_FILE:hobel>")
+add_dependencies(review_open_window hobelcam hobel)
 hobel_test(tst_sheet_index SOURCES unit/tst_sheet_index.cpp DEPENDS hobel_shell)
 hobel_test(tst_corner_picker SOURCES unit/tst_corner_picker.cpp DEPENDS hobel_shell)
+hobel_test(tst_handles SOURCES unit/tst_handles.cpp DEPENDS hobel_shell)
 hobel_test(tst_transformer SOURCES unit/tst_transformer.cpp DEPENDS hobel_shell)
+hobel_test(tst_shown_numbers SOURCES unit/tst_shown_numbers.cpp DEPENDS hobel_shell)
 hobel_test(tst_node_editor SOURCES unit/tst_node_editor.cpp unit/doc_samples.h DEPENDS hobel_shell)
 hobel_test(tst_canvas SOURCES unit/tst_canvas.cpp support/widget_test_main.h DEPENDS hobel_shell)
 hobel_test(tst_path_tools SOURCES unit/tst_path_tools.cpp support/peer.h support/widget_test_main.h
@@ -324,6 +337,10 @@ add_test(NAME review_round_handles COMMAND review_round_handles)
 add_executable(review_round_sides unit/review_round_sides.cpp)
 target_link_libraries(review_round_sides PRIVATE hobel_flags hobel_geom)
 add_test(NAME review_round_sides COMMAND review_round_sides)
+# Reviewer's checks for tips whose directions at the corner say little.
+add_executable(review_corner_tips unit/review_corner_tips.cpp)
+target_link_libraries(review_corner_tips PRIVATE hobel_flags hobel_geom)
+add_test(NAME review_corner_tips COMMAND review_corner_tips)
 
 # Checks of earlier reviewers, small programs that return 0 if all is well. TIMEOUT as in hobel_test().
 # All need less than a second but review_corners (13 s, 9 of them to measure the reliefs of 32 corners

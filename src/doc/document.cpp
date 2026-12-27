@@ -201,6 +201,11 @@ std::optional<TextAlign> alignNamed(QStringView name) {
     return std::nullopt;
 }
 
+qsizetype charactersIn(const QString& text) {
+    // Every low surrogate ends a pair.
+    return std::count_if(text.begin(), text.end(), [](QChar c) { return !c.isLowSurrogate(); });
+}
+
 std::optional<std::int64_t> idNumber(const QString& text) {
     if (text.size() < 2 || text.size() > 17)
         return std::nullopt;

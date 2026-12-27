@@ -251,12 +251,17 @@ private slots:
         Path without = path;
         without.live = UnknownShape{str("text"), {{str("matrix"), "7"}}, false};
         auto l = std::make_shared<Layer>(*p.sheets[1]->layers[1]);
+        // Known but for one number.
+        Path round = path;
+        round.live = EllipseShape{2, 1, 2, 2};
+        round.unknownParams = {{str("bulge"), "1"}};
+        l->objects.push_back(std::make_shared<const Object>(Object{str("v12"), round, {}}));
         l->objects.push_back(std::make_shared<const Object>(Object{str("v10"), path, {}}));
         l->objects.push_back(std::make_shared<const Object>(Object{str("v11"), without, {}}));
         auto s = std::make_shared<Sheet>(*p.sheets[1]);
         s->layers[1] = l;
         p.sheets[1] = s;
-        p.next.object = 12;
+        p.next.object = 13;
         Session session(registry(), p);
         const Run run{session};
         const auto get = [&](const char* id) {
@@ -274,6 +279,8 @@ private slots:
         QCOMPARE(text[str("kind")].toString(), str("text"));
         QCOMPARE(text[str("stored_kind")].toString(), str("text"));
         QCOMPARE(text[str("shape")].toObject(), (QJsonObject{{str("matrix"), 7}}));
+        QCOMPARE(get("v12")[str("kind")].toString(), str("circle"));
+        QCOMPARE(get("v12")[str("stored_kind")].toString(), str("ellipse"));
         QVERIFY(!get("v6").contains(str("stored_kind")));
         QCOMPARE(run("query.find", objects("kind=unknown")).value()[str("ids")].toArray(),
                  QJsonArray{str("v10")});

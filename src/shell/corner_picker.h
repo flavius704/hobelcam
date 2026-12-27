@@ -59,9 +59,13 @@ public:
 private:
     // From one corner of a contour to the next. A line that is made of several is one side.
     struct Side {
+        // The halves of an outline with one corner that meet in the middle of a segment: the
+        // first ends there with its last one, the second begins there with its first one.
+        enum class Part { Whole, FirstHalf, SecondHalf };
         SheetIndex::Outline outline;
         std::size_t first = 0; // segment
         std::size_t count = 0;
+        Part part = Part::Whole;
 
         geom::Contour contour() const;
         friend bool operator==(const Side&, const Side&) = default;
@@ -84,6 +88,9 @@ private:
     static std::optional<Corner> between(const Side& first, const Side& second, geom::Vec2 point);
     // The same first side of the outline that the second one belongs to, if both have it.
     static Side sharedBy(const First& first, const Side& second);
+    // A corner of any outline that both have a part in. `second` becomes the side of that one.
+    static std::optional<Corner> inCommon(const SheetIndex& index, const First& first, Side& second,
+                                          geom::Vec2 point);
     Look lookAt(const Corner& corner, const PathTool& tool, const std::optional<QJsonObject>& args);
 
     std::optional<First> m_first;

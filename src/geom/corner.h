@@ -89,7 +89,8 @@ enum class TboneEdge { Longer, Shorter, Horizontal, Vertical };
 // The cutter centre lies on one edge, `radius` from the corner, measured in a
 // straight line. Corners further than largestDeviation radians from a right angle
 // are skipped with NotRightAngle. With `near` it is the edge nearer to that point that
-// carries the centre, and `edge` says nothing.
+// carries the centre, and `edge` says nothing. Of a contour of one segment, the halves of that
+// are the two edges.
 CornerOutcome tbone(const Contour& contour, const CornerOptions& options, TboneEdge edge,
                     double largestDeviation, std::optional<Vec2> near = {});
 

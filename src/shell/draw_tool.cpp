@@ -149,6 +149,51 @@ constexpr PathField kStar[] = {
      .most = kMostVertices,
      .usual = 5.0},
     degrees(90.0, true)};
+constexpr PathField kText[] = {
+    {.kind = Kind::Number,
+     .name = "x",
+     .argument = "x",
+     .label = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "X:"),
+     .tip = QT_TRANSLATE_NOOP("hobel::shell::PathTool",
+                              "Where the lines begin, have their middle or end, as they are "
+                              "aligned."),
+     .range = Range::Any,
+     .isRemembered = false},
+    {.kind = Kind::Number,
+     .name = "y",
+     .argument = "y",
+     .label = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Y:"),
+     .tip = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Where the first line stands."),
+     .range = Range::Any,
+     .isRemembered = false},
+    size("size", QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Size:"), 50.0,
+         QT_TRANSLATE_NOOP("hobel::shell::PathTool",
+                           "Of the font. Capital letters have about 70 % of this height.")),
+    {.kind = Kind::Number,
+     .name = "letter-spacing",
+     .argument = "letter_spacing",
+     .label = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Between letters:"),
+     .tip = QT_TRANSLATE_NOOP("hobel::shell::PathTool",
+                              "More distance than the font gives, as a part of the size. Below 0 "
+                              "they come closer."),
+     .unit = Unit::Percent,
+     .range = Range::Between,
+     .least = -100.0,
+     .most = 1000.0},
+    {.kind = Kind::Number,
+     .name = "line-spacing",
+     .argument = "line_spacing",
+     .label = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "From line to line:"),
+     .tip = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "As a part of the size."),
+     .unit = Unit::Percent,
+     .range = Range::Between,
+     .least = 1.0,
+     .most = 1000.0,
+     .usual = 120.0}};
+// Where they are in kText.
+constexpr std::size_t kTextSize = 2;
+constexpr std::size_t kLetterSpacing = 3;
+constexpr std::size_t kLineSpacing = 4;
 constexpr PathField kPoints[] = {
     kNext,
     kY,
@@ -184,6 +229,10 @@ constexpr DrawTool kTools[] = {
     {Shape::Star, QT_TRANSLATE_NOOP("hobel::shell::Drawing", "S&tar"),
      QT_TRANSLATE_NOOP("hobel::shell::Drawing", "Drag from the middle, or type the numbers."),
      "star", kStar, 1},
+    {Shape::Text, QT_TRANSLATE_NOOP("hobel::shell::Drawing", "Te&xt"),
+     QT_TRANSLATE_NOOP("hobel::shell::Drawing",
+                       "Write the text and click where it goes, or type the place."),
+     "text", kText, 1},
     {Shape::Line, QT_TRANSLATE_NOOP("hobel::shell::Drawing", "&Line"),
      QT_TRANSLATE_NOOP("hobel::shell::Drawing",
                        "Click point after point. Return or a double click ends the line, a click "
@@ -275,7 +324,32 @@ void Drawing::type(std::size_t field, std::optional<double> number) {
     if (m_tool->shape == Shape::Arc && m_anchor && m_held[kEndX] == Held::Typed &&
         m_held[kEndY] == Held::Typed)
         m_isEndSet = true;
-    if (isBegun())
+    if (followsPointer())
+        follow();
+}
+
+void Drawing::typeAsIn(const Drawing& other) {
+    for (std::size_t i = 0; i < m_held.size(); ++i) {
+        if (other.m_held[i] == Held::No)
+            continue;
+        m_held[i] = other.m_held[i];
+        m_numbers[i] = other.m_numbers[i];
+    }
+}
+
+void Drawing::takeBack(std::size_t field, double shown) {
+    // The end of an arc that was typed is chosen, as with a click, and the mouse is at the bend.
+    const bool isChosenEnd =
+        m_tool->shape == Shape::Arc && m_isEndSet && (field == kEndX || field == kEndY);
+    m_held[field] = isChosenEnd ? Held::Typed : Held::No;
+    m_numbers[field] = shown;
+    // Not what was shown: a rectangle shows its lower left corner, which may be another one.
+    if (m_anchor && field < 2) {
+        double& at = field == 0 ? m_anchor->x : m_anchor->y;
+        at = field == 0 ? m_placed.x : m_placed.y;
+        m_numbers[field] = at;
+    }
+    if (followsPointer())
         follow();
 }
 
@@ -297,14 +371,24 @@ void Drawing::release() {
 
 void Drawing::moveTo(const Pointer& pointer) {
     m_pointer = pointer;
-    if (isBegun())
+    if (followsPointer())
         follow();
+}
+
+void Drawing::pointerLeft() {
+    if (m_tool->shape != Shape::Text)
+        return;
+    m_pointer.reset();
+    // Or the last place at the edge of the picture would be taken for a chosen one.
+    number(0, 0.0);
+    number(1, 0.0);
 }
 
 void Drawing::begin(const Pointer& pointer) {
     m_before = m_numbers;
-    const double x = number(0, roundedTo(pointer.at.x, pointer.perMm));
-    const double y = number(1, roundedTo(pointer.at.y, pointer.perMm));
+    m_placed = {roundedTo(pointer.at.x, pointer.perMm), roundedTo(pointer.at.y, pointer.perMm)};
+    const double x = number(0, m_placed.x);
+    const double y = number(1, m_placed.y);
     m_anchor = {x, y};
 }
 
@@ -315,9 +399,14 @@ void Drawing::follow() {
         return;
     if (m_tool->shape == Shape::Arc)
         return followArc();
+    const double perMm = m_pointer->perMm;
+    if (m_tool->shape == Shape::Text) {
+        number(0, roundedTo(m_pointer->at.x, perMm));
+        number(1, roundedTo(m_pointer->at.y, perMm));
+        return;
+    }
     // The size is what gets a round number, as it is the size that people care for.
     const geom::Vec2 way = m_pointer->at - *m_anchor;
-    const double perMm = m_pointer->perMm;
     const double width = roundedTo(std::abs(way.x), perMm);
     const double height = roundedTo(std::abs(way.y), perMm);
     const double radius = roundedTo(geom::length(way), perMm);
@@ -340,6 +429,7 @@ void Drawing::follow() {
     case Shape::Star:
         number(2, radius);
         break;
+    case Shape::Text:
     case Shape::Arc:
     case Shape::Line:
     case Shape::Curve:
@@ -434,6 +524,10 @@ bool Drawing::press(const Pointer& pointer) {
     }
     if (m_tool->shape == Shape::Arc)
         return pressArc();
+    if (m_tool->shape == Shape::Text) {
+        follow();
+        return true;
+    }
     if (isBegun()) {
         follow();
         return true;
@@ -527,8 +621,75 @@ bool Drawing::giveUp() {
     m_isEndSet = false;
     m_bend.reset();
     m_nodes.clear();
+    if (followsPointer())
+        follow();
     return true;
 }
+
+// ---- A text
+
+void Drawing::write(const Lettering& lettering) {
+    m_lettering = lettering;
+    if (!hasText())
+        m_letters.reset();
+}
+
+bool Drawing::hasText() const {
+    return m_tool->shape == Shape::Text && !m_lettering.text.trimmed().isEmpty();
+}
+
+doc::TextShape Drawing::textShape() const {
+    return {.text = m_lettering.text,
+            .family = m_lettering.family,
+            .style = m_lettering.style,
+            .weight = m_lettering.weight,
+            .italic = m_lettering.isItalic,
+            .em = m_numbers[kTextSize],
+            .align = m_lettering.align,
+            .letterSpacing = m_numbers[kLetterSpacing] / 100.0,
+            .lineSpacing = m_numbers[kLineSpacing] / 100.0};
+}
+
+std::optional<doc::TextShape> Drawing::lettersWanted() const {
+    if (!hasText() || has(Held::Wrong) ||
+        doc::charactersIn(m_lettering.text) > doc::kMostTextCharacters)
+        return std::nullopt;
+    doc::TextShape wanted = textShape();
+    if (m_letters && m_letters->of == wanted)
+        return std::nullopt;
+    return wanted;
+}
+
+void Drawing::setLetters(std::shared_ptr<const Letters> letters) {
+    if (hasText())
+        m_letters = std::move(letters);
+}
+
+std::optional<PlacedLetters> Drawing::letters() const {
+    if (!hasText() || has(Held::Wrong) || !m_letters || m_letters->contours.empty())
+        return std::nullopt;
+    return PlacedLetters{m_letters, place()};
+}
+
+std::optional<DrawCall> Drawing::textCall() const {
+    if (!hasText() || !why().isEmpty())
+        return std::nullopt;
+    const doc::TextShape shape = textShape();
+    return DrawCall{.command = text("draw.text"),
+                    .args = {{text("text"), shape.text},
+                             {text("family"), shape.family},
+                             {text("style"), shape.style},
+                             {text("weight"), shape.weight},
+                             {text("italic"), shape.italic},
+                             {text("em"), shape.em},
+                             {text("align"), doc::alignName(shape.align)},
+                             {text("letter_spacing"), shape.letterSpacing},
+                             {text("line_spacing"), shape.lineSpacing},
+                             {text("at"), point(place())}},
+                    .letters = letters()};
+}
+
+// ---- Points
 
 std::optional<geom::Vec2> Drawing::firstPoint() const {
     return m_nodes.empty() ? std::nullopt : std::optional(m_nodes.front().at);
@@ -627,6 +788,7 @@ std::optional<geom::Contour> Drawing::shape() const {
         return geom::polygonOutline(place(), n[2], whole(3), n[4]);
     case Shape::Star:
         return geom::starOutline(place(), n[2], n[2] * n[3] / 100.0, whole(4), n[5]);
+    case Shape::Text:
     case Shape::Line:
     case Shape::Curve:
         break;
@@ -669,6 +831,12 @@ QString Drawing::sizeText() const {
     case Shape::Polygon:
     case Shape::Star:
         return Say::tr("R %1 mm").arg(lengthText(n[2]));
+    case Shape::Text:
+        // Not beside a pointer that is not there.
+        return m_pointer && letters() ? Say::tr("%1 \u00d7 %2 mm")
+                                            .arg(lengthText(m_letters->bounds.width()),
+                                                 lengthText(m_letters->bounds.height()))
+                                      : QString();
     case Shape::Line:
     case Shape::Curve:
         break;
@@ -692,10 +860,21 @@ QString Drawing::why() const {
     if (m_tool->shape == Shape::Arc && has(Held::Typed) && bend() && hasArcEnd() &&
         !isSame(place(), {m_numbers[kEndX], m_numbers[kEndY]}) && !arc())
         return Say::tr("The radius has to be at least half of the distance between the ends.");
-    return {};
+    if (!hasText())
+        return {};
+    if (doc::charactersIn(m_lettering.text) > doc::kMostTextCharacters)
+        return Say::tr("The text can have at most %1 characters. Draw it in parts.")
+            .arg(doc::kMostTextCharacters);
+    if (!m_letters || m_letters->of != textShape())
+        return {}; // nobody knows yet
+    if (m_letters->contours.empty() && m_letters->refused.isEmpty())
+        return Say::tr("The text has no visible letter.");
+    return m_letters->refused;
 }
 
 std::optional<DrawCall> Drawing::call() const {
+    if (m_tool->shape == Shape::Text)
+        return textCall();
     if ((!isBegun() && !has(Held::Typed)) || !why().isEmpty())
         return std::nullopt;
     const std::vector<double>& n = m_numbers;
@@ -769,6 +948,7 @@ std::optional<DrawCall> Drawing::call() const {
                          {text("tips"), static_cast<int>(n[4])},
                          {text("angle"), n[5]}},
                         *made};
+    case Shape::Text:
     case Shape::Arc:
     case Shape::Line:
     case Shape::Curve:
@@ -785,6 +965,8 @@ void Drawing::made() {
     m_isEndSet = false;
     m_bend.reset();
     m_nodes.clear();
+    m_lettering.text.clear(); // or a second click would make it twice
+    m_letters.reset();
     release();
 }
 

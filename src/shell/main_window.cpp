@@ -174,7 +174,7 @@ void MainWindow::makeMenus() {
     };
     reorder(tr("Bring to &Front"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_PageUp), "front");
     reorder(tr("Bring For&ward"), QKeySequence(Qt::CTRL | Qt::Key_PageUp), "up");
-    reorder(tr("Send Back&ward"), QKeySequence(Qt::CTRL | Qt::Key_PageDown), "down");
+    reorder(tr("Send Bac&kward"), QKeySequence(Qt::CTRL | Qt::Key_PageDown), "down");
     reorder(tr("Send to &Back"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_PageDown), "back");
     arrange->addSeparator();
     m_toLayer = arrange->addMenu(tr("Move to &Layer"));
@@ -199,7 +199,7 @@ void MainWindow::makeMenus() {
     QMenu* path = menuBar()->addMenu(tr("&Path"));
     addTools(path, pathTools());
     path->addSeparator();
-    m_check = add(path, tr("C&heck Sheet"), {}, withProject(&ProjectTab::checkSheet));
+    m_check = add(path, tr("Chec&k Sheet"), {}, withProject(&ProjectTab::checkSheet));
 
     QMenu* view = menuBar()->addMenu(tr("&View"));
     m_zoomIn = add(view, tr("Zoom &In"), QKeySequence::ZoomIn,
@@ -250,9 +250,11 @@ void MainWindow::addDrawTools() {
             {Tool::Kind::Draw, &tool}, menu);
     menu->addSeparator();
     bar->addSeparator();
-    add(tr("Scissor&s"), {Tool::Kind::Cut}, menu);
+    add(tr("Sc&issors"), {Tool::Kind::Cut}, menu);
     // As in the programs for the same work. A line that is being typed in keeps its letters.
     add(tr("Edit &Nodes"), {Tool::Kind::Nodes}, menu)->setShortcut(Qt::Key_N);
+    // The key that changes a name elsewhere.
+    add(tr("Change S&hape"), {Tool::Kind::Shape}, menu)->setShortcut(Qt::Key_F2);
     m_transform = add(tr("Transform T&ool"), {Tool::Kind::Transform}, nullptr);
     m_transform->setShortcut(Qt::CTRL | Qt::Key_T);
     paintToolIcons();
@@ -320,10 +322,14 @@ void MainWindow::openProject(const QString& path) {
         box->open();
         return;
     }
-    if (const int index = indexOf(found.value()); index >= 0)
-        m_tabs->setCurrentIndex(index);
-    else
+    const int index = indexOf(found.value());
+    if (index < 0) {
         add(found.value(), proto::Mode::Open, {});
+        return;
+    }
+    m_tabs->setCurrentIndex(index);
+    if (ProjectTab* tab = project(index); tab->isLeaving())
+        m_openAgain[tab] = path;
 }
 
 int MainWindow::indexOf(const proto::ProjectPath& path) const {
@@ -399,6 +405,18 @@ void MainWindow::showUnsaved() {
     m_unsaved->open();
 }
 
+void MainWindow::openPassed(const QStringList& files, const QString& token) {
+    // It was about to close, and is wanted again.
+    m_isLeaving = false;
+    for (const QString& file : files)
+        openProject(file);
+    if (!token.isEmpty())
+        qputenv("XDG_ACTIVATION_TOKEN", token.toUtf8());
+    setWindowState(windowState() & ~Qt::WindowMinimized);
+    raise();
+    activateWindow();
+}
+
 void MainWindow::newProject(doc::Size workArea) {
     add(proto::ProjectPath::untitled(), proto::Mode::New,
         {{text("size"), QJsonArray{workArea.width, workArea.height}}});
@@ -415,7 +433,10 @@ ProjectTab* MainWindow::add(proto::ProjectPath path, proto::Mode mode, QJsonObje
         showCurrent();
     });
     connect(tab, &ProjectTab::closed, this, [this, tab] { remove(tab); });
-    connect(tab, &ProjectTab::closeRefused, this, [this] { m_isLeaving = false; });
+    connect(tab, &ProjectTab::closeRefused, this, [this, tab] {
+        m_isLeaving = false;
+        m_openAgain.remove(tab);
+    });
     connect(tab, &ProjectTab::said, this, [this, tab](const QString& message) {
         if (tab == currentProject())
             statusBar()->showMessage(message, kSaidFor);
@@ -433,6 +454,8 @@ ProjectTab* MainWindow::add(proto::ProjectPath path, proto::Mode mode, QJsonObje
 void MainWindow::remove(ProjectTab* tab) {
     m_tabs->removeTab(m_tabs->indexOf(tab));
     tab->deleteLater();
+    if (const QString path = m_openAgain.take(tab); !path.isEmpty())
+        openProject(path);
     showCurrent();
     if (m_isLeaving)
         closeNext();
@@ -500,6 +523,7 @@ void MainWindow::closeEvent(QCloseEvent* event) {
     }
     event->ignore();
     m_isLeaving = true;
+    m_openAgain.clear();
     closeNext();
 }
 

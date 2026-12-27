@@ -2,6 +2,7 @@
 #include "shell/draw_panel.h"
 
 #include "shell/camera.h"
+#include "shell/lettering_box.h"
 #include "shell/number_line.h"
 #include "shell/number_text.h"
 
@@ -63,6 +64,10 @@ DrawPanel::DrawPanel(const DrawTool& tool, QWidget* parent)
     row->addStretch();
     auto* column = new QVBoxLayout(this);
     column->addLayout(top);
+    if (tool.shape == DrawTool::Shape::Text) {
+        m_lettering = new LetteringBox;
+        column->addWidget(m_lettering);
+    }
     column->addLayout(row);
     connect(m_finish, &QPushButton::clicked, this, &DrawPanel::finishAsked);
     connect(close, &QPushButton::clicked, this, &DrawPanel::closed);
@@ -82,7 +87,14 @@ void DrawPanel::add(const PathField& field, QBoxLayout& row) {
         row.addWidget(new QLabel(unit));
     row.addSpacing(8); // so that the next label isn't taken for a part of this unit
     connect(line, &NumberLine::textChanged, this,
-            [this, i = m_lines.size()](const QString& now) { emit typed(i, readNumber(now)); });
+            [this, line, i = m_lines.size()](const QString& now) {
+                const std::optional<double> number = readNumber(now);
+                // What take() showed is where Undo ends.
+                if (number && !line->isUndoAvailable())
+                    emit takenBack(i, *number);
+                else
+                    emit typed(i, number);
+            });
     connect(line, &NumberLine::returnPressed, this, &DrawPanel::returnPressed);
     m_lines.push_back(line);
 }
@@ -95,10 +107,15 @@ void DrawPanel::take(const Drawing& drawing, const QString& blocked) {
             m_lines.front()->setFocus();
         line.setEnabled(drawing.isOfUse(i));
         // What a person is typing stays as it is, for example a comma with nothing after it.
-        if (drawing.isTyped(i))
+        // But one that was refused comes back with what had been typed for it.
+        const double number = drawing.numbers()[i];
+        if (drawing.isWrong(i) || (drawing.isTyped(i) && readNumber(line.text()) == number))
             continue;
-        line.showText(numberText(roundedTo(drawing.numbers()[i], kShownPerMm) + 0.0));
+        line.showText(
+            numberText(drawing.isTyped(i) ? number : roundedTo(number, kShownPerMm) + 0.0));
     }
+    if (m_lettering)
+        m_lettering->showText(drawing.lettering().text);
     m_hasTypedPoint = drawing.hasTypedPoint();
     m_nextNumber = drawing.nextNumber();
     const QString why = blocked.isEmpty() ? drawing.why() : blocked;

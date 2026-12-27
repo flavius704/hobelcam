@@ -22,6 +22,9 @@ constexpr double kMostPieces = 20000.0;
 constexpr double kDot = 1.0;
 // In pixels. Wide enough to cover the line under it.
 constexpr double kMarkWidth = 2.0;
+// More outlines than this follow the pointer as lines of one pixel, which take a quarter of the
+// time.
+constexpr std::size_t kMostWide = 300;
 
 std::size_t pieces(double wanted) {
     return static_cast<std::size_t>(std::clamp(std::ceil(wanted), 1.0, kMostPieces));
@@ -117,7 +120,7 @@ private:
         double deviation = 0.0;
     };
     static Brushwork begin(QPainter& painter, const Camera& camera, const QRectF& area,
-                           geom::Vec2 moved);
+                           const geom::Transform& way);
     static void setPen(QPainter& painter, const QColor& colour, double width);
     void draw(QPainter& painter, const Brushwork& work, const proto::DrawablePtr& drawable);
     template <typename F> void forMarked(const IdSet& ids, F&& f) const;
@@ -148,19 +151,22 @@ void LinePainter::show(proto::ViewPtr view, const doc::Id& sheet) {
 }
 
 LinePainter::Brushwork LinePainter::begin(QPainter& painter, const Camera& camera,
-                                          const QRectF& area, geom::Vec2 moved) {
-    const double pixel = 1.0 / camera.scale();
+                                          const QRectF& area, const geom::Transform& way) {
+    // Of the objects as they are before they go that way.
+    const double pixel = 1.0 / (camera.scale() * way.largestScale());
     // Two pixels more, as drawn lines have a width.
-    const geom::Vec2 more{2.0 * pixel, 2.0 * pixel};
+    const QRectF wide = area.adjusted(-2.0, -2.0, 2.0, 2.0);
     Brushwork work;
-    work.shown.include(camera.toSheet(area.bottomLeft()) - more - moved);
-    work.shown.include(camera.toSheet(area.topRight()) + more - moved);
+    if (const auto back = way.inverse())
+        for (const QPointF corner :
+             {wide.topLeft(), wide.topRight(), wide.bottomLeft(), wide.bottomRight()})
+            work.shown.include((*back)(camera.toSheet(corner)));
     work.pixel = pixel;
     // In steps of two, so that a little zooming does not make all lines anew.
     work.deviation = std::exp2(std::floor(std::log2(kDeviation * pixel)));
     painter.setRenderHint(QPainter::Antialiasing);
     painter.setTransform(camera.transform(), true);
-    painter.translate(moved.x, moved.y);
+    painter.setTransform(QTransform(way.a, way.b, way.c, way.d, way.e, way.f), true);
     painter.setBrush(Qt::NoBrush);
     return work;
 }
@@ -223,7 +229,7 @@ template <typename F> void LinePainter::forMarked(const IdSet& ids, F&& f) const
 void LinePainter::paintMarks(QPainter& painter, const Camera& camera, const QRectF& area,
                              const Marks& marks, const std::atomic<bool>& stop) {
     painter.save();
-    const Brushwork work = begin(painter, camera, area, marks.moved);
+    const Brushwork work = begin(painter, camera, area, marks.way);
     setPen(painter, marks.colour, kMarkWidth);
     forMarked(*marks.ids, [&](const proto::DrawablePtr& drawable) {
         if (!stop)
@@ -250,6 +256,31 @@ void paintOutline(QPainter& painter, const Camera& camera, const geom::Contour& 
     painter.setBrush(Qt::NoBrush);
     painter.drawPolyline(
         camera.transform().map(pointsOf(outline.segments(), kDeviation / camera.scale())));
+    painter.restore();
+}
+
+void paintOutlines(QPainter& painter, const Camera& camera, std::span<const geom::Contour> outlines,
+                   geom::Vec2 at, const QColor& colour) {
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(QPen(colour, outlines.size() > kMostWide ? 1.0 : kMarkWidth));
+    painter.setBrush(Qt::NoBrush);
+    const QTransform toCanvas = QTransform::fromTranslate(at.x, at.y) * camera.transform();
+    const QRectF area =
+        QRectF(painter.window()).adjusted(-kMarkWidth, -kMarkWidth, kMarkWidth, kMarkWidth);
+    for (const geom::Contour& outline : outlines) {
+        const geom::Bounds bounds = outline.bounds();
+        const QRectF box = toCanvas.mapRect(
+            QRectF(QPointF(bounds.min.x, bounds.min.y), QPointF(bounds.max.x, bounds.max.y)));
+        if (box.right() < area.left() || box.left() > area.right() || box.bottom() < area.top() ||
+            box.top() > area.bottom())
+            continue;
+        if (box.width() < kDot && box.height() < kDot)
+            painter.drawPoint(box.center());
+        else
+            painter.drawPolyline(
+                toCanvas.map(pointsOf(outline.segments(), kDeviation / camera.scale())));
+    }
     painter.restore();
 }
 

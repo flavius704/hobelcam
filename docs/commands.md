@@ -302,7 +302,7 @@ Only corners the cutter cannot reach are cut: seen from its side, those that poi
 | `clearance` | number | mm, at least 0, default 0 | Added to the radius. |
 | `side` | inside\|outside\|nesting | required | Where the cutter runs: inside each contour, outside it, or outside parts and inside the holes in them, by how the contours are nested. |
 | `edge` | longer\|shorter\|horizontal\|vertical | default longer | The edge the cutter's centre lies on. |
-| `edge_near` | x,y | mm | Instead of edge, which then means nothing: of the two edges of a corner, the centre lies on the one nearer to this point. If both are equally near, on the one that reaches further left at the corner, or else further down. |
+| `edge_near` | x,y | mm | Instead of edge, which then means nothing: of the two edges of a corner, the centre lies on the one nearer to this point. If both are equally near, on the one that reaches further left at the corner, or else further down. A single closed curve counts as two edges, one from each end to its middle. |
 | `largest_deviation` | number | degrees, at least 0 and at most 45, default 5 | How far from 90 degrees a corner may be to be cut. |
 | `at` | x,y | mm, at least 1 and at most 1024 items | Only the corners at these points, instead of every corner. |
 | `segments` | integer | at least 0, at least 1 and at most 1024 items | Instead of at: only the corners where these segments of the one object start, counted from 0 as query.segments lists them. |
@@ -1604,7 +1604,7 @@ Describe one object without its coordinates.
 hobel query get <project.hbl>
 ```
 
-closed is true when every contour is closed. kind is the most specific one, so a circle is not called an ellipse. bounds has min and max corners in mm. shape holds the parameters as the .hbl format names them, with the matrix [a,b,c,d,e,f] from their local coordinates to the sheet. An object of a kind that only a newer version knows is unknown: stored_kind names it, and it can be transformed, if its shape has a matrix, and made an ordinary path with arrange.convert-to-path.
+closed is true when every contour is closed. kind is the most specific one, so a circle is not called an ellipse. bounds has min and max corners in mm. shape holds the parameters as the .hbl format names them, with the matrix [a,b,c,d,e,f] from their local coordinates to the sheet. An object of a kind that only a newer version knows is unknown: stored_kind names it, and it can be transformed, if its shape has a matrix, and made an ordinary path with arrange.convert-to-path. An object of a known kind has stored_kind too if its shape has something that only a newer version knows.
 
 | Argument | Type | Notes | |
 |---|---|---|---|
@@ -1746,6 +1746,129 @@ Takes either ids or select. Ids that are gone or inside a group are ignored and 
 | `ids` | id | required, can be repeated | The selected objects, sorted as text. |
 | `generation` | integer | required | Grows whenever other objects are selected. |
 | `ignored` | object |  | With ids: the total and the ids that were not selected. |
+
+## shape
+
+### shape.ellipse
+
+Change the radii of a circle or an ellipse.
+
+```
+hobel shape ellipse <project.hbl>
+```
+
+What is not given stays, and so does the matrix: the values are those that query.get shows, before the matrix turns or scales them. The centre stays. A circle has two equal radii, so give both to keep it one.
+
+| Argument | Type | Notes | |
+|---|---|---|---|
+| `object` | id | required | The shape, on a layer or in a group. |
+| `rx` | number | mm, above 0 and at most 1e+09 | Radius along x. |
+| `ry` | number | mm, above 0 and at most 1e+09 | Radius along y. |
+
+| Result | Type | Notes | |
+|---|---|---|---|
+| `id` | id | required | The object. |
+
+Changes the document. One undo step.
+
+### shape.polygon
+
+Change the numbers of a regular polygon.
+
+```
+hobel shape polygon <project.hbl>
+```
+
+What is not given stays, and so does the matrix: the values are those that query.get shows, before the matrix turns or scales them. The centre stays.
+
+| Argument | Type | Notes | |
+|---|---|---|---|
+| `object` | id | required | The shape, on a layer or in a group. |
+| `radius` | number | mm, above 0 and at most 1e+09 | Distance from the centre to the vertices. |
+| `vertices` | integer | at least 3 and at most 10000 | Number of vertices. |
+| `angle` | number | degrees, at least -360 and at most 360 | Direction of the first vertex. |
+
+| Result | Type | Notes | |
+|---|---|---|---|
+| `id` | id | required | The object. |
+
+Changes the document. One undo step.
+
+### shape.rectangle
+
+Change the size or the corners of a rectangle.
+
+```
+hobel shape rectangle <project.hbl>
+```
+
+What is not given stays, and so does the matrix: the values are those that query.get shows, before the matrix turns or scales them. The lower left corner stays.
+
+| Argument | Type | Notes | |
+|---|---|---|---|
+| `object` | id | required | The shape, on a layer or in a group. |
+| `width` | number | mm, above 0 and at most 1e+09 | Width. |
+| `height` | number | mm, above 0 and at most 1e+09 | Height. |
+| `radius` | number | mm, at least 0 and at most 1e+09 | Radius of the corners, at most half the shorter side. |
+
+| Result | Type | Notes | |
+|---|---|---|---|
+| `id` | id | required | The object. |
+
+Changes the document. One undo step.
+
+### shape.star
+
+Change the numbers of a star.
+
+```
+hobel shape star <project.hbl>
+```
+
+What is not given stays, and so does the matrix: the values are those that query.get shows, before the matrix turns or scales them. The centre stays.
+
+| Argument | Type | Notes | |
+|---|---|---|---|
+| `object` | id | required | The shape, on a layer or in a group. |
+| `outer` | number | mm, above 0 and at most 1e+09 | Distance from the centre to the tips. |
+| `inner` | number | mm, above 0 and at most 1e+09 | Distance to the valleys, below outer. |
+| `tips` | integer | at least 3 and at most 10000 | Number of tips. |
+| `angle` | number | degrees, at least -360 and at most 360 | Direction of the first tip. |
+
+| Result | Type | Notes | |
+|---|---|---|---|
+| `id` | id | required | The object. |
+
+Changes the document. One undo step.
+
+### shape.text
+
+Change a text, its font or its numbers.
+
+```
+hobel shape text <project.hbl>
+```
+
+What is not given stays, and so does the matrix: the values are those that query.get shows, before the matrix turns or scales them. The anchor stays. A weight or italic without a style empties the style, which would decide alone. The letters are made again with the font that is installed now, so a text whose font is missing takes no change without another family. Refused like draw.text.
+
+| Argument | Type | Notes | |
+|---|---|---|---|
+| `object` | id | required | The shape, on a layer or in a group. |
+| `text` | text |  | The text, lines separated by LF. |
+| `family` | text |  | An installed font family. |
+| `style` | text |  | A style of the family. Empty: weight and italic choose. |
+| `weight` | integer | at least 1 and at most 1000 | From 1 to 1000: 400 is regular, 700 bold. |
+| `italic` | true\|false |  | Italic or oblique letters. |
+| `em` | number | mm, above 0 and at most 1e+09 | Height of the em square. |
+| `align` | left\|center\|right |  | Which point of every line lies at x: its left end, its middle or its right end. |
+| `letter_spacing` | number | at least -1 and at most 10 | Extra distance between neighbouring letters, as a multiple of em. |
+| `line_spacing` | number | above 0 and at most 10 | From one baseline to the next, as a multiple of em. |
+
+| Result | Type | Notes | |
+|---|---|---|---|
+| `id` | id | required | The object. |
+
+Changes the document. One undo step.
 
 ## sheet
 

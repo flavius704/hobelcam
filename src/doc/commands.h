@@ -32,7 +32,8 @@ Result<bool> addSelectionCommands(Registry& registry);
 Result<bool> addTransformCommands(Registry& registry);
 // arrange.*: copy, delete, group, ungroup, convert-to-path.
 Result<bool> addArrangeCommands(Registry& registry);
-// boolean.*, path.offset and corner.*: what makes new outlines from old ones.
+// boolean.*, path.*, corner.* and node.*, which make new outlines from old ones, and shape.* except
+// shape.text, which change the numbers of a shape.
 Result<bool> addShapeCommands(Registry& registry);
 
 // Makes the contours of a text from its parameters, ignoring x and y: the first
@@ -43,7 +44,7 @@ Result<bool> addShapeCommands(Registry& registry);
 // Fonts need QtGui, which src/doc does not use, so the program passes this in.
 using TextOutliner = std::function<Result<std::vector<geom::Contour>>(const TextShape&)>;
 
-// draw.text, which makes its outlines with this.
+// draw.text and shape.text, which make their outlines with this.
 Result<bool> addTextCommands(Registry& registry, TextOutliner outliner);
 
 struct ImportRequest {

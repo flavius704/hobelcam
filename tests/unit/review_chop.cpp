@@ -467,6 +467,10 @@ private slots:
     void specksAcrossTheEdge();
     void time_data();
     void time();
+    void crowdsOfSpecks_data();
+    void crowdsOfSpecks();
+    void longNarrowSheets_data();
+    void longNarrowSheets();
 
 private:
     static void clearanceKept();
@@ -1443,6 +1447,68 @@ void ReviewChop::alongALargeDiscToAWall() {
         for (std::size_t i = 1; i < piece.size(); ++i)
             length += distance(piece[i - 1], piece[i]);
     QVERIFY2(length > 200, qPrintable(QString::number(length)));
+}
+
+// Review of M5-31. Specks smaller than a cell, so many that most have no node of their own. To
+// whichever side they go, the line keeps its distance and ends only where there is no way.
+void ReviewChop::crowdsOfSpecks_data() {
+    seeds(5);
+}
+
+void ReviewChop::crowdsOfSpecks() {
+    QFETCH(int, seed);
+    Random random(unsigned(seed) * 7717u + 1u);
+    const Bounds area{{0, 0}, {pick(random, 200, 500), pick(random, 150, 400)}};
+    const Chops chops{1 + int(random() % 2), int(random() % 3),
+                      std::exp(pick(random, std::log(1.0), std::log(20.0)))};
+    const double cell = std::sqrt(area.width() * area.height() / tol::kChopNodes);
+    std::vector<Contour> drawn;
+    for (int crowd = 1 + int(random() % 3); crowd > 0; --crowd) {
+        const bool isLevel = random() % 2 == 0;
+        const double along = pick(random, 20, 0.6 * (isLevel ? area.width() : area.height()));
+        const double thick = random() % 2 == 0 ? 0.3 * cell : pick(random, 1, 20) * cell;
+        Vec2 middle{pick(random, 0, area.width()), pick(random, 0, area.height())};
+        if (random() % 2 == 0) // at an edge
+            (isLevel ? middle.y : middle.x) = random() % 2 == 0 ? 0.0
+                                              : isLevel         ? area.height()
+                                                                : area.width();
+        for (int i = 100 + int(random() % 400); i > 0; --i) {
+            const double u = pick(random, -0.5, 0.5) * along;
+            const double v = pick(random, -0.5, 0.5) * thick;
+            const double size = std::exp(pick(random, std::log(0.02), std::log(0.6))) * cell;
+            const Vec2 low = middle + (isLevel ? Vec2{u, v} : Vec2{v, u});
+            drawn.push_back(rect(low.x, low.y, size, size * pick(random, 0.3, 1.0)));
+        }
+    }
+    judged(drawn, area, chops);
+}
+
+// With thousands of places a line is straightened in two rounds.
+void ReviewChop::longNarrowSheets_data() {
+    seeds(2);
+}
+
+void ReviewChop::longNarrowSheets() {
+    QFETCH(int, seed);
+    Random random(unsigned(seed) * 991u + 5u);
+    const double width = pick(random, 3, 60);
+    const double height = width * std::exp(pick(random, std::log(300.0), std::log(2000.0)));
+    const bool isUpright = seed % 2 == 0;
+    const Bounds area{{0, 0}, isUpright ? Vec2{width, height} : Vec2{height, width}};
+    const Chops chops{isUpright ? 1 : 0, isUpright ? 0 : 1, width * pick(random, 0.02, 0.12)};
+    const double pitch = width * pick(random, 1, 6);
+    std::vector<Contour> drawn;
+    // Each reaches over the middle at most as far as leaves room for the line beside it.
+    for (double at = 0; at < height; at += pitch * pick(random, 0.6, 1.4)) {
+        const double deep = width * pick(random, 0.05, 0.6);
+        const double from = random() % 2 == 0 ? 0.0 : width - deep;
+        const double size = pitch * pick(random, 0.1, 0.5);
+        drawn.push_back(isUpright ? rect(from, at, deep, size) : rect(at, from, size, deep));
+    }
+    const auto lines = chopLines(drawn, area, std::nullopt, chops);
+    const Verdict verdict = judge(lines, drawn, area, chops);
+    QVERIFY2(verdict.wrong.isEmpty(), qPrintable(verdict.wrong));
+    QCOMPARE(verdict.interrupted, 0);
 }
 
 // Very many tiny parts, like the dots of a pattern, that lie across the edge or just outside: no
