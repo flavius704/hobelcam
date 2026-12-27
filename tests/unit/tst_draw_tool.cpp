@@ -114,7 +114,7 @@ geom::Contour straight(geom::Vec2 from, geom::Vec2 to) {
 }
 
 // Letters like a block, half as high as the font.
-std::shared_ptr<const Letters> block(const doc::TextShape& of) {
+std::shared_ptr<const Letters> block(const Wording& of) {
     auto letters = std::make_shared<Letters>();
     letters->of = of;
     letters->contours.push_back(*geom::rectangleOutline({0, 0}, 30, 0.5 * of.em, 0));

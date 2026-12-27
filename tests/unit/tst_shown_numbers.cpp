@@ -471,7 +471,7 @@ private slots:
         desk.run("draw.curvetext", args);
         QCOMPARE(shown(*desk.numbers()), str("size 20 letter-spacing 10 distance 2 offset 5"));
         // On the sheet they are three times as long.
-        desk.run("transform.scale", {{str("objects"), desk.id()}, {str("factor"), 3}});
+        desk.run("transform.scale", {{str("objects"), desk.id()}, {str("x"), 3}});
         const auto shape = *desk.numbers();
         QCOMPARE(shown(shape), str("size 60 letter-spacing 10 distance 6 offset 15"));
         QVERIFY(shape.lettering()->side == doc::CurveSide::Right);
