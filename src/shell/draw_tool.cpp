@@ -246,6 +246,11 @@ constexpr DrawTool kTools[] = {
      "curve", kPoints, 2},
 };
 
+// Where a press puts a point: on a round number, or on what it snapped to.
+geom::Vec2 placeOf(const Drawing::Pointer& pointer) {
+    return {roundedTo(pointer.at.x, pointer.perMm), roundedTo(pointer.at.y, pointer.perMm)};
+}
+
 bool isSame(geom::Vec2 a, geom::Vec2 b) {
     return geom::distance(a, b) <= geom::tol::kSamePoint;
 }
@@ -338,11 +343,13 @@ void Drawing::typeAsIn(const Drawing& other) {
 }
 
 void Drawing::takeBack(std::size_t field, double shown) {
-    // The end of an arc that was typed is chosen, as with a click, and the mouse is at the bend.
     const bool isChosenEnd =
         m_tool->shape == Shape::Arc && m_isEndSet && (field == kEndX || field == kEndY);
-    m_held[field] = isChosenEnd ? Held::Typed : Held::No;
+    // The end of an arc that was typed is chosen, as with a click, and the mouse is at the bend.
+    m_held[field] = isChosenEnd && !m_placedEnd ? Held::Typed : Held::No;
     m_numbers[field] = shown;
+    if (isChosenEnd && m_placedEnd)
+        m_numbers[field] = field == kEndX ? m_placedEnd->x : m_placedEnd->y;
     // Not what was shown: a rectangle shows its lower left corner, which may be another one.
     if (m_anchor && field < 2) {
         double& at = field == 0 ? m_anchor->x : m_anchor->y;
@@ -386,7 +393,7 @@ void Drawing::pointerLeft() {
 
 void Drawing::begin(const Pointer& pointer) {
     m_before = m_numbers;
-    m_placed = {roundedTo(pointer.at.x, pointer.perMm), roundedTo(pointer.at.y, pointer.perMm)};
+    m_placed = placeOf(pointer);
     const double x = number(0, m_placed.x);
     const double y = number(1, m_placed.y);
     m_anchor = {x, y};
@@ -438,9 +445,8 @@ void Drawing::follow() {
 }
 
 void Drawing::followArc() {
-    const double perMm = m_pointer->perMm;
     // The bend too, or a part of a pixel beside the end would say where it goes.
-    const geom::Vec2 to{roundedTo(m_pointer->at.x, perMm), roundedTo(m_pointer->at.y, perMm)};
+    const geom::Vec2 to = placeOf(*m_pointer);
     if (!m_isEndSet) {
         number(kEndX, to.x);
         number(kEndY, to.y);
@@ -549,6 +555,8 @@ bool Drawing::pressArc() {
     if (m_isEndSet)
         return true;
     m_isEndSet = !has(Held::Wrong) && !isSame(place(), {m_numbers[kEndX], m_numbers[kEndY]});
+    if (m_isEndSet)
+        m_placedEnd = placeOf(*m_pointer);
     return false;
 }
 
@@ -599,6 +607,7 @@ bool Drawing::takeBackPoint() {
         return false;
     if (m_isEndSet) {
         m_isEndSet = false;
+        m_placedEnd.reset();
         m_bend.reset();
         m_held[kEndX] = m_held[kEndY] = m_held[kArcRadius] = Held::No;
         follow();
@@ -619,6 +628,7 @@ bool Drawing::giveUp() {
     release();
     m_anchor.reset();
     m_isEndSet = false;
+    m_placedEnd.reset();
     m_bend.reset();
     m_nodes.clear();
     if (followsPointer())
@@ -963,6 +973,7 @@ void Drawing::made() {
     m_isClosed = false;
     m_anchor.reset();
     m_isEndSet = false;
+    m_placedEnd.reset();
     m_bend.reset();
     m_nodes.clear();
     m_lettering.text.clear(); // or a second click would make it twice

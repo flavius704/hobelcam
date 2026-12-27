@@ -15235,8 +15235,214 @@ private slots:
         strip.type(str("end-x 7"));
         QTest::keyClick(&strip.number("end-x"), Qt::Key_Z, Qt::ControlModifier);
         shop.go({150, 160});
-        QEXPECT_FAIL("", "known: M5-38, the end is at the number that is shown, 100.333", Continue);
         QCOMPARE(shop.canvas().drawing()->numbers()[2], third);
+        QVERIFY(!shop.canvas().drawing()->isAnyTyped());
+        // The same with a number that is none.
+        strip.type(str("end-y -"));
+        QTest::keyClick(&strip.number("end-y"), Qt::Key_Z, Qt::ControlModifier);
+        shop.go({150, 150});
+        QCOMPARE(shop.canvas().drawing()->numbers()[3], third);
+        QVERIFY(shop.canvas().drawing()->isEndSet());
+    }
+
+    // An end that was typed before the click goes to where the click was.
+    void undoneEndFromBeforeTheClick() {
+        Workshop shop(0);
+        shop.canvas().setSnapping(false);
+        action(shop.window, "Arc")->trigger();
+        const Strip strip{shop};
+        const auto& numbers = shop.canvas().drawing()->numbers();
+        shop.click({200, 100});
+        strip.type(str("end-x 50"));
+        shop.click({100, 150});
+        QVERIFY(shop.canvas().drawing()->isEndSet());
+        QCOMPARE(numbers[2], 50.0);
+        QLineEdit& x = strip.number("end-x");
+        QVERIFY(x.isUndoAvailable());
+        while (x.isUndoAvailable())
+            x.undo();
+        shop.go({180, 180});
+        QVERIFY(std::abs(numbers[2] - 100.0) < 1.0);
+        QVERIFY(std::abs(numbers[3] - 150.0) < 1.0);
+        QVERIFY(shop.canvas().drawing()->isEndSet());
+
+        // The next arc has nothing of this one: both ends typed, so there is no click to go back
+        // to.
+        QTest::keyClick(&shop.canvas(), Qt::Key_Escape);
+        shop.click({200, 100});
+        strip.type(str("end-x 60"));
+        strip.type(str("end-y 70"));
+        QVERIFY(shop.canvas().drawing()->isEndSet());
+        strip.type(str("end-x 65"));
+        QCOMPARE(numbers[2], 65.0);
+        QTest::keyClick(&strip.number("end-x"), Qt::Key_Z, Qt::ControlModifier);
+        QVERIFY2(std::abs(numbers[2] - 100.0) > 10.0, qPrintable(QString::number(numbers[2])));
+    }
+
+    // The place of the click counts as long as this end is there, and no longer.
+    void undoneEndsGoToTheirOwnClick() {
+        Workshop shop(0);
+        shop.canvas().setSnapping(false);
+        action(shop.window, "Arc")->trigger();
+        const Strip strip{shop};
+        const auto& numbers = shop.canvas().drawing()->numbers();
+        const auto undo = [&](const char* name) {
+            QLineEdit& line = strip.number(name);
+            line.setFocus();
+            for (int i = 0; i < 9 && line.isUndoAvailable(); ++i)
+                QTest::keyClick(&line, Qt::Key_Z, Qt::ControlModifier);
+        };
+        shop.click({200, 100});
+        shop.click({100, 150});
+        const std::vector<double> clicked = numbers;
+        // Typed after the click, both of them, and another zoom when they are taken back.
+        strip.type(str("end-x 50 end-y 60"));
+        QCOMPARE(numbers[2], 50.0);
+        QCOMPARE(numbers[3], 60.0);
+        action(shop.window, "Zoom In")->trigger();
+        shop.go({180, 180});
+        undo("end-x");
+        QCOMPARE(numbers[2], clicked[2]);
+        QCOMPARE(numbers[3], 60.0);
+        undo("end-y");
+        QCOMPARE(numbers[3], clicked[3]);
+        QVERIFY(!shop.canvas().drawing()->isAnyTyped());
+        action(shop.window, "Zoom Out")->trigger();
+
+        // Backspace gives the end back, and the next click is another place.
+        shop.key(Qt::Key_Backspace);
+        QVERIFY(!shop.canvas().drawing()->isEndSet());
+        shop.go({120, 170});
+        strip.type(str("end-y 55"));
+        undo("end-y");
+        QVERIFY(!shop.canvas().drawing()->isEndSet());
+        shop.go({130, 160});
+        QVERIFY(std::abs(numbers[3] - 160.0) < 1.0);
+        shop.click({130, 160});
+        const std::vector<double> second = numbers;
+        QVERIFY(second[2] != clicked[2] && second[3] != clicked[3]);
+        strip.type(str("end-x 7"));
+        shop.go({180, 180});
+        undo("end-x");
+        QCOMPARE(numbers[2], second[2]);
+
+        // So is the one of the next arc.
+        shop.go({180, 180});
+        shop.key(Qt::Key_Return);
+        QVERIFY(hasObjects(shop, 1));
+        QVERIFY(shop.settles());
+        shop.click({200, 100});
+        shop.click({90, 140});
+        const std::vector<double> next = numbers;
+        QVERIFY(next[2] != second[2]);
+        strip.type(str("end-x -"));
+        shop.go({170, 180});
+        undo("end-x");
+        QCOMPARE(numbers[2], next[2]);
+        QVERIFY(shop.canvas().drawing()->isEndSet());
+    }
+
+    // What is no number holds the click up: the next one is the place.
+    void noNumberAtTheClickOfTheEnd() {
+        Workshop shop(0);
+        shop.canvas().setSnapping(false);
+        action(shop.window, "Arc")->trigger();
+        const Strip strip{shop};
+        const auto& numbers = shop.canvas().drawing()->numbers();
+        shop.click({200, 100});
+        strip.type(str("end-x -"));
+        shop.click({100, 150});
+        QVERIFY(!shop.canvas().drawing()->isEndSet());
+        QLineEdit& x = strip.number("end-x");
+        x.setFocus();
+        for (int i = 0; i < 9 && x.isUndoAvailable(); ++i)
+            QTest::keyClick(&x, Qt::Key_Z, Qt::ControlModifier);
+        shop.go({80, 130});
+        QVERIFY(!shop.canvas().drawing()->isEndSet());
+        QVERIFY(std::abs(numbers[2] - 80.0) < 1.0);
+    }
+
+    // The end typed elsewhere, but clicked on the start: taken back there is no arc, but a way out.
+    void undoneEndOnTheStart() {
+        Workshop shop(0);
+        shop.canvas().setSnapping(false);
+        action(shop.window, "Arc")->trigger();
+        const Strip strip{shop};
+        const auto& numbers = shop.canvas().drawing()->numbers();
+        shop.click({200, 100});
+        strip.type(str("end-x 50"));
+        shop.click({200, 100});
+        QVERIFY(shop.canvas().drawing()->isEndSet());
+        QLineEdit& x = strip.number("end-x");
+        x.setFocus();
+        for (int i = 0; i < 9 && x.isUndoAvailable(); ++i)
+            QTest::keyClick(&x, Qt::Key_Z, Qt::ControlModifier);
+        shop.go({180, 180});
+        QCOMPARE(numbers[2], numbers[0]);
+        QVERIFY(!shop.canvas().drawing()->call());
+        shop.key(Qt::Key_Return);
+        shop.click({180, 180});
+        QVERIFY(shop.settles());
+        QVERIFY(hasObjects(shop, 0));
+        shop.key(Qt::Key_Backspace);
+        QVERIFY(!shop.canvas().drawing()->isEndSet());
+        shop.click({100, 150});
+        shop.click({180, 180});
+        QVERIFY(hasObjects(shop, 1));
+        QVERIFY(shop.settles());
+    }
+
+    // A refused arc comes back with its numbers, and its fields know of nothing before that.
+    // Undo there gives back what the field said.
+    void undoneNumberOfARefusedArc_data() {
+        QTest::addColumn<QString>("field");
+        QTest::addColumn<int>("index");
+        QTest::addColumn<bool>("isTyped");
+        for (const bool isTyped : {false, true}) {
+            QTest::addRow("start, %s", isTyped ? "typed" : "clicked") << str("x") << 0 << isTyped;
+            QTest::addRow("end, %s", isTyped ? "typed" : "clicked") << str("end-x") << 2 << isTyped;
+        }
+    }
+    void undoneNumberOfARefusedArc() {
+        QFETCH(QString, field);
+        QFETCH(int, index);
+        QFETCH(bool, isTyped);
+        Workshop shop(2);
+        shop.canvas().setSnapping(false);
+        action(shop.window, "Arc")->trigger();
+        const Strip strip{shop};
+        const auto& numbers = shop.canvas().drawing()->numbers();
+        QVERIFY(shop.settles());
+        shop.go({150, 150});
+        if (isTyped && index == 0)
+            strip.type(str("x 50"));
+        shop.click({60, 40});
+        if (isTyped && index == 2)
+            strip.type(str("end-x 120"));
+        shop.click({110, 40});
+        shop.go({85, 65});
+        // The window learns of it only by the refusal.
+        QVERIFY(shop.isDoneUnseen("layer.lock", obj({{"id", "l1"}})));
+        shop.click({85, 65});
+        QVERIFY(until([&] { return !shop.messages.isEmpty(); }));
+        QVERIFY(shop.canvas().drawing()->isEndSet());
+        shop.go({85, 70});
+        const double before = numbers[std::size_t(index)];
+        if (isTyped)
+            QCOMPARE(before, index == 0 ? 50.0 : 120.0);
+        QLineEdit& line = strip.number(field.toLatin1());
+        const QString shown = line.text();
+        strip.type(field + str(" 7"));
+        QCOMPARE(numbers[std::size_t(index)], 7.0);
+        for (int i = 0; i < 9 && line.isUndoAvailable(); ++i)
+            QTest::keyClick(&line, Qt::Key_Z, Qt::ControlModifier);
+        shop.go({85, 65});
+        for (const char* row : {"start, typed", "end, typed"})
+            QEXPECT_FAIL(row, "M5-40: it goes to where the click was", Continue);
+        QCOMPARE(line.text(), shown);
+        for (const char* row : {"start, typed", "end, typed"})
+            QEXPECT_FAIL(row, "M5-40: it goes to where the click was", Continue);
+        QCOMPARE(numbers[std::size_t(index)], before);
     }
 
     // A corner that was typed before the click, and taken back after it.
