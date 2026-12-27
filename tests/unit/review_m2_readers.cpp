@@ -7,8 +7,10 @@
 #include "support/imported_text.h"
 #include "support/test_main.h"
 
+#include <QStringConverter>
 #include <QTest>
 
+#include <algorithm>
 #include <chrono>
 #include <functional>
 #include <future>
@@ -127,6 +129,69 @@ private slots:
         QVERIFY(ends([file] { readPdf(file, {}); }));
     }
 
+    // Each name of a colour space reads its function again, and keeps what it has read.
+    void coloursWithLongLists() {
+        const auto name = [](int i) { return "/C" + QByteArray::number(i); };
+        const QByteArray names = repeated(600, [&](int i) { return name(i) + " 5 0 R"; });
+        const QByteArray content = repeated(600, [&](int i) { return name(i) + " cs\n"; });
+        const QByteArray file =
+            pdfOf({{1, "<</Type/Catalog/Pages 2 0 R>>"},
+                   {2, "<</Type/Pages/Kids[3 0 R]>>"},
+                   {3, "<</Type/Page/Contents 4 0 R/Resources<</ColorSpace<<" + names + ">>>>>>"},
+                   {4, streamOf(content)},
+                   {5, "[/Separation/Red/DeviceGray 6 0 R]"},
+                   {6, "<</FunctionType 2/Domain[0 1]/N 1/C1[" +
+                           QByteArray("1 ").repeated(1'000'000) + "]>>"}});
+        QVERIFY(ends([file] { readPdf(file, {}); }));
+    }
+
+    void functionsOfPieces() {
+        const auto name = [](int i) { return "/C" + QByteArray::number(i); };
+        const QByteArray names = repeated(600, [&](int i) { return name(i) + " 5 0 R"; });
+        const QByteArray content = repeated(600, [&](int i) { return name(i) + " cs\n"; });
+        const auto pieces = [](const QByteArray& piece) {
+            return "<</FunctionType 3/Domain[0 1]/Bounds[" + QByteArray("1 ").repeated(255) +
+                   "]/Encode[" + QByteArray("0 1 ").repeated(256) + "]/Functions[" +
+                   piece.repeated(256) + "]>>";
+        };
+        const QByteArray file =
+            pdfOf({{1, "<</Type/Catalog/Pages 2 0 R>>"},
+                   {2, "<</Type/Pages/Kids[3 0 R]>>"},
+                   {3, "<</Type/Page/Contents 4 0 R/Resources<</ColorSpace<<" + names + ">>>>>>"},
+                   {4, streamOf(content)},
+                   {5, "[/Separation/Red/DeviceGray 6 0 R]"},
+                   {6, pieces("7 0 R ")},
+                   {7, pieces("8 0 R ")},
+                   {8, "<</FunctionType 2/Domain[0 1]/N 1>>"}});
+        const Imported drawing = readPdf(file, {});
+        QVERIFY(drawing.error);
+        QCOMPARE(drawing.error->code, u"limit"_s);
+    }
+
+    // The parts of all operands before one operator are counted together. It would take 6 GB.
+    void manyLongOperands() {
+        const QByteArray content = ('[' + QByteArray("[]").repeated(1'000'000) + ']').repeated(63) +
+                                   " x 10 10 m 20 20 l S\n";
+        const QByteArray file = pdfOf({{1, "<</Type/Catalog/Pages 2 0 R>>"},
+                                       {2, "<</Type/Pages/Kids[3 0 R]>>"},
+                                       {3, "<</Type/Page/Contents 4 0 R>>"},
+                                       {4, streamOf(content)}});
+        const Imported drawing = readPdf(file, {});
+        QVERIFY(!drawing.error);
+        QCOMPARE(drawing.layers.size(), 1U);
+    }
+
+    // PDF has no exponents. What is read as 0 must not go unsaid.
+    void numbersThatAreNone() {
+        const QByteArray file = pdfOf({{1, "<</Type/Catalog/Pages 2 0 R>>"},
+                                       {2, "<</Type/Pages/Kids[3 0 R]>>"},
+                                       {3, "<</Type/Page/Contents 4 0 R>>"},
+                                       {4, streamOf("10 10 m 1e3 20 l S\n")}});
+        const Imported drawing = readPdf(file, {});
+        QVERIFY(!drawing.error);
+        QCOMPARE(std::ranges::count(drawing.notes, u"instructions"_s, &ImportNote::code), 1);
+    }
+
     void selectorWithManyClasses() {
         constexpr int kCount = 100'000;
         const QByteArray selector =
@@ -145,6 +210,161 @@ private slots:
             repeated(kCount, [](int i) { return " xmlns:p" + QByteArray::number(i) + "=\"u\""; });
         const QByteArray file = svgOf(names, QByteArray("<g/>").repeated(kCount));
         QVERIFY(ends([file] { readSvg(file, {}); }));
+    }
+
+    // As above, but no element has too many of its own.
+    void namespacesAllTheWayIn() {
+        QByteArray content;
+        for (int deep = 0; deep < 200; ++deep)
+            content +=
+                "<g" +
+                repeated(900,
+                         [&](int i) {
+                             return " xmlns:p" + QByteArray::number(1000 * deep + i) + "=\"u\"";
+                         }) +
+                '>';
+        content += QByteArray("<g/>").repeated(80'000) + QByteArray("</g>").repeated(200);
+        const auto drawing = std::make_shared<Imported>(); // outlives a test that failed
+        QVERIFY(ends([file = svgOf({}, content), drawing] { *drawing = readSvg(file, {}); }));
+        QVERIFY(!drawing->error);
+    }
+
+    // What a prefix means ends with the element that says so.
+    void prefixesInside() {
+        const QByteArray svg = "\"http://www.w3.org/2000/svg\"";
+        const QByteArray line = ":path d=\"M1 1H2\"/>";
+        const Imported drawing =
+            readSvg(svgOf({}, "<g xmlns:a=" + svg + "><a" + line + "<g xmlns:a=\"other\"><a" +
+                                  line + "</g><a" + line + "</g><a" + line),
+                    {});
+        QVERIFY(!drawing.error);
+        QCOMPARE(drawing.layers.size(), 1U);
+        QCOMPARE(drawing.layers[0].objects.size(), 2U);
+    }
+
+    void manyAttributes_data() {
+        QTest::addColumn<QByteArray>("before");
+        QTest::addColumn<int>("count");
+        QTest::addColumn<int>("encoding"); // -1 for none in the file
+        QTest::addColumn<bool>("isRead");
+        const int utf16 = QStringConverter::Utf16;
+        const int utf16be = QStringConverter::Utf16BE;
+        const int utf32 = QStringConverter::Utf32;
+        QTest::newRow("many") << QByteArray() << 200'000 << -1 << false;
+        QTest::newRow("UTF-16") << QByteArray() << 200'000 << utf16 << false;
+        QTest::newRow("UTF-16, high end first") << QByteArray() << 200'000 << utf16be << false;
+        QTest::newRow("UTF-32") << QByteArray() << 200'000 << utf32 << false;
+        QTest::newRow("quote in a comment")
+            << QByteArray("<!-- <a ' -->") << 200'000 << -1 << false;
+        QTest::newRow("quote in other text")
+            << QByteArray("<desc><![CDATA[<a ']]></desc><?a <a '?>") << 200'000 << -1 << false;
+        QTest::newRow("quote in quotes") << QByteArray("<g id=\"'\"/>") << 200'000 << -1 << false;
+        QTest::newRow("allowed") << QByteArray() << 998 << -1 << true;
+        QTest::newRow("a few too many") << QByteArray() << 1001 << -1 << false;
+        QTest::newRow("equals signs elsewhere")
+            << "<!--" + QByteArray("=").repeated(5000) + "--><desc id=\"" +
+                   QByteArray("=>").repeated(5000) + "\">" + QByteArray("=").repeated(5000) +
+                   "</desc>"
+            << 10 << -1 << true;
+    }
+    void manyAttributes() {
+        QFETCH(QByteArray, before);
+        QFETCH(int, count);
+        QFETCH(int, encoding);
+        QFETCH(bool, isRead);
+        QByteArray file = svgOf({}, before + "<path d=\"M1 1H2\"" + repeated(count, [](int i) {
+                                        return " a" + QByteArray::number(i) + "=\"\"";
+                                    }) + "/>");
+        if (encoding >= 0) {
+            QStringEncoder encoder(static_cast<QStringConverter::Encoding>(encoding),
+                                   QStringConverter::Flag::WriteBom);
+            file = encoder(QString::fromLatin1(file));
+        }
+        const auto drawing = std::make_shared<Imported>();
+        QVERIFY(ends([file, drawing] { *drawing = readSvg(file, {}); }));
+        QCOMPARE(!drawing->error, isRead);
+        if (isRead)
+            QCOMPARE(drawing->layers[0].objects.size(), 1U);
+        else
+            QCOMPARE(drawing->error->code, u"limit"_s);
+    }
+
+    // The name of the outer layer is put before one that is taken, but not a very long one.
+    void layersInALongName() {
+        const auto layer = [](const QByteArray& name) {
+            return "<g inkscape:groupmode=\"layer\" inkscape:label=\"" + name + "\">";
+        };
+        const QByteArray one = layer("a") + "<path d=\"M1 1H2\"/></g>";
+        const Imported drawing = readSvg(
+            svgOf(" xmlns:inkscape=\"http://www.inkscape.org/namespaces/inkscape\"",
+                  one + layer("b") + one + "</g>" + layer(QByteArray("n").repeated(20'000)) +
+                      one.repeated(2000) + "</g>"),
+            {});
+        QVERIFY(!drawing.error);
+        qsizetype letters = 0;
+        QStringList names;
+        for (const ImportedLayer& each : drawing.layers) {
+            letters += each.name.size();
+            names << each.name;
+        }
+        QVERIFY(names.contains(u"b/a"_s));
+        QCOMPARE(names.removeDuplicates(), 0);
+        QVERIFY(letters < 100'000);
+    }
+
+    // A selector with 40000 times the same id weighs more than one class, and not less than none.
+    void heavySelector() {
+        const Imported drawing =
+            readSvg(svgOf({}, "<style>#a" + QByteArray("#a").repeated(40'000) +
+                                  "{fill:#ff0000}.b{fill:#0000ff}</style>"
+                                  "<rect id=\"a\" class=\"b\" width=\"5\" height=\"5\"/>"),
+                    {});
+        QVERIFY(!drawing.error);
+        QCOMPARE(drawing.layers.size(), 1U);
+        QCOMPARE(drawing.layers[0].colour, (doc::Colour{255, 0, 0}));
+    }
+
+    void viewsThatHide_data() {
+        QTest::addColumn<QByteArray>("content");
+        QTest::addColumn<qint64>("clipped");
+        const QByteArray view = "<svg x=\"1\" y=\"1\" width=\"4\" height=\"4\"";
+        const QByteArray in = "<rect width=\"4\" height=\"4\"/>";
+        const QByteArray out = "<rect width=\"4\" height=\"4.1\"/>";
+        const auto row = [](const char* name, const QByteArray& content, qint64 clipped) {
+            QTest::newRow(name) << content << clipped;
+        };
+        row("fits", view + '>' + in + "</svg>", 0);
+        row("reaches out", view + '>' + out + out + "</svg>", 1);
+        row("may reach out", view + " overflow=\"visible\">" + out + "</svg>", 0);
+        row("may by its style", view + " style=\"overflow:visible\">" + out + "</svg>", 0);
+        row("is not passed on", "<g overflow=\"visible\">" + view + '>' + out + "</svg></g>", 1);
+        row("in the outer one", view + ">" + view + " overflow=\"visible\">" + in + "</svg></svg>",
+            1);
+        row("turned", "<g transform=\"rotate(30)\">" + view + '>' + in + "</svg></g>", 0);
+        row("turned, reaches out", "<g transform=\"rotate(30)\">" + view + '>' + out + "</svg></g>",
+            1);
+        row("symbol",
+            "<symbol id=\"s\" viewBox=\"0 0 4 4\">" + out +
+                "</symbol><use href=\"#s\" width=\"2\" height=\"2\"/>"
+                "<use href=\"#s\" width=\"3\" height=\"3\"/>",
+            2);
+        row("symbol that fits",
+            "<symbol id=\"s\" viewBox=\"0 0 4 4\">" + in +
+                "</symbol><use href=\"#s\" width=\"2\" height=\"2\"/>",
+            0);
+        row("hidden", view + "><g display=\"none\">" + out + "</g>" + in + "</svg>", 0);
+    }
+    // What a view of its own hides is read all the same, so that has to be said.
+    void viewsThatHide() {
+        QFETCH(QByteArray, content);
+        QFETCH(qint64, clipped);
+        const Imported drawing = readSvg(svgOf({}, content), {});
+        QVERIFY(!drawing.error);
+        qint64 count = 0;
+        for (const ImportNote& note : drawing.notes)
+            if (note.code == u"clipped")
+                count += note.count;
+        QCOMPARE(count, clipped);
     }
 
     void shortArcs_data() {
@@ -233,6 +453,24 @@ private slots:
         QVERIFY(drawing.error && drawing.layers.empty());
         QCOMPARE(drawing.error->code, u"limit"_s);
         QCOMPARE(drawing.error->measured, std::optional<qint64>(41));
+    }
+
+    // Copies of what is not read are counted and not gone through.
+    void copiesOfUnreadThings() {
+        DxfOptions options;
+        options.millimetresPerUnit = 1.0;
+        options.mostWork = 1000;
+        const Imported drawing =
+            readDxf("0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n2\nA\n" + QByteArray("0\nX\n").repeated(100) +
+                        "0\nLINE\n10\n0\n20\n0\n11\n5\n21\n0\n0\nENDBLK\n0\nENDSEC\n0\nSECTION\n2\n"
+                        "ENTITIES\n"
+                        "0\nINSERT\n2\nA\n10\n0\n20\n0\n70\n5\n71\n4\n0\nENDSEC\n0\nEOF\n",
+                    options);
+        QVERIFY(!drawing.error);
+        QCOMPARE(drawing.layers[0].objects.size(), 20U);
+        QCOMPARE(drawing.notes.size(), 1U);
+        QCOMPARE(drawing.notes[0].code, u"unsupported"_s);
+        QCOMPARE(drawing.notes[0].count, qint64(2000));
     }
 
     void countOfCopies() {
