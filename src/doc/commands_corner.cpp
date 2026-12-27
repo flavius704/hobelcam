@@ -231,7 +231,7 @@ Result<QJsonObject> treatCorners(CommandContext& context, Work& work, Stretch st
     std::int64_t more = 0;
     const double all = double(std::max<std::size_t>(segmentsOf(places), 1));
     std::size_t done = 0;
-    std::vector<ObjectPtr> results;
+    Replacements results;
     for (const ObjectPlace& place : places) {
         auto made = withPaths(
             place.object, [&](const Object& object) -> Result<std::optional<std::vector<Contour>>> {
@@ -274,14 +274,13 @@ Result<QJsonObject> treatCorners(CommandContext& context, Work& work, Stretch st
         if (!made)
             return made.error();
         if (made.value() != place.object)
-            results.push_back(std::move(made).value());
+            results.insert(place.object->id, {std::move(made).value()});
     }
     if (const auto found = chosen.allFound(); !found)
         return found.error();
     if (const auto room = roomFor(context.project(), {0, more}, "objects"); !room)
         return room.error();
-    for (ObjectPtr& result : results)
-        replaceObject(context.project(), std::move(result));
+    replaceObjects(context.project(), results);
     return reports.json();
 }
 

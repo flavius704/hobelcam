@@ -910,6 +910,8 @@ private slots:
         QTest::newRow("fillet") << str("corner.fillet") << QJsonObject{{str("radius"), 0.3}};
         QTest::newRow("dogbone") << str("corner.dogbone")
                                  << QJsonObject{{str("radius"), 0.3}, {str("side"), str("inside")}};
+        QTest::newRow("subtract") << str("boolean.subtract")
+                                  << QJsonObject{{str("cutters"), str("layer=Strip")}};
     }
     void doesNotStallAfterTheLastQuestion() {
         QFETCH(QString, name);
@@ -929,14 +931,19 @@ private slots:
         constexpr int kCount = 6000;
         std::vector<ObjectPtr> squares;
         for (int i = 0; i < kCount; ++i)
-            squares.push_back(hobel::test::square(QStringLiteral("v%1").arg(i + 1), 3.0 * (i % 80),
-                                                  3.0 * (i / 80), 2.0));
+            squares.push_back(
+                hobel::test::square(QStringLiteral("v%1").arg(i + 1), 3.0 * i, 0.0, 2.0));
         Project many = blank();
-        many.next.object = kCount + 1;
+        many.next.object = kCount + 2;
+        many.next.layer = 3;
+        // One strip through the lower half of every square.
+        const auto strip = hobel::test::square(QStringLiteral("v%1").arg(kCount + 1), -1.0,
+                                               1.0 - 3.0 * kCount, 3.0 * kCount);
         many.sheets[0] = sheet(str("s1"), str("Front"),
-                               {layer(str("l1"), str("Cut"), std::move(squares))});
+                               {layer(str("l1"), str("Cut"), std::move(squares)),
+                                layer(str("l2"), str("Strip"), {strip})});
         Session session(registry(), std::move(many));
-        args[str("objects")] = str("all");
+        args[str("objects")] = str("layer=Cut");
         Clock clock;
         const auto reply = session.run(name, args, Author::Mcp, 0, &clock);
         QVERIFY2(reply, reply ? "" : qPrintable(reply.error().message));

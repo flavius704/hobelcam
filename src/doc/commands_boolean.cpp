@@ -194,9 +194,12 @@ Result<QJsonObject> mergeInto(CommandContext& context, const std::vector<ObjectP
         return room.error();
     auto merged = std::make_shared<Object>(*lowest);
     merged->content = Path{std::move(contours), {}, {}, {}};
-    for (std::size_t i = 1; i < places.size(); ++i)
-        removeItem(context.project(), places[i].object->id);
-    replaceObject(context.project(), std::move(merged));
+    Replacements by;
+    by.reserve(qsizetype(places.size()));
+    for (const ObjectPlace& place : places)
+        by.insert(place.object->id, {});
+    by.insert(lowest->id, {std::move(merged)});
+    replaceObjects(context.project(), by);
     return QJsonObject{{QStringLiteral("id"), lowest->id}};
 }
 
@@ -277,7 +280,9 @@ Result<QJsonObject> subtract(CommandContext& context, const Arguments& arguments
     if (!taken)
         return taken.error();
     std::int64_t more = 0;
-    std::vector<std::pair<Id, ObjectPtr>> results;
+    Replacements by;
+    qint64 changed = 0;
+    qint64 removed = 0;
     for (std::size_t i = 0; i < places.value().size(); ++i) {
         const ObjectPlace& place = places.value()[i];
         const Stretch whole = Stretch{0.3, 1.0}.step(i, places.value().size());
@@ -306,24 +311,23 @@ Result<QJsonObject> subtract(CommandContext& context, const Arguments& arguments
             });
         if (!made)
             return made.error();
-        if (made.value() != place.object)
-            results.emplace_back(place.object->id, std::move(made).value());
+        if (made.value() == place.object)
+            continue;
+        if (made.value()) {
+            by.insert(place.object->id, {std::move(made).value()});
+            ++changed;
+        } else {
+            by.insert(place.object->id, {});
+            ++removed;
+        }
     }
     if (const auto room = roomFor(context.project(), {0, more}, "objects"); !room)
         return room.error();
-    qint64 changed = 0;
-    for (auto& [id, result] : results) {
-        changed += result != nullptr;
-        if (result)
-            replaceObject(context.project(), std::move(result));
-        else
-            removeItem(context.project(), id);
-    }
     if (!keep)
         for (const ObjectPlace& cutter : cutters.value())
-            removeItem(context.project(), cutter.object->id);
-    return QJsonObject{{QStringLiteral("cut"), changed},
-                       {QStringLiteral("removed"), qint64(results.size()) - changed}};
+            by.insert(cutter.object->id, {});
+    replaceObjects(context.project(), by);
+    return QJsonObject{{QStringLiteral("cut"), changed}, {QStringLiteral("removed"), removed}};
 }
 
 // The new paths beside open contours, one for each side or for the outline. Empty ones where

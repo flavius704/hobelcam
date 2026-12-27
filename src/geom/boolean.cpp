@@ -404,6 +404,9 @@ std::vector<Combiner::Cut> Combiner::shortening(const Piece& piece, std::vector<
 }
 
 bool Combiner::cutOnce(bool onlyShorter) {
+    // Once before the sorting and once after it, as with a million pieces each part takes a while.
+    if (!m_asking.mayGoOn(0.0, kStep * m_pieces.size()))
+        return false;
     std::vector<std::size_t> order(m_pieces.size());
     for (std::size_t i = 0; i < order.size(); ++i)
         order[i] = i;
@@ -449,6 +452,8 @@ bool Combiner::cutOnce(bool onlyShorter) {
     }
     bool any = false;
     for (std::size_t i = 0; i < m_pieces.size(); ++i) {
+        if (!m_asking.mayGoOn(1.0, kStep))
+            return false;
         if (cuts[i].empty())
             continue;
         if (onlyShorter)
