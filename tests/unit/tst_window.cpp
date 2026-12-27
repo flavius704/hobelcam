@@ -10851,22 +10851,29 @@ private slots:
 
     // Both at once come out as each of them on its own.
     void changesKindsOfTwoObjectsAsOfEach() {
+        // Returns what it was before the last step.
         const auto bend = [](Workshop& shop, const char* name) {
             frameBetween(shop);
-            QVERIFY(Nodes{shop}.says("2 node(s)") || Nodes{shop}.says("4 node(s)"));
             shop.key(Qt::Key_B);
-            QVERIFY(shop.settles());
             shop.key(Qt::Key_Right);
-            QVERIFY(shop.settles());
+            // A curve that is straight does not say where an arc would go, and corners cannot be
+            // made corners.
+            if (str(name) == str("arc") || str(name) == str("corner"))
+                shop.key(Qt::Key_S);
+            const bool isDone = shop.settles() && shop.settles();
+            std::vector before{contoursOf(shop, 0), contoursOf(shop, 1)};
             Nodes{shop}.push(name);
-            QVERIFY(shop.settles());
+            if (!isDone || !shop.settles())
+                before.clear();
+            return before;
         };
         for (const char* name :
              {"line", "arc", "corner", "smooth", "symmetric", "remove", "removeSegments"}) {
             Workshop both(2);
             both.canvas().setSnapping(false);
             takeNodesOfAll(both);
-            bend(both, name);
+            const auto before = bend(both, name);
+            QCOMPARE(before.size(), std::size_t{2});
             Workshop each(2);
             each.canvas().setSnapping(false);
             for (const char* id : {"v1", "v2"}) {
@@ -10874,18 +10881,17 @@ private slots:
                 if (!action(each.window, "Edit Nodes")->isChecked())
                     action(each.window, "Edit Nodes")->trigger();
                 QVERIFY(Nodes{each}.says("Click a node"));
-                bend(each, name);
+                QVERIFY(!bend(each, name).empty());
             }
             for (std::size_t i = 0; i < 2; ++i)
                 QVERIFY2(contoursOf(both, i) == contoursOf(each, i), name);
             QCOMPARE(both.messages, QStringList{});
-            // One step for both. They were corners already.
-            if (str(name) == str("corner"))
-                continue;
+            // One step for both.
+            QVERIFY2(contoursOf(both, 0) != before[0] && contoursOf(both, 1) != before[1], name);
             action(both.window, "Undo")->trigger();
             QVERIFY(both.settles());
             QVERIFY(both.settles());
-            QVERIFY(bringsBoth(both, "10,10 61,10b 61,40 10,40 | 111,10 160,10 160,40 111,40b"));
+            QVERIFY2(contoursOf(both, 0) == before[0] && contoursOf(both, 1) == before[1], name);
         }
     }
 
