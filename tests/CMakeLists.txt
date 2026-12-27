@@ -326,6 +326,13 @@ if(UNIX) # hosts are stopped with signals
         PRIVATE HOBEL_DYING_HOST="$<TARGET_FILE:dying_host>")
     add_dependencies(review_window_saving dying_host)
   endif()
+  # Kills hosts through their registry entry. HOBEL_UNSAVED_DELAYS makes it longer.
+  if(UNIX)
+    hobel_test(tst_unsaved_work SOURCES unit/tst_unsaved_work.cpp support/peer.h
+        support/widget_test_main.h DEPENDS hobel_shell PARTS 8)
+    target_compile_definitions(tst_unsaved_work PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>")
+    add_dependencies(tst_unsaved_work hobel)
+  endif()
   hobel_test(review_layers_by SOURCES unit/review_layers_by.cpp support/small_pdf.h
       support/widget_test_main.h unit/doc_samples.h
       DEPENDS hobel_shell hobel_hobel)

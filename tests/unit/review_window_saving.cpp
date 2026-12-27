@@ -255,14 +255,24 @@ private slots:
                 [&] { agent = std::make_unique<test::Peer>(finder.take()); });
         finder.start();
         QVERIFY(until([&] { return agent != nullptr; }));
-        QVERIFY(agent->command("draw.rectangle", rectangle(100)).contains(str("revision")));
+        QVERIFY(agent->command("project.open").contains(str("value")));
+        // Many of them, so that the window does not get all of it at once.
+        QVERIFY(agent
+                    ->command("transform.array", obj({{"objects", str("all")},
+                                                      {"kind", str("grid")},
+                                                      {"columns", 100},
+                                                      {"rows", 100},
+                                                      {"spacing", QJsonArray{3, 3}}}))
+                    .contains(str("value")));
 
         MainWindow window(hosts());
         window.show();
         window.openProject(file("a.hbl"));
         ProjectTab* tab = window.project(0);
-        QVERIFY(until([&] { return tab->client().state() != State::Finding; }));
-        QCOMPARE(tab->client().state(), State::Loading);
+        while (tab->client().state() == State::Finding) // one event at a time, to stop in between
+            QCoreApplication::processEvents(QEventLoop::WaitForMoreEvents);
+        QCOMPARE(tab->client().state(), State::Ready);
+        QCOMPARE(objectsIn(tab->client()), 0); // the window has not seen the changes yet
         QVERIFY(agent->next("session.detached")); // the window answers for the project now
         agent->socket().abort();
         QThread::msleep(300); // for the host to notice
@@ -275,7 +285,7 @@ private slots:
         QVERIFY2(box, "closed without a question");
         QVERIFY(press(box, "Cancel"));
         QVERIFY(until([&] { return isShown(tab); }));
-        QCOMPARE(objectsIn(tab->client()), 2);
+        QCOMPARE(objectsIn(tab->client()), 10000);
         tab->close();
         box = question(window);
         QVERIFY(box && press(box, "Don't Save"));
