@@ -322,12 +322,24 @@ constexpr bool takesOne(std::string_view name) {
 }
 // Ghostscript clips what a letter of type 3 paints to the box that it gives, and forgets there that
 // the matrix of the font can move the letter, or that of a font made of several, which the letter
-// cannot ask for its matrix. Without a box nothing is clipped.
+// cannot ask for its matrix. Without a box nothing is clipped. A letter with a box for two ways of
+// writing has two widths, and for the second way a place of its own too, which is forgotten in the
+// same way. So that one never keeps its box.
+//
+// Known limit: a procedure that takes the operator out of systemdict, or makes that the current
+// dictionary, gets past this, and what Ghostscript clips of its letter is missing.
 const char* const kUnboxesLetters =
-    "userdict /HobelCAMsetcachedevice { currentfont /FontMatrix get dup 4 get 0 eq exch 5 get 0 eq "
-    "and currentfont rootfont eq and { setcachedevice } { pop pop pop pop setcharwidth } ifelse } "
-    "bind put "
-    "userdict /setcachedevice /HobelCAMsetcachedevice cvx put";
+    "userdict /HobelCAMstays { currentfont /FontMatrix get dup 4 get 0 eq exch 5 get 0 eq "
+    "and currentfont rootfont eq and } bind put "
+    "userdict /HobelCAMsetcachedevice { HobelCAMstays "
+    "{ setcachedevice } { 4 { pop } repeat setcharwidth } ifelse } bind put "
+    "userdict /setcachedevice /HobelCAMsetcachedevice cvx put "
+    "userdict /HobelCAMsetcachedevice2 { "
+    "rootfont /WMode 2 copy known { get } { pop pop 0 } ifelse 1 eq "
+    "{ neg exch neg exch translate 8 2 roll 6 { pop } repeat setcharwidth } "
+    "{ HobelCAMstays { setcachedevice2 } { 8 { pop } repeat setcharwidth } ifelse } "
+    "ifelse } bind put "
+    "userdict /setcachedevice2 /HobelCAMsetcachedevice2 cvx put";
 // Only the path of a line counts and not the form of the pen. If the pen is scaled unevenly,
 // Ghostscript writes it with a matrix of six digits, and that moves the line: by many points on
 // the page of the rough version, and then it may lie outside of the final one. So all lines are
@@ -394,7 +406,7 @@ const char* const kBindsPaints =
     "/settled << [ /fill /eofill /stroke /ufill /ueofill /ustroke /rectstroke "
     "/makepattern /bind /showpage /copypage /show /ashow /widthshow /awidthshow /kshow /xshow "
     "/yshow /xyshow "
-    "/glyphshow /setcachedevice ] "
+    "/glyphshow /setcachedevice /setcachedevice2 ] "
     "{ dup 30 string cvs (HobelCAM) length 1 index length add string "
     "dup 0 (HobelCAM) putinterval dup 8 4 -1 roll putinterval cvn cvx } forall >> def "
     "/copied { currentglobal exch dup gcheck setglobal dup length array copy cvx "
