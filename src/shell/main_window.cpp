@@ -321,6 +321,18 @@ void MainWindow::openProject(const QString& path) {
     add(found.value(), proto::Mode::Open, {});
 }
 
+void MainWindow::openPassed(const QStringList& files, const QString& token) {
+    // It was about to close, and is wanted again.
+    m_isLeaving = false;
+    for (const QString& file : files)
+        openProject(file);
+    if (!token.isEmpty())
+        qputenv("XDG_ACTIVATION_TOKEN", token.toUtf8());
+    setWindowState(windowState() & ~Qt::WindowMinimized);
+    raise();
+    activateWindow();
+}
+
 void MainWindow::newProject(doc::Size workArea) {
     add(proto::ProjectPath::untitled(), proto::Mode::New,
         {{text("size"), QJsonArray{workArea.width, workArea.height}}});

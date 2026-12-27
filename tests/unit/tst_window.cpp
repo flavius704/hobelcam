@@ -994,6 +994,32 @@ private slots:
 
     // ---- Several
 
+    // From a later start of the program, or the desktop.
+    void filesArriveFromElsewhere() {
+        makeFile("a.hbl");
+        makeFile("b.hbl");
+        MainWindow window(hosts());
+        window.show();
+        window.openProject(file("a.hbl"));
+        QVERIFY(shows(window, 0));
+        window.showMinimized();
+        window.openPassed({file("a.hbl"), file("b.hbl")}, {});
+        QVERIFY(!window.isMinimized());
+        QCOMPARE(window.projectCount(), 2);
+        QVERIFY(shows(window, 1));
+
+        // Closing goes tab by tab. What arrives meanwhile stays open.
+        makeFile("c.hbl");
+        window.close();
+        window.openPassed({file("c.hbl")}, {});
+        QVERIFY(until([&] { return window.projectCount() == 2; }));
+        QVERIFY(shows(window, 0) && shows(window, 1));
+        QTest::qWait(300);
+        QVERIFY(window.isVisible());
+        QCOMPARE(window.projectCount(), 2);
+        QCOMPARE(window.currentProject()->title(), str("c"));
+    }
+
     // The condition of M3.
     void oneHostDies() {
         makeFile("a.hbl");

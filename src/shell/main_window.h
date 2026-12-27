@@ -24,6 +24,9 @@ public:
     // Goes to its tab if it is open here already.
     void openProject(const QString& path);
     void newProject(doc::Size workArea);
+    // Opened elsewhere, and this window is to show them. Some desktops let it come to the front
+    // only with the token that they gave to the program that was started.
+    void openPassed(const QStringList& files, const QString& token);
 
     int projectCount() const;
     ProjectTab* project(int index) const;

@@ -20,6 +20,10 @@ public:
     // Reads what untitled() made, passed on by another process. Nothing for anything else.
     static std::optional<ProjectPath> readUntitled(const QString& text);
 
+    // Under which the window that takes files from later starts of the program is found. It is no
+    // project, and no project can have it.
+    static ProjectPath ofTheWindow();
+
     // What processes compare, and what the protocol calls P. Where the disk ignores case it
     // is folded, so it may be spelled differently from file().
     const QString& shared() const { return m_shared; }
