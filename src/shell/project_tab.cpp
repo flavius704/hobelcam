@@ -407,13 +407,20 @@ void ProjectTab::showState() {
         break;
     case State::Ended:
         m_patience.stop();
-        delete m_question;
+        while (!m_questions.empty()) {
+            delete m_questions.front();
+            m_questions.pop_front();
+        }
         delete m_importing;
         delete m_pathPanel;
         delete m_checkPanel;
         m_waiting.clear();
+        m_panel->forgetMoves();
         leaveTool();
         showEnd();
+        // No answer comes any more, and "Exporting..." would be a promise.
+        for (const QString& name : std::exchange(m_exporting, {}))
+            emit said(tr("%1 was not exported.").arg(name));
         break;
     }
     emit changed();
@@ -556,7 +563,7 @@ bool ProjectTab::isHeldUp(Waiting::Kind kind) const {
         return true;
     // The host closes ahead of what it has not done yet, and then that is lost.
     if (kind == Kind::Close)
-        return m_client->isOccupied();
+        return m_client->isOccupied() || isAskedFirst();
     // Whether there are nodes at all, the host has yet to say.
     return (kind == Kind::Order || kind == Kind::Choice) && !m_nodesOf.isEmpty() && !m_asked.paths;
 }
@@ -680,7 +687,11 @@ void ProjectTab::send(const PanelEdit& edit) {
     const auto showAgain = [this] { showSheet(m_canvas->sheet()); };
     const auto reply =
         [this, edit, showAgain](const ProjectClient::Outcome& outcome) {
-            if (const auto* error = refusal(outcome)) {
+            const auto* error = refusal(outcome);
+            if (edit.answered)
+                edit.answered(
+                    error ? 0 : std::get<QJsonObject>(outcome).value(text("revision")).toInteger());
+            if (error) {
                 sayRefused(
                     (error->code() == u"items_changed" || error->code() == u"revision_conflict"
                          ? tr("Another program changed this meanwhile.")
@@ -702,7 +713,11 @@ void ProjectTab::send(const PanelEdit& edit) {
                 m_copy->run(edit.command, edit.args, reply,
                             [controls = edit.controls] { return controls; });
             },
-            showAgain});
+            [edit, showAgain] {
+                if (edit.answered)
+                    edit.answered(0);
+                showAgain();
+            }});
 }
 
 // ---- What is done with the selection
@@ -847,28 +862,61 @@ void ProjectTab::runPathTool(const PathTool& tool, QJsonObject args) {
         return;
     }
     const std::vector<doc::Id> ids = takeSelected();
-    if (args.contains(text("cutters"))) {
-        const auto shared = pathArguments(args, ids);
-        if (!shared)
-            return;
-        args = *shared;
-    }
+    // The strip of a tool that has one says it before.
+    const int leftOut = tool.fields.empty() ? leftOutHere() : 0;
     // Something else that is selected while this waits stays so.
-    const auto act = [this, &tool, ids, args, failed, before = m_copy->selection()] {
-        m_copy->change(
-            ids, text(tool.command), args, failed,
-            [this, &tool, before](const QJsonObject& result) { pathDone(tool, *before, result); });
+    const auto run = [this, &tool, ids, failed, leftOut,
+                      before = m_copy->selection()](const QJsonObject& all) {
+        m_copy->change(ids, text(tool.command), all, failed,
+                       [this, &tool, before, leftOut](const QJsonObject& result) {
+                           pathDone(tool, *before, result, leftOut);
+                       });
     };
-    inTurn({Waiting::Kind::Edit, act});
+    if (!args.contains(text("cutters")))
+        return inTurn({Waiting::Kind::Edit, [run, args] { run(args); }});
+    if (!pathArguments(args, ids))
+        return;
+    // Which of them cuts depends on their order, and what waits before this can change that. If it
+    // is refused, another one would cut than the one that was meant.
+    inTurn({Waiting::Kind::Order,
+            [this, run, args, ids] { run(*pathArguments(args, fromTheBack(ids))); }});
 }
 
-void ProjectTab::pathDone(const PathTool& tool, const IdSet& before, const QJsonObject& result) {
+int ProjectTab::leftOutHere() const {
+    const proto::ViewSheet* sheet = shownSheet();
+    if (!sheet)
+        return 0;
+    const IdSet& selected = *m_copy->selection();
+    std::ptrdiff_t count = 0;
+    for (const proto::ViewLayer& layer : sheet->layers)
+        if (!layer.visible || layer.locked)
+            count += std::ranges::count_if(layer.drawables, [&](const proto::DrawablePtr& each) {
+                return selected.contains(each->id);
+            });
+    return static_cast<int>(count);
+}
+
+std::vector<doc::Id> ProjectTab::fromTheBack(std::vector<doc::Id> ids) const {
+    QHash<doc::Id, int> places;
+    for (const proto::ViewSheet& sheet : m_copy->view()->sheets)
+        for (const proto::ViewLayer& layer : sheet.layers)
+            for (const proto::DrawablePtr& drawable : layer.drawables)
+                places.insert(drawable->id, static_cast<int>(places.size()) + 1);
+    // Those that are gone come first. The host refuses the whole then.
+    std::ranges::stable_sort(ids, {}, [&](const doc::Id& id) { return places.value(id); });
+    return ids;
+}
+
+void ProjectTab::pathDone(const PathTool& tool, const IdSet& before, const QJsonObject& result,
+                          int leftOut) {
     const QJsonObject value = result.value(text("value")).toObject();
     QString message = pathResult(tool, result);
     if (!changedAnything(result))
         message = pathNothing(tool, value);
     if (const QString left = pathLeft(value); !left.isEmpty())
         message += u' ' + left;
+    if (const QString out = leftOutText(leftOut); !out.isEmpty())
+        message += (message.isEmpty() ? QString() : text(" ")) + out;
     // That something was turned can be seen.
     if (!message.isEmpty())
         emit said(message);
@@ -927,11 +975,13 @@ void ProjectTab::showPanels() {
     std::vector<doc::Id> ids = m_pathPanel->tool().isAboutSheet
                                    ? std::vector<doc::Id>{m_canvas->sheet()}
                                    : m_canvas->selectedHere();
-    if (ids == m_pathObjects && revision == m_pathSeen)
+    const int leftOut = m_pathPanel->tool().isAboutSheet ? 0 : leftOutHere();
+    if (ids == m_pathObjects && leftOut == m_pathLeftOut && revision == m_pathSeen)
         return;
     m_pathObjects = ids;
+    m_pathLeftOut = leftOut;
     m_pathSeen = revision;
-    m_pathPanel->take(std::move(ids));
+    m_pathPanel->take(std::move(ids), leftOut);
 }
 
 // ---- Single corners
@@ -1787,10 +1837,11 @@ void ProjectTab::askWhichArePaths(const IdSet& objects) {
 }
 
 void ProjectTab::checkSheet() {
+    // First, as the view may go with it.
+    m_canvas->leaveGesture();
     const proto::ViewSheet* sheet = shownSheet();
     if (!sheet)
         return;
-    m_canvas->leaveGesture();
     m_checkedSheet = sheet->id;
     if (!m_checkPanel) {
         m_checkPanel = new CheckPanel(*m_client);
@@ -1904,18 +1955,18 @@ void ProjectTab::showImported() {
 // ---- Exporting
 
 void ProjectTab::exportSheet() {
+    m_canvas->leaveGesture(); // first, as the view may go with it
     const proto::ViewSheet* sheet = shownSheet();
     if (!isReady() || !sheet)
         return;
-    m_canvas->leaveGesture();
     askExport({tr("Export Sheet"), {{text("sheet"), sheet->id}}}, nameToExport());
 }
 
 void ProjectTab::exportSelected() {
+    m_canvas->leaveGesture(); // first, as the view may go with it
     const proto::ViewSheet* sheet = shownSheet();
     if (!isReady() || !sheet || !hasSelection())
         return;
-    m_canvas->leaveGesture();
     // What is hidden or locked too, as nothing happens to it. And now, not once the name is
     // chosen: others can change what is selected meanwhile.
     QStringList ids;
@@ -1981,8 +2032,15 @@ void ProjectTab::exportTo(const QString& path, bool overwrite, const Export& wan
     args.insert(text("file"), path);
     args.insert(text("overwrite"), overwrite);
     const QString name = QFileInfo(path).fileName();
+    // While its name was being chosen.
+    if (m_client->state() == ProjectClient::State::Ended) {
+        emit said(tr("%1 was not exported.").arg(name));
+        return;
+    }
     emit said(tr("Exporting %1...").arg(name));
+    m_exporting << name;
     const auto reply = [=, this](const ProjectClient::Outcome& outcome) {
+        m_exporting.removeOne(name);
         const auto* error = std::get_if<proto::RpcError>(&outcome);
         if (error)
             stayOpen(*error);
@@ -2104,9 +2162,7 @@ void ProjectTab::historyReply(const ProjectClient::Outcome& outcome, const QStri
 
 QMessageBox* ProjectTab::ask(const QString& question, const QStringList& buttons,
                              Answered answered) {
-    delete m_question;
     auto* box = new QMessageBox(QMessageBox::Question, tr("HobelCAM"), {}, {}, this);
-    m_question = box;
     box->setAttribute(Qt::WA_DeleteOnClose);
     box->setTextFormat(Qt::PlainText);
     box->setText(question);
@@ -2119,11 +2175,35 @@ QMessageBox* ProjectTab::ask(const QString& question, const QStringList& buttons
     connect(box, &QMessageBox::finished, this,
             [this, box, all, answered = std::move(answered)](int) {
                 const qsizetype index = all.indexOf(box->clickedButton());
-                m_question = nullptr;
+                std::erase(m_questions, box);
                 answered(index < 0 ? std::nullopt : std::optional<qsizetype>(index));
+                // close() may have waited for it.
+                if (!m_waiting.empty())
+                    carryOutWaiting();
+                askNext();
             });
-    box->open();
+    m_questions.emplace_back(box);
+    askNext();
     return box;
+}
+
+void ProjectTab::askNext() {
+    if (!m_questions.empty() && !m_questions.front()->isVisible())
+        m_questions.front()->open();
+}
+
+void ProjectTab::withdraw(QPointer<QMessageBox>& question) {
+    // One that has just been answered goes away by itself.
+    if (question && std::erase(m_questions, question) > 0)
+        delete question;
+    question.clear();
+    askNext();
+}
+
+// Whether something else than close() asks. Closing ahead of the answer would leave out what it is
+// about.
+bool ProjectTab::isAskedFirst() const {
+    return !m_questions.empty() && m_questions.front() != m_unfinished;
 }
 
 void ProjectTab::tell(const QString& what, const proto::RpcError& error) {
@@ -2263,7 +2343,7 @@ void ProjectTab::close() {
         m_patience.start(kPatience);
         inTurn({Waiting::Kind::Close, [this] {
                     m_patience.stop();
-                    delete m_unfinished;
+                    withdraw(m_unfinished);
                     tryClose(false, false);
                 }});
         break;
@@ -2303,7 +2383,8 @@ void ProjectTab::stayOpen() {
         return;
     }
     m_patience.stop();
-    delete m_question;
+    withdraw(m_unfinished);
+    withdraw(m_closing);
     delete m_savingAs;
     dropWaiting(Waiting::Kind::Close);
     refuseClose();
@@ -2372,7 +2453,7 @@ void ProjectTab::closeAsked(const proto::RpcError& error) {
                              : tr("Close it for them too?"));
         return lines.join(u'\n');
     };
-    QMessageBox* box =
+    m_closing =
         ask(question(),
             hasUnsaved ? QStringList{tr("Save"), tr("Don't Save")} : QStringList{tr("Close")},
             [this, isAttached, hasUnsaved, thenClose](std::optional<qsizetype> answer) {
@@ -2393,8 +2474,8 @@ void ProjectTab::closeAsked(const proto::RpcError& error) {
                     tryClose(true, false);
             });
     if (isAttached)
-        connect(m_client.get(), &ProjectClient::othersChanged, box,
-                [box, question] { box->setText(question()); });
+        connect(m_client.get(), &ProjectClient::othersChanged, m_closing,
+                [box = m_closing.get(), question] { box->setText(question()); });
 }
 
 } // namespace hobel::shell

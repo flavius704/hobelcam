@@ -130,7 +130,11 @@ private:
     void exportTo(const QString& path, bool overwrite, const Export& wanted);
     void exported(const QString& path, const QJsonObject& value);
     void runPathTool(const PathTool& tool, QJsonObject args);
-    void pathDone(const PathTool& tool, const IdSet& before, const QJsonObject& result);
+    // `leftOut` is to be said with it.
+    void pathDone(const PathTool& tool, const IdSet& before, const QJsonObject& result,
+                  int leftOut = 0);
+    int leftOutHere() const; // of the selected ones, as their layer is hidden or locked
+    std::vector<doc::Id> fromTheBack(std::vector<doc::Id> ids) const; // as the picture has them now
     void draw(const DrawCall& call, int number);
     const proto::ViewLayer* activeLayer() const; // or null
     QString whyNotDrawn() const;                 // empty if it can be
@@ -223,7 +227,11 @@ private:
     // Opens a question that leaves the other tabs alone. `answered` gets the number of the
     // button, or nothing for Cancel. The first one is the one for the return key.
     using Answered = std::function<void(std::optional<qsizetype>)>;
+    // One after the other, if something is being asked already.
     QMessageBox* ask(const QString& question, const QStringList& buttons, Answered answered);
+    void askNext();
+    bool isAskedFirst() const;
+    void withdraw(QPointer<QMessageBox>& question);
     void tell(const QString& what, const proto::RpcError& error);
     QString nameOfFile() const;
     QString nameToExport() const; // without the ending
@@ -244,10 +252,13 @@ private:
     bool m_isLeaving = false;            // close() has begun
     bool m_hasNotes = false;  // they have been shown
     QJsonArray m_disconnect;  // clients that the person has agreed to disconnect by that
-    QPointer<QMessageBox> m_question;
+    // The first one is shown. What is asked about waits for the answer, so none may get lost.
+    std::deque<QPointer<QMessageBox>> m_questions;
+    QPointer<QMessageBox> m_closing;    // the one of close()
     QPointer<QFileDialog> m_savingAs;   // before closing
     QPointer<QMessageBox> m_unfinished; // the one that askToCloseWithout() shows
     QTimer m_patience;                  // of close() with what is not finished
+    QStringList m_exporting;            // names of files, while the host is at it
     QPointer<ImportDialog> m_importing;
     // To be selected once the window shows them.
     struct Imported {
@@ -260,6 +271,7 @@ private:
     std::optional<Imported> m_imported;
     QPointer<PathPanel> m_pathPanel;
     std::vector<doc::Id> m_pathObjects; // that it knows
+    int m_pathLeftOut = 0;
     std::int64_t m_pathSeen = 0;        // in this revision
     QPointer<DrawPanel> m_drawPanel;
     QString m_unsentText; // of that panel, for the next time

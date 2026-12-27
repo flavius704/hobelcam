@@ -95,6 +95,8 @@ inline constexpr const char* kAllButLowest = "all_but_lowest";
 // The arguments with the objects in them, which are in the order of the drawing from the back.
 // Nothing if one of them is to cut and no other is left to be cut.
 std::optional<QJsonObject> pathArguments(QJsonObject chosen, const std::vector<doc::Id>& objects);
+// What to say if so many of the selected ones are on hidden or locked layers. Empty for none.
+QString leftOutText(int count);
 // The same for a tool that may be about a sheet instead, which is then the only one of `about`.
 std::optional<QJsonObject> toolArguments(const PathTool& tool, QJsonObject chosen,
                                          const std::vector<doc::Id>& about);

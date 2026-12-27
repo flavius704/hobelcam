@@ -42,6 +42,8 @@ hobel_test(tst_offset SOURCES unit/tst_offset.cpp DEPENDS hobel_geom PARTS 4)
 hobel_test(tst_parallel SOURCES unit/tst_parallel.cpp DEPENDS hobel_geom PARTS 2)
 hobel_test(tst_goes_on SOURCES unit/tst_goes_on.cpp DEPENDS hobel_geom PARTS 2)
 hobel_test(tst_command SOURCES unit/tst_command.cpp DEPENDS hobel_doc)
+hobel_test(review_move_reorder SOURCES unit/review_move_reorder.cpp unit/doc_samples.h
+    DEPENDS hobel_doc)
 hobel_test(tst_document SOURCES unit/tst_document.cpp unit/doc_samples.h DEPENDS hobel_doc)
 hobel_test(tst_many_objects SOURCES unit/tst_many_objects.cpp unit/doc_samples.h DEPENDS hobel_doc)
 hobel_test(tst_session SOURCES unit/tst_session.cpp unit/doc_samples.h DEPENDS hobel_doc)
@@ -344,6 +346,11 @@ if(UNIX) # hosts are stopped with signals
       DEPENDS hobel_shell)
   target_compile_definitions(review_window_older PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>")
   add_dependencies(review_window_older hobel)
+  hobel_test(review_shape_tools SOURCES unit/review_shape_tools.cpp support/peer.h
+      support/widget_test_main.h
+      DEPENDS hobel_shell)
+  target_compile_definitions(review_shape_tools PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>")
+  add_dependencies(review_shape_tools hobel)
   hobel_test(review_copies SOURCES unit/review_copies.cpp support/peer.h
       support/widget_test_main.h
       DEPENDS hobel_shell)

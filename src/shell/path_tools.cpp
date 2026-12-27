@@ -784,6 +784,14 @@ QJsonObject previewed(const PathTool& tool, QJsonObject result) {
     return result;
 }
 
+QString leftOutText(int count) {
+    return count == 0
+               ? QString()
+               : QCoreApplication::translate("hobel::shell::PathTool",
+                                             "Left out, as their layer is hidden or locked: %1.")
+                     .arg(count);
+}
+
 std::optional<QJsonObject> pathArguments(QJsonObject chosen, const std::vector<doc::Id>& objects) {
     const auto list = [](auto from, auto to) { return QStringList(from, to).join(u' '); };
     const QString cutters = chosen.value(text("cutters")).toString();

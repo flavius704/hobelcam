@@ -139,11 +139,11 @@ void NamedList::keyPressEvent(QKeyEvent* event) {
     } else if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) {
         emit chosen();
     } else if (event->modifiers() & Qt::AltModifier && event->key() == Qt::Key_Up) {
-        if (row > 0)
-            emit moveAsked(row, row - 1);
+        if (row >= 0)
+            emit stepAsked(row, -1);
     } else if (event->modifiers() & Qt::AltModifier && event->key() == Qt::Key_Down) {
-        if (row >= 0 && row + 1 < topLevelItemCount())
-            emit moveAsked(row, row + 1);
+        if (row >= 0)
+            emit stepAsked(row, 1);
     } else {
         QTreeWidget::keyPressEvent(event);
     }
