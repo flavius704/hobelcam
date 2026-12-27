@@ -19295,6 +19295,154 @@ private slots:
         QVERIFY(until([&] { return window.projectCount() == 0; }));
     }
 
+    // A curve is an arc in a DXF file, and the export says so.
+    static bool drawCurve(MainWindow& window, int index, bool isSaved) {
+        auto& c = const_cast<ProjectClient&>(window.project(index)->client());
+        return run(c, "draw.curve",
+                   obj({{"on", str("l1")},
+                        {"points", QJsonArray{QJsonArray{0, 100}, QJsonArray{30, 150},
+                                              QJsonArray{60, 50}, QJsonArray{90, 100}}}}))
+                   .isEmpty() &&
+               (!isSaved ||
+                run(c, "project.save", {{str("path"), c.path()}, {str("overwrite"), false}})
+                    .isEmpty());
+    }
+    static QList<QMessageBox*> boxesWith(const MainWindow& window, const char* words) {
+        QList<QMessageBox*> found;
+        for (QMessageBox* box : window.findChildren<QMessageBox*>())
+            if (box->isVisible() && box->text().contains(str(words)))
+                found << box;
+        return found;
+    }
+
+    // Both projects have notes, the one that is closing and the one still to come.
+    void staysWithTheNotesOfTwoProjects() {
+        makeFile("a.hbl");
+        makeFile("b.hbl");
+        Hosts slow = hosts();
+        slow.program = str(HOBEL_SLOW_HOST);
+        MainWindow window(slow);
+        window.show();
+        window.openProject(file("a.hbl"));
+        window.openProject(file("b.hbl"));
+        QVERIFY(shows(window, 0) && shows(window, 1));
+        QVERIFY(drawCurve(window, 0, true) && drawCurve(window, 1, true));
+        for (const int i : {1, 0}) {
+            window.findChild<QTabWidget*>()->setCurrentIndex(i);
+            action(window, "Export Sheet...")->trigger();
+            QVERIFY(chooseFile(window, file(i == 1 ? "slow-b.dxf" : "slow-a.dxf")));
+        }
+        window.close();
+        QVERIFY(until([&] { return boxesWith(window, "Not exactly").size() == 2; }));
+        QTest::qWait(1500); // no question about waiting comes after it
+        QCOMPARE(window.projectCount(), 2);
+        QCOMPARE(window.findChildren<QMessageBox*>().size(), 2);
+        for (QMessageBox* box : boxesWith(window, "Not exactly"))
+            QVERIFY(press(box, "OK"));
+        QTest::qWait(300);
+        QCOMPARE(window.projectCount(), 2);
+        window.close();
+        QVERIFY(until([&] { return window.projectCount() == 0 && !window.isVisible(); }));
+        QVERIFY(contentOf("slow-a.dxf").contains("ENTITIES"));
+        QVERIFY(contentOf("slow-b.dxf").contains("ENTITIES"));
+    }
+
+    // The person does not wait, and is asked about the changes when the notes come. Nothing
+    // closes unasked, and closing again asks again.
+    void notesWhileAskedAboutChanges() {
+        makeFile("a.hbl");
+        Hosts slow = hosts();
+        slow.program = str(HOBEL_SLOW_HOST);
+        MainWindow window(slow);
+        window.show();
+        window.openProject(file("a.hbl"));
+        QVERIFY(shows(window, 0) && drawCurve(window, 0, false));
+        action(window, "Export Sheet...")->trigger();
+        QVERIFY(chooseFile(window, file("slow.dxf")));
+        window.close();
+        QVERIFY(press(question(window), "Close Without Waiting"));
+        QVERIFY(until([&] { return !boxesWith(window, "Save the changes").isEmpty(); }));
+        QVERIFY(until([&] { return !boxesWith(window, "Not exactly").isEmpty(); }));
+        QTest::qWait(300);
+        QEXPECT_FAIL("", "M5-45: the notes take an open question away", Abort);
+        QCOMPARE(boxesWith(window, "Save the changes").size(), 1);
+        QCOMPARE(window.projectCount(), 1);
+        QVERIFY(window.isVisible());
+        QVERIFY(press(boxesWith(window, "Not exactly").front(), "OK"));
+        QVERIFY(press(boxesWith(window, "Save the changes").front(), "Cancel"));
+        QTest::qWait(300);
+        window.close();
+        QVERIFY(until([&] { return !boxesWith(window, "Save the changes").isEmpty(); }));
+        QVERIFY(press(question(window), "Save"));
+        QVERIFY(until([&] { return window.projectCount() == 0 && !window.isVisible(); }));
+        MainWindow again(hosts());
+        again.openProject(file("a.hbl"));
+        QVERIFY(shows(again, 0));
+        QCOMPARE(objectsIn(again.project(0)->client()), std::size_t(2));
+    }
+
+    // The same with the name of a new project half typed.
+    void notesWhileAskedForAName() {
+        Hosts slow = hosts();
+        slow.program = str(HOBEL_SLOW_HOST);
+        MainWindow window(slow);
+        window.show();
+        window.newProject({600, 400});
+        QVERIFY(shows(window, 0) && drawCurve(window, 0, false));
+        action(window, "Export Sheet...")->trigger();
+        QVERIFY(chooseFile(window, file("slow.dxf")));
+        window.close();
+        QVERIFY(press(question(window), "Close Without Waiting"));
+        QVERIFY(until([&] { return !boxesWith(window, "Save the changes").isEmpty(); }));
+        QVERIFY(press(question(window), "Save"));
+        QVERIFY(until([&] { return window.findChild<QFileDialog*>() != nullptr; }));
+        QVERIFY(boxesWith(window, "Not exactly").isEmpty());
+        QVERIFY(until([&] { return !boxesWith(window, "Not exactly").isEmpty(); }));
+        QTest::qWait(300);
+        QEXPECT_FAIL("", "M5-45: the notes take an open question away", Abort);
+        QVERIFY(window.findChild<QFileDialog*>());
+        QVERIFY(press(boxesWith(window, "Not exactly").front(), "OK"));
+        QVERIFY(chooseFile(window, file("new.hbl")));
+        QVERIFY(until([&] { return window.projectCount() == 0 && !window.isVisible(); }));
+        QVERIFY(QFile::exists(file("new.hbl")));
+    }
+
+    // The host is told to close before the answer of the export is read.
+    void notesWhileTheHostCloses_data() {
+        QTest::addColumn<bool>("isSaved");
+        QTest::newRow("saved") << true;
+        QTest::newRow("unsaved") << false;
+    }
+    void notesWhileTheHostCloses() {
+        QFETCH(const bool, isSaved);
+        makeFile("a.hbl");
+        makeFile("b.hbl");
+        MainWindow window(hosts());
+        window.show();
+        window.openProject(file("b.hbl"));
+        window.openProject(file("a.hbl"));
+        QVERIFY(shows(window, 0) && shows(window, 1) && drawCurve(window, 1, isSaved));
+        const auto pid = static_cast<pid_t>(pidOf(window.project(1)->client().path()));
+        QCOMPARE(::kill(pid, SIGSTOP), 0);
+        action(window, "Export Sheet...")->trigger();
+        QVERIFY(chooseFile(window, file("a.dxf")));
+        window.close();
+        QVERIFY(press(question(window), "Close Without Waiting"));
+        QCOMPARE(::kill(pid, SIGCONT), 0);
+        if (!isSaved) {
+            QVERIFY(until([&] {
+                return !boxesWith(window, "Save the changes").isEmpty() ||
+                       !boxesWith(window, "Not exactly").isEmpty();
+            }));
+            QTest::qWait(500);
+            QCOMPARE(window.projectCount(), 2);
+            QEXPECT_FAIL("unsaved", "M5-45: the notes take an open question away", Abort);
+            QCOMPARE(boxesWith(window, "Save the changes").size(), 1);
+            QVERIFY(press(boxesWith(window, "Save the changes").front(), "Don't Save"));
+        }
+        QVERIFY(until([&] { return window.projectCount() == 0 && !window.isVisible(); }));
+    }
+
     // The export runs already when the host is told to close, and it stops that too.
     void leavesPastAnExportThatRuns() {
         makeFile("a.hbl");
