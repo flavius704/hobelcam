@@ -25,6 +25,7 @@
 #include <QToolButton>
 
 #include <cmath>
+#include <csignal>
 #include <memory>
 #include <numbers>
 #include <optional>
@@ -285,6 +286,251 @@ private slots:
         QVERIFY(shop.has(1));
         QVERIFY(shop.settles());
         QCOMPARE(shop.ids(), QStringList{str("v1")});
+    }
+
+    // An Undo of something else says nothing about the copy that is deleted after it, however
+    // soon. So the original is not selected, and a second Delete does not take it.
+    void deletesAfterAnotherUndo_data() {
+        QTest::addColumn<bool>("isByAnother");
+        QTest::addColumn<bool>("isAtOnce");
+        QTest::newRow("own Undo") << false << false;
+        QTest::newRow("own Undo, at once") << false << true;
+        QTest::newRow("Undo by the other program") << true << false;
+        QTest::newRow("Undo by the other program, at once") << true << true;
+    }
+    void deletesAfterAnotherUndo() {
+        QFETCH(const bool, isByAnother);
+        QFETCH(const bool, isAtOnce);
+        Shop shop(1);
+        shop.takeTransformTool();
+        shop.copy("100");
+        const QStringList copy = shop.selected();
+        shop.type("byY", "50");
+        QTest::mouseClick(&shop.button("moveBy"), Qt::LeftButton);
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.frame(1), str("210.00,60.00 260.00,90.00"));
+        if (isByAnother)
+            (void)shop.agent->command("project.undo");
+        else
+            shop.act("Undo");
+        if (!isAtOnce) {
+            QVERIFY(shop.settles());
+            QCOMPARE(shop.frame(1), str("110.00,10.00 160.00,40.00"));
+            QCOMPARE(shop.selected(), copy);
+        }
+        shop.act("Delete");
+        shop.act("Delete");
+        QVERIFY(shop.settles());
+        QVERIFY(shop.ids().contains(str("v1")));
+        QVERIFY(!shop.selected().contains(str("v1")));
+        shop.act("Delete");
+        QVERIFY(shop.settles());
+        QVERIFY(shop.ids().contains(str("v1")));
+    }
+
+    // Back and forth over a copy, and then over a copy that was deleted.
+    void walksOverADeletedCopy_data() {
+        QTest::addColumn<bool>("isByAnother");
+        QTest::newRow("this window") << false;
+        QTest::newRow("the other program") << true;
+    }
+    void walksOverADeletedCopy() {
+        QFETCH(const bool, isByAnother);
+        Shop shop(1);
+        const auto step = [&](const char* title, const char* command, std::size_t objects) {
+            if (isByAnother)
+                (void)shop.agent->command(command);
+            else
+                shop.act(title);
+            QVERIFY(shop.has(objects));
+            QVERIFY(shop.settles());
+        };
+        const QStringList original{str("v1")};
+        shop.takeTransformTool();
+        shop.copy("100");
+        const QStringList copy = shop.selected();
+        for (int i = 0; i < 2; ++i) {
+            step("Undo", "project.undo", 1);
+            QCOMPARE(shop.selected(), original);
+            step("Redo", "project.redo", 2);
+            QCOMPARE(shop.selected(), copy);
+        }
+        shop.act("Delete");
+        QVERIFY(shop.has(1));
+        QVERIFY(shop.settles());
+        for (int i = 0; i < 2; ++i) {
+            QCOMPARE(shop.selected(), QStringList{});
+            step("Undo", "project.undo", 2);
+            QCOMPARE(shop.selected(), QStringList{});
+            step("Undo", "project.undo", 1);
+            QCOMPARE(shop.selected(), QStringList{});
+            step("Redo", "project.redo", 2);
+            QCOMPARE(shop.selected(), QStringList{});
+            // It is there again, so whoever selects it can have it deleted by the Redo.
+            shop.click({110, 25});
+            QCOMPARE(shop.selected(), copy);
+            step("Redo", "project.redo", 1);
+        }
+        QCOMPARE(shop.selected(), QStringList{});
+        shop.act("Delete");
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.ids(), original);
+    }
+
+    // Without waiting for any answer.
+    void deletesAndUndoesAtOnce() {
+        Shop shop(1);
+        shop.takeTransformTool();
+        shop.copy("100");
+        const QStringList both = shop.ids();
+        shop.act("Delete");
+        shop.act("Undo");
+        QVERIFY(shop.settles());
+        QVERIFY(shop.has(2));
+        QCOMPARE(shop.ids(), both);
+        QVERIFY(!shop.selected().contains(str("v1")));
+        shop.act("Undo");
+        QVERIFY(shop.has(1));
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.ids(), QStringList{str("v1")});
+    }
+
+    // Of three in a row the middle one is deleted. Then all goes back, and forth again.
+    void deletesTheMiddleOfARow() {
+        Shop shop(1);
+        shop.takeTransformTool();
+        QStringList made;
+        for (int i = 0; i < 3; ++i) {
+            shop.copy("100");
+            made << shop.selected();
+        }
+        shop.click({210, 25});
+        QCOMPARE(shop.selected(), made.mid(1, 1));
+        shop.act("Delete");
+        QVERIFY(shop.has(3));
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.selected(), QStringList{});
+        shop.click({310, 25});
+        QCOMPARE(shop.selected(), made.mid(2, 1));
+        shop.act("Undo"); // the middle one is back
+        QVERIFY(shop.has(4));
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.selected(), made.mid(2, 1));
+        for (int i = 2; i >= 0; --i) {
+            shop.act("Undo");
+            QVERIFY(shop.has(std::size_t(i + 1)));
+            QVERIFY(shop.settles());
+            QCOMPARE(shop.selected(), i > 0 ? made.mid(i - 1, 1) : QStringList{str("v1")});
+        }
+        for (int i = 0; i < 3; ++i) {
+            shop.act("Redo");
+            QVERIFY(shop.has(std::size_t(i + 2)));
+            QVERIFY(shop.settles());
+            QCOMPARE(shop.selected(), made.mid(i, 1));
+        }
+    }
+
+    // Ungrouped, grouped again by an Undo, and undone itself.
+    void undoesUngroupingACopy() {
+        Shop shop(2);
+        shop.canvas().selectAll();
+        shop.act("Group");
+        QVERIFY(shop.has(1));
+        QVERIFY(shop.settles());
+        const QStringList group = shop.selected();
+        shop.act("Transform Tool");
+        shop.copy("300");
+        shop.act("Ungroup");
+        QVERIFY(shop.has(3));
+        QVERIFY(shop.settles());
+        for (const std::size_t left : {std::size_t(2), std::size_t(1)}) {
+            shop.act("Undo");
+            QVERIFY(shop.has(left));
+            QVERIFY(shop.settles());
+            QVERIFY(!shop.selected().contains(group.front()));
+        }
+        shop.act("Delete");
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.ids(), group);
+    }
+
+    // The window took it away already, and the project refuses.
+    void aRefusedDeletionDoesNotLeadToTheOriginal() {
+        Shop shop(1);
+        shop.takeTransformTool();
+        shop.copy("100");
+        const QStringList both = shop.ids();
+        const auto id =
+            shop.agent->sendCommand("layer.lock", obj({{"id", str("l1")}, {"locked", true}}));
+        for (shop.agent->pump(); !shop.agent->replies.contains(id); shop.agent->pump())
+            QVERIFY(shop.agent->socket().waitForReadyRead(20000));
+        shop.act("Delete");
+        QVERIFY(shop.settles());
+        QVERIFY(shop.has(2));
+        QCOMPARE(shop.ids(), both);
+        QVERIFY(!shop.selected().contains(str("v1")));
+        QCOMPARE(shop.messages.size(), 1);
+        (void)shop.agent->command("project.undo"); // of the locking
+        QVERIFY(shop.settles());
+        QVERIFY(!shop.selected().contains(str("v1")));
+        QCOMPARE(shop.ids(), both);
+    }
+
+    // The host is gone right after an Undo that the window never saw. Nothing of that is left
+    // over for the project that comes back.
+    void theHostDiesAfterAnUndo() {
+        Shop shop(1);
+        shop.takeTransformTool();
+        shop.copy("100");
+        ProjectTab* const tab = shop.window.project(0);
+        const auto pid =
+            static_cast<pid_t>(proto::Registry::open()
+                                   .value()
+                                   .find(*ProjectPath::readUntitled(shop.client().path()))
+                                   .value()
+                                   ->pid);
+        shop.act("Undo");
+        QCOMPARE(::kill(pid, SIGKILL), 0);
+        QVERIFY(until([&] { return tab->client().state() == ProjectClient::State::Ended; }));
+        QPushButton* reopen = nullptr;
+        QVERIFY(until([&] {
+            for (QPushButton* one : tab->findChildren<QPushButton*>())
+                if (one->isVisible() && one->text().remove(u'&') == str("Reopen"))
+                    reopen = one;
+            return reopen != nullptr;
+        }));
+        reopen->click();
+        const auto answered = [&] {
+            const auto done = std::make_shared<bool>(false);
+            const_cast<ProjectClient&>(tab->client())
+                .command(str("project.info"), {}, [done](const auto&) { *done = true; });
+            return until([&] {
+                return *done && tab->client().view() &&
+                       tab->client().view()->revision == tab->client().seen();
+            });
+        };
+        QVERIFY(until([&] {
+            return tab->client().state() == ProjectClient::State::Ready && tab->client().view();
+        }));
+        QVERIFY(answered());
+        QCOMPARE(shop.selected(), QStringList{});
+        // Whether the Undo was done in time is not known. A new copy tells the same as ever.
+        const std::size_t before = shop.objects();
+        QVERIFY(before == 1 || before == 2);
+        shop.takeTransformTool();
+        shop.type("byX", "200");
+        shop.type("byY", "0");
+        QTest::mouseClick(&shop.button("copyBy"), Qt::LeftButton);
+        QVERIFY(until([&] { return shop.objects() == before + 1; }));
+        QVERIFY(answered());
+        QCOMPARE(shop.selected().size(), 1);
+        QVERIFY(!shop.selected().contains(str("v1")));
+        shop.act("Delete");
+        QVERIFY(answered());
+        QCOMPARE(shop.objects(), before);
+        QVERIFY(!shop.selected().contains(str("v1")));
+        // The host says a moment later that what is gone is not selected.
+        QVERIFY(until([&] { return shop.selected().isEmpty(); }));
     }
 
     void copiesByADecimalNumber() {
