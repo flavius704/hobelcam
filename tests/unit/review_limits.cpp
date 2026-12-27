@@ -339,6 +339,74 @@ private slots:
             QCOMPARE(code("project.undo", {}), str("accepted")); // the full sheet is back
         }
     }
+
+    // Past one limit there is still room up to the other, and not more (M4-39).
+    void upToTheOtherLimit() {
+        const auto both = [](qint64 objects, qint64 segments) {
+            // Many small ones, and large ones for the segments that are left.
+            const Count has = countOf(sample());
+            const qint64 large = segments / 2000 + 1;
+            const qint64 small = objects - has.objects - large;
+            const qint64 left = segments - has.segments - small;
+            std::vector<ObjectPtr> many(std::size_t(small), zigzag(1));
+            many.insert(many.end(), std::size_t(large - 1), zigzag(left / large));
+            many.push_back(zigzag(left - (large - 1) * (left / large)));
+            Project p = sample();
+            p.sheets.push_back(
+                test::sheet(str("s2"), str("Full"), {test::layer(str("l2"), str("Full"), many)}));
+            return p;
+        };
+        const auto copy = [](const char* id) {
+            return QJsonObject{{str("objects"), str(id)}, {str("by"), xy(1, 1)}};
+        };
+        const auto corners = [](int count) {
+            return QJsonObject{{str("object"), str("v3")}, {str("vertices"), count}};
+        };
+        {
+            Session session(registry(), both(kMostObjects - 1, kMostSegments + 7));
+            QCOMPARE(countOf(session.project()).objects, qint64(kMostObjects - 1));
+            QCOMPARE(countOf(session.project()).segments, qint64(kMostSegments + 7));
+            const auto run = [&](const char* name, const QJsonObject& args) {
+                return session.run(str(name), args, Author::Mcp);
+            };
+            QCOMPARE(codeOf(run("arrange.group", {{str("objects"), str("v1 v3")}})),
+                     str("accepted"));
+            const auto more = run("arrange.group", {{str("objects"), str("v4 v5")}});
+            QCOMPARE(codeOf(more), str("out_of_range"));
+            QVERIFY2(more.error().message.contains(u"objects"), qPrintable(more.error().message));
+            // Fewer segments and as many objects.
+            QCOMPARE(codeOf(run("shape.polygon", corners(4))), str("accepted"));
+            QCOMPARE(codeOf(run("shape.polygon", corners(5))), str("out_of_range"));
+        }
+        {
+            Session session(registry(), both(kMostObjects + 7, kMostSegments - 2));
+            const auto run = [&](const char* name, const QJsonObject& args) {
+                return session.run(str(name), args, Author::Mcp);
+            };
+            QCOMPARE(codeOf(run("shape.polygon", corners(7))), str("accepted"));
+            const auto more = run("shape.polygon", corners(8));
+            QCOMPARE(codeOf(more), str("out_of_range"));
+            QVERIFY2(more.error().message.contains(u"segments"), qPrintable(more.error().message));
+            const auto one = run("arrange.copy", copy("v4"));
+            QCOMPARE(codeOf(one), str("out_of_range"));
+            QVERIFY2(one.error().message.contains(u"objects"), qPrintable(one.error().message));
+            QVERIFY(!one.error().hint.contains(u"copies"));
+            // Two objects less, then one more: still past it, and more than it was just now.
+            QCOMPARE(codeOf(run("arrange.delete", {{str("objects"), str("v4 v5")}})),
+                     str("accepted"));
+            QCOMPARE(codeOf(run("arrange.group", {{str("objects"), str("v1 v3")}})),
+                     str("out_of_range"));
+        }
+        {
+            Session session(registry(), both(kMostObjects + 7, kMostSegments + 7));
+            for (const char* id : {"v4", "v6"})
+                QCOMPARE(codeOf(session.run(str("arrange.copy"), copy(id), Author::Mcp)),
+                         str("out_of_range"));
+            QCOMPARE(codeOf(session.run(str("arrange.ungroup"), {{str("objects"), str("v6")}},
+                                        Author::Mcp)),
+                     str("accepted"));
+        }
+    }
 };
 
 HOBEL_TEST_MAIN(ReviewLimits)
