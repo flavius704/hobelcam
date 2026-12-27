@@ -215,10 +215,15 @@ const char* const kEndsPages =
 // A letter of type 3 in a font made of several is drawn by a procedure of the file, also to find
 // out its width, and that can give anything a name. So none may run while the names used here are
 // on top. The dictionary of the file is there twice then, for one that says "end" too often.
+// Letters are measured while others are gone through, so each level has a number of dictionaries of
+// its own.
 const char* const kMeasuresLetters =
     "userdict /HobelCAM get begin "
-    "/without { end //HobelCAM /depths countdictstack put currentdict begin stopped "
-    "countdictstack //HobelCAM /depths get sub dup 0 gt { { end } repeat } { pop } ifelse "
+    "/level 0 def /depths 8 dict def "
+    "/without { end //HobelCAM /level 2 copy get 1 add put "
+    "//HobelCAM /depths get //HobelCAM /level get countdictstack put currentdict begin stopped "
+    "countdictstack //HobelCAM /depths get //HobelCAM /level get get sub "
+    "dup 0 gt { { end } repeat } { pop } ifelse //HobelCAM /level 2 copy get 1 sub put "
     "//HobelCAM begin { stop } if } bind def "
     "/outlined { currentpoint 2 copy transform /dy exch def /dx exch def "
     "newpath translate larger dup scale 0 0 moveto { false charpath } without /isBlank true def "
@@ -287,7 +292,8 @@ const char* const kMeasuresSpread =
     "{ { letter } measured } if } if } looks } ifelse } bind def "
     // Where the font itself can send letters away from the line of the others, or away and back,
     // it takes more than a look at both ends.
-    "/strays { dup /Metrics known 1 index /Metrics2 known or { pop true } { dup /FontType get 0 eq "
+    "/strays { dup /Metrics known 1 index /Metrics2 known or 1 index /CDevProc known or "
+    "{ pop true } { dup /FontType get 0 eq "
     "{ false exch /FDepVector get { dup /FontMatrix get dup 4 get 0 ne exch 5 get 0 ne or "
     "exch strays or or } forall } { pop false } ifelse } ifelse } bind def "
     "/seenFont null def /line { currentfont seenFont ne { /isStraying false def "
@@ -315,10 +321,12 @@ constexpr bool takesOne(std::string_view name) {
     return name == "show" || name == "glyphshow";
 }
 // Ghostscript clips what a letter of type 3 paints to the box that it gives, and forgets there that
-// the matrix of the font can move the letter. Without a box nothing is clipped.
+// the matrix of the font can move the letter, or that of a font made of several, which the letter
+// cannot ask for its matrix. Without a box nothing is clipped.
 const char* const kUnboxesLetters =
     "userdict /HobelCAMsetcachedevice { currentfont /FontMatrix get dup 4 get 0 eq exch 5 get 0 eq "
-    "and { setcachedevice } { pop pop pop pop setcharwidth } ifelse } bind put "
+    "and currentfont rootfont eq and { setcachedevice } { pop pop pop pop setcharwidth } ifelse } "
+    "bind put "
     "userdict /setcachedevice /HobelCAMsetcachedevice cvx put";
 // Only the path of a line counts and not the form of the pen. If the pen is scaled unevenly,
 // Ghostscript writes it with a matrix of six digits, and that moves the line: by many points on
