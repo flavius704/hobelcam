@@ -237,7 +237,14 @@ private slots:
         Session session(registry(), sample());
         const Run run{session};
         const Project before = session.project();
+        // With nothing done yet, most likely because each command opens the project by itself.
+        const auto hint = [&](const char* name) {
+            const auto refused = run(name);
+            return refused ? QString() : refused.error().hint;
+        };
         QCOMPARE(code(run("project.undo")), str("no_history"));
+        QVERIFY(hint("project.undo").contains(str("hobel batch")));
+        QVERIFY(hint("project.redo").contains(str("dry_run")));
         QVERIFY(run("sheet.rename", {{str("id"), str("s1")}, {str("name"), str("Top")}}));
         QVERIFY(run("layer.add", {{str("sheet"), str("s2")}}));
         auto history = run("project.history");
@@ -253,6 +260,8 @@ private slots:
         undone = run("project.undo");
         QVERIFY(undone);
         QCOMPARE(undone.value().value.value(str("step")).toString(), str("sheet.rename"));
+        QCOMPARE(code(run("project.undo")), str("no_history"));
+        QVERIFY(!hint("project.undo").isEmpty() && !hint("project.undo").contains(str("batch")));
         QVERIFY(sameContent(session.project(), withNext(before, session.project())));
         QCOMPARE(session.project().next.layer, 6); // l5 is not given out again
         const auto redone = run("project.redo");
@@ -263,6 +272,7 @@ private slots:
         QCOMPARE(history.value().value.value(str("cursor")), QJsonValue(1));
         QVERIFY(run("project.redo"));
         QCOMPARE(code(run("project.redo")), str("no_history"));
+        QVERIFY(!hint("project.redo").isEmpty() && !hint("project.redo").contains(str("batch")));
     }
 
     void batch() {

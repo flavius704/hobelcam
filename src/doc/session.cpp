@@ -304,10 +304,19 @@ Result<bool> CommandContext::move(int direction) {
                        QStringLiteral("A command may undo or redo only once."));
     const bool can = direction < 0 ? m_history.cursor > 0
                                    : m_history.cursor + 1 < m_history.versions.size();
-    if (!can)
-        return refusal("no_history", direction < 0
-                                         ? QStringLiteral("There is nothing to undo.")
-                                         : QStringLiteral("There is nothing to redo."));
+    if (!can) {
+        const QString hint =
+            m_history.versions.size() > 1
+                ? (direction < 0 ? QStringLiteral("All steps are undone already.")
+                                 : QStringLiteral("Only what was undone last can be redone."))
+                : QStringLiteral("Steps are kept while the project is open. If each command opens "
+                                 "it by itself, keep it open in the window, put the commands into "
+                                 "one hobel batch, or try them with dry_run first.");
+        return refusal("no_history",
+                       direction < 0 ? QStringLiteral("There is nothing to undo.")
+                                     : QStringLiteral("There is nothing to redo."),
+                       hint);
+    }
     m_move = direction;
     const NextIds next = m_project.next;
     m_project = *m_history.versions[direction < 0 ? m_history.cursor - 1 : m_history.cursor + 1];

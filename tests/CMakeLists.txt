@@ -326,6 +326,10 @@ hobel_test(tst_recovery SOURCES unit/tst_recovery.cpp support/peer.h
     DEPENDS hobel_io hobel_proto hobel_hobel)
 target_compile_definitions(tst_recovery PRIVATE HOBEL_SLOW_HOST="$<TARGET_FILE:slow_host>")
 add_dependencies(tst_recovery slow_host)
+hobel_test(review_old_journals SOURCES unit/review_old_journals.cpp support/peer.h
+    DEPENDS hobel_io hobel_proto hobel_hobel)
+target_compile_definitions(review_old_journals PRIVATE HOBEL_SLOW_HOST="$<TARGET_FILE:slow_host>")
+add_dependencies(review_old_journals slow_host)
 # Kills hosts at random moments. HOBEL_KILLING_PROJECTS makes it longer.
 hobel_test(killing_recovery
     SOURCES unit/killing_recovery.cpp support/peer.h support/project_model.h

@@ -599,9 +599,15 @@ private slots:
             for (const FileRecord& record : records)
                 QVERIFY(!std::get<0>(made)->append(record.kind, record.bytes));
         };
+        // The list of what is unsaved must see the same as the one who recovers it.
+        const auto stateNow = [this] {
+            const auto glance = Journal::glance(journalOf("a.hbl"));
+            return glance ? glance->state : Journal::Glance::State::Damaged;
+        };
         written(1);
         if (QTest::currentTestFailed())
             return;
+        QCOMPARE(stateNow(), Journal::Glance::State::Unsaved);
         {
             auto found = find("a.hbl");
             QVERIFY(found && found.value());
@@ -613,6 +619,7 @@ private slots:
             if (QTest::currentTestFailed())
                 return;
             QCOMPARE(codeOfFind("a.hbl"), str("other_version"));
+            QCOMPARE(stateNow(), Journal::Glance::State::OtherVersion);
             QVERIFY(QFile::remove(journalOf("a.hbl")));
         }
     }
