@@ -35,6 +35,10 @@ constexpr qint64 kFormat = 2;
 // Since then a format only added to the one before. 2 brought text along a curve.
 constexpr qint64 kOldestFormat = 1;
 
+bool canRead(std::optional<std::int64_t> format) {
+    return format && *format >= kOldestFormat && *format <= kFormat;
+}
+
 // The records, in this order: Start, Base, Past for each step that can be undone or redone,
 // Ready, and then the others as they happen.
 enum Kind : quint32 {
@@ -151,7 +155,7 @@ std::optional<Error> Reader::take(const FileRecord& record) {
         const auto named = namedFrom(map);
         if (record.kind != kStart || !named)
             return damaged();
-        if (const auto format = number(map, "format"); format < kOldestFormat || format > kFormat)
+        if (!canRead(number(map, "format")))
             return Error{text("other_version"),
                          text("Another version of this program has written the recovery data of "
                               "this project."),
@@ -390,7 +394,7 @@ std::optional<Journal::Glance> Journal::glance(const QString& path) {
 
     using State = Glance::State;
     Glance glance{State::Damaged, saved->file, QFileInfo(path).size()};
-    if (number(start, "format") != kFormat) {
+    if (!canRead(number(start, "format"))) {
         glance.state = State::OtherVersion;
         return glance;
     }
