@@ -15369,6 +15369,122 @@ private slots:
         QCOMPARE(numbers[std::size_t(index)], before);
     }
 
+    // Refused twice, with one end on something and one number typed for the other one. What is
+    // taken back is each time what came back, and nothing is rounded on the way.
+    void undoneNumbersOfAnArcRefusedTwice() {
+        Workshop shop(2);
+        const double third = 100.0 + 1.0 / 3.0;
+        line(shop, {third, third}, {20, 20});
+        QVERIFY(hasObjects(shop, 3));
+        action(shop.window, "Arc")->trigger();
+        const Strip strip{shop};
+        const auto& numbers = shop.canvas().drawing()->numbers();
+        const auto lock = [&](bool isLocked) {
+            return isLocked ? shop.isDoneUnseen("layer.lock", obj({{"id", "l1"}}))
+                            : doneAt(shop.agent->command(
+                                  "layer.lock", obj({{"id", "l1"}, {"locked", false}}))) > 0;
+        };
+        const auto comesBack = [&] {
+            const bool is = until([&] { return !shop.messages.isEmpty(); });
+            shop.messages.clear();
+            return is && shop.canvas().drawing()->isEndSet();
+        };
+        const auto undone = [&](const char* name) {
+            QLineEdit& line = strip.number(name);
+            strip.type(str(name) + str(" 7"));
+            for (int i = 0; i < 9 && line.isUndoAvailable(); ++i)
+                QTest::keyClick(&line, Qt::Key_Z, Qt::ControlModifier);
+            shop.go({150, 150});
+            shop.go({150, 160});
+        };
+        QVERIFY(shop.settles());
+        shop.click({third, third});
+        strip.type(str("end-y 70"));
+        shop.click({200, 100});
+        std::vector<double> wanted = numbers;
+        QCOMPARE(wanted[0], third);
+        QCOMPARE(wanted[1], third);
+        QCOMPARE(wanted[3], 70.0);
+        shop.go({150, 160});
+        QVERIFY(lock(true));
+        shop.key(Qt::Key_Return);
+        QVERIFY(comesBack());
+        for (int round = 0; round < 2; ++round) {
+            const char* names[] = {"x", "y", "end-x", "end-y"};
+            for (std::size_t i = 0; i < 4; ++i) {
+                undone(names[i]);
+                for (std::size_t k = 0; k < 4; ++k)
+                    QVERIFY2(numbers[k] == wanted[k],
+                             qPrintable(str("round %1, %2 undone, number %3: %4 instead of %5")
+                                            .arg(round)
+                                            .arg(str(names[i]))
+                                            .arg(k)
+                                            .arg(numbers[k], 0, 'g', 15)
+                                            .arg(wanted[k], 0, 'g', 15)));
+            }
+            if (round > 0)
+                break;
+            // Another number that is not taken back is what comes back the second time.
+            strip.type(str("end-x 210 y 90"));
+            wanted[2] = 210.0;
+            wanted[1] = 90.0;
+            QVERIFY(lock(false));
+            QVERIFY(shop.settles());
+            QVERIFY(until([&] { return strip.button("finish").isEnabled(); }));
+            shop.messages.clear();
+            QVERIFY(lock(true));
+            shop.key(Qt::Key_Return);
+            QVERIFY(comesBack());
+        }
+        // Backspace gives the end back, and the next one has its own place.
+        shop.key(Qt::Key_Backspace);
+        QVERIFY(!shop.canvas().drawing()->isEndSet());
+        shop.canvas().setSnapping(false);
+        shop.click({170, 60});
+        // Locked, so only the numbers of it count.
+        QVERIFY(lock(false));
+        QVERIFY(shop.settles());
+        if (!shop.canvas().drawing()->isEndSet())
+            shop.click({170, 60});
+        const double end = numbers[2];
+        QVERIFY(std::abs(end - 170.0) < 1.0);
+        undone("end-x");
+        QCOMPARE(numbers[2], end);
+        QCOMPARE(numbers[0], third);
+        QCOMPARE(numbers[1], 90.0);
+        shop.key(Qt::Key_Return);
+        QVERIFY(hasObjects(shop, 4));
+    }
+
+    // The radius that came back is what its field knows, as with the places.
+    void undoneRadiusOfARefusedArc() {
+        Workshop shop(2);
+        shop.canvas().setSnapping(false);
+        action(shop.window, "Arc")->trigger();
+        const Strip strip{shop};
+        const auto& numbers = shop.canvas().drawing()->numbers();
+        QVERIFY(shop.settles());
+        shop.click({60, 40});
+        shop.click({110, 40});
+        shop.go({85, 65});
+        strip.type(str("radius 40"));
+        QVERIFY(shop.isDoneUnseen("layer.lock", obj({{"id", "l1"}})));
+        strip.enter("radius");
+        QVERIFY(until([&] { return !shop.messages.isEmpty(); }));
+        QVERIFY(shop.canvas().drawing()->isEndSet());
+        QCOMPARE(numbers[4], 40.0);
+        QLineEdit& line = strip.number("radius");
+        QVERIFY(!line.isUndoAvailable());
+        strip.type(str("radius 70"));
+        for (int i = 0; i < 9 && line.isUndoAvailable(); ++i)
+            QTest::keyClick(&line, Qt::Key_Z, Qt::ControlModifier);
+        shop.go({85, 60});
+        QEXPECT_FAIL("", "M5-42: it goes to what the mouse says", Continue);
+        QCOMPARE(line.text(), str("40"));
+        QEXPECT_FAIL("", "M5-42: it goes to what the mouse says", Continue);
+        QCOMPARE(numbers[4], 40.0);
+    }
+
     // A corner that was typed before the click, and taken back after it.
     void undoneNumberFromBeforeTheClick() {
         for (const char* tool : {"Rectangle", "Ellipse", "Arc"}) {

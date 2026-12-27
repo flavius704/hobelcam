@@ -948,6 +948,108 @@ private slots:
         QVERIFY(calls > 1000 && refusals > 1000);
     }
 
+    // What comes back after a refusal is what was sent, and only an arc has places of clicks in it.
+    void comesBackAsItWas() {
+        const auto isSame = [](const Drawing& a, const Drawing& b) {
+            return a.numbers() == b.numbers() && madeBy(a) == madeBy(b) &&
+                   madeBy(a) != str("nothing") && a.isAnyTyped() == b.isAnyTyped() &&
+                   a.isBegun() == b.isBegun() && a.isEndSet() == b.isEndSet();
+        };
+        // One that is drawn with the mouse is quickly drawn again.
+        for (const Shape shape :
+             {Shape::Rectangle, Shape::Ellipse, Shape::Circle, Shape::Polygon}) {
+            Drawing drawing = start(shape);
+            drawing.type(0, 50);
+            drawing.press({{10, 10}});
+            drawing.moveTo({{40, 50}});
+            QVERIFY(drawing.call());
+            QVERIFY(!drawing.ifRefused());
+            // But not one that was typed.
+            Drawing byNumbers = start(shape);
+            byNumbers.type(0, 50);
+            byNumbers.type(1, 60);
+            byNumbers.type(2, 70);
+            if (shape == Shape::Rectangle || shape == Shape::Ellipse)
+                byNumbers.type(3, 80);
+            auto again = byNumbers.ifRefused();
+            QVERIFY(again && isSame(*again, byNumbers));
+            again->type(0, 7);
+            again->takeBack(0, 50);
+            QCOMPARE(madeBy(*again), madeBy(byNumbers));
+        }
+        // By length and angle, or by where the point is, with the mouse in between or not.
+        for (const Shape shape : {Shape::Line, Shape::Curve}) {
+            for (const bool isPolar : {false, true}) {
+                Drawing drawing = start(shape);
+                drawing.press({{10.123, 10}});
+                const std::size_t field = isPolar ? fieldOf(drawing, "length") : 0;
+                drawing.type(field, 60);
+                drawing.moveTo({{30, 40}});
+                drawing.press({{30, 40}});
+                drawing.moveTo({{80, 90}});
+                drawing.press({{80, 90}});
+                drawing.moveTo({{100, 20}});
+                auto again = drawing.ifRefused();
+                QVERIFY(again && isSame(*again, drawing));
+                again = again->ifRefused();
+                QVERIFY(again && isSame(*again, drawing));
+                // The next point is the mouse's again.
+                const std::vector<double> before = again->numbers();
+                again->type(field, 7);
+                QVERIFY(again->numbers() != before);
+                again->takeBack(field, 60);
+                QCOMPARE(again->numbers(), before);
+                QCOMPARE(madeBy(*again), madeBy(drawing));
+            }
+        }
+        // Typed or clicked, each number of an arc, also with a refusal after the other.
+        for (int typed = 0; typed < 16; ++typed) {
+            Drawing drawing = start(Shape::Arc);
+            const double exact = 10.0 + 1.0 / 3.0;
+            const double numbers[] = {15.5, 25.5, 85.5, 45.5};
+            const auto type = [&](std::size_t from) {
+                for (std::size_t i = from; i < from + 2; ++i)
+                    if (typed & (1 << i))
+                        drawing.type(i, numbers[i]);
+            };
+            type(0);
+            drawing.press({{exact, exact}});
+            type(2);
+            if (!drawing.isEndSet())
+                drawing.press({{70 + exact, exact}});
+            QVERIFY(drawing.isEndSet());
+            drawing.moveTo({{50, 90}});
+            for (int refusal = 0; refusal < 3; ++refusal) {
+                auto again = drawing.ifRefused();
+                QVERIFY(again && isSame(*again, drawing));
+                for (std::size_t i = 0; i < 4; ++i) {
+                    const double shown = std::round(again->numbers()[i] * 1000.0) / 1000.0;
+                    again->type(i, 7);
+                    again->takeBack(i, shown);
+                    again->moveTo({{51, 91}});
+                    again->moveTo({{50, 90}});
+                    QCOMPARE(again->numbers()[i], drawing.numbers()[i]);
+                    QCOMPARE(madeBy(*again), madeBy(drawing));
+                }
+                drawing = *again;
+            }
+        }
+    }
+
+    // The place of a text too, if it came back typed.
+    void undoneNumberOfARefusedText() {
+        Drawing drawing = written("Ab");
+        drawing.type(0, 50);
+        drawing.moveTo({{100, 80}});
+        auto again = drawing.ifRefused();
+        QVERIFY(again);
+        QCOMPARE(again->numbers()[0], 50.0);
+        again->type(0, 7);
+        again->takeBack(0, 50);
+        QEXPECT_FAIL("", "M5-42: it goes to where the mouse is", Continue);
+        QCOMPARE(again->numbers()[0], 50.0);
+    }
+
     // ---- Point after point
 
     void linesByMouse() {
