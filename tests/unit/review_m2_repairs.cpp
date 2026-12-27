@@ -1,0 +1,216 @@
+// SPDX-License-Identifier: EUPL-1.2
+// The second look at what reads DXF, SVG and PDF files: long names that are gone through again for
+// each copy, and what small files can still make the readers keep.
+#include "io/dxf_read.h"
+#include "io/pdf_read.h"
+#include "io/svg_read.h"
+#include "support/test_main.h"
+
+#include <QTest>
+
+#include <chrono>
+#include <functional>
+#include <future>
+#include <memory>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#ifdef Q_OS_LINUX
+#include <sys/resource.h>
+#endif
+
+using namespace hobel;
+using namespace hobel::io;
+using namespace Qt::StringLiterals;
+
+namespace {
+
+// Far more than any of these files needs, also with a sanitizer on a busy machine.
+constexpr std::chrono::seconds kPatience{20};
+constexpr qint64 kMostMemory = 1000; // MiB
+
+// Whether the reader comes to an end. One that does not is left behind, as nothing can stop it.
+bool ends(const std::function<void()>& read) {
+    auto done = std::make_shared<std::promise<void>>();
+    std::future<void> end = done->get_future();
+    std::thread([read, done] {
+        read();
+        done->set_value();
+    }).detach();
+    return end.wait_for(kPatience) == std::future_status::ready;
+}
+
+// The most this program has had so far, in MiB. 0 where it is not known.
+qint64 peakMemory() {
+#ifdef Q_OS_LINUX
+    rusage usage{};
+    if (getrusage(RUSAGE_SELF, &usage) == 0)
+        return usage.ru_maxrss / 1024;
+#endif
+    return 0;
+}
+
+QByteArray repeated(int count, const std::function<QByteArray(int)>& part) {
+    QByteArray all;
+    for (int i = 0; i < count; ++i)
+        all += part(i);
+    return all;
+}
+
+QByteArray pdfOf(const std::vector<std::pair<int, QByteArray>>& objects) {
+    QByteArray out = "%PDF-1.7\n";
+    QByteArray table;
+    for (const auto& [number, body] : objects) {
+        table += QByteArray::number(number) + " 1\n" +
+                 QByteArray::number(out.size()).rightJustified(10, '0') + " 00000 n \n";
+        out += QByteArray::number(number) + " 0 obj\n" + body + "\nendobj\n";
+    }
+    const QByteArray start = QByteArray::number(out.size());
+    return out + "xref\n" + table + "trailer\n<</Root 1 0 R>>\nstartxref\n" + start + "\n%%EOF\n";
+}
+
+QByteArray streamOf(const QByteArray& content, const QByteArray& entries = {}) {
+    return "<<" + entries + "/Length " + QByteArray::number(content.size()) + ">>stream\n" +
+           content + "\nendstream";
+}
+
+QByteArray svgOf(const QByteArray& content, const QByteArray& declared = {}) {
+    return (declared.isEmpty() ? QByteArray() : "<!DOCTYPE svg [" + declared + "]>") +
+           "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10mm\" height=\"10mm\" "
+           "viewBox=\"0 0 10 10\">" +
+           content + "</svg>";
+}
+
+QByteArray defaults(int count) {
+    return "<!ATTLIST g" +
+           repeated(count, [](int i) { return " a" + QByteArray::number(i) + " CDATA \"x\""; }) +
+           '>';
+}
+
+} // namespace
+
+class ReviewM2Repairs : public QObject {
+    Q_OBJECT
+
+private slots:
+    // First, as the memory of the others would count too. The operands of each form are kept while
+    // it draws the next one.
+    void formsThatKeepOperands() {
+        constexpr int kForms = 16;
+        const QByteArray operand = '[' + QByteArray("<</a<<>>>>").repeated(300'000) + ']';
+        const auto name = [](int i) { return "/F" + QByteArray::number(i); };
+        const QByteArray names = repeated(
+            kForms, [&](int i) { return name(i) + ' ' + QByteArray::number(10 + i) + " 0 R"; });
+        std::vector<std::pair<int, QByteArray>> objects{
+            {1, "<</Type/Catalog/Pages 2 0 R>>"},
+            {2, "<</Type/Pages/Kids[3 0 R]>>"},
+            {3, "<</Type/Page/Contents 4 0 R/Resources<</XObject<<" + names + ">>>>>>"},
+            {4, streamOf(operand + "/F0 Do 10 10 m 20 20 l S")}};
+        for (int i = 0; i < kForms; ++i)
+            objects.emplace_back(10 + i,
+                                 streamOf(operand + (i + 1 < kForms ? name(i + 1) + " Do" : ""),
+                                          "/Type/XObject/Subtype/Form/BBox[0 0 99 99]"));
+        readPdf(pdfOf(objects), {});
+        QVERIFY2(peakMemory() < kMostMemory, qPrintable(QString::number(peakMemory())));
+    }
+
+    // Each attribute takes a hundred bytes, however short its value is.
+    void defaultsForManyElements() {
+        readSvg(svgOf(QByteArray("<g/>").repeated(20'000), defaults(1000)), {});
+        QVERIFY2(peakMemory() < kMostMemory, qPrintable(QString::number(peakMemory())));
+    }
+
+    // Qt compares each default attribute with all others.
+    void manyDefaults() {
+        const QByteArray file = svgOf("<g/>", defaults(80'000));
+        QVERIFY(ends([file] { readSvg(file, {}); }));
+    }
+
+    // Every line is gone through for each of the views around it.
+    void viewsInViews() {
+        constexpr int kDeep = 200;
+        const QByteArray file =
+            svgOf(QByteArray("<svg width=\"9\" height=\"9\">").repeated(kDeep) + "<path d=\"M1 1" +
+                  QByteArray("h1v1h-1v-1").repeated(700'000) + "\"/>" +
+                  QByteArray("</svg>").repeated(kDeep));
+        QVERIFY(ends([file] { readSvg(file, {}); }));
+    }
+
+    void copiesInSvg_data() {
+        QTest::addColumn<QByteArray>("copied");
+        QTest::addColumn<int>("copies");
+        QTest::newRow("elements that draw nothing")
+            << QByteArray("<defs/>").repeated(100'000) << 10'000;
+        QTest::newRow("long style")
+            << "<path d=\"M1 1h1\" style=\"" + QByteArray(";").repeated(1'000'000) + "\"/>"
+            << 20'000;
+    }
+    // What is copied is gone through again for each copy.
+    void copiesInSvg() {
+        QFETCH(QByteArray, copied);
+        QFETCH(int, copies);
+        const QByteArray file = svgOf("<g id=\"a\">" + copied + "</g>" +
+                                      QByteArray("<use href=\"#a\"/>").repeated(copies));
+        QVERIFY(ends([file] { readSvg(file, {}); }));
+    }
+
+    // The name of a layer of the file is put before each of its colours.
+    void coloursInALongName() {
+        const QByteArray content =
+            "/OC/G BDC " +
+            repeated(200,
+                     [](int i) {
+                         return "0." + QByteArray::number(1000 + 4 * i) + " 0 0 RG 1 1 m 9 9 l S\n";
+                     }) +
+            "EMC";
+        const QByteArray file =
+            pdfOf({{1, "<</Type/Catalog/Pages 2 0 R/OCProperties<</OCGs[8 0 R]>>>>"},
+                   {2, "<</Type/Pages/Kids[3 0 R]>>"},
+                   {3, "<</Type/Page/Contents 4 0 R/Resources<</Properties<</G 8 0 R>>>>>>"},
+                   {4, streamOf(content)},
+                   {8, "<</Type/OCG/Name(" + QByteArray("n").repeated(1'000'000) + ")>>"}});
+        PdfOptions options;
+        options.layersByColour = true;
+        const Imported drawing = readPdf(file, options);
+        qsizetype letters = 0;
+        for (const ImportedLayer& layer : drawing.layers)
+            letters += layer.name.size();
+        QVERIFY2(letters < 10'000'000, qPrintable(QString::number(letters)));
+    }
+
+    void longNamesInCopies_data() {
+        QTest::addColumn<QByteArray>("blocks");
+        QTest::addColumn<int>("copies");
+        const QByteArray name = QByteArray("n").repeated(1'000'000) + '\n';
+        const auto block = [](const QByteArray& called, const QByteArray& content) {
+            return "0\nBLOCK\n2\n" + called + content + "0\nENDBLK\n";
+        };
+        const auto insert = [](const QByteArray& called) {
+            return "0\nINSERT\n2\n" + called + "10\n0\n20\n0\n";
+        };
+        const QByteArray line = "10\n0\n20\n0\n11\n5\n21\n0\n";
+        QTest::newRow("block") << block(name, "0\nLINE\n" + line) + block("A\n", insert(name))
+                               << 5000;
+        QTest::newRow("missing block") << block("A\n", insert(name)) << 5000;
+        QTest::newRow("layer") << block("A\n", "0\nLINE\n8\n" + name + line) << 500'000;
+        QTest::newRow("kind") << block("B\n", "0\n" + name) + block("A\n", insert("B\n"))
+                              << 1'000'000;
+    }
+    // One long name in a block with many copies, which cost the file nothing.
+    void longNamesInCopies() {
+        QFETCH(QByteArray, blocks);
+        QFETCH(int, copies);
+        DxfOptions options;
+        options.millimetresPerUnit = 1.0;
+        const QByteArray file =
+            "0\nSECTION\n2\nBLOCKS\n" + blocks +
+            "0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nINSERT\n2\nA\n10\n0\n20\n0\n"
+            "70\n" +
+            QByteArray::number(copies) + "\n0\nENDSEC\n0\nEOF\n";
+        QVERIFY(ends([file, options] { readDxf(file, options); }));
+    }
+};
+
+HOBEL_TEST_MAIN(ReviewM2Repairs)
+#include "review_m2_repairs.moc"
