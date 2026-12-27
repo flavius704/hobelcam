@@ -179,6 +179,47 @@ class TestCorner : public QObject {
     Q_OBJECT
 
 private slots:
+    // Teeth from the left and from the right that nearly touch with their ends, so that the reliefs
+    // at the corners would meet, though none reaches the other tooth. Reliefs are made from left to
+    // right, so all those on the left are there before the first on the right.
+    void reliefsThatMeetMuchEarlierOnes() {
+        constexpr int kTeeth = 300;
+        constexpr double kTop = 10.0 * kTeeth;
+        ContourBuilder build({-20, kTop});
+        build.lineTo({-20, -20});
+        build.lineTo({20, -20});
+        build.lineTo({20, kTop});
+        build.lineTo({10, kTop});
+        for (int i = kTeeth - 1; i >= 0; --i) {
+            build.lineTo({10, 10.0 * i + 4});
+            build.lineTo({0.5, 10.0 * i + 4});
+            build.lineTo({0.5, 10.0 * i});
+            build.lineTo({10, 10.0 * i});
+        }
+        build.lineTo({10, -10});
+        build.lineTo({-10, -10});
+        for (int i = 0; i < kTeeth; ++i) {
+            build.lineTo({-10, 10.0 * i});
+            build.lineTo({0, 10.0 * i});
+            build.lineTo({0, 10.0 * i + 4});
+            build.lineTo({-10, 10.0 * i + 4});
+        }
+        build.lineTo({-10, kTop});
+        const Contour teeth = *build.close();
+        const CornerOutcome out = dogbone(teeth, options(1.0));
+        int refused = 0;
+        for (const CornerReport& report : out.corners) {
+            const double x = teeth.segments()[report.vertex].start().x;
+            if (x == 0.0)
+                QCOMPARE(report.result, CornerResult::Treated);
+            if (x != 0.5)
+                continue;
+            QCOMPARE(report.result, CornerResult::CutsContour);
+            ++refused;
+        }
+        QCOMPARE(refused, 2 * kTeeth);
+    }
+
     void discAtStraightCorners_data();
     void discAtStraightCorners();
     void slotBelowRightAngles_data();

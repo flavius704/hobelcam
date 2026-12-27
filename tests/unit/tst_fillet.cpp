@@ -516,6 +516,81 @@ private slots:
         }
     }
 
+    // The side of a sharp tip between a line and a curve whose handle there says nothing: it has no
+    // length and lies along the line, or it points past the line and the curve soon comes back.
+    void tipsWithTinyHandles_data() {
+        QTest::addColumn<double>("handle");
+        QTest::addColumn<double>("past");
+        QTest::addColumn<double>("bend");
+        QTest::newRow("none, along the line") << 0.0 << 0.0 << 0.0;
+        for (const double handle : {1e-9, 1e-7, 1e-6}) {
+            QTest::addRow("%g along the line", handle) << handle << 0.0 << 0.0;
+            QTest::addRow("%g past the line", handle) << handle << 0.8 << 1.0;
+        }
+        QTest::newRow("long enough to count") << 1e-4 << 0.01 << 1.0;
+    }
+    void tipsWithTinyHandles() {
+        QFETCH(const double, handle);
+        QFETCH(const double, past);
+        QFETCH(const double, bend);
+        for (int k = 0; k < 400; ++k) {
+            const double angle = 0.0157 * k;
+            const double side = k % 2 == 0 ? 1.0 : -1.0;
+            const auto at = [&](double x, double y) {
+                y *= side;
+                return Vec2{x * std::cos(angle) - y * std::sin(angle) + 300.0,
+                            x * std::sin(angle) + y * std::cos(angle) - 200.0};
+            };
+            ContourBuilder build(at(-20, 0));
+            build.lineTo(at(0, 0));
+            build.cubicTo(at(-handle * std::cos(past), -handle * std::sin(past)), at(-5, bend),
+                          at(-5, 5));
+            const Contour there = *build.open();
+            // The curve is above the line, which comes from the left.
+            QVERIFY2(turnAt(there, 1) * side > 0.0, qPrintable(QString::number(k)));
+            QVERIFY2(turnAt(there.reversed(), 1) * side < 0.0, qPrintable(QString::number(k)));
+        }
+    }
+
+    // Curves that leave the corner side by side, turn back within a tenth of a millimetre and cross
+    // on the way. The bend at the corner does not say which is on the left where they part.
+    void tipsOfCurvesThatTurnBack() {
+        struct Tip {
+            Vec2 out1, out2, outEnd, in2, in1, inStart;
+        };
+        const Tip tips[] = {
+            {{0.049253, 0},
+             {0.034741, -0.000096},
+             {0.001777, -0.000532},
+             {0.059909, 0},
+             {0.039516, -0.000231},
+             {0.038178, 0.000793}},
+            {{0.099247, 0},
+             {0.177279, 0.000041},
+             {0.101465, -0.000943},
+             {0.065187, 0},
+             {0.095142, -0.000011},
+             {0.043370, 0.000179}},
+            {{0.056711, 0},
+             {0.085783, 0.000484},
+             {0.058055, -0.000678},
+             {0.029926, 0},
+             {0.048263, 0.000115},
+             {0.011185, 0.000509}},
+        };
+        for (const Tip& tip : tips) {
+            for (const double side : {1.0, -1.0}) {
+                const auto at = [&](Vec2 p) { return Vec2{p.x, p.y * side}; };
+                ContourBuilder build(at(tip.inStart));
+                build.cubicTo(at(tip.in1), at(tip.in2), {0, 0});
+                build.cubicTo(at(tip.out1), at(tip.out2), at(tip.outEnd));
+                const Contour there = *build.open();
+                QVERIFY(turnAt(there, 1) * side > 0.0);
+                QVERIFY(turnAt(there.reversed(), 1) * side < 0.0);
+            }
+        }
+    }
+
     void manyCurvesTakeNoTime() {
         ContourBuilder build({0, 0});
 #ifdef __SANITIZE_ADDRESS__
