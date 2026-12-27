@@ -10878,7 +10878,7 @@ private slots:
     void closesDuringALongCommand_data() {
         QTest::addColumn<QString>("answer");
         QTest::newRow("cancel") << str("Cancel");
-        QTest::newRow("close") << str("Close Without It");
+        QTest::newRow("close") << str("Close Without Waiting");
     }
     void closesDuringALongCommand() {
         QFETCH(const QString, answer);
@@ -14686,7 +14686,7 @@ private slots:
         const auto boxes = window.findChildren<QMessageBox*>();
         QCOMPARE(boxes.size(), 1);
         QVERIFY(boxes.front()->text().contains(str("not finished yet")));
-        QVERIFY(press(boxes.front(), "Close Without It"));
+        QVERIFY(press(boxes.front(), "Close Without Waiting"));
         QVERIFY(press(question(window), "Don't Save"));
         QVERIFY(until([&] { return window.projectCount() == 0; }));
     }
@@ -14860,8 +14860,54 @@ private slots:
         QVERIFY(until([&] { return shop.window.projectCount() == 0; }));
     }
 
-    // "Without it" also holds if saving is asked about next and it ends meanwhile.
-    void savesWithoutTheUnfinished() {
+    // Closing goes on at once if what it waited for is not wanted any more.
+    void closesOnceTheLastIsCancelled() {
+        Workshop shop(1);
+        savedOnce(shop);
+        auto& c = const_cast<ProjectClient&>(shop.project());
+        const auto pid = static_cast<pid_t>(pidOf(shop.project().path()));
+        QCOMPARE(::kill(pid, SIGSTOP), 0);
+        c.command(str("query.list"), {}, {});
+        const std::int64_t last =
+            c.command(str("arrange.delete"), obj({{"objects", str("v1")}}), {});
+        action(shop.window, "Close Project")->trigger();
+        c.cancel(last);
+        QTest::qWait(1500);
+        const bool isAsking = !shop.window.findChildren<QMessageBox*>().isEmpty();
+        QCOMPARE(::kill(pid, SIGCONT), 0);
+        QVERIFY(!isAsking);
+        QVERIFY(until([&] { return shop.window.projectCount() == 0; }));
+    }
+
+    // A save that is refused while the question of closing about it is open.
+    void aRefusedSaveDuringTheLastQuestion() {
+        makeFile("a.hbl");
+        Hosts slow = hosts();
+        slow.program = str(HOBEL_SLOW_HOST);
+        MainWindow window(slow);
+        window.show();
+        window.openProject(file("a.hbl"));
+        QVERIFY(shows(window, 0) && draw(window, 0));
+        write("a.hbl", "of somebody else");
+        auto& c = const_cast<ProjectClient&>(window.project(0)->client());
+        c.command(str("test.slow"), obj({{"ms", 3000}}), {});
+        action(window, "Save")->trigger();
+        action(window, "Close Project")->trigger();
+        QVERIFY(press(question(window), "Close Without Waiting"));
+        QVERIFY(until([&] {
+            const auto* box = question(window);
+            return box && box->text().contains(str("changed by another program"));
+        }));
+        QVERIFY(press(question(window), "Cancel"));
+        QTest::qWait(100);
+        action(window, "Close Project")->trigger();
+        QVERIFY(press(question(window), "Don't Save"));
+        QVERIFY(until([&] { return window.projectCount() == 0; }));
+    }
+
+    // Closing does not wait for it, but does not stop it either: what has ended by the time of
+    // Save is on the sheet, and is saved with the rest.
+    void savesWhatHasEndedMeanwhile() {
         makeFile("a.hbl");
         Hosts slow = hosts();
         slow.program = str(HOBEL_SLOW_HOST);
@@ -14872,7 +14918,7 @@ private slots:
         auto& c = const_cast<ProjectClient&>(window.project(0)->client());
         c.command(str("test.slow"), obj({{"ms", 3000}}), {});
         action(window, "Close Project")->trigger();
-        QVERIFY(press(question(window), "Close Without It"));
+        QVERIFY(press(question(window), "Close Without Waiting"));
         QTest::qWait(100);
         QMessageBox* box = question(window);
         QVERIFY(box && box->text().contains(str("Save the changes")));
@@ -14881,7 +14927,7 @@ private slots:
         QVERIFY(until([&] { return window.projectCount() == 0; }));
         window.openProject(file("a.hbl"));
         QVERIFY(shows(window, 0));
-        QCOMPARE(objectsIn(window.project(0)->client()), std::size_t(2));
+        QCOMPARE(objectsIn(window.project(0)->client()), std::size_t(3));
     }
 
     // The window with several projects, the first one busy.
@@ -14900,13 +14946,13 @@ private slots:
         window.close();
         window.close();
         QMessageBox* box = question(window);
-        QVERIFY(box && box->text().contains(str("Close b without it?")));
+        QVERIFY(box && box->text().contains(str("Close b without waiting for it?")));
         QVERIFY(press(box, "Cancel"));
         QTest::qWait(1500);
         QCOMPARE(window.projectCount(), 2);
         QVERIFY(window.isVisible() && window.findChildren<QMessageBox*>().isEmpty());
         window.close();
-        QVERIFY(press(question(window), "Close Without It"));
+        QVERIFY(press(question(window), "Close Without Waiting"));
         QVERIFY(until([&] { return window.projectCount() == 0 && !window.isVisible(); }));
     }
 
