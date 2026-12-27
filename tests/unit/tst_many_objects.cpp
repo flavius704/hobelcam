@@ -109,7 +109,10 @@ const char* const kEllipses = "ellipses";
 const char* const kRound = "round corners";
 
 ObjectPtr shapeOf(const QString& kind, const Id& id, double x, double y) {
-    Path path;
+    // Filled where it stays: moving it into place makes one compiler warn about members that a
+    // shape does not have.
+    const auto object = std::make_shared<Object>(Object{id, Path{}, {}});
+    Path& path = std::get<Path>(object->content);
     if (kind == str(kEllipses)) {
         const EllipseShape shape{x, y, 0.4, 0.3};
         path.contours.push_back(*geom::ellipseOutline({x, y}, shape.rx, shape.ry, {}));
@@ -120,7 +123,7 @@ ObjectPtr shapeOf(const QString& kind, const Id& id, double x, double y) {
             *geom::rectangleOutline({x, y}, shape.width, shape.height, shape.radius));
         path.live = shape;
     }
-    return std::make_shared<const Object>(Object{id, std::move(path), {}});
+    return object;
 }
 
 // `count` shapes over a number of layers, and in groups of so many, or on their own for 1.

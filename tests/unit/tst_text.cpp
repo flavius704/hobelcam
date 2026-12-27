@@ -888,9 +888,13 @@ void TestText::needsAnApplication() {
 int main(int argc, char** argv) {
     std::vector<char*> arguments(argv, argv + argc);
     char platform[] = "-platform";
-    char offscreen[] = "offscreen";
+#ifdef Q_OS_WIN
+    char name[] = "windows"; // as hobel does, for the fonts
+#else
+    char name[] = "offscreen";
+#endif
     arguments.push_back(platform);
-    arguments.push_back(offscreen);
+    arguments.push_back(name);
     int count = static_cast<int>(arguments.size());
     withoutApplication = refusalOf(shapeOf(kNoto, QStringLiteral("A")));
     QGuiApplication app(count, arguments.data());

@@ -348,8 +348,7 @@ private slots:
         } else if (reason == u"missing") {
             QVERIFY(QFile::remove(path));
         } else if (reason == u"unreadable") {
-            QVERIFY(QFile::setPermissions(path, QFile::Permissions()));
-            if (bytesOf(path) == before)
+            if (!QFile::setPermissions(path, QFile::Permissions()) || bytesOf(path) == before)
                 QSKIP("This account may read everything.");
         } else {
             QVERIFY(QFile::rename(path, file("other.hbl")) && QFile::link(file("other.hbl"), path));
@@ -550,9 +549,11 @@ private slots:
         QVERIFY(gui && doneAt(draw(*gui)) == 1);
         QCOMPARE(saveAs(*gui, "job.hbl"), saved(file("job.hbl"), 1));
         QCOMPARE(doneAt(draw(*gui)), 2);
+#ifndef Q_OS_WIN // where Qt makes a shortcut, which is a file of its own
         QVERIFY(QFile::link(file("job.hbl"), file("link.hbl")));
         QCOMPARE(saveAs(*gui, "link.hbl"), saved(file("job.hbl"), 2));
         QVERIFY(QFileInfo(file("link.hbl")).isSymLink());
+#endif
         write(file("job.hbl"), "x");
         QCOMPARE(codeOf(saveAs(*gui, "job.hbl")), str("file_changed"));
         QCOMPARE(doneAt(saveAs(*gui, "job.hbl", true)), 2);

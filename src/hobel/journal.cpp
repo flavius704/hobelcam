@@ -252,7 +252,13 @@ std::optional<Error> Reader::finish() const {
 // ---- JournalFolder
 
 JournalFolder JournalFolder::ofUser() {
-    const QString state = QStandardPaths::writableLocation(QStandardPaths::GenericStateLocation);
+    QString state = QStandardPaths::writableLocation(QStandardPaths::GenericStateLocation);
+#ifdef Q_OS_WIN
+    // Elsewhere Qt looks at this itself. Without it a test would work on the records of the user.
+    const QString other = qEnvironmentVariable("XDG_STATE_HOME");
+    if (QDir::isAbsolutePath(other))
+        state = QDir::fromNativeSeparators(other);
+#endif
     // Otherwise it would be a folder in the current directory.
     return JournalFolder(QDir::isAbsolutePath(state) ? state + text("/hobelcam/recovery")
                                                      : QString());

@@ -105,7 +105,7 @@ std::optional<UnsavedProject> projectOf(const QString& file, const JournalFolder
         found.path = path.value().toPass();
         found.isUntitled = path.value().isUntitled();
         found.state = stateOf(glance->state);
-    } else if (!path || glance->isItsOwn || glance->state != Journal::Glance::State::Damaged) {
+    } else if (glance->isItsOwn || glance->state != Journal::Glance::State::Damaged) {
         found.path = glance->project;
         found.state =
             !path && path.error().code == u"not_found" ? State::NoFolder : State::OtherFile;

@@ -344,6 +344,9 @@ private slots:
     // the lock of the path in there keeps nobody away, and only the journal does.
 
     void registryGoneAfterAnEdit() {
+#ifdef Q_OS_WIN
+        QSKIP("The folder of the registry stays there as long as a host is registered.");
+#endif
         auto first = start(path("job.hbl"), Mode::New);
         QVERIFY(first.peer && draw(*first.peer) == 1 && doneAt(save(*first.peer)) == 1);
         for (int i = 2; i <= 3; ++i) { // with unsaved changes, and with none
@@ -361,6 +364,9 @@ private slots:
     }
 
     void registryGoneBeforeAnEdit() {
+#ifdef Q_OS_WIN
+        QSKIP("The folder of the registry stays there as long as a host is registered.");
+#endif
         auto first = start(path("job.hbl"), Mode::New);
         QVERIFY(first.peer && draw(*first.peer) == 1 && doneAt(save(*first.peer)) == 1);
         QCOMPARE(close(*first.peer), QString());
@@ -397,6 +403,9 @@ private slots:
 
     // Such a host can still save under another path, and what it has stays safe.
     void registryGoneAndUntitled() {
+#ifdef Q_OS_WIN
+        QSKIP("The folder of the registry stays there as long as a host is registered.");
+#endif
         const ProjectPath none = ProjectPath::untitled();
         const QJsonObject other = obj({{"path", file("other.hbl")}});
         auto gui = start(none, Mode::New);
@@ -416,6 +425,9 @@ private slots:
     // Only what is in the folder is removed. The end of the first host must not take the record
     // of the second with it, or no program finds the second one again.
     void registryEmptied() {
+#ifdef Q_OS_WIN
+        QSKIP("A test cannot have a registry of its own there, and must not empty that of the user.");
+#endif
         auto first = start(path("job.hbl"), Mode::New);
         QVERIFY(first.peer && draw(*first.peer) == 1 && doneAt(save(*first.peer)) == 1);
         QCOMPARE(close(*first.peer), QString());
@@ -691,6 +703,19 @@ private slots:
         QCOMPARE(offered().size(), 2);
     }
 
+    // Something else at the place of a project: a link, or a folder where Qt would only make a
+    // shortcut.
+    static bool anotherAt(const QString& what, const QString& place) {
+#ifdef Q_OS_WIN
+        return QFile::exists(what) && QDir().mkdir(place);
+#else
+        return QFile::link(what, place);
+#endif
+    }
+    static bool isTakenAway(const QString& place) {
+        return QFile::remove(place) || QDir().rmdir(place);
+    }
+
     // What cannot be recovered now is named with the reason, and nothing changes it.
     void leftOut() {
         const auto all = [] {
@@ -709,12 +734,12 @@ private slots:
 
         write(file("theirs.hbl"), "of somebody else");
         QVERIFY(QFile::rename(file("job.hbl"), file("mine.hbl")) &&
-                QFile::link(file("theirs.hbl"), file("job.hbl")));
+                anotherAt(file("theirs.hbl"), file("job.hbl")));
         QCOMPARE(offered(), QStringList());
         QCOMPARE(offered(true), QStringList(str("other file job.hbl")));
         QCOMPARE(all().front().path, file("job.hbl"));
         QCOMPARE(all().front().record, at);
-        QVERIFY(QFile::remove(file("job.hbl")) && QDir(m_dir->path()).mkdir(str("job.hbl")));
+        QVERIFY(isTakenAway(file("job.hbl")) && QDir(m_dir->path()).mkdir(str("job.hbl")));
         QCOMPARE(offered(true), QStringList(str("other file job.hbl")));
         QVERIFY(QDir(m_dir->path()).rmdir(str("job.hbl")) &&
                 QFile::rename(file("mine.hbl"), file("job.hbl")));
@@ -725,10 +750,10 @@ private slots:
         wrong[wrong.size() / 2] = char(wrong[wrong.size() / 2] ^ 1);
         write(at, wrong);
         QVERIFY(QFile::rename(file("job.hbl"), file("mine.hbl")) &&
-                QFile::link(file("theirs.hbl"), file("job.hbl")));
+                anotherAt(file("theirs.hbl"), file("job.hbl")));
         QCOMPARE(offered(true), QStringList(str("other file job.hbl")));
         QCOMPARE(all().front().path, file("job.hbl"));
-        QVERIFY(QFile::remove(file("job.hbl")) && QFile::rename(file("mine.hbl"), file("job.hbl")));
+        QVERIFY(isTakenAway(file("job.hbl")) && QFile::rename(file("mine.hbl"), file("job.hbl")));
 
         // The start is damaged, with whole records behind it or without any.
         wrong = before;
@@ -747,6 +772,10 @@ private slots:
 
     // A folder that is moved while a host has its project open does not make that a left one.
     void inUseWithoutItsFolder() {
+#ifdef Q_OS_WIN
+        QSKIP("Only the registration says there who has a record open, and it is under the old "
+              "path.");
+#endif
         QVERIFY(QDir(m_dir->path()).mkdir(str("stick")));
         auto gui = start(path("stick/job.hbl"), Mode::New);
         QVERIFY(gui.peer && draw(*gui.peer) == 1);
@@ -969,7 +998,13 @@ private slots:
 
     // Review of M1-67. Wherever a record is damaged that tells of two files, it is listed for the
     // one that it is about now, or for none. In both places something else is in the way.
+    void damagedAfterSaveAs_data() {
+        QTest::addColumn<bool>("isFolder");
+        QTest::newRow("another file") << false;
+        QTest::newRow("a folder") << true;
+    }
     void damagedAfterSaveAs() {
+        QFETCH(const bool, isFolder);
         auto gui = start(path("a.hbl"), Mode::New);
         QVERIFY(gui.peer && draw(*gui.peer) == 1 && doneAt(save(*gui.peer)) == 1);
         QCOMPARE(doneAt(gui.peer->command("project.save-as", obj({{"path", file("b.hbl")}}))), 1);
@@ -980,7 +1015,9 @@ private slots:
         QVERIFY(before.contains("a.hbl") && before.contains("b.hbl"));
         write(file("theirs.hbl"), "of somebody else");
         for (const char* name : {"a.hbl", "b.hbl"})
-            QVERIFY(QFile::remove(file(name)) && QFile::link(file("theirs.hbl"), file(name)));
+            QVERIFY(
+                QFile::remove(file(name)) &&
+                (isFolder ? QDir().mkdir(file(name)) : anotherAt(file("theirs.hbl"), file(name))));
         int named = 0, unnamed = 0;
         for (qsizetype i = 0; i < before.size(); i += 7) {
             QByteArray wrong = before;
@@ -991,6 +1028,38 @@ private slots:
                 QVERIFY2(each.path.isEmpty() || each.path == file("b.hbl"), qPrintable(each.path));
                 ++(each.path.isEmpty() ? unnamed : named);
             }
+            QCOMPARE(bytesOf(at), wrong);
+        }
+        QVERIFY(named > 0 && unnamed > 0);
+    }
+
+    // Review of M0-08. The same with the folder of both gone, as that of a disk that is not in.
+    void damagedAfterSaveAsWithoutItsFolder() {
+        QVERIFY(QDir(m_dir->path()).mkdir(str("stick")));
+        auto gui = start(path("stick/a.hbl"), Mode::New);
+        QVERIFY(gui.peer && draw(*gui.peer) == 1 && doneAt(save(*gui.peer)) == 1);
+        const QString now = file("stick/b.hbl");
+        QCOMPARE(doneAt(gui.peer->command("project.save-as", obj({{"path", now}}))), 1);
+        QCOMPARE(draw(*gui.peer), 2);
+        // Damage to the last one looks like an end that a crash has cut off.
+        QCOMPARE(draw(*gui.peer), 3);
+        kill(gui);
+        const QString at = journalOf(path("stick/b.hbl"));
+        const QByteArray before = bytesOf(at);
+        QVERIFY(QDir(m_dir->path()).rename(str("stick"), str("away")));
+        QCOMPARE(offered(true), QStringList(str("no folder b.hbl")));
+        int named = 0, unnamed = 0;
+        for (qsizetype i = 0; i < before.size(); i += 7) {
+            QByteArray wrong = before;
+            wrong[i] = char(wrong[i] ^ 1);
+            write(at, wrong);
+            const auto all =
+                host::unsavedProjects(JournalFolder::ofUser(), Registry::open().value());
+            QCOMPARE(all.size(), std::size_t(1)); // never left out
+            QCOMPARE(all.front().record, at);
+            const QString& name = all.front().path;
+            QVERIFY2(name.isEmpty() || name == now, qPrintable(name));
+            ++(name.isEmpty() ? unnamed : named);
             QCOMPARE(bytesOf(at), wrong);
         }
         QVERIFY(named > 0 && unnamed > 0);

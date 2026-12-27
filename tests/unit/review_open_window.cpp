@@ -45,6 +45,12 @@ class OpenWindowReview : public QObject {
                                      proto::socketRules())
             .value();
     }
+    // Where the program looks. On Linux that is the folder of registry(), by XDG_RUNTIME_DIR. On
+    // Windows nothing can move it, and other tests may use it at the same time, so that only the
+    // hosts are there.
+    static shell::Hosts hosts() {
+        return {proto::Registry::open().value(), QStringLiteral(HOBEL_PROGRAM), {}};
+    }
     QString windowAddress() const {
         const auto record = registry().find(proto::ProjectPath::ofTheWindow()).value();
         return record ? registry().address(*record).value() : QString();
@@ -325,7 +331,7 @@ private slots:
             makeFile(QStringLiteral("a"), QStringLiteral("a.hbl")) + QStringLiteral("/a.hbl");
         const QString b =
             makeFile(QStringLiteral("b"), QStringLiteral("b.hbl")) + QStringLiteral("/b.hbl");
-        shell::MainWindow window({registry(), QStringLiteral(HOBEL_PROGRAM), {}});
+        shell::MainWindow window(hosts());
         window.show();
         window.openProject(a);
         const auto isReady = [&] { return window.project(0)->isReady(); };
@@ -349,7 +355,7 @@ private slots:
         const QString name = QStringLiteral("a.hbl");
         const QString a = makeFile(QStringLiteral("a"), name) + u'/' + name;
         const QString other = makeFile(QStringLiteral("b"), name) + u'/' + name;
-        shell::MainWindow window({registry(), QStringLiteral(HOBEL_PROGRAM), {}});
+        shell::MainWindow window(hosts());
         window.show();
         window.openProject(a);
         QVERIFY(QTest::qWaitFor([&] { return window.project(0)->isReady(); }, 20000));
@@ -367,8 +373,10 @@ private slots:
             QVERIFY(QTest::qWaitFor([&] { return window.project(i)->isReady(); }, 20000));
             open << window.project(i)->client().path();
         }
-        QVERIFY(open.contains(QFileInfo(a).canonicalFilePath()));
-        QVERIFY(open.contains(QFileInfo(other).canonicalFilePath()));
+        QVERIFY(open.contains(
+            proto::ProjectPath::of(a, proto::ProjectPath::For::Existing).value().shared()));
+        QVERIFY(open.contains(
+            proto::ProjectPath::of(other, proto::ProjectPath::For::Existing).value().shared()));
 
         // Nothing is left over from that.
         const QPointer<shell::ProjectTab> first = window.project(0);
@@ -403,7 +411,7 @@ private:
             // As in main().
             FileInbox inbox(registry());
             QVERIFY(inbox.take());
-            shell::MainWindow window({registry(), QStringLiteral(HOBEL_PROGRAM), {}});
+            shell::MainWindow window(hosts());
             window.show();
             connect(&inbox, &FileInbox::arrived, &window, &shell::MainWindow::openPassed);
             connect(qGuiApp, &QGuiApplication::lastWindowClosed, &inbox, &FileInbox::stop);
