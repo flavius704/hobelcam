@@ -371,19 +371,21 @@ private:
             return std::tuple(each.first, each.second, each.segment, each.stretch.from);
         });
         std::vector<Way> overlapping;
+        std::vector<double> starts; // of the first contour, which can be long and run along many
         for (std::size_t i = 0; i < m_overlaps.size();) {
+            if (i == 0 || m_overlaps[i - 1].first != m_overlaps[i].first)
+                starts = startsOf(*m_contours[m_overlaps[i].first]);
             std::size_t end = i;
             while (end < m_overlaps.size() && m_overlaps[end].first == m_overlaps[i].first &&
                    m_overlaps[end].second == m_overlaps[i].second)
                 ++end;
-            overlapsOf(i, end, overlapping);
+            overlapsOf(i, end, starts, overlapping);
             i = end;
         }
         // What runs along another for long enough does not cross it there as well.
         std::ranges::sort(overlapping, {},
                           [](const Way& w) { return std::pair(w.contour, w.from); });
         std::ranges::stable_sort(m_unsure, {}, &Crossing::contour);
-        std::vector<double> starts;
         for (std::size_t i = 0; i < m_unsure.size(); ++i) {
             const Crossing& each = m_unsure[i];
             const Contour& contour = *m_contours[each.contour];
@@ -403,11 +405,11 @@ private:
 
     // Of two contours, or of one with itself. Only where the stretches hang together for long
     // enough is it an overlap: what crosses another at many places does not run along it.
-    void overlapsOf(std::size_t begin, std::size_t end, std::vector<Way>& overlapping) {
+    void overlapsOf(std::size_t begin, std::size_t end, const std::vector<double>& starts,
+                    std::vector<Way>& overlapping) {
         const std::uint32_t index = m_overlaps[begin].first;
         const std::uint32_t other = m_overlaps[begin].second;
         const Contour& contour = *m_contours[index];
-        const std::vector<double> starts = startsOf(contour);
         struct Chain {
             double from, to;
             double covered; // some of it may be there more than once
