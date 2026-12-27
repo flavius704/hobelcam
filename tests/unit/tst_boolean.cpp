@@ -807,6 +807,10 @@ void TestBoolean::partsLimit() {
     PartsLimit less{1000, 50};
     QVERIFY(!mergeOverlaps(region(apart, FillRule::NonZero), {}, &less));
     QVERIFY(less.isExceeded);
+    // Fewer than their edges, so that they are not even looked at.
+    PartsLimit fewer{1000, 30};
+    QVERIFY(!mergeOverlaps(region(apart, FillRule::NonZero), {}, &fewer));
+    QVERIFY(fewer.isExceeded);
     PartsLimit enough{1000, 1000};
     QCOMPARE(mergeOverlaps(region(apart, FillRule::NonZero), {}, &enough)->size(), std::size_t(40));
     // It says how the last call went.

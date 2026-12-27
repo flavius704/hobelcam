@@ -303,6 +303,11 @@ bool Combiner::add(const Region& region, std::size_t operand) {
         const Bounds box = contour.bounds();
         if (!(std::max({-box.min.x, -box.min.y, box.max.x, box.max.y}) < kLargest))
             return false;
+        // Each edge makes a part at least. Counted before they take any memory.
+        if (contour.segments().size() + m_sources.size() > m_limit.mostWithCuts) {
+            refuse();
+            return false;
+        }
         // Before all others, so that corners of the input stay where they are.
         const std::size_t first = m_sources.size();
         for (const Segment& s : contour.segments()) {
@@ -870,6 +875,10 @@ std::optional<std::vector<Contour>> Combiner::run(BooleanOperation operation,
             if (t > 0.0 && t < 1.0)
                 cuts.push_back({t, m_nodes.at(s.pointAt(t))});
         addPieces(i, 0.0, 1.0, m_sources[i].start, m_sources[i].end, std::move(cuts), m_pieces);
+        if (m_pieces.size() > m_limit.mostWithCuts) {
+            refuse();
+            return std::nullopt;
+        }
     }
     cutWhereTheyMeet();
     mergeEqual();
