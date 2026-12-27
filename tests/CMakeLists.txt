@@ -182,6 +182,8 @@ hobel_test(tst_ai SOURCES unit/tst_ai.cpp support/imported_text.h DEPENDS hobel_
 hobel_test(tst_wmf SOURCES unit/tst_wmf.cpp support/imported_text.h DEPENDS hobel_io)
 hobel_test(review_import_readers
     SOURCES unit/review_import_readers.cpp support/imported_text.h DEPENDS hobel_io)
+hobel_test(review_m2_readers
+    SOURCES unit/review_m2_readers.cpp support/imported_text.h DEPENDS hobel_io)
 hobel_test(tst_svg_write SOURCES unit/tst_svg_write.cpp support/imported_text.h DEPENDS hobel_io)
 hobel_test(tst_dxf_write SOURCES unit/tst_dxf_write.cpp support/imported_text.h DEPENDS hobel_io)
 hobel_test(tst_pdf SOURCES unit/tst_pdf.cpp support/imported_text.h DEPENDS hobel_io)
