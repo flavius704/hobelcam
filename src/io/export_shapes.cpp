@@ -63,8 +63,9 @@ std::optional<Circle> wholeCircle(const geom::Contour& contour) {
         if ((segment.sweep() > 0.0) != (longest->sweep() > 0.0))
             return {};
     }
-    // Closed and all one way: a whole number of turns.
-    if (std::abs(turned) > 3.0 * std::numbers::pi)
+    // Closed and all one way: a whole number of turns. None at all are two arcs so flat that each
+    // is on the circle of the other, with a sliver between them.
+    if (std::abs(turned) < std::numbers::pi || std::abs(turned) > 3.0 * std::numbers::pi)
         return {};
     return circle;
 }
