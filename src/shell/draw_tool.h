@@ -169,6 +169,9 @@ public:
     const std::optional<SheetIndex::Outline>& line() const { return m_line; }
     // What has become of it in the sheet of now.
     void setLine(std::optional<SheetIndex::Outline> line);
+    // The object that is known to be a group. No text goes along a line in it.
+    void setGroup(std::optional<doc::Id> group);
+    const std::optional<doc::Id>& group() const { return m_group; }
 
     // Both ends of an arc are there. Its bend takes a press of its own.
     bool isEndSet() const { return m_isEndSet; }
@@ -230,6 +233,7 @@ private:
     bool has(Held held) const;
     void release();                   // what was typed
     bool isAlong() const { return m_tool->shape == DrawTool::Shape::CurveText; }
+    bool isLineInGroup() const { return m_line && m_line->drawable->id == m_group; }
     doc::TextShape textShape() const; // at the origin
     Wording wording() const;          // with the line, which may be long
     bool hasLettersOfLine() const;    // and not of the line that the pointer was over before
@@ -251,6 +255,7 @@ private:
     std::optional<Bend> m_bendBefore; // of the last arc, which may be made again somewhere else
     Lettering m_lettering;
     std::optional<SheetIndex::Outline> m_line;
+    std::optional<doc::Id> m_group;
     std::shared_ptr<const Letters> m_letters; // may be those of what it was before
     bool m_isClosed = false;
     bool m_canBend = false; // the last press was on the last point

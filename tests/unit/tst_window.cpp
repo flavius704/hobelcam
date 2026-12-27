@@ -6999,8 +6999,8 @@ private slots:
             return writing.text().toPlainText() == str("long");
         }));
         QCOMPARE(shop.messages.size(), 1);
-        QVERIFY(shop.messages[0].contains(str("longer curve")) ||
-                shop.messages[0].contains(str("mm long and the curve only")));
+        QVERIFY2(shop.messages[0].contains(str("mm long and the line only")),
+                 qPrintable(shop.messages[0]));
         QCOMPARE(objectsIn(shop.project()), std::size_t(8));
     }
 
@@ -7055,7 +7055,7 @@ private slots:
             return !shop.messages.isEmpty();
         }));
         QVERIFY(shop.settles());
-        QVERIFY2(shop.messages[0].contains(str("beyond an end of the curve")),
+        QVERIFY2(shop.messages[0].contains(str("beyond an end of the line")),
                  qPrintable(shop.messages[0]));
         QVERIFY(
             strip.becomes("Text Along a Line size 30 letter-spacing 12.5 distance 1.25 offset 90"));
@@ -7113,6 +7113,88 @@ private slots:
         QVERIFY2(said.contains(str("Ungroup")), qPrintable(said));
     }
 
+    // The hint says so before anybody clicks, and no letters promise anything else.
+    void saysThatALineIsInAGroup() {
+        QSettings().remove(str("draw"));
+        Workshop shop(3);
+        QCOMPARE(run(shop.project(), "arrange.group", obj({{"objects", "v1 v2"}})), QString());
+        QVERIFY(hasObjects(shop, 2) && shop.settles());
+        action(shop.window, "Text")->trigger();
+        const Writing writing{shop};
+        const auto says = [&](bool isGrouped) {
+            return until([&] {
+                shop.agent->pump();
+                return writing.strip.hint().contains(str("in a group")) == isGrouped &&
+                       shop.canvas().drawing()->letters().has_value() == !isGrouped;
+            });
+        };
+        for (int i = 0; i < 2; ++i) { // the second time with a tool that knows nothing yet
+            writing.choose("place", 1);
+            writing.text().setPlainText(str("ab"));
+            writing.strip.type(str("size 5"));
+            shop.go({30, 10});
+            QVERIFY(says(true));
+            shop.go({230, 10});
+            QVERIFY(says(false));
+            shop.go({130, 10}); // the same group
+            QVERIFY(says(true));
+            shop.click({130, 10});
+            QCOMPARE(writing.text().toPlainText(), str("ab"));
+            QCOMPARE(shop.messages, QStringList{});
+            writing.choose("place", 0);
+        }
+        // Someone groups the line that is chosen, and lets it go again.
+        writing.choose("place", 1);
+        shop.go({230, 10});
+        QVERIFY(says(false));
+        const doc::Id group = shop.project().view()->sheets[0].layers[0].drawables[0]->id;
+        QVERIFY(shop.isDoneUnseen("arrange.group", obj({{"objects", group + str(" v3")}})));
+        QVERIFY(hasObjects(shop, 1));
+        shop.go({230, 11});
+        QVERIFY(says(true));
+        const doc::Id both = shop.project().view()->sheets[0].layers[0].drawables[0]->id;
+        QVERIFY(shop.isDoneUnseen("arrange.ungroup", obj({{"objects", both}})));
+        QVERIFY(hasObjects(shop, 2));
+        shop.go({230, 10});
+        QVERIFY(says(false));
+        shop.click({230, 10});
+        QVERIFY(hasObjects(shop, 3));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    // With the names on the strip, and with numbers as the system writes them.
+    void saysHowMuchTooLong() {
+        QSettings().remove(str("draw"));
+        Workshop shop(1);
+        line(shop, {0, 100}, {10.5, 100});
+        QVERIFY(hasObjects(shop, 2) && shop.settles());
+        action(shop.window, "Text")->trigger();
+        const Writing writing{shop};
+        writing.choose("place", 1);
+        writing.write("HHHH");
+        writing.strip.type(str("size 20"));
+        shop.go({5, 100});
+        const auto known = [&] {
+            return until([&] { return !shop.canvas().drawing()->lettersWanted(); });
+        };
+        QVERIFY(known());
+        const auto isPlain = [](const QString& said) {
+            for (const char* name : {" em ", "letter_spacing", "offset", "align.", "curve"})
+                if (said.contains(str(name)))
+                    return false;
+            return true;
+        };
+        const QString wide = writing.strip.hint();
+        QVERIFY2(wide.contains(str("the line only %1 mm").arg(numberText(10.5))), qPrintable(wide));
+        QVERIFY2(isPlain(wide), qPrintable(wide));
+        writing.strip.type(str("size 2 offset 200.5"));
+        QVERIFY(known());
+        const QString beyond = writing.strip.hint();
+        QVERIFY2(beyond.contains(str("beyond an end of the line")), qPrintable(beyond));
+        QVERIFY2(beyond.contains(QLocale().decimalPoint()), qPrintable(beyond));
+        QVERIFY2(isPlain(beyond), qPrintable(beyond));
+    }
+
     // The way to place it is changed while the host still thinks about the last text.
     void anotherPlaceBeforeTheRefusal() {
         QSettings().remove(str("draw"));
@@ -7132,8 +7214,34 @@ private slots:
             shop.agent->pump();
             return !shop.messages.isEmpty();
         }));
-        QEXPECT_FAIL("", "M5-39: the words are lost", Continue);
         QCOMPARE(writing.text().toPlainText(), str("ab"));
+    }
+
+    // They wait for the next time that there is a text tool, and do not replace newer ones.
+    void anotherToolBeforeTheRefusal() {
+        for (const bool isNewer : {false, true}) {
+            QSettings().remove(str("draw"));
+            Workshop shop(1);
+            QVERIFY(shop.settles());
+            action(shop.window, "Text")->trigger();
+            const Writing writing{shop};
+            writing.choose("place", 1);
+            writing.write("ab");
+            writing.strip.type(str("size 5"));
+            shop.go({30, 10});
+            QVERIFY(writing.hasLetters());
+            QVERIFY(shop.isDoneUnseen("arrange.delete", obj({{"objects", "v1"}})));
+            shop.click({30, 10});
+            if (isNewer)
+                writing.write("cd");
+            action(shop.window, "Line")->trigger();
+            QVERIFY(until([&] {
+                shop.agent->pump();
+                return !shop.messages.isEmpty();
+            }));
+            action(shop.window, "Text")->trigger();
+            QCOMPARE(writing.text().toPlainText(), str(isNewer ? "cd" : "ab"));
+        }
     }
 
     void switchesThePlaceOfWords() {
