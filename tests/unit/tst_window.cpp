@@ -70,6 +70,7 @@
 #include <numbers>
 #include <numeric>
 #include <random>
+#include <set>
 
 using namespace hobel;
 using namespace hobel::shell;
@@ -13195,6 +13196,340 @@ private slots:
         QVERIFY(isRefused);
         QCOMPARE(answered, 1);
         QCOMPARE(objectsIn(*c), std::size_t(2));
+    }
+
+    // ---- Review of 78ca346
+
+    // A refused saving among random drawings, undos, redos, clicks and previews. In front of it all
+    // is carried out. Behind it only what is about a step that is newer than it.
+    void anythingAroundARefusedSave() {
+        write("there.hbl", "mine");
+        std::mt19937 random(20261227);
+        const auto pick = [&](int n) { return std::uniform_int_distribution(0, n - 1)(random); };
+        const auto nothing = [](const auto&) {};
+        int dropped = 0;
+        for (int run = 0; run < 15; ++run) {
+            auto c = ready(ProjectPath::untitled(), Mode::New);
+            for (int i = 0; i < 4; ++i)
+                QCOMPARE(WindowTest::run(*c, "draw.rectangle", rectangle()), QString());
+            c->undo(nothing);
+            QVERIFY(answersAll(*c));
+            // Numbers of the steps, as the person sees them. What there is differs by what is
+            // dropped.
+            std::vector<int> made{0, 1, 2};
+            std::vector<int> undone{3};
+            std::set<int> there{0, 1, 2};
+            int last = 3;
+            int oldest = 0; // that the saving does not hold
+            int answered = 0;
+            int expected = 0;
+            bool isRefused = false;
+            QString story;
+            const auto reply = [&](const auto&) { ++answered; };
+            const int before = pick(4);
+            for (int i = 0, n = before + 2 + pick(7); i < n; ++i) {
+                if (i == before) {
+                    c->command(str("project.save-as"), obj({{"path", file("there.hbl")}}),
+                               [&](const auto& outcome) {
+                                   isRefused = std::holds_alternative<proto::RpcError>(outcome);
+                               });
+                    oldest = last + 1;
+                    story += u'S';
+                }
+                const int what = pick(9);
+                if (what < 3) {
+                    c->command(str("draw.rectangle"), rectangle(200), nothing);
+                    made.push_back(++last);
+                    there.insert(last);
+                    undone.clear();
+                    story += u'd';
+                } else if (what < 7) {
+                    const bool isUndo = what < 5;
+                    std::vector<int>& from = isUndo ? made : undone;
+                    if (from.empty())
+                        continue;
+                    const int step = from.back();
+                    from.pop_back();
+                    (isUndo ? undone : made).push_back(step);
+                    if (step >= oldest) {
+                        ++expected;
+                        isUndo ? void(there.erase(step)) : void(there.insert(step));
+                    } else {
+                        ++dropped;
+                    }
+                    story += isUndo ? u'u' : u'r';
+                    isUndo ? c->undo(reply) : c->redo(reply);
+                } else if (what == 7) {
+                    c->command(str("selection.set"), obj({{"ids", QJsonArray{str("v1")}}}),
+                               nothing);
+                    story += u's';
+                } else {
+                    c->preview(str("draw.rectangle"), rectangle(200), nothing);
+                    story += u'p';
+                }
+            }
+            QVERIFY(answersAll(*c));
+            QVERIFY(isRefused);
+            const QByteArray told = str("%1: %2 objects instead of %3, %4 answers instead of %5")
+                                        .arg(story)
+                                        .arg(objectsIn(*c))
+                                        .arg(there.size())
+                                        .arg(answered)
+                                        .arg(expected)
+                                        .toUtf8();
+            QVERIFY2(objectsIn(*c) == there.size() && answered == expected, told.constData());
+        }
+        QVERIFY(dropped > 5);
+    }
+
+    // An order, and behind it anything of delete (d), undo (u) and redo (r), each with a save, all
+    // before the first answer. Whether the order has something to do must not matter for the rest.
+    void historyBehindAnOrder_data() {
+        QTest::addColumn<QString>("presses");
+        QTest::addColumn<bool>("isThere");
+        for (const bool isForNothing : {true, false}) {
+            const auto row = [&](const char* presses, bool isThere) {
+                QTest::newRow(qPrintable(str(isForNothing ? "nothing " : "something ") +
+                                         QString::fromLatin1(presses)))
+                    << QString::fromLatin1(presses) << isThere;
+            };
+            row("du", true);
+            row("dur", false);
+            row("duu", true);
+            row("duur", true); // the order comes back, not the deleting
+            row("duurr", false);
+            row("duuru", true);
+            row("durur", false);
+            row("ur", true);
+            row("urd", false);
+            row("urdu", true);
+            row("ud", false);
+            row("udu", true);
+        }
+    }
+    void historyBehindAnOrder() {
+        QFETCH(const QString, presses);
+        QFETCH(const bool, isThere);
+        const bool isForNothing = QByteArray(QTest::currentDataTag()).startsWith("nothing");
+        Workshop shop(1);
+        savedOnce(shop);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        numbers.part<QCheckBox>("proportional").setChecked(false);
+        numbers.part<QComboBox>("unit").setCurrentIndex(0);
+        numbers.enter("angle", "90");
+        numbers.enter("width", isForNothing ? "30" : "90");
+        shop.canvas().setFocus();
+        for (const QChar press : presses) {
+            action(shop.window, press == u'd'   ? "Delete"
+                                : press == u'u' ? "Undo"
+                                                : "Redo")
+                ->trigger();
+            action(shop.window, "Save")->trigger();
+        }
+        settleAll(shop);
+        settleAll(shop);
+        QVERIFY2(objectsIn(shop.project()) == std::size_t(isThere ? 1 : 0),
+                 qPrintable(shop.messages.join(u'|')));
+        // What was there before the order is never taken back.
+        if (isThere)
+            QVERIFY2(frameOf(shop, 0) != str("10.00,10.00 60.00,40.00"),
+                     qPrintable(frameOf(shop, 0)));
+    }
+
+    // A node that another outline touches. The same clicks have to choose the same, however fast
+    // they come.
+    void clicksANodeThatAnotherTouches_data() {
+        QTest::addColumn<bool>("isSlow");
+        QTest::newRow("slow") << true;
+        QTest::newRow("at once") << false;
+    }
+    void clicksANodeThatAnotherTouches() {
+        QFETCH(const bool, isSlow);
+        Workshop shop(1);
+        rectangleAt(shop, {100, 100}, 50, 30); // the one whose node is clicked
+        rectangleAt(shop, {150, 130}, 50, 30); // in front, and touches it at 150,130
+        takeNodes(shop);
+        const Nodes nodes{shop};
+        shop.click({125, 100});
+        if (isSlow)
+            settleAll(shop);
+        shop.click({150, 130});
+        settleAll(shop);
+        QVERIFY(nodes.field("x").isEnabled());
+        QVERIFY(nodes.isAt("150", "130"));
+        shop.key(Qt::Key_Delete);
+        settleAll(shop);
+        QCOMPARE(Nodes::of(shop.project().view(), 1), str("100,100 150,100 100,130"));
+        QCOMPARE(Nodes::of(shop.project().view(), 2), str("150,130 200,130 200,160 150,160"));
+    }
+
+    // The button is up before the answer is there, so the drag was over before it could begin.
+    void dragsANodeAndLetsGoAtOnce() {
+        Workshop shop(2);
+        takeNodes(shop);
+        shop.click({135, 10});
+        shop.press({160, 40});
+        shop.go({165, 50});
+        shop.go({170, 70});
+        shop.release({170, 70});
+        settleAll(shop);
+        const QString after = Nodes::of(shop.project().view(), 1);
+        // Whatever becomes of the drag, nothing else may move.
+        QCOMPARE(Nodes::of(shop.project().view(), 0), str("10,10 60,10 60,40 10,40"));
+        QCOMPARE(geom::nodesOf(contoursOf(shop, 1)[0]).size(), std::size_t(4));
+        QCOMPARE(contoursOf(shop, 1)[0].bounds().min.x, 110.0);
+        QCOMPARE(contoursOf(shop, 1)[0].bounds().min.y, 10.0);
+    }
+
+    // The click on the node is followed by anything else before the answer.
+    void clicksANodeAtOnceAndThen_data() {
+        QTest::addColumn<bool>("isSlow");
+        QTest::addColumn<QString>("then");
+        QTest::addColumn<QString>("first");
+        QTest::addColumn<QString>("second");
+        const QString whole1 = str("10,10 60,10 60,40 10,40");
+        const QString whole2 = str("110,10 160,10 160,40 110,40");
+        const QString cut2 = str("110,10 160,10 110,40");
+        for (const bool isSlow : {true, false}) {
+            const auto row = [&](const char* name) -> QTestData& {
+                return QTest::newRow(qPrintable(str(isSlow ? "slowly: " : "at once: ") + str(name)))
+                       << isSlow;
+            };
+            row("delete, save") << str("ds") << whole1 << cut2;
+            row("delete, save, undo") << str("dsu") << whole1 << whole2;
+            row("delete, save, undo, redo") << str("dsur") << whole1 << cut2;
+            // The undo brings the node back, but does not choose it.
+            row("delete twice") << str("dsuds") << whole1 << whole2;
+            row("away") << str("1ds") << whole1 << whole2;
+        }
+    }
+    void clicksANodeAtOnceAndThen() {
+        QFETCH(const bool, isSlow);
+        QFETCH(const QString, then);
+        QFETCH(const QString, first);
+        QFETCH(const QString, second);
+        Workshop shop(2);
+        savedOnce(shop);
+        takeNodes(shop);
+        shop.click({135, 10});
+        if (isSlow)
+            settleAll(shop);
+        shop.click({160, 40});
+        for (const QChar press : then) {
+            if (press == u'1')
+                shop.click({35, 10}); // the first object, none of whose nodes is chosen
+            else
+                action(shop.window, press == u'd'   ? "Delete"
+                                    : press == u's' ? "Save"
+                                    : press == u'u' ? "Undo"
+                                                    : "Redo")
+                    ->trigger();
+            if (isSlow)
+                settleAll(shop);
+        }
+        settleAll(shop);
+        settleAll(shop);
+        QCOMPARE(objectsIn(shop.project()), std::size_t(2));
+        QCOMPARE(Nodes::of(shop.project().view(), 0), first);
+        QCOMPARE(Nodes::of(shop.project().view(), 1), second);
+    }
+
+    // The first side is clicked where a move has put it that is refused then, as the layer has been
+    // locked. Another side of the object is there now, and nobody has clicked that.
+    void sideOfAMoveThatIsRefused() {
+        Workshop shop(0);
+        rectangleAt(shop, {100, 100}, 10, 60);
+        const QString id = shop.canvas().view()->sheets[0].layers[0].drawables[0]->id;
+        shop.click({105, 100});
+        QVERIFY(isSelected(shop, {id}));
+        action(shop.window, "T-Bones...")->trigger();
+        Below{shop}.number().setText(str("1"));
+        QVERIFY(shop.settles());
+        const QString layer = layerIds(shop)[0];
+        QVERIFY(shop.isDoneUnseen("layer.lock", obj({{"id", layer}, {"locked", true}})));
+        shop.key(Qt::Key_Right, Qt::ShiftModifier);
+        const double by =
+            shop.canvas().view()->sheets[0].layers[0].drawables[0]->contours[0].bounds().min.x -
+            100.0;
+        shop.click({100 + by, 130}); // the left side, where the right one was
+        QCOMPARE(shop.canvas().marks().sides.size(), std::size_t(1));
+        settleAll(shop);
+        QVERIFY2(shop.messages.contains(
+                     str("The side that was clicked first has changed. Click it again.")),
+                 qPrintable(shop.messages.join(u'|')));
+        QVERIFY(shop.isDoneUnseen("layer.lock", obj({{"id", layer}, {"locked", false}})));
+        settleAll(shop);
+        shop.messages.clear();
+        shop.click({105, 100}); // the lower side, now the first one
+        settleAll(shop);
+        QCOMPARE(segmentsOf(shop, 0), std::size_t(4));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    // What the person is told when the number of a corner has become nonsense.
+    void saysWhatIsWrongWithTheNumberOfACorner() {
+        Workshop shop(1);
+        savedOnce(shop);
+        action(shop.window, "Round Corners...")->trigger();
+        Below{shop}.number().setText(str("3"));
+        shop.click({10, 10});
+        shop.click({60, 40});
+        action(shop.window, "Save")->trigger();
+        action(shop.window, "Undo")->trigger();
+        Below{shop}.number().setText(str("x"));
+        settleAll(shop);
+        QCOMPARE(shop.messages, (QStringList{str("Corners changed: 1."),
+                                             str("This needs a number above 0. What was to follow "
+                                                 "was left out too.")}));
+        QCOMPARE(segmentsOf(shop, 0), std::size_t(5));
+    }
+
+    // Outlines of one curve and one line, clicked in both orders. The corner has two ends of
+    // sides, and the bone sticks out of the one that was clicked first.
+    void tBonesOfOneCorner_data() {
+        QTest::addColumn<bool>("isLineToo");
+        QTest::addColumn<bool>("isOtherWay");
+        QTest::newRow("loop") << false << false;
+        QTest::newRow("loop, other way") << false << true;
+        QTest::newRow("drop") << true << false;
+        QTest::newRow("drop, other way") << true << true;
+    }
+    void tBonesOfOneCorner() {
+        QFETCH(const bool, isLineToo);
+        QFETCH(const bool, isOtherWay);
+        Workshop shop(0);
+        // A drop with its tip at 100,100, open to the right. With the line it is longer below.
+        const QJsonArray points = isLineToo
+                                      ? QJsonArray{QJsonArray{160, 100}, QJsonArray{260, 100},
+                                                   QJsonArray{100, 260}, QJsonArray{100, 100}}
+                                      : QJsonArray{QJsonArray{100, 100}, QJsonArray{260, 100},
+                                                   QJsonArray{100, 260}, QJsonArray{100, 100}};
+        QCOMPARE(run(shop.project(), "draw.curve",
+                     obj({{"on", layerIds(shop)[0]}, {"points", points}, {"closed", true}})),
+                 QString());
+        QVERIFY(until([&] { return objectsIn(shop.project()) == 1; }));
+        QVERIFY(shop.settles());
+        const geom::Contour before = contoursOf(shop, 0)[0];
+        const geom::Segment& curve = before.segments()[0];
+        const geom::Vec2 low = isLineToo ? geom::Vec2{120, 100} : curve.pointAt(0.1);
+        const geom::Vec2 high = curve.pointAt(0.9);
+        action(shop.window, "T-Bones...")->trigger();
+        Below{shop}.number().setText(str("3"));
+        shop.click(isOtherWay ? high : low);
+        QCOMPARE(shop.canvas().marks().sides.size(), std::size_t(1));
+        shop.click(isOtherWay ? low : high);
+        settleAll(shop);
+        QCOMPARE(shop.messages, QStringList{str("Corners changed: 1.")});
+        const geom::Bounds box = contoursOf(shop, 0)[0].bounds();
+        // The lower side runs along x, the upper one along y.
+        if (isOtherWay) {
+            QVERIFY(box.min.x < 98.0);
+            QVERIFY(box.min.y > 99.0);
+        } else {
+            QVERIFY(box.min.y < 98.0);
+            QVERIFY(box.min.x > 99.0);
+        }
     }
 };
 

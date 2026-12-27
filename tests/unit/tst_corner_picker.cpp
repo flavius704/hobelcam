@@ -443,6 +443,111 @@ private slots:
         QCOMPARE(sheet.at("corner.t-bone", {40, 60}, cutter(3)).kind, Kind::Apart);
     }
 
+    // Review of 78ca346. Loops with one right angle, turned anyhow, cut anywhere into up to five
+    // pieces, started anywhere and run through both ways. Any two places that belong to different
+    // sides cut the corner, and the cut sticks out of the side that was clicked first.
+    void loopsInAnyPieces() {
+        std::mt19937 random(20261227);
+        const auto any = [&](double low, double high) {
+            return std::uniform_real_distribution(low, high)(random);
+        };
+        int corners = 0;
+        for (int run = 0; run < 400; ++run) {
+            const double wide = any(40, 120);
+            const double high = any(40, 120);
+            geom::Segment rest = geom::Segment::cubic({0, 0}, {wide, 0}, {0, high}, {0, 0});
+            std::vector<geom::Segment> all;
+            for (int cuts = std::uniform_int_distribution(0, 4)(random); cuts > 0; --cuts) {
+                const auto [first, second] = rest.split(any(0.05, 0.95));
+                all.push_back(first);
+                rest = second;
+            }
+            all.push_back(rest);
+            std::ranges::rotate(
+                all, all.begin() + std::uniform_int_distribution(0, int(all.size()) - 1)(random));
+            const auto turn = geom::Transform::rotationDegrees(any(0, 360), {});
+            Contour loop = Contour::fromSegments(std::move(all), true)->transformed(turn);
+            if (run % 2)
+                loop = loop.reversed();
+            const geom::Segment curve =
+                geom::Segment::cubic({0, 0}, {wide, 0}, {0, high}, {0, 0}).transformed(turn)[0];
+            const Vec2 along = turn({1, 0});
+            const Vec2 up = turn({0, 1});
+            // The sides meet somewhere in the middle half of the length.
+            const auto until = [&](double t) { return curve.split(t).first.length(); };
+            double t = 0;
+            do
+                t = any(0.02, 0.5);
+            while (until(t) > 0.24 * curve.length());
+            const Vec2 low = curve.pointAt(t);
+            do
+                t = any(0.5, 0.98);
+            while (until(t) < 0.76 * curve.length());
+            const Vec2 far = curve.pointAt(t);
+            for (const bool isLowFirst : {true, false}) {
+                const auto told = str("Run %1, %2 pieces, %3")
+                                      .arg(run)
+                                      .arg(loop.segments().size())
+                                      .arg(isLowFirst);
+                Sheet sheet({loop});
+                sheet.keep(isLowFirst ? low : far);
+                const auto kept = sheet.picker.kept();
+                QVERIFY2(kept, qPrintable(told));
+                const Look look = sheet.at("corner.t-bone", isLowFirst ? far : low, cutter(1.5));
+                QVERIFY2(look.corner && geom::distance(*look.corner, {0, 0}) < 1e-6,
+                         qPrintable(told + str(" kind %1").arg(int(look.kind))));
+                QVERIFY2(look.side, qPrintable(told));
+                QVERIFY2(std::abs(look.side->length() + kept->length() - loop.length()) < 1e-3,
+                         qPrintable(told));
+                if (look.kind != Kind::Corner)
+                    continue;
+                ++corners;
+                double below = 0;
+                double left = 0;
+                for (const geom::Segment& one : look.cut->segments())
+                    for (int i = 0; i <= 8; ++i) {
+                        const Vec2 p = one.pointAt(i / 8.0);
+                        below = std::min(below, p.x * up.x + p.y * up.y);
+                        left = std::min(left, p.x * along.x + p.y * along.y);
+                    }
+                QVERIFY2((below < -1.3) == isLowFirst, qPrintable(told));
+                QVERIFY2((left < -1.3) == !isLowFirst, qPrintable(told));
+            }
+        }
+        qInfo() << "Cut" << corners << "of 800";
+        QVERIFY(corners > 400);
+    }
+
+    // Review of 78ca346. A part that lies on another one, or shares a side with one that is turned
+    // the other way round. What is cut has to have both sides.
+    void partsOnEachOther() {
+        const Contour wide = polygon({{0, 0}, {80, 0}, {80, 40}, {0, 40}});
+        for (const bool isTurned : {false, true})
+            for (const bool isWideInFront : {false, true}) {
+                const Contour narrow = isTurned ? square().reversed() : square();
+                Sheet sheet({isWideInFront ? narrow : wide});
+                sheet.add({isWideInFront ? wide : narrow});
+                const QString small = str(isWideInFront ? "v1" : "v2");
+                // Only the narrow one has the side at 40; the lower side both have.
+                for (const bool isSharedFirst : {false, true}) {
+                    sheet.keep(isSharedFirst ? Vec2{20, 0} : Vec2{40, 20});
+                    const Look look = sheet.at(
+                        "corner.t-bone", isSharedFirst ? Vec2{40, 20} : Vec2{20, 0}, cutter(3));
+                    QCOMPARE(look.kind, Kind::Corner);
+                    QCOMPARE(look.object, small);
+                    QCOMPARE(*look.corner, (Vec2{40, 0}));
+                }
+                // And only the wide one the side at 80.
+                sheet.keep({60, 0});
+                const Look look = sheet.at("corner.t-bone", {80, 20}, cutter(3));
+                QCOMPARE(look.kind, Kind::Corner);
+                QCOMPARE(look.object, str(isWideInFront ? "v2" : "v1"));
+                // At 0,0 both have both.
+                sheet.keep({20, 0});
+                QCOMPARE(sheet.at("corner.t-bone", {0, 20}, cutter(3)).kind, Kind::Corner);
+            }
+    }
+
     // One without any corner is one side, wherever it is clicked.
     void circleIsOneSide() {
         Sheet sheet({*geom::ContourBuilder({0, 0}).arcTo({40, 0}, 1.0).arcTo({0, 0}, 1.0).close()});
