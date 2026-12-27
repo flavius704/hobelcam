@@ -11,6 +11,7 @@
 #include "shell/transformer.h"
 
 #include <QPointer>
+#include <QTimer>
 #include <QWidget>
 
 #include <cstdint>
@@ -211,6 +212,7 @@ private:
     void tryClose(bool save, bool discard);
     void closeAsked(const proto::RpcError& error);
     void refuseClose();
+    void askToCloseWithout();
     // Opens a question that leaves the other tabs alone. `answered` gets the number of the
     // button, or nothing for Cancel. The first one is the one for the return key.
     using Answered = std::function<void(std::optional<qsizetype>)>;
@@ -235,6 +237,8 @@ private:
     bool m_hasNotes = false;  // they have been shown
     QJsonArray m_disconnect;  // clients that the person has agreed to disconnect by that
     QPointer<QMessageBox> m_question;
+    QPointer<QMessageBox> m_unfinished; // the one that askToCloseWithout() shows
+    QTimer m_patience;                  // of close() with what is not finished
     QPointer<ImportDialog> m_importing;
     // To be selected once the window shows them.
     struct Imported {

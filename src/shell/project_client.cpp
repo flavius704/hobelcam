@@ -200,6 +200,8 @@ void ProjectClient::cancel(std::int64_t command) {
     // Also while the host is asked to close, as it may refuse.
     if (std::erase_if(m_waiting, [&](const Waiting& w) { return w.number == command; }) > 0)
         note(command, Asked::Fate::Missing);
+    if (!isOccupied())
+        emit unoccupied();
 }
 
 void ProjectClient::note(std::int64_t command, Asked::Fate fate) {
@@ -371,6 +373,15 @@ void ProjectClient::finished(const Outcome& outcome) {
     if (isDropping)
         emit historyDropped();
     sendNext();
+    if (!isOccupied())
+        emit unoccupied();
+}
+
+bool ProjectClient::isOccupied() const {
+    const auto isWork = [](const Waiting& each) {
+        return !each.isPreview && !isQuestion(each.name);
+    };
+    return (m_running && isWork(*m_running)) || std::ranges::any_of(m_waiting, isWork);
 }
 
 void ProjectClient::close(const QJsonObject& args, Reply refused) {

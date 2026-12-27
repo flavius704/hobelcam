@@ -114,10 +114,13 @@ bool isSamePiece(const geom::Contour& a, const geom::Contour& b) {
            std::abs(a.length() - b.length()) <= geom::tol::kSamePoint;
 }
 
+// How long closing waits for what is not finished before it asks.
+constexpr std::chrono::milliseconds kPatience(1000);
+
 // Whether it can only be done once the picture has everything before it.
 bool needsPicture(auto kind) {
     using Kind = decltype(kind);
-    return kind == Kind::Order || kind == Kind::Click || kind == Kind::Close;
+    return kind == Kind::Order || kind == Kind::Click;
 }
 
 // Whether it is a step to undo.
@@ -267,6 +270,8 @@ ProjectTab::ProjectTab(Hosts hosts, proto::ProjectPath path, proto::Mode mode, Q
         if (m_drawPanel)
             m_drawPanel->beginNumber(typed);
     });
+    m_patience.setSingleShot(true);
+    connect(&m_patience, &QTimer::timeout, this, &ProjectTab::askToCloseWithout);
     start(m_tried);
 }
 
@@ -282,6 +287,7 @@ void ProjectTab::start(proto::Mode mode) {
     m_broken.reset();
     m_copied.clear();
     m_waiting.clear();
+    m_patience.stop();
     closePathPanel();
     closeCheckPanel();
     leaveTool();
@@ -295,6 +301,14 @@ void ProjectTab::start(proto::Mode mode) {
     ProjectClient* client = m_client.get();
     connect(client, &ProjectClient::stateChanged, this, &ProjectTab::showState,
             Qt::QueuedConnection);
+    // Queued, and by then there can be another client.
+    connect(
+        client, &ProjectClient::unoccupied, this,
+        [this] {
+            if (!m_waiting.empty())
+                carryOutWaiting();
+        },
+        Qt::QueuedConnection);
     m_copy = std::make_unique<WorkingCopy>(*client);
     WorkingCopy* copy = m_copy.get();
     connect(copy, &WorkingCopy::changed, this, &ProjectTab::showView);
@@ -369,6 +383,7 @@ void ProjectTab::showState() {
     case State::Closing:
         break;
     case State::Ended:
+        m_patience.stop();
         delete m_question;
         delete m_importing;
         delete m_pathPanel;
@@ -502,6 +517,9 @@ bool ProjectTab::isHeldUp(Waiting::Kind kind) const {
     using Kind = Waiting::Kind;
     if (needsPicture(kind) && m_copy->isBehind())
         return true;
+    // The host closes ahead of what it has not done yet, and then that is lost.
+    if (kind == Kind::Close)
+        return m_client->isOccupied();
     // Whether there are nodes at all, the host has yet to say.
     return (kind == Kind::Order || kind == Kind::Choice) && !m_nodesOf.isEmpty() && !m_asked.isPath;
 }
@@ -2077,11 +2095,12 @@ void ProjectTab::close() {
         break;
     case ProjectClient::State::Ready:
         m_canvas->leaveGesture();
-        // The host closes ahead of what it has not got yet.
-        if (m_waiting.empty())
-            tryClose(false, false);
-        else
-            inTurn({Waiting::Kind::Close, [this] { tryClose(false, false); }});
+        m_patience.start(kPatience);
+        inTurn({Waiting::Kind::Close, [this] {
+                    m_patience.stop();
+                    delete m_unfinished;
+                    tryClose(false, false);
+                }});
         break;
     default:
         tryClose(false, true);
@@ -2092,6 +2111,21 @@ void ProjectTab::close() {
 void ProjectTab::refuseClose() {
     m_isLeaving = false;
     emit closeRefused();
+}
+
+// It can take minutes, or the host does not answer at all. The question goes away by itself if it
+// is finished after all.
+void ProjectTab::askToCloseWithout() {
+    m_unfinished = ask(
+        tr("What you asked for last is not finished yet. Close %1 without it?").arg(nameOfFile()),
+        {tr("Close Without It")}, [this](std::optional<qsizetype> answer) {
+            dropWaiting(Waiting::Kind::Close);
+            if (answer)
+                tryClose(false, false);
+            else
+                refuseClose();
+        });
+    m_unfinished->setDefaultButton(QMessageBox::Cancel);
 }
 
 void ProjectTab::tryClose(bool save, bool discard) {

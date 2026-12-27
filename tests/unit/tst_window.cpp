@@ -10655,6 +10655,139 @@ private slots:
         QCOMPARE(objectsIn(shop.project()), std::size_t(1));
     }
 
+    // Closing right after an edit asks what closing a moment later would ask.
+    void closesRightAfterAnEdit_data() {
+        QTest::addColumn<QString>("edit");
+        QTest::addColumn<QString>("frame"); // or empty if nothing is left
+        for (const char* edit : {"number", "key", "command"})
+            QTest::newRow(edit) << str(edit)
+                                << (edit == std::string_view("number")
+                                        ? str("10.00,10.00 80.00,40.00")
+                                        : str("11.00,10.00 61.00,40.00"));
+        QTest::newRow("delete") << str("delete") << QString();
+    }
+    void closesRightAfterAnEdit() {
+        QFETCH(const QString, edit);
+        QFETCH(const QString, frame);
+        Workshop shop(1);
+        savedOnce(shop);
+        const QString path = shop.project().path();
+        const ShapeStrip strip{shop};
+        shop.click({10, 25});
+        QCOMPARE(shop.selected(), QStringList{str("v1")});
+        if (edit == u"number") {
+            action(shop.window, "Change Shape")->trigger();
+            QVERIFY(strip.becomes("Rectangle width 50 height 30 radius 0"));
+        }
+        shop.agent.reset(); // or it would be asked about
+        QVERIFY(until([&] { return shop.project().others().empty(); }));
+        QVERIFY(shop.settles());
+        const auto pid = static_cast<pid_t>(pidOf(path));
+        QCOMPARE(::kill(pid, SIGSTOP), 0);
+        if (edit == u"number")
+            strip.enter("width", "70");
+        else if (edit == u"key")
+            shop.key(Qt::Key_Right);
+        else if (edit == u"delete")
+            action(shop.window, "Delete")->trigger();
+        else
+            shop.project().command(str("transform.move"),
+                                   obj({{"objects", str("v1")}, {"by", QJsonArray{1, 0}}}), {});
+        action(shop.window, "Close Project")->trigger();
+        QTest::qWait(100);
+        QCOMPARE(::kill(pid, SIGCONT), 0);
+        QMessageBox* box = question(shop.window);
+        QVERIFY(box && box->text().contains(str("Save the changes")));
+        QVERIFY(press(box, "Save"));
+        QVERIFY(until([&] { return shop.window.projectCount() == 0; }));
+        shop.window.openProject(path);
+        QVERIFY(shows(shop.window, 0));
+        QCOMPARE(objectsIn(shop.project()), std::size_t(frame.isEmpty() ? 0 : 1));
+        if (!frame.isEmpty())
+            QCOMPARE(frameOf(shop, 0), frame);
+    }
+
+    // A save is done before the project closes, and then there is nothing to ask.
+    void closesRightAfterASave() {
+        Workshop shop(1);
+        savedOnce(shop);
+        const QString path = shop.project().path();
+        shop.agent.reset();
+        QVERIFY(until([&] { return shop.project().others().empty(); }));
+        const auto pid = static_cast<pid_t>(pidOf(path));
+        QCOMPARE(::kill(pid, SIGSTOP), 0);
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Delete")->trigger();
+        action(shop.window, "Save")->trigger();
+        action(shop.window, "Close Project")->trigger();
+        QCOMPARE(::kill(pid, SIGCONT), 0);
+        QVERIFY(until([&] { return shop.window.projectCount() == 0; }));
+        shop.window.openProject(path);
+        QVERIFY(shows(shop.window, 0));
+        QCOMPARE(objectsIn(shop.project()), std::size_t(0));
+    }
+
+    // It is asked after a while, and not for ever.
+    void closesWhileTheHostIsStuck() {
+        Workshop shop(1);
+        savedOnce(shop);
+        shop.agent.reset();
+        QVERIFY(until([&] { return shop.project().others().empty(); }));
+        const auto pid = static_cast<pid_t>(pidOf(shop.project().path()));
+        QCOMPARE(::kill(pid, SIGSTOP), 0);
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Delete")->trigger();
+        action(shop.window, "Close Project")->trigger();
+        QMessageBox* box = question(shop.window);
+        QVERIFY(box && box->text().contains(str("not finished yet")));
+        // It is finished after all, so the usual question takes its place.
+        QCOMPARE(::kill(pid, SIGCONT), 0);
+        QVERIFY(until([&] {
+            const auto boxes = shop.window.findChildren<QMessageBox*>();
+            return boxes.size() == 1 && boxes.front()->text().contains(str("Save the changes"));
+        }));
+        QVERIFY(press(question(shop.window), "Cancel"));
+        QVERIFY(hasObjects(shop, 0));
+        QCOMPARE(shop.window.projectCount(), 1);
+    }
+
+    // What takes long can be waited for, or left.
+    void closesDuringALongCommand_data() {
+        QTest::addColumn<QString>("answer");
+        QTest::newRow("cancel") << str("Cancel");
+        QTest::newRow("close") << str("Close Without It");
+    }
+    void closesDuringALongCommand() {
+        QFETCH(const QString, answer);
+        makeFile("a.hbl");
+        Hosts slow = hosts();
+        slow.program = str(HOBEL_SLOW_HOST);
+        MainWindow window(slow);
+        window.show();
+        window.openProject(file("a.hbl"));
+        QVERIFY(shows(window, 0));
+        auto& c = const_cast<ProjectClient&>(window.project(0)->client());
+        QSignalSpy progress(&c, &ProjectClient::progress);
+        c.command(str("test.slow"), obj({{"ms", 3000}}), {});
+        QVERIFY(until([&] { return !progress.isEmpty(); }));
+        action(window, "Close Project")->trigger();
+        QMessageBox* box = question(window);
+        QVERIFY(box && box->text().contains(str("not finished yet")));
+        QVERIFY(press(box, qPrintable(answer)));
+        if (answer == u"Cancel") {
+            // It goes on as if nobody had asked.
+            QVERIFY(until([&] { return objectsIn(c) == std::size_t(2); }));
+            QTest::qWait(100);
+            QCOMPARE(window.projectCount(), 1);
+            QVERIFY(window.project(0)->isReady() && window.findChildren<QMessageBox*>().isEmpty());
+            return;
+        }
+        QVERIFY(until([&] { return window.projectCount() == 0; }));
+        window.openProject(file("a.hbl"));
+        QVERIFY(shows(window, 0));
+        QCOMPARE(objectsIn(window.project(0)->client()), std::size_t(1));
+    }
+
     // What waits is about the picture that the person saw when asking for it.
     void deletesOnlyWhatWasSeen() {
         Workshop shop(1);
