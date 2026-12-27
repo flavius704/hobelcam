@@ -16169,6 +16169,122 @@ private slots:
         QCOMPARE(frameOf(shop, 0), str("10.00,10.00 60.00,40.00"));
         QCOMPARE(numbers.shows("width"), str("77"));
     }
+
+    // The numbers after a turn are those of all that was turned, in mm and in percent.
+    void typedBeforeATurnOfSeveral_data() {
+        QTest::addColumn<int>("objects");
+        QTest::addColumn<bool>("isGroup");
+        QTest::addColumn<bool>("isPercent");
+        QTest::addColumn<bool>("isWaiting");
+        for (const bool isWaiting : {false, true}) {
+            const char* when = isWaiting ? "waits" : "at once";
+            QTest::addRow("one, percent, %s", when) << 1 << false << true << isWaiting;
+            QTest::addRow("two, %s", when) << 2 << false << false << isWaiting;
+            QTest::addRow("two, percent, %s", when) << 2 << false << true << isWaiting;
+            QTest::addRow("a group, %s", when) << 2 << true << false << isWaiting;
+        }
+    }
+    void typedBeforeATurnOfSeveral() {
+        QFETCH(const int, objects);
+        QFETCH(const bool, isGroup);
+        QFETCH(const bool, isPercent);
+        QFETCH(const bool, isWaiting);
+        QSettings().remove(str("transformTool"));
+        Workshop shop(objects);
+        if (isGroup)
+            QCOMPARE(run(shop.project(), "arrange.group", obj({{"objects", str("v1 v2")}})),
+                     QString());
+        QVERIFY(shop.settles());
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Transform Tool")->trigger();
+        const Numbers numbers{shop};
+        numbers.part<QComboBox>("unit").setCurrentIndex(isPercent ? 1 : 0);
+        numbers.part<QCheckBox>("proportional").setChecked(false);
+        numbers.anchor(Anchor::LowerLeft);
+        const std::int64_t revision = shop.project().view()->revision;
+        if (isWaiting)
+            numbers.press("mirrorSides"); // leaves the frame as it is about its middle
+        numbers.type("toX", "77");
+        numbers.type("toY", "78");
+        numbers.type("width", "79");
+        numbers.type("height", "80");
+        Pulling{shop, kTurn}.drag({30, 300}, Qt::ShiftModifier | Qt::ControlModifier);
+        QCOMPARE(shop.project().view()->revision, revision);
+        const int steps = isWaiting ? 2 : 1;
+        QVERIFY(until([&] { return shop.project().view()->revision == revision + steps; }));
+        QVERIFY(shop.settles());
+        QVERIFY(shop.settles());
+        geom::Bounds box;
+        for (const geom::Bounds& each : boxesOf(shop.project().view()))
+            box.include(each);
+        QCOMPARE(numbers.shows("width"), isPercent ? str("100") : Numbers::shown(box.width()));
+        QCOMPARE(numbers.shows("height"), isPercent ? str("100") : Numbers::shown(box.height()));
+        QVERIFY(numbers.isAt(*shop.canvas().reference()));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    // Turned there and back is not turned, so what was typed stays.
+    void typedBeforeATurnToNowhere() {
+        QSettings().remove(str("transformTool"));
+        Workshop shop(1);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        numbers.type("toX", "33");
+        numbers.type("width", "77");
+        Pulling pulling{shop, kTurn};
+        const auto both = Qt::ShiftModifier | Qt::ControlModifier;
+        pulling.take(both);
+        pulling.go({20, 90}, both);
+        QCOMPARE(numbers.shows("width"), str("50"));
+        QCOMPARE(numbers.shows("toX"), str("10"));
+        pulling.go({60, 40}, both);
+        pulling.release(both);
+        QVERIFY(shop.settles());
+        QCOMPARE(frameOf(shop, 0), str("10.00,10.00 60.00,40.00"));
+        QCOMPARE(numbers.shows("width"), str("77"));
+        QCOMPARE(numbers.shows("toX"), str("33"));
+        QTest::keyClick(&numbers.field("width"), Qt::Key_Return);
+        QVERIFY(until([&] {
+            shop.agent->pump();
+            return qAbs(boxesOf(shop.project().view())[0].width() - 77.0) < 1e-6;
+        }));
+    }
+
+    // A size that was entered is no typed one: it still comes, and the turn is given up for it.
+    void enteredBeforeATurn() {
+        QSettings().remove(str("transformTool"));
+        Workshop shop(1);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        numbers.part<QCheckBox>("proportional").setChecked(false);
+        numbers.enter("width", "100");
+        Pulling{shop, kTurn}.drag({20, 90}, Qt::ShiftModifier | Qt::ControlModifier);
+        QVERIFY(numbers.brings("10.00,10.00 110.00,40.00"));
+        QCOMPARE(numbers.shows("width"), str("100"));
+        QCOMPARE(numbers.shows("height"), str("30"));
+        QCOMPARE(shop.messages.size(), 1);
+    }
+
+    // The height that goes along with a typed width goes with it while the handle is held.
+    void bothSizesWhileTurning() {
+        QSettings().remove(str("transformTool"));
+        Workshop shop(1);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        numbers.type("width", "100");
+        QCOMPARE(numbers.shows("height"), str("60"));
+        Pulling pulling{shop, kTurn};
+        pulling.take(Qt::ControlModifier);
+        pulling.go({20, 90}, Qt::ControlModifier);
+        const QString width = numbers.shows("width");
+        const QString height = numbers.shows("height");
+        shop.key(Qt::Key_Escape);
+        pulling.release();
+        QCOMPARE(numbers.shows("width"), str("100"));
+        QCOMPARE(numbers.shows("height"), str("60"));
+        QCOMPARE(width, str("50"));
+        QCOMPARE(height, str("30"));
+    }
 };
 
 HOBEL_WIDGET_TEST_MAIN(WindowTest)
