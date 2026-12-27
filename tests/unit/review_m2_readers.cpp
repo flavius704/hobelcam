@@ -289,6 +289,35 @@ private slots:
             QCOMPARE(drawing->error->code, u"limit"_s);
     }
 
+    // A few letters that stand for thousands, many times: without a limit these files of 7 and
+    // 2 MB take 8 GB.
+    void entitiesManyTimes_data() {
+        QTest::addColumn<QByteArray>("content");
+        QTest::addColumn<bool>("isRead");
+        const auto used = [](const QByteArray& one, int count) {
+            return one.repeated(count) + "<path d=\"M1 1H2\"/>";
+        };
+        QTest::newRow("attributes") << used("<g id=\"&a;\"/>", 500'000) << false;
+        QTest::newRow("style") << "<style>" + QByteArray("&a;").repeated(700'000) + "</style>"
+                               << false;
+        QTest::newRow("some") << used("<g id=\"&a;\"/>", 1000) << true;
+        QTest::newRow("by itself") << used("<g/>", 500'000) << false;
+    }
+    void entitiesManyTimes() {
+        QFETCH(QByteArray, content);
+        QFETCH(bool, isRead);
+        const QByteArray file = "<!DOCTYPE svg [<!ENTITY a \"" + QByteArray(4000, 'n') +
+                                "\"><!ATTLIST g class CDATA \"" + QByteArray(100, 'c') + "\">]>" +
+                                svgOf({}, content);
+        const auto drawing = std::make_shared<Imported>();
+        QVERIFY(ends([file, drawing] { *drawing = readSvg(file, {}); }));
+        QCOMPARE(!drawing->error, isRead);
+        if (isRead)
+            QCOMPARE(drawing->layers[0].objects.size(), 1U);
+        else
+            QCOMPARE(drawing->error->code, u"limit"_s);
+    }
+
     // The name of the outer layer is put before one that is taken, but not a very long one.
     void layersInALongName() {
         const auto layer = [](const QByteArray& name) {

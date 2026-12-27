@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "io/svg_tree.h"
 
+#include <QHash>
 #include <QStringConverter>
 #include <QXmlStreamReader>
 
@@ -16,6 +17,9 @@ namespace {
 // Drawing goes down the tree with a function that calls itself.
 constexpr std::size_t kDeepestNode = 256;
 constexpr qsizetype kMostAttributes = 1000; // of one element; no program writes nearly as many
+// How many letters the entities may add to a file. One of a few letters can stand for thousands.
+constexpr qsizetype kMostAdded = qsizetype(16) << 20;
+constexpr qsizetype kLongestEntity = 4096; // with those it uses
 
 SvgNamespace spaceOf(QStringView uri) {
     if (uri == u"http://www.w3.org/2000/svg")
@@ -191,6 +195,52 @@ FileError failure(const char* code, const QString& message) {
     return {QString::fromLatin1(code), message, {}};
 }
 
+FileError tooMuchText(qsizetype size) {
+    FileError error = failure(
+        "limit", QStringLiteral(
+                     "What the file declares at its start stands for far more text than it has."));
+    error.measured = size + kMostAdded + 1;
+    error.allowed = size + kMostAdded;
+    return error;
+}
+
+// How many letters the entities add to the file at most. The reader puts a run of text together
+// before it shows any of it, so counting what comes out of it would be too late.
+qsizetype addedByEntities(QByteArrayView file, const QXmlStreamEntityDeclarations& entities) {
+    if (entities.isEmpty())
+        return 0;
+    QByteArray sameLetters;
+    if (const auto wide = QStringConverter::encodingForData(file, u'<');
+        wide && *wide != QStringConverter::Utf8) {
+        sameLetters = QString(QStringDecoder(*wide)(file)).toUtf8();
+        file = sameLetters;
+    }
+    QHash<QByteArray, qsizetype> sizes;
+    qsizetype longest = 0;
+    for (const QXmlStreamEntityDeclaration& entity : entities) {
+        // One that uses others may become as long as the reader allows.
+        const qsizetype size = entity.value().contains(u'&')
+                                   ? std::max(entity.value().size(), kLongestEntity)
+                                   : entity.value().size();
+        sizes.insert(entity.name().toUtf8(), size);
+        longest = std::max(longest, size);
+    }
+    const auto isPlain = [](char c) { return static_cast<unsigned char>(c) < 0x80; };
+    qsizetype added = 0;
+    for (qsizetype at = file.indexOf('&'); at >= 0; at = file.indexOf('&', at + 1)) {
+        qsizetype end = at + 1;
+        while (end < file.size() && file[end] != ';' && file[end] != '&' && file[end] != '<')
+            ++end;
+        const QByteArrayView name = file.sliced(at + 1, end - at - 1);
+        // A name with other letters depends on the encoding of the file.
+        added += std::all_of(name.begin(), name.end(), isPlain) ? sizes.value(name.toByteArray())
+                                                                : longest;
+        if (added > kMostAdded)
+            break;
+    }
+    return added;
+}
+
 } // namespace
 
 const QString* SvgNode::attribute(QStringView wanted, SvgNamespace in) const {
@@ -220,6 +270,8 @@ SvgTree readSvgTree(QByteArrayView file, qint64 mostNodes) {
     xml.setNamespaceProcessing(false);
     Namespaces namespaces;
     std::vector<Open> open;
+    xml.setEntityExpansionLimit(static_cast<int>(kLongestEntity));
+    qsizetype room = file.size() + kMostAdded; // for attributes, which a DTD can add as well
     while (!xml.atEnd()) {
         switch (xml.readNext()) {
         case QXmlStreamReader::StartElement: {
@@ -261,6 +313,11 @@ SvgTree readSvgTree(QByteArrayView file, qint64 mostNodes) {
                 if (space == SvgNamespace::Other)
                     continue;
                 node.attributes.push_back({space, ofName.toString(), a.value().toString()});
+                room -= a.value().size();
+            }
+            if (room < 0) {
+                tree.error = tooMuchText(file.size());
+                return tree;
             }
             if (open.empty() && !node.is(u"svg")) {
                 tree.error = failure(
@@ -289,6 +346,12 @@ SvgTree readSvgTree(QByteArrayView file, qint64 mostNodes) {
         case QXmlStreamReader::EndElement:
             namespaces.backTo(open.back().declared);
             open.pop_back();
+            break;
+        case QXmlStreamReader::DTD:
+            if (addedByEntities(file, xml.entityDeclarations()) > kMostAdded) {
+                tree.error = tooMuchText(file.size());
+                return tree;
+            }
             break;
         case QXmlStreamReader::Characters:
             if (!open.empty() && tree.nodes[open.back().node].is(u"style"))

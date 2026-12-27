@@ -26,6 +26,7 @@ enum class SvgStyles::Property : std::uint8_t {
     MarkerEnd,
     Transform,
     TransformOrigin,
+    TransformBox,
     Count,
 };
 
@@ -184,6 +185,7 @@ std::optional<SvgStyles::Property> SvgStyles::propertyOf(QStringView name) {
         {QStringLiteral("marker-end"), Property::MarkerEnd},
         {QStringLiteral("transform"), Property::Transform},
         {QStringLiteral("transform-origin"), Property::TransformOrigin},
+        {QStringLiteral("transform-box"), Property::TransformBox},
     };
     const auto found = kNames.constFind(name.toString());
     return found != kNames.cend() ? std::optional(*found) : std::nullopt;
@@ -486,6 +488,12 @@ SvgLook SvgStyles::look(std::size_t index, const SvgLook& around) {
         std::optional<geom::Vec2> origin = geom::Vec2{};
         if (const QStringView o = value(Property::TransformOrigin); !o.isEmpty())
             origin = originOf(o);
+        // Measured from a corner of the element, then. Only a shift is the same from anywhere.
+        const QStringView box = value(Property::TransformBox);
+        if (!box.isEmpty() && box != u"view-box" && transform &&
+            !(transform->a == 1.0 && transform->b == 0.0 && transform->c == 0.0 &&
+              transform->d == 1.0))
+            origin.reset();
         look.transformWrong = !transform || !origin;
         if (!look.transformWrong)
             look.transform =

@@ -253,6 +253,19 @@ private slots:
         row("turned about a point in percent",
             "<line x2='1' stroke='red' transform='rotate(90)' transform-origin='50% 0'/>",
             ": 0,100 L1,100", "transforms(line)x1");
+        // Its own box has the corner at 1,0 and not at 0,0.
+        for (const char* box : {"fill-box", "stroke-box", "content-box"})
+            row(box,
+                QByteArray("<line x1='1' x2='2' stroke='red' transform='rotate(90)' "
+                           "style='transform-box:") +
+                    box + "'/>",
+                ": 1,100 L2,100", "transforms(line)x1");
+        row("view-box",
+            "<line x1='1' x2='2' stroke='red' transform='rotate(90)' transform-box='view-box'/>",
+            ": 0,99 L0,98");
+        row("moved in its own box",
+            "<line x2='1' stroke='red' transform='translate(1 0)' transform-box='fill-box'/>",
+            ": 1,100 L2,100");
         row("circle turned and scaled", "<circle r='1' transform='rotate(90) scale(3)'/>",
             ": 0,97 A(-1)0,103 A(-1)0,97 z");
         row("mirrored arc",

@@ -58,7 +58,7 @@ public:
 
 private:
     enum class Property : std::uint8_t;
-    static constexpr std::size_t kProperties = 19;
+    static constexpr std::size_t kProperties = 20;
     struct Declaration {
         Property property;
         QString value;
