@@ -176,7 +176,8 @@ void NodeHand::press(const QMouseEvent& event) {
         std::make_shared<Press>(Press{.at = event.position(),
                                       .from = point,
                                       .spot = m_editor.spotAt(point, m_canvas.reach()),
-                                      .isAdding = event.modifiers().testFlag(Qt::ShiftModifier)});
+                                      .isAdding = event.modifiers().testFlag(Qt::ShiftModifier),
+                                      .wasUnknown = !m_editor.object()});
     m_doing = Doing::Press;
     emit began();
     m_afterOrders([this, press = m_press] {
@@ -218,24 +219,29 @@ void NodeHand::move(const QMouseEvent& event) {
 void NodeHand::dragTo(QPointF at) {
     m_to = at;
     if (m_doing == Doing::Drag && m_editor.isGrabbed()) {
-        const Camera& camera = m_canvas.camera();
-        const Vec2 to = m_editor.grip() + (camera.toSheet(at) - m_press->from);
-        std::optional<Snap> snap;
-        // The end of a handle is no place on the object.
-        if (m_canvas.isSnapping() != m_isOther && !m_editor.isHandleGrabbed()) {
-            const IdSet own{m_editor.object()->id};
-            if (const auto node = m_editor.stillAt(to, m_canvas.reach()))
-                snap = Snap{Snap::Kind::End, *node};
-            else
-                snap = m_canvas.index().snap(to, m_canvas.reach(), &own);
-        }
-        m_canvas.setSnap(snap);
-        const double steps = camera.stepsPerMm();
-        m_editor.dragTo(snap ? snap->point : Vec2{roundedTo(to.x, steps), roundedTo(to.y, steps)},
-                        m_isAlone);
+        m_canvas.setSnap(
+            dragGrabbed(m_canvas.camera().toSheet(at) - m_press->from, m_isOther, m_isAlone));
         emit changed();
     }
     m_canvas.update();
+}
+
+// By `way` from where it was. Returns what it snaps to.
+std::optional<Snap> NodeHand::dragGrabbed(Vec2 way, bool isOther, bool isAlone) {
+    const Vec2 to = m_editor.grip() + way;
+    std::optional<Snap> snap;
+    // The end of a handle is no place on the object.
+    if (m_canvas.isSnapping() != isOther && !m_editor.isHandleGrabbed()) {
+        const IdSet own{m_editor.object()->id};
+        if (const auto node = m_editor.stillAt(to, m_canvas.reach()))
+            snap = Snap{Snap::Kind::End, *node};
+        else
+            snap = m_canvas.index().snap(to, m_canvas.reach(), &own);
+    }
+    const double steps = m_canvas.camera().stepsPerMm();
+    m_editor.dragTo(snap ? snap->point : Vec2{roundedTo(to.x, steps), roundedTo(to.y, steps)},
+                    isAlone);
+    return snap;
 }
 
 void NodeHand::release(const QMouseEvent& event) {
@@ -253,8 +259,14 @@ void NodeHand::release(const QMouseEvent& event) {
 }
 
 void NodeHand::done(Doing what, QPointF at) {
-    if (what == Doing::Press)
-        return isFarFromPress(at) ? void() : click();
+    if (what == Doing::Press && !isFarFromPress(at))
+        return click();
+    if (what == Doing::Press) {
+        // Where a node was seen that an edit on its way can change, a late drag could move another.
+        if (m_press->wasUnknown)
+            dragLate(at);
+        return;
+    }
     if (what == Doing::Drag)
         return finish(m_editor.drop());
     geom::Bounds frame;
@@ -263,6 +275,23 @@ void NodeHand::done(Doing what, QPointF at) {
     m_afterOrders([this, frame, isAdding = m_press->isAdding] {
         m_editor.chooseIn(frame, isAdding);
         showChange();
+    });
+}
+
+// The button is up before it was known what there is to drag. It is dragged when that is known.
+void NodeHand::dragLate(QPointF at) {
+    inTurn([this, press = m_press, end = m_canvas.camera().toSheet(at), isOther = m_isOther,
+            isAlone = m_isAlone] {
+        choosePressed(*press);
+        if (m_editor.grab(press->spot, press->from)) {
+            dragGrabbed(end - press->from, isOther, isAlone);
+            return carryOut(m_editor.drop());
+        }
+        geom::Bounds frame;
+        frame.include(press->from);
+        frame.include(end);
+        m_editor.chooseIn(frame, press->isAdding);
+        carryOut({});
     });
 }
 

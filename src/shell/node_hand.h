@@ -88,6 +88,8 @@ private:
     void finish(const std::optional<NodeEdit>& edit);
     void carryOut(const std::optional<NodeEdit>& edit); // of an order
     void dragTo(QPointF at);
+    std::optional<Snap> dragGrabbed(geom::Vec2 way, bool isOther, bool isAlone);
+    void dragLate(QPointF at);
     void done(Doing what, QPointF at);
     void click();
     bool isFarFromPress(QPointF at) const;
@@ -114,6 +116,7 @@ private:
         bool isAdding = false;  // to what is chosen
         bool wasChosen = false; // the spot
         bool hadItsTurn = false;
+        bool wasUnknown = false; // what nodes there are
     };
     void choosePressed(Press& press);
     std::shared_ptr<Press> m_press = std::make_shared<Press>(); // the last one

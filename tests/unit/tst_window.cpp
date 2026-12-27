@@ -13368,22 +13368,51 @@ private slots:
         QCOMPARE(Nodes::of(shop.project().view(), 2), str("150,130 200,130 200,160 150,160"));
     }
 
-    // The button is up before the answer is there, so the drag was over before it could begin.
+    // The button is up before the answer is there. What comes of it is what a slow drag gives.
+    void dragsANodeAndLetsGoAtOnce_data() {
+        QTest::addColumn<QPoint>("from");
+        QTest::addColumn<QPoint>("to");
+        QTest::addColumn<bool>("isSnapping");
+        QTest::addColumn<bool>("isMoving");
+        QTest::newRow("a node") << QPoint(160, 40) << QPoint(170, 70) << false << true;
+        QTest::newRow("a node to one of another")
+            << QPoint(160, 40) << QPoint(61, 41) << true << true;
+        QTest::newRow("a segment") << QPoint(135, 40) << QPoint(140, 60) << false << true;
+        QTest::newRow("a frame") << QPoint(150, 60) << QPoint(170, 30) << false << false;
+    }
     void dragsANodeAndLetsGoAtOnce() {
-        Workshop shop(2);
-        takeNodes(shop);
-        shop.click({135, 10});
-        shop.press({160, 40});
-        shop.go({165, 50});
-        shop.go({170, 70});
-        shop.release({170, 70});
-        settleAll(shop);
-        const QString after = Nodes::of(shop.project().view(), 1);
-        // Whatever becomes of the drag, nothing else may move.
-        QCOMPARE(Nodes::of(shop.project().view(), 0), str("10,10 60,10 60,40 10,40"));
-        QCOMPARE(geom::nodesOf(contoursOf(shop, 1)[0]).size(), std::size_t(4));
-        QCOMPARE(contoursOf(shop, 1)[0].bounds().min.x, 110.0);
-        QCOMPARE(contoursOf(shop, 1)[0].bounds().min.y, 10.0);
+        QFETCH(QPoint, from);
+        QFETCH(QPoint, to);
+        QFETCH(bool, isSnapping);
+        QFETCH(bool, isMoving);
+        QStringList made;
+        for (const bool isSlow : {true, false}) {
+            Workshop shop(2);
+            takeNodes(shop);
+            shop.canvas().setSnapping(isSnapping);
+            shop.click({135, 10});
+            if (isSlow)
+                settleAll(shop);
+            shop.press({double(from.x()), double(from.y())});
+            shop.go({(from.x() + to.x()) / 2.0, (from.y() + to.y()) / 2.0});
+            shop.go({double(to.x()), double(to.y())});
+            shop.release({double(to.x()), double(to.y())});
+            settleAll(shop);
+            QCOMPARE(Nodes::of(shop.project().view(), 0), str("10,10 60,10 60,40 10,40"));
+            // What is chosen now goes too.
+            const QString moved = Nodes::of(shop.project().view(), 1);
+            shop.canvas().setFocus();
+            shop.key(Qt::Key_Delete);
+            settleAll(shop);
+            made << moved + str(" then ") + Nodes::of(shop.project().view(), 1);
+            QCOMPARE(shop.messages, QStringList{});
+        }
+        QCOMPARE(made[1], made[0]);
+        // The frame moves nothing, and all of them choose something.
+        const QString whole = str("110,10 160,10 160,40 110,40");
+        const QStringList slow = made[0].split(str(" then "));
+        QCOMPARE(slow[0] != whole, isMoving);
+        QVERIFY2(slow[1] != slow[0], qPrintable(made[0]));
     }
 
     // The click on the node is followed by anything else before the answer.
