@@ -53,9 +53,11 @@ enum class LineSide { Left, Right };
 // in several parts, or empty. With other corners than round ones these are as for offset(), and
 // only they can be nearer or farther than distance. It ends at right angles to the ends of the
 // contour, or where it comes within distance of one of them. A part that goes round and meets
-// itself is closed.
+// itself is closed. Where the contour runs back exactly on itself, both sides go round that place
+// in an arc, with all corners.
 //
 // Cubics and corners are followed as offset() does. Parts shorter than tol::kCurve are left out.
+// Far smaller distances than that can leave many tiny parts beside curves.
 //
 // Nothing if the contour is closed, distance is not finite or smaller than tol::kSamePoint, or as
 // for offset().

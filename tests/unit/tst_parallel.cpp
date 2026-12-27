@@ -10,6 +10,7 @@
 #include <numbers>
 #include <optional>
 #include <random>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -70,16 +71,28 @@ QString text(const std::optional<std::vector<Contour>>& contours) {
 struct Nearest {
     double distance = 1e300;
     double side = 0.0;  // positive to the left
-    bool isEnd = false; // of a segment, where the side is not told by one of them
+    bool isEnd = false; // of the line, or a corner that does not tell the side
 };
 
 Nearest nearest(const Contour& line, Vec2 p) {
     Nearest found;
-    for (const Segment& segment : line.segments()) {
-        const double t = nearestParameter(segment, p);
-        const Vec2 at = segment.pointAt(t);
-        if (const double d = distance(p, at); d < found.distance)
-            found = {d, cross(segment.derivativeAt(t), p - at), t < 1e-6 || t > 1.0 - 1e-6};
+    const auto segments = std::span(line.segments());
+    std::size_t after = 0; // the segment that starts at the corner
+    for (std::size_t i = 0; i < segments.size(); ++i) {
+        const double t = nearestParameter(segments[i], p);
+        const Vec2 at = segments[i].pointAt(t);
+        if (const double d = distance(p, at); d < found.distance) {
+            found = {d, cross(segments[i].derivativeAt(t), p - at), t < 1e-6 || t > 1.0 - 1e-6};
+            after = t < 0.5 ? i : i + 1;
+        }
+    }
+    if (found.isEnd && after > 0 && after < segments.size()) {
+        const Vec2 in = segments[after - 1].endDirection();
+        const Vec2 out = segments[after].startDirection();
+        const double turned = std::atan2(cross(in, out), dot(in, out));
+        // What is nearest to a corner is on its outer side.
+        found.side = -turned;
+        found.isEnd = std::abs(turned) < 0.01 || std::abs(turned) > pi - 0.01;
     }
     return found;
 }
@@ -172,6 +185,51 @@ private slots:
                  QStringLiteral("open 0.000,3.000 47.000,3.000 47.000,5.000 0.000,5.000"));
         QCOMPARE(text(parallel(line, 5.0, kRight, kSharp)),
                  QStringLiteral("open 0.000,-5.000 55.000,-5.000 55.000,13.000 0.000,13.000"));
+    }
+
+    // It has no side at its end, so both go round it, and with every corner.
+    void exactlyBack() {
+        const Contour line = lines({{0, 0}, {50, 0}, {10, 0}});
+        const Contour arcs = *ContourBuilder({0, 0}).arcTo({50, 0}, 0.4).arcTo({0, 0}, -0.4).open();
+        for (const OffsetCorners corners : {kRound, kSharp, kBevel}) {
+            QCOMPARE(
+                text(parallel(line, 5.0, kLeft, corners)),
+                QStringLiteral("open 0.000,5.000 50.000,5.000 arc 50.000,-5.000 10.000,-5.000"));
+            QCOMPARE(
+                text(parallel(line, 5.0, kRight, corners)),
+                QStringLiteral("open 0.000,-5.000 50.000,-5.000 arc 50.000,5.000 10.000,5.000"));
+            for (const LineSide side : {kLeft, kRight}) {
+                const auto made = parallel(arcs, 5.0, side, corners);
+                QVERIFY(made && made->size() == 1);
+                QCOMPARE(made->front().segments().size(), std::size_t{3});
+            }
+        }
+    }
+
+    // A curve with a tip that is a tight bend, a cusp or a loop too small to be seen: the way round
+    // it is on the same side each time.
+    void tips_data() {
+        QTest::addColumn<double>("across");
+        for (const double across : {-0.1, -1e-2, -1e-3, -1e-4, -1e-6, 0.0, 1e-6, 1e-4, 1e-3})
+            QTest::addRow("%g", across) << across;
+    }
+    void tips() {
+        QFETCH(const double, across);
+        const Contour line =
+            *ContourBuilder({0, 0}).cubicTo({60 + across, 40}, {-across, 40}, {60, 0}).open();
+        const Vec2 beyond{30, 35};
+        for (const OffsetCorners corners : {kRound, kSharp, kBevel}) {
+            for (const Contour& drawn : {line, line.reversed()}) {
+                const bool isLeft = drawn.start() == line.start();
+                const auto outer = parallel(drawn, 5.0, isLeft ? kLeft : kRight, corners);
+                const auto inner = parallel(drawn, 5.0, isLeft ? kRight : kLeft, corners);
+                QVERIFY(outer && inner);
+                QCOMPARE(outer->size(), std::size_t{1});
+                QVERIFY2(nearest(*outer, beyond) < 0.05, qPrintable(text(outer)));
+                QCOMPARE(inner->size(), std::size_t{1});
+                QVERIFY2(nearest(*inner, beyond) > 5.0, qPrintable(text(inner)));
+            }
+        }
     }
 
     void crossingItself() {
