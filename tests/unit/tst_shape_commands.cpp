@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <ctime>
 #include <map>
 #include <numbers>
 #include <vector>
@@ -899,6 +900,51 @@ private slots:
             QCOMPARE(d.session.revision(), revision);
         }
         QVERIFY(sameContent(d.session.project(), before));
+    }
+
+    // Putting the results back is part of what a person waits for, and nobody can stop it there.
+    void doesNotStallAfterTheLastQuestion_data() {
+        QTest::addColumn<QString>("name");
+        QTest::addColumn<QJsonObject>("args");
+        QTest::newRow("union") << str("boolean.union") << QJsonObject{};
+        QTest::newRow("fillet") << str("corner.fillet") << QJsonObject{{str("radius"), 0.3}};
+        QTest::newRow("dogbone") << str("corner.dogbone")
+                                 << QJsonObject{{str("radius"), 0.3}, {str("side"), str("inside")}};
+    }
+    void doesNotStallAfterTheLastQuestion() {
+        QFETCH(QString, name);
+        QFETCH(QJsonObject, args);
+        // Processor time, since the machine can be busy with something else.
+        struct Clock final : RunWatch {
+            bool isCancelled() const override { return false; }
+            void progress(std::optional<double>, const QString&) override { asked = std::clock(); }
+            std::optional<Error> admit(const Reply&, const Project*) override {
+                admitted = std::clock();
+                return {};
+            }
+            std::clock_t begun = std::clock();
+            std::clock_t asked = 0;
+            std::clock_t admitted = 0;
+        };
+        constexpr int kCount = 6000;
+        std::vector<ObjectPtr> squares;
+        for (int i = 0; i < kCount; ++i)
+            squares.push_back(hobel::test::square(QStringLiteral("v%1").arg(i + 1), 3.0 * (i % 80),
+                                                  3.0 * (i / 80), 2.0));
+        Project many = blank();
+        many.next.object = kCount + 1;
+        many.sheets[0] = sheet(str("s1"), str("Front"),
+                               {layer(str("l1"), str("Cut"), std::move(squares))});
+        Session session(registry(), std::move(many));
+        args[str("objects")] = str("all");
+        Clock clock;
+        const auto reply = session.run(name, args, Author::Mcp, 0, &clock);
+        QVERIFY2(reply, reply ? "" : qPrintable(reply.error().message));
+        const auto after = clock.admitted - clock.asked;
+        const auto before = clock.asked - clock.begun;
+        QVERIFY2(after < before, qPrintable(QStringLiteral("%1 s after %2 s of work")
+                                                .arg(double(after) / CLOCKS_PER_SEC)
+                                                .arg(double(before) / CLOCKS_PER_SEC)));
     }
 
     // Many small shapes as well as few large ones, wherever it is stopped.
