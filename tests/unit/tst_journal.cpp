@@ -7,7 +7,7 @@
 #include "io/doc_bytes.h"
 #include "io/record_file.h"
 #include "io/staged_file.h"
-#include "support/test_main.h"
+#include "support/test_parts.h"
 #include "unit/doc_samples.h"
 
 #include <QCborMap>
@@ -191,6 +191,66 @@ class JournalTest : public QObject {
     static std::unique_ptr<RecordFile> openRecords(const QString& at) {
         auto opened = RecordFile::open(at);
         return opened.index() == 0 ? std::get<0>(std::move(opened)) : nullptr;
+    }
+
+private:
+    void crashAtEverySecondByte(qsizetype first) {
+        Open open(m_registry, folder(), {path("a.hbl"), {}, {}});
+        std::vector<std::pair<qint64, History>> states;
+        for (int i = 0; i < 12; ++i) {
+            QCOMPARE(i % 5 == 3 ? open.run("project.undo") : open.random(i), QString());
+            states.emplace_back(QFileInfo(journalOf("a.hbl")).size(), open.session->history());
+        }
+        open.journal.reset();
+        const QByteArray whole = bytesOf(journalOf("a.hbl"));
+        for (qsizetype size = first; size <= whole.size(); size += 2) {
+            write(journalOf("a.hbl"), whole.first(size));
+            const auto found = find("a.hbl");
+            const auto after = std::ranges::upper_bound(states, qint64(size), {},
+                                                        [](const auto& s) { return s.first; });
+            if (after == states.begin()) {
+                // Before the first commit is whole there may be a history without it, or none.
+                QVERIFY(found ? found.value()->session->revision() == 0
+                              : found.error().code == u"damaged");
+                continue;
+            }
+            QVERIFY(found && found.value());
+            QVERIFY(same(std::prev(after)->second, found.value()->session->history()));
+        }
+    }
+
+    void damagedAtEverySecondByte(qsizetype first) {
+        Open open(m_registry, folder(), {path("a.hbl"), {}, {}});
+        for (int i = 0; i < 6; ++i)
+            QCOMPARE(open.random(i), QString());
+        const History history = open.session->history();
+        open.journal.reset();
+        const QByteArray whole = bytesOf(journalOf("a.hbl"));
+        const qsizetype last = whole.lastIndexOf("HBJL");
+        for (qsizetype i = first; i < whole.size(); i += 2) {
+            QByteArray bytes = whole;
+            bytes[i] = char(bytes[i] ^ 1);
+            write(journalOf("a.hbl"), bytes);
+            const auto found = find("a.hbl");
+            // As in damagedAnywhere.
+            const qsizetype in = i - last;
+            if (in < 0 || in == 4 || (in >= 20 && in < 24)) {
+                QVERIFY(!found && found.error().code == u"damaged");
+            } else {
+                QVERIFY(found);
+                QCOMPARE(found.value()->session->revision(), history.revision - 1);
+            }
+        }
+        // Out of the way, but there.
+        write(journalOf("a.hbl"), whole.sliced(1));
+        QCOMPARE(codeOfWay("a.hbl"), str("recovery_required"));
+        const auto aside = Journal::setAside(folder(), path("a.hbl"));
+        QVERIFY(aside);
+        QCOMPARE(bytesOf(*aside), whole.sliced(1));
+        QCOMPARE(codeOfWay("a.hbl"), QString());
+        write(journalOf("a.hbl"), "x");
+        QVERIFY(Journal::setAside(folder(), path("a.hbl")) != aside);
+        QCOMPARE(bytesOf(*aside), whole.sliced(1));
     }
 
 private slots:
@@ -434,8 +494,12 @@ private slots:
         QCOMPARE(codeOfWay("a.hbl"), QString());
         QCOMPARE(open.random(1), QString());
         QVERIFY(QFileInfo::exists(journalOf("a.hbl")));
+#ifdef Q_OS_WIN // where the registration is the lock, and nobody is registered here
+        QCOMPARE(codeOfWay("a.hbl"), str("recovery_required"));
+#else
         QCOMPARE(codeOfWay("a.hbl"), str("busy"));
         QCOMPARE(codeOfFind("a.hbl"), str("busy"));
+#endif
         open.journal->remove();
         QVERIFY(!QFileInfo::exists(journalOf("a.hbl")));
         // It comes back with the next edit, and with everything before.
@@ -483,64 +547,12 @@ private slots:
     }
 
     // What is whole counts. With the last record in pieces, everything before it.
-    void crashAtAnyByte() {
-        Open open(m_registry, folder(), {path("a.hbl"), {}, {}});
-        std::vector<std::pair<qint64, History>> states;
-        for (int i = 0; i < 12; ++i) {
-            QCOMPARE(i % 5 == 3 ? open.run("project.undo") : open.random(i), QString());
-            states.emplace_back(QFileInfo(journalOf("a.hbl")).size(), open.session->history());
-        }
-        open.journal.reset();
-        const QByteArray whole = bytesOf(journalOf("a.hbl"));
-        for (qsizetype size = 0; size <= whole.size(); ++size) {
-            write(journalOf("a.hbl"), whole.first(size));
-            const auto found = find("a.hbl");
-            const auto after = std::ranges::upper_bound(states, qint64(size), {},
-                                                        [](const auto& s) { return s.first; });
-            if (after == states.begin()) {
-                // Before the first commit is whole there may be a history without it, or none.
-                QVERIFY(found ? found.value()->session->revision() == 0
-                              : found.error().code == u"damaged");
-                continue;
-            }
-            QVERIFY(found && found.value());
-            QVERIFY(same(std::prev(after)->second, found.value()->session->history()));
-        }
-    }
-
-    void damagedAtAnyByte() {
-        Open open(m_registry, folder(), {path("a.hbl"), {}, {}});
-        for (int i = 0; i < 6; ++i)
-            QCOMPARE(open.random(i), QString());
-        const History history = open.session->history();
-        open.journal.reset();
-        const QByteArray whole = bytesOf(journalOf("a.hbl"));
-        const qsizetype last = whole.lastIndexOf("HBJL");
-        for (qsizetype i = 0; i < whole.size(); ++i) {
-            QByteArray bytes = whole;
-            bytes[i] = char(bytes[i] ^ 1);
-            write(journalOf("a.hbl"), bytes);
-            const auto found = find("a.hbl");
-            // As in damagedAnywhere.
-            const qsizetype in = i - last;
-            if (in < 0 || in == 4 || (in >= 20 && in < 24)) {
-                QVERIFY(!found && found.error().code == u"damaged");
-            } else {
-                QVERIFY(found);
-                QCOMPARE(found.value()->session->revision(), history.revision - 1);
-            }
-        }
-        // Out of the way, but there.
-        write(journalOf("a.hbl"), whole.sliced(1));
-        QCOMPARE(codeOfWay("a.hbl"), str("recovery_required"));
-        const auto aside = Journal::setAside(folder(), path("a.hbl"));
-        QVERIFY(aside);
-        QCOMPARE(bytesOf(*aside), whole.sliced(1));
-        QCOMPARE(codeOfWay("a.hbl"), QString());
-        write(journalOf("a.hbl"), "x");
-        QVERIFY(Journal::setAside(folder(), path("a.hbl")) != aside);
-        QCOMPARE(bytesOf(*aside), whole.sliced(1));
-    }
+    // In halves, so that they can run at the same time: a disk on which opening a file takes long
+    // needs minutes for them.
+    void crashAtAnyEvenByte() { crashAtEverySecondByte(0); }
+    void crashAtAnyOddByte() { crashAtEverySecondByte(1); }
+    void damagedAtAnyEvenByte() { damagedAtEverySecondByte(0); }
+    void damagedAtAnyOddByte() { damagedAtEverySecondByte(1); }
 
     void otherVersion() {
         QVERIFY(!folder().make());
@@ -728,5 +740,5 @@ private slots:
     }
 };
 
-HOBEL_TEST_MAIN(JournalTest)
+HOBEL_PARTS_TEST_MAIN(JournalTest)
 #include "tst_journal.moc"

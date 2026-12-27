@@ -109,6 +109,11 @@ doc::Result<proto::ProjectPath> destination(const QString& path) {
     auto found = ProjectPath::of(path, ProjectPath::For::Existing);
     if (!found && found.error().code == u"not_found")
         found = ProjectPath::of(path, ProjectPath::For::New);
+    // Another program can have made it in between. Whether it may be replaced is asked later. A
+    // link that leads nowhere stays refused.
+    if (!found && found.error().code == u"already_exists")
+        if (auto there = ProjectPath::of(path, ProjectPath::For::Existing))
+            return there;
     return found;
 }
 

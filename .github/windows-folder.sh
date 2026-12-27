@@ -10,8 +10,7 @@ plugins=$MINGW_PREFIX/share/qt6/plugins
 
 mkdir -p "$folder"
 cp "$programs"/hobel.exe "$programs"/hobelcam.exe "$folder"
-# hobel draws pictures without a screen, for which it needs offscreen.
-for plugin in platforms/qwindows platforms/qoffscreen styles/qmodernwindowsstyle; do
+for plugin in platforms/qwindows styles/qmodernwindowsstyle; do
   mkdir -p "$folder/${plugin%/*}"
   cp "$plugins/$plugin.dll" "$folder/${plugin%/*}"
 done

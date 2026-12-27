@@ -16,6 +16,10 @@
 #include <memory>
 #include <utility>
 
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
+
 namespace hobel::shell {
 
 using namespace std::chrono_literals;
@@ -155,6 +159,12 @@ bool FileInbox::pass(const proto::Registry& registry, const QStringList& files,
     };
     if (!hears(kReady))
         return false;
+#ifdef Q_OS_WIN
+    // Only the program that was just started may come to the front, or let another one do so.
+    // Otherwise the window with the files would only blink in the task bar.
+    if (ULONG window = 0; GetNamedPipeServerProcessId(HANDLE(socket.socketDescriptor()), &window))
+        AllowSetForegroundWindow(window);
+#endif
     socket.write(message);
     // If it is there but too busy to answer, it still gets to them.
     return hears(kTaken) || (until.hasExpired() && socket.state() == QLocalSocket::ConnectedState &&

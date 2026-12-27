@@ -289,7 +289,7 @@ endif()
 hobel_test(review_preconditions SOURCES unit/review_preconditions.cpp unit/doc_samples.h DEPENDS hobel_doc)
 target_compile_options(review_preconditions PRIVATE -UQT_NO_CAST_FROM_ASCII)
 hobel_test(tst_journal SOURCES unit/tst_journal.cpp unit/doc_samples.h
-    DEPENDS hobel_doc hobel_io hobel_proto hobel_hobel)
+    DEPENDS hobel_doc hobel_io hobel_proto hobel_hobel PARTS 4)
 hobel_test(tst_recovery SOURCES unit/tst_recovery.cpp support/peer.h
     DEPENDS hobel_io hobel_proto hobel_hobel)
 target_compile_definitions(tst_recovery PRIVATE HOBEL_SLOW_HOST="$<TARGET_FILE:slow_host>")
@@ -355,7 +355,9 @@ foreach(check IN LISTS review_checks)
   add_test(NAME ${check} COMMAND ${check})
 endforeach()
 set_tests_properties(${review_checks} PROPERTIES TIMEOUT ${review_limit})
-set_tests_properties(review_letters review_text PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+if(NOT WIN32) # there it would find no fonts
+  set_tests_properties(review_letters review_text PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+endif()
 
 # A file that is in no test checks nothing, and nobody notices. Some are only built where there are
 # signals, so this is only looked at there.

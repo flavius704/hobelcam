@@ -231,10 +231,13 @@ doc::Result<ProjectPath> ProjectPath::of(const QString& path, For use) {
 
     QString canonical;
     const auto itself = fileFacts(doc::systemPath(typed));
+    const auto alreadyExists = [&] {
+        return refusal("already_exists", translated("\"%1\" already exists.").arg(path));
+    };
     if (use == For::New) {
         // Also for a link that leads nowhere: writing would go to its target.
         if (itself)
-            return refusal("already_exists", translated("\"%1\" already exists.").arg(path));
+            return alreadyExists();
         if (name == u"." || name == u"..")
             return refusal("not_a_file", translated("\"%1\" is a folder.").arg(path));
         const QString folder = withoutLinks(parent);
@@ -276,6 +279,9 @@ doc::Result<ProjectPath> ProjectPath::of(const QString& path, For use) {
         if (ignores.value_or(false)) {
             // The disk may tell names apart that are folded to one here.
             const QStringList spellings = spelledOnDisk(file, entry);
+            // Somebody else can have made the file since it was looked for above.
+            if (isNew && !spellings.isEmpty() && fileFacts(doc::systemPath(typed)))
+                return alreadyExists();
             if (spellings.size() > (isNew ? 0 : 1))
                 return aliases(path);
             if (!spellings.isEmpty())

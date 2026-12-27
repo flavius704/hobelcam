@@ -61,7 +61,13 @@ int main(int argc, char** argv) {
         std::make_unique<QCoreApplication>(argc, argv)->arguments().mid(1);
     // draw.text needs fonts, which come with QGuiApplication, but never a display or anything
     // else of a desktop.
+#ifdef Q_OS_WIN
+    // There "offscreen" knows none of the fonts of the system. This one shows nothing either as
+    // long as there is no window.
+    qputenv("QT_QPA_PLATFORM", "windows");
+#else
     qputenv("QT_QPA_PLATFORM", "offscreen");
+#endif
     for (const char* name :
          {"QT_QPA_PLATFORMTHEME", "QT_QPA_GENERIC_PLUGINS", "QT_IM_MODULE", "QT_IM_MODULES"})
         qunsetenv(name);

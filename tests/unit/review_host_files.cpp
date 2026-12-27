@@ -634,6 +634,9 @@ private slots:
     }
 
     void links() {
+#ifdef Q_OS_WIN
+        QSKIP("What Qt makes there is a shortcut, which is a file like others.");
+#endif
         auto gui = edited();
         QVERIFY(gui && QDir(m_dir->path()).mkdir(str("jobs")));
         QVERIFY(QFile::link(file("jobs"), file("folder")));
@@ -768,6 +771,9 @@ private slots:
     // Someone moves the jobs to another disk and leaves a link. The path then belongs to another
     // lock, and a second host may have the file.
     void folderBecomesALink() {
+#ifdef Q_OS_WIN
+        QSKIP("What Qt makes there is a shortcut, which is a file like others.");
+#endif
         QVERIFY(QDir(m_dir->path()).mkdir(str("jobs")));
         auto gui = start(fresh(str("jobs/job.hbl")), Mode::New);
         QVERIFY(gui && doneAt(draw(*gui)) == 1 && doneAt(save(*gui)) == 1);
@@ -786,6 +792,10 @@ private slots:
     // The system removes it at the end of a login, or somebody who cleans up /tmp. An untitled
     // project has no other way to a file than save-as.
     void registryFolderIsNew() {
+#ifdef Q_OS_WIN
+        QSKIP(
+            "A test cannot have a registry of its own there, and must not touch that of the user.");
+#endif
         const ProjectPath path = ProjectPath::untitled();
         auto gui = start(path, Mode::New);
         QVERIFY(gui && doneAt(draw(*gui)) == 1);
@@ -804,6 +814,10 @@ private slots:
 
     // A refused save leaves nothing behind in the new folder, and it may become new again.
     void refusedInANewFolder() {
+#ifdef Q_OS_WIN
+        QSKIP(
+            "A test cannot have a registry of its own there, and must not touch that of the user.");
+#endif
         auto gui = edited();
         QVERIFY(gui);
         write(file("theirs.hbl"), "of somebody else");
@@ -831,6 +845,10 @@ private slots:
 
     // At the end of a login all of it goes, and comes back with the next.
     void registryHasNoPlace() {
+#ifdef Q_OS_WIN
+        QSKIP(
+            "A test cannot have a registry of its own there, and must not touch that of the user.");
+#endif
         auto gui = edited();
         QVERIFY(gui && QDir(file("run")).removeRecursively());
         QCOMPARE(codeOf(saveAs(*gui, str("a.hbl"))), str("runtime_dir_failed"));
@@ -850,6 +868,10 @@ private slots:
         QTest::newRow("only read") << false;
     }
     void twoHostsOfTheOldFolder() {
+#ifdef Q_OS_WIN
+        QSKIP(
+            "A test cannot have a registry of its own there, and must not touch that of the user.");
+#endif
         QFETCH(bool, hasEdits);
         auto other = edited();
         QVERIFY(other);
@@ -895,6 +917,9 @@ private slots:
                 QTest::addRow("%s as %s", what, typed) << str(what) << str(typed);
     }
     void ownPathIsSomethingElse() {
+#ifdef Q_OS_WIN
+        QSKIP("What Qt makes there is a shortcut, which is a file like others.");
+#endif
         QFETCH(QString, what);
         QFETCH(QString, typed);
         auto gui = edited();
@@ -937,6 +962,9 @@ private slots:
 
     // A separator at the end is taken off, so this is the own path too.
     void ownPathWithASeparator() {
+#ifdef Q_OS_WIN
+        QSKIP("What Qt makes there is a shortcut, which is a file like others.");
+#endif
         auto gui = edited();
         QVERIFY(gui);
         write(file("theirs"), "of somebody else");
@@ -950,6 +978,9 @@ private slots:
 
     // The folder of the project was moved, and a link leads to its new place.
     void ownFolderIsALink() {
+#ifdef Q_OS_WIN
+        QSKIP("What Qt makes there is a shortcut, which is a file like others.");
+#endif
         auto gui = edited();
         QVERIFY(gui && QDir(m_dir->path()).mkdir(str("jobs")));
         QCOMPARE(doneAt(saveAs(*gui, str("jobs/own.hbl"))), 2);
@@ -984,6 +1015,9 @@ private slots:
         QTest::newRow("overwrite") << true;
     }
     void movedFileIsOpenElsewhere() {
+#ifdef Q_OS_WIN
+        QSKIP("What Qt makes there is a shortcut, which is a file like others.");
+#endif
         QFETCH(bool, overwrite);
         auto gui = edited();
         QVERIFY(gui && QDir(m_dir->path()).mkdir(str("jobs")));
@@ -1015,6 +1049,9 @@ private slots:
                     << str(name) << overwrite;
     }
     void ownPathWhileMovedFileIsOpen() {
+#ifdef Q_OS_WIN
+        QSKIP("What Qt makes there is a shortcut, which is a file like others.");
+#endif
         QFETCH(QString, name);
         QFETCH(bool, overwrite);
         auto gui = edited();
@@ -1050,6 +1087,9 @@ private slots:
         QTest::newRow("the other host has crashed") << true;
     }
     void movedProjectFollowsItsFolder() {
+#ifdef Q_OS_WIN
+        QSKIP("What Qt makes there is a shortcut, which is a file like others.");
+#endif
         QFETCH(bool, hasCrashed);
         auto gui = edited();
         QVERIFY(gui && QDir(m_dir->path()).mkdir(str("jobs")));
@@ -1107,6 +1147,9 @@ private slots:
 
     // The same name in another folder, and a link beside it, are not the own path.
     void nearlyTheOwnPath() {
+#ifdef Q_OS_WIN
+        QSKIP("What Qt makes there is a shortcut, which is a file like others.");
+#endif
         auto gui = edited();
         QVERIFY(gui && QDir(m_dir->path()).mkdir(str("jobs")));
         write(file("jobs/job.hbl"), "of somebody else");
@@ -1126,6 +1169,10 @@ private slots:
 
     // Only the lock is gone when the project moves on. Its old path must not lead to it for ever.
     void lockIsRemovedBeforeAMove() {
+#ifdef Q_OS_WIN
+        QSKIP(
+            "A test cannot have a registry of its own there, and must not touch that of the user.");
+#endif
         auto gui = edited();
         QVERIFY(gui);
         const ProjectPath from = existing(str("job.hbl"));
@@ -1138,6 +1185,10 @@ private slots:
 
     // Those who have connected and wait to be let in come through the repair, or find it again.
     void joiningWhileItIsRepaired() {
+#ifdef Q_OS_WIN
+        QSKIP(
+            "A test cannot have a registry of its own there, and must not touch that of the user.");
+#endif
         qputenv("HOBEL_TEST_REGISTRATION", "50");
         auto gui = edited();
         QVERIFY(gui);
@@ -1173,6 +1224,10 @@ private slots:
             QTest::newRow(what) << str(what);
     }
     void somethingElseIsTheRegistry() {
+#ifdef Q_OS_WIN
+        QSKIP(
+            "A test cannot have a registry of its own there, and must not touch that of the user.");
+#endif
         QFETCH(QString, what);
         qputenv("HOBEL_TEST_REGISTRATION", "20");
         auto gui = edited();
@@ -1218,6 +1273,10 @@ private slots:
 
     // The folder goes again and again while commands run and the project moves to and fro.
     void removedAllTheTime() {
+#ifdef Q_OS_WIN
+        QSKIP(
+            "A test cannot have a registry of its own there, and must not touch that of the user.");
+#endif
         qputenv("HOBEL_TEST_REGISTRATION", "1");
         auto gui = edited();
         QVERIFY(gui);
@@ -1271,6 +1330,10 @@ private slots:
                     << isFolder << isSecond;
     }
     void twoHostsAndOneEnds() {
+#ifdef Q_OS_WIN
+        QSKIP(
+            "A test cannot have a registry of its own there, and must not touch that of the user.");
+#endif
         QFETCH(bool, isFolder);
         QFETCH(bool, isSecond);
         {
