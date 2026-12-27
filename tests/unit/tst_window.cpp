@@ -16200,10 +16200,10 @@ private slots:
         const Numbers numbers{shop};
         numbers.part<QComboBox>("unit").setCurrentIndex(isPercent ? 1 : 0);
         numbers.part<QCheckBox>("proportional").setChecked(false);
-        numbers.anchor(Anchor::LowerLeft);
+        numbers.anchor(Anchor::Centre);
         const std::int64_t revision = shop.project().view()->revision;
         if (isWaiting)
-            numbers.press("mirrorSides"); // leaves the frame as it is about its middle
+            numbers.press("mirrorSides"); // about the middle, so the frame stays
         numbers.type("toX", "77");
         numbers.type("toY", "78");
         numbers.type("width", "79");
