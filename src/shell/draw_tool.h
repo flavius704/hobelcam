@@ -83,6 +83,7 @@ public:
     const std::vector<double>& numbers() const { return m_numbers; }
     // The number is as the person typed it, and must stay so.
     bool isTyped(std::size_t field) const { return m_held[field] != Held::No; }
+    bool isWrong(std::size_t field) const { return m_held[field] == Held::Wrong; }
     bool isAnyTyped() const { return has(Held::Typed) || has(Held::Wrong); }
     // Length and angle mean nothing before there is a point to go on from.
     bool isOfUse(std::size_t field) const;
@@ -196,6 +197,7 @@ private:
     std::vector<Held> m_held;
     std::vector<double> m_before; // numbers, when it was begun
     std::optional<geom::Vec2> m_anchor;
+    geom::Vec2 m_placed; // where the mouse began it, also if other numbers were typed
     std::optional<Pointer> m_pointer;
     std::vector<Node> m_nodes;
     bool m_isEndSet = false;          // of an arc

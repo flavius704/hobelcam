@@ -154,6 +154,15 @@ private slots:
         // What asks for more counts.
         QCOMPARE(handles.pull(kUpperRight, {}, {100, 80}, keys, 10.0)->factors, (Vec2{2.0, 2.0}));
         QCOMPARE(handles.pull(kUpperRight, {}, {130, 21}, keys, 10.0)->factors, (Vec2{2.0, 2.0}));
+        // The longer side of a corner is the round one, or a thin object would go in leaps.
+        const Handles thin(box({0, 0}, {300, 3}), {0, 0});
+        const auto wider = thin.pull(kUpperRight, {}, {304.12, 0}, keys, 10.0);
+        QVERIFY(std::abs(wider->factors.x * 300.0 - 304.1) < 1e-9);
+        QCOMPARE(wider->factors.y, wider->factors.x);
+        // And one thinner than a step does not grow when it is made smaller.
+        const Handles thinner(box({0, 0}, {300, 0.8}), {0, 0});
+        const auto less = thinner.pull(kUpperRight, {}, {150, 0.7}, keys, 1.0);
+        QVERIFY(less->factors.x < 1.0 && less->factors.x > 0.8);
     }
 
     void sizesAboutThePoint() {

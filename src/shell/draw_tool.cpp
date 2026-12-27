@@ -338,11 +338,17 @@ void Drawing::typeAsIn(const Drawing& other) {
 }
 
 void Drawing::takeBack(std::size_t field, double shown) {
-    type(field, shown);
     // The end of an arc that was typed is chosen, as with a click, and the mouse is at the bend.
-    if (m_tool->shape == Shape::Arc && m_isEndSet && (field == kEndX || field == kEndY))
-        return;
-    m_held[field] = Held::No;
+    const bool isChosenEnd =
+        m_tool->shape == Shape::Arc && m_isEndSet && (field == kEndX || field == kEndY);
+    m_held[field] = isChosenEnd ? Held::Typed : Held::No;
+    m_numbers[field] = shown;
+    // Not what was shown: a rectangle shows its lower left corner, which may be another one.
+    if (m_anchor && field < 2) {
+        double& at = field == 0 ? m_anchor->x : m_anchor->y;
+        at = field == 0 ? m_placed.x : m_placed.y;
+        m_numbers[field] = at;
+    }
     if (followsPointer())
         follow();
 }
@@ -380,8 +386,9 @@ void Drawing::pointerLeft() {
 
 void Drawing::begin(const Pointer& pointer) {
     m_before = m_numbers;
-    const double x = number(0, roundedTo(pointer.at.x, pointer.perMm));
-    const double y = number(1, roundedTo(pointer.at.y, pointer.perMm));
+    m_placed = {roundedTo(pointer.at.x, pointer.perMm), roundedTo(pointer.at.y, pointer.perMm)};
+    const double x = number(0, m_placed.x);
+    const double y = number(1, m_placed.y);
     m_anchor = {x, y};
 }
 

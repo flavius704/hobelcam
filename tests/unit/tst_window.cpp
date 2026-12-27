@@ -15,6 +15,7 @@
 #include "shell/main_window.h"
 #include "shell/new_project_dialog.h"
 #include "shell/node_panel.h"
+#include "shell/number_line.h"
 #include "shell/number_text.h"
 #include "shell/path_panel.h"
 #include "shell/shape_panel.h"
@@ -8725,6 +8726,560 @@ private slots:
         QCOMPARE(shop.messages, QStringList{});
     }
 
+    // ---- Review of the handles
+
+    static std::vector<geom::Bounds> boxesOf(const proto::ViewPtr& view) {
+        std::vector<geom::Bounds> all;
+        for (const auto& layer : view->sheets[0].layers)
+            for (const auto& one : layer.drawables) {
+                geom::Bounds box;
+                for (const auto& contour : one->contours)
+                    box.include(contour.bounds());
+                all.push_back(box);
+            }
+        return all;
+    }
+    // The most that a corner is elsewhere.
+    static double apart(const std::vector<geom::Bounds>& a, const std::vector<geom::Bounds>& b) {
+        if (a.size() != b.size())
+            return std::numeric_limits<double>::infinity();
+        double most = 0.0;
+        for (std::size_t i = 0; i < a.size(); ++i)
+            most = std::max(
+                {most, geom::distance(a[i].min, b[i].min), geom::distance(a[i].max, b[i].max)});
+        return most;
+    }
+
+    // A pull is about the box that the person saw. If that is no longer the box once something
+    // before it has been done, it has to be left out, or to bring the side to the pointer.
+    void pullsAboutAnOldPicture_data() {
+        QTest::addColumn<bool>("isUndo");
+        QTest::addColumn<bool>("isHeld");
+        QTest::addColumn<QString>("without");
+        QTest::newRow("after a typed turn") << false << false << str("-20.00,10.00 10.00,60.00");
+        QTest::newRow("held during a typed turn")
+            << false << true << str("-20.00,10.00 10.00,60.00");
+        QTest::newRow("after Undo") << true << false << str("10.00,10.00 60.00,40.00");
+        QTest::newRow("held during Undo") << true << true << str("10.00,10.00 60.00,40.00");
+    }
+    void pullsAboutAnOldPicture() {
+        QFETCH(const bool, isUndo);
+        QFETCH(const bool, isHeld);
+        QFETCH(const QString, without);
+        QSettings().remove(str("transformTool"));
+        Workshop shop(1);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        const auto both = Qt::ShiftModifier | Qt::ControlModifier;
+        if (isUndo) {
+            Pulling first{shop, kRight};
+            first.drag({150, 25}, both);
+            QVERIFY(numbers.brings("10.00,10.00 150.00,40.00"));
+        }
+        const std::int64_t revision = shop.project().view()->revision;
+        if (isUndo)
+            action(shop.window, "Undo")->trigger();
+        else
+            numbers.enter("angle", "90");
+        QCOMPARE(shop.project().view()->revision, revision);
+        if (shop.canvas().handles()) {
+            Pulling right{shop, kRight};
+            right.take(both);
+            right.go({290, 25}, both);
+            if (isHeld)
+                QVERIFY(until([&] { return shop.project().view()->revision > revision; }));
+            right.release(both);
+        }
+        QVERIFY(shop.settles());
+        QVERIFY(shop.settles());
+        const double side = contoursOf(shop, 0).front().bounds().max.x;
+        QVERIFY2(frameOf(shop, 0) == without || std::abs(side - 290) < 1.0,
+                 qPrintable(frameOf(shop, 0)));
+    }
+
+    // What was entered is about the point that was shown then, although it waits.
+    void pointsBehindOrders_data() {
+        QTest::addColumn<bool>("isDragged");
+        QTest::newRow("another place") << false;
+        QTest::newRow("dragged") << true;
+    }
+
+    void pointsBehindOrders() {
+        QFETCH(const bool, isDragged);
+        QSettings().remove(str("transformTool"));
+        Workshop shop(1);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        numbers.anchor(Anchor::LowerLeft);
+        QVERIFY(numbers.isAt({10, 10}));
+        const std::int64_t revision = shop.project().view()->revision;
+        numbers.enter("angle", "90");
+        numbers.enter("angle", "90");
+        if (isDragged)
+            Pulling{shop, {Handle::Kind::Point}}.drag({100, 100}, Qt::ControlModifier);
+        else
+            numbers.anchor(Anchor::UpperRight);
+        QCOMPARE(shop.project().view()->revision, revision);
+        QVERIFY(numbers.brings("-40.00,-20.00 10.00,10.00"));
+        QCOMPARE(shop.messages, QStringList{});
+        // The next one is about the new point, which went along with nothing but moves and sizes.
+        const auto point = shop.canvas().reference();
+        QVERIFY(point && geom::distance(*point, {10, 10}) > 1.0);
+        numbers.enter("angle", "180");
+        QVERIFY(until([&] { return frameOf(shop, 0) != str("-40.00,-20.00 10.00,10.00"); }));
+        const geom::Vec2 corner = contoursOf(shop, 0).front().bounds().min;
+        QVERIFY(geom::distance(corner, 2.0 * *point - geom::Vec2{10, 10}) < 1e-6);
+    }
+
+    // Escape takes back what the mouse did, not what was typed before it.
+    void typedNumbersOutliveEscape_data() {
+        QTest::addColumn<Handle>("handle");
+        QTest::addColumn<QString>("field");
+        QTest::newRow("point") << Handle{Handle::Kind::Point} << str("toX");
+        QTest::newRow("size") << kRight << str("width");
+        QTest::newRow("turn") << kTurn << str("angle");
+    }
+
+    void typedNumbersOutliveEscape() {
+        QFETCH(const Handle, handle);
+        QFETCH(const QString, field);
+        const QByteArray name = field.toLatin1();
+        QSettings().remove(str("transformTool"));
+        Workshop shop(1);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        numbers.type(name.constData(), "77");
+        Pulling pulling{shop, handle};
+        pulling.take(Qt::ControlModifier);
+        pulling.go({100, 90}, Qt::ControlModifier);
+        QVERIFY(numbers.shows(name.constData()) != str("77"));
+        shop.key(Qt::Key_Escape);
+        QCOMPARE(numbers.shows(name.constData()), str("77"));
+        pulling.release();
+        QVERIFY(shop.settles());
+        QCOMPARE(numbers.shows(name.constData()), str("77"));
+        QCOMPARE(frameOf(shop, 0), str("10.00,10.00 60.00,40.00"));
+        // What came of a pull replaces it.
+        if (handle.kind != Handle::Kind::Turn) {
+            pulling.drag({100, 90}, Qt::ControlModifier);
+            QVERIFY(shop.settles());
+            QVERIFY(numbers.shows(name.constData()) != str("77"));
+        }
+    }
+
+    // Something else changes while a handle is held, and the numbers go on being about the pull.
+    void numbersOfAPullStay() {
+        QSettings().remove(str("transformTool"));
+        Workshop shop(2);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        const auto both = Qt::ShiftModifier | Qt::ControlModifier;
+        Pulling right{shop, kRight};
+        right.take(both);
+        right.go({150, 25}, both);
+        QCOMPARE(numbers.shows("width"), Numbers::shown(140));
+        const std::int64_t revision = shop.project().view()->revision;
+        QVERIFY(shop.isDoneUnseen("transform.move",
+                                  obj({{"objects", str("v2")}, {"by", QJsonArray{0.0, 90.0}}})));
+        QVERIFY(until([&] { return shop.project().view()->revision > revision; }));
+        QCOMPARE(numbers.shows("width"), Numbers::shown(140));
+        right.release(both);
+        QVERIFY(numbers.brings("10.00,10.00 150.00,40.00"));
+    }
+
+    // The first one is refused while the next one is still held.
+    void refusedWhileTheNextIsHeld() {
+        QSettings().remove(str("transformTool"));
+        Workshop shop(1);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        QVERIFY(shop.isDoneUnseen("transform.move",
+                                  obj({{"objects", str("v1")}, {"by", QJsonArray{0.0, 5.0}}})));
+        const auto both = Qt::ShiftModifier | Qt::ControlModifier;
+        Pulling first{shop, kRight};
+        first.drag({150, 25}, both);
+        Pulling next{shop, kRight};
+        next.take(both);
+        next.go({290, 25}, both);
+        QCOMPARE(numbers.shows("width"), Numbers::shown(280));
+        QVERIFY(until([&] { return !shop.messages.isEmpty(); }));
+        next.go({291, 25}, both);
+        next.release(both);
+        QVERIFY(numbers.brings("10.00,15.00 60.00,45.00"));
+        QCOMPARE(pictured(shop), str("10.00,15.00 60.00,45.00"));
+        QCOMPARE(numbers.shows("width"), Numbers::shown(50));
+    }
+
+    // Any handles and any keys, several before the host has answered: what is shown is what comes.
+    void pullsGiveWhatTheyShow_data() {
+        QTest::addColumn<int>("seed");
+        for (int i = 1; i <= 8; ++i)
+            QTest::addRow("%d", i) << i;
+    }
+    void pullsGiveWhatTheyShow() {
+        QFETCH(const int, seed);
+        QSettings().remove(str("transformTool"));
+        Workshop shop(3);
+        const QString on = layerIds(shop)[0];
+        QCOMPARE(run(shop.project(), "arrange.group", obj({{"objects", str("v1 v2")}})), QString());
+        QCOMPARE(run(shop.project(), "draw.circle",
+                     obj({{"on", on}, {"centre", QJsonArray{120.0, 90.0}}, {"radius", 17.3}})),
+                 QString());
+        QCOMPARE(run(shop.project(), "draw.line",
+                     obj({{"on", on},
+                          {"from", QJsonArray{30.0, 60.0}},
+                          {"to", QJsonArray{31.0, 130.0}}})),
+                 QString());
+        QCOMPARE(run(shop.project(), "draw.text",
+                     obj({{"on", on},
+                          {"at", QJsonArray{40.0, 150.0}},
+                          {"text", str("Ab")},
+                          {"em", 20},
+                          {"family", str("DejaVu Sans")}})),
+                 QString());
+        QVERIFY(shop.settles());
+        const auto kinds = [&] {
+            QStringList all;
+            for (const auto& one : shop.project().view()->sheets[0].layers[0].drawables)
+                all << shop.agent->command("query.get", obj({{"object", one->id}}))
+                           .value(str("value"))[str("object")][str("kind")]
+                           .toString();
+            return all;
+        };
+        const QStringList before = kinds();
+        QVERIFY(before.contains(str("circle")) && before.contains(str("text")) &&
+                before.contains(str("group")));
+        action(shop.window, "Select All")->trigger();
+        QVERIFY(shop.settles());
+        action(shop.window, "Transform Tool")->trigger();
+        std::mt19937 random(static_cast<unsigned>(seed));
+        const auto below = [&](unsigned n) { return static_cast<unsigned>(random() % n); };
+        // Until the answer an oval is the old outline made larger, and with it what that was off
+        // by.
+        constexpr double kMost = 4.0 * geom::tol::kCurve;
+        int done = 0;
+        for (int i = 0; i < 20; ++i) {
+            QVERIFY(shop.canvas().handles());
+            const auto places = shop.canvas().handles()->places(shop.canvas().camera());
+            Pulling pull{shop, places[below(unsigned(places.size()))].handle};
+            Qt::KeyboardModifiers keys;
+            keys.setFlag(Qt::ShiftModifier, below(2) == 0);
+            keys.setFlag(Qt::AltModifier, below(3) == 0);
+            keys.setFlag(Qt::ControlModifier, below(2) == 0);
+            pull.take(keys);
+            pull.go({double(below(400)), double(below(300))}, keys);
+            const auto now = shop.canvas().pull();
+            const auto isUsual = [](double factor) { return factor > 0.4 && factor < 2.5; };
+            if (now && !(isUsual(now->factors.x) && isUsual(now->factors.y)))
+                shop.key(Qt::Key_Escape);
+            else if (now)
+                ++done;
+            pull.release(keys);
+            if (below(2) == 0)
+                continue;
+            const auto picture = boxesOf(shop.canvas().view());
+            QVERIFY(shop.settles());
+            const double most = apart(picture, boxesOf(shop.project().view()));
+            QVERIFY2(most < kMost, qPrintable(QString::number(most)));
+        }
+        const auto picture = boxesOf(shop.canvas().view());
+        QVERIFY(shop.settles());
+        QVERIFY(apart(picture, boxesOf(shop.project().view())) < kMost);
+        QVERIFY(done > 2);
+        QCOMPARE(kinds(), before);
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    // Everything that ends a pull without a word leaves the drawing as it was.
+    void endsOfAPull_data() {
+        QTest::addColumn<QString>("end");
+        for (const char* one : {"focus", "tool", "Undo", "locked"})
+            QTest::newRow(one) << str(one);
+    }
+    void endsOfAPull() {
+        QFETCH(const QString, end);
+        QSettings().remove(str("transformTool"));
+        Workshop shop(1);
+        takeTool(shop);
+        const auto both = Qt::ShiftModifier | Qt::ControlModifier;
+        Pulling right{shop, kRight};
+        right.take(both);
+        right.go({150, 25}, both);
+        QVERIFY(shop.canvas().pull());
+        if (end == str("focus")) {
+            QFocusEvent out(QEvent::FocusOut, Qt::ActiveWindowFocusReason);
+            QCoreApplication::sendEvent(&shop.canvas(), &out);
+        } else if (end == str("tool")) {
+            action(shop.window, "Edit Nodes")->trigger();
+        } else if (end == str("Undo")) {
+            action(shop.window, "Undo")->trigger();
+            action(shop.window, "Redo")->trigger();
+        } else {
+            const std::int64_t revision = shop.project().view()->revision;
+            QVERIFY(shop.isDoneUnseen("layer.lock", obj({{"id", layerIds(shop)[0]}})));
+            QVERIFY(until([&] { return shop.project().view()->revision > revision; }));
+        }
+        if (end != str("locked"))
+            QVERIFY(!shop.canvas().pull());
+        right.release(both);
+        QVERIFY(shop.settles());
+        QCOMPARE(frameOf(shop, 0), str("10.00,10.00 60.00,40.00"));
+        QCOMPARE(pictured(shop), str("10.00,10.00 60.00,40.00"));
+        QVERIFY(!shop.canvas().pull());
+    }
+
+    // More than are named one by one.
+    void pullsMany() {
+        QSettings().remove(str("transformTool"));
+        Workshop shop(1);
+        write("many.dxf", manyLines(3000));
+        Import import{shop, file("many.dxf")};
+        QVERIFY(import.isShown() && import.isDone());
+        QVERIFY(hasObjects(shop, 3001));
+        QVERIFY(shop.settles());
+        action(shop.window, "Select All")->trigger();
+        QVERIFY(shop.settles());
+        action(shop.window, "Transform Tool")->trigger();
+        shop.canvas().reveal(*shop.canvas().box());
+        const geom::Vec2 corner = shop.canvas().box()->max;
+        const auto before = boxesOf(shop.canvas().view());
+        const std::int64_t revision = shop.project().view()->revision;
+        Pulling size{shop, kUpperRight};
+        size.drag(corner + geom::Vec2{100, 50}, Qt::ControlModifier);
+        Pulling turn{shop, kTurn};
+        turn.drag({0, 300});
+        const auto picture = boxesOf(shop.canvas().view());
+        QVERIFY(apart(picture, before) > 1.0);
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.project().view()->revision, revision + 2);
+        QVERIFY(apart(picture, boxesOf(shop.project().view())) < 1e-3);
+    }
+
+    // ---- Review of orders that wait and of pulls behind them
+
+    // Orders and new points in any order, all entered before the first answer. The same is worked
+    // out here from what was entered: each order is about the point that was shown then, and that
+    // goes along with the moves and sizes before it. So does the point that is shown in the end.
+    void ordersWithTheirPoints_data() {
+        QTest::addColumn<int>("seed");
+        for (int i = 1; i <= 12; ++i)
+            QTest::addRow("%d", i) << i;
+    }
+    void ordersWithTheirPoints() {
+        QFETCH(const int, seed);
+        QSettings().remove(str("transformTool"));
+        Workshop shop(1);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        numbers.part<QCheckBox>("proportional").setChecked(false);
+        std::mt19937 random(static_cast<unsigned>(seed));
+        const auto below = [&](unsigned n) { return static_cast<unsigned>(random() % n); };
+
+        struct Entered {
+            unsigned kind;
+            double value;
+            geom::Vec2 about;
+        };
+        std::vector<Entered> all;
+        const auto enter = [&](unsigned kind, double value) {
+            all.push_back({kind, value, *shop.canvas().reference()});
+            constexpr const char* kNames[] = {"angle", "byX",   "byY",   "toX",
+                                              "toY",   "width", "height"};
+            if (kind < std::size(kNames))
+                numbers.enter(kNames[kind], QByteArray::number(value, 'f', 4).constData());
+            else
+                numbers.press("mirrorSides");
+        };
+        const std::int64_t revision = shop.project().view()->revision;
+        enter(0, 30); // so that the others have to wait
+        for (int i = 0; i < 7; ++i) {
+            const geom::Vec2 at{double(below(200)), double(below(150))};
+            switch (below(6)) {
+            case 0:
+                Pulling{shop, {Handle::Kind::Point}}.drag(at, Qt::ControlModifier);
+                break;
+            case 1:
+                numbers.press("pick");
+                shop.click(at);
+                QVERIFY(!shop.canvas().isPicking());
+                break;
+            case 2:
+            case 3:
+                numbers.anchor(static_cast<Anchor>(below(9)));
+                break;
+            default:
+                break;
+            }
+            const unsigned kind = below(8);
+            // Never the same number twice, as that could be nothing to do.
+            enter(kind, (kind == 0 ? 10.0 : 20.0) + below(kind == 0 ? 60 : 100) + (i + 1) / 16.0);
+        }
+        QCOMPARE(shop.project().view()->revision, revision);
+        geom::Vec2 last = *shop.canvas().reference();
+        QVERIFY(until([&] {
+            shop.agent->pump();
+            return shop.project().view()->revision == revision + std::int64_t(all.size());
+        }));
+        QVERIFY(shop.settles());
+
+        std::array<geom::Vec2, 4> corners{{{10, 10}, {60, 10}, {60, 40}, {10, 40}}};
+        const auto boxOf = [&] {
+            geom::Bounds box;
+            for (const geom::Vec2 corner : corners)
+                box.include(corner);
+            return box;
+        };
+        geom::Vec2 by;
+        for (std::size_t i = 0; i < all.size(); ++i) {
+            const auto [kind, value, about] = all[i];
+            const geom::Bounds box = boxOf();
+            geom::Transform way;
+            if (kind == 0)
+                way = geom::Transform::rotationDegrees(value, about);
+            else if (kind == 1 || kind == 2) {
+                // What stands in the other field counts as well.
+                (kind == 1 ? by.x : by.y) = value;
+                way = geom::Transform::translation(by);
+            } else if (kind == 3 || kind == 4)
+                way = geom::Transform::translation(kind == 3 ? geom::Vec2{value - about.x, 0}
+                                                             : geom::Vec2{0, value - about.y});
+            else if (kind == 5)
+                way = geom::Transform::scaling(value / box.width(), 1.0, about);
+            else if (kind == 6)
+                way = geom::Transform::scaling(1.0, value / box.height(), about);
+            else
+                way = geom::Transform::scaling(-1.0, 1.0, about);
+            for (geom::Vec2& corner : corners)
+                corner = way(corner);
+            if (kind == 0 || kind == 7)
+                continue;
+            for (std::size_t k = i + 1; k < all.size(); ++k)
+                all[k].about = way(all[k].about);
+            last = way(last);
+        }
+        const geom::Bounds is = boxesOf(shop.project().view())[0];
+        QVERIFY2(apart({boxOf()}, {is}) < 1e-6,
+                 qPrintable(QString::number(apart({boxOf()}, {is}))));
+        QVERIFY(geom::distance(*shop.canvas().reference(), last) < 1e-6);
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    // A pull that waits for what was done before it, and what else can happen until its turn.
+    void pullsThatWait_data() {
+        QTest::addColumn<QString>("frame");
+        QTest::addColumn<int>("messages");
+        QTest::newRow("another object") << str("10.00,10.00 110.00,40.00") << 0;
+        QTest::newRow("tool") << str("-20.00,10.00 10.00,60.00") << 1;
+        QTest::newRow("twice") << str("-20.00,10.00 10.00,60.00") << 2;
+        // It takes back the pull, as the last thing that was asked for.
+        QTest::newRow("Undo behind it") << str("-20.00,10.00 10.00,60.00") << 0;
+        QTest::newRow("half a turn") << str("10.00,10.00 110.00,40.00") << 0;
+        QTest::newRow("point") << str("-20.00,10.00 10.00,60.00") << 0;
+        QTest::newRow("number behind it") << str("-10.00,10.00 20.00,60.00") << 1;
+    }
+    void pullsThatWait() {
+        QFETCH(const QString, frame);
+        QFETCH(const int, messages);
+        const QByteArray row = QTest::currentDataTag();
+        QSettings().remove(str("transformTool"));
+        Workshop shop(2);
+        if (row == "another object")
+            QCOMPARE(run(shop.project(), "transform.move",
+                         obj({{"objects", str("v2")}, {"by", QJsonArray{0.0, 90.0}}})),
+                     QString());
+        QVERIFY(shop.settles());
+        takeTool(shop);
+        const Numbers numbers{shop};
+        const std::int64_t revision = shop.project().view()->revision;
+        if (row == "another object") {
+            action(shop.window, "Undo")->trigger();
+        } else if (row == "half a turn") {
+            numbers.anchor(Anchor::Centre);
+            numbers.enter("angle", "180");
+        } else {
+            numbers.enter("angle", "90");
+        }
+        QCOMPARE(shop.project().view()->revision, revision);
+        const auto both = Qt::ShiftModifier | Qt::ControlModifier;
+        if (row == "point")
+            Pulling{shop, {Handle::Kind::Point}}.drag({110, 80}, both);
+        else
+            Pulling{shop, kRight}.drag({110, 25}, both);
+        if (row == "twice")
+            Pulling{shop, kTurn}.drag({80, 100}, both);
+        if (row == "Undo behind it")
+            action(shop.window, "Undo")->trigger();
+        if (row == "tool")
+            action(shop.window, "Select")->trigger();
+        if (row == "number behind it")
+            numbers.enter("byX", "10");
+        QCOMPARE(shop.project().view()->revision, revision);
+        QVERIFY(until([&] { return shop.project().view()->revision > revision; }));
+        QVERIFY(shop.settles());
+        QVERIFY(shop.settles());
+        QCOMPARE(frameOf(shop, 0), frame);
+        QCOMPARE(pictured(shop), frame);
+        if (shop.messages.size() != messages)
+            qWarning() << shop.messages;
+        QCOMPARE(shop.messages.size(), messages);
+        if (row == "point")
+            QVERIFY(numbers.isAt({110, 80}));
+    }
+
+    // Each Escape brings back what was typed before that pull, not what an earlier one kept.
+    void typedAgainBetweenEscapes() {
+        QSettings().remove(str("transformTool"));
+        Workshop shop(1);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        const auto giveUp = [&](Handle handle) {
+            Pulling pulling{shop, handle};
+            pulling.take(Qt::ControlModifier);
+            pulling.go({100, 90}, Qt::ControlModifier);
+            shop.key(Qt::Key_Escape);
+            pulling.release();
+        };
+        numbers.type("toX", "77");
+        numbers.type("angle", "12");
+        giveUp({Handle::Kind::Point});
+        numbers.type("toX", "33");
+        giveUp(kTurn);
+        giveUp({Handle::Kind::Point});
+        giveUp(kRight);
+        QCOMPARE(numbers.shows("toX"), str("33"));
+        QCOMPARE(numbers.shows("toY"), str("10"));
+        QCOMPARE(numbers.shows("angle"), str("12"));
+        QCOMPARE(numbers.shows("width"), str("50"));
+        // It is still what was typed, and is about the same point.
+        numbers.field("toX").setFocus();
+        QTest::keyClick(&numbers.field("toX"), Qt::Key_Return);
+        QVERIFY(numbers.brings("33.00,10.00 83.00,40.00"));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    // The object changes while a handle is held, so what was typed for it does not come back.
+    void typedForWhatHasChanged() {
+        QSettings().remove(str("transformTool"));
+        Workshop shop(2);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        numbers.type("width", "77");
+        Pulling pulling{shop, kRight};
+        pulling.take(Qt::ControlModifier);
+        pulling.go({100, 90}, Qt::ControlModifier);
+        const std::int64_t revision = shop.project().view()->revision;
+        QVERIFY(shop.isDoneUnseen("transform.scale", obj({{"objects", str("v1")},
+                                                          {"x", 2.0},
+                                                          {"y", 1.0},
+                                                          {"about", QJsonArray{10.0, 10.0}}})));
+        QVERIFY(until([&] { return shop.project().view()->revision > revision; }));
+        shop.key(Qt::Key_Escape);
+        pulling.release();
+        QVERIFY(shop.settles());
+        QCOMPARE(frameOf(shop, 0), str("10.00,10.00 110.00,40.00"));
+        QCOMPARE(numbers.shows("width"), str("100"));
+    }
+
     // The mouse and the arrow keys go on working, and the numbers follow.
     void movesByHandToo() {
         Workshop shop(1);
@@ -14978,6 +15533,441 @@ private slots:
         QVERIFY(press(question(shop.window), "Cancel"));
         QCOMPARE(::kill(pid, SIGCONT), 0);
         QVERIFY(strip.becomes("Rectangle width 60 height 30 radius 0"));
+    }
+
+    // ---- Review of M5-32
+
+    // What was typed and taken back is as if it had never been typed, for the mouse too.
+    void undoneNumbersAreTheMousesAgain_data() {
+        QTest::addColumn<QString>("tool");
+        QTest::addColumn<int>("clicks");
+        QTest::addColumn<QPointF>("first");
+        QTest::addColumn<int>("field");
+        QTest::addColumn<QString>("what");
+        const auto rows = [](const char* tool, int clicks, QPointF first, const char* way,
+                             const QStringList& fields) {
+            for (qsizetype i = 0; i < fields.size(); ++i)
+                for (const char* what : {"42", "-", ""})
+                    QTest::addRow("%s, %d clicks, %s, %s '%s'", tool, clicks, way,
+                                  qPrintable(fields[i]), what)
+                        << str(tool) << clicks << first << int(i) << str(what);
+        };
+        const QPointF low(200, 100);
+        const QPointF high(400, 300);
+        const QStringList sized{str("x"), str("y"), str("width"), str("height")};
+        for (const int clicks : {0, 1}) {
+            rows("Rectangle", clicks, low, "up", sized + QStringList{str("radius")});
+            rows("Rectangle", clicks, high, "down", sized);
+            rows("Ellipse", clicks, high, "down", sized);
+            rows("Circle", clicks, low, "up", {str("x"), str("y"), str("diameter")});
+            rows("Polygon", clicks, low, "up",
+                 {str("x"), str("y"), str("radius"), str("vertices"), str("angle")});
+            rows("Star", clicks, low, "up",
+                 {str("x"), str("y"), str("radius"), str("inner"), str("tips"), str("angle")});
+        }
+        const QStringList arc{str("x"), str("y"), str("end-x"), str("end-y"), str("radius")};
+        for (const int clicks : {0, 1, 2})
+            rows("Arc", clicks, low, "up", arc);
+        rows("Text", 0, low, "up",
+             {str("x"), str("y"), str("size"), str("letter-spacing"), str("line-spacing")});
+        for (const char* tool : {"Line", "Curve"}) {
+            rows(tool, 0, low, "up", {str("x"), str("y")});
+            rows(tool, 1, low, "up", {str("x"), str("y"), str("length"), str("angle")});
+        }
+    }
+    void undoneNumbersAreTheMousesAgain() {
+        QFETCH(QString, tool);
+        QFETCH(int, clicks);
+        QFETCH(QPointF, first);
+        QFETCH(int, field);
+        QFETCH(QString, what);
+        QSettings().remove(str("draw"));
+        Workshop shop(0);
+        shop.canvas().setSnapping(false);
+        const Strip strip{shop};
+        const geom::Vec2 from{first.x(), first.y()};
+        const auto numbers = [&](bool isTyped) {
+            action(shop.window, "Select")->trigger();
+            action(shop.window, qPrintable(tool))->trigger();
+            shop.go({150, 150});
+            if (clicks > 0)
+                shop.click(from);
+            if (clicks > 1)
+                shop.click({330, 120});
+            shop.go({300, 210});
+            std::vector<double> all = shop.canvas().drawing()->numbers();
+            if (isTyped) {
+                NumberLine& line = *strip.panel()->findChildren<NumberLine*>().at(field);
+                line.setFocus();
+                line.selectAll();
+                if (what.isEmpty())
+                    QTest::keyClick(&line, Qt::Key_Delete);
+                else
+                    QTest::keyClicks(&line, what);
+                for (int i = 0; i < 5 && line.isUndoAvailable(); ++i)
+                    QTest::keyClick(&line, Qt::Key_Z, Qt::ControlModifier);
+            }
+            // The end of an arc that was typed is chosen, as with a click.
+            const bool isEnd = tool == u"Arc" && clicks == 2 && (field == 2 || field == 3);
+            const auto add = [&] {
+                const std::vector<double>& now = shop.canvas().drawing()->numbers();
+                all.insert(all.end(), now.begin(), now.end());
+                all.push_back(!isEnd && shop.canvas().drawing()->isAnyTyped());
+                // What the field says is what counts.
+                const auto shown = strip.panel()->findChildren<NumberLine*>().at(field)->text();
+                all.push_back(shell::readNumber(shown).value_or(-1.0));
+            };
+            add();
+            shop.go({320, 190});
+            add();
+            shop.go({250, 240});
+            add();
+            return all;
+        };
+        const std::vector<double> wanted = numbers(false);
+        const std::vector<double> is = numbers(true);
+        QCOMPARE(is.size(), wanted.size());
+        const std::size_t n = shop.canvas().drawing()->numbers().size();
+        for (std::size_t i = 0; i < is.size(); ++i)
+            if (std::abs(is[i] - wanted[i]) > 1e-9)
+                QFAIL(qPrintable(str("step %1, number %2: %3 instead of %4")
+                                     .arg(i < n ? 0 : (i - n) / (n + 2) + 1)
+                                     .arg(i < n ? i : (i - n) % (n + 2))
+                                     .arg(is[i], 0, 'g', 12)
+                                     .arg(wanted[i], 0, 'g', 12)));
+    }
+
+    // Half of the end of an arc was typed, and the other half begun and taken back. The end is not
+    // chosen by that.
+    void undoneHalfOfTheEndOfAnArc() {
+        Workshop shop(0);
+        shop.canvas().setSnapping(false);
+        action(shop.window, "Arc")->trigger();
+        const Strip strip{shop};
+        shop.click({200, 100});
+        shop.go({300, 150});
+        strip.type(str("end-x 280"));
+        QLineEdit& y = strip.number("end-y");
+        y.setFocus();
+        y.selectAll();
+        QTest::keyClicks(&y, str("-"));
+        while (y.isUndoAvailable())
+            y.undo();
+        shop.go({300, 180});
+        const auto& numbers = shop.canvas().drawing()->numbers();
+        QCOMPARE(numbers[2], 280.0);
+        QVERIFY2(std::abs(numbers[3] - 180.0) < 1.0,
+                 qPrintable(str("the end is at %1").arg(numbers[3])));
+    }
+
+    // A corner that was clicked exactly on something stays there.
+    void undoneNumberLeavesASnappedCorner() {
+        Workshop shop(0);
+        const double third = 100.0 + 1.0 / 3.0;
+        line(shop, {third, third}, {20, 20});
+        action(shop.window, "Rectangle")->trigger();
+        const Strip strip{shop};
+        shop.click({third, third});
+        QCOMPARE(shop.canvas().drawing()->numbers()[0], third);
+        shop.go({200, 200});
+        strip.type(str("x 7"));
+        QTest::keyClick(&strip.number("x"), Qt::Key_Z, Qt::ControlModifier);
+        shop.go({210, 210});
+        QCOMPARE(shop.canvas().drawing()->numbers()[0], third);
+    }
+
+    // Undo, and then Redo in the field.
+    void redoneNumberHoldsAgain() {
+        Workshop shop(0);
+        shop.canvas().setSnapping(false);
+        action(shop.window, "Rectangle")->trigger();
+        const Strip strip{shop};
+        shop.click({200, 100});
+        shop.go({300, 200});
+        strip.type(str("width 42"));
+        QLineEdit& width = strip.number("width");
+        while (width.isUndoAvailable())
+            width.undo();
+        QVERIFY(!shop.canvas().drawing()->isAnyTyped());
+        while (width.isRedoAvailable())
+            width.redo();
+        QCOMPARE(width.text(), str("42"));
+        shop.go({350, 200});
+        QCOMPARE(shop.canvas().drawing()->numbers()[2], 42.0);
+    }
+
+    // As many steps as presses, in their order, between other orders, and back again.
+    void manyNudgesBehindAnUndo() {
+        Workshop shop(1);
+        takeNodes(shop);
+        const Nodes nodes{shop};
+        shop.click({60, 40});
+        shop.key(Qt::Key_Right);
+        QVERIFY(shop.settles());
+        const std::int64_t before = shop.project().view()->revision;
+        action(shop.window, "Undo")->trigger();
+        for (int i = 0; i < 5; ++i)
+            shop.key(Qt::Key_Up);
+        shop.key(Qt::Key_R);
+        shop.key(Qt::Key_Left, Qt::AltModifier);
+        QVERIFY(nodes.brings("10,10 10,40 59.9,45 60,10"));
+        QCOMPARE(shop.project().view()->revision, before + 8);
+        for (int i = 0; i < 3; ++i)
+            action(shop.window, "Undo")->trigger();
+        QVERIFY(nodes.brings("10,10 60,10 60,44 10,40"));
+        action(shop.window, "Redo")->trigger();
+        shop.key(Qt::Key_Down, Qt::ShiftModifier);
+        QVERIFY(nodes.brings("10,10 60,10 60,35 10,40"));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    // An Undo takes the last press that waits, not more.
+    void undoOfAWaitingNudge() {
+        Workshop shop(1);
+        takeNodes(shop);
+        const Nodes nodes{shop};
+        shop.click({60, 40});
+        shop.key(Qt::Key_Right);
+        QVERIFY(shop.settles());
+        action(shop.window, "Undo")->trigger();
+        shop.key(Qt::Key_Up);
+        shop.key(Qt::Key_Up);
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(nodes.brings("10,10 60,10 60,41 10,40"));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    void nudgeBehindARefusedUndo() {
+        Workshop shop(1);
+        takeNodes(shop);
+        const Nodes nodes{shop};
+        shop.click({60, 40});
+        shop.key(Qt::Key_Right);
+        QVERIFY(shop.settles());
+        QVERIFY(shop.isDoneUnseen("transform.move",
+                                  obj({{"objects", str("v1")}, {"by", QJsonArray{0, 100}}})));
+        action(shop.window, "Undo")->trigger();
+        shop.key(Qt::Key_Up);
+        QVERIFY(until([&] {
+            shop.agent->pump();
+            return !shop.messages.isEmpty();
+        }));
+        QVERIFY(shop.settles() && shop.settles());
+        QCOMPARE(Nodes::of(shop.project().view(), 0), str("10,110 60,110 61,140 10,140"));
+        QCOMPARE(shop.messages.size(), 1);
+        QVERIFY(shop.messages[0].endsWith(str("What was to follow was left out too.")));
+        shop.key(Qt::Key_Up);
+        QVERIFY(nodes.brings("10,110 60,110 61,141 10,140"));
+    }
+
+    // Nothing to undo is no reason to leave the press out.
+    void nudgeBehindAnUndoOfNothing() {
+        Workshop shop(1);
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(hasObjects(shop, 0));
+        action(shop.window, "Redo")->trigger();
+        QVERIFY(hasObjects(shop, 1));
+        QVERIFY(shop.settles());
+        takeNodes(shop);
+        const Nodes nodes{shop};
+        shop.click({60, 40});
+        QVERIFY(shop.settles());
+        action(shop.window, "Redo")->trigger();
+        shop.key(Qt::Key_Up);
+        QVERIFY(nodes.brings("10,10 60,10 60,41 10,40"));
+        QCOMPARE(shop.messages, QStringList{str("Nothing to redo.")});
+    }
+
+    // The node goes with the Undo, so there is nothing to move, and the next press is not lost.
+    void nudgeOfANodeThatAnUndoTakesAway() {
+        Workshop shop(1);
+        takeNodes(shop);
+        shop.go({35, 10});
+        shop.key(Qt::Key_I);
+        QVERIFY(shop.settles());
+        QCOMPARE(Nodes::of(shop.canvas().view()).count(u' '), 4);
+        action(shop.window, "Undo")->trigger();
+        shop.key(Qt::Key_Up);
+        QVERIFY(shop.settles() && shop.settles());
+        QCOMPARE(Nodes::of(shop.canvas().view()), str("10,10 60,10 60,40 10,40"));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    // An arrow that waits, and the mouse does something else meanwhile.
+    void nudgeThatWaitsAndAClick() {
+        Workshop shop(1);
+        takeNodes(shop);
+        const Nodes nodes{shop};
+        shop.click({60, 40});
+        shop.key(Qt::Key_Right);
+        QVERIFY(shop.settles());
+        action(shop.window, "Undo")->trigger();
+        shop.key(Qt::Key_Up);
+        shop.click({10, 40});
+        shop.key(Qt::Key_Up);
+        shop.press({60, 10});
+        shop.key(Qt::Key_Left); // the mouse has them
+        QVERIFY(nodes.brings("10,10 60,10 60,41 10,41"));
+        shop.release({60, 10});
+        shop.key(Qt::Key_Right);
+        QVERIFY(nodes.brings("10,10 61,10 60,41 10,41"));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    // The place that was typed for a text comes back as well, and is what the fields say.
+    void refusedTextShowsItsTypedPlace() {
+        QSettings().remove(str("draw"));
+        Workshop shop(0);
+        action(shop.window, "Text")->trigger();
+        const Writing writing{shop};
+        const QString lacking = str("Long words ") + QChar(0xE123);
+        shop.go({250, 150});
+        writing.text().setPlainText(lacking);
+        writing.strip.type(str("x 50 y 60"));
+        writing.strip.enter("y");
+        QCOMPARE(writing.text().toPlainText(), QString());
+        shop.go({300, 200});
+        writing.strip.type(str("size 80"));
+        QVERIFY(until([&] { return !shop.messages.isEmpty(); }));
+        QCOMPARE(writing.text().toPlainText(), lacking);
+        const auto& numbers = shop.canvas().drawing()->numbers();
+        QCOMPARE(numbers[2], 80.0);
+        QCOMPARE(writing.strip.number("x").text(), numberText(roundedTo(numbers[0], 1000.0)));
+        QCOMPARE(writing.strip.number("y").text(), numberText(roundedTo(numbers[1], 1000.0)));
+    }
+
+    // Half a number is no reason either, and it can be typed to its end.
+    void refusedTextAndHalfANumber() {
+        QSettings().remove(str("draw"));
+        Workshop shop(0);
+        action(shop.window, "Text")->trigger();
+        const Writing writing{shop};
+        const QString lacking = str("Long words ") + QChar(0xE123);
+        writing.text().setPlainText(lacking);
+        shop.click({300, 200});
+        QLineEdit& spacing = writing.strip.number("letter-spacing");
+        spacing.setFocus();
+        spacing.selectAll();
+        QTest::keyClicks(&spacing, str("-"));
+        QVERIFY(until([&] { return !shop.messages.isEmpty(); }));
+        QCOMPARE(writing.text().toPlainText(), lacking);
+        QCOMPARE(spacing.text(), str("-"));
+        QVERIFY(spacing.hasFocus());
+        QTest::keyClicks(&spacing, str("5"));
+        QCOMPARE(shop.canvas().drawing()->numbers()[3], -5.0);
+    }
+
+    // It is no use to another tool, and does not bring its own one back.
+    void refusedTextAfterTheToolWasLeft() {
+        QSettings().remove(str("draw"));
+        Workshop shop(0);
+        action(shop.window, "Text")->trigger();
+        const Writing writing{shop};
+        const QString lacking = str("Long words ") + QChar(0xE123);
+        writing.text().setPlainText(lacking);
+        shop.click({300, 200});
+        action(shop.window, "Rectangle")->trigger();
+        writing.strip.type(str("width 80"));
+        QVERIFY(until([&] { return !shop.messages.isEmpty(); }));
+        QCOMPARE(shop.canvas().drawing()->numbers()[2], 80.0);
+        QVERIFY(shop.canvas().drawing()->lettering().text.isEmpty());
+        shop.messages.clear();
+        action(shop.window, "Text")->trigger();
+        writing.text().setPlainText(lacking);
+        shop.click({300, 200});
+        action(shop.window, "Select")->trigger();
+        QVERIFY(until([&] { return !shop.messages.isEmpty(); }));
+        QVERIFY(!shop.canvas().drawing());
+    }
+
+    // The letters of what a tool shows work beside those of the bar.
+    void lettersOfTheStrips() {
+        Workshop shop(3);
+        const auto letterOf = [](QString title) {
+            title.remove(str("&&"));
+            const qsizetype at = title.indexOf(u'&');
+            return at < 0 ? QChar() : title[at + 1].toLower();
+        };
+        QString bar;
+        for (const QAction* each : shop.window.menuBar()->actions())
+            bar += letterOf(each->text());
+        QList<QAction*> tools;
+        for (const char* menu : {"&Draw", "&Transform", "&Shape", "&Path"})
+            for (const QAction* each : shop.window.menuBar()->actions())
+                if (each->text() == str(menu))
+                    tools += each->menu()->actions();
+        QStringList bad;
+        int seenAtAll = 0;
+        for (QAction* tool : tools) {
+            if (tool->isSeparator() || tool->menu())
+                continue;
+            // Those that do something at once would change what the others are for.
+            const bool isDrawTool = tool->isCheckable();
+            if (!isDrawTool && !tool->text().endsWith(str("...")))
+                continue;
+            shop.key(Qt::Key_A, Qt::ControlModifier);
+            if (!tool->isEnabled())
+                continue;
+            tool->trigger();
+            QString seen;
+            for (const QWidget* each : shop.window.project(0)->findChildren<QWidget*>()) {
+                if (!each->isVisible() || each->window() != &shop.window)
+                    continue;
+                QString words;
+                if (const auto* button = qobject_cast<const QAbstractButton*>(each))
+                    words = button->text();
+                else if (const auto* label = qobject_cast<const QLabel*>(each);
+                         label && label->buddy())
+                    words = label->text();
+                const QChar letter = letterOf(words);
+                if (letter.isNull())
+                    continue;
+                ++seenAtAll;
+                if (bar.contains(letter) || seen.contains(letter))
+                    bad << tool->text() + str(": ") + words;
+                seen += letter;
+            }
+        }
+        QVERIFY(seenAtAll >= 4); // copies in a circle, subtract, two of the doubled
+        QVERIFY2(bad.isEmpty(), qPrintable(bad.join(str("; "))));
+    }
+
+    // Both ways that the hint names help, each where it is the right one.
+    void adviceOfTheScissorsHelps_data() {
+        QTest::addColumn<QString>("made");
+        QTest::addColumn<QString>("advised");
+        QTest::newRow("group") << str("Group") << str("Ungroup");
+        QTest::newRow("object of two outlines") << str("Union") << str("Break Apart into Outlines");
+    }
+    void adviceOfTheScissorsHelps() {
+        QFETCH(QString, made);
+        QFETCH(QString, advised);
+        Workshop shop(3);
+        line(shop, {260, 20}, {290, 20}); // touches v3
+        QVERIFY(shop.settles());
+        if (made == u"Group")
+            QCOMPARE(run(shop.project(), "arrange.group", obj({{"objects", "v2 v3"}})), QString());
+        else
+            QCOMPARE(run(shop.project(), "boolean.union", obj({{"objects", "v2 v3"}})), QString());
+        QVERIFY(hasObjects(shop, 3));
+        const double before = lengthOf(shop);
+        action(shop.window, "Scissors")->trigger();
+        shop.go({210, 25});
+        QVERIFY2(cutHint(shop).contains(str("Ungroup the object, or break it apart")),
+                 qPrintable(cutHint(shop)));
+        shop.click({210, 25});
+        QVERIFY(shop.settles());
+        QCOMPARE(lengthOf(shop), before);
+        action(shop.window, "Select")->trigger();
+        shop.click({210, 25});
+        QVERIFY(shop.settles());
+        action(shop.window, qPrintable(advised))->trigger();
+        QVERIFY(hasObjects(shop, 4));
+        QVERIFY(shop.settles());
+        action(shop.window, "Scissors")->trigger();
+        shop.click({210, 25});
+        QVERIFY(hasObjects(shop, 3));
+        QCOMPARE(lengthOf(shop), before - 160.0);
     }
 };
 

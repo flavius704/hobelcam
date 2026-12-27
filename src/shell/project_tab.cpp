@@ -106,11 +106,13 @@ QString cutHint(Scissors::Cut::Kind kind) {
 }
 
 // Worked out from two views, so not to the last bit.
+bool isSameBox(const geom::Bounds& a, const geom::Bounds& b) {
+    return geom::distance(a.min, b.min) <= geom::tol::kSamePoint &&
+           geom::distance(a.max, b.max) <= geom::tol::kSamePoint;
+}
+
 bool isSamePiece(const geom::Contour& a, const geom::Contour& b) {
-    const geom::Bounds in = a.bounds();
-    const geom::Bounds out = b.bounds();
-    return geom::distance(in.min, out.min) <= geom::tol::kSamePoint &&
-           geom::distance(in.max, out.max) <= geom::tol::kSamePoint &&
+    return isSameBox(a.bounds(), b.bounds()) &&
            std::abs(a.length() - b.length()) <= geom::tol::kSamePoint;
 }
 
@@ -205,13 +207,24 @@ ProjectTab::ProjectTab(Hosts hosts, proto::ProjectPath path, proto::Mode mode, Q
                 inTurn({Waiting::Kind::Edit, [this, ids, by] { m_copy->move(ids, by); }});
             });
     connect(m_canvas, &Canvas::pullAsked, this,
-            [this](const std::vector<doc::Id>& ids, const Pull& pull) {
-                inTurn({Waiting::Kind::Edit, [this, ids, pull] {
-                            const PathTool& tool = transformTool(pull.command());
-                            m_copy->pull(ids, pull.command(), pull.args(), pull.transform(),
-                                         whyNot(tool), whenDone(tool));
+            [this](const std::vector<doc::Id>& ids, const Pull& pull, const geom::Bounds& box) {
+                const auto act = [this, ids, pull] {
+                    const PathTool& tool = transformTool(pull.command());
+                    m_copy->pull(ids, pull.command(), pull.args(), pull.transform(), whyNot(tool),
+                                 whenDone(tool));
+                };
+                if (!m_isPullEarly && !m_copy->isBehind())
+                    return inTurn({Waiting::Kind::Edit, act});
+                inTurn({Waiting::Kind::Order, [this, act, box] {
+                            if (m_transformer.isEmpty() || !isSameBox(box, m_transformer.box()))
+                                return giveUpThis(tr("What was done before has changed the size or "
+                                                     "place meanwhile. Pull at the handle again."));
+                            act();
                         }});
             });
+    // What is pulled then is about a picture that something on its way can change.
+    connect(m_canvas, &Canvas::gestureBegan, this,
+            [this] { m_isPullEarly = m_copy && m_copy->isBehind(); });
     connect(m_canvas, &Canvas::pulled, this, [this] {
         if (m_transformPanel)
             m_transformPanel->follow(m_canvas->pull(), m_canvas->pulledPoint());
@@ -219,6 +232,7 @@ ProjectTab::ProjectTab(Hosts hosts, proto::ProjectPath path, proto::Mode mode, Q
     connect(m_canvas, &Canvas::referenceAsked, this, [this](geom::Vec2 point) {
         if (!m_transformPanel)
             return;
+        m_entered.reset();
         m_transformer.put(point);
         m_canvas->setReference(m_transformer.point());
     });
@@ -254,6 +268,7 @@ ProjectTab::ProjectTab(Hosts hosts, proto::ProjectPath path, proto::Mode mode, Q
     });
     connect(m_canvas, &Canvas::picked, this, [this](geom::Vec2 point) {
         if (m_transformPanel) {
+            m_entered.reset();
             m_transformer.put(point);
             pickReference(false);
         } else {
@@ -1372,6 +1387,7 @@ void ProjectTab::changeShape() {
 // ---- Moving, turning and sizing by numbers
 
 void ProjectTab::beginToTransform() {
+    m_entered.reset();
     m_transformer = {};
     m_transformer.choose(TransformPanel::remembered());
     m_transformPanel = new TransformPanel(m_transformer);
@@ -1384,6 +1400,7 @@ void ProjectTab::beginToTransform() {
     connect(m_transformPanel, &TransformPanel::proportionalChanged, m_canvas,
             &Canvas::setProportional);
     connect(m_transformPanel, &TransformPanel::anchorAsked, this, [this](Anchor anchor) {
+        m_entered.reset();
         m_transformer.choose(anchor);
         pickReference(false);
     });
@@ -1400,7 +1417,12 @@ void ProjectTab::showTransformer() {
     std::vector<SheetIndex::Object> objects =
         m_canvas->index().objects(IdSet(ids.begin(), ids.end()));
     bool areOthers = false;
-    if (const auto by = std::exchange(m_followed, std::nullopt))
+    const auto by = std::exchange(m_followed, std::nullopt);
+    std::erase_if(m_waitedAbout, [](const auto& each) { return each.expired(); });
+    for (const auto& each : m_waitedAbout)
+        if (const auto about = each.lock())
+            by ? about->follow(objects, *by) : void(about->take(objects));
+    if (by)
         m_transformer.follow(std::move(objects), *by);
     else
         areOthers = m_transformer.take(std::move(objects));
@@ -1412,6 +1434,9 @@ void ProjectTab::showTransformer() {
     m_canvas->setReference(m_transformer.point());
     m_canvas->setBox(m_transformer.isEmpty() ? std::nullopt : std::optional(m_transformer.box()));
     m_transformPanel->refresh(areOthers);
+    // What a handle does goes on.
+    if (m_canvas->pull() || m_canvas->pulledPoint())
+        m_transformPanel->follow(m_canvas->pull(), m_canvas->pulledPoint());
     if (m_transformer.isEmpty() && m_canvas->isPicking())
         pickReference(false);
 }
@@ -1427,23 +1452,28 @@ void ProjectTab::transform(const TransformOrder& order) {
     if (!isReady())
         return;
     // What the arrow keys did comes first.
-    if (!takeSelected().empty())
-        inTurn({Waiting::Kind::Order, [this, order] { carryOut(order); }});
+    if (takeSelected().empty())
+        return;
+    // About the point that is shown now, also if the person chooses another one before its turn.
+    std::shared_ptr<Transformer> about = m_entered.lock();
+    if (!about) {
+        about = std::make_shared<Transformer>(m_transformer);
+        m_entered = about;
+        m_waitedAbout.push_back(about);
+    }
+    inTurn({Waiting::Kind::Order, [this, order, about] { carryOut(order, *about); }});
 }
 
-void ProjectTab::carryOut(const TransformOrder& order) {
+void ProjectTab::carryOut(const TransformOrder& order, const Transformer& about) {
     // Without ending what the person is doing by now. That is about the picture after this.
     const std::vector<doc::Id> ids = m_canvas->selectedHere();
-    // They were there when it was asked for, so what came before it took them away.
-    if (ids.empty())
-        return giveUpThis(tr("What was selected is not there any more. Nothing was changed."));
-    if (m_transformer.isTooFar(order)) {
+    if (about.isTooFar(order)) {
         leaveOut();
         sayRefused(TransformPanel::whyTooFar());
         return;
     }
-    const auto call = m_transformer.call(order);
-    if (!call)
+    const auto call = about.call(order);
+    if (ids.empty() || !call)
         return cameToNothing();
     if (call->by)
         return m_copy->move(ids, *call->by);

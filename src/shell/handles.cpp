@@ -189,9 +189,12 @@ Pull Handles::size(Anchor place, geom::Vec2 to, Keys keys, std::optional<double>
         if (y)
             pull.factors.y = fitted(*y, m_box.height());
     } else if (x || y) {
-        // The larger one, so that a place that it snaps to lies on a side of the box.
-        const double both =
-            x && (!y || *x >= *y) ? fitted(*x, m_box.width()) : fitted(*y, m_box.height());
+        // The larger one, so that a place that it snaps to lies on a side of the box. Of a corner
+        // the longer side is rounded, as a step of the shorter one can be many of that.
+        const double size = !y   ? m_box.width()
+                            : !x ? m_box.height()
+                                 : std::max(m_box.width(), m_box.height());
+        const double both = fitted(x && (!y || *x >= *y) ? *x : *y, size);
         pull.factors = {both, both};
     }
     return pull;
