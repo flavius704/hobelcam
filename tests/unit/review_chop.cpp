@@ -386,7 +386,7 @@ std::vector<Contour> layout(Random& random, const Bounds& area) {
             default: { // a U, open to one of four sides
                 const double w = s * 0.25;
                 Ring ring{{0, 0}, {s, 0}, {s, s}, {s - w, s}, {s - w, w}, {w, w}, {w, s}, {0, s}};
-                const unsigned side = random() % 4;
+                const unsigned side = unsigned(random() % 4);
                 for (Vec2& p : ring) {
                     p = p - Vec2{s / 2, s / 2};
                     for (unsigned i = 0; i < side; ++i)
@@ -446,6 +446,17 @@ private slots:
     void linesDrawnByHandGo();
     void leftoverAfterTheLines();
     void coveredSheetByCommand();
+    void gapsAtTheEdges_data();
+    void gapsAtTheEdges();
+    void roundPartsAtTheEdges_data();
+    void roundPartsAtTheEdges();
+    void smallPartsAtTheEdges_data();
+    void smallPartsAtTheEdges();
+    void oneGapInARowOutside_data();
+    void oneGapInARowOutside();
+    void alongALargeDiscToAWall();
+    void specksAcrossTheEdge_data();
+    void specksAcrossTheEdge();
     void time_data();
     void time();
 
@@ -1150,6 +1161,264 @@ void ReviewChop::coveredSheetByCommand() {
     QCOMPARE(b.value.value(str("ids")).toArray().size(), 0);
     QCOMPARE(b.value.value(str("lines")).toInteger(), 3);
     QCOMPARE(b.value.value(str("interrupted")).toInteger(), 3);
+}
+
+namespace {
+
+void seeds(int usual) {
+    QTest::addColumn<int>("seed");
+    const int from = qEnvironmentVariableIntValue("REVIEW_FROM");
+    for (int seed = from; seed < from + (qEnvironmentVariableIsSet("REVIEW_MANY") ? 300 : usual);
+         ++seed)
+        QTest::addRow("%d", seed) << seed;
+}
+
+// From the lower edge to another one: `side` quarter turns.
+Vec2 atSide(Vec2 p, unsigned side, const Bounds& area) {
+    switch (side) {
+    case 0:
+        return p;
+    case 1:
+        return {area.max.x - p.y, p.x};
+    case 2:
+        return {area.max.x - p.x, area.max.y - p.y};
+    default:
+        return {p.y, area.max.y - p.x};
+    }
+}
+
+// Against the flood fill. A line may end although there is a way, if that is far from its place,
+// but not if there is one of modest length in the middle of its share.
+void judged(const std::vector<Contour>& drawn, const Bounds& area, const Chops& chops) {
+    const auto lines = chopLines(drawn, area, std::nullopt, chops);
+    const Verdict verdict = judge(lines, drawn, area, chops);
+    QVERIFY2(verdict.wrong.isEmpty(), qPrintable(verdict.wrong));
+    QVERIFY2(verdict.crossing.isEmpty(), qPrintable(verdict.crossing));
+    const std::vector<Outline> parts = outlines(drawn);
+    int upright = 0;
+    int level = 0;
+    for (const ChopLine& line : lines) {
+        const int number = line.isUpright ? ++upright : ++level;
+        if (!line.isInterrupted)
+            continue;
+        const double share =
+            line.isUpright ? area.width() / (chops.upright + 1) : area.height() / (chops.level + 1);
+        Bounds middle = area;
+        double& low = line.isUpright ? middle.min.x : middle.min.y;
+        double& high = line.isUpright ? middle.max.x : middle.max.y;
+        high = low + share * (number + 0.3);
+        low += share * (number - 0.3);
+        const double cell = 1.0;
+        const auto way =
+            wayThrough(parts, middle, line.isUpright, 1, 0, chops.clearance, cell, cell);
+        QVERIFY2(!way || *way > 1.5 * (line.isUpright ? area.height() : area.width()),
+                 qPrintable(QStringLiteral("%1 line %2 ends, and there is a way of %3 mm")
+                                .arg(str(line.isUpright ? "upright" : "level"))
+                                .arg(number)
+                                .arg(way.value_or(0))));
+    }
+}
+
+} // namespace
+
+// Rows of parts along the edges and around the corners of a small sheet: over the edge, just
+// inside and just outside, of very different sizes, with gaps of about twice the clearance.
+void ReviewChop::gapsAtTheEdges_data() {
+    seeds(40);
+}
+
+void ReviewChop::gapsAtTheEdges() {
+    QFETCH(int, seed);
+    Random random(unsigned(seed) * 4801u + 11u);
+    const Bounds area{{0, 0}, {pick(random, 200, 500), pick(random, 150, 400)}};
+    const Chops chops{1 + int(random() % 2), int(random() % 3), pick(random, 4, 20)};
+    std::vector<Contour> drawn;
+    const unsigned first = unsigned(random() % 4);
+    for (unsigned i = 0; i < 2; ++i) {
+        const unsigned side = (first + i) % 4;
+        const double way = side % 2 == 1 ? area.height() : area.width();
+        for (double x = pick(random, -60, 0); x < way + 40;) {
+            const double w = std::exp(pick(random, std::log(2), std::log(way * 0.5)));
+            const double h = std::exp(pick(random, std::log(3), std::log(120)));
+            const int kind = int(random() % 3);
+            const double beside = pick(random, 0, 1.02) * chops.clearance;
+            const double y = kind == 0 ? -beside - h : kind == 1 ? beside : -pick(random, 0, h);
+            const double slant = random() % 2 == 0 ? pick(random, -0.4, 0.4) * w : 0.0;
+            Ring ring{{x, y}, {x + w, y}, {x + w + slant, y + h}, {x + slant, y + h}};
+            for (Vec2& p : ring)
+                p = atSide(p, side, area);
+            drawn.push_back(polyline(ring, true));
+            x += w + chops.clearance * pick(random, 0.9, 2.3);
+        }
+    }
+    judged(drawn, area, chops);
+}
+
+// Discs that may overlap, also where one crossing of their outlines is on the sheet and the other
+// outside of it.
+void ReviewChop::roundPartsAtTheEdges_data() {
+    seeds(30);
+}
+
+void ReviewChop::roundPartsAtTheEdges() {
+    QFETCH(int, seed);
+    Random random(unsigned(seed) * 3571u + 5u);
+    const Bounds area{{0, 0}, {pick(random, 200, 500), pick(random, 150, 400)}};
+    const Chops chops{1 + int(random() % 2), int(random() % 3), pick(random, 4, 40)};
+    std::vector<Contour> drawn;
+    for (int i = 2 + int(random() % 4); i > 0; --i) {
+        // The outline goes by near a place on an edge, or near a corner.
+        const unsigned side = unsigned(random() % 4);
+        const double way = side % 2 == 1 ? area.height() : area.width();
+        const Vec2 near = atSide({random() % 2 == 0 ? 0.0 : pick(random, 0, way), 0.0}, side, area);
+        const double radius = std::exp(pick(random, std::log(5), std::log(400)));
+        const double angle = pick(random, 0, 2 * std::numbers::pi);
+        const double away = radius + pick(random, -2.5, 2.5) * chops.clearance;
+        const Vec2 middle{near.x + away * std::cos(angle), near.y + away * std::sin(angle)};
+        drawn.push_back(circle(middle, radius)
+                            .transformed(Transform::rotationDegrees(pick(random, 0, 360), middle)));
+    }
+    judged(drawn, area, chops);
+}
+
+// Clusters of parts smaller than the clearance, on, across and beyond the edges: no line gets
+// between most of them, and there must be no wall where one does.
+void ReviewChop::smallPartsAtTheEdges_data() {
+    seeds(40);
+}
+
+void ReviewChop::smallPartsAtTheEdges() {
+    QFETCH(int, seed);
+    Random random(unsigned(seed) * 6007u + 3u);
+    const Bounds area{{0, 0}, {pick(random, 200, 500), pick(random, 150, 400)}};
+    const Chops chops{1 + int(random() % 2), int(random() % 3), pick(random, 8, 60)};
+    std::vector<Contour> drawn;
+    for (int cluster = 3 + int(random() % 6); cluster > 0; --cluster) {
+        const unsigned side = unsigned(random() % 4);
+        const double way = side % 2 == 1 ? area.height() : area.width();
+        const Vec2 middle{pick(random, 0, way), pick(random, -1.3, 1.3) * chops.clearance};
+        const double spread = pick(random, 0.1, 1.6) * chops.clearance;
+        for (int i = 1 + int(random() % 7); i > 0; --i) {
+            const double w = std::exp(pick(random, std::log(0.02), std::log(1.2)));
+            const double h = std::exp(pick(random, std::log(0.02), std::log(1.2)));
+            const Vec2 low{middle.x + pick(random, -spread, spread),
+                           middle.y + pick(random, -spread, spread)};
+            const Vec2 high = low + Vec2{w, h} * chops.clearance;
+            Ring ring{low, {high.x, low.y}, high, {low.x, high.y}};
+            for (Vec2& p : ring)
+                p = atSide(p, side, area);
+            drawn.push_back(polyline(ring, true));
+        }
+    }
+    judged(drawn, area, chops);
+}
+
+// A row of small parts beyond the whole edge, with one gap. The line gets through it if the place
+// of the edge between the two is as far from them as the clearance, however near they are to each
+// other.
+void ReviewChop::oneGapInARowOutside_data() {
+    QTest::addColumn<unsigned>("side");
+    QTest::addColumn<double>("depth"); // of the row, in clearances
+    QTest::addColumn<double>("size");
+    QTest::addColumn<double>("room"); // from the middle of the gap, more or less than the clearance
+    for (const unsigned side : {0u, 1u, 2u, 3u})
+        for (const double depth : {0.02, 0.3, 0.6, 0.9, 0.98})
+            for (const double size : {0.004, 0.1, 0.4})
+                for (const double room : {-0.1, -0.01, -0.001, 0.001, 0.01, 0.1, 0.25})
+                    QTest::addRow("side %u, depth %g, size %g, room %g", side, depth, size, room)
+                        << side << depth << size << room;
+}
+
+void ReviewChop::oneGapInARowOutside() {
+    QFETCH(unsigned, side);
+    QFETCH(double, depth);
+    QFETCH(double, size);
+    QFETCH(double, room);
+    const Bounds area{{0, 0}, {600, 500}};
+    const double clearance = 50;
+    const double way = side % 2 == 1 ? area.height() : area.width();
+    const double middle = 0.52 * way;
+    const double d = depth * clearance;
+    const double s = size * clearance;
+    // Half the gap, so that the middle of it on the edge has this distance from the corners.
+    const double half = std::sqrt(std::pow(clearance * (1 + room), 2) - d * d);
+    if (!(half > 0.01 * clearance))
+        QSKIP("There is no gap like this.");
+    std::vector<Contour> drawn;
+    const auto part = [&](double x) {
+        Ring ring{{x, -d - s}, {x + s, -d - s}, {x + s, -d}, {x, -d}};
+        for (Vec2& p : ring)
+            p = atSide(p, side, area);
+        drawn.push_back(polyline(ring, true));
+    };
+    // The others leave no room between them.
+    const double step = s + 0.15 * std::sqrt(clearance * clearance - d * d);
+    for (double x = middle + half; x < way + clearance; x += step)
+        part(x);
+    for (double x = middle - half - s; x > -clearance - s; x -= step)
+        part(x);
+    const bool isUpright = side % 2 == 0;
+    const Chops chops{isUpright ? 1 : 0, isUpright ? 0 : 1, clearance};
+    const auto lines = chopLines(drawn, area, std::nullopt, chops);
+    const Verdict verdict = judge(lines, drawn, area, chops);
+    QVERIFY2(verdict.wrong.isEmpty(), qPrintable(verdict.wrong));
+    QCOMPARE(lines.size(), std::size_t(1));
+    QCOMPARE(lines[0].isInterrupted, room < 0);
+}
+
+// The second line has to end at the box. At its place it lies in the disc from edge to edge, so
+// that nothing of it would be left; along the disc there is much to cut.
+void ReviewChop::alongALargeDiscToAWall() {
+    const Bounds area{{0, 0}, {411.7, 300.7}};
+    const std::vector<Contour> drawn{circle({38, 196}, 300), rect(300, 200, 150, 10)};
+    const Chops chops{2, 0, 12.75};
+    const auto lines = chopLines(drawn, area, std::nullopt, chops);
+    const Verdict verdict = judge(lines, drawn, area, chops);
+    QVERIFY2(verdict.wrong.isEmpty(), qPrintable(verdict.wrong));
+    QCOMPARE(lines.size(), std::size_t(2));
+    QVERIFY(lines[1].isInterrupted);
+    double length = 0;
+    for (const auto& piece : lines[1].pieces)
+        for (std::size_t i = 1; i < piece.size(); ++i)
+            length += distance(piece[i - 1], piece[i]);
+    QVERIFY2(length > 200, qPrintable(QString::number(length)));
+}
+
+// Very many tiny parts, like the dots of a pattern, that lie across the edge or just outside: no
+// more work than the same ones just inside, and it can be stopped all the time.
+void ReviewChop::specksAcrossTheEdge_data() {
+    QTest::addColumn<double>("from");
+    QTest::newRow("across") << 1249.9;
+    QTest::newRow("outside") << 1250.1;
+}
+
+void ReviewChop::specksAcrossTheEdge() {
+    QFETCH(double, from);
+    const Bounds area{{0, 0}, {2500, 1250}};
+    // Returns the longest time between two questions whether to go on, and the whole time.
+    const auto measured = [&](double y) {
+        Random random(5);
+        std::vector<Contour> drawn;
+        for (int i = 0; i < 1500; ++i)
+            drawn.push_back(rect(pick(random, 1000, 1500), y + pick(random, 0, 0.05), 0.2, 0.2));
+        QElapsedTimer clock;
+        clock.start();
+        qint64 last = 0;
+        qint64 longest = 0;
+        chopLines(drawn, area, std::nullopt, {1, 0, 200.0}, [&](double) {
+            longest = std::max(longest, clock.elapsed() - last);
+            last = clock.elapsed();
+            return true;
+        });
+        return std::pair(longest, clock.elapsed());
+    };
+    const auto inside = measured(1240.0);
+    const auto there = measured(from);
+    qInfo("%lld ms, longest silence %lld ms; inside %lld ms, %lld ms",
+          static_cast<long long>(there.second), static_cast<long long>(there.first),
+          static_cast<long long>(inside.second), static_cast<long long>(inside.first));
+    QVERIFY(there.second < 4 * inside.second + 200);
+    QVERIFY(there.first < 4 * inside.first + 200);
 }
 
 // How long one call takes, as the window makes one for each key.
