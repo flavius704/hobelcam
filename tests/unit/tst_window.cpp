@@ -7882,6 +7882,57 @@ private slots:
         QCOMPARE(shop.messages, QStringList{});
     }
 
+    // What it snaps to is not rounded, and it is not itself. Ctrl turns snapping off.
+    void handlesSnap() {
+        QSettings().remove(str("transformTool"));
+        Workshop shop(1);
+        rectangleAt(shop, {200.3137, 100.2718}, 20, 20);
+        takeTool(shop);
+        const QString before = frameOf(shop, 0);
+        Pulling right{shop, kRight};
+        right.take(Qt::ShiftModifier);
+        right.go({200.0, 10}, Qt::ShiftModifier);
+        QVERIFY(!shop.canvas().snap());
+        // Beside its own nodes on the other side.
+        right.go({10.4, 10.3}, Qt::ShiftModifier);
+        QVERIFY(!shop.canvas().snap());
+        right.go({200.0, 100.5}, Qt::ShiftModifier | Qt::ControlModifier);
+        QVERIFY(!shop.canvas().snap());
+        right.go({200.0, 100.5}, Qt::ShiftModifier);
+        QVERIFY(shop.canvas().snap());
+        right.release(Qt::ShiftModifier);
+        QVERIFY(shop.settles());
+        QVERIFY(frameOf(shop, 0) != before);
+        const geom::Bounds now = contoursOf(shop, 0).front().bounds();
+        QVERIFY(std::abs(now.max.x - 200.3137) < 1e-6);
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    // Both ways: the handles know what is ticked in the panel while they are there.
+    void proportionsTickedForHandles() {
+        QSettings().remove(str("transformTool"));
+        Workshop shop(1);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        auto& proportional = numbers.part<QCheckBox>("proportional");
+        const auto ratio = [&] {
+            const geom::Bounds now = contoursOf(shop, 0).front().bounds();
+            return now.width() / now.height();
+        };
+        QVERIFY(std::abs(ratio() - 50.0 / 30.0) < 1e-9);
+        for (const bool isTicked : {false, true, false}) {
+            proportional.setChecked(isTicked);
+            const QString before = frameOf(shop, 0);
+            Pulling corner{shop, kUpperRight};
+            corner.drag(isTicked ? geom::Vec2{150, 40} : geom::Vec2{120, 90}, Qt::ControlModifier);
+            QVERIFY(until([&] { return frameOf(shop, 0) != before; }));
+            QCOMPARE(std::abs(ratio() - 50.0 / 30.0) < 1e-6, isTicked);
+            action(shop.window, "Undo")->trigger();
+            QVERIFY(numbers.brings("10.00,10.00 60.00,40.00"));
+        }
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
     // A key that is pressed or let go meanwhile counts at once.
     void sizesAboutTheReference() {
         QSettings().remove(str("transformTool"));
@@ -8016,6 +8067,7 @@ private slots:
         QCOMPARE(shop.project().view()->revision, before + 1);
         action(shop.window, "Select")->trigger();
         QVERIFY(!shop.canvas().handles());
+        QVERIFY(!shop.canvas().box());
         QCOMPARE(shop.messages, QStringList{});
     }
 
