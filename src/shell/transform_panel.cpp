@@ -362,6 +362,11 @@ void TransformPanel::follow(const std::optional<Pull>& pull,
         m_parts[part].line->showText(shown(value));
     };
     if (pull && pull->kind == Pull::Kind::Turn) {
+        // Its size and place change with that too, but only once it is turned.
+        for (const std::size_t part : {ToX, ToY, Width, Height})
+            if (const auto value = shownValue(part); value && m_parts[part].state == State::Typed)
+                show(part, *value);
+        showOther();
         m_parts[Angle].line->showText(shown(isClockwise() ? -pull->angle : pull->angle));
         look();
         return m_hint->setText(tr("With Shift it turns in steps of 15 degrees."));
@@ -385,6 +390,11 @@ void TransformPanel::follow(const std::optional<Pull>& pull,
                                  "the marked point."));
 }
 
+void TransformPanel::forgetTyped() {
+    if (m_before)
+        m_before->states.fill(State::Shown);
+}
+
 std::optional<double> TransformPanel::shownValue(std::size_t part) const {
     const auto& point = m_transformer.point();
     if (!point)
@@ -398,8 +408,8 @@ std::optional<double> TransformPanel::shownValue(std::size_t part) const {
 
 void TransformPanel::refresh(bool areOthers) {
     const bool isPercent = m_unit->currentIndex() == 1;
-    if (areOthers && m_before)
-        m_before->states.fill(State::Shown);
+    if (areOthers)
+        forgetTyped();
     for (std::size_t i = 0; i < m_parts.size(); ++i) {
         Part& part = m_parts[i];
         const bool canBe = (i != Width || isPercent || m_transformer.hasWidth()) &&

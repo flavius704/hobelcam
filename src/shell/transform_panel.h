@@ -37,6 +37,8 @@ public:
     // What the mouse is doing to them, and where that brings the reference point. Nothing for both
     // once it has done it, or has given up.
     void follow(const std::optional<Pull>& pull, const std::optional<geom::Vec2>& point);
+    // The pull is asked for, also if it is done later. What was typed before it no longer counts.
+    void forgetTyped();
     bool isProportional() const;
 
     // Where the point was chosen the last time.

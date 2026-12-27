@@ -208,6 +208,8 @@ ProjectTab::ProjectTab(Hosts hosts, proto::ProjectPath path, proto::Mode mode, Q
             });
     connect(m_canvas, &Canvas::pullAsked, this,
             [this](const std::vector<doc::Id>& ids, const Pull& pull, const geom::Bounds& box) {
+                if (m_transformPanel)
+                    m_transformPanel->forgetTyped();
                 const auto act = [this, ids, pull] {
                     const PathTool& tool = transformTool(pull.command());
                     m_copy->pull(ids, pull.command(), pull.args(), pull.transform(), whyNot(tool),
