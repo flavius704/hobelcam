@@ -104,6 +104,13 @@ double nearest(const std::vector<Contour>& contours, Vec2 p) {
     return found;
 }
 
+double total(const std::vector<Contour>& contours) {
+    double all = 0.0;
+    for (const Contour& contour : contours)
+        all += contour.length();
+    return all;
+}
+
 Contour randomLine(std::mt19937& random) {
     const auto between = [&](double a, double b) {
         return std::uniform_real_distribution<double>(a, b)(random);
@@ -228,6 +235,82 @@ private slots:
                 QVERIFY2(nearest(*outer, beyond) < 0.05, qPrintable(text(outer)));
                 QCOMPARE(inner->size(), std::size_t{1});
                 QVERIFY2(nearest(*inner, beyond) > 5.0, qPrintable(text(inner)));
+            }
+        }
+    }
+
+    // What lies in one line on both sides of the drawing is not one edge.
+    void backThenACorner() {
+        const Contour line = lines({{0, 0}, {50, 0}, {20, 0}, {20, -30}});
+        const Contour mirrored = lines({{0, 0}, {50, 0}, {20, 0}, {20, 30}});
+        for (const OffsetCorners corners : {kRound, kSharp, kBevel}) {
+            const auto right = parallel(line, 3.0, kRight, corners);
+            const auto left = parallel(mirrored, 3.0, kLeft, corners);
+            QVERIFY(right && left);
+            for (const double x : {21.0, 35.0, 49.0}) {
+                QVERIFY2(nearest(*right, {x, 3}) < 1e-9, qPrintable(text(right)));
+                QVERIFY2(nearest(*left, {x, -3}) < 1e-9, qPrintable(text(left)));
+            }
+            const auto back = parallel(line.reversed(), 3.0, kLeft, corners);
+            QVERIFY(back);
+            QVERIFY(std::abs(total(*back) - total(*right)) < 1e-6);
+            QVERIFY(std::abs(total(*left) - total(*right)) < 1e-6);
+        }
+    }
+
+    // A node close to a tip changes nothing.
+    void cutBesideTheTip_data() {
+        QTest::addColumn<double>("across");
+        for (const double across : {-1e-2, -1e-4, 0.0, 1e-4})
+            QTest::addRow("%g", across) << across;
+    }
+    void cutBesideTheTip() {
+        QFETCH(const double, across);
+        const Contour cusp =
+            *ContourBuilder({0, 0}).cubicTo({60 + across, 40}, {-across, 40}, {60, 0}).open();
+        const Contour uneven =
+            *ContourBuilder({11.301964082954232, 52.611916615402976})
+                 .cubicTo({0.60432, 35.12214}, {4.60432 + across, 6.77}, {-9.2, 77.9})
+                 .open();
+        for (const Contour& line : {cusp, uneven}) {
+            for (const double beside : {-1e-3, 1e-6, 1e-2}) {
+                const auto [first, second] = line.segments().front().split(0.5 + beside);
+                const Contour cut = *Contour::fromSegments({first, second}, false);
+                for (const OffsetCorners corners : {kRound, kSharp, kBevel}) {
+                    for (const LineSide side : {kLeft, kRight}) {
+                        const LineSide other = side == kLeft ? kRight : kLeft;
+                        const auto whole = parallel(line, 5.0, side, corners);
+                        const auto parts = parallel(cut, 5.0, side, corners);
+                        const auto back = parallel(cut.reversed(), 5.0, other, corners);
+                        QVERIFY(whole && parts && back);
+                        QVERIFY2(std::abs(total(*parts) - total(*whole)) < 0.5,
+                                 qPrintable(text(parts)));
+                        QVERIFY2(std::abs(total(*back) - total(*whole)) < 0.5,
+                                 qPrintable(text(back)));
+                    }
+                }
+            }
+        }
+    }
+
+    // One where the loop has half a turn on each side of the node.
+    void cutInTheLoop() {
+        const Contour line = *ContourBuilder({11.301964082954232, 52.611916615402976})
+                                  .cubicTo({4.2531811837898301, 41.087788866624109},
+                                           {5.9518786454824149, 28.040270968598115},
+                                           {5.9990807815840004, 27.55833634713554})
+                                  .cubicTo({6.0462829176855859, 27.076401725672973},
+                                           {4.4419897281961713, 39.160050380773825},
+                                           {-9.2127744733322281, 77.89825573824865})
+                                  .open();
+        for (const OffsetCorners corners : {kRound, kSharp, kBevel}) {
+            for (const Contour& drawn : {line, line.reversed()}) {
+                const bool isForward = drawn.start() == line.start();
+                const auto outer = parallel(drawn, 8.0, isForward ? kLeft : kRight, corners);
+                const auto inner = parallel(drawn, 8.0, isForward ? kRight : kLeft, corners);
+                QVERIFY(outer && inner);
+                QVERIFY2(nearest(*outer, {6.5, 19.6}) < 0.1, qPrintable(text(outer)));
+                QVERIFY2(nearest(*inner, {6.5, 19.6}) > 4.0, qPrintable(text(inner)));
             }
         }
     }
