@@ -206,6 +206,7 @@ private slots:
     void givesUp();
     void commandsGiveUp();
     void refusesTooManyCrossings();
+    void refusesThemBeforeCutting();
     void onAnotherThread();
     void needsAnApplication();
 };
@@ -854,6 +855,18 @@ void TestText::refusesTooManyCrossings() {
     doc::TextShape shape = shapeOf(kDejaVu, lines.join(u'\n'));
     shape.letterSpacing = -0.65;
     shape.lineSpacing = 0.001;
+    QCOMPARE(refusalOf(shape), QStringLiteral("limit text"));
+}
+
+// The same twelve letters fifty times: more than two million places to cut the outlines at, but
+// not too many parts come of them. Refused before they are cut, as that takes ten times as long.
+void TestText::refusesThemBeforeCutting() {
+    if (!installed(kDejaVu))
+        QSKIP("DejaVu Sans is not installed");
+    doc::TextShape shape = shapeOf(kDejaVu, QStringList(50, QString(12, u'X')).join(u'\n'));
+    shape.em = 10.0;
+    shape.letterSpacing = -0.6;
+    shape.lineSpacing = 0.000001;
     QCOMPARE(refusalOf(shape), QStringLiteral("limit text"));
 }
 

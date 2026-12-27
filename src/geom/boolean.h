@@ -25,7 +25,10 @@ struct Region {
 // keeps the work at about 2 GB. Afterwards it says whether that is why there is no result.
 struct PartsLimit {
     std::size_t most = 3'000'000;
-    bool isExceeded = false;
+    // Parts and the places to cut them at, before they are cut. These take little, and many of
+    // them can fall together, so that fewer parts come of them.
+    std::size_t mostWithCuts = 15'000'000;
+    bool isExceeded = false; // set by each call
 };
 
 // The area covered by a and/or/without b.

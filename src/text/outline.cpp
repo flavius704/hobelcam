@@ -546,7 +546,7 @@ public:
     // letter, and letters set close together may overlap. farBy is the argument that puts them
     // far away, if they are.
     doc::Result<std::vector<geom::Contour>> united(const GoesOn& goesOn, const char* farBy) {
-        geom::PartsLimit limit{kMostPieces};
+        geom::PartsLimit limit{kMostPieces, kMostPieces};
         const geom::Region letters{m_converter.take(), geom::FillRule::NonZero};
         std::optional<std::vector<geom::Contour>> all =
             geom::mergeOverlaps(letters, [&](double) { return goesOn(); }, &limit);

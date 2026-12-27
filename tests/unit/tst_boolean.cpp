@@ -797,9 +797,22 @@ void TestBoolean::partsLimit() {
     QVERIFY(!mergeOverlaps(row, {}, &narrow));
     QVERIFY(narrow.isExceeded);
     // Far too many cuts are noticed before anything is made of them.
-    PartsLimit tiny{10};
-    QVERIFY(!combine(BooleanOperation::Union, row, {}, {}, &tiny));
-    QVERIFY(tiny.isExceeded);
+    PartsLimit few{2 * parts, 200};
+    QVERIFY(!combine(BooleanOperation::Union, row, {}, {}, &few));
+    QVERIFY(few.isExceeded);
+    // So are too many parts that do not touch.
+    std::vector<Contour> apart;
+    for (int i = 0; i < 40; ++i)
+        apart.push_back(circle({i * 30.0, 0}, 10));
+    PartsLimit less{1000, 50};
+    QVERIFY(!mergeOverlaps(region(apart, FillRule::NonZero), {}, &less));
+    QVERIFY(less.isExceeded);
+    PartsLimit enough{1000, 1000};
+    QCOMPARE(mergeOverlaps(region(apart, FillRule::NonZero), {}, &enough)->size(), std::size_t(40));
+    // It says how the last call went.
+    few.mostWithCuts = 2 * parts;
+    QVERIFY(combine(BooleanOperation::Union, row, {}, {}, &few));
+    QVERIFY(!few.isExceeded);
 }
 
 // The same rectangle several times, with corners a little more than the tolerance apart: they

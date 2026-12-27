@@ -219,6 +219,7 @@ private:
 class Combiner {
 public:
     Combiner(const GoesOn& goesOn, PartsLimit& limit) : m_asking(goesOn), m_limit(limit) {
+        m_limit.isExceeded = false;
         m_asking.begin(0.0, 0.0);
     }
 
@@ -260,8 +261,6 @@ private:
         double t;
         std::size_t node;
     };
-    // Many cuts can fall together. They take little until they become pieces.
-    static constexpr std::size_t kCutsForAPiece = 4;
     // A piece on the outline of the result, with the inside on its left.
     struct Step {
         std::size_t piece;
@@ -412,6 +411,9 @@ std::vector<Combiner::Cut> Combiner::shortening(const Piece& piece, std::vector<
 }
 
 bool Combiner::cutOnce(bool onlyShorter) {
+    // Contours that do not even touch can have too many parts as well.
+    if (m_pieces.size() > m_limit.mostWithCuts)
+        refuse();
     // Once before the sorting and once after it, as with a million pieces each part takes a while.
     if (!m_asking.mayGoOn(0.0, kStep * m_pieces.size()))
         return false;
@@ -423,13 +425,13 @@ bool Combiner::cutOnce(bool onlyShorter) {
         return false;
 
     std::vector<std::vector<Cut>> cuts(m_pieces.size());
-    std::size_t made = 0;
+    std::size_t count = m_pieces.size();
     const auto cut = [&](std::size_t i, double t, std::size_t node) {
         const Piece& p = m_pieces[i];
         if (t <= 0.0 || t >= 1.0 || node == p.start || node == p.end)
             return;
         cuts[i].push_back({std::lerp(p.from, p.to, t), node});
-        if (++made > kCutsForAPiece * m_limit.most)
+        if (++count > m_limit.mostWithCuts)
             refuse();
     };
     std::vector<std::size_t> active;
