@@ -537,7 +537,7 @@ private slots:
                  str("unknown_command"));
     }
 
-    // HANDOFF.md, section 3: whatever another client can do, an agent can, with the same outcome.
+    // Whatever another client can do, an agent can, with the same outcome.
     void everyCommand() {
         const QString theirs = makeProject("w/theirs.hbl");
         const QString ours = makeProject("w/ours.hbl");

@@ -1,8 +1,21 @@
 // SPDX-License-Identifier: EUPL-1.2
 #pragma once
 
-// Selectors name objects without a mouse (HANDOFF section 8). The grammar is in
-// tasks/M1-10-selectors.md and in the command reference.
+// Selectors name objects without a mouse. One is terms with spaces between them:
+//
+//   v12                    the object with this id
+//   all, selected          every object, those selected in the window
+//   open, closed           with an open contour, with closed ones only
+//   sheet=S, layer=L       on the one with this id, or on any with this name
+//   kind=K                 path, group, rectangle, ellipse, circle, polygon, star, text, ...
+//   width<N height<N size<N   by the bounds in mm, size is the larger one; also <= > >=
+//   inside=X0,Y0,X1,Y1     with bounds inside this box
+//
+// A value with spaces is quoted, as in layer="Holes 2", with \" and \\ inside.
+//
+// Ids and `selected` give the objects to start with, every object if there are none. Terms
+// of sheet=, layer= or kind= each mean any of those named, all else has to hold together.
+// Only top-level objects are meant, in document order, each once.
 
 #include "doc/document.h"
 #include "doc/result.h"

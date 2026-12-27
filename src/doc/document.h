@@ -16,8 +16,8 @@
 #include <variant>
 #include <vector>
 
-// The document: Project > Sheet > Layer > Object (HANDOFF section 7), with the
-// fields of the .hbl format (docs/hbl-format.md).
+// The document: Project > Sheet > Layer > Object, with the fields
+// of the .hbl format (docs/hbl-format.md).
 //
 // Sheets, layers and objects never change once made. A version of the project shares
 // everything it did not change with the version before, so an undo step is just the
@@ -317,7 +317,7 @@ bool removeItem(Project& project, const Id& id);
 // ---- What changed between two versions
 
 // A change as a list of new records: enough to make `after` from `before`, and what
-// the recovery journal stores (decision 002). Lists are in ASCII id order.
+// the recovery journal stores. Lists are in ASCII id order.
 struct Delta {
     // Set when the project's own data changed: name, units, default size, sheet
     // order, unknown members or extensions. Its sheets count only by id.

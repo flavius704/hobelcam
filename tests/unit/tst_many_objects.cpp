@@ -300,7 +300,7 @@ void TestManyObjects::time_data() {
     QTest::newRow("four times as many") << str(kPlain) << 4 * kCount << 1 << 1;
 }
 
-// The aim is 50 ms each (HANDOFF section 7) in a release build. What is checked is only that
+// The aim is 50 ms each in a release build. What is checked is only that
 // the time does not grow with the square: with it, the largest would take minutes.
 void TestManyObjects::time() {
     QFETCH(QString, kind);

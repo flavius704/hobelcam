@@ -46,9 +46,8 @@ Contour through(const std::vector<Vec2>& points, bool closed) {
     return closed ? *build.close() : *build.open();
 }
 
-// nearestParameter() can miss a point of a cubic at exactly t = 1/2
-// (tasks/M4-07-cubic-nearest-middle.md), so cubics are also sampled, which
-// includes that point.
+// nearestParameter() can miss a point of a cubic at exactly t = 1/2,
+// so cubics are also sampled, which includes that point.
 double distanceTo(const Contour& contour, Vec2 p) {
     double best = std::numeric_limits<double>::infinity();
     for (const Segment& s : contour.segments()) {

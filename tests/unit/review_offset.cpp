@@ -125,7 +125,7 @@ void simpleShapes() {
 }
 
 // Finding 1. A full circle whose ends are closer than kSamePoint is still an arc of
-// more than 180 degrees; decision 001 promises a right shape for those.
+// more than 180 degrees, and those have to keep their shape too.
 void almostClosedCircle() {
     const double gap = 0.5 * tol::kSamePoint;
     const Contour circle = *ContourBuilder({10, 0}).arcTo({10, gap}, 4.0 * 10.0 / gap).close();

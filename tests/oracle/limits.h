@@ -4,7 +4,7 @@
 #include <cstddef>
 
 namespace oracle::limits {
-// Independent measurement budget in mm (HANDOFF 7). The edge uncertainty
+// Independent measurement budget in mm. The edge uncertainty
 // includes both flattened regions and the permitted curve approximation.
 inline constexpr double curve = 0.001;
 inline constexpr double flat = curve / 16;

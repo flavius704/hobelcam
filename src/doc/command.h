@@ -15,7 +15,7 @@
 #include <vector>
 
 // The single description of every command. Argument checking, the CLI, the MCP
-// tools and docs/commands.md are all made from it (HANDOFF section 3).
+// tools and docs/commands.md are all made from it.
 
 namespace hobel::doc {
 
@@ -29,7 +29,7 @@ enum class ValueType {
     Size,       // JSON [width, height], text "WxH", both above zero
     Colour,     // "#rrggbb"
     Id,         // "v12": letters and a number
-    Selector,   // which objects, see HANDOFF section 8
+    Selector,   // which objects, see doc/selector.h
     InputFile,  // a path the command reads. MCP limits it to its root folders
     OutputFile, // a path the command writes. Same limit
     Call,       // one command call {"name", "args"}, a step of project.batch
