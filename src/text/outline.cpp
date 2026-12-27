@@ -538,6 +538,11 @@ doc::Error badSize(double size, const char* argument) {
 
 } // namespace
 
+QString installedFamily(const QString& wanted) {
+    const QString found = QFontInfo(QFont(wanted)).family();
+    return isFamily(found, wanted) ? found : QString();
+}
+
 doc::Result<Outline> outline(const QString& text, const Style& style) {
     if (!isSize(style.size))
         return badSize(style.size, "size");

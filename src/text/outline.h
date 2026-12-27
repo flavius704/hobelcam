@@ -37,6 +37,10 @@ struct Outline {
 // the font has pictures instead of outlines or the contours cannot be united.
 doc::Result<Outline> outline(const QString& text, const Style& style);
 
+// The family that is taken for this name as the system lists it, or nothing if there is none.
+// Capital letters do not matter, and a maker may be left out.
+QString installedFamily(const QString& wanted);
+
 // A doc::TextOutliner: the outline of a text object before x, y and the matrix.
 // docs/hbl-format.md, "Text", says where every letter stands. A style name wins over
 // weight and italic, which choose only if there is none.

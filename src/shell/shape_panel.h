@@ -69,6 +69,7 @@ private:
         ShapeNumbers shape;
         std::vector<std::optional<QString>> typed;
         std::optional<Lettering> lettering; // if something of it was new
+        bool isFontChosen = false;
     };
     std::optional<Before> m_before; // follow(), until the shape is as that says
 };

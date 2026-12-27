@@ -29,6 +29,8 @@ public:
         Lettering shown;
         Lettering now;
         bool hasFont = true; // `shown` has the font of the text, or that one is not installed
+        // By the person, in place of one that is not installed. It may be the one that was shown.
+        bool isFontChosen = false;
     };
     struct Call {
         QString command;

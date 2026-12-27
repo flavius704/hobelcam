@@ -13,6 +13,8 @@
 #include <QTextCursor>
 #include <QTextDocument>
 
+#include "text/outline.h"
+
 #include <algorithm>
 
 namespace hobel::shell {
@@ -123,9 +125,11 @@ LetteringBox::LetteringBox(QWidget* parent)
         showStyles();
         emit changed();
     });
+    connect(m_family, &QComboBox::activated, this, &LetteringBox::fontChosen);
     connect(m_style, &QComboBox::activated, this, [this] {
         m_wanted = m_style->currentText();
         emit changed();
+        emit fontChosen();
     });
     connect(m_align, &QComboBox::activated, this, &LetteringBox::changed);
 }
@@ -162,16 +166,19 @@ bool LetteringBox::show(const Lettering& lettering) {
     showText(lettering.text);
     m_text->document()->clearUndoRedoStacks();
     m_align->setCurrentIndex(std::max(0, m_align->findData(doc::alignName(lettering.align))));
-    if (m_family->findText(lettering.family) < 0)
+    QString family = lettering.family;
+    if (m_family->findText(family) < 0)
+        family = hobel::text::installedFamily(family);
+    if (family.isEmpty() || m_family->findText(family) < 0)
         return false;
-    m_family->setCurrentFont(QFont(lettering.family));
+    m_family->setCurrentFont(QFont(family));
     QString same = lettering.style;
     if (same.isEmpty()) {
         // These two say which one it is. The plainest has the shortest name: "Condensed Bold" is
         // as bold as "Bold".
-        for (const QString& style : QFontDatabase::styles(lettering.family))
-            if (QFontDatabase::weight(lettering.family, style) == lettering.weight &&
-                QFontDatabase::italic(lettering.family, style) == lettering.isItalic &&
+        for (const QString& style : QFontDatabase::styles(family))
+            if (QFontDatabase::weight(family, style) == lettering.weight &&
+                QFontDatabase::italic(family, style) == lettering.isItalic &&
                 (same.isEmpty() || style.size() < same.size()))
                 same = style;
     }

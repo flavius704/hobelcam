@@ -41,6 +41,7 @@ public:
 
 signals:
     void changed();
+    void fontChosen(); // by the person, also if it is the one that was shown
 
 private:
     void showStyles();

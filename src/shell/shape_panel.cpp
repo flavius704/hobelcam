@@ -81,6 +81,12 @@ void ShapePanel::build() {
     if (m_shape->lettering()) {
         m_lettering = new LetteringBox;
         connect(m_lettering, &LetteringBox::changed, this, &ShapePanel::look);
+        connect(m_lettering, &LetteringBox::fontChosen, this, [this] {
+            if (!m_written || m_written->hasFont)
+                return;
+            m_written->isFontChosen = true;
+            look();
+        });
         column->addWidget(m_lettering);
     }
     auto* row = new QHBoxLayout;
@@ -142,7 +148,8 @@ void ShapePanel::showNumbers(bool areOthers) {
         m_lettering->showText({});
         m_written.reset();
     } else if (m_lettering &&
-               (areOthers || !m_written || m_lettering->lettering() == m_written->shown)) {
+               (areOthers || !m_written ||
+                (!m_written->isFontChosen && m_lettering->lettering() == m_written->shown))) {
         const bool hasFont = m_lettering->show(*m_shape->lettering());
         m_written = {m_lettering->lettering(), {}, hasFont};
     }
@@ -217,8 +224,9 @@ void ShapePanel::follow(const ShapeNumbers::Call& call) {
     for (const NumberLine* line : m_lines)
         before.typed.push_back(line->isUndoAvailable() ? std::optional(line->text())
                                                        : std::nullopt);
-    if (m_written && m_lettering->lettering() != m_written->shown)
+    if (m_written && (m_written->isFontChosen || m_lettering->lettering() != m_written->shown))
         before.lettering = m_lettering->lettering();
+    before.isFontChosen = m_written && m_written->isFontChosen;
     m_shape = m_shape->after(call);
     showNumbers(true);
     m_before = std::move(before);
@@ -239,6 +247,8 @@ void ShapePanel::takeBack() {
     }
     if (before.lettering)
         m_lettering->show(*before.lettering);
+    if (m_written)
+        m_written->isFontChosen = before.isFontChosen;
     look();
 }
 
