@@ -96,7 +96,7 @@ std::optional<ShapeNumbers> ShapeNumbers::of(const QJsonObject& object, QString&
         why = Say::tr("This is a group. Ungroup it to change the shapes in it.");
     else if (kind == u"path")
         why = Say::tr("This is an ordinary path, which has no numbers. Its nodes can be changed.");
-    else if (!drawn || !matrix)
+    else if (!drawn || !matrix || object.contains(text("stored_kind")))
         why = Say::tr("A newer version of the program made this shape. Here it can only be moved "
                       "and transformed.");
     if (!why.isEmpty())
@@ -263,7 +263,8 @@ ShapeNumbers::call(const std::vector<std::optional<double>>& typed,
             return std::tie(each.family, each.style, each.weight, each.isItalic);
         };
         // The letters are made anew for each change, and one that is missing cannot make them.
-        if (fontOf(now) != fontOf(shown) || (!rewritten->hasFont && !call.args.isEmpty())) {
+        if (fontOf(now) != fontOf(shown) ||
+            (!rewritten->hasFont && (rewritten->isFontChosen || !call.args.isEmpty()))) {
             call.args.insert(text("family"), now.family);
             call.args.insert(text("style"), now.style);
             call.args.insert(text("weight"), now.weight);

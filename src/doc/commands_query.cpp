@@ -135,6 +135,11 @@ QJsonObject summary(const ObjectPlace& place) {
         json.insert(QStringLiteral("shape"), shapeJson(path));
         if (const auto* unknown = std::get_if<UnknownShape>(&path.live))
             json.insert(QStringLiteral("stored_kind"), unknown->kind);
+        else if (!path.unknownParams.empty())
+            json.insert(QStringLiteral("stored_kind"),
+                        std::holds_alternative<EllipseShape>(path.live)
+                            ? kindName(ObjectKind::Ellipse)
+                            : kindName(objectKind(object)));
     }
     return json;
 }

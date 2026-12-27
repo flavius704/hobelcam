@@ -6100,6 +6100,11 @@ private slots:
         auto* apply = strip->findChild<QPushButton*>(str("apply"));
         emit styles->activated(styles->currentIndex());
         QVERIFY(apply->isEnabled());
+        // It is still chosen if the change is refused.
+        strip->follow(*strip->call());
+        QVERIFY(!apply->isEnabled());
+        strip->takeBack();
+        QVERIFY(apply->isEnabled());
         QTest::mouseClick(apply, Qt::LeftButton);
         QVERIFY(until([&] {
             return strip->shape() && strip->shape()->lettering()->family != u"No Such Font 525";
