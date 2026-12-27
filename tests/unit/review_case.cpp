@@ -240,6 +240,46 @@ private slots:
         QVERIFY(moment > 4);
         QVERIFY2(other.isEmpty(), qPrintable(other.join(u'\n')));
     }
+
+    void madeMeanwhile_data() {
+        QTest::addColumn<QString>("made");
+        QTest::newRow("as asked for") << QStringLiteral("Job.hbl");
+        QTest::newRow("in other letters") << QStringLiteral("JOB.HBL");
+    }
+    // Another program makes the file at any moment while somebody asks for it as a new one. Then it
+    // is new or it is there. It has no second name.
+    void madeMeanwhile() {
+        QFETCH(QString, made);
+        disk = Disk::EveryLetter;
+        const QTemporaryDir dir;
+        const auto look = [&] {
+            return ProjectPath::of(dir.filePath(QStringLiteral("Job.hbl")), For::New);
+        };
+        const auto before = look();
+        QVERIFY(before);
+        int asked = 0;
+        int moment = 0;
+        int refused = 0;
+        afterFacts = [&] {
+            if (++asked == moment)
+                QVERIFY(QFile(dir.filePath(made)).open(QIODevice::WriteOnly));
+        };
+        QStringList other;
+        do {
+            ++moment;
+            asked = 0;
+            const auto found = look();
+            if (found ? found.value() != before.value() : found.error().code != u"already_exists")
+                other << QStringLiteral("at %1: %2")
+                             .arg(moment)
+                             .arg(found ? found.value().shared() : found.error().code);
+            refused += found ? 0 : 1;
+            QFile::remove(dir.filePath(made));
+        } while (asked >= moment);
+        afterFacts = nullptr;
+        QVERIFY(refused > 0);
+        QVERIFY2(other.isEmpty(), qPrintable(other.join(u'\n')));
+    }
 #endif
 };
 

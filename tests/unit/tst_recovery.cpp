@@ -1033,6 +1033,38 @@ private slots:
         QVERIFY(named > 0 && unnamed > 0);
     }
 
+    // Review of M0-08. The same with the folder of both gone, as that of a disk that is not in.
+    void damagedAfterSaveAsWithoutItsFolder() {
+        QVERIFY(QDir(m_dir->path()).mkdir(str("stick")));
+        auto gui = start(path("stick/a.hbl"), Mode::New);
+        QVERIFY(gui.peer && draw(*gui.peer) == 1 && doneAt(save(*gui.peer)) == 1);
+        const QString now = file("stick/b.hbl");
+        QCOMPARE(doneAt(gui.peer->command("project.save-as", obj({{"path", now}}))), 1);
+        QCOMPARE(draw(*gui.peer), 2);
+        // Damage to the last one looks like an end that a crash has cut off.
+        QCOMPARE(draw(*gui.peer), 3);
+        kill(gui);
+        const QString at = journalOf(path("stick/b.hbl"));
+        const QByteArray before = bytesOf(at);
+        QVERIFY(QDir(m_dir->path()).rename(str("stick"), str("away")));
+        QCOMPARE(offered(true), QStringList(str("no folder b.hbl")));
+        int named = 0, unnamed = 0;
+        for (qsizetype i = 0; i < before.size(); i += 7) {
+            QByteArray wrong = before;
+            wrong[i] = char(wrong[i] ^ 1);
+            write(at, wrong);
+            const auto all =
+                host::unsavedProjects(JournalFolder::ofUser(), Registry::open().value());
+            QCOMPARE(all.size(), std::size_t(1)); // never left out
+            QCOMPARE(all.front().record, at);
+            const QString& name = all.front().path;
+            QVERIFY2(name.isEmpty() || name == now, qPrintable(name));
+            ++(name.isEmpty() ? unnamed : named);
+            QCOMPARE(bytesOf(at), wrong);
+        }
+        QVERIFY(named > 0 && unnamed > 0);
+    }
+
     // Review of M1-67. A project that never had a file has none that could be opened.
     void damagedWithoutAName() {
         const ProjectPath none = ProjectPath::untitled();
