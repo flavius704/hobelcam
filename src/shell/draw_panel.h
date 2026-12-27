@@ -34,6 +34,8 @@ public:
 
 signals:
     void typed(std::size_t field, std::optional<double> number);
+    // By Undo in the field, as far as it goes. The number is the one from before.
+    void takenBack(std::size_t field, double shown);
     void pointAsked();
     void finishAsked();
     void escaped();

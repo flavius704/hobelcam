@@ -87,7 +87,14 @@ void DrawPanel::add(const PathField& field, QBoxLayout& row) {
         row.addWidget(new QLabel(unit));
     row.addSpacing(8); // so that the next label isn't taken for a part of this unit
     connect(line, &NumberLine::textChanged, this,
-            [this, i = m_lines.size()](const QString& now) { emit typed(i, readNumber(now)); });
+            [this, line, i = m_lines.size()](const QString& now) {
+                const std::optional<double> number = readNumber(now);
+                // What take() showed is where Undo ends.
+                if (number && !line->isUndoAvailable())
+                    emit takenBack(i, *number);
+                else
+                    emit typed(i, number);
+            });
     connect(line, &NumberLine::returnPressed, this, &DrawPanel::returnPressed);
     m_lines.push_back(line);
 }

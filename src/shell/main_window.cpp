@@ -250,7 +250,7 @@ void MainWindow::addDrawTools() {
             {Tool::Kind::Draw, &tool}, menu);
     menu->addSeparator();
     bar->addSeparator();
-    add(tr("Scissor&s"), {Tool::Kind::Cut}, menu);
+    add(tr("Sc&issors"), {Tool::Kind::Cut}, menu);
     // As in the programs for the same work. A line that is being typed in keeps its letters.
     add(tr("Edit &Nodes"), {Tool::Kind::Nodes}, menu)->setShortcut(Qt::Key_N);
     // The key that changes a name elsewhere.

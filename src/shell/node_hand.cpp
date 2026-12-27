@@ -455,8 +455,28 @@ bool NodeHand::keyRelease(const QKeyEvent& event) {
 }
 
 void NodeHand::nudge(const QKeyEvent& event) {
+    int tenths = kTenths;
+    if (event.modifiers() & (Qt::ControlModifier | Qt::AltModifier))
+        tenths = 1;
+    else if (event.modifiers() & Qt::ShiftModifier)
+        tenths = 10 * kTenths;
+    int x = 0;
+    int y = 0;
+    if (event.key() == Qt::Key_Left || event.key() == Qt::Key_Right)
+        x = event.key() == Qt::Key_Left ? -tenths : tenths;
+    else
+        y = event.key() == Qt::Key_Down ? -tenths : tenths;
     if (m_doing == Doing::Nothing) {
-        if (m_isBehind() || !m_editor.grabChosen())
+        if (m_isBehind()) {
+            // The nodes are not known yet, as after an Undo.
+            return inTurn([this, by = Vec2{double(x) / kTenths, double(y) / kTenths}] {
+                if (!m_editor.grabChosen())
+                    return carryOut({});
+                m_editor.dragTo(by, false);
+                carryOut(m_editor.drop());
+            });
+        }
+        if (!m_editor.grabChosen())
             return;
         m_doing = Doing::Nudge;
         emit began();
@@ -465,16 +485,9 @@ void NodeHand::nudge(const QKeyEvent& event) {
     }
     if (m_doing != Doing::Nudge)
         return; // the mouse has them
-    int tenths = kTenths;
-    if (event.modifiers() & (Qt::ControlModifier | Qt::AltModifier))
-        tenths = 1;
-    else if (event.modifiers() & Qt::ShiftModifier)
-        tenths = 10 * kTenths;
     m_arrows.insert(event.key());
-    if (event.key() == Qt::Key_Left || event.key() == Qt::Key_Right)
-        m_nudgedX += event.key() == Qt::Key_Left ? -tenths : tenths;
-    else
-        m_nudgedY += event.key() == Qt::Key_Down ? -tenths : tenths;
+    m_nudgedX += x;
+    m_nudgedY += y;
     m_editor.dragTo({double(m_nudgedX) / kTenths, double(m_nudgedY) / kTenths}, false);
     m_canvas.update();
     emit changed();

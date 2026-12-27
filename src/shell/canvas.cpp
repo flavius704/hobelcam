@@ -1181,6 +1181,13 @@ void Canvas::typeNumber(std::size_t field, std::optional<double> number) {
     drawingMoved();
 }
 
+void Canvas::takeBackNumber(std::size_t field, double shown) {
+    if (!m_drawing)
+        return;
+    m_drawing->takeBack(field, shown);
+    drawingMoved();
+}
+
 void Canvas::write(const Lettering& lettering) {
     if (!m_drawing)
         return;
@@ -1252,13 +1259,14 @@ void Canvas::drawn(int number, std::optional<std::int64_t> revision) {
     } else {
         const std::optional<Drawing> before = std::move(sent->ifRefused);
         m_sent.erase(sent);
-        // Unless there is something new already.
+        // Unless there is something new already. Only a text is more than its numbers.
         if (before && m_drawing && &m_drawing->tool() == &before->tool() && !m_drawing->isBegun() &&
-            !m_drawing->isAnyTyped() && m_drawing->lettering().text.isEmpty()) {
+            (!m_drawing->isAnyTyped() || before->hasText()) && !m_drawing->hasText()) {
             // The boxes may say something else about its letters by now.
-            Lettering lettering = m_drawing->lettering();
+            const Drawing now = *std::exchange(m_drawing, before);
+            Lettering lettering = now.lettering();
             lettering.text = before->lettering().text;
-            m_drawing = before;
+            m_drawing->typeAsIn(now);
             m_drawing->write(lettering);
             pointAgain(); // the mouse may have moved since
             drawingMoved();

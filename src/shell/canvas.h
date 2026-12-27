@@ -75,6 +75,7 @@ public:
     // The layer takes nothing if this is false.
     void setCanDraw(bool canDraw) { m_canDraw = canDraw; }
     void typeNumber(std::size_t field, std::optional<double> number);
+    void takeBackNumber(std::size_t field, double shown);
     // These two for a tool that draws a text.
     void write(const Lettering& lettering);
     void setLetters(std::shared_ptr<const Letters> letters);

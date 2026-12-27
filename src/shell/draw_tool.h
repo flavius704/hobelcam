@@ -90,6 +90,10 @@ public:
     std::size_t nextNumber() const;
     // Nothing if what was typed is not what the field needs.
     void type(std::size_t field, std::optional<double> number);
+    // What was typed for another one of the same tool.
+    void typeAsIn(const Drawing& other);
+    // What was typed was taken back, down to this number that it showed before. The mouse has it.
+    void takeBack(std::size_t field, double shown);
 
     struct Pointer {
         geom::Vec2 at;

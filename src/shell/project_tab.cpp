@@ -94,8 +94,9 @@ QString cutHint(Scissors::Cut::Kind kind) {
     case Kind::Object:
         return ProjectTab::tr("This outline meets others at its ends only, so all of it goes.");
     case Kind::Contour:
-        return ProjectTab::tr("Nothing would be left of this outline. Break the object apart into "
-                              "outlines to remove one of them.");
+        // The picture does not say which of the two it is.
+        return ProjectTab::tr("Nothing would be left of this outline. Ungroup the object, or break "
+                              "it apart into outlines, to remove one of them.");
     case Kind::Nothing:
     case Kind::Piece:
         break;
@@ -1030,6 +1031,7 @@ void ProjectTab::useTool(const Tool& tool) {
         m_drawPanel->setObjectName(text("drawPanel"));
         m_below->insertWidget(0, m_drawPanel);
         connect(m_drawPanel, &DrawPanel::typed, m_canvas, &Canvas::typeNumber);
+        connect(m_drawPanel, &DrawPanel::takenBack, m_canvas, &Canvas::takeBackNumber);
         connect(m_drawPanel, &DrawPanel::pointAsked, m_canvas, &Canvas::addPoint);
         connect(m_drawPanel, &DrawPanel::finishAsked, m_canvas, &Canvas::finishDrawing);
         connect(m_drawPanel, &DrawPanel::escaped, this, [this] {
@@ -1414,13 +1416,16 @@ void ProjectTab::transform(const TransformOrder& order) {
 void ProjectTab::carryOut(const TransformOrder& order) {
     // Without ending what the person is doing by now. That is about the picture after this.
     const std::vector<doc::Id> ids = m_canvas->selectedHere();
+    // They were there when it was asked for, so what came before it took them away.
+    if (ids.empty())
+        return giveUpThis(tr("What was selected is not there any more. Nothing was changed."));
     if (m_transformer.isTooFar(order)) {
         leaveOut();
         sayRefused(TransformPanel::whyTooFar());
         return;
     }
     const auto call = m_transformer.call(order);
-    if (ids.empty() || !call)
+    if (!call)
         return cameToNothing();
     if (call->by)
         return m_copy->move(ids, *call->by);

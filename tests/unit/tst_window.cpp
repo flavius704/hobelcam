@@ -6349,11 +6349,22 @@ private slots:
         writing.strip.type(str("size 80"));
         QVERIFY(until([&] { return !shop.messages.isEmpty(); }));
         QVERIFY(shop.messages[0].contains(str("has no")));
-        // Canvas::drawn() takes the number for something new and drops the text.
-        QEXPECT_FAIL("", "known: the text is lost", Abort);
         QCOMPARE(writing.text().toPlainText(), lacking);
         QCOMPARE(shop.canvas().drawing()->lettering().text, lacking);
         QCOMPARE(writing.strip.number("size").text(), str("80"));
+        QCOMPARE(shop.canvas().drawing()->numbers()[2], 80.0);
+        // A space is no new text.
+        shop.click({300, 200});
+        QCOMPARE(writing.text().toPlainText(), QString());
+        QTest::keyClicks(&writing.text(), str(" "));
+        QVERIFY(until([&] { return shop.messages.size() == 2; }));
+        QCOMPARE(writing.text().toPlainText(), lacking);
+        QCOMPARE(shop.canvas().drawing()->numbers()[2], 80.0);
+        // But a letter is.
+        shop.click({300, 200});
+        QTest::keyClicks(&writing.text(), str("A"));
+        QVERIFY(until([&] { return shop.messages.size() == 3; }));
+        QCOMPARE(writing.text().toPlainText(), str("A"));
     }
 
     // The first digit of 150 puts all lines on top of each other, which takes minutes.
@@ -7156,6 +7167,10 @@ private slots:
             undo();
         QCOMPARE(shop.canvas().drawing()->numbers()[2], width);
         QVERIFY(shop.canvas().drawing()->isBegun());
+        // The mouse has it again.
+        shop.go({280, 240});
+        QVERIFY(std::abs(shop.canvas().drawing()->numbers()[2] - width - 30.0) < 2.0);
+        shop.go({250, 240});
 
         strip.type(str("width 60"));
         shop.canvas().setFocus();
@@ -7297,8 +7312,8 @@ private slots:
               Case{{300, 30}, "This outline meets nothing, so there is no piece to cut off."},
               Case{{400, 30}, "This outline is on a locked layer."},
               Case{{210, 25},
-                   "Nothing would be left of this outline. Break the object apart into "
-                   "outlines to remove one of them."}}) {
+                   "Nothing would be left of this outline. Ungroup the object, or break it apart "
+                   "into outlines, to remove one of them."}}) {
             shop.go(at);
             QCOMPARE(cutHint(shop), str(says));
             QVERIFY(!shop.canvas().piece());
@@ -7653,6 +7668,26 @@ private slots:
         QVERIFY(shop.settles());
         QVERIFY(numbers.isAt({110, 10}));
         QCOMPARE(shop.messages, QStringList{});
+    }
+
+    // The Undo takes the copy away, and with it what the numbers are for.
+    void numbersForWhatAnUndoTakesAway() {
+        Workshop shop(1);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        const auto first = shop.selected();
+        numbers.type("byX", "100");
+        numbers.field("byY").clear();
+        numbers.press("copyBy");
+        QVERIFY(until([&] { return hasObjects(shop, 2) && shop.selected() != first; }));
+        QVERIFY(shop.settles());
+        action(shop.window, "Undo")->trigger();
+        numbers.enter("angle", "90");
+        QVERIFY(until([&] { return hasObjects(shop, 1); }));
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.messages, QStringList{str("What was selected is not there any more. Nothing "
+                                                "was changed.")});
+        QCOMPARE(frameOf(shop, 0), str("10.00,10.00 60.00,40.00"));
     }
 
     // Each copy is of the one before, though that is not there yet when the button is pressed.
@@ -9445,6 +9480,59 @@ private slots:
         action(shop.window, "Redo")->trigger();
         QCOMPARE(shop.messages, QStringList{str("Nothing to redo.")});
         QVERIFY(nodes.brings("10,10 10,40 60,40 60,10"));
+    }
+
+    // Right after an Undo it is not known yet where the nodes are.
+    void nudgesNodesBehindAnUndo() {
+        Workshop shop(1);
+        takeNodes(shop);
+        const Nodes nodes{shop};
+        shop.click({60, 40});
+        shop.key(Qt::Key_Right);
+        QVERIFY(shop.settles());
+        QVERIFY(nodes.shows("10,10 60,10 61,40 10,40"));
+        action(shop.window, "Undo")->trigger();
+        shop.key(Qt::Key_Up, Qt::ShiftModifier);
+        shop.key(Qt::Key_Left);
+        QVERIFY(nodes.brings("10,10 60,10 59,50 10,40"));
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.messages, QStringList{});
+        // And nothing hangs on to the next one.
+        shop.key(Qt::Key_Down);
+        QVERIFY(nodes.brings("10,10 60,10 59,49 10,40"));
+    }
+
+    // With Alt, or once the menu is open.
+    void lettersOfTheMenus() {
+        Workshop shop(1);
+        const auto letterOf = [](const QString& title) {
+            const qsizetype at = QString(title).remove(str("&&")).indexOf(u'&');
+            return at < 0 ? QChar() : QString(title).remove(str("&&"))[at + 1].toLower();
+        };
+        const auto letters = [&](const QList<QAction*>& actions) {
+            QString all;
+            for (const QAction* each : actions)
+                if (const QChar letter = letterOf(each->text()); !letter.isNull())
+                    all += letter;
+            return all;
+        };
+        const auto twice = [](const QString& all) {
+            return std::ranges::any_of(all, [&](QChar c) { return all.count(c) > 1; });
+        };
+        const QString bar = letters(shop.window.menuBar()->actions());
+        QVERIFY2(!twice(bar), qPrintable(bar));
+        for (const QMenu* menu : shop.window.menuBar()->findChildren<QMenu*>()) {
+            const QString all = letters(menu->actions());
+            QVERIFY2(!twice(all), qPrintable(menu->title() + str(": ") + all));
+        }
+        // Those of a panel work beside the ones of the bar.
+        shop.click({10, 25});
+        action(shop.window, "Copies in a Circle...")->trigger();
+        const auto boxes =
+            shop.window.findChildren<PathPanel*>().back()->findChildren<QCheckBox*>();
+        QVERIFY(!boxes.isEmpty());
+        for (const QCheckBox* box : boxes)
+            QVERIFY2(!bar.contains(letterOf(box->text())), qPrintable(box->text()));
     }
 
     // There is one order for what is done to nodes and for everything else.

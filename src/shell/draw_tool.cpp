@@ -328,6 +328,25 @@ void Drawing::type(std::size_t field, std::optional<double> number) {
         follow();
 }
 
+void Drawing::typeAsIn(const Drawing& other) {
+    for (std::size_t i = 0; i < m_held.size(); ++i) {
+        if (other.m_held[i] == Held::No)
+            continue;
+        m_held[i] = other.m_held[i];
+        m_numbers[i] = other.m_numbers[i];
+    }
+}
+
+void Drawing::takeBack(std::size_t field, double shown) {
+    type(field, shown);
+    // The end of an arc that was typed is chosen, as with a click, and the mouse is at the bend.
+    if (m_tool->shape == Shape::Arc && m_isEndSet && (field == kEndX || field == kEndY))
+        return;
+    m_held[field] = Held::No;
+    if (followsPointer())
+        follow();
+}
+
 double Drawing::number(std::size_t field, double fromMouse) {
     if (m_held[field] == Held::No)
         m_numbers[field] = fromMouse;
