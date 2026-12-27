@@ -1975,8 +1975,8 @@ void ProjectTab::exported(const QString& path, const QJsonObject& value) {
     const QJsonArray notes = value.value(text("notes")).toArray();
     if (notes.isEmpty())
         return;
-    // Or the box goes away unread. The host does not come back from closing.
-    if (m_client->state() != ProjectClient::State::Closing)
+    // Or the box goes away unread.
+    if (isWaitedFor())
         stayOpen();
     // A box with more would be higher than the screen.
     constexpr qsizetype kMostLines = 12;
@@ -2238,6 +2238,13 @@ void ProjectTab::close() {
 void ProjectTab::refuseClose() {
     m_isLeaving = false;
     emit closeRefused();
+}
+
+// Whether close() has not begun or lets what came before it finish. Not after "Close Without
+// Waiting": then it goes on, and may be asking something by now.
+bool ProjectTab::isWaitedFor() const {
+    return !m_isLeaving ||
+           std::ranges::find(m_waiting, Waiting::Kind::Close, &Waiting::kind) != m_waiting.end();
 }
 
 // Closing is over if a save or an export from before it has failed: the person has to learn of

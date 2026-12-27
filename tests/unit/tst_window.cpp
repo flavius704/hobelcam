@@ -19364,7 +19364,6 @@ private slots:
         QVERIFY(until([&] { return !boxesWith(window, "Save the changes").isEmpty(); }));
         QVERIFY(until([&] { return !boxesWith(window, "Not exactly").isEmpty(); }));
         QTest::qWait(300);
-        QEXPECT_FAIL("", "M5-45: the notes take an open question away", Abort);
         QCOMPARE(boxesWith(window, "Save the changes").size(), 1);
         QCOMPARE(window.projectCount(), 1);
         QVERIFY(window.isVisible());
@@ -19399,7 +19398,6 @@ private slots:
         QVERIFY(boxesWith(window, "Not exactly").isEmpty());
         QVERIFY(until([&] { return !boxesWith(window, "Not exactly").isEmpty(); }));
         QTest::qWait(300);
-        QEXPECT_FAIL("", "M5-45: the notes take an open question away", Abort);
         QVERIFY(window.findChild<QFileDialog*>());
         QVERIFY(press(boxesWith(window, "Not exactly").front(), "OK"));
         QVERIFY(chooseFile(window, file("new.hbl")));
@@ -19436,7 +19434,6 @@ private slots:
             }));
             QTest::qWait(500);
             QCOMPARE(window.projectCount(), 2);
-            QEXPECT_FAIL("unsaved", "M5-45: the notes take an open question away", Abort);
             QCOMPARE(boxesWith(window, "Save the changes").size(), 1);
             QVERIFY(press(boxesWith(window, "Save the changes").front(), "Don't Save"));
         }

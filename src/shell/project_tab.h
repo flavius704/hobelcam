@@ -216,6 +216,7 @@ private:
     void tryClose(bool save, bool discard);
     void closeAsked(const proto::RpcError& error);
     void refuseClose();
+    bool isWaitedFor() const;
     void stayOpen(const proto::RpcError& why);
     void stayOpen();
     void askToCloseWithout();
