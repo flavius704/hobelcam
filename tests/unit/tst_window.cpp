@@ -8632,6 +8632,21 @@ private slots:
         QVERIFY(nodes.brings("10,10 60,10 60,40 10,40"));
         QCOMPARE(shop.messages, QStringList{});
     }
+    // Of two that are chosen, the one that is clicked again stays. Also before any is known.
+    void clicksOneOfTwoNodesAtOnce() {
+        Workshop shop(2);
+        takeNodes(shop);
+        const Nodes nodes{shop};
+        shop.click({135, 10});
+        shop.click({160, 40});
+        shop.click({160, 10}, Qt::ShiftModifier);
+        shop.click({160, 40});
+        QVERIFY(until([&] { return nodes.field("x").isEnabled(); }));
+        shop.key(Qt::Key_Delete);
+        settleAll(shop);
+        QCOMPARE(Nodes::of(shop.project().view(), 1), str("110,10 160,10 110,40"));
+        QCOMPARE(shop.messages, QStringList{});
+    }
     // The button is still held when the answer comes. From then on the node goes along.
     void dragsANodeOfAnotherAtOnce() {
         Workshop shop(2);
@@ -10683,6 +10698,30 @@ private slots:
         settleAll(shop);
         QCOMPARE(objectsIn(shop.project()), std::size_t(0));
         QCOMPARE(shop.messages, QStringList());
+    }
+
+    // A new step takes away what there was to redo, also while all of them wait.
+    void redoBehindAnUndoAndANewDelete() {
+        Workshop shop(1);
+        savedOnce(shop);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        numbers.part<QCheckBox>("proportional").setChecked(false);
+        numbers.part<QComboBox>("unit").setCurrentIndex(0);
+        numbers.enter("angle", "90");
+        numbers.enter("width", "30");
+        for (int i = 0; i < 2; ++i) {
+            action(shop.window, "Delete")->trigger();
+            action(shop.window, "Save")->trigger();
+            action(shop.window, "Undo")->trigger();
+        }
+        action(shop.window, "Redo")->trigger();
+        // For the first delete, which the second one has taken away.
+        action(shop.window, "Redo")->trigger();
+        settleAll(shop);
+        QCOMPARE(objectsIn(shop.project()), std::size_t(0));
+        QCOMPARE(shop.messages, QStringList{str("Nothing was changed. What was to follow was left "
+                                                "out too.")});
     }
 
     // A redo that finds nothing leaves everything as it is, so what was asked for behind it goes
