@@ -124,6 +124,7 @@ public:
     // With a box around them they have handles, to turn and size them and to move that point.
     // Nothing for none. What is being pulled goes on as it began.
     void setBox(const std::optional<geom::Bounds>& box);
+    const std::optional<geom::Bounds>& box() const { return m_box; }
     // Whether a size keeps the proportions. A held Shift means the other.
     void setProportional(bool isProportional) { m_isProportional = isProportional; }
     // The handles that show now, which is none while one is being pulled.

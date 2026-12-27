@@ -6334,6 +6334,106 @@ private slots:
         }
     }
 
+    // A second look at the text tool, after its repairs.
+
+    // Typing one more number while a text is on its way must not cost the text if it is refused.
+    void refusedTextAndTypedSize() {
+        QSettings().remove(str("draw"));
+        Workshop shop(0);
+        action(shop.window, "Text")->trigger();
+        const Writing writing{shop};
+        const QString lacking = str("Long words ") + QChar(0xE123);
+        writing.text().setPlainText(lacking);
+        shop.click({300, 200});
+        QCOMPARE(writing.text().toPlainText(), QString());
+        writing.strip.type(str("size 80"));
+        QVERIFY(until([&] { return !shop.messages.isEmpty(); }));
+        QVERIFY(shop.messages[0].contains(str("has no")));
+        // Canvas::drawn() takes the number for something new and drops the text.
+        QEXPECT_FAIL("", "known: the text is lost", Abort);
+        QCOMPARE(writing.text().toPlainText(), lacking);
+        QCOMPARE(shop.canvas().drawing()->lettering().text, lacking);
+        QCOMPARE(writing.strip.number("size").text(), str("80"));
+    }
+
+    // The first digit of 150 puts all lines on top of each other, which takes minutes.
+    void slowLettersHoldUpNothing() {
+        QSettings().remove(str("draw"));
+        for (const bool isClosed : {false, true}) {
+            auto shop = std::make_unique<Workshop>(0);
+            action(shop->window, "Text")->trigger();
+            const Writing writing{*shop};
+            writing.text().setPlainText((str("Hamburgefonstiv ").repeated(4) + u'\n').repeated(80));
+            QVERIFY(writing.hasLetters());
+            writing.strip.type(str("line-spacing 1"));
+            QTest::qWait(700);
+            QVERIFY(shop->canvas().drawing()->lettersWanted());
+            QElapsedTimer timer;
+            timer.start();
+            if (isClosed) {
+                shop.reset();
+            } else {
+                QTest::keyClicks(&writing.strip.number("line-spacing"), str("50"));
+                QVERIFY(writing.hasLetters());
+                QCOMPARE(shop->canvas().drawing()->letters()->letters->of.lineSpacing, 1.5);
+            }
+            qInfo("%s after %lld ms", isClosed ? "closed" : "wanted letters",
+                  static_cast<long long>(timer.elapsed()));
+            QVERIFY2(timer.elapsed() < 4000, qPrintable(QString::number(timer.elapsed())));
+        }
+    }
+
+    void lettersOfTheSameTextAgain() {
+        QSettings().remove(str("draw"));
+        Workshop shop(0);
+        action(shop.window, "Text")->trigger();
+        const Writing writing{shop};
+        for (std::size_t i = 1; i <= 3; ++i) {
+            writing.write("H");
+            QVERIFY(writing.hasLetters());
+            shop.click({100.0 * double(i), 200});
+            QVERIFY(until([&] { return objectsIn(shop.project()) == i; }));
+        }
+        // Empty lines and spaces of other kinds show nothing either.
+        writing.write("H");
+        QVERIFY(writing.hasLetters());
+        for (const QString& nothing : {str("\n\n"), QString(QChar(0x00A0)), QString()}) {
+            writing.text().selectAll();
+            writing.text().insertPlainText(nothing);
+            QVERIFY(!shop.canvas().drawing()->letters());
+            writing.text().selectAll();
+            writing.text().insertPlainText(str("H"));
+            QVERIFY(writing.hasLetters());
+        }
+    }
+
+    // Digits begin a number over the picture, but not after a click that had nothing to draw.
+    void clickBeforeWritingDigits() {
+        QSettings().remove(str("draw"));
+        Workshop shop(0);
+        action(shop.window, "Text")->trigger();
+        const Writing writing{shop};
+        for (const char* words : {"25", "x-y"}) {
+            shop.click({300, 200});
+            QTest::keyClicks(QApplication::focusWidget(), str(words));
+            QCOMPARE(writing.text().toPlainText(), str(words));
+            QCOMPARE(writing.strip.number("size").text(), str("50"));
+            writing.text().clear();
+        }
+        QCOMPARE(objectsIn(shop.project()), std::size_t(0));
+    }
+
+    void refusedLettersSayWhatToDo() {
+        QSettings().remove(str("draw"));
+        Workshop shop(0);
+        action(shop.window, "Text")->trigger();
+        const Writing writing{shop};
+        writing.text().setPlainText(str("A\tB"));
+        QVERIFY(until([&] { return writing.strip.hint().contains(str("use spaces for a tab")); }));
+        writing.text().setPlainText(QString(QChar(0xE123)));
+        QVERIFY(until([&] { return writing.strip.hint().contains(str("Choose a font")); }));
+    }
+
     // What is in the project afterwards is what was seen, and it goes through the third corner.
     void arcsAreKeptAsShown() {
         Workshop shop(2);
@@ -7912,6 +8012,19 @@ private slots:
         Pulling right{shop, kRight};
         right.drag({200, 10}, Qt::ShiftModifier);
         QVERIFY(numbers.brings("10.00,10.00 200.00,40.00"));
+        // In per cent it says how much larger it gets.
+        numbers.part<QComboBox>("unit").setCurrentIndex(1);
+        Pulling wider{shop, kRight};
+        wider.take();
+        wider.go({105, 10}, Qt::ShiftModifier | Qt::ControlModifier);
+        QVERIFY(shop.canvas().pull());
+        QCOMPARE(numbers.shows("width"), Numbers::shown(shop.canvas().pull()->factors.x * 100.0));
+        QCOMPARE(numbers.shows("height"), Numbers::shown(100));
+        shop.key(Qt::Key_Escape);
+        wider.release();
+        numbers.part<QComboBox>("unit").setCurrentIndex(0);
+        QVERIFY(shop.settles());
+        QCOMPARE(frameOf(shop, 0), str("10.00,10.00 200.00,40.00"));
         // The other side stays, not the point, which goes along.
         numbers.anchor(Anchor::LowerLeft);
         Pulling left{shop, kLeft};
@@ -7921,6 +8034,57 @@ private slots:
         const double now = contoursOf(shop, 0).front().bounds().min.x;
         QVERIFY(std::abs(now - 60) < 1.0 && now != 10.0);
         QVERIFY(numbers.isAt({now, 10}));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    // What it snaps to is not rounded, and it is not itself. Ctrl turns snapping off.
+    void handlesSnap() {
+        QSettings().remove(str("transformTool"));
+        Workshop shop(1);
+        rectangleAt(shop, {200.3137, 100.2718}, 20, 20);
+        takeTool(shop);
+        const QString before = frameOf(shop, 0);
+        Pulling right{shop, kRight};
+        right.take(Qt::ShiftModifier);
+        right.go({200.0, 10}, Qt::ShiftModifier);
+        QVERIFY(!shop.canvas().snap());
+        // Beside its own nodes on the other side.
+        right.go({10.4, 10.3}, Qt::ShiftModifier);
+        QVERIFY(!shop.canvas().snap());
+        right.go({200.0, 100.5}, Qt::ShiftModifier | Qt::ControlModifier);
+        QVERIFY(!shop.canvas().snap());
+        right.go({200.0, 100.5}, Qt::ShiftModifier);
+        QVERIFY(shop.canvas().snap());
+        right.release(Qt::ShiftModifier);
+        QVERIFY(shop.settles());
+        QVERIFY(frameOf(shop, 0) != before);
+        const geom::Bounds now = contoursOf(shop, 0).front().bounds();
+        QVERIFY(std::abs(now.max.x - 200.3137) < 1e-6);
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    // Both ways: the handles know what is ticked in the panel while they are there.
+    void proportionsTickedForHandles() {
+        QSettings().remove(str("transformTool"));
+        Workshop shop(1);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        auto& proportional = numbers.part<QCheckBox>("proportional");
+        const auto ratio = [&] {
+            const geom::Bounds now = contoursOf(shop, 0).front().bounds();
+            return now.width() / now.height();
+        };
+        QVERIFY(std::abs(ratio() - 50.0 / 30.0) < 1e-9);
+        for (const bool isTicked : {false, true, false}) {
+            proportional.setChecked(isTicked);
+            const QString before = frameOf(shop, 0);
+            Pulling corner{shop, kUpperRight};
+            corner.drag(isTicked ? geom::Vec2{150, 40} : geom::Vec2{120, 90}, Qt::ControlModifier);
+            QVERIFY(until([&] { return frameOf(shop, 0) != before; }));
+            QCOMPARE(std::abs(ratio() - 50.0 / 30.0) < 1e-6, isTicked);
+            action(shop.window, "Undo")->trigger();
+            QVERIFY(numbers.brings("10.00,10.00 60.00,40.00"));
+        }
         QCOMPARE(shop.messages, QStringList{});
     }
 
@@ -7966,6 +8130,11 @@ private slots:
         QCOMPARE(stepped, 15.0 * std::round(stepped / 15.0));
         QVERIFY(stepped > 90.0 && stepped < 150.0);
         QCOMPARE(numbers.shows("angle"), Numbers::shown(stepped));
+        numbers.part<QComboBox>("direction").setCurrentIndex(1);
+        turn.go({-60, 10}, Qt::ShiftModifier);
+        QVERIFY(shop.canvas().pull()->angle > stepped);
+        QCOMPARE(numbers.shows("angle"), Numbers::shown(-shop.canvas().pull()->angle));
+        numbers.part<QComboBox>("direction").setCurrentIndex(0);
         turn.go({-30, 40});
         const Pull pull = *shop.canvas().pull();
         QVERIFY(std::abs(pull.angle - stepped) <= 7.5);
@@ -8058,6 +8227,7 @@ private slots:
         QCOMPARE(shop.project().view()->revision, before + 1);
         action(shop.window, "Select")->trigger();
         QVERIFY(!shop.canvas().handles());
+        QVERIFY(!shop.canvas().box());
         QCOMPARE(shop.messages, QStringList{});
     }
 
@@ -8079,6 +8249,50 @@ private slots:
         QCOMPARE(shop.messages.size(), 1);
         QVERIFY(numbers.isAt({10, 15}));
         QCOMPARE(numbers.shows("width"), Numbers::shown(50));
+    }
+
+    // One after another before the host has answered: the later one is about the earlier picture,
+    // and goes with it if that never comes to be.
+    void pullsInARow_data() {
+        QTest::addColumn<bool>("isRefused");
+        QTest::newRow("both done") << false;
+        QTest::newRow("the first refused") << true;
+    }
+    void pullsInARow() {
+        QFETCH(const bool, isRefused);
+        QSettings().remove(str("transformTool"));
+        Workshop shop(1);
+        takeTool(shop);
+        const auto shown = [&] {
+            return shop.canvas().view()->sheets[0].layers[0].drawables[0]->contours.front();
+        };
+        if (isRefused)
+            QVERIFY(shop.isDoneUnseen("transform.move",
+                                      obj({{"objects", str("v1")}, {"by", QJsonArray{0.0, 5.0}}})));
+        Pulling right{shop, kRight};
+        right.drag({150, 25}, Qt::ShiftModifier | Qt::ControlModifier);
+        const geom::Contour sized = shown();
+        QVERIFY(sized.bounds().width() > 130.0);
+        Pulling turn{shop, kTurn};
+        turn.take();
+        turn.go({-30, 40}, Qt::ControlModifier);
+        QVERIFY(shop.canvas().pull());
+        const geom::Bounds wanted = sized.transformed(shop.canvas().pull()->transform()).bounds();
+        turn.release();
+        if (!isRefused) {
+            QVERIFY(geom::distance(shown().bounds().min, wanted.min) < 1e-3);
+            QVERIFY(geom::distance(shown().bounds().max, wanted.max) < 1e-3);
+        }
+        QVERIFY(shop.settles());
+        const geom::Bounds is = contoursOf(shop, 0).front().bounds();
+        if (isRefused) {
+            QCOMPARE(frameOf(shop, 0), str("10.00,15.00 60.00,45.00"));
+            QCOMPARE(shop.messages.size(), 1);
+        } else {
+            QVERIFY(geom::distance(is.min, wanted.min) < 1e-3);
+            QVERIFY(geom::distance(is.max, wanted.max) < 1e-3);
+            QCOMPARE(shop.messages, QStringList{});
+        }
     }
 
     // A circle is one afterwards, and has its number.

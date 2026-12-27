@@ -215,7 +215,7 @@ private slots:
         QFETCH(double, angle);
         const Vec2 point{40, 35};
         // It may begin anywhere, also where the angles of a circle begin again.
-        for (const double first : {0.0, 90.0, 179.95, -45.0}) {
+        for (const double first : {0.0, 90.0, 179.95, -45.0, -135.0}) {
             const auto turned = geom::Transform::rotationDegrees(first);
             const auto pull = usual(point).pull(kTurn, point + turned({10, 0}), point + turned(to),
                                                 {.isStepped = isStepped}, 10.0);
