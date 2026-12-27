@@ -155,15 +155,12 @@ constexpr double kNearCorner = 1.0 / 16.0;
 // Beside a bevel the result can end beyond the centre of a bend, on the curve of those centres. The
 // lines at right angles to the edge touch that curve, so what arcs leave out between two of them
 // grows with how much the radius changes from one to the other, times how much the edge turns
-// there. This is the most of that for one part of a curve; what is left out is far less. Next to
-// any other corner these places are covered as a rule.
+// there. This is the most of that for one part of a curve; what is left out is about a quarter at
+// most. Next to any other corner these places are covered as a rule.
 constexpr double kCentresBesideBevel = 10.0 * tol::kCurve;
 constexpr int kDeepestCentre = 12;
 // The radius is looked at in five places. A part that turns farther may hide a tight bend between.
 constexpr double kNothingHidden = 0.5;
-
-// How far the arcs of one band turn together at most. Below half a turn its ends do not meet.
-constexpr double kMostTurned = 2.0;
 
 // In tolerances. The arcs that follow a curve can turn differently from it where it bends within
 // about one, as beside a handle that is hardly there because a file rounds its numbers. Neither
@@ -307,7 +304,7 @@ private:
                     pieces.push_back(piece);
         }
         if (pieces.empty()) { // back to its start, and hardly away from it
-            addTightBend(edge.start(), back);
+            addDisc(m_pieces, edge.start(), tightDisc(back));
             return {edge.startDirection(), edge.endDirection()};
         }
         // A round cutter leaves what it would along the arcs themselves. Other corners show the
@@ -315,6 +312,8 @@ private:
         if (m_corners == OffsetCorners::Round)
             ends = {pieces.front().startDirection(), pieces.back().endDirection()};
         Vec2 along = ends.first;
+        const double disc = tightDisc(back);
+        const double skipped = m_corners == OffsetCorners::Round ? 0.0 : disc / 2.0;
         std::optional<Vec2> lastTight;
         std::vector<Segment> run;
         for (const Segment& piece : pieces) {
@@ -328,11 +327,13 @@ private:
                 run.push_back(piece);
             if (geom::distance(piece.start(), piece.end()) < m_tight ||
                 (piece.kind() == Segment::Kind::Arc && piece.radius() < m_tight)) {
-                // Tight pieces follow each other.
-                if (!lastTight || *lastTight != piece.start())
-                    addTightBend(piece.start(), back);
-                addTightBend(piece.end(), back);
-                lastTight = piece.end();
+                // Tight pieces follow each other, so that hundreds of discs could lie on one spot.
+                for (const Vec2 at : {piece.start(), piece.end()}) {
+                    if (lastTight && geom::distance(*lastTight, at) <= skipped)
+                        continue;
+                    addDisc(m_pieces, at, disc);
+                    lastTight = at;
+                }
             }
             along = piece.endDirection();
         }
@@ -385,11 +386,8 @@ private:
             geom::distance(last.endDirection(), next.startDirection()) * m_distance >=
                 tol::kSamePoint)
             return false;
-        double turned = std::abs(next.sweep());
-        for (const Segment& arc : run)
-            turned += std::abs(arc.sweep());
-        return turned <= kMostTurned && (run.size() < 2 || (run.front().radius() < last.radius()) ==
-                                                               (last.radius() < next.radius()));
+        return run.size() < 2 ||
+               (run.front().radius() < last.radius()) == (last.radius() < next.radius());
     }
 
     // One band for all arcs of a run. Where two of them meet, their centres are in line with that
@@ -474,11 +472,14 @@ private:
         return length(along) > 0.0 ? along / length(along) : cubic.startDirection();
     }
 
-    // With round corners, all that is near a place of the boundary belongs to the result. With
-    // others that is certain only for what hides the gaps between the curve and its arcs.
-    void addTightBend(Vec2 at, double back) {
-        addDisc(m_pieces, at,
-                m_corners == OffsetCorners::Round ? m_distance : std::min(4.0 * back, m_distance));
+    // The radius of the disc at a tight bend. With round corners, all that is near a place of the
+    // boundary belongs to the result. With others that is certain only for what hides the gaps
+    // between the curve and its arcs. A bevel can pass that near to its corner, and more than a
+    // small disc would stand out beside it.
+    double tightDisc(double back) const {
+        if (m_corners == OffsetCorners::Round)
+            return m_distance;
+        return std::min(m_corners == OffsetCorners::Bevel ? back / 4.0 : 4.0 * back, m_distance);
     }
 
     bool reachesBeyondCentre(const Segment& arc) const {

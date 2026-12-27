@@ -35,6 +35,10 @@ inline constexpr double kSharpReach = 10.0;
 // there are longer than eight times that radius, or both edges are cubics that go on smoothly, as
 // at the end of a long thin ellipse.
 //
+// Known limit: a corner that is not round can be off by more than tol::kCurve, by about 0.02 mm at
+// most as far as was measured, beside a cubic of a few thousandths of a millimetre with irregular
+// handles, and where the radius of a cubic dips for a very short stretch.
+//
 // A distance smaller than tol::kSamePoint only merges overlaps. Empty if shrinking
 // leaves nothing. Nothing if a contour is open, distance is not
 // finite, or the result would reach beyond what combine() can tell apart.
