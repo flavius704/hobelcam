@@ -19016,6 +19016,253 @@ private slots:
         QVERIFY(until([&] { return window.projectCount() == 0 && !window.isVisible(); }));
     }
 
+    // Three projects, and the shown one asks about its changes. The save or the export of
+    // another one is refused meanwhile. Each question gets its own answer, and only what the
+    // person agreed to closes.
+    void quittingEndsWithARefusalElsewhere_data() {
+        QTest::addColumn<QString>("entry");
+        QTest::addColumn<QString>("answer");
+        for (const char* answer : {"Save", "Don't Save", "Cancel"}) {
+            QTest::addRow("save as, %s", answer) << str("Save As...") << str(answer);
+            QTest::addRow("export, %s", answer) << str("Export Sheet...") << str(answer);
+        }
+    }
+    void quittingEndsWithARefusalElsewhere() {
+        QFETCH(const QString, entry);
+        QFETCH(const QString, answer);
+        for (const char* name : {"a.hbl", "b.hbl", "c.hbl"})
+            makeFile(name);
+        MainWindow window(hosts());
+        window.show();
+        for (const char* name : {"c.hbl", "b.hbl", "a.hbl"})
+            window.openProject(file(name));
+        QVERIFY(shows(window, 0) && shows(window, 1) && shows(window, 2));
+        QVERIFY(draw(window, 1, 200) && draw(window, 2, 200));
+        const auto pid = static_cast<pid_t>(pidOf(window.project(1)->client().path()));
+        window.findChild<QTabWidget*>()->setCurrentIndex(1);
+        QCOMPARE(::kill(pid, SIGSTOP), 0);
+        action(window, qPrintable(entry))->trigger();
+        QVERIFY(chooseFile(window, file(entry == u"Save As..." ? "none/x.hbl" : "none/x.svg")));
+        window.findChild<QTabWidget*>()->setCurrentIndex(2);
+        window.close();
+        const auto boxWith = [&](const char* words) {
+            QMessageBox* found = nullptr;
+            for (QMessageBox* box : window.findChildren<QMessageBox*>())
+                if (box->text().contains(str(words)))
+                    found = box;
+            return found;
+        };
+        QVERIFY(until([&] { return boxWith("Save the changes to a"); }));
+        QCOMPARE(::kill(pid, SIGCONT), 0);
+        QVERIFY(until([&] { return boxWith("was not "); }));
+        QVERIFY(boxWith("Save the changes to a")); // that one is still to be answered
+        QVERIFY(press(boxWith("Save the changes to a"), qPrintable(answer)));
+        const int left = answer == u"Cancel" ? 3 : 2;
+        QVERIFY(until([&] { return window.projectCount() == left; }));
+        QTest::qWait(500);
+        QCOMPARE(window.projectCount(), left);
+        QVERIFY(window.isVisible());
+        QVERIFY(press(boxWith("was not "), "OK"));
+        QVERIFY(until([&] { return window.findChildren<QMessageBox*>().isEmpty(); }));
+
+        // Quitting again asks about what is not saved, one after the other.
+        window.close();
+        if (answer == u"Cancel") {
+            QVERIFY(until([&] { return boxWith("Save the changes to a"); }));
+            QVERIFY(press(boxWith("Save the changes to a"), "Don't Save"));
+        }
+        QVERIFY(until([&] { return boxWith("Save the changes to b"); }));
+        QVERIFY(press(boxWith("Save the changes to b"), "Save"));
+        QVERIFY(until([&] { return window.projectCount() == 0 && !window.isVisible(); }));
+        MainWindow again(hosts());
+        again.openProject(file("a.hbl"));
+        again.openProject(file("b.hbl"));
+        QVERIFY(shows(again, 0) && shows(again, 1));
+        QCOMPARE(objectsIn(again.project(0)->client()), std::size_t(answer == u"Save" ? 2 : 1));
+        QCOMPARE(objectsIn(again.project(1)->client()), std::size_t(2));
+    }
+
+    // While quitting waits for the shown project, the other one is closed by its cross, or its
+    // host dies. Both still end as they do without quitting.
+    void quittingWhileAnotherGoesItself_data() {
+        QTest::addColumn<QString>("what");
+        for (const char* what : {"cross", "cross and refused", "host dies", "own host dies"})
+            QTest::newRow(what) << str(what);
+    }
+    void quittingWhileAnotherGoesItself() {
+        QFETCH(const QString, what);
+        makeFile("a.hbl");
+        makeFile("b.hbl");
+        Hosts slow = hosts();
+        slow.program = str(HOBEL_SLOW_HOST);
+        MainWindow window(slow);
+        window.show();
+        window.openProject(file("a.hbl"));
+        window.openProject(file("b.hbl"));
+        QVERIFY(shows(window, 0) && shows(window, 1));
+        auto* tabs = window.findChild<QTabWidget*>();
+        const QPointer<ProjectTab> a = window.project(0);
+        const QPointer<ProjectTab> b = window.project(1);
+        const auto pidA = static_cast<pid_t>(pidOf(a->client().path()));
+        const auto pidB = static_cast<pid_t>(pidOf(b->client().path()));
+        const bool isRefused = what != u"cross" && what != u"host dies";
+        QCOMPARE(::kill(pidB, SIGSTOP), 0);
+        action(window, "Export Sheet...")->trigger();
+        QVERIFY(chooseFile(window, file(isRefused ? "none/b.svg" : "b.svg")));
+        tabs->setCurrentIndex(0);
+        action(window, "Export Sheet...")->trigger();
+        QVERIFY(chooseFile(window, file("slow.svg")));
+        window.close();
+        if (what.startsWith(u"cross"))
+            emit tabs->tabCloseRequested(1);
+        QTest::qWait(200);
+        if (what == u"own host dies")
+            QCOMPARE(::kill(pidA, SIGKILL), 0);
+        QCOMPARE(::kill(pidB, what == u"host dies" ? SIGKILL : SIGCONT), 0);
+        if (!isRefused) {
+            QVERIFY(until([&] { return window.projectCount() == 0 && !window.isVisible(); }));
+            return;
+        }
+        QVERIFY(until([&] {
+            const auto boxes = window.findChildren<QMessageBox*>();
+            return std::ranges::any_of(boxes, [](const QMessageBox* box) {
+                return box->text().contains(str("was not exported"));
+            });
+        }));
+        QTest::qWait(2500);
+        QVERIFY(b && window.isVisible());
+        QCOMPARE(b->client().state(), ProjectClient::State::Ready);
+        QCOMPARE(window.findChildren<QMessageBox*>().size(), 1);
+        QVERIFY(press(question(window), "OK"));
+        QTest::qWait(100);
+        QVERIFY(b);
+        window.close();
+        QVERIFY(until([&] { return window.projectCount() == 0 && !window.isVisible(); }));
+    }
+
+    // Quitting is asked for twice, the second time behind the back of the question.
+    void quitsAgainPastTheQuestion() {
+        makeFile("a.hbl");
+        makeFile("b.hbl");
+        write("c.svg", "mine");
+        Hosts slow = hosts();
+        slow.program = str(HOBEL_SLOW_HOST);
+        MainWindow window(slow);
+        window.show();
+        window.openProject(file("a.hbl"));
+        window.openProject(file("b.hbl"));
+        QVERIFY(shows(window, 0) && shows(window, 1));
+        const auto pid = static_cast<pid_t>(pidOf(window.project(1)->client().path()));
+        QCOMPARE(::kill(pid, SIGSTOP), 0);
+        action(window, "Export Sheet...")->trigger();
+        QVERIFY(chooseFile(window, file("c.svg")));
+        window.findChild<QTabWidget*>()->setCurrentIndex(0);
+        action(window, "Export Sheet...")->trigger();
+        QVERIFY(chooseFile(window, file("slow.svg")));
+        window.close();
+        window.close(); // twice quickly is once
+        QTest::qWait(200);
+        QCOMPARE(::kill(pid, SIGCONT), 0);
+        QMessageBox* box = question(window);
+        QVERIFY(box && box->text().contains(str("There is a file named")));
+        // Nobody can do this with the mouse: the question is modal.
+        QCOMPARE(box->windowModality(), Qt::WindowModal);
+        QVERIFY(until([&] { return window.projectCount() < 2; }));
+        QTest::qWait(500);
+        QCOMPARE(window.projectCount(), 1);
+        QVERIFY(press(question(window), "Overwrite"));
+        window.close();
+        QVERIFY(until([&] { return window.projectCount() == 0 && !window.isVisible(); }));
+        QVERIFY(contentOf("c.svg") != QByteArray("mine"));
+    }
+
+    // The shown project does not get ready. The question whether to close it without waiting
+    // stays when another one is refused something, and it is about the shown one only.
+    void quittingWithoutWaitingEndsToo_data() {
+        QTest::addColumn<QString>("answer");
+        QTest::newRow("closed") << str("Close Without Waiting");
+        QTest::newRow("cancelled") << str("Cancel");
+    }
+    void quittingWithoutWaitingEndsToo() {
+        QFETCH(const QString, answer);
+        makeFile("a.hbl");
+        makeFile("b.hbl");
+        MainWindow window(hosts());
+        window.show();
+        window.openProject(file("a.hbl"));
+        window.openProject(file("b.hbl"));
+        QVERIFY(shows(window, 0) && shows(window, 1));
+        const auto pidA = static_cast<pid_t>(pidOf(window.project(0)->client().path()));
+        const auto pidB = static_cast<pid_t>(pidOf(window.project(1)->client().path()));
+        for (const int i : {1, 0}) {
+            window.findChild<QTabWidget*>()->setCurrentIndex(i);
+            QCOMPARE(::kill(i == 1 ? pidB : pidA, SIGSTOP), 0);
+            action(window, "Export Sheet...")->trigger();
+            QVERIFY(chooseFile(window, file(i == 1 ? "none/b.svg" : "a.svg")));
+        }
+        window.close();
+        const auto boxWith = [&](const char* words) {
+            QMessageBox* found = nullptr;
+            for (QMessageBox* box : window.findChildren<QMessageBox*>())
+                if (box->text().contains(str(words)))
+                    found = box;
+            return found;
+        };
+        QVERIFY(until([&] { return boxWith("Close a"); }));
+        QCOMPARE(::kill(pidB, SIGCONT), 0);
+        QVERIFY(until([&] { return boxWith("b.svg was not exported"); }));
+        QVERIFY(boxWith("Close a"));
+        QVERIFY(press(boxWith("Close a"), qPrintable(answer)));
+        QCOMPARE(::kill(pidA, SIGCONT), 0);
+        const int left = answer == u"Cancel" ? 2 : 1;
+        QVERIFY(until([&] { return window.projectCount() == left; }));
+        QTest::qWait(1500);
+        QCOMPARE(window.projectCount(), left);
+        QVERIFY(window.isVisible());
+        QVERIFY(press(boxWith("b.svg was not exported"), "OK"));
+        window.close();
+        QVERIFY(until([&] { return window.projectCount() == 0 && !window.isVisible(); }));
+    }
+
+    // An export that succeeds says what is not exactly as in the project.
+    void staysWithTheNotesOfAnotherProject() {
+        makeFile("a.hbl");
+        makeFile("b.hbl");
+        Hosts slow = hosts();
+        slow.program = str(HOBEL_SLOW_HOST);
+        MainWindow window(slow);
+        window.show();
+        window.openProject(file("a.hbl"));
+        window.openProject(file("b.hbl"));
+        QVERIFY(shows(window, 0) && shows(window, 1));
+        auto* tabs = window.findChild<QTabWidget*>();
+        tabs->setCurrentIndex(1);
+        auto& b = const_cast<ProjectClient&>(window.project(1)->client());
+        QCOMPARE(run(b, "draw.curve",
+                     obj({{"on", str("l1")},
+                          {"points", QJsonArray{QJsonArray{0, 100}, QJsonArray{30, 150},
+                                                QJsonArray{60, 50}, QJsonArray{90, 100}}}})),
+                 QString());
+        QCOMPARE(run(b, "project.save", {{str("path"), b.path()}, {str("overwrite"), false}}),
+                 QString());
+        const auto pid = static_cast<pid_t>(pidOf(b.path()));
+        QCOMPARE(::kill(pid, SIGSTOP), 0);
+        action(window, "Export Sheet...")->trigger();
+        QVERIFY(chooseFile(window, file("b.dxf")));
+        tabs->setCurrentIndex(0);
+        action(window, "Export Sheet...")->trigger();
+        QVERIFY(chooseFile(window, file("slow.svg")));
+        window.close();
+        QTest::qWait(100);
+        QCOMPARE(::kill(pid, SIGCONT), 0);
+        QMessageBox* box = question(window);
+        QVERIFY(box && box->text().contains(str("Not exactly as in the project")));
+        QVERIFY(until([&] { return window.projectCount() < 2; }));
+        QTest::qWait(500);
+        QEXPECT_FAIL("", "M5-45: the notes of an export go away when the window quits", Abort);
+        QCOMPARE(window.projectCount(), 1);
+    }
+
     // The export runs already when the host is told to close, and it stops that too.
     void leavesPastAnExportThatRuns() {
         makeFile("a.hbl");
