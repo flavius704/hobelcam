@@ -12899,7 +12899,7 @@ private slots:
     void closesDuringALongCommand_data() {
         QTest::addColumn<QString>("answer");
         QTest::newRow("cancel") << str("Cancel");
-        QTest::newRow("close") << str("Close Without It");
+        QTest::newRow("close") << str("Close Without Waiting");
     }
     void closesDuringALongCommand() {
         QFETCH(const QString, answer);
@@ -16611,6 +16611,402 @@ private slots:
         }
     }
 
+    // ---- Closing with something unfinished
+
+    // Whether the project is alone with this window, with nothing unsaved, and its host stopped.
+    static bool isHeld(Workshop& shop, pid_t& pid) {
+        if (!shop.settles())
+            return false;
+        shop.agent.reset(); // or it would be asked about
+        if (!until([&] { return shop.project().others().empty(); }))
+            return false;
+        pid = static_cast<pid_t>(pidOf(shop.project().path()));
+        return ::kill(pid, SIGSTOP) == 0;
+    }
+
+    // What could not be written is not passed over because the project closes next.
+    void closesRightAfterARefusedFile_data() {
+        QTest::addColumn<QString>("entry");
+        QTest::addColumn<QString>("name");
+        QTest::addColumn<QString>("says");
+        QTest::newRow("save as, exists") << str("Save As...") << str("b.hbl") << str("b.hbl");
+        QTest::newRow("save as, no folder")
+            << str("Save As...") << str("none/b.hbl") << str("was not saved");
+        QTest::newRow("export, exists") << str("Export Sheet...") << str("b.svg") << str("b.svg");
+        QTest::newRow("export, no folder")
+            << str("Export Sheet...") << str("none/b.svg") << str("was not exported");
+    }
+    void closesRightAfterARefusedFile() {
+        QFETCH(const QString, entry);
+        QFETCH(const QString, name);
+        QFETCH(const QString, says);
+        write("b.hbl", "mine");
+        write("b.svg", "mine");
+        Workshop shop(1);
+        savedOnce(shop);
+        pid_t pid = 0;
+        QVERIFY(isHeld(shop, pid));
+        action(shop.window, qPrintable(entry))->trigger();
+        QVERIFY(chooseFile(shop.window, file(qPrintable(name))));
+        action(shop.window, "Close Project")->trigger();
+        QCOMPARE(::kill(pid, SIGCONT), 0);
+        QTest::qWait(1500);
+        QCOMPARE(shop.window.projectCount(), 1);
+        const QMessageBox* box = question(shop.window);
+        QVERIFY(box);
+        QVERIFY2(box->text().contains(says), qPrintable(box->text()));
+    }
+
+    // A question about a save is still there after the second that closing waits.
+    void aQuestionOutlastsThePatience() {
+        makeFile("a.hbl");
+        Hosts slow = hosts();
+        slow.program = str(HOBEL_SLOW_HOST);
+        MainWindow window(slow);
+        window.show();
+        window.openProject(file("a.hbl"));
+        QVERIFY(shows(window, 0) && draw(window, 0));
+        write("a.hbl", "of somebody else");
+        auto& c = const_cast<ProjectClient&>(window.project(0)->client());
+        action(window, "Save")->trigger();
+        c.command(str("test.slow"), obj({{"ms", 4000}}), {});
+        action(window, "Close Project")->trigger();
+        QMessageBox* box = question(window);
+        QVERIFY(box);
+        QVERIFY2(box->text().contains(str("changed by another program")), qPrintable(box->text()));
+        QTest::qWait(1500);
+        box = question(window);
+        QVERIFY(box);
+        QVERIFY2(box->text().contains(str("changed by another program")), qPrintable(box->text()));
+    }
+
+    // The question about what is unfinished makes room for one about a save, and then closing can
+    // still be asked for.
+    void aRefusedSaveDuringTheQuestion() {
+        makeFile("a.hbl");
+        Hosts slow = hosts();
+        slow.program = str(HOBEL_SLOW_HOST);
+        MainWindow window(slow);
+        window.show();
+        window.openProject(file("a.hbl"));
+        QVERIFY(shows(window, 0) && draw(window, 0));
+        write("a.hbl", "of somebody else");
+        auto& c = const_cast<ProjectClient&>(window.project(0)->client());
+        c.command(str("test.slow"), obj({{"ms", 2000}}), {});
+        action(window, "Save")->trigger();
+        c.command(str("test.slow"), obj({{"ms", 60000}}), {});
+        action(window, "Close Project")->trigger();
+        QMessageBox* box = question(window);
+        QVERIFY(box && box->text().contains(str("not finished yet")));
+        QVERIFY(until([&] {
+            const auto boxes = window.findChildren<QMessageBox*>();
+            return boxes.size() == 1 &&
+                   boxes.front()->text().contains(str("changed by another program"));
+        }));
+        QVERIFY(press(question(window), "Cancel"));
+        QTest::qWait(100);
+        // The long one goes on, and the person closes again.
+        action(window, "Close Project")->trigger();
+        QTest::qWait(1500);
+        const auto boxes = window.findChildren<QMessageBox*>();
+        QCOMPARE(boxes.size(), 1);
+        QVERIFY(boxes.front()->text().contains(str("not finished yet")));
+        QVERIFY(press(boxes.front(), "Close Without Waiting"));
+        QVERIFY(press(question(window), "Don't Save"));
+        QVERIFY(until([&] { return window.projectCount() == 0; }));
+    }
+
+    // Whatever ends the project takes the question and the clock with it.
+    void theProjectEndsDuringTheQuestion_data() {
+        QTest::addColumn<int>("after");
+        for (const int after : {0, 900, 1500})
+            QTest::addRow("%d ms", after) << after;
+    }
+    void theProjectEndsDuringTheQuestion() {
+        QFETCH(const int, after);
+        makeFile("a.hbl");
+        Hosts slow = hosts();
+        slow.program = str(HOBEL_SLOW_HOST);
+        MainWindow window(slow);
+        window.show();
+        window.openProject(file("a.hbl"));
+        QVERIFY(shows(window, 0));
+        auto& c = const_cast<ProjectClient&>(window.project(0)->client());
+        QSignalSpy progress(&c, &ProjectClient::progress);
+        c.command(str("test.slow"), obj({{"ms", 60000}}), {});
+        QVERIFY(until([&] { return !progress.isEmpty(); }));
+        const auto pid = static_cast<pid_t>(pidOf(c.path()));
+        action(window, "Close Project")->trigger();
+        QTest::qWait(after);
+        QCOMPARE(window.findChildren<QMessageBox*>().size(), after > 1000 ? 1 : 0);
+        QCOMPARE(window.projectCount(), 1);
+        QCOMPARE(::kill(pid, SIGKILL), 0);
+        ProjectTab* tab = window.project(0);
+        QVERIFY(until([&] {
+            return tab->findChild<QLabel*>(str("message"))->text() ==
+                   str("This project stopped working.");
+        }));
+        QTest::qWait(1500);
+        QVERIFY(window.findChildren<QMessageBox*>().isEmpty());
+        QVERIFY(press(window.project(0), "Reopen"));
+        QVERIFY(shows(window, 0));
+        QTest::qWait(1500);
+        QVERIFY(window.findChildren<QMessageBox*>().isEmpty());
+        QCOMPARE(window.projectCount(), 1);
+        QCOMPARE(objectsIn(window.project(0)->client()), std::size_t(1));
+        action(window, "Close Project")->trigger();
+        QVERIFY(until([&] { return window.projectCount() == 0; }));
+    }
+
+    // The clock is only about what is unfinished, not about the next question.
+    void theNextQuestionStays() {
+        Workshop shop(1);
+        savedOnce(shop);
+        pid_t pid = 0;
+        QVERIFY(isHeld(shop, pid));
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Delete")->trigger();
+        action(shop.window, "Close Project")->trigger();
+        QTest::qWait(300);
+        QCOMPARE(::kill(pid, SIGCONT), 0);
+        QMessageBox* box = question(shop.window);
+        QVERIFY(box && box->text().contains(str("Save the changes")));
+        QTest::qWait(1500);
+        const auto boxes = shop.window.findChildren<QMessageBox*>();
+        QCOMPARE(boxes.size(), 1);
+        QVERIFY(boxes.front()->text().contains(str("Save the changes")));
+    }
+
+    // All the kinds of change that go to the host, and those that change nothing.
+    void closesRightAfterOtherChanges_data() {
+        QTest::addColumn<QString>("change");
+        QTest::addColumn<bool>("isAsked");
+        for (const char* change : {"drag", "undo", "redo", "import", "several"})
+            QTest::newRow(change) << str(change) << true;
+        QTest::newRow("refused") << str("refused") << false;
+        QTest::newRow("check") << str("check") << false;
+        QTest::newRow("preview") << str("preview") << false;
+    }
+    void closesRightAfterOtherChanges() {
+        QFETCH(const QString, change);
+        QFETCH(const bool, isAsked);
+        Workshop shop(2);
+        if (change == u"redo") {
+            action(shop.window, "Undo")->trigger();
+            QVERIFY(until([&] { return objectsIn(shop.project()) == 1; }));
+        }
+        savedOnce(shop);
+        pid_t pid = 0;
+        QVERIFY(isHeld(shop, pid));
+        if (change == u"drag") {
+            shop.press({10, 25});
+            shop.go({30, 25});
+            shop.go({40, 25});
+            shop.release({40, 25});
+        } else if (change == u"undo") {
+            action(shop.window, "Undo")->trigger();
+        } else if (change == u"redo") {
+            action(shop.window, "Redo")->trigger();
+        } else if (change == u"import") {
+            write("one.svg", "<svg xmlns='http://www.w3.org/2000/svg' width='9mm' height='9mm' "
+                             "viewBox='0 0 9 9'><path d='M1 1L8 8'/></svg>");
+            shop.project().command(str("project.import"),
+                                   obj({{"sheet", "s1"}, {"file", file("one.svg")}}), {});
+        } else if (change == u"several") {
+            shop.click({10, 25});
+            for (int i = 0; i < 5; ++i)
+                shop.key(Qt::Key_Right);
+            action(shop.window, "Delete")->trigger();
+            action(shop.window, "Undo")->trigger();
+        } else if (change == u"refused") {
+            shop.project().command(str("transform.move"),
+                                   obj({{"objects", str("v99")}, {"by", QJsonArray{1, 0}}}), {});
+        } else if (change == u"check") {
+            action(shop.window, "Check Sheet")->trigger();
+        } else {
+            shop.project().preview(str("transform.move"),
+                                   obj({{"objects", str("v1")}, {"by", QJsonArray{1, 0}}}), {});
+        }
+        action(shop.window, "Close Project")->trigger();
+        QTest::qWait(100);
+        QCOMPARE(::kill(pid, SIGCONT), 0);
+        if (isAsked) {
+            QMessageBox* box = question(shop.window);
+            QVERIFY(box);
+            QVERIFY2(box->text().contains(str("Save the changes")), qPrintable(box->text()));
+            QVERIFY(press(box, "Cancel"));
+            QTest::qWait(100);
+            QCOMPARE(shop.window.projectCount(), 1);
+            QVERIFY(shop.window.project(0)->isReady());
+        } else {
+            QVERIFY(until([&] { return shop.window.projectCount() == 0; }));
+        }
+    }
+
+    // A question that takes long, and one that nobody answers, does not hold up closing.
+    void previewsDoNotHoldUp() {
+        makeFile("a.hbl");
+        Hosts slow = hosts();
+        slow.program = str(HOBEL_SLOW_HOST);
+        MainWindow window(slow);
+        window.show();
+        window.openProject(file("a.hbl"));
+        QVERIFY(shows(window, 0));
+        auto& c = const_cast<ProjectClient&>(window.project(0)->client());
+        QSignalSpy progress(&c, &ProjectClient::progress);
+        c.preview(str("test.slow"), obj({{"ms", 60000}}), {});
+        c.command(str("project.info"), {}, {});
+        QVERIFY(until([&] { return !progress.isEmpty(); }));
+        action(window, "Close Project")->trigger();
+        QVERIFY(QTest::qWaitFor([&] { return window.projectCount() == 0; }, 900));
+    }
+
+    // What is asked for while closing waits is still done if the person stays.
+    void worksOnAfterCancel() {
+        Workshop shop(1);
+        savedOnce(shop);
+        shop.click({10, 25});
+        pid_t pid = 0;
+        QVERIFY(isHeld(shop, pid));
+        shop.key(Qt::Key_Right);
+        action(shop.window, "Close Project")->trigger();
+        QMessageBox* box = question(shop.window);
+        QVERIFY(box && box->text().contains(str("not finished yet")));
+        QCOMPARE(box->defaultButton(), box->button(QMessageBox::Cancel));
+        QVERIFY(press(box, "Cancel"));
+        shop.key(Qt::Key_Right);
+        QTest::qWait(1500);
+        QVERIFY(shop.window.findChildren<QMessageBox*>().isEmpty());
+        QCOMPARE(::kill(pid, SIGCONT), 0);
+        QVERIFY(until([&] { return frameOf(shop, 0) == u"12.00,10.00 62.00,40.00"; }));
+        QCOMPARE(shop.window.projectCount(), 1);
+        action(shop.window, "Close Project")->trigger();
+        QVERIFY(press(question(shop.window), "Don't Save"));
+        QVERIFY(until([&] { return shop.window.projectCount() == 0; }));
+    }
+
+    // Closing goes on at once if what it waited for is not wanted any more.
+    void closesOnceTheLastIsCancelled() {
+        Workshop shop(1);
+        savedOnce(shop);
+        shop.agent.reset(); // or it would be asked about
+        QVERIFY(until([&] { return shop.project().others().empty(); }));
+        auto& c = const_cast<ProjectClient&>(shop.project());
+        const auto pid = static_cast<pid_t>(pidOf(shop.project().path()));
+        QCOMPARE(::kill(pid, SIGSTOP), 0);
+        c.command(str("query.list"), {}, {});
+        const std::int64_t last =
+            c.command(str("arrange.delete"), obj({{"objects", str("v1")}}), {});
+        action(shop.window, "Close Project")->trigger();
+        c.cancel(last);
+        QTest::qWait(1500);
+        const bool isAsking = !shop.window.findChildren<QMessageBox*>().isEmpty();
+        QCOMPARE(::kill(pid, SIGCONT), 0);
+        QVERIFY(!isAsking);
+        QVERIFY(until([&] { return shop.window.projectCount() == 0; }));
+    }
+
+    // A save that is refused while the question of closing about it is open.
+    void aRefusedSaveDuringTheLastQuestion() {
+        makeFile("a.hbl");
+        Hosts slow = hosts();
+        slow.program = str(HOBEL_SLOW_HOST);
+        MainWindow window(slow);
+        window.show();
+        window.openProject(file("a.hbl"));
+        QVERIFY(shows(window, 0) && draw(window, 0));
+        write("a.hbl", "of somebody else");
+        auto& c = const_cast<ProjectClient&>(window.project(0)->client());
+        c.command(str("test.slow"), obj({{"ms", 3000}}), {});
+        action(window, "Save")->trigger();
+        action(window, "Close Project")->trigger();
+        QVERIFY(press(question(window), "Close Without Waiting"));
+        QVERIFY(until([&] {
+            const auto* box = question(window);
+            return box && box->text().contains(str("changed by another program"));
+        }));
+        QVERIFY(press(question(window), "Cancel"));
+        QTest::qWait(100);
+        action(window, "Close Project")->trigger();
+        QVERIFY(press(question(window), "Don't Save"));
+        QVERIFY(until([&] { return window.projectCount() == 0; }));
+    }
+
+    // Closing does not wait for it, but does not stop it either: what has ended by the time of
+    // Save is on the sheet, and is saved with the rest.
+    void savesWhatHasEndedMeanwhile() {
+        makeFile("a.hbl");
+        Hosts slow = hosts();
+        slow.program = str(HOBEL_SLOW_HOST);
+        MainWindow window(slow);
+        window.show();
+        window.openProject(file("a.hbl"));
+        QVERIFY(shows(window, 0) && draw(window, 0));
+        auto& c = const_cast<ProjectClient&>(window.project(0)->client());
+        c.command(str("test.slow"), obj({{"ms", 3000}}), {});
+        action(window, "Close Project")->trigger();
+        QVERIFY(press(question(window), "Close Without Waiting"));
+        QTest::qWait(100);
+        QMessageBox* box = question(window);
+        QVERIFY(box && box->text().contains(str("Save the changes")));
+        QTest::qWait(3000);
+        QVERIFY(press(question(window), "Save"));
+        QVERIFY(until([&] { return window.projectCount() == 0; }));
+        window.openProject(file("a.hbl"));
+        QVERIFY(shows(window, 0));
+        QCOMPARE(objectsIn(window.project(0)->client()), std::size_t(3));
+    }
+
+    // The window with several projects, the first one busy.
+    void leavesABusyWindow() {
+        makeFile("a.hbl");
+        makeFile("b.hbl");
+        Hosts slow = hosts();
+        slow.program = str(HOBEL_SLOW_HOST);
+        MainWindow window(slow);
+        window.show();
+        window.openProject(file("a.hbl"));
+        window.openProject(file("b.hbl"));
+        QVERIFY(shows(window, 0) && shows(window, 1));
+        auto& c = const_cast<ProjectClient&>(window.project(1)->client());
+        c.command(str("test.slow"), obj({{"ms", 60000}}), {});
+        window.close();
+        window.close();
+        QMessageBox* box = question(window);
+        QVERIFY(box && box->text().contains(str("Close b without waiting for it?")));
+        QVERIFY(press(box, "Cancel"));
+        QTest::qWait(1500);
+        QCOMPARE(window.projectCount(), 2);
+        QVERIFY(window.isVisible() && window.findChildren<QMessageBox*>().isEmpty());
+        window.close();
+        QVERIFY(press(question(window), "Close Without Waiting"));
+        QVERIFY(until([&] { return window.projectCount() == 0 && !window.isVisible(); }));
+    }
+
+    // The strip shows what was clicked while closing waited, once the person stays.
+    void theStripGoesOnAfterCancel() {
+        Workshop shop(1);
+        QCOMPARE(run(shop.project(), "draw.rectangle",
+                     obj({{"on", layerIds(shop)[0]},
+                          {"corner", QJsonArray{110, 10}},
+                          {"size", QJsonArray{60, 30}}})),
+                 QString());
+        QVERIFY(until([&] { return objectsIn(shop.project()) == 2; }));
+        savedOnce(shop);
+        const ShapeStrip strip{shop};
+        shop.click({10, 25});
+        action(shop.window, "Change Shape")->trigger();
+        QVERIFY(strip.becomes("Rectangle width 50 height 30 radius 0"));
+        const auto pid = static_cast<pid_t>(pidOf(shop.project().path()));
+        QCOMPARE(::kill(pid, SIGSTOP), 0);
+        action(shop.window, "Save")->trigger();
+        action(shop.window, "Close Project")->trigger();
+        shop.click({110, 25});
+        QVERIFY(press(question(shop.window), "Cancel"));
+        QCOMPARE(::kill(pid, SIGCONT), 0);
+        QVERIFY(strip.becomes("Rectangle width 60 height 30 radius 0"));
+    }
+
     // ---- Review of M5-32
 
     // What was typed and taken back is as if it had never been typed, for the mouse too.
@@ -17453,6 +17849,77 @@ private slots:
         shop.click({210, 25});
         QVERIFY(hasObjects(shop, 3));
         QCOMPARE(lengthOf(shop), before - 160.0);
+    }
+
+    // The strip shows what was clicked while closing waited, also if a refused save ends that.
+    void theStripGoesOnAfterARefusedSave() {
+        Workshop shop(1);
+        QCOMPARE(run(shop.project(), "draw.rectangle",
+                     obj({{"on", layerIds(shop)[0]},
+                          {"corner", QJsonArray{110, 10}},
+                          {"size", QJsonArray{60, 30}}})),
+                 QString());
+        QVERIFY(until([&] { return objectsIn(shop.project()) == 2; }));
+        savedOnce(shop);
+        const ShapeStrip strip{shop};
+        shop.click({10, 25});
+        action(shop.window, "Change Shape")->trigger();
+        QVERIFY(strip.becomes("Rectangle width 50 height 30 radius 0"));
+        write("b.hbl", "mine");
+        const auto pid = static_cast<pid_t>(pidOf(shop.project().path()));
+        QCOMPARE(::kill(pid, SIGSTOP), 0);
+        action(shop.window, "Save As...")->trigger();
+        const bool isChosen = chooseFile(shop.window, file("b.hbl"));
+        action(shop.window, "Close Project")->trigger();
+        shop.click({110, 25});
+        QCOMPARE(::kill(pid, SIGCONT), 0);
+        QVERIFY(isChosen);
+        QVERIFY(question(shop.window));
+        QVERIFY(strip.becomes("Rectangle width 60 height 30 radius 0"));
+        QCOMPARE(shop.window.projectCount(), 1);
+    }
+
+    // The host cancels what closing did not wait for. That is no refusal that keeps a project.
+    void leavesPastWhatClosingCancels_data() {
+        QTest::addColumn<QString>("entry");
+        QTest::newRow("save") << str("Save");
+        QTest::newRow("save as") << str("Save As...");
+    }
+    void leavesPastWhatClosingCancels() {
+        QFETCH(const QString, entry);
+        makeFile("a.hbl");
+        makeFile("b.hbl");
+        Hosts slow = hosts();
+        slow.program = str(HOBEL_SLOW_HOST);
+        MainWindow window(slow);
+        window.show();
+        window.openProject(file("a.hbl"));
+        window.openProject(file("b.hbl"));
+        QVERIFY(shows(window, 0) && shows(window, 1));
+        const auto agent = join(ProjectPath::of(file("b.hbl"), ProjectPath::For::Existing).value());
+        QVERIFY(agent);
+        agent->sendCommand("test.slow", obj({{"ms", 60000}}));
+        QVERIFY(until([&] {
+            agent->pump();
+            const auto others = window.project(1)->client().others();
+            return others.size() == 1 && !others.front().command.isEmpty();
+        }));
+        // It waits in the host, behind what the agent does.
+        action(window, qPrintable(entry))->trigger();
+        if (entry != u"Save")
+            QVERIFY(chooseFile(window, file("c.hbl")));
+        window.close();
+        QVERIFY(press(question(window), "Close Without Waiting"));
+        QVERIFY(until([&] {
+            const auto* box = question(window);
+            return box && box->text().contains(str("Close it for them too?"));
+        }));
+        QVERIFY(press(question(window), "Close"));
+        QVERIFY(until([&] {
+            agent->pump();
+            return window.projectCount() < 2;
+        }));
+        QVERIFY(until([&] { return window.projectCount() == 0 && !window.isVisible(); }));
     }
 };
 

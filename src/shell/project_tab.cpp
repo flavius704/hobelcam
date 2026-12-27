@@ -1892,6 +1892,8 @@ void ProjectTab::exportTo(const QString& path, bool overwrite, const Export& wan
     emit said(tr("Exporting %1...").arg(name));
     const auto reply = [=, this](const ProjectClient::Outcome& outcome) {
         const auto* error = std::get_if<proto::RpcError>(&outcome);
+        if (error)
+            stayOpen(*error);
         if (!error) {
             exported(path, std::get<QJsonObject>(outcome).value(text("value")).toObject());
         } else if (error->code() == u"already_exists") {
@@ -2107,6 +2109,9 @@ void ProjectTab::saveHere(bool overwrite, Saved done) {
 
 // `path` is where it was to go, or empty for its own file.
 void ProjectTab::saveRefused(const proto::RpcError& error, const QString& path, Saved done) {
+    // One that is not a step of closing itself.
+    if (!done)
+        stayOpen(error);
     const QString code = error.code();
     QString question;
     if (code == u"already_exists") {
@@ -2176,18 +2181,33 @@ void ProjectTab::refuseClose() {
     emit closeRefused();
 }
 
+// Closing is over if a save or an export from before it has failed: the person has to learn of
+// it, and what is asked then may take the place of a question of close(). Not if it only came to
+// nothing because the host closes the project: that was not to be waited for.
+void ProjectTab::stayOpen(const proto::RpcError& why) {
+    if (!m_isLeaving ||
+        (why.code() == u"cancelled" && m_client->state() == ProjectClient::State::Closing))
+        return;
+    m_patience.stop();
+    delete m_question;
+    dropWaiting(Waiting::Kind::Close);
+    refuseClose();
+    carryOutWaiting();
+}
+
 // It can take minutes, or the host does not answer at all. The question goes away by itself if it
 // is finished after all.
 void ProjectTab::askToCloseWithout() {
-    m_unfinished = ask(
-        tr("What you asked for last is not finished yet. Close %1 without it?").arg(nameOfFile()),
-        {tr("Close Without It")}, [this](std::optional<qsizetype> answer) {
-            dropWaiting(Waiting::Kind::Close);
-            if (answer)
-                tryClose(false, false);
-            else
+    m_unfinished =
+        ask(tr("What you asked for last is not finished yet. Close %1 without waiting for it?")
+                .arg(nameOfFile()),
+            {tr("Close Without Waiting")}, [this](std::optional<qsizetype> answer) {
+                dropWaiting(Waiting::Kind::Close);
+                if (answer)
+                    return tryClose(false, false);
                 refuseClose();
-        });
+                carryOutWaiting();
+            });
     m_unfinished->setDefaultButton(QMessageBox::Cancel);
 }
 
