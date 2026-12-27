@@ -332,7 +332,10 @@ class WindowsProcess : public ForeignProcess {
 public:
     explicit WindowsProcess(Handle process) : m_process(std::move(process)) {}
 
-    bool kill() override { return ::TerminateProcess(m_process.get(), 1) != 0; }
+    bool kill() override {
+        return ::WaitForSingleObject(m_process.get(), 0) == WAIT_TIMEOUT &&
+               ::TerminateProcess(m_process.get(), 1) != 0;
+    }
 
 private:
     Handle m_process;
