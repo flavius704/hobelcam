@@ -852,9 +852,6 @@ private slots:
         QFETCH(const QByteArray, drawing);
         QFETCH(const geom::Bounds, points);
         const auto reply = import(eps(drawing));
-        // Ghostscript forgets the place that the letters hang from as well, and clips them away.
-        QEXPECT_FAIL("one font alone, downwards", "The box is kept if the font is not moved",
-                     Abort);
         QCOMPARE(differs(reply, points, 0.02), QString());
     }
 
