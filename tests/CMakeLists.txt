@@ -311,6 +311,11 @@ if(UNIX) # hosts are stopped with signals
   target_compile_definitions(review_layers_by PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>"
       HOBEL_STUB_CDR="$<TARGET_FILE:stub_cdr>" HOBEL_STUB_DWG2DXF="$<TARGET_FILE:stub_dwg2dxf>")
   add_dependencies(review_layers_by hobel stub_cdr stub_dwg2dxf)
+  hobel_test(review_window_older SOURCES unit/review_window_older.cpp support/peer.h
+      support/widget_test_main.h
+      DEPENDS hobel_shell)
+  target_compile_definitions(review_window_older PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>")
+  add_dependencies(review_window_older hobel)
   hobel_test(review_copies SOURCES unit/review_copies.cpp support/peer.h
       support/widget_test_main.h
       DEPENDS hobel_shell)
