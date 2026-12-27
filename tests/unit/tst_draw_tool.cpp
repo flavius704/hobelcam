@@ -1103,6 +1103,116 @@ private slots:
         QCOMPARE(again->numbers()[4], 25.0);
     }
 
+    // Whatever came back typed is afterwards as if it had not been typed over, also if the mouse
+    // begins in between what came back by numbers.
+    void typedOverAndTakenBackIsNothing_data() {
+        QTest::addColumn<int>("shape");
+        QTest::addColumn<int>("clicks");
+        for (const Shape shape : {Shape::Rectangle, Shape::Circle, Shape::Ellipse, Shape::Polygon,
+                                  Shape::Star, Shape::Arc, Shape::Text})
+            for (const int clicks : {0, 1})
+                QTest::addRow("%s, %d clicks", toolOf(shape).name, clicks) << int(shape) << clicks;
+    }
+    void typedOverAndTakenBackIsNothing() {
+        QFETCH(int, shape);
+        QFETCH(int, clicks);
+        const Shape is = Shape(shape);
+        Drawing drawing = is == Shape::Text ? written("Ab") : start(is);
+        const double numbers[] = {50.123456789, 60, 70, 80, 90};
+        // The last one is left to what it was, so that a click does not make it at once.
+        const std::size_t typed = is == Shape::Arc ? 5 : is == Shape::Circle ? 2 : 3;
+        for (std::size_t i = 0; i < typed; ++i)
+            drawing.type(i, numbers[i]);
+        if (is == Shape::Circle)
+            drawing.moveTo({{300, 200}});
+        auto again = drawing.ifRefused();
+        QVERIFY(again);
+        if (clicks > 0)
+            again->press({{10, 10}});
+        for (const Drawing::Pointer& mouse :
+             {Drawing::Pointer{{200, 170}}, Drawing::Pointer{{-150, -130}}})
+            for (std::size_t i = 0; i < typed; ++i) {
+                again->moveTo(mouse);
+                const std::vector<double> before = again->numbers();
+                const QString made = madeBy(*again);
+                QVERIFY(again->isTyped(i));
+                QCOMPARE(before[i], numbers[i]);
+                again->type(i, 7);
+                again->takeBack(i, numbers[i]);
+                QVERIFY(again->isTyped(i));
+                QCOMPARE(again->numbers()[i], numbers[i]);
+                QCOMPARE(again->numbers(), before);
+                QCOMPARE(madeBy(*again), made);
+            }
+    }
+
+    // X was sent as 50. The field shows the mouse at 100 when 60 is typed for the next text, then
+    // the first one is refused. Nobody typed 100.
+    void numberTypedMeanwhileIsNotTheOneSent() {
+        Drawing drawing = written("Ab");
+        drawing.type(0, 50);
+        auto again = drawing.ifRefused();
+        QVERIFY(again);
+        Drawing next = start(Shape::Text);
+        next.moveTo({{100, 80}});
+        next.type(0, 60);
+        again->typeAsIn(next);
+        QCOMPARE(again->numbers()[0], 60.0);
+        again->takeBack(0, 100);
+        again->moveTo({{200, 170}});
+        QVERIFY(!again->isTyped(0));
+        QCOMPARE(again->numbers()[0], 200.0);
+    }
+
+    // Both ends typed is an end, no matter how the second one came to be typed.
+    void takenBackEndIsChosenAsATypedOne() {
+        for (const bool isTakenBack : {false, true}) {
+            Drawing drawing = start(Shape::Arc);
+            const double numbers[] = {50, 60, 120, 60, 40};
+            for (std::size_t i = 0; i < 5; ++i)
+                drawing.type(i, numbers[i]);
+            QVERIFY(drawing.call());
+            auto again = drawing.ifRefused();
+            QVERIFY(again);
+            again->type(2, std::nullopt); // is no number yet
+            again->press({{50, 60}});
+            QVERIFY(!again->isEndSet());
+            if (isTakenBack)
+                again->takeBack(2, 120);
+            else
+                again->type(2, 120);
+            QVERIFY2(again->isEndSet(), isTakenBack ? "taken back" : "typed");
+        }
+    }
+
+    // A point that was still being typed is not a part of the line that was sent. An undone number
+    // of it is the mouse's, in both ways to say it.
+    void undonePointOfARefusedLine() {
+        for (const Shape shape : {Shape::Line, Shape::Curve}) {
+            for (const char* name : {"x", "length"}) {
+                Drawing drawing = start(shape);
+                drawing.press({{10, 10}});
+                drawing.press({{60, 10}});
+                drawing.moveTo({{60, 40}});
+                type(drawing, name, 25);
+                const QString made = madeBy(drawing);
+                QVERIFY(made != str("nothing"));
+                auto again = drawing.ifRefused();
+                QVERIFY(again);
+                QCOMPARE(madeBy(*again), made);
+                QVERIFY(again->isTyped(fieldOf(*again, name)));
+                // One way, then the other one, then the first: never both at once.
+                type(*again, name, 7);
+                again->takeBack(fieldOf(*again, name), 25);
+                QVERIFY(!again->isAnyTyped());
+                QCOMPARE(number(*again, "x"), 60.0);
+                QCOMPARE(number(*again, "y"), 40.0);
+                QCOMPARE(number(*again, "length"), 30.0);
+                QCOMPARE(madeBy(*again), made);
+            }
+        }
+    }
+
     // ---- Point after point
 
     void linesByMouse() {

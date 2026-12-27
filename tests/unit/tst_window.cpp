@@ -15483,6 +15483,66 @@ private slots:
         QCOMPARE(numbers[4], 40.0);
     }
 
+    // X was typed for the text that is refused, and another one for the next text meanwhile. When
+    // that is taken back, X is the mouse's or the one that was sent, but nothing that nobody typed.
+    void numberTypedWhileATextWasOnItsWay() {
+        QSettings().remove(str("draw"));
+        Workshop shop(0);
+        shop.canvas().setSnapping(false);
+        action(shop.window, "Text")->trigger();
+        const Writing writing{shop};
+        const QString lacking = str("Long words ") + QChar(0xE123);
+        writing.text().setPlainText(lacking);
+        shop.go({250, 150});
+        writing.strip.type(str("x 50"));
+        shop.click({300, 200});
+        QCOMPARE(writing.text().toPlainText(), QString());
+        shop.go({350, 250}); // and the field shows where the mouse is
+        writing.strip.type(str("x 60"));
+        QCOMPARE(shop.messages, QStringList{});
+        QVERIFY(until([&] { return !shop.messages.isEmpty(); }));
+        QCOMPARE(writing.text().toPlainText(), lacking);
+        const Drawing& drawing = *shop.canvas().drawing();
+        QCOMPARE(drawing.numbers()[0], 60.0);
+        QLineEdit& line = writing.strip.number("x");
+        line.setFocus();
+        for (int i = 0; i < 9 && line.isUndoAvailable(); ++i)
+            QTest::keyClick(&line, Qt::Key_Z, Qt::ControlModifier);
+        shop.go({200, 120});
+        if (drawing.isTyped(0))
+            QCOMPARE(drawing.numbers()[0], 50.0);
+        else
+            QVERIFY(std::abs(drawing.numbers()[0] - 200.0) < 1.0);
+    }
+
+    // An arc by numbers is refused, and then begun with a click.
+    void undoneStartOfAnArcByNumbers() {
+        Workshop shop(2);
+        shop.canvas().setSnapping(false);
+        action(shop.window, "Arc")->trigger();
+        const Strip strip{shop};
+        QVERIFY(shop.settles());
+        strip.type(str("x 50 y 60 end-x 120 end-y 60 radius 40"));
+        QVERIFY(shop.isDoneUnseen("layer.lock", obj({{"id", "l1"}})));
+        strip.enter("radius");
+        QVERIFY(until([&] { return !shop.messages.isEmpty(); }));
+        QVERIFY(doneAt(shop.agent->command("layer.lock", obj({{"id", "l1"}, {"locked", false}}))) >
+                0);
+        QVERIFY(shop.settles());
+        const auto& numbers = shop.canvas().drawing()->numbers();
+        QCOMPARE(numbers[0], 50.0);
+        shop.click({150, 150});
+        QVERIFY(shop.canvas().drawing()->isBegun());
+        QCOMPARE(numbers[0], 50.0);
+        QLineEdit& line = strip.number("x");
+        QCOMPARE(line.text(), str("50"));
+        strip.type(str("x 7"));
+        for (int i = 0; i < 9 && line.isUndoAvailable(); ++i)
+            QTest::keyClick(&line, Qt::Key_Z, Qt::ControlModifier);
+        QCOMPARE(line.text(), str("50"));
+        QCOMPARE(numbers[0], 50.0);
+    }
+
     // A corner that was typed before the click, and taken back after it.
     void undoneNumberFromBeforeTheClick() {
         for (const char* tool : {"Rectangle", "Ellipse", "Arc"}) {
