@@ -313,6 +313,16 @@ if(UNIX) # hosts are stopped with signals
   target_compile_definitions(tst_window PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>"
       HOBEL_SLOW_HOST="$<TARGET_FILE:slow_host>")
   add_dependencies(tst_window hobel slow_host)
+  # Reviewer's checks of unsaved work: closing while it comes back, and hosts that die in a save.
+  hobel_test(review_window_saving SOURCES unit/review_window_saving.cpp support/peer.h
+      support/widget_test_main.h DEPENDS hobel_shell PARTS 3)
+  target_compile_definitions(review_window_saving PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>")
+  add_dependencies(review_window_saving hobel)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_compile_definitions(review_window_saving
+        PRIVATE HOBEL_DYING_HOST="$<TARGET_FILE:dying_host>")
+    add_dependencies(review_window_saving dying_host)
+  endif()
   hobel_test(review_layers_by SOURCES unit/review_layers_by.cpp support/small_pdf.h
       support/widget_test_main.h unit/doc_samples.h
       DEPENDS hobel_shell hobel_hobel)
