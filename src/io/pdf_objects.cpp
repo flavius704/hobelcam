@@ -339,8 +339,10 @@ Value Lexer::numberOrWord() {
     if (isDigit(first) || first == '+' || first == '-' || first == '.') {
         const auto number = numberFrom(text, m_numbers == Numbers::PostScript);
         // A number that is none must not become an operator.
-        if (!number)
+        if (!number) {
+            m_isBadNumber = true;
             return {0.0};
+        }
         if (m_references == References::Read)
             if (const auto reference = referenceFrom(*number))
                 return {*reference};

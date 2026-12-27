@@ -12,6 +12,8 @@ namespace {
 
 constexpr int kDeepest = 8;           // spaces in spaces, functions in functions
 constexpr std::size_t kMostInks = 32; // the specification's limit
+constexpr std::size_t kMostPieces = 256;
+constexpr qint64 kFunction = 64; // text that takes about as much memory as a function
 
 std::uint8_t byteOf(double share) {
     // A NaN fails the comparison and is black.
@@ -26,12 +28,16 @@ double valueAt(std::span<const double> values, std::size_t i) {
     return i < values.size() ? values[i] : 0.0;
 }
 
+// Of a list with more than any function needs, one more than that, so that it can be told.
 std::vector<double> numbers(File& file, const Value& value) {
     std::vector<double> result;
     const Value all = file.resolved(value);
     if (const Array* const array = all.array())
-        for (const Value& each : *array)
+        for (const Value& each : *array) {
+            if (result.size() > 2 * kMostPieces || !file.charge(1))
+                break;
             result.push_back(file.resolved(each).number().value_or(0.0));
+        }
     return result;
 }
 
@@ -166,7 +172,7 @@ ColourSpace::functionFrom(File& file, const Value& value, int depth) {
     const auto stream = file.stream(value);
     const Value plain = stream ? Value{stream->dictionary} : file.resolved(value);
     const Dictionary* const all = plain.dictionary();
-    if (!all || depth > kDeepest)
+    if (!all || depth > kDeepest || !file.charge(kFunction))
         return nullptr;
     auto result = std::make_shared<Function>();
     result->domain = numbers(file, entry(*all, "Domain"));
@@ -208,7 +214,7 @@ ColourSpace::functionFrom(File& file, const Value& value, int depth) {
         result->limits = numbers(file, entry(*all, "Bounds"));
         const Value pieces = file.resolved(*all, "Functions");
         const Array* const each = pieces.array();
-        if (!each || each->empty() || each->size() > 256 ||
+        if (!each || each->empty() || each->size() > kMostPieces ||
             result->limits.size() + 1 != each->size() || result->encode.size() < 2 * each->size())
             return nullptr;
         for (const Value& piece : *each) {
@@ -327,9 +333,11 @@ ColourSpacePointer ColourSpace::read(File& file, const Value& value, const Dicti
         result->m_kind = Kind::Inks;
         const Value inks = file.resolved(part(1));
         if (const Array* const all = inks.array()) {
-            for (const Value& ink : *all)
-                if (result->m_inks.size() < kMostInks)
-                    result->m_inks.push_back(file.resolved(ink).name());
+            for (const Value& ink : *all) {
+                if (result->m_inks.size() == kMostInks)
+                    break;
+                result->m_inks.push_back(file.resolved(ink).name());
+            }
         } else {
             result->m_inks.push_back(inks.name());
         }

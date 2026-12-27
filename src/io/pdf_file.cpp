@@ -387,10 +387,15 @@ File::Object File::object(qint64 number) {
 std::optional<File::Object> File::objectAt(qint64 at, qint64 number) {
     if (at < 0 || at >= m_bytes.size() - m_start)
         return {};
+    // An object can reach to the end of the file, so it is not even begun.
+    if (m_workLeft < 0)
+        return Object{};
     Lexer header(m_bytes, Lexer::References::Unread, m_start + at);
     const auto first = header.next();
     const auto generation = header.next();
     const auto word = header.next();
+    if (!charge(header.at() - (m_start + at)))
+        return Object{};
     if (!word || word->word() != "obj" || !generation->integer() || !first->integer() ||
         (number >= 0 && *first->integer() != number))
         return {};
@@ -406,7 +411,10 @@ std::optional<File::Object> File::objectAt(qint64 at, qint64 number) {
     result.value = std::move(*value);
     if (const auto dictionary = pointerTo(result.value)) {
         const qsizetype after = lexer.at();
-        if (const auto next = lexer.next(); next && next->word() == "stream")
+        const auto next = lexer.next();
+        if (!charge(lexer.at() - after))
+            return Object{};
+        if (next && next->word() == "stream")
             result.packed = packedAt(after, *dictionary);
     }
     return result;
@@ -496,6 +504,8 @@ std::optional<File::Object> File::objectIn(const Place& place, qint64 number) {
         return {};
     if (it->second >= all->bytes.size())
         return {};
+    if (m_workLeft < 0)
+        return Object{};
     Lexer lexer(all->bytes, Lexer::References::Read, it->second);
     auto value = lexer.next();
     if (!charge(lexer.at() - it->second))
@@ -584,6 +594,10 @@ void File::findPages() {
     };
     std::vector<Node> next{{entry(*m_catalog, "Pages"), {}}};
     QSet<qint64> seen;
+    // Lists of kids that are done, for a kid inside its own list has no number. They are kept, so
+    // that no other list gets the place in memory of one of them.
+    std::vector<Value> lists;
+    QSet<const Array*> seenLists;
     m_isStrange = false;
     while (!next.empty()) {
         const Node node = std::move(next.back());
@@ -606,11 +620,16 @@ void File::findPages() {
         take("CropBox", page.cropBox);
         take("Rotate", page.rotate);
         const Value kids = resolved(*page.dictionary, "Kids");
-        if (const Array* const all = kids.array())
+        if (const Array* const all = kids.array()) {
+            if (seenLists.contains(all))
+                continue;
+            seenLists.insert(all);
+            lists.push_back(kids);
             for (auto it = all->rbegin(); it != all->rend(); ++it)
                 next.push_back({*it, page});
-        else
+        } else {
             m_pages.push_back(std::move(page));
+        }
     }
     // A page or what it is made of is not where the table says, so nor may the rest be.
     if (m_isStrange && !m_isRepaired)

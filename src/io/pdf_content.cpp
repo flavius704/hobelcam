@@ -328,7 +328,9 @@ bool Drawing::draw(QByteArrayView content, const Value& resources, State state,
     Run run{content, resources, std::move(state), depth, {}, {}, 0, {{group}}, 0, {}, {}, {},
             true,    false};
     Lexer lexer(content, Lexer::References::Unread);
-    while (auto next = lexer.next()) {
+    while (auto next = lexer.nextOfSeveral()) {
+        if (lexer.takeBadNumber())
+            mistake();
         const QByteArray word = next->word();
         if (word.isEmpty()) {
             if (run.operands.size() == kMostOperands)
@@ -342,6 +344,7 @@ bool Drawing::draw(QByteArrayView content, const Value& resources, State state,
         else if (!carryOut(*found, run, lexer))
             return false;
         run.operands.clear();
+        lexer.forgetParts();
     }
     return true;
 }

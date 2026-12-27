@@ -7,6 +7,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -71,6 +72,12 @@ public:
     // Nothing at the end. What makes no sense is passed over, as other readers do. Of an object
     // with more than two million parts the rest is left out: two bytes make a part of forty.
     std::optional<Value> next();
+    // The same, but the limit on parts is for all values since forgetParts(), which are kept
+    // together.
+    std::optional<Value> nextOfSeveral() { return read(0); }
+    void forgetParts() { m_parts = 0; }
+    // Something that begins like a number was none, and 0 was read. Once for each time.
+    bool takeBadNumber() { return std::exchange(m_isBadNumber, false); }
 
     qsizetype at() const { return m_at; }
     void moveTo(qsizetype at) { m_at = at; }
@@ -89,6 +96,7 @@ private:
     QByteArrayView m_bytes;
     qsizetype m_at;
     int m_parts = 0; // of the object that is read
+    bool m_isBadNumber = false;
     References m_references;
     Numbers m_numbers;
 };

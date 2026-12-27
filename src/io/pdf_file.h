@@ -44,6 +44,10 @@ public:
     const Dictionary& catalog() const { return *m_catalog; }
     const std::vector<Page>& pages() const { return m_pages; }
 
+    // For what is read again for each use, in bytes of the text of an object. False if too much was
+    // read in all.
+    bool charge(qint64 bytes);
+
     // The object itself, or the one it refers to. Null if that is missing.
     Value resolved(const Value& value);
     // The entry of a dictionary, resolved.
@@ -70,8 +74,6 @@ private:
     };
 
     void setPlace(qint64 number, const Place& place);
-    // For the text of an object. False if too much was read in all.
-    bool charge(qint64 bytes);
     bool readTables();
     bool readTable(Lexer& lexer, Dictionary& trailer, std::vector<qint64>& deleted);
     bool readTableStream(const Stream& stream);

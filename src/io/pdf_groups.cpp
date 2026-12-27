@@ -24,7 +24,8 @@ constexpr std::array<char16_t, 33> kFrom80{
 // The groups in the order of the file, with those in lists inside the list.
 // `steps` keeps a list that contains itself several times from taking forever.
 void collect(File& file, const Value& value, int depth, int& steps, std::vector<qint64>& into) {
-    if (--steps < 0)
+    // Counted for the whole file too: each name of a rule goes through its list again.
+    if (--steps < 0 || !file.charge(1))
         return;
     // Asked before it is resolved: a group is known by its number.
     if (const Reference* const reference = value.reference())
