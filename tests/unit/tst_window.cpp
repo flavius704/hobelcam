@@ -3348,6 +3348,33 @@ private slots:
         }
     }
 
+    // Those get lines beside them, or an outline.
+    void offsetsOpenLines() {
+        Workshop shop(0);
+        QCOMPARE(run(shop.project(), "draw.line",
+                     obj({{"from", QJsonArray{10, 20}}, {"to", QJsonArray{60, 20}}})),
+                 QString());
+        QVERIFY(until([&] { return objectsIn(shop.project()) == 1; }));
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Offset...")->trigger();
+        const Below panel{shop};
+        const auto choose = [&](const char* list, const char* title) {
+            auto& box = panel.part<QComboBox>(list);
+            box.setCurrentIndex(box.findText(str(title)));
+        };
+        panel.number().setText(str("5"));
+        choose("lines", "Lines on both sides");
+        QVERIFY(panel.says("New outlines: 2."));
+        choose("lines", "Outline around");
+        choose("ends", "Flat");
+        QVERIFY(panel.says("New outlines: 1."));
+        QTest::keyClick(&panel.number(), Qt::Key_Return);
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(2));
+        QCOMPARE(frameOf(shop, 1), str("10.00,15.00 60.00,25.00"));
+        QVERIFY(contoursOf(shop, 1).at(0).closed());
+    }
+
     // Earlier the sign of the distance said the side.
     void offsetsAfterAnOlderVersion() {
         QSettings().remove(str("path")); // it did not know the other two

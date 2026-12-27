@@ -45,6 +45,34 @@ inline constexpr double kSharpReach = 10.0;
 std::optional<std::vector<Contour>> offset(const Region& region, double distance,
                                            OffsetCorners corners = OffsetCorners::Round);
 
+// The sides of an open contour, seen along it from its start to its end.
+enum class LineSide { Left, Right };
+
+// The open contour moved to one side by distance, above 0, along the same way as it was drawn. What
+// is nearer to another place of the contour is left out, so that nothing crosses: the result can be
+// in several parts, or empty. With other corners than round ones these are as for offset(), and
+// only they can be nearer or farther than distance. It ends at right angles to the ends of the
+// contour, or where it comes within distance of one of them. A part that goes round and meets
+// itself is closed.
+//
+// Cubics and corners are followed as offset() does. Parts shorter than tol::kCurve are left out.
+//
+// Nothing if the contour is closed, distance is not finite or smaller than tol::kSamePoint, or as
+// for offset().
+std::optional<std::vector<Contour>> parallel(const Contour& line, double distance, LineSide side,
+                                             OffsetCorners corners = OffsetCorners::Round);
+
+enum class LineEnds {
+    Round, // a half circle around the end
+    Flat   // at right angles to the contour, through its end
+};
+
+// What open contours pass over together when they move to both sides by distance. The result is as
+// for offset(). Nothing as for parallel().
+std::optional<std::vector<Contour>> outlineOf(const std::vector<Contour>& lines, double distance,
+                                              OffsetCorners corners = OffsetCorners::Round,
+                                              LineEnds ends = LineEnds::Round);
+
 // The points within distance of the contour, open or closed, as a round cutter of
 // that radius covers them with its centre on the contour. Ends are round.
 //

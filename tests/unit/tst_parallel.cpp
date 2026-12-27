@@ -1,0 +1,301 @@
+// SPDX-License-Identifier: EUPL-1.2
+#include "geom/intersect.h"
+#include "geom/offset.h"
+#include "geom/shapes.h"
+#include "geom/tolerance.h"
+#include "support/test_parts.h"
+
+#include <algorithm>
+#include <cmath>
+#include <numbers>
+#include <optional>
+#include <random>
+#include <utility>
+#include <vector>
+
+using namespace hobel::geom;
+using std::numbers::pi;
+
+namespace {
+
+constexpr auto kRound = OffsetCorners::Round;
+constexpr auto kSharp = OffsetCorners::Sharp;
+constexpr auto kBevel = OffsetCorners::Bevel;
+constexpr auto kLeft = LineSide::Left;
+constexpr auto kRight = LineSide::Right;
+
+// Curves are followed within tol::kCurve, and the check itself looks for the nearest place only
+// that well.
+constexpr double kSlack = 2.0 * tol::kCurve;
+// Where two parts of a result cross at a narrow angle, that moves the tip between them by more.
+// Something that is really missing leaves a gap far longer than this.
+constexpr double kTipSlack = 0.05;
+
+Contour lines(std::vector<Vec2> points) {
+    ContourBuilder builder(points.front());
+    for (std::size_t i = 1; i < points.size(); ++i)
+        builder.lineTo(points[i]);
+    return *builder.open();
+}
+
+QString text(const Contour& contour) {
+    QString all = contour.closed() ? QStringLiteral("closed") : QStringLiteral("open");
+    const auto add = [&](Vec2 p) {
+        // Without -0.
+        all += QStringLiteral(" %1,%2").arg(p.x + 0.0, 0, 'f', 3).arg(p.y + 0.0, 0, 'f', 3);
+    };
+    for (const Segment& segment : contour.segments()) {
+        add(segment.start());
+        if (segment.kind() == Segment::Kind::Arc)
+            all += QStringLiteral(" arc");
+        else if (segment.kind() == Segment::Kind::Cubic)
+            all += QStringLiteral(" cubic");
+    }
+    if (!contour.closed())
+        add(contour.end());
+    all.replace(QStringLiteral("-0.000"), QStringLiteral("0.000"));
+    return all;
+}
+
+QString text(const std::optional<std::vector<Contour>>& contours) {
+    if (!contours)
+        return QStringLiteral("refused");
+    QStringList all;
+    for (const Contour& contour : *contours)
+        all += text(contour);
+    all.sort();
+    return all.join(QStringLiteral("; "));
+}
+
+struct Nearest {
+    double distance = 1e300;
+    double side = 0.0;  // positive to the left
+    bool isEnd = false; // of a segment, where the side is not told by one of them
+};
+
+Nearest nearest(const Contour& line, Vec2 p) {
+    Nearest found;
+    for (const Segment& segment : line.segments()) {
+        const double t = nearestParameter(segment, p);
+        const Vec2 at = segment.pointAt(t);
+        if (const double d = distance(p, at); d < found.distance)
+            found = {d, cross(segment.derivativeAt(t), p - at), t < 1e-6 || t > 1.0 - 1e-6};
+    }
+    return found;
+}
+
+double nearest(const std::vector<Contour>& contours, Vec2 p) {
+    double found = 1e300;
+    for (const Contour& contour : contours)
+        found = std::min(found, nearest(contour, p).distance);
+    return found;
+}
+
+Contour randomLine(std::mt19937& random) {
+    const auto between = [&](double a, double b) {
+        return std::uniform_real_distribution<double>(a, b)(random);
+    };
+    const auto point = [&] { return Vec2{between(0.0, 100.0), between(0.0, 100.0)}; };
+    ContourBuilder builder(point());
+    const int count = 1 + int(between(0.0, 7.0));
+    for (int i = 0; i < count; ++i) {
+        const double kind = between(0.0, 3.0);
+        if (kind < 1.0)
+            builder.lineTo(point());
+        else if (kind < 2.0)
+            builder.arcTo(point(), between(-1.5, 1.5));
+        else
+            builder.cubicTo(point(), point(), point());
+    }
+    return *builder.open();
+}
+
+} // namespace
+
+class TestParallel : public QObject {
+    Q_OBJECT
+
+private slots:
+    void corner() {
+        const Contour line = lines({{0, 0}, {50, 0}, {50, 30}});
+        // The way in needs no corner of its own.
+        for (const OffsetCorners corners : {kRound, kSharp, kBevel})
+            QCOMPARE(text(parallel(line, 5.0, kLeft, corners)),
+                     QStringLiteral("open 0.000,5.000 45.000,5.000 45.000,30.000"));
+        QCOMPARE(text(parallel(line, 5.0, kRight, kRound)),
+                 QStringLiteral("open 0.000,-5.000 50.000,-5.000 arc 55.000,0.000 55.000,30.000"));
+        QCOMPARE(text(parallel(line, 5.0, kRight, kSharp)),
+                 QStringLiteral("open 0.000,-5.000 55.000,-5.000 55.000,30.000"));
+        QCOMPARE(text(parallel(line, 5.0, kRight, kBevel)),
+                 QStringLiteral("open 0.000,-5.000 50.000,-5.000 55.000,0.000 55.000,30.000"));
+    }
+
+    void arcsStayArcs() {
+        const Contour half = *arcPath({0, 0}, 10.0, 0.0, 180.0);
+        QCOMPARE(text(parallel(half, 3.0, kLeft)),
+                 QStringLiteral("open 7.000,0.000 arc -7.000,0.000"));
+        QCOMPARE(text(parallel(half, 3.0, kRight)),
+                 QStringLiteral("open 13.000,0.000 arc -13.000,0.000"));
+        // Beyond the centre all of it is nearer to another place of the arc.
+        QCOMPARE(text(parallel(half, 12.0, kLeft)), QString());
+    }
+
+    // The other way round, left is right and the result runs the other way.
+    void backwards() {
+        const Contour line = lines({{0, 0}, {50, 0}, {50, 30}, {80, 10}});
+        for (const OffsetCorners corners : {kRound, kSharp, kBevel}) {
+            const auto left = parallel(line, 4.0, kLeft, corners);
+            const auto right = parallel(line.reversed(), 4.0, kRight, corners);
+            QVERIFY(left && right && left->size() == 1 && right->size() == 1);
+            QCOMPARE(text(left->front()), text(right->front().reversed()));
+        }
+    }
+
+    // A box of which one corner is open by less than twice the distance.
+    void nearlyClosed() {
+        const Contour box = lines({{0, 0}, {50, 0}, {50, 50}, {0, 50}, {0, 3}});
+        const auto inside = parallel(box, 5.0, kLeft);
+        QVERIFY(inside && inside->size() == 1);
+        QVERIFY(inside->front().closed());
+        QCOMPARE(inside->front().signedArea(), 1600.0);
+        // Outside of it, it ends beside both ends.
+        QCOMPARE(text(parallel(box, 5.0, kRight, kSharp)),
+                 QStringLiteral("open 0.000,-5.000 55.000,-5.000 55.000,55.000 -5.000,55.000 "
+                                "-5.000,3.000"));
+    }
+
+    // Between two parts that are nearer than twice the distance there is no room.
+    void hairpin() {
+        const Contour line = lines({{0, 0}, {50, 0}, {50, 8}, {0, 8}});
+        QCOMPARE(text(parallel(line, 5.0, kLeft)), QString());
+        QCOMPARE(text(parallel(line, 3.0, kLeft)),
+                 QStringLiteral("open 0.000,3.000 47.000,3.000 47.000,5.000 0.000,5.000"));
+        QCOMPARE(text(parallel(line, 5.0, kRight, kSharp)),
+                 QStringLiteral("open 0.000,-5.000 55.000,-5.000 55.000,13.000 0.000,13.000"));
+    }
+
+    void crossingItself() {
+        const Contour line = lines({{0, 0}, {50, 50}, {50, 0}, {0, 50}});
+        const auto left = parallel(line, 3.0, kLeft);
+        const auto right = parallel(line, 3.0, kRight);
+        QVERIFY(left && right);
+        QCOMPARE(left->size(), std::size_t(2));
+        // Two pieces beside the ends, and one that goes round between the crossing and the corners.
+        QCOMPARE(right->size(), std::size_t(3));
+        QCOMPARE(std::ranges::count_if(*right, &Contour::closed), 1);
+    }
+
+    // The round end around the start touches the middle of a line beside another part. That one has
+    // to stay.
+    void besideTheRoundEnd() {
+        const auto left = parallel(lines({{60, 70}, {60, 90}, {90, 60}, {60, 80}}), 10.0, kLeft);
+        QVERIFY(left && left->size() == 1);
+        QCOMPARE(left->front().start(), (Vec2{50.0, 70.0}));
+    }
+
+    void outline() {
+        const Contour line = lines({{0, 0}, {50, 0}});
+        QCOMPARE(text(outlineOf({line}, 5.0, kSharp, LineEnds::Flat)),
+                 QStringLiteral("closed 0.000,5.000 0.000,-5.000 50.000,-5.000 50.000,5.000"));
+        const auto slot = outlineOf({line}, 5.0);
+        QVERIFY(slot && slot->size() == 1);
+        QVERIFY(std::abs(slot->front().signedArea() - (500.0 + 25.0 * pi)) < 1e-6);
+        const Contour corner = lines({{0, 0}, {50, 0}, {50, 30}});
+        const auto area = [&](OffsetCorners corners, LineEnds ends) {
+            const auto made = outlineOf({corner}, 5.0, corners, ends);
+            return made && made->size() == 1 ? made->front().signedArea() : 0.0;
+        };
+        // Two strips that share a square of 5 x 5, and what is put at the corner.
+        const double strips = 500.0 + 300.0 - 25.0;
+        QVERIFY(std::abs(area(kSharp, LineEnds::Flat) - strips - 25.0) < 1e-6);
+        QVERIFY(std::abs(area(kBevel, LineEnds::Flat) - strips - 12.5) < 1e-6);
+        QVERIFY(std::abs(area(kRound, LineEnds::Flat) - strips - 25.0 * pi / 4.0) < 1e-6);
+        QVERIFY(std::abs(area(kSharp, LineEnds::Round) - strips - 25.0 - 25.0 * pi) < 1e-6);
+    }
+
+    // Lines that cross have one outline.
+    void outlineOfACross() {
+        const auto cross = outlineOf({lines({{0, 0}, {40, 0}}), lines({{20, -20}, {20, 20}})}, 2.0,
+                                     kSharp, LineEnds::Flat);
+        QVERIFY(cross && cross->size() == 1);
+        QCOMPARE(cross->front().segments().size(), std::size_t(12));
+        QVERIFY(std::abs(cross->front().signedArea() - (160.0 + 160.0 - 16.0)) < 1e-6);
+    }
+
+    void refusals() {
+        const Contour line = lines({{0, 0}, {50, 0}});
+        const Contour closed = *rectangleOutline({0, 0}, 10, 10, 0);
+        for (const double distance : {0.0, -1.0, std::nan(""), HUGE_VAL, tol::kSamePoint / 2.0}) {
+            QVERIFY(!parallel(line, distance, kLeft));
+            QVERIFY(!outlineOf({line}, distance));
+        }
+        QVERIFY(!parallel(closed, 1.0, kLeft));
+        QVERIFY(!outlineOf({line, closed}, 1.0));
+    }
+
+    void matchesDistances_data() {
+        QTest::addColumn<int>("first");
+        for (int first = 0; first < 200; first += 50)
+            QTest::addRow("from %d", first) << first;
+    }
+    // By what "parallel" means: every place of it is that far from the line and on its side, and
+    // no place that is both is missing.
+    void matchesDistances() {
+        QFETCH(const int, first);
+        for (int seed = first; seed < first + 50; ++seed) {
+            std::mt19937 random(static_cast<unsigned>(seed));
+            const Contour line = randomLine(random);
+            const double by = std::pow(10.0, std::uniform_real_distribution(-0.5, 1.3)(random));
+            std::vector<Vec2> beside;
+            for (const LineSide side : {kLeft, kRight}) {
+                const double sign = side == kLeft ? 1.0 : -1.0;
+                const auto made = parallel(line, by, side);
+                QVERIFY(made);
+                for (const Contour& part : *made) {
+                    for (const Segment& segment : part.segments()) {
+                        beside.push_back(segment.pointAt(0.5));
+                        for (const double t : {0.0, 0.25, 0.5, 0.75, 1.0}) {
+                            const Nearest at = nearest(line, segment.pointAt(t));
+                            QVERIFY2(std::abs(at.distance - by) < kSlack, qPrintable(text(line)));
+                            // Tiny ones can lie where the sides meet.
+                            if (t == 0.5 && !at.isEnd && segment.length() > 0.05)
+                                QVERIFY2(at.side * sign > 0.0, qPrintable(text(line)));
+                        }
+                    }
+                }
+                for (const Segment& segment : line.segments()) {
+                    for (int i = 1; i < 20; ++i) {
+                        const Vec2 along = segment.derivativeAt(i / 20.0);
+                        if (length(along) < tol::kSamePoint)
+                            continue;
+                        const Vec2 there = segment.pointAt(i / 20.0) +
+                                           perpendicular(along / length(along)) * (sign * by);
+                        if (nearest(line, there).distance > by - tol::kSamePoint)
+                            QVERIFY2(nearest(*made, there) < kTipSlack, qPrintable(text(line)));
+                    }
+                }
+            }
+            const auto around = outlineOf({line}, by);
+            QVERIFY(around);
+            for (const Contour& contour : *around)
+                for (const Segment& segment : contour.segments())
+                    for (const double t : {0.0, 0.25, 0.5, 0.75})
+                        QVERIFY2(std::abs(nearest(line, segment.pointAt(t)).distance - by) < kSlack,
+                                 qPrintable(text(line)));
+            // It has both parallels and what is left of the round ends.
+            for (const Vec2 there : beside)
+                QVERIFY2(nearest(*around, there) < kTipSlack, qPrintable(text(line)));
+            for (const Vec2 end : {line.start(), line.end()}) {
+                for (int i = 0; i < 24; ++i) {
+                    const double angle = 2.0 * pi * i / 24.0;
+                    const Vec2 there = end + Vec2{std::cos(angle), std::sin(angle)} * by;
+                    if (nearest(line, there).distance > by - tol::kSamePoint)
+                        QVERIFY2(nearest(*around, there) < kTipSlack, qPrintable(text(line)));
+                }
+            }
+        }
+    }
+};
+
+HOBEL_PARTS_TEST_MAIN(TestParallel)
+#include "tst_parallel.moc"

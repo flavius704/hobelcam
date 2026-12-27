@@ -238,6 +238,16 @@ constexpr PathChoice kOffsetCorners[] = {
     {"sharp", QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Sharp")},
     {"bevel", QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Bevelled")},
 };
+constexpr PathChoice kOffsetLines[] = {
+    {"left", QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Line on the left")},
+    {"right", QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Line on the right")},
+    {"both", QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Lines on both sides")},
+    {"outline", QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Outline around")},
+};
+constexpr PathChoice kOffsetEnds[] = {
+    {"round", QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Round")},
+    {"flat", QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Flat")},
+};
 constexpr PathField kOffset[] = {
     {.kind = Kind::Number,
      .name = "number",
@@ -257,6 +267,19 @@ constexpr PathField kOffset[] = {
      .tip = QT_TRANSLATE_NOOP("hobel::shell::PathTool",
                               "Of outer corners on the way out and inner ones on the way in."),
      .choices = kOffsetCorners},
+    {.kind = Kind::Choice,
+     .name = "lines",
+     .argument = "lines",
+     .label = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Open lines:"),
+     .tip = QT_TRANSLATE_NOOP("hobel::shell::PathTool",
+                              "What open contours get. Left and right are seen from their start."),
+     .choices = kOffsetLines},
+    {.kind = Kind::Choice,
+     .name = "ends",
+     .argument = "ends",
+     .label = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Ends:"),
+     .tip = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Of the outline around open lines."),
+     .choices = kOffsetEnds},
 };
 constexpr PathField kRadius[] = {{.kind = Kind::Number,
                                   .name = "number",
