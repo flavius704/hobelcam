@@ -966,7 +966,7 @@ private slots:
     }
 
     // From the review: a line, then short arcs of the circle of the last one, all rounded to six
-    // decimals. Each alone could be a line, all together cannot. The corner is 0.86 um off.
+    // decimals. Each alone could be a line, all together cannot. The corner is 0.86 nm off.
     void extendStopsAtShortArcsOnItsCircle() {
         constexpr double kShort = -0.00032836730959967032;
         const Contour spiral = *ContourBuilder({88.411673, 369.136163})
