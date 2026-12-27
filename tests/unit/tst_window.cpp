@@ -15365,11 +15365,7 @@ private slots:
         for (int i = 0; i < 9 && line.isUndoAvailable(); ++i)
             QTest::keyClick(&line, Qt::Key_Z, Qt::ControlModifier);
         shop.go({85, 65});
-        for (const char* row : {"start, typed", "end, typed"})
-            QEXPECT_FAIL(row, "M5-40: it goes to where the click was", Continue);
         QCOMPARE(line.text(), shown);
-        for (const char* row : {"start, typed", "end, typed"})
-            QEXPECT_FAIL(row, "M5-40: it goes to where the click was", Continue);
         QCOMPARE(numbers[std::size_t(index)], before);
     }
 

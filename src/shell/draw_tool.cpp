@@ -986,6 +986,11 @@ std::optional<Drawing> Drawing::ifRefused() const {
         return std::nullopt;
     Drawing again = *this;
     again.m_isClosed = false; // a click on the first point closes it again
+    // Its fields are written anew, and what is undone in them leads back to these numbers.
+    if (m_anchor)
+        again.m_placed = *m_anchor;
+    if (m_placedEnd)
+        again.m_placedEnd = {m_numbers[kEndX], m_numbers[kEndY]};
     return again;
 }
 
