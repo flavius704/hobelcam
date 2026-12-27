@@ -305,6 +305,22 @@ private slots:
             QVERIFY(gui.peer);
             QCOMPARE(gui.peer->command("project.history"), history);
             QCOMPARE(objects(*gui.peer), 1);
+            // Once something is added, the old program must leave it alone instead of taking it
+            // for damaged.
+            QVERIFY(draw(*gui.peer) > 0);
+            const QJsonObject longer = gui.peer->command("project.history");
+            kill(gui);
+            const auto all = recordsOf(journalOf(where));
+            {
+                auto older = start(where, Mode::Recover, old);
+                QCOMPARE(older.peer ? codeOf(older.loaded) : str("no host"), str("other_version"));
+                kill(older);
+            }
+            QCOMPARE(recordsOf(journalOf(where)).size(), all.size());
+            gui = start(where, Mode::Recover);
+            QVERIFY(gui.peer);
+            QCOMPARE(gui.peer->command("project.history"), longer);
+            QCOMPARE(objects(*gui.peer), 2);
             QCOMPARE(codeOf(gui.peer->command("project.close", obj({{"discard", true}}))),
                      QString());
             QVERIFY(QTest::qWaitFor([&] { return !QFileInfo::exists(journalOf(where)); }, 20000));

@@ -340,6 +340,12 @@ hobel_test(review_old_journals SOURCES unit/review_old_journals.cpp support/peer
     DEPENDS hobel_io hobel_proto hobel_hobel)
 target_compile_definitions(review_old_journals PRIVATE HOBEL_SLOW_HOST="$<TARGET_FILE:slow_host>")
 add_dependencies(review_old_journals slow_host)
+# Stands in front of functions of the C library, as dying_host does.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    hobel_test(review_older_format SOURCES unit/review_older_format.cpp unit/doc_samples.h
+        DEPENDS hobel_doc hobel_io hobel_proto hobel_hobel)
+    set_target_properties(review_older_format PROPERTIES ENABLE_EXPORTS ON)
+endif()
 # Kills hosts at random moments. HOBEL_KILLING_PROJECTS makes it longer.
 hobel_test(killing_recovery
     SOURCES unit/killing_recovery.cpp support/peer.h support/project_model.h
