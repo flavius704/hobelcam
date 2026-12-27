@@ -495,7 +495,7 @@ private slots:
 
         now.text = str("A\nb");
         QVERIFY(!shape.call(typed(shape, ""), ShapeNumbers::Rewritten{has, now, true}, why));
-        QVERIFY(why.contains(str("only one line")));
+        QVERIFY(why.contains(str("line break")));
 
         // Stretched, a length along it is no longer one length.
         desk.run("transform.skew", {{str("objects"), desk.id()}, {str("x"), 20}});

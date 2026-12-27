@@ -699,7 +699,7 @@ std::optional<Wording> Drawing::lettersWanted() const {
     if (!hasText() || has(Held::Wrong) ||
         doc::charactersIn(m_lettering.text) > doc::kMostTextCharacters)
         return std::nullopt;
-    // The host refuses a line of more segments, and says so. Nobody should wait for it here.
+    // The host refuses a line of more segments.
     if (isAlong() && (!m_line || m_lettering.text.contains(u'\n') ||
                       (**m_line).segments().size() > doc::kMostCurveSegments))
         return std::nullopt;
@@ -932,9 +932,12 @@ QString Drawing::why() const {
         return Say::tr("The text can have at most %1 characters. Draw it in parts.")
             .arg(doc::kMostTextCharacters);
     if (isAlong() && m_lettering.text.contains(u'\n'))
-        return Say::tr("A text along a line has only one line itself.");
+        return Say::tr("A text along a line cannot have a line break.");
     if (isAlong() && !m_line)
         return {};
+    if (isAlong() && (**m_line).segments().size() > doc::kMostCurveSegments)
+        return Say::tr("This line has more than %1 segments. Choose a simpler one.")
+            .arg(doc::kMostCurveSegments);
     if (!m_letters || !hasLettersOfLine() || m_letters->of != wording())
         return {}; // nobody knows yet
     if (m_letters->contours.empty() && m_letters->refused.isEmpty())

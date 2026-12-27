@@ -1094,7 +1094,12 @@ void ProjectTab::draw(const DrawCall& call, int number) {
     const auto reply = [this, number](const ProjectClient::Outcome& outcome) {
         if (const auto* error = refusal(outcome)) {
             m_canvas->drawn(number, std::nullopt);
-            sayRefused(error->message + u' ' + tr("Nothing was drawn."));
+            // Only the host knows that a line is in a group.
+            const QString what =
+                error->code() == u"not_a_path"
+                    ? tr("This line is in a group. Ungroup it to write along the line.")
+                    : error->message;
+            sayRefused(what + u' ' + tr("Nothing was drawn."));
             return;
         }
         const QJsonObject& result = std::get<QJsonObject>(outcome);

@@ -287,7 +287,7 @@ ShapeNumbers::call(const std::vector<std::optional<double>>& typed,
         else if (doc::charactersIn(now.text) > doc::kMostTextCharacters)
             why = Say::tr("The text can have at most %1 characters.").arg(doc::kMostTextCharacters);
         else if (m_tool->shape == Shape::CurveText && now.text.contains(u'\n'))
-            why = Say::tr("A text along a line has only one line itself.");
+            why = Say::tr("A text along a line cannot have a line break.");
         if (!why.isEmpty())
             return std::nullopt;
     }

@@ -1276,7 +1276,7 @@ private slots:
         const auto on = line("v1", {straight({0, 0}, {9, 0})});
         drawing.moveTo({{1, 0}, 10.0, on});
         drawing.write({.text = str("A\nB"), .family = str("Plain")});
-        QVERIFY(drawing.why().contains(str("only one line")));
+        QVERIFY(drawing.why().contains(str("line break")));
         QVERIFY(!drawing.lettersWanted());
         QCOMPARE(madeBy(drawing), str("nothing"));
 
@@ -1297,13 +1297,16 @@ private slots:
         QCOMPARE(drawing.why(), QString());
         QVERIFY(madeBy(drawing).startsWith(str("draw.curvetext")));
 
-        // More segments than the host takes: it says so, and nothing is made here.
+        // More segments than the host takes: said before anybody clicks.
         geom::ContourBuilder many({0, 0});
         for (std::size_t i = 0; i <= doc::kMostCurveSegments; ++i)
             many.lineTo({double(i + 1), double(i % 2)});
         drawing.moveTo({{1, 0}, 10.0, line("v3", {*many.open()})});
         QVERIFY(!drawing.lettersWanted() && !drawing.letters());
-        QVERIFY(madeBy(drawing).startsWith(str("draw.curvetext")));
+        QVERIFY2(drawing.why().contains(str("more than 5000 segments")), qPrintable(drawing.why()));
+        QCOMPARE(madeBy(drawing), str("nothing"));
+        drawing.moveTo({{1, 0}, 10.0, line("v1", {straight({0, 0}, {77, 0})})});
+        QCOMPARE(drawing.why(), QString());
     }
 
     void textByMouse() {

@@ -6307,7 +6307,6 @@ private slots:
         QCOMPARE(objectsIn(shop.project()), std::size_t(1));
         QCOMPARE(writing.text().toPlainText(), str("ab"));
         const QString said = shop.messages.join(u' ') + writing.strip.hint();
-        QEXPECT_FAIL("", "M5-26, finding 1: nobody says what to do about it", Continue);
         QVERIFY2(said.contains(str("Ungroup")), qPrintable(said));
     }
 
@@ -6330,7 +6329,7 @@ private slots:
             shop.agent->pump();
             return !shop.messages.isEmpty();
         }));
-        QEXPECT_FAIL("", "M5-26, finding 2: the words are lost", Continue);
+        QEXPECT_FAIL("", "M5-39: the words are lost", Continue);
         QCOMPARE(writing.text().toPlainText(), str("ab"));
     }
 
@@ -6346,7 +6345,7 @@ private slots:
         QCOMPARE(writing.text().toPlainText(), str("one\ntwo"));
         shop.go({30, 10});
         QVERIFY(!shop.canvas().drawing()->letters());
-        QVERIFY(writing.strip.hint().contains(str("only one line")));
+        QVERIFY(writing.strip.hint().contains(str("line break")));
         shop.click({30, 10});
         QVERIFY(shop.settles());
         QCOMPARE(objectsIn(shop.project()), std::size_t(1));
