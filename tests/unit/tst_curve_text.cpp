@@ -559,6 +559,7 @@ private slots:
         QCOMPARE(becomes("distance", 3, [](auto& s) { s.distance = 3; }), QString());
 
         QCOMPARE(d.change({}).section(u'@', 0, 0), str("missing_argument"));
+        QCOMPARE(d.change({{str("contour"), 0}}), str("missing_argument@along"));
         QCOMPARE(d.change({{str("contour"), 0}, {str("em"), 5}}), str("missing_argument@along"));
         QCOMPARE(d.change({{str("text"), str("a\nb")}}), str("invalid_format@text"));
         QCOMPARE(d.change({{str("em"), 5}}, "v1").section(u'@', 1), str("object"));

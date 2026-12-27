@@ -120,6 +120,20 @@ private slots:
         QVERIFY(std::abs(track.length() - curve.length()) < 1e-6);
     }
 
+    // The node in the middle, where rounding leaves the way a little before or behind it.
+    void behindANodeWithoutAHandle() {
+        for (int i = 0; i < 200; ++i) {
+            const double x = 30.0 + 0.37 * i;
+            const double y = 40.0 - 0.13 * i;
+            const Vec2 node{x, y / 3.0};
+            const Track track(
+                contour({Segment::cubic({0, 0}, {x / 7.0, y}, node, node),
+                         Segment::cubic(node, node, {2.0 * x - x / 7.0, y}, {2.0 * x, 0})}));
+            const Vec2 leaves = Vec2{2.0 * x - x / 7.0, y} - node;
+            ISAT(track, track.length() / 2.0, node, leaves / length(leaves), 1e-6);
+        }
+    }
+
     // It runs to 130 or so and comes back on itself.
     void turningBack() {
         const Segment curve = Segment::cubic({0, 0}, {200, 0}, {200, 0}, {100, 0});

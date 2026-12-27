@@ -119,6 +119,14 @@ hobel_test(tst_doc_transform SOURCES unit/tst_doc_transform.cpp unit/doc_samples
 hobel_test(tst_text SOURCES unit/tst_text.cpp unit/doc_samples.h DEPENDS hobel_text)
 hobel_test(tst_curve_text SOURCES unit/tst_curve_text.cpp unit/doc_samples.h
     DEPENDS hobel_text hobel_io)
+# The rules of the format for a text along a curve, worked out again without the program (6 s).
+hobel_test(review_curve_text SOURCES unit/review_curve_text.cpp unit/doc_samples.h
+    DEPENDS hobel_text)
+# Damaged files, odd fonts, refusals, giving up (40 s).
+hobel_test(review_curve_breaks SOURCES unit/review_curve_breaks.cpp unit/doc_samples.h
+    DEPENDS hobel_text hobel_io)
+# Every kind of command that adds, at both limits of a project (12 s).
+hobel_test(review_limits SOURCES unit/review_limits.cpp unit/doc_samples.h DEPENDS hobel_doc)
 hobel_test(tst_inflate SOURCES unit/tst_inflate.cpp DEPENDS hobel_io)
 hobel_test(tst_json SOURCES unit/tst_json.cpp DEPENDS hobel_io)
 hobel_test(tst_proto SOURCES unit/tst_proto.cpp DEPENDS hobel_proto)
