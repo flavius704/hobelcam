@@ -321,6 +321,7 @@ void ProjectTab::start(proto::Mode mode) {
     connect(client, &ProjectClient::stateChanged, this, &ProjectTab::showState,
             Qt::QueuedConnection);
     m_undos.clear();
+    m_followedTo = 0;
     connect(client, &ProjectClient::undone, this,
             [this](qint64 revision) { m_undos.push_back(revision); });
     // Queued, and by then there can be another client.
@@ -1572,8 +1573,12 @@ void ProjectTab::copyBy(const std::vector<doc::Id>& ids, const Transformer::Call
                        });
                        Copied copied{from, {}, by};
                        const QJsonObject value = result.value(text("value")).toObject();
-                       if (value.contains(text("ids_total")))
-                           return; // too many for one result
+                       // Too many for one result.
+                       if (value.contains(text("ids_total"))) {
+                           emit said(tr("There are too many copies to select them. What was copied "
+                                        "is still selected."));
+                           return;
+                       }
                        for (const QJsonValue& id : value.value(text("ids")).toArray())
                            copied.made.insert(id.toString());
                        if (!copied.made.isEmpty())
@@ -1584,9 +1589,16 @@ void ProjectTab::copyBy(const std::vector<doc::Id>& ids, const Transformer::Call
 bool ProjectTab::followCopies() {
     if (!isReady())
         return false;
-    const bool wasUndone = std::erase_if(m_undos, [&](std::int64_t revision) {
-                               return revision <= m_copy->view()->revision;
-                           }) > 0;
+    // Among several steps that came at once, something else than an Undo can have taken the copies.
+    // Then the original is not what the person was working on, and the next Delete would take it.
+    const std::int64_t revision = m_copy->view()->revision;
+    const std::int64_t steps = revision - std::exchange(m_followedTo, revision);
+    std::ranges::sort(m_undos);
+    const auto repeated = std::ranges::unique(m_undos);
+    m_undos.erase(repeated.begin(), repeated.end());
+    const auto undos =
+        std::int64_t(std::erase_if(m_undos, [&](std::int64_t each) { return each <= revision; }));
+    const bool wasUndone = undos > 0 && undos == steps;
     if (m_copied.empty())
         return false;
     // One of each stands for all of them.
