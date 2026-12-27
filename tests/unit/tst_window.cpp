@@ -8838,6 +8838,8 @@ private slots:
         QTest::newRow("point") << Handle{Handle::Kind::Point} << str("toX");
         QTest::newRow("size") << kRight << str("width");
         QTest::newRow("turn") << kTurn << str("angle");
+        QTest::newRow("width at a turn") << kTurn << str("width");
+        QTest::newRow("x at a turn") << kTurn << str("toX");
     }
 
     void typedNumbersOutliveEscape() {
@@ -8859,8 +8861,8 @@ private slots:
         QVERIFY(shop.settles());
         QCOMPARE(numbers.shows(name.constData()), str("77"));
         QCOMPARE(frameOf(shop, 0), str("10.00,10.00 60.00,40.00"));
-        // What came of a pull replaces it.
-        if (handle.kind != Handle::Kind::Turn) {
+        // What came of a pull replaces it. The point stays where it is at a turn.
+        if (handle.kind != Handle::Kind::Turn || field == u"width") {
             pulling.drag({100, 90}, Qt::ControlModifier);
             QVERIFY(shop.settles());
             QVERIFY(numbers.shows(name.constData()) != str("77"));
@@ -16068,14 +16070,18 @@ private slots:
     void typedBeforeAPull_data() {
         QTest::addColumn<bool>("isWaiting");
         QTest::addColumn<QByteArray>("field");
+        QTest::addColumn<bool>("isTurn");
         for (const bool isWaiting : {false, true})
-            for (const char* field : {"toX", "toY", "width", "height"})
-                QTest::addRow("%s, %s", field, isWaiting ? "waits" : "at once")
-                    << isWaiting << QByteArray(field);
+            for (const bool isTurn : {false, true})
+                for (const char* field : {"toX", "toY", "width", "height"})
+                    QTest::addRow("%s, %s %s", field, isTurn ? "turn" : "size",
+                                  isWaiting ? "waits" : "at once")
+                        << isWaiting << QByteArray(field) << isTurn;
     }
     void typedBeforeAPull() {
         QFETCH(const bool, isWaiting);
         QFETCH(const QByteArray, field);
+        QFETCH(const bool, isTurn);
         QSettings().remove(str("transformTool"));
         Workshop shop(2);
         QCOMPARE(run(shop.project(), "transform.move",
@@ -16091,12 +16097,14 @@ private slots:
         if (isWaiting)
             action(shop.window, "Undo")->trigger();
         const std::int64_t revision = shop.project().view()->revision;
-        Pulling{shop, kRight}.drag({110, 25}, Qt::ShiftModifier | Qt::ControlModifier);
+        Pulling{shop, isTurn ? kTurn : kRight}.drag({110, 25},
+                                                    Qt::ShiftModifier | Qt::ControlModifier);
         QCOMPARE(shop.project().view()->revision, revision);
         QVERIFY(until([&] { return shop.project().view()->revision > revision; }));
         QVERIFY(shop.settles());
         QVERIFY(shop.settles());
         const geom::Bounds box = boxesOf(shop.project().view())[0];
+        QVERIFY(qAbs(box.width() - 50.0) > 1.0);
         QCOMPARE(numbers.shows("angle"), str("12"));
         QCOMPARE(numbers.shows("byX"), str("7"));
         QCOMPARE(numbers.shows("width"), Numbers::shown(box.width()));

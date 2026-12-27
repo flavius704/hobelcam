@@ -362,6 +362,10 @@ void TransformPanel::follow(const std::optional<Pull>& pull,
         m_parts[part].line->showText(shown(value));
     };
     if (pull && pull->kind == Pull::Kind::Turn) {
+        // Its size and place change with that too, but only once it is turned.
+        for (const std::size_t part : {ToX, ToY, Width, Height})
+            if (const auto value = shownValue(part); value && m_parts[part].state == State::Typed)
+                show(part, *value);
         m_parts[Angle].line->showText(shown(isClockwise() ? -pull->angle : pull->angle));
         look();
         return m_hint->setText(tr("With Shift it turns in steps of 15 degrees."));
