@@ -108,6 +108,7 @@ public:
 
     // Cuts the outline at the chosen nodes. How it is then, only the host knows: it has no shape.
     std::optional<NodeEdit> cut() const;
+    bool canCut() const; // at one of them at least: not at the ends of an open contour
 
     // One contour of the object, for the picture. With what is being dragged.
     struct Part {

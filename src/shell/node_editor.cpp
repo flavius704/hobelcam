@@ -725,6 +725,15 @@ std::optional<NodeEdit> NodeEditor::addAt(const Spot& spot) {
                 std::move(parts));
 }
 
+bool NodeEditor::canCut() const {
+    return std::ranges::any_of(m_parts, [](const Part& part) {
+        for (std::size_t i = 0; i < part.nodes.size(); ++i)
+            if (part.isNode[i] && part.nodes[i].type != NodeType::End)
+                return true;
+        return false;
+    });
+}
+
 std::optional<NodeEdit> NodeEditor::cut() const {
     if (chosenNodes() == 0)
         return std::nullopt;

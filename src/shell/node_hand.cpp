@@ -127,9 +127,12 @@ void NodeHand::removeChosen() {
 
 void NodeHand::cut() {
     inTurn([this] {
+        // Ends are passed over if anything else is chosen, as within one object. If nothing else
+        // is, the host says why nothing is cut.
+        const bool isAnyCut = std::ranges::any_of(m_nodes.each(), &NodeEditor::canCut);
         NodeEdits cuts;
         for (const NodeEditor& editor : m_nodes.each())
-            if (auto cut = editor.cut())
+            if (auto cut = editor.cut(); cut && (editor.canCut() || !isAnyCut))
                 cuts.push_back(*std::move(cut));
         if (cuts.empty())
             emit cameToNothing();
