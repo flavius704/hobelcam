@@ -23,6 +23,7 @@
 #include <QTemporaryDir>
 #include <QTest>
 #include <QToolButton>
+#include <algorithm>
 
 #include <cmath>
 #include <csignal>
@@ -326,6 +327,62 @@ private slots:
         shop.act("Delete");
         QVERIFY(shop.settles());
         QVERIFY(shop.ids().contains(str("v1")));
+    }
+
+    // The other program undoes something else and then deletes the copy, and the window sees both
+    // in one picture. That leads to no original either.
+    void undoneAndDeletedInOnePicture() {
+        Shop shop(1);
+        shop.takeTransformTool();
+        shop.copy("100");
+        const QString copy = shop.selected().front();
+        QJsonArray zigzag;
+        for (int i = 0; i < 100; ++i)
+            zigzag.append(QJsonArray{0.5 * i, 100 + 10 * (i % 2)});
+        const QJsonObject drawn =
+            shop.agent->command("draw.polyline", obj({{"on", str("s1")}, {"points", zigzag}}));
+        const QString line = drawn.value(str("value")).toObject().value(str("id")).toString();
+        QVERIFY(!line.isEmpty());
+        const QJsonObject moved = shop.agent->command(
+            "transform.move", obj({{"objects", copy}, {"by", QJsonArray{0, 50}}}));
+        const std::int64_t first = moved.value(str("revision")).toInteger();
+        QVERIFY(first > 0);
+        QVERIFY(until([&] { return shop.client().view()->revision == first; }));
+        QCOMPARE(shop.selected(), QStringList{copy});
+        std::vector<std::int64_t> seen;
+        const auto watch = connect(&shop.client(), &ProjectClient::viewChanged, this,
+                                   [&] { seen.push_back(shop.client().view()->revision); });
+        // The array is too much for the pipe, and the window reads nothing before all is done, as
+        // the loop does not run. The host lets up to 32 pictures wait and then keeps the last only.
+        const auto runs = [&](const char* name, const QJsonObject& args) -> std::int64_t {
+            const std::int64_t id = shop.agent->sendCommand(name, args);
+            while (!shop.agent->replies.contains(id)) {
+                if (!shop.agent->socket().waitForReadyRead(20000))
+                    return -1;
+                shop.agent->pump();
+            }
+            const QJsonObject reply = Peer::content(shop.agent->replies.at(id));
+            return reply.value(str("revision")).toInteger();
+        };
+        QCOMPARE(runs("transform.array", obj({{"objects", line},
+                                              {"kind", str("grid")},
+                                              {"columns", 100},
+                                              {"rows", 90},
+                                              {"spacing", QJsonArray{60, 40}}})),
+                 first + 1);
+        QCOMPARE(runs("project.undo", {}), first + 2);
+        QCOMPARE(runs("arrange.delete", obj({{"objects", copy}})), first + 3);
+        const std::int64_t last = first + 43;
+        for (std::int64_t next = first + 4; next <= last; ++next)
+            QCOMPARE(runs("transform.move", obj({{"objects", line}, {"by", QJsonArray{0, 1}}})),
+                     next);
+        QVERIFY(until([&] { return shop.client().view()->revision == last; }));
+        QVERIFY(shop.settles());
+        disconnect(watch);
+        for (const std::int64_t revision : {first + 2, first + 3})
+            QVERIFY(std::ranges::find(seen, revision) == seen.end());
+        QCOMPARE(shop.ids(), (QStringList{str("v1"), line}));
+        QCOMPARE(shop.selected(), QStringList{});
     }
 
     // Back and forth over a copy, and then over a copy that was deleted.

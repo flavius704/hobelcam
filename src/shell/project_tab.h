@@ -334,6 +334,7 @@ private:
     std::optional<geom::Vec2> m_followed; // how far the next ones selected are from the last
     bool followCopies();
     std::vector<std::int64_t> m_undos; // the revisions they led to, if not shown yet
+    std::int64_t m_followedTo = 0;     // the revision that followCopies() saw last
     // Said once the window shows the revision.
     struct Conflict {
         std::int64_t revision = 0;
