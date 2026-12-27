@@ -65,11 +65,11 @@ public:
     CheckReport run() {
         const bool isDone = openOnes() && tinyOnes() && duplicates() &&
                             (!m_options.overlapsAndCrossings || (loops() && pairs()));
-        overlaps();
-        crossings();
+        // A limit leaves what was found until then to be told of, a cancelled check nothing.
+        const bool isTold = !m_isCancelled && overlaps() && crossings();
         std::ranges::stable_sort(
             m_findings, {}, [](const Finding& f) { return std::tuple(f.flaw, f.first, f.second); });
-        return {std::move(m_findings), isDone};
+        return {std::move(m_findings), isDone && isTold};
     }
 
 private:
@@ -114,10 +114,15 @@ private:
     }
 
     static constexpr std::size_t kEvery = 256;
+    static constexpr double kAllPairs = 0.99; // the part that is done then
 
+    bool goesOn(double part) {
+        m_isCancelled = m_isCancelled || !m_goesOn(part);
+        return !m_isCancelled;
+    }
     // `from` and `to` are the parts that are done at the start and end of a step.
     bool asks(std::size_t i, std::size_t count, double from, double to) {
-        return i % kEvery != 0 || m_goesOn(from + (to - from) * double(i) / double(count));
+        return i % kEvery != 0 || goesOn(from + (to - from) * double(i) / double(count));
     }
 
     // ---- One contour by itself
@@ -309,19 +314,19 @@ private:
         for (std::size_t i = 0; i < m_owners.size(); ++i) {
             if (isRepeated(m_owners[i].contour))
                 continue;
-            const double part = 0.35 + 0.65 * double(i) / double(m_owners.size());
-            bool goesOn = i % kEvery != 0 || m_goesOn(part);
-            if (goesOn)
+            const double part = 0.35 + (kAllPairs - 0.35) * double(i) / double(m_owners.size());
+            bool isOn = i % kEvery != 0 || goesOn(part);
+            if (isOn)
                 m_segments.at(grown(m_segments.box(i), kSame), [&](std::size_t k) {
                     if (k <= i || isRepeated(m_owners[k].contour))
                         return true;
                     ++count;
                     pair(i, k);
-                    goesOn = count < m_options.mostPairs && !isFull() &&
-                             (count % kEvery != 0 || m_goesOn(part));
-                    return goesOn;
+                    isOn = count < m_options.mostPairs && !isFull() &&
+                           (count % kEvery != 0 || goesOn(part));
+                    return isOn;
                 });
-            if (!goesOn)
+            if (!isOn)
                 return false;
         }
         return true;
@@ -366,7 +371,10 @@ private:
         return starts[s] + t * (starts[s + 1] - starts[s]);
     }
 
-    void overlaps() {
+    // Of these there can be a million, and it takes a while to find where on a curve they are.
+    bool goesOnWith(std::size_t i) { return i % kEvery != 0 || goesOn(kAllPairs); }
+
+    bool overlaps() {
         std::ranges::stable_sort(m_overlaps, {}, [](const Overlapping& each) {
             return std::tuple(each.first, each.second, each.segment, each.stretch.from);
         });
@@ -379,7 +387,8 @@ private:
             while (end < m_overlaps.size() && m_overlaps[end].first == m_overlaps[i].first &&
                    m_overlaps[end].second == m_overlaps[i].second)
                 ++end;
-            overlapsOf(i, end, starts, overlapping);
+            if (!overlapsOf(i, end, starts, overlapping))
+                return false;
             i = end;
         }
         // What runs along another for long enough does not cross it there as well.
@@ -387,6 +396,8 @@ private:
                           [](const Way& w) { return std::pair(w.contour, w.from); });
         std::ranges::stable_sort(m_unsure, {}, &Crossing::contour);
         for (std::size_t i = 0; i < m_unsure.size(); ++i) {
+            if (!goesOnWith(i))
+                return false;
             const Crossing& each = m_unsure[i];
             const Contour& contour = *m_contours[each.contour];
             if (i == 0 || m_unsure[i - 1].contour != each.contour)
@@ -401,11 +412,12 @@ private:
                 std::prev(after)->to < way - kSame)
                 m_crossings.push_back(each);
         }
+        return true;
     }
 
     // Of two contours, or of one with itself. Only where the stretches hang together for long
     // enough is it an overlap: what crosses another at many places does not run along it.
-    void overlapsOf(std::size_t begin, std::size_t end, const std::vector<double>& starts,
+    bool overlapsOf(std::size_t begin, std::size_t end, const std::vector<double>& starts,
                     std::vector<Way>& overlapping) {
         const std::uint32_t index = m_overlaps[begin].first;
         const std::uint32_t other = m_overlaps[begin].second;
@@ -419,6 +431,8 @@ private:
         };
         std::vector<Chain> chains;
         for (std::size_t i = begin; i < end; ++i) {
+            if (!goesOnWith(i))
+                return false;
             const Overlapping& each = m_overlaps[i];
             const double from = along(contour, starts, each.segment, each.stretch.from);
             const double to = along(contour, starts, each.segment, each.stretch.to);
@@ -457,24 +471,27 @@ private:
         }
         if (all.size > 0.0)
             m_findings.push_back(all);
+        return true;
     }
 
-    void crossings() {
+    bool crossings() {
         std::ranges::stable_sort(m_crossings, {}, &Crossing::contour);
         for (std::size_t i = 0; i < m_crossings.size();) {
             const std::uint32_t contour = m_crossings[i].contour;
             std::size_t end = i;
             while (end < m_crossings.size() && m_crossings[end].contour == contour)
                 ++end;
-            crossingsOf(contour, i, end);
+            if (!crossingsOf(contour, i, end))
+                return false;
             i = end;
         }
+        return true;
     }
 
     // Segments that follow each other meet at their common end, and with tiny ones between them
     // others do, too. That is no crossing: along the contour it is one place, not two.
     // Where it crosses itself in a corner, several pairs of segments find the same crossing.
-    void crossingsOf(std::uint32_t index, std::size_t begin, std::size_t end) {
+    bool crossingsOf(std::uint32_t index, std::size_t begin, std::size_t end) {
         const Contour& contour = *m_contours[index];
         const std::vector<double> starts = startsOf(contour);
         const double whole = starts.back();
@@ -488,6 +505,8 @@ private:
         };
         std::vector<Place> places;
         for (std::size_t i = begin; i < end; ++i) {
+            if (!goesOnWith(i))
+                return false;
             const Crossing& each = m_crossings[i];
             const auto [from, to] =
                 std::minmax({wayTo(each.segmentA, each.ta), wayTo(each.segmentB, each.tb)});
@@ -508,11 +527,13 @@ private:
         if (!kept.empty())
             m_findings.push_back(
                 {Flaw::SelfCrossing, index, index, kept.front().point, 0.0, kept.size()});
+        return true;
     }
 
     const std::vector<const Contour*>& m_contours;
     const CheckOptions& m_options;
     const std::function<bool(double)>& m_goesOn;
+    bool m_isCancelled = false;
     std::vector<Owner> m_owners;           // of every segment
     std::vector<std::size_t> m_firstOwner; // of every contour
     BoxTree m_segments;                    // made from the two above

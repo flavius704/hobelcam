@@ -49,7 +49,8 @@ struct CheckOptions {
 
 struct CheckReport {
     std::vector<Finding> findings; // by flaw, then by contour
-    // False if a limit was reached or goesOn() said no. What was found until then is right.
+    // False if a limit was reached or goesOn() said no. What was found until then is right. After
+    // a no, overlaps and crossings are left out.
     bool isComplete = true;
 };
 
