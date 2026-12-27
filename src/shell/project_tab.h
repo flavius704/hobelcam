@@ -257,6 +257,7 @@ private:
     };
     CornerPicker m_corners;
     Transformer m_transformer;
+    bool m_isPullEarly = false; // something was on its way when the mouse was pressed
     QPointer<TransformPanel> m_transformPanel;
     QPointer<ShapePanel> m_shapePanel;
     // What the host was asked about last, and the revision that its answer is from.

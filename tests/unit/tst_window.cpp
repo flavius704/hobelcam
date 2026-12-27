@@ -8357,6 +8357,26 @@ private slots:
                  qPrintable(frameOf(shop, 0)));
     }
 
+    // Something else changes while a handle is held, and the numbers go on being about the pull.
+    void numbersOfAPullStay() {
+        QSettings().remove(str("transformTool"));
+        Workshop shop(2);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        const auto both = Qt::ShiftModifier | Qt::ControlModifier;
+        Pulling right{shop, kRight};
+        right.take(both);
+        right.go({150, 25}, both);
+        QCOMPARE(numbers.shows("width"), Numbers::shown(140));
+        const std::int64_t revision = shop.project().view()->revision;
+        QVERIFY(shop.isDoneUnseen("transform.move",
+                                  obj({{"objects", str("v2")}, {"by", QJsonArray{0.0, 90.0}}})));
+        QVERIFY(until([&] { return shop.project().view()->revision > revision; }));
+        QCOMPARE(numbers.shows("width"), Numbers::shown(140));
+        right.release(both);
+        QVERIFY(numbers.brings("10.00,10.00 150.00,40.00"));
+    }
+
     // The first one is refused while the next one is still held.
     void refusedWhileTheNextIsHeld() {
         QSettings().remove(str("transformTool"));

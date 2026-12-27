@@ -105,11 +105,13 @@ QString cutHint(Scissors::Cut::Kind kind) {
 }
 
 // Worked out from two views, so not to the last bit.
+bool isSameBox(const geom::Bounds& a, const geom::Bounds& b) {
+    return geom::distance(a.min, b.min) <= geom::tol::kSamePoint &&
+           geom::distance(a.max, b.max) <= geom::tol::kSamePoint;
+}
+
 bool isSamePiece(const geom::Contour& a, const geom::Contour& b) {
-    const geom::Bounds in = a.bounds();
-    const geom::Bounds out = b.bounds();
-    return geom::distance(in.min, out.min) <= geom::tol::kSamePoint &&
-           geom::distance(in.max, out.max) <= geom::tol::kSamePoint &&
+    return isSameBox(a.bounds(), b.bounds()) &&
            std::abs(a.length() - b.length()) <= geom::tol::kSamePoint;
 }
 
@@ -201,13 +203,24 @@ ProjectTab::ProjectTab(Hosts hosts, proto::ProjectPath path, proto::Mode mode, Q
                 inTurn({Waiting::Kind::Edit, [this, ids, by] { m_copy->move(ids, by); }});
             });
     connect(m_canvas, &Canvas::pullAsked, this,
-            [this](const std::vector<doc::Id>& ids, const Pull& pull) {
-                inTurn({Waiting::Kind::Edit, [this, ids, pull] {
-                            const PathTool& tool = transformTool(pull.command());
-                            m_copy->pull(ids, pull.command(), pull.args(), pull.transform(),
-                                         whyNot(tool), whenDone(tool));
+            [this](const std::vector<doc::Id>& ids, const Pull& pull, const geom::Bounds& box) {
+                const auto act = [this, ids, pull] {
+                    const PathTool& tool = transformTool(pull.command());
+                    m_copy->pull(ids, pull.command(), pull.args(), pull.transform(), whyNot(tool),
+                                 whenDone(tool));
+                };
+                if (!m_isPullEarly && !m_copy->isBehind())
+                    return inTurn({Waiting::Kind::Edit, act});
+                inTurn({Waiting::Kind::Order, [this, act, box] {
+                            if (m_transformer.isEmpty() || !isSameBox(box, m_transformer.box()))
+                                return giveUpThis(tr("What was done before has changed the size or "
+                                                     "place meanwhile. Pull at the handle again."));
+                            act();
                         }});
             });
+    // What is pulled then is about a picture that something on its way can change.
+    connect(m_canvas, &Canvas::gestureBegan, this,
+            [this] { m_isPullEarly = m_copy && m_copy->isBehind(); });
     connect(m_canvas, &Canvas::pulled, this, [this] {
         if (m_transformPanel)
             m_transformPanel->follow(m_canvas->pull(), m_canvas->pulledPoint());
@@ -1350,6 +1363,9 @@ void ProjectTab::showTransformer() {
     m_canvas->setReference(m_transformer.point());
     m_canvas->setBox(m_transformer.isEmpty() ? std::nullopt : std::optional(m_transformer.box()));
     m_transformPanel->refresh(areOthers);
+    // What a handle does goes on.
+    if (m_canvas->pull() || m_canvas->pulledPoint())
+        m_transformPanel->follow(m_canvas->pull(), m_canvas->pulledPoint());
     if (m_transformer.isEmpty() && m_canvas->isPicking())
         pickReference(false);
 }
