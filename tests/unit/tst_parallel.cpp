@@ -326,6 +326,49 @@ private slots:
         }
     }
 
+    // Told without the offset of another line: the result ends at right angles to what can be seen
+    // of the ends, with nothing round them, and one curve has no corner that could be sharp.
+    void endsBesideTinyHandles() {
+        std::mt19937 random(38);
+        const auto between = [&](double low, double high) {
+            return low + (high - low) * (double(random()) / 4294967296.0);
+        };
+        const auto besideIt = [](Vec2 from, Vec2 to, double way) {
+            return Vec2{from.y - to.y, to.x - from.x} * (way / distance(from, to));
+        };
+        const Vec2 start{0, 0};
+        const Vec2 end{60, 0};
+        for (int i = 0; i < 150; ++i) {
+            const auto tiny = [&] {
+                return rotated(Vec2{std::pow(10.0, between(-7, -2)), 0}, between(0, 2 * pi));
+            };
+            // Bent so little that nothing of the result is hidden.
+            const Vec2 seen{between(20, 30), between(-8, 8)};
+            const Contour first =
+                *Contour::fromSegments({Segment::cubic(start, start + tiny(), seen, end)}, false);
+            const Contour both = *Contour::fromSegments(
+                {Segment::cubic(start, start + tiny(), end + tiny(), end)}, false);
+            for (const bool isBoth : {false, true}) {
+                const Contour& line = isBoth ? both : first;
+                const Vec2 leavesTo = isBoth ? end : seen;
+                const Vec2 comesFrom = isBoth ? start : seen;
+                for (const LineSide side : {kLeft, kRight}) {
+                    const double way = side == kLeft ? 3.0 : -3.0;
+                    for (const OffsetCorners corners : {kRound, kSharp, kBevel}) {
+                        const auto made = parallel(line, 3.0, side, corners);
+                        QVERIFY(made && made->size() == 1);
+                        const Contour& part = made->front();
+                        const Vec2 from = start + besideIt(start, leavesTo, way);
+                        const Vec2 to = end + besideIt(comesFrom, end, way);
+                        QVERIFY2(distance(part.start(), from) < 0.05, qPrintable(text(made)));
+                        QVERIFY2(distance(part.end(), to) < 0.05, qPrintable(text(made)));
+                        QVERIFY(std::abs(total(*made) - line.length()) < 5.0);
+                    }
+                }
+            }
+        }
+    }
+
     // A node close to a tip changes nothing.
     void cutBesideTheTip_data() {
         QTest::addColumn<double>("across");
