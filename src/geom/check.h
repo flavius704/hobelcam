@@ -49,14 +49,15 @@ struct CheckOptions {
 
 struct CheckReport {
     std::vector<Finding> findings; // by flaw, then by contour
-    // False if a limit was reached or goesOn() said no. What was found until then is right.
+    // False if a limit was reached or goesOn() said no. What was found until then is right. After
+    // a no, overlaps and crossings are left out or not all there.
     bool isComplete = true;
 };
 
 // Contours count as the same, and as running along each other, up to tol::kCurve apart.
 // A duplicate is reported with the first contour it is the same as. What crosses or overlaps is
-// then only told of that one. An overlap has to be longer than tol::kJoinGap in all: segments
-// as short as the tolerance are close to each other anyway.
+// then only told of that one. An overlap has to be longer than tol::kJoinGap in one stretch
+// that hangs together: segments as short as the tolerance are close to each other anyway.
 // goesOn(part) is asked now and then, with the part that is done.
 CheckReport check(const std::vector<const Contour*>& contours, const CheckOptions& options,
                   const std::function<bool(double)>& goesOn);

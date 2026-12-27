@@ -594,6 +594,47 @@ private slots:
             QCOMPARE(now, stop);
         }
     }
+
+    // Where on a curve its crossings are takes longer to find out than that there are some.
+    void stopsAfterThePairs() {
+        std::mt19937_64 random(29);
+        std::uniform_real_distribution<double> any(0.0, 1000.0);
+        const auto point = [&] { return Vec2{any(random), any(random)}; };
+        ContourBuilder build(point());
+        for (int i = 0; i < 150; ++i) {
+            const Vec2 a = point(), b = point();
+            build.cubicTo(a, b, point());
+        }
+        const Contour curves = *build.open();
+        // Two that run along each other in thousands of steps.
+        std::vector<Vec2> steps;
+        for (int i = 0; i < 3000; ++i)
+            steps.push_back({0.1 * i, 2000.0 + 5.0 * std::sin(0.01 * i)});
+        const Contour line = through(steps);
+        const Contour same = through({steps.begin(), steps.end() - 1});
+        const std::vector<const Contour*> all{&curves, &line, &same};
+        std::vector<double> parts;
+        const auto whole = check(all, {}, [&](double part) {
+            parts.push_back(part);
+            return true;
+        });
+        QVERIFY(whole.isComplete);
+        const auto crossing = std::ranges::find(whole.findings, Flaw::SelfCrossing, &Finding::flaw);
+        QVERIFY(crossing != whole.findings.end() && crossing->count > 3000);
+        QVERIFY(std::ranges::count(whole.findings, Flaw::Overlap, &Finding::flaw) == 1);
+        const auto isLate = [](double part) { return part >= 0.99; };
+        const auto late = std::ranges::count_if(parts, isLate);
+        QVERIFY(late > 20);
+        const std::size_t first = parts.size() - std::size_t(late) + 1;
+        for (const std::size_t stop : {first, first + std::size_t(late) / 2, parts.size()}) {
+            std::size_t now = 0;
+            const auto part = check(all, {}, [&](double) { return ++now < stop; });
+            QVERIFY(!part.isComplete);
+            QCOMPARE(now, stop);
+            QVERIFY(std::ranges::none_of(
+                part.findings, [](const Finding& f) { return f.flaw == Flaw::SelfCrossing; }));
+        }
+    }
 };
 
 HOBEL_TEST_MAIN(TestCheck)
