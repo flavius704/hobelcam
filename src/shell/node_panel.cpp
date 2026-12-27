@@ -112,7 +112,7 @@ NodePanel::NodePanel(QWidget* parent)
     all->addLayout(row);
 }
 
-void NodePanel::refresh(const NodeEditor& editor, const QString& why) {
+void NodePanel::refresh(const NodeEditors& nodes, const QString& why) {
     // Otherwise Qt would pass the keyboard on to whatever comes next.
     const auto enable = [this](QWidget* widget, bool isEnabled) {
         if (!isEnabled && widget->hasFocus())
@@ -121,10 +121,10 @@ void NodePanel::refresh(const NodeEditor& editor, const QString& why) {
     };
     for (std::size_t i = 0; i < kNodeActions; ++i)
         // While something is dragged they stay as they were, instead of flickering.
-        if (!editor.isGrabbed())
-            enable(m_actions[i], editor.can(static_cast<NodeAction>(i)));
-    enable(m_cut, editor.chosenNodes() > 0);
-    const auto place = editor.place();
+        if (!nodes.isGrabbed())
+            enable(m_actions[i], nodes.can(static_cast<NodeAction>(i)));
+    enable(m_cut, nodes.chosenNodes() > 0);
+    const auto place = nodes.place();
     // What a person is typing for a node that has not moved stays.
     const bool isElsewhere = place != m_place || !place;
     m_place = place;
@@ -133,17 +133,17 @@ void NodePanel::refresh(const NodeEditor& editor, const QString& why) {
     enable(m_x, place.has_value());
     enable(m_y, place.has_value());
 
-    const auto nodes = static_cast<int>(editor.chosenNodes());
-    const auto segments = static_cast<int>(editor.chosenSegments());
-    if (!editor.object())
+    const auto points = static_cast<int>(nodes.chosenNodes());
+    const auto segments = static_cast<int>(nodes.chosenSegments());
+    if (nodes.isEmpty())
         m_hint->setText(why);
-    else if (nodes > 0 && segments > 0)
+    else if (points > 0 && segments > 0)
         m_hint->setText(
             tr("%1 and %2 chosen.")
-                .arg(tr("%n node(s)", nullptr, nodes), tr("%n segment(s)", nullptr, segments)));
-    else if (nodes > 0)
+                .arg(tr("%n node(s)", nullptr, points), tr("%n segment(s)", nullptr, segments)));
+    else if (points > 0)
         m_hint->setText(
-            tr("%n node(s) chosen. Drag them, or move them with the arrow keys.", nullptr, nodes));
+            tr("%n node(s) chosen. Drag them, or move them with the arrow keys.", nullptr, points));
     else if (segments > 0)
         m_hint->setText(
             tr("%n segment(s) chosen. Drag one to bend it, or press Delete to remove it.", nullptr,

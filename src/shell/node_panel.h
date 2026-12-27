@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #pragma once
 
-#include "shell/node_editor.h"
+#include "shell/node_editors.h"
 
 #include <QFrame>
 
@@ -23,7 +23,7 @@ public:
     explicit NodePanel(QWidget* parent = nullptr);
 
     // `why` is said if there is nothing to edit.
-    void refresh(const NodeEditor& editor, const QString& why);
+    void refresh(const NodeEditors& nodes, const QString& why);
     // The node could not go where the numbers say.
     void takeBack();
 

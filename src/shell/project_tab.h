@@ -11,6 +11,7 @@
 #include "shell/transformer.h"
 
 #include <QPointer>
+#include <QTimer>
 #include <QWidget>
 
 #include <cstdint>
@@ -40,7 +41,6 @@ class NodePanel;
 class SidePanel;
 class TransformPanel;
 struct DrawCall;
-struct NodeEdit;
 struct PanelEdit;
 struct PathTool;
 class WorkingCopy;
@@ -152,9 +152,9 @@ private:
     void goToNumbers(); // with the keyboard, as soon as they are there
     void beginToEditNodes();
     void showNodes(); // of the selected object, if it has any to change
-    void changeNodesOf(const doc::Id& object);
+    void changeNodesOf(const IdSet& objects);
     void showNodePanel();
-    void askWhetherPath(const doc::Id& object);
+    void askWhichArePaths(const IdSet& objects);
     void carryOut(const TransformOrder& order, const Transformer& about);
     void copyBy(const std::vector<doc::Id>& ids, const Transformer::Call& call, geom::Vec2 by);
     // What follows one of these tools once the host has done it to what is selected now.
@@ -213,6 +213,7 @@ private:
     void tryClose(bool save, bool discard);
     void closeAsked(const proto::RpcError& error);
     void refuseClose();
+    void askToCloseWithout();
     // Opens a question that leaves the other tabs alone. `answered` gets the number of the
     // button, or nothing for Cancel. The first one is the one for the return key.
     using Answered = std::function<void(std::optional<qsizetype>)>;
@@ -237,6 +238,8 @@ private:
     bool m_hasNotes = false;  // they have been shown
     QJsonArray m_disconnect;  // clients that the person has agreed to disconnect by that
     QPointer<QMessageBox> m_question;
+    QPointer<QMessageBox> m_unfinished; // the one that askToCloseWithout() shows
+    QTimer m_patience;                  // of close() with what is not finished
     QPointer<ImportDialog> m_importing;
     // To be selected once the window shows them.
     struct Imported {
@@ -285,11 +288,12 @@ private:
     QString m_noNodes; // why there are none
     // The object that the host was asked about last. The view does not say what is a group.
     struct Asked {
-        doc::Id object;
-        std::optional<bool> isPath; // once it has answered
+        IdSet objects;
+        std::optional<IdSet> paths; // those that are, once it has answered
     };
     Asked m_asked;
-    doc::Id m_nodesOf; // the object that is changed in the node tool, or may be if it is a path
+    // Who is selected in the node tool, if there are or may be paths among them.
+    IdSet m_nodesOf;
     std::deque<Waiting> m_waiting;
     bool m_isCarryingOut = false; // one of them
     bool m_hasLeftOut = false;    // some of them, because of what was refused last
