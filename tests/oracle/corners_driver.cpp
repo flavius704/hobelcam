@@ -618,29 +618,39 @@ Contour fine(const Contour& from) {
     return out;
 }
 
+// One random shape. Of the four sorts the last has fine steps between its nodes.
+void random(unsigned seed, int sort) {
+    // A stream of its own for each, so that one can be repeated alone.
+    rng.seed(seed);
+    const int kinds = sort == 3 ? 1 : 1 + sort;
+    Region shape;
+    do {
+        shape = {blob({0, 0}, 5, 12, 3 + int(u(0, 7)), kinds)};
+        if (u(0, 1) < 0.4)
+            shape.push_back(blob({0, 0}, 0.8, 2.2, 3 + int(u(0, 3)), kinds));
+        if (u(0, 1) < 0.3)
+            shape.push_back(blob({u(14, 20), 0}, 1, 5, 3 + int(u(0, 4)), kinds));
+        if (sort == 3)
+            for (Contour& c : shape)
+                c = fine(c);
+    } while (!clean(shape));
+    const double d = 0.03 * std::pow(400., u(0, 1));
+    const std::string label = (sort == 3 ? "random fine " : "random ") + std::to_string(seed);
+    for (Side side : {Side::outwards, Side::inwards})
+        for (Corners c : {Corners::sharp, Corners::bevel})
+            run({label, shape, d, side, c});
+}
+
 void randomly(int rounds, unsigned seed) {
-    for (int round = 0; round < rounds; ++round) {
-        // A stream of its own for each, so that one can be repeated alone.
-        rng.seed(seed + static_cast<unsigned>(round));
-        const int kinds = round % 4 == 3 ? 1 : 1 + round % 4;
-        Region shape;
-        do {
-            shape = {blob({0, 0}, 5, 12, 3 + int(u(0, 7)), kinds)};
-            if (u(0, 1) < 0.4)
-                shape.push_back(blob({0, 0}, 0.8, 2.2, 3 + int(u(0, 3)), kinds));
-            if (u(0, 1) < 0.3)
-                shape.push_back(blob({u(14, 20), 0}, 1, 5, 3 + int(u(0, 4)), kinds));
-            if (round % 4 == 3)
-                for (Contour& c : shape)
-                    c = fine(c);
-        } while (!clean(shape));
-        const double d = 0.03 * std::pow(400., u(0, 1));
-        const std::string label =
-            (round % 4 == 3 ? "random fine " : "random ") + std::to_string(seed + unsigned(round));
-        for (Side side : {Side::outwards, Side::inwards})
-            for (Corners c : {Corners::sharp, Corners::bevel})
-                run({label, shape, d, side, c});
-    }
+    for (int round = 0; round < rounds; ++round)
+        random(seed + static_cast<unsigned>(round), round % 4);
+}
+
+// Shapes with lines, arcs and cubics that came out wrong before, by some 0.001 mm: all but one
+// beyond the centre of a bend, where the edge of a bevelled result is the curve of the centres.
+void onceWrong() {
+    for (const unsigned seed : {135U, 383U, 395U, 500U, 635U, 772U, 831U, 1431U, 1580U, 1599U})
+        random(seed, 2);
 }
 } // namespace
 
@@ -652,6 +662,7 @@ int main(int argc, char** argv) {
     only = argc > 3 ? argv[3] : "";
     counted();
     fixed();
+    onceWrong();
     randomly(rounds, seed);
     std::printf("%d cases, %d failures, %d not measured\n", cases, failures, unmeasured);
     return failures == 0 && unmeasured == 0 && cases > 0 ? 0 : 1;
