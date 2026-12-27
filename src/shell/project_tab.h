@@ -21,6 +21,7 @@
 #include <optional>
 #include <vector>
 
+class QFileDialog;
 class QLabel;
 class QMessageBox;
 class QProgressBar;
@@ -241,6 +242,7 @@ private:
     bool m_hasNotes = false;  // they have been shown
     QJsonArray m_disconnect;  // clients that the person has agreed to disconnect by that
     QPointer<QMessageBox> m_question;
+    QPointer<QFileDialog> m_savingAs;   // before closing
     QPointer<QMessageBox> m_unfinished; // the one that askToCloseWithout() shows
     QTimer m_patience;                  // of close() with what is not finished
     QPointer<ImportDialog> m_importing;

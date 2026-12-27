@@ -3,12 +3,14 @@
 // much or fail. For tst_host it makes its projects itself, and with HOBEL_TEST_FILES, for
 // tst_host_files, it opens and saves files as the program does.
 #include "doc/commands.h"
+#include "hobel/file_writer.h"
 #include "hobel/hbl_store.h"
 #include "hobel/run_host.h"
 #include "unit/doc_samples.h"
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
+#include <QFileInfo>
 #include <QThread>
 
 #include <new>
@@ -49,6 +51,18 @@ QJsonObject big(const Arguments& a) {
     return {{str("text"), QString(a.integer("size"), u'x')}};
 }
 
+// Files whose names begin with "given-up" come out as if somebody had stopped it meanwhile, those
+// that begin with "slow" take a while.
+Result<std::vector<ImportNote>> writeAsNamed(const CommandContext& context, const Sheet& sheet,
+                                             const ExportRequest& request) {
+    const QString name = QFileInfo(request.file).fileName();
+    if (name.startsWith(u"given-up"))
+        return CommandContext::cancelled();
+    if (name.startsWith(u"slow"))
+        QThread::msleep(1600);
+    return host::writeDrawing(context, sheet, request);
+}
+
 Registry commands(bool hasFiles) {
     Registry r;
     const auto check = [](const Result<bool>& added) {
@@ -64,6 +78,8 @@ Registry commands(bool hasFiles) {
 
     if (hasFiles)
         check(addFileCommands(r));
+    if (hasFiles)
+        check(addExportCommand(r, writeAsNamed));
     for (const char* name : hasFiles
                                 ? std::vector<const char*>{}
                                 : std::vector{"project.open", "project.new", "project.recover"}) {

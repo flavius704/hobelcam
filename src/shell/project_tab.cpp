@@ -2117,6 +2117,8 @@ void ProjectTab::saveAs() {
 
 void ProjectTab::askPath(Saved done) {
     auto* dialog = new QFileDialog(this, tr("Save Project As"));
+    if (done)
+        m_savingAs = dialog;
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->setAcceptMode(QFileDialog::AcceptSave);
     dialog->setNameFilter(tr("HobelCAM projects (*.hbl)"));
@@ -2244,6 +2246,7 @@ void ProjectTab::stayOpen(const proto::RpcError& why) {
         return;
     m_patience.stop();
     delete m_question;
+    delete m_savingAs;
     dropWaiting(Waiting::Kind::Close);
     refuseClose();
     carryOutWaiting();
@@ -2277,9 +2280,14 @@ void ProjectTab::tryClose(bool save, bool discard) {
 }
 
 void ProjectTab::closeAsked(const proto::RpcError& error) {
+    // stayOpen() was faster, and its question is the one that matters.
+    if (!m_isLeaving)
+        return;
     const QString code = error.code();
     // Saves in a step of its own, so that what stands in its way can be asked.
     const Saved thenClose = [this](bool isSaved) {
+        if (!m_isLeaving)
+            return;
         if (isSaved)
             tryClose(false, false);
         else

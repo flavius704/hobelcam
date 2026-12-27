@@ -16911,6 +16911,168 @@ private slots:
         QVERIFY2(box->text().contains(str("changed by another program")), qPrintable(box->text()));
     }
 
+    // Somebody gave the export up, not closing. So the project stays, and nothing is asked.
+    void aCancelledExportKeepsItOpen() {
+        makeFile("a.hbl");
+        Hosts slow = hosts();
+        slow.program = str(HOBEL_SLOW_HOST);
+        MainWindow window(slow);
+        window.show();
+        window.openProject(file("a.hbl"));
+        QVERIFY(shows(window, 0));
+        auto& c = const_cast<ProjectClient&>(window.project(0)->client());
+        c.command(str("test.slow"), obj({{"ms", 500}}), {});
+        action(window, "Export Sheet...")->trigger();
+        QVERIFY(chooseFile(window, file("given-up.svg")));
+        action(window, "Close Project")->trigger();
+        QTest::qWait(2000);
+        QCOMPARE(window.projectCount(), 1);
+        QCOMPARE(c.state(), ProjectClient::State::Ready);
+        for (const QMessageBox* box : window.findChildren<QMessageBox*>())
+            QVERIFY2(!box->text().contains(str("before closing")), qPrintable(box->text()));
+        QVERIFY(!QFile::exists(file("given-up.svg")));
+        // Closing can be asked for again.
+        qDeleteAll(window.findChildren<QMessageBox*>());
+        action(window, "Close Project")->trigger();
+        QVERIFY(press(question(window), "Don't Save"));
+        QVERIFY(until([&] { return window.projectCount() == 0; }));
+    }
+
+    // The answer about the save is on its way when closing is asked for after all. Then that one
+    // counts, and no question of closing takes its place.
+    void aRefusedSaveCrossesTheClose() {
+        makeFile("a.hbl");
+        write("b.hbl", "mine");
+        Hosts slow = hosts();
+        slow.program = str(HOBEL_SLOW_HOST);
+        MainWindow window(slow);
+        window.show();
+        window.openProject(file("a.hbl"));
+        QVERIFY(shows(window, 0));
+        auto& c = const_cast<ProjectClient&>(window.project(0)->client());
+        c.command(str("test.slow"), obj({{"ms", 1600}}), {});
+        action(window, "Save As...")->trigger();
+        QVERIFY(chooseFile(window, file("b.hbl")));
+        action(window, "Close Project")->trigger();
+        QMessageBox* box = question(window);
+        QVERIFY(box && box->text().contains(str("not finished yet")));
+        QThread::msleep(1500); // the window does not hear the answer
+        QVERIFY(press(box, "Close Without Waiting"));
+        QCOMPARE(c.state(), ProjectClient::State::Closing);
+        QTest::qWait(1000);
+        const auto boxes = window.findChildren<QMessageBox*>();
+        QCOMPARE(boxes.size(), 1);
+        QVERIFY2(boxes.front()->text().contains(str("b.hbl")), qPrintable(boxes.front()->text()));
+        QCOMPARE(window.projectCount(), 1);
+        QVERIFY(press(boxes.front(), "Cancel"));
+        QTest::qWait(100);
+        QCOMPARE(window.projectCount(), 1);
+        action(window, "Close Project")->trigger();
+        QVERIFY(press(question(window), "Don't Save"));
+        QVERIFY(until([&] { return window.projectCount() == 0; }));
+    }
+
+    // What says that a file was not written comes in place of the question about closing.
+    void theQuestionGoesWithARefusedFile() {
+        makeFile("a.hbl");
+        Hosts slow = hosts();
+        slow.program = str(HOBEL_SLOW_HOST);
+        MainWindow window(slow);
+        window.show();
+        window.openProject(file("a.hbl"));
+        QVERIFY(shows(window, 0));
+        auto& c = const_cast<ProjectClient&>(window.project(0)->client());
+        c.command(str("test.slow"), obj({{"ms", 2000}}), {});
+        action(window, "Save As...")->trigger();
+        QVERIFY(chooseFile(window, file("none/c.hbl")));
+        action(window, "Close Project")->trigger();
+        const QMessageBox* box = question(window);
+        QVERIFY(box && box->text().contains(str("not finished yet")));
+        QTest::qWait(2000);
+        const auto boxes = window.findChildren<QMessageBox*>();
+        QCOMPARE(boxes.size(), 1);
+        QVERIFY2(boxes.front()->text().contains(str("was not saved")),
+                 qPrintable(boxes.front()->text()));
+        QCOMPARE(window.projectCount(), 1);
+    }
+
+    // Nor does the dialog that asks where to save before closing outlast it. What is chosen there
+    // would close the project after all.
+    void theFileDialogGoesWithARefusedExport() {
+        Hosts slow = hosts();
+        slow.program = str(HOBEL_SLOW_HOST);
+        MainWindow window(slow);
+        window.show();
+        window.newProject({600, 400});
+        QVERIFY(shows(window, 0) && draw(window, 0));
+        auto& c = const_cast<ProjectClient&>(window.project(0)->client());
+        c.command(str("test.slow"), obj({{"ms", 3000}}), {});
+        action(window, "Export Sheet...")->trigger();
+        QVERIFY(chooseFile(window, file("none/c.svg")));
+        action(window, "Close Project")->trigger();
+        QVERIFY(press(question(window), "Close Without Waiting"));
+        QVERIFY(press(question(window), "Save"));
+        QVERIFY(until([&] { return window.findChild<QFileDialog*>(); }));
+        QVERIFY(until([&] {
+            const QMessageBox* box = question(window);
+            return box && box->text().contains(str("was not exported"));
+        }));
+        QVERIFY(until([&] { return !window.findChild<QFileDialog*>(); }));
+        QCOMPARE(window.projectCount(), 1);
+    }
+
+    // The answers about an export and about closing are both on their way. The first one keeps the
+    // project open, so the second one asks nothing.
+    void aRefusedExportCrossesTheClose() {
+        makeFile("a.hbl");
+        Hosts slow = hosts();
+        slow.program = str(HOBEL_SLOW_HOST);
+        MainWindow window(slow);
+        window.show();
+        window.openProject(file("a.hbl"));
+        QVERIFY(shows(window, 0) && draw(window, 0));
+        auto& c = const_cast<ProjectClient&>(window.project(0)->client());
+        action(window, "Export Sheet...")->trigger();
+        QVERIFY(chooseFile(window, file("none/slow.svg")));
+        action(window, "Close Project")->trigger();
+        QMessageBox* box = question(window);
+        QVERIFY(box && box->text().contains(str("not finished yet")));
+        QThread::msleep(1500); // the window does not hear the answer
+        QVERIFY(press(box, "Close Without Waiting"));
+        QCOMPARE(c.state(), ProjectClient::State::Closing);
+        QVERIFY(until([&] { return c.state() == ProjectClient::State::Ready; }));
+        QTest::qWait(300);
+        const auto boxes = window.findChildren<QMessageBox*>();
+        QCOMPARE(boxes.size(), 1);
+        QVERIFY2(boxes.front()->text().contains(str("was not exported")),
+                 qPrintable(boxes.front()->text()));
+        QCOMPARE(window.projectCount(), 1);
+    }
+
+    // The save that closing asked for comes after an export that was refused. It is done, but the
+    // project stays open.
+    void aSaveOfClosingAfterARefusedExport() {
+        Hosts slow = hosts();
+        slow.program = str(HOBEL_SLOW_HOST);
+        MainWindow window(slow);
+        window.show();
+        window.newProject({600, 400});
+        QVERIFY(shows(window, 0) && draw(window, 0));
+        auto& c = const_cast<ProjectClient&>(window.project(0)->client());
+        c.command(str("test.slow"), obj({{"ms", 3000}}), {});
+        action(window, "Export Sheet...")->trigger();
+        QVERIFY(chooseFile(window, file("none/c.svg")));
+        action(window, "Close Project")->trigger();
+        QVERIFY(press(question(window), "Close Without Waiting"));
+        QVERIFY(press(question(window), "Save"));
+        QVERIFY(chooseFile(window, file("n.hbl")));
+        QVERIFY(!QFile::exists(file("n.hbl")));
+        QVERIFY(until([&] { return QFile::exists(file("n.hbl")); }));
+        QTest::qWait(500);
+        QCOMPARE(window.projectCount(), 1);
+        QCOMPARE(c.state(), ProjectClient::State::Ready);
+    }
+
     // The question about what is unfinished makes room for one about a save, and then closing can
     // still be asked for.
     void aRefusedSaveDuringTheQuestion() {
@@ -18335,6 +18497,7 @@ private slots:
         QTest::addColumn<QString>("entry");
         QTest::newRow("save") << str("Save");
         QTest::newRow("save as") << str("Save As...");
+        QTest::newRow("export") << str("Export Sheet...");
     }
     void leavesPastWhatClosingCancels() {
         QFETCH(const QString, entry);
@@ -18358,7 +18521,7 @@ private slots:
         // It waits in the host, behind what the agent does.
         action(window, qPrintable(entry))->trigger();
         if (entry != u"Save")
-            QVERIFY(chooseFile(window, file("c.hbl")));
+            QVERIFY(chooseFile(window, file(entry == u"Export Sheet..." ? "c.svg" : "c.hbl")));
         window.close();
         QVERIFY(press(question(window), "Close Without Waiting"));
         QVERIFY(until([&] {
