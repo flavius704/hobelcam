@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: EUPL-1.2
+#include "io/disk.h"
 #include "io/hbl_format.h"
 #include "io/staged_file.h"
 #include "support/test_main.h"
@@ -344,6 +345,58 @@ private slots:
             }
             QVERIFY(!hasThrown);
         }
+    }
+
+    // A program that ended in the one moment in which the file has a short name.
+    void leftOverOfALongName() {
+        const QString name(255, u'x');
+        const QString file = m_dir->filePath(name);
+        const auto leftOver = [&](const QString& of, const char* end) {
+            const QByteArray hash = contentHash(of.toUtf8()).toHex().first(16);
+            const QString path = str(".hobelcam-" + hash + end);
+            QFile there(m_dir->filePath(path));
+            return there.open(QIODevice::WriteOnly) ? path : QString();
+        };
+        QVERIFY(!leftOver(name, "0123456789abcdef").isEmpty());
+        QVERIFY(!leftOver(name, "00000000ffffffff").isEmpty());
+        // None of its own.
+        QStringList kept{str("job.hbl"),
+                         leftOver(name + u'x', "0123456789abcdef"),
+                         leftOver(name, "0123456789abcdef0"),
+                         leftOver(name, "0123456789abcde"),
+                         leftOver(name, "0123456789abcdeg"),
+                         leftOver(name, "")};
+        StagedFile staged(file);
+        QVERIFY(!staged.writeBytes("text", goesOn));
+        QVERIFY(!staged.replace());
+        QCOMPARE(bytesOf(file), "text");
+        kept << name;
+        kept.sort();
+        QStringList now = files();
+        now.sort();
+        QCOMPARE(now, kept);
+    }
+
+    // Windows takes this only if it is asked in its own way.
+    void longPath() {
+        const QString folder = m_dir->filePath(QString(120, u'a') + u'/' + QString(120, u'b'));
+        QVERIFY(QDir().mkpath(folder));
+        for (const int length : {8, 248, 249, 255}) {
+            const QString file = folder + u'/' + QString(length, u'x');
+            for (const char* text : {"first", "second"}) {
+                StagedFile staged(file);
+                QVERIFY(!staged.writeBytes(text, goesOn));
+                QVERIFY(!staged.replace());
+                QCOMPARE(bytesOf(file), text);
+            }
+        }
+        QCOMPARE(QDir(folder).entryList(QDir::Files | QDir::Hidden).size(), 4);
+    }
+
+    void longestNames() {
+        QCOMPARE(longestName(m_dir->path()), 255);
+        QCOMPARE(longestName(m_dir->filePath(str("nowhere"))), 255);
+        QCOMPARE(nameLength(QString(10, QChar(0x17e))), 20);
     }
 
     // Something else has the name by the time of the replacing.
