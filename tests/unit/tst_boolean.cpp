@@ -228,6 +228,7 @@ private slots:
     void shortEdgeAtCorner();
     void majorArcsAfterSnapping();
     void partsLimit();
+    void tooManyPartsEndEarly();
     void refusals();
     void againstOracle();
     void areaIdentities();
@@ -817,6 +818,24 @@ void TestBoolean::partsLimit() {
     few.mostWithCuts = 2 * parts;
     QVERIFY(combine(BooleanOperation::Union, row, {}, {}, &few));
     QVERIFY(!few.isExceeded);
+}
+
+// Too many parts are noticed while they are made, not when they already fill the memory. It asks
+// once for each 10,000 edges and parts, so the number of questions tells how far it came.
+void TestBoolean::tooManyPartsEndEarly() {
+    std::vector<Contour> apart;
+    for (int i = 0; i < 20000; ++i)
+        apart.push_back(circle({i % 200 * 30.0, i / 200 * 30.0}, 10));
+    const Region many = region(apart, FillRule::NonZero); // 40,000 edges, 80,000 parts
+    const auto asked = [&](std::size_t most) {
+        int count = 0;
+        PartsLimit limit{100000, most};
+        const auto made = mergeOverlaps(many, [&](double) { return ++count > 0; }, &limit);
+        return made || !limit.isExceeded ? -1 : count;
+    };
+    QCOMPARE(asked(20000), 2); // while the first half of the edges is added
+    QCOMPARE(asked(40000), 6); // all edges, and the parts of the first half
+    QCOMPARE(asked(80000), -1);
 }
 
 // The same rectangle several times, with corners a little more than the tolerance apart: they
