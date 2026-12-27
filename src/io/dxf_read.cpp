@@ -125,6 +125,8 @@ private:
     std::optional<DxfObject> objectAt(DxfRecords& records, DxfRecord& record, bool& more);
 
     // False when a limit is passed, and then the error is set.
+    // Whether `object` cannot come in, and says so for all its copies at once.
+    bool noteUnread(const DxfObject& object, qint64 copies);
     bool draw(const DxfObject& object, const Placement& place, const QByteArray& insertLayer,
               int depth);
     bool drawInsert(const DxfInsert& insert, const Placement& place, const QByteArray& layer,
@@ -411,25 +413,28 @@ ImportedLayer& Reader::layerNamed(const QByteArray& raw) {
     return m_builder.layers()[*known];
 }
 
+bool Reader::noteUnread(const DxfObject& object, qint64 copies) {
+    const auto note = [&](const char* code) {
+        m_builder.note(code, QString::fromLatin1(object.kind), copies);
+        return true;
+    };
+    // The windows on a page for printing show the drawing and are not part of it.
+    if (object.paper)
+        return object.kind == "VIEWPORT" || note("paper_space");
+    if (object.hidden)
+        return note("hidden");
+    if (object.fault != DxfObject::Fault::None)
+        return note(object.fault == DxfObject::Fault::Invalid ? "invalid" : "unsupported");
+    return false;
+}
+
 bool Reader::draw(const DxfObject& object, const Placement& place, const QByteArray& insertLayer,
                   int depth) {
     if (!work(object.weight))
         return false;
+    if (noteUnread(object, 1))
+        return true;
     const QString kind = QString::fromLatin1(object.kind);
-    if (object.paper) {
-        // The windows on such a page show the drawing and are not part of it.
-        if (object.kind != "VIEWPORT")
-            m_builder.note("paper_space", kind);
-        return true;
-    }
-    if (object.hidden) {
-        m_builder.note("hidden", kind);
-        return true;
-    }
-    if (object.fault != DxfObject::Fault::None) {
-        m_builder.note(object.fault == DxfObject::Fault::Invalid ? "invalid" : "unsupported", kind);
-        return true;
-    }
     const QByteArray& layerName = object.layer == "0" ? insertLayer : object.layer;
     if (const auto* insert = std::get_if<DxfInsert>(&object.shape))
         return drawInsert(*insert, place, layerName, depth);
@@ -487,8 +492,15 @@ bool Reader::drawInsert(const DxfInsert& insert, const Placement& place, const Q
         m_builder.note("recursive_block", name, copies);
         return true;
     }
-    // An empty block may have a billion copies.
-    if (block.objects.empty())
+    // A block with nothing to draw may have a billion copies.
+    std::vector<const DxfObject*> drawn;
+    for (const DxfObject& object : block.objects) {
+        if (!noteUnread(object, copies))
+            drawn.push_back(&object);
+        else if (!work(object.weight))
+            return false;
+    }
+    if (drawn.empty())
         return true;
     Placement fromBase;
     fromBase.o = {-block.base.x, -block.base.y, -block.base.z};
@@ -500,8 +512,8 @@ bool Reader::drawInsert(const DxfInsert& insert, const Placement& place, const Q
                       copy.o.y + column * insert.column.y + row * insert.row.y,
                       copy.o.z + column * insert.column.z + row * insert.row.z};
             const Placement whole = compose(place, compose(copy, fromBase));
-            for (const DxfObject& object : block.objects)
-                if (!draw(object, whole, layer, depth + 1))
+            for (const DxfObject* object : drawn)
+                if (!draw(*object, whole, layer, depth + 1))
                     return false;
         }
     }
