@@ -19,6 +19,13 @@ namespace hobel::geom {
 
 namespace {
 
+// Which part of the work is done after each step, in drawings with many segments.
+constexpr double kMerged = 0.05; // the given region
+constexpr double kPassed = 0.3;
+constexpr double kOutlined = 0.95;
+// For detail::Asking. A curve is fitted with arcs.
+constexpr std::size_t kEdge = 5000;
+
 // tan(180° / 4): the bulge of a half circle.
 constexpr double kHalfTurn = 1.0;
 
@@ -185,7 +192,8 @@ public:
           m_tolerance(std::clamp(distance / 4.0, 10.0 * tol::kSamePoint, tol::kCurve)),
           m_tight(kTight * m_tolerance) {}
 
-    void add(const Contour& contour) {
+    // Not all of it if the answer to `asking` is no.
+    void add(const Contour& contour, detail::Asking& asking) {
         m_isLine = !contour.closed();
         // The direction of a tiny one says nothing.
         std::vector<Segment> edges;
@@ -205,8 +213,11 @@ public:
                 ends[next].first = edges[next].startDirection();
             }
         }
-        for (std::size_t i = 0; i < edges.size(); ++i)
+        for (std::size_t i = 0; i < edges.size(); ++i) {
+            if (!asking.mayGoOn(double(i) / double(edges.size()), kEdge))
+                return;
             ends[i] = addEdge(edges[i], ends[i]);
+        }
         for (std::size_t i = 0; i < corners; ++i) {
             const std::size_t next = (i + 1) % edges.size();
             addCorner(edges[i], ends[i].last, edges[next], ends[next].first);
@@ -675,11 +686,15 @@ private:
 };
 
 // The parts of a closed contour that belong to the moved line, each in one piece.
-void addParts(std::vector<Contour>& parts, const Contour& outline, const MovedLine& moved) {
+void addParts(std::vector<Contour>& parts, const Contour& outline, const MovedLine& moved,
+              detail::Asking& asking) {
     const std::span<const Segment> segments = outline.segments();
     std::vector<bool> isPart;
-    for (const Segment& segment : segments)
+    for (const Segment& segment : segments) {
+        if (!asking.mayGoOn(double(isPart.size()) / double(segments.size()), kEdge))
+            return;
         isPart.push_back(moved.has(segment));
+    }
     const auto gap = std::ranges::find(isPart, false);
     if (gap == isPart.end()) {
         parts.push_back(outline);
@@ -712,56 +727,79 @@ bool canMove(const Contour& line, double distance) {
 } // namespace
 
 std::optional<std::vector<Contour>> offset(const Region& region, double distance,
-                                           OffsetCorners corners) {
+                                           OffsetCorners corners, const GoesOn& goesOn) {
     if (!std::isfinite(distance))
         return std::nullopt;
     // The boundary of the merged region, not the given contours: an edge inside the
     // region, where two contours overlap, is no boundary and must not cut it back.
-    auto merged = mergeOverlaps(region);
+    auto merged = mergeOverlaps(region, detail::stretch(goesOn, 0.0, kMerged));
     if (!merged || std::abs(distance) < tol::kSamePoint || merged->empty())
         return merged;
     OneSided moved(distance > 0.0 ? OneSided::Side::Out : OneSided::Side::In, std::abs(distance),
                    corners);
     Region swept{{}, FillRule::NonZero};
+    detail::Asking asking(goesOn);
+    asking.begin(kMerged, kMerged);
     for (const Contour& contour : *merged)
-        moved.add(contour);
+        moved.add(contour, asking);
+    if (asking.isStopped())
+        return std::nullopt;
     swept.contours = std::move(moved.pieces());
+    const GoesOn rest = detail::stretch(goesOn, kMerged, 1.0);
     const auto tidied = [&](std::optional<std::vector<Contour>> made) {
         return made ? moved.withoutJoints(*made) : made;
     };
     if (distance < 0.0)
         return tidied(combine(BooleanOperation::Difference,
-                              Region{*std::move(merged), FillRule::NonZero}, swept));
+                              Region{*std::move(merged), FillRule::NonZero}, swept, rest));
     // Merged contours wind once around what they cover and holes cancel that, so
     // adding counter-clockwise pieces under NonZero gives the union.
     for (Contour& contour : *merged)
         swept.contours.push_back(std::move(contour));
-    return tidied(mergeOverlaps(swept));
+    return tidied(mergeOverlaps(swept, rest));
 }
 
 std::optional<std::vector<Contour>> parallel(const Contour& line, double distance, LineSide side,
-                                             OffsetCorners corners) {
+                                             OffsetCorners corners, const GoesOn& goesOn) {
     if (!canMove(line, distance))
         return std::nullopt;
     const bool isLeft = side == LineSide::Left;
     OneSided moved(isLeft ? OneSided::Side::In : OneSided::Side::Out, distance, corners);
-    moved.add(line);
-    const auto passed = mergeOverlaps({moved.pieces(), FillRule::NonZero});
+    detail::Asking asking(goesOn);
+    asking.begin(0.0, 0.0);
+    moved.add(line, asking);
+    if (asking.isStopped())
+        return std::nullopt;
+    const auto passed =
+        mergeOverlaps({moved.pieces(), FillRule::NonZero}, detail::stretch(goesOn, 0.0, kPassed));
+    if (!passed)
+        return std::nullopt;
     // What is nearer to another place of the line is left out, on whichever side of it.
     OneSided other(isLeft ? OneSided::Side::Out : OneSided::Side::In, distance,
                    OffsetCorners::Round);
-    other.add(line);
+    asking.begin(kPassed, kPassed);
+    other.add(line, asking);
+    if (asking.isStopped())
+        return std::nullopt;
     Region around{std::move(moved.pieces()), FillRule::NonZero};
     std::ranges::move(other.pieces(), std::back_inserter(around.contours));
     addDisc(around.contours, line.start(), distance);
     addDisc(around.contours, line.end(), distance);
-    const auto outline = mergeOverlaps(around);
-    if (!passed || !outline)
+    const auto outline = mergeOverlaps(around, detail::stretch(goesOn, kPassed, kOutlined));
+    if (!outline)
         return std::nullopt;
     std::vector<Contour> parts;
     const MovedLine wanted(line, distance, *passed);
-    for (const Contour& contour : moved.withoutJoints(*outline))
-        addParts(parts, contour, wanted);
+    const std::vector<Contour> contours = moved.withoutJoints(*outline);
+    const auto done = [&](std::size_t i) {
+        return kOutlined + (1.0 - kOutlined) * double(i) / double(contours.size());
+    };
+    for (std::size_t i = 0; i < contours.size(); ++i) {
+        asking.begin(done(i), done(i + 1));
+        addParts(parts, contours[i], wanted, asking);
+    }
+    if (asking.isStopped())
+        return std::nullopt;
     // The outline has what is around the line on its left, so it runs back beside its left side.
     if (isLeft)
         for (Contour& part : parts)
@@ -770,15 +808,20 @@ std::optional<std::vector<Contour>> parallel(const Contour& line, double distanc
 }
 
 std::optional<std::vector<Contour>> outlineOf(const std::vector<Contour>& lines, double distance,
-                                              OffsetCorners corners, LineEnds ends) {
+                                              OffsetCorners corners, LineEnds ends,
+                                              const GoesOn& goesOn) {
     if (!std::ranges::all_of(lines, [&](const Contour& line) { return canMove(line, distance); }))
         return std::nullopt;
     OneSided right(OneSided::Side::Out, distance, corners);
     OneSided left(OneSided::Side::In, distance, corners);
     Region swept{{}, FillRule::NonZero};
+    detail::Asking asking(goesOn);
+    asking.begin(0.0, 0.0);
     for (const Contour& line : lines) {
-        right.add(line);
-        left.add(line);
+        right.add(line, asking);
+        left.add(line, asking);
+        if (asking.isStopped())
+            return std::nullopt;
         for (const Vec2 end : {line.start(), line.end()}) {
             if (ends == LineEnds::Round)
                 addDisc(swept.contours, end, distance);
@@ -788,7 +831,7 @@ std::optional<std::vector<Contour>> outlineOf(const std::vector<Contour>& lines,
     }
     std::ranges::move(right.pieces(), std::back_inserter(swept.contours));
     std::ranges::move(left.pieces(), std::back_inserter(swept.contours));
-    const auto merged = mergeOverlaps(swept);
+    const auto merged = mergeOverlaps(swept, goesOn);
     if (!merged)
         return std::nullopt;
     return left.withoutJoints(right.withoutJoints(*merged));

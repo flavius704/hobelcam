@@ -1,0 +1,112 @@
+// SPDX-License-Identifier: EUPL-1.2
+#include "geom/boolean.h"
+#include "geom/goes_on.h"
+#include "geom/offset.h"
+#include "support/test_parts.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <functional>
+#include <numbers>
+#include <optional>
+#include <vector>
+
+using namespace hobel::geom;
+
+namespace {
+
+using Contours = std::optional<std::vector<Contour>>;
+using Work = std::function<Contours(const GoesOn&)>;
+
+// A ring of `count` arcs or lines around `centre`, uneven, so that the work is not over at once.
+Contour ring(Vec2 centre, double radius, int count, double bulge) {
+    const auto at = [&](int i) {
+        const double angle = 2.0 * std::numbers::pi * i / count;
+        const double r = radius * (1.0 + 0.02 * std::sin(37.0 * angle));
+        return centre + Vec2{r * std::cos(angle), r * std::sin(angle)};
+    };
+    ContourBuilder builder(at(0));
+    for (int i = 1; i < count; ++i)
+        builder.arcTo(at(i), bulge);
+    return *builder.arcTo(at(0), bulge).close();
+}
+
+Contour wave(int count) {
+    ContourBuilder builder({0.0, 0.0});
+    for (int i = 1; i <= count; ++i)
+        builder.lineTo({0.5 * i, 3.0 * std::sin(0.3 * i)});
+    return *builder.open();
+}
+
+bool isSame(const Contours& a, const Contours& b) {
+    if (a.has_value() != b.has_value() || (a && a->size() != b->size()))
+        return false;
+    for (std::size_t i = 0; a && i < a->size(); ++i)
+        if ((*a)[i].segments() != (*b)[i].segments())
+            return false;
+    return true;
+}
+
+} // namespace
+
+class TestGoesOn : public QObject {
+    Q_OBJECT
+
+private slots:
+    void asksAndStops_data() {
+        QTest::addColumn<Work>("work");
+        const Region arcs{{ring({0, 0}, 300, 1200, 0.3)}, FillRule::EvenOdd};
+        const Region others{{ring({40, 10}, 300, 1200, -0.2)}, FillRule::EvenOdd};
+        QTest::newRow("merge") << Work([arcs, others](const GoesOn& goesOn) {
+            Region both = arcs;
+            both.contours.push_back(others.contours.front());
+            return mergeOverlaps(both, goesOn);
+        });
+        QTest::newRow("subtract") << Work([arcs, others](const GoesOn& goesOn) {
+            return combine(BooleanOperation::Difference, arcs, others, goesOn);
+        });
+        QTest::newRow("offset outwards") << Work([arcs](const GoesOn& goesOn) {
+            return offset(arcs, 1.5, OffsetCorners::Round, goesOn);
+        });
+        QTest::newRow("offset inwards") << Work([arcs](const GoesOn& goesOn) {
+            return offset(arcs, -1.5, OffsetCorners::Sharp, goesOn);
+        });
+        QTest::newRow("beside a line") << Work([line = wave(1500)](const GoesOn& goesOn) {
+            return parallel(line, 1.0, LineSide::Left, OffsetCorners::Round, goesOn);
+        });
+        QTest::newRow("around lines") << Work([line = wave(1500)](const GoesOn& goesOn) {
+            return outlineOf({line}, 1.0, OffsetCorners::Round, LineEnds::Round, goesOn);
+        });
+    }
+    void asksAndStops() {
+        QFETCH(Work, work);
+        const Contours alone = work({});
+        QVERIFY(alone && !alone->empty());
+
+        std::vector<double> parts;
+        QVERIFY(isSame(alone, work([&](double part) {
+                           parts.push_back(part);
+                           return true;
+                       })));
+        QVERIFY2(parts.size() >= 10, qPrintable(QString::number(parts.size())));
+        double last = 0.0;
+        for (const double part : parts) {
+            QVERIFY2(part >= last && part <= 1.0,
+                     qPrintable(QStringLiteral("%1 after %2").arg(part).arg(last)));
+            last = part;
+        }
+        // Not all of them at the start or at the end.
+        QVERIFY(parts.front() < 0.3 && parts.back() > 0.6);
+
+        const std::size_t step = std::max<std::size_t>(1, parts.size() / 15);
+        for (std::size_t stop = parts.size(); stop > 0; stop -= std::min(stop, step)) {
+            std::size_t asked = 0;
+            QVERIFY(!work([&](double) { return ++asked < stop; }));
+            QCOMPARE(asked, stop);
+        }
+    }
+};
+
+HOBEL_PARTS_TEST_MAIN(TestGoesOn)
+#include "tst_goes_on.moc"

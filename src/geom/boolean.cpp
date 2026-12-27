@@ -24,6 +24,17 @@ namespace {
 // tol::kSamePoint. About 280 km.
 constexpr double kLargest = tol::kSamePoint / std::numeric_limits<double>::epsilon() / 16.0;
 
+// Which part of the work is done after each step, in drawings with many segments.
+constexpr double kAdded = 0.05;
+constexpr double kFirstPass = 0.5;
+constexpr double kCut = 0.85;
+constexpr double kEqual = 0.9;
+constexpr double kCounted = 0.96;
+constexpr double kLinked = 0.98;
+// For detail::Asking.
+constexpr std::size_t kStep = 100;
+constexpr std::size_t kMeeting = 1000;
+
 // Points, where all that are closer than tol::kSamePoint count as the first of them.
 // Any two nodes are therefore further apart than that.
 class Nodes {
@@ -207,6 +218,8 @@ private:
 
 class Combiner {
 public:
+    explicit Combiner(const GoesOn& goesOn) : m_asking(goesOn) { m_asking.begin(0.0, 0.0); }
+
     bool add(const Region& region, std::size_t operand);
     std::optional<std::vector<Contour>> run(BooleanOperation operation,
                                             std::array<FillRule, 2> rules);
@@ -253,22 +266,24 @@ private:
     static bool partSlowly(const Piece& a, const Piece& b, const Meeting& meeting);
     bool sameCourse(const Piece& a, const Piece& b) const;
     void mergeEqual();
-    std::vector<Count> countRight(double probe) const;
-    void countAlong(bool vertical, double probe, std::vector<Count>& counts) const;
+    std::vector<Count> countRight(double probe);
+    void countAlong(bool vertical, double probe, std::vector<Count>& counts);
     std::vector<Step> outline(BooleanOperation operation, std::array<FillRule, 2> rules,
-                              double probe) const;
+                              double probe);
     bool balanced(const std::vector<Step>& steps) const;
     std::size_t startOf(Step s) const {
         return s.forward ? m_pieces[s.piece].start : m_pieces[s.piece].end;
     }
     std::size_t endOf(Step s) const { return startOf({s.piece, !s.forward}); }
     double angleAt(std::size_t node, std::size_t piece, double radius) const;
-    std::vector<std::vector<Step>> link(const std::vector<Step>& steps) const;
+    std::vector<std::vector<Step>> link(const std::vector<Step>& steps);
     std::optional<Contour> contourOf(const std::vector<Step>& loop) const;
 
     std::vector<Source> m_sources;
     std::vector<Piece> m_pieces;
     Nodes m_nodes;
+    // Once it says no, every step ends early, and what they made is of no use.
+    detail::Asking m_asking;
 };
 
 bool Combiner::add(const Region& region, std::size_t operand) {
@@ -280,8 +295,11 @@ bool Combiner::add(const Region& region, std::size_t operand) {
             return false;
         // Before all others, so that corners of the input stay where they are.
         const std::size_t first = m_sources.size();
-        for (const Segment& s : contour.segments())
+        for (const Segment& s : contour.segments()) {
+            if (!m_asking.mayGoOn(0.0, kStep))
+                return false;
             m_sources.push_back({s, operand, m_nodes.at(s.start()), 0});
+        }
         for (std::size_t i = first; i < m_sources.size(); ++i)
             m_sources[i].end =
                 i + 1 < m_sources.size() ? m_sources[i + 1].start : m_sources[first].start;
@@ -322,7 +340,14 @@ void Combiner::cutWhereTheyMeet() {
     // Pieces not much longer than the tolerance may need a cut that leaves none shorter, as a node
     // can lie on the other side of a neighbour. Two passes do not make too many pieces yet.
     constexpr int kFreePasses = 2;
-    for (int pass = 0; pass < kPasses && cutOnce(pass >= kFreePasses); ++pass) {
+    double begin = kAdded;
+    for (int pass = 0; pass < kPasses; ++pass) {
+        // Every pass looks only at what the one before it has cut.
+        const double end = pass == 0 ? kFirstPass : 0.5 * (begin + kCut);
+        m_asking.begin(begin, end);
+        if (!cutOnce(pass >= kFreePasses))
+            break;
+        begin = end;
     }
 }
 
@@ -380,6 +405,8 @@ bool Combiner::cutOnce(bool onlyShorter) {
     for (std::size_t i = 0; i < order.size(); ++i)
         order[i] = i;
     std::ranges::stable_sort(order, {}, [&](std::size_t i) { return m_pieces[i].box.min.x; });
+    if (!m_asking.mayGoOn(0.0, kStep * order.size()))
+        return false;
 
     std::vector<std::vector<Cut>> cuts(m_pieces.size());
     const auto cut = [&](std::size_t i, double t, std::size_t node) {
@@ -389,8 +416,10 @@ bool Combiner::cutOnce(bool onlyShorter) {
         cuts[i].push_back({std::lerp(p.from, p.to, t), node});
     };
     std::vector<std::size_t> active;
+    std::size_t done = 0;
     for (std::size_t i : order) {
         const Piece& p = m_pieces[i];
+        std::size_t work = active.size();
         std::erase_if(active, [&](std::size_t j) {
             return m_pieces[j].box.max.x + tol::kSamePoint < p.box.min.x;
         });
@@ -399,6 +428,7 @@ bool Combiner::cutOnce(bool onlyShorter) {
             if ((p.checked && q.checked) || q.box.max.y + tol::kSamePoint < p.box.min.y ||
                 p.box.max.y + tol::kSamePoint < q.box.min.y)
                 continue;
+            work += kMeeting;
             for (const Meeting& m : meetings(p.shape, q.shape)) {
                 if (partSlowly(p, q, m))
                     continue;
@@ -408,6 +438,8 @@ bool Combiner::cutOnce(bool onlyShorter) {
             }
         }
         active.push_back(i);
+        if (!m_asking.mayGoOn(double(++done) / double(order.size()), work))
+            return false;
     }
     bool any = false;
     for (std::size_t i = 0; i < m_pieces.size(); ++i) {
@@ -423,6 +455,8 @@ bool Combiner::cutOnce(bool onlyShorter) {
     std::vector<Piece> pieces;
     for (std::size_t i = 0; i < m_pieces.size(); ++i) {
         const Piece& p = m_pieces[i];
+        if (!m_asking.mayGoOn(1.0, kStep))
+            return false;
         if (cuts[i].empty()) {
             pieces.push_back(p);
             pieces.back().checked = true;
@@ -450,7 +484,11 @@ bool Combiner::sameCourse(const Piece& a, const Piece& b) const {
 void Combiner::mergeEqual() {
     std::map<std::pair<std::size_t, std::size_t>, std::vector<std::size_t>> between;
     std::vector<Piece> kept;
+    m_asking.begin(kCut, kEqual);
+    std::size_t done = 0;
     for (const Piece& p : m_pieces) {
+        if (!m_asking.mayGoOn(double(++done) / double(m_pieces.size()), kStep))
+            return;
         auto& others = between[std::minmax(p.start, p.end)];
         const auto same =
             std::ranges::find_if(others, [&](std::size_t i) { return sameCourse(p, kept[i]); });
@@ -469,16 +507,19 @@ void Combiner::mergeEqual() {
 }
 
 // The winding numbers on the right of every piece, next to its point at `probe`.
-std::vector<Combiner::Count> Combiner::countRight(double probe) const {
+std::vector<Combiner::Count> Combiner::countRight(double probe) {
     std::vector<Count> counts(m_pieces.size());
+    constexpr double kHalf = 0.5 * (kEqual + kCounted);
+    m_asking.begin(kEqual, kHalf);
     countAlong(true, probe, counts);
+    m_asking.begin(kHalf, kCounted);
     countAlong(false, probe, counts);
     return counts;
 }
 
 // Sends a ray to the right from the pieces that are more vertical than horizontal,
 // or upwards from the others, and counts what it crosses.
-void Combiner::countAlong(bool vertical, double probe, std::vector<Count>& counts) const {
+void Combiner::countAlong(bool vertical, double probe, std::vector<Count>& counts) {
     struct Ray {
         std::size_t piece;
         double level; // Coordinate that is the same all along the ray.
@@ -500,8 +541,16 @@ void Combiner::countAlong(bool vertical, double probe, std::vector<Count>& count
     const auto lowest = [&](std::size_t i) {
         return std::min(level(m_pieces[i].start), level(m_pieces[i].end));
     };
+    // Each step before the rays takes a while with many pieces.
+    const auto mayStart = [&] { return m_asking.mayGoOn(0.0, kStep * m_pieces.size()); };
+    if (!mayStart())
+        return;
     std::ranges::stable_sort(rays, {}, &Ray::level);
+    if (!mayStart())
+        return;
     std::ranges::stable_sort(order, {}, lowest);
+    if (!mayStart())
+        return;
 
     // Counts as crossed if it starts on or below the ray and ends above it. Pieces
     // that follow each other share their node, so none is counted twice or missed.
@@ -553,17 +602,25 @@ void Combiner::countAlong(bool vertical, double probe, std::vector<Count>& count
     };
     std::vector<std::size_t> leaving = order;
     std::ranges::stable_sort(leaving, {}, highest);
+    if (!mayStart())
+        return;
 
     // Along a line of text most pieces lie wholly beyond the start of most rays, and
     // these are summed without visiting them one by one.
     SumAbove beyond(lows);
+    if (!mayStart())
+        return;
     std::vector<double> ends = lows;
     ends.insert(ends.end(), highs.begin(), highs.end());
     Stabbing near(std::move(ends), m_pieces.size());
+    if (!mayStart())
+        return;
     std::vector<bool> active(m_pieces.size());
     std::size_t next = 0;
     std::size_t gone = 0;
+    std::size_t done = 0;
     for (const Ray& ray : rays) {
+        std::size_t work = kStep;
         for (; next < order.size() && lowest(order[next]) <= ray.level; ++next) {
             const std::size_t i = order[next];
             active[i] = true;
@@ -584,6 +641,7 @@ void Combiner::countAlong(bool vertical, double probe, std::vector<Count>& count
         if (active[ray.piece] && ray.from < lows[ray.piece])
             addTo(count, weighted(ray.piece), -1);
         near.holding(ray.from, [&](std::size_t i) {
+            work += kStep;
             if (i != ray.piece && crosses(i, ray))
                 addTo(count, weighted(i), 1);
         });
@@ -592,11 +650,13 @@ void Combiner::countAlong(bool vertical, double probe, std::vector<Count>& count
         const Piece& own = m_pieces[ray.piece];
         if ((level(own.end) > level(own.start)) != vertical)
             addTo(count, own.count, -1);
+        if (!m_asking.mayGoOn(double(++done) / double(rays.size()), work))
+            return;
     }
 }
 
 std::vector<Combiner::Step> Combiner::outline(BooleanOperation operation,
-                                              std::array<FillRule, 2> rules, double probe) const {
+                                              std::array<FillRule, 2> rules, double probe) {
     const auto inside = [&](const Count& winding) {
         std::array<bool, 2> in{};
         for (std::size_t k = 0; k < in.size(); ++k)
@@ -653,7 +713,7 @@ double Combiner::angleAt(std::size_t node, std::size_t piece, double radius) con
 }
 
 // Links the pieces to loops that pass every node only once.
-std::vector<std::vector<Combiner::Step>> Combiner::link(const std::vector<Step>& steps) const {
+std::vector<std::vector<Combiner::Step>> Combiner::link(const std::vector<Step>& steps) {
     std::vector<std::vector<std::size_t>> leaving(m_nodes.size());
     std::vector<double> shortest(m_nodes.size(), std::numeric_limits<double>::infinity());
     for (std::size_t i = 0; i < steps.size(); ++i) {
@@ -691,12 +751,16 @@ std::vector<std::vector<Combiner::Step>> Combiner::link(const std::vector<Step>&
     std::vector<std::vector<Step>> loops;
     constexpr std::size_t kNowhere = std::numeric_limits<std::size_t>::max();
     std::vector<std::size_t> position(m_nodes.size(), kNowhere);
-    for (std::size_t first = 0; first < steps.size(); ++first) {
+    m_asking.begin(kCounted, kLinked);
+    std::size_t done = 0;
+    for (std::size_t first = 0; first < steps.size() && !m_asking.isStopped(); ++first) {
         if (used[first])
             continue;
         std::vector<Step> path;
         for (std::size_t i = first; i < steps.size(); i = path.empty() ? steps.size() : follow(i)) {
             used[i] = true;
+            if (!m_asking.mayGoOn(double(++done) / double(steps.size()), kStep))
+                break;
             position[startOf(steps[i])] = path.size();
             path.push_back(steps[i]);
             const std::size_t begin = position[endOf(steps[i])];
@@ -764,7 +828,10 @@ std::optional<Contour> Combiner::contourOf(const std::vector<Step>& loop) const 
 
 std::optional<std::vector<Contour>> Combiner::run(BooleanOperation operation,
                                                   std::array<FillRule, 2> rules) {
+    m_asking.begin(0.0, kAdded);
     for (std::size_t i = 0; i < m_sources.size(); ++i) {
+        if (!m_asking.mayGoOn(double(i) / double(m_sources.size()), kStep))
+            return std::nullopt;
         const Segment& s = m_sources[i].segment;
         std::vector<Cut> cuts;
         for (double t : turningPoints(s))
@@ -777,11 +844,20 @@ std::optional<std::vector<Contour>> Combiner::run(BooleanOperation operation,
 
     // Another place on the pieces can help where they run very close to others.
     for (double probe : {0.5, 0.3, 0.8}) {
+        if (m_asking.isStopped())
+            return std::nullopt;
         const std::vector<Step> steps = outline(operation, rules, probe);
-        if (!balanced(steps))
+        if (m_asking.isStopped() || !balanced(steps))
             continue;
+        const std::vector<std::vector<Step>> loops = link(steps);
+        if (m_asking.isStopped())
+            return std::nullopt;
+        m_asking.begin(kLinked, 1.0);
         std::vector<Contour> result;
-        for (const auto& loop : link(steps)) {
+        for (const auto& loop : loops) {
+            if (!m_asking.mayGoOn(double(result.size()) / double(loops.size()),
+                                  kStep * loop.size()))
+                return std::nullopt;
             std::optional<Contour> contour = contourOf(loop);
             if (!contour)
                 return std::nullopt;
@@ -797,15 +873,15 @@ std::optional<std::vector<Contour>> Combiner::run(BooleanOperation operation,
 } // namespace
 
 std::optional<std::vector<Contour>> combine(BooleanOperation operation, const Region& a,
-                                            const Region& b) {
-    Combiner combiner;
+                                            const Region& b, const GoesOn& goesOn) {
+    Combiner combiner(goesOn);
     if (!combiner.add(a, 0) || !combiner.add(b, 1))
         return std::nullopt;
     return combiner.run(operation, {a.rule, b.rule});
 }
 
-std::optional<std::vector<Contour>> mergeOverlaps(const Region& region) {
-    return combine(BooleanOperation::Union, region, {});
+std::optional<std::vector<Contour>> mergeOverlaps(const Region& region, const GoesOn& goesOn) {
+    return combine(BooleanOperation::Union, region, {}, goesOn);
 }
 
 } // namespace hobel::geom

@@ -41,9 +41,11 @@ inline constexpr double kSharpReach = 10.0;
 //
 // A distance smaller than tol::kSamePoint only merges overlaps. Empty if shrinking
 // leaves nothing. Nothing if a contour is open, distance is not
-// finite, or the result would reach beyond what combine() can tell apart.
+// finite, or the result would reach beyond what combine() can tell apart, or if `goesOn`
+// stops the work.
 std::optional<std::vector<Contour>> offset(const Region& region, double distance,
-                                           OffsetCorners corners = OffsetCorners::Round);
+                                           OffsetCorners corners = OffsetCorners::Round,
+                                           const GoesOn& goesOn = {});
 
 // The sides of an open contour, seen along it from its start to its end.
 enum class LineSide { Left, Right };
@@ -60,7 +62,8 @@ enum class LineSide { Left, Right };
 // Nothing if the contour is closed, distance is not finite or smaller than tol::kSamePoint, or as
 // for offset().
 std::optional<std::vector<Contour>> parallel(const Contour& line, double distance, LineSide side,
-                                             OffsetCorners corners = OffsetCorners::Round);
+                                             OffsetCorners corners = OffsetCorners::Round,
+                                             const GoesOn& goesOn = {});
 
 enum class LineEnds {
     Round, // a half circle around the end
@@ -71,7 +74,8 @@ enum class LineEnds {
 // for offset(). Nothing as for parallel().
 std::optional<std::vector<Contour>> outlineOf(const std::vector<Contour>& lines, double distance,
                                               OffsetCorners corners = OffsetCorners::Round,
-                                              LineEnds ends = LineEnds::Round);
+                                              LineEnds ends = LineEnds::Round,
+                                              const GoesOn& goesOn = {});
 
 // The points within distance of the contour, open or closed, as a round cutter of
 // that radius covers them with its centre on the contour. Ends are round.

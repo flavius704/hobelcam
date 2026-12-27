@@ -55,6 +55,21 @@ Project blank() {
     return p;
 }
 
+// Cancels at the question `stop`.
+struct Watch final : RunWatch {
+    bool isCancelled() const override { return asked >= stop; }
+    void progress(std::optional<double> fraction, const QString&) override {
+        ++asked;
+        rises = rises && fraction && *fraction >= last && *fraction <= 1.0;
+        last = fraction.value_or(0.0);
+    }
+    std::optional<Error> admit(const Reply&, const Project*) override { return {}; }
+    int stop = 1'000'000'000;
+    int asked = 0;
+    double last = 0.0;
+    bool rises = true;
+};
+
 struct Drawing {
     Session session{registry(), blank()};
 
@@ -884,6 +899,64 @@ private slots:
             QCOMPARE(d.session.revision(), revision);
         }
         QVERIFY(sameContent(d.session.project(), before));
+    }
+
+    // Many small shapes as well as few large ones, wherever it is stopped.
+    void stopsWithoutATrace_data() {
+        QTest::addColumn<QString>("name");
+        QTest::addColumn<QJsonObject>("args");
+        const QString shapes = str("v1 v2 v3 v4 v5 v6"), lines = str("v7 v8");
+        const auto row = [](const char* label, const char* name, const QJsonObject& args) {
+            QTest::newRow(label) << str(name) << args;
+        };
+        row("union", "boolean.union", {{str("objects"), shapes}});
+        row("intersect", "boolean.intersect", {{str("objects"), shapes}});
+        row("subtract", "boolean.subtract",
+            {{str("objects"), str("v1 v2 v3 v4 v5")}, {str("cutters"), str("v6")}});
+        row("offset", "path.offset",
+            {{str("objects"), shapes}, {str("distance"), 1}, {str("side"), str("both")}});
+        row("offset lines", "path.offset",
+            {{str("objects"), lines}, {str("distance"), 1}, {str("lines"), str("both")}});
+        row("offset both", "path.offset",
+            {{str("objects"), shapes + u' ' + lines},
+             {str("distance"), 1},
+             {str("lines"), str("outline")}});
+    }
+    void stopsWithoutATrace() {
+        QFETCH(QString, name);
+        QFETCH(QJsonObject, args);
+        Drawing d;
+        for (int i = 0; i < 6; ++i)
+            d.rectangle(i, i, 50, 40);
+        for (int i = 0; i < 2; ++i)
+            d.line({QJsonArray{0, 100 + 10 * i}, QJsonArray{50, 100}, QJsonArray{90, 130}}, false);
+        const Project before = d.session.project();
+        const auto revision = d.session.revision();
+        int asked = 1;
+        for (int stop = 1; stop <= asked; ++stop) {
+            Watch watch;
+            watch.stop = stop;
+            const auto reply = d.session.run(name, args, Author::Mcp, 0, &watch);
+            QVERIFY(!reply);
+            QCOMPARE(reply.error().code, str("cancelled"));
+            QCOMPARE(watch.asked, stop);
+            QCOMPARE(d.session.revision(), revision);
+            QVERIFY(sameContent(d.session.project(), before));
+            if (stop == 1) {
+                Drawing other;
+                for (int i = 0; i < 6; ++i)
+                    other.rectangle(i, i, 50, 40);
+                for (int i = 0; i < 2; ++i)
+                    other.line(
+                        {QJsonArray{0, 100 + 10 * i}, QJsonArray{50, 100}, QJsonArray{90, 130}},
+                        false);
+                Watch whole;
+                QVERIFY(other.session.run(name, args, Author::Mcp, 0, &whole));
+                QVERIFY(whole.rises);
+                asked = whole.asked;
+                QVERIFY(asked >= 2);
+            }
+        }
     }
 };
 

@@ -2,6 +2,7 @@
 #pragma once
 
 #include "geom/contour.h"
+#include "geom/goes_on.h"
 
 #include <optional>
 #include <vector>
@@ -32,10 +33,11 @@ struct Region {
 // apart at tol::kSamePoint, or if the parts found do not form closed contours. The
 // last one is checked, so a wrong shape is not returned. It is known only of drawings with
 // sides of one to a few tol::kSamePoint, and there of fewer than one in a thousand.
+// Nothing either if `goesOn` stops the work.
 std::optional<std::vector<Contour>> combine(BooleanOperation operation, const Region& a,
-                                            const Region& b);
+                                            const Region& b, const GoesOn& goesOn = {});
 
 // The same area without overlaps, for example for the outlines of a letter.
-std::optional<std::vector<Contour>> mergeOverlaps(const Region& region);
+std::optional<std::vector<Contour>> mergeOverlaps(const Region& region, const GoesOn& goesOn = {});
 
 } // namespace hobel::geom
