@@ -518,6 +518,86 @@ private slots:
         }
     }
 
+    void gapOverTheEdge_data() {
+        QTest::addColumn<double>("half");
+        QTest::addColumn<double>("from");
+        QTest::addColumn<bool>("isOpen");
+        QTest::newRow("in the sheet") << 8.0 << 790.0 << false;
+        QTest::newRow("from the edge on") << 8.0 << 800.0 << false;
+        QTest::newRow("only just in the way") << 8.0 << 805.99 << false;
+        QTest::newRow("only just not") << 8.0 << 806.01 << true;
+        QTest::newRow("beyond the edge") << 8.0 << 808.0 << true;
+        QTest::newRow("narrow, beyond the edge") << 1.0 << 809.0 << false;
+        QTest::newRow("touching beyond the edge") << 0.0 << 809.99 << false;
+        QTest::newRow("too far beyond it") << 0.0 << 810.01 << true;
+    }
+
+    // What closes a gap only outside the sheet does not end a line at the edge. It does where a
+    // place on the edge is too near to both parts.
+    void gapOverTheEdge() {
+        QFETCH(double, half);
+        QFETCH(double, from);
+        QFETCH(bool, isOpen);
+        const std::vector<Contour> parts{box(-50.0, from, 550.0 - half, 100.0),
+                                         box(500.0 + half, from, 550.0 - half, 100.0)};
+        const Bounds sheet{{0.0, 0.0}, {1000.0, 800.0}};
+        for (const bool isTurned : {false, true}) {
+            // The same with the parts over the left edge, for a level line.
+            const Transform turn = Transform::rotationDegrees(isTurned ? 90.0 : 0.0);
+            Bounds area;
+            area.include(turn(sheet.min));
+            area.include(turn(sheet.max));
+            std::vector<Contour> own;
+            for (const Contour& part : parts)
+                own.push_back(part.transformed(turn));
+            const auto lines = chopLines(own, area, {}, {isTurned ? 0 : 1, isTurned ? 1 : 0, 10.0});
+            QCOMPARE(lines.size(), 1u);
+            QVERIFY2(runsThrough(lines[0], area) == isOpen, told(lines[0]));
+            QVERIFY(nearest(lines, own) >= 10.0 - tol::kSamePoint);
+        }
+    }
+
+    // A line that ends at a part anyway goes straight there, and does not lean over to where the
+    // part is a little less wide.
+    void straightToAPartInTheWay() {
+        const std::vector<Contour> parts{
+            polyline({{-10.0, 500.0}, {2510.0, 300.0}, {2510.0, 900.0}, {-10.0, 800.0}}, true)};
+        const auto lines = chopLines(parts, kSheet, {}, {4, 0, 10.0});
+        QCOMPARE(lines.size(), 4u);
+        for (std::size_t i = 0; i < lines.size(); ++i) {
+            QVERIFY2(lines[i].isInterrupted && lines[i].pieces.size() == 2, told(lines[i]));
+            for (const auto& piece : lines[i].pieces)
+                for (const Vec2 p : piece)
+                    QVERIFY2(std::abs(p.x - 500.0 * double(i + 1)) < tol::kSamePoint,
+                             told(lines[i]));
+        }
+    }
+
+    // Straight on is only for a line without a way, even if the way is a long one.
+    void aLongWayRoundBeforeAnEnd() {
+        const Bounds area{{0.0, 0.0}, {1000.0, 1000.0}};
+        const std::vector<Contour> parts{box(100.0, 100.0, 300.0, 800.0),
+                                         box(600.0, 100.0, 300.0, 800.0)};
+        const auto lines = chopLines(parts, area, {}, {0, 1, 5.0});
+        QCOMPARE(lines.size(), 1u);
+        QVERIFY2(runsThrough(lines[0], area), told(lines[0]));
+        QVERIFY(nearest(lines, parts) >= 5.0 - tol::kSamePoint);
+    }
+
+    // But it goes on beside a row of parts that it would have to run along inside.
+    void besideARowOfPartsBeforeAnEnd() {
+        const std::vector<Contour> parts{
+            box(1200.0, 100.0, 100.0, 295.0), box(1200.0, 400.0, 100.0, 295.0),
+            box(1200.0, 700.0, 100.0, 295.0), box(-10.0, 1100.0, 2520.0, 50.0)};
+        const auto lines = chopLines(parts, kSheet, {}, {1, 0, 10.0});
+        QVERIFY2(lines[0].isInterrupted, told(lines[0]));
+        QCOMPARE(lines[0].pieces.size(), 2u);
+        QVERIFY2(lines[0].pieces[0].front().y == 0.0 &&
+                     std::abs(lines[0].pieces[0].back().y - 1090.0) < 0.01,
+                 told(lines[0]));
+        QVERIFY(nearest(lines, parts) >= 10.0 - tol::kSamePoint);
+    }
+
     void stops_data() {
         QTest::addColumn<std::vector<Contour>>("parts");
         QTest::addColumn<int>("times");
@@ -850,6 +930,55 @@ private slots:
         qInfo("%lld ms", static_cast<long long>(clock.elapsed()));
         for (const ChopLine& line : lines)
             QVERIFY2(runsThrough(line, kSheet), told(line));
+    }
+
+    // Many of them lie between two places that are looked at, and have to go to a side all the
+    // same: to the one of the line there, which is not that of its place on the sheet.
+    void specksAtTheEdge_data() {
+        QTest::addColumn<double>("from");
+        QTest::addColumn<double>("to");
+        QTest::addColumn<double>("longest");
+        // Around the nearer end it is 1250 and what the way to the side adds.
+        QTest::newRow("on both sides") << 1000.0 << 1500.0 << 1330.0;
+        QTest::newRow("mostly on the right") << 1240.0 << 1500.0 << 1270.0;
+    }
+    void specksAtTheEdge() {
+        QFETCH(double, from);
+        QFETCH(double, to);
+        QFETCH(double, longest);
+        constexpr int kSpecks = 3000;
+        std::vector<Contour> parts;
+        for (int i = 0; i < kSpecks; ++i)
+            parts.push_back(box(from + (to - from) * i / kSpecks, 1249.9, 0.1, 0.2));
+        const auto lines = chopLines(parts, kSheet, {}, {1, 0, 10.0});
+        QCOMPARE(lines.size(), 1u);
+        QVERIFY2(runsThrough(lines[0], kSheet), told(lines[0]));
+        double length = 0.0;
+        for (std::size_t i = 1; i < lines[0].pieces[0].size(); ++i)
+            length += distance(lines[0].pieces[0][i - 1], lines[0].pieces[0][i]);
+        QVERIFY2(length < longest, told(lines[0]));
+    }
+
+    // It took minutes to straighten the line, which can be a single piece.
+    void alongVeryManyParts() {
+        const Bounds strip{{0.0, 0.0}, {3.0, 100000.0}};
+#ifdef __SANITIZE_ADDRESS__
+        constexpr int kParts = 500; // all of them take over a minute then
+#else
+        constexpr int kParts = 2000;
+#endif
+        std::vector<Contour> parts;
+        for (int i = 0; i < kParts; ++i)
+            parts.push_back(box(i % 2 == 0 ? 2.0 : 0.2, 1.0 + 49.0 * i, 0.8, 0.8));
+        QElapsedTimer clock;
+        clock.start();
+        const auto lines = chopLines(parts, strip, {}, {1, 0, 0.3});
+        const qint64 took = clock.elapsed();
+        qInfo("%lld ms", static_cast<long long>(took));
+        QCOMPARE(lines.size(), 1u);
+        QVERIFY2(runsThrough(lines[0], strip), told(lines[0]));
+        QCOMPARE(lines[0].pieces[0].size(), 2u);
+        QVERIFY2(took < 60000, qPrintable(QString::number(took)));
     }
 };
 

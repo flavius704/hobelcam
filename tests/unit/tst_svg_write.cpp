@@ -237,7 +237,12 @@ private slots:
         const auto between = [&](double low, double high) {
             return low + (high - low) * double(random() >> 11) * 0x1p-53;
         };
-        for (int round = 0; round < 400; ++round) {
+#ifdef __SANITIZE_ADDRESS__
+        const int rounds = 100; // all of them take over two minutes there
+#else
+        const int rounds = 400;
+#endif
+        for (int round = 0; round < rounds; ++round) {
             const double size = std::pow(10.0, between(-1, 5));
             const auto point = [&] { return Vec2{between(-size, size), between(-size, size)}; };
             const auto bulge = [&] {

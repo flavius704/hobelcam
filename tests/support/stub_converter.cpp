@@ -10,8 +10,47 @@
 #include <thread>
 #include <vector>
 
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#include <windows.h>
+
+#include <shellapi.h>
+#endif
+
+namespace {
+
+#ifdef _WIN32
+// What main() gets there has lost the letters that the language of the system does not have.
+std::vector<std::string> argumentsOf(int, char**) {
+    int count = 0;
+    LPWSTR* const wide = ::CommandLineToArgvW(::GetCommandLineW(), &count);
+    std::vector<std::string> result;
+    for (int i = 1; i < count; ++i) {
+        std::string bytes(std::size_t(::WideCharToMultiByte(CP_UTF8, 0, wide[i], -1, nullptr, 0,
+                                                            nullptr, nullptr)),
+                          '\0');
+        ::WideCharToMultiByte(CP_UTF8, 0, wide[i], -1, bytes.data(), int(bytes.size()), nullptr,
+                              nullptr);
+        bytes.pop_back(); // the zero at the end
+        result.push_back(bytes);
+    }
+    ::LocalFree(wide);
+    return result;
+}
+#else
+std::vector<std::string> argumentsOf(int argc, char** argv) {
+    return {argv + 1, argv + argc};
+}
+#endif
+
+} // namespace
+
 int main(int argc, char** argv) {
-    const std::vector<std::string> arguments(argv + 1, argv + argc);
+#ifdef _WIN32
+    ::_setmode(::_fileno(stdout), _O_BINARY); // line ends as they are written
+#endif
+    const std::vector<std::string> arguments = argumentsOf(argc, argv);
     const std::string what = arguments.empty() ? "" : arguments[0];
     const std::string more = arguments.size() < 2 ? "" : arguments[1];
     if (what == "arguments") {

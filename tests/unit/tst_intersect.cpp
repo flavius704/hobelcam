@@ -3,10 +3,10 @@
 #include "geom/polynomial.h"
 #include "geom/tolerance.h"
 #include "support/test_main.h"
+#include "support/work_timer.h"
 
 #include <algorithm>
 #include <array>
-#include <chrono>
 #include <numbers>
 #include <random>
 
@@ -192,7 +192,7 @@ void TestIntersect::nearestToTheCentre() {
     // distance from the centre differs by little more than rounding, and the search
     // must not follow that. It took up to 2.5 s for one of them.
     const double k = 0.5522847498307936;
-    const auto started = std::chrono::steady_clock::now();
+    const hobel::test::WorkTimer timer;
     for (const double radius : {7.5, 100.0, 1000.0}) {
         for (const Vec2 centre : {Vec2{0, 0}, Vec2{123.4, -987.6}}) {
             for (int degrees = 0; degrees < 360; degrees += 5) {
@@ -208,7 +208,7 @@ void TestIntersect::nearestToTheCentre() {
             }
         }
     }
-    QVERIFY(std::chrono::steady_clock::now() - started < std::chrono::seconds(20));
+    QVERIFY(timer.elapsed() < 20'000);
 }
 
 void TestIntersect::crossings() {
@@ -458,7 +458,7 @@ void TestIntersect::arcsCloseForLong() {
     // Pairs like it, moved by less than the tolerance. A generous bound, so that a
     // slow machine or the sanitizers do not fail it, but far below the old times.
     Random random;
-    const auto start = std::chrono::steady_clock::now();
+    const hobel::test::WorkTimer timer;
     for (int i = 0; i < 50; ++i) {
         const Vec2 move = random.point(0.5e-6);
         const Segment c = Segment::arc(b.start() + move, b.end() + random.point(0.5e-6), 1);
@@ -467,8 +467,8 @@ void TestIntersect::arcsCloseForLong() {
             QVERIFY(gap(c, m.point) <= tol::kSamePoint);
         }
     }
-    const std::chrono::duration<double> spent = std::chrono::steady_clock::now() - start;
-    QVERIFY2(spent.count() < 0.5, qPrintable(QString::number(spent.count())));
+    const qint64 spent = timer.elapsed();
+    QVERIFY2(spent < 500, qPrintable(QString::number(spent)));
 }
 
 void TestIntersect::cubicTouches() {
@@ -826,7 +826,7 @@ void TestIntersect::cubicsThatStandStill() {
         }
         return true;
     };
-    const auto begun = std::chrono::steady_clock::now();
+    const hobel::test::WorkTimer timer;
     // A place inside the shared stretch was reported too.
     QVERIFY(onlyTheEnds(Segment::cubic({-5.1007402637161547, -5.4853482208332469},
                                        {-5.1008537802742966, -5.4857149552220976},
@@ -862,7 +862,7 @@ void TestIntersect::cubicsThatStandStill() {
         QVERIFY2(onlyTheEnds(steady, still), qPrintable(QString::number(i)));
     }
     // The second pair alone took longer. All of this takes far less, also with sanitizers.
-    QVERIFY(std::chrono::steady_clock::now() - begun < std::chrono::seconds(10));
+    QVERIFY(timer.elapsed() < 10'000);
 }
 
 // The same curve twice, one a few nanometres beside the other. They are within the tolerance of

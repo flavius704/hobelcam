@@ -2,8 +2,8 @@
 #include "io/pdf_read.h"
 #include "support/imported_text.h"
 #include "support/test_main.h"
+#include "support/work_timer.h"
 
-#include <QElapsedTimer>
 #include <QTest>
 
 #include <random>
@@ -1251,8 +1251,7 @@ private slots:
                                        "/Subtype /Form /Resources << /XObject << /F " +
                                            QByteArray::number(11 + i) + " 0 R >> >>",
                                        i == 9 ? kLine : QByteArray("/F Do ").repeated(10));
-        QElapsedTimer timer;
-        timer.start();
+        hobel::test::WorkTimer timer;
         PdfOptions work;
 #ifdef __SANITIZE_ADDRESS__
         work.mostWork /= 16; // All of it takes more than four minutes there.

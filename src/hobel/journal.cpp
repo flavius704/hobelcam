@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "hobel/journal.h"
 
+#include "doc/system_path.h"
 #include "io/doc_bytes.h"
 #include "io/staged_file.h"
 #include "proto/private_dir.h"
-#include "proto/system_path.h"
 
 #include <QCborMap>
 #include <QCborValue>
@@ -49,6 +49,8 @@ enum Kind : quint32 {
 };
 
 constexpr qint64 kMostWaste = qint64(32) << 20;
+// What says where the project is and how far. The records with more hold parts of the project.
+constexpr qint64 kMostToLookAt = qint64(1) << 20;
 constexpr qsizetype kMostArguments = 64 * 1024; // enough to find a bug with
 
 QString text(const char* ascii) {
@@ -248,7 +250,13 @@ std::optional<Error> Reader::finish() const {
 // ---- JournalFolder
 
 JournalFolder JournalFolder::ofUser() {
-    const QString state = QStandardPaths::writableLocation(QStandardPaths::GenericStateLocation);
+    QString state = QStandardPaths::writableLocation(QStandardPaths::GenericStateLocation);
+#ifdef Q_OS_WIN
+    // Elsewhere Qt looks at this itself. Without it a test would work on the records of the user.
+    const QString other = qEnvironmentVariable("XDG_STATE_HOME");
+    if (QDir::isAbsolutePath(other))
+        state = QDir::fromNativeSeparators(other);
+#endif
     // Otherwise it would be a folder in the current directory.
     return JournalFolder(QDir::isAbsolutePath(state) ? state + text("/hobelcam/recovery")
                                                      : QString());
@@ -259,7 +267,7 @@ std::optional<Error> JournalFolder::make() const {
         return cannotWrite(text("there is no folder for it."));
     if (!QDir().mkpath(QFileInfo(m_path).path()))
         return cannotWrite(text("the folder \"%1\" cannot be made.").arg(m_path));
-    const auto opened = proto::PrivateDir::open(proto::systemPath(m_path));
+    const auto opened = proto::PrivateDir::open(doc::systemPath(m_path));
     if (const auto* error = std::get_if<proto::SystemError>(&opened))
         return cannotWrite((*error == proto::SystemError::Unsafe
                                 ? text("others can enter the folder \"%1\", or it is a link.")
@@ -270,6 +278,16 @@ std::optional<Error> JournalFolder::make() const {
 
 QString JournalFolder::file(const QString& key) const {
     return m_path + u'/' + key + text(".journal");
+}
+
+QStringList JournalFolder::files() const {
+    QStringList all;
+    if (m_path.isEmpty())
+        return all;
+    const QDir folder(m_path);
+    for (const QString& name : folder.entryList({text("*.journal")}, QDir::Files, QDir::Name))
+        all << folder.filePath(name);
+    return all;
 }
 
 // ---- What a crash left
@@ -341,14 +359,83 @@ bool Journal::Unconfirmed::hasTakenPlace() const {
     return io::fileHash(file) == hash;
 }
 
-bool Journal::Found::hasUnsaved() const {
-    std::optional<std::int64_t> revision = journal->file().revision;
+// Whether the project is ahead of its file, which has this key and at least this revision.
+static bool isAhead(std::int64_t project, const QString& key, std::optional<std::int64_t> file,
+                    const std::optional<Journal::Unconfirmed>& unconfirmed) {
     if (unconfirmed && unconfirmed->hasTakenPlace()) {
-        if (unconfirmed->key != journal->file().path.key())
+        if (unconfirmed->key != key)
             return true; // it is about another file now
-        revision = unconfirmed->revision;
+        file = unconfirmed->revision;
     }
-    return session->revision() > revision.value_or(0);
+    return project > file.value_or(0);
+}
+
+bool Journal::Found::hasUnsaved() const {
+    return isAhead(session->revision(), journal->file().path.key(), journal->file().revision,
+                   unconfirmed);
+}
+
+std::optional<Journal::Glance> Journal::glance(const QString& path) {
+    const std::unique_ptr<RecordFile> file = RecordFile::look(path);
+    FileRecord record;
+    if (!file || file->read(record, kMostToLookAt) != RecordFile::Read::Record ||
+        record.kind != kStart)
+        return std::nullopt;
+    const QCborMap start = mapFrom(record.bytes);
+    auto saved = namedFrom(start);
+    if (!saved)
+        return std::nullopt;
+
+    using State = Glance::State;
+    Glance glance{State::Damaged, saved->file, QFileInfo(path).size()};
+    if (number(start, "format") != kFormat) {
+        glance.state = State::OtherVersion;
+        return glance;
+    }
+    std::optional<Named> announced;
+    std::optional<std::int64_t> revision;
+    RecordFile::Read read = RecordFile::Read::Record;
+    while ((read = file->read(record, kMostToLookAt)) == RecordFile::Read::Record) {
+        switch (record.kind) {
+        case kReady:
+            revision = number(mapFrom(record.bytes), "revision");
+            break;
+        case kCommit:
+            if (revision)
+                ++*revision;
+            break;
+        case kSaving:
+            announced = namedFrom(mapFrom(record.bytes));
+            break;
+        case kSaved:
+            if (announced)
+                saved = std::exchange(announced, std::nullopt);
+            break;
+        case kNotSaved:
+            announced.reset();
+            break;
+        default:
+            break;
+        }
+    }
+    if (read == RecordFile::Read::Failed)
+        return std::nullopt;
+
+    // As in find(), which looks for the project under this name.
+    const QString key = QFileInfo(path).completeBaseName();
+    if (saved->key != key && announced && announced->key == key)
+        saved = std::exchange(announced, std::nullopt);
+    glance.project = saved->file;
+    glance.isItsOwn = saved->key == key;
+    if (read == RecordFile::Read::Damaged || saved->key != key || !revision)
+        return glance;
+    std::optional<Unconfirmed> unconfirmed;
+    if (announced && announced->hash && announced->revision)
+        unconfirmed =
+            Unconfirmed{announced->key, announced->file, *announced->hash, *announced->revision};
+    glance.state = isAhead(*revision, key, saved->revision, unconfirmed) ? State::Unsaved
+                                                                         : State::NothingUnsaved;
+    return glance;
 }
 
 std::optional<Error> Journal::makeWay(const JournalFolder& folder, const ProjectPath& path,
@@ -362,7 +449,10 @@ std::optional<Error> Journal::makeWay(const JournalFolder& folder, const Project
         return std::nullopt;
     if (isUnreadable || found.value()->hasUnsaved())
         return Error{text("recovery_required"),
-                     text("A crash has left changes to this project that are not in its file."),
+                     path.isUntitled()
+                         ? text("A crash has left changes to this project that are not in a file.")
+                         : text("A crash has left changes to \"%1\" that are not in that file.")
+                               .arg(path.file()),
                      text("Recover it with project.recover, then save it, or close it with "
                           "discard."),
                      {}};

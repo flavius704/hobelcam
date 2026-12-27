@@ -71,6 +71,15 @@ struct FileFacts {
 // A link is not followed.
 std::optional<FileFacts> fileFacts(const std::filesystem::path& path);
 
+#ifdef _WIN32
+// The path as Windows reads it: complete, without ".." and without dots that end a folder's name,
+// and always beginning with the disk or the server. What it names need not be there.
+std::optional<std::wstring> completePath(const std::wstring& typed);
+// How the disk itself names what is there: without links and short names such as "LONGNA~1".
+// Nothing if it is not there or on no disk.
+std::optional<std::wstring> finalPath(const std::filesystem::path& path);
+#endif
+
 // A new folder entry with this name and no content, that is gone again before this returns.
 // True if it could also be found under `other`.
 std::optional<bool> isAlsoFoundAs(const std::filesystem::path& folder, const std::string& name,
@@ -84,8 +93,8 @@ struct SocketRules {
 };
 SocketRules socketRules();
 
-// Whether a process listens on this socket, or may do so. A pipe on Windows needs no answer,
-// since it goes with its process.
+// Whether a process listens on this socket, or may do so. On Windows this is the name of a pipe,
+// which goes with its process.
 bool isInUse(const std::filesystem::path& socket);
 
 // Whether the process at the other end of a connected socket or pipe runs as this user.

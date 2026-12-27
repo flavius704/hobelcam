@@ -4,7 +4,7 @@ Generated from the command registry. Do not edit.
 
 Names are those of the protocol and MCP. On the command line, `corner_radius` becomes `--corner-radius`.
 
-Every command that changes the document returns `revision`, `created`, `changed` and `deleted`, and also takes these arguments. In a batch they go with the whole batch.
+Every command that changes the document returns `revision`, `created`, `changed` and `deleted`, and also takes these arguments. In a batch they go with the whole batch. Lists of ids that are too long for one answer are cut short, and `ids_total` says how many there are, `vanished_total` and `gone_total` for those lists. `result.ids` gives all that were created, changed and deleted. An object that stayed as it was is in none of those, and the rest of `vanished` cannot be asked for.
 
 | Argument | Meaning |
 | --- | --- |
@@ -215,7 +215,7 @@ Cut corners off with a line.
 hobel corner chamfer <project.hbl>
 ```
 
-Corners that point outwards and inwards are treated alike. Without at or segments, a corner that turns by less than about 0.06 degrees is left alone: smooth joins whose numbers were rounded look like that. Each point in at has to be within 0.01 mm of a corner, or the command is refused with not_found. It means every corner that is so near, also of several contours; segments can tell them apart. Objects keep their ids; one that changes becomes an ordinary path, and one without a corner to change stays as it is. Refused with locked if an object is on a locked layer. The reasons for a skipped corner: no_corner, edge_too_short, cuts_contour (the cut would meet another part of the contour). Also cuts_contour: another part of a closed contour passes through the corner that would be cut off.
+Corners that point outwards and inwards are treated alike. Without at or segments, a corner that turns by less than about 0.06 degrees is left alone: smooth joins whose numbers were rounded look like that. Each point in at has to be within 0.01 mm of a corner, or the command is refused with not_found. It means every corner that is so near, also of several contours; segments can tell them apart. Objects keep their ids; one that changes becomes an ordinary path, and one without a corner to change stays as it is. Refused with locked if an object is on a locked layer. The reasons for a skipped corner: no_corner, edge_too_short, cuts_contour (the cut would meet another part of the contour). Also cuts_contour: in a closed contour, another part passes through the corner that would be cut off, or its two edges cross there.
 
 | Argument | Type | Notes | |
 |---|---|---|---|
@@ -268,7 +268,7 @@ Round corners with an arc.
 hobel corner fillet <project.hbl>
 ```
 
-The arc touches both edges, on corners that point outwards and inwards alike. Without at or segments, a corner that turns by less than about 0.06 degrees is left alone: smooth joins whose numbers were rounded look like that. Each point in at has to be within 0.01 mm of a corner, or the command is refused with not_found. It means every corner that is so near, also of several contours; segments can tell them apart. Objects keep their ids; one that changes becomes an ordinary path, and one without a corner to change stays as it is. Refused with locked if an object is on a locked layer. The reasons for a skipped corner: no_corner, edge_too_short, cuts_contour (the cut would meet another part of the contour) and no_fit (no such arc touches both edges). Also cuts_contour: another part of a closed contour passes through the corner that would be cut off.
+The arc touches both edges, on corners that point outwards and inwards alike. Without at or segments, a corner that turns by less than about 0.06 degrees is left alone: smooth joins whose numbers were rounded look like that. Each point in at has to be within 0.01 mm of a corner, or the command is refused with not_found. It means every corner that is so near, also of several contours; segments can tell them apart. Objects keep their ids; one that changes becomes an ordinary path, and one without a corner to change stays as it is. Refused with locked if an object is on a locked layer. The reasons for a skipped corner: no_corner, edge_too_short, cuts_contour (the cut would meet another part of the contour) and no_fit (no such arc touches both edges). Also cuts_contour: in a closed contour, another part passes through the corner that would be cut off, or its two edges cross there.
 
 | Argument | Type | Notes | |
 |---|---|---|---|
@@ -1458,7 +1458,7 @@ Open a project with the changes that a crash left unsaved.
 hobel project recover <project.hbl>
 ```
 
-With its undo history. The file is not touched before project.save. Needed if project.open is refused with recovery_required. To give the changes up, close the project with discard. Refused with not_found if there is nothing to recover, and with damaged if what is there cannot be read. After that project.open works again.
+With its undo history. The file is not touched before project.save, which the command line does at once. Needed if project.open is refused with recovery_required. To give the changes up, close the project with discard. Refused with not_found if there is nothing to recover, and with damaged if what is there cannot be read. After that project.open works again.
 
 | Result | Type | Notes | |
 |---|---|---|---|

@@ -24,6 +24,8 @@ std::optional<proto::Mode> readMode(const QString& text) {
     return std::nullopt;
 }
 
+} // namespace
+
 doc::Result<proto::ProjectPath> pathOf(const QString& text, proto::Mode mode) {
     if (const auto untitled = proto::ProjectPath::readUntitled(text))
         return *untitled;
@@ -34,8 +36,6 @@ doc::Result<proto::ProjectPath> pathOf(const QString& text, proto::Mode mode) {
         path = proto::ProjectPath::of(text, For::New);
     return path;
 }
-
-} // namespace
 
 int runHost(const QStringList& arguments, const doc::Registry& commands, Loader load,
             const HostTimes& times) {

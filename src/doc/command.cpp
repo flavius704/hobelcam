@@ -638,9 +638,28 @@ std::vector<Field> Command::allArguments() const {
     return all;
 }
 
+QStringList shortenedLists(const QStringList& results) {
+    QStringList lists;
+    if (!results.contains(u"total"))
+        for (const char* const list : {"ids", "vanished", "gone", "layers"})
+            if (results.contains(QLatin1String(list)))
+                lists << QLatin1String(list);
+    return lists;
+}
+
+QString totalOf(const QString& list) {
+    return list + QStringLiteral("_total");
+}
+
 std::vector<Field> Command::allResults() const {
     std::vector<Field> all = results;
     if (effect == Effect::Modifies) {
+        QStringList names;
+        for (const Field& field : results)
+            names << field.name;
+        for (const QString& list : shortenedLists(names))
+            all.push_back(Field::integer(totalOf(list).toLatin1().constData(),
+                                         "Real length of that list if it is not complete."));
         all.push_back(Field::integer("revision", "Revision of the document afterwards.").require());
         all.push_back(Field::of(ValueType::Id, "created", "Ids of new items.").many().require());
         all.push_back(
@@ -960,7 +979,11 @@ QString referencePage(const Registry& registry) {
         "Names are those of the protocol and MCP. On the command line, `corner_radius` becomes "
         "`--corner-radius`.\n\n"
         "Every command that changes the document returns `revision`, `created`, `changed` and "
-        "`deleted`, and also takes these arguments. In a batch they go with the whole batch.\n\n"
+        "`deleted`, and also takes these arguments. In a batch they go with the whole batch. "
+        "Lists of ids that are too long for one answer are cut short, and `ids_total` says how "
+        "many there are, `vanished_total` and `gone_total` for those lists. `result.ids` gives "
+        "all that were created, changed and deleted. An object that stayed as it was is in none of "
+        "those, and the rest of `vanished` cannot be asked for.\n\n"
         "| Argument | Meaning |\n| --- | --- |\n");
     for (const Field& control : controlFields())
         page += QStringLiteral("| `%1` | %2 |\n").arg(control.name, control.summary);

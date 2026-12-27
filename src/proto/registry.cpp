@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "proto/registry.h"
 
-#include "proto/system_path.h"
+#include "doc/system_path.h"
 #include "json/json.h"
 
 #include <QCoreApplication>
@@ -99,7 +99,7 @@ doc::Result<Registry> Registry::open() {
 }
 
 doc::Result<Registry> Registry::open(const QString& folder, const SocketRules& rules) {
-    auto opened = PrivateDir::open(systemPath(folder));
+    auto opened = PrivateDir::open(doc::systemPath(folder));
     if (const auto* error = std::get_if<SystemError>(&opened))
         return errorFor(*error, folder);
     return Registry(std::get<0>(std::move(opened)), folder, rules);
@@ -122,10 +122,10 @@ doc::Result<Registry::Sockets> Registry::sockets() const {
     if (!m_rules.inFolder)
         return Sockets{};
     const std::size_t name = 1 + HostRecord{{}, randomId()}.socket().toStdString().size();
-    const std::size_t size = systemPath(m_path).native().size() + name;
+    const std::size_t size = doc::systemPath(m_path).native().size() + name;
     if (size <= m_rules.longest)
         return Sockets{m_folder, m_path};
-    const QString instead = shownPath(m_rules.shortFolder);
+    const QString instead = doc::shownPath(m_rules.shortFolder);
     const std::size_t shorter = m_rules.shortFolder.native().size() + name;
     if (m_rules.shortFolder.empty() || shorter > m_rules.longest)
         return doc::Error{QStringLiteral("socket_path_too_long"),
@@ -148,7 +148,7 @@ doc::Result<QString> Registry::address(const HostRecord& record) const {
 }
 
 std::optional<doc::Error> Registry::checkSocket(const QString& address) const {
-    const auto facts = m_rules.inFolder ? fileFacts(systemPath(address)) : std::nullopt;
+    const auto facts = m_rules.inFolder ? fileFacts(doc::systemPath(address)) : std::nullopt;
     if (facts && facts->kind != FileFacts::Kind::Other)
         return unsafe(address);
     return std::nullopt;
@@ -158,11 +158,11 @@ bool Registry::hasSocket(const HostRecord& record) const {
     if (!m_rules.inFolder)
         return true;
     const auto where = address(record);
-    return where && fileFacts(systemPath(where.value()));
+    return where && fileFacts(doc::systemPath(where.value()));
 }
 
 bool PathLock::isInPlace() const {
-    return m_lock->isAt(systemPath(m_registry.m_path) / lockName(m_path));
+    return m_lock->isAt(doc::systemPath(m_registry.m_path) / lockName(m_path));
 }
 
 void PathLock::removeRecord() const {
@@ -192,7 +192,7 @@ doc::Result<PathLock> PathLock::take(const Registry& registry, const ProjectPath
             return sockets.error();
         // It can also be a host that moved on to another path and could not remove this record.
         if (const auto& [folder, name] = sockets.value();
-            folder && !isInUse(systemPath(name + u'/' + old.value()->socket())))
+            folder && !isInUse(doc::systemPath(name + u'/' + old.value()->socket())))
             if (const auto error = folder->removeSocket(old.value()->socket().toStdString()))
                 return errorFor(*error, name);
     }
@@ -237,15 +237,20 @@ std::optional<doc::Error> Registration::startMove(PathLock lock) {
     return std::nullopt;
 }
 
+void Registration::removeOwnRecord(const PathLock& lock) const {
+    lock.removeRecord();
+    HostRecord own = m_record;
+    own.path = lock.path().shared();
+    const auto left = lock.m_registry.find(lock.path());
+    if (left && left.value() == own)
+        lock.m_registry.m_folder->remove(recordName(lock.path()));
+}
+
 void Registration::finishMove() {
     // An old record that stays leads here, where hello refuses its path. Nobody could open that
     // file until this host ends, so it goes even if only its lock was removed by somebody.
-    if (m_isPublished) {
-        m_lock->removeRecord();
-        const auto left = registry().find(path());
-        if (left && left.value() == m_record)
-            registry().m_folder->remove(recordName(path()));
-    }
+    if (m_isPublished)
+        removeOwnRecord(*m_lock);
     m_record.path = m_next->path().shared();
     m_isPublished = true;
     m_lock.emplace(*std::move(m_next));
@@ -255,7 +260,7 @@ void Registration::finishMove() {
 void Registration::cancelMove() {
     if (!m_next)
         return;
-    m_next->removeRecord();
+    removeOwnRecord(*m_next);
     m_next.reset();
 }
 

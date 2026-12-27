@@ -132,6 +132,9 @@ public:
     std::optional<doc::Error> renew();
 
 private:
+    // Also if only the lock was removed by somebody.
+    void removeOwnRecord(const PathLock& lock) const;
+
     std::optional<PathLock> m_lock;
     std::optional<PathLock> m_next; // between startMove() and its end
     HostRecord m_record;

@@ -2,6 +2,7 @@
 #include "proto/private_dir.h"
 
 #include <cerrno>
+#include <chrono>
 #include <csignal>
 #include <cstring>
 #include <fcntl.h>
@@ -9,6 +10,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <thread>
 #include <unistd.h>
 #include <utility>
 
@@ -193,8 +195,15 @@ PrivateDir::open(const std::filesystem::path& path) {
 
 std::optional<FileFacts> fileFacts(const std::filesystem::path& path) {
     struct stat facts;
-    if (::lstat(path.c_str(), &facts) != 0)
-        return std::nullopt;
+    // While a file is replaced, the old one is found for a moment with no name left. A disk that
+    // never counts names is taken as it is in the end.
+    for (int attempt = 1;; ++attempt) {
+        if (::lstat(path.c_str(), &facts) != 0)
+            return std::nullopt;
+        if (!S_ISREG(facts.st_mode) || facts.st_nlink > 0 || attempt == 20)
+            break;
+        std::this_thread::sleep_for(attempt * std::chrono::microseconds(100));
+    }
     using Kind = FileFacts::Kind;
     const Kind kind = S_ISREG(facts.st_mode)   ? Kind::File
                       : S_ISDIR(facts.st_mode) ? Kind::Folder

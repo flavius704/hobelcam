@@ -2,8 +2,8 @@
 #include "geom/leftover.h"
 #include "geom/tolerance.h"
 #include "support/test_main.h"
+#include "support/work_timer.h"
 
-#include <QElapsedTimer>
 #include <QTest>
 
 #include <algorithm>
@@ -233,8 +233,7 @@ private slots:
             const double r = 1750.0 * i / 2000;
             drawn.push_back(circle({1250 + r, 1250}, r));
         }
-        QElapsedTimer timer;
-        timer.start();
+        hobel::test::WorkTimer timer;
         leftovers(drawn, {{0, 0}, {2500, 2500}}, 20);
         QVERIFY2(timer.elapsed() < 2000 * kSlower, qPrintable(QString::number(timer.elapsed())));
     }
@@ -298,8 +297,7 @@ private slots:
         for (int i = 0; i < 20000; ++i)
             drawn.push_back(circle({(i % 200) * 10.0, (i / 200) * 10.0}, 4));
         drawn.push_back(polyline({{-1e6, -1e6}, {1e6, 1e6 + 300}}, false));
-        QElapsedTimer timer;
-        timer.start();
+        hobel::test::WorkTimer timer;
         leftovers(drawn, kSheet, 10);
         QVERIFY2(timer.elapsed() < 3000 * kSlower, qPrintable(QString::number(timer.elapsed())));
     }

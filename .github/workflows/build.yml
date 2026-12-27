@@ -60,3 +60,76 @@ jobs:
           key: linux-${{ github.sha }}-${{ github.run_attempt }}
       - name: Test
         run: ctest --preset dev -j 2
+
+  windows:
+    name: Windows
+    runs-on: windows-2025
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2.35.0
+        with:
+          msystem: UCRT64
+          update: true
+          pacboy: gcc:p cmake:p ninja:p ccache:p qt6-base:p ttf-dejavu:p
+      # A few tests measure letters of these families. Early, so that a failure costs little time.
+      - name: Fetch the fonts for the tests
+        run: |
+          mkdir fonts
+          cd fonts
+          from=https://raw.githubusercontent.com/notofonts/notofonts.github.io/28b15b4b43b7bed62b5cf6e6b0b5ff5846270535
+          for style in Regular Bold Italic BoldItalic; do
+            curl -sSfLO --retry 3 "$from/fonts/NotoSans/hinted/ttf/NotoSans-$style.ttf"
+          done
+          sha256sum -c <<'END'
+          478c558ea716033cd60c03438f628dfa75694dcf6b5f6d505a2f05fd2b4f3823  NotoSans-Regular.ttf
+          1df075a380fc7cb898acf64c1f7b3b4dd780de3caa860178bf929de35817a913  NotoSans-Bold.ttf
+          467e3f89eeca4108bb8710a2b9e0cf2281ac56d5b0609211a83776d0505eecb5  NotoSans-Italic.ttf
+          1b602a9d6353be42c91df097a4857b69fa2696f26703d7a33b54a15d87c2622c  NotoSans-BoldItalic.ttf
+          END
+          find "$MINGW_PREFIX/share/fonts" -name 'DejaVu*.ttf' -exec cp {} . \;
+          ls
+      - name: Install the fonts
+        shell: pwsh
+        run: ./.github/windows-fonts.ps1 -Folders fonts
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: windows-${{ github.sha }}-${{ github.run_attempt }}
+          restore-keys: windows-
+      - name: Build
+        id: build
+        run: |
+          export CCACHE_DIR="$PWD/.ccache"
+          cmake --preset dev -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DHOBEL_TEST_TIME=3
+          ccache -z
+          cmake --build --preset dev
+          ccache -s
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: always() && steps.build.outcome != 'skipped'
+        with:
+          path: .ccache
+          key: windows-${{ github.sha }}-${{ github.run_attempt }}
+      - name: Collect the program with what it needs
+        run: bash .github/windows-folder.sh build/dev/bin HobelCAM
+      # Without the folders of MSYS2 a missing library shows.
+      - name: Start the collected program
+        # Without its platform plugin the program shows a message box, for which nobody is there.
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          ./HobelCAM/hobel.exe --help
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: HobelCAM-windows
+          path: HobelCAM
+          retention-days: 5
+      - name: Test
+        run: ctest --preset dev -j 2

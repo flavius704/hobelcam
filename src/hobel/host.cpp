@@ -148,11 +148,13 @@ std::optional<doc::Error> Host::beFound() {
         // Qt knows of. The others are still with the system and try again.
         accept();
         m_server.close();
-        if (!proto::listenPrivately(m_server, address.value()))
-            return doc::Error{text("listen_failed"),
-                              text("The host cannot be reached: %1").arg(m_server.errorString()),
-                              {},
-                              {}};
+        if (!proto::listenPrivately(m_server, address.value())) {
+            const QString reason = m_server.errorString().isEmpty()
+                                       ? text("Another program listens under its address.")
+                                       : m_server.errorString();
+            return doc::Error{
+                text("listen_failed"), text("The host cannot be reached: %1").arg(reason), {}, {}};
+        }
     }
     return m_registration->publish();
 }

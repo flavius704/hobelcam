@@ -5,12 +5,13 @@
 #include "io/zip.h"
 #include "proto/host_finder.h"
 #include "support/peer.h"
-#include "support/test_main.h"
+#include "support/test_parts.h"
 
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTest>
 
@@ -253,7 +254,8 @@ private slots:
         if (exists)
             write(file("to.hbl"), "of somebody else");
         const QStringList there = files();
-        const QString draft = file("run/hobelcam/") + to.key() + str(".json.new");
+        const QString draft = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation) +
+                              str("/hobelcam/") + to.key() + str(".json.new");
         QVERIFY(QDir().mkpath(draft + str("/x")));
         QCOMPARE(codeOf(saveAs(*gui, str("to.hbl"), true)), str("runtime_dir_failed"));
         QCOMPARE(files(), there);
@@ -275,6 +277,9 @@ private slots:
     }
     void renameFails() {
         QFETCH(QString, name);
+#ifndef Q_OS_LINUX
+        QSKIP("Only on Linux can a test see what another process has open.");
+#endif
         auto gui = editedLarge();
         QVERIFY(gui);
         const bool isOther = name != u"job.hbl";
@@ -315,6 +320,7 @@ private slots:
     void permissions() {
         auto gui = edited();
         QVERIFY(gui);
+#ifndef Q_OS_WIN // which has other rights
         for (const auto mode : {QFile::ReadOwner | QFile::WriteOwner,
                                 QFile::ReadOwner | QFile::WriteOwner | QFile::ReadGroup}) {
             QVERIFY(QFile::setPermissions(file("job.hbl"), mode));
@@ -322,6 +328,7 @@ private slots:
             const auto now = QFile::permissions(file("job.hbl"));
             QCOMPARE(now & (kAll | QFile::ReadGroup | QFile::WriteGroup | QFile::ReadOther), mode);
         }
+#endif
         QCOMPARE(doneAt(draw(*gui)), 3);
         QVERIFY(QFile::setPermissions(file("job.hbl"), QFile::ReadOwner));
         if (QFile(file("job.hbl")).open(QIODevice::ReadWrite))
@@ -451,6 +458,9 @@ private slots:
     }
 
     void ownerLostWhileWriting() {
+#ifndef Q_OS_LINUX
+        QSKIP("Only on Linux can a test see what another process has open.");
+#endif
         auto gui = editedLarge();
         QVERIFY(gui);
         const QByteArray old = bytesOf(file("job.hbl"));
@@ -466,6 +476,9 @@ private slots:
 
     // The old file is whole, and the next host opens it.
     void killedWhileWriting() {
+#ifndef Q_OS_LINUX
+        QSKIP("Only on Linux can a test see what another process has open.");
+#endif
         auto gui = editedLarge();
         QVERIFY(gui);
         const QByteArray old = bytesOf(file("job.hbl"));
@@ -592,15 +605,17 @@ private slots:
         QTest::newRow("Lithuanian") << QString::fromUtf8("Ąžuolinės durys, ėjimas №2.hbl");
         QTest::newRow("decomposed") << QString::fromUtf8("a\u0328z\u030c.hbl");
         QTest::newRow("emoji") << QString::fromUtf8("\U0001FA9A.hbl");
-        QTest::newRow("line break") << str("a\nb\t.hbl");
-        QTest::newRow("quotes") << str("\"it's\" $HOME `x` \\ %1 %s.hbl");
         QTest::newRow("dash") << str("--mode");
-        QTest::newRow("spaces") << str(" . ");
         QTest::newRow("placeholder") << str("jobXXXXXX.hbl");
         QTest::newRow("hidden") << str(".hbl");
-        QTest::newRow("untitled") << str("untitled:0123456789abcdef0123456789abcdef");
         QTest::newRow("long") << QString(240, u'x');
         QTest::newRow("longest") << QString(255, u'x');
+#ifndef Q_OS_WIN // which has no such names
+        QTest::newRow("line break") << str("a\nb\t.hbl");
+        QTest::newRow("quotes") << str("\"it's\" $HOME `x` \\ %1 %s.hbl");
+        QTest::newRow("spaces") << str(" . ");
+        QTest::newRow("untitled") << str("untitled:0123456789abcdef0123456789abcdef");
+#endif
     }
     void names() {
         QFETCH(QString, name);
@@ -619,6 +634,9 @@ private slots:
     }
 
     void links() {
+#ifdef Q_OS_WIN
+        QSKIP("What Qt makes there is a shortcut, which is a file like others.");
+#endif
         auto gui = edited();
         QVERIFY(gui && QDir(m_dir->path()).mkdir(str("jobs")));
         QVERIFY(QFile::link(file("jobs"), file("folder")));
@@ -753,6 +771,9 @@ private slots:
     // Someone moves the jobs to another disk and leaves a link. The path then belongs to another
     // lock, and a second host may have the file.
     void folderBecomesALink() {
+#ifdef Q_OS_WIN
+        QSKIP("What Qt makes there is a shortcut, which is a file like others.");
+#endif
         QVERIFY(QDir(m_dir->path()).mkdir(str("jobs")));
         auto gui = start(fresh(str("jobs/job.hbl")), Mode::New);
         QVERIFY(gui && doneAt(draw(*gui)) == 1 && doneAt(save(*gui)) == 1);
@@ -771,6 +792,10 @@ private slots:
     // The system removes it at the end of a login, or somebody who cleans up /tmp. An untitled
     // project has no other way to a file than save-as.
     void registryFolderIsNew() {
+#ifdef Q_OS_WIN
+        QSKIP(
+            "A test cannot have a registry of its own there, and must not touch that of the user.");
+#endif
         const ProjectPath path = ProjectPath::untitled();
         auto gui = start(path, Mode::New);
         QVERIFY(gui && doneAt(draw(*gui)) == 1);
@@ -789,6 +814,10 @@ private slots:
 
     // A refused save leaves nothing behind in the new folder, and it may become new again.
     void refusedInANewFolder() {
+#ifdef Q_OS_WIN
+        QSKIP(
+            "A test cannot have a registry of its own there, and must not touch that of the user.");
+#endif
         auto gui = edited();
         QVERIFY(gui);
         write(file("theirs.hbl"), "of somebody else");
@@ -816,6 +845,10 @@ private slots:
 
     // At the end of a login all of it goes, and comes back with the next.
     void registryHasNoPlace() {
+#ifdef Q_OS_WIN
+        QSKIP(
+            "A test cannot have a registry of its own there, and must not touch that of the user.");
+#endif
         auto gui = edited();
         QVERIFY(gui && QDir(file("run")).removeRecursively());
         QCOMPARE(codeOf(saveAs(*gui, str("a.hbl"))), str("runtime_dir_failed"));
@@ -835,6 +868,10 @@ private slots:
         QTest::newRow("only read") << false;
     }
     void twoHostsOfTheOldFolder() {
+#ifdef Q_OS_WIN
+        QSKIP(
+            "A test cannot have a registry of its own there, and must not touch that of the user.");
+#endif
         QFETCH(bool, hasEdits);
         auto other = edited();
         QVERIFY(other);
@@ -880,6 +917,9 @@ private slots:
                 QTest::addRow("%s as %s", what, typed) << str(what) << str(typed);
     }
     void ownPathIsSomethingElse() {
+#ifdef Q_OS_WIN
+        QSKIP("What Qt makes there is a shortcut, which is a file like others.");
+#endif
         QFETCH(QString, what);
         QFETCH(QString, typed);
         auto gui = edited();
@@ -922,6 +962,9 @@ private slots:
 
     // A separator at the end is taken off, so this is the own path too.
     void ownPathWithASeparator() {
+#ifdef Q_OS_WIN
+        QSKIP("What Qt makes there is a shortcut, which is a file like others.");
+#endif
         auto gui = edited();
         QVERIFY(gui);
         write(file("theirs"), "of somebody else");
@@ -935,6 +978,9 @@ private slots:
 
     // The folder of the project was moved, and a link leads to its new place.
     void ownFolderIsALink() {
+#ifdef Q_OS_WIN
+        QSKIP("What Qt makes there is a shortcut, which is a file like others.");
+#endif
         auto gui = edited();
         QVERIFY(gui && QDir(m_dir->path()).mkdir(str("jobs")));
         QCOMPARE(doneAt(saveAs(*gui, str("jobs/own.hbl"))), 2);
@@ -942,12 +988,168 @@ private slots:
                 QFile::link(file("moved"), file("jobs")));
         const QString expected = codeOf(save(*gui));
         const QString code = codeOf(saveAs(*gui, str("jobs/own.hbl")));
-        QEXPECT_FAIL("", "The folder is compared by where it leads now.", Continue);
         QCOMPARE(code, expected);
+        QVERIFY(QDir(m_dir->path()).mkpath(str("deep/in")) &&
+                QDir(m_dir->path()).mkdir(str("deep/jobs")) &&
+                QFile::link(file("deep/in"), file("in")));
+        write(file("deep/jobs/own.hbl"), "of somebody else");
+        for (const char* name : {"jobs//own.hbl", "jobs/./own.hbl", ".//jobs/own.hbl/",
+                                 "moved/../jobs/own.hbl", "deep/../moved/.././jobs//own.hbl"}) {
+            const QString spelled = codeOf(saveAs(*gui, str(name)));
+            QVERIFY2(spelled == expected, qPrintable(str(name) + str(": ") + spelled));
+        }
+        // By its text this would be the own path, but the link leads elsewhere.
+        QCOMPARE(codeOf(saveAs(*gui, str("in/../jobs/own.hbl"))), str("already_exists"));
+        QCOMPARE(bytesOf(file("deep/jobs/own.hbl")), "of somebody else");
+        // Where the folder is now is another path, and there is a file.
+        QCOMPARE(codeOf(saveAs(*gui, str("moved/own.hbl"))), str("already_exists"));
+        QCOMPARE(doneAt(saveAs(*gui, str("moved/own.hbl"), true)), 2);
+        QCOMPARE(doneAt(saveAs(*gui, str("moved/other.hbl"))), 2);
+    }
+
+    // Review of M1-61. Another host may have opened the file under its new path in the meantime:
+    // save-as to that path is refused with busy in any case (docs/protocol.md, "Save as").
+    void movedFileIsOpenElsewhere_data() {
+        QTest::addColumn<bool>("overwrite");
+        QTest::newRow("as it is") << false;
+        QTest::newRow("overwrite") << true;
+    }
+    void movedFileIsOpenElsewhere() {
+#ifdef Q_OS_WIN
+        QSKIP("What Qt makes there is a shortcut, which is a file like others.");
+#endif
+        QFETCH(bool, overwrite);
+        auto gui = edited();
+        QVERIFY(gui && QDir(m_dir->path()).mkdir(str("jobs")));
+        QCOMPARE(doneAt(saveAs(*gui, str("jobs/own.hbl"))), 2);
+        QCOMPARE(doneAt(draw(*gui)), 3);
+        QVERIFY(QDir(m_dir->path()).rename(str("jobs"), str("moved")) &&
+                QFile::link(file("moved"), file("jobs")));
+        auto other = start(existing(str("moved/own.hbl")), Mode::Open);
+        QVERIFY(other && other->record.instance != gui->record.instance);
+        QCOMPARE(doneAt(draw(*other)), 1);
+        const QByteArray old = bytesOf(file("moved/own.hbl"));
+        const QString code = codeOf(saveAs(*gui, str("moved/own.hbl"), overwrite));
+        const bool isUntouched = bytesOf(file("moved/own.hbl")) == old;
+        const QString theirs = codeOf(save(*other));
+        qInfo("save-as: \"%s\", untouched: %d, the other host's save: \"%s\"", qPrintable(code),
+              int(isUntouched), qPrintable(theirs));
+        QCOMPARE(code, str("busy"));
+        QVERIFY(isUntouched);
+    }
+
+    // Review of M1-63. The same, but the path is the project's own, in some spelling: all of them
+    // do what project.save does, and the other host learns of it before it writes over the file.
+    void ownPathWhileMovedFileIsOpen_data() {
+        QTest::addColumn<QString>("name");
+        QTest::addColumn<bool>("overwrite");
+        for (const char* name : {"", "jobs/own.hbl", "jobs//own.hbl", "moved/../jobs/./own.hbl"})
+            for (const bool overwrite : {false, true})
+                QTest::addRow("%s%s", *name ? name : "save", overwrite ? ", overwrite" : "")
+                    << str(name) << overwrite;
+    }
+    void ownPathWhileMovedFileIsOpen() {
+#ifdef Q_OS_WIN
+        QSKIP("What Qt makes there is a shortcut, which is a file like others.");
+#endif
+        QFETCH(QString, name);
+        QFETCH(bool, overwrite);
+        auto gui = edited();
+        QVERIFY(gui && QDir(m_dir->path()).mkdir(str("jobs")));
+        QCOMPARE(doneAt(saveAs(*gui, str("jobs/own.hbl"))), 2);
+        QCOMPARE(doneAt(draw(*gui)), 3);
+        QVERIFY(QDir(m_dir->path()).rename(str("jobs"), str("moved")) &&
+                QFile::link(file("moved"), file("jobs")));
+        auto other = start(existing(str("moved/own.hbl")), Mode::Open);
+        QVERIFY(other && other->record.instance != gui->record.instance);
+        QCOMPARE(doneAt(draw(*other)), 1);
+        const QByteArray old = bytesOf(file("moved/own.hbl"));
+        const QString code =
+            codeOf(name.isEmpty() ? save(*gui, overwrite) : saveAs(*gui, name, overwrite));
+        const bool isUntouched = bytesOf(file("moved/own.hbl")) == old;
+        const QString theirs = codeOf(save(*other));
+        qInfo("\"%s\", untouched: %d, the other host's save: \"%s\"", qPrintable(code),
+              int(isUntouched), qPrintable(theirs));
+        QCOMPARE(isUntouched, !code.isEmpty());
+        QCOMPARE(theirs, isUntouched ? QString() : str("file_changed"));
+        // Neither has lost its own changes.
+        QCOMPARE(doneAt(saveAs(*other, str("theirs.hbl"))), 1);
+        QCOMPARE(doneAt(saveAs(*gui, str("ours.hbl"))), 3);
+        QCOMPARE(objectsIn(file("theirs.hbl")), 3);
+        QCOMPARE(objectsIn(file("ours.hbl")), 3);
+    }
+
+    // Second review of M1-61. Once that host is gone the project can go to its folder's new path,
+    // unless the host left changes there. Its old path is free then.
+    void movedProjectFollowsItsFolder_data() {
+        QTest::addColumn<bool>("hasCrashed");
+        QTest::newRow("the other host has ended") << false;
+        QTest::newRow("the other host has crashed") << true;
+    }
+    void movedProjectFollowsItsFolder() {
+#ifdef Q_OS_WIN
+        QSKIP("What Qt makes there is a shortcut, which is a file like others.");
+#endif
+        QFETCH(bool, hasCrashed);
+        auto gui = edited();
+        QVERIFY(gui && QDir(m_dir->path()).mkdir(str("jobs")));
+        QCOMPARE(doneAt(saveAs(*gui, str("jobs/own.hbl"))), 2);
+        QCOMPARE(doneAt(draw(*gui)), 3);
+        const ProjectPath before = existing(str("jobs/own.hbl"));
+        QVERIFY(QDir(m_dir->path()).rename(str("jobs"), str("moved")) &&
+                QFile::link(file("moved"), file("jobs")));
+        const ProjectPath after = existing(str("moved/own.hbl"));
+        auto other = start(after, Mode::Open);
+        QVERIFY(other);
+        if (hasCrashed) {
+            QCOMPARE(doneAt(draw(*other)), 1);
+            other->process->kill();
+            QVERIFY(ends(*other->process));
+        }
+        other.reset();
+        QTRY_COMPARE_WITH_TIMEOUT(lockedCode(after), QString(), 20000);
+        const QByteArray old = bytesOf(file("moved/own.hbl"));
+        if (hasCrashed) {
+            for (const bool overwrite : {false, true})
+                QCOMPARE(codeOf(saveAs(*gui, str("moved/own.hbl"), overwrite)),
+                         str("recovery_required"));
+            QCOMPARE(bytesOf(file("moved/own.hbl")), old);
+            QCOMPARE(lockedCode(before), str("busy"));
+            return;
+        }
+        QCOMPARE(codeOf(saveAs(*gui, str("moved/own.hbl"))), str("already_exists"));
+        QCOMPARE(bytesOf(file("moved/own.hbl")), old);
+        QCOMPARE(lockedCode(after), QString());
+        QCOMPARE(doneAt(saveAs(*gui, str("moved/own.hbl"), true)), 3);
+        QVERIFY(bytesOf(file("moved/own.hbl")) != old);
+        QCOMPARE(lockedCode(before), QString());
+        QCOMPARE(lockedCode(after), str("busy"));
+        // Whoever comes by the link finds this host, and save works on.
+        auto agent = join(existing(str("jobs/own.hbl")));
+        QVERIFY(agent && agent->record.instance == gui->record.instance);
+        QCOMPARE(doneAt(draw(*gui)), 4);
+        QCOMPARE(codeOf(save(*gui)), QString());
+        for (const char* name : {"jobs/own.hbl", "moved/own.hbl", "jobs/../moved//own.hbl"})
+            QCOMPARE(codeOf(saveAs(*gui, str(name))), QString());
+    }
+
+    // The folder of the project was removed or renamed.
+    void ownFolderIsGone() {
+        auto gui = edited();
+        QVERIFY(gui && QDir(m_dir->path()).mkdir(str("jobs")));
+        QCOMPARE(doneAt(saveAs(*gui, str("jobs/own.hbl"))), 2);
+        QVERIFY(QDir(m_dir->path()).rename(str("jobs"), str("moved")));
+        const QString expected = codeOf(save(*gui));
+        QVERIFY(!expected.isEmpty());
+        QCOMPARE(codeOf(saveAs(*gui, str("jobs/own.hbl"))), expected);
+        QCOMPARE(codeOf(saveAs(*gui, str("jobs/other.hbl"))), str("not_found"));
     }
 
     // The same name in another folder, and a link beside it, are not the own path.
     void nearlyTheOwnPath() {
+#ifdef Q_OS_WIN
+        QSKIP("What Qt makes there is a shortcut, which is a file like others.");
+#endif
         auto gui = edited();
         QVERIFY(gui && QDir(m_dir->path()).mkdir(str("jobs")));
         write(file("jobs/job.hbl"), "of somebody else");
@@ -967,6 +1169,10 @@ private slots:
 
     // Only the lock is gone when the project moves on. Its old path must not lead to it for ever.
     void lockIsRemovedBeforeAMove() {
+#ifdef Q_OS_WIN
+        QSKIP(
+            "A test cannot have a registry of its own there, and must not touch that of the user.");
+#endif
         auto gui = edited();
         QVERIFY(gui);
         const ProjectPath from = existing(str("job.hbl"));
@@ -979,6 +1185,10 @@ private slots:
 
     // Those who have connected and wait to be let in come through the repair, or find it again.
     void joiningWhileItIsRepaired() {
+#ifdef Q_OS_WIN
+        QSKIP(
+            "A test cannot have a registry of its own there, and must not touch that of the user.");
+#endif
         qputenv("HOBEL_TEST_REGISTRATION", "50");
         auto gui = edited();
         QVERIFY(gui);
@@ -1014,6 +1224,10 @@ private slots:
             QTest::newRow(what) << str(what);
     }
     void somethingElseIsTheRegistry() {
+#ifdef Q_OS_WIN
+        QSKIP(
+            "A test cannot have a registry of its own there, and must not touch that of the user.");
+#endif
         QFETCH(QString, what);
         qputenv("HOBEL_TEST_REGISTRATION", "20");
         auto gui = edited();
@@ -1059,6 +1273,10 @@ private slots:
 
     // The folder goes again and again while commands run and the project moves to and fro.
     void removedAllTheTime() {
+#ifdef Q_OS_WIN
+        QSKIP(
+            "A test cannot have a registry of its own there, and must not touch that of the user.");
+#endif
         qputenv("HOBEL_TEST_REGISTRATION", "1");
         auto gui = edited();
         QVERIFY(gui);
@@ -1112,6 +1330,10 @@ private slots:
                     << isFolder << isSecond;
     }
     void twoHostsAndOneEnds() {
+#ifdef Q_OS_WIN
+        QSKIP(
+            "A test cannot have a registry of its own there, and must not touch that of the user.");
+#endif
         QFETCH(bool, isFolder);
         QFETCH(bool, isSecond);
         {
@@ -1171,5 +1393,5 @@ private slots:
     }
 };
 
-HOBEL_TEST_MAIN(ReviewHostFiles)
+HOBEL_PARTS_TEST_MAIN(ReviewHostFiles)
 #include "review_host_files.moc"

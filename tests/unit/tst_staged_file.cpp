@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: EUPL-1.2
+#include "io/disk.h"
 #include "io/hbl_format.h"
 #include "io/staged_file.h"
 #include "support/test_main.h"
@@ -9,9 +10,14 @@
 #include <QFileInfo>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QThread>
 
+#include <algorithm>
+#include <array>
 #include <exception>
+#include <memory>
 #include <random>
+#include <vector>
 
 #ifndef Q_OS_WIN
 #include <csignal>
@@ -344,6 +350,153 @@ private slots:
             }
             QVERIFY(!hasThrown);
         }
+    }
+
+    // A program that ended in the one moment in which the file has a short name.
+    void leftOverOfALongName() {
+        const QString name(255, u'x');
+        const QString file = m_dir->filePath(name);
+        const auto leftOver = [&](const QString& of, const char* end) {
+            const QByteArray hash = contentHash(of.toUtf8()).toHex().first(16);
+            const QString path = str(".hobelcam-" + hash + end);
+            QFile there(m_dir->filePath(path));
+            return there.open(QIODevice::WriteOnly) ? path : QString();
+        };
+        QVERIFY(!leftOver(name, "0123456789abcdef").isEmpty());
+        QVERIFY(!leftOver(name, "00000000ffffffff").isEmpty());
+        // None of its own.
+        QStringList kept{str("job.hbl"),
+                         leftOver(name + u'x', "0123456789abcdef"),
+                         leftOver(name, "0123456789abcdef0"),
+                         leftOver(name, "0123456789abcde"),
+                         leftOver(name, "0123456789abcdeg"),
+                         leftOver(name, "")};
+        StagedFile staged(file);
+        QVERIFY(!staged.writeBytes("text", goesOn));
+        QVERIFY(!staged.replace());
+        QCOMPARE(bytesOf(file), "text");
+        kept << name;
+        kept.sort();
+        QStringList now = files();
+        now.sort();
+        QCOMPARE(now, kept);
+    }
+
+    // Each takes away what the other has just finished, if it comes in the wrong moment. Then one
+    // is refused, but the file is whole all the time and nothing stays.
+    void twoSaveOneLongName() {
+        const QString file = m_dir->filePath(QString(255, u'x'));
+        const std::array texts{QByteArray(70'000, 'a'), QByteArray(50'000, 'b')};
+        std::array<int, 2> saved{};
+        std::array<int, 2> others{};
+        std::vector<std::unique_ptr<QThread>> threads;
+        for (std::size_t i = 0; i < texts.size(); ++i)
+            threads.emplace_back(QThread::create([&, i] {
+                for (int round = 0; round < 60; ++round) {
+                    StagedFile staged(file);
+                    auto error = staged.writeBytes(texts[i], goesOn);
+                    if (!error)
+                        error = staged.replace();
+                    if (!error)
+                        ++saved[i];
+                    else if (error->code != u"write_failed")
+                        ++others[i];
+                }
+            }));
+        for (const auto& thread : threads)
+            thread->start();
+        int broken = 0;
+        while (std::ranges::any_of(threads, [](const auto& t) { return !t->isFinished(); })) {
+            QFile there(file);
+            if (!there.open(QIODevice::ReadOnly))
+                continue; // not saved yet
+            const QByteArray bytes = there.readAll();
+            broken += std::ranges::find(texts, bytes) == texts.end();
+        }
+        for (const auto& thread : threads)
+            QVERIFY(thread->wait());
+        QCOMPARE(broken, 0);
+        QCOMPARE(others, (std::array{0, 0}));
+        QVERIFY(saved[0] + saved[1] > 0);
+        QCOMPARE(files().size(), 2); // with job.hbl
+    }
+
+    // In a folder whose name looks like a pattern, and links are not followed.
+    void leftOverInAnOddFolder() {
+        const QString folder = m_dir->filePath(str("[ab]"));
+        QVERIFY(QDir().mkpath(folder));
+        const QString name(255, u'x');
+        const QString digits = str(contentHash(name.toUtf8()).toHex().first(16));
+        const QString start = str("/.hobelcam-") + digits;
+        const auto write = [](const QString& path) {
+            QFile out(path);
+            return out.open(QIODevice::WriteOnly) && out.write("kept") == 4;
+        };
+        QVERIFY(write(folder + start + str("0123456789abcdef")));
+        QVERIFY(write(m_dir->filePath(str("other"))));
+#ifndef Q_OS_WIN
+        QVERIFY(QFile::link(str("../other"), folder + start + str("ffffffffffffffff")));
+#endif
+        QVERIFY(QDir().mkpath(folder + start + str("aaaaaaaaaaaaaaaa")));
+        StagedFile staged(folder + u'/' + name);
+        QVERIFY(!staged.writeBytes("text", goesOn));
+        QVERIFY(!staged.replace());
+        QCOMPARE(bytesOf(m_dir->filePath(str("other"))), "kept");
+        const auto all = QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot;
+        QCOMPARE(QDir(folder).entryList(all).size(), 2); // the file and the folder
+    }
+
+    // Windows takes this only if it is asked in its own way.
+    void longPath() {
+        const QString folder = m_dir->filePath(QString(120, u'a') + u'/' + QString(120, u'b'));
+        QVERIFY(QDir().mkpath(folder));
+        for (const int length : {8, 248, 249, 255}) {
+            const QString file = folder + u'/' + QString(length, u'x');
+            for (const char* text : {"first", "second"}) {
+                StagedFile staged(file);
+                QVERIFY(!staged.writeBytes(text, goesOn));
+                QVERIFY(!staged.replace());
+                QCOMPARE(bytesOf(file), text);
+            }
+        }
+        QCOMPARE(QDir(folder).entryList(QDir::Files | QDir::Hidden).size(), 4);
+    }
+
+    // The last step takes the path in its own way, and has to come to the same file.
+    void longNameSpelled() {
+        const QString folder = m_dir->path();
+        const QString name(255, u'x');
+        QVERIFY(QDir(folder).mkpath(str("sub")));
+        QStringList spellings{name, str("./") + name, str("sub/../") + name,
+                              folder + str("/sub/../") + name, folder + str("//.//") + name};
+#ifdef Q_OS_WIN
+        const QString native = QDir::toNativeSeparators(folder);
+        spellings << native + u'\\' + name << native + str("\\sub/..\\") + name
+                  << folder.first(2) + name << folder.sliced(2) + u'/' + name
+                  << native.sliced(2) + u'\\' + name
+                  << folder.first(1).toLower() + folder.sliced(1) + u'/' + name
+                  << str("\\\\?\\") + native + u'\\' + name
+                  << folder.first(2) + str("/..") + folder.sliced(2) + u'/' + name;
+#endif
+        const QString before = QDir::currentPath();
+        QVERIFY(QDir::setCurrent(folder));
+        QStringList wrong;
+        for (const QString& spelling : spellings) {
+            const QByteArray text = spelling.toUtf8();
+            StagedFile staged(spelling);
+            if (staged.writeBytes(text, goesOn) || staged.replace() ||
+                bytesOf(folder + u'/' + name) != text)
+                wrong << spelling;
+        }
+        QVERIFY(QDir::setCurrent(before));
+        QVERIFY2(wrong.isEmpty(), qPrintable(wrong.join(u'\n')));
+        QCOMPARE(files().size(), 2); // it and job.hbl
+    }
+
+    void longestNames() {
+        QCOMPARE(longestName(m_dir->path()), 255);
+        QCOMPARE(longestName(m_dir->filePath(str("nowhere"))), 255);
+        QCOMPARE(nameLength(QString(10, QChar(0x17e))), 20);
     }
 
     // Something else has the name by the time of the replacing.

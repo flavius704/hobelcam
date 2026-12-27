@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "proto/project_path.h"
 
+#include "doc/system_path.h"
 #include "proto/private_dir.h"
-#include "proto/system_path.h"
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -67,12 +67,12 @@ std::optional<bool> ignoresCase(const QString& folder, const QString& name) {
     // Somebody who saves puts another file in its place. Asked for before and after that, one
     // name looks like two files. It would have to happen each time to leave this unanswered.
     for (int attempt = 0; attempt < 20; ++attempt) {
-        const auto facts = fileFacts(systemPath(folder + name));
+        const auto facts = fileFacts(doc::systemPath(folder + name));
         // Two names for one file are found as each other on any disk.
         if (!facts || (facts->kind == FileFacts::Kind::File && facts->names != 1))
             return std::nullopt;
         const auto isFoundAs = [&](const QString& other) {
-            const auto same = fileFacts(systemPath(folder + other));
+            const auto same = fileFacts(doc::systemPath(folder + other));
             return same && facts->isSame(*same);
         };
         if (std::ranges::any_of(spellings, isFoundAs))
@@ -98,7 +98,7 @@ std::optional<bool> ignoresCase(const QString& folder) {
     std::string upper = probe;
     std::ranges::transform(upper, upper.begin(),
                            [](char c) { return c >= 'a' && c <= 'z' ? char(c - 'a' + 'A') : c; });
-    return isAlsoFoundAs(systemPath(folder), probe, upper);
+    return isAlsoFoundAs(doc::systemPath(folder), probe, upper);
 }
 
 // The entries that differ from the name in case only.
@@ -114,18 +114,59 @@ QStringList spelledOnDisk(const QString& folder, const QString& name) {
     return result;
 }
 
+#ifdef Q_OS_WIN
+// Whether Windows would store a file under this very name. It leaves out dots and blanks at the
+// end, takes what follows a colon for a part of the file, and has names that are devices in every
+// folder. Several names for one file would let two hosts open it.
+bool isPlainName(const QString& name) {
+    if (name == u"." || name == u"..")
+        return true; // folders, which are refused as such
+    if (name.endsWith(u'.') || name.endsWith(u' '))
+        return false;
+    if (std::ranges::any_of(
+            name, [](QChar c) { return c < u' ' || QStringLiteral("<>:\"|?*\\").contains(c); }))
+        return false;
+    QString stem = name.section(u'.', 0, 0).toUpper();
+    while (stem.endsWith(u' '))
+        stem.chop(1);
+    static const QStringList devices{QStringLiteral("CON"),    QStringLiteral("PRN"),
+                                     QStringLiteral("AUX"),    QStringLiteral("NUL"),
+                                     QStringLiteral("CONIN$"), QStringLiteral("CONOUT$")};
+    if (devices.contains(stem))
+        return false;
+    // The small raised 1, 2 and 3 count as digits there.
+    return stem.size() != 4 ||
+           !(stem.startsWith(QLatin1StringView("COM")) ||
+             stem.startsWith(QLatin1StringView("LPT"))) ||
+           !QStringLiteral("123456789\u00b9\u00b2\u00b3").contains(stem.back());
+}
+#endif
+
 // Absolute, and without separators at the end. Links and ".." are left to the system: after a
 // link ".." is the folder above its target.
 QString absolute(const QString& path) {
 #ifdef Q_OS_WIN
     // There the system itself takes ".." off first.
-    return QDir::cleanPath(QFileInfo(path).absoluteFilePath());
+    const auto whole = completePath(QDir::toNativeSeparators(path).toStdWString());
+    QString result = whole ? QDir::fromNativeSeparators(QString::fromStdWString(*whole)) : path;
+    constexpr qsizetype kRoot = 3; // "C:/"
 #else
     QString result = path.startsWith(u'/') ? path : QDir::currentPath() + u'/' + path;
-    while (result.size() > 1 && result.endsWith(u'/'))
+    constexpr qsizetype kRoot = 1;
+#endif
+    while (result.size() > kRoot && result.endsWith(u'/'))
         result.chop(1);
     return result;
+}
+
+// Where the path leads after all links. Empty if nothing is there.
+QString withoutLinks(const QString& path) {
+#ifdef Q_OS_WIN
+    // Qt keeps the names there as they were typed, and Windows has a second, short one for many.
+    if (const auto found = finalPath(doc::systemPath(path)))
+        return QDir::fromNativeSeparators(QString::fromStdWString(*found));
 #endif
+    return QFileInfo(path).canonicalFilePath();
 }
 
 } // namespace
@@ -147,6 +188,10 @@ bool isRandomId(QStringView text) {
 
 ProjectPath ProjectPath::untitled() {
     return {kUntitled + randomId(), {}};
+}
+
+ProjectPath ProjectPath::ofTheWindow() {
+    return {QStringLiteral("window:"), {}};
 }
 
 std::optional<ProjectPath> ProjectPath::readUntitled(const QString& text) {
@@ -171,23 +216,39 @@ doc::Result<ProjectPath> ProjectPath::of(const QString& path, For use) {
     const QString parent = typed.first(slash + 1);
     if (name.isEmpty())
         return refusal("not_a_file", translated("\"%1\" is a folder.").arg(path));
+#ifdef Q_OS_WIN
+    // As it was given: on the way to `typed` the system may have changed it.
+    QString given = QDir::fromNativeSeparators(path);
+    given.remove(0, given.lastIndexOf(u'/') + 1);
+    // "C:job.hbl" is job.hbl in the current folder of that disk.
+    if (path.size() >= 2 && path.at(1) == u':' && path.at(0).isLetter() && given == path)
+        given.remove(0, 2);
+    if (!isPlainName(name) || !isPlainName(given))
+        return refusal(
+            "invalid_path",
+            translated("Windows does not store a file under the name \"%1\".").arg(name));
+#endif
 
     QString canonical;
-    const auto itself = fileFacts(systemPath(typed));
+    const auto itself = fileFacts(doc::systemPath(typed));
+    const auto alreadyExists = [&] {
+        return refusal("already_exists", translated("\"%1\" already exists.").arg(path));
+    };
     if (use == For::New) {
         // Also for a link that leads nowhere: writing would go to its target.
         if (itself)
-            return refusal("already_exists", translated("\"%1\" already exists.").arg(path));
+            return alreadyExists();
         if (name == u"." || name == u"..")
             return refusal("not_a_file", translated("\"%1\" is a folder.").arg(path));
-        const QString folder = QFileInfo(parent).canonicalFilePath();
+        const QString folder = withoutLinks(parent);
         if (folder.isEmpty() || !QFileInfo(folder).isDir())
             return refusal("not_found",
                            translated("The folder \"%1\" does not exist.").arg(parent));
         canonical = (folder.endsWith(u'/') ? folder : folder + u'/') + name;
     } else {
-        canonical = QFileInfo(typed).canonicalFilePath();
-        const auto target = canonical.isEmpty() ? std::nullopt : fileFacts(systemPath(canonical));
+        canonical = withoutLinks(typed);
+        const auto target =
+            canonical.isEmpty() ? std::nullopt : fileFacts(doc::systemPath(canonical));
         if (!target)
             return refusal("not_found", translated("\"%1\" does not exist.").arg(path));
         if (target->kind != FileFacts::Kind::File)
@@ -218,6 +279,9 @@ doc::Result<ProjectPath> ProjectPath::of(const QString& path, For use) {
         if (ignores.value_or(false)) {
             // The disk may tell names apart that are folded to one here.
             const QStringList spellings = spelledOnDisk(file, entry);
+            // Somebody else can have made the file since it was looked for above.
+            if (isNew && !spellings.isEmpty() && fileFacts(doc::systemPath(typed)))
+                return alreadyExists();
             if (spellings.size() > (isNew ? 0 : 1))
                 return aliases(path);
             if (!spellings.isEmpty())
