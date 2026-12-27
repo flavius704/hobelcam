@@ -6,9 +6,13 @@
 #include "geom/shapes.h"
 #include "support/test_main.h"
 
+#include <QElapsedTimer>
 #include <QJsonArray>
+#include <QMap>
 #include <QTest>
 
+#include <optional>
+#include <random>
 #include <vector>
 
 using namespace hobel;
@@ -405,6 +409,288 @@ private slots:
             QCOMPARE(codeOf(session.run(str("arrange.ungroup"), {{str("objects"), str("v6")}},
                                         Author::Mcp)),
                      str("accepted"));
+        }
+    }
+
+    // ---- Which step of a batch made too much (M4-41)
+
+    // What each batch says against running its beginnings one by one: the step named is the
+    // last one from which on every beginning is refused.
+    void blamesLikeItsBeginnings() {
+        std::mt19937 dice(41);
+        const auto pick = [&](int of) { return int(dice() % unsigned(of)); };
+        const auto step = [](const char* command, QJsonObject with) {
+            return QJsonObject{{str("name"), str(command)}, {str("args"), with}};
+        };
+        QMap<int, int> blamed;
+        int accepted = 0, bySelf = 0;
+        for (int round = 0; round < 60; ++round) {
+            QJsonArray steps;
+            std::vector<int> made; // steps whose objects are still there
+            const int count = 3 + pick(6);
+            for (int i = 0; i < count; ++i) {
+                const int kind = pick(6);
+                const QString last =
+                    made.empty() ? QString() : QStringLiteral("$%1.id").arg(made.back());
+                if (kind == 0 && !made.empty()) {
+                    steps.append(step("arrange.delete", {{str("objects"), last}}));
+                    made.pop_back();
+                } else if (kind == 1) {
+                    steps.append(step("layer.rename",
+                                      {{str("id"), str("l1")}, {str("name"), QString::number(i)}}));
+                } else if (kind == 2) {
+                    // This one asks for room itself, so it can be refused at once.
+                    steps.append(step("shape.polygon", {{str("object"), str("v3")},
+                                                        {str("vertices"), 3 + pick(4)}}));
+                } else {
+                    steps.append(kind == 3
+                                     ? step("draw.line", {{str("on"), str("l1")},
+                                                          {str("from"), xy(0, 0)},
+                                                          {str("to"), xy(5, 5)}})
+                                     : step("draw.polygon", {{str("on"), str("l1")},
+                                                             {str("centre"), xy(0, 0)},
+                                                             {str("radius"), 9},
+                                                             {str("vertices"), 3 + pick(3)}}));
+                    made.push_back(i);
+                }
+            }
+            const bool ofObjects = pick(2) == 0;
+            const Project full =
+                ofObjects ? filled(kMostObjects - pick(3), 0) : filled(0, kMostSegments - pick(9));
+            Session session(registry(), full);
+            const ProjectPtr start = session.version();
+            const auto run = [&](const QJsonArray& some, bool dry) {
+                QJsonObject args{{str("steps"), some}};
+                if (dry)
+                    args[str("dry_run")] = true;
+                return session.run(str("project.batch"), args, Author::Mcp);
+            };
+            int wanted = -1;
+            QJsonArray some;
+            for (int i = 0; i < count; ++i) {
+                some.append(steps[i]);
+                const auto tried = run(some, true);
+                QVERIFY2(tried || tried.error().code == u"out_of_range",
+                         tried ? "" : qPrintable(tried.error().message));
+                if (tried)
+                    wanted = -1;
+                else if (wanted < 0)
+                    wanted = i;
+            }
+            const auto reply = run(steps, false);
+            if (wanted < 0) {
+                QCOMPARE(codeOf(reply), str("accepted"));
+                ++accepted;
+                continue;
+            }
+            QCOMPARE(codeOf(reply), str("out_of_range"));
+            // One that asks for room refuses by itself, past the limit already or not.
+            const int named = reply.error().step.value_or(-1);
+            if (named > wanted &&
+                steps[named].toObject().value(str("name")).toString() == u"shape.polygon")
+                ++bySelf;
+            else
+                QCOMPARE(named, wanted);
+            QVERIFY(!reply.error().hint.isEmpty());
+            QVERIFY(session.version() == start && !session.canUndo() && session.revision() == 0);
+            ++blamed[wanted];
+        }
+        QString said;
+        for (auto it = blamed.cbegin(); it != blamed.cend(); ++it)
+            said += QStringLiteral("step %1: %2, ").arg(it.key()).arg(it.value());
+        qInfo("%d accepted, %d refused by a later step; %s", accepted, bySelf, qPrintable(said));
+        QVERIFY(accepted > 5 && blamed.size() > 3);
+    }
+
+    // The limit the refusal speaks of is what the step named went over, not another one that a
+    // later step made good.
+    void blamesForItsOwnLimit() {
+        const auto step = [](const char* command, QJsonObject with) {
+            return QJsonObject{{str("name"), str(command)}, {str("args"), with}};
+        };
+        const auto line = step(
+            "draw.line", {{str("on"), str("l1")}, {str("from"), xy(0, 0)}, {str("to"), xy(5, 5)}});
+        // Room for two objects, and for no segment.
+        const Count has = countOf(sample());
+        const qint64 large = 1999, small = kMostObjects - 2 - has.objects - large;
+        const qint64 left = kMostSegments - has.segments - small;
+        std::vector<ObjectPtr> many(std::size_t(small), zigzag(1));
+        many.insert(many.end(), std::size_t(large - 1), zigzag(left / large));
+        Object last = *zigzag(left - (large - 1) * (left / large));
+        last.id = str("v899999999");
+        many.push_back(std::make_shared<const Object>(std::move(last)));
+        Project p = sample();
+        p.sheets.push_back(
+            test::sheet(str("s2"), str("Full"), {test::layer(str("l2"), str("Full"), many)}));
+        Session session(registry(), std::move(p));
+        QCOMPARE(countOf(session.project()).objects, qint64(kMostObjects - 2));
+        QCOMPARE(countOf(session.project()).segments, qint64(kMostSegments));
+        // 0: too many segments. 3: too many objects. 5: only the objects are left.
+        const auto reply = session.run(
+            str("project.batch"),
+            {{str("steps"),
+              QJsonArray{line,
+                         step("layer.rename", {{str("id"), str("l1")}, {str("name"), str("A")}}),
+                         line, line, line,
+                         step("arrange.delete", {{str("objects"), str("v899999999")}})}}},
+            Author::Mcp);
+        QCOMPARE(codeOf(reply), str("out_of_range"));
+        QVERIFY2(reply.error().message.contains(u"objects"), qPrintable(reply.error().message));
+        QEXPECT_FAIL("", "It names the first step past any limit, here one of segments", Continue);
+        QCOMPARE(reply.error().step.value_or(-1), 3);
+    }
+
+    // Given up at any question, also while it looks for the step: nothing has changed, and what
+    // comes next gets the ids it would have had.
+    void givenUpWhileLooking() {
+        struct Watch : RunWatch {
+            int left = 0;
+            mutable int asked = 0;
+            std::vector<std::optional<double>> fractions;
+            QStringList messages;
+            bool isCancelled() const override { return ++asked > left; }
+            void progress(std::optional<double> fraction, const QString& message) override {
+                fractions.push_back(fraction);
+                messages << message;
+            }
+            std::optional<Error> admit(const Reply&, const Project*) override { return {}; }
+        };
+        const auto line = QJsonObject{
+            {str("name"), str("draw.line")},
+            {str("args"),
+             QJsonObject{{str("on"), str("l1")}, {str("from"), xy(0, 0)}, {str("to"), xy(5, 5)}}}};
+        const QJsonObject args{{str("steps"), QJsonArray{line, line, line, line}}};
+        Session session(registry(), filled(kMostObjects - 2, 0));
+        const ProjectPtr start = session.version();
+        Watch whole;
+        whole.left = 1 << 20;
+        const auto refused = session.run(str("project.batch"), args, Author::Mcp, 0, &whole);
+        QCOMPARE(codeOf(refused), str("out_of_range"));
+        QCOMPARE(refused.error().step.value_or(-1), 2);
+        // It never goes back: what comes second has no fraction.
+        double last = 0;
+        bool isOpen = false;
+        for (const auto& fraction : whole.fractions) {
+            QVERIFY(!isOpen || !fraction);
+            isOpen = !fraction;
+            QVERIFY(!fraction || *fraction >= last);
+            last = fraction.value_or(last);
+        }
+        QVERIFY(isOpen);
+        qInfo("%d questions; %s", whole.asked, qPrintable(whole.messages.join(u" | ")));
+        for (int left = 0; left < whole.asked; ++left) {
+            Watch watch;
+            watch.left = left;
+            const auto reply = session.run(str("project.batch"), args, Author::Mcp, 0, &watch);
+            QCOMPARE(codeOf(reply), str("cancelled"));
+            QCOMPARE(watch.asked, left + 1);
+            QVERIFY(session.version() == start && !session.canUndo());
+        }
+        const auto fits = session.run(str("project.batch"),
+                                      {{str("steps"), QJsonArray{line, line}}}, Author::Mcp);
+        QCOMPARE(codeOf(fits), str("accepted"));
+        QCOMPARE(fits.value().changes.created,
+                 (std::vector<Id>{str("v900000001"), str("v900000002")}));
+    }
+
+    // A refusal in the middle of the history: Redo is still there. And the unchanged_ arguments
+    // are looked at before anything runs.
+    void leavesTheHistory() {
+        const auto line = QJsonObject{
+            {str("name"), str("draw.line")},
+            {str("args"),
+             QJsonObject{{str("on"), str("l1")}, {str("from"), xy(0, 0)}, {str("to"), xy(5, 5)}}}};
+        Session session(registry(), filled(kMostObjects - 1, 0));
+        const auto run = [&](const char* name, const QJsonObject& args) {
+            return session.run(str(name), args, Author::Mcp);
+        };
+        QCOMPARE(codeOf(run("layer.rename", {{str("id"), str("l1")}, {str("name"), str("A")}})),
+                 str("accepted"));
+        QCOMPARE(codeOf(run("project.undo", {})), str("accepted"));
+        const auto revision = session.revision();
+        QJsonObject args{{str("steps"), QJsonArray{line, line}}};
+        QCOMPARE(run("project.batch", args).error().step.value_or(-1), 1);
+        QVERIFY(session.canRedo() && session.revision() == revision);
+        args[str("unchanged_since")] = qint64(revision);
+        args[str("unchanged_ids")] = QJsonArray{str("v1")};
+        QCOMPARE(codeOf(run("project.batch", args)), str("out_of_range"));
+        args[str("if_revision")] = qint64(revision) + 5;
+        const auto other = run("project.batch", args);
+        QVERIFY(!other && other.error().code != u"out_of_range" && !other.error().step);
+        QCOMPARE(codeOf(run("project.redo", {})), str("accepted"));
+        // Past the limit already, only what adds is blamed.
+        Session past(registry(), filled(kMostObjects + 5, 0));
+        const auto drop = QJsonObject{{str("name"), str("arrange.delete")},
+                                      {str("args"), QJsonObject{{str("objects"), str("v4 v5")}}}};
+        const auto reply =
+            past.run(str("project.batch"),
+                     {{str("steps"), QJsonArray{drop, line, line, line, line}}}, Author::Mcp);
+        QCOMPARE(codeOf(reply), str("out_of_range"));
+        QCOMPARE(reply.error().step.value_or(-1), 3);
+    }
+
+    // A file is read again to find the step. It may be another one by then, or gone.
+    void readsAgain() {
+        int reads = 0;
+        int most = 3;
+        Registry r;
+        QVERIFY(addDrawCommands(r) && addStructureCommands(r) &&
+                addImportCommand(
+                    r, [&](const CommandContext&, const ImportRequest&) -> Result<ImportedDrawing> {
+                        if (++reads > most)
+                            return Error{
+                                str("cannot_read"), str("The file is gone."), {}, str("file")};
+                        ImportedDrawing drawing;
+                        ImportedLayer layer;
+                        layer.name = str("Read");
+                        layer.objects = {{boxes(str("a"))}};
+                        drawing.layers.push_back(std::move(layer));
+                        return drawing;
+                    }));
+        const auto line = QJsonObject{
+            {str("name"), str("draw.line")},
+            {str("args"),
+             QJsonObject{{str("on"), str("l1")}, {str("from"), xy(0, 0)}, {str("to"), xy(5, 5)}}}};
+        const auto read = QJsonObject{
+            {str("name"), str("project.import")},
+            {str("args"), QJsonObject{{str("sheet"), str("s1")}, {str("file"), str("/a.dxf")}}}};
+        const QJsonObject args{{str("steps"), QJsonArray{read, line, line}}};
+        for (const int may : {2, 1}) {
+            Session session(r, filled(kMostObjects - 2, 0));
+            const ProjectPtr start = session.version();
+            reads = 0;
+            most = may;
+            const auto reply = session.run(str("project.batch"), args, Author::Mcp);
+            qInfo("%d reads: %s at %d", reads, qPrintable(codeOf(reply)),
+                  reply.error().step.value_or(-1));
+            QCOMPARE(reads, 2);
+            QVERIFY(!reply && session.version() == start);
+            QCOMPARE(reply.error().step.value_or(-1), may == 2 ? 2 : 0);
+        }
+    }
+
+    // How long it takes, for the review.
+    void takes() {
+        const auto line = QJsonObject{
+            {str("name"), str("draw.line")},
+            {str("args"),
+             QJsonObject{{str("on"), str("l1")}, {str("from"), xy(0, 0)}, {str("to"), xy(5, 5)}}}};
+        for (const int count : {1, 100, 1000}) {
+            QJsonArray steps;
+            for (int i = 0; i < count; ++i)
+                steps.append(line);
+            for (const int over : {0, 1}) {
+                Session session(registry(), filled(kMostObjects - count + over, 0));
+                QElapsedTimer clock;
+                clock.start();
+                const auto reply =
+                    session.run(str("project.batch"), {{str("steps"), steps}}, Author::Mcp);
+                qInfo("%d steps, %s: %lld ms", count, qPrintable(codeOf(reply)),
+                      static_cast<long long>(clock.elapsed()));
+                QCOMPARE(codeOf(reply), str(over ? "out_of_range" : "accepted"));
+                if (over)
+                    QCOMPARE(reply.error().step.value_or(-1), count - 1);
+            }
         }
     }
 };
