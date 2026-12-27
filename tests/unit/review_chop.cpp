@@ -1215,7 +1215,7 @@ void judged(const std::vector<Contour>& drawn, const Bounds& area, const Chops& 
                  qPrintable(QStringLiteral("%1 line %2 ends, and there is a way of %3 mm")
                                 .arg(str(line.isUpright ? "upright" : "level"))
                                 .arg(number)
-                                .arg(*way)));
+                                .arg(way.value_or(0))));
     }
 }
 
