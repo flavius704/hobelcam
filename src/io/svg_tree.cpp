@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "io/svg_tree.h"
 
+#include <QByteArray>
 #include <QHash>
 #include <QStringConverter>
 #include <QXmlStreamReader>
@@ -122,15 +123,18 @@ public:
     // About as many as the DTD declares, rather too many than too few.
     qsizetype declared() const {
         qsizetype all = 0;
+        InEntities inEntities;
         for (qsizetype at = 0; at < m_count;) {
-            if (letter(at) != '<')
+            if (letter(at) == '%')
+                all += usedAt(at, inEntities);
+            else if (letter(at) != '<')
                 ++at;
             else if (isAt(at, "<!--"))
                 at = after(at + 4, "-->");
             else if (isAt(at, "<?"))
                 at = after(at + 2, "?>");
             else if (isAt(at, "<!"))
-                all += declaredIn(at);
+                all += declaredIn(at, inEntities);
             else
                 break; // the first element, behind the DTD
         }
@@ -180,31 +184,67 @@ private:
                 return at + end.size();
         return m_count;
     }
+    // How many attributes the text of each parameter entity declares. They are declared anew
+    // each time it is used.
+    using InEntities = QHash<QByteArray, qsizetype>;
+
+    // Letters that are not ASCII all look the same, so of two such names the larger one counts.
+    QByteArray nameAt(qsizetype& at) const {
+        QByteArray name;
+        for (; at < m_count; ++at) {
+            const char c = letter(at);
+            if (c == ';' || c == '%' || c == '<' || c == '>' || c == '"' || c == '\'' ||
+                (c != 0 && c <= ' '))
+                break;
+            name += c;
+        }
+        return name;
+    }
+    // Moves `at`, which is at a "%", behind the name.
+    qsizetype usedAt(qsizetype& at, const InEntities& inEntities) const {
+        return inEntities.value(nameAt(++at));
+    }
     // Moves `at` behind the declaration. Each attribute has a value or a word that begins with "#".
-    qsizetype declaredIn(qsizetype& at) const {
+    qsizetype declaredIn(qsizetype& at, InEntities& inEntities) const {
         const bool isList = isAt(at, "<!ATTLIST");
         const bool isEntity = isAt(at, "<!ENTITY");
         char quote = 0;
         qsizetype count = 0;
         qsizetype from = 0;
         bool isParameter = false;
+        QByteArray name;
         for (at += 2; at < m_count; ++at) {
             const char c = letter(at);
             if (quote != 0) {
+                if (c == '%') {
+                    count += usedAt(at, inEntities);
+                    --at; // which may be the quote
+                    continue;
+                }
                 if (c != quote)
                     continue;
                 quote = 0;
                 // Its text can hold declarations, written in ways that take a parser to see.
-                if (isParameter)
+                if (isParameter) {
                     count += (at - from) / kShortestDeclared;
+                    qsizetype& known = inEntities[name];
+                    known = std::clamp(count, known, kEnough);
+                }
             } else if (c == '"' || c == '\'') {
                 quote = c;
                 from = at;
                 count += isList ? 1 : 0;
             } else if (c == '#') {
                 count += isList ? 1 : 0;
+            } else if (c == '%' && isEntity) {
+                isParameter = true;
+                for (++at; at < m_count && letter(at) != 0 && letter(at) <= ' ';)
+                    ++at;
+                name = nameAt(at);
+                --at;
             } else if (c == '%') {
-                isParameter = isEntity;
+                count += usedAt(at, inEntities);
+                --at;
             } else if (c == '>' || c == '<') {
                 break;
             }
@@ -232,6 +272,7 @@ private:
         return false;
     }
 
+    static constexpr qsizetype kEnough = 1'000'000;    // entities in entities grow fast
     static constexpr qsizetype kShortestDeclared = 11; // a ID "", with a space before it
 
     QByteArrayView m_file;

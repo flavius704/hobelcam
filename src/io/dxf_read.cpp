@@ -214,13 +214,16 @@ QString Reader::decoded(QByteArrayView raw) {
     }
     // Characters outside the code page are written as \U+ and four digits.
     static const QRegularExpression escape(QStringLiteral("\\\\U\\+([0-9A-Fa-f]{4})"));
-    qsizetype at = 0;
-    QRegularExpressionMatch match;
-    while ((at = result.indexOf(escape, at, &match)) >= 0) {
-        result.replace(at, match.capturedLength(),
-                       QChar(static_cast<char16_t>(match.capturedView(1).toUShort(nullptr, 16))));
-        ++at;
+    QString unescaped;
+    qsizetype behind = 0;
+    for (auto matches = escape.globalMatch(result); matches.hasNext();) {
+        const QRegularExpressionMatch match = matches.next();
+        unescaped += QStringView(result).sliced(behind, match.capturedStart() - behind);
+        unescaped += QChar(static_cast<char16_t>(match.capturedView(1).toUShort(nullptr, 16)));
+        behind = match.capturedEnd();
     }
+    if (behind > 0)
+        result = unescaped + QStringView(result).sliced(behind);
     result.replace(QStringLiteral("^ "), QStringLiteral("^"));
     for (QChar& c : result)
         if (c.category() == QChar::Other_Control)

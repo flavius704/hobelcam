@@ -330,7 +330,7 @@ void SvgStyles::readSheet(const QString& sheet) {
     }
 }
 
-SvgStyles::SvgStyles(const SvgTree& tree) : m_tree(tree) {
+SvgStyles::SvgStyles(const SvgTree& tree) : m_tree(tree), m_isRead(tree.nodes.size()) {
     static_assert(static_cast<std::size_t>(Property::Count) == kProperties);
     for (const SvgNode& node : tree.nodes) {
         if (!node.is(u"style"))
@@ -390,13 +390,16 @@ SvgLook SvgStyles::look(std::size_t index, const SvgLook& around) {
     ++m_work;
     for (const SvgAttribute& attribute : node.attributes)
         m_work += attribute.value.size() / kLettersPerWork;
+    // What the element says itself is only as long as the file, until it is copied.
+    const bool isCopy = m_isRead[index];
+    m_isRead[index] = true;
 
     std::array<Winner, kProperties> winners;
     const auto winner = [&](Property p) -> Winner& { return winners[static_cast<std::size_t>(p)]; };
     // Later ones win if they weigh the same.
-    const auto set = [&](Property p, QStringView value, int weight) {
+    const auto set = [&](Property p, QStringView value, int weight, bool isFromSheet = false) {
         if (weight >= winner(p).weight)
-            winner(p) = {weight, value};
+            winner(p) = {weight, value, isFromSheet};
     };
     for (const SvgAttribute& attribute : node.attributes)
         if (attribute.space == SvgNamespace::Svg && attribute.name != u"marker")
@@ -430,17 +433,19 @@ SvgLook SvgStyles::look(std::size_t index, const SvgLook& around) {
         m_work += static_cast<qint64>(m_blocks[m_rules[rule].block].size());
         const int weight = kSheet + std::min(m_rules[rule].specificity, kHeaviest);
         for (const Declaration& d : m_blocks[m_rules[rule].block])
-            set(d.property, d.value, weight + (d.important ? kImportant : 0));
+            set(d.property, d.value, weight + (d.important ? kImportant : 0), true);
     }
     std::vector<Declaration> own;
     if (const QString* style = node.attribute(u"style")) {
-        m_work += style->size() / kLettersReadPerWork;
+        if (isCopy)
+            m_work += style->size() / kLettersReadPerWork;
         own = declarationsOf(style->contains(u"/*") ? withoutComments(*style) : *style);
     }
     for (const Declaration& d : own)
         set(d.property, d.value, kStyle + (d.important ? kImportant : 0));
     for (const Winner& each : winners)
-        m_work += each.value.size() / kLettersReadPerWork;
+        if (isCopy || each.isFromSheet)
+            m_work += each.value.size() / kLettersReadPerWork;
 
     SvgLook look = around;
     look.displayed = true;

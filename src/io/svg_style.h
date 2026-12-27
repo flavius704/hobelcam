@@ -79,6 +79,7 @@ private:
     struct Winner { // of all that set a property
         int weight = -1;
         QStringView value;
+        bool isFromSheet = false;
     };
 
     static std::optional<Property> propertyOf(QStringView name);
@@ -89,6 +90,7 @@ private:
     bool matches(const Rule& rule, std::size_t node);
 
     const SvgTree& m_tree;
+    std::vector<bool> m_isRead; // of each element, whether its look was asked for before
     std::vector<Rule> m_rules;
     std::vector<std::vector<Declaration>> m_blocks;
     // The rules by what their last element needs, each in one of them only.

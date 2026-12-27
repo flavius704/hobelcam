@@ -23,6 +23,7 @@ using geom::Vec2;
 constexpr int kDeepestForm = 16;
 constexpr std::size_t kMostSaved = 1024;  // states and marks. Real files have about ten
 constexpr std::size_t kMostOperands = 64; // 33 are allowed
+constexpr qint64 kWorkForWord = 4; // beside its bytes: a short one takes as long as a long one
 constexpr qint64 kWorkForForm = 200;      // beside its bytes, so that empty ones cost something
 
 enum class Operator {
@@ -304,7 +305,7 @@ bool Drawing::work(qint64 amount) {
         return true;
     m_builder.fail(
         "limit",
-        QStringLiteral("The page has more than %1 bytes of instructions.").arg(m_mostWork));
+        QStringLiteral("The page takes more work than %1 bytes of instructions.").arg(m_mostWork));
     return false;
 }
 
@@ -331,10 +332,13 @@ bool Drawing::draw(QByteArrayView content, const Value& resources, State state,
     while (auto next = lexer.nextOfSeveral()) {
         if (lexer.takeBadNumber())
             mistake();
+        if (!work(kWorkForWord))
+            return false;
         const QByteArray word = next->word();
         if (word.isEmpty()) {
-            if (run.operands.size() == kMostOperands)
-                run.operands.erase(run.operands.begin());
+            // Not one by one, as all the others move.
+            if (run.operands.size() == 2 * kMostOperands)
+                run.operands.erase(run.operands.begin(), run.operands.begin() + kMostOperands);
             run.operands.push_back(std::move(*next));
             continue;
         }
