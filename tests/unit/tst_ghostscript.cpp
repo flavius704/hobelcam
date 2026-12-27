@@ -573,6 +573,13 @@ private slots:
             << named + "300 400 moveto <0061> show" << QString() << 2;
         QTest::newRow("names of the procedure of a letter, spread")
             << named + "300 200 300 400 moveto <006100610061> ashow" << QString() << 4;
+        // What the procedure paints while its letter is measured lies nowhere in the drawing.
+        QByteArray moved = named;
+        moved.replace("/w 5 def 100 0 0 0 100 100 setcachedevice", "100 0 setcharwidth");
+        moved.replace(".05 scalefont setfont", "[3 0 0 3 -900 -900] makefont setfont");
+        QTest::newRow("a short line beside letters of a moved font")
+            << moved + "600 700 moveto <0061> show 800 800 moveto 800.01 800 lineto stroke"
+            << QString() << 3;
         // Its outline comes down to a single point, and still it is no blank.
         QTest::newRow("a dot") << font + "(.) show" << QString() << 2;
         QTest::newRow("a dot by its name") << font + "/period glyphshow" << QString() << 2;
@@ -603,6 +610,23 @@ private slots:
         const auto reply = session.run(u"project.import"_s, arguments, Author::Mcp);
         QVERIFY2(reply, reply ? "" : qPrintable(reply.error().message));
         QCOMPARE(int(contoursIn(session.project()).size()), contours);
+    }
+
+    // Letters that a procedure draws, in a font of fonts. They are measured in a much larger size,
+    // which must not count as the size of the drawing: its dots would be too coarse.
+    void textDrawnByAProcedureIsExact() {
+        if (!m_isThere)
+            QSKIP("Ghostscript is not installed");
+        const auto reply = import(
+            eps("10 10 moveto 20 30 lineto stroke /D << /FontType 3 /FontMatrix [.01 0 0 .01 0 0] "
+                "/FontBBox [0 0 100 100] /Encoding 256 array 0 1 255 { 1 index exch /a put } for "
+                "/BuildChar { pop pop 100 0 0 0 100 100 setcachedevice 0 0 moveto 90 0 lineto "
+                "90 90 lineto fill } >> definefont pop /C << /FontType 0 /FontMatrix [1 0 0 1 0 0] "
+                "/WMode 0 /FMapType 2 /Encoding [0 0] /FDepVector [/D findfont] >> definefont "
+                "24 scalefont setfont 40 700 moveto <" +
+                QByteArray("0061").repeated(50) + "> show"));
+        QVERIFY(reply);
+        QCOMPARE(notesOf(reply.value()), QStringList());
     }
 
     // The magnification has to be there once, whatever the file does to its page.
