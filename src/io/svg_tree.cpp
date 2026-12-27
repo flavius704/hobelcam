@@ -20,6 +20,10 @@ constexpr qsizetype kMostAttributes = 1000; // of one element; no program writes
 // How many letters the entities may add to a file. One of a few letters can stand for thousands.
 constexpr qsizetype kMostAdded = qsizetype(16) << 20;
 constexpr qsizetype kLongestEntity = 4096; // with those it uses
+// That the DTD gives to elements, with or without a value.
+constexpr qsizetype kMostDeclared = 10'000;
+// What one that comes from the DTD takes in memory, in letters. It takes nothing in the file.
+constexpr qsizetype kDefaultAttribute = 64;
 
 SvgNamespace spaceOf(QStringView uri) {
     if (uri == u"http://www.w3.org/2000/svg")
@@ -89,6 +93,7 @@ std::pair<QStringView, QStringView> parts(QStringView qualified) {
 // Qt compares each attribute of an element with all others of it, and nothing stops it on the
 // way. So they are counted before it reads the file, by the equals signs in a tag. Only what is
 // needed to know tags from other text is looked at; whether it is XML at all, Qt says.
+// The same goes for the attributes that the DTD declares, for all elements together.
 class AttributeCounter {
 public:
     explicit AttributeCounter(QByteArrayView file) : m_file(file) {
@@ -114,6 +119,23 @@ public:
         m_count = file.size() / m_width;
     }
 
+    // About as many as the DTD declares, rather too many than too few.
+    qsizetype declared() const {
+        qsizetype all = 0;
+        for (qsizetype at = 0; at < m_count;) {
+            if (letter(at) != '<')
+                ++at;
+            else if (isAt(at, "<!--"))
+                at = after(at + 4, "-->");
+            else if (isAt(at, "<?"))
+                at = after(at + 2, "?>");
+            else if (isAt(at, "<!"))
+                all += declaredIn(at);
+            else
+                break; // the first element, behind the DTD
+        }
+        return all;
+    }
     bool isAnyOver(qsizetype most) const {
         qsizetype at = 0;
         while (at < m_count) {
@@ -158,6 +180,37 @@ private:
                 return at + end.size();
         return m_count;
     }
+    // Moves `at` behind the declaration. Each attribute has a value or a word that begins with "#".
+    qsizetype declaredIn(qsizetype& at) const {
+        const bool isList = isAt(at, "<!ATTLIST");
+        const bool isEntity = isAt(at, "<!ENTITY");
+        char quote = 0;
+        qsizetype count = 0;
+        qsizetype from = 0;
+        bool isParameter = false;
+        for (at += 2; at < m_count; ++at) {
+            const char c = letter(at);
+            if (quote != 0) {
+                if (c != quote)
+                    continue;
+                quote = 0;
+                // Its text can hold declarations, written in ways that take a parser to see.
+                if (isParameter)
+                    count += (at - from) / kShortestDeclared;
+            } else if (c == '"' || c == '\'') {
+                quote = c;
+                from = at;
+                count += isList ? 1 : 0;
+            } else if (c == '#') {
+                count += isList ? 1 : 0;
+            } else if (c == '%') {
+                isParameter = isEntity;
+            } else if (c == '>' || c == '<') {
+                break;
+            }
+        }
+        return count;
+    }
     // Moves `at` behind the tag.
     bool isOver(qsizetype& at, qsizetype most) const {
         char quote = 0;
@@ -178,6 +231,8 @@ private:
         }
         return false;
     }
+
+    static constexpr qsizetype kShortestDeclared = 11; // a ID "", with a space before it
 
     QByteArrayView m_file;
     qsizetype m_width = 1; // of a letter, in bytes
@@ -257,7 +312,16 @@ QString SvgNode::value(QStringView wanted, SvgNamespace in) const {
 
 SvgTree readSvgTree(QByteArrayView file, qint64 mostNodes) {
     SvgTree tree;
-    if (AttributeCounter(file).isAnyOver(kMostAttributes)) {
+    const AttributeCounter counter(file);
+    if (const qsizetype declared = counter.declared(); declared > kMostDeclared) {
+        tree.error = failure(
+            "limit", QStringLiteral("The file declares more than %1 attributes at its start.")
+                         .arg(kMostDeclared));
+        tree.error->measured = declared;
+        tree.error->allowed = kMostDeclared;
+        return tree;
+    }
+    if (counter.isAnyOver(kMostAttributes)) {
         tree.error =
             failure("limit", QStringLiteral("The file has an element with more than %1 attributes.")
                                  .arg(kMostAttributes));
@@ -304,6 +368,8 @@ SvgTree readSvgTree(QByteArrayView file, qint64 mostNodes) {
             node.space = namespaces.of(prefix);
             node.name = name.toString();
             for (const QXmlStreamAttribute& a : attributes) {
+                if (a.isDefault())
+                    room -= kDefaultAttribute;
                 const auto [ofPrefix, ofName] = parts(a.qualifiedName());
                 if (ofPrefix == u"xmlns" || a.qualifiedName() == u"xmlns")
                     continue;

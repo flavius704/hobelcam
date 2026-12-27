@@ -132,6 +132,7 @@ private:
     bool drawInsert(const DxfInsert& insert, const Placement& place, const QByteArray& layer,
                     int depth);
     bool work(qint64 amount);
+    bool workOnNames(const DxfObject& object, const QByteArray& insertLayer);
 
     ImportedLayer& layerNamed(const QByteArray& raw);
     QString decoded(QByteArrayView raw);
@@ -155,6 +156,15 @@ bool Reader::work(qint64 amount) {
     return m_work <= m_options.mostWork ||
            m_builder.stopAt(m_work, m_options.mostWork,
                             QStringLiteral("lines, with all copies of blocks"));
+}
+
+// Names are looked up and noted for each copy, and one can be as long as the file.
+bool Reader::workOnNames(const DxfObject& object, const QByteArray& insertLayer) {
+    constexpr qsizetype kLettersPerWork = 32;
+    qsizetype letters = object.kind.size() + object.layer.size() + insertLayer.size();
+    if (const auto* insert = std::get_if<DxfInsert>(&object.shape))
+        letters += 8 * insert->block.size(); // it is decoded and folded to find the block
+    return work(letters / kLettersPerWork);
 }
 
 bool Reader::keepOneMore() {
@@ -430,7 +440,7 @@ bool Reader::noteUnread(const DxfObject& object, qint64 copies) {
 
 bool Reader::draw(const DxfObject& object, const Placement& place, const QByteArray& insertLayer,
                   int depth) {
-    if (!work(object.weight))
+    if (!work(object.weight) || !workOnNames(object, insertLayer))
         return false;
     if (noteUnread(object, 1))
         return true;
@@ -497,7 +507,7 @@ bool Reader::drawInsert(const DxfInsert& insert, const Placement& place, const Q
     for (const DxfObject& object : block.objects) {
         if (!noteUnread(object, copies))
             drawn.push_back(&object);
-        else if (!work(object.weight))
+        else if (!work(object.weight) || !workOnNames(object, layer))
             return false;
     }
     if (drawn.empty())

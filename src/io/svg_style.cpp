@@ -35,6 +35,7 @@ namespace {
 constexpr std::size_t kMostUnread = 1000;
 // Reading this much of an attribute counts as much as looking at one rule.
 constexpr qsizetype kLettersPerWork = 32;
+constexpr qsizetype kLettersReadPerWork = 4; // of what is taken apart, not only looked at
 // What an element's own style weighs. All selectors weigh less.
 constexpr int kStyle = 1 << 26;
 constexpr int kHeaviest = kStyle - 2;
@@ -432,10 +433,14 @@ SvgLook SvgStyles::look(std::size_t index, const SvgLook& around) {
             set(d.property, d.value, weight + (d.important ? kImportant : 0));
     }
     std::vector<Declaration> own;
-    if (const QString* style = node.attribute(u"style"))
+    if (const QString* style = node.attribute(u"style")) {
+        m_work += style->size() / kLettersReadPerWork;
         own = declarationsOf(style->contains(u"/*") ? withoutComments(*style) : *style);
+    }
     for (const Declaration& d : own)
         set(d.property, d.value, kStyle + (d.important ? kImportant : 0));
+    for (const Winner& each : winners)
+        m_work += each.value.size() / kLettersReadPerWork;
 
     SvgLook look = around;
     look.displayed = true;

@@ -841,6 +841,8 @@ bool Drawing::drawObject(Run& run) {
     if (!inner.dictionary()) // old files leave them to the page
         inner = run.resources;
     m_open.insert(number);
+    // They can be large, and each form in a form has its own.
+    run.operands.clear();
     const bool goesOn = draw(form->content, inner, std::move(state), group, run.depth + 1);
     m_open.remove(number);
     return goesOn;

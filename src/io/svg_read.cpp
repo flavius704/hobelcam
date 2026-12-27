@@ -137,7 +137,7 @@ public:
     Imported read();
 
 private:
-    bool work();
+    bool work(qint64 amount = 1);
     // Each of these is false when a limit is passed.
     bool drawChildren(std::size_t node, const Around& around);
     bool draw(std::size_t node, const Around& around);
@@ -146,7 +146,8 @@ private:
     bool drawInView(std::size_t node, Around around, const SvgNode* use);
     bool drawShape(std::size_t node, const Around& around);
     // Of the views that do not show all of it.
-    void noteWindows(const std::vector<geom::Contour>& contours, Window* window);
+    // False when a limit is passed.
+    bool noteWindows(const std::vector<geom::Contour>& contours, Window* window);
 
     std::optional<double> length(const SvgNode& node, QStringView name, double whole) const;
     std::optional<SvgOutline> outlineOf(const SvgNode& node, const Around& around) const;
@@ -176,8 +177,8 @@ private:
     bool m_known = false; // its size
 };
 
-bool Reader::work() {
-    ++m_drawn;
+bool Reader::work(qint64 amount) {
+    m_drawn += amount;
     const qint64 all = m_drawn + m_styles->work();
     return all <= m_options.mostWork ||
            m_builder.stopAt(all, m_options.mostWork,
@@ -303,7 +304,8 @@ bool Reader::drawShape(std::size_t index, const Around& around) {
         return true;
     }
 
-    noteWindows(contours, around.window);
+    if (!noteWindows(contours, around.window))
+        return false;
 
     std::size_t layer = 0;
     if (around.layer) {
@@ -362,6 +364,8 @@ bool Reader::drawSwitch(std::size_t node, const Around& around) {
     std::optional<std::size_t> other; // in a language of its own
     for (std::size_t child = m_tree.nodes[node].firstChild; child != SvgNode::kNone;
          child = m_tree.nodes[child].nextSibling) {
+        if (!work())
+            return false;
         const SvgNode& one = m_tree.nodes[child];
         if (one.space != SvgNamespace::Svg || one.attribute(u"requiredExtensions"))
             continue;
@@ -405,7 +409,11 @@ bool Reader::drawInView(std::size_t index, Around around, const SvgNode* use) {
     return drawChildren(index, around);
 }
 
-void Reader::noteWindows(const std::vector<geom::Contour>& contours, Window* window) {
+bool Reader::noteWindows(const std::vector<geom::Contour>& contours, Window* window) {
+    std::vector<geom::Bounds> boxes;
+    if (window)
+        for (const geom::Contour& contour : contours)
+            boxes.push_back(contour.bounds());
     for (; window; window = window->outer) {
         const std::optional<Transform> back = window->toSheet.inverse();
         if (window->isNoted || !back)
@@ -417,17 +425,29 @@ void Reader::noteWindows(const std::vector<geom::Contour>& contours, Window* win
         // In the units of the view, so that a turned one is right too.
         const double margin =
             geom::tol::kJoinGap / std::sqrt(std::abs(window->toSheet.determinant()));
-        for (const geom::Contour& contour : contours) {
-            m_drawn += static_cast<qint64>(contour.segments().size());
-            const geom::Bounds all = contour.transformed(*back).bounds();
-            if (all.min.x < shown.min.x - margin || all.min.y < shown.min.y - margin ||
-                all.max.x > shown.max.x + margin || all.max.y > shown.max.y + margin) {
+        const auto shows = [&](const geom::Bounds& all) {
+            return all.min.x >= shown.min.x - margin && all.min.y >= shown.min.y - margin &&
+                   all.max.x <= shown.max.x + margin && all.max.y <= shown.max.y + margin;
+        };
+        for (std::size_t i = 0; i < contours.size(); ++i) {
+            // Nearly always enough, and it takes no time.
+            const geom::Bounds& box = boxes[i];
+            geom::Bounds around;
+            for (const geom::Vec2 corner :
+                 {box.min, geom::Vec2{box.max.x, box.min.y}, box.max, {box.min.x, box.max.y}})
+                around.include((*back)(corner));
+            if (shows(around))
+                continue;
+            if (!work(static_cast<qint64>(contours[i].segments().size())))
+                return false;
+            if (!shows(contours[i].transformed(*back).bounds())) {
                 window->isNoted = true;
                 m_builder.note("clipped", window->name);
                 break;
             }
         }
     }
+    return true;
 }
 
 bool Reader::drawUse(std::size_t index, const Around& around) {
@@ -483,6 +503,9 @@ bool Reader::drawUse(std::size_t index, const Around& around) {
 }
 
 bool Reader::draw(std::size_t index, const Around& around) {
+    // Also for what draws nothing, as a copy can hold a great many of these.
+    if (!work())
+        return false;
     const SvgNode& node = m_tree.nodes[index];
     if (node.space != SvgNamespace::Svg)
         return true; // of a program, for itself
@@ -523,8 +546,6 @@ bool Reader::draw(std::size_t index, const Around& around) {
     };
     if (kSilent.contains(node.name))
         return true;
-    if (!work())
-        return false;
 
     Around inside = around;
     ++inside.depth;
