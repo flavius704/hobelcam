@@ -15163,8 +15163,48 @@ private slots:
         strip.type(str("end-x 7"));
         QTest::keyClick(&strip.number("end-x"), Qt::Key_Z, Qt::ControlModifier);
         shop.go({150, 160});
-        QEXPECT_FAIL("", "known: M5-38, the end is at the number that is shown, 100.333", Continue);
         QCOMPARE(shop.canvas().drawing()->numbers()[2], third);
+        QVERIFY(!shop.canvas().drawing()->isAnyTyped());
+        // The same with a number that is none.
+        strip.type(str("end-y -"));
+        QTest::keyClick(&strip.number("end-y"), Qt::Key_Z, Qt::ControlModifier);
+        shop.go({150, 150});
+        QCOMPARE(shop.canvas().drawing()->numbers()[3], third);
+        QVERIFY(shop.canvas().drawing()->isEndSet());
+    }
+
+    // An end that was typed before the click goes to where the click was.
+    void undoneEndFromBeforeTheClick() {
+        Workshop shop(0);
+        shop.canvas().setSnapping(false);
+        action(shop.window, "Arc")->trigger();
+        const Strip strip{shop};
+        const auto& numbers = shop.canvas().drawing()->numbers();
+        shop.click({200, 100});
+        strip.type(str("end-x 50"));
+        shop.click({100, 150});
+        QVERIFY(shop.canvas().drawing()->isEndSet());
+        QCOMPARE(numbers[2], 50.0);
+        QLineEdit& x = strip.number("end-x");
+        QVERIFY(x.isUndoAvailable());
+        while (x.isUndoAvailable())
+            x.undo();
+        shop.go({180, 180});
+        QVERIFY(std::abs(numbers[2] - 100.0) < 1.0);
+        QVERIFY(std::abs(numbers[3] - 150.0) < 1.0);
+        QVERIFY(shop.canvas().drawing()->isEndSet());
+
+        // The next arc has nothing of this one: both ends typed, so there is no click to go back
+        // to.
+        QTest::keyClick(&shop.canvas(), Qt::Key_Escape);
+        shop.click({200, 100});
+        strip.type(str("end-x 60"));
+        strip.type(str("end-y 70"));
+        QVERIFY(shop.canvas().drawing()->isEndSet());
+        strip.type(str("end-x 65"));
+        QCOMPARE(numbers[2], 65.0);
+        QTest::keyClick(&strip.number("end-x"), Qt::Key_Z, Qt::ControlModifier);
+        QVERIFY2(std::abs(numbers[2] - 100.0) > 10.0, qPrintable(QString::number(numbers[2])));
     }
 
     // A corner that was typed before the click, and taken back after it.
