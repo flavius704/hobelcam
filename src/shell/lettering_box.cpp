@@ -67,7 +67,7 @@ bool TextLines::event(QEvent* event) {
 
 // ---- With its font
 
-LetteringBox::LetteringBox(QWidget* parent)
+LetteringBox::LetteringBox(bool isAlong, QWidget* parent)
     : QWidget(parent), m_text(new TextLines), m_family(new QFontComboBox), m_style(new QComboBox),
       m_align(new QComboBox) {
     m_text->setObjectName(text("text"));
@@ -118,6 +118,17 @@ LetteringBox::LetteringBox(QWidget* parent)
     row = 1;
     add(tr("Style:"), m_style, 1, 1);
     add(tr("Align:"), m_align, 3, 1);
+    if (isAlong) {
+        m_side = new QComboBox;
+        m_side->setObjectName(text("side"));
+        m_side->setToolTip(tr("Which side of the line the letters stand on, seen along its "
+                              "direction. On the right they are read the other way."));
+        for (const auto& [title, side] : {std::pair(tr("Left"), doc::CurveSide::Left),
+                                          std::pair(tr("Right"), doc::CurveSide::Right)})
+            m_side->addItem(title, doc::sideName(side));
+        add(tr("Side:"), m_side, 5, 1);
+        connect(m_side, &QComboBox::activated, this, &LetteringBox::changed);
+    }
     grid->setColumnStretch(0, 1);
 
     connect(m_text, &TextLines::textChanged, this, &LetteringBox::changed);
@@ -150,7 +161,9 @@ Lettering LetteringBox::lettering() const {
             // The command takes no other one.
             std::clamp(QFontDatabase::weight(family, style), 1, 1000),
             QFontDatabase::italic(family, style),
-            doc::alignNamed(m_align->currentData().toString()).value_or(doc::TextAlign::Left)};
+            doc::alignNamed(m_align->currentData().toString()).value_or(doc::TextAlign::Left),
+            m_side ? doc::sideNamed(m_side->currentData().toString()).value_or(doc::CurveSide::Left)
+                   : doc::CurveSide::Left};
 }
 
 void LetteringBox::showText(const QString& text) {
@@ -166,6 +179,8 @@ bool LetteringBox::show(const Lettering& lettering) {
     showText(lettering.text);
     m_text->document()->clearUndoRedoStacks();
     m_align->setCurrentIndex(std::max(0, m_align->findData(doc::alignName(lettering.align))));
+    if (m_side)
+        m_side->setCurrentIndex(std::max(0, m_side->findData(doc::sideName(lettering.side))));
     QString family = lettering.family;
     if (m_family->findText(family) < 0)
         family = hobel::text::installedFamily(family, lettering.style, lettering.weight,

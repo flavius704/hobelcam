@@ -201,6 +201,23 @@ std::optional<TextAlign> alignNamed(QStringView name) {
     return std::nullopt;
 }
 
+QString sideName(CurveSide side) {
+    return side == CurveSide::Left ? QStringLiteral("left") : QStringLiteral("right");
+}
+
+std::optional<CurveSide> sideNamed(QStringView name) {
+    for (const CurveSide side : {CurveSide::Left, CurveSide::Right})
+        if (name == sideName(side))
+            return side;
+    return std::nullopt;
+}
+
+bool Path::isFromNewer() const {
+    const auto* onCurve = std::get_if<CurveTextShape>(&live);
+    return std::holds_alternative<UnknownShape>(live) || !unknownParams.empty() ||
+           (onCurve && !onCurve->unknownCurve.empty());
+}
+
 qsizetype charactersIn(const QString& text) {
     // Every low surrogate ends a pair.
     return std::count_if(text.begin(), text.end(), [](QChar c) { return !c.isLowSurrogate(); });

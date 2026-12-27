@@ -9,6 +9,7 @@
 #include <QTest>
 
 #include <cmath>
+#include <functional>
 #include <numbers>
 
 using namespace hobel;
@@ -23,8 +24,14 @@ QString str(const char* text) {
 }
 
 // Of any text: one box, half as wide as the size.
-doc::Result<std::vector<geom::Contour>> letters(const doc::TextShape& shape) {
+doc::Result<std::vector<geom::Contour>> letters(const doc::TextShape& shape,
+                                                const std::function<bool()>&) {
     return std::vector{*geom::rectangleOutline({0.0, 0.0}, 0.5 * shape.em, shape.em, 0.0)};
+}
+
+doc::Result<std::vector<geom::Contour>> lettersAlong(const doc::CurveTextShape& shape,
+                                                     const std::function<bool()>&) {
+    return std::vector{*geom::rectangleOutline(shape.curve.start(), shape.em, shape.em, 0.0)};
 }
 
 const doc::Registry& registry() {
@@ -38,6 +45,8 @@ const doc::Registry& registry() {
                 added = add(made);
         if (added)
             added = addTextCommands(made, letters);
+        if (added)
+            added = addCurveTextCommands(made, lettersAlong);
         if (!added)
             qFatal("%s", qPrintable(added.error().message));
         return made;
@@ -451,6 +460,52 @@ private slots:
         desk.change(*made);
         QCOMPARE(*desk.numbers()->lettering(), now);
         QCOMPARE(*shape.after(*made).lettering(), now);
+    }
+
+    void textsAlongALine() {
+        Desk desk(R"({"draw":"draw.line","from":[0,0],"to":[100,0]})");
+        QJsonObject args = Desk::read(R"({"text":"Ab","family":"Fake","em":20,"distance":2,)"
+                                      R"("offset":5,"side":"right","letter_spacing":0.1})");
+        args.insert(str("on"), desk.layer());
+        args.insert(str("along"), desk.id());
+        desk.run("draw.curvetext", args);
+        QCOMPARE(shown(*desk.numbers()), str("size 20 letter-spacing 10 distance 2 offset 5"));
+        // On the sheet they are three times as long.
+        desk.run("transform.scale", {{str("objects"), desk.id()}, {str("x"), 3}});
+        const auto shape = *desk.numbers();
+        QCOMPARE(shown(shape), str("size 60 letter-spacing 10 distance 6 offset 15"));
+        QVERIFY(shape.lettering()->side == doc::CurveSide::Right);
+
+        QString why;
+        const Lettering has = *shape.lettering();
+        QVERIFY(!shape.call(typed(shape, ""), ShapeNumbers::Rewritten{has, has, true}, why));
+        QCOMPARE(why, QString());
+        Lettering now = has;
+        now.side = doc::CurveSide::Left;
+        const auto made = shape.call(typed(shape, "distance 9 offset -6"),
+                                     ShapeNumbers::Rewritten{has, now, true}, why);
+        QVERIFY2(made, qPrintable(why));
+        QCOMPARE(made->command, str("shape.curvetext"));
+        QCOMPARE(made->args.keys().join(u' '), str("distance offset side"));
+        desk.change(*made);
+        const char* const after = "size 60 letter-spacing 10 distance 9 offset -6";
+        QCOMPARE(shown(*desk.numbers()), str(after));
+        QCOMPARE(shown(shape.after(*made)), str(after));
+        QCOMPARE(*desk.numbers()->lettering(), now);
+
+        now.text = str("A\nb");
+        QVERIFY(!shape.call(typed(shape, ""), ShapeNumbers::Rewritten{has, now, true}, why));
+        QVERIFY(why.contains(str("line break")));
+
+        // Stretched, a length along it is no longer one length.
+        desk.run("transform.skew", {{str("objects"), desk.id()}, {str("x"), 20}});
+        QCOMPARE(shown(*desk.numbers()), str("size - letter-spacing 10 distance - offset -"));
+        QVERIFY(!desk.numbers()->whyOff().isEmpty());
+
+        QJsonObject later = desk.object();
+        later.insert(str("stored_kind"), str("curvetext"));
+        QVERIFY(!ShapeNumbers::of(later, why));
+        QVERIFY(why.contains(str("newer version")));
     }
 
     // ---- The review

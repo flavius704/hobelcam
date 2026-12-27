@@ -79,7 +79,7 @@ void ShapePanel::build() {
     auto* column = new QVBoxLayout(m_fields);
     column->setContentsMargins({});
     if (m_shape->lettering()) {
-        m_lettering = new LetteringBox;
+        m_lettering = new LetteringBox(m_tool->shape == DrawTool::Shape::CurveText);
         connect(m_lettering, &LetteringBox::changed, this, &ShapePanel::look);
         connect(m_lettering, &LetteringBox::fontChosen, this, [this] {
             if (!m_written || m_written->hasFont)

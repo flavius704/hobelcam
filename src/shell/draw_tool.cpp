@@ -194,6 +194,32 @@ constexpr PathField kText[] = {
 constexpr std::size_t kTextSize = 2;
 constexpr std::size_t kLetterSpacing = 3;
 constexpr std::size_t kLineSpacing = 4;
+constexpr PathField kCurveText[] = {
+    kText[kTextSize],
+    kText[kLetterSpacing],
+    {.kind = Kind::Number,
+     .name = "distance",
+     .argument = "distance",
+     .label = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "From the line:"),
+     .tip = QT_TRANSLATE_NOOP("hobel::shell::PathTool",
+                              "How far the letters stand away from it. Below 0 they reach over "
+                              "it."),
+     .range = Range::Any,
+     .isRemembered = false},
+    {.kind = Kind::Number,
+     .name = "offset",
+     .argument = "offset",
+     .label = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "Along it:"),
+     .tip = QT_TRANSLATE_NOOP("hobel::shell::PathTool",
+                              "How far to move the text on, in the direction in which it is read. "
+                              "Below 0 it goes back."),
+     .range = Range::Any,
+     .isRemembered = false}};
+// Where they are in kCurveText.
+constexpr std::size_t kCurveTextSize = 0;
+constexpr std::size_t kCurveLetterSpacing = 1;
+constexpr std::size_t kDistance = 2;
+constexpr std::size_t kOffset = 3;
 constexpr PathField kPoints[] = {
     kNext,
     kY,
@@ -245,6 +271,17 @@ constexpr DrawTool kTools[] = {
                        "point."),
      "curve", kPoints, 2},
 };
+// With the name of the other one, as both have the same size and letters the next time.
+constexpr DrawTool kAlongTool{
+    Shape::CurveText,
+    QT_TRANSLATE_NOOP("hobel::shell::Drawing", "Text Along a Line"),
+    QT_TRANSLATE_NOOP(
+        "hobel::shell::Drawing",
+        "Write the text and point at the outline that it goes along. A click places it, "
+        "and so does Return in a number."),
+    "text",
+    kCurveText,
+    0};
 
 // Where a press puts a point: on a round number, or on what it snapped to.
 geom::Vec2 placeOf(const Drawing::Pointer& pointer) {
@@ -271,6 +308,10 @@ QString settingOf(const DrawTool& tool, const PathField& field) {
 
 std::span<const DrawTool> drawTools() {
     return kTools;
+}
+
+const DrawTool& textTool(bool isAlong) {
+    return isAlong ? kAlongTool : *std::ranges::find(kTools, Shape::Text, &DrawTool::shape);
 }
 
 std::vector<double> rememberedNumbers(const DrawTool& tool) {
@@ -311,6 +352,8 @@ bool Drawing::isOfUse(std::size_t field) const {
 std::size_t Drawing::nextNumber() const {
     if (m_isEndSet)
         return kArcRadius;
+    if (isAlong())
+        return kCurveTextSize;
     return isOfUse(2) ? 2 : 0;
 }
 
@@ -383,9 +426,11 @@ void Drawing::moveTo(const Pointer& pointer) {
 }
 
 void Drawing::pointerLeft() {
-    if (m_tool->shape != Shape::Text)
+    if (!m_tool->isText())
         return;
     m_pointer.reset();
+    if (isAlong())
+        return; // the line stays, so that the numbers can be tried on it
     // Or the last place at the edge of the picture would be taken for a chosen one.
     number(0, 0.0);
     number(1, 0.0);
@@ -406,6 +451,11 @@ void Drawing::follow() {
         return;
     if (m_tool->shape == Shape::Arc)
         return followArc();
+    if (isAlong()) {
+        if (m_pointer->line)
+            m_line = m_pointer->line;
+        return;
+    }
     const double perMm = m_pointer->perMm;
     if (m_tool->shape == Shape::Text) {
         number(0, roundedTo(m_pointer->at.x, perMm));
@@ -437,6 +487,7 @@ void Drawing::follow() {
         number(2, radius);
         break;
     case Shape::Text:
+    case Shape::CurveText:
     case Shape::Arc:
     case Shape::Line:
     case Shape::Curve:
@@ -530,7 +581,7 @@ bool Drawing::press(const Pointer& pointer) {
     }
     if (m_tool->shape == Shape::Arc)
         return pressArc();
-    if (m_tool->shape == Shape::Text) {
+    if (m_tool->isText()) {
         follow();
         return true;
     }
@@ -645,29 +696,57 @@ void Drawing::write(const Lettering& lettering) {
 }
 
 bool Drawing::hasText() const {
-    return m_tool->shape == Shape::Text && !m_lettering.text.trimmed().isEmpty();
+    return m_tool->isText() && !m_lettering.text.trimmed().isEmpty();
+}
+
+geom::Vec2 Drawing::place() const {
+    return isAlong() ? geom::Vec2{} : geom::Vec2{m_numbers[0], m_numbers[1]};
 }
 
 doc::TextShape Drawing::textShape() const {
-    return {.text = m_lettering.text,
-            .family = m_lettering.family,
-            .style = m_lettering.style,
-            .weight = m_lettering.weight,
-            .italic = m_lettering.isItalic,
-            .em = m_numbers[kTextSize],
-            .align = m_lettering.align,
-            .letterSpacing = m_numbers[kLetterSpacing] / 100.0,
-            .lineSpacing = m_numbers[kLineSpacing] / 100.0};
+    doc::TextShape shape{.text = m_lettering.text,
+                         .family = m_lettering.family,
+                         .style = m_lettering.style,
+                         .weight = m_lettering.weight,
+                         .italic = m_lettering.isItalic,
+                         .em = m_numbers[isAlong() ? kCurveTextSize : kTextSize],
+                         .align = m_lettering.align,
+                         .letterSpacing =
+                             m_numbers[isAlong() ? kCurveLetterSpacing : kLetterSpacing] / 100.0};
+    if (!isAlong())
+        shape.lineSpacing = m_numbers[kLineSpacing] / 100.0;
+    return shape;
 }
 
-std::optional<doc::TextShape> Drawing::lettersWanted() const {
+Wording Drawing::wording() const {
+    Wording all(textShape());
+    if (isAlong() && m_line)
+        all.along = AlongLine{**m_line, m_numbers[kOffset], m_lettering.side, m_numbers[kDistance]};
+    return all;
+}
+
+bool Drawing::hasLettersOfLine() const {
+    if (!isAlong())
+        return true;
+    return m_line && m_letters && m_letters->of.along && m_letters->of.along->line == **m_line;
+}
+
+std::optional<Wording> Drawing::lettersWanted() const {
     if (!hasText() || has(Held::Wrong) ||
         doc::charactersIn(m_lettering.text) > doc::kMostTextCharacters)
         return std::nullopt;
-    doc::TextShape wanted = textShape();
+    // The host refuses a line of more segments.
+    if (isAlong() && (!m_line || m_lettering.text.contains(u'\n') ||
+                      (**m_line).segments().size() > doc::kMostCurveSegments))
+        return std::nullopt;
+    Wording wanted = wording();
     if (m_letters && m_letters->of == wanted)
         return std::nullopt;
     return wanted;
+}
+
+void Drawing::setLine(std::optional<SheetIndex::Outline> line) {
+    m_line = std::move(line);
 }
 
 void Drawing::setLetters(std::shared_ptr<const Letters> letters) {
@@ -676,27 +755,37 @@ void Drawing::setLetters(std::shared_ptr<const Letters> letters) {
 }
 
 std::optional<PlacedLetters> Drawing::letters() const {
-    if (!hasText() || has(Held::Wrong) || !m_letters || m_letters->contours.empty())
+    if (!hasText() || has(Held::Wrong) || !m_letters || m_letters->contours.empty() ||
+        !hasLettersOfLine())
         return std::nullopt;
     return PlacedLetters{m_letters, place()};
 }
 
 std::optional<DrawCall> Drawing::textCall() const {
-    if (!hasText() || !why().isEmpty())
+    if (!hasText() || !why().isEmpty() || (isAlong() && !m_line))
         return std::nullopt;
-    const doc::TextShape shape = textShape();
-    return DrawCall{.command = text("draw.text"),
-                    .args = {{text("text"), shape.text},
-                             {text("family"), shape.family},
-                             {text("style"), shape.style},
-                             {text("weight"), shape.weight},
-                             {text("italic"), shape.italic},
-                             {text("em"), shape.em},
-                             {text("align"), doc::alignName(shape.align)},
-                             {text("letter_spacing"), shape.letterSpacing},
-                             {text("line_spacing"), shape.lineSpacing},
-                             {text("at"), point(place())}},
-                    .letters = letters()};
+    const doc::TextShape all = textShape();
+    DrawCall call{.command = text(isAlong() ? "draw.curvetext" : "draw.text"),
+                  .args = {{text("text"), all.text},
+                           {text("family"), all.family},
+                           {text("style"), all.style},
+                           {text("weight"), all.weight},
+                           {text("italic"), all.italic},
+                           {text("em"), all.em},
+                           {text("align"), doc::alignName(all.align)},
+                           {text("letter_spacing"), all.letterSpacing}},
+                  .letters = letters()};
+    if (isAlong()) {
+        call.args.insert(text("along"), m_line->drawable->id);
+        call.args.insert(text("contour"), static_cast<qint64>(m_line->contour));
+        call.args.insert(text("offset"), m_numbers[kOffset]);
+        call.args.insert(text("side"), doc::sideName(m_lettering.side));
+        call.args.insert(text("distance"), m_numbers[kDistance]);
+    } else {
+        call.args.insert(text("line_spacing"), all.lineSpacing);
+        call.args.insert(text("at"), point(place()));
+    }
+    return call;
 }
 
 // ---- Points
@@ -799,6 +888,7 @@ std::optional<geom::Contour> Drawing::shape() const {
     case Shape::Star:
         return geom::starOutline(place(), n[2], n[2] * n[3] / 100.0, whole(4), n[5]);
     case Shape::Text:
+    case Shape::CurveText:
     case Shape::Line:
     case Shape::Curve:
         break;
@@ -847,6 +937,8 @@ QString Drawing::sizeText() const {
                                             .arg(lengthText(m_letters->bounds.width()),
                                                  lengthText(m_letters->bounds.height()))
                                       : QString();
+    case Shape::CurveText:
+        return {}; // the box around it says nothing about how long it is
     case Shape::Line:
     case Shape::Curve:
         break;
@@ -875,7 +967,14 @@ QString Drawing::why() const {
     if (doc::charactersIn(m_lettering.text) > doc::kMostTextCharacters)
         return Say::tr("The text can have at most %1 characters. Draw it in parts.")
             .arg(doc::kMostTextCharacters);
-    if (!m_letters || m_letters->of != textShape())
+    if (isAlong() && m_lettering.text.contains(u'\n'))
+        return Say::tr("A text along a line cannot have a line break.");
+    if (isAlong() && !m_line)
+        return {};
+    if (isAlong() && (**m_line).segments().size() > doc::kMostCurveSegments)
+        return Say::tr("This line has more than %1 segments. Choose a simpler one.")
+            .arg(doc::kMostCurveSegments);
+    if (!m_letters || !hasLettersOfLine() || m_letters->of != wording())
         return {}; // nobody knows yet
     if (m_letters->contours.empty() && m_letters->refused.isEmpty())
         return Say::tr("The text has no visible letter.");
@@ -883,7 +982,7 @@ QString Drawing::why() const {
 }
 
 std::optional<DrawCall> Drawing::call() const {
-    if (m_tool->shape == Shape::Text)
+    if (m_tool->isText())
         return textCall();
     if ((!isBegun() && !has(Held::Typed)) || !why().isEmpty())
         return std::nullopt;
@@ -959,6 +1058,7 @@ std::optional<DrawCall> Drawing::call() const {
                          {text("angle"), n[5]}},
                         *made};
     case Shape::Text:
+    case Shape::CurveText:
     case Shape::Arc:
     case Shape::Line:
     case Shape::Curve:

@@ -22,7 +22,8 @@ Result<bool> addFileCommands(Registry& registry);
 // What project.new makes: one sheet with one layer. `size` is newProjectSize().
 Project newProject(QString name, Size size);
 Size newProjectSize(const Arguments& arguments);
-// draw.* except draw.text, which needs fonts and comes from addTextCommands().
+// draw.* except draw.text and draw.curvetext, which need fonts and come from addTextCommands() and
+// addCurveTextCommands().
 Result<bool> addDrawCommands(Registry& registry);
 // query.*, the reads that take a selector, and project.check.
 Result<bool> addQueryCommands(Registry& registry);
@@ -33,7 +34,7 @@ Result<bool> addTransformCommands(Registry& registry);
 // arrange.*: copy, delete, group, ungroup, convert-to-path.
 Result<bool> addArrangeCommands(Registry& registry);
 // boolean.*, path.*, corner.* and node.*, which make new outlines from old ones, and shape.* except
-// shape.text, which change the numbers of a shape.
+// shape.text and shape.curvetext, which change the numbers of a shape.
 Result<bool> addShapeCommands(Registry& registry);
 
 // Makes the contours of a text from its parameters, ignoring x and y: the first
@@ -41,11 +42,21 @@ Result<bool> addShapeCommands(Registry& registry);
 // is lineSpacing * em lower. docs/hbl-format.md, "Text", has the exact meaning.
 // The contours must not overlap or cross, each with the inside on its left. Refusals,
 // such as a missing font or letter, reach the caller unchanged.
+// Letters on top of each other can take minutes: it asks `goesOn` again and again, and once that
+// returns false it stops, whatever it gives back then.
 // Fonts need QtGui, which src/doc does not use, so the program passes this in.
-using TextOutliner = std::function<Result<std::vector<geom::Contour>>(const TextShape&)>;
+using TextOutliner = std::function<Result<std::vector<geom::Contour>>(
+    const TextShape&, const std::function<bool()>& goesOn)>;
 
 // draw.text and shape.text, which make their outlines with this.
 Result<bool> addTextCommands(Registry& registry, TextOutliner outliner);
+
+// The same for a text along a curve, in the coordinates of its curve. docs/hbl-format.md, "Text
+// along a curve", says where every letter stands and when the text does not fit.
+using CurveTextOutliner = std::function<Result<std::vector<geom::Contour>>(
+    const CurveTextShape&, const std::function<bool()>& goesOn)>;
+// draw.curvetext and shape.curvetext.
+Result<bool> addCurveTextCommands(Registry& registry, CurveTextOutliner outliner);
 
 struct ImportRequest {
     QString file; // an absolute path
@@ -104,6 +115,7 @@ Result<bool> addViewCommands(Registry& registry, SheetPainter painter, FileWrite
 // What the commands need of the program beyond src/doc.
 struct ProgramParts {
     TextOutliner outliner;
+    CurveTextOutliner curveOutliner;
     DrawingReader reader;
     DrawingWriter writer;
     SheetPainter painter;

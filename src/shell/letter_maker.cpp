@@ -8,11 +8,25 @@
 namespace hobel::shell {
 namespace {
 
-std::shared_ptr<const Letters> lettersOf(const doc::TextShape& shape,
-                                         const std::atomic<bool>& stop) {
+std::shared_ptr<const Letters> lettersOf(const Wording& wording, const std::atomic<bool>& stop) {
     auto letters = std::make_shared<Letters>();
-    letters->of = shape;
-    auto outline = text::outlineWhile([&stop] { return !stop; }, shape);
+    letters->of = wording;
+    const auto goesOn = [&stop] { return !stop; };
+    const auto& along = wording.along;
+    auto outline = along ? text::outlineAlong({.curve = along->line,
+                                               .text = wording.text,
+                                               .family = wording.family,
+                                               .style = wording.style,
+                                               .weight = wording.weight,
+                                               .italic = wording.italic,
+                                               .em = wording.em,
+                                               .align = wording.align,
+                                               .letterSpacing = wording.letterSpacing,
+                                               .offset = along->offset,
+                                               .side = along->side,
+                                               .distance = along->distance},
+                                              goesOn)
+                         : text::outlineOf(wording, goesOn);
     if (!outline) {
         const doc::Error& error = outline.error();
         letters->refused = error.hint.isEmpty() ? error.message : error.message + u' ' + error.hint;
@@ -38,11 +52,11 @@ LetterMaker::~LetterMaker() {
     m_thread.wait();
 }
 
-void LetterMaker::request(const doc::TextShape& shape) {
-    if (m_last == shape)
+void LetterMaker::request(const Wording& wording) {
+    if (m_last == wording)
         return;
-    m_last = shape;
-    m_next = shape;
+    m_last = wording;
+    m_next = wording;
     if (m_stop)
         *m_stop = true;
     else
@@ -61,8 +75,8 @@ void LetterMaker::makeNext() {
     if (!m_thread.isRunning())
         m_thread.start(QThread::LowPriority);
     QMetaObject::invokeMethod(
-        &m_worker, [this, stop = m_stop, shape = *std::exchange(m_next, std::nullopt)] {
-            QMetaObject::invokeMethod(this, [this, letters = lettersOf(shape, *stop)] {
+        &m_worker, [this, stop = m_stop, wording = *std::exchange(m_next, std::nullopt)] {
+            QMetaObject::invokeMethod(this, [this, letters = lettersOf(wording, *stop)] {
                 const bool isGivenUp = *std::exchange(m_stop, nullptr);
                 if (m_next)
                     makeNext();

@@ -41,7 +41,7 @@ const DrawTool& toolOf(Shape shape) {
 
 // With the usual numbers.
 Drawing start(Shape shape) {
-    const DrawTool& tool = toolOf(shape);
+    const DrawTool& tool = shape == Shape::CurveText ? textTool(true) : toolOf(shape);
     std::vector<double> numbers;
     for (const PathField& field : tool.fields)
         numbers.push_back(field.usual);
@@ -100,8 +100,21 @@ Drawing written(const char* words) {
     return drawing;
 }
 
+// Something to write along.
+SheetIndex::Outline line(const char* id, std::vector<geom::Contour> contours,
+                         std::size_t which = 0) {
+    auto made = std::make_shared<proto::Drawable>();
+    made->id = str(id);
+    made->contours = std::move(contours);
+    return {made, which};
+}
+
+geom::Contour straight(geom::Vec2 from, geom::Vec2 to) {
+    return *geom::ContourBuilder(from).lineTo(to).open();
+}
+
 // Letters like a block, half as high as the font.
-std::shared_ptr<const Letters> block(const doc::TextShape& of) {
+std::shared_ptr<const Letters> block(const Wording& of) {
     auto letters = std::make_shared<Letters>();
     letters->of = of;
     letters->contours.push_back(*geom::rectangleOutline({0, 0}, 30, 0.5 * of.em, 0));
@@ -1188,6 +1201,112 @@ private slots:
         // One that was dragged would only stick to the mouse.
         typed.press({{0, 0}});
         QVERIFY(!typed.ifRefused());
+    }
+
+    void textAlongALine() {
+        Drawing drawing = start(Shape::CurveText);
+        const auto first = line("v1", {straight({0, 0}, {5, 0}), straight({0, 0}, {90, 0})}, 1);
+        const auto second = line("v2", {straight({0, 50}, {90, 50})});
+        // Without words there is nothing to place, and without a line no place for them.
+        QVERIFY(drawing.press({{1, 2}, 0.0, first}));
+        QVERIFY(!drawing.lettersWanted());
+        QCOMPARE(madeBy(drawing), str("nothing"));
+        drawing = start(Shape::CurveText);
+        Lettering words{.text = str("AB"), .family = str("Plain"), .style = str("Bold")};
+        drawing.write(words);
+        drawing.moveTo({{1, 2}, 10.0});
+        QVERIFY(!drawing.lettersWanted() && !drawing.line());
+        QCOMPARE(drawing.why(), QString());
+        QCOMPARE(madeBy(drawing), str("nothing"));
+
+        drawing.moveTo({{1, 2}, 10.0, first});
+        QCOMPARE(drawing.line(), std::optional(first));
+        const auto wanted = drawing.lettersWanted();
+        QVERIFY(wanted && wanted->along);
+        QCOMPARE(wanted->text, str("AB"));
+        QCOMPARE(wanted->em, 50.0);
+        QVERIFY(wanted->along->line == *first);
+        QVERIFY(!drawing.letters());
+        drawing.setLetters(block(*wanted));
+        QVERIFY(!drawing.lettersWanted());
+        // They are where they stand already.
+        QVERIFY(drawing.letters() && drawing.letters()->at == geom::Vec2(0, 0));
+        QCOMPARE(drawing.sizeText(), QString());
+        QVERIFY(!drawing.isBegun() && !drawing.outline());
+
+        // The line stays while the numbers are tried, and each number asks for other letters.
+        drawing.moveTo({{300, 300}, 10.0});
+        drawing.pointerLeft();
+        QVERIFY(drawing.letters());
+        type(drawing, "distance", 2.0);
+        type(drawing, "offset", -3.5);
+        type(drawing, "size", 20.0);
+        type(drawing, "letter-spacing", 10.0);
+        words.side = doc::CurveSide::Right;
+        words.align = doc::TextAlign::Right;
+        drawing.write(words);
+        const auto changed = drawing.lettersWanted();
+        QVERIFY(changed && changed->along);
+        QCOMPARE(changed->along->distance, 2.0);
+        QCOMPARE(changed->along->offset, -3.5);
+        QVERIFY(changed->along->side == doc::CurveSide::Right);
+        QCOMPARE(madeBy(drawing),
+                 str(R"(draw.curvetext {"align":"right","along":"v1","contour":1,)"
+                     R"("distance":2,"em":20,"family":"Plain","italic":false,)"
+                     R"("letter_spacing":0.1,"offset":-3.5,"side":"right","style":"Bold",)"
+                     R"("text":"AB","weight":400})"));
+
+        // Those of one line are never seen at another one.
+        drawing.setLetters(block(*changed));
+        QVERIFY(drawing.letters());
+        drawing.moveTo({{1, 50}, 10.0, second});
+        QVERIFY(!drawing.letters() && drawing.lettersWanted());
+        QVERIFY(madeBy(drawing).contains(str(R"("along":"v2","contour":0)")));
+        drawing.moveTo({{1, 2}, 10.0, first});
+        QVERIFY(drawing.letters());
+
+        // It is gone from the sheet.
+        drawing.setLine({});
+        QVERIFY(!drawing.letters() && !drawing.lettersWanted());
+        QCOMPARE(madeBy(drawing), str("nothing"));
+    }
+
+    void whatCannotGoAlongALine() {
+        Drawing drawing = start(Shape::CurveText);
+        const auto on = line("v1", {straight({0, 0}, {9, 0})});
+        drawing.moveTo({{1, 0}, 10.0, on});
+        drawing.write({.text = str("A\nB"), .family = str("Plain")});
+        QVERIFY(drawing.why().contains(str("line break")));
+        QVERIFY(!drawing.lettersWanted());
+        QCOMPARE(madeBy(drawing), str("nothing"));
+
+        drawing.write({.text = str("AB"), .family = str("Plain")});
+        QCOMPARE(drawing.why(), QString());
+        auto refused = std::make_shared<Letters>();
+        refused->of = *drawing.lettersWanted();
+        refused->refused = str("Too long.");
+        drawing.setLetters(refused);
+        QCOMPARE(drawing.why(), str("Too long."));
+        QCOMPARE(madeBy(drawing), str("nothing"));
+        // That says nothing about another line, nor about shorter letters.
+        drawing.moveTo({{1, 0}, 10.0, line("v2", {straight({0, 0}, {900, 0})})});
+        QCOMPARE(drawing.why(), QString());
+        drawing.moveTo({{1, 0}, 10.0, on});
+        QCOMPARE(drawing.why(), str("Too long."));
+        type(drawing, "size", 2.0);
+        QCOMPARE(drawing.why(), QString());
+        QVERIFY(madeBy(drawing).startsWith(str("draw.curvetext")));
+
+        // More segments than the host takes: said before anybody clicks.
+        geom::ContourBuilder many({0, 0});
+        for (std::size_t i = 0; i <= doc::kMostCurveSegments; ++i)
+            many.lineTo({double(i + 1), double(i % 2)});
+        drawing.moveTo({{1, 0}, 10.0, line("v3", {*many.open()})});
+        QVERIFY(!drawing.lettersWanted() && !drawing.letters());
+        QVERIFY2(drawing.why().contains(str("more than 5000 segments")), qPrintable(drawing.why()));
+        QCOMPARE(madeBy(drawing), str("nothing"));
+        drawing.moveTo({{1, 0}, 10.0, line("v1", {straight({0, 0}, {77, 0})})});
+        QCOMPARE(drawing.why(), QString());
     }
 
     void textByMouse() {

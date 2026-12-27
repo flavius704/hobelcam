@@ -9,6 +9,7 @@
 #include <QTest>
 
 #include <cmath>
+#include <functional>
 
 using namespace hobel;
 using namespace hobel::doc;
@@ -28,7 +29,7 @@ template <typename T> QString code(const Result<T>& result) {
 // Only the family "Fake" exists, and only until isGone. A letter is a box 0.5 em wide, one per
 // 0.6 em; a space has none. Each line is lineSpacing * em below the one before.
 bool isGone = false;
-Result<std::vector<Contour>> letters(const TextShape& shape) {
+Result<std::vector<Contour>> letters(const TextShape& shape, const std::function<bool()>&) {
     if (isGone || shape.family != u"Fake")
         return Error{str("font_not_found"), str("No such font."), str("Fonts: none."),
                      str("family")};

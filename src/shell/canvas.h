@@ -106,6 +106,7 @@ public:
     // one before with pickingLeft().
     void setHolding(bool isHolding) { m_isHolding = isHolding; }
     void pointAgain(); // something else may be under the pointer now
+    void findLine();   // that a text goes along, in the view of now
     struct Marks {
         std::vector<geom::Contour> sides;
         std::optional<geom::Vec2> corner;

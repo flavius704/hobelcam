@@ -473,7 +473,7 @@ void MainWindow::showCurrent() {
         action->setEnabled(isReady);
     for (const auto& [action, tool] : m_tools) {
         action->setEnabled(isReady);
-        action->setChecked(tool == (tab ? tab->tool() : Tool()));
+        action->setChecked(tool.hasButtonOf(tab ? tab->tool() : Tool()));
     }
     m_exportSelected->setEnabled(tab && tab->hasSelection());
     const bool hasSelection = tab && tab->hasSelection();

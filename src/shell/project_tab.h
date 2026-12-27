@@ -135,6 +135,7 @@ private:
     QString whyNotDrawn() const;                 // empty if it can be
     void showDrawing();
     void leaveTool();
+    void placeText(bool isAlong); // at a point, or along a line
     void beginToCut();
     Scissors::Cut cutAt(geom::Vec2 point); // what a click there would do
     Scissors::Cut showCut(geom::Vec2 point);

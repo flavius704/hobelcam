@@ -29,9 +29,11 @@ using io::FileRecord;
 using io::RecordFile;
 using proto::ProjectPath;
 
-// To be raised with every change to the records or to io/doc_bytes.h. Other versions of the
-// program do not read them.
-constexpr qint64 kFormat = 1;
+// To be raised with every change to the records or to io/doc_bytes.h. Older versions of the
+// program then do not read them.
+constexpr qint64 kFormat = 2;
+// Since then a format only added to the one before. 2 brought text along a curve.
+constexpr qint64 kOldestFormat = 1;
 
 // The records, in this order: Start, Base, Past for each step that can be undone or redone,
 // Ready, and then the others as they happen.
@@ -149,7 +151,7 @@ std::optional<Error> Reader::take(const FileRecord& record) {
         const auto named = namedFrom(map);
         if (record.kind != kStart || !named)
             return damaged();
-        if (number(map, "format") != kFormat)
+        if (const auto format = number(map, "format"); format < kOldestFormat || format > kFormat)
             return Error{text("other_version"),
                          text("Another version of this program has written the recovery data of "
                               "this project."),

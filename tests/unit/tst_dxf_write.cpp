@@ -519,10 +519,12 @@ private slots:
                     group(u"v3"_s, {object(u"v4"_s, {outline}, text),
                                     group(u"v5"_s, {object(u"v6"_s, {outline, outline})})}),
                     object(u"v7"_s, {outline}, doc::RectangleShape{0, 0, 5, 5, 0}),
-                    object(u"v8"_s, {wave, wave, outline}), object(u"v9"_s, {wave})})});
-        QCOMPARE(notes(result), u"curvesx2 groupsx2 outlines(gear)x1 outlines(text)x2 partsx2");
+                    object(u"v8"_s, {wave, wave, outline}), object(u"v9"_s, {wave}),
+                    object(u"v10"_s, {outline}, doc::CurveTextShape{wave})})});
+        QCOMPARE(notes(result), u"curvesx2 groupsx2 outlines(curvetext)x1 outlines(gear)x1 "
+                                "outlines(text)x2 partsx2");
         QCOMPARE(sectionOf(result.bytes, "ENTITIES").size() > 0, true);
-        QCOMPARE(shapesOf(result.bytes).count(';'), 10);
+        QCOMPARE(shapesOf(result.bytes).count(';'), 11);
     }
 
     void readAgain() {

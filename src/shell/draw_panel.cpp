@@ -6,6 +6,7 @@
 #include "shell/number_line.h"
 #include "shell/number_text.h"
 
+#include <QComboBox>
 #include <QCoreApplication>
 #include <QHBoxLayout>
 #include <QKeyEvent>
@@ -41,6 +42,19 @@ DrawPanel::DrawPanel(const DrawTool& tool, QWidget* parent)
 
     auto* top = new QHBoxLayout;
     top->addWidget(name);
+    if (tool.isText()) {
+        auto* place = new QComboBox;
+        place->setObjectName(text("place"));
+        place->setAccessibleName(tr("Place"));
+        place->addItems({tr("At a Point"), tr("Along a Line")});
+        const int now = tool.shape == DrawTool::Shape::CurveText ? 1 : 0;
+        place->setCurrentIndex(now);
+        top->addWidget(place);
+        connect(place, &QComboBox::activated, this, [this, now](int row) {
+            if (row != now)
+                emit placeAsked(row == 1);
+        });
+    }
     top->addSpacing(16);
     top->addWidget(m_hint, 1);
     if (tool.hasPoints()) {
@@ -64,8 +78,8 @@ DrawPanel::DrawPanel(const DrawTool& tool, QWidget* parent)
     row->addStretch();
     auto* column = new QVBoxLayout(this);
     column->addLayout(top);
-    if (tool.shape == DrawTool::Shape::Text) {
-        m_lettering = new LetteringBox;
+    if (tool.isText()) {
+        m_lettering = new LetteringBox(tool.shape == DrawTool::Shape::CurveText);
         column->addWidget(m_lettering);
     }
     column->addLayout(row);

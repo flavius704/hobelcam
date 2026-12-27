@@ -117,9 +117,12 @@ struct Totals {
     std::int64_t segments = 0;
 };
 Totals totals(const Object& object);
+Totals totals(const Project& project); // looks at every object
 
 // Refused with out_of_range, naming `argument`, if `made` more would take the project
-// past kMostObjects or kMostSegments.
+// past kMostObjects or kMostSegments. The session checks what a command leaves behind as well.
+// This is for commands that can make very much, before they do.
+Result<bool> withinLimits(Totals all, const char* argument = "");
 Result<bool> roomFor(const Project& project, Totals made, const char* argument);
 
 // For commands that make new contours from paths, whatever they were before.
@@ -224,6 +227,7 @@ Command removeDoubledCommand();
 Command cutLeftoverCommand();
 Command chopContourCommand();
 std::vector<Command> textCommands(TextOutliner outliner);
+std::vector<Command> curveTextCommands(CurveTextOutliner outliner);
 Command importCommand(DrawingReader reader);
 Command exportCommand(DrawingWriter writer);
 Command renderCommand(SheetPainter painter, FileWriter files);

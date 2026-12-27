@@ -159,6 +159,17 @@ void Canvas::show(proto::ViewPtr view, const doc::Id& sheet, const SelectionPtr&
         changed();
     if (m_isPicking || m_isPointing)
         pointAgain();
+    findLine();
+}
+
+void Canvas::findLine() {
+    if (!m_drawing || !m_drawing->line())
+        return;
+    const auto line = index().now(*m_drawing->line());
+    if (line == m_drawing->line())
+        return;
+    m_drawing->setLine(line);
+    drawingMoved();
 }
 
 void Canvas::fitSheet() {
@@ -311,6 +322,8 @@ void Canvas::paintDrawing(QPainter& painter) const {
         paint(sent.outline, sent.letters);
     if (!m_drawing)
         return;
+    if (m_drawing->line())
+        paintOutline(painter, camera, **m_drawing->line(), kPieceColour);
     paint(m_drawing->outline(), m_drawing->letters());
     painter.save();
     painter.setRenderHint(QPainter::Antialiasing);
@@ -1050,6 +1063,10 @@ std::optional<Snap> Canvas::snapFor(geom::Vec2 point, bool isOther) {
 
 Drawing::Pointer Canvas::pointAt(QPointF at, bool isOther) {
     const geom::Vec2 point = m_scene.camera.toSheet(at);
+    if (m_drawing->tool().shape == DrawTool::Shape::CurveText) {
+        setSnap({});
+        return {point, m_scene.camera.stepsPerMm(), index().lineAt(point, reach())};
+    }
     std::optional<Snap> snap;
     // The first point first, as closing it takes the very same place.
     if (const auto first = m_drawing->closesAt(); first && geom::distance(*first, point) <= reach())
@@ -1216,7 +1233,7 @@ void Canvas::finishDrawing() {
     const auto call = m_drawing ? m_drawing->call() : std::nullopt;
     if (!call) {
         // The click has taken the keyboard, and what is typed next would be shortcuts.
-        if (m_drawing && m_drawing->tool().shape == DrawTool::Shape::Text)
+        if (m_drawing && m_drawing->tool().isText())
             emit textMissed();
         return;
     }
@@ -1269,6 +1286,7 @@ void Canvas::drawn(int number, std::optional<std::int64_t> revision) {
             m_drawing->typeAsIn(now);
             m_drawing->write(lettering);
             pointAgain(); // the mouse may have moved since
+            findLine();
             drawingMoved();
         }
     }

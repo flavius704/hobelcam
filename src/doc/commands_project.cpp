@@ -180,6 +180,8 @@ Result<bool> addProgramCommands(Registry& registry, ProgramParts parts) {
             return added;
     if (const auto added = addTextCommands(registry, std::move(parts.outliner)); !added)
         return added;
+    if (const auto added = addCurveTextCommands(registry, std::move(parts.curveOutliner)); !added)
+        return added;
     if (const auto added = addImportCommand(registry, std::move(parts.reader)); !added)
         return added;
     if (const auto added = addExportCommand(registry, std::move(parts.writer)); !added)
@@ -224,6 +226,12 @@ Result<bool> addTextCommands(Registry& registry, TextOutliner outliner) {
     if (!outliner)
         return refusal("internal_error", QStringLiteral("draw.text needs a text outliner."));
     return addAll(registry, textCommands(std::move(outliner)));
+}
+
+Result<bool> addCurveTextCommands(Registry& registry, CurveTextOutliner outliner) {
+    if (!outliner)
+        return refusal("internal_error", QStringLiteral("draw.curvetext needs a text outliner."));
+    return addAll(registry, curveTextCommands(std::move(outliner)));
 }
 
 Result<bool> addImportCommand(Registry& registry, DrawingReader reader) {

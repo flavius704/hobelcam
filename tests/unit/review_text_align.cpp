@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <limits>
 
 using namespace hobel;
@@ -30,7 +31,7 @@ int outlined = 0;
 
 // Every letter is 0.6 em wide, and drawn as a box over all of its width. Places each
 // line by the rules of the format, for an anchor at the origin.
-Result<std::vector<Contour>> boxes(const TextShape& shape) {
+Result<std::vector<Contour>> boxes(const TextShape& shape, const std::function<bool()>& = {}) {
     ++outlined;
     std::vector<Contour> all;
     const QStringList lines = shape.text.split(u'\n');

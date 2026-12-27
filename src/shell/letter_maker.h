@@ -23,7 +23,7 @@ public:
     ~LetterMaker() override;
 
     // Does nothing for the text that was asked for last.
-    void request(const doc::TextShape& shape);
+    void request(const Wording& wording);
     // Nothing that was asked for before this is made known any more.
     void forget();
 
@@ -35,8 +35,8 @@ private:
 
     QThread m_thread; // begins with the first request
     QObject m_worker; // lives there
-    std::optional<doc::TextShape> m_last;
-    std::optional<doc::TextShape> m_next;
+    std::optional<Wording> m_last;
+    std::optional<Wording> m_next;
     // For the one that is being made: whether it is given up.
     std::shared_ptr<std::atomic<bool>> m_stop;
 };

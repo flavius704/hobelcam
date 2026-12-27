@@ -19,6 +19,10 @@ struct Tool {
     const DrawTool* draw = nullptr; // only to draw
 
     friend bool operator==(const Tool&, const Tool&) = default;
+    // Both ways to place a text have one button.
+    bool hasButtonOf(const Tool& other) const {
+        return *this == other || (draw && other.draw && draw->isText() && other.draw->isText());
+    }
 };
 
 } // namespace hobel::shell

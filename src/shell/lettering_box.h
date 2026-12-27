@@ -27,8 +27,8 @@ protected:
 class LetteringBox : public QWidget {
     Q_OBJECT
 public:
-    // With the font of the last time.
-    explicit LetteringBox(QWidget* parent = nullptr);
+    // With the font of the last time. A text along a line has a side of it too.
+    explicit LetteringBox(bool isAlong, QWidget* parent = nullptr);
 
     Lettering lettering() const;
     // Says nothing about it, and leaves alone what is the same already.
@@ -51,6 +51,7 @@ private:
     QComboBox* m_style;
     QString m_wanted; // the style that was chosen, also while a font without it is there
     QComboBox* m_align;
+    QComboBox* m_side = nullptr; // only along a line
 };
 
 } // namespace hobel::shell

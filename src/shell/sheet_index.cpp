@@ -262,6 +262,20 @@ std::vector<SheetIndex::Outline> SheetIndex::outlinesAt(geom::Vec2 point, double
     return all;
 }
 
+std::optional<SheetIndex::Outline> SheetIndex::lineAt(geom::Vec2 point, double reach) const {
+    const auto free = outlineAt(point, reach);
+    return free ? free : nearestOf(m_locked, point, reach);
+}
+
+std::optional<SheetIndex::Outline> SheetIndex::now(const Outline& before) const {
+    for (const auto* shapes : {&m_shapes, &m_locked})
+        for (const auto& shape : *shapes)
+            if (const proto::DrawablePtr& drawable = shape->drawable;
+                drawable->id == before.drawable->id && before.contour < drawable->contours.size())
+                return Outline{drawable, before.contour};
+    return std::nullopt;
+}
+
 std::optional<SheetIndex::Corner> SheetIndex::cornerAt(geom::Vec2 point, double reach,
                                                        double leastTurn) const {
     const geom::Vec2 around{reach, reach};

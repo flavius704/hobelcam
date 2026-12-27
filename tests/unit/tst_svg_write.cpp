@@ -221,9 +221,10 @@ private slots:
             written({layer(u"l1"_s, u"a\tb\nc\rd \x01 "_s + QChar(0xd800) + u" \U0001F600"_s,
                            {object(u"v1"_s, {outline}, text), object(u"v2"_s, {outline}, gear),
                             group(u"v3"_s, {object(u"v4"_s, {outline}, text)}),
-                            object(u"v5"_s, {outline}, doc::RectangleShape{0, 0, 5, 5, 0})}),
+                            object(u"v5"_s, {outline}, doc::RectangleShape{0, 0, 5, 5, 0}),
+                            object(u"v6"_s, {outline}, doc::CurveTextShape{outline})}),
                      layer(u"l2"_s, u"plain"_s)});
-        QCOMPARE(notes(result), u"namesx1 outlines(gear)x1 outlines(text)x2");
+        QCOMPARE(notes(result), u"namesx1 outlines(curvetext)x1 outlines(gear)x1 outlines(text)x2");
         QVERIFY(result.bytes.contains("\"a&#9;b&#10;c&#13;d "));
         // The reader makes one space of any white space in a name.
         const Imported back = readSvg(result.bytes);
