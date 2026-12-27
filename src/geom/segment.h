@@ -81,6 +81,7 @@ public:
 private:
     Segment(Kind kind, Vec2 start, Vec2 end) : m_kind(kind), m_start(start), m_end(end) {}
 
+    std::vector<Segment> arcInCubics(int count) const;
     void addArcAsCubics(const Transform& transform, std::vector<Segment>& to) const;
 
     Kind m_kind;
