@@ -92,6 +92,15 @@ Error notComputable(const char* argument) {
                    argument);
 }
 
+Error noOutlineAt(double distance) {
+    return refusal(
+        "not_computable",
+        QStringLiteral("No sound outline could be made at %1 mm from these shapes.").arg(distance),
+        QStringLiteral("Take a smaller distance or fewer shapes at once, or move one "
+                       "of them a little if edges nearly coincide."),
+        "distance");
+}
+
 // The area the objects cover together, each path by itself with the even-odd rule. Without
 // overlaps, so that it means the same under both rules. Open contours are refused, or put into
 // `lines` if it is given.
@@ -394,7 +403,7 @@ Result<std::vector<std::vector<Contour>>> besideLines(Work& work, Stretch stretc
             arguments.text("ends") == u"flat" ? geom::LineEnds::Flat : geom::LineEnds::Round;
         auto outline = geom::outlineOf(lines, distance, corners, ends, work.during(stretch));
         if (!outline)
-            return work.failed(notComputable("distance"));
+            return work.failed(noOutlineAt(distance));
         paths.push_back(*std::move(outline));
         return paths;
     }
@@ -411,7 +420,7 @@ Result<std::vector<std::vector<Contour>>> besideLines(Work& work, Stretch stretc
                 return CommandContext::cancelled();
             auto parts = geom::parallel(lines[i], distance, side, corners, work.during(here));
             if (!parts)
-                return work.failed(notComputable("distance"));
+                return work.failed(noOutlineAt(distance));
             std::ranges::move(*parts, std::back_inserter(path));
         }
     }
@@ -453,8 +462,16 @@ Result<QJsonObject> offsetObjects(CommandContext& context, const Arguments& argu
         std::vector<Contour> lines;
         const auto area = areaOf(work, whole.part(0.0, 0.2), {place.object}, "objects",
                                  arguments.has("lines") ? &lines : nullptr);
-        if (!area)
-            return area.error();
+        if (!area) {
+            Error error = area.error();
+            // Whoever wants a line moved is not helped by closing it.
+            if (error.code == u"open_contour")
+                error.hint = QStringLiteral(
+                    "Say with \"lines\" on which side of it the new line goes, or \"outline\" for "
+                    "one around it. Or leave it out by adding the term \"closed\" to the "
+                    "selector.");
+            return error;
+        }
         std::vector<std::vector<Contour>> paths;
         const bool hasArea = lines.empty() || !area.value().contours.empty();
         // What there is only one of takes the rest of the time.
@@ -465,7 +482,7 @@ Result<QJsonObject> offsetObjects(CommandContext& context, const Arguments& argu
                     geom::offset(area.value(), distances[k], corners,
                                  work.during(whole.part(0.2, split).step(k, distances.size())));
                 if (!contours)
-                    return work.failed(notComputable("distance"));
+                    return work.failed(noOutlineAt(distance));
                 paths.push_back(*std::move(contours));
             }
         }
