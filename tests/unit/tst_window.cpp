@@ -19015,8 +19015,14 @@ private slots:
         QVERIFY(until(isAsked));
         QVERIFY(until([&] { return window.projectCount() < 2; }));
         QTest::qWait(1000);
-        QEXPECT_FAIL("", "M5-44: quitting takes the question away", Continue);
         QVERIFY(window.projectCount() == 1 && isAsked());
+
+        // Quitting again takes the rest.
+        QVERIFY(press(question(window), "Cancel"));
+        QVERIFY(until([&] { return !isAsked(); }));
+        QCOMPARE(window.projectCount(), 1);
+        window.close();
+        QVERIFY(until([&] { return window.projectCount() == 0 && !window.isVisible(); }));
     }
 
     // The export runs already when the host is told to close, and it stops that too.

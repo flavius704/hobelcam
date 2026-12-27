@@ -100,7 +100,7 @@ public:
 signals:
     void changed(); // title or state
     void closed();
-    void closeRefused();
+    void closeRefused(); // or not to be closed now, though nobody has asked yet
     // One line that is of use for a moment.
     void said(const QString& message);
 
