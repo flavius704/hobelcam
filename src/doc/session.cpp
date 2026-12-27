@@ -176,38 +176,72 @@ Result<QJsonArray> CommandContext::runSteps(const QJsonArray& calls) {
         commands.push_back(command.value());
     }
 
-    QJsonArray results;
-    std::vector<QJsonObject> kept;
-    for (std::size_t i = 0; i < count; ++i) {
-        if (!goesOn(
-                double(i) / double(count),
-                QStringLiteral("Step %1 of %2: %3").arg(i + 1).arg(count).arg(commands[i]->name)))
-            return cancelled();
-        const auto args = replaceReferences(*commands[i], argsOf(i), kept);
-        if (!args)
-            return tagged(i, args.error());
-        const auto checked = checkArguments(*commands[i], args.value());
-        if (!checked)
-            return tagged(i, checked.error());
-        m_referred = referred[i];
-        m_complete = {};
-        ++m_depth;
-        const auto result = commands[i]->run(*this, checked.value());
-        --m_depth;
-        if (!result)
-            return tagged(i, result.error());
-        results.append(result.value());
-        QJsonObject keep;
-        for (const QString& field : std::as_const(referred[i])) {
-            const QJsonValue value =
-                m_complete.contains(field) ? m_complete.value(field) : result.value().value(field);
-            if (!value.isUndefined())
-                keep.insert(field, value);
+    const auto runAll = [&](const auto& mayRun, const auto& hasRun) -> Result<QJsonArray> {
+        QJsonArray results;
+        std::vector<QJsonObject> kept;
+        for (std::size_t i = 0; i < count; ++i) {
+            if (!mayRun(i))
+                return cancelled();
+            const auto args = replaceReferences(*commands[i], argsOf(i), kept);
+            if (!args)
+                return tagged(i, args.error());
+            const auto checked = checkArguments(*commands[i], args.value());
+            if (!checked)
+                return tagged(i, checked.error());
+            m_referred = referred[i];
+            m_complete = {};
+            ++m_depth;
+            const auto result = commands[i]->run(*this, checked.value());
+            --m_depth;
+            if (!result)
+                return tagged(i, result.error());
+            results.append(result.value());
+            QJsonObject keep;
+            for (const QString& field : std::as_const(referred[i])) {
+                const QJsonValue value = m_complete.contains(field) ? m_complete.value(field)
+                                                                    : result.value().value(field);
+                if (!value.isUndefined())
+                    keep.insert(field, value);
+            }
+            kept.push_back(std::move(keep));
+            hasRun(i);
         }
-        kept.push_back(std::move(keep));
-    }
-    m_referred.clear();
-    return results;
+        m_referred.clear();
+        return results;
+    };
+    auto results = runAll(
+        [&](std::size_t i) {
+            return goesOn(
+                double(i) / double(count),
+                QStringLiteral("Step %1 of %2: %3").arg(i + 1).arg(count).arg(commands[i]->name));
+        },
+        [](std::size_t) {});
+    if (!results || detail::withinLimits({}, detail::totals(m_project)))
+        return results;
+    const detail::Totals were = detail::totals(*m_committed);
+    const auto within = detail::withinLimits(were, detail::totals(m_project));
+    if (within)
+        return results;
+
+    // Steps in between may go over a limit, only the end counts. Counting looks at every
+    // object, so it is not done after each step until the batch is known to be refused.
+    // The steps give the same again, as they start from the same project and ids.
+    m_project = *m_committed;
+    std::size_t blamed = 0;
+    bool wasWithin = true;
+    const auto again = runAll(
+        [&](std::size_t) {
+            return goesOn(std::nullopt, QStringLiteral("Looking for the step that made too much"));
+        },
+        [&](std::size_t i) {
+            const bool isWithin(detail::withinLimits(were, detail::totals(m_project)));
+            if (wasWithin && !isWithin)
+                blamed = i;
+            wasWithin = isWithin;
+        });
+    if (!again)
+        return again;
+    return tagged(blamed, within.error());
 }
 
 void CommandContext::completeList(const char* field, const std::function<QJsonArray()>& ids) {

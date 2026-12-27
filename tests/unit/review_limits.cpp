@@ -161,6 +161,29 @@ class ReviewLimits : public QObject {
     Q_OBJECT
 
 private slots:
+    // The batch goes over, comes back and goes over again: the last time counts.
+    void namesTheStepOfABatch() {
+        const auto step = [](const char* command, QJsonObject with) {
+            return QJsonObject{{str("name"), str(command)}, {str("args"), with}};
+        };
+        const auto line = step(
+            "draw.line", {{str("on"), str("l1")}, {str("from"), xy(0, 0)}, {str("to"), xy(5, 5)}});
+        const auto drop = step("arrange.delete", {{str("objects"), str("$0.id")}});
+        const auto rename = step("layer.rename", {{str("id"), str("l1")}, {str("name"), str("a")}});
+        Session session(registry(), filled(kMostObjects - 1, 0));
+        const ProjectPtr start = session.version();
+        const auto run = [&](const QJsonArray& steps) {
+            return session.run(str("project.batch"), {{str("steps"), steps}}, Author::Mcp);
+        };
+        const auto refused = run({line, line, drop, rename, line, rename});
+        QCOMPARE(codeOf(refused), str("out_of_range"));
+        QCOMPARE(refused.error().step.value_or(-1), 4);
+        QVERIFY(session.version() == start && !session.canUndo());
+
+        const auto fits = run({line, line, drop, rename});
+        QCOMPARE(codeOf(fits), str("accepted"));
+        QCOMPARE(countOf(session.project()).objects, qint64(kMostObjects));
+    }
     void justFits_data() {
         QTest::addColumn<QString>("name");
         QTest::addColumn<QJsonObject>("args");
