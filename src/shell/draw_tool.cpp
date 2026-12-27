@@ -339,14 +339,19 @@ void Drawing::typeAsIn(const Drawing& other) {
             continue;
         m_held[i] = other.m_held[i];
         m_numbers[i] = other.m_numbers[i];
+        m_cameTyped[i] = false;
     }
 }
 
 void Drawing::takeBack(std::size_t field, double shown) {
+    if (m_cameTyped[field]) {
+        type(field, shown);
+        return;
+    }
     const bool isChosenEnd =
         m_tool->shape == Shape::Arc && m_isEndSet && (field == kEndX || field == kEndY);
     // The end of an arc that was typed is chosen, as with a click, and the mouse is at the bend.
-    m_held[field] = m_cameTyped[field] || (isChosenEnd && !m_placedEnd) ? Held::Typed : Held::No;
+    m_held[field] = isChosenEnd && !m_placedEnd ? Held::Typed : Held::No;
     m_numbers[field] = shown;
     if (isChosenEnd && m_placedEnd)
         m_numbers[field] = field == kEndX ? m_placedEnd->x : m_placedEnd->y;

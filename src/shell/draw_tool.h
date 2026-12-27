@@ -197,7 +197,7 @@ private:
     std::vector<double> m_numbers;
     std::vector<Held> m_held;
     std::vector<bool> m_cameTyped; // fields that ifRefused() gave back with a typed number
-    std::vector<double> m_before; // numbers, when it was begun
+    std::vector<double> m_before;  // numbers, when it was begun
     std::optional<geom::Vec2> m_anchor;
     geom::Vec2 m_placed; // where the mouse began it, also if other numbers were typed
     std::optional<Pointer> m_pointer;
