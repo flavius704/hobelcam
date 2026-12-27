@@ -5,7 +5,7 @@
 #include "io/zip.h"
 #include "proto/host_finder.h"
 #include "support/peer.h"
-#include "support/test_main.h"
+#include "support/test_parts.h"
 
 #include <QDir>
 #include <QElapsedTimer>
@@ -1315,5 +1315,5 @@ private slots:
     }
 };
 
-HOBEL_TEST_MAIN(ReviewHostFiles)
+HOBEL_PARTS_TEST_MAIN(ReviewHostFiles)
 #include "review_host_files.moc"
