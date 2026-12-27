@@ -285,7 +285,10 @@ void NodeHand::done(Doing what, QPointF at) {
 
 // The button is up before it was known what there is to drag. It is dragged when that is known.
 void NodeHand::dragLate(QPointF at) {
-    const auto waits = std::make_shared<int>();
+    // One for all that wait: if the last is withdrawn, those before it still wait.
+    auto waits = m_lateDrag.lock();
+    if (!waits)
+        waits = std::make_shared<int>();
     m_lateDrag = waits;
     inTurn([this, waits, press = m_press, end = m_canvas.camera().toSheet(at), isOther = m_isOther,
             isAlone = m_isAlone] {
