@@ -2013,6 +2013,9 @@ void ProjectTab::exported(const QString& path, const QJsonObject& value) {
     const QJsonArray notes = value.value(text("notes")).toArray();
     if (notes.isEmpty())
         return;
+    // Or the box goes away unread.
+    if (isWaitedFor())
+        stayOpen();
     // A box with more would be higher than the screen.
     constexpr qsizetype kMostLines = 12;
     QStringList lines;
@@ -2277,12 +2280,23 @@ void ProjectTab::refuseClose() {
     emit closeRefused();
 }
 
+// Whether close() has not begun or lets what came before it finish. Not after "Close Without
+// Waiting": then it goes on, and may be asking something by now.
+bool ProjectTab::isWaitedFor() const {
+    return !m_isLeaving ||
+           std::ranges::find(m_waiting, Waiting::Kind::Close, &Waiting::kind) != m_waiting.end();
+}
+
 // Closing is over if a save or an export from before it has failed: the person has to learn of
 // it, and what is asked then may take the place of a question of close(). Not if it only came to
 // nothing because the host closes the project: that was not to be waited for.
 void ProjectTab::stayOpen(const proto::RpcError& why) {
     if (why.code() == u"cancelled" && m_client->state() == ProjectClient::State::Closing)
         return;
+    stayOpen();
+}
+
+void ProjectTab::stayOpen() {
     // The window may be closing one project after the other, with this one still to come.
     if (!m_isLeaving) {
         emit closeRefused();
