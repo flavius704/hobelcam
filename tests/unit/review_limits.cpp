@@ -298,7 +298,11 @@ private slots:
             QCOMPARE(code("layer.rename", {{str("id"), str("l1")}, {str("name"), str("A")}}),
                      str("accepted"));
             QCOMPARE(code("layer.add", {{str("sheet"), str("s1")}}), str("accepted"));
-            QCOMPARE(code("arrange.group", {{objects, str("v1 v3")}}), str("out_of_range"));
+            // One more object, and no segment.
+            QCOMPARE(code("arrange.group", {{objects, str("v1 v3")}}),
+                     ofObjects ? str("out_of_range") : str("accepted"));
+            if (!ofObjects)
+                QCOMPARE(code("project.undo", {}), str("accepted"));
             QCOMPARE(code("arrange.copy", {{objects, str("v4")}, {str("by"), xy(1, 1)}}),
                      str("out_of_range"));
             QCOMPARE(code("arrange.ungroup", {{objects, str("v6")}}), str("accepted"));

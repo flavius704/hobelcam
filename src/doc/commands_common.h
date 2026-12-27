@@ -121,8 +121,9 @@ Totals totals(const Project& project); // looks at every object
 
 // Refused with out_of_range, naming `argument`, if `made` more would take the project
 // past kMostObjects or kMostSegments. The session checks what a command leaves behind as well.
-// This is for commands that can make very much, before they do.
-Result<bool> withinLimits(Totals all, const char* argument = "");
+// This is for commands that can make very much, before they do. There can be more than that
+// already if somebody else wrote the project: then it can get less, and more of the other.
+Result<bool> withinLimits(Totals were, Totals all, const char* argument = "");
 Result<bool> roomFor(const Project& project, Totals made, const char* argument);
 
 // For commands that make new contours from paths, whatever they were before.

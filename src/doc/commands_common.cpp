@@ -216,26 +216,26 @@ Totals totals(const Project& project) {
     return all;
 }
 
-Result<bool> withinLimits(Totals all, const char* argument) {
+Result<bool> withinLimits(Totals were, Totals all, const char* argument) {
     const auto tooMany = [&](std::int64_t count, std::int64_t most, const char* what) {
         return refusal("out_of_range",
                        QStringLiteral("This would make %1 %2 in the project, more than %3.")
                            .arg(count)
                            .arg(QString::fromLatin1(what))
                            .arg(most),
-                       QStringLiteral("Make fewer copies, or delete some objects first."),
+                       QStringLiteral("Make less at once, or delete some objects first."),
                        argument);
     };
-    if (all.objects > kMostObjects)
+    if (all.objects > kMostObjects && all.objects > were.objects)
         return tooMany(all.objects, kMostObjects, "objects");
-    if (all.segments > kMostSegments)
+    if (all.segments > kMostSegments && all.segments > were.segments)
         return tooMany(all.segments, kMostSegments, "segments");
     return true;
 }
 
 Result<bool> roomFor(const Project& project, Totals made, const char* argument) {
     const Totals now = totals(project);
-    return withinLimits({now.objects + made.objects, now.segments + made.segments}, argument);
+    return withinLimits(now, {now.objects + made.objects, now.segments + made.segments}, argument);
 }
 
 int groupDepth(const Object& object) {

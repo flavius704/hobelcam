@@ -303,8 +303,18 @@ Result<QJsonObject> changeCurveText(CommandContext& context, const Arguments& ar
     if (path.live == Live(shape))
         return changeShape(context, place.value(), shape, path.contours, "em");
     auto letters = onSheet(made(context, outliner, shape), path.matrix);
-    if (!letters)
-        return letters.error();
+    if (!letters) {
+        Error error = letters.error();
+        // It did fit, so it is something given now that made it too long.
+        if (error.code == u"text_too_long" && !arguments.has(error.argument.toLatin1()))
+            for (const char* given : {"along", "text", "em", "letter_spacing", "family", "style",
+                                      "weight", "italic", "align", "offset"})
+                if (arguments.has(given)) {
+                    error.argument = QString::fromLatin1(given);
+                    break;
+                }
+        return error;
+    }
     return changeShape(context, place.value(), shape, std::move(letters).value(), "em");
 }
 

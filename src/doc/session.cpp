@@ -472,14 +472,11 @@ Result<Reply> Session::run(const QString& name, const QJsonObject& given, Author
             "internal_error",
             QStringLiteral("%1 changed the project besides undoing or redoing.").arg(name));
 
-    // Here, so that no command can forget it. What is there already may be too much, if somebody
-    // else wrote it: then it can still get less.
+    // Here, so that no command can forget it.
     if (!moves && !delta.objects.empty())
-        if (const detail::Totals all = detail::totals(after); !detail::withinLimits(all)) {
-            const detail::Totals were = detail::totals(before);
-            if (all.objects > were.objects || all.segments > were.segments)
-                return detail::withinLimits(all).error();
-        }
+        if (const detail::Totals all = detail::totals(after); !detail::withinLimits({}, all))
+            if (const auto within = detail::withinLimits(detail::totals(before), all); !within)
+                return within.error();
 
     const bool commits = !dryRun && (moves || !delta.empty());
     if (commits)

@@ -252,9 +252,6 @@ private slots:
         const auto said = [](const auto& made) {
             return made ? str("accepted") : made.error().code + u": " + made.error().message;
         };
-        if (text.contains(QChar(0xAD)) && spacing == 0.0)
-            QEXPECT_FAIL("", "Soft hyphens are refused along a curve, see the review of M4-08",
-                         Abort);
         QCOMPARE(said(b), said(a));
         if (a)
             QCOMPARE(Bounded{}.unlike(a.value(), b.value()), QString());
