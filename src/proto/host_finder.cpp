@@ -3,6 +3,7 @@
 
 #include "proto/message.h"
 #include "proto/private_dir.h"
+#include "proto/system_path.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -191,22 +192,22 @@ void HostFinder::attempt() {
     m_socket = std::make_unique<QLocalSocket>();
     connect(m_socket.get(), &QLocalSocket::connected, this, &HostFinder::greet);
     connect(m_socket.get(), &QLocalSocket::readyRead, this, &HostFinder::readReply);
-    // Queued: the first comes from within connectToServer().
-    connect(
-        m_socket.get(), &QLocalSocket::errorOccurred, this,
-        [this, socket = m_socket.get()] {
-            if (socket != m_socket.get())
-                return;
-            if (m_state == State::Connecting) {
-                tryLater(true);
-            } else if (m_state == State::Greeting) {
-                // Whoever hangs up does not hang.
-                m_silent.reset();
-                m_answered = m_record.instance;
-                tryLater(false);
-            }
-        },
-        Qt::QueuedConnection);
+    const auto lose = [this, socket = m_socket.get()] {
+        if (socket != m_socket.get())
+            return;
+        if (m_state == State::Connecting) {
+            tryLater(true);
+        } else if (m_state == State::Greeting) {
+            // Whoever hangs up does not hang.
+            m_silent.reset();
+            m_answered = m_record.instance;
+            tryLater(false);
+        }
+    };
+    // Queued: the first comes from within connectToServer(). Where a host hangs up, Windows only
+    // says that the connection has ended, and other systems call it an error before.
+    connect(m_socket.get(), &QLocalSocket::errorOccurred, this, lose, Qt::QueuedConnection);
+    connect(m_socket.get(), &QLocalSocket::disconnected, this, lose, Qt::QueuedConnection);
     wait(State::Connecting, m_times.connect);
     m_socket->connectToServer(address.value());
 }
@@ -392,6 +393,12 @@ void HostFinder::fail(doc::Error error) {
 }
 
 bool listenPrivately(QLocalServer& server, const QString& address) {
+#ifdef Q_OS_WIN
+    // Qt would add itself to a pipe that somebody else has under this name. Clients on other
+    // computers it refuses by itself.
+    if (isInUse(address.toStdWString()))
+        return false;
+#endif
     server.setSocketOptions(QLocalServer::UserAccessOption);
     return server.listen(address);
 }

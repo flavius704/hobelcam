@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: EUPL-1.2
-// Compiled, but never run on Windows so far (see tasks/M1-36-host-registry.md).
 #include "proto/private_dir.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -52,6 +51,19 @@ SystemError lastError() {
     default:
         return SystemError::Failed;
     }
+}
+
+// A file that was removed or replaced while somebody still reads it refuses all access on some
+// disks until it is closed. Records are read in a moment, so what is refused for longer has
+// another reason.
+template <typename Attempt> auto patiently(const Attempt& attempt) {
+    for (int waited = 0; waited < 25; ++waited) {
+        auto done = attempt();
+        if (done || ::GetLastError() != ERROR_ACCESS_DENIED)
+            return done;
+        ::Sleep(10);
+    }
+    return attempt();
 }
 
 // Empty if the system does not say.
@@ -215,15 +227,18 @@ public:
                 bytes.remove_prefix(count);
             }
         }
-        if (written && ::MoveFileExW((m_path / draft).c_str(), (m_path / name).c_str(),
-                                     MOVEFILE_REPLACE_EXISTING))
+        if (written && patiently([&] {
+                return ::MoveFileExW((m_path / draft).c_str(), (m_path / name).c_str(),
+                                     MOVEFILE_REPLACE_EXISTING) != 0;
+            }))
             return std::nullopt;
         remove(draft);
         return SystemError::Failed;
     }
 
     std::optional<SystemError> remove(const std::string& name) const override {
-        if (::DeleteFileW((m_path / name).c_str()) || lastError() == SystemError::Missing)
+        if (patiently([&] { return ::DeleteFileW((m_path / name).c_str()) != 0; }) ||
+            lastError() == SystemError::Missing)
             return std::nullopt;
         return SystemError::Failed;
     }
@@ -240,9 +255,11 @@ private:
         rights.lpSecurityDescriptor = descriptor.get();
         if (!descriptor)
             return Handle();
-        return Handle(::CreateFileW((m_path / name).c_str(), access | READ_CONTROL,
-                                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, &rights,
-                                    creation, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+        return patiently([&] {
+            return Handle(::CreateFileW((m_path / name).c_str(), access | READ_CONTROL,
+                                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                        &rights, creation, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+        });
     }
 
     // Open without letting others delete it, so that no other folder can take its path.
@@ -304,8 +321,9 @@ SocketRules socketRules() {
     return {false, 0, {}};
 }
 
-bool isInUse(const std::filesystem::path&) {
-    return false;
+bool isInUse(const std::filesystem::path& socket) {
+    const std::wstring pipe = L"\\\\.\\pipe\\" + socket.wstring();
+    return ::WaitNamedPipeW(pipe.c_str(), 1) || ::GetLastError() != ERROR_FILE_NOT_FOUND;
 }
 
 namespace {
@@ -314,7 +332,10 @@ class WindowsProcess : public ForeignProcess {
 public:
     explicit WindowsProcess(Handle process) : m_process(std::move(process)) {}
 
-    bool kill() override { return ::TerminateProcess(m_process.get(), 1) != 0; }
+    bool kill() override {
+        return ::WaitForSingleObject(m_process.get(), 0) == WAIT_TIMEOUT &&
+               ::TerminateProcess(m_process.get(), 1) != 0;
+    }
 
 private:
     Handle m_process;

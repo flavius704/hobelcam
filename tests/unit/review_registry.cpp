@@ -11,8 +11,10 @@
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QRandomGenerator>
+#include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QThread>
 
 #include <algorithm>
 #include <filesystem>
@@ -22,6 +24,9 @@
 #include <optional>
 #include <vector>
 
+#ifdef Q_OS_WIN
+#include <windows.h>
+#endif
 #ifdef Q_OS_UNIX
 #include <csignal>
 #include <sys/socket.h>
@@ -159,15 +164,20 @@ private slots:
     // Every name a file can have comes through the record unchanged.
     void oddNames_data() {
         QTest::addColumn<QString>("name");
+#ifdef Q_OS_WIN
+        QTest::newRow("quotes") << QStringLiteral("a'$`%.hbl");
+#else
+        // Windows has no files of these names, and refuses them (see otherNamesOnWindows).
         QTest::newRow("line break") << QStringLiteral("a\n\r\tb.hbl");
         QTest::newRow("control") << QStringLiteral("a\x01\x1f\x7f.hbl");
         QTest::newRow("quotes") << QStringLiteral("a\"\\'$`%.hbl");
+        QTest::newRow("as untitled") << QStringLiteral("untitled:0123456789abcdef0123456789abcdef");
+        QTest::newRow("spaces") << QStringLiteral(" a . ");
+#endif
         QTest::newRow("byte order mark") << QString(QChar(0xfeff)) + QStringLiteral("a.hbl");
         QTest::newRow("no character") << QString(QChar(0xffff)) + QChar(0xfdd0);
         QTest::newRow("beyond 16 bits") << QString::fromUcs4(U"\U0001F600\U0010FFFF.hbl");
         QTest::newRow("as an option") << QStringLiteral("--mode");
-        QTest::newRow("as untitled") << QStringLiteral("untitled:0123456789abcdef0123456789abcdef");
-        QTest::newRow("spaces") << QStringLiteral(" a . ");
         QTest::newRow("longest") << QString(255, u'x');
     }
     void oddNames() {
@@ -188,7 +198,7 @@ private slots:
     void longPaths() {
         QString deep = m_dir->path();
         const QString part(200, QChar(0x105)); // 400 bytes would be too long for a name
-        while (QFile::encodeName(deep).size() < 3000) {
+        while (deep.toUtf8().size() < 3000) {
             deep += u'/' + part.first(120);
             QVERIFY(QDir().mkdir(deep));
         }
@@ -562,6 +572,64 @@ private slots:
     }
 #endif
 
+#ifdef Q_OS_WIN
+    // "C:job.hbl" is job.hbl in the current folder of that disk, and no part of a file "C".
+    void currentFolderOfADisk() {
+        const QString before = QDir::currentPath();
+        QVERIFY(QDir::setCurrent(m_dir->path()));
+        const QString typed = QDir::currentPath().first(2) + QStringLiteral("job.hbl");
+        const auto fresh = ProjectPath::of(typed, For::New);
+        const auto whole = ProjectPath::of(file(QStringLiteral("job.hbl")), For::New);
+        write(file(QStringLiteral("job.hbl")));
+        const auto there = ProjectPath::of(typed, For::Existing);
+        QVERIFY(QDir::setCurrent(before));
+        QVERIFY2(fresh, fresh ? "" : qPrintable(fresh.error().message));
+        QCOMPARE(fresh.value(), whole.value());
+        QVERIFY2(there, there ? "" : qPrintable(there.error().message));
+        QCOMPARE(there.value(), whole.value());
+    }
+
+    // What is refused for a moment works if it is asked again, and what is refused for good is
+    // told soon.
+    void refusedForAMoment() {
+        const ProjectPath path = project();
+        Registration host(PathLock::take(registry(), path).value());
+        const QString name = recordFile(path);
+        // Nothing write-protected can be replaced there.
+        write(name);
+        const std::wstring native = QDir::toNativeSeparators(name).toStdWString();
+        QVERIFY(::SetFileAttributesW(native.c_str(), FILE_ATTRIBUTE_READONLY));
+        QElapsedTimer time;
+        time.start();
+        QVERIFY(host.publish());
+        QVERIFY2(time.elapsed() >= 200 && time.elapsed() < 2000,
+                 qPrintable(QString::number(time.elapsed())));
+        const std::unique_ptr<QThread> later(QThread::create([native] {
+            QThread::msleep(60);
+            ::SetFileAttributesW(native.c_str(), FILE_ATTRIBUTE_NORMAL);
+        }));
+        later->start();
+        const auto error = host.publish();
+        QVERIFY(later->wait());
+        QVERIFY2(!error, error ? qPrintable(error->message) : "");
+        QCOMPARE(*registry().find(path).value(), host.record());
+    }
+
+    // Asking does not disturb the one who has it.
+    void pipeOfAnother() {
+        const QString address = QStringLiteral("hc-") + randomId();
+        QLocalServer first;
+        QVERIFY(first.listen(address));
+        QLocalServer second;
+        QVERIFY(!listenPrivately(second, address));
+        QVERIFY(!second.isListening());
+        QLocalSocket client;
+        client.connectToServer(address);
+        QVERIFY(client.waitForConnected(5000));
+        QVERIFY(first.waitForNewConnection(5000));
+    }
+#endif
+
     // --- Clients -------------------------------------------------------------------------
 
     void badHosts_data() {
@@ -614,7 +682,8 @@ private slots:
         QCOMPARE(client->code(), code);
         QVERIFY2(client->took < atMost, qPrintable(QString::number(client->took)));
         QCOMPARE(*registry().find(path).value(), record);
-        QVERIFY(QFile::exists(host.registration->address().value()));
+        // A pipe on Windows is no file.
+        QCOMPARE(QFile::exists(host.registration->address().value()), socketRules().inFolder);
     }
 
 #ifdef Q_OS_UNIX
@@ -744,6 +813,63 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(client->isDone(), 20000);
         QVERIFY(host.connections > 1);
         QCOMPARE(client->code(), QStringLiteral("busy"));
+    }
+
+    // One that hangs up is told by two signals on some systems. The second must neither end the
+    // next attempt, which may begin at once, nor count as another one.
+    void hangsUpOnce_data() {
+        QTest::addColumn<int>("times");
+        QTest::addColumn<int>("retry"); // ms
+        QTest::newRow("at once") << 1 << 0;
+        QTest::newRow("many, at once") << 30 << 0;
+        QTest::newRow("later") << 3 << 60;
+    }
+    void hangsUpOnce() {
+        QFETCH(int, times);
+        QFETCH(int, retry);
+        const ProjectPath path = project();
+        std::optional<FakeHost> host;
+        host.emplace(registry(), path, [&](QLocalSocket& socket, int count) {
+            if (count <= times)
+                socket.disconnectFromServer();
+            else
+                QTimer::singleShot(150, &socket, [&] { socket.write(host->welcome()); });
+        });
+        QVERIFY(host->start());
+        const auto client =
+            look(registry(), path, {.retry = std::chrono::milliseconds(retry)}, Mode::Open, {});
+        QTRY_VERIFY_WITH_TIMEOUT(client->isDone(), 20000);
+        QCOMPARE(client->code(), QStringLiteral("found"));
+        QCOMPARE(host->connections, times + 1);
+        QVERIFY2(client->took >= times * retry + 100, qPrintable(QString::number(client->took)));
+    }
+
+    // It is found once, and who takes over the socket is told of its end.
+    void answersAndHangsUp() {
+        const ProjectPath path = project();
+        std::optional<FakeHost> host;
+        host.emplace(registry(), path, [&](QLocalSocket& socket, int) {
+            socket.write(host->welcome());
+            socket.disconnectFromServer();
+        });
+        QVERIFY(host->start());
+        for (int i = 0; i < 20; ++i) {
+            HostFinder finder(registry(), path, Role::Gui, Mode::Open, {}, {});
+            std::optional<HostConnection> taken;
+            int ends = 0;
+            connect(&finder, &HostFinder::found, &finder, [&] {
+                taken.emplace(finder.take());
+                connect(taken->socket.get(), &QLocalSocket::disconnected, &finder, [&] { ++ends; });
+            });
+            const QSignalSpy found(&finder, &HostFinder::found);
+            const QSignalSpy failed(&finder, &HostFinder::failed);
+            finder.start();
+            QTRY_VERIFY_WITH_TIMEOUT(ends == 1 || !failed.isEmpty(), 10000);
+            QTest::qWait(5);
+            QCOMPARE(found.size(), 1);
+            QCOMPARE(failed.size(), 0);
+            QCOMPARE(ends, 1);
+        }
     }
 
     // It hung up once and hangs since then, for longer than a hello may take.

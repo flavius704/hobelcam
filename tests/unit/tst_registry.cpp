@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
+#include "proto/host_finder.h"
 #include "proto/registry.h"
+#include "proto/system_path.h"
 #include "support/test_main.h"
 
 #include <QCryptographicHash>
@@ -9,6 +11,14 @@
 #include <QTest>
 
 #include <memory>
+
+#ifdef Q_OS_WIN
+#include <QLocalServer>
+#include <QLocalSocket>
+#include <QThread>
+
+#include <windows.h>
+#endif
 
 using namespace hobel;
 using namespace hobel::proto;
@@ -348,6 +358,121 @@ private slots:
                                      std::filesystem::perms(0755));
         QCOMPARE(Registry::open(folder(), rules).value().address(record).error().code,
                  QStringLiteral("unsafe_runtime_dir"));
+    }
+#endif
+
+#ifdef Q_OS_WIN
+    // Without a prefix the system takes no path of more than 260 characters.
+    void longPathsOnWindows() {
+        QString deep = m_dir->path();
+        for (int i = 0; i < 6; ++i)
+            deep += u'/' + QString(60, QChar(ushort('a' + i)));
+        QVERIFY(QDir().mkpath(deep));
+        const QString name = deep + QStringLiteral("/long.hbl");
+        const auto before = ProjectPath::of(name, For::New);
+        QVERIFY2(before, before ? "" : qPrintable(before.error().message));
+        QFile out(name);
+        QVERIFY(out.open(QIODevice::WriteOnly));
+        out.close();
+        QCOMPARE(ProjectPath::of(name, For::Existing).value(), before.value());
+
+        const auto opened = Registry::open(deep + QStringLiteral("/registry"), socketRules());
+        QVERIFY2(opened, opened ? "" : qPrintable(opened.error().message));
+        Registration host(PathLock::take(opened.value(), before.value()).value());
+        QVERIFY(!host.publish());
+        QCOMPARE(*opened.value().find(before.value()).value(), host.record());
+        QVERIFY(QFile::remove(name));
+        QVERIFY(!ProjectPath::of(name, For::Existing));
+    }
+
+    // The system gets complete paths only, as it interprets nothing in long ones.
+    void incompletePaths() {
+        QVERIFY(QDir(m_dir->path()).mkpath(QStringLiteral("sub")));
+        const QString whole = file(QStringLiteral("sub"));
+        const auto expected = fileFacts(systemPath(whole));
+        QVERIFY(expected);
+        const QString before = QDir::currentPath();
+        QVERIFY(QDir::setCurrent(m_dir->path()));
+        const QString disk = QDir::currentPath().first(2);
+        QStringList wrong;
+        for (const QString& other :
+             {QStringLiteral("sub"), QStringLiteral("./x/../sub"), disk + QStringLiteral("sub"),
+              QDir::currentPath().sliced(2) + QStringLiteral("/sub"),
+              QDir::currentPath() + QStringLiteral("/x/..//sub/"),
+              QDir::toNativeSeparators(QDir::currentPath()) + QStringLiteral("\\sub")}) {
+            const auto facts = fileFacts(systemPath(other));
+            if (!facts || !facts->isSame(*expected))
+                wrong << other;
+        }
+        QVERIFY(QDir::setCurrent(before));
+        QVERIFY2(wrong.isEmpty(), qPrintable(wrong.join(u' ')));
+        QVERIFY(systemPath({}).empty());
+        QCOMPARE(systemPath(QStringLiteral("//server/share/a")).wstring(),
+                 std::wstring(L"\\\\?\\UNC\\server\\share\\a"));
+    }
+
+    // The system stores "job.hbl." and "job.hbl " as job.hbl, and "job.hbl:x" is a part of it.
+    void otherNamesOnWindows_data() {
+        QTest::addColumn<QString>("added");
+        for (const char* added : {".", " ", ". .", ":x", "::$DATA"})
+            QTest::newRow(added) << QString::fromLatin1(added);
+    }
+    void otherNamesOnWindows() {
+        QFETCH(QString, added);
+        const QString name = file(QStringLiteral("job.hbl"));
+        const auto fresh = ProjectPath::of(name, For::New);
+        const auto other = ProjectPath::of(name + added, For::New);
+        if (other)
+            QCOMPARE(other.value(), fresh.value());
+        else
+            QCOMPARE(other.error().code, QStringLiteral("invalid_path"));
+        write(name);
+        QVERIFY(!ProjectPath::of(name + added, For::New));
+        if (const auto existing = ProjectPath::of(name + added, For::Existing))
+            QCOMPARE(existing.value(), fresh.value());
+    }
+    void namesOfDevices() {
+        for (const char* name : {"nul", "CON", "com1.hbl", "a|b.hbl", "a?.hbl", "a\tb.hbl"})
+            QVERIFY2(!ProjectPath::of(file(QString::fromLatin1(name)), For::New), name);
+        for (const char* name : {"null.hbl", "com.hbl", "com10.hbl", "a.nul"})
+            QVERIFY2(ProjectPath::of(file(QString::fromLatin1(name)), For::New), name);
+    }
+
+    // Some disks refuse access to a file that was removed while somebody still reads it.
+    void removedWhileRead() {
+        const ProjectPath path = project(QStringLiteral("a.hbl"));
+        Registration host(PathLock::take(registry(), path).value());
+        QVERIFY(!host.publish());
+        const HANDLE reader = ::CreateFileW(recordFile(path).toStdWString().c_str(), GENERIC_READ,
+                                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                            nullptr, OPEN_EXISTING, 0, nullptr);
+        QVERIFY(reader != INVALID_HANDLE_VALUE);
+        const std::unique_ptr<QThread> closer(QThread::create([reader] {
+            QThread::msleep(50);
+            ::CloseHandle(reader);
+        }));
+        closer->start();
+        QVERIFY(QFile::remove(recordFile(path)));
+        const auto found = registry().find(path);
+        QVERIFY(closer->wait());
+        QVERIFY2(found, found ? "" : qPrintable(found.error().code));
+    }
+
+    void pipeInUse() {
+        const QString address = QStringLiteral("hobelcam-test-") + randomId();
+        QLocalServer first;
+        QVERIFY(listenPrivately(first, address));
+        QLocalServer second;
+        QVERIFY(!listenPrivately(second, address));
+        QLocalSocket client;
+        client.connectToServer(address);
+        QVERIFY(client.waitForConnected(5000));
+        QVERIFY(isPeerThisUser(client.socketDescriptor()));
+        QCOMPARE(peerNumber(client.socketDescriptor()).value_or(0),
+                 qint64(QCoreApplication::applicationPid()));
+        first.close();
+        client.abort();
+        QVERIFY(listenPrivately(second, address));
     }
 #endif
 };
