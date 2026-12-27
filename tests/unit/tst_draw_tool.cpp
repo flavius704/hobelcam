@@ -1046,8 +1046,61 @@ private slots:
         QCOMPARE(again->numbers()[0], 50.0);
         again->type(0, 7);
         again->takeBack(0, 50);
-        QEXPECT_FAIL("", "M5-42: it goes to where the mouse is", Continue);
         QCOMPARE(again->numbers()[0], 50.0);
+    }
+
+    // The number of a refused text holds against the mouse again, as before the refusal, and only
+    // until the text is made or given up.
+    void undoneNumberHoldsAgain() {
+        Drawing drawing = written("Ab");
+        drawing.type(0, 50);
+        drawing.moveTo({{100, 80}});
+        auto again = drawing.ifRefused();
+        QVERIFY(again);
+        again->type(0, 7);
+        again->takeBack(0, 50);
+        QVERIFY(again->isTyped(0));
+        again->moveTo({{120, 90}});
+        QCOMPARE(again->numbers()[0], 50.0);
+        QCOMPARE(again->numbers()[1], 90.0);
+        // Y was the mouse's when it was refused, and is so again.
+        again->type(1, 5);
+        again->takeBack(1, 90);
+        QVERIFY(!again->isTyped(1));
+        again->moveTo({{130, 95}});
+        QCOMPARE(again->numbers()[1], 95.0);
+
+        for (const bool isMade : {true, false}) {
+            Drawing next = *again;
+            if (isMade)
+                next.made();
+            else
+                QVERIFY(next.giveUp());
+            next.type(0, 7);
+            next.takeBack(0, 50);
+            QVERIFY(!next.isTyped(0));
+            next.moveTo({{140, 95}});
+            QCOMPARE(next.numbers()[0], 140.0);
+        }
+    }
+
+    // Backspace takes the end of an arc and its radius away, and with them what was typed there.
+    void takenBackEndIsNotTypedAgain() {
+        Drawing drawing = start(Shape::Arc);
+        drawing.press({{60, 40}});
+        drawing.press({{110, 40}});
+        drawing.moveTo({{85, 65}});
+        drawing.type(4, 40);
+        auto again = drawing.ifRefused();
+        QVERIFY(again);
+        QVERIFY(again->takeBackPoint());
+        QVERIFY(!again->press({{110, 40}}));
+        again->moveTo({{85, 65}});
+        again->type(4, 70);
+        again->takeBack(4, 40);
+        QVERIFY(!again->isTyped(4));
+        again->moveTo({{85, 65}});
+        QCOMPARE(again->numbers()[4], 25.0);
     }
 
     // ---- Point after point

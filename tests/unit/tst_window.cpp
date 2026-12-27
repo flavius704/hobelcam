@@ -15479,9 +15479,7 @@ private slots:
         for (int i = 0; i < 9 && line.isUndoAvailable(); ++i)
             QTest::keyClick(&line, Qt::Key_Z, Qt::ControlModifier);
         shop.go({85, 60});
-        QEXPECT_FAIL("", "M5-42: it goes to what the mouse says", Continue);
         QCOMPARE(line.text(), str("40"));
-        QEXPECT_FAIL("", "M5-42: it goes to what the mouse says", Continue);
         QCOMPARE(numbers[4], 40.0);
     }
 
