@@ -155,7 +155,7 @@ const char* const kWritesBounds =
     // "pathbbox" may tell a box that the file has set, far around what is drawn.
     "/measures { /l 1e9 def /b 1e9 def /r -1e9 def /t -1e9 def "
     "{ at } { at } { at at at } { } pathforall "
-    "clippath pathbbox t least /t exch def r least /r exch def "
+    "home setmatrix clippath pathbbox t least /t exch def r least /r exch def "
     "b greatest /b exch def l greatest /l exch def "
     "gsave initclip clippath pathbbox grestore "
     "t sub abs 1 gt exch r sub abs 1 gt or exch b sub abs 1 gt or exch l sub abs 1 gt or "
@@ -168,11 +168,13 @@ const char* const kWritesBounds =
     // Asking for the device takes longer than all the rest, so that is done for new places only.
     "/isSeen { currentpagedevice length 0 ne } bind def "
     "/starts { pages /ended get { isSeen { turns pages /ended false put } if } if } bind def "
-    "/counts { starts home setmatrix "
+    // Takes the matrix that the path is read with.
+    "/compares { starts setmatrix "
     "pathbbox pages /T get gt exch pages /R get "
     "gt or exch pages /B get lt or exch pages /L get lt or { measures } if } bind def "
-    "/tries { gsave mark exch stopped { cleartomark $error /newerror false put } { pop } ifelse "
-    "grestore } bind def "
+    "/counts { home compares } bind def "
+    "/tries { gsave mark exch stopped { $error /newerror false put } if cleartomark grestore } "
+    "bind def "
     "/gives { elsewhere 0 le { { counts } tries } if null } bind def "
     "/anew { pages /L 1e9 put pages /B 1e9 put pages /R -1e9 put pages /T -1e9 put } bind def "
     "currentglobal true setglobal /pages 6 dict def setglobal "
@@ -193,37 +195,57 @@ const char* const kEndsPages =
     "//HobelCAM /pages get /ended true put } bind put userdict /copypage /HobelCAMcopypage cvx put";
 // The letters of a font do not come by the operators above, and small ones have no dots. So their
 // outlines are measured too, before they are painted. Letters that the file draws itself, those of
-// type 3, do come by. Blanks count for nothing.
+// type 3 and by the procedure of a CIDFont, do come by. Blanks count for nothing.
 //
 // Measuring takes long, and is only for letters that begin or end outside of what is known. Such
 // small ones do not reach far from there. The letters of "show" are in line, so it is enough to
 // look at both ends. Where a file spreads them out, each can be anywhere.
+//
+// The outline of a dot can come down to a single point here, and would then be taken for a blank.
+// So outlines are made a thousand times as large around the place of the letter, and read with a
+// matrix that takes that back. Those that get too large for Ghostscript are looked at as they are.
+//
+// A letter of type 3 in a font made of several is drawn by a procedure of the file, also to find
+// out its width, and that can give anything a name. So none may run while the names used here are
+// on top.
 const char* const kMeasuresLetters =
     "userdict /HobelCAM get begin "
-    "/outlined { currentpoint newpath moveto false charpath /isBlank true def "
+    "/without { end //HobelCAM /depths countdictstack put stopped "
+    "countdictstack //HobelCAM /depths get sub dup 0 gt { { end } repeat } { pop } ifelse "
+    "//HobelCAM begin { stop } if } bind def "
+    "/outlined { currentpoint 2 copy transform /dy exch def /dx exch def "
+    "newpath translate larger dup scale 0 0 moveto { false charpath } without /isBlank true def "
     "{ pop pop } { pop pop /isBlank false def } { 6 { pop } repeat /isBlank false def } { } "
-    "pathforall isBlank not { counts } if } bind def "
+    "pathforall isBlank not { home [ larger 0 0 larger 1 larger sub dup dx mul exch dy mul ] "
+    "matrix concatmatrix compares } if } bind def "
+    "/fails { /larger exch def gsave mark exch { exec outlined } stopped /hasFailed exch def "
+    "cleartomark grestore hasFailed dup { $error /newerror false put } if } bind def "
     // An outline that may not be read still has a place.
-    "/spot { currentpoint newpath moveto 0 0 rlineto counts } bind def "
-    "/measured { { exec outlined } stopped "
-    "{ $error /newerror false put grestore gsave spot } if } bind def "
+    "/measured { dup 1000 fails { 1 fails { currentpoint newpath moveto 0 0 rlineto counts } if } "
+    "{ pop } ifelse } bind def "
     // What a letter of type 3 paints while it is only measured can come by here once more.
     "/isMeasuring false def "
     "/looks { isMeasuring { pop } { /isMeasuring true def tries "
     "//HobelCAM /isMeasuring false put } ifelse } bind def "
-    "/isLetter { elsewhere 0 le currentfont /FontType get 3 ne and } bind def "
-    "/isNew { starts transform home itransform "
+    "/isLetter { elsewhere 0 le currentfont /FontType get dup 3 ne exch 10 ne and and } bind def "
+    // The matrix of a font can move its letters away from their place.
+    "/isNew { starts currentfont /FontMatrix get dup 4 get exch 5 get "
+    "3 -1 roll add 3 1 roll add exch transform home itransform "
     "dup pages /T get gt exch pages /B get lt or exch "
     "dup pages /R get gt exch pages /L get lt or or } bind def "
-    "/letters { /text exch def { isLetter { currentpoint isNew { true } "
-    "{ text stringwidth currentpoint 3 -1 roll add 3 1 roll add exch isNew } ifelse "
+    "/keepsText { /text exch cvlit def } bind def "
+    "/letters { keepsText { isLetter { currentpoint isNew { true } "
+    "{ text { stringwidth } without currentpoint 3 -1 roll add 3 1 roll add exch isNew } ifelse "
     "{ { text } measured } if } if } looks } bind def "
-    "/one 1 string def /letter { one 0 code put one } bind def "
-    // The outline of a letter by its name comes by a code that stands for it.
+    "/one 1 string def /letter { one 0 code put one } bind def end";
+// The same for a letter by its name. Its outline comes by a code that stands for it.
+const char* const kMeasuresNamed =
+    "userdict /HobelCAM get begin "
     "/named [ 256 { /.notdef } repeat ] def /recodedFont null def "
     "/recoded { currentfont recodedFont ne { /recodedAs currentfont dup length dict begin "
     "{ 1 index /FID eq { pop pop } { def } ifelse } forall /Encoding named def currentdict end "
-    "/HobelCAMnamed exch definefont def /recodedFont currentfont def } if "
+    "/HobelCAMnamed exch definefont def /HobelCAMnamed undefinefont /recodedFont currentfont def } "
+    "if "
     "named 32 glyphName put recodedAs setfont ( ) } bind def "
     "/glyph { isMeasuring { pop } { /glyphName exch def { isLetter { currentpoint isNew "
     "{ { recoded } measured } if } if } looks } ifelse } bind def end";
@@ -235,20 +257,22 @@ const char* const kMeasuresSpread =
     "/walks { isMeasuring { pop pop } { /step exch def /below count 2 sub def stopped "
     "{ count below sub { pop } repeat $error /newerror false put } "
     "{ { isLetter { currentpoint /y exch def /x exch def /nth 0 def "
-    "{ /wy exch def /wx exch def /code exch def "
+    "{ //HobelCAM begin /wy exch def /wx exch def /code exch def "
     "x y isNew { { x y moveto { letter } measured } tries } if "
-    "step y add /y exch def x add /x exch def /nth nth 1 add def } text cshow } if } looks } "
+    "step y add /y exch def x add /x exch def /nth nth 1 add def end } text { cshow } without } if "
+    "} looks } "
     "ifelse } ifelse } bind def "
     "/spread { /ay exch def /ax exch def } bind def "
     "/special { /char exch def /cy exch def /cx exch def } bind def "
     // In fonts made of several, "cshow" tells only the lower half of a code.
     "/ifSpecial { code char 255 and eq { cy add exch cx add exch } if } bind def "
     // They can also come as numbers in binary form.
-    "/keeps { dup type /stringtype eq { token { exch pop } { stop } ifelse } if /steps exch def "
-    "/text exch def } bind def "
+    "/keeps { dup type /stringtype eq { token { exch pop } { stop } ifelse } if /steps exch cvlit "
+    "def "
+    "keepsText } bind def "
     // The procedure of "kshow" can move to anywhere, and show letters of its own. The code of the
     // next letter is kept beside it, as there can be another "kshow" in it.
-    "/follows { { 2 copy /text exch def pop } { stop } walks "
+    "/follows { { 2 copy keepsText pop } { stop } walks "
     "count 2 ge { dup type /stringtype eq 2 index type dup /arraytype eq exch "
     "/packedarraytype eq or and { exch dup xcheck { currentglobal false setglobal exch "
     "[ 1 array dup /HobelCAMkeeps cvx 5 -1 roll /exec cvx 4 -1 roll /HobelCAMnext cvx ] cvx "
@@ -261,9 +285,9 @@ const char* const kPaintsLetters = "userdict /HobelCAM%1 { //HobelCAM begin %2 e
                                    "userdict /%1 /HobelCAM%1 cvx put";
 constexpr std::array kShowsLetters{
     std::pair{"show", "dup letters"},
-    std::pair{"ashow", "{ 3 copy /text exch def spread } { wx ax add wy ay add } walks"},
-    std::pair{"widthshow", "{ 4 copy /text exch def special } { wx wy ifSpecial } walks"},
-    std::pair{"awidthshow", "{ 6 copy /text exch def spread special } "
+    std::pair{"ashow", "{ 3 copy keepsText spread } { wx ax add wy ay add } walks"},
+    std::pair{"widthshow", "{ 4 copy keepsText special } { wx wy ifSpecial } walks"},
+    std::pair{"awidthshow", "{ 6 copy keepsText spread special } "
                             "{ wx ax add wy ay add ifSpecial } walks"},
     std::pair{"kshow", "follows"},
     std::pair{"xshow", "{ 2 copy keeps } { steps nth get 0 } walks"},
@@ -335,7 +359,8 @@ const char* const kInSteps =
 const char* const kBindsPaints =
     "//HobelCAM begin "
     "/settled << [ /fill /eofill /stroke /ufill /ueofill /ustroke /rectstroke "
-    "/makepattern /bind /show /ashow /widthshow /awidthshow /kshow /xshow /yshow /xyshow "
+    "/makepattern /bind /showpage /copypage /show /ashow /widthshow /awidthshow /kshow /xshow "
+    "/yshow /xyshow "
     "/glyphshow ] "
     "{ dup 30 string cvs (HobelCAM) length 1 index length add string "
     "dup 0 (HobelCAM) putinterval dup 8 4 -1 roll putinterval cvn cvx } forall >> def "
@@ -438,7 +463,8 @@ QStringList argumentsFor(const Page& page, bool writesPaths) {
                      .arg(pathStepsPerPoint(page) * page.magnified);
     if (!writesPaths) {
         arguments << QLatin1String(kWritesBounds) << QLatin1String(kEndsPages)
-                  << QLatin1String(kMeasuresLetters) << QLatin1String(kMeasuresSpread);
+                  << QLatin1String(kMeasuresLetters) << QLatin1String(kMeasuresNamed)
+                  << QLatin1String(kMeasuresSpread);
         for (const auto& [name, measures] : kShowsLetters)
             arguments << QString::fromLatin1(kPaintsLetters)
                              .arg(QLatin1String(name), QLatin1String(measures));

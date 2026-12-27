@@ -554,6 +554,41 @@ private slots:
             << drawn + "300.3 400 moveto (a) show" << QString() << 2;
         QTest::newRow("letters drawn by a procedure")
             << drawn + "300 200 300 400 moveto (aaa) ashow" << QString() << 4;
+        // One that is chosen by its number has no name that a code could stand for.
+        const QByteArray numbered =
+            "0 0 moveto 100 0 lineto stroke /K << /CIDFontType 1 /CIDFontName /K /CIDSystemInfo "
+            "<< /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontMatrix "
+            "[.01 0 0 .01 0 0] /FontBBox [0 0 100 100] /BuildGlyph { pop pop 100 0 0 0 100 100 "
+            "setcachedevice 0 0 moveto 90 0 lineto 90 90 lineto fill } >> /CIDFont defineresource "
+            ".05 scalefont setfont 300 400 moveto 768 glyphshow";
+        QTest::newRow("a letter by its number") << numbered << QString() << 2;
+        // The procedure of the letter may use any name.
+        QByteArray named = drawn;
+        named.replace("{ pop pop 100", "{ pop pop /w 5 def 100");
+        named.replace(".05 scalefont setfont",
+                      "pop /C << /FontType 0 /FontMatrix [1 0 0 1 0 0] /WMode 0 /FMapType 2 "
+                      "/Encoding [0 0] /FDepVector [/D findfont] >> definefont .05 scalefont "
+                      "setfont");
+        QTest::newRow("names of the procedure of a letter")
+            << named + "300 400 moveto <0061> show" << QString() << 2;
+        QTest::newRow("names of the procedure of a letter, spread")
+            << named + "300 200 300 400 moveto <006100610061> ashow" << QString() << 4;
+        // Its outline comes down to a single point, and still it is no blank.
+        QTest::newRow("a dot") << font + "(.) show" << QString() << 2;
+        QTest::newRow("a dot by its name") << font + "/period glyphshow" << QString() << 2;
+        QTest::newRow("a dot far behind a letter")
+            << font + "(l" + QByteArray(400, ' ') + ".) show" << QString() << 3;
+        QTest::newRow("a dot beside large letters")
+            << font + "/Helvetica findfont 9000 scalefont setfont (l) show /Helvetica findfont "
+                      ".05 scalefont setfont -300 -400 moveto (.) show"
+            << QString() << 3;
+        // The numbers may stand in a procedure.
+        QTest::newRow("xshow with a procedure for its numbers")
+            << back + "(lll) {300 -300 0} xshow" << QString() << 4;
+        QTest::newRow("a font that is moved away")
+            << QByteArray("0 0 moveto 100 0 lineto stroke /Helvetica findfont "
+                          "[.05 0 0 .05 300 400] makefont setfont 50 0 moveto (l) show")
+            << QString() << 2;
     }
     void smallThingsOutsideOfTheRest() {
         if (!m_isThere)
@@ -1114,6 +1149,20 @@ private slots:
                                 "stroke 500 500 .1 0 360 arc fill showpage\n%%EOF\n",
                                 {{u"page"_s, 2}});
         QCOMPARE(differs(own, {{10, 10}, {500.1, 500.1}}, 0.0025), QString());
+    }
+
+    // A program that writes several pages keeps the real "showpage" with "bind", so that a drawing
+    // placed on a page can then be kept from ending it.
+    void pagesByABoundProcedure() {
+        if (!m_isThere)
+            QSKIP("Ghostscript is not installed");
+        const QByteArray two = "%!PS-Adobe-3.0\n%%Pages: 2\n/SP { showpage } bind def "
+                               "/showpage { } def\n10 10 moveto 20 20 lineto stroke showpage SP\n"
+                               "30 30 moveto 50 40 lineto stroke showpage SP\n%%EOF\n";
+        const auto first = import(two);
+        QCOMPARE(differs(first, {{10, 10}, {20, 20}}, 0.0025), QString());
+        QCOMPARE(first.value().value.value(u"pages"_s).toInt(), 2);
+        QCOMPARE(differs(import(two, {{u"page"_s, 2}}), {{30, 30}, {50, 40}}, 0.0025), QString());
     }
 
     // A small picture for Windows around it, as old programs wrote.
