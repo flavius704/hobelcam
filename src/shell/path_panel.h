@@ -31,7 +31,7 @@ public:
 
     // The objects that it is about, from the back, which can be none.
     // `leftOut` are selected as well, but on layers that are hidden or locked.
-    void take(std::vector<doc::Id> objects, int leftOut);
+    void take(std::vector<doc::Id> objects, int leftOut = 0);
     void setFocusToFirst();
     const PathTool& tool() const { return m_tool; }
 
