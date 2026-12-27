@@ -3,6 +3,7 @@
 
 #include "proto/message.h"
 #include "proto/private_dir.h"
+#include "proto/system_path.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -392,6 +393,12 @@ void HostFinder::fail(doc::Error error) {
 }
 
 bool listenPrivately(QLocalServer& server, const QString& address) {
+#ifdef Q_OS_WIN
+    // Qt would add itself to a pipe that somebody else has under this name. Clients on other
+    // computers it refuses by itself.
+    if (isInUse(systemPath(address)))
+        return false;
+#endif
     server.setSocketOptions(QLocalServer::UserAccessOption);
     return server.listen(address);
 }

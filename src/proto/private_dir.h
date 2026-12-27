@@ -84,8 +84,8 @@ struct SocketRules {
 };
 SocketRules socketRules();
 
-// Whether a process listens on this socket, or may do so. A pipe on Windows needs no answer,
-// since it goes with its process.
+// Whether a process listens on this socket, or may do so. On Windows this is the name of a pipe,
+// which goes with its process.
 bool isInUse(const std::filesystem::path& socket);
 
 // Whether the process at the other end of a connected socket or pipe runs as this user.
