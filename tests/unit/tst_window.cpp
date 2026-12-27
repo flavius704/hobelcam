@@ -13536,6 +13536,123 @@ private slots:
         QCOMPARE(of(2), str("210,10 260,10 210,40"));
     }
 
+    // ---- Review of 018e443
+
+    static void drag(Workshop& shop, geom::Vec2 from, geom::Vec2 to,
+                     Qt::KeyboardModifiers keys = {}) {
+        const auto send = [&](QEvent::Type type, geom::Vec2 point, Qt::MouseButton button,
+                              Qt::MouseButtons buttons) {
+            const QPointF at = shop.at(point);
+            QMouseEvent event(type, at, shop.canvas().mapToGlobal(at), button, buttons, keys);
+            QCoreApplication::sendEvent(&shop.canvas(), &event);
+        };
+        send(QEvent::MouseButtonPress, from, Qt::LeftButton, Qt::LeftButton);
+        send(QEvent::MouseMove, (from + to) * 0.5, Qt::NoButton, Qt::LeftButton);
+        send(QEvent::MouseMove, to, Qt::NoButton, Qt::LeftButton);
+        send(QEvent::MouseButtonRelease, to, Qt::LeftButton, Qt::NoButton);
+    }
+
+    // Any gestures on an object that was just clicked must end as they do when made slowly.
+    void actsOnAnotherAtOnce_data() {
+        QTest::addColumn<QString>("steps");
+        QTest::addColumn<bool>("isGroup");
+        QTest::addColumn<bool>("isSnapping");
+        // Left out, as they differ for a click and Delete just the same: Redo behind the Undo of
+        // something that still waited, and a click on another object, which gives up what waits.
+        for (const char* steps :
+             {"BN",   "BNs", "BNu", "BNsu", "BNd", "BNM",  "BNMu", "BNO",  "BNOuu", "BnM",  "Bnd",
+              "BnFd", "BF",  "BFd", "BFs",  "BFu", "BFsu", "BFN",  "BFNu", "BNF",   "BNFu", "BFC",
+              "Bc",   "Bcu", "BnN", "BEd",  "BEu", "BCN",  "BCNu", "BK",   "BKFu"})
+            for (const bool isSnapping : {false, true})
+                QTest::newRow(qPrintable(str(steps) + str(isSnapping ? ", snapping" : "")))
+                    << str(steps) << false << isSnapping;
+        for (const char* steps : {"BF", "BFs", "BFu"})
+            QTest::newRow(qPrintable(str("group: ") + str(steps))) << str(steps) << true << false;
+    }
+    void actsOnAnotherAtOnce() {
+        QFETCH(const QString, steps);
+        QFETCH(const bool, isGroup);
+        QFETCH(const bool, isSnapping);
+        QStringList made;
+        for (const bool isSlow : {true, false}) {
+            Workshop shop(3);
+            QCOMPARE(run(shop.project(), "project.save-as",
+                         obj({{"path", file(isSlow ? "slow.hbl" : "quick.hbl")}})),
+                     QString());
+            if (isGroup)
+                QVERIFY(doneAt(shop.agent->command("arrange.group",
+                                                   obj({{"objects", str("v2 v3")}}))) > 0);
+            QVERIFY(shop.settles());
+            takeNodes(shop);
+            shop.canvas().setSnapping(isSnapping);
+            for (const QChar step : steps) {
+                switch (step.toLatin1()) {
+                case 'A':
+                    shop.click({35, 10});
+                    break;
+                case 'B':
+                    shop.click({135, 10});
+                    break;
+                case 'C':
+                    shop.click({235, 10});
+                    break;
+                case 'K':
+                    shop.click({160, 40});
+                    break;
+                case 'N':
+                    drag(shop, {160, 40}, {170, 70});
+                    break;
+                case 'O':
+                    drag(shop, {170, 70}, {180, 60});
+                    break;
+                case 'M':
+                    drag(shop, {110, 40}, {100, 60});
+                    break;
+                case 'n':
+                    drag(shop, {160, 40}, {170, 70}, Qt::ShiftModifier);
+                    break;
+                case 'c':
+                    drag(shop, {160, 40}, {61, 41}, Qt::ControlModifier);
+                    break;
+                case 'E':
+                    drag(shop, {135, 40}, {140, 60});
+                    break; // a segment
+                case 'F':
+                    drag(shop, {150, 60}, {170, 30});
+                    break; // a frame
+                case 'd':
+                    action(shop.window, "Delete")->trigger();
+                    break;
+                case 's':
+                    action(shop.window, "Save")->trigger();
+                    break;
+                case 'u':
+                    action(shop.window, "Undo")->trigger();
+                    break;
+                case 'r':
+                    action(shop.window, "Redo")->trigger();
+                    break;
+                default:
+                    QFAIL("Unknown step");
+                }
+                if (isSlow)
+                    settleAll(shop);
+            }
+            settleAll(shop);
+            settleAll(shop);
+            QStringList now;
+            for (std::size_t i = 0; i < objectsIn(shop.project()); ++i)
+                now << Nodes::of(shop.project().view(), i);
+            now << shop.selected().join(u' ') << shop.messages.join(u'/');
+            // What is chosen in the end.
+            now << (Nodes{shop}.field("x").isEnabled()
+                        ? Nodes{shop}.field("x").text() + str(";") + Nodes{shop}.field("y").text()
+                        : str("no node"));
+            made << now.join(str(" | "));
+        }
+        QCOMPARE(made[1], made[0]);
+    }
+
     // The first side is clicked where a move has put it that is refused then, as the layer has been
     // locked. Another side of the object is there now, and nobody has clicked that.
     void sideOfAMoveThatIsRefused() {
