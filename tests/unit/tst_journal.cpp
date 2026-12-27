@@ -604,10 +604,30 @@ private slots:
             const auto glance = Journal::glance(journalOf("a.hbl"));
             return glance ? glance->state : Journal::Glance::State::Damaged;
         };
+        const auto formatNow = [this]() -> qint64 {
+            // Not opened, as the journal that is in use keeps others out.
+            const auto file = RecordFile::look(journalOf("a.hbl"));
+            FileRecord record;
+            if (!file || file->read(record) != RecordFile::Read::Record)
+                return -1;
+            return QCborValue::fromCbor(record.bytes).toMap().value(str("format")).toInteger();
+        };
         written(1);
         if (QTest::currentTestFailed())
             return;
         QCOMPARE(stateNow(), Journal::Glance::State::Unsaved);
+        {
+            auto found = find("a.hbl");
+            QVERIFY(found && found.value());
+            QVERIFY(same(m_before, found.value()->session->history()));
+            // The next commit can hold what that version does not know, so it must not read it.
+            QCOMPARE(formatNow(), 1);
+            Open again(*std::move(found).value());
+            QCOMPARE(again.random(4), QString());
+            m_before = again.session->history();
+            again.journal.reset();
+            QCOMPARE(formatNow(), 2);
+        }
         {
             auto found = find("a.hbl");
             QVERIFY(found && found.value());
