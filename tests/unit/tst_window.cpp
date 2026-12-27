@@ -9758,6 +9758,47 @@ private slots:
         shop.release({125, 3});
     }
 
+    // Another client changes which of them comes first while a node of one is held.
+    void nodeOfTheSameObjectInAnotherOrder() {
+        Workshop shop(2);
+        shop.canvas().setSnapping(false);
+        takeNodesOfAll(shop);
+        QVERIFY(bringsBoth(shop, kTwo));
+        shop.press({110, 40});
+        const std::int64_t revision = shop.project().view()->revision;
+        QVERIFY(shop.isDoneUnseen("arrange.reorder",
+                                  obj({{"objects", str("v1")}, {"to", str("front")}})));
+        QVERIFY(until([&] { return shop.project().view()->revision > revision; }));
+        shop.go({112, 60});
+        shop.go({115, 90});
+        shop.release({115, 90});
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.messages, QStringList{});
+        // The second one is the lower one now.
+        QCOMPARE(frameOf(shop, 1), str("10.00,10.00 60.00,40.00"));
+        const geom::Vec2 at = geom::nodesOf(contoursOf(shop, 0)[0])[3].at;
+        QVERIFY(geom::distance(at, {115, 90}) < 1.0);
+    }
+
+    // Taken hold of before the window knows which nodes there are.
+    void dragsANodeOfTwoObjectsTooEarly() {
+        Workshop shop(2);
+        shop.canvas().setSnapping(false);
+        shop.canvas().selectAll();
+        action(shop.window, "Edit Nodes")->trigger();
+        shop.press({110, 40});
+        shop.go({112, 60});
+        shop.go({115, 90});
+        shop.release({115, 90});
+        QVERIFY(until([&] {
+            shop.agent->pump();
+            return frameOf(shop, 1) != str("110.00,10.00 160.00,40.00");
+        }));
+        QVERIFY(shop.settles());
+        QCOMPARE(frameOf(shop, 0), str("10.00,10.00 60.00,40.00"));
+        QVERIFY(geom::distance(geom::nodesOf(contoursOf(shop, 1)[0])[3].at, {115, 90}) < 1.0);
+    }
+
     void movesNodesOfTwoObjects() {
         Workshop shop(2);
         shop.canvas().setSnapping(false);
