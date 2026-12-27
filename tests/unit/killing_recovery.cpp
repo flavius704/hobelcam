@@ -415,6 +415,12 @@ class KillingRecoveryTest : public QObject {
         auto peer = connectTo(path, Role::Gui, mode, m_program);
         need(peer->hello.isOwner && !peer->hello.isReady && peer->process,
              str("a new host already has a project"));
+        // Every client is told after hello, also before anything is loaded.
+        const auto told = peer->next("session.file");
+        need(told && told->value(str("path")) == path.shared() &&
+                 told->value(str("shown")) == path.toPass() &&
+                 told->value(str("saved_revision")).isNull(),
+             str("wrong session.file after hello: %1").arg(told ? text(*told) : str("none")));
         return peer;
     }
     void kill(Peer& owner) {
