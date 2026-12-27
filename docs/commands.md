@@ -1602,7 +1602,7 @@ Describe one object without its coordinates.
 hobel query get <project.hbl>
 ```
 
-closed is true when every contour is closed. kind is the most specific one, so a circle is not called an ellipse. bounds has min and max corners in mm. shape holds the parameters as the .hbl format names them, with the matrix [a,b,c,d,e,f] from their local coordinates to the sheet. An object of a kind that only a newer version knows is unknown: stored_kind names it, and it can be transformed, if its shape has a matrix, and made an ordinary path with arrange.convert-to-path.
+closed is true when every contour is closed. kind is the most specific one, so a circle is not called an ellipse. bounds has min and max corners in mm. shape holds the parameters as the .hbl format names them, with the matrix [a,b,c,d,e,f] from their local coordinates to the sheet. An object of a kind that only a newer version knows is unknown: stored_kind names it, and it can be transformed, if its shape has a matrix, and made an ordinary path with arrange.convert-to-path. An object of a known kind has stored_kind too if its shape has something that only a newer version knows.
 
 | Argument | Type | Notes | |
 |---|---|---|---|
