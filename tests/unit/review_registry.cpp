@@ -11,6 +11,7 @@
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QRandomGenerator>
+#include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QThread>
@@ -799,6 +800,63 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(client->isDone(), 20000);
         QVERIFY(host.connections > 1);
         QCOMPARE(client->code(), QStringLiteral("busy"));
+    }
+
+    // One that hangs up is told by two signals on some systems. The second must neither end the
+    // next attempt, which may begin at once, nor count as another one.
+    void hangsUpOnce_data() {
+        QTest::addColumn<int>("times");
+        QTest::addColumn<int>("retry"); // ms
+        QTest::newRow("at once") << 1 << 0;
+        QTest::newRow("many, at once") << 30 << 0;
+        QTest::newRow("later") << 3 << 60;
+    }
+    void hangsUpOnce() {
+        QFETCH(int, times);
+        QFETCH(int, retry);
+        const ProjectPath path = project();
+        std::optional<FakeHost> host;
+        host.emplace(registry(), path, [&](QLocalSocket& socket, int count) {
+            if (count <= times)
+                socket.disconnectFromServer();
+            else
+                QTimer::singleShot(150, &socket, [&] { socket.write(host->welcome()); });
+        });
+        QVERIFY(host->start());
+        const auto client =
+            look(registry(), path, {.retry = std::chrono::milliseconds(retry)}, Mode::Open, {});
+        QTRY_VERIFY_WITH_TIMEOUT(client->isDone(), 20000);
+        QCOMPARE(client->code(), QStringLiteral("found"));
+        QCOMPARE(host->connections, times + 1);
+        QVERIFY2(client->took >= times * retry + 100, qPrintable(QString::number(client->took)));
+    }
+
+    // It is found once, and who takes over the socket is told of its end.
+    void answersAndHangsUp() {
+        const ProjectPath path = project();
+        std::optional<FakeHost> host;
+        host.emplace(registry(), path, [&](QLocalSocket& socket, int) {
+            socket.write(host->welcome());
+            socket.disconnectFromServer();
+        });
+        QVERIFY(host->start());
+        for (int i = 0; i < 20; ++i) {
+            HostFinder finder(registry(), path, Role::Gui, Mode::Open, {}, {});
+            std::optional<HostConnection> taken;
+            int ends = 0;
+            connect(&finder, &HostFinder::found, &finder, [&] {
+                taken.emplace(finder.take());
+                connect(taken->socket.get(), &QLocalSocket::disconnected, &finder, [&] { ++ends; });
+            });
+            const QSignalSpy found(&finder, &HostFinder::found);
+            const QSignalSpy failed(&finder, &HostFinder::failed);
+            finder.start();
+            QTRY_VERIFY_WITH_TIMEOUT(ends == 1 || !failed.isEmpty(), 10000);
+            QTest::qWait(5);
+            QCOMPARE(found.size(), 1);
+            QCOMPARE(failed.size(), 0);
+            QCOMPARE(ends, 1);
+        }
     }
 
     // It hung up once and hangs since then, for longer than a hello may take.
