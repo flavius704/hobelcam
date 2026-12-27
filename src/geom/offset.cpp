@@ -417,7 +417,7 @@ private:
     void addRun(const std::vector<Segment>& run, double back) {
         if (run.empty())
             return;
-        if (run.size() == 1) // can turn farther than a run
+        if (run.size() == 1) // halves an arc of more than half a turn
             addArcBand(run.front(), back);
         else
             addBand(run, back);
