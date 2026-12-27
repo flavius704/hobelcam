@@ -45,6 +45,8 @@ enum class Moment {
     Save,
     SaveAs,
     AskingWhere, // the dialog of a save-as is open
+    AskingHow,   // the file has changed, and the question about it is open
+    AskingBoth,  // and that of an export behind it
     Reopening,   // after a crash
     Closing,
     SavingToClose, // "Save" was the answer
@@ -154,6 +156,10 @@ class UnsavedWork : public QObject {
         return obj(
             {{"on", str("l1")}, {"corner", QJsonArray{at * 20, 10}}, {"size", QJsonArray{15, 30}}});
     }
+    static bool write(const QString& path, const char* bytes) {
+        QFile to(path);
+        return to.open(QIODevice::WriteOnly) && to.write(bytes) > 0;
+    }
     static void order(const ProjectTab* tab, const char* name, const QJsonObject& args) {
         clientOf(tab).command(str(name), args, [](const auto&) {});
     }
@@ -234,6 +240,24 @@ class UnsavedWork : public QObject {
         case Moment::AskingWhere:
             tab->saveAs();
             return until([&] { return dialogIn(*m_window) != nullptr; });
+        case Moment::AskingHow:
+        case Moment::AskingBoth:
+            if (!write(a, "of somebody else") || !write(file("a.dxf"), "is there already"))
+                return false;
+            if (moment == Moment::AskingBoth) {
+                tab->exportSheet();
+                if (!until([&] { return dialogIn(*m_window) != nullptr; }))
+                    return false;
+                QFileDialog* dialog = dialogIn(*m_window);
+                if (QWidget* name = dialog->focusWidget())
+                    name->clearFocus(); // a name with the cursor in it is left as it is
+                dialog->selectFile(file("a.dxf"));
+                QMetaObject::invokeMethod(dialog, "accept");
+                if (!until([&] { return dialogIn(*m_window) == nullptr; }))
+                    return false;
+            }
+            tab->save();
+            return until([&] { return questionIn(*m_window) && !tab->client().isOccupied(); });
         case Moment::Reopening:
             if (!killed(tab))
                 return false;
@@ -504,6 +528,10 @@ private slots:
     void savingElsewhere() { nothingGetsLost(); }
     void askingWhere_data() { addActs(Moment::AskingWhere); }
     void askingWhere() { nothingGetsLost(); }
+    void askingHow_data() { addActs(Moment::AskingHow); }
+    void askingHow() { nothingGetsLost(); }
+    void askingBoth_data() { addActs(Moment::AskingBoth); }
+    void askingBoth() { nothingGetsLost(); }
     void reopening_data() { addActs(Moment::Reopening); }
     void reopening() { nothingGetsLost(); }
     void closing_data() { addActs(Moment::Closing); }
