@@ -2,11 +2,13 @@
 // Reviewer's checks for lines beside open contours. What is expected is worked out by hand: beside
 // a corner the inner line loses distance / tan(half the opening) on each leg, and the outer one
 // gains the corner.
+#include "geom/intersect.h"
 #include "geom/offset.h"
 #include "geom/shapes.h"
 #include "geom/tolerance.h"
 #include "geom/transform.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <numbers>
@@ -161,6 +163,53 @@ void backAlongAnArc() {
     }
 }
 
+// Out to a tip, back over exactly the same way, and there a corner. Both sides go round the tip in
+// an arc, with all corners, whatever the line does after it has gone back.
+void backThenACorner() {
+    constexpr double kDistance = 3.0;
+    const Vec2 tip{50, 0};
+    const Segment ways[] = {
+        Segment::line({20, 0}, tip),
+        Segment::arc({20, -10}, tip, 0.2),
+        Segment::cubic({20, 10}, {30, 20}, {40, 5}, tip),
+    };
+    for (std::size_t i = 0; i < std::size(ways); ++i) {
+        const Segment& out = ways[i];
+        const Vec2 ahead = tip + out.endDirection() * kDistance;
+        for (const Vec2 leaves : {Vec2{0, -40}, Vec2{0, 40}, Vec2{-25, 40}}) {
+            const Contour line = *Contour::fromSegments(
+                {Segment::line(out.start() + Vec2{-30, 0}, out.start()), out, out.reversed(),
+                 Segment::line(out.start(), out.start() + leaves)},
+                false);
+            for (const double degrees : {0.0, 33.0, 200.0}) {
+                const Transform turned = Transform::rotationDegrees(degrees);
+                for (const OffsetCorners kind : kAll) {
+                    for (const LineSide side : {LineSide::Left, LineSide::Right}) {
+                        const auto got = parallel(line.transformed(turned), kDistance, side, kind);
+                        const Vec2 end = turned(tip);
+                        const Vec2 wanted = turned(ahead);
+                        const Vec2 along = (wanted - end) / kDistance;
+                        double nearest = 1e9;
+                        double farthest = 0.0; // within the band of the way out
+                        for (const Contour& part : got.value_or(std::vector<Contour>{})) {
+                            for (const Segment& s : part.segments()) {
+                                const Vec2 near = s.pointAt(nearestParameter(s, wanted));
+                                nearest = std::min(nearest, distance(near, wanted));
+                                for (const Vec2 at : {s.start(), s.end()})
+                                    if (std::abs(cross(along, at - end)) < 1.01 * kDistance)
+                                        farthest = std::max(farthest, dot(along, at - end));
+                            }
+                        }
+                        expect(nameOf(kind), double(i), nearest, 0.0, 0.01);
+                        expect(nameOf(kind), double(i), std::max(farthest, kDistance), kDistance,
+                               0.01);
+                    }
+                }
+            }
+        }
+    }
+}
+
 } // namespace
 
 int main() {
@@ -169,6 +218,7 @@ int main() {
     nearlyCircles();
     shortPieces();
     backAlongAnArc();
+    backThenACorner();
     if (failures == 0)
         std::puts("ok");
     return failures == 0 ? 0 : 1;

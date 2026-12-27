@@ -170,6 +170,9 @@ constexpr double kNothingHidden = 0.5;
 constexpr double kTight = 8.0;
 constexpr double kFullCircle = 2.0 * std::numbers::pi;
 constexpr double kNearlyBack = 0.75 * std::numbers::pi;
+// How many times farther apart two ways along a line are, at twice the distance from where they
+// were the same, if one of them has turned a corner. At a tip that is less than ten.
+constexpr double kSuddenly = 100.0;
 
 // What the edges of a merged region cover when they move to one side, and what is at their
 // corners. With round ones that is every point on that side within the distance: the place of the
@@ -650,17 +653,25 @@ private:
     }
 
     // Which way a line turns at a thin tip, as anybody can see it: a loop that is too small to be
-    // seen has the arc on the side where it is without it. Zero if the line runs back on itself.
+    // seen has the arc on the side where it is without it. Zero if the line runs back on itself,
+    // also if it goes another way after that. Then the two ways part suddenly, at a tip little by
+    // little.
     double wayAround(const Way& back, const Way& on) const {
         const Vec2 at = on.first.start();
         double way = 0.0;
+        bool wasSame = false;
         for (double away = m_tight;; away *= 2.0) {
             const auto p = pointAway(back, away);
             const auto q = pointAway(on, away);
             if (!p || !q)
                 break;
             const double apart = geom::distance(*p, *q);
-            if (apart >= tol::kSamePoint)
+            const bool isSame = apart < tol::kSamePoint;
+            // Ways that were ever apart only cross each other.
+            if (wasSame && way == 0.0 && apart >= kSuddenly * tol::kSamePoint)
+                return 0.0;
+            wasSame = isSame;
+            if (!isSame)
                 way = cross(at - *p, *q - at) * m_side;
             if (apart >= tol::kCurve)
                 break;

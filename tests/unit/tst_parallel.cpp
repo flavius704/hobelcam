@@ -253,6 +253,13 @@ private slots:
             }
             const auto back = parallel(line.reversed(), 3.0, kLeft, corners);
             QVERIFY(back);
+            // An arc round the tip on both sides, and nothing farther out.
+            for (const auto& side : {right, left, back, parallel(line, 3.0, kLeft, corners)}) {
+                QVERIFY(side);
+                QVERIFY2(nearest(*side, {53, 0}) < 1e-9, qPrintable(text(side)));
+                for (const Contour& part : *side)
+                    QVERIFY2(part.bounds().max.x < 53.0 + 1e-9, qPrintable(text(side)));
+            }
             QVERIFY(std::abs(total(*back) - total(*right)) < 1e-6);
             QVERIFY(std::abs(total(*left) - total(*right)) < 1e-6);
         }
