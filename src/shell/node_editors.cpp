@@ -224,10 +224,15 @@ NodeEdits NodeEditors::act(NodeAction action) {
     for (NodeEditor& editor : m_each)
         if (isForAll || hasChosen(editor))
             add(edits, editor.act(action));
-    // The new node is the only one that is chosen, as in one object.
+    // The new node is the only one that is chosen, as in one object. Without its segments
+    // nothing is, in the others too.
     if (action == NodeAction::Add && !edits.empty())
         for (NodeEditor& editor : m_each)
             if (editor.object() != edits.front().shape)
+                editor.chooseNone();
+    if (action == NodeAction::RemoveSegments && !edits.empty())
+        for (NodeEditor& editor : m_each)
+            if (std::ranges::find(edits, editor.object(), &NodeEdit::shape) == edits.end())
                 editor.chooseNone();
     return edits;
 }

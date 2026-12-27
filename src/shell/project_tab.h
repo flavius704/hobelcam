@@ -326,11 +326,14 @@ private:
         IdSet from;
         IdSet made;
         geom::Vec2 by;
-        bool isThere = false; // in the view that was shown last
+        // In the view that was shown last. Expected are new ones and those that were undone.
+        enum class State { Expected, There, Deleted };
+        State state = State::Expected;
     };
     std::vector<Copied> m_copied;         // oldest first
     std::optional<geom::Vec2> m_followed; // how far the next ones selected are from the last
     bool followCopies();
+    std::vector<std::int64_t> m_undos; // the revisions they led to, if not shown yet
     // Said once the window shows the revision.
     struct Conflict {
         std::int64_t revision = 0;
