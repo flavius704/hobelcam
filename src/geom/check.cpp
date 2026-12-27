@@ -39,6 +39,9 @@ std::optional<std::pair<double, double>> loopOf(const Segment& cubic) {
     const double t = 0.5 * (u + root);
     if (!(s >= 0.0 && t <= 1.0))
         return {};
+    // The area of a straight one is often not 0 but rounding, and so are s and t then.
+    if (distance(cubic.pointAt(s), cubic.pointAt(t)) > kSame)
+        return {};
     return std::pair(s, t);
 }
 
@@ -77,9 +80,13 @@ private:
     struct Overlapping {
         std::uint32_t first;
         std::uint32_t second;
-        double length;
-        double longest;
-        Vec2 middle; // of the longest stretch
+        std::uint32_t segment; // of the first
+        Stretch stretch;
+    };
+    // Along the first contour, where another one hangs together with it for long enough.
+    struct Way {
+        std::uint32_t contour;
+        double from, to;
     };
     // Two places on one contour that are at the same point.
     struct Crossing {
@@ -293,7 +300,9 @@ private:
 
     // ---- Two segments
 
-    bool isFull() const { return m_overlaps.size() + m_crossings.size() >= m_options.mostKept; }
+    bool isFull() const {
+        return m_overlaps.size() + m_crossings.size() + m_unsure.size() >= m_options.mostKept;
+    }
 
     bool pairs() {
         std::size_t count = 0;
@@ -321,23 +330,15 @@ private:
     void pair(std::size_t i, std::size_t k) {
         const Owner a = m_owners[i];
         const Owner b = m_owners[k];
-        const bool isOne = a.contour == b.contour;
-        if (canOverlap(segment(a), m_segments.box(i), segment(b), m_segments.box(k))) {
-            Overlapping both{a.contour, b.contour, 0.0, 0.0, {}};
-            for (const Stretch& stretch : commonStretches(segment(a), segment(b))) {
-                both.length += stretch.length;
-                if (stretch.length > both.longest) {
-                    both.longest = stretch.length;
-                    both.middle = segment(a).pointAt(0.5 * (stretch.from + stretch.to));
-                }
-            }
-            if (both.length > 0.0) {
-                m_overlaps.push_back(both);
-                return;
-            }
-        }
-        if (!isOne)
+        // Every short piece runs along what it crosses. Whether that is an overlap or a crossing
+        // can only be told together with the pieces before and after it.
+        const std::size_t before = m_overlaps.size();
+        if (canOverlap(segment(a), m_segments.box(i), segment(b), m_segments.box(k)))
+            for (const Stretch& stretch : commonStretches(segment(a), segment(b)))
+                m_overlaps.push_back({a.contour, b.contour, a.segment, stretch});
+        if (a.contour != b.contour)
             return;
+        std::vector<Crossing>& found = m_overlaps.size() > before ? m_unsure : m_crossings;
         const Contour& contour = *m_contours[a.contour];
         const bool follows = b.segment == a.segment + 1;
         const bool closes =
@@ -346,31 +347,114 @@ private:
             // Nearly all there are, so they are not kept even for a while.
             if (!(follows && meeting.ta == 1.0 && meeting.tb == 0.0) &&
                 !(closes && meeting.ta == 0.0 && meeting.tb == 1.0))
-                m_crossings.push_back(
+                found.push_back(
                     {a.contour, a.segment, b.segment, meeting.ta, meeting.tb, meeting.point});
+    }
+
+    // How far along the contour each segment starts, and the length of all.
+    static std::vector<double> startsOf(const Contour& contour) {
+        std::vector<double> starts{0.0};
+        for (const Segment& segment : contour.segments())
+            starts.push_back(starts.back() + segment.length());
+        return starts;
+    }
+    static double along(const Contour& contour, const std::vector<double>& starts, std::uint32_t s,
+                        double t) {
+        const Segment& segment = contour.segments()[s];
+        if (segment.kind() == Segment::Kind::Cubic && t > 0.0 && t < 1.0)
+            return starts[s] + segment.split(t).first.length();
+        return starts[s] + t * (starts[s + 1] - starts[s]);
     }
 
     void overlaps() {
         std::ranges::stable_sort(m_overlaps, {}, [](const Overlapping& each) {
-            return std::pair(each.first, each.second);
+            return std::tuple(each.first, each.second, each.segment, each.stretch.from);
         });
+        std::vector<Way> overlapping;
         for (std::size_t i = 0; i < m_overlaps.size();) {
-            const Overlapping& first = m_overlaps[i];
-            Finding all{Flaw::Overlap, first.first, first.second, {}, 0.0, 1};
-            double longest = 0.0;
-            for (; i < m_overlaps.size() && m_overlaps[i].first == all.first &&
-                   m_overlaps[i].second == all.second;
-                 ++i) {
-                const Overlapping& each = m_overlaps[i];
-                all.size += each.length;
-                if (each.longest > longest) {
-                    longest = each.longest;
-                    all.at = each.middle;
-                }
-            }
-            if (all.size > tol::kJoinGap)
-                m_findings.push_back(all);
+            std::size_t end = i;
+            while (end < m_overlaps.size() && m_overlaps[end].first == m_overlaps[i].first &&
+                   m_overlaps[end].second == m_overlaps[i].second)
+                ++end;
+            overlapsOf(i, end, overlapping);
+            i = end;
         }
+        // What runs along another for long enough does not cross it there as well.
+        std::ranges::sort(overlapping, {},
+                          [](const Way& w) { return std::pair(w.contour, w.from); });
+        std::ranges::stable_sort(m_unsure, {}, &Crossing::contour);
+        std::vector<double> starts;
+        for (std::size_t i = 0; i < m_unsure.size(); ++i) {
+            const Crossing& each = m_unsure[i];
+            const Contour& contour = *m_contours[each.contour];
+            if (i == 0 || m_unsure[i - 1].contour != each.contour)
+                starts = startsOf(contour);
+            const double way = along(contour, starts, each.segmentA, each.ta);
+            // The ones of a contour lie apart from each other, so it can only be in the last one
+            // that starts before it.
+            const auto after =
+                std::ranges::upper_bound(overlapping, std::pair(each.contour, way + kSame), {},
+                                         [](const Way& w) { return std::pair(w.contour, w.from); });
+            if (after == overlapping.begin() || std::prev(after)->contour != each.contour ||
+                std::prev(after)->to < way - kSame)
+                m_crossings.push_back(each);
+        }
+    }
+
+    // Of two contours, or of one with itself. Only where the stretches hang together for long
+    // enough is it an overlap: what crosses another at many places does not run along it.
+    void overlapsOf(std::size_t begin, std::size_t end, std::vector<Way>& overlapping) {
+        const std::uint32_t index = m_overlaps[begin].first;
+        const std::uint32_t other = m_overlaps[begin].second;
+        const Contour& contour = *m_contours[index];
+        const std::vector<double> starts = startsOf(contour);
+        struct Chain {
+            double from, to;
+            double covered; // some of it may be there more than once
+            double length;  // with all of that
+            double longest;
+            Vec2 middle; // of the longest stretch
+        };
+        std::vector<Chain> chains;
+        for (std::size_t i = begin; i < end; ++i) {
+            const Overlapping& each = m_overlaps[i];
+            const double from = along(contour, starts, each.segment, each.stretch.from);
+            const double to = along(contour, starts, each.segment, each.stretch.to);
+            // Stretches shorter than kSame are not in the list.
+            if (chains.empty() || from > chains.back().to + 2.0 * kSame)
+                chains.push_back({from, from, 0.0, 0.0, 0.0, {}});
+            Chain& chain = chains.back();
+            chain.covered += std::max(0.0, to - std::max(from, chain.to));
+            chain.to = std::max(chain.to, to);
+            chain.length += each.stretch.length;
+            if (each.stretch.length > chain.longest) {
+                chain.longest = each.stretch.length;
+                chain.middle = contour.segments()[each.segment].pointAt(
+                    0.5 * (each.stretch.from + each.stretch.to));
+            }
+        }
+        // One may go on over the start of a closed contour.
+        const bool goesRound =
+            contour.closed() && chains.size() > 1 &&
+            chains.front().from + starts.back() - chains.back().to <= 2.0 * kSame;
+        const double atStart = chains.front().covered + chains.back().covered;
+        Finding all{Flaw::Overlap, index, other, {}, 0.0, 1};
+        double longest = 0.0;
+        for (std::size_t i = 0; i < chains.size(); ++i) {
+            const Chain& chain = chains[i];
+            const bool isAtStart = goesRound && (i == 0 || i + 1 == chains.size());
+            if ((isAtStart ? atStart : chain.covered) <= tol::kJoinGap)
+                continue;
+            all.size += chain.length;
+            if (chain.longest > longest) {
+                longest = chain.longest;
+                all.at = chain.middle;
+            }
+            if (index == other)
+                overlapping.push_back({index, chain.from, chain.to});
+        }
+        if (all.size > 0.0)
+            m_findings.push_back(all);
     }
 
     void crossings() {
@@ -390,16 +474,10 @@ private:
     // Where it crosses itself in a corner, several pairs of segments find the same crossing.
     void crossingsOf(std::uint32_t index, std::size_t begin, std::size_t end) {
         const Contour& contour = *m_contours[index];
-        const auto& segments = contour.segments();
-        std::vector<double> starts{0.0};
-        for (const Segment& segment : segments)
-            starts.push_back(starts.back() + segment.length());
+        const std::vector<double> starts = startsOf(contour);
         const double whole = starts.back();
-        const auto along = [&](std::uint32_t s, double t) {
-            const double size = starts[s + 1] - starts[s];
-            double way = starts[s] + t * size;
-            if (segments[s].kind() == Segment::Kind::Cubic && t > 0.0 && t < 1.0)
-                way = starts[s] + segments[s].split(t).first.length();
+        const auto wayTo = [&](std::uint32_t s, double t) {
+            const double way = along(contour, starts, s, t);
             return contour.closed() && whole - way <= tol::kSamePoint ? 0.0 : way;
         };
         struct Place {
@@ -410,7 +488,7 @@ private:
         for (std::size_t i = begin; i < end; ++i) {
             const Crossing& each = m_crossings[i];
             const auto [from, to] =
-                std::minmax({along(each.segmentA, each.ta), along(each.segmentB, each.tb)});
+                std::minmax({wayTo(each.segmentA, each.ta), wayTo(each.segmentB, each.tb)});
             const double back = whole - (to - from);
             // The ends of an open contour at the same place are a gap, as those nearby are.
             if (to - from > kSame && back > kSame)
@@ -439,6 +517,7 @@ private:
     std::vector<std::uint32_t> m_original; // itself, or the one it is a duplicate of
     std::vector<Overlapping> m_overlaps;
     std::vector<Crossing> m_crossings;
+    std::vector<Crossing> m_unsure; // of pieces that also run along each other
     std::vector<Finding> m_findings;
 };
 
