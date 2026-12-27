@@ -41,7 +41,7 @@ duplicate cancelling contours and interior seams before using that check.
 ## Resolution and blind spots
 
 All budgets are in limits.h. The acceptance band is 0.001125 mm, allowing
-the design's 0.001 mm curve budget plus two flattenings. Skip membership
+the 0.001 mm that curves may be off (tol::kCurve) plus two flattenings. Skip membership
 where the expected field is within that band or the candidate is within
 0.0000625 mm of an edge. A regular cell centre and a deterministic random
 point (mt19937 seed 20261221) sample every cell of at most 0.125 mm per

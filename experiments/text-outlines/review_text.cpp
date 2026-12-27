@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: EUPL-1.2
 // An independent check of actual filled areas and advances in the Linux
-// fixtures. Requires DejaVu Sans and Noto Sans as in the experiment report.
+// fixtures. Requires DejaVu Sans and Noto Sans.
 #include <QFontInfo>
 #include <QFontMetricsF>
 #include <QGuiApplication>

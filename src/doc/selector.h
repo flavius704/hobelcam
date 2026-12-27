@@ -7,7 +7,8 @@
 //   all, selected          every object, those selected in the window
 //   open, closed           with an open contour, with closed ones only
 //   sheet=S, layer=L       on the one with this id, or on any with this name
-//   kind=K                 path, group, rectangle, ellipse, circle, polygon, star, text, ...
+//   kind=K                 path, group, rectangle, ellipse, circle, polygon, star, text,
+//                          curvetext, unknown
 //   width<N height<N size<N   by the bounds in mm, size is the larger one; also <= > >=
 //   inside=X0,Y0,X1,Y1     with bounds inside this box
 //
@@ -107,8 +108,9 @@ geom::Bounds objectBounds(const Object& object);
 bool hasOpenContour(const Object& object);
 
 // The top-level objects a selector names, in document order. `selection` is the GUI
-// selection, or null without a GUI session. Refuses not_found, not_top_level or
-// no_gui as the grammar says. `argument` names the selector argument in errors.
+// selection, or null without a GUI session. Refuses an id or name that is not there
+// (not_found) or is in a group (not_top_level), and `selected` without a window (no_gui).
+// `argument` names the selector argument in errors.
 Result<std::vector<ObjectPlace>> resolve(const Project& project, const Selector& selector,
                                          const std::vector<Id>* selection, const QString& argument);
 

@@ -354,7 +354,7 @@ target_link_libraries(review_corner_tips PRIVATE hobel_flags hobel_geom)
 add_test(NAME review_corner_tips COMMAND review_corner_tips)
 
 # Checks of earlier reviewers, small programs that return 0 if all is well. TIMEOUT as in hobel_test().
-# All need less than a second but review_corners (13 s, 9 of them to measure 48 reliefs at 24 corners
+# All need less than a second but review_corners (13 s, 9 of them to measure 48 reliefs at corners
 # without the code under test), review_winding (5 s, every cell of 64 crossing drawings) and
 # review_letters (5 s, a row of 10000 letters made one region).
 foreach(check IN ITEMS carriers corners double_visits intersection_fixtures regions signs turns winding)

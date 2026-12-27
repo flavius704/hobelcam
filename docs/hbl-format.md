@@ -453,8 +453,8 @@ The tasks that build the reader and the writer include:
    libarchive, macOS Finder and Windows Explorer, compressed and stored, plus
    hand-made archives for each reader rule. Each opens to the same project, and a save
    gives every entry of the original with the same bytes. Entries the program added, such
-   as `__MACOSX/` or `META-INF/MANIFEST.MF`, are kept. The task names every program and
-   version used, and those that could not be tested. Hostile archives are still refused.
+   as `__MACOSX/` or `META-INF/MANIFEST.MF`, are kept. Every program and version
+   used is written down, and those that could not be tested. Hostile archives are still refused.
 3. Text and curvetext in every alignment, on open and closed curves with arcs, on both
    sides: save, load and save gives identical bytes, and arcs in the curve stay arcs.
    Also a letter at the start of a cubic whose first control point is its start point.
