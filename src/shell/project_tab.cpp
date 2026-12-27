@@ -2241,9 +2241,13 @@ void ProjectTab::refuseClose() {
 // it, and what is asked then may take the place of a question of close(). Not if it only came to
 // nothing because the host closes the project: that was not to be waited for.
 void ProjectTab::stayOpen(const proto::RpcError& why) {
-    if (!m_isLeaving ||
-        (why.code() == u"cancelled" && m_client->state() == ProjectClient::State::Closing))
+    if (why.code() == u"cancelled" && m_client->state() == ProjectClient::State::Closing)
         return;
+    // The window may be closing one project after the other, with this one still to come.
+    if (!m_isLeaving) {
+        emit closeRefused();
+        return;
+    }
     m_patience.stop();
     delete m_question;
     delete m_savingAs;
