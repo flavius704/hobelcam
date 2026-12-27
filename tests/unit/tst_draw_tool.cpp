@@ -1395,6 +1395,26 @@ private slots:
         QVERIFY2(timer.elapsed() < 5000, qPrintable(QString::number(timer.elapsed())));
     }
 
+    // The same for one long line, where it is the setting of the letters that takes long.
+    void longLineThatNobodyWaitsFor() {
+        doc::TextShape slow;
+        slow.family = QFontInfo(QFont()).family();
+        slow.style = QFontDatabase::styles(slow.family).value(0);
+        slow.em = 20.0;
+        slow.text = str("Hamburgefonstiv ").repeated(625);
+        slow.letterSpacing = 0.1;
+        slow.lineSpacing = 1.2;
+        QVERIFY(doc::charactersIn(slow.text) <= doc::kMostTextCharacters);
+        QElapsedTimer timer;
+        {
+            LetterMaker leaves;
+            leaves.request(slow);
+            QTest::qWait(300);
+            timer.start();
+        }
+        QVERIFY2(timer.elapsed() < 5000, qPrintable(QString::number(timer.elapsed())));
+    }
+
     // What the button would make is in sight, also with a size from the last time.
     void makesNothingUnseen() {
         const DrawTool& tool = toolOf(Shape::Circle);
