@@ -8,6 +8,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 
 namespace hobel::io {
 
@@ -122,7 +123,10 @@ void ImportBuilder::note(const char* code, const QString& what, qint64 count) {
         m_result.notes.push_back({key.first, key.second, 0, {}});
         found = m_notes.insert(key, m_result.notes.size() - 1);
     }
-    m_result.notes[*found].count += count;
+    // A file can ask for more copies than there are numbers.
+    qint64& sum = m_result.notes[*found].count;
+    sum = count > std::numeric_limits<qint64>::max() - sum ? std::numeric_limits<qint64>::max()
+                                                           : sum + count;
 }
 
 void ImportBuilder::fail(const char* code, const QString& message, std::optional<qint64> offset) {

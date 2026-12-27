@@ -172,6 +172,69 @@ private slots:
         QCOMPARE(drawing.bounds.width() > 1.0, isWhole);
     }
 
+    // The gap counts in millimetres and not only as an angle, and the unit of the file with it.
+    void gapsInGreatCircles_data() {
+        QTest::addColumn<QByteArray>("radius");
+        QTest::addColumn<double>("unit");
+        QTest::addColumn<QByteArray>("end");
+        QTest::addColumn<bool>("isWhole");
+        QTest::newRow("9 mm") << QByteArray("1000000") << 1.0 << QByteArray("359.9995") << false;
+        QTest::newRow("9 mm in m")
+            << QByteArray("1000") << 1000.0 << QByteArray("359.9995") << false;
+        QTest::newRow("0.009 mm") << QByteArray("1000") << 1.0 << QByteArray("359.9995") << true;
+        QTest::newRow("a little over")
+            << QByteArray("1000000") << 1.0 << QByteArray("360.0003") << true;
+    }
+    void gapsInGreatCircles() {
+        QFETCH(QByteArray, radius);
+        QFETCH(double, unit);
+        QFETCH(QByteArray, end);
+        QFETCH(bool, isWhole);
+        DxfOptions options;
+        options.millimetresPerUnit = unit;
+        const Imported drawing =
+            readDxf("0\nSECTION\n2\nENTITIES\n0\nARC\n10\n0\n20\n0\n40\n" + radius +
+                        "\n50\n0\n51\n" + end + "\n0\nENDSEC\n0\nEOF\n",
+                    options);
+        QVERIFY(!drawing.error);
+        QCOMPARE(drawing.layers.size(), 1U);
+        QCOMPARE(drawing.layers[0].objects[0].contours[0].closed(), isWhole);
+    }
+
+    // What is kept while a file is read has limits of its own, before the memory is used up.
+    void keptThings_data() {
+        QTest::addColumn<QByteArray>("section");
+        QTest::addColumn<QByteArray>("content");
+        QTest::newRow("objects in a block")
+            << QByteArray("BLOCKS") << "0\nBLOCK\n2\nA\n" + QByteArray("0\nX\n").repeated(50);
+        QTest::newRow("blocks") << QByteArray("BLOCKS")
+                                << QByteArray("0\nBLOCK\n0\nENDBLK\n").repeated(50);
+        QTest::newRow("layers") << QByteArray("TABLES")
+                                << QByteArray("0\nLAYER\n2\nA\n").repeated(50);
+        QTest::newRow("one object")
+            << QByteArray("ENTITIES")
+            << "0\nLWPOLYLINE\n" + QByteArray("10\n1\n20\n1\n").repeated(50);
+        QTest::newRow("vertices") << QByteArray("ENTITIES")
+                                  << "0\nPOLYLINE\n" + QByteArray("0\nVERTEX\n").repeated(50);
+        QTest::newRow("one object in a block")
+            << QByteArray("BLOCKS") << "0\nBLOCK\n2\nA\n0\nX\n" + QByteArray("1\nx\n").repeated(50);
+    }
+    void keptThings() {
+        QFETCH(QByteArray, section);
+        QFETCH(QByteArray, content);
+        const QByteArray file =
+            "0\nSECTION\n2\n" + section + "\n" + content + "0\nENDSEC\n0\nEOF\n";
+        DxfOptions options;
+        options.millimetresPerUnit = 1.0;
+        QVERIFY(!readDxf(file, options).error);
+        options.mostGroups = 40;
+        options.mostKept = 40;
+        const Imported drawing = readDxf(file, options);
+        QVERIFY(drawing.error && drawing.layers.empty());
+        QCOMPARE(drawing.error->code, u"limit"_s);
+        QCOMPARE(drawing.error->measured, std::optional<qint64>(41));
+    }
+
     void countOfCopies() {
         const QByteArray insert = "0\nINSERT\n2\nQ\n10\n0\n20\n0\n70\n2147483647\n71\n2147483647\n";
         const Imported drawing = dxf(insert.repeated(3));

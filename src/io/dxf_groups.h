@@ -3,6 +3,7 @@
 
 #include <QByteArrayView>
 
+#include <cstddef>
 #include <optional>
 #include <vector>
 
@@ -43,12 +44,17 @@ struct DxfRecord {
 
 class DxfRecords {
 public:
-    explicit DxfRecords(QByteArrayView text, qint64 offset = 0) : m_groups(text, offset) {}
+    // A record of more than `mostGroups` ends the reading.
+    DxfRecords(QByteArrayView text, qint64 offset, std::size_t mostGroups)
+        : m_groups(text, offset), m_mostGroups(mostGroups) {}
 
     bool next(DxfRecord& record);
+    bool isTooLong() const { return m_isTooLong; }
 
 private:
     DxfGroups m_groups;
+    std::size_t m_mostGroups;
+    bool m_isTooLong = false;
     std::optional<QByteArrayView> m_kind; // of the next record, already read
     bool m_started = false;
 };

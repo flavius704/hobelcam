@@ -17,6 +17,10 @@ struct DxfOptions {
     qint64 mostSegments = doc::kMostSegments;
     // Of the lines of objects, counted again for each copy of a block.
     qint64 mostWork = 50'000'000;
+    // Pairs of lines of one object, with those of its vertices. They are kept until it is read.
+    qint64 mostGroups = 12'000'000;
+    // Objects in blocks, blocks, and layers in the table: each is kept, whether it is used or not.
+    qint64 mostKept = doc::kMostObjects;
 };
 
 // Reads an ASCII DXF file. What is drawn in blocks is on the layer of the insert if it is on

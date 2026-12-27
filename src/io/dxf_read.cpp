@@ -112,6 +112,14 @@ private:
     void readLayers(qint64 start);
     void readBlocks(qint64 start);
     void readObjects(qint64 start);
+    DxfRecords recordsFrom(qint64 start) const {
+        return {m_file, start, static_cast<std::size_t>(m_options.mostGroups)};
+    }
+    // False at the end, and when a record is too long, and then the error is set.
+    bool next(DxfRecords& records, DxfRecord& record);
+    // One more of what is kept. False when there are too many, and then the error is set.
+    bool keepOneMore();
+    bool stopAtGroups();
     // The object that starts with `record`, which becomes the first record after it.
     // Nothing for records that are no objects, such as the end of a polyline.
     std::optional<DxfObject> objectAt(DxfRecords& records, DxfRecord& record, bool& more);
@@ -137,6 +145,7 @@ private:
     QHash<QByteArray, std::size_t> m_layers;    // by the bytes in the file
     QHash<QString, std::size_t> m_layersByName; // upper and lower case are the same
     qint64 m_work = 0;
+    qint64 m_kept = 0;
 };
 
 bool Reader::work(qint64 amount) {
@@ -144,6 +153,21 @@ bool Reader::work(qint64 amount) {
     return m_work <= m_options.mostWork ||
            m_builder.stopAt(m_work, m_options.mostWork,
                             QStringLiteral("lines, with all copies of blocks"));
+}
+
+bool Reader::keepOneMore() {
+    return ++m_kept <= m_options.mostKept ||
+           m_builder.stopAt(m_kept, m_options.mostKept,
+                            QStringLiteral("blocks, objects in them and layers"));
+}
+
+bool Reader::stopAtGroups() {
+    return m_builder.stopAt(m_options.mostGroups + 1, m_options.mostGroups,
+                            QStringLiteral("values in one object"));
+}
+
+bool Reader::next(DxfRecords& records, DxfRecord& record) {
+    return records.next(record) || (records.isTooLong() && stopAtGroups());
 }
 
 // ---- Text
@@ -258,12 +282,14 @@ void Reader::readHeader(qint64 start) {
 }
 
 void Reader::readLayers(qint64 start) {
-    DxfRecords records(m_file, start);
+    DxfRecords records = recordsFrom(start);
     DxfRecord record;
-    while (records.next(record) && record.kind != "ENDSEC") {
+    while (next(records, record) && record.kind != "ENDSEC") {
         // The table itself is a record TABLE with the name LAYER.
         if (record.kind != "LAYER")
             continue;
+        if (!keepOneMore())
+            return;
         QByteArray name;
         int flags = 0;
         bool off = false;
@@ -286,30 +312,40 @@ void Reader::readLayers(qint64 start) {
 
 std::optional<DxfObject> Reader::objectAt(DxfRecords& records, DxfRecord& record, bool& more) {
     if (record.kind == "SEQEND") {
-        more = records.next(record);
+        more = next(records, record);
         return std::nullopt;
     }
     if (record.kind != "POLYLINE") {
         DxfObject object = dxfObject(record);
-        more = records.next(record);
+        more = next(records, record);
         return object;
     }
     const DxfRecord start = record;
     std::vector<DxfRecord> vertices;
-    while ((more = records.next(record)) && record.kind == "VERTEX")
+    auto groups = static_cast<qint64>(start.groups.size());
+    while ((more = next(records, record)) && record.kind == "VERTEX") {
+        // One more for the vertex itself, which may be empty.
+        groups += static_cast<qint64>(record.groups.size()) + 1;
+        if (groups > m_options.mostGroups) {
+            more = stopAtGroups();
+            return std::nullopt;
+        }
         vertices.push_back(record);
+    }
     return dxfObject(start, vertices);
 }
 
 void Reader::readBlocks(qint64 start) {
-    DxfRecords records(m_file, start);
+    DxfRecords records = recordsFrom(start);
     DxfRecord record;
-    bool more = records.next(record);
+    bool more = next(records, record);
     while (more && record.kind != "ENDSEC") {
         if (record.kind != "BLOCK") {
-            more = records.next(record);
+            more = next(records, record);
             continue;
         }
+        if (!keepOneMore())
+            return;
         Block block;
         QString name;
         for (const DxfGroup& group : record.groups) {
@@ -326,15 +362,17 @@ void Reader::readBlocks(qint64 start) {
         }
         // The first page is in the section of the objects, the others are blocks.
         const bool page = name.startsWith(u"*paper_space");
-        more = records.next(record);
+        more = next(records, record);
         while (more && record.kind != "ENDBLK" && record.kind != "ENDSEC" &&
                record.kind != "BLOCK") {
             auto object = objectAt(records, record, more);
             if (!object)
                 continue;
-            if (!page)
+            if (!page) {
+                if (!keepOneMore())
+                    return;
                 block.objects.push_back(*std::move(object));
-            else if (object->kind != "VIEWPORT")
+            } else if (object->kind != "VIEWPORT")
                 m_builder.note("paper_space", QString::fromLatin1(object->kind));
         }
         if (!name.isEmpty() && !m_blocks.contains(name))
@@ -343,12 +381,12 @@ void Reader::readBlocks(qint64 start) {
 }
 
 void Reader::readObjects(qint64 start) {
-    DxfRecords records(m_file, start);
+    DxfRecords records = recordsFrom(start);
     DxfRecord record;
     const double scale = m_options.millimetresPerUnit.value_or(1.0);
     Placement toMillimetres;
     toMillimetres.x.x = toMillimetres.y.y = toMillimetres.z.z = scale;
-    bool more = records.next(record);
+    bool more = next(records, record);
     while (more && record.kind != "ENDSEC" && record.kind != "EOF") {
         const auto object = objectAt(records, record, more);
         if (object && !draw(*object, toMillimetres, "0", 0))
