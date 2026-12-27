@@ -329,7 +329,7 @@ if(UNIX) # hosts are stopped with signals
   # Kills hosts through their registry entry. HOBEL_UNSAVED_DELAYS makes it longer.
   if(UNIX)
     hobel_test(tst_unsaved_work SOURCES unit/tst_unsaved_work.cpp support/peer.h
-        support/widget_test_main.h DEPENDS hobel_shell PARTS 8)
+        support/widget_test_main.h DEPENDS hobel_shell PARTS 4)
     target_compile_definitions(tst_unsaved_work PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>")
     add_dependencies(tst_unsaved_work hobel)
   endif()

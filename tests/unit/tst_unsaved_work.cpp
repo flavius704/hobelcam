@@ -136,6 +136,7 @@ class UnsavedWork : public QObject {
     // The least that must not get lost, by the path a project has at first.
     std::map<QString, int> m_work;
     std::set<QString> m_paths; // all that a project has had
+    QStringList m_story;       // of the round, for whoever reads the log
 
     QString file(const char* name) const { return m_dir->path() + u'/' + str(name); }
     static Hosts hosts() { return {proto::Registry::open().value(), str(HOBEL_PROGRAM), {}}; }
@@ -294,6 +295,15 @@ class UnsavedWork : public QObject {
             return;
         }
     }
+    static QString stateOf(const ProjectTab* tab) {
+        const char* names[] = {"finding", "loading", "ready", "closing", "ended"};
+        QString state = str(names[int(tab->client().state())]);
+        if (tab->client().state() == State::Ready && !tab->client().view())
+            state += str(" without a view");
+        if (tab->isLeaving())
+            state += str(" and leaving");
+        return state;
+    }
     static void answer(QMessageBox* box, Answer how) {
         QAbstractButton* save = how == Answer::Save ? buttonOf(box, "Save") : nullptr;
         if (save)
@@ -315,6 +325,7 @@ class UnsavedWork : public QObject {
                     dialog->reject();
                     isBusy = true;
                 } else if (QMessageBox* box = questionIn(*m_window)) {
+                    m_story << str("asked");
                     answer(box, how);
                     isBusy = true;
                 }
@@ -382,6 +393,7 @@ class UnsavedWork : public QObject {
         m_dir = std::make_unique<QTemporaryDir>();
         m_work.clear();
         m_paths.clear();
+        m_story.clear();
         m_window = std::make_unique<MainWindow>(hosts());
         m_window->show();
         if (!reach(moment))
@@ -390,6 +402,7 @@ class UnsavedWork : public QObject {
         // Work that was on the screen may not go out of sight without a question.
         const ProjectTab* front = m_window->projectCount() ? m_window->currentProject() : nullptr;
         const bool wasSeen = front && front->client().view() != nullptr;
+        m_story << (front ? stateOf(front) : str("no tab"));
         act(what);
         if (!settle(how))
             return str("it never comes to rest");
@@ -403,7 +416,9 @@ class UnsavedWork : public QObject {
                 tab = isOther ? tab : m_window->project(i);
             }
             if (tab) {
+                m_story << str("then ") + stateOf(tab);
                 const int back = comesBack(tab);
+                m_story << str("%1 in the tab").arg(back);
                 if (back < objects)
                     wrong << str("%1 of %2 objects come back in %3")
                                  .arg(back)
@@ -422,6 +437,7 @@ class UnsavedWork : public QObject {
                     where = found;
                 }
             }
+            m_story << str("closed, %1 in the ").arg(most) + where;
             if (most < objects)
                 wrong << str("%1 of %2 objects are left").arg(most).arg(objects);
             else if (m_window && wasSeen && where != u"file")
@@ -431,41 +447,23 @@ class UnsavedWork : public QObject {
         return wrong.join(str("; "));
     }
 
-private slots:
-    void cleanup() { m_window.reset(); }
-
-    void nothingGetsLost_data() {
+    static void addActs(Moment moment) {
         QTest::addColumn<int>("moment");
         QTest::addColumn<int>("what");
         QTest::addColumn<int>("how");
-        const std::pair<Moment, const char*> moments[] = {
-            {Moment::Opening, "opening"},
-            {Moment::Recovering, "recovering"},
-            {Moment::RecoveryOffered, "recovery offered"},
-            {Moment::Working, "working"},
-            {Moment::FirstSave, "first save"},
-            {Moment::Save, "save"},
-            {Moment::SaveAs, "save as"},
-            {Moment::AskingWhere, "asking where"},
-            {Moment::Reopening, "reopening"},
-            {Moment::Closing, "closing"},
-            {Moment::SavingToClose, "saving to close"},
-            {Moment::Quitting, "quitting"}};
         const std::pair<Act, const char*> acts[] = {{Act::Close, "close"},
                                                     {Act::Cancel, "cancel"},
                                                     {Act::Quit, "quit"},
                                                     {Act::KillHost, "host killed"},
                                                     {Act::CloseAndKill, "close, host killed"},
                                                     {Act::KillProgram, "program killed"}};
-        for (const auto& [moment, when] : moments)
-            for (const auto& [act, by] : acts) {
-                const QByteArray name = QByteArray(when) + ": " + by;
-                QTest::newRow(name.constData()) << int(moment) << int(act) << int(Answer::Cancel);
-                // Where a question can follow.
-                if (act == Act::Close || act == Act::Quit || act == Act::CloseAndKill)
-                    QTest::newRow((name + ", save").constData())
-                        << int(moment) << int(act) << int(Answer::Save);
-            }
+        for (const auto& [act, by] : acts) {
+            QTest::newRow(by) << int(moment) << int(act) << int(Answer::Cancel);
+            // Where a question can follow.
+            if (act == Act::Close || act == Act::Quit || act == Act::CloseAndKill)
+                QTest::newRow((QByteArray(by) + ", save").constData())
+                    << int(moment) << int(act) << int(Answer::Save);
+        }
     }
     void nothingGetsLost() {
         QFETCH(const int, moment);
@@ -478,12 +476,42 @@ private slots:
             for (int i = 0; i < more; ++i)
                 delays.push_back(i);
         }
-        for (const int delay : delays)
-            if (const QString why = round(Moment(moment), Act(what), Answer(how), delay);
-                !why.isEmpty())
+        for (const int delay : delays) {
+            const QString why = round(Moment(moment), Act(what), Answer(how), delay);
+            qInfo("after %d ms %s", delay, qPrintable(m_story.join(str(", "))));
+            if (!why.isEmpty())
                 wrong << str("after %1 ms: ").arg(delay) + why;
+        }
         QVERIFY2(wrong.isEmpty(), qPrintable(wrong.join(u'\n')));
     }
+private slots:
+    void cleanup() { m_window.reset(); }
+
+    // Every moment at which the state of a project changes, with everything that can come between.
+    void opening_data() { addActs(Moment::Opening); }
+    void opening() { nothingGetsLost(); }
+    void recovering_data() { addActs(Moment::Recovering); }
+    void recovering() { nothingGetsLost(); }
+    void recoveryOffered_data() { addActs(Moment::RecoveryOffered); }
+    void recoveryOffered() { nothingGetsLost(); }
+    void working_data() { addActs(Moment::Working); }
+    void working() { nothingGetsLost(); }
+    void savingFirst_data() { addActs(Moment::FirstSave); }
+    void savingFirst() { nothingGetsLost(); }
+    void saving_data() { addActs(Moment::Save); }
+    void saving() { nothingGetsLost(); }
+    void savingElsewhere_data() { addActs(Moment::SaveAs); }
+    void savingElsewhere() { nothingGetsLost(); }
+    void askingWhere_data() { addActs(Moment::AskingWhere); }
+    void askingWhere() { nothingGetsLost(); }
+    void reopening_data() { addActs(Moment::Reopening); }
+    void reopening() { nothingGetsLost(); }
+    void closing_data() { addActs(Moment::Closing); }
+    void closing() { nothingGetsLost(); }
+    void savingToClose_data() { addActs(Moment::SavingToClose); }
+    void savingToClose() { nothingGetsLost(); }
+    void quitting_data() { addActs(Moment::Quitting); }
+    void quitting() { nothingGetsLost(); }
 };
 
 HOBEL_WIDGET_TEST_MAIN(UnsavedWork)
