@@ -335,7 +335,7 @@ private slots:
         row("nested drawing cut",
             "<svg width='20' height='30' viewBox='0 0 10 10' preserveAspectRatio='xMinYMax slice'>"
             "<line x2='10' stroke='red'/></svg>",
-            ": 0,100 L30,100");
+            ": 0,100 L30,100", "clipped(svg)x1");
         row("nested drawing at the bottom",
             "<svg width='20' height='30' viewBox='0 0 10 10' preserveAspectRatio='xMidYMax meet'>"
             "<line x2='10' stroke='red'/></svg>",
@@ -1017,7 +1017,8 @@ private slots:
             "<svg x='1' y='1' width='50%' height='50%' viewBox='0 0 7 9'><polyline "
             "points='1 2 3 4 5 6'/></svg>");
         QVERIFY(!readSvg(good).error);
-        QCOMPARE(notes(readSvg(good)), u"coloursx2");
+        // Three quarters of the ellipse in the symbol are outside its view.
+        QCOMPARE(notes(readSvg(good)), u"clipped(symbol)x1 coloursx2");
         std::mt19937 random(20261223);
         const auto below = [&](qsizetype n) {
             return static_cast<qsizetype>(random() % static_cast<std::mt19937::result_type>(n));
