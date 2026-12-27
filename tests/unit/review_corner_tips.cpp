@@ -1,0 +1,213 @@
+// SPDX-License-Identifier: EUPL-1.2
+// Reviewer's look at sharp tips where the direction at the corner says little: handles that are
+// only the last digit of a file, edges that part late, and strokes that run back over themselves.
+// The curves are evaluated here once more, with more digits, and nothing of the code under test is
+// used.
+#include "geom/corner.h"
+
+#include <chrono>
+#include <cmath>
+#include <complex>
+#include <cstdio>
+#include <cstdlib>
+#include <numbers>
+#include <random>
+
+using namespace hobel::geom;
+using std::numbers::pi;
+
+namespace {
+
+int failures = 0;
+using Random = std::mt19937_64;
+using Real = long double;
+using Point = std::complex<Real>;
+
+double in(Random& random, double a, double b) {
+    return std::uniform_real_distribution<double>(a, b)(random);
+}
+
+double inLog(Random& random, double a, double b) {
+    return std::exp(in(random, std::log(a), std::log(b)));
+}
+
+void report(const char* what, int wrong, int all) {
+    std::printf("%-44s %5d of %d wrong\n", what, wrong, all);
+    failures += wrong > 0 ? 1 : 0;
+}
+
+// A line that comes from the left and a curve that goes back above it. Its handle is as long as the
+// last of three decimals, and points anywhere. The curve is as good as on its way to the second
+// control point long before it is a tolerance away from the corner, so the contour turns left.
+void lastDigits(Random& random, int count, bool isForward) {
+    int wrong = 0;
+    int all = 0;
+    for (int k = 0; k < count; ++k) {
+        const double size = inLog(random, 30, 300);
+        const double open = in(random, 0.3, 1.2); // or the dip counts
+        const int x = isForward ? int(in(random, 0, 2)) : -1;
+        const int y = int(in(random, 0, 3)) - 1;
+        if (y == 0 && x >= 0) // none, or straight on, where the directions make no corner
+            continue;
+        const double side = k % 2 == 0 ? 1.0 : -1.0;
+        const Vec2 corner{std::round(in(random, -1000, 1000)), std::round(in(random, -1000, 1000))};
+        const auto at = [&](double px, double py) { return corner + Vec2{px, py * side}; };
+        ContourBuilder build(at(-size, 0));
+        build.lineTo(at(0, 0));
+        build.cubicTo(at(0.001 * x, 0.001 * y),
+                      at(-0.6 * size * std::cos(open), 0.6 * size * std::sin(open)),
+                      at(-size * std::cos(1.2 * open), size * std::sin(1.2 * open)));
+        const Contour there = *build.open();
+        ++all;
+        if (!(turnAt(there, 1) * side > 0.0) || !(turnAt(there.reversed(), 1) * side < 0.0))
+            ++wrong;
+    }
+    report(isForward ? "handles of 0.001, pointing on" : "handles of 0.001, pointing back", wrong,
+           all);
+}
+
+// An edge that leaves the corner at 0.
+struct Edge {
+    enum Kind { Line, Arc, Cubic } kind = Line;
+    Point c1;
+    Point c2;
+    Point end;
+    Real half = 0; // of what an arc turns
+
+    Point at(Real t) const {
+        const Real u = 1 - t;
+        if (kind == Line)
+            return end * t;
+        if (kind == Cubic)
+            return Real(3) * u * u * t * c1 + Real(3) * u * t * t * c2 + t * t * t * end;
+        return end * std::polar(Real(1), -u * half) * (std::sin(t * half) / std::sin(half));
+    }
+    Point direction() const {
+        if (kind == Cubic)
+            return c1 != Point() ? c1 : c2;
+        return kind == Line ? end : end * std::polar(Real(1), -half);
+    }
+    // Where it first is `away` from the corner. `t` is a place before that, and moves on.
+    bool leaves(Real away, Real& t, Point& p) const {
+        Real high = t;
+        while (std::abs(at(high)) < away) {
+            t = high;
+            high *= 1.01L;
+            if (high > 1)
+                return false;
+        }
+        Real low = t;
+        for (int k = 0; k < 60; ++k) {
+            const Real middle = (low + high) / 2;
+            (std::abs(at(middle)) < away ? low : high) = middle;
+        }
+        p = at(high);
+        return true;
+    }
+};
+
+Edge anyEdge(Random& random, double direction) {
+    Edge edge;
+    const double size = inLog(random, 0.03, 1000);
+    const double which = in(random, 0, 1);
+    if (which < 0.25) {
+        edge.end = std::polar(size, direction);
+    } else if (which < 0.5) {
+        edge.kind = Edge::Arc;
+        edge.half = in(random, -1.5, 1.5);
+        edge.end = std::polar(Real(size), Real(direction) + edge.half);
+    } else {
+        edge.kind = Edge::Cubic;
+        edge.c1 = std::polar(size * inLog(random, 1e-8, 1), direction);
+        edge.c2 = std::polar(size * in(random, 0.2, 1), direction + in(random, -0.5, 0.5));
+        edge.end = std::polar(size, direction + in(random, -1, 1));
+    }
+    return edge;
+}
+
+// The side is the one where the edges first are more than the tolerance apart, both seen at the
+// same distance from the corner.
+void firstApart(Random& random, int count) {
+    int wrong = 0;
+    int all = 0;
+    for (int k = 0; k < count; ++k) {
+        const double direction = in(random, 0, 2 * pi);
+        const Edge back = anyEdge(random, direction);
+        const Edge on =
+            anyEdge(random, direction + inLog(random, 1e-8, 1.5) * (k % 2 == 0 ? 1.0 : -1.0));
+        if (back.kind == Edge::Line && on.kind == Edge::Line)
+            continue;
+        const auto plain = [](Point p) { return Vec2{double(p.real()), double(p.imag())}; };
+        ContourBuilder build(plain(back.end));
+        if (back.kind == Edge::Line)
+            build.lineTo({0, 0});
+        else if (back.kind == Edge::Arc)
+            build.arcTo({0, 0}, -double(std::tan(back.half / 2)));
+        else
+            build.cubicTo(plain(back.c2), plain(back.c1), {0, 0});
+        if (on.kind == Edge::Line)
+            build.lineTo(plain(on.end));
+        else if (on.kind == Edge::Arc)
+            build.arcTo(plain(on.end), double(std::tan(on.half / 2)));
+        else
+            build.cubicTo(plain(on.c1), plain(on.c2), plain(on.end));
+        const auto there = build.open();
+        if (!there || there->segments().size() != 2)
+            continue;
+        Real tBack = 1e-13L;
+        Real tOn = 1e-13L;
+        Point p;
+        Point q;
+        for (Real away = 4e-6L; back.leaves(away, tBack, p) && on.leaves(away, tOn, q);
+             away *= 1.02L) {
+            const Real apart = std::imag(std::conj(q) * p) / away;
+            if (std::abs(apart) <= 1.00001e-6L)
+                continue;
+            ++all;
+            const double side = apart > 0 ? 1.0 : -1.0;
+            if (!(turnAt(*there, 1) * side > 0.0) || !(turnAt(there->reversed(), 1) * side < 0.0))
+                ++wrong;
+            break;
+        }
+    }
+    report("where the edges are first apart", wrong, all);
+}
+
+// Strokes of arcs that run back over themselves, as single-line letters do. The edges of the tip
+// are never apart, which should not take long to see.
+void strokesThereAndBack() {
+    constexpr int kStrokes = 1000;
+    ContourBuilder build({0, 0});
+    for (int i = 0; i < kStrokes; ++i) {
+        build.arcTo({30, 5.0 * i + 1}, 0.3);
+        build.arcTo({0, 5.0 * i}, -0.3);
+        build.lineTo({0, 5.0 * i + 5});
+    }
+    const Contour strokes = *build.open();
+    const auto start = std::chrono::steady_clock::now();
+    double sum = 0.0;
+    for (std::size_t i = 0; i < strokes.segments().size(); ++i)
+        sum += std::abs(turnAt(strokes, i));
+    const double ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+#ifdef __SANITIZE_ADDRESS__
+    constexpr double kMost = 5000.0;
+#else
+    constexpr double kMost = 250.0;
+#endif
+    std::printf("%d strokes there and back: %.0f ms (turns %.3f)\n", kStrokes, ms, sum);
+    failures += ms > kMost ? 1 : 0;
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    const int times = argc > 1 ? std::max(1, std::atoi(argv[1])) : 1;
+    Random random(20261227);
+    lastDigits(random, 2000 * times, false);
+    lastDigits(random, 2000 * times, true);
+    firstApart(random, 1000 * times);
+    strokesThereAndBack();
+    std::printf("%d failures\n", failures);
+    return failures == 0 ? 0 : 1;
+}

@@ -314,6 +314,10 @@ add_test(NAME review_round_handles COMMAND review_round_handles)
 add_executable(review_round_sides unit/review_round_sides.cpp)
 target_link_libraries(review_round_sides PRIVATE hobel_flags hobel_geom)
 add_test(NAME review_round_sides COMMAND review_round_sides)
+# Reviewer's checks for tips whose directions at the corner say little.
+add_executable(review_corner_tips unit/review_corner_tips.cpp)
+target_link_libraries(review_corner_tips PRIVATE hobel_flags hobel_geom)
+add_test(NAME review_corner_tips COMMAND review_corner_tips)
 
 # Checks of earlier reviewers, small programs that return 0 if all is well. TIMEOUT as in hobel_test().
 # All need less than a second but review_corners (13 s, 9 of them to measure the reliefs of 32 corners
