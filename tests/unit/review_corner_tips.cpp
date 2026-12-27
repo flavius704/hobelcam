@@ -246,6 +246,37 @@ void lastDigitsAgainstTheEdges(Random& random, int count) {
     report("smooth points whose handles turn", made, smooth);
 }
 
+// Straight edges written as curves, and between them a tip. The handles at the corner are up to
+// three last digits long and point anywhere, and are so short beside their edges that they stand
+// for none. So the contour turns as the lines do, by that much and to that side.
+void lastDigitsAtStraightTips(Random& random, int count) {
+    int side = 0;
+    int angle = 0;
+    int all = 0;
+    for (int k = 0; k < count; ++k) {
+        const double turn = in(random, 0.5 * pi, pi - 0.3) * (k % 2 == 0 ? 1.0 : -1.0);
+        const double first = in(random, -pi, pi);
+        const Vec2 before{std::cos(first), std::sin(first)};
+        const Vec2 after{std::cos(first + turn), std::sin(first + turn)};
+        const auto digits = [&] {
+            return Vec2{0.001 * (int(in(random, 0, 7)) - 3), 0.001 * (int(in(random, 0, 7)) - 3)};
+        };
+        const double back = inLog(random, 1, 30);
+        const double on = inLog(random, 1, 30);
+        ContourBuilder build(before * -back);
+        build.cubicTo(before * (-0.5 * back), digits(), {0, 0});
+        build.cubicTo(digits(), after * (0.5 * on), after * on);
+        const Contour there = *build.open();
+        const double found = turnAt(there, 1);
+        const double reversed = turnAt(there.reversed(), 1);
+        ++all;
+        side += found * turn > 0.0 && reversed * turn < 0.0 ? 0 : 1;
+        angle += std::abs(std::abs(found) - std::abs(turn)) > 1e-6 ? 1 : 0;
+    }
+    report("straight tips, side", side, all);
+    report("straight tips, angle", angle, all);
+}
+
 // Strokes of arcs that run back over themselves, as single-line letters do. The edges of the tip
 // are never apart, which should not take long to see.
 void strokesThereAndBack() {
@@ -282,6 +313,7 @@ int main(int argc, char** argv) {
     firstApart(random, 1000 * times);
     lastDigitsAtPlainCorners(random, 4000 * times);
     lastDigitsAgainstTheEdges(random, 4000 * times);
+    lastDigitsAtStraightTips(random, 4000 * times);
     strokesThereAndBack();
     std::printf("%d failures\n", failures);
     return failures == 0 ? 0 : 1;
