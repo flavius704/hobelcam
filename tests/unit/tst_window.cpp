@@ -10627,6 +10627,124 @@ private slots:
         QVERIFY(bringsBoth(shop, "60,40 10,40 10,10 60,10 60,40 | 110,10 160,10"));
     }
 
+    // The refused edit is about v1, the next about v1 and v2, then v2 and v3, then v3 alone. What
+    // is about others goes on, and so does an Undo of the last of that.
+    void dropsAllThatCountOnDroppedEdits() {
+        Workshop shop(5);
+        shop.canvas().setSnapping(false);
+        takeNodesOfAll(shop);
+        QVERIFY(shop.isDoneUnseen("transform.move",
+                                  obj({{"objects", str("v1")}, {"by", QJsonArray{0, 100}}})));
+        shop.click({10, 40});
+        shop.key(Qt::Key_Right);
+        shop.click({310, 40});
+        shop.key(Qt::Key_Right);
+        shop.click({60, 40});
+        shop.click({110, 10}, Qt::ShiftModifier);
+        shop.key(Qt::Key_Delete);
+        shop.click({160, 40});
+        shop.click({210, 10}, Qt::ShiftModifier);
+        shop.key(Qt::Key_Delete);
+        shop.click({260, 40});
+        shop.key(Qt::Key_Right);
+        shop.click({360, 40});
+        shop.click({410, 10}, Qt::ShiftModifier);
+        shop.key(Qt::Key_Delete);
+        QVERIFY(shop.settles());
+        QVERIFY(shop.settles());
+        const auto all = [&] {
+            QStringList each;
+            for (std::size_t i = 0; i < 5; ++i)
+                each << Nodes::of(shop.canvas().view(), i);
+            return each;
+        };
+        QStringList wanted{str("10,110 60,110 60,140 10,140"), str("110,10 160,10 160,40 110,40"),
+                           str("210,10 260,10 260,40 210,40"), str("310,10 360,10 311,40"),
+                           str("460,10 460,40 410,40")};
+        QCOMPARE(all(), wanted);
+        QCOMPARE(shop.messages.size(), 1);
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(shop.settles());
+        QVERIFY(shop.settles());
+        wanted[3] = str("310,10 360,10 360,40 311,40");
+        wanted[4] = str("410,10 460,10 460,40 410,40");
+        QCOMPARE(all(), wanted);
+    }
+
+    // An Undo of an edit that was dropped as it counted on a dropped one takes back nothing else.
+    void undoesNothingForAnEditDroppedInTurn() {
+        Workshop shop(3);
+        shop.canvas().setSnapping(false);
+        takeNodesOfAll(shop);
+        QVERIFY(shop.isDoneUnseen("transform.move",
+                                  obj({{"objects", str("v1")}, {"by", QJsonArray{0, 100}}})));
+        shop.click({10, 40});
+        shop.key(Qt::Key_Right);
+        shop.click({60, 40});
+        shop.click({110, 10}, Qt::ShiftModifier);
+        shop.key(Qt::Key_Delete);
+        shop.click({160, 40});
+        shop.key(Qt::Key_Right);
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(shop.settles());
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t{3});
+        QVERIFY(bringsBoth(shop, "10,110 60,110 60,140 10,140 | 110,10 160,10 160,40 110,40"));
+        // The nodes are as they are at the host again.
+        shop.click({160, 40});
+        shop.key(Qt::Key_Right);
+        QVERIFY(bringsBoth(shop, "10,110 60,110 60,140 10,140 | 110,10 160,10 161,40 110,40"));
+    }
+
+    // All nodes of a closed path, of an open one with a node in the middle and of a line.
+    void cutsAtAllNodesOfSeveral() {
+        Workshop shop(1);
+        line(shop, {110, 10}, {160, 10});
+        line(shop, {110, 60}, {160, 60});
+        takeNodesOfAll(shop);
+        shop.click({135, 10});
+        Nodes{shop}.push("add");
+        QVERIFY(shop.settles());
+        QCOMPARE(Nodes::of(shop.project().view(), 1), str("110,10 135,10 160,10"));
+        shop.canvas().selectAll();
+        QVERIFY(Nodes{shop}.says("9 node(s)"));
+        shop.key(Qt::Key_C);
+        QVERIFY(shop.settles());
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.messages, QStringList{});
+        QStringList all;
+        for (const auto& each : shop.project().view()->sheets[0].layers[0].drawables)
+            for (const geom::Contour& contour : each->contours)
+                all << (contour.closed() ? str("closed")
+                                         : QString::number(contour.segments().size()));
+        QCOMPARE(all, QStringList(7, str("1")));
+        QCOMPARE(objectsIn(shop.project()), std::size_t{7});
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(shop.settles());
+        QVERIFY(shop.settles());
+        QCOMPARE(objectsIn(shop.project()), std::size_t{3});
+        QVERIFY(bringsBoth(shop, "10,10 60,10 60,40 10,40 | 110,10 135,10 160,10"));
+    }
+
+    // Then the host says why, once.
+    void cutsNothingAtTheEndsOfSeveral() {
+        Workshop shop(0);
+        line(shop, {110, 10}, {160, 10});
+        line(shop, {110, 60}, {160, 60});
+        takeNodesOfAll(shop);
+        shop.canvas().selectAll();
+        QVERIFY(Nodes{shop}.says("4 node(s)"));
+        const std::int64_t revision = shop.project().view()->revision;
+        shop.key(Qt::Key_C);
+        QVERIFY(shop.settles());
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.messages.size(), 1);
+        QVERIFY2(shop.messages.front().contains(str("An open contour is not cut at its own ends.")),
+                 qPrintable(shop.messages.front()));
+        QCOMPARE(shop.project().view()->revision, revision);
+        QVERIFY(Nodes{shop}.says("4 node(s)"));
+    }
+
     // With every node of 1024 objects in the hand.
     void movesNodesOfAsManyAsCanBe() {
         Workshop shop(1);
