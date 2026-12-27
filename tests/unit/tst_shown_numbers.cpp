@@ -452,6 +452,50 @@ private slots:
         QCOMPARE(*desk.numbers()->lettering(), now);
         QCOMPARE(*shape.after(*made).lettering(), now);
     }
+
+    // ---- The review
+
+    // Typed to equal sides it is a circle, whatever was done to it before.
+    void equalSidesAreACircle() {
+        int others = 0;
+        int all = 0;
+        for (int angle = 0; angle < 360; angle += 11)
+            for (const char* scale : {"1", "1.1", "0.37", "3.3"}) {
+                Desk desk(kEllipse, str(R"(transform.scale {"x":%1}|transform.rotate {"angle":%2})")
+                                        .arg(str(scale))
+                                        .arg(angle));
+                const auto shape = *desk.numbers();
+                QString why;
+                const auto call = shape.call(typed(shape, "width 33.3 height 33.3"), {}, why);
+                QVERIFY2(call, qPrintable(why));
+                desk.change(*call);
+                ++all;
+                if (shown(*desk.numbers()) != u"diameter 33.3")
+                    ++others;
+            }
+        QVERIFY2(others == 0, qPrintable(str("%1 of %2 are still ellipses").arg(others).arg(all)));
+    }
+
+    // Typing what is shown there, and back and forth, does not move the other numbers.
+    void backAndForth() {
+        for (const char* draw : {kRectangle, kEllipse, kStar, kPolygon}) {
+            Desk desk(draw, str(R"(transform.scale {"x":1.7}|transform.mirror {"angle":17}|)"
+                                R"(transform.rotate {"angle":41})"));
+            const QString first = shown(*desk.numbers());
+            for (int i = 0; i < 200; ++i) {
+                const auto shape = *desk.numbers();
+                const auto numbers = shape.numbers();
+                Typed wanted(numbers.size());
+                const std::size_t at = std::size_t(i / 2) % numbers.size();
+                wanted[at] = std::round((*numbers[at].value + (i % 2 ? -1.0 : 1.0)) * 1e6) / 1e6;
+                QString why;
+                const auto call = shape.call(wanted, {}, why);
+                QVERIFY2(call, qPrintable(why));
+                desk.change(*call);
+            }
+            QCOMPARE(shown(*desk.numbers()), first);
+        }
+    }
 };
 
 HOBEL_TEST_MAIN(TestShownNumbers)

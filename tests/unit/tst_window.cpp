@@ -6043,6 +6043,240 @@ private slots:
         QCOMPARE(shop.messages.size(), 1); // about the group
     }
 
+    // The review of changing numbers.
+
+    // The strip of a window with only this in it.
+    static ShapePanel* stripFor(MainWindow& window) {
+        action(window, "Select All")->trigger();
+        action(window, "Change Shape")->trigger();
+        ShapePanel* strip = nullptr;
+        (void)until([&] {
+            strip = nullptr;
+            for (ShapePanel* one : window.findChildren<ShapePanel*>())
+                if (!one->isHidden())
+                    strip = one;
+            if (!strip || strip->shape())
+                return strip != nullptr;
+            // Or the reason why there are none, and not what it says until it is known.
+            const QString hint = strip->findChild<QLabel*>(str("hint"))->text();
+            return !hint.contains(str("Click a shape")) && !hint.startsWith(str("Type other"));
+        });
+        return strip;
+    }
+    void makeFileOf(const char* name, doc::Live live, doc::Members unknown = {}) const {
+        doc::Project project = hobel::test::emptyProject();
+        const doc::Id id = hobel::test::nextId(project, doc::IdKind::Object);
+        doc::Object object = *hobel::test::square(id, 10, 10, 30);
+        auto& path = std::get<doc::Path>(object.content);
+        path.live = std::move(live);
+        path.unknownParams = std::move(unknown);
+        project.sheets = {hobel::test::sheet(
+            str("s1"), str("S"),
+            {hobel::test::layer(str("l1"), str("L"),
+                                {std::make_shared<const doc::Object>(std::move(object))})})};
+        const io::HblEntries entries = io::hblEntries(project, {str("Newer"), str("9")});
+        QVERIFY2(!entries.error, qPrintable(entries.error ? entries.error->message : QString()));
+        QBuffer bytes;
+        QVERIFY(bytes.open(QIODevice::WriteOnly));
+        QVERIFY(!io::writeZip(bytes, entries.entries, io::hblLimits()));
+        write(name, bytes.data());
+    }
+
+    // The strip says that any change gives the text the font chosen here, so choosing it is one.
+    void onlyTheFontForAMissingOne() {
+        doc::TextShape gone;
+        gone.text = str("Hl");
+        gone.family = str("No Such Font 525");
+        gone.em = 20.0;
+        makeFileOf("gone.hbl", gone);
+        MainWindow window(hosts());
+        window.show();
+        window.openProject(file("gone.hbl"));
+        QVERIFY(shows(window, 0));
+        ShapePanel* strip = stripFor(window);
+        QVERIFY(strip && strip->shape());
+        QVERIFY(strip->findChild<QLabel*>(str("hint"))->text().contains(str("not installed")));
+        auto* styles = strip->findChild<QComboBox*>(str("style"));
+        auto* apply = strip->findChild<QPushButton*>(str("apply"));
+        emit styles->activated(styles->currentIndex());
+        QVERIFY(apply->isEnabled());
+        QTest::mouseClick(apply, Qt::LeftButton);
+        QVERIFY(until([&] {
+            return strip->shape() && strip->shape()->lettering()->family != u"No Such Font 525";
+        }));
+    }
+
+    // The commands take a name in small letters too, and the text is drawn with that font.
+    void fontNamedInSmallLetters() {
+        Workshop shop(0);
+        QVERIFY(doneAt(shop.agent->command("draw.text", obj({{"on", str("l1")},
+                                                             {"text", str("Hl")},
+                                                             {"family", str("dejavu serif")},
+                                                             {"em", 50},
+                                                             {"at", QJsonArray{200, 50}}}))) > 0);
+        QVERIFY(hasObjects(shop, 1));
+        const ShapeStrip strip{shop};
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Change Shape")->trigger();
+        QVERIFY(strip.becomes("Text size 50 letter-spacing 0 line-spacing 120"));
+        const QString hint = strip.hint();
+        strip.enter("size", "40");
+        QVERIFY(strip.becomes("Text size 40 letter-spacing 0 line-spacing 120"));
+        QCOMPARE(Writing{shop}.shape(0)[str("family")].toString().toLower(), str("dejavu serif"));
+        QVERIFY2(!hint.contains(str("not installed")), qPrintable(hint));
+    }
+
+    // No change of these is possible, so the strip says so before a person types one.
+    void shapesOfANewerVersion_data() {
+        QTest::addColumn<int>("kind");
+        QTest::newRow("kind") << 0;
+        QTest::newRow("member") << 1;
+        QTest::newRow("value") << 2;
+    }
+    void shapesOfANewerVersion() {
+        QFETCH(int, kind);
+        if (kind == 0) {
+            makeFileOf("newer.hbl", doc::UnknownShape{str("gear"), {}, false});
+        } else if (kind == 1) {
+            makeFileOf("newer.hbl", doc::RectangleShape{10, 10, 30, 30, 0},
+                       {{str("bulge"), QByteArray("1")}});
+        } else {
+            const auto member = [](const char* name, const char* json) {
+                return doc::Member{str(name), QByteArray(json)};
+            };
+            makeFileOf(
+                "newer.hbl",
+                doc::UnknownShape{str("text"),
+                                  {member("text", "\"Hl\""), member("family", "\"DejaVu Sans\""),
+                                   member("style", "\"\""), member("weight", "400"),
+                                   member("italic", "false"), member("em", "20"),
+                                   member("align", "\"justify\""), member("letter_spacing", "0"),
+                                   member("line_spacing", "1.2"), member("x", "10"),
+                                   member("y", "10"), member("matrix", "[1,0,0,1,0,0]")},
+                                  true});
+        }
+        MainWindow window(hosts());
+        window.show();
+        window.openProject(file("newer.hbl"));
+        QVERIFY(shows(window, 0));
+        ShapePanel* strip = stripFor(window);
+        QVERIFY(strip);
+        const QString hint = strip->findChild<QLabel*>(str("hint"))->text();
+        QVERIFY2(!strip->shape(), qPrintable(hint));
+        QVERIFY2(hint.contains(str("newer version")), qPrintable(hint));
+    }
+
+    // F2 in the lists is for their names, as their menus say.
+    void renamesInTheListsWithF2() {
+        Workshop shop(1);
+        const Lists lists{shop};
+        const ShapeStrip strip{shop};
+        for (const char* which : {"layers", "sheets"}) {
+            lists.choose(which, 0);
+            lists.list(which).setFocus();
+            QTest::keyClick(&lists.list(which), Qt::Key_F2);
+            QVERIFY2(!strip.panel(), which);
+            QVERIFY2(lists.list(which).findChild<QLineEdit*>(), which);
+            lists.type(which, "Other");
+        }
+    }
+
+    void returnTwiceIsOneChange() {
+        Workshop shop(1);
+        const ShapeStrip strip{shop};
+        shop.click({10, 20});
+        action(shop.window, "Change Shape")->trigger();
+        QVERIFY(strip.becomes("Rectangle width 50 height 30 radius 0"));
+        const auto before = shop.project().view()->revision;
+        strip.enter("width", "80");
+        QTest::keyClick(&strip.field("width"), Qt::Key_Return);
+        QTest::keyClick(&strip.field("width"), Qt::Key_Return);
+        QVERIFY(strip.brings("10.00,10.00 90.00,40.00"));
+        QCOMPARE(shop.project().view()->revision, before + 1);
+        // Two different ones, the second before the answer to the first.
+        strip.enter("width", "70");
+        strip.enter("height", "20");
+        QVERIFY(until([&] {
+            shop.agent->pump();
+            strip.enter("height", "20");
+            return frameOf(shop, 0) == str("10.00,10.00 80.00,30.00");
+        }));
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.project().view()->revision, before + 3);
+    }
+
+    // Another program was faster, and the window has not read of it yet.
+    void numbersOfAShapeThatIsGone() {
+        Workshop shop(2);
+        const ShapeStrip strip{shop};
+        shop.click({10, 20});
+        action(shop.window, "Change Shape")->trigger();
+        QVERIFY(strip.becomes("Rectangle width 50 height 30 radius 0"));
+        QVERIFY(shop.isDoneUnseen("arrange.delete", obj({{"objects", str("v1")}})));
+        strip.enter("width", "80");
+        QVERIFY(strip.becomes("nothing"));
+        QCOMPARE(objectsIn(shop.project()), std::size_t(1));
+        QCOMPARE(shop.messages.size(), 1);
+        // Nothing of it lands in the next one.
+        shop.click({110, 20});
+        QVERIFY(strip.becomes("Rectangle width 50 height 30 radius 0"));
+        QVERIFY(!strip.canApply());
+
+        QVERIFY(shop.isDoneUnseen("shape.rectangle", obj({{"object", str("v2")}, {"width", 60}})));
+        strip.enter("width", "80");
+        QVERIFY(shop.settles());
+        QVERIFY(strip.becomes("Rectangle width 80 height 30 radius 0"));
+        QCOMPARE(frameOf(shop, 0), strip.canApply() ? str("110.00,10.00 170.00,40.00")
+                                                    : str("110.00,10.00 190.00,40.00"));
+    }
+
+    void lockedWhileTyping() {
+        Workshop shop(1);
+        const ShapeStrip strip{shop};
+        shop.click({10, 20});
+        action(shop.window, "Change Shape")->trigger();
+        QVERIFY(strip.becomes("Rectangle width 50 height 30 radius 0"));
+        strip.type("width", "80");
+        QVERIFY(shop.isDoneUnseen("layer.lock", obj({{"id", str("l1")}, {"locked", true}})));
+        QTest::keyClick(&strip.field("width"), Qt::Key_Return);
+        QVERIFY(until([&] {
+            shop.agent->pump();
+            return !shop.messages.isEmpty();
+        }));
+        QVERIFY(shop.settles());
+        QCOMPARE(frameOf(shop, 0), str("10.00,10.00 60.00,40.00"));
+    }
+
+    // The change belongs to the shape that it was typed for.
+    void anotherShapeRightAfterReturn() {
+        Workshop shop(2);
+        const ShapeStrip strip{shop};
+        shop.click({10, 20});
+        action(shop.window, "Change Shape")->trigger();
+        QVERIFY(strip.becomes("Rectangle width 50 height 30 radius 0"));
+        strip.enter("width", "80");
+        shop.click({110, 20});
+        QVERIFY(until([&] {
+            shop.agent->pump();
+            return strip.panel()->shape() && strip.panel()->shape()->id() == str("v2");
+        }));
+        QVERIFY(strip.becomes("Rectangle width 50 height 30 radius 0"));
+        QVERIFY(strip.brings("10.00,10.00 90.00,40.00"));
+        QCOMPARE(frameOf(shop, 1), str("110.00,10.00 160.00,40.00"));
+        // A refused one does not write into the other shape either.
+        shop.click({10, 20});
+        QVERIFY(strip.becomes("Rectangle width 80 height 30 radius 0"));
+        strip.enter("width", "2000000000");
+        shop.click({110, 20});
+        QVERIFY(until([&] {
+            shop.agent->pump();
+            return shop.messages.size() == 1;
+        }));
+        QVERIFY(strip.becomes("Rectangle width 50 height 30 radius 0"));
+        QCOMPARE(strip.panel()->shape()->id(), str("v2"));
+        QVERIFY(!strip.canApply());
+    }
+
     // The review of the text tool.
 
     // Only spaces for a moment, as when all is replaced: the letters come back with the text.

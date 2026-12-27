@@ -447,6 +447,133 @@ private slots:
                             Author::Mcp));
         QVERIFY(findObject(session.project(), str("v1"))->object->unknown == mark);
     }
+
+    // ---- The review
+
+    // Nothing of a batch stays if one step is refused, and a good one is one step to undo.
+    void inABatch() {
+        Drawing d;
+        QCOMPARE(d.draw("draw.rectangle", "corner 0,0 size 30,40 radius 5"), str("accepted"));
+        QCOMPARE(d.draw("draw.circle", "centre 0,0 radius 5"), str("accepted"));
+        const auto step = [](const char* name, const char* object, const char* given) {
+            QJsonObject all = args(given);
+            all[str("object")] = str(object);
+            return QJsonObject{{str("name"), str(name)}, {str("args"), all}};
+        };
+        const Project before = d.session.project();
+        const std::size_t versions = d.versions();
+        QJsonArray steps{step("shape.rectangle", "v1", "width 50"),
+                         step("shape.ellipse", "v2", "rx 7"),
+                         step("shape.rectangle", "v1", "height 9")};
+        // The corners no longer fit after the third.
+        QVERIFY(d.run("project.batch", {{str("steps"), steps}}) != u"accepted");
+        QVERIFY(sameContent(d.session.project(), before));
+        QCOMPARE(d.versions(), versions);
+        // By themselves the first two would be refused in another order: each sees the one before.
+        steps = {step("shape.rectangle", "v1", "radius 2"),
+                 step("shape.rectangle", "v1", "height 9"), step("shape.ellipse", "v2", "rx 7"),
+                 step("shape.ellipse", "v2", "ry 7")};
+        QCOMPARE(d.run("project.batch", {{str("steps"), steps}}), str("accepted"));
+        QCOMPARE(d.versions(), versions + 1);
+        QVERIFY(d.path().live == Live(RectangleShape{0, 0, 30, 9, 2}));
+        QVERIFY(d.path("v2").live == Live(EllipseShape{0, 0, 7, 7}));
+        const Project after = d.session.project();
+        QCOMPARE(d.run("project.undo", QJsonObject{}), str("accepted"));
+        QVERIFY(sameContent(d.session.project(), before));
+        QCOMPARE(d.run("project.redo", QJsonObject{}), str("accepted"));
+        QVERIFY(sameContent(d.session.project(), after));
+        // A batch in which nothing is new is no step either.
+        steps = {step("shape.rectangle", "v1", "height 9"), step("shape.ellipse", "v2", "rx 7")};
+        QCOMPARE(d.run("project.batch", {{str("steps"), steps}}), str("accepted"));
+        QCOMPARE(d.versions(), versions + 1);
+    }
+
+    // An arc is an ordinary path, and so is a shape once its nodes were asked for.
+    void pathsHaveNoNumbers() {
+        Drawing d;
+        QCOMPARE(d.draw("draw.arc", "centre 0,0 radius 5 sweep 90"), str("accepted"));
+        QCOMPARE(d.draw("draw.circle", "centre 0,0 radius 5"), str("accepted"));
+        QCOMPARE(d.run("arrange.convert-to-path", "objects v2"), str("accepted"));
+        for (const char* id : {"v1", "v2"})
+            for (const char* name : {"shape.ellipse", "shape.rectangle"}) {
+                QCOMPARE(d.change(name, str(name) == u"shape.ellipse" ? "rx 6" : "width 6", id),
+                         str("other_shape"));
+                QVERIFY(d.error->message.contains(str("ordinary path")));
+            }
+    }
+
+    // Many changes and moves about in any order leave what one drawing with the last numbers and
+    // the same moves gives: nothing adds up in the numbers.
+    void manyInAnyOrder() {
+        quint32 seed = 525;
+        const auto next = [&seed](int below) {
+            seed = seed * 1664525U + 1013904223U;
+            return static_cast<int>((seed >> 8) % static_cast<quint32>(below));
+        };
+        for (int round = 0; round < 40; ++round) {
+            Drawing d;
+            Drawing moves; // only the moves, and the numbers at the end
+            double width = 30, height = 40, radius = 5;
+            for (Drawing* one : {&d, &moves})
+                QCOMPARE(one->draw("draw.rectangle", "corner 10,20 size 30,40 radius 5"),
+                         str("accepted"));
+            for (int i = 0; i < 30; ++i) {
+                if (next(2)) {
+                    width = 11 + next(1000) / 7.0;
+                    height = 11 + next(1000) / 7.0;
+                    radius = next(55) / 10.0;
+                    const QJsonObject all{{str("object"), str("v1")},
+                                          {str("width"), width},
+                                          {str("height"), height},
+                                          {str("radius"), radius}};
+                    QCOMPARE(d.run("shape.rectangle", all), str("accepted"));
+                    continue;
+                }
+                const std::vector<std::pair<const char*, const char*>> kinds = {
+                    {"transform.rotate", "angle 33 about 1,2"},
+                    {"transform.mirror", "angle 20 about 1,2"},
+                    {"transform.scale", "x 1.5 y 0.8 about 1,2"},
+                    {"transform.scale", "x 0.7 y 1.2 about 1,2"},
+                    {"transform.skew", "x 10 about 1,2"},
+                    {"transform.move", "by 3,-4"}};
+                const auto& [name, how] = kinds[std::size_t(next(int(kinds.size())))];
+                QJsonObject all = args(how);
+                all[str("objects")] = str("v1");
+                QCOMPARE(d.run(name, all), str("accepted"));
+                QCOMPARE(moves.run(name, all), str("accepted"));
+            }
+            QCOMPARE(moves.run("shape.rectangle", {{str("object"), str("v1")},
+                                                   {str("width"), width},
+                                                   {str("height"), height},
+                                                   {str("radius"), radius}}),
+                     str("accepted"));
+            QVERIFY(d.path().live == moves.path().live);
+            QCOMPARE(d.path().matrix, moves.path().matrix);
+            QCOMPARE(difference(d.path().contours, moves.path().contours), QString());
+        }
+    }
+
+    // Whatever is accepted is sound and can be drawn that way as well, and the reverse.
+    void limitsAsWhenDrawn() {
+        for (const char* numbers :
+             {"radius 1e-7", "radius 1e-6", "radius 2e-6", "radius 1e9", "radius 1e10",
+              "radius 1e308", "radius -5", "vertices 3", "vertices 1000", "vertices 10000",
+              "angle 360", "angle -360", "angle 360.0001"}) {
+            QJsonObject all = args("centre 0,0 radius 5 vertices 5 angle 90 on l1");
+            const QJsonObject given = args(numbers);
+            for (const QString& key : given.keys())
+                all[key] = given[key];
+            Drawing drawn;
+            Drawing changed;
+            QCOMPARE(changed.draw("draw.polygon", "centre 0,0 radius 5 vertices 5 angle 90"),
+                     str("accepted"));
+            const QString first = drawn.run("draw.polygon", all);
+            const QString second = changed.change("shape.polygon", numbers);
+            QVERIFY2(first == second, qPrintable(str(numbers) + u' ' + first + u' ' + second));
+            if (drawn.error && changed.error)
+                QCOMPARE(changed.error->message, drawn.error->message);
+        }
+    }
 };
 
 HOBEL_TEST_MAIN(TestShapeNumbers)
