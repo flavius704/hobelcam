@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "hobel/engine.h"
 
+#include "doc/system_path.h"
 #include "proto/frame.h"
 #include "proto/private_dir.h"
-#include "proto/system_path.h"
 
 #include <QDir>
 #include <QFileInfo>
@@ -120,8 +120,8 @@ bool isOneEntry(const QString& a, const QString& b) {
     };
     if (name(a).compare(name(b), Qt::CaseInsensitive) != 0)
         return false;
-    const auto one = proto::fileFacts(proto::systemPath(a));
-    const auto other = proto::fileFacts(proto::systemPath(b));
+    const auto one = proto::fileFacts(doc::systemPath(a));
+    const auto other = proto::fileFacts(doc::systemPath(b));
     return one && other && one->names == 1 && one->isSame(*other);
 }
 

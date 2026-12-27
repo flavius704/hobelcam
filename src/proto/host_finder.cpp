@@ -3,7 +3,6 @@
 
 #include "proto/message.h"
 #include "proto/private_dir.h"
-#include "proto/system_path.h"
 
 #include <QCoreApplication>
 #include <QDir>
