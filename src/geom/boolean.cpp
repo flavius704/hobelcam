@@ -411,6 +411,9 @@ std::vector<Combiner::Cut> Combiner::shortening(const Piece& piece, std::vector<
 }
 
 bool Combiner::cutOnce(bool onlyShorter) {
+    // Contours that do not even touch can have too many parts as well.
+    if (m_pieces.size() > m_limit.mostWithCuts)
+        refuse();
     // Once before the sorting and once after it, as with a million pieces each part takes a while.
     if (!m_asking.mayGoOn(0.0, kStep * m_pieces.size()))
         return false;

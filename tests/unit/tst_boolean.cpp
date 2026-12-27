@@ -800,6 +800,15 @@ void TestBoolean::partsLimit() {
     PartsLimit few{2 * parts, 200};
     QVERIFY(!combine(BooleanOperation::Union, row, {}, {}, &few));
     QVERIFY(few.isExceeded);
+    // So are too many parts that do not touch.
+    std::vector<Contour> apart;
+    for (int i = 0; i < 40; ++i)
+        apart.push_back(circle({i * 30.0, 0}, 10));
+    PartsLimit less{1000, 50};
+    QVERIFY(!mergeOverlaps(region(apart, FillRule::NonZero), {}, &less));
+    QVERIFY(less.isExceeded);
+    PartsLimit enough{1000, 1000};
+    QCOMPARE(mergeOverlaps(region(apart, FillRule::NonZero), {}, &enough)->size(), std::size_t(40));
     // It says how the last call went.
     few.mostWithCuts = 2 * parts;
     QVERIFY(combine(BooleanOperation::Union, row, {}, {}, &few));
