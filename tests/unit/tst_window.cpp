@@ -10589,6 +10589,44 @@ private slots:
         QCOMPARE(shop.messages, QStringList{});
     }
 
+    // Three edits before the first is answered: of the first, of both, and of the second. With the
+    // first refused, the one of both never happens, and the last counted on what it would have
+    // made.
+    void dropsWhatCountsOnADroppedEdit() {
+        Workshop shop(2);
+        shop.canvas().setSnapping(false);
+        takeNodesOfAll(shop);
+        QVERIFY(shop.isDoneUnseen("transform.move",
+                                  obj({{"objects", str("v1")}, {"by", QJsonArray{0, 100}}})));
+        shop.click({10, 40});
+        shop.key(Qt::Key_Right);
+        shop.click({60, 40});
+        shop.click({110, 10}, Qt::ShiftModifier);
+        shop.key(Qt::Key_Delete);
+        // It has another number without the first node.
+        shop.click({160, 40});
+        shop.key(Qt::Key_Right);
+        QVERIFY(shop.settles());
+        QVERIFY(shop.settles());
+        QVERIFY(bringsBoth(shop, "10,110 60,110 60,140 10,140 | 110,10 160,10 160,40 110,40"));
+        QVERIFY(!shop.messages.isEmpty());
+    }
+
+    // The end of an open contour is no place to cut, but the node of the other one is.
+    void cutsWhatCanBeCutOfTwoObjects() {
+        Workshop shop(1);
+        line(shop, {110, 10}, {160, 10});
+        takeNodesOfAll(shop);
+        shop.click({60, 40});
+        shop.click({110, 10}, Qt::ShiftModifier);
+        QVERIFY(Nodes{shop}.says("2 node(s)"));
+        shop.key(Qt::Key_C);
+        QVERIFY(shop.settles());
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.messages, QStringList{});
+        QVERIFY(bringsBoth(shop, "60,40 10,40 10,10 60,10 60,40 | 110,10 160,10"));
+    }
+
     // With every node of 1024 objects in the hand.
     void movesNodesOfAsManyAsCanBe() {
         Workshop shop(1);
