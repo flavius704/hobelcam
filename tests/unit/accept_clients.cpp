@@ -902,6 +902,9 @@ private slots:
     void aWindowTakesOver() { GUARDED(takeover) }
     void refusedConnections() { GUARDED(connections) }
     void savesAreToldToAll() { GUARDED(files) }
+    void whatFollowsHello() { GUARDED(afterHello) }
+    void theFileBeforeAndAfterLoading() { GUARDED(fileWhileLoading) }
+    void onlyTheOwnerCloses() { GUARDED(closeByAnother) }
 
 private:
     void moves();
@@ -929,6 +932,9 @@ private:
     void takeover();
     void connections();
     void files();
+    void afterHello();
+    void fileWhileLoading();
+    void closeByAnother();
 };
 
 void AcceptClients::moves() {
@@ -2245,6 +2251,133 @@ void AcceptClients::files() {
     QCOMPARE(data(error).value("path"_L1), elsewhere);
 
     QVERIFY2(told, "The starter gets no session.file after its hello.");
+}
+
+namespace {
+
+// What a client was told, in order. A reply is "reply".
+QStringList told(const Client& client) {
+    QStringList all;
+    for (const QJsonObject& message : client.log)
+        all.append(message.contains("method"_L1) ? message.value("method"_L1).toString()
+                                                 : u"reply"_s);
+    return all;
+}
+
+QJsonObject fileNote(const QString& path, const QJsonValue& saved) {
+    return {{"path"_L1, path}, {"shown"_L1, path}, {"saved_revision"_L1, saved}};
+}
+
+// Every session.file so far, and none that is still on its way.
+void needFileNotes(Client& client, const QList<QJsonObject>& wanted) {
+    if (!client.closed)
+        client.call("ping"_L1);
+    const QList<QJsonObject> notes = client.notified("session.file"_L1);
+    QStringList got;
+    for (const QJsonObject& note : notes)
+        got.append(text(note));
+    need(notes == wanted, u"Told of another file, or not once: "_s + got.join(u' '));
+}
+
+} // namespace
+
+// The answer, and then the file once, whether it is loaded or not.
+void AcceptClients::afterHello() {
+    const Folder folder;
+    const QString drawing = folder.drawing(kSlowImport);
+    const QString path = folder.project();
+    const Host host(folder, path, u"new"_s);
+    const ClientPtr agent = host.attach(u"mcp"_s, true);
+    agent->call("ping"_L1);
+    QCOMPARE(told(*agent), (QStringList{u"reply"_s, u"session.file"_s, u"reply"_s}));
+    needFileNotes(*agent, {fileNote(path, QJsonValue::Null)});
+
+    agent->run("project.new"_L1);
+    needFileNotes(*agent, {fileNote(path, QJsonValue::Null), fileNote(path, QJsonValue::Null)});
+
+    const ClientPtr script = host.attach(u"cli"_s);
+    script->call("ping"_L1);
+    QCOMPARE(told(*script), (QStringList{u"reply"_s, u"session.file"_s, u"reply"_s}));
+    needFileNotes(*script, {fileNote(path, QJsonValue::Null)});
+
+    const qint64 first = agent->command("project.import"_L1, importing(drawing));
+    QCOMPARE(agent->revision(), 0);
+    script->command("draw.circle"_L1, circle(u"l1"_s));
+    QCOMPARE(script->revision(), 0);
+    const ClientPtr window = host.attach(u"gui"_s);
+    activity(*window, "activity.queued"_L1, "draw.circle"_L1);
+    QVERIFY2(!agent->answered(first), "The import was over before the window came.");
+    // The document does not say in which order a window gets the rest.
+    QCOMPARE(told(*window).first(), u"reply"_s);
+    needFileNotes(*window, {fileNote(path, QJsonValue::Null)});
+}
+
+void AcceptClients::fileWhileLoading() {
+    const Folder folder;
+    const QString path = folder.project();
+    const QJsonObject empty = fileNote(path, QJsonValue::Null);
+    {
+        const Host host(folder, path, u"new"_s);
+        const ClientPtr window = host.begin(u"gui"_s);
+        window->run("draw.circle"_L1, circle(u"l1"_s));
+        window->run("project.save"_L1, {{"path"_L1, path}});
+        needFileNotes(*window, {empty, empty, fileNote(path, 1)});
+    }
+    {
+        // Without an edit after the save there is nothing to recover.
+        const Host host(folder, path, u"open"_s);
+        const ClientPtr window = host.attach(u"gui"_s, true);
+        needFileNotes(*window, {empty});
+        const QJsonObject opened = window->run("project.open"_L1);
+        QCOMPARE(opened.value("revision"_L1).toInteger(-1), 0);
+        needFileNotes(*window, {empty, fileNote(path, 0)});
+        window->run("draw.circle"_L1, circle(u"l1"_s));
+        window->run("draw.circle"_L1, circle(u"l1"_s));
+    }
+    {
+        const Host host(folder, path, u"recover"_s);
+        const ClientPtr window = host.attach(u"gui"_s, true);
+        needFileNotes(*window, {empty});
+        QCOMPARE(window->run("project.recover"_L1).value("revision"_L1).toInteger(), 2);
+        needFileNotes(*window, {empty, fileNote(path, 0)});
+        const ClientPtr agent = host.attach(u"mcp"_s);
+        QCOMPARE(agent->hello.value("revision"_L1).toInteger(), 2);
+        needFileNotes(*agent, {fileNote(path, 0)});
+    }
+
+    // One that cannot be read. What was said after hello is all.
+    const QString bad = folder.project(u"bad.hbl"_s);
+    QFile file(bad);
+    QVERIFY(file.open(QFile::WriteOnly) && file.write("no project") == 10);
+    file.close();
+    Host host(folder, bad, u"open"_s);
+    const ClientPtr window = host.attach(u"gui"_s, true);
+    window->refused("project.open"_L1);
+    needClosing(*window, "closed"_L1);
+    needFileNotes(*window, {fileNote(bad, QJsonValue::Null)});
+    window->leave();
+    waitUntil([&] { return !host.runs(); }, u"the end of the host"_s);
+}
+
+// With nothing else to refuse: no changes would be lost, and everybody is named.
+void AcceptClients::closeByAnother() {
+    QJsonArray everybody;
+    for (int number = 1; number <= 40; ++number) // those that are not there are ignored
+        everybody.append(number);
+    const Folder folder;
+    const Host host(folder, folder.project(), u"new"_s);
+    const ClientPtr owner = host.begin(u"mcp"_s);
+    const ClientPtr script = host.attach(u"cli"_s);
+    const QJsonObject all{{"discard"_L1, true}, {"disconnect"_L1, everybody}};
+    script->refused("project.close"_L1, all);
+    const ClientPtr window = host.attach(u"gui"_s); // is the owner now
+    owner->refused("project.close"_L1, all);
+    script->refused("project.close"_L1, all);
+    QCOMPARE(script->run("draw.circle"_L1, circle(u"l1"_s)).value("revision"_L1).toInteger(), 1);
+    QCOMPARE(owner->revision(), 1);
+    window->run("project.close"_L1, all);
+    needClosing(*owner, "closed"_L1);
+    needClosing(*script, "closed"_L1);
 }
 
 HOBEL_TEST_MAIN(AcceptClients)
