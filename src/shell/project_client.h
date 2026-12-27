@@ -71,6 +71,8 @@ public:
     State state() const;
     End end() const { return m_end; }
     const doc::Error& error() const { return m_error; }
+    // Whether a save-as was under way at the end, or had ended without word of the new path.
+    bool mayHaveMoved() const { return m_mayHaveMoved; }
 
     // Null before the first one.
     const proto::ViewPtr& view() const { return m_reader.view(); }
@@ -207,6 +209,8 @@ private:
 
     State m_state = State::Finding; // never Closing, as that can be taken back
     bool m_isClosing = false;
+    bool m_isClosed = false; // the host has agreed to it
+    bool m_mayHaveMoved = false;
     End m_end = End::Closed;
     doc::Error m_error;
 

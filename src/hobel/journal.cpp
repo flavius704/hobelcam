@@ -397,13 +397,17 @@ std::optional<Journal::Glance> Journal::glance(const QString& path) {
         return std::nullopt;
 
     using State = Glance::State;
-    Glance glance{State::Damaged, saved->file, QFileInfo(path).size()};
+    Glance glance{State::Damaged, saved->file, QFileInfo(path).size(), {}, false};
     if (!canRead(number(start, "format"))) {
         glance.state = State::OtherVersion;
         return glance;
     }
     std::optional<Named> announced;
     std::optional<std::int64_t> revision;
+    const auto move = [&] {
+        glance.movedFrom = saved->key != announced->key ? saved->key : QString();
+        saved = std::exchange(announced, std::nullopt);
+    };
     RecordFile::Read read = RecordFile::Read::Record;
     while ((read = file->read(record, kMostToLookAt)) == RecordFile::Read::Record) {
         switch (record.kind) {
@@ -413,13 +417,14 @@ std::optional<Journal::Glance> Journal::glance(const QString& path) {
         case kCommit:
             if (revision)
                 ++*revision;
+            glance.movedFrom.clear();
             break;
         case kSaving:
             announced = namedFrom(mapFrom(record.bytes));
             break;
         case kSaved:
             if (announced)
-                saved = std::exchange(announced, std::nullopt);
+                move();
             break;
         case kNotSaved:
             announced.reset();
@@ -434,7 +439,7 @@ std::optional<Journal::Glance> Journal::glance(const QString& path) {
     // As in find(), which looks for the project under this name.
     const QString key = QFileInfo(path).completeBaseName();
     if (saved->key != key && announced && announced->key == key)
-        saved = std::exchange(announced, std::nullopt);
+        move();
     glance.project = saved->file;
     glance.isItsOwn = saved->key == key;
     if (read == RecordFile::Read::Damaged || saved->key != key || !revision)
@@ -446,6 +451,14 @@ std::optional<Journal::Glance> Journal::glance(const QString& path) {
     glance.state = isAhead(*revision, key, saved->revision, unconfirmed) ? State::Unsaved
                                                                          : State::NothingUnsaved;
     return glance;
+}
+
+std::optional<QString> Journal::movedFrom(const JournalFolder& folder, const ProjectPath& path) {
+    for (const QString& file : folder.files())
+        if (const auto found = glance(file);
+            found && found->isItsOwn && found->movedFrom == path.key())
+            return found->project;
+    return std::nullopt;
 }
 
 std::optional<Error> Journal::makeWay(const JournalFolder& folder, const ProjectPath& path,

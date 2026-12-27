@@ -69,6 +69,10 @@ public:
     // away the host that may be using it. Nothing if it cannot be read, or if it does not say
     // whose it is.
     static std::optional<Glance> glance(const QString& file);
+    // Where the project of this path was saved to, if that is the last thing its journal tells:
+    // a crash just after it leaves others who still know it by the old path.
+    static std::optional<QString> movedFrom(const JournalFolder& folder,
+                                            const proto::ProjectPath& path);
     // Whether a project may be opened, created or saved under this path: nothing, or
     // `recovery_required`, `busy` or `cannot_read`. A journal with nothing to recover is removed.
     static std::optional<doc::Error> makeWay(const JournalFolder& folder,
@@ -148,6 +152,7 @@ struct Journal::Glance {
     State state = State::Damaged;
     QString project; // ProjectPath::toPass()
     qint64 size = 0; // of the file, to see later whether it is still the same
+    QString movedFrom;     // the key it had before its last save, if nothing has changed since
     bool isItsOwn = false; // the file is named for that project, so what it says of it is right
 };
 

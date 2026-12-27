@@ -429,9 +429,23 @@ void ProjectTab::showEnd() {
     }
     const doc::Error& error = m_client->error();
     const bool wasRecovering = m_tried == Mode::Recover;
+    if (end != End::Failed)
+        m_mayHaveMoved = m_client->mayHaveMoved();
     if (end == End::Failed && wasRecovering && error.code == u"not_found" && !m_isLeaving) {
+        // It stopped just after a save-as, and what is under the old path is older. Only if this
+        // window has seen one begin: such a trace can also be from another day.
+        const QString file = error.data.value(text("moved_to")).toString();
+        const bool hasMoved = m_mayHaveMoved && !file.isEmpty();
+        if (hasMoved)
+            if (const auto path = proto::ProjectPath::of(file, proto::ProjectPath::For::Existing)) {
+                m_path = path.value();
+                m_mode = Mode::Open;
+                m_args = {};
+                start(Mode::Recover);
+                return;
+            }
         // It stopped before anything was changed, or somebody saved it meanwhile.
-        if (m_mode == Mode::Open || !m_args.isEmpty()) {
+        if (!hasMoved && (m_mode == Mode::Open || !m_args.isEmpty())) {
             start(m_mode);
             return;
         }

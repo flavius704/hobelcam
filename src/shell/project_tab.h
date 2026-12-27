@@ -229,6 +229,7 @@ private:
     Hosts m_hosts;
     // How to open it when there is nothing to recover.
     proto::ProjectPath m_path;
+    bool m_mayHaveMoved = false; // when it stopped, see ProjectClient
     proto::Mode m_mode; // how to begin without recovering
     QJsonObject m_args;
     proto::Mode m_tried;          // by the client there is
