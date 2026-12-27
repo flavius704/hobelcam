@@ -11,6 +11,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTest>
 
@@ -253,7 +254,8 @@ private slots:
         if (exists)
             write(file("to.hbl"), "of somebody else");
         const QStringList there = files();
-        const QString draft = file("run/hobelcam/") + to.key() + str(".json.new");
+        const QString draft = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation) +
+                              str("/hobelcam/") + to.key() + str(".json.new");
         QVERIFY(QDir().mkpath(draft + str("/x")));
         QCOMPARE(codeOf(saveAs(*gui, str("to.hbl"), true)), str("runtime_dir_failed"));
         QCOMPARE(files(), there);
@@ -275,6 +277,9 @@ private slots:
     }
     void renameFails() {
         QFETCH(QString, name);
+#ifndef Q_OS_LINUX
+        QSKIP("Only on Linux can a test see what another process has open.");
+#endif
         auto gui = editedLarge();
         QVERIFY(gui);
         const bool isOther = name != u"job.hbl";
@@ -315,6 +320,7 @@ private slots:
     void permissions() {
         auto gui = edited();
         QVERIFY(gui);
+#ifndef Q_OS_WIN // which has other rights
         for (const auto mode : {QFile::ReadOwner | QFile::WriteOwner,
                                 QFile::ReadOwner | QFile::WriteOwner | QFile::ReadGroup}) {
             QVERIFY(QFile::setPermissions(file("job.hbl"), mode));
@@ -322,6 +328,7 @@ private slots:
             const auto now = QFile::permissions(file("job.hbl"));
             QCOMPARE(now & (kAll | QFile::ReadGroup | QFile::WriteGroup | QFile::ReadOther), mode);
         }
+#endif
         QCOMPARE(doneAt(draw(*gui)), 3);
         QVERIFY(QFile::setPermissions(file("job.hbl"), QFile::ReadOwner));
         if (QFile(file("job.hbl")).open(QIODevice::ReadWrite))
@@ -451,6 +458,9 @@ private slots:
     }
 
     void ownerLostWhileWriting() {
+#ifndef Q_OS_LINUX
+        QSKIP("Only on Linux can a test see what another process has open.");
+#endif
         auto gui = editedLarge();
         QVERIFY(gui);
         const QByteArray old = bytesOf(file("job.hbl"));
@@ -466,6 +476,9 @@ private slots:
 
     // The old file is whole, and the next host opens it.
     void killedWhileWriting() {
+#ifndef Q_OS_LINUX
+        QSKIP("Only on Linux can a test see what another process has open.");
+#endif
         auto gui = editedLarge();
         QVERIFY(gui);
         const QByteArray old = bytesOf(file("job.hbl"));
@@ -592,15 +605,17 @@ private slots:
         QTest::newRow("Lithuanian") << QString::fromUtf8("Ąžuolinės durys, ėjimas №2.hbl");
         QTest::newRow("decomposed") << QString::fromUtf8("a\u0328z\u030c.hbl");
         QTest::newRow("emoji") << QString::fromUtf8("\U0001FA9A.hbl");
-        QTest::newRow("line break") << str("a\nb\t.hbl");
-        QTest::newRow("quotes") << str("\"it's\" $HOME `x` \\ %1 %s.hbl");
         QTest::newRow("dash") << str("--mode");
-        QTest::newRow("spaces") << str(" . ");
         QTest::newRow("placeholder") << str("jobXXXXXX.hbl");
         QTest::newRow("hidden") << str(".hbl");
-        QTest::newRow("untitled") << str("untitled:0123456789abcdef0123456789abcdef");
         QTest::newRow("long") << QString(240, u'x');
         QTest::newRow("longest") << QString(255, u'x');
+#ifndef Q_OS_WIN // which has no such names
+        QTest::newRow("line break") << str("a\nb\t.hbl");
+        QTest::newRow("quotes") << str("\"it's\" $HOME `x` \\ %1 %s.hbl");
+        QTest::newRow("spaces") << str(" . ");
+        QTest::newRow("untitled") << str("untitled:0123456789abcdef0123456789abcdef");
+#endif
     }
     void names() {
         QFETCH(QString, name);

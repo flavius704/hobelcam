@@ -322,13 +322,21 @@ PrivateDir::open(const std::filesystem::path& path) {
 }
 
 std::optional<FileFacts> fileFacts(const std::filesystem::path& path) {
-    const Handle file(::CreateFileW(
-        path.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-        nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-        nullptr));
     BY_HANDLE_FILE_INFORMATION facts;
-    if (!file || !::GetFileInformationByHandle(file.get(), &facts))
-        return std::nullopt;
+    // A file that was replaced after it was opened here has no name left. The path is that of
+    // another one then.
+    for (int attempt = 0;; ++attempt) {
+        const Handle file(::CreateFileW(
+            path.c_str(), FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+        if (!file || !::GetFileInformationByHandle(file.get(), &facts))
+            return std::nullopt;
+        if (facts.nNumberOfLinks > 0)
+            break;
+        if (attempt == 20)
+            return std::nullopt;
+    }
     using Kind = FileFacts::Kind;
     const Kind kind = facts.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT ? Kind::Link
                       : facts.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY   ? Kind::Folder
