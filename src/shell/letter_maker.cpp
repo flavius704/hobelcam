@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "shell/letter_maker.h"
 
+#include "shell/text_refusal.h"
 #include "text/outline.h"
 
 #include <utility>
@@ -29,7 +30,9 @@ std::shared_ptr<const Letters> lettersOf(const Wording& wording, const std::atom
                          : text::outlineOf(wording, goesOn);
     if (!outline) {
         const doc::Error& error = outline.error();
-        letters->refused = error.hint.isEmpty() ? error.message : error.message + u' ' + error.hint;
+        letters->refused = refusalText(error.code, error.message, error.data);
+        if (letters->refused == error.message && !error.hint.isEmpty())
+            letters->refused += u' ' + error.hint;
         return letters;
     }
     letters->contours = std::move(outline.value());

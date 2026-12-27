@@ -1,0 +1,207 @@
+// SPDX-License-Identifier: EUPL-1.2
+#include "geom/boolean.h"
+#include "geom/corner.h"
+#include "geom/goes_on.h"
+#include "geom/offset.h"
+#include "support/test_parts.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <functional>
+#include <numbers>
+#include <optional>
+#include <vector>
+
+using namespace hobel::geom;
+
+namespace {
+
+using Contours = std::optional<std::vector<Contour>>;
+using Work = std::function<Contours(const GoesOn&)>;
+using Treat = std::function<CornerOutcome(const Contour&, const GoesOn&)>;
+
+// A ring of `count` arcs or lines around `centre`, uneven, so that the work is not over at once.
+Contour ring(Vec2 centre, double radius, int count, double bulge) {
+    const auto at = [&](int i) {
+        const double angle = 2.0 * std::numbers::pi * i / count;
+        const double r = radius * (1.0 + 0.02 * std::sin(37.0 * angle));
+        return centre + Vec2{r * std::cos(angle), r * std::sin(angle)};
+    };
+    ContourBuilder builder(at(0));
+    for (int i = 1; i < count; ++i)
+        builder.arcTo(at(i), bulge);
+    return *builder.arcTo(at(0), bulge).close();
+}
+
+Contour wave(int count) {
+    ContourBuilder builder({0.0, 0.0});
+    for (int i = 1; i <= count; ++i)
+        builder.lineTo({0.5 * i, 3.0 * std::sin(0.3 * i)});
+    return *builder.open();
+}
+
+// Curves that go on smoothly, so that an offset takes them as one.
+Contour smoothWave(int count) {
+    const auto at = [](double x) { return Vec2{x, 5.0 * std::sin(x / 7.0)}; };
+    const auto along = [](double x) { return Vec2{1.0, 5.0 / 7.0 * std::cos(x / 7.0)}; };
+    constexpr double kStep = 3.0;
+    ContourBuilder builder(at(0.0));
+    for (int i = 0; i < count; ++i) {
+        const double from = kStep * i;
+        const double to = from + kStep;
+        builder.cubicTo(at(from) + kStep / 3.0 * along(from), at(to) - kStep / 3.0 * along(to),
+                        at(to));
+    }
+    return *builder.open();
+}
+
+// A closed comb with `count` teeth, so four corners for each.
+Contour comb(int count) {
+    ContourBuilder builder({0.0, 0.0});
+    for (int i = 0; i < count; ++i) {
+        const double x = 20.0 * i;
+        builder.lineTo({x + 10.0, 0.0});
+        builder.lineTo({x + 10.0, 30.0});
+        builder.lineTo({x + 20.0, 30.0});
+        builder.lineTo({x + 20.0, 0.0});
+    }
+    builder.lineTo({20.0 * count, -50.0});
+    builder.lineTo({0.0, -50.0});
+    return *builder.close();
+}
+
+bool isSame(const CornerOutcome& a, const CornerOutcome& b) {
+    return a.contour.segments() == b.contour.segments() &&
+           std::equal(a.corners.begin(), a.corners.end(), b.corners.begin(), b.corners.end(),
+                      [](const CornerReport& x, const CornerReport& y) {
+                          return x.vertex == y.vertex && x.result == y.result;
+                      });
+}
+
+bool isSame(const Contours& a, const Contours& b) {
+    if (a.has_value() != b.has_value() || (a && a->size() != b->size()))
+        return false;
+    for (std::size_t i = 0; a && i < a->size(); ++i)
+        if ((*a)[i].segments() != (*b)[i].segments())
+            return false;
+    return true;
+}
+
+} // namespace
+
+class TestGoesOn : public QObject {
+    Q_OBJECT
+
+private slots:
+    void asksAndStops_data() {
+        QTest::addColumn<Work>("work");
+        const Region arcs{{ring({0, 0}, 300, 1200, 0.3)}, FillRule::EvenOdd};
+        const Region others{{ring({40, 10}, 300, 1200, -0.2)}, FillRule::EvenOdd};
+        QTest::newRow("merge") << Work([arcs, others](const GoesOn& goesOn) {
+            Region both = arcs;
+            both.contours.push_back(others.contours.front());
+            return mergeOverlaps(both, goesOn);
+        });
+        QTest::newRow("subtract") << Work([arcs, others](const GoesOn& goesOn) {
+            return combine(BooleanOperation::Difference, arcs, others, goesOn);
+        });
+        QTest::newRow("offset outwards") << Work([arcs](const GoesOn& goesOn) {
+            return offset(arcs, 1.5, OffsetCorners::Round, goesOn);
+        });
+        QTest::newRow("offset inwards") << Work([arcs](const GoesOn& goesOn) {
+            return offset(arcs, -1.5, OffsetCorners::Sharp, goesOn);
+        });
+        QTest::newRow("beside a line") << Work([line = wave(1500)](const GoesOn& goesOn) {
+            return parallel(line, 1.0, LineSide::Left, OffsetCorners::Round, goesOn);
+        });
+        QTest::newRow("beside curves") << Work([line = smoothWave(1000)](const GoesOn& goesOn) {
+            return parallel(line, 2.0, LineSide::Left, OffsetCorners::Round, goesOn);
+        });
+        QTest::newRow("around lines") << Work([line = wave(1500)](const GoesOn& goesOn) {
+            return outlineOf({line}, 1.0, OffsetCorners::Round, LineEnds::Round, goesOn);
+        });
+    }
+    void asksAndStops() {
+        QFETCH(Work, work);
+        const Contours alone = work({});
+        QVERIFY(alone && !alone->empty());
+
+        std::vector<double> parts;
+        QVERIFY(isSame(alone, work([&](double part) {
+                           parts.push_back(part);
+                           return true;
+                       })));
+        QVERIFY2(parts.size() >= 10, qPrintable(QString::number(parts.size())));
+        double last = 0.0;
+        for (const double part : parts) {
+            QVERIFY2(part >= last && part <= 1.0,
+                     qPrintable(QStringLiteral("%1 after %2").arg(part).arg(last)));
+            last = part;
+        }
+        // Not all of them at the start or at the end.
+        QVERIFY(parts.front() < 0.3 && parts.back() > 0.6);
+
+        const std::size_t step = std::max<std::size_t>(1, parts.size() / 15);
+        for (std::size_t stop = parts.size(); stop > 0; stop -= std::min(stop, step)) {
+            std::size_t asked = 0;
+            QVERIFY(!work([&](double) { return ++asked < stop; }));
+            QCOMPARE(asked, stop);
+        }
+    }
+
+    void asksAtCorners_data() {
+        QTest::addColumn<Treat>("treat");
+        QTest::newRow("round") << Treat(
+            [](const Contour& c, const GoesOn& goesOn) { return fillet(c, 1.0, {}, goesOn); });
+        QTest::newRow("bevel") << Treat(
+            [](const Contour& c, const GoesOn& goesOn) { return chamfer(c, 1.0, {}, goesOn); });
+        CornerOptions options;
+        options.radius = 1.0;
+        options.largestAngle = 2.0;
+        QTest::newRow("dogbone") << Treat([options](const Contour& c, const GoesOn& goesOn) {
+            return dogbone(c, options, goesOn);
+        });
+        options.cutter = Side::Right;
+        QTest::newRow("T-bone") << Treat([options](const Contour& c, const GoesOn& goesOn) {
+            return tbone(c, options, TboneEdge::Longer, 0.1, {}, goesOn);
+        });
+    }
+    void asksAtCorners() {
+        QFETCH(Treat, treat);
+        const Contour outline = comb(5000);
+        const CornerOutcome alone = treat(outline, {});
+        QVERIFY(alone.contour.segments().size() > outline.segments().size() + 5000);
+
+        std::vector<double> parts;
+        QVERIFY(isSame(alone, treat(outline, [&](double part) {
+                           parts.push_back(part);
+                           return true;
+                       })));
+        QVERIFY2(parts.size() >= 10, qPrintable(QString::number(parts.size())));
+        QVERIFY(std::is_sorted(parts.begin(), parts.end()));
+        QVERIFY(parts.front() < 0.3 && parts.back() > 0.6 && parts.back() <= 1.0);
+
+        const std::size_t step = std::max<std::size_t>(1, parts.size() / 6);
+        for (std::size_t stop = parts.size(); stop > 0; stop -= std::min(stop, step)) {
+            std::size_t asked = 0;
+            const CornerOutcome stopped = treat(outline, [&](double) { return ++asked < stop; });
+            QCOMPARE(asked, stop);
+            QVERIFY(isSame(stopped, CornerOutcome{outline, {}}));
+        }
+    }
+
+    // Fitting arcs to them all takes seconds in a long line.
+    void asksBetweenTheCurvesOfALine() {
+        const Contour line = smoothWave(2000);
+        std::size_t before = 0; // the merging, which has parts of its own
+        QVERIFY(parallel(line, 2.0, LineSide::Left, OffsetCorners::Round, [&](double part) {
+            before += part == 0.0 ? 1 : 0;
+            return true;
+        }));
+        QVERIFY2(before >= 10, qPrintable(QString::number(before)));
+    }
+};
+
+HOBEL_PARTS_TEST_MAIN(TestGoesOn)
+#include "tst_goes_on.moc"

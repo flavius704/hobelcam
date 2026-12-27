@@ -17,6 +17,11 @@
 namespace hobel::geom {
 namespace {
 
+// About how many simple steps these take, for detail::Asking.
+constexpr std::size_t kVertex = 1000; // and what depends on its surroundings comes on top
+constexpr std::size_t kMeeting = 500; // of two segments
+constexpr std::size_t kEdge = 100;    // to find what is near it
+
 struct Method {
     enum class Kind { Dogbone, Tbone, Fillet, Chamfer };
     Kind kind = Kind::Dogbone;
@@ -735,8 +740,10 @@ bool staysBeside(const Segment& a, const Segment& b) {
 }
 
 // Whether a contour that ends where it starts crosses itself. Touching itself is not enough.
-// Not found where it runs along itself, or almost, before it changes sides.
-bool crossesItself(const std::vector<Segment>& segments, const detail::BoxTree& boxes) {
+// Not found where it runs along itself, or almost, before it changes sides. Without meaning if the
+// work is stopped. That much of it is `done`.
+bool crossesItself(const std::vector<Segment>& segments, const detail::BoxTree& boxes,
+                   detail::Asking& asking, double done) {
     const std::size_t n = segments.size();
     std::vector<double> startsAt; // the length of the contour up to each segment
     startsAt.reserve(n);
@@ -767,10 +774,10 @@ bool crossesItself(const std::vector<Segment>& segments, const detail::BoxTree& 
         return false;
     };
     bool found = false;
-    for (std::size_t i = 0; i < n && !found; ++i)
+    for (std::size_t i = 0; i < n && !found && asking.mayGoOn(done, kEdge); ++i)
         boxes.at(detail::grown(boxes.box(i), tol::kSamePoint), [&](std::size_t j) {
             found = j > i && cross(i, j);
-            return !found;
+            return !found && asking.mayGoOn(done, kMeeting);
         });
     return found;
 }
@@ -813,9 +820,11 @@ double fitness(const Segment& edge, Vec2 direction, const Method& method, bool i
 
 class Corners {
 public:
-    Corners(const Contour& contour, const CornerOptions& options, Method method)
+    Corners(const Contour& contour, const CornerOptions& options, Method method,
+            const GoesOn& goesOn)
         : m_segments(contour.segments()), m_closed(contour.closed()), m_options(options),
-          m_method(method), m_trimStart(m_segments.size(), 0.0), m_trimEnd(m_segments.size(), 1.0) {
+          m_method(method), m_asking(goesOn), m_trimStart(m_segments.size(), 0.0),
+          m_trimEnd(m_segments.size(), 1.0) {
         const Vec2 origin = m_segments.front().start();
         m_returns = m_closed || samePlace(origin, m_segments.back().end());
         for (const Segment& segment : m_segments)
@@ -824,8 +833,9 @@ public:
         m_area = std::abs(m_area);
     }
 
-    // Vertex i is a valid interior vertex of the contour.
-    void look(std::size_t vertex, bool chosen);
+    // Looks at these in turn, each a valid interior vertex of the contour. False if the work was
+    // stopped.
+    bool look(const std::vector<std::size_t>& vertices, bool chosen);
 
     std::vector<CornerReport> reports;
 
@@ -833,6 +843,9 @@ public:
     std::pair<std::vector<Segment>, std::size_t> result() const;
 
 private:
+    void look(std::size_t vertex, bool chosen);
+    // To be asked wherever the surroundings of a corner decide how long it takes.
+    bool mayGoOn(std::size_t work) { return m_asking.mayGoOn(m_part, work); }
     CornerResult treat(std::size_t vertex, double angle);
     CornerResult replace(std::size_t vertex, double turn);
     // Whether the turn alone, between straight edges, would move the vertex by less
@@ -840,7 +853,7 @@ private:
     // that is always some way, however smoothly the edges join.
     bool smooth(double turn) const;
     // `shared` are the points where a neighbour's cut may join this one.
-    bool meetsAccepted(const Accepted& accepted, const std::vector<Vec2>& shared) const;
+    bool meetsAccepted(const Accepted& accepted, const std::vector<Vec2>& shared);
     void accept(Accepted accepted);
     bool clearOfContour(const std::vector<Segment>& shape, std::size_t in, std::size_t out,
                         Vec2 corner, Vec2 inExit, Vec2 outExit, const std::vector<Vec2>& shared);
@@ -865,6 +878,8 @@ private:
     bool m_closed;
     const CornerOptions& m_options;
     Method m_method;
+    detail::Asking m_asking;
+    double m_part = 0.0; // of the corners that were looked at
     std::vector<double> m_trimStart;
     std::vector<double> m_trimEnd;
     std::vector<Accepted> m_accepted;
@@ -885,6 +900,14 @@ private:
     std::optional<bool> m_crossesItself;
     std::optional<detail::BoxTree> m_boxes;
 };
+
+bool Corners::look(const std::vector<std::size_t>& vertices, bool chosen) {
+    for (std::size_t i = 0; i < vertices.size() && mayGoOn(kVertex); ++i) {
+        m_part = double(i) / double(vertices.size());
+        look(vertices[i], chosen);
+    }
+    return !m_asking.isStopped();
+}
 
 void Corners::look(std::size_t vertex, bool chosen) {
     const std::size_t n = m_segments.size();
@@ -1028,7 +1051,7 @@ bool holds(const std::vector<Vec2>& points, Vec2 p) {
     return std::any_of(points.begin(), points.end(), [p](Vec2 q) { return samePlace(p, q); });
 }
 
-bool Corners::meetsAccepted(const Accepted& accepted, const std::vector<Vec2>& shared) const {
+bool Corners::meetsAccepted(const Accepted& accepted, const std::vector<Vec2>& shared) {
     const auto meets = [&](const Accepted& other) {
         for (const Segment& mine : accepted.cut)
             for (const Segment& theirs : other.cut) {
@@ -1045,7 +1068,7 @@ bool Corners::meetsAccepted(const Accepted& accepted, const std::vector<Vec2>& s
     for (const Stretch& stretch : m_stretches) {
         stretch.boxes.at(place, [&](std::size_t i) {
             found = meets(m_accepted[stretch.first + i]);
-            return !found;
+            return !found && mayGoOn(kMeeting);
         });
         if (found)
             break;
@@ -1171,7 +1194,7 @@ CornerResult Corners::replace(std::size_t vertex, double turn) {
         const bool intoCorner = runsIntoCorner(vertex, turn, piece, inUsedUp, outUsedUp);
         // Looking for a crossing takes long, and mostly both say the same.
         if (nothingLeft != intoCorner && !m_crossesItself)
-            m_crossesItself = crossesItself(m_segments, boxes());
+            m_crossesItself = crossesItself(m_segments, boxes(), m_asking, m_part);
         if (nothingLeft == intoCorner ? nothingLeft : *m_crossesItself ? intoCorner : nothingLeft)
             return CornerResult::CutsContour;
     }
@@ -1282,7 +1305,7 @@ bool Corners::passesThroughCorner(std::size_t vertex, double tIn, double tOut,
         if (!found && j != inIndex && j != vertex)
             for (const double t : {0.25, 0.5, 0.75})
                 found = found || isInside(m_segments[j].pointAt(t));
-        return !found;
+        return !found && mayGoOn(kMeeting);
     });
     return found;
 }
@@ -1339,7 +1362,7 @@ bool Corners::clearOfContour(const std::vector<Segment>& shape, std::size_t in, 
     bool clear = true;
     boxes().at(detail::grown(boundsOf(shape), tol::kSamePoint), [&](std::size_t j) {
         clear = isClear(j);
-        return clear;
+        return clear && mayGoOn(kMeeting);
     });
     return clear;
 }
@@ -1379,7 +1402,8 @@ std::pair<std::vector<Segment>, std::size_t> Corners::result() const {
     return {std::move(segments), leading};
 }
 
-CornerOutcome process(const Contour& contour, const CornerOptions& options, Method method) {
+CornerOutcome process(const Contour& contour, const CornerOptions& options, Method method,
+                      const GoesOn& goesOn) {
     CornerOutcome outcome{contour, {}};
     const std::size_t n = contour.segments().size();
     const bool valid = options.radius > tol::kSamePoint &&
@@ -1398,7 +1422,7 @@ CornerOutcome process(const Contour& contour, const CornerOptions& options, Meth
     };
 
     const Contour working = reversed ? contour.reversed() : contour;
-    Corners corners(working, options, method);
+    Corners corners(working, options, method, goesOn);
     const bool chosen = !options.vertices.empty();
     std::vector<std::size_t> vertices = options.vertices;
     if (!chosen)
@@ -1422,8 +1446,8 @@ CornerOutcome process(const Contour& contour, const CornerOptions& options, Meth
         const Vec2 q = order[b].start();
         return p.x < q.x || (!(q.x < p.x) && p.y < q.y);
     });
-    for (std::size_t vertex : inWorking)
-        corners.look(vertex, chosen);
+    if (!corners.look(inWorking, chosen))
+        return {contour, {}};
     for (CornerReport report : corners.reports) {
         report.vertex = mapped(report.vertex);
         outcome.corners.push_back(report);
@@ -1455,25 +1479,26 @@ double turnAt(const Contour& contour, std::size_t vertex) {
     return turnBetween(segments[vertex == 0 ? segments.size() - 1 : vertex - 1], segments[vertex]);
 }
 
-CornerOutcome dogbone(const Contour& contour, const CornerOptions& options) {
-    return process(contour, options, Method{});
+CornerOutcome dogbone(const Contour& contour, const CornerOptions& options, const GoesOn& goesOn) {
+    return process(contour, options, Method{}, goesOn);
 }
 
 CornerOutcome tbone(const Contour& contour, const CornerOptions& options, TboneEdge edge,
-                    double largestDeviation, std::optional<Vec2> near) {
-    return process(contour, options, Method{Method::Kind::Tbone, edge, largestDeviation, near});
+                    double largestDeviation, std::optional<Vec2> near, const GoesOn& goesOn) {
+    return process(contour, options, Method{Method::Kind::Tbone, edge, largestDeviation, near},
+                   goesOn);
 }
 
 CornerOutcome fillet(const Contour& contour, double radius,
-                     const std::vector<std::size_t>& vertices) {
+                     const std::vector<std::size_t>& vertices, const GoesOn& goesOn) {
     return process(contour, CornerOptions{Side::Left, radius, 0.0, vertices},
-                   Method{Method::Kind::Fillet, {}, 0.0});
+                   Method{Method::Kind::Fillet, {}, 0.0}, goesOn);
 }
 
 CornerOutcome chamfer(const Contour& contour, double distance,
-                      const std::vector<std::size_t>& vertices) {
+                      const std::vector<std::size_t>& vertices, const GoesOn& goesOn) {
     return process(contour, CornerOptions{Side::Left, distance, 0.0, vertices},
-                   Method{Method::Kind::Chamfer, {}, 0.0});
+                   Method{Method::Kind::Chamfer, {}, 0.0}, goesOn);
 }
 
 } // namespace hobel::geom
