@@ -9,8 +9,8 @@ so HobelCAM cannot run a job on its own today.
 
 - **Draw:** lines, curves, arcs, rectangles, circles, ellipses, polygons and stars. Text so far only by command.
 - **Edit:** nodes and segments, snapping, exact moving, turning, scaling and mirroring by numbers.
-- **Shape:** union, subtract, intersect, offsets with round, sharp or bevelled corners, fillets, chamfers, dogbones and
-  T-bones.
+- **Shape:** union, subtract, intersect, offsets of shapes and of open lines with round, sharp or bevelled corners,
+  fillets, chamfers, dogbones and T-bones.
 - **Repair:** join and close open vectors in several ways, find doubled ones. Import joins nothing by itself.
 - **Prepare the sheet:** Cut Leftover draws the line that keeps the largest rectangle of a sheet, Chop Contour the lines
   that cut the waste around the parts into pieces.

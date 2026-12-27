@@ -3352,7 +3352,9 @@ private slots:
     void offsetsOpenLines() {
         Workshop shop(0);
         QCOMPARE(run(shop.project(), "draw.line",
-                     obj({{"from", QJsonArray{10, 20}}, {"to", QJsonArray{60, 20}}})),
+                     obj({{"on", layerIds(shop)[0]},
+                          {"from", QJsonArray{10, 20}},
+                          {"to", QJsonArray{60, 20}}})),
                  QString());
         QVERIFY(until([&] { return objectsIn(shop.project()) == 1; }));
         action(shop.window, "Select All")->trigger();
