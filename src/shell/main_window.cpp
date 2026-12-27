@@ -320,10 +320,14 @@ void MainWindow::openProject(const QString& path) {
         box->open();
         return;
     }
-    if (const int index = indexOf(found.value()); index >= 0)
-        m_tabs->setCurrentIndex(index);
-    else
+    const int index = indexOf(found.value());
+    if (index < 0) {
         add(found.value(), proto::Mode::Open, {});
+        return;
+    }
+    m_tabs->setCurrentIndex(index);
+    if (ProjectTab* tab = project(index); tab->isLeaving())
+        m_openAgain[tab] = path;
 }
 
 int MainWindow::indexOf(const proto::ProjectPath& path) const {
@@ -399,6 +403,18 @@ void MainWindow::showUnsaved() {
     m_unsaved->open();
 }
 
+void MainWindow::openPassed(const QStringList& files, const QString& token) {
+    // It was about to close, and is wanted again.
+    m_isLeaving = false;
+    for (const QString& file : files)
+        openProject(file);
+    if (!token.isEmpty())
+        qputenv("XDG_ACTIVATION_TOKEN", token.toUtf8());
+    setWindowState(windowState() & ~Qt::WindowMinimized);
+    raise();
+    activateWindow();
+}
+
 void MainWindow::newProject(doc::Size workArea) {
     add(proto::ProjectPath::untitled(), proto::Mode::New,
         {{text("size"), QJsonArray{workArea.width, workArea.height}}});
@@ -415,7 +431,10 @@ ProjectTab* MainWindow::add(proto::ProjectPath path, proto::Mode mode, QJsonObje
         showCurrent();
     });
     connect(tab, &ProjectTab::closed, this, [this, tab] { remove(tab); });
-    connect(tab, &ProjectTab::closeRefused, this, [this] { m_isLeaving = false; });
+    connect(tab, &ProjectTab::closeRefused, this, [this, tab] {
+        m_isLeaving = false;
+        m_openAgain.remove(tab);
+    });
     connect(tab, &ProjectTab::said, this, [this, tab](const QString& message) {
         if (tab == currentProject())
             statusBar()->showMessage(message, kSaidFor);
@@ -433,6 +452,8 @@ ProjectTab* MainWindow::add(proto::ProjectPath path, proto::Mode mode, QJsonObje
 void MainWindow::remove(ProjectTab* tab) {
     m_tabs->removeTab(m_tabs->indexOf(tab));
     tab->deleteLater();
+    if (const QString path = m_openAgain.take(tab); !path.isEmpty())
+        openProject(path);
     showCurrent();
     if (m_isLeaving)
         closeNext();
@@ -500,6 +521,7 @@ void MainWindow::closeEvent(QCloseEvent* event) {
     }
     event->ignore();
     m_isLeaving = true;
+    m_openAgain.clear();
     closeNext();
 }
 

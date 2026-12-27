@@ -89,6 +89,7 @@ public:
     void checkSheet();
     void useTool(const Tool& tool);
     Tool tool() const;
+    bool isLeaving() const { return m_isLeaving; }
     // Asks what has to be asked. Then closed(), or closeRefused() if the person changed
     // their mind or it could not be saved.
     void close();

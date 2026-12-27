@@ -3,7 +3,7 @@ hobel_module(shell SOURCES camera.cpp camera.h canvas.cpp canvas.h frame_maker.c
     corner_picker.cpp corner_picker.h draw_panel.cpp draw_panel.h draw_tool.cpp draw_tool.h import_dialog.cpp import_dialog.h
     check_panel.cpp check_panel.h main_window.cpp main_window.h named_list.cpp named_list.h
     new_project_dialog.cpp new_project_dialog.h
-    hand.h node_editor.cpp node_editor.h node_hand.cpp node_hand.h node_panel.cpp node_panel.h
+    file_inbox.cpp file_inbox.h hand.h node_editor.cpp node_editor.h node_hand.cpp node_hand.h node_panel.cpp node_panel.h
     number_line.cpp number_line.h number_text.cpp number_text.h project_client.cpp project_client.h project_tab.cpp project_tab.h
     scissors.cpp scissors.h sheet_index.cpp sheet_index.h snap_mark.cpp snap_mark.h sheet_painter.cpp sheet_painter.h
     path_panel.cpp path_panel.h path_tools.cpp path_tools.h side_panel.cpp side_panel.h

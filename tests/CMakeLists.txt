@@ -251,6 +251,15 @@ add_test(NAME review_offset_thin_ends COMMAND review_offset_thin_ends)
 add_executable(review_offset_tight_bends unit/review_offset_tight_bends.cpp)
 target_link_libraries(review_offset_tight_bends PRIVATE hobel_flags hobel_geom)
 add_test(NAME review_offset_tight_bends COMMAND review_offset_tight_bends)
+hobel_test(tst_file_inbox SOURCES unit/tst_file_inbox.cpp support/widget_test_main.h
+    DEPENDS hobel_shell)
+target_compile_definitions(tst_file_inbox PRIVATE HOBEL_WINDOW="$<TARGET_FILE:hobelcam>")
+add_dependencies(tst_file_inbox hobelcam)
+hobel_test(review_open_window SOURCES unit/review_open_window.cpp support/widget_test_main.h
+    DEPENDS hobel_shell)
+target_compile_definitions(review_open_window PRIVATE HOBEL_WINDOW="$<TARGET_FILE:hobelcam>"
+    HOBEL_PROGRAM="$<TARGET_FILE:hobel>")
+add_dependencies(review_open_window hobelcam hobel)
 hobel_test(tst_sheet_index SOURCES unit/tst_sheet_index.cpp DEPENDS hobel_shell)
 hobel_test(tst_corner_picker SOURCES unit/tst_corner_picker.cpp DEPENDS hobel_shell)
 hobel_test(tst_transformer SOURCES unit/tst_transformer.cpp DEPENDS hobel_shell)

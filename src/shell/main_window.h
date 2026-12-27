@@ -3,6 +3,7 @@
 
 #include "shell/project_tab.h"
 
+#include <QHash>
 #include <QMainWindow>
 #include <QPointer>
 #include <QProcess>
@@ -33,6 +34,9 @@ public:
     // Asks which projects to recover, if a crash left changes that were not saved. It takes a
     // moment to find out.
     void offerUnsaved();
+    // Opened elsewhere, and this window is to show them. Some desktops let it come to the front
+    // only with the token that they gave to the program that was started.
+    void openPassed(const QStringList& files, const QString& token);
 
     int projectCount() const;
     ProjectTab* project(int index) const;
@@ -94,6 +98,8 @@ private:
     std::unique_ptr<QProcess> m_looking; // for unsaved projects
     Unasked m_unasked = Unasked::Yes;    // whether anybody waits for what it finds
     QPointer<UnsavedDialog> m_unsaved;
+    // Files that were asked for while their tabs were closing already.
+    QHash<ProjectTab*, QString> m_openAgain;
 };
 
 } // namespace hobel::shell

@@ -177,6 +177,10 @@ ProjectPath ProjectPath::untitled() {
     return {kUntitled + randomId(), {}};
 }
 
+ProjectPath ProjectPath::ofTheWindow() {
+    return {QStringLiteral("window:"), {}};
+}
+
 std::optional<ProjectPath> ProjectPath::readUntitled(const QString& text) {
     if (!text.startsWith(kUntitled) || !isRandomId(QStringView(text).sliced(kUntitled.size())))
         return std::nullopt;
