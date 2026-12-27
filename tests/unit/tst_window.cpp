@@ -15149,6 +15149,68 @@ private slots:
         QCOMPARE(shop.canvas().drawing()->numbers()[0], third);
     }
 
+    // The end of an arc too, if it was chosen on something.
+    void undoneNumberLeavesASnappedEnd() {
+        Workshop shop(0);
+        const double third = 100.0 + 1.0 / 3.0;
+        line(shop, {third, third}, {20, 20});
+        action(shop.window, "Arc")->trigger();
+        const Strip strip{shop};
+        shop.click({200, 100});
+        shop.click({third, third});
+        QCOMPARE(shop.canvas().drawing()->numbers()[2], third);
+        shop.go({150, 150});
+        strip.type(str("end-x 7"));
+        QTest::keyClick(&strip.number("end-x"), Qt::Key_Z, Qt::ControlModifier);
+        shop.go({150, 160});
+        QEXPECT_FAIL("", "known: M5-38, the end is at the number that is shown, 100.333", Continue);
+        QCOMPARE(shop.canvas().drawing()->numbers()[2], third);
+    }
+
+    // A corner that was typed before the click, and taken back after it.
+    void undoneNumberFromBeforeTheClick() {
+        for (const char* tool : {"Rectangle", "Ellipse", "Arc"}) {
+            Workshop shop(0);
+            shop.canvas().setSnapping(false);
+            action(shop.window, tool)->trigger();
+            const Strip strip{shop};
+            shop.go({150, 100});
+            strip.type(str("x 50"));
+            shop.click({200, 100});
+            shop.go({300, 200});
+            const auto& numbers = shop.canvas().drawing()->numbers();
+            QCOMPARE(numbers[0], 50.0);
+            QLineEdit& x = strip.number("x");
+            QVERIFY(x.isUndoAvailable());
+            while (x.isUndoAvailable())
+                x.undo();
+            QVERIFY2(std::abs(numbers[0] - 200.0) < 1.0, tool);
+            QVERIFY(!shop.canvas().drawing()->isAnyTyped());
+        }
+    }
+
+    // What is typed stays letter by letter as it is while the mouse moves.
+    void typedNumbersKeepTheirLetters() {
+        Workshop shop(0);
+        action(shop.window, "Rectangle")->trigger();
+        const Strip strip{shop};
+        shop.click({200, 100});
+        QLineEdit& width = strip.number("width");
+        for (const char* typedNow :
+             {"5,", "5.", "05", "+5", "5,00", " 5", "-", "0", "1e", "5.12345678"}) {
+            width.setFocus();
+            width.selectAll();
+            QTest::keyClicks(&width, str(typedNow));
+            const QString text = width.text();
+            const int at = width.cursorPosition();
+            shop.go({300, 200});
+            shop.go({310, 190});
+            QCOMPARE(width.text(), text);
+            QCOMPARE(width.cursorPosition(), at);
+            QVERIFY(width.isUndoAvailable());
+        }
+    }
+
     // Undo, and then Redo in the field.
     void redoneNumberHoldsAgain() {
         Workshop shop(0);
@@ -15307,6 +15369,35 @@ private slots:
         QCOMPARE(numbers[2], 80.0);
         QCOMPARE(writing.strip.number("x").text(), numberText(roundedTo(numbers[0], 1000.0)));
         QCOMPARE(writing.strip.number("y").text(), numberText(roundedTo(numbers[1], 1000.0)));
+    }
+
+    // All digits of it, but not in a field where the person is typing something else by now.
+    void refusedTextAndItsPlaceTypedAgain() {
+        QSettings().remove(str("draw"));
+        Workshop shop(0);
+        action(shop.window, "Text")->trigger();
+        const Writing writing{shop};
+        const QString lacking = str("Long words ") + QChar(0xE123);
+        shop.go({250, 150});
+        writing.text().setPlainText(lacking);
+        writing.strip.type(str("x 50.12345 y 60.12345"));
+        writing.strip.enter("y");
+        shop.go({300, 200});
+        writing.strip.type(str("y 7"));
+        QVERIFY(until([&] { return !shop.messages.isEmpty(); }));
+        QCOMPARE(writing.text().toPlainText(), lacking);
+        const auto& numbers = shop.canvas().drawing()->numbers();
+        QCOMPARE(numbers[0], 50.12345);
+        QCOMPARE(readNumber(writing.strip.number("x").text()), std::optional(50.12345));
+        QCOMPARE(numbers[1], 7.0);
+        QLineEdit& y = writing.strip.number("y");
+        QCOMPARE(y.text(), str("7"));
+        QVERIFY(y.hasFocus());
+        QTest::keyClicks(&y, str("5"));
+        QCOMPARE(numbers[1], 75.0);
+        // The next drag of the mouse leaves the typed place alone.
+        shop.go({310, 210});
+        QCOMPARE(shop.canvas().drawing()->numbers()[0], 50.12345);
     }
 
     // Half a number is no reason either, and it can be typed to its end.
