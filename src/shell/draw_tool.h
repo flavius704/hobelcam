@@ -202,7 +202,7 @@ private:
     std::vector<Node> m_nodes;
     bool m_isEndSet = false;               // of an arc
     std::optional<geom::Vec2> m_placedEnd; // where a click set it, also if other numbers were typed
-    std::optional<Bend> m_bend;       // as the mouse says
+    std::optional<Bend> m_bend;            // as the mouse says
     std::optional<Bend> m_bendBefore; // of the last arc, which may be made again somewhere else
     Lettering m_lettering;
     std::shared_ptr<const Letters> m_letters; // may be those of what it was before
