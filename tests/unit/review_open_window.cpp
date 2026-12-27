@@ -9,6 +9,8 @@
 
 #include <QDir>
 #include <QElapsedTimer>
+#include <QFileInfo>
+#include <QGuiApplication>
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QPointer>
@@ -17,6 +19,7 @@
 #include <QTemporaryDir>
 #include <QTest>
 #include <QThread>
+#include <QTimer>
 
 #include <algorithm>
 #include <future>
@@ -191,6 +194,46 @@ private slots:
         QCOMPARE(isPassed, isWhole);
     }
 
+    // As above, with a window that does read, but slowly.
+    void aLongListToASlowWindow_data() {
+        QTest::addColumn<int>("pause");
+        QTest::newRow("too slow") << 200;
+        QTest::newRow("just about") << 55;
+        QTest::newRow("in time") << 10;
+    }
+    void aLongListToASlowWindow() {
+        QFETCH(int, pause);
+        auto lock = proto::PathLock::take(registry(), proto::ProjectPath::ofTheWindow());
+        QVERIFY(lock);
+        proto::Registration place(std::move(lock).value());
+        QLocalServer server;
+        QVERIFY(proto::listenPrivately(server, place.address().value()));
+        QVERIFY(!place.publish());
+        QStringList files;
+        for (int i = 0; i < 5000; ++i)
+            files << QStringLiteral("/a/%1/").arg(i) + QString(200, u'y');
+        auto start = std::async(std::launch::async, [registry = registry(), files] {
+            return FileInbox::pass(registry, files, 1000ms);
+        });
+        QVERIFY(server.waitForNewConnection(5000));
+        const std::unique_ptr<QLocalSocket> socket(server.nextPendingConnection());
+        socket->setReadBufferSize(64 * 1024);
+        socket->write(proto::frameBytes(proto::FrameKind::Message, "{\"ready\":true}").value());
+        QVERIFY(socket->flush());
+        proto::FrameReader reader(proto::FrameReader::End::Host);
+        bool isWhole = false;
+        while (!isWhole && (socket->bytesAvailable() > 0 || socket->waitForReadyRead(500))) {
+            const QByteArray bytes = socket->readAll();
+            QByteArrayView left = bytes;
+            while (!left.isEmpty())
+                isWhole = reader.read(left).has_value() || isWhole;
+            QThread::msleep(static_cast<unsigned long>(pause));
+        }
+        const bool isPassed = start.get();
+        qInfo("passed: %d", isPassed);
+        QCOMPARE(isPassed, isWhole);
+    }
+
     void strangeMessages_data() {
         QTest::addColumn<QByteArray>("bytes");
         const auto framed = [](const char* text) {
@@ -301,6 +344,95 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(window.project(0)->isReady(), 20000);
     }
 
+    // The file whose tab is closing twice, and between them another one of the same name.
+    void severalWhileATabIsClosing() {
+        const QString name = QStringLiteral("a.hbl");
+        const QString a = makeFile(QStringLiteral("a"), name) + u'/' + name;
+        const QString other = makeFile(QStringLiteral("b"), name) + u'/' + name;
+        shell::MainWindow window({registry(), QStringLiteral(HOBEL_PROGRAM), {}});
+        window.show();
+        window.openProject(a);
+        QVERIFY(QTest::qWaitFor([&] { return window.project(0)->isReady(); }, 20000));
+        const QPointer<shell::ProjectTab> old = window.project(0);
+        window.close();
+        window.openPassed({a}, {});
+        window.openPassed({other}, {});
+        window.openPassed({a}, {});
+        QTRY_VERIFY_WITH_TIMEOUT(!old, 20000);
+        QTest::qWait(300);
+        QVERIFY(window.isVisible());
+        QCOMPARE(window.projectCount(), 2);
+        QStringList open;
+        for (int i = 0; i < 2; ++i) {
+            QVERIFY(QTest::qWaitFor([&] { return window.project(i)->isReady(); }, 20000));
+            open << window.project(i)->client().path();
+        }
+        QVERIFY(open.contains(QFileInfo(a).canonicalFilePath()));
+        QVERIFY(open.contains(QFileInfo(other).canonicalFilePath()));
+
+        // Nothing is left over from that.
+        const QPointer<shell::ProjectTab> first = window.project(0);
+        first->close();
+        QTRY_VERIFY_WITH_TIMEOUT(!first, 20000);
+        QTest::qWait(300);
+        QCOMPARE(window.projectCount(), 1);
+        window.close();
+        QTRY_VERIFY_WITH_TIMEOUT(!window.isVisible(), 20000);
+        QCOMPARE(window.projectCount(), 0);
+    }
+
+    // At any moment of the closing. If the window takes the file it shows it, and otherwise it
+    // goes and the start opens the file itself.
+    void whileTheWindowCloses() {
+        // Qt says that the last window has closed only while the application runs.
+        QTimer::singleShot(0, this, [this] {
+            closeAndPass();
+            QCoreApplication::quit();
+        });
+        QCoreApplication::exec();
+    }
+
+private:
+    void closeAndPass() {
+        const QString a =
+            makeFile(QStringLiteral("a"), QStringLiteral("a.hbl")) + QStringLiteral("/a.hbl");
+        QGuiApplication::setQuitOnLastWindowClosed(false);
+        int taken = 0;
+        const QSignalSpy ended(qGuiApp, &QGuiApplication::lastWindowClosed);
+        for (int delay = 0; delay < 120; delay += 3) {
+            // As in main().
+            FileInbox inbox(registry());
+            QVERIFY(inbox.take());
+            shell::MainWindow window({registry(), QStringLiteral(HOBEL_PROGRAM), {}});
+            window.show();
+            connect(&inbox, &FileInbox::arrived, &window, &shell::MainWindow::openPassed);
+            connect(qGuiApp, &QGuiApplication::lastWindowClosed, &inbox, &FileInbox::stop);
+            window.openProject(a);
+            QVERIFY(QTest::qWaitFor([&] { return window.project(0)->isReady(); }, 20000));
+            const QPointer<shell::ProjectTab> old = window.project(0);
+            window.close();
+            auto start = std::async(std::launch::async, [registry = registry(), a, delay] {
+                QThread::msleep(static_cast<unsigned long>(delay));
+                return FileInbox::pass(registry, {a}, 5s);
+            });
+            QVERIFY(QTest::qWaitFor([&] { return start.wait_for(0s) == std::future_status::ready; },
+                                    20000));
+            QTRY_VERIFY_WITH_TIMEOUT(!old, 20000);
+            if (start.get()) {
+                ++taken;
+                QVERIFY2(window.isVisible(), qPrintable(QString::number(delay)));
+                QCOMPARE(window.projectCount(), 1);
+                QVERIFY2(QTest::qWaitFor([&] { return window.project(0)->isReady(); }, 20000),
+                         qPrintable(window.project(0)->client().error().message));
+            } else {
+                QTRY_VERIFY_WITH_TIMEOUT(!window.isVisible(), 5000);
+                QVERIFY(!ended.isEmpty());
+            }
+        }
+        qInfo("%d of 40 were taken", taken);
+    }
+
+private slots:
     // ---- With real programs
 
     // Relative names from different folders, and strange ones. All of them have to be open at the
