@@ -18,6 +18,7 @@ enum class SvgStyles::Property : std::uint8_t {
     StrokeWidth,
     StrokeDasharray,
     ClipPath,
+    Overflow,
     Mask,
     Marker,
     MarkerStart,
@@ -33,6 +34,9 @@ namespace {
 constexpr std::size_t kMostUnread = 1000;
 // Reading this much of an attribute counts as much as looking at one rule.
 constexpr qsizetype kLettersPerWork = 32;
+// What an element's own style weighs. All selectors weigh less.
+constexpr int kStyle = 1 << 26;
+constexpr int kHeaviest = kStyle - 2;
 
 bool isSpace(QChar c) {
     return c == u' ' || c == u'\t' || c == u'\n' || c == u'\r' || c == u'\f';
@@ -173,6 +177,7 @@ std::optional<SvgStyles::Property> SvgStyles::propertyOf(QStringView name) {
         {QStringLiteral("stroke-dasharray"), Property::StrokeDasharray},
         {QStringLiteral("clip-path"), Property::ClipPath},
         {QStringLiteral("mask"), Property::Mask},
+        {QStringLiteral("overflow"), Property::Overflow},
         {QStringLiteral("marker"), Property::Marker},
         {QStringLiteral("marker-start"), Property::MarkerStart},
         {QStringLiteral("marker-mid"), Property::MarkerMid},
@@ -237,8 +242,8 @@ std::optional<SvgStyles::Rule> SvgStyles::ruleOf(QStringView selector) {
                 compound.id = name;
             else
                 return {};
-            // More than this many names in one selector do not occur.
-            rule.specificity += isClass ? 1 << 8 : 1 << 16;
+            // More than this many names in one selector do not occur in earnest.
+            rule.specificity = std::min(rule.specificity + (isClass ? 1 << 8 : 1 << 16), kHeaviest);
         }
         if (at == from)
             return {};
@@ -334,7 +339,7 @@ SvgStyles::SvgStyles(const SvgTree& tree) : m_tree(tree) {
 }
 
 bool SvgStyles::matches(const Compound& compound, const SvgNode& node) {
-    m_work += compound.classes.isEmpty() ? 1 : 1 + node.classes.size();
+    m_work += compound.classes.isEmpty() ? 1 : 1 + compound.classes.size();
     return node.space == SvgNamespace::Svg &&
            (compound.type.isEmpty() || compound.type == node.name) &&
            (compound.id.isEmpty() || compound.id == node.id) &&
@@ -409,20 +414,18 @@ SvgLook SvgStyles::look(std::size_t index, const SvgLook& around) {
     if (!m_rules.empty() && node.space == SvgNamespace::Svg) {
         collect(m_forAny);
         collectOf(m_byType, node.name);
-        QStringList classes = node.classes;
-        classes.removeDuplicates();
-        for (const QString& name : std::as_const(classes))
+        m_work += node.classes.size();
+        for (const QString& name : node.classes)
             collectOf(m_byClass, name);
         if (!node.id.isEmpty())
             collectOf(m_byId, node.id);
         std::sort(rules.begin(), rules.end());
     }
     constexpr int kSheet = 1;
-    constexpr int kStyle = 1 << 26;
     constexpr int kImportant = 1 << 27;
     for (const std::size_t rule : rules) {
         m_work += static_cast<qint64>(m_blocks[m_rules[rule].block].size());
-        const int weight = kSheet + std::min(m_rules[rule].specificity, kStyle - 2);
+        const int weight = kSheet + std::min(m_rules[rule].specificity, kHeaviest);
         for (const Declaration& d : m_blocks[m_rules[rule].block])
             set(d.property, d.value, weight + (d.important ? kImportant : 0));
     }
@@ -435,6 +438,7 @@ SvgLook SvgStyles::look(std::size_t index, const SvgLook& around) {
     SvgLook look = around;
     look.displayed = true;
     look.clipped = false;
+    look.overflows = false;
     look.transform = {};
     look.transformWrong = false;
     // Empty if it is not set, or as it is around.
@@ -452,6 +456,8 @@ SvgLook SvgStyles::look(std::size_t index, const SvgLook& around) {
             opaque = isMoreThanZero(v);
     };
     look.displayed = !isNone(value(Property::Display));
+    if (const QStringView v = value(Property::Overflow); !v.isEmpty())
+        look.overflows = v == u"visible" || v == u"auto";
     if (const QStringView v = value(Property::Visibility); !v.isEmpty())
         look.visible = v != u"hidden" && v != u"collapse";
     if (const QStringView v = value(Property::Opacity); !v.isEmpty())

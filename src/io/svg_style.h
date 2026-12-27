@@ -34,6 +34,7 @@ struct SvgLook {
     // Only of the element itself.
     bool displayed = true;
     bool clipped = false; // or masked
+    bool overflows = false; // what reaches out of a view of its own is seen
     geom::Transform transform;
     bool transformWrong = false; // then it counts as none
 
@@ -57,7 +58,7 @@ public:
 
 private:
     enum class Property : std::uint8_t;
-    static constexpr std::size_t kProperties = 18;
+    static constexpr std::size_t kProperties = 19;
     struct Declaration {
         Property property;
         QString value;

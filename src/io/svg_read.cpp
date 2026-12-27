@@ -2,6 +2,7 @@
 #include "io/svg_read.h"
 
 #include "geom/shapes.h"
+#include "geom/tolerance.h"
 #include "io/import_builder.h"
 #include "io/svg_path.h"
 #include "io/svg_style.h"
@@ -101,6 +102,15 @@ QString decodedId(const QString& id) {
     return name;
 }
 
+// A view that hides what reaches out of it, on the way to an element.
+struct Window {
+    Transform toSheet;
+    SvgBox box; // before `toSheet`
+    QString name;
+    Window* outer;
+    bool isNoted = false;
+};
+
 struct Viewport {
     double width = 0;
     double height = 0;
@@ -111,6 +121,7 @@ struct Around {
     Transform toSheet;
     SvgLook look;
     Viewport viewport;
+    Window* window = nullptr;
     std::optional<std::size_t> layer;
     bool hidden = false;
     bool copy = false; // of a "use" element
@@ -134,6 +145,8 @@ private:
     bool drawUse(std::size_t node, const Around& around);
     bool drawInView(std::size_t node, Around around, const SvgNode* use);
     bool drawShape(std::size_t node, const Around& around);
+    // Of the views that do not show all of it.
+    void noteWindows(const std::vector<geom::Contour>& contours, Window* window);
 
     std::optional<double> length(const SvgNode& node, QStringView name, double whole) const;
     std::optional<SvgOutline> outlineOf(const SvgNode& node, const Around& around) const;
@@ -290,6 +303,8 @@ bool Reader::drawShape(std::size_t index, const Around& around) {
         return true;
     }
 
+    noteWindows(contours, around.window);
+
     std::size_t layer = 0;
     if (around.layer) {
         layer = *around.layer;
@@ -383,8 +398,36 @@ bool Reader::drawInView(std::size_t index, Around around, const SvgNode* use) {
         inside = svgFit(*box, view, node.value(u"preserveAspectRatio"));
         around.viewport = {box->width, box->height};
     }
+    Window window{around.toSheet, view, node.name, around.window};
+    if (!around.look.overflows && view.width > 0 && view.height > 0)
+        around.window = &window;
     around.toSheet = compose(around.toSheet, inside);
     return drawChildren(index, around);
+}
+
+void Reader::noteWindows(const std::vector<geom::Contour>& contours, Window* window) {
+    for (; window; window = window->outer) {
+        const std::optional<Transform> back = window->toSheet.inverse();
+        if (window->isNoted || !back)
+            continue;
+        geom::Bounds shown;
+        shown.include(geom::Vec2{window->box.x, window->box.y});
+        shown.include(
+            geom::Vec2{window->box.x + window->box.width, window->box.y + window->box.height});
+        // In the units of the view, so that a turned one is right too.
+        const double margin =
+            geom::tol::kJoinGap / std::sqrt(std::abs(window->toSheet.determinant()));
+        for (const geom::Contour& contour : contours) {
+            m_drawn += static_cast<qint64>(contour.segments().size());
+            const geom::Bounds all = contour.transformed(*back).bounds();
+            if (all.min.x < shown.min.x - margin || all.min.y < shown.min.y - margin ||
+                all.max.x > shown.max.x + margin || all.max.y > shown.max.y + margin) {
+                window->isNoted = true;
+                m_builder.note("clipped", window->name);
+                break;
+            }
+        }
+    }
 }
 
 bool Reader::drawUse(std::size_t index, const Around& around) {
@@ -540,12 +583,17 @@ std::optional<QString> Reader::layerNameOf(const SvgNode& node) const {
     return {};
 }
 
+// Of the layer around one, to be put before its name.
+constexpr qsizetype kLongestBefore = 255;
+
 QString Reader::freeName(const QString& name, std::optional<std::size_t> parent) {
     QString wanted = name.simplified();
     if (wanted.isEmpty())
         wanted = QStringLiteral("Layer");
+    // A long name before each of many layers would fill the memory.
     if (m_names.contains(wanted) && parent)
-        wanted = m_builder.layers()[*parent].name + u'/' + wanted;
+        if (const QString& outer = m_builder.layers()[*parent].name; outer.size() <= kLongestBefore)
+            wanted = outer + u'/' + wanted;
     QString free = wanted;
     // Starting again at 2 each time would take long for a thousand layers of one name.
     while (m_names.contains(free)) {

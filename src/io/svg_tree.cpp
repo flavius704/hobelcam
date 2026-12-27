@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "io/svg_tree.h"
 
+#include <QStringConverter>
 #include <QXmlStreamReader>
 
 #include <algorithm>
+#include <functional>
+#include <map>
 #include <utility>
 
 namespace hobel::io {
@@ -12,6 +15,7 @@ namespace {
 
 // Drawing goes down the tree with a function that calls itself.
 constexpr std::size_t kDeepestNode = 256;
+constexpr qsizetype kMostAttributes = 1000; // of one element; no program writes nearly as many
 
 SvgNamespace spaceOf(QStringView uri) {
     if (uri == u"http://www.w3.org/2000/svg")
@@ -48,18 +52,27 @@ SvgNamespace usualMeaning(QStringView prefix) {
 class Namespaces {
 public:
     void declare(const QString& prefix, QStringView uri) {
-        m_declared.emplace_back(prefix, spaceOf(uri));
+        m_meanings[prefix].push_back(spaceOf(uri));
+        m_declared.push_back(prefix);
     }
     SvgNamespace of(QStringView prefix) const {
-        const auto found = std::find_if(m_declared.rbegin(), m_declared.rend(),
-                                        [&](const auto& d) { return d.first == prefix; });
-        return found != m_declared.rend() ? found->second : usualMeaning(prefix);
+        const auto found = m_meanings.find(prefix);
+        return found != m_meanings.end() ? found->second.back() : usualMeaning(prefix);
     }
     std::size_t count() const { return m_declared.size(); }
-    void backTo(std::size_t count) { m_declared.resize(count); }
+    void backTo(std::size_t count) {
+        for (; m_declared.size() > count; m_declared.pop_back()) {
+            const auto found = m_meanings.find(m_declared.back());
+            found->second.pop_back();
+            if (found->second.empty())
+                m_meanings.erase(found);
+        }
+    }
 
 private:
-    std::vector<std::pair<QString, SvgNamespace>> m_declared;
+    std::vector<QString> m_declared;
+    // The last one counts. A file can declare a great many.
+    std::map<QString, std::vector<SvgNamespace>, std::less<>> m_meanings;
 };
 
 std::pair<QStringView, QStringView> parts(QStringView qualified) {
@@ -68,6 +81,105 @@ std::pair<QStringView, QStringView> parts(QStringView qualified) {
         return {QStringView(), qualified};
     return {qualified.first(colon), qualified.sliced(colon + 1)};
 }
+
+// Qt compares each attribute of an element with all others of it, and nothing stops it on the
+// way. So they are counted before it reads the file, by the equals signs in a tag. Only what is
+// needed to know tags from other text is looked at; whether it is XML at all, Qt says.
+class AttributeCounter {
+public:
+    explicit AttributeCounter(QByteArrayView file) : m_file(file) {
+        const auto encoding = QStringConverter::encodingForData(file, u'<');
+        switch (encoding.value_or(QStringConverter::Utf8)) {
+        case QStringConverter::Utf16LE:
+            m_width = 2;
+            break;
+        case QStringConverter::Utf16BE:
+            m_width = 2;
+            m_low = 1;
+            break;
+        case QStringConverter::Utf32LE:
+            m_width = 4;
+            break;
+        case QStringConverter::Utf32BE:
+            m_width = 4;
+            m_low = 3;
+            break;
+        default:
+            break;
+        }
+        m_count = file.size() / m_width;
+    }
+
+    bool isAnyOver(qsizetype most) const {
+        qsizetype at = 0;
+        while (at < m_count) {
+            if (letter(at) != '<')
+                ++at;
+            else if (isAt(at, "<!--"))
+                at = after(at + 4, "-->");
+            else if (isAt(at, "<![CDATA["))
+                at = after(at + 9, "]]>");
+            else if (isAt(at, "<?"))
+                at = after(at + 2, "?>");
+            else if (!isOver(at, most))
+                continue;
+            else
+                return true;
+        }
+        return false;
+    }
+
+private:
+    // 0 for all that is not ASCII.
+    char letter(qsizetype at) const {
+        const char* const from = m_file.data() + at * m_width;
+        for (qsizetype i = 0; i < m_width; ++i)
+            if (i != m_low && from[i] != 0)
+                return 0;
+        return from[m_low];
+    }
+    bool isAt(qsizetype at, QLatin1StringView text) const {
+        if (text.size() > m_count - at)
+            return false;
+        for (qsizetype i = 0; i < text.size(); ++i)
+            if (letter(at + i) != text[i].toLatin1())
+                return false;
+        return true;
+    }
+    bool isAt(qsizetype at, const char* text) const { return isAt(at, QLatin1StringView(text)); }
+    qsizetype after(qsizetype at, const char* text) const {
+        const QLatin1StringView end(text);
+        for (; at < m_count; ++at)
+            if (letter(at) == end.front().toLatin1() && isAt(at, end))
+                return at + end.size();
+        return m_count;
+    }
+    // Moves `at` behind the tag.
+    bool isOver(qsizetype& at, qsizetype most) const {
+        char quote = 0;
+        qsizetype count = 0;
+        for (++at; at < m_count; ++at) {
+            const char c = letter(at);
+            if (quote != 0) {
+                if (c == quote)
+                    quote = 0;
+            } else if (c == '"' || c == '\'') {
+                quote = c;
+            } else if (c == '=') {
+                if (++count > most)
+                    return true;
+            } else if (c == '>' || c == '<') {
+                return false; // a "<" begins the next one
+            }
+        }
+        return false;
+    }
+
+    QByteArrayView m_file;
+    qsizetype m_width = 1; // of a letter, in bytes
+    qsizetype m_low = 0;   // where in it ASCII is
+    qsizetype m_count = 0;
+};
 
 struct Open {
     std::size_t node;
@@ -95,6 +207,14 @@ QString SvgNode::value(QStringView wanted, SvgNamespace in) const {
 
 SvgTree readSvgTree(QByteArrayView file, qint64 mostNodes) {
     SvgTree tree;
+    if (AttributeCounter(file).isAnyOver(kMostAttributes)) {
+        tree.error =
+            failure("limit", QStringLiteral("The file has an element with more than %1 attributes.")
+                                 .arg(kMostAttributes));
+        tree.error->measured = kMostAttributes + 1;
+        tree.error->allowed = kMostAttributes;
+        return tree;
+    }
     // Without a copy; it lives as long as the reader.
     QXmlStreamReader xml(QByteArray::fromRawData(file.data(), file.size()));
     xml.setNamespaceProcessing(false);
@@ -148,7 +268,9 @@ SvgTree readSvgTree(QByteArrayView file, qint64 mostNodes) {
                 return tree;
             }
             node.id = node.value(u"id");
-            node.classes = node.value(u"class").simplified().split(u' ', Qt::SkipEmptyParts);
+            const QStringList classes =
+                node.value(u"class").simplified().split(u' ', Qt::SkipEmptyParts);
+            node.classes = QSet<QString>(classes.begin(), classes.end());
             if (!node.id.isEmpty() && !tree.byId.contains(node.id))
                 tree.byId.insert(node.id, index);
             if (!open.empty()) {
