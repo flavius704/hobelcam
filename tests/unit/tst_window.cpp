@@ -8357,6 +8357,76 @@ private slots:
                  qPrintable(frameOf(shop, 0)));
     }
 
+    // What was entered is about the point that was shown then, although it waits.
+    void pointsBehindOrders_data() {
+        QTest::addColumn<bool>("isDragged");
+        QTest::newRow("another place") << false;
+        QTest::newRow("dragged") << true;
+    }
+
+    void pointsBehindOrders() {
+        QFETCH(const bool, isDragged);
+        QSettings().remove(str("transformTool"));
+        Workshop shop(1);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        numbers.anchor(Anchor::LowerLeft);
+        QVERIFY(numbers.isAt({10, 10}));
+        const std::int64_t revision = shop.project().view()->revision;
+        numbers.enter("angle", "90");
+        numbers.enter("angle", "90");
+        if (isDragged)
+            Pulling{shop, {Handle::Kind::Point}}.drag({100, 100}, Qt::ControlModifier);
+        else
+            numbers.anchor(Anchor::UpperRight);
+        QCOMPARE(shop.project().view()->revision, revision);
+        QVERIFY(numbers.brings("-40.00,-20.00 10.00,10.00"));
+        QCOMPARE(shop.messages, QStringList{});
+        // The next one is about the new point, which went along with nothing but moves and sizes.
+        const auto point = shop.canvas().reference();
+        QVERIFY(point && geom::distance(*point, {10, 10}) > 1.0);
+        numbers.enter("angle", "180");
+        QVERIFY(until([&] { return frameOf(shop, 0) != str("-40.00,-20.00 10.00,10.00"); }));
+        const geom::Vec2 corner = contoursOf(shop, 0).front().bounds().min;
+        QVERIFY(geom::distance(corner, 2.0 * *point - geom::Vec2{10, 10}) < 1e-6);
+    }
+
+    // Escape takes back what the mouse did, not what was typed before it.
+    void typedNumbersOutliveEscape_data() {
+        QTest::addColumn<Handle>("handle");
+        QTest::addColumn<QString>("field");
+        QTest::newRow("point") << Handle{Handle::Kind::Point} << str("toX");
+        QTest::newRow("size") << kRight << str("width");
+        QTest::newRow("turn") << kTurn << str("angle");
+    }
+
+    void typedNumbersOutliveEscape() {
+        QFETCH(const Handle, handle);
+        QFETCH(const QString, field);
+        const QByteArray name = field.toLatin1();
+        QSettings().remove(str("transformTool"));
+        Workshop shop(1);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        numbers.type(name.constData(), "77");
+        Pulling pulling{shop, handle};
+        pulling.take(Qt::ControlModifier);
+        pulling.go({100, 90}, Qt::ControlModifier);
+        QVERIFY(numbers.shows(name.constData()) != str("77"));
+        shop.key(Qt::Key_Escape);
+        QCOMPARE(numbers.shows(name.constData()), str("77"));
+        pulling.release();
+        QVERIFY(shop.settles());
+        QCOMPARE(numbers.shows(name.constData()), str("77"));
+        QCOMPARE(frameOf(shop, 0), str("10.00,10.00 60.00,40.00"));
+        // What came of a pull replaces it.
+        if (handle.kind != Handle::Kind::Turn) {
+            pulling.drag({100, 90}, Qt::ControlModifier);
+            QVERIFY(shop.settles());
+            QVERIFY(numbers.shows(name.constData()) != str("77"));
+        }
+    }
+
     // Something else changes while a handle is held, and the numbers go on being about the pull.
     void numbersOfAPullStay() {
         QSettings().remove(str("transformTool"));

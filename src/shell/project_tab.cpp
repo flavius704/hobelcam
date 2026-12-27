@@ -228,6 +228,7 @@ ProjectTab::ProjectTab(Hosts hosts, proto::ProjectPath path, proto::Mode mode, Q
     connect(m_canvas, &Canvas::referenceAsked, this, [this](geom::Vec2 point) {
         if (!m_transformPanel)
             return;
+        m_entered.reset();
         m_transformer.put(point);
         m_canvas->setReference(m_transformer.point());
     });
@@ -263,6 +264,7 @@ ProjectTab::ProjectTab(Hosts hosts, proto::ProjectPath path, proto::Mode mode, Q
     });
     connect(m_canvas, &Canvas::picked, this, [this](geom::Vec2 point) {
         if (m_transformPanel) {
+            m_entered.reset();
             m_transformer.put(point);
             pickReference(false);
         } else {
@@ -1323,6 +1325,7 @@ void ProjectTab::changeShape() {
 // ---- Moving, turning and sizing by numbers
 
 void ProjectTab::beginToTransform() {
+    m_entered.reset();
     m_transformer = {};
     m_transformer.choose(TransformPanel::remembered());
     m_transformPanel = new TransformPanel(m_transformer);
@@ -1335,6 +1338,7 @@ void ProjectTab::beginToTransform() {
     connect(m_transformPanel, &TransformPanel::proportionalChanged, m_canvas,
             &Canvas::setProportional);
     connect(m_transformPanel, &TransformPanel::anchorAsked, this, [this](Anchor anchor) {
+        m_entered.reset();
         m_transformer.choose(anchor);
         pickReference(false);
     });
@@ -1351,7 +1355,12 @@ void ProjectTab::showTransformer() {
     std::vector<SheetIndex::Object> objects =
         m_canvas->index().objects(IdSet(ids.begin(), ids.end()));
     bool areOthers = false;
-    if (const auto by = std::exchange(m_followed, std::nullopt))
+    const auto by = std::exchange(m_followed, std::nullopt);
+    std::erase_if(m_waitedAbout, [](const auto& each) { return each.expired(); });
+    for (const auto& each : m_waitedAbout)
+        if (const auto about = each.lock())
+            by ? about->follow(objects, *by) : void(about->take(objects));
+    if (by)
         m_transformer.follow(std::move(objects), *by);
     else
         areOthers = m_transformer.take(std::move(objects));
@@ -1381,19 +1390,27 @@ void ProjectTab::transform(const TransformOrder& order) {
     if (!isReady())
         return;
     // What the arrow keys did comes first.
-    if (!takeSelected().empty())
-        inTurn({Waiting::Kind::Order, [this, order] { carryOut(order); }});
+    if (takeSelected().empty())
+        return;
+    // About the point that is shown now, also if the person chooses another one before its turn.
+    std::shared_ptr<Transformer> about = m_entered.lock();
+    if (!about) {
+        about = std::make_shared<Transformer>(m_transformer);
+        m_entered = about;
+        m_waitedAbout.push_back(about);
+    }
+    inTurn({Waiting::Kind::Order, [this, order, about] { carryOut(order, *about); }});
 }
 
-void ProjectTab::carryOut(const TransformOrder& order) {
+void ProjectTab::carryOut(const TransformOrder& order, const Transformer& about) {
     // Without ending what the person is doing by now. That is about the picture after this.
     const std::vector<doc::Id> ids = m_canvas->selectedHere();
-    if (m_transformer.isTooFar(order)) {
+    if (about.isTooFar(order)) {
         leaveOut();
         sayRefused(TransformPanel::whyTooFar());
         return;
     }
-    const auto call = m_transformer.call(order);
+    const auto call = about.call(order);
     if (ids.empty() || !call)
         return cameToNothing();
     if (call->by)
