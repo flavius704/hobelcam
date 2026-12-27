@@ -13,6 +13,7 @@
 #include "shell/path_panel.h"
 #include "shell/path_tools.h"
 #include "shell/side_panel.h"
+#include "shell/text_refusal.h"
 #include "shell/transform_panel.h"
 #include "shell/working_copy.h"
 
@@ -313,6 +314,7 @@ void ProjectTab::start(proto::Mode mode) {
     m_tried = mode;
     m_copy.reset();
     m_client.reset();
+    m_isAskingAboutLine = false;
     m_client = std::make_unique<ProjectClient>(m_hosts.registry, m_path, mode, m_hosts.program,
                                                m_hosts.times);
     ProjectClient* client = m_client.get();
@@ -1150,6 +1152,7 @@ void ProjectTab::leaveTool() {
     m_drawPanel->disconnect(this);
     m_drawPanel->disconnect(m_canvas);
     m_letterMaker->forget();
+    m_askedLine = {}; // the next drawing does not know the answer
     m_drawPanel->deleteLater();
     m_drawPanel = nullptr;
 }
@@ -1189,10 +1192,54 @@ void ProjectTab::showDrawing() {
     m_drawPanel->take(*m_canvas->drawing(), blocked);
     if (!m_drawPanel->lettering())
         return;
+    askAboutLine();
     if (const auto wanted = m_canvas->drawing()->lettersWanted())
         m_letterMaker->request(*wanted);
     else if (!m_canvas->drawing()->hasText())
         m_letterMaker->forget();
+}
+
+void ProjectTab::askAboutLine() {
+    const auto& line = m_canvas->drawing()->line();
+    // One at a time, or a mouse on its way over many lines would ask about each while the host is
+    // busy.
+    if (!line || m_isAskingAboutLine || !m_client || !m_client->view())
+        return;
+    const AskedLine now{line->drawable->id, m_client->view()->revision};
+    if (m_askedLine == now)
+        return;
+    m_askedLine = now;
+    m_isAskingAboutLine = true;
+    m_client->command(text("query.get"), {{text("object"), now.object}},
+                      [this, object = now.object](const ProjectClient::Outcome& outcome) {
+                          m_isAskingAboutLine = false;
+                          const Drawing* drawing = m_canvas->drawing();
+                          if (!drawing || !m_drawPanel)
+                              return;
+                          // One that is gone is no line any more, and the next view says so.
+                          if (const auto* reply = std::get_if<QJsonObject>(&outcome)) {
+                              const QJsonValue found =
+                                  reply->value(text("value")).toObject().value(text("object"));
+                              if (found.toObject().value(text("kind")) == text("group"))
+                                  m_canvas->setGroup(object);
+                              else if (drawing->group() == object)
+                                  m_canvas->setGroup(std::nullopt);
+                          }
+                          showDrawing(); // it may be another line by now
+                      });
+}
+
+void ProjectTab::keepWords(const QString& words) {
+    const Drawing* drawing = m_canvas->drawing();
+    if (words.isEmpty() || (drawing && drawing->hasText()))
+        return;
+    if (drawing && drawing->tool().isText()) {
+        Lettering lettering = drawing->lettering();
+        lettering.text = words;
+        m_canvas->write(lettering);
+    } else if (m_unsentText.trimmed().isEmpty()) {
+        m_unsentText = words;
+    }
 }
 
 void ProjectTab::draw(const DrawCall& call, int number) {
@@ -1210,14 +1257,19 @@ void ProjectTab::draw(const DrawCall& call, int number) {
     }
     QJsonObject args = call.args;
     args.insert(text("on"), layer->id);
-    const auto reply = [this, number](const ProjectClient::Outcome& outcome) {
+    // Another tool or another sheet may be there by then.
+    const auto isNotDrawn = [this, number, words = args.value(text("text")).toString()] {
+        m_canvas->drawn(number, std::nullopt);
+        keepWords(words);
+    };
+    const auto reply = [this, number, isNotDrawn](const ProjectClient::Outcome& outcome) {
         if (const auto* error = refusal(outcome)) {
-            m_canvas->drawn(number, std::nullopt);
+            isNotDrawn();
             // Only the host knows that a line is in a group.
             const QString what =
                 error->code() == u"not_a_path"
                     ? tr("This line is in a group. Ungroup it to write along the line.")
-                    : error->message;
+                    : refusalText(error->code(), error->message, error->data);
             sayRefused(what + u' ' + tr("Nothing was drawn."));
             return;
         }
@@ -1235,7 +1287,7 @@ void ProjectTab::draw(const DrawCall& call, int number) {
     };
     inTurn({Waiting::Kind::Edit,
             [this, command = call.command, args, reply] { m_copy->run(command, args, reply); },
-            [this, number] { m_canvas->drawn(number, std::nullopt); }});
+            isNotDrawn});
 }
 
 // ---- Cutting pieces off
@@ -2065,6 +2117,8 @@ void ProjectTab::saveAs() {
 
 void ProjectTab::askPath(Saved done) {
     auto* dialog = new QFileDialog(this, tr("Save Project As"));
+    if (done)
+        m_savingAs = dialog;
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->setAcceptMode(QFileDialog::AcceptSave);
     dialog->setNameFilter(tr("HobelCAM projects (*.hbl)"));
@@ -2192,6 +2246,7 @@ void ProjectTab::stayOpen(const proto::RpcError& why) {
         return;
     m_patience.stop();
     delete m_question;
+    delete m_savingAs;
     dropWaiting(Waiting::Kind::Close);
     refuseClose();
     carryOutWaiting();
@@ -2225,9 +2280,14 @@ void ProjectTab::tryClose(bool save, bool discard) {
 }
 
 void ProjectTab::closeAsked(const proto::RpcError& error) {
+    // stayOpen() was faster, and its question is the one that matters.
+    if (!m_isLeaving)
+        return;
     const QString code = error.code();
     // Saves in a step of its own, so that what stands in its way can be asked.
     const Saved thenClose = [this](bool isSaved) {
+        if (!m_isLeaving)
+            return;
         if (isSaved)
             tryClose(false, false);
         else

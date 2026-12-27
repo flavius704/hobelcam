@@ -781,7 +781,7 @@ void TestText::otherNames() {
 void TestText::givesUp() {
     if (!installed(kDejaVu))
         QSKIP("DejaVu Sans is not installed");
-    const doc::TextShape shape = shapeOf(kDejaVu, QStringLiteral("Rag\nRag"));
+    const doc::TextShape shape = shapeOf(kDejaVu, QStringLiteral("Raggedly\nRaggedly\nRaggedly"));
     int asked = 0;
     const auto whole = text::outlineOf(shape, [&] { return ++asked > 0; });
     QVERIFY(whole);
@@ -814,7 +814,7 @@ void TestText::commandsGiveUp() {
     QVERIFY(doc::addTextCommands(registry, text::outlineOf));
     doc::Session session(registry, test::emptyProject());
     QJsonObject args{{QStringLiteral("on"), QStringLiteral("s1")},
-                     {QStringLiteral("text"), QStringLiteral("Rag\nRag")},
+                     {QStringLiteral("text"), QStringLiteral("Raggedly\nRaggedly\nRaggedly")},
                      {QStringLiteral("family"), kDejaVu},
                      {QStringLiteral("em"), 20},
                      {QStringLiteral("line_spacing"), 0.01},
@@ -840,7 +840,7 @@ void TestText::commandsGiveUp() {
     const auto drawn = session.run(QStringLiteral("draw.text"), args, doc::Author::Cli);
     QVERIFY(drawn);
     args = {{QStringLiteral("object"), drawn.value().value[QStringLiteral("id")]},
-            {QStringLiteral("text"), QStringLiteral("Rug\nRug")}};
+            {QStringLiteral("text"), QStringLiteral("Ruggedly\nRuggedly\nRuggedly")}};
     QVERIFY(isGivenUp(QStringLiteral("shape.text")));
 }
 

@@ -3,6 +3,7 @@
 
 #include "geom/transform.h"
 #include "shell/node_editor.h"
+#include "shell/text_refusal.h"
 
 #include <QHash>
 #include <QJsonArray>
@@ -362,7 +363,7 @@ void WorkingCopy::dropAfter(std::list<Edit>::iterator refused) {
 
 QString WorkingCopy::reasonOf(const proto::RpcError& error) const {
     if (error.code() != u"items_changed")
-        return error.message;
+        return refusalText(error.code(), error.message, error.data);
     QStringList ids;
     for (const QJsonValue& id : error.data.value(text("ids")).toArray())
         if (ids.size() < kMostSaid)

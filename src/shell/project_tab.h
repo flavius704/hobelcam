@@ -21,6 +21,7 @@
 #include <optional>
 #include <vector>
 
+class QFileDialog;
 class QLabel;
 class QMessageBox;
 class QProgressBar;
@@ -148,6 +149,8 @@ private:
     void beginToChangeShape();
     void showShape(); // the numbers of the selected object
     void askForNumbers(const doc::Id& object);
+    void askAboutLine();                  // that a text is to go along
+    void keepWords(const QString& words); // of a text that was refused
     void changeShape();
     void goToNumbers(); // with the keyboard, as soon as they are there
     void beginToEditNodes();
@@ -239,6 +242,7 @@ private:
     bool m_hasNotes = false;  // they have been shown
     QJsonArray m_disconnect;  // clients that the person has agreed to disconnect by that
     QPointer<QMessageBox> m_question;
+    QPointer<QFileDialog> m_savingAs;   // before closing
     QPointer<QMessageBox> m_unfinished; // the one that askToCloseWithout() shows
     QTimer m_patience;                  // of close() with what is not finished
     QPointer<ImportDialog> m_importing;
@@ -256,6 +260,15 @@ private:
     std::int64_t m_pathSeen = 0;        // in this revision
     QPointer<DrawPanel> m_drawPanel;
     QString m_unsentText; // of that panel, for the next time
+    // What the host was asked about last for a text along a line, and in what view. Only it knows
+    // what is a group.
+    struct AskedLine {
+        doc::Id object;
+        std::int64_t view = 0;
+        friend bool operator==(const AskedLine&, const AskedLine&) = default;
+    };
+    AskedLine m_askedLine;
+    bool m_isAskingAboutLine = false;
     Scissors m_scissors;
     QPointer<QWidget> m_cutPanel;
     QPointer<QLabel> m_cutHint;
