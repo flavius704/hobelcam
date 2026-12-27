@@ -782,6 +782,82 @@ private slots:
         QCOMPARE(differs(reply, {{47, 44}, {56, 63}}, 0.02), QString());
     }
 
+    // Reckoned by hand: the place that a letter hangs from, turned as its fonts turn it, is where
+    // the pen is, and the matrices of the fonts move the letter from there.
+    void lettersOfTwoWaysOfWriting_data() {
+        QTest::addColumn<QByteArray>("drawing");
+        QTest::addColumn<geom::Bounds>("points");
+        const QByteArray boxed = "100 0 0 0 100 100 0 -100 50 100 setcachedevice2 ";
+        const auto letter = [](const QByteArray& before, const QByteArray& entry = {}) {
+            return "/D << /FontType 3 /FontMatrix [.01 0 0 .01 0 0] /FontBBox [0 0 100 100] "
+                   "/Encoding 256 array 0 1 255 { 1 index exch /a put } for " +
+                   entry + " /BuildChar { pop pop " + before +
+                   "0 0 moveto 90 0 lineto 90 90 lineto fill } >> definefont pop ";
+        };
+        const auto fonts = [](const char* name, int way, const QByteArray& font) {
+            return QByteArray("/") + name + " << /FontType 0 /FontMatrix [1 0 0 1 0 0] /WMode " +
+                   QByteArray::number(way) + " /FMapType 2 /Encoding [0] /FDepVector [" + font +
+                   "] >> definefont ";
+        };
+        const QByteArray far = "/D findfont [1 0 0 1 60 80] makefont";
+        const QByteArray show = "10 scalefont setfont 50 60 moveto <00610061> show";
+        const geom::Bounds across{{650, 860}, {669, 869}};
+        const geom::Bounds down{{645, 840}, {654, 859}};
+        QTest::newRow("across") << letter(boxed) + fonts("C", 0, far) + show << across;
+        QTest::newRow("downwards") << letter(boxed) + fonts("C", 1, far) + show << down;
+        QTest::newRow("downwards, not moved") << letter(boxed) + fonts("C", 1, "/D findfont") + show
+                                              << geom::Bounds{{45, 40}, {54, 59}};
+        QTest::newRow("downwards, turned")
+            << letter(boxed) + fonts("C", 1, "/D findfont [0 1 -1 0 60 80] makefont") + show
+            << geom::Bounds{{651, 855}, {670, 864}};
+        QTest::newRow("downwards, all mirrored")
+            << letter(boxed) + fonts("C", 1, far) +
+                   "[-10 0 0 10 0 0] makefont setfont 750 60 moveto <00610061> show"
+            << geom::Bounds{{146, 840}, {155, 859}};
+        QTest::newRow("downwards, a slanting way")
+            << letter("100 0 0 0 100 100 -30 -200 -10 20 setcachedevice2 ") + fonts("C", 1, far) +
+                   show
+            << geom::Bounds{{648, 838}, {660, 867}};
+        QTest::newRow("downwards, measured before")
+            << letter(boxed) + fonts("C", 1, far) +
+                   "10 scalefont setfont 50 60 moveto <00610061> stringwidth rmoveto "
+                   "<00610061> show"
+            << geom::Bounds{{645, 820}, {654, 839}};
+        // The way of the outermost font counts.
+        QTest::newRow("downwards in across")
+            << letter(boxed) + fonts("I", 1, far) + "pop " + fonts("C", 0, "/I findfont") +
+                   "10 scalefont setfont 50 60 moveto <000061000061> show"
+            << across;
+        QTest::newRow("across in downwards")
+            << letter(boxed) + fonts("I", 0, far) + "pop " + fonts("C", 1, "/I findfont") +
+                   "10 scalefont setfont 50 60 moveto <000061000061> show"
+            << down;
+        QTest::newRow("a box for one way, downwards")
+            << letter("100 0 0 0 100 100 setcachedevice ") + fonts("C", 1, far) + show << across;
+        QTest::newRow("a name of the file for it")
+            << "/box /setcachedevice2 load def " + letter("100 0 0 0 100 100 0 -100 50 100 box ") +
+                   fonts("C", 1, far) + show
+            << down;
+        const QByteArray alone = letter(boxed, "/WMode 1") + "/D findfont ";
+        QTest::newRow("one font alone, downwards and moved")
+            << alone + "[10 0 0 10 300 400] makefont setfont 50 60 moveto (aa) show"
+            << geom::Bounds{{345, 440}, {354, 459}};
+        QTest::newRow("one font alone, downwards")
+            << alone + "10 scalefont setfont 50 60 moveto (aa) show"
+            << geom::Bounds{{45, 40}, {54, 59}};
+    }
+    void lettersOfTwoWaysOfWriting() {
+        if (!m_isThere)
+            QSKIP("Ghostscript is not installed");
+        QFETCH(const QByteArray, drawing);
+        QFETCH(const geom::Bounds, points);
+        const auto reply = import(eps(drawing));
+        // Ghostscript forgets the place that the letters hang from as well, and clips them away.
+        QEXPECT_FAIL("one font alone, downwards", "The box is kept if the font is not moved",
+                     Abort);
+        QCOMPARE(differs(reply, points, 0.02), QString());
+    }
+
     // What the clipping of the file hides is not missing. Rounded, the rough version shows some of
     // what lies just outside.
     void hiddenIsNotLeftOut_data() {
