@@ -675,12 +675,25 @@ private:
         return found;
     }
 
+    // Whether a whole edge lies on another one.
+    bool isOn(const Segment& edge, const Segment& other) const {
+        if (geom::distance(edge.start(), edge.end()) < m_tight)
+            return false;
+        return std::ranges::all_of(std::array{0.25, 0.5, 0.75, 1.0}, [&](double t) {
+            const Vec2 p = edge.pointAt(t);
+            return geom::distance(other.pointAt(nearestParameter(other, p)), p) <= tol::kSameWay;
+        });
+    }
+
     // Which way a line turns at a thin tip, as anybody can see it: a loop that is too small to be
     // seen has the arc on the side where it is without it. Zero if the line runs back on itself,
     // also if it goes another way after that. Then the two ways part suddenly, at a tip little by
     // little.
     double wayAround(const Way& back, const Way& on) const {
         const Vec2 at = on.first.start();
+        // It can also leave smoothly, and then the distances below do not show where.
+        if (isOn(back.first, on.first) || isOn(on.first, back.first))
+            return 0.0;
         double way = 0.0;
         bool wasSame = false;
         for (double away = m_tight;; away *= 2.0) {

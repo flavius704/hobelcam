@@ -210,6 +210,40 @@ void backThenACorner() {
     }
 }
 
+// A line that goes on past a place, comes back exactly and leaves in an arc that begins smoothly:
+// nothing parts suddenly there. The arc round the tip is wanted all the same, on both sides.
+void backThenSmoothlyOn() {
+    constexpr double kDistance = 2.0;
+    for (const double past : {0.25, 0.5, 1.0, 2.0, 3.0, 4.0, 5.0, 8.0, 10.0, 16.0}) {
+        for (const double radius : {5.0, 20.0, 50.0, 200.0}) {
+            const double angle = std::min(1.0, 20.0 / radius);
+            const Vec2 end{-radius * std::sin(angle), radius * (1.0 - std::cos(angle))};
+            const Contour line = *Contour::fromSegments(
+                {Segment::line({-40, 0}, {0, 0}), Segment::line({0, 0}, {past, 0}),
+                 Segment::line({past, 0}, {0, 0}),
+                 Segment::arc({0, 0}, end, -std::tan(angle / 4.0))},
+                false);
+            const Vec2 wanted{past + kDistance, 0};
+            for (const OffsetCorners kind : kAll) {
+                for (const LineSide side : {LineSide::Left, LineSide::Right}) {
+                    const auto got = parallel(line, kDistance, side, kind);
+                    double nearest = 1e9;
+                    double farthest = 0.0;
+                    for (const Contour& part : got.value_or(std::vector<Contour>{})) {
+                        for (const Segment& s : part.segments()) {
+                            const Vec2 near = s.pointAt(nearestParameter(s, wanted));
+                            nearest = std::min(nearest, distance(near, wanted));
+                            farthest = std::max({farthest, s.start().x, s.end().x});
+                        }
+                    }
+                    expect(nameOf(kind), past, nearest, 0.0, 0.01);
+                    expect(nameOf(kind), past, std::max(farthest, wanted.x), wanted.x, 0.01);
+                }
+            }
+        }
+    }
+}
+
 } // namespace
 
 int main() {
@@ -219,6 +253,7 @@ int main() {
     shortPieces();
     backAlongAnArc();
     backThenACorner();
+    backThenSmoothlyOn();
     if (failures == 0)
         std::puts("ok");
     return failures == 0 ? 0 : 1;
