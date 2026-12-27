@@ -579,6 +579,9 @@ private:
     Squares m_squares{};
 };
 
+// How much a sharp tip may miss half a turn by, in radians.
+constexpr double kSharpTip = 0.25;
+
 // From here on it is looked where the edges of a tip are.
 constexpr double kTipStart = 4.0 * tol::kSamePoint;
 
@@ -650,9 +653,10 @@ double turnBetween(const Segment& in, const Segment& out) {
     const double turn = std::atan2(cross(dIn, dOut), dot(dIn, dOut));
     // In a sharp tip the directions may give the wrong side: by rounding if one edge is tangent to
     // the other, and as they say nothing of where a curve goes next. What counts is on which side
-    // the edges are as soon as they can be told apart.
+    // the edges are as soon as they can be told apart. Not where the tip is wider, though: there
+    // the directions are sure, and next to the corner a handle that does not count can still lead.
     const bool isStraight = in.kind() == Segment::Kind::Line && out.kind() == Segment::Kind::Line;
-    if (isStraight || std::abs(turn) < 0.5 * std::numbers::pi)
+    if (isStraight || std::abs(turn) < std::numbers::pi - kSharpTip)
         return turn;
     return turn * sideOfTip(in, out) < 0.0 ? -turn : turn;
 }
