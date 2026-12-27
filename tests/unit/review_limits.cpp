@@ -8,11 +8,14 @@
 
 #include <QElapsedTimer>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QMap>
 #include <QTest>
 
+#include <array>
 #include <optional>
 #include <random>
+#include <utility>
 #include <vector>
 
 using namespace hobel;
@@ -152,6 +155,21 @@ Project filled(qint64 objects, qint64 segments) {
             many.push_back(zigzag(wanted % 2000));
     }
     p.sheets.push_back(test::sheet(str("s2"), str("Full"), {test::layer(str("l2"), str("Full"), many)}));
+    return p;
+}
+
+// Many small objects, and large ones for the segments that are left.
+Project filledBoth(qint64 objects, qint64 segments) {
+    const Count has = countOf(sample());
+    const qint64 large = segments / 2000 + 1;
+    const qint64 small = objects - has.objects - large;
+    const qint64 left = segments - has.segments - small;
+    std::vector<ObjectPtr> many(std::size_t(small), zigzag(1));
+    many.insert(many.end(), std::size_t(large - 1), zigzag(left / large));
+    many.push_back(zigzag(left - (large - 1) * (left / large)));
+    Project p = sample();
+    p.sheets.push_back(
+        test::sheet(str("s2"), str("Full"), {test::layer(str("l2"), str("Full"), many)}));
     return p;
 }
 
@@ -423,7 +441,7 @@ private slots:
             return QJsonObject{{str("name"), str(command)}, {str("args"), with}};
         };
         QMap<int, int> blamed;
-        int accepted = 0, bySelf = 0;
+        int accepted = 0;
         for (int round = 0; round < 60; ++round) {
             QJsonArray steps;
             std::vector<int> made; // steps whose objects are still there
@@ -484,13 +502,7 @@ private slots:
                 continue;
             }
             QCOMPARE(codeOf(reply), str("out_of_range"));
-            // One that asks for room refuses by itself, past the limit already or not.
-            const int named = reply.error().step.value_or(-1);
-            if (named > wanted &&
-                steps[named].toObject().value(str("name")).toString() == u"shape.polygon")
-                ++bySelf;
-            else
-                QCOMPARE(named, wanted);
+            QCOMPARE(reply.error().step.value_or(-1), wanted);
             QVERIFY(!reply.error().hint.isEmpty());
             QVERIFY(session.version() == start && !session.canUndo() && session.revision() == 0);
             ++blamed[wanted];
@@ -498,7 +510,7 @@ private slots:
         QString said;
         for (auto it = blamed.cbegin(); it != blamed.cend(); ++it)
             said += QStringLiteral("step %1: %2, ").arg(it.key()).arg(it.value());
-        qInfo("%d accepted, %d refused by a later step; %s", accepted, bySelf, qPrintable(said));
+        qInfo("%d accepted; %s", accepted, qPrintable(said));
         QVERIFY(accepted > 5 && blamed.size() > 3);
     }
 
@@ -756,6 +768,281 @@ private slots:
                 if (over)
                     QCOMPARE(reply.error().step.value_or(-1), count - 1);
             }
+        }
+    }
+
+    // ---- The step named for each limit (M4-42)
+
+    // Against sums done here, without running any step: random batches around both limits, also in
+    // projects that are past one or both before.
+    void blamesByTheSums() {
+        std::mt19937 dice(42);
+        const auto pick = [&](int of) { return int(dice() % unsigned(of)); };
+        const auto step = [](const char* command, QJsonObject with) {
+            return QJsonObject{{str("name"), str(command)}, {str("args"), with}};
+        };
+        struct Sum {
+            std::array<qint64, 2> n{}; // objects, segments
+        };
+        const std::array<qint64, 2> most{kMostObjects, kMostSegments};
+        const auto past = [&](std::size_t of, const Sum& were, const Sum& now) {
+            return now.n[of] > most[of] && now.n[of] > were.n[of];
+        };
+        int accepted = 0, atTheEnd = 0, byItself = 0, forEarlier = 0;
+        for (int round = 0; round < 150; ++round) {
+            const Sum were{{kMostObjects - 5 + pick(9), kMostSegments - 12 + pick(18)}};
+            Sum now = were;
+            QJsonArray steps;
+            std::vector<Sum> after;
+            std::vector<std::pair<int, Sum>> made; // what steps made that is still there
+            int corners = 5;                       // of v3
+            std::optional<std::pair<std::size_t, std::size_t>> noRoom; // the step and the limit
+            const int count = 1 + pick(9);
+            for (int i = 0; i < count; ++i) {
+                Sum more;
+                bool asks = false;
+                const int kind = pick(8);
+                if (kind == 0 && !made.empty()) {
+                    const auto [at, had] = made.back();
+                    made.pop_back();
+                    steps.append(step("arrange.delete",
+                                      {{str("objects"), QStringLiteral("$%1.id").arg(at)}}));
+                    more = {{-had.n[0], -had.n[1]}};
+                } else if (kind == 1) {
+                    steps.append(step("layer.rename",
+                                      {{str("id"), str("l1")}, {str("name"), QString::number(i)}}));
+                } else if (kind == 2) {
+                    const int wanted = 3 + pick(8);
+                    steps.append(step("shape.polygon",
+                                      {{str("object"), str("v3")}, {str("vertices"), wanted}}));
+                    more.n[1] = wanted - std::exchange(corners, wanted);
+                    asks = true;
+                } else if (kind == 3) {
+                    steps.append(
+                        step("arrange.copy", {{str("objects"), str("v6")}, {str("by"), xy(1, 1)}}));
+                    more = {{3, 2}};
+                    asks = true;
+                } else if (kind == 4) {
+                    steps.append(step("project.import",
+                                      {{str("sheet"), str("s1")}, {str("file"), str("/a.dxf")}}));
+                    more = {{2, 12}};
+                    asks = true;
+                } else {
+                    const int sides = kind == 5 ? 1 : 3 + pick(5);
+                    steps.append(sides == 1 ? step("draw.line", {{str("on"), str("l1")},
+                                                                 {str("from"), xy(0, 0)},
+                                                                 {str("to"), xy(5, 5)}})
+                                            : step("draw.polygon", {{str("on"), str("l1")},
+                                                                    {str("centre"), xy(0, 0)},
+                                                                    {str("radius"), 9},
+                                                                    {str("vertices"), sides}}));
+                    more = {{1, sides}};
+                    made.emplace_back(i, more);
+                }
+                if (noRoom)
+                    continue; // the rest is never run
+                const Sum next{{now.n[0] + more.n[0], now.n[1] + more.n[1]}};
+                for (const std::size_t of : {std::size_t(0), std::size_t(1)})
+                    if (asks && !noRoom && past(of, now, next))
+                        noRoom = std::pair(std::size_t(i), of);
+                if (!noRoom) {
+                    now = next;
+                    after.push_back(now);
+                }
+            }
+            std::optional<std::size_t> limit;
+            if (noRoom)
+                limit = noRoom->second;
+            else if (past(0, were, now))
+                limit = 0;
+            else if (past(1, were, now))
+                limit = 1;
+
+            Session session(registry(), filledBoth(were.n[0], were.n[1]));
+            const ProjectPtr start = session.version();
+            const auto reply =
+                session.run(str("project.batch"), {{str("steps"), steps}}, Author::Mcp);
+            const QByteArray what = QJsonDocument(steps).toJson(QJsonDocument::Compact) + " from " +
+                                    QByteArray::number(were.n[0]) + ' ' +
+                                    QByteArray::number(were.n[1]);
+            if (!limit) {
+                QVERIFY2(reply, what);
+                const Count has = countOf(session.project());
+                QCOMPARE(has.objects, now.n[0]);
+                QCOMPARE(has.segments, now.n[1]);
+                ++accepted;
+                continue;
+            }
+            QVERIFY2(codeOf(reply) == u"out_of_range", what);
+            int wanted = -1;
+            if (past(*limit, were, now)) {
+                bool wasPast = false;
+                for (std::size_t i = 0; i < after.size(); ++i) {
+                    const bool isPast = past(*limit, were, after[i]);
+                    if (isPast && !wasPast)
+                        wanted = int(i);
+                    wasPast = isPast;
+                }
+                ++(noRoom ? forEarlier : atTheEnd);
+                // The sum it speaks of is the one that was reached.
+                QVERIFY2(reply.error().message.contains(QString::number(now.n[*limit])), what);
+                QVERIFY2(reply.error().argument.isEmpty(), what);
+            } else {
+                wanted = int(noRoom->first);
+                ++byItself;
+                QVERIFY2(!reply.error().argument.isEmpty(), what);
+            }
+            QVERIFY2(reply.error().message.contains(*limit == 0 ? u"objects" : u"segments"), what);
+            QVERIFY2(reply.error().step == wanted,
+                     what + ": step " + QByteArray::number(reply.error().step.value_or(-1)) +
+                         " instead of " + QByteArray::number(wanted));
+            QVERIFY(session.version() == start && !session.canUndo() && session.revision() == 0);
+        }
+        qInfo("%d accepted, refused: %d at the end, %d without room, %d for an earlier one",
+              accepted, atTheEnd, byItself, forEarlier);
+        QVERIFY(accepted > 5 && atTheEnd > 5 && byItself > 5 && forEarlier > 5);
+    }
+
+    // The same with a step that finds no room after another one took it, given up at any question.
+    void givenUpAfterNoRoom() {
+        struct Watch : RunWatch {
+            int left = 1 << 20;
+            mutable int asked = 0;
+            int looks = 0;
+            std::vector<std::optional<double>> fractions;
+            bool isCancelled() const override { return ++asked > left; }
+            void progress(std::optional<double> fraction, const QString&) override {
+                fractions.push_back(fraction);
+                looks += !fraction;
+            }
+            std::optional<Error> admit(const Reply&, const Project*) override { return {}; }
+        };
+        const auto step = [](const char* command, QJsonObject with) {
+            return QJsonObject{{str("name"), str(command)}, {str("args"), with}};
+        };
+        const auto line = step(
+            "draw.line", {{str("on"), str("l1")}, {str("from"), xy(0, 0)}, {str("to"), xy(5, 5)}});
+        const auto name = step("layer.rename", {{str("id"), str("l1")}, {str("name"), str("B")}});
+        const auto copy =
+            step("arrange.copy", {{str("objects"), str("v1")}, {str("by"), xy(1, 1)}});
+        Session session(registry(), filled(kMostObjects - 1, 0));
+        session.setSelection(std::vector<Id>{str("v2")});
+        const auto run = [&](const char* command, const QJsonObject& args, Watch* watch = nullptr) {
+            return session.run(str(command), args, Author::Mcp, 0, watch);
+        };
+        QCOMPARE(codeOf(run("layer.rename", {{str("id"), str("l1")}, {str("name"), str("A")}})),
+                 str("accepted"));
+        QCOMPARE(codeOf(run("project.undo", {})), str("accepted"));
+        const ProjectPtr start = session.version();
+        const auto revision = session.revision();
+        const auto isAsBefore = [&] {
+            return session.version() == start && session.revision() == revision &&
+                   session.canRedo() && !session.canUndo();
+        };
+        QJsonObject args{{str("steps"), QJsonArray{line, name, line, name, copy, name}}};
+        Watch whole;
+        const auto refused = run("project.batch", args, &whole);
+        QCOMPARE(codeOf(refused), str("out_of_range"));
+        QCOMPARE(refused.error().step.value_or(-1), 2);
+        QVERIFY(isAsBefore());
+        // Only the steps before the one without room are looked at.
+        QCOMPARE(whole.looks, 4);
+        double last = 0;
+        bool isOpen = false;
+        for (const auto& fraction : whole.fractions) {
+            QVERIFY(!isOpen || !fraction);
+            isOpen = !fraction;
+            QVERIFY(!fraction || *fraction >= last);
+            last = fraction.value_or(last);
+        }
+        for (int left = 0; left < whole.asked; ++left) {
+            Watch watch;
+            watch.left = left;
+            QCOMPARE(codeOf(run("project.batch", args, &watch)), str("cancelled"));
+            QCOMPARE(watch.asked, left + 1);
+            QVERIFY(isAsBefore());
+        }
+        args[str("dry_run")] = true;
+        const auto dry = run("project.batch", args);
+        QVERIFY(!dry && dry.error() == refused.error() && isAsBefore());
+        // A batch in the batch is refused before anything runs, also where there is no room.
+        const auto nested = run(
+            "project.batch",
+            {{str("steps"),
+              QJsonArray{line, line, step("project.batch", {{str("steps"), QJsonArray{line}}})}}});
+        QCOMPARE(codeOf(nested), str("not_in_batch"));
+        QCOMPARE(nested.error().step.value_or(-1), 2);
+        QCOMPARE(codeOf(run("project.redo", {})), str("accepted"));
+        const auto fits = run("project.batch", {{str("steps"), QJsonArray{line, name}}});
+        QCOMPARE(codeOf(fits), str("accepted"));
+        QCOMPARE(fits.value().changes.created, (std::vector<Id>{str("v900000001")}));
+    }
+
+    // Files that are others by the time they are read again. Never a step that did not take the
+    // room, and nothing changes.
+    void filesThatChange() {
+        QMap<QString, QList<int>> has; // the objects at each reading, -1 for no file
+        QMap<QString, int> reads;
+        Registry r;
+        QVERIFY(addDrawCommands(r) && addStructureCommands(r) && addArrangeCommands(r) &&
+                addImportCommand(
+                    r,
+                    [&](const CommandContext&,
+                        const ImportRequest& request) -> Result<ImportedDrawing> {
+                        const int objects = has[request.file].value(reads[request.file]++);
+                        if (objects < 0)
+                            return Error{
+                                str("cannot_read"), str("The file is gone."), {}, str("file")};
+                        ImportedDrawing drawing;
+                        ImportedLayer layer;
+                        layer.name = str("Read");
+                        for (int i = 0; i < objects; ++i)
+                            layer.objects.push_back({boxes(str("a"))});
+                        drawing.layers.push_back(std::move(layer));
+                        return drawing;
+                    }));
+        const auto step = [](const char* command, QJsonObject with) {
+            return QJsonObject{{str("name"), str(command)}, {str("args"), with}};
+        };
+        const auto line = step(
+            "draw.line", {{str("on"), str("l1")}, {str("from"), xy(0, 0)}, {str("to"), xy(5, 5)}});
+        const auto copy =
+            step("arrange.copy", {{str("objects"), str("v1")}, {str("by"), xy(1, 1)}});
+        const auto read = [&](const char* file) {
+            return step("project.import", {{str("sheet"), str("s1")}, {str("file"), str(file)}});
+        };
+        struct Case {
+            int room;
+            QJsonArray steps;
+            QMap<QString, QList<int>> has;
+            const char* code;
+            std::optional<int> step;
+        };
+        const std::vector<Case> cases{
+            // As it was.
+            {2, {read("/a"), line, line, line, copy}, {{str("/a"), {1, 1}}}, "out_of_range", 2},
+            // Smaller, so that a later line goes over. Larger, so that an earlier one does.
+            {2, {read("/a"), line, line, line, copy}, {{str("/a"), {1, 0}}}, "out_of_range", {}},
+            {2, {read("/a"), line, line, line, copy}, {{str("/a"), {1, 2}}}, "out_of_range", {}},
+            {2, {read("/a"), line, line}, {{str("/a"), {1, 0}}}, "out_of_range", {}},
+            // Not there any more, or without room itself.
+            {2, {read("/a"), line, line, copy}, {{str("/a"), {1, -1}}}, "cannot_read", 0},
+            {2, {read("/a"), line, line, copy}, {{str("/a"), {1, 3}}}, "out_of_range", 0},
+            // The one without room is not read again.
+            {1, {line, line, read("/a")}, {{str("/a"), {1, -1}}}, "out_of_range", 1},
+            {1, {line, read("/a")}, {{str("/a"), {1, -1}}}, "out_of_range", 1},
+        };
+        for (const Case& each : cases) {
+            has = each.has;
+            reads.clear();
+            Session session(r, filled(kMostObjects - each.room, 0));
+            const ProjectPtr start = session.version();
+            const auto reply =
+                session.run(str("project.batch"), {{str("steps"), each.steps}}, Author::Mcp);
+            const auto at = int(&each - cases.data());
+            QVERIFY2(codeOf(reply) == str(each.code), qPrintable(QString::number(at)));
+            QVERIFY2(reply.error().step == each.step, qPrintable(QString::number(at)));
+            QVERIFY(session.version() == start && !session.canUndo());
         }
     }
 };
