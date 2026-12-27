@@ -576,6 +576,12 @@ private slots:
         // Its outline comes down to a single point, and still it is no blank.
         QTest::newRow("a dot") << font + "(.) show" << QString() << 2;
         QTest::newRow("a dot by its name") << font + "/period glyphshow" << QString() << 2;
+        QTest::newRow("a dot far behind a letter")
+            << font + "(l" + QByteArray(400, ' ') + ".) show" << QString() << 3;
+        QTest::newRow("a dot beside large letters")
+            << font + "/Helvetica findfont 9000 scalefont setfont (l) show /Helvetica findfont "
+                      ".05 scalefont setfont -300 -400 moveto (.) show"
+            << QString() << 3;
         // The numbers may stand in a procedure.
         QTest::newRow("xshow with a procedure for its numbers")
             << back + "(lll) {300 -300 0} xshow" << QString() << 4;
