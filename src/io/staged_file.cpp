@@ -5,14 +5,13 @@
 #include "io/hbl_format.h"
 
 #include <QCryptographicHash>
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QSaveFile>
 #include <QUuid>
 
 #include <algorithm>
-#include <filesystem>
-#include <system_error>
 
 namespace hobel::io {
 namespace {
@@ -35,13 +34,33 @@ QString behindLinks(const QString& path) {
     return end.isEmpty() ? info.symLinkTarget() : end;
 }
 
-// QSaveFile adds seven bytes to the name while it writes, and most disks take no more than 255.
+constexpr qsizetype kHalfOfShortName = 16; // digits
+
+// How the names begin that a file with this long name has until the end.
+QString shortNamesOf(const QString& fileName) {
+    const QByteArray hash = contentHash(fileName.toUtf8()).toHex();
+    return QStringLiteral(".hobelcam-") + QString::fromLatin1(hash.first(kHalfOfShortName));
+}
+
+// QSaveFile adds seven characters to the name while it writes.
 QString besideLongName(const QString& path) {
-    constexpr qsizetype kMost = 255 - 7;
+    constexpr qsizetype kAdded = 7;
     const QFileInfo info(path);
-    if (QFile::encodeName(info.fileName()).size() <= kMost)
+    if (nameLength(info.fileName()) <= longestName(info.path()) - kAdded)
         return {};
-    return info.path() + QStringLiteral("/.hobelcam-") + QUuid::createUuid().toString(QUuid::Id128);
+    return info.path() + u'/' + shortNamesOf(info.fileName()) +
+           QUuid::createUuid().toString(QUuid::Id128).first(kHalfOfShortName);
+}
+
+// Short names last for a moment, so one that is there comes from a program that ended in it. Should
+// another program be saving the same file just then, it is refused and says so.
+void removeLeftOver(const QString& path) {
+    const QFileInfo info(path);
+    QDir folder = info.dir();
+    const QString names =
+        shortNamesOf(info.fileName()) + QStringLiteral("[0-9a-f]").repeated(kHalfOfShortName);
+    for (const QString& name : folder.entryList({names}, QDir::Files | QDir::Hidden))
+        folder.remove(name);
 }
 
 } // namespace
@@ -105,6 +124,8 @@ std::optional<FileError> StagedFile::begin(const std::function<bool()>& isCancel
     // QSaveFile sees to both itself if it knows the old file.
     if (isShort && old.exists() && !old.isWritable())
         return writeFailed(QStringLiteral("it is write-protected."));
+    if (isShort)
+        removeLeftOver(m_device->destination);
     if (!file.open(QIODevice::WriteOnly))
         return writeFailed(file.errorString());
     if (isShort && old.exists())
@@ -152,12 +173,9 @@ std::optional<FileError> StagedFile::replace() {
     if (!m_device->file.commit())
         return writeFailed(m_device->file.errorString());
     if (const QString& from = m_device->shortName; !from.isEmpty()) {
-        std::error_code failed;
-        std::filesystem::rename(QFileInfo(from).filesystemFilePath(),
-                                QFileInfo(m_device->destination).filesystemFilePath(), failed);
-        if (failed) {
+        if (const auto why = replaceFile(from, m_device->destination)) {
             QFile::remove(from);
-            return writeFailed(QString::fromLocal8Bit(failed.message()));
+            return writeFailed(*why);
         }
     }
     syncFolder(QFileInfo(m_device->destination).path());

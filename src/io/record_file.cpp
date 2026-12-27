@@ -118,6 +118,26 @@ RecordFile::open(const QString& path) {
     return found;
 }
 
+std::unique_ptr<RecordFile> RecordFile::look(const QString& path) {
+    std::unique_ptr<RecordFile> found(new RecordFile(path));
+    if (!found->m_file.open(QIODevice::ReadOnly | QIODevice::ExistingOnly | QIODevice::Unbuffered))
+        return nullptr;
+    // Without the descriptor nothing is written.
+    found->m_isSound = false;
+    return found;
+}
+
+bool RecordFile::isInUse([[maybe_unused]] const QString& path) {
+#ifdef Q_OS_WIN
+    return false;
+#else
+    // Shared, so that two who look are not in each other's way. Closing gives it back.
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly | QIODevice::ExistingOnly | QIODevice::Unbuffered) &&
+           flock(file.handle(), LOCK_SH | LOCK_NB) != 0 && errno == EWOULDBLOCK;
+#endif
+}
+
 RecordFile::~RecordFile() {
     {
         const std::lock_guard guard(m_mutex);
@@ -128,7 +148,7 @@ RecordFile::~RecordFile() {
         m_flusher.join();
 }
 
-RecordFile::Read RecordFile::read(FileRecord& record) {
+RecordFile::Read RecordFile::read(FileRecord& record, qint64 most) {
     const qint64 left = m_file.size() - m_end;
     if (left <= 0)
         return Read::End;
@@ -145,11 +165,17 @@ RecordFile::Read RecordFile::read(FileRecord& record) {
     const auto header = readHeader(start.data(), m_end);
     if (!header || header->size > left - kHeader)
         return broken();
-    QByteArray bytes = m_file.read(header->size);
-    if (bytes.size() != header->size)
-        return Read::Failed;
-    if (crc32(bytes) != header->sum)
-        return broken();
+    QByteArray bytes;
+    if (header->size > most) {
+        if (!isWhole(m_end + kHeader, header->size, header->sum))
+            return broken();
+    } else {
+        bytes = m_file.read(header->size);
+        if (bytes.size() != header->size)
+            return Read::Failed;
+        if (crc32(bytes) != header->sum)
+            return broken();
+    }
     record = {header->kind, std::move(bytes)};
     m_end += kHeader + header->size;
     return Read::Record;

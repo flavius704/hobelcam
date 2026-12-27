@@ -76,7 +76,7 @@ private:
     Project* projectOf(const Key& key, const QString& handle);
     void projectEnded(const QString& handle);
 
-    Project::Reply replyTo(const Key& key, const doc::Command& command);
+    Project::Reply replyTo(const Key& key, const doc::Command& command, const QJsonObject& args);
     Project::Progress progressOf(const Key& key);
 
     // A request gets one of these, unless it was cancelled.

@@ -94,7 +94,16 @@ enum class ContourEnd { Start, End };
 // `boundaries` or the contour itself. A meeting at the present end does not
 // count, so extending again goes on to the next boundary; nor does one up to tol::kJoinGap
 // further on if the two run so flatly that they are one all the way there. Neither does one at the
-// start of an arc: it stops before it becomes a full circle.
+// start of an arc: it stops before it becomes a full circle. What the contour does before the arc
+// can run into it as flatly. It does not count as far as it is nowhere farther than
+// tol::kSamePoint from the circle. For a line or a cubic and a radius r that is up to about
+// 2.5 sqrt(2 r tol::kSamePoint), 3.5 mm for 1 km, and more for an arc that is almost as large or
+// if several short segments follow each other. An arc on the same circle is in the way: the end
+// stops where that begins or, if it is on it already, where that ends. What the contour does
+// before is on the same circle, whatever rounding has made of its radius, if it is nowhere farther
+// than tol::kSamePoint from it for more than 10 sqrt(2 r tol::kSamePoint). Not caught: coordinates
+// rounded so far that a corner or an end is farther than that from the circle. The end may miss it.
+// It can also stop where two arcs of one circle cross that rounding has made slightly different.
 PathOutcome extend(const Contour& contour, ContourEnd end, const std::vector<Contour>& boundaries);
 
 // Which ends join() joins, of those that are near each other.
@@ -160,8 +169,13 @@ bool isStraight(const Contour& contour);
 
 // Whether a closed contour is straight or runs back over all of its way, up to tol::kCurve beside
 // it: everywhere it goes as often one way as the other. It may turn anywhere and be cut into other
-// segments on the way back. A loop whose way round is shorter than tol::kJoinGap does not count.
-// One that takes too long to tell is said to enclose something.
+// segments on the way back. A loop whose way round is shorter than tol::kJoinGap does not count,
+// or than a tenth of the contour if that is less than 0.1 mm long.
+// It is said to enclose something, though it does not, if
+// - it takes too long to tell: with more than about 20,000 curves, there and back, or a few
+//   hundred that lie on each other;
+// - the way back is beside the way out and turns sharply more than about 7 times: at each turn a
+//   little of one has nothing beside it, and that counts like loops, all together.
 bool enclosesNothing(const Contour& contour);
 
 // Whether `after`, which starts where `before` ends, runs back along it: the middle of the

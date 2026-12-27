@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "hobel/engine.h"
 
+#include "doc/system_path.h"
 #include "proto/frame.h"
+#include "proto/private_dir.h"
 
 #include <QDir>
 #include <QFileInfo>
@@ -42,6 +44,59 @@ RpcError internalError(const QString& message) {
     return rpcError(QStringLiteral("internal_error"), message);
 }
 
+const QString kResults = QStringLiteral("results"); // of project.batch
+
+// Takes ids off the ends of the longest lists of ids in what a command changed and what the
+// steps of a batch changed, until the value is smaller by `excess` bytes. For `ids`, `ids_total`
+// then says how many there are, and so on. Such a list is a convenience: which objects a change
+// made or changed can be asked for in pages. Refusing the change for it would be worse.
+QJsonObject withShorterLists(QJsonObject value, qint64 excess) {
+    // How many bytes the ids at each place take, over all lists: quotes and a comma around each.
+    std::vector<qint64> bytes;
+    const auto measure = [&](const QJsonObject& of) {
+        for (const QString& name : doc::shortenedLists(of.keys())) {
+            const QJsonArray ids = of.value(name).toArray();
+            if (std::size_t(ids.size()) > bytes.size())
+                bytes.resize(std::size_t(ids.size()));
+            for (qsizetype i = 0; i < ids.size(); ++i)
+                bytes[std::size_t(i)] += ids[i].toString().toUtf8().size() + 3;
+            // A total takes some itself.
+            if (!ids.isEmpty())
+                excess += 32;
+        }
+    };
+    QJsonArray results = value.value(kResults).toArray();
+    measure(value);
+    for (const QJsonValue& step : std::as_const(results))
+        measure(step.toObject());
+    while (!bytes.empty() && excess > 0) {
+        excess -= bytes.back();
+        bytes.pop_back();
+    }
+
+    const auto shorten = [&](QJsonObject& of) {
+        for (const QString& name : doc::shortenedLists(of.keys())) {
+            const QJsonArray ids = of.value(name).toArray();
+            if (std::size_t(ids.size()) <= bytes.size())
+                continue;
+            QJsonArray first;
+            for (qsizetype i = 0; i < qsizetype(bytes.size()); ++i)
+                first.append(ids[i]);
+            of.insert(name, first);
+            of.insert(doc::totalOf(name), qint64(ids.size()));
+        }
+    };
+    shorten(value);
+    for (qsizetype i = 0; i < results.size(); ++i) {
+        QJsonObject step = results[i].toObject();
+        shorten(step);
+        results[i] = step;
+    }
+    if (value.contains(kResults))
+        value.insert(kResults, results);
+    return value;
+}
+
 // Where project.save-as shall write. The file may exist or not.
 doc::Result<proto::ProjectPath> destination(const QString& path) {
     using proto::ProjectPath;
@@ -57,6 +112,29 @@ doc::Result<proto::ProjectPath> destination(const QString& path) {
     return found;
 }
 
+// Whether two paths in one folder are the same entry of it, which a disk that ignores case finds
+// under both. A second name for a file is another entry.
+bool isOneEntry(const QString& a, const QString& b) {
+    const auto name = [](const QString& path) {
+        return QFileInfo(path).fileName().normalized(QString::NormalizationForm_C);
+    };
+    if (name(a).compare(name(b), Qt::CaseInsensitive) != 0)
+        return false;
+    const auto one = proto::fileFacts(doc::systemPath(a));
+    const auto other = proto::fileFacts(doc::systemPath(b));
+    return one && other && one->names == 1 && one->isSame(*other);
+}
+
+// The path without empty parts, "." and "..". Up to the last ".." its links are followed, since
+// that is not the folder the text names if a link comes before it. The rest stays as it was given.
+QString tidied(const QString& path) {
+    const qsizetype up = path.lastIndexOf(u"/../");
+    if (up < 0)
+        return QDir::cleanPath(path);
+    const QString before = QFileInfo(path.first(up + 3)).canonicalFilePath();
+    return before.isEmpty() ? QString() : QDir::cleanPath(before + path.sliced(up + 3));
+}
+
 // Whether the path leads to the project's own place, and not only to the same file. It is still
 // that place if something else has got there: a link, or nothing.
 bool isAt(const proto::ProjectPath& project, const QString& path) {
@@ -67,10 +145,14 @@ bool isAt(const proto::ProjectPath& project, const QString& path) {
     while (name.endsWith(u'/'))
         name.chop(1);
     const QFileInfo asked(name);
-    if (asked.canonicalFilePath() == project.file())
+    if (tidied(name) == project.file() || asked.canonicalFilePath() == project.file())
         return true;
-    const QString folder = QFileInfo(asked.path()).canonicalFilePath();
-    return !folder.isEmpty() && QDir(folder).filePath(asked.fileName()) == project.file();
+    // If the project's folder has been moved and a link leads there, the file's new path is not the
+    // project's: another host can have it open under that.
+    const QFileInfo own(project.file());
+    if (QFileInfo(asked.path()).canonicalFilePath() != own.path())
+        return false;
+    return asked.fileName() == own.fileName() || isOneEntry(name, project.file());
 }
 
 // The registry's folder may have been removed and made again while this host runs. Whoever looks
@@ -184,13 +266,19 @@ std::optional<doc::Error> Engine::Watch::admit(const doc::Reply& reply, const do
     const auto without = proto::resultPayload(m_job.call().request, result);
     result.insert(QStringLiteral("value"), reply.value);
     auto whole = proto::resultPayload(m_job.call().request, result);
+    // 2 for the {} that stands for the value in `without`.
+    const auto sizeOfValue = [&] { return whole->size() - without->size() + 2; };
+    if (reply.modifies && without && whole && sizeOfValue() > kLargestValue) {
+        result.insert(QStringLiteral("value"),
+                      withShorterLists(reply.value, sizeOfValue() - kLargestValue));
+        whole = proto::resultPayload(m_job.call().request, result);
+    }
     if (!without || !whole)
         return doc::Error{QStringLiteral("internal_error"),
                           QStringLiteral("The result of %1 cannot be sent.").arg(m_job.call().name),
                           {},
                           {}};
-    // 2 for the {} that stands for the value in `without`.
-    if (const qint64 size = whole->size() - without->size() + 2;
+    if (const qint64 size = sizeOfValue();
         size > kLargestValue || whole->size() > proto::kLargestMessage)
         return doc::Error{
             QStringLiteral("limit"),
@@ -370,9 +458,11 @@ doc::Result<Loaded> Engine::recover(const doc::Arguments& arguments, Watch& watc
         // Otherwise nobody could open the file either.
         if (error.code == u"damaged")
             if (const auto aside = Journal::setAside(m_journals, m_registration.path())) {
-                error.hint = QStringLiteral("The file can be opened as it was last saved. The "
-                                            "recovery data is kept in \"%1\".")
-                                 .arg(*aside);
+                error.hint = QStringLiteral("The recovery data is kept in \"%1\".").arg(*aside);
+                const proto::ProjectPath& path = m_registration.path();
+                if (!path.isUntitled() && QFileInfo::exists(path.file()))
+                    error.hint.prepend(
+                        QStringLiteral("The file can be opened as it was last saved. "));
                 error.data.insert(QStringLiteral("kept"), *aside);
             }
         return error;

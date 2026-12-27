@@ -168,13 +168,16 @@ private slots:
                                  skipped("unclear_side", 5)};
         QCOMPARE(pathLeft(obj({{"skipped", corners}, {"skipped_total", 5}})),
                  str("Corners left alone, as an edge is too short: 1. "
-                     "Corners left alone, as the cut would meet another part: 1. "
+                     "Corners left alone, as the cut would meet another part, or the outline "
+                     "crosses itself there: 1. "
                      "Corners left alone, as no such arc fits: 1. "
                      "Corners left alone, as they are not at a right angle: 1. "
                      "Outlines left alone, as others cross them: 1."));
         QCOMPARE(
             pathLeft(obj({{"ids", QJsonArray{}}, {"vanished", QJsonArray{str("v1"), str("v2")}}})),
             str("Too narrow for this distance: 2."));
+        QCOMPARE(pathLeft(obj({{"vanished", QJsonArray{str("v1")}}, {"vanished_total", 700000}})),
+                 str("Too narrow for this distance: 700000."));
     }
 
     void findsThePlaces() {

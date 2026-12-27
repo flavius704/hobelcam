@@ -11,10 +11,14 @@
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QRandomGenerator>
+#include <QScopeGuard>
+#include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QThread>
 
 #include <algorithm>
+#include <atomic>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -22,6 +26,9 @@
 #include <optional>
 #include <vector>
 
+#ifdef Q_OS_WIN
+#include <windows.h>
+#endif
 #ifdef Q_OS_UNIX
 #include <csignal>
 #include <sys/socket.h>
@@ -159,7 +166,10 @@ private slots:
     // Every name a file can have comes through the record unchanged.
     void oddNames_data() {
         QTest::addColumn<QString>("name");
-#ifdef Q_OS_UNIX // Windows allows none of these in a name
+#ifdef Q_OS_WIN
+        QTest::newRow("quotes") << QStringLiteral("a'$`%.hbl");
+#else
+        // Windows has no files of these names, and refuses them (see otherNamesOnWindows).
         QTest::newRow("line break") << QStringLiteral("a\n\r\tb.hbl");
         QTest::newRow("control") << QStringLiteral("a\x01\x1f\x7f.hbl");
         QTest::newRow("quotes") << QStringLiteral("a\"\\'$`%.hbl");
@@ -190,7 +200,7 @@ private slots:
     void longPaths() {
         QString deep = m_dir->path();
         const QString part(200, QChar(0x105)); // 400 bytes would be too long for a name
-        while (QFile::encodeName(deep).size() < 3000) {
+        while (deep.toUtf8().size() < 3000) {
             deep += u'/' + part.first(120);
             QVERIFY(QDir().mkdir(deep));
         }
@@ -433,7 +443,7 @@ private slots:
     void livingSocketStays() {
         const ProjectPath from = project(QStringLiteral("a.hbl"));
         const ProjectPath to = project(QStringLiteral("b.hbl"));
-        FakeHost host(registry(), from, [&](QLocalSocket&, int) {});
+        FakeHost host(registry(), from, [&](QLocalSocket&, int){});
         QVERIFY(host.start());
         const QByteArray old = recordBytes(host.registration->record());
         QVERIFY(!host.registration->startMove(PathLock::take(registry(), to).value()));
@@ -512,8 +522,21 @@ private slots:
         host.cancelMove();
         const auto left = registry().find(to);
         QVERIFY(left);
-        QEXPECT_FAIL("", "Found in the review: the record of the new path stays.", Continue);
         QVERIFY(!left.value());
+        QCOMPARE(registry().find(project()).value(), std::optional(host.record()));
+    }
+
+    // And if another host has taken the new path by then, its record stays.
+    void notMovedAndAnotherHasThePath() {
+        const ProjectPath to = project(QStringLiteral("new.hbl"));
+        Registration host(PathLock::take(registry(), project()).value());
+        QVERIFY(!host.publish());
+        QVERIFY(!host.startMove(PathLock::take(registry(), to).value()));
+        QVERIFY(QFile::remove(recordFile(to).chopped(5) + QStringLiteral(".lock")));
+        Registration other(PathLock::take(registry(), to).value());
+        QVERIFY(!other.publish());
+        host.cancelMove();
+        QCOMPARE(registry().find(to).value(), std::optional(other.record()));
         QCOMPARE(registry().find(project()).value(), std::optional(host.record()));
     }
 
@@ -548,6 +571,205 @@ private slots:
         host.reset();
         QVERIFY(!registry().find(path).value());
         QVERIFY(PathLock::take(registry(), path));
+    }
+#endif
+
+#ifdef Q_OS_WIN
+    // "C:job.hbl" is job.hbl in the current folder of that disk, and no part of a file "C".
+    void currentFolderOfADisk() {
+        const QString before = QDir::currentPath();
+        QVERIFY(QDir::setCurrent(m_dir->path()));
+        const QString typed = QDir::currentPath().first(2) + QStringLiteral("job.hbl");
+        const auto fresh = ProjectPath::of(typed, For::New);
+        const auto whole = ProjectPath::of(file(QStringLiteral("job.hbl")), For::New);
+        write(file(QStringLiteral("job.hbl")));
+        const auto there = ProjectPath::of(typed, For::Existing);
+        QVERIFY(QDir::setCurrent(before));
+        QVERIFY2(fresh, fresh ? "" : qPrintable(fresh.error().message));
+        QCOMPARE(fresh.value(), whole.value());
+        QVERIFY2(there, there ? "" : qPrintable(there.error().message));
+        QCOMPARE(there.value(), whole.value());
+    }
+
+    // Two names of one file would let two hosts open it.
+    void otherNamesOfAFolder_data() {
+        QTest::addColumn<QString>("typed"); // %1 for the folder, %2 for its short name
+        QTest::newRow("short") << QStringLiteral("%2/job.hbl");
+        QTest::newRow("dot at the end") << QStringLiteral("%1./job.hbl");
+        QTest::newRow("other case") << QStringLiteral("%3/job.hbl");
+        QTest::newRow("backslashes") << QStringLiteral("%4\\job.hbl");
+        QTest::newRow("device") << QStringLiteral("//./%1/job.hbl");
+        QTest::newRow("as it is written") << QStringLiteral("//?/%1/job.hbl");
+        QTest::newRow("up and down") << QStringLiteral("%1/a/../job.hbl");
+    }
+    void otherNamesOfAFolder() {
+        QFETCH(QString, typed);
+        const QString folder = file(QStringLiteral("a long name for a folder"));
+        QVERIFY(QDir().mkdir(folder));
+        std::wstring shorter(1000, 0);
+        shorter.resize(::GetShortPathNameW(folder.toStdWString().c_str(), shorter.data(), 1000));
+        typed.replace(QStringLiteral("%1"), folder)
+            .replace(QStringLiteral("%2"), QString::fromStdWString(shorter))
+            .replace(QStringLiteral("%3"), folder.toUpper())
+            .replace(QStringLiteral("%4"), QDir::toNativeSeparators(folder));
+        qInfo() << typed;
+        const QString name = folder + QStringLiteral("/job.hbl");
+        const auto plain = ProjectPath::of(name, For::New);
+        QVERIFY2(plain, plain ? "" : qPrintable(plain.error().message));
+        const auto fresh = ProjectPath::of(typed, For::New);
+        QVERIFY2(fresh, fresh ? "" : qPrintable(fresh.error().message));
+        QCOMPARE(fresh.value(), plain.value());
+        QCOMPARE(fresh.value().key(), plain.value().key());
+        write(name);
+        QCOMPARE(codeOf(typed, For::New), QStringLiteral("already_exists"));
+        for (const QString& each : {name, typed}) {
+            const auto there = ProjectPath::of(each, For::Existing);
+            QVERIFY2(there, there ? "" : qPrintable(there.error().message));
+            QCOMPARE(there.value(), plain.value());
+        }
+    }
+    void shortNameOfAFile() {
+        const QString name = file(QStringLiteral("a long name for a job.hbl"));
+        const auto fresh = ProjectPath::of(name, For::New);
+        QVERIFY(fresh);
+        write(name);
+        std::wstring shorter(1000, 0);
+        shorter.resize(::GetShortPathNameW(name.toStdWString().c_str(), shorter.data(), 1000));
+        const QString typed = QString::fromStdWString(shorter);
+        if (typed.contains(QStringLiteral("a long name for a job")))
+            QSKIP("this disk gives no short names");
+        const auto there = ProjectPath::of(typed, For::Existing);
+        QVERIFY2(there, there ? "" : qPrintable(there.error().message));
+        QCOMPARE(there.value(), fresh.value());
+    }
+    void aboveTheRoot() {
+        const QString name = file(QStringLiteral("job.hbl"));
+        const auto plain = ProjectPath::of(name, For::New);
+        QVERIFY(plain);
+        const auto above =
+            ProjectPath::of(QString(name).insert(3, QStringLiteral("../../")), For::New);
+        QVERIFY2(above, above ? "" : qPrintable(above.error().message));
+        QCOMPARE(above.value(), plain.value());
+    }
+
+    // Such a folder comes from another system. Typed as usual its dot goes, and that is another
+    // one.
+    void folderThatEndsWithADot() {
+        const QString folder = file(QStringLiteral("sub"));
+        QVERIFY(QDir().mkdir(folder));
+        const std::wstring dotted =
+            L"\\\\?\\" + QDir::toNativeSeparators(folder + u'.').toStdWString();
+        QVERIFY(::CreateDirectoryW(dotted.c_str(), nullptr));
+        const auto removed = qScopeGuard([&] {
+            ::DeleteFileW((dotted + L"\\job.hbl").c_str());
+            ::RemoveDirectoryW(dotted.c_str());
+        });
+        const auto plain = ProjectPath::of(folder + QStringLiteral("/job.hbl"), For::New);
+        const QString typed = QStringLiteral("//?/") + folder + QStringLiteral("./job.hbl");
+        const auto other = ProjectPath::of(typed, For::New);
+        QVERIFY(plain && other);
+        QVERIFY(!(plain.value() == other.value()));
+        const HANDLE made = ::CreateFileW((dotted + L"\\job.hbl").c_str(), GENERIC_WRITE, 0,
+                                          nullptr, CREATE_NEW, 0, nullptr);
+        QVERIFY(made != INVALID_HANDLE_VALUE);
+        ::CloseHandle(made);
+        const auto there = ProjectPath::of(typed, For::Existing);
+        QVERIFY2(there, there ? "" : qPrintable(there.error().message));
+        QCOMPARE(there.value(), other.value());
+        QCOMPARE(codeOf(folder + QStringLiteral("/job.hbl"), For::Existing),
+                 QStringLiteral("not_found"));
+    }
+    // More than 260 characters, and short names on the way.
+    void shortNamesOfADeepFolder() {
+        QString folder = m_dir->path();
+        for (int i = 0; i < 3; ++i)
+            folder += u'/' + QString(120, u'd') + QString::number(i);
+        QVERIFY(QDir().mkpath(folder));
+        const std::wstring whole = L"\\\\?\\" + QDir::toNativeSeparators(folder).toStdWString();
+        std::wstring shorter(2000, 0);
+        shorter.resize(::GetShortPathNameW(whole.c_str(), shorter.data(), 2000));
+        QVERIFY(!shorter.empty());
+        const auto plain = ProjectPath::of(folder + QStringLiteral("/job.hbl"), For::New);
+        const auto typed = ProjectPath::of(
+            QString::fromStdWString(shorter) + QStringLiteral("\\job.hbl"), For::New);
+        QVERIFY(plain && typed);
+        QCOMPARE(typed.value(), plain.value());
+        QCOMPARE(typed.value().file(), plain.value().file());
+    }
+    // Saving puts another file in its place. Whoever asks meanwhile gets the same path or none.
+    void shortNameWhileSaved() {
+        const QString name = file(QStringLiteral("a long name for a job.hbl"));
+        write(name);
+        std::wstring shorter(1000, 0);
+        shorter.resize(::GetShortPathNameW(name.toStdWString().c_str(), shorter.data(), 1000));
+        const QString typed = QString::fromStdWString(shorter);
+        const auto plain = ProjectPath::of(name, For::Existing);
+        QVERIFY(plain);
+        std::atomic<bool> isDone = false;
+        std::unique_ptr<QThread> saving(QThread::create([&] {
+            const std::wstring to = name.toStdWString();
+            const std::wstring from = to + L"2";
+            while (!isDone) {
+                std::ofstream(std::filesystem::path(from)) << "new";
+                ::MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING);
+            }
+        }));
+        saving->start();
+        QStringList others;
+        int found = 0;
+        for (QElapsedTimer time; !time.isValid() || time.elapsed() < 2000;) {
+            if (!time.isValid())
+                time.start();
+            const auto asked = ProjectPath::of(typed, For::Existing);
+            if (asked && asked.value() == plain.value())
+                ++found;
+            else if (asked)
+                others << asked.value().file();
+        }
+        isDone = true;
+        QVERIFY(saving->wait(10000));
+        QCOMPARE(others, QStringList());
+        QVERIFY(found > 0);
+    }
+
+    // What is refused for a moment works if it is asked again, and what is refused for good is
+    // told soon.
+    void refusedForAMoment() {
+        const ProjectPath path = project();
+        Registration host(PathLock::take(registry(), path).value());
+        const QString name = recordFile(path);
+        // Nothing write-protected can be replaced there.
+        write(name);
+        const std::wstring native = QDir::toNativeSeparators(name).toStdWString();
+        QVERIFY(::SetFileAttributesW(native.c_str(), FILE_ATTRIBUTE_READONLY));
+        QElapsedTimer time;
+        time.start();
+        QVERIFY(host.publish());
+        QVERIFY2(time.elapsed() >= 200 && time.elapsed() < 2000,
+                 qPrintable(QString::number(time.elapsed())));
+        const std::unique_ptr<QThread> later(QThread::create([native] {
+            QThread::msleep(60);
+            ::SetFileAttributesW(native.c_str(), FILE_ATTRIBUTE_NORMAL);
+        }));
+        later->start();
+        const auto error = host.publish();
+        QVERIFY(later->wait());
+        QVERIFY2(!error, error ? qPrintable(error->message) : "");
+        QCOMPARE(*registry().find(path).value(), host.record());
+    }
+
+    // Asking does not disturb the one who has it.
+    void pipeOfAnother() {
+        const QString address = QStringLiteral("hc-") + randomId();
+        QLocalServer first;
+        QVERIFY(first.listen(address));
+        QLocalServer second;
+        QVERIFY(!listenPrivately(second, address));
+        QVERIFY(!second.isListening());
+        QLocalSocket client;
+        client.connectToServer(address);
+        QVERIFY(client.waitForConnected(5000));
+        QVERIFY(first.waitForNewConnection(5000));
     }
 #endif
 
@@ -603,7 +825,8 @@ private slots:
         QCOMPARE(client->code(), code);
         QVERIFY2(client->took < atMost, qPrintable(QString::number(client->took)));
         QCOMPARE(*registry().find(path).value(), record);
-        QVERIFY(QFile::exists(host.registration->address().value()));
+        // A pipe on Windows is no file.
+        QCOMPARE(QFile::exists(host.registration->address().value()), socketRules().inFolder);
     }
 
 #ifdef Q_OS_UNIX
@@ -638,12 +861,17 @@ private slots:
         const ProjectPath path = project();
         std::optional<FakeHost> host;
         host.emplace(registry(), path, [&](QLocalSocket& socket, int) {
-            const QByteArray all = host->welcome();
-            for (qsizetype i = 0; i < all.size(); ++i)
-                QTimer::singleShot(int(i), &socket, [&socket, one = all.sliced(i, 1)] {
-                    socket.write(one);
+            // One timer for all of them: many would not go off in their order on Windows.
+            auto* timer = new QTimer(&socket);
+            QObject::connect(
+                timer, &QTimer::timeout, &socket,
+                [&socket, timer, all = host->welcome(), sent = qsizetype(0)]() mutable {
+                    socket.write(all.sliced(sent, 1));
                     socket.flush();
+                    if (++sent == all.size())
+                        timer->stop();
                 });
+            timer->start(1);
         });
         QVERIFY(host->start());
         const auto client = look(registry(), path);
@@ -733,6 +961,63 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(client->isDone(), 20000);
         QVERIFY(host.connections > 1);
         QCOMPARE(client->code(), QStringLiteral("busy"));
+    }
+
+    // One that hangs up is told by two signals on some systems. The second must neither end the
+    // next attempt, which may begin at once, nor count as another one.
+    void hangsUpOnce_data() {
+        QTest::addColumn<int>("times");
+        QTest::addColumn<int>("retry"); // ms
+        QTest::newRow("at once") << 1 << 0;
+        QTest::newRow("many, at once") << 30 << 0;
+        QTest::newRow("later") << 3 << 60;
+    }
+    void hangsUpOnce() {
+        QFETCH(int, times);
+        QFETCH(int, retry);
+        const ProjectPath path = project();
+        std::optional<FakeHost> host;
+        host.emplace(registry(), path, [&](QLocalSocket& socket, int count) {
+            if (count <= times)
+                socket.disconnectFromServer();
+            else
+                QTimer::singleShot(150, &socket, [&] { socket.write(host->welcome()); });
+        });
+        QVERIFY(host->start());
+        const auto client =
+            look(registry(), path, {.retry = std::chrono::milliseconds(retry)}, Mode::Open, {});
+        QTRY_VERIFY_WITH_TIMEOUT(client->isDone(), 20000);
+        QCOMPARE(client->code(), QStringLiteral("found"));
+        QCOMPARE(host->connections, times + 1);
+        QVERIFY2(client->took >= times * retry + 100, qPrintable(QString::number(client->took)));
+    }
+
+    // It is found once, and who takes over the socket is told of its end.
+    void answersAndHangsUp() {
+        const ProjectPath path = project();
+        std::optional<FakeHost> host;
+        host.emplace(registry(), path, [&](QLocalSocket& socket, int) {
+            socket.write(host->welcome());
+            socket.disconnectFromServer();
+        });
+        QVERIFY(host->start());
+        for (int i = 0; i < 20; ++i) {
+            HostFinder finder(registry(), path, Role::Gui, Mode::Open, {}, {});
+            std::optional<HostConnection> taken;
+            int ends = 0;
+            connect(&finder, &HostFinder::found, &finder, [&] {
+                taken.emplace(finder.take());
+                connect(taken->socket.get(), &QLocalSocket::disconnected, &finder, [&] { ++ends; });
+            });
+            const QSignalSpy found(&finder, &HostFinder::found);
+            const QSignalSpy failed(&finder, &HostFinder::failed);
+            finder.start();
+            QTRY_VERIFY_WITH_TIMEOUT(ends == 1 || !failed.isEmpty(), 10000);
+            QTest::qWait(5);
+            QCOMPARE(found.size(), 1);
+            QCOMPARE(failed.size(), 0);
+            QCOMPARE(ends, 1);
+        }
     }
 
     // It hung up once and hangs since then, for longer than a hello may take.

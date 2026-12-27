@@ -7,8 +7,8 @@
 #include "geom/shapes.h"
 #include "render/picture.h"
 #include "support/test_main.h"
+#include "support/work_timer.h"
 
-#include <QElapsedTimer>
 #include <QGuiApplication>
 #include <QImage>
 #include <QJsonArray>
@@ -698,8 +698,7 @@ private slots:
         QFETCH(const Vec2, min);
         QFETCH(const Vec2, max);
         for (const int pixels : {64, 1024}) {
-            QElapsedTimer timer;
-            timer.start();
+            hobel::test::WorkTimer timer;
             const Picture p = drawn(
                 projectOf({coloured(u"l1"_s, kRed, {square(u"v1"_s, 0, 0)})}),
                 part(min, max, {{u"grid"_s, true}, {u"labels"_s, true}, {u"pixels"_s, pixels}}));
@@ -759,8 +758,7 @@ private slots:
             if (!addViewCommands(limited, painter, noFiles))
                 qFatal("The command does not fit");
             Session session(limited, project);
-            QElapsedTimer timer;
-            timer.start();
+            hobel::test::WorkTimer timer;
             const auto reply = session.run(u"view.render"_s, {{u"sheet"_s, u"s1"_s}}, Author::Mcp);
             const qint64 elapsed = timer.elapsed();
             return std::pair(bool(reply), elapsed);

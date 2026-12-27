@@ -604,14 +604,16 @@ std::vector<Bounds> boundsOfEach(const std::vector<Segment>& segments) {
     return bounds;
 }
 
-// The angle a segment covers, seen from a point that is not on it.
+// The angle a segment covers, seen from a point. It means nothing if the point is within kCurve of
+// the segment: there the halving ends, or it would go on in both halves of ever smaller curves.
 double angleSeen(const Segment& segment, Vec2 from, int splits = 60) {
     const Bounds box = segment.bounds();
     const bool isBeside =
         from.x < box.min.x || from.x > box.max.x || from.y < box.min.y || from.y > box.max.y;
     // From beside a box, what is in it covers less than half a turn. The box of a slanting
     // line says nothing, but the line covers less than that from everywhere.
-    if (isBeside || segment.kind() == Segment::Kind::Line || splits == 0) {
+    if (isBeside || segment.kind() == Segment::Kind::Line || splits == 0 ||
+        distance(box.min, box.max) <= tol::kCurve) {
         const Vec2 a = segment.start() - from;
         const Vec2 b = segment.end() - from;
         return std::atan2(cross(a, b), dot(a, b));
@@ -1106,6 +1108,8 @@ bool Corners::passesThroughCorner(std::size_t vertex, double tIn, double tOut,
         return least <= 2.0 * tol::kCurve;
     };
     const auto crosses = [&](std::size_t j, std::size_t edge, double from, double to) {
+        if (staysBeside(m_segments[edge], m_segments[j]))
+            return false;
         for (const Meeting& meeting : meetings(m_segments[j], m_segments[edge]))
             if (meeting.tb > from && meeting.tb < to && !isAtAnEnd(meeting.point) &&
                 changesSides(passageAt(m_segments, j, meeting.ta),
@@ -1113,17 +1117,20 @@ bool Corners::passesThroughCorner(std::size_t vertex, double tIn, double tOut,
                 return true;
         return false;
     };
+    const Bounds around = boundsOf(outline);
     const auto isInside = [&](Vec2 p) {
+        if (p.x < around.min.x || p.x > around.max.x || p.y < around.min.y || p.y > around.max.y)
+            return false;
         double seen = 0.0;
-        for (const Segment& side : outline) {
-            if (distance(side.pointAt(nearestParameter(side, p)), p) <= tol::kCurve)
-                return false;
+        for (const Segment& side : outline)
             seen += angleSeen(side, p);
-        }
-        return std::abs(seen) > std::numbers::pi;
+        return std::abs(seen) > std::numbers::pi &&
+               std::none_of(outline.begin(), outline.end(), [&](const Segment& side) {
+                   return distance(side.pointAt(nearestParameter(side, p)), p) <= tol::kCurve;
+               });
     };
     bool found = false;
-    boxes().at(detail::grown(boundsOf(outline), tol::kSamePoint), [&](std::size_t j) {
+    boxes().at(detail::grown(around, tol::kSamePoint), [&](std::size_t j) {
         found = (j != inIndex && crosses(j, inIndex, tIn, 1.0)) ||
                 (j != vertex && crosses(j, vertex, 0.0, tOut));
         // Not of the two edges: they can bend into the corner behind a fillet between them.

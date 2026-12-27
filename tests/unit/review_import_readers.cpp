@@ -6,8 +6,8 @@
 #include "io/wmf_read.h"
 #include "support/imported_text.h"
 #include "support/test_main.h"
+#include "support/work_timer.h"
 
-#include <QElapsedTimer>
 #include <QTest>
 #include <QtEndian>
 
@@ -217,8 +217,7 @@ private slots:
     void manyToolsTakeNoTime() {
         const QByteArray one = pen(0, 1, 2, 3);
         const QByteArray file = wmf(one.repeated(60'000) + use(59'999) + kStroke);
-        QElapsedTimer clock;
-        clock.start();
+        hobel::test::WorkTimer clock;
         QCOMPARE(shapes(readWmf(file)), u"#010203: 0,0 L5,0");
         QVERIFY2(clock.elapsed() < 5000, qPrintable(QString::number(clock.elapsed())));
     }
@@ -472,8 +471,7 @@ private slots:
         QByteArray many = "70=8";
         for (int i = 0; i < 20'000; ++i)
             many += " 11=" + QByteArray::number(i) + " 21=" + QByteArray::number(i % 7);
-        QElapsedTimer clock;
-        clock.start();
+        hobel::test::WorkTimer clock;
         const Imported result = readDxf(spline(many));
         QVERIFY2(clock.elapsed() < 10'000, qPrintable(QString::number(clock.elapsed())));
         QCOMPARE(result.layers.at(0).objects.at(0).contours.at(0).segments().size(),

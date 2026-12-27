@@ -7,7 +7,9 @@
 #include "support/small_pdf.h"
 #include "support/test_main.h"
 
+#include <QDateTime>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QJsonDocument>
 #include <QProcess>
@@ -16,6 +18,7 @@
 #include <QTest>
 
 #include <csignal>
+#include <map>
 #include <memory>
 #include <thread>
 
@@ -426,6 +429,13 @@ private slots:
                  str("name: Two words\nsize: 0.1\nids: v1 v2\nlayers:\n"
                      "  id=l1 name=\"Two \\\"words\\\"\" colour=#102030\n"));
         QCOMPARE(readable(fields, obj({{"ids", QJsonArray()}})), str("ids: none\n"));
+        // A list that came cut short must not look like all of it.
+        const QString cut =
+            readable(fields, obj({{"ids", QJsonArray{str("v1")}}, {"ids_total", 800000}}));
+        QVERIFY2(cut.contains(str("800000")), qPrintable(cut));
+        QCOMPARE(readable(fields, obj({{"size", 1e6}})), str("size: 1000000\n"));
+        QCOMPARE(readable(fields, obj({{"size", -0.0}})), str("size: 0\n"));
+        QCOMPARE(readable(fields, obj({{"size", 1e300}})), str("size: 1e+300\n"));
         // Orders to the terminal, a second line, and text that turns around.
         const QString bad = QString::fromUtf8("a\x1b[2Jb\nc\xc2\x9b\xe2\x80\xae");
         for (const QJsonObject& result : {obj({{"name", bad}}), obj({{"ids", QJsonArray{bad}}}),
@@ -434,6 +444,32 @@ private slots:
             QVERIFY2(shown.contains(str("a\\u001b[2Jb\\u000ac\\u009b\\u202e")), qPrintable(shown));
             QVERIFY(!shown.contains(QChar(0x1b)));
         }
+    }
+
+    // A list of ids that can come cut short has a total to say so. What is a page has one anyway.
+    void listsHaveTotals() {
+        QStringList with;
+        for (const doc::Command* command : commands().all()) {
+            QStringList names;
+            for (const doc::Field& field : command->allResults())
+                names << field.name;
+            QVERIFY2(QStringList(names).removeDuplicates() == 0, qPrintable(command->name));
+            const bool changes = command->effect == doc::Command::Effect::Modifies;
+            for (const char* list : {"ids", "vanished", "gone"}) {
+                const bool hasTotal = names.contains(doc::totalOf(str(list)));
+                QVERIFY2(hasTotal == (changes && names.contains(str(list)) &&
+                                      !names.contains(str("total"))),
+                         qPrintable(command->name));
+                if (hasTotal)
+                    with << command->name;
+            }
+        }
+        for (const char* name : {"arrange.ungroup", "arrange.copy", "path.break-apart"})
+            QVERIFY2(with.contains(str(name)), name);
+        QVERIFY(!with.contains(str("query.find")));
+        const std::vector<doc::Field> copied =
+            commands().find(str("sheet.duplicate"))->allResults();
+        QVERIFY(std::ranges::find(copied, str("layers_total"), &doc::Field::name) != copied.end());
     }
 
     // ---- Real files
@@ -752,6 +788,304 @@ private slots:
 
     // ---- With another program
 
+    void unsavedAfterACrash() {
+        qputenv("XDG_STATE_HOME", file("state").toUtf8());
+        QCOMPARE(hobel(words({"unsaved"})).out, QByteArray("projects: none\n"));
+        QCOMPARE(ask(words({"unsaved"})), obj({{"projects", QJsonArray()}}));
+        makeProject("job.hbl");
+        const auto gui = opened("job.hbl");
+        QVERIFY(gui);
+        QCOMPARE(doneAt(gui->command("layer.rename", obj({{"id", "l1"}, {"name", "Oak"}}))), 1);
+        gui->process->kill();
+        QVERIFY(gui->process->waitForFinished(kLong));
+        const QString path = QFileInfo(file("job.hbl")).canonicalFilePath();
+        const QJsonArray found = ask(words({"unsaved"})).value(str("projects")).toArray();
+        QCOMPARE(found.size(), 1);
+        QCOMPARE(found[0][str("path")].toString(), path);
+        QCOMPARE(found[0][str("state")].toString(), str("unsaved"));
+        QCOMPARE(found[0][str("untitled")], QJsonValue(false));
+        const auto changed =
+            QDateTime::fromString(found[0][str("changed")].toString(), Qt::ISODate);
+        QVERIFY(std::abs(changed.secsTo(QDateTime::currentDateTime())) < 120);
+        const Ran shown = hobel(words({"unsaved"}));
+        QCOMPARE(shown.exit, 0);
+        QVERIFY2(shown.out.contains("state=unsaved") && shown.out.contains("job.hbl"),
+                 shown.out.constData());
+
+        // Every other command leaves them alone.
+        Ran ran = hobel(words({"project", "info", "job.hbl", "--json"}));
+        QCOMPARE(ran.exit, 1);
+        QCOMPARE(ran.error().value(str("code")).toString(), str("recovery_required"));
+        ran = hobel(words({"project", "recover", "job.hbl", "--json"}));
+        QVERIFY2(ran.exit == 0, ran.err.constData());
+        QCOMPARE(ask(words({"unsaved"})), obj({{"projects", QJsonArray()}}));
+        auto again = opened("job.hbl");
+        QVERIFY(again);
+        QVERIFY(QJsonDocument(again->command("project.info")).toJson().contains("Oak"));
+
+        // Somebody has replaced the file since. Then the changes stay where they are.
+        QCOMPARE(doneAt(again->command("layer.rename", obj({{"id", "l1"}, {"name", "Ash"}}))), 1);
+        again->process->kill();
+        QVERIFY(again->process->waitForFinished(kLong));
+        makeProject("other.hbl");
+        QVERIFY(QFile::remove(file("job.hbl")) &&
+                QFile::rename(file("other.hbl"), file("job.hbl")));
+        for (int i = 0; i < 2; ++i) {
+            ran = hobel(words({"project", "recover", "job.hbl", "--json"}));
+            QCOMPARE(ran.exit, 1);
+            QCOMPARE(ran.error().value(str("code")).toString(), str("file_changed"));
+            QTRY_COMPARE(ask(words({"unsaved"})).value(str("projects")).toArray().size(), 1);
+        }
+
+        ran = hobel(words({"unsaved", "job.hbl"}));
+        QCOMPARE(ran.exit, 2);
+        QVERIFY(ran.out.isEmpty() && ran.err.startsWith("Error: "));
+        ran = hobel(words({"unsaved", "job.hbl", "--json"}));
+        QCOMPARE(ran.exit, 2);
+        QCOMPARE(ran.error().value(str("code")).toString(), str("unexpected_argument"));
+    }
+
+    // Those that cannot be recovered now are named with the reason, and stay as they are.
+    void namesWhatCannotBeRecovered() {
+        qputenv("XDG_STATE_HOME", file("state").toUtf8());
+        QVERIFY(QDir().mkdir(file("stick")));
+        makeProject("stick/job.hbl");
+        const QString path = QFileInfo(file("stick/job.hbl")).canonicalFilePath();
+        const auto gui = opened("stick/job.hbl");
+        QVERIFY(gui);
+        QCOMPARE(doneAt(gui->command("layer.rename", obj({{"id", "l1"}, {"name", "Oak"}}))), 1);
+        gui->process->kill();
+        QVERIFY(gui->process->waitForFinished(kLong));
+        const auto only = [&] {
+            const QJsonArray all = ask(words({"unsaved"})).value(str("projects")).toArray();
+            return all.size() == 1 ? all[0].toObject() : QJsonObject();
+        };
+        QCOMPARE(only().value(str("state")).toString(), str("unsaved"));
+        QVERIFY(!only().contains(str("record")));
+
+        QVERIFY(QDir().rename(file("stick"), file("away")));
+        QJsonObject left = only();
+        QCOMPARE(left.value(str("state")).toString(), str("no_folder"));
+        QCOMPARE(left.value(str("path")).toString(), path);
+        const QString record = left.value(str("record")).toString();
+        const auto bytes = [&] {
+            QFile opened(record);
+            return opened.open(QIODevice::ReadOnly) ? opened.readAll() : QByteArray();
+        };
+        const QByteArray before = bytes();
+        QVERIFY(before.size() > 100);
+        const Ran shown = hobel(words({"unsaved"}));
+        QVERIFY2(shown.exit == 0 && shown.out.contains("state=no_folder") &&
+                     shown.out.contains(record.toUtf8()),
+                 shown.out.constData());
+
+        QVERIFY(QDir().rename(file("away"), file("stick")));
+        QVERIFY(QFile::rename(path, file("mine.hbl")) && QFile::link(file("mine.hbl"), path));
+        QCOMPARE(only().value(str("state")).toString(), str("other_file"));
+        QCOMPARE(only().value(str("record")).toString(), record);
+        QCOMPARE(bytes(), before);
+        QVERIFY(QFile::remove(path) && QFile::rename(file("mine.hbl"), path));
+
+        QByteArray wrong = before;
+        wrong[30] = char(wrong[30] ^ 1);
+        const auto put = [&](const QByteArray& all) {
+            QFile opened(record);
+            return opened.open(QIODevice::WriteOnly) && opened.write(all) == all.size();
+        };
+        QVERIFY(put(wrong));
+        QCOMPARE(only().value(str("state")).toString(), str("unreadable"));
+        QCOMPARE(only().value(str("path")).toString(), QString());
+        QCOMPARE(bytes(), wrong);
+        QVERIFY(put(before));
+        const Ran ran = hobel(words({"project", "recover", "stick/job.hbl", "--json"}));
+        QVERIFY2(ran.exit == 0, ran.err.constData());
+        QCOMPARE(ask(words({"unsaved"})), obj({{"projects", QJsonArray()}}));
+
+        const Ran help = hobel(words({"unsaved", "--help"}));
+        QCOMPARE(help.exit, 0);
+        for (const char* state :
+             {"unsaved", "damaged", "other_version", "no_folder", "other_file", "unreadable"})
+            QVERIFY2(help.out.contains(QByteArray("  ") + state), state);
+    }
+
+    // What becomes of them, by a command that says so. In JSON, the notes are lines of their own.
+    void settlesWhatACrashLeft_data() {
+        QTest::addColumn<QString>("file");
+        QTest::addColumn<QStringList>("typed");
+        QTest::addColumn<QString>("fails");
+        QTest::addColumn<QString>("note");
+        QTest::addColumn<QString>("inFile"); // the name of the layer there, empty if there is none
+        QTest::addColumn<QString>("inOther");
+        QTest::addColumn<int>("left");
+        const auto row = [](const char* name, const char* file, const QStringList& typed,
+                            const char* fails, const char* note, const char* inFile,
+                            const char* inOther, int left) {
+            QTest::newRow(name) << str(file) << typed << str(fails) << str(note) << str(inFile)
+                                << str(inOther) << left;
+        };
+        const QStringList discard = words({"project", "close", "job.hbl", "--discard"});
+        const QStringList save = words({"project", "save", "job.hbl"});
+        const QStringList over = words({"project", "save", "job.hbl", "--overwrite"});
+        const QStringList saveAs = words({"project", "save-as", "job.hbl", "--path", "other.hbl"});
+        const QStringList recover = words({"project", "recover", "job.hbl"});
+        row("give up", "same", discard, "", "given_up", "Pine", "", 0);
+        row("save", "same", save, "", "recovered", "Oak", "", 0);
+        row("save as", "same", saveAs, "", "recovered", "Pine", "Oak", 0);
+        row("no word about them", "same", words({"project", "close", "job.hbl"}),
+            "recovery_required", "", "Pine", "", 1);
+        row("both words", "same", words({"project", "close", "job.hbl", "--discard", "--save"}),
+            "recovery_required", "", "Pine", "", 1);
+        row("replaced, recover", "replaced", recover, "file_changed", "still_unsaved", "Ash", "",
+            1);
+        row("replaced, save", "replaced", save, "file_changed", "still_unsaved", "Ash", "", 1);
+        row("replaced, overwrite", "replaced", over, "", "recovered", "Oak", "", 0);
+        row("replaced, save as", "replaced", saveAs, "", "recovered", "Ash", "Oak", 0);
+        row("replaced, give up", "replaced", discard, "", "given_up", "Ash", "", 0);
+        row("gone, recover", "gone", recover, "file_changed", "still_unsaved", "", "", 1);
+        row("gone, overwrite", "gone", over, "", "recovered", "Oak", "", 0);
+        row("gone, save as", "gone", saveAs, "", "recovered", "", "Oak", 0);
+        row("gone, give up", "gone", discard, "", "given_up", "", "", 0);
+        row("nowhere to save", "same",
+            words({"project", "save-as", "job.hbl", "--path", "none/other.hbl"}), "not_found",
+            "still_unsaved", "Pine", "", 1);
+    }
+    void settlesWhatACrashLeft() {
+        QFETCH(const QString, file);
+        QFETCH(const QStringList, typed);
+        QFETCH(const QString, fails);
+        QFETCH(const QString, note);
+        QFETCH(const QString, inFile);
+        QFETCH(const QString, inOther);
+        QFETCH(const int, left);
+        const auto named = [](const char* path, const char* name) {
+            return words({"layer", "rename", path, "--id", "l1", "--name", name});
+        };
+        const QString own = this->file("job.hbl");
+        qputenv("XDG_STATE_HOME", this->file("state").toUtf8());
+        makeProject("job.hbl");
+        QCOMPARE(hobel(named("job.hbl", "Pine")).exit, 0);
+        const auto gui = opened("job.hbl");
+        QVERIFY(gui);
+        QCOMPARE(doneAt(gui->command("layer.rename", obj({{"id", "l1"}, {"name", "Oak"}}))), 1);
+        gui->process->kill();
+        QVERIFY(gui->process->waitForFinished(kLong));
+        if (file != str("same"))
+            QVERIFY(QFile::remove(own));
+        if (file == str("replaced")) {
+            makeProject("new.hbl");
+            QCOMPARE(hobel(named("new.hbl", "Ash")).exit, 0);
+            QVERIFY(QFile::rename(this->file("new.hbl"), own));
+        }
+
+        const Ran ran = hobel(typed + words({"--json"}));
+        QVERIFY2(ran.exit == (fails.isEmpty() ? 0 : 1), ran.err.constData());
+        if (!fails.isEmpty())
+            QCOMPARE(ran.error().value(str("code")).toString(), fails);
+        for (const char* code : {"given_up", "recovered", "still_unsaved"})
+            QCOMPARE(ran.err.contains(QByteArray("\"code\":\"") + code + '"'), note == str(code));
+        QTRY_COMPARE(int(ask(words({"unsaved"})).value(str("projects")).toArray().size()), left);
+
+        const auto nameIn = [&](const char* path) {
+            if (!QFileInfo::exists(this->file(path)))
+                return QString();
+            const QString copy = this->file("look.hbl");
+            QFile::remove(copy);
+            if (!QFile::copy(this->file(path), copy))
+                return str("not copied");
+            const QByteArray about = hobel(words({"project", "info", "look.hbl", "--json"})).out;
+            for (const char* name : {"Oak", "Pine", "Ash"})
+                if (about.contains(name))
+                    return str(name);
+            return str("none of them");
+        };
+        QCOMPARE(nameIn("job.hbl"), inFile);
+        QCOMPARE(nameIn("other.hbl"), inOther);
+    }
+    // Review of M1-62: the changes to two projects. Whatever is said about the one, those to the
+    // other are neither overwritten nor given up, also if it is reached through a link.
+    void leavesTheOtherRecord() {
+        qputenv("XDG_STATE_HOME", file("state").toUtf8());
+        for (const char* name : {"a.hbl", "b.hbl"}) {
+            makeProject(name);
+            const auto gui = opened(name);
+            QVERIFY(gui);
+            QCOMPARE(doneAt(gui->command("layer.rename", obj({{"id", "l1"}, {"name", "Oak"}}))), 1);
+            gui->process->kill();
+            QVERIFY(gui->process->waitForFinished(kLong));
+        }
+        const auto records = [&] {
+            std::map<QString, QByteArray> all;
+            const QDir folder(file("state/hobelcam/recovery"));
+            for (const QString& name : folder.entryList(QDir::Files)) {
+                QFile record(folder.filePath(name));
+                all[name] = record.open(QIODevice::ReadOnly) ? record.readAll() : "unreadable";
+            }
+            return all;
+        };
+        const auto both = records();
+        QCOMPARE(both.size(), std::size_t(2));
+        QVERIFY(QFile::link(m_dir->path(), file("link")));
+        for (const char* other : {"b.hbl", "./b.hbl", "link/b.hbl"}) {
+            for (const bool overwrite : {false, true}) {
+                QStringList typed =
+                    words({"project", "save-as", "a.hbl", "--path", other, "--json"});
+                if (overwrite)
+                    typed << str("--overwrite");
+                const Ran ran = hobel(typed);
+                QCOMPARE(ran.exit, 1);
+                QCOMPARE(ran.error().value(str("code")).toString(), str("recovery_required"));
+                QVERIFY(ran.err.contains("still_unsaved"));
+                QVERIFY(records() == both);
+                // Each of the two is named where it is meant.
+                QVERIFY(ran.error().value(str("message")).toString().contains(str("/b.hbl")));
+                const qsizetype note = ran.err.indexOf("still_unsaved");
+                QVERIFY2(ran.err.indexOf("/a.hbl", note) > note, ran.err.constData());
+            }
+        }
+        QCOMPARE(hobel(words({"project", "close", "link/b.hbl", "--discard"})).exit, 0);
+        const auto left = records();
+        QCOMPARE(left.size(), std::size_t(1));
+        QVERIFY(both.at(left.begin()->first) == left.begin()->second);
+        QCOMPARE(
+            hobel(words({"project", "save-as", "a.hbl", "--path", "b.hbl", "--overwrite"})).exit,
+            0);
+        QVERIFY(records().empty());
+    }
+
+    // The host has left by then, so there is nobody to say goodbye to.
+    void refusedOpeningIsQuick() {
+        QFile bad(file("bad.hbl"));
+        QVERIFY(bad.open(QIODevice::WriteOnly) && bad.write("no project") > 0);
+        bad.close();
+        qint64 quickest = kLong;
+        for (int i = 0; i < 3; ++i) {
+            QElapsedTimer clock;
+            clock.start();
+            QCOMPARE(hobel(words({"project", "open", "bad.hbl"})).exit, 1);
+            quickest = std::min(quickest, clock.elapsed());
+        }
+        // It was the two seconds that a client waits for a host to hang up.
+        QVERIFY2(quickest < 1900, qPrintable(QString::number(quickest)));
+    }
+
+    void nothingToSettle() {
+        qputenv("XDG_STATE_HOME", file("state").toUtf8());
+        for (const char* command : {"recover", "save", "close"}) {
+            QStringList typed = words({"project", command, "gone.hbl", "--json"});
+            if (str(command) == str("close"))
+                typed << str("--discard");
+            const Ran ran = hobel(typed);
+            QCOMPARE(ran.exit, 1);
+            QCOMPARE(ran.error().value(str("code")).toString(), str("not_found"));
+            QVERIFY2(ran.err.contains("gone.hbl"), ran.err.constData());
+        }
+        QVERIFY(!QFileInfo::exists(file("gone.hbl")));
+        // As ever, if all is saved.
+        makeProject("job.hbl");
+        const Ran ran = hobel(words({"project", "close", "job.hbl", "--discard", "--json"}));
+        QVERIFY2(ran.exit == 0 && ran.err.isEmpty(), ran.err.constData());
+    }
+
     void openElsewhere() {
         makeProject("job.hbl");
         const auto gui = opened("job.hbl");
@@ -780,6 +1114,95 @@ private slots:
                  QFileInfo(file("job.hbl")).canonicalFilePath());
         QVERIFY(gui->isConnected());
     }
+
+#ifdef Q_OS_LINUX
+    // A terminal sends Ctrl+C to the program and to its host, but the converter is in a group of
+    // its own and would go on for minutes.
+    void converterEndsToo() {
+        makeProject("job.hbl");
+        QVERIFY(QDir(m_dir->path()).mkdir(str("bin")));
+        QFile stub(file("bin/gs"));
+        QVERIFY(stub.open(QIODevice::WriteOnly));
+        stub.write("#!/bin/sh\necho $$ > \"" + QFile::encodeName(file("pid.new")) + "\"\nmv \"" +
+                   QFile::encodeName(file("pid.new")) + "\" \"" + QFile::encodeName(file("pid")) +
+                   "\"\nexec sleep 250\n");
+        stub.close();
+        QVERIFY(stub.setPermissions(kAll));
+        QFile drawing(file("sign.eps"));
+        QVERIFY(drawing.open(QIODevice::WriteOnly));
+        drawing.write("%!PS-Adobe-3.0 EPSF-3.0\n");
+        drawing.close();
+
+        QProcess process;
+        process.setWorkingDirectory(m_dir->path());
+        QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+        environment.insert(str("HOBEL_CONVERTERS"), file("bin"));
+        process.setProcessEnvironment(environment);
+        process.setChildProcessModifier([] { (void)::setpgid(0, 0); });
+        process.start(str(HOBEL_PROGRAM),
+                      words({"import", "job.hbl", "sign.eps", "--sheet", "s1"}));
+        const bool hasStarted = QTest::qWaitFor([&] { return QFile::exists(file("pid")); }, kLong);
+        QFile number(file("pid"));
+        const auto converter =
+            number.open(QIODevice::ReadOnly) ? pid_t(number.readAll().trimmed().toInt()) : 0;
+        (void)::kill(-pid_t(process.processId()), SIGINT);
+        QVERIFY(process.waitForFinished(kLong));
+        QVERIFY(hasStarted && converter > 0);
+        const bool hasEnded = QTest::qWaitFor([&] { return ::kill(converter, 0) != 0; }, kLong);
+        if (!hasEnded)
+            (void)::kill(converter, SIGKILL);
+        QVERIFY(hasEnded);
+    }
+
+    // The converter is a child of the project's host, not of the command. The host ends it when the
+    // command is gone, as above, but not when somebody ends the host itself.
+    void converterEndsWithItsHost_data() {
+        QTest::addColumn<int>("signal");
+        QTest::newRow("Ctrl+C") << SIGINT;
+        QTest::newRow("killed") << SIGKILL;
+    }
+    void converterEndsWithItsHost() {
+#ifndef Q_OS_LINUX
+        QSKIP("Only Linux can do that");
+#endif
+        QFETCH(const int, signal);
+        makeProject("job.hbl");
+        QVERIFY(QDir(m_dir->path()).mkdir(str("bin")));
+        QFile stub(file("bin/gs"));
+        QVERIFY(stub.open(QIODevice::WriteOnly));
+        const QByteArray pids = QFile::encodeName(file("pids"));
+        stub.write("#!/bin/sh\necho $$ $PPID > \"" + pids + ".new\"\nmv \"" + pids + ".new\" \"" +
+                   pids + "\"\nexec sleep 250\n");
+        stub.close();
+        QVERIFY(stub.setPermissions(kAll));
+        QFile drawing(file("sign.eps"));
+        QVERIFY(drawing.open(QIODevice::WriteOnly));
+        drawing.write("%!PS-Adobe-3.0 EPSF-3.0\n");
+        drawing.close();
+
+        QProcess process;
+        process.setWorkingDirectory(m_dir->path());
+        QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+        environment.insert(str("HOBEL_CONVERTERS"), file("bin"));
+        process.setProcessEnvironment(environment);
+        process.start(str(HOBEL_PROGRAM),
+                      words({"import", "job.hbl", "sign.eps", "--sheet", "s1"}));
+        QVERIFY(QTest::qWaitFor([&] { return QFile::exists(file("pids")); }, kLong));
+        QFile numbers(file("pids"));
+        QVERIFY(numbers.open(QIODevice::ReadOnly));
+        const QList<QByteArray> both = numbers.readAll().trimmed().split(' ');
+        QCOMPARE(both.size(), 2);
+        const auto converter = pid_t(both[0].toInt());
+        const auto host = pid_t(both[1].toInt());
+        QVERIFY(converter > 1 && host > 1);
+        (void)::kill(host, signal);
+        const bool hasEnded = QTest::qWaitFor([&] { return ::kill(converter, 0) != 0; }, kLong);
+        if (!hasEnded)
+            (void)::kill(converter, SIGKILL);
+        QVERIFY(process.state() == QProcess::NotRunning || process.waitForFinished(kLong));
+        QVERIFY(hasEnded);
+    }
+#endif
 
     void hostGivesUp_data() {
         QTest::addColumn<int>("signal");

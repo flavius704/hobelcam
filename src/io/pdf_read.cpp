@@ -219,7 +219,7 @@ Imported readPage(pdf::File& file, const PdfOptions& options, bool byColour, Fou
     if (!(unit > 0.0 && std::isfinite(unit)))
         unit = 1.0;
     const double own = unit * kPoint;
-    const double scale = options.millimetresPerUnit.value_or(own);
+    const double scale = options.millimetresPerUnit.value_or(own) / options.magnified;
     const Sheet sheet = sheetOf(file, page, scale, options.origin.value_or(Vec2{}));
     if (!sheet.isSizeKnown)
         builder.note("no_page_size");

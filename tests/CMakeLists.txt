@@ -66,7 +66,7 @@ hobel_test(tst_chop_commands SOURCES unit/tst_chop_commands.cpp unit/doc_samples
 hobel_test(tst_leftover_commands SOURCES unit/tst_leftover_commands.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
 hobel_test(review_chop SOURCES unit/review_chop.cpp unit/doc_samples.h
-    DEPENDS hobel_doc PARTS 11)
+    DEPENDS hobel_doc PARTS 17)
 hobel_test(review_leftover SOURCES unit/review_leftover.cpp unit/doc_samples.h
     DEPENDS hobel_doc PARTS 3)
 hobel_test(tst_shape_commands SOURCES unit/tst_shape_commands.cpp unit/doc_samples.h
@@ -147,7 +147,7 @@ if(UNIX) # hosts are stopped with signals
 endif()
 hobel_test(tst_staged_file SOURCES unit/tst_staged_file.cpp DEPENDS hobel_io)
 hobel_test(review_host_files SOURCES unit/review_host_files.cpp support/peer.h
-    DEPENDS hobel_io hobel_proto)
+    DEPENDS hobel_io hobel_proto PARTS 4)
 target_compile_definitions(review_host_files PRIVATE HOBEL_SLOW_HOST="$<TARGET_FILE:slow_host>")
 add_dependencies(review_host_files slow_host)
 hobel_test(review_registry SOURCES unit/review_registry.cpp DEPENDS hobel_proto)
@@ -247,6 +247,19 @@ add_test(NAME review_offset_tips COMMAND review_offset_tips)
 add_executable(review_offset_thin_ends unit/review_offset_thin_ends.cpp)
 target_link_libraries(review_offset_thin_ends PRIVATE hobel_flags hobel_geom)
 add_test(NAME review_offset_thin_ends COMMAND review_offset_thin_ends)
+# Reviewer's checks for sharp and bevelled corners beside curves that bend tightly.
+add_executable(review_offset_tight_bends unit/review_offset_tight_bends.cpp)
+target_link_libraries(review_offset_tight_bends PRIVATE hobel_flags hobel_geom)
+add_test(NAME review_offset_tight_bends COMMAND review_offset_tight_bends)
+hobel_test(tst_file_inbox SOURCES unit/tst_file_inbox.cpp support/widget_test_main.h
+    DEPENDS hobel_shell)
+target_compile_definitions(tst_file_inbox PRIVATE HOBEL_WINDOW="$<TARGET_FILE:hobelcam>")
+add_dependencies(tst_file_inbox hobelcam)
+hobel_test(review_open_window SOURCES unit/review_open_window.cpp support/widget_test_main.h
+    DEPENDS hobel_shell)
+target_compile_definitions(review_open_window PRIVATE HOBEL_WINDOW="$<TARGET_FILE:hobelcam>"
+    HOBEL_PROGRAM="$<TARGET_FILE:hobel>")
+add_dependencies(review_open_window hobelcam hobel)
 hobel_test(tst_sheet_index SOURCES unit/tst_sheet_index.cpp DEPENDS hobel_shell)
 hobel_test(tst_corner_picker SOURCES unit/tst_corner_picker.cpp DEPENDS hobel_shell)
 hobel_test(tst_transformer SOURCES unit/tst_transformer.cpp DEPENDS hobel_shell)

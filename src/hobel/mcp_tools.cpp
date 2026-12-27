@@ -130,6 +130,28 @@ QJsonArray firstOf(const QJsonArray& items) {
     return first;
 }
 
+// The same for a list of ids in the result of a change or of a step, with how many there are.
+void shorten(QJsonObject& result, const QString& list) {
+    const QJsonArray ids = result.value(list).toArray();
+    if (ids.size() <= kShortList)
+        return;
+    result.insert(list, firstOf(ids));
+    // The host has shortened a very long one itself. A page tells by "total".
+    if (const QString total = doc::totalOf(list);
+        !result.contains(total) && !result.contains(u"total"))
+        result.insert(total, ids.size());
+}
+
+// Those that the command of a change declares. What only reads gives pages, and they are as long as
+// the agent wants them.
+void shortenLists(QJsonObject& result, const Command& command) {
+    if (command.effect != Command::Effect::Modifies)
+        return;
+    for (const Field& field : command.results)
+        if (field.type == ValueType::Id && field.list)
+            shorten(result, field.name);
+}
+
 } // namespace
 
 QJsonObject Tool::description() const {
@@ -282,7 +304,8 @@ QJsonObject withShortLists(const doc::Registry& commands, const Command& command
     return args;
 }
 
-QJsonObject commandResult(const Command& command, const QJsonObject& reply) {
+QJsonObject commandResult(const doc::Registry& commands, const Command& command,
+                          const QJsonObject& args, const QJsonObject& reply) {
     QJsonObject result = reply.value(u"value").toObject();
     if (command.effect != Command::Effect::Modifies)
         return result;
@@ -297,12 +320,19 @@ QJsonObject commandResult(const Command& command, const QJsonObject& reply) {
         result.insert(text(name), firstOf(ids));
     }
     // Its own ids are among those created.
-    for (const Field& field : command.results) {
-        const QJsonArray ids = result.value(field.name).toArray();
-        if (field.type == ValueType::Id && field.list && ids.size() > kShortList) {
-            isCut = true;
-            result.insert(field.name, firstOf(ids));
+    shortenLists(result, command);
+    if (command.name == u"project.batch") {
+        const QJsonArray steps = args.value(u"steps").toArray();
+        QJsonArray results = result.value(u"results").toArray();
+        for (qsizetype i = 0; i < std::min(steps.size(), results.size()); ++i) {
+            const Command* const inner = commands.find(steps[i][u"name"].toString());
+            QJsonObject step = results[i].toObject();
+            if (!inner || step.isEmpty())
+                continue;
+            shortenLists(step, *inner);
+            results[i] = step;
         }
+        result.insert(text("results"), results);
     }
     if (isCut) {
         result.insert(text("truncated"), true);

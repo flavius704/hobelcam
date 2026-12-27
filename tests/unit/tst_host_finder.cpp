@@ -297,19 +297,19 @@ private slots:
         QVERIFY(client->connection);
     }
 
-#ifdef Q_OS_UNIX
     void takesOverAfterKill() {
         const ProjectPath path = project();
         const auto first = look(path);
         QTRY_VERIFY_WITH_TIMEOUT(first->isDone(), 15000);
         QVERIFY(first->connection);
         const HostRecord old = first->connection->host;
+        // A pipe on Windows is no file and goes with its process.
         const QString oldSocket = registry().address(old).value();
-        QVERIFY(QFile::exists(oldSocket));
-        QCOMPARE(::kill(pid_t(old.pid), SIGKILL), 0);
+        QCOMPARE(QFile::exists(oldSocket), m_rules.inFolder);
+        first->connection->process->kill();
         QVERIFY(first->connection->process->waitForFinished(10000));
         QCOMPARE(*registry().find(path).value(), old);
-        QVERIFY(QFile::exists(oldSocket));
+        QCOMPARE(QFile::exists(oldSocket), m_rules.inFolder);
 
         const auto second = look(path);
         QTRY_VERIFY_WITH_TIMEOUT(second->isDone(), 15000);
@@ -319,7 +319,7 @@ private slots:
         QVERIFY(!QFile::exists(oldSocket));
     }
 
-#ifdef Q_OS_LINUX
+#if defined(Q_OS_LINUX) || defined(Q_OS_WIN)
     // What Stop does with a host that another program started and that hangs.
     void stopsForeignHost() {
         const ProjectPath path = project();
@@ -331,11 +331,17 @@ private slots:
         QVERIFY(second->connection);
         const std::unique_ptr<ForeignProcess> peer = std::move(second->connection->peer);
         QVERIFY(peer);
+#ifdef Q_OS_LINUX
         QCOMPARE(::kill(pid_t(second->connection->host.pid), SIGSTOP), 0);
+#endif
         QVERIFY(peer->kill());
         QProcess& process = *first->connection->process;
         QVERIFY(process.waitForFinished(10000));
+#ifdef Q_OS_LINUX
         QCOMPARE(process.exitStatus(), QProcess::CrashExit);
+#else
+        QCOMPARE(process.exitCode(), 1); // that of a host that was stopped
+#endif
         // It has ended, and whoever gets its number is not meant.
         QVERIFY(!peer->kill());
     }
@@ -359,6 +365,7 @@ private slots:
     }
 #endif
 
+#ifdef Q_OS_UNIX
     // A host that does not answer still has the project.
     void neverEvictsStopped() {
         const ProjectPath path = project();

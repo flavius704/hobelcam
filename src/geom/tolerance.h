@@ -61,4 +61,8 @@ inline constexpr double kCircleDistortion = 1e-12;
 // larger one has no usable inverse.
 inline constexpr double kFlattened = 1e-12;
 
+// Two arcs that run into each other are of one circle if their curvatures differ by no more than
+// this share. A ratio, no unit.
+inline constexpr double kSameCurvature = 1e-6;
+
 } // namespace hobel::geom::tol

@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "io/disk.h"
 
+#include "doc/system_path.h"
+
 #include <QFile>
 
 #include <cerrno>
+#include <filesystem>
+#include <string>
+#include <system_error>
 
 #ifdef Q_OS_WIN
 #include <io.h>
@@ -38,6 +43,34 @@ void syncFolder(const QString& folder) {
     (void)syncToDisk(descriptor);
     ::close(descriptor);
 #endif
+}
+
+qsizetype longestName(const QString& folder) {
+    constexpr qsizetype kUsual = 255;
+#ifdef Q_OS_WIN
+    Q_UNUSED(folder); // all the usual ones there are alike
+    return kUsual;
+#else
+    const long most = pathconf(QFile::encodeName(folder).constData(), _PC_NAME_MAX);
+    return most > 0 ? qsizetype(most) : kUsual;
+#endif
+}
+
+qsizetype nameLength(const QString& name) {
+#ifdef Q_OS_WIN
+    // Not in UTF-16 units, as a disk there may be a folder of a system that counts bytes.
+    return name.toUtf8().size();
+#else
+    return QFile::encodeName(name).size();
+#endif
+}
+
+std::optional<QString> replaceFile(const QString& from, const QString& to) {
+    std::error_code failed;
+    std::filesystem::rename(doc::systemPath(from), doc::systemPath(to), failed);
+    if (failed)
+        return QString::fromLocal8Bit(failed.message());
+    return std::nullopt;
 }
 
 } // namespace hobel::io

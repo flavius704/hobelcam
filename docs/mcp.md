@@ -65,7 +65,9 @@ explains some of them, and `run_command` runs any. Both have the names and argum
   the project it has `revision`, `created`, `changed` and `deleted`.
 - Lists are short: 50 entries unless the agent asks for more with `limit`. `total` says how many
   there are, and `offset` gives the next ones. If the lists of changed ids are cut, there is
-  `truncated` with the `counts`, and `get_changed_ids` gives the rest until the next command.
+  `truncated` with the `counts`, and `get_changed_ids` gives the rest until the next command. Other
+  lists of ids in a result or in a step of a batch are cut as well, and `ids_total` says how many
+  `ids` there were. In a batch `$0.ids` still means all of them.
 - A refused command is a result with `isError` and
   `{"error":{"code":...,"message":...,"hint":...,"field":...,"step":...}}`. The document is as it was.
 - `dry_run` shows what a command would do. `if_revision` refuses it if anybody changed the project

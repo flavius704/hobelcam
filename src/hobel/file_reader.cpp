@@ -162,8 +162,8 @@ Result<doc::ImportedDrawing> asResult(io::ImportedPdf read, const doc::ImportReq
     return drawing;
 }
 
-// Ghostscript itself says nothing in both cases. `step` in millimetres.
-void tellPoorResult(doc::ImportedDrawing& drawing, double step) {
+// Ghostscript itself says nothing in these cases. `step` in millimetres.
+void tellPoorResult(doc::ImportedDrawing& drawing, double step, qint64 missing) {
     if (drawing.bounds.empty() && drawing.notes.empty())
         drawing.notes.push_back({QStringLiteral("nothing_drawn"),
                                  {},
@@ -173,42 +173,59 @@ void tellPoorResult(doc::ImportedDrawing& drawing, double step) {
         const QString most = QString::number(step / 2.0, 'g', 2);
         drawing.notes.push_back(
             {QStringLiteral("coarse"), most, 1,
-             QStringLiteral("What the file draws is so large that places can be up to %1 mm off.")
-                 .arg(most)});
+             QStringLiteral("Ghostscript rounds places in this file, by up to %1 mm.").arg(most)});
     }
+    if (missing > 0)
+        drawing.notes.push_back(
+            {QStringLiteral("left_out"), QStringLiteral("path"), missing,
+             QStringLiteral("Ghostscript left out paths. Compare the drawing with the file.")});
 }
 
 Result<doc::ImportedDrawing> readPostScript(const doc::CommandContext& context,
                                             const QByteArray& file, io::PdfOptions options,
                                             const doc::ImportRequest& request) {
-    const auto measure = [&](const ConvertedPostScript& rough) -> Result<geom::Bounds> {
-        io::PdfOptions inPoints = options;
-        inPoints.millimetresPerUnit = 1.0;
-        inPoints.origin = rough.origin;
-        io::ImportedPdf read = io::readPdf(rough.pdf, inPoints);
-        const geom::Bounds bounds = read.bounds;
-        if (read.error)
-            return asResult(std::move(read), request).error();
-        return bounds;
+    const double unit = options.millimetresPerUnit.value_or(kMillimetresPerPoint);
+    io::ImportedPdf best;
+    qint64 mostPaths = -1;
+    double step = 0.0;
+    const auto readOne = [&](const ConvertedPostScript& converted) -> Result<PdfContent> {
+        if (!context.goesOn(std::nullopt, QStringLiteral("Reading the drawing")))
+            return doc::CommandContext::cancelled();
+        io::PdfOptions now = options;
+        now.origin = converted.origin;
+        now.magnified = converted.magnified;
+        if (converted.isRough) {
+            now.millimetresPerUnit = 1.0;
+        } else {
+            now.fromPostScript = true;
+            now.paths = converted.paths;
+            now.pathSteps = converted.pathSteps;
+            now.pathsWithin = 2.0 * converted.step;
+        }
+        io::ImportedPdf found = io::readPdf(converted.pdf, now);
+        if (found.error)
+            return asResult(std::move(found), request).error();
+        PdfContent content{found.bounds, 0, 0};
+        for (const doc::ImportedLayer& layer : found.layers)
+            content.paths += qint64(layer.objects.size());
+        for (const doc::ImportNote& note : found.notes)
+            if (note.code == u"clipped")
+                content.clipped += note.count;
+        if (!converted.isRough && content.paths > mostPaths) {
+            mostPaths = content.paths;
+            step = (found.isExact ? converted.pathStep : converted.step) / converted.magnified;
+            best = std::move(found);
+        }
+        return content;
     };
-    const auto converted = pdfFromPostScript(context, file, measure);
-    if (!converted)
-        return converted.error();
-    if (!context.goesOn(std::nullopt, QStringLiteral("Reading the drawing")))
-        return doc::CommandContext::cancelled();
-    options.origin = converted.value().origin;
-    options.fromPostScript = true;
-    options.paths = converted.value().paths;
-    options.pathSteps = converted.value().pathSteps;
-    options.pathsWithin = 2.0 * converted.value().step;
-    io::ImportedPdf found = io::readPdf(converted.value().pdf, options);
-    const double step = found.isExact ? converted.value().pathStep : converted.value().step;
-    auto read = asResult(std::move(found), request);
+    const auto missing = convertPostScript(context, file, unit, options.page, readOne);
+    if (!missing)
+        return missing.error();
+    auto read = asResult(std::move(best), request);
     if (!read)
         return read;
     doc::ImportedDrawing drawing = std::move(read).value();
-    const double unit = options.millimetresPerUnit.value_or(kMillimetresPerPoint);
-    tellPoorResult(drawing, step * unit);
+    tellPoorResult(drawing, step * unit, missing.value());
     return drawing;
 }
 

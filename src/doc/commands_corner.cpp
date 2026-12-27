@@ -405,9 +405,9 @@ std::vector<Command> cornerCommands() {
         " The reasons for a skipped corner: no_corner, edge_too_short, cuts_contour (the cut "
         "would meet another part of the contour)");
 
-    const QString through = QStringLiteral(" Also cuts_contour: another part of a closed contour "
-                                           "passes through the corner that would be "
-                                           "cut off.");
+    const QString through = QStringLiteral(" Also cuts_contour: in a closed contour, another part "
+                                           "passes through the corner that would be cut off, or "
+                                           "its two edges cross there.");
 
     const Field side =
         Field::choice(

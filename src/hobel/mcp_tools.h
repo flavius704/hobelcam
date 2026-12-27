@@ -58,7 +58,10 @@ QJsonObject withShortLists(const doc::Registry& commands, const doc::Command& co
 
 // The result of a command from the reply of the host: the fields of the command, and for a
 // change also the revision and what was created, changed and deleted. Long lists of ids are
-// cut; "truncated" and "counts" say so then.
-QJsonObject commandResult(const doc::Command& command, const QJsonObject& reply);
+// cut, also in the steps of a batch. "truncated" and "counts" say so for what was created, changed
+// and deleted, and "ids_total" says how many "ids" there were. `args` are those of the call, which
+// name the commands of the steps.
+QJsonObject commandResult(const doc::Registry& commands, const doc::Command& command,
+                          const QJsonObject& args, const QJsonObject& reply);
 
 } // namespace hobel::mcp

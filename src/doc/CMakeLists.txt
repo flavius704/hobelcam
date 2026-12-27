@@ -9,5 +9,5 @@ hobel_module(doc
     commands_path.cpp commands_project.cpp commands_query.cpp commands_selection.cpp commands_sheet.cpp
     commands_text.cpp commands_transform.cpp commands_view.cpp document.cpp document.h imported.h
     item_changes.cpp item_changes.h references.cpp references.h result.h selector.cpp selector.h
-    session.cpp session.h
+    session.cpp session.h system_path.h
     DEPENDS hobel_geom Qt6::Core)

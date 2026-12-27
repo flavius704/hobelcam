@@ -8,6 +8,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -47,12 +48,19 @@ public:
     // One that is there, for reading it from the start. It can be written to after the last
     // record has been read.
     static std::variant<std::unique_ptr<RecordFile>, Problem> open(const QString& path);
+    // Only for reading, and nobody is kept from opening it. If another process writes to it
+    // meanwhile, the end can look torn. Nothing if it cannot be opened.
+    static std::unique_ptr<RecordFile> look(const QString& path);
+    // Whether another process has it open for writing. Windows cannot say so: always false there.
+    static bool isInUse(const QString& path);
 
     ~RecordFile();
     RecordFile(const RecordFile&) = delete;
     RecordFile& operator=(const RecordFile&) = delete;
 
-    Read read(FileRecord& record);
+    // Of a record with more than `most` bytes only the kind is given. The rest is checked, but
+    // never in the memory as a whole.
+    Read read(FileRecord& record, qint64 most = std::numeric_limits<qint64>::max());
     // Everything after the last record that was read. False if it cannot be done.
     bool cut();
 

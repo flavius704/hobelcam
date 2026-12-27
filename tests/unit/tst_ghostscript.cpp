@@ -457,12 +457,633 @@ private slots:
         QCOMPARE(contours.size(), std::size_t(1));
         QVERIFY(!contours[0].closed());
         QCOMPARE(contours[0].segments().size(), std::size_t(4));
-        // Ghostscript itself counts in steps of 0.04 mm here.
+        // At the size it has in the file, Ghostscript would count in steps of 0.04 mm.
         const std::array<geom::Vec2, 5> places{
             {{100, 100}, {300, 100}, {300.1, 100}, {300.1, 300}, {100, 100.1}}};
-        QVERIFY(geom::distance(contours[0].start(), places[0]) < 0.04);
+        QVERIFY(geom::distance(contours[0].start(), places[0]) < 0.001);
         for (std::size_t i = 1; i < places.size(); ++i)
-            QVERIFY(geom::distance(contours[0].segments()[i - 1].end(), places[i]) < 0.04);
+            QVERIFY(geom::distance(contours[0].segments()[i - 1].end(), places[i]) < 0.001);
+    }
+
+    // Such drawings are magnified for Ghostscript. With finer dots instead it leaves out letters.
+    void smallLettersAreThere() {
+        if (!m_isThere)
+            QSKIP("Ghostscript is not installed");
+        Session session(m_registry, hobel::test::emptyProject());
+        const QByteArray drawing = "/Helvetica findfont 0.4 scalefont setfont 0.1 0.1 moveto "
+                                   "(Li) show 0.1 0.05 moveto 0.5 0.05 lineto stroke";
+        QVERIFY(session.run(u"project.import"_s,
+                            {{u"sheet"_s, u"s1"_s},
+                             {u"file"_s, write(u"in.eps"_s, eps(drawing))},
+                             {u"units"_s, u"m"_s}},
+                            Author::Mcp));
+        std::vector<std::size_t> sides;
+        for (const geom::Contour& contour : contoursIn(session.project()))
+            sides.push_back(contour.segments().size());
+        QCOMPARE(sides, (std::vector<std::size_t>{6, 4, 4, 1}));
+    }
+
+    // What is small in points is smaller than a dot of the rough version, and is not in its bounds.
+    // In a larger unit it is a part of the drawing like any other.
+    void smallThingsOutsideOfTheRest_data() {
+        QTest::addColumn<QByteArray>("drawing");
+        QTest::addColumn<QString>("units");
+        QTest::addColumn<int>("contours");
+        const QByteArray line = "0 0 moveto 10 0 lineto stroke ";
+        const QByteArray holes = "1 2 9 { 5 .06 0 360 arc fill } for";
+        QTest::newRow("alone") << QByteArray("3 3 .05 0 360 arc fill") << u"inch"_s << 1;
+        QTest::newRow("holes, inch") << line + holes << u"inch"_s << 6;
+        QTest::newRow("holes, cm") << line + holes << u"cm"_s << 6;
+        QTest::newRow("holes, m") << line + holes << u"m"_s << 6;
+        QTest::newRow("letters")
+            << QByteArray("0 0 moveto 3 0 lineto stroke /Helvetica findfont .05 scalefont setfont "
+                          "1 2.5 moveto (Hello) show")
+            << u"m"_s << 8;
+        // So far from the middle of the rough version, one alone is less than its steps.
+        QTest::newRow("moved in small steps")
+            << QByteArray("0 0 moveto 1 0 lineto stroke 40 { .1 0 translate } repeat "
+                          "0 0 moveto .1 0 lineto .1 .1 lineto stroke")
+            << u"inch"_s << 2;
+        // In points they are lost only if they are further out than the margin of the page.
+        QTest::newRow("holes far away")
+            << QByteArray("0 0 moveto 100 0 lineto stroke "
+                          "0 1 4 { 20 mul 10 add 52 .1 0 360 arc fill } for")
+            << QString() << 6;
+        // Letters of a font are painted in ways of their own.
+        const QByteArray font = "0 0 moveto 100 0 lineto stroke "
+                                "/Helvetica findfont .05 scalefont setfont 300 400 moveto ";
+        for (const auto& [name, shows] :
+             {std::pair("show", "(ll) show"), std::pair("ashow", "300 200 (ll) ashow"),
+              std::pair("widthshow", "300 200 108 (ll) widthshow"),
+              std::pair("awidthshow", "100 0 108 200 200 (ll) awidthshow"),
+              std::pair("kshow", "{ pop pop 300 200 rmoveto } (ll) kshow"),
+              std::pair("xshow", "(ll) [300 0] xshow"), std::pair("yshow", "(ll) [300 0] yshow"),
+              std::pair("xyshow", "(ll) [300 200 0 0] xyshow"),
+              std::pair("glyphshow", "/l glyphshow 700 500 moveto /l glyphshow"),
+              std::pair("in a procedure", "/S { show } bind def (ll) S"),
+              std::pair("of a font that is only outlined",
+                        "currentfont dup length dict begin { 1 index /FID ne { def } { pop pop } "
+                        "ifelse } forall /PaintType 2 def /StrokeWidth 1 def currentdict end "
+                        "/O exch definefont setfont (ll) show")})
+            QTest::newRow(name) << font + shows << QString() << 3;
+        // What follows finds the operands and the state as it would without the measuring.
+        QTest::newRow("a procedure that uses what lies below")
+            << font + "300 200 { pop pop 2 copy rmoveto } (ll) kshow rlineto stroke" << QString()
+            << 4;
+        // Both ends of these are where the rest is, one letter between them is not.
+        const QByteArray back = font + "50 0 moveto ";
+        QTest::newRow("xshow, there and back")
+            << back + "(lll) [300 -300 0] xshow" << QString() << 4;
+        QTest::newRow("yshow, there and back")
+            << back + "(lll) [400 -400 0] yshow" << QString() << 4;
+        QTest::newRow("xyshow, there and back")
+            << back + "(lll) [300 400 -300 -400 0 0] xyshow" << QString() << 4;
+        QTest::newRow("kshow, there and back")
+            << back + "/n 1 def { pop pop 300 n mul 400 n mul rmoveto /n -1 def } (lll) kshow"
+            << QString() << 4;
+        QTest::newRow("show in the procedure of kshow")
+            << font + "{ pop pop (l) show 300 200 rmoveto } (ll) kshow" << QString() << 4;
+        // The place is no whole number of points: the box of the letter and its outline are
+        // rounded in different ways.
+        const QByteArray drawn =
+            "0 0 moveto 100 0 lineto stroke /D << /FontType 3 /FontMatrix [.01 0 0 .01 0 0] "
+            "/FontBBox [0 0 100 100] /Encoding 256 array 0 1 255 { 1 index exch /a put } for "
+            "/BuildChar { pop pop 100 0 0 0 100 100 setcachedevice 0 0 moveto 90 0 lineto "
+            "90 90 lineto fill } >> definefont .05 scalefont setfont ";
+        QTest::newRow("a letter drawn by a procedure")
+            << drawn + "300.3 400 moveto (a) show" << QString() << 2;
+        QTest::newRow("letters drawn by a procedure")
+            << drawn + "300 200 300 400 moveto (aaa) ashow" << QString() << 4;
+        // One that is chosen by its number has no name that a code could stand for.
+        const QByteArray numbered =
+            "0 0 moveto 100 0 lineto stroke /K << /CIDFontType 1 /CIDFontName /K /CIDSystemInfo "
+            "<< /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontMatrix "
+            "[.01 0 0 .01 0 0] /FontBBox [0 0 100 100] /BuildGlyph { pop pop 100 0 0 0 100 100 "
+            "setcachedevice 0 0 moveto 90 0 lineto 90 90 lineto fill } >> /CIDFont defineresource "
+            ".05 scalefont setfont 300 400 moveto 768 glyphshow";
+        QTest::newRow("a letter by its number") << numbered << QString() << 2;
+        // The procedure of the letter may use any name.
+        QByteArray named = drawn;
+        named.replace("{ pop pop 100", "{ pop pop /w 5 def 100");
+        named.replace(".05 scalefont setfont",
+                      "pop /C << /FontType 0 /FontMatrix [1 0 0 1 0 0] /WMode 0 /FMapType 2 "
+                      "/Encoding [0 0] /FDepVector [/D findfont] >> definefont .05 scalefont "
+                      "setfont");
+        QTest::newRow("names of the procedure of a letter")
+            << named + "300 400 moveto <0061> show" << QString() << 2;
+        QTest::newRow("names of the procedure of a letter, spread")
+            << named + "300 200 300 400 moveto <006100610061> ashow" << QString() << 4;
+        // What the procedure paints while its letter is measured lies nowhere in the drawing.
+        QByteArray moved = named;
+        moved.replace("/w 5 def 100 0 0 0 100 100 setcachedevice", "100 0 setcharwidth");
+        moved.replace(".05 scalefont setfont", "[3 0 0 3 -900 -900] makefont setfont");
+        QTest::newRow("a short line beside letters of a moved font")
+            << moved + "600 700 moveto <0061> show 800 800 moveto 800.01 800 lineto stroke"
+            << QString() << 3;
+        // Its outline comes down to a single point, and still it is no blank.
+        QTest::newRow("a dot") << font + "(.) show" << QString() << 2;
+        QTest::newRow("a dot by its name") << font + "/period glyphshow" << QString() << 2;
+        QTest::newRow("a dot far behind a letter")
+            << font + "(l" + QByteArray(400, ' ') + ".) show" << QString() << 3;
+        QTest::newRow("a dot beside large letters")
+            << font + "/Helvetica findfont 9000 scalefont setfont (l) show /Helvetica findfont "
+                      ".05 scalefont setfont -300 -400 moveto (.) show"
+            << QString() << 3;
+        // The numbers may stand in a procedure.
+        QTest::newRow("xshow with a procedure for its numbers")
+            << back + "(lll) {300 -300 0} xshow" << QString() << 4;
+        // Both ends of the text are known, but not what is between them.
+        const QByteArray widths =
+            "0 0 moveto 100 0 lineto stroke /Helvetica findfont dup length dict begin "
+            "{ 1 index /FID eq { pop pop } { def } ifelse } forall "
+            "/Metrics << /l 6000000 /n -6000000 >> def currentdict end "
+            "/Far exch definefont .05 scalefont setfont 50 0 moveto ";
+        QTest::newRow("a font that goes far away and back")
+            << widths + "(ln) show" << QString() << 3;
+        // The matrix of only one of several fonts moves its letters away.
+        const QByteArray several =
+            "0 0 moveto 100 0 lineto stroke /Two << /FontType 0 /FontMatrix [1 0 0 1 0 0] /WMode 0 "
+            "/FMapType 2 /Encoding [0 1] /FDepVector [/Helvetica findfont /Helvetica findfont "
+            "[1 0 0 1 6000 8000] makefont] >> definefont .05 scalefont setfont 50 0 moveto ";
+        QTest::newRow("one font of several that is moved away")
+            << several + "<006C016C006C> show" << QString() << 4;
+        // What Ghostscript clips the letter to, does not move with it.
+        QByteArray boxed = drawn;
+        boxed.replace(".05 scalefont setfont", "[3 0 0 3 300 400] makefont setfont");
+        QTest::newRow("a letter drawn by a procedure in a font that is moved away")
+            << boxed + "50 0 moveto (aa) show" << QString() << 3;
+        QByteArray boxedTwice = boxed;
+        boxedTwice.replace("100 100 setcachedevice", "100 100 0 -100 50 100 setcachedevice2");
+        QTest::newRow("the same with a box for two ways of writing")
+            << boxedTwice + "50 0 moveto (aa) show" << QString() << 3;
+        QByteArray boundTwice = boxedTwice;
+        boundTwice.replace("90 90 lineto fill }", "90 90 lineto fill } bind");
+        QTest::newRow("the same in a bound procedure")
+            << boundTwice + "50 0 moveto (aa) show" << QString() << 3;
+        QByteArray boxedOne = named;
+        boxedOne.replace("[/D findfont]", "[/D findfont [1 0 0 1 6000 8000] makefont]");
+        QTest::newRow("the same as one of several fonts")
+            << boxedOne + "50 0 moveto <00610061> show" << QString() << 3;
+        QByteArray boxedNumber = numbered;
+        boxedNumber.replace(".05 scalefont setfont 300 400",
+                            "[3 0 0 3 300 400] makefont setfont 50 0");
+        QTest::newRow("a letter by its number in a font that is moved away")
+            << boxedNumber << QString() << 2;
+        // The procedure of a letter closes a dictionary that is not its own, or leaves something.
+        QByteArray ending = named;
+        ending.replace("90 90 lineto fill }", "90 90 lineto fill end } bind");
+        QTest::newRow("a letter with an end too many")
+            << "5 dict begin " + ending + "300 200 300 400 moveto <0061> ashow" << QString() << 2;
+        QByteArray leaving = named;
+        leaving.replace("90 90 lineto fill }", "90 90 lineto fill mark } bind");
+        QTest::newRow("a letter that leaves a mark")
+            << leaving + "300 200 300 400 moveto <0061> ashow" << QString() << 2;
+        // Measuring one letter of a text goes into measuring the text. Each has to close what it
+        // opened, or the "end" of the file closes that, and names of the file stay hidden.
+        const QByteArray hiding = "/x 60000 def 5 dict begin /x 3 def ";
+        const QByteArray outside = " end x 700 moveto 10 10 rlineto stroke";
+        for (const auto& [name, shows] :
+             {std::pair("ashow", ".1 0 (l) ashow"), std::pair("widthshow", "1 0 108 (l) widthshow"),
+              std::pair("awidthshow", "1 0 108 1 0 (l) awidthshow"),
+              std::pair("kshow", "{ pop pop } (ll) kshow"), std::pair("xshow", "(l) [0] xshow"),
+              std::pair("yshow", "(l) [0] yshow"), std::pair("xyshow", "(l) [0 0] xyshow")})
+            QTest::newRow((QByteArray("the dictionary of the file ends after ") + name).constData())
+                << font + hiding + shows + outside << QString()
+                << (QByteArray(name) == "kshow" ? 4 : 3);
+        QTest::newRow("the dictionary of the file ends after show with other widths")
+            << widths + hiding + "(ln) show" + outside << QString() << 4;
+        // Here it is not the matrix of the letter's own font that moves it.
+        QByteArray boxedAll = named;
+        boxedAll.replace(".05 scalefont setfont", "[3 0 0 3 300 400] makefont setfont");
+        QTest::newRow("letters drawn by a procedure, all of the fonts moved away")
+            << boxedAll + "50 0 moveto <00610061> show" << QString() << 3;
+        QByteArray boxedSet = named;
+        boxedSet.replace("/FontType 0 /FontMatrix [1 0 0 1 0 0]",
+                         "/FontType 0 /FontMatrix [1 0 0 1 6000 8000]");
+        QTest::newRow("letters drawn by a procedure, moved by the font of fonts")
+            << boxedSet + "50 0 moveto <00610061> show" << QString() << 3;
+        QByteArray boxedCodes = numbered;
+        boxedCodes.replace(".05 scalefont setfont 300 400 moveto 768 glyphshow",
+                           "pop /X /Identity-H [/K] composefont [3 0 0 3 300 400] makefont setfont "
+                           "50 0 moveto <00610062> show");
+        QTest::newRow("letters by their numbers in a font of fonts that is moved away")
+            << boxedCodes << QString() << 3;
+        // Such a procedure tells a letter's width, as Metrics do, and gets ten numbers and a name.
+        QByteArray telling = widths;
+        telling.replace("/Metrics << /l 6000000 /n -6000000 >> def",
+                        "/CDevProc { /l eq { 6000000 } { -6000000 } ifelse "
+                        "11 1 roll 10 -1 roll pop } def");
+        QTest::newRow("a font with a procedure for its widths")
+            << telling + "(ln) show" << QString() << 3;
+        // Measuring that is broken off, many times, must not count for what comes after it.
+        QByteArray stopping = named;
+        stopping.replace("0 0 moveto 90 0 lineto", "stop 0 0 moveto 90 0 lineto");
+        QTest::newRow("after letters that break off")
+            << stopping +
+                   "20 { { 300 200 300 400 moveto <00610061> ashow } stopped { clear } if } "
+                   "repeat " +
+                   font + hiding + ".1 0 (l) ashow" + outside
+            << QString() << 4;
+        // The procedure of a letter may take another font before it gives the box.
+        QByteArray wrapping = boxed;
+        wrapping.replace("{ pop pop 100", "{ pop pop /Helvetica findfont 9 scalefont setfont 100");
+        QTest::newRow("a letter of a moved font that takes another font")
+            << wrapping + "50 0 moveto (aa) show" << QString() << 3;
+        // It fails, and what the file defines then must not land among the names used here.
+        for (const char* show : {"show", "glyphshow"})
+            QTest::newRow((QByteArray(show) + " without anything to show").constData())
+                << font + "clear { " + show +
+                       " } stopped { clear } if /pages 5 def /counts 6 def /l 7 def (l) show"
+                << QString() << 2;
+        QTest::newRow("a font that is moved away")
+            << QByteArray("0 0 moveto 100 0 lineto stroke /Helvetica findfont "
+                          "[.05 0 0 .05 300 400] makefont setfont 50 0 moveto (l) show")
+            << QString() << 2;
+    }
+    void smallThingsOutsideOfTheRest() {
+        if (!m_isThere)
+            QSKIP("Ghostscript is not installed");
+        QFETCH(const QByteArray, drawing);
+        QFETCH(const QString, units);
+        QFETCH(const int, contours);
+        Session session(m_registry, hobel::test::emptyProject());
+        QJsonObject arguments{{u"sheet"_s, u"s1"_s}, {u"file"_s, write(u"in.eps"_s, eps(drawing))}};
+        if (!units.isEmpty())
+            arguments.insert(u"units"_s, units);
+        const auto reply = session.run(u"project.import"_s, arguments, Author::Mcp);
+        QVERIFY2(reply, reply ? "" : qPrintable(reply.error().message));
+        QCOMPARE(int(contoursIn(session.project()).size()), contours);
+    }
+
+    // Letters that a procedure draws, in a font of fonts. They are measured in a much larger size,
+    // which must not count as the size of the drawing: its dots would be too coarse.
+    void textDrawnByAProcedureIsExact() {
+        if (!m_isThere)
+            QSKIP("Ghostscript is not installed");
+        const auto reply = import(
+            eps("10 10 moveto 20 30 lineto stroke /D << /FontType 3 /FontMatrix [.01 0 0 .01 0 0] "
+                "/FontBBox [0 0 100 100] /Encoding 256 array 0 1 255 { 1 index exch /a put } for "
+                "/BuildChar { pop pop 100 0 0 0 100 100 setcachedevice 0 0 moveto 90 0 lineto "
+                "90 90 lineto fill } >> definefont pop /C << /FontType 0 /FontMatrix [1 0 0 1 0 0] "
+                "/WMode 0 /FMapType 2 /Encoding [0 0] /FDepVector [/D findfont] >> definefont "
+                "24 scalefont setfont 40 700 moveto <" +
+                QByteArray("0061").repeated(50) + "> show"));
+        QVERIFY(reply);
+        QCOMPARE(notesOf(reply.value()), QStringList());
+    }
+
+    // The magnification has to be there once, whatever the file does to its page.
+    void sizeStays_data() {
+        QTest::addColumn<QByteArray>("before");
+        QTest::addColumn<QString>("units");
+        QTest::addColumn<double>("times");
+        const QByteArray again = "currentpagedevice setpagedevice ";
+        QTest::newRow("the same page again, cm") << again << u"cm"_s << 1.0;
+        QTest::newRow("the same page again, inch") << again << u"inch"_s << 1.0;
+        QTest::newRow("a changed copy")
+            << QByteArray("currentpagedevice dup length dict copy dup /Install [ { 2 2 scale } "
+                          "/exec load currentpagedevice /Install get /exec load ] cvx put "
+                          "setpagedevice ")
+            << u"cm"_s << 2.0;
+        QTest::newRow("in systemdict")
+            << QByteArray("systemdict begin << /Install { 2 2 scale } >> setpagedevice end ")
+            << u"m"_s << 2.0;
+        QTest::newRow("another page and back")
+            << QByteArray("save << /Install { 2 2 scale } >> setpagedevice restore ") << u"m"_s
+            << 1.0;
+    }
+    void sizeStays() {
+        if (!m_isThere)
+            QSKIP("Ghostscript is not installed");
+        QFETCH(const QByteArray, before);
+        QFETCH(const QString, units);
+        QFETCH(const double, times);
+        const auto reply =
+            import(eps(before + ".1 .1 moveto .4 .3 lineto stroke"), {{u"units"_s, units}});
+        const double unit = units == u"m" ? 1000.0 : units == u"cm" ? 10.0 : 25.4;
+        const double points = times * unit / kPoint;
+        QCOMPARE(differs(reply, {{0.1 * points, 0.1 * points}, {0.4 * points, 0.3 * points}}, 0.02),
+                 QString());
+    }
+
+    // Written downwards, a letter hangs from a place of its own and has a width of its own.
+    void lettersBelowEachOther() {
+        if (!m_isThere)
+            QSKIP("Ghostscript is not installed");
+        const auto reply = import(eps(
+            "/D << /FontType 3 /FontMatrix [.01 0 0 .01 0 0] /FontBBox [0 0 100 100] /Encoding 256 "
+            "array 0 1 255 { 1 index exch /a put } for /BuildChar { pop pop 100 0 0 0 100 100 "
+            "0 -100 50 100 setcachedevice2 0 0 moveto 90 0 lineto 90 90 lineto fill } >> "
+            "definefont "
+            "pop /C << /FontType 0 /FontMatrix [1 0 0 1 0 0] /WMode 1 /FMapType 2 /Encoding [0] "
+            "/FDepVector [/D findfont [1 0 0 1 .2 .4] makefont] >> definefont 10 scalefont setfont "
+            "50 60 moveto <00610061> show"));
+        // The matrix of the font moves each by 2 and 4 points.
+        QCOMPARE(differs(reply, {{47, 44}, {56, 63}}, 0.02), QString());
+    }
+
+    // Reckoned by hand: the place that a letter hangs from, turned as its fonts turn it, is where
+    // the pen is, and the matrices of the fonts move the letter from there.
+    void lettersOfTwoWaysOfWriting_data() {
+        QTest::addColumn<QByteArray>("drawing");
+        QTest::addColumn<geom::Bounds>("points");
+        const QByteArray boxed = "100 0 0 0 100 100 0 -100 50 100 setcachedevice2 ";
+        const auto letter = [](const QByteArray& before, const QByteArray& entry = {}) {
+            return "/D << /FontType 3 /FontMatrix [.01 0 0 .01 0 0] /FontBBox [0 0 100 100] "
+                   "/Encoding 256 array 0 1 255 { 1 index exch /a put } for " +
+                   entry + " /BuildChar { pop pop " + before +
+                   "0 0 moveto 90 0 lineto 90 90 lineto fill } >> definefont pop ";
+        };
+        const auto fonts = [](const char* name, int way, const QByteArray& font) {
+            return QByteArray("/") + name + " << /FontType 0 /FontMatrix [1 0 0 1 0 0] /WMode " +
+                   QByteArray::number(way) + " /FMapType 2 /Encoding [0] /FDepVector [" + font +
+                   "] >> definefont ";
+        };
+        const QByteArray far = "/D findfont [1 0 0 1 60 80] makefont";
+        const QByteArray show = "10 scalefont setfont 50 60 moveto <00610061> show";
+        const geom::Bounds across{{650, 860}, {669, 869}};
+        const geom::Bounds down{{645, 840}, {654, 859}};
+        QTest::newRow("across") << letter(boxed) + fonts("C", 0, far) + show << across;
+        QTest::newRow("downwards") << letter(boxed) + fonts("C", 1, far) + show << down;
+        QTest::newRow("downwards, not moved") << letter(boxed) + fonts("C", 1, "/D findfont") + show
+                                              << geom::Bounds{{45, 40}, {54, 59}};
+        QTest::newRow("downwards, turned")
+            << letter(boxed) + fonts("C", 1, "/D findfont [0 1 -1 0 60 80] makefont") + show
+            << geom::Bounds{{651, 855}, {670, 864}};
+        QTest::newRow("downwards, all mirrored")
+            << letter(boxed) + fonts("C", 1, far) +
+                   "[-10 0 0 10 0 0] makefont setfont 750 60 moveto <00610061> show"
+            << geom::Bounds{{146, 840}, {155, 859}};
+        QTest::newRow("downwards, a slanting way")
+            << letter("100 0 0 0 100 100 -30 -200 -10 20 setcachedevice2 ") + fonts("C", 1, far) +
+                   show
+            << geom::Bounds{{648, 838}, {660, 867}};
+        QTest::newRow("downwards, measured before")
+            << letter(boxed) + fonts("C", 1, far) +
+                   "10 scalefont setfont 50 60 moveto <00610061> stringwidth rmoveto "
+                   "<00610061> show"
+            << geom::Bounds{{645, 820}, {654, 839}};
+        // The way of the outermost font counts.
+        QTest::newRow("downwards in across")
+            << letter(boxed) + fonts("I", 1, far) + "pop " + fonts("C", 0, "/I findfont") +
+                   "10 scalefont setfont 50 60 moveto <000061000061> show"
+            << across;
+        QTest::newRow("across in downwards")
+            << letter(boxed) + fonts("I", 0, far) + "pop " + fonts("C", 1, "/I findfont") +
+                   "10 scalefont setfont 50 60 moveto <000061000061> show"
+            << down;
+        QTest::newRow("a box for one way, downwards")
+            << letter("100 0 0 0 100 100 setcachedevice ") + fonts("C", 1, far) + show << across;
+        QTest::newRow("a name of the file for it")
+            << "/box /setcachedevice2 load def " + letter("100 0 0 0 100 100 0 -100 50 100 box ") +
+                   fonts("C", 1, far) + show
+            << down;
+        const QByteArray alone = letter(boxed, "/WMode 1") + "/D findfont ";
+        QTest::newRow("one font alone, downwards and moved")
+            << alone + "[10 0 0 10 300 400] makefont setfont 50 60 moveto (aa) show"
+            << geom::Bounds{{345, 440}, {354, 459}};
+        QTest::newRow("one font alone, downwards")
+            << alone + "10 scalefont setfont 50 60 moveto (aa) show"
+            << geom::Bounds{{45, 40}, {54, 59}};
+    }
+    void lettersOfTwoWaysOfWriting() {
+        if (!m_isThere)
+            QSKIP("Ghostscript is not installed");
+        QFETCH(const QByteArray, drawing);
+        QFETCH(const geom::Bounds, points);
+        const auto reply = import(eps(drawing));
+        QCOMPARE(differs(reply, points, 0.02), QString());
+    }
+
+    // What the clipping of the file hides is not missing. Rounded, the rough version shows some of
+    // what lies just outside.
+    void hiddenIsNotLeftOut_data() {
+        QTest::addColumn<QByteArray>("drawing");
+        QTest::newRow("beside the clip")
+            << QByteArray(".3 .3 99.4 99.4 rectclip 99.9 10 5 5 rectfill "
+                          "20 20 moveto 30 20 lineto 30 40 lineto fill");
+        QTest::newRow("hatched box") << QByteArray(
+            "20.3 20.3 30.4 30.4 rectclip 0 .7 100 { dup 0 moveto 100 lineto stroke } for");
+        QTest::newRow("hatched circle")
+            << QByteArray("50 50 20 0 360 arc clip newpath "
+                          "0 .7 100 { dup 0 moveto 100 lineto stroke } for");
+        // Many paths lie within a dot of the clip, none of them in it.
+        QTest::newRow("lines that go on beside the clip")
+            << QByteArray("0 0 100 100 rectclip 0 1 60 { /i exch def 100 i .05 mul add i moveto "
+                          "0 .5 rlineto stroke } for 10 10 moveto 90 90 lineto stroke");
+    }
+    void hiddenIsNotLeftOut() {
+        if (!m_isThere)
+            QSKIP("Ghostscript is not installed");
+        QFETCH(const QByteArray, drawing);
+        const auto reply = import(eps(drawing));
+        QVERIFY(reply);
+        QVERIFY(!notesOf(reply.value()).contains(u"left_out"_s));
+    }
+
+    // PostScript has 24 bits for a place, wherever the drawing begins. These are 0.4 mm off.
+    void coarseIfItIsFarOut() {
+        if (!m_isThere)
+            QSKIP("Ghostscript is not installed");
+        const auto reply = import(eps("20001.0371 5000.5111 moveto 20004.0777 5000.5111 lineto "
+                                      "20004.0777 5003.5333 lineto stroke"),
+                                  {{u"units"_s, u"m"_s}});
+        QVERIFY(reply);
+        QVERIFY(notesOf(reply.value()).contains(u"coarse"_s));
+    }
+
+    // What the file does to its page itself counts, and the paths are still those of the file.
+    void pageScaledByTheFile() {
+        if (!m_isThere)
+            QSKIP("Ghostscript is not installed");
+        for (const bool inMetres : {false, true}) {
+            Session session(m_registry, hobel::test::emptyProject());
+            const QByteArray drawing =
+                "<< /Install { 2 3 scale } >> setpagedevice "
+                "1 1 moveto 4 1 lineto 4 3 lineto fill 1 1 moveto 4 1 lineto 4 3 lineto stroke";
+            QJsonObject arguments{{u"sheet"_s, u"s1"_s},
+                                  {u"file"_s, write(u"in.eps"_s, eps(drawing))}};
+            if (inMetres)
+                arguments.insert(u"units"_s, u"m"_s);
+            const auto reply = session.run(u"project.import"_s, arguments, Author::Mcp);
+            QVERIFY2(reply, reply ? "" : qPrintable(reply.error().message));
+            const double unit = inMetres ? 1000.0 : kPoint;
+            const auto contours = contoursIn(session.project());
+            QCOMPARE(contours.size(), std::size_t(2));
+            for (const geom::Contour& contour : contours) {
+                QVERIFY(!contour.closed());
+                QCOMPARE(contour.segments().size(), std::size_t(2));
+                QVERIFY(geom::distance(contour.start(), geom::Vec2{2, 3} * unit) < 0.002);
+                QVERIFY(geom::distance(contour.segments()[1].end(), geom::Vec2{8, 9} * unit) <
+                        0.002);
+            }
+        }
+    }
+
+    // It would come in at a wrong place, or in part. These ways go around what keeps it.
+    void movedPagesAreRefused_data() {
+        QTest::addColumn<QByteArray>("before");
+        QTest::addColumn<QByteArray>("after");
+        QTest::addColumn<QByteArray>("afterNoMove");
+        const QByteArray moves = "<< /PageOffset [300 300] >> systemdict /setpagedevice get exec ";
+        QTest::newRow("to its end") << moves << QByteArray() << QByteArray();
+        QTest::newRow("showpage") << moves << QByteArray(" showpage") << QByteArray(" showpage");
+        QTest::newRow("quit") << moves << QByteArray(" quit") << QByteArray(" quit");
+        QTest::newRow("showpage and quit")
+            << moves << QByteArray(" showpage quit") << QByteArray(" showpage quit");
+        QTest::newRow("an end of the page of its own")
+            << "<< /EndPage { pop pop true } >> setpagedevice " + moves
+            << QByteArray(" showpage quit") << QByteArray(" showpage quit");
+        // At the end of the file all is in its place again.
+        QTest::newRow("an end of its own, moved back")
+            << "/was currentpagedevice /PageOffset get aload pop 2 array astore def "
+               "<< /EndPage { pop pop true } >> setpagedevice " +
+                   moves
+            << QByteArray(" showpage << /PageOffset was >> systemdict /setpagedevice get exec")
+            << QByteArray(" showpage");
+    }
+    void movedPagesAreRefused() {
+        if (!m_isThere)
+            QSKIP("Ghostscript is not installed");
+        QFETCH(const QByteArray, before);
+        QFETCH(const QByteArray, after);
+        QFETCH(const QByteArray, afterNoMove);
+        const auto reply = import(eps(before + "10 10 moveto 20 30 lineto stroke" + after));
+        QVERIFY(!reply);
+        QCOMPARE(reply.error().code, u"converter_failed"_s);
+        // The end of such a file is no reason by itself.
+        QCOMPARE(differs(import(eps("<< /EndPage { exch pop 2 ne } >> setpagedevice "
+                                    "10 10 moveto 20 30 lineto stroke" +
+                                    afterNoMove)),
+                         {{10, 10}, {20, 30}}, 0.0025),
+                 QString());
+    }
+
+    // The final page is made to fit what is drawn, and has no dots for a box of 70 m then.
+    void hugeBoxAroundLittle() {
+        if (!m_isThere)
+            QSKIP("Ghostscript is not installed");
+        QCOMPARE(differs(import(eps("{ -100000 -100000 100000 100000 setbbox 10 10 moveto "
+                                    "20 30 lineto } ustroke")),
+                         {{10, 10}, {20, 30}}, 0.0025),
+                 QString());
+    }
+
+    // Their pen moves them far out of the final page.
+    void flatOutlinedLetters() {
+        if (!m_isThere)
+            QSKIP("Ghostscript is not installed");
+        const QString sides =
+            sidesIn("/Helvetica findfont dup length dict copy dup /FID undef dup /PaintType 2 put "
+                    "dup /StrokeWidth 20 put /Thin exch definefont 40 scalefont setfont "
+                    "[1 .3 3.1 .97 0 0] concat 10 10 moveto (Li) show");
+        QCOMPARE(sides, u"6 closed, 4 closed, 4 closed"_s);
+    }
+
+    // The cell of a pattern and a letter that is only measured are painted, but not on the page.
+    // Their places are other ones, and must not make the page large, as that rounds the drawing.
+    void paintedElsewhere_data() {
+        QTest::addColumn<QByteArray>("before");
+        const QByteArray cell = "/PatternType 1 /TilingType 1 /BBox [0 0 10 10] /XStep 10 "
+                                "/YStep 10 ";
+        QTest::newRow("coloured pattern")
+            << "<< " + cell +
+                   "/PaintType 1 /PaintProc { pop 1 0 0 setrgbcolor 2 2 moveto 8 8 lineto "
+                   "stroke } >> matrix makepattern setpattern";
+        QTest::newRow("hatch without colour")
+            << "<< " + cell +
+                   "/PaintType 2 /PaintProc { pop 0 0 moveto 10 10 lineto stroke } >> matrix "
+                   "makepattern [/Pattern /DeviceGray] setcolorspace 0 exch setcolor";
+        const QByteArray font =
+            "/Drawn << /FontType 3 /FontMatrix [.01 0 0 .01 0 0] /FontBBox [0 0 100 100] "
+            "/Encoding 256 array 0 1 255 { 1 index exch /a put } for /BuildChar { pop pop "
+            "100 0 0 0 100 100 setcachedevice 0 0 moveto 90 0 lineto 90 90 lineto fill } >> "
+            "definefont 10 scalefont setfont ";
+        QTest::newRow("measured letter") << font + "(abc) stringwidth pop pop";
+    }
+    void paintedElsewhere() {
+        if (!m_isThere)
+            QSKIP("Ghostscript is not installed");
+        QFETCH(const QByteArray, before);
+        const auto reply = import(
+            eps(before + " 10.123 10.377 moveto 60.123 10.377 lineto 60.123 60.611 lineto fill"));
+        QCOMPARE(differs(reply, {{10.123, 10.377}, {60.123, 60.611}}, 0.002), QString());
+        QVERIFY(!notesOf(reply.value()).contains(u"coarse"_s));
+    }
+
+    // Lines that are cut must not stand in for letters that are missing.
+    void missingPathsBesideClippedOnes() {
+        if (!m_isThere)
+            QSKIP("Ghostscript is not installed");
+        const QByteArray clipped = "gsave 0 0 20 20 rectclip 0 1 4 { 2 mul 1 add dup 0 moveto "
+                                   "50 lineto stroke } for grestore ";
+        const QByteArray letters =
+            "gsave /Helvetica findfont dup length dict copy dup /FID undef dup /PaintType 2 put "
+            "dup /StrokeWidth 20 put /Thin exch definefont 40 scalefont setfont "
+            "[1 .3 3.1 .97 0 0] concat 10 10 moveto (Li) show grestore";
+        const auto count = [](const QString& sides) { return sides.split(u", "_s).size(); };
+        const auto alone = count(sidesIn(letters));
+        QCOMPARE(alone, 3);
+        QCOMPARE(count(sidesIn(clipped + letters)), alone + 5);
+    }
+
+    // With units the drawing is magnified, which has to happen once and to end well.
+    void ownInstallWithUnits_data() {
+        QTest::addColumn<QByteArray>("drawing");
+        QTest::newRow("taken back by restore")
+            << QByteArray("save systemdict begin << /Install { 2 2 scale } >> setpagedevice end "
+                          ".1 .1 moveto .4 .3 lineto stroke restore "
+                          ".5 .5 moveto .8 .6 lineto stroke");
+        QTest::newRow("ours twice")
+            << QByteArray("<< /Install [ currentpagedevice /Install get /exec load "
+                          "currentpagedevice /Install get /exec load ] cvx >> setpagedevice "
+                          ".2 .2 moveto .8 .6 lineto stroke");
+    }
+    void ownInstallWithUnits() {
+        if (!m_isThere)
+            QSKIP("Ghostscript is not installed");
+        QFETCH(const QByteArray, drawing);
+        const auto reply = import(eps(drawing), {{u"units"_s, u"cm"_s}});
+        const double centimetre = 72.0 / 2.54;
+        QCOMPARE(differs(reply,
+                         {{.2 * centimetre, .2 * centimetre}, {.8 * centimetre, .6 * centimetre}},
+                         0.002),
+                 QString());
+    }
+
+    // With other dots less is drawn here, which stands for what Ghostscript leaves out.
+    void missingPathsAreTold() {
+        if (!m_isThere)
+            QSKIP("Ghostscript is not installed");
+        const QByteArray lines = "10 10 moveto 20 30 lineto stroke "
+                                 "currentpagedevice /HWResolution get 0 get 100 lt "
+                                 "{ 5 { 10 10 moveto 20 30 lineto stroke } repeat } if";
+        const auto reply = import(eps(lines));
+        QVERIFY(reply);
+        QCOMPARE(notesOf(reply.value()), QStringList{u"left_out"_s});
+        QCOMPARE(reply.value().value.value(u"notes"_s)[0][u"count"_s].toInt(), 5);
+        // Also where others lie just outside of a clip, and are not counted.
+        const auto both =
+            import(eps("gsave 0 0 100 100 rectclip 0 1 60 { .05 mul 100.05 add 10 moveto 0 .5 "
+                       "rlineto stroke } for grestore " +
+                       lines));
+        QVERIFY(both);
+        const qsizetype at = notesOf(both.value()).indexOf(u"left_out"_s);
+        QVERIFY(at >= 0);
+        QCOMPARE(both.value().value.value(u"notes"_s)[at][u"count"_s].toInt(), 5);
+    }
+
+    // Each holds the one before ten times, with so many others between that none is remembered. All
+    // together they are a million, which "bind" itself does in seconds. What is put in front of it
+    // here must give up in time.
+    void proceduresInEachOther() {
+        if (!m_isThere)
+            QSKIP("Ghostscript is not installed");
+        const QByteArray drawing = "/p {10 10 moveto} def "
+                                   "6 { 10 { 150 { 0 1 packedarray cvx } repeat /p load } repeat "
+                                   "1510 packedarray cvx /p exch def } repeat "
+                                   "/q {//p pop 10 10 moveto 20 30 lineto stroke} bind def q";
+        QCOMPARE(differs(import(eps(drawing)), {{10, 10}, {20, 30}}, 0.0025), QString());
     }
 
     // Its bounds are the same after half a turn, and only its places tell that it is turned.
@@ -728,6 +1349,36 @@ private slots:
         const auto third = import(two, {{u"page"_s, 3}});
         QVERIFY(!third);
         QCOMPARE(third.error().argument, u"page"_s);
+        // The first page is larger, and "restore" must not bring back what is known about it. The
+        // circle is smaller than a dot of the rough version, so it is found in no other way.
+        const auto small = import("%!PS-Adobe-3.0\n%%Pages: 2\n0 0 moveto 1000 0 lineto "
+                                  "1000 1000 lineto stroke showpage\nsave 10 10 moveto "
+                                  "20 20 lineto stroke restore 500 500 .1 0 360 arc fill "
+                                  "showpage\n%%EOF\n",
+                                  {{u"page"_s, 2}});
+        QCOMPARE(differs(small, {{10, 10}, {500.1, 500.1}}, 0.0025), QString());
+        // The same where the file decides itself which pages come out, past what stands in for
+        // "setpagedevice".
+        const auto own = import("%!PS-Adobe-3.0\n%%Pages: 2\nsystemdict begin << /EndPage "
+                                "{ exch pop 2 ne } >> setpagedevice end 0 0 moveto 1000 0 lineto "
+                                "1000 1000 lineto stroke showpage\n10 10 moveto 20 20 lineto "
+                                "stroke 500 500 .1 0 360 arc fill showpage\n%%EOF\n",
+                                {{u"page"_s, 2}});
+        QCOMPARE(differs(own, {{10, 10}, {500.1, 500.1}}, 0.0025), QString());
+    }
+
+    // A program that writes several pages keeps the real "showpage" with "bind", so that a drawing
+    // placed on a page can then be kept from ending it.
+    void pagesByABoundProcedure() {
+        if (!m_isThere)
+            QSKIP("Ghostscript is not installed");
+        const QByteArray two = "%!PS-Adobe-3.0\n%%Pages: 2\n/SP { showpage } bind def "
+                               "/showpage { } def\n10 10 moveto 20 20 lineto stroke showpage SP\n"
+                               "30 30 moveto 50 40 lineto stroke showpage SP\n%%EOF\n";
+        const auto first = import(two);
+        QCOMPARE(differs(first, {{10, 10}, {20, 20}}, 0.0025), QString());
+        QCOMPARE(first.value().value.value(u"pages"_s).toInt(), 2);
+        QCOMPARE(differs(import(two, {{u"page"_s, 2}}), {{30, 30}, {50, 40}}, 0.0025), QString());
     }
 
     // A small picture for Windows around it, as old programs wrote.
@@ -770,11 +1421,12 @@ private slots:
     void coarseIfItIsHuge() {
         if (!m_isThere)
             QSKIP("Ghostscript is not installed");
-        // 106 m and 212 m.
-        const auto large = import(eps("0 0 moveto 300000 0 lineto stroke"));
+        // 35 m and 106 m. Each scale and turn in the file rounds the places once more, so with the
+        // second one they can be 0.02 mm off.
+        const auto large = import(eps("0 0 moveto 100000 0 lineto stroke"));
         QVERIFY(large);
         QCOMPARE(notesOf(large.value()), QStringList());
-        const auto huge = import(eps("0 0 moveto 600000 0 lineto stroke"));
+        const auto huge = import(eps("0 0 moveto 300000 0 lineto stroke"));
         QVERIFY(huge);
         QCOMPARE(notesOf(huge.value()), QStringList{u"coarse"_s});
     }

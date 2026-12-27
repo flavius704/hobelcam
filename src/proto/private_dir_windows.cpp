@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: EUPL-1.2
-// Compiled, but never run on Windows so far (see tasks/M1-36-host-registry.md).
 #include "proto/private_dir.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -52,6 +51,50 @@ SystemError lastError() {
     default:
         return SystemError::Failed;
     }
+}
+
+// Off comes what may stand before the disk, as in "\\?\C:\job.hbl" and "\\.\C:\job.hbl", or
+// before the server, as in "\\?\UNC\server\share".
+std::wstring withoutPrefix(const std::wstring& path) {
+    if (!path.starts_with(L"\\\\?\\") && !path.starts_with(L"\\\\.\\"))
+        return path;
+    const std::wstring rest = path.substr(4);
+    if (rest.size() > 2 && rest[1] == L':' && rest[2] == L'\\')
+        return rest;
+    if (rest.size() > 4 && (rest[0] == L'U' || rest[0] == L'u') &&
+        (rest[1] == L'N' || rest[1] == L'n') && (rest[2] == L'C' || rest[2] == L'c') &&
+        rest[3] == L'\\')
+        return L"\\\\" + rest.substr(4);
+    return path;
+}
+
+// What a function of Windows writes that tells the size it needs if there is too little room. That
+// can grow until it is asked again.
+template <typename Write> std::optional<std::wstring> textOf(Write write) {
+    std::wstring text(MAX_PATH, L'\0');
+    for (int attempt = 0; attempt < 5; ++attempt) {
+        const DWORD size = write(text.data(), DWORD(text.size()));
+        if (size == 0)
+            return std::nullopt;
+        const bool isWhole = size < text.size();
+        text.resize(size);
+        if (isWhole)
+            return text;
+    }
+    return std::nullopt;
+}
+
+// A file that was removed or replaced while somebody still reads it refuses all access on some
+// disks until it is closed. Records are read in a moment, so what is refused for longer has
+// another reason.
+template <typename Attempt> auto patiently(const Attempt& attempt) {
+    for (int waited = 0; waited < 25; ++waited) {
+        auto done = attempt();
+        if (done || ::GetLastError() != ERROR_ACCESS_DENIED)
+            return done;
+        ::Sleep(10);
+    }
+    return attempt();
 }
 
 // Empty if the system does not say.
@@ -215,15 +258,18 @@ public:
                 bytes.remove_prefix(count);
             }
         }
-        if (written && ::MoveFileExW((m_path / draft).c_str(), (m_path / name).c_str(),
-                                     MOVEFILE_REPLACE_EXISTING))
+        if (written && patiently([&] {
+                return ::MoveFileExW((m_path / draft).c_str(), (m_path / name).c_str(),
+                                     MOVEFILE_REPLACE_EXISTING) != 0;
+            }))
             return std::nullopt;
         remove(draft);
         return SystemError::Failed;
     }
 
     std::optional<SystemError> remove(const std::string& name) const override {
-        if (::DeleteFileW((m_path / name).c_str()) || lastError() == SystemError::Missing)
+        if (patiently([&] { return ::DeleteFileW((m_path / name).c_str()) != 0; }) ||
+            lastError() == SystemError::Missing)
             return std::nullopt;
         return SystemError::Failed;
     }
@@ -240,9 +286,11 @@ private:
         rights.lpSecurityDescriptor = descriptor.get();
         if (!descriptor)
             return Handle();
-        return Handle(::CreateFileW((m_path / name).c_str(), access | READ_CONTROL,
-                                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, &rights,
-                                    creation, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+        return patiently([&] {
+            return Handle(::CreateFileW((m_path / name).c_str(), access | READ_CONTROL,
+                                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                        &rights, creation, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+        });
     }
 
     // Open without letting others delete it, so that no other folder can take its path.
@@ -290,6 +338,41 @@ std::optional<FileFacts> fileFacts(const std::filesystem::path& path) {
                      facts.nNumberOfLinks};
 }
 
+std::optional<std::wstring> completePath(const std::wstring& typed) {
+    if (typed.starts_with(L"\\\\?\\")) // is taken as it is written
+        return withoutPrefix(typed);
+    const auto whole = textOf([&](wchar_t* text, DWORD size) {
+        return ::GetFullPathNameW(typed.c_str(), size, text, nullptr);
+    });
+    return whole ? std::optional(withoutPrefix(*whole)) : std::nullopt;
+}
+
+std::optional<std::wstring> finalPath(const std::filesystem::path& path) {
+    const Handle there(::CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES,
+                                     FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                     nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr));
+    if (!there)
+        return std::nullopt;
+    const auto opened = textOf([&](wchar_t* text, DWORD size) {
+        return ::GetFinalPathNameByHandleW(there.get(), text, size,
+                                           FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    });
+    if (!opened)
+        return std::nullopt;
+    // Not every server and not Wine tells the long names above. This needs leave to list the
+    // folders on the way, so it cannot stand alone. Wine takes only plain paths here, and Windows
+    // only short ones of those.
+    const std::wstring plain = withoutPrefix(*opened);
+    const std::wstring& asked = plain.size() < MAX_PATH ? plain : *opened;
+    const auto longer = textOf(
+        [&](wchar_t* text, DWORD size) { return ::GetLongPathNameW(asked.c_str(), text, size); });
+    const std::wstring name = longer ? withoutPrefix(*longer) : plain;
+    // A disk without a letter has another kind of name.
+    const bool isOnADisk =
+        name.starts_with(L"\\\\") ? !name.starts_with(L"\\\\?") : name.find(L":\\") == 1;
+    return isOnADisk ? std::optional(name) : std::nullopt;
+}
+
 std::optional<bool> isAlsoFoundAs(const std::filesystem::path& folder, const std::string& name,
                                   const std::string& other) {
     const Handle file(::CreateFileW((folder / name).c_str(), GENERIC_WRITE | DELETE,
@@ -304,8 +387,9 @@ SocketRules socketRules() {
     return {false, 0, {}};
 }
 
-bool isInUse(const std::filesystem::path&) {
-    return false;
+bool isInUse(const std::filesystem::path& socket) {
+    const std::wstring pipe = L"\\\\.\\pipe\\" + socket.wstring();
+    return ::WaitNamedPipeW(pipe.c_str(), 1) || ::GetLastError() != ERROR_FILE_NOT_FOUND;
 }
 
 namespace {
@@ -314,7 +398,10 @@ class WindowsProcess : public ForeignProcess {
 public:
     explicit WindowsProcess(Handle process) : m_process(std::move(process)) {}
 
-    bool kill() override { return ::TerminateProcess(m_process.get(), 1) != 0; }
+    bool kill() override {
+        return ::WaitForSingleObject(m_process.get(), 0) == WAIT_TIMEOUT &&
+               ::TerminateProcess(m_process.get(), 1) != 0;
+    }
 
 private:
     Handle m_process;

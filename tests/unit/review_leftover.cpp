@@ -5,8 +5,8 @@
 #include "doc_samples.h"
 #include "geom/leftover.h"
 #include "support/test_parts.h"
+#include "support/work_timer.h"
 
-#include <QElapsedTimer>
 #include <QJsonArray>
 #include <QTest>
 
@@ -573,8 +573,7 @@ private slots:
     }
     void largeSheetsAreQuick() {
         QFETCH(double, side);
-        QElapsedTimer timer;
-        timer.start();
+        hobel::test::WorkTimer timer;
         leftovers({polyline({{0, 0}, {side, side - 1}}, false)}, {{0, 0}, {side, side}}, 20);
         qInfo() << timer.elapsed() << "ms";
         QVERIFY(timer.elapsed() < 2000 * kSlower);
@@ -602,8 +601,7 @@ private slots:
                                  .arcTo({c.x + r, c.y}, 1.0)
                                  .close());
         }
-        QElapsedTimer timer;
-        timer.start();
+        hobel::test::WorkTimer timer;
         leftovers(drawn, {{0, 0}, {side, side}}, 20);
         qInfo() << timer.elapsed() << "ms";
         QVERIFY(timer.elapsed() < 2000 * kSlower);
@@ -704,8 +702,7 @@ private slots:
                          .cubicTo({x + 5e-2, y - r / 3}, {x - 5e-2, y + r / 3}, {x + 1e-2, y + r})
                          .open());
         }
-        QElapsedTimer timer;
-        timer.start();
+        hobel::test::WorkTimer timer;
         leftovers(drawn, {{0, 0}, {side, side}}, 20);
         qInfo() << timer.elapsed() << "ms";
         QVERIFY(timer.elapsed() < 2000 * kSlower);
@@ -734,8 +731,7 @@ private slots:
                                  .arcTo(c + way * r, 1.0)
                                  .close());
         }
-        QElapsedTimer timer;
-        timer.start();
+        hobel::test::WorkTimer timer;
         leftovers(drawn, {{0, 0}, {side, side}}, 20);
         qInfo() << timer.elapsed() << "ms";
         QVERIFY(timer.elapsed() < 5000 * kSlower);
@@ -770,16 +766,14 @@ private slots:
         for (int i = 1; i < 2000; ++i)
             drawn.push_back(
                 polyline({{0, 2500.0 * i / 2000}, {2500, 2500 - 2500.0 * i / 2000}}, false));
-        QElapsedTimer timer;
-        timer.start();
+        hobel::test::WorkTimer timer;
         leftovers(drawn, {{0, 0}, {2500, 2500}}, 0);
         qInfo() << timer.elapsed() << "ms";
         QVERIFY(timer.elapsed() < 2000 * kSlower);
     }
     // A distance that no sheet has room for.
     void largeDistancesAreQuick() {
-        QElapsedTimer timer;
-        timer.start();
+        hobel::test::WorkTimer timer;
         leftovers({polyline({{-1e5, 1e5}, {1e5, -1e5}}, false)}, {{0, 0}, {1000, 1000}}, 1e5);
         qInfo() << timer.elapsed() << "ms";
         QVERIFY(timer.elapsed() < 2000 * kSlower);
@@ -799,8 +793,7 @@ private slots:
                     if (x1 - x0 > 1)
                         drawn.push_back(polyline({{x0, y(x0)}, {x1, y(x1)}}, false));
                 }
-                QElapsedTimer timer;
-                timer.start();
+                hobel::test::WorkTimer timer;
                 leftovers(drawn, {{0, 0}, {2500, 1250}}, 20);
                 qInfo() << "slope" << slope << isTurned << timer.elapsed() << "ms";
                 QVERIFY(timer.elapsed() < 5000 * kSlower);

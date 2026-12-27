@@ -5,7 +5,7 @@
 #include "io/zip.h"
 #include "proto/host_finder.h"
 #include "support/peer.h"
-#include "support/test_main.h"
+#include "support/test_parts.h"
 
 #include <QDir>
 #include <QElapsedTimer>
@@ -942,8 +942,152 @@ private slots:
                 QFile::link(file("moved"), file("jobs")));
         const QString expected = codeOf(save(*gui));
         const QString code = codeOf(saveAs(*gui, str("jobs/own.hbl")));
-        QEXPECT_FAIL("", "The folder is compared by where it leads now.", Continue);
         QCOMPARE(code, expected);
+        QVERIFY(QDir(m_dir->path()).mkpath(str("deep/in")) &&
+                QDir(m_dir->path()).mkdir(str("deep/jobs")) &&
+                QFile::link(file("deep/in"), file("in")));
+        write(file("deep/jobs/own.hbl"), "of somebody else");
+        for (const char* name : {"jobs//own.hbl", "jobs/./own.hbl", ".//jobs/own.hbl/",
+                                 "moved/../jobs/own.hbl", "deep/../moved/.././jobs//own.hbl"}) {
+            const QString spelled = codeOf(saveAs(*gui, str(name)));
+            QVERIFY2(spelled == expected, qPrintable(str(name) + str(": ") + spelled));
+        }
+        // By its text this would be the own path, but the link leads elsewhere.
+        QCOMPARE(codeOf(saveAs(*gui, str("in/../jobs/own.hbl"))), str("already_exists"));
+        QCOMPARE(bytesOf(file("deep/jobs/own.hbl")), "of somebody else");
+        // Where the folder is now is another path, and there is a file.
+        QCOMPARE(codeOf(saveAs(*gui, str("moved/own.hbl"))), str("already_exists"));
+        QCOMPARE(doneAt(saveAs(*gui, str("moved/own.hbl"), true)), 2);
+        QCOMPARE(doneAt(saveAs(*gui, str("moved/other.hbl"))), 2);
+    }
+
+    // Review of M1-61. Another host may have opened the file under its new path in the meantime:
+    // save-as to that path is refused with busy in any case (docs/protocol.md, "Save as").
+    void movedFileIsOpenElsewhere_data() {
+        QTest::addColumn<bool>("overwrite");
+        QTest::newRow("as it is") << false;
+        QTest::newRow("overwrite") << true;
+    }
+    void movedFileIsOpenElsewhere() {
+        QFETCH(bool, overwrite);
+        auto gui = edited();
+        QVERIFY(gui && QDir(m_dir->path()).mkdir(str("jobs")));
+        QCOMPARE(doneAt(saveAs(*gui, str("jobs/own.hbl"))), 2);
+        QCOMPARE(doneAt(draw(*gui)), 3);
+        QVERIFY(QDir(m_dir->path()).rename(str("jobs"), str("moved")) &&
+                QFile::link(file("moved"), file("jobs")));
+        auto other = start(existing(str("moved/own.hbl")), Mode::Open);
+        QVERIFY(other && other->record.instance != gui->record.instance);
+        QCOMPARE(doneAt(draw(*other)), 1);
+        const QByteArray old = bytesOf(file("moved/own.hbl"));
+        const QString code = codeOf(saveAs(*gui, str("moved/own.hbl"), overwrite));
+        const bool isUntouched = bytesOf(file("moved/own.hbl")) == old;
+        const QString theirs = codeOf(save(*other));
+        qInfo("save-as: \"%s\", untouched: %d, the other host's save: \"%s\"", qPrintable(code),
+              int(isUntouched), qPrintable(theirs));
+        QCOMPARE(code, str("busy"));
+        QVERIFY(isUntouched);
+    }
+
+    // Review of M1-63. The same, but the path is the project's own, in some spelling: all of them
+    // do what project.save does, and the other host learns of it before it writes over the file.
+    void ownPathWhileMovedFileIsOpen_data() {
+        QTest::addColumn<QString>("name");
+        QTest::addColumn<bool>("overwrite");
+        for (const char* name : {"", "jobs/own.hbl", "jobs//own.hbl", "moved/../jobs/./own.hbl"})
+            for (const bool overwrite : {false, true})
+                QTest::addRow("%s%s", *name ? name : "save", overwrite ? ", overwrite" : "")
+                    << str(name) << overwrite;
+    }
+    void ownPathWhileMovedFileIsOpen() {
+        QFETCH(QString, name);
+        QFETCH(bool, overwrite);
+        auto gui = edited();
+        QVERIFY(gui && QDir(m_dir->path()).mkdir(str("jobs")));
+        QCOMPARE(doneAt(saveAs(*gui, str("jobs/own.hbl"))), 2);
+        QCOMPARE(doneAt(draw(*gui)), 3);
+        QVERIFY(QDir(m_dir->path()).rename(str("jobs"), str("moved")) &&
+                QFile::link(file("moved"), file("jobs")));
+        auto other = start(existing(str("moved/own.hbl")), Mode::Open);
+        QVERIFY(other && other->record.instance != gui->record.instance);
+        QCOMPARE(doneAt(draw(*other)), 1);
+        const QByteArray old = bytesOf(file("moved/own.hbl"));
+        const QString code =
+            codeOf(name.isEmpty() ? save(*gui, overwrite) : saveAs(*gui, name, overwrite));
+        const bool isUntouched = bytesOf(file("moved/own.hbl")) == old;
+        const QString theirs = codeOf(save(*other));
+        qInfo("\"%s\", untouched: %d, the other host's save: \"%s\"", qPrintable(code),
+              int(isUntouched), qPrintable(theirs));
+        QCOMPARE(isUntouched, !code.isEmpty());
+        QCOMPARE(theirs, isUntouched ? QString() : str("file_changed"));
+        // Neither has lost its own changes.
+        QCOMPARE(doneAt(saveAs(*other, str("theirs.hbl"))), 1);
+        QCOMPARE(doneAt(saveAs(*gui, str("ours.hbl"))), 3);
+        QCOMPARE(objectsIn(file("theirs.hbl")), 3);
+        QCOMPARE(objectsIn(file("ours.hbl")), 3);
+    }
+
+    // Second review of M1-61. Once that host is gone the project can go to its folder's new path,
+    // unless the host left changes there. Its old path is free then.
+    void movedProjectFollowsItsFolder_data() {
+        QTest::addColumn<bool>("hasCrashed");
+        QTest::newRow("the other host has ended") << false;
+        QTest::newRow("the other host has crashed") << true;
+    }
+    void movedProjectFollowsItsFolder() {
+        QFETCH(bool, hasCrashed);
+        auto gui = edited();
+        QVERIFY(gui && QDir(m_dir->path()).mkdir(str("jobs")));
+        QCOMPARE(doneAt(saveAs(*gui, str("jobs/own.hbl"))), 2);
+        QCOMPARE(doneAt(draw(*gui)), 3);
+        const ProjectPath before = existing(str("jobs/own.hbl"));
+        QVERIFY(QDir(m_dir->path()).rename(str("jobs"), str("moved")) &&
+                QFile::link(file("moved"), file("jobs")));
+        const ProjectPath after = existing(str("moved/own.hbl"));
+        auto other = start(after, Mode::Open);
+        QVERIFY(other);
+        if (hasCrashed) {
+            QCOMPARE(doneAt(draw(*other)), 1);
+            other->process->kill();
+            QVERIFY(ends(*other->process));
+        }
+        other.reset();
+        QTRY_COMPARE_WITH_TIMEOUT(lockedCode(after), QString(), 20000);
+        const QByteArray old = bytesOf(file("moved/own.hbl"));
+        if (hasCrashed) {
+            for (const bool overwrite : {false, true})
+                QCOMPARE(codeOf(saveAs(*gui, str("moved/own.hbl"), overwrite)),
+                         str("recovery_required"));
+            QCOMPARE(bytesOf(file("moved/own.hbl")), old);
+            QCOMPARE(lockedCode(before), str("busy"));
+            return;
+        }
+        QCOMPARE(codeOf(saveAs(*gui, str("moved/own.hbl"))), str("already_exists"));
+        QCOMPARE(bytesOf(file("moved/own.hbl")), old);
+        QCOMPARE(lockedCode(after), QString());
+        QCOMPARE(doneAt(saveAs(*gui, str("moved/own.hbl"), true)), 3);
+        QVERIFY(bytesOf(file("moved/own.hbl")) != old);
+        QCOMPARE(lockedCode(before), QString());
+        QCOMPARE(lockedCode(after), str("busy"));
+        // Whoever comes by the link finds this host, and save works on.
+        auto agent = join(existing(str("jobs/own.hbl")));
+        QVERIFY(agent && agent->record.instance == gui->record.instance);
+        QCOMPARE(doneAt(draw(*gui)), 4);
+        QCOMPARE(codeOf(save(*gui)), QString());
+        for (const char* name : {"jobs/own.hbl", "moved/own.hbl", "jobs/../moved//own.hbl"})
+            QCOMPARE(codeOf(saveAs(*gui, str(name))), QString());
+    }
+
+    // The folder of the project was removed or renamed.
+    void ownFolderIsGone() {
+        auto gui = edited();
+        QVERIFY(gui && QDir(m_dir->path()).mkdir(str("jobs")));
+        QCOMPARE(doneAt(saveAs(*gui, str("jobs/own.hbl"))), 2);
+        QVERIFY(QDir(m_dir->path()).rename(str("jobs"), str("moved")));
+        const QString expected = codeOf(save(*gui));
+        QVERIFY(!expected.isEmpty());
+        QCOMPARE(codeOf(saveAs(*gui, str("jobs/own.hbl"))), expected);
+        QCOMPARE(codeOf(saveAs(*gui, str("jobs/other.hbl"))), str("not_found"));
     }
 
     // The same name in another folder, and a link beside it, are not the own path.
@@ -1171,5 +1315,5 @@ private slots:
     }
 };
 
-HOBEL_TEST_MAIN(ReviewHostFiles)
+HOBEL_PARTS_TEST_MAIN(ReviewHostFiles)
 #include "review_host_files.moc"
