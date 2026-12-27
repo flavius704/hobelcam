@@ -17,6 +17,9 @@
 #include <sys/resource.h>
 #include <unistd.h>
 #endif
+#ifdef Q_OS_LINUX
+#include <sys/prctl.h>
+#endif
 
 namespace hobel::host {
 namespace {
@@ -93,6 +96,10 @@ void limit([[maybe_unused]] QProcess& process, [[maybe_unused]] const ConverterL
     process.setChildProcessModifier([limits] {
         // A group of its own, so that what it starts can be ended together with it.
         (void)::setpgid(0, 0);
+#ifdef Q_OS_LINUX
+        // Ctrl+C in a terminal ends this process but, for the reason above, not the converter.
+        (void)::prctl(PR_SET_PDEATHSIG, SIGKILL);
+#endif
         allowAtMost(RLIMIT_CPU, limits.milliseconds / 1000 + 1);
         allowAtMost(RLIMIT_FSIZE, limits.mostWritten);
         allowAtMost(RLIMIT_AS, limits.mostMemory);
