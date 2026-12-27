@@ -148,14 +148,27 @@ private slots:
     void severalPutNodesBeforeSegments() {
         // The left side of the second one lies nearer to the pointer than any node of the first.
         NodeEditors both;
-        both.take({drawable({square()}, "v1"), drawable({square({10.5, -5})}, "v2")});
+        both.take({drawable({square()}, "v1"), drawable({square({10.5, 5})}, "v2")});
         const auto spot = both.spotAt({10.4, 10}, 1.0);
         QVERIFY(spot.kind == Kind::Node);
         QCOMPARE(spot.object, std::size_t{0});
         // The other way round too.
-        both.take({drawable({square({10.5, -5})}, "v2"), drawable({square()}, "v1")});
+        both.take({drawable({square({10.5, 5})}, "v2"), drawable({square()}, "v1")});
         QVERIFY(both.spotAt({10.4, 10}, 1.0).kind == Kind::Node);
         QCOMPARE(both.spotAt({10.4, 10}, 1.0).object, std::size_t{1});
+    }
+
+    void severalWithNodesOnEachOther() {
+        NodeEditors both;
+        both.take({drawable({square()}, "v1"), drawable({square({10, 10})}, "v2")});
+        const auto front = both.spotAt({10, 10}, 1.0);
+        QCOMPARE(front.object, std::size_t{1});
+        both.chooseIn({{9, 9}, {11, 11}}, false);
+        both.choose(front, true);
+        // Only that of the lower one is still chosen.
+        QCOMPARE(both.each()[0].chosenNodes(), std::size_t{1});
+        QCOMPARE(both.each()[1].chosenNodes(), std::size_t{0});
+        QCOMPARE(both.spotAt({10, 10}, 1.0).object, std::size_t{0});
     }
 
     void severalLetGoInAnotherOrder() {
