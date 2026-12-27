@@ -21,6 +21,8 @@ struct PdfOptions {
     // were made around a drawing, so their size means nothing. A path that goes along all edges of
     // such a page is the page, which some files paint first, and is left out.
     std::optional<geom::Vec2> origin;
+    // The page is this many times as large as what it shows, seen from there.
+    double magnified = 1.0;
     // For files from Ghostscript, to tell closed contours from open ones as the PostScript did:
     // - One that ends exactly where it begins is closed. Programs often write closed contours like
     //   that, and closing it adds no line.

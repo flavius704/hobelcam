@@ -11,7 +11,7 @@ namespace hobel::host {
 // files go through Ghostscript, DWG files through LibreDWG and CDR files through libcdr or
 // Inkscape, which adds missing_converter, converter_failed and cannot_write. Errors about the file
 // name the argument "file". Beside the notes of the readers there are other_pages, and for files
-// that went through Ghostscript nothing_drawn and coarse (`what` is by how many mm).
+// that went through Ghostscript nothing_drawn, coarse (`what` is by how many mm) and left_out.
 doc::Result<doc::ImportedDrawing> readDrawing(const doc::CommandContext& context,
                                               const doc::ImportRequest& request);
 
