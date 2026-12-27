@@ -1058,8 +1058,8 @@ std::optional<FileError> HblSizes::check(const doc::Project& project, const Writ
     qint64 layers = 0;
     for (const doc::SheetPtr& sheet : project.sheets)
         layers += qint64(sheet->layers.size());
-    if (layers > kMostLayers)
-        return overLimit("Layers", layers, kMostLayers);
+    if (layers > doc::kMostLayers)
+        return overLimit("Layers", layers, doc::kMostLayers);
 
     const JsonText manifest = manifestText(project, writer);
     if (manifest.error)

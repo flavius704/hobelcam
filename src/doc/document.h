@@ -48,6 +48,7 @@ inline constexpr double kLargestCoordinate = 1e9;
 inline constexpr int kDeepestGroup = 32;
 inline constexpr std::int64_t kMostObjects = 1000000;
 inline constexpr std::int64_t kMostSegments = 4000000;
+inline constexpr std::int64_t kMostLayers = 65536;
 
 // The numbers the next new ids get. They only grow: deleting something, a refused
 // command or undo never gives a number back, so an id names one thing for the life of
