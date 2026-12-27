@@ -254,7 +254,7 @@ std::array<bool, 2> NodeEditor::showsHandles(const Part& part, std::size_t node)
             node < segments && part.isSegment[node]};
 }
 
-Spot NodeEditor::spotAt(Vec2 point, double reach) const {
+NodeEditor::Found NodeEditor::nearest(Vec2 point, double reach) const {
     using Kind = Spot::Kind;
     Spot best;
     double least = reach;
@@ -292,7 +292,7 @@ Spot NodeEditor::spotAt(Vec2 point, double reach) const {
         first += part.nodes.size();
     }
     if (best.kind != Kind::None)
-        return best;
+        return {best, least};
     first = 0;
     for (const Part& part : m_parts) {
         for (std::size_t i = 0; i < part.bounds.size(); ++i) {
@@ -308,7 +308,7 @@ Spot NodeEditor::spotAt(Vec2 point, double reach) const {
         }
         first += part.bounds.size();
     }
-    return best;
+    return {best, least};
 }
 
 std::optional<Vec2> NodeEditor::stillAt(Vec2 point, double reach) const {
@@ -409,7 +409,13 @@ std::vector<Chosen> NodeEditor::movable() const {
     return all;
 }
 
-// The chosen segments, and those between two chosen nodes.
+std::size_t NodeEditor::meantSegments() const {
+    std::size_t all = 0;
+    for (const Chosen& meant : segmentsMeant())
+        all += count(meant);
+    return all;
+}
+
 std::vector<Chosen> NodeEditor::segmentsMeant() const {
     std::vector<Chosen> all;
     for (const Part& part : m_parts) {
@@ -446,12 +452,22 @@ bool NodeEditor::grab(const Spot& spot, Vec2 at) {
     return true;
 }
 
+bool NodeEditor::grabNodes(Vec2 at) {
+    std::vector<Chosen> nodes;
+    for (const Part& part : m_parts)
+        nodes.push_back(part.isNode);
+    return grabThese(std::move(nodes), at);
+}
+
 bool NodeEditor::grabChosen() {
+    return grabThese(movable(), {});
+}
+
+bool NodeEditor::grabThese(std::vector<Chosen> nodes, Vec2 at) {
     letGo();
-    std::vector<Chosen> nodes = movable();
     if (std::ranges::none_of(nodes, isAny))
         return false;
-    m_grabbed = Grabbed{{Spot::Kind::Node, 0}, {}};
+    m_grabbed = Grabbed{{Spot::Kind::Node, 0}, at};
     m_grabbed->nodes = std::move(nodes);
     m_dragged = m_parts;
     return true;
@@ -462,16 +478,16 @@ bool NodeEditor::isHandleGrabbed() const {
            (m_grabbed->spot.kind == Spot::Kind::In || m_grabbed->spot.kind == Spot::Kind::Out);
 }
 
-void NodeEditor::dragTo(Vec2 to, bool alone) {
+bool NodeEditor::dragTo(Vec2 to, bool alone) {
     using Kind = Spot::Kind;
     if (!m_grabbed)
-        return;
+        return false;
     const Spot spot = m_grabbed->spot;
-    // Where it cannot go, it stays where it was before.
     const auto put = [&](std::vector<Part> parts) {
         m_dragged = std::move(parts);
         m_grabbed->to = to;
         m_grabbed->alone = alone;
+        return true;
     };
     if (spot.kind == Kind::Node) {
         std::vector<Part> parts;
@@ -487,9 +503,7 @@ void NodeEditor::dragTo(Vec2 to, bool alone) {
             parts.push_back(changed(m_parts[p], *std::move(moved)));
             parts.back().isDragged = true;
         }
-        if (!parts.empty())
-            put(std::move(parts));
-        return;
+        return !parts.empty() && put(std::move(parts));
     }
     const bool isBent = spot.kind == Kind::Segment;
     const auto [part, index] = isBent ? segmentPlace(spot.number) : nodePlace(spot.number);
@@ -499,11 +513,11 @@ void NodeEditor::dragTo(Vec2 to, bool alone) {
                : geom::moveHandle(contour, index,
                                   spot.kind == Kind::In ? NodeSide::In : NodeSide::Out, to, alone);
     if (!moved)
-        return;
+        return false;
     std::vector<Part> parts = m_parts;
     parts[part] = changed(m_parts[part], *std::move(moved));
     parts[part].isDragged = true;
-    put(std::move(parts));
+    return put(std::move(parts));
 }
 
 std::optional<NodeEdit> NodeEditor::drop() {
@@ -562,7 +576,7 @@ std::optional<NodeEdit> NodeEditor::made(const char* command, QJsonObject args,
     args.insert(text("object"), m_object->id);
     m_object = std::move(shape);
     m_parts = std::move(parts);
-    return NodeEdit{text(command), std::move(args), m_object};
+    return NodeEdit{m_object->id, text(command), std::move(args), m_object};
 }
 
 bool NodeEditor::can(NodeAction action) const {
@@ -607,12 +621,8 @@ bool NodeEditor::can(NodeAction action) const {
         return isAnyNode(NodeType::Smooth);
     case NodeAction::Symmetric:
         return isAnyNode(NodeType::Symmetric);
-    case NodeAction::Add: {
-        std::size_t segments = 0;
-        for (const Chosen& meant : segmentsMeant())
-            segments += count(meant);
-        return segments == 1;
-    }
+    case NodeAction::Add:
+        return meantSegments() == 1;
     case NodeAction::Remove:
         return chosenNodes() > 0;
     case NodeAction::RemoveSegments:
@@ -713,6 +723,18 @@ std::optional<NodeEdit> NodeEditor::addAt(const Spot& spot) {
     parts[p].isNode[added->node] = true;
     return made("node.add", {{text("segment"), qint64(spot.number)}, {text("t"), spot.t}},
                 std::move(parts));
+}
+
+std::optional<NodeEdit> NodeEditor::cut() const {
+    if (chosenNodes() == 0)
+        return std::nullopt;
+    std::vector<Chosen> nodes;
+    for (const Part& part : m_parts)
+        nodes.push_back(part.isNode);
+    return NodeEdit{m_object->id,
+                    text("path.split"),
+                    {{text("object"), m_object->id}, {text("nodes"), numbers(nodes)}},
+                    {}};
 }
 
 std::optional<NodeEdit> NodeEditor::moveTo(std::optional<double> x, std::optional<double> y) {

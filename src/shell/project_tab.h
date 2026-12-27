@@ -41,7 +41,6 @@ class NodePanel;
 class SidePanel;
 class TransformPanel;
 struct DrawCall;
-struct NodeEdit;
 struct PanelEdit;
 struct PathTool;
 class WorkingCopy;
@@ -151,9 +150,9 @@ private:
     void goToNumbers(); // with the keyboard, as soon as they are there
     void beginToEditNodes();
     void showNodes(); // of the selected object, if it has any to change
-    void changeNodesOf(const doc::Id& object);
+    void changeNodesOf(const IdSet& objects);
     void showNodePanel();
-    void askWhetherPath(const doc::Id& object);
+    void askWhichArePaths(const IdSet& objects);
     void carryOut(const TransformOrder& order);
     void copyBy(const std::vector<doc::Id>& ids, const Transformer::Call& call, geom::Vec2 by);
     // What follows one of these tools once the host has done it to what is selected now.
@@ -282,11 +281,12 @@ private:
     QString m_noNodes; // why there are none
     // The object that the host was asked about last. The view does not say what is a group.
     struct Asked {
-        doc::Id object;
-        std::optional<bool> isPath; // once it has answered
+        IdSet objects;
+        std::optional<IdSet> paths; // those that are, once it has answered
     };
     Asked m_asked;
-    doc::Id m_nodesOf; // the object that is changed in the node tool, or may be if it is a path
+    // Who is selected in the node tool, if there are or may be paths among them.
+    IdSet m_nodesOf;
     std::deque<Waiting> m_waiting;
     bool m_isCarryingOut = false; // one of them
     bool m_hasLeftOut = false;    // some of them, because of what was refused last

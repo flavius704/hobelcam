@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <ranges>
 #include <utility>
 
 namespace hobel::shell {
@@ -37,6 +38,11 @@ constexpr int kFrameOpacity = 30; // of 255
 
 constexpr int kTenths = 10; // in a mm
 
+// Those of all objects, one after the other.
+auto partsOf(const NodeEditors& nodes) {
+    return nodes.each() | std::views::transform(&NodeEditor::parts) | std::views::join;
+}
+
 } // namespace
 
 NodeHand::NodeHand(Canvas& canvas, InTurn inTurn, AfterOrders afterOrders, IsBehind isBehind)
@@ -49,9 +55,9 @@ NodeHand::~NodeHand() {
     m_canvas.setHand(nullptr);
 }
 
-void NodeHand::take(proto::DrawablePtr object) {
+void NodeHand::take(const std::vector<proto::DrawablePtr>& objects) {
     // What was pressed can have another number now, or be gone.
-    if (m_editor.take(std::move(object)) && m_doing == Doing::Press && m_press->hadItsTurn)
+    if (m_nodes.take(objects) && m_doing == Doing::Press && m_press->hadItsTurn)
         choosePressed(*m_press);
     if (m_pointer)
         look(*m_pointer);
@@ -72,15 +78,15 @@ void NodeHand::showChange() {
     emit changed();
 }
 
-void NodeHand::finish(const std::optional<NodeEdit>& edit) {
+void NodeHand::finish(const NodeEdits& edits) {
     showChange();
-    if (edit)
-        emit edited(*edit);
+    if (!edits.empty())
+        emit edited(edits);
 }
 
-void NodeHand::carryOut(const std::optional<NodeEdit>& edit) {
-    finish(edit);
-    if (!edit)
+void NodeHand::carryOut(const NodeEdits& edits) {
+    finish(edits);
+    if (edits.empty())
         emit cameToNothing();
 }
 
@@ -90,23 +96,23 @@ void NodeHand::act(NodeAction action) {
         pointer = m_canvas.camera().toSheet(*m_pointer);
     inTurn([this, action, pointer] {
         // A new node goes where the pointer was, if that is on the outline.
-        if (action == NodeAction::Add && !m_editor.can(action) && pointer)
+        if (action == NodeAction::Add && !m_nodes.can(action) && pointer)
             addAt(*pointer);
         else
-            carryOut(m_editor.act(action));
+            carryOut(m_nodes.act(action));
     });
 }
 
 void NodeHand::addAt(Vec2 point) {
-    carryOut(m_editor.addAt(m_editor.spotAt(point, m_canvas.reach())));
+    carryOut(m_nodes.addAt(m_nodes.spotAt(point, m_canvas.reach())));
 }
 
 void NodeHand::moveTo(std::optional<double> x, std::optional<double> y) {
     inTurn([this, x, y] {
-        const auto from = m_editor.place();
-        const auto edit = m_editor.moveTo(x, y);
-        carryOut(edit);
-        if (!edit && from && *from != Vec2{x.value_or(from->x), y.value_or(from->y)})
+        const auto from = m_nodes.place();
+        const NodeEdits edits = m_nodes.moveTo(x, y);
+        carryOut(edits);
+        if (edits.empty() && from && *from != Vec2{x.value_or(from->x), y.value_or(from->y)})
             emit notMoved();
     });
 }
@@ -114,32 +120,28 @@ void NodeHand::moveTo(std::optional<double> x, std::optional<double> y) {
 void NodeHand::removeChosen() {
     // What waits before it can still choose others.
     inTurn([this] {
-        carryOut(m_editor.act(m_editor.chosenNodes() > 0 ? NodeAction::Remove
-                                                         : NodeAction::RemoveSegments));
+        carryOut(m_nodes.act(m_nodes.chosenNodes() > 0 ? NodeAction::Remove
+                                                       : NodeAction::RemoveSegments));
     });
 }
 
 void NodeHand::cut() {
     inTurn([this] {
-        QJsonArray nodes;
-        qint64 number = 0;
-        for (const NodeEditor::Part& part : m_editor.parts())
-            for (const bool isChosen : part.isNode) {
-                if (isChosen)
-                    nodes.append(number);
-                ++number;
-            }
-        if (nodes.isEmpty())
+        NodeEdits cuts;
+        for (const NodeEditor& editor : m_nodes.each())
+            if (auto cut = editor.cut())
+                cuts.push_back(*std::move(cut));
+        if (cuts.empty())
             emit cameToNothing();
         else
-            emit cutAsked(nodes);
+            emit cutAsked(cuts);
     });
 }
 
 void NodeHand::selectAll() {
     leave();
     m_afterOrders([this] {
-        m_editor.chooseAll();
+        m_nodes.chooseAll();
         showChange();
     });
 }
@@ -147,7 +149,7 @@ void NodeHand::selectAll() {
 void NodeHand::selectNone() {
     leave();
     m_afterOrders([this] {
-        m_editor.chooseNone();
+        m_nodes.chooseNone();
         showChange();
     });
 }
@@ -159,7 +161,7 @@ void NodeHand::removeSelected() {
 // ---- The mouse
 
 void NodeHand::look(QPointF at) {
-    const auto over = m_editor.spotAt(m_canvas.camera().toSheet(at), m_canvas.reach());
+    const auto over = m_nodes.spotAt(m_canvas.camera().toSheet(at), m_canvas.reach());
     if (over == std::exchange(m_over, over))
         return;
     m_canvas.showCursor();
@@ -175,9 +177,9 @@ void NodeHand::press(const QMouseEvent& event) {
     m_press =
         std::make_shared<Press>(Press{.at = event.position(),
                                       .from = point,
-                                      .spot = m_editor.spotAt(point, m_canvas.reach()),
+                                      .spot = m_nodes.spotAt(point, m_canvas.reach()),
                                       .isAdding = event.modifiers().testFlag(Qt::ShiftModifier),
-                                      .wasUnknown = !m_editor.object()});
+                                      .wasUnknown = m_nodes.isEmpty()});
     m_doing = Doing::Press;
     emit began();
     m_afterOrders([this, press = m_press] {
@@ -189,11 +191,11 @@ void NodeHand::press(const QMouseEvent& event) {
 }
 
 void NodeHand::choosePressed(Press& press) {
-    press.spot = m_editor.spotAt(press.from, m_canvas.reach());
-    if (press.spot.kind == Kind::None || m_editor.isChosen(press.spot))
+    press.spot = m_nodes.spotAt(press.from, m_canvas.reach());
+    if (press.spot.kind == Kind::None || m_nodes.isChosen(press.spot))
         return;
     press.wasChosen = false;
-    m_editor.choose(press.spot, press.isAdding);
+    m_nodes.choose(press.spot, press.isAdding);
 }
 
 void NodeHand::move(const QMouseEvent& event) {
@@ -206,11 +208,11 @@ void NodeHand::move(const QMouseEvent& event) {
         if (!isFarFromPress(event.position()))
             return;
         // It goes along once the picture has caught up, or once it is known what is there.
-        if (!m_press->hadItsTurn && !m_editor.object())
+        if (!m_press->hadItsTurn && m_nodes.isEmpty())
             return;
         if (m_press->spot.kind != Kind::None && (m_isBehind() || !m_press->hadItsTurn))
             return;
-        m_doing = m_editor.grab(m_press->spot, m_press->from) ? Doing::Drag : Doing::Frame;
+        m_doing = m_nodes.grab(m_press->spot, m_press->from) ? Doing::Drag : Doing::Frame;
         m_canvas.showCursor();
     }
     dragTo(event.position());
@@ -218,7 +220,7 @@ void NodeHand::move(const QMouseEvent& event) {
 
 void NodeHand::dragTo(QPointF at) {
     m_to = at;
-    if (m_doing == Doing::Drag && m_editor.isGrabbed()) {
+    if (m_doing == Doing::Drag && m_nodes.isGrabbed()) {
         m_canvas.setSnap(
             dragGrabbed(m_canvas.camera().toSheet(at) - m_press->from, m_isOther, m_isAlone));
         emit changed();
@@ -228,19 +230,19 @@ void NodeHand::dragTo(QPointF at) {
 
 // By `way` from where it was. Returns what it snaps to.
 std::optional<Snap> NodeHand::dragGrabbed(Vec2 way, bool isOther, bool isAlone) {
-    const Vec2 to = m_editor.grip() + way;
+    const Vec2 to = m_nodes.grip() + way;
     std::optional<Snap> snap;
     // The end of a handle is no place on the object.
-    if (m_canvas.isSnapping() != isOther && !m_editor.isHandleGrabbed()) {
-        const IdSet own{m_editor.object()->id};
-        if (const auto node = m_editor.stillAt(to, m_canvas.reach()))
+    if (m_canvas.isSnapping() != isOther && !m_nodes.isHandleGrabbed()) {
+        const IdSet own = m_nodes.grabbed(); // the picture has them where they were
+        if (const auto node = m_nodes.stillAt(to, m_canvas.reach()))
             snap = Snap{Snap::Kind::End, *node};
         else
             snap = m_canvas.index().snap(to, m_canvas.reach(), &own);
     }
     const double steps = m_canvas.camera().stepsPerMm();
-    m_editor.dragTo(snap ? snap->point : Vec2{roundedTo(to.x, steps), roundedTo(to.y, steps)},
-                    isAlone);
+    m_nodes.dragTo(snap ? snap->point : Vec2{roundedTo(to.x, steps), roundedTo(to.y, steps)},
+                   isAlone);
     return snap;
 }
 
@@ -267,18 +269,18 @@ void NodeHand::done(Doing what, QPointF at) {
             return;
         // A frame only chooses. As an order it would take along an Undo that follows it.
         const bool canDrag =
-            m_editor.object() ? m_editor.spotAt(m_press->from, m_canvas.reach()).kind != Kind::None
-                              : !m_lateDrag.expired() || canBeNodeAt(m_press->from);
+            m_nodes.isEmpty() ? !m_lateDrag.expired() || canBeNodeAt(m_press->from)
+                              : m_nodes.spotAt(m_press->from, m_canvas.reach()).kind != Kind::None;
         if (canDrag)
             return dragLate(at);
     }
     if (what == Doing::Drag)
-        return finish(m_editor.drop());
+        return finish(m_nodes.drop());
     geom::Bounds frame;
     frame.include(m_press->from);
     frame.include(m_canvas.camera().toSheet(at));
     m_afterOrders([this, frame, isAdding = m_press->isAdding] {
-        m_editor.chooseIn(frame, isAdding);
+        m_nodes.chooseIn(frame, isAdding);
         showChange();
     });
 }
@@ -293,14 +295,14 @@ void NodeHand::dragLate(QPointF at) {
     inTurn([this, waits, press = m_press, end = m_canvas.camera().toSheet(at), isOther = m_isOther,
             isAlone = m_isAlone] {
         choosePressed(*press);
-        if (m_editor.grab(press->spot, press->from)) {
+        if (m_nodes.grab(press->spot, press->from)) {
             dragGrabbed(end - press->from, isOther, isAlone);
-            return carryOut(m_editor.drop());
+            return carryOut(m_nodes.drop());
         }
         geom::Bounds frame;
         frame.include(press->from);
         frame.include(end);
-        m_editor.chooseIn(frame, press->isAdding);
+        m_nodes.chooseIn(frame, press->isAdding);
         carryOut({});
     });
 }
@@ -313,14 +315,14 @@ bool NodeHand::isFarFromPress(QPointF at) const {
 // By the outline that is shown, before the nodes themselves are known.
 bool NodeHand::canBeNodeAt(Vec2 place) const {
     const std::vector<doc::Id> selected = m_canvas.selectedHere();
-    if (selected.size() != 1)
+    if (selected.size() > NodeEditors::kMost)
         return false;
-    const auto shown = m_canvas.index().objects({selected.front()});
-    if (shown.empty())
-        return false;
-    NodeEditor outline;
-    outline.take(shown.front().drawable);
-    return outline.spotAt(place, m_canvas.reach()).kind != Kind::None;
+    const auto shown = m_canvas.index().objects({selected.begin(), selected.end()});
+    return std::ranges::any_of(shown, [&](const SheetIndex::Object& object) {
+        NodeEditor outline;
+        outline.take(object.drawable);
+        return outline.spotAt(place, m_canvas.reach()).kind != Kind::None;
+    });
 }
 
 void NodeHand::click() {
@@ -329,12 +331,17 @@ void NodeHand::click() {
         if (press.isAdding)
             return false;
         const auto hit = m_canvas.index().at(press.from, m_canvas.reach());
-        if (!hit || (!m_editor.object() && m_canvas.selectedHere() == std::vector{*hit}))
+        if (!hit)
+            return false;
+        // One of them, of which there is nothing to edit, or it is not known yet.
+        const std::vector<doc::Id> selected = m_canvas.selectedHere();
+        if (m_nodes.isEmpty() && selected.size() <= NodeEditors::kMost &&
+            std::ranges::find(selected, *hit) != selected.end())
             return false;
         m_canvas.selectOnly({*hit});
         return true;
     };
-    const bool isKnown = m_editor.object() != nullptr;
+    const bool isKnown = !m_nodes.isEmpty();
     // A node goes before any outline. As long as the nodes are not known, the click waits only if
     // one of them can be there: taking another object drops all clicks that wait.
     const bool isNoneThere =
@@ -342,15 +349,15 @@ void NodeHand::click() {
     if (isNoneThere && takesAnother(*m_press))
         return;
     m_afterOrders([this, press = m_press, isKnown, takesAnother] {
-        const NodeEditor::Spot spot = m_editor.spotAt(press->from, m_canvas.reach());
+        const NodeEditors::Spot spot = m_nodes.spotAt(press->from, m_canvas.reach());
         if (spot.kind == Kind::None) {
             if (!isKnown && takesAnother(*press))
                 return;
             if (!press->isAdding)
-                m_editor.chooseNone();
+                m_nodes.chooseNone();
         } else if (press->wasChosen) {
             // Not before, as all of them could have been dragged. With Shift this one goes.
-            m_editor.choose(spot, press->isAdding);
+            m_nodes.choose(spot, press->isAdding);
         }
         showChange();
     });
@@ -358,7 +365,7 @@ void NodeHand::click() {
 
 void NodeHand::doubleClick(const QMouseEvent& event) {
     const Vec2 point = m_canvas.camera().toSheet(event.position());
-    if (m_editor.spotAt(point, m_canvas.reach()).kind != Kind::Segment)
+    if (m_nodes.spotAt(point, m_canvas.reach()).kind != Kind::Segment)
         return press(event);
     inTurn([this, point] { addAt(point); });
 }
@@ -377,9 +384,9 @@ void NodeHand::leave() {
     m_canvas.setSnap({});
     m_canvas.showCursor();
     if (what == Doing::Nudge) {
-        finish(m_editor.drop());
+        finish(m_nodes.drop());
     } else {
-        m_editor.letGo();
+        m_nodes.letGo();
         showChange();
     }
     emit ended();
@@ -393,10 +400,10 @@ bool NodeHand::keyPress(const QKeyEvent& event) {
     case Qt::Key_Escape:
         if (m_doing != Doing::Nothing) {
             // Also what the arrow keys did.
-            m_editor.letGo();
+            m_nodes.letGo();
             m_doing = Doing::Drag;
             leave();
-        } else if (m_editor.chosenNodes() + m_editor.chosenSegments() > 0) {
+        } else if (m_nodes.chosenNodes() + m_nodes.chosenSegments() > 0) {
             selectNone();
         } else {
             emit left();
@@ -467,16 +474,16 @@ void NodeHand::nudge(const QKeyEvent& event) {
     else
         y = event.key() == Qt::Key_Down ? -tenths : tenths;
     if (m_doing == Doing::Nothing) {
-        if (m_isBehind()) {
-            // The nodes are not known yet, as after an Undo.
+        if (m_isBehind() || m_nodes.isEmpty()) {
+            // The nodes are not known yet, as after an Undo or right after the choice of the tool.
             return inTurn([this, by = Vec2{double(x) / kTenths, double(y) / kTenths}] {
-                if (!m_editor.grabChosen())
+                if (!m_nodes.grabChosen())
                     return carryOut({});
-                m_editor.dragTo(by, false);
-                carryOut(m_editor.drop());
+                m_nodes.dragTo(by, false);
+                carryOut(m_nodes.drop());
             });
         }
-        if (!m_editor.grabChosen())
+        if (!m_nodes.grabChosen())
             return;
         m_doing = Doing::Nudge;
         emit began();
@@ -488,7 +495,7 @@ void NodeHand::nudge(const QKeyEvent& event) {
     m_arrows.insert(event.key());
     m_nudgedX += x;
     m_nudgedY += y;
-    m_editor.dragTo({double(m_nudgedX) / kTenths, double(m_nudgedY) / kTenths}, false);
+    m_nodes.dragTo({double(m_nudgedX) / kTenths, double(m_nudgedY) / kTenths}, false);
     m_canvas.update();
     emit changed();
 }
@@ -504,7 +511,7 @@ Qt::CursorShape NodeHand::cursor() const {
 }
 
 void NodeHand::paint(QPainter& painter) const {
-    if (m_editor.object()) {
+    if (!m_nodes.isEmpty()) {
         painter.save();
         painter.setRenderHint(QPainter::Antialiasing);
         paintSegments(painter);
@@ -523,7 +530,7 @@ void NodeHand::paint(QPainter& painter) const {
 
 void NodeHand::paintSegments(QPainter& painter) const {
     const Camera& camera = m_canvas.camera();
-    for (const NodeEditor::Part& part : m_editor.parts()) {
+    for (const NodeEditor::Part& part : partsOf(m_nodes)) {
         // The picture still has it as it was.
         if (part.isDragged)
             paintOutline(painter, camera, part.contour, kNode);
@@ -545,7 +552,7 @@ void NodeHand::paintHandles(QPainter& painter) const {
     const Camera& camera = m_canvas.camera();
     painter.setPen(QPen(kHandle, 1.0));
     painter.setBrush(kHandle);
-    for (const NodeEditor::Part& part : m_editor.parts())
+    for (const NodeEditor::Part& part : partsOf(m_nodes))
         for (std::size_t i = 0; i < part.nodes.size(); ++i) {
             const geom::Node& node = part.nodes[i];
             const auto [isIn, isOut] = NodeEditor::showsHandles(part, i);
@@ -570,7 +577,7 @@ void NodeHand::paintNodes(QPainter& painter) const {
         bool isStart;
     };
     std::vector<Mark> marks;
-    for (const NodeEditor::Part& part : m_editor.parts())
+    for (const NodeEditor::Part& part : partsOf(m_nodes))
         for (std::size_t i = 0; i < part.nodes.size(); ++i)
             if (const QPointF at = camera.toCanvas(part.nodes[i].at); visible.contains(at))
                 marks.push_back({at, part.nodes[i].type, part.isNode[i], i == 0});
@@ -605,7 +612,7 @@ void NodeHand::paintNodes(QPainter& painter) const {
     // Which way each contour goes.
     painter.setPen(Qt::NoPen);
     painter.setBrush(kStart);
-    for (const NodeEditor::Part& part : m_editor.parts()) {
+    for (const NodeEditor::Part& part : partsOf(m_nodes)) {
         const QPointF from = camera.toCanvas(part.nodes.front().at);
         if (!visible.contains(from))
             continue;

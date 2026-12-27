@@ -521,7 +521,7 @@ bool ProjectTab::isHeldUp(Waiting::Kind kind) const {
     if (kind == Kind::Close)
         return m_client->isOccupied();
     // Whether there are nodes at all, the host has yet to say.
-    return (kind == Kind::Order || kind == Kind::Choice) && !m_nodesOf.isEmpty() && !m_asked.isPath;
+    return (kind == Kind::Order || kind == Kind::Choice) && !m_nodesOf.isEmpty() && !m_asked.paths;
 }
 
 void ProjectTab::inTurn(Waiting next) {
@@ -1544,14 +1544,11 @@ void ProjectTab::beginToEditNodes() {
     connect(hand, &NodeHand::began, copy, &WorkingCopy::begin);
     connect(hand, &NodeHand::ended, copy, &WorkingCopy::end);
     connect(hand, &NodeHand::changed, this, &ProjectTab::showNodePanel);
-    connect(hand, &NodeHand::edited, copy, [copy](const NodeEdit& edit) {
-        copy->reshape(edit.shape, edit.command, edit.args, tr("The nodes were not changed."));
+    connect(hand, &NodeHand::edited, copy, [copy](const NodeEdits& edits) {
+        copy->reshape(edits, tr("The nodes were not changed."));
     });
-    connect(hand, &NodeHand::cutAsked, copy, [copy, hand](const QJsonArray& nodes) {
-        const doc::Id id = hand->editor().object()->id;
-        copy->changeAt({id}, text("path.split"), {{text("object"), id}, {text("nodes"), nodes}},
-                       tr("Nothing was cut."));
-    });
+    connect(hand, &NodeHand::cutAsked, copy,
+            [copy](const NodeEdits& cuts) { copy->reshape(cuts, tr("Nothing was cut.")); });
     connect(hand, &NodeHand::left, this, [this] { useTool({}); });
     connect(hand, &NodeHand::cameToNothing, this, &ProjectTab::cameToNothing);
     connect(hand, &NodeHand::notMoved, m_nodePanel, &NodePanel::takeBack);
@@ -1571,61 +1568,81 @@ void ProjectTab::showNodes() {
     if (!m_nodePanel)
         return;
     const std::vector<doc::Id> ids = m_canvas->selectedHere();
-    proto::DrawablePtr object;
-    doc::Id nodesOf;
+    const IdSet all(ids.begin(), ids.end());
+    std::vector<proto::DrawablePtr> objects;
+    IdSet nodesOf;
     m_noNodes.clear();
-    if (ids.empty()) {
+    if (all.isEmpty()) {
         m_noNodes = tr("Click the outline that is to be changed.");
-    } else if (ids.size() > 1) {
-        m_noNodes = tr("Several objects are selected. Click the one that is to be changed.");
+    } else if (ids.size() > NodeEditors::kMost) {
+        m_noNodes = tr("The nodes of at most %1 objects can be changed at once. Select fewer, or "
+                       "click the one that is to be changed.")
+                        .arg(NodeEditors::kMost);
     } else {
-        if (ids.front() != m_asked.object)
-            askWhetherPath(ids.front());
-        if (m_asked.isPath != false)
-            nodesOf = ids.front();
-        if (m_asked.isPath == true)
-            object = m_canvas->index().objects({ids.front()}).front().drawable;
-        else if (m_asked.isPath == false)
+        // Of those that stay when others are gone it is known.
+        if (!m_asked.objects.contains(all))
+            askWhichArePaths(all);
+        if (m_asked.paths)
+            for (const SheetIndex::Object& object : m_canvas->index().objects(all & *m_asked.paths))
+                objects.push_back(object.drawable);
+        if (!m_asked.paths || !objects.empty())
+            nodesOf = all;
+        else if (all.size() == 1)
             m_noNodes = tr("This is a group. Ungroup it to change the nodes of what is in it.");
+        else
+            m_noNodes =
+                tr("These are groups. Ungroup them to change the nodes of what is in them.");
     }
     changeNodesOf(nodesOf);
-    m_nodeHand->take(std::move(object));
+    m_nodeHand->take(objects);
     showNodePanel();
 }
 
-void ProjectTab::changeNodesOf(const doc::Id& object) {
-    if (std::exchange(m_nodesOf, object) == object)
+void ProjectTab::changeNodesOf(const IdSet& objects) {
+    const IdSet before = std::exchange(m_nodesOf, objects);
+    // Some of them can be gone because they have no nodes left. What waits is for the others then.
+    if (before == objects || (!objects.isEmpty() && before.contains(objects) &&
+                              m_canvas->index().objects(before - objects).empty()))
         return;
-    // What waits is about the nodes of the one before.
+    // What waits is about the nodes of those before.
     giveUp(Waiting::Kind::Order);
     dropWaiting(Waiting::Kind::Choice);
 }
 
 void ProjectTab::showNodePanel() {
     if (m_nodePanel)
-        m_nodePanel->refresh(m_nodeHand->editor(), m_noNodes);
+        m_nodePanel->refresh(m_nodeHand->nodes(), m_noNodes);
 }
 
-void ProjectTab::askWhetherPath(const doc::Id& object) {
-    m_asked = {object, std::nullopt};
-    const auto sent =
-        m_client->command(text("query.nodes"), {{text("object"), object}, {text("limit"), 1}},
-                          [this, object](const ProjectClient::Outcome& outcome) {
-                              if (m_asked.object != object)
-                                  return;
-                              const proto::RpcError* error = refusal(outcome);
-                              if (error && error->code() != u"not_a_path") {
-                                  // Gone, for one. If it is ever shown again, it is asked about
-                                  // again.
-                                  m_asked = {};
-                                  changeNodesOf({});
-                              } else {
-                                  m_asked.isPath = !error;
-                                  showNodes();
-                              }
-                              // What was done to its nodes meanwhile.
-                              carryOutWaiting();
-                          });
+void ProjectTab::askWhichArePaths(const IdSet& objects) {
+    m_asked = {objects, std::nullopt};
+    const auto sent = m_client->command(
+        text("query.list"),
+        {{text("objects"), QStringList(objects.begin(), objects.end()).join(u' ')}},
+        [this, objects](const ProjectClient::Outcome& outcome) {
+            if (m_asked.objects != objects)
+                return;
+            if (refusal(outcome)) {
+                // One is gone, for example. If the picture shows that already, it is asked
+                // about the others, and else once it does.
+                m_asked = {};
+                changeNodesOf({});
+                const std::vector<doc::Id> ids = m_canvas->selectedHere();
+                if (IdSet(ids.begin(), ids.end()) != objects)
+                    showNodes();
+            } else {
+                IdSet paths;
+                const QJsonObject value =
+                    std::get<QJsonObject>(outcome).value(text("value")).toObject();
+                for (const QJsonValue& each : value.value(text("objects")).toArray())
+                    if (each[text("kind")] != text("group"))
+                        paths.insert(each[text("id")].toString());
+                m_asked.paths = std::move(paths);
+                showNodes();
+            }
+            // What was done to its nodes meanwhile.
+            carryOutWaiting();
+        });
     // No answer comes then, and nothing may wait for one.
     if (sent == 0)
         m_asked = {};

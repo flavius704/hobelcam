@@ -19,9 +19,10 @@ namespace hobel::shell {
 // One command about the nodes of an object, and what comes of it, worked out with the same
 // functions as the host uses. So it can be shown at once.
 struct NodeEdit {
+    doc::Id object;
     QString command;
     QJsonObject args; // all of them
-    // The object as it is then. Without contours it is gone.
+    // The object as it is then. Without contours it is gone. Null if only the host knows.
     proto::DrawablePtr shape;
 };
 
@@ -61,7 +62,12 @@ public:
         friend bool operator==(const Spot&, const Spot&) = default;
     };
     // The nearest node or visible handle within reach, or else the nearest segment.
-    Spot spotAt(geom::Vec2 point, double reach) const;
+    Spot spotAt(geom::Vec2 point, double reach) const { return nearest(point, reach).spot; }
+    struct Found {
+        Spot spot;
+        double distance = 0.0;
+    };
+    Found nearest(geom::Vec2 point, double reach) const;
 
     // Only this one, or it as well, or if it was, no longer. Handles cannot be chosen.
     void choose(const Spot& spot, bool isAdding);
@@ -71,19 +77,23 @@ public:
     bool isChosen(const Spot& spot) const;
     std::size_t chosenNodes() const;
     std::size_t chosenSegments() const;
+    // The chosen segments, and those between two chosen nodes. The actions are about these.
+    std::size_t meantSegments() const;
     // Where it is, if one node is chosen and nothing else.
     std::optional<geom::Vec2> place() const;
 
     // Takes hold of a spot. Of a node all chosen ones go along, and it has to be one of them.
     // A segment is bent.
     bool grab(const Spot& spot, geom::Vec2 at);
-    bool grabChosen(); // nodes, and those at the ends of chosen segments
+    bool grabNodes(geom::Vec2 at); // the chosen ones, where the one held is of another object
+    bool grabChosen();             // nodes, and those at the ends of chosen segments
     bool isGrabbed() const { return m_grabbed.has_value(); }
     bool isHandleGrabbed() const;
     // What was taken hold of, before it was dragged.
     geom::Vec2 grip() const { return m_grabbed->from; }
-    // `alone` leaves the other handle of a smooth node as it is.
-    void dragTo(geom::Vec2 to, bool alone);
+    // `alone` leaves the other handle of a smooth node as it is. False if it cannot go there, and
+    // then it stays where it was before.
+    bool dragTo(geom::Vec2 to, bool alone);
     // A node of the object within reach that is not being dragged.
     std::optional<geom::Vec2> stillAt(geom::Vec2 point, double reach) const;
     std::optional<NodeEdit> drop();
@@ -95,6 +105,9 @@ public:
     std::optional<NodeEdit> addAt(const Spot& spot);  // a node, on a segment
     // The one that place() is of. What is not given stays.
     std::optional<NodeEdit> moveTo(std::optional<double> x, std::optional<double> y);
+
+    // Cuts the outline at the chosen nodes. How it is then, only the host knows: it has no shape.
+    std::optional<NodeEdit> cut() const;
 
     // One contour of the object, for the picture. With what is being dragged.
     struct Part {
@@ -119,6 +132,7 @@ private:
     Place nodePlace(std::size_t number) const;
     Place segmentPlace(std::size_t number) const;
     std::vector<geom::Chosen> movable() const;
+    bool grabThese(std::vector<geom::Chosen> nodes, geom::Vec2 at);
     std::vector<geom::Chosen> segmentsMeant() const;
 
     // The same nodes and segments of a contour stay chosen as far as there are as many.

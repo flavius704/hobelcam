@@ -2,6 +2,7 @@
 #include "shell/working_copy.h"
 
 #include "geom/transform.h"
+#include "shell/node_editor.h"
 
 #include <QHash>
 #include <QJsonArray>
@@ -95,14 +96,14 @@ void WorkingCopy::build() {
     for (const Edit& edit : m_edits) {
         if (!isShown(edit))
             continue;
-        for (const doc::Id& id : edit.ids) {
-            Change& change = changes[id];
+        for (std::size_t i = 0; i < edit.ids.size(); ++i) {
+            Change& change = changes[edit.ids[i]];
             if (edit.way)
                 change.way = geom::compose(*edit.way, change.way);
             else if (edit.isRemoval)
                 change.isRemoved = true;
-            else if (edit.shape)
-                change = {{}, edit.shape, false, change.layer}; // it has what came before
+            else if (!edit.shapes.empty()) // it has what came before
+                change = {{}, edit.shapes[i], edit.shapes[i]->contours.empty(), change.layer};
             else
                 change.layer = edit.layer;
         }
@@ -197,13 +198,25 @@ void WorkingCopy::changeAt(const std::vector<doc::Id>& ids, const QString& comma
     send(command, args, std::move(edit), seen());
 }
 
-void WorkingCopy::reshape(const proto::DrawablePtr& shape, const QString& command,
-                          const QJsonObject& args, const QString& failed) {
-    Edit edit{{shape->id}, failed, {}};
+void WorkingCopy::reshape(const std::vector<NodeEdit>& edits, const QString& failed) {
+    if (edits.empty())
+        return;
+    Edit edit{{}, failed, {}};
     edit.isAtPlace = true;
-    edit.isRemoval = shape->contours.empty();
-    edit.shape = shape;
-    send(command, args, std::move(edit), seen());
+    QJsonArray steps;
+    for (const NodeEdit& each : edits) {
+        edit.ids.push_back(each.object);
+        if (each.shape)
+            edit.shapes.push_back(each.shape);
+        steps.append(QJsonObject{{text("name"), each.command}, {text("args"), each.args}});
+    }
+    // Only if all of them can be shown.
+    if (edit.shapes.size() < edit.ids.size())
+        edit.shapes.clear();
+    if (edits.size() == 1)
+        send(edits.front().command, edits.front().args, std::move(edit), seen());
+    else
+        send(text("project.batch"), {{text("steps"), steps}}, std::move(edit), seen());
 }
 
 void WorkingCopy::run(const QString& command, const QJsonObject& args, ProjectClient::Reply reply,
@@ -256,7 +269,7 @@ bool WorkingCopy::isAhead() const {
 }
 
 bool WorkingCopy::isShown(const Edit& edit) {
-    return edit.way || edit.isRemoval || edit.shape || !edit.layer.isEmpty();
+    return edit.way || edit.isRemoval || !edit.shapes.empty() || !edit.layer.isEmpty();
 }
 
 void WorkingCopy::send(const QString& command, QJsonObject args, Edit edit, std::int64_t seen) {

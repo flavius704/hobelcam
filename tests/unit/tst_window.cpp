@@ -113,6 +113,9 @@ std::size_t objectsIn(const ProjectClient& client) {
 
 } // namespace
 
+// The nodes of the first two rectangles of a Workshop, see bringsBoth().
+constexpr const char* kTwo = "10,10 60,10 60,40 10,40 | 110,10 160,10 160,40 110,40";
+
 class WindowTest : public QObject {
     Q_OBJECT
 
@@ -1763,13 +1766,14 @@ private slots:
         QVERIFY(until([&] { return objectsIn(*c) == 1 && copy.view() == c->view(); }));
         copy.move({str("v1")}, {5, 0});
         const auto shape = [&] { return copy.view()->sheets[0].layers[0].drawables.at(0); };
-        copy.reshape(shape(), str("node.reverse"), obj({{"objects", "v1"}}), {});
+        copy.reshape({{str("v1"), str("node.reverse"), obj({{"objects", "v1"}}), shape()}}, {});
         QVERIFY(isAt(copy.view(), "v1", {15, 10}));
         QVERIFY(until([&] { return isAt(c->view(), "v1", {15, 10}) && !copy.isBehind(); }));
         // One without any outline is gone.
         const auto none = std::make_shared<proto::Drawable>(proto::Drawable{str("v1"), {}});
-        copy.reshape(none, str("node.remove"),
-                     obj({{"object", "v1"}, {"nodes", QJsonArray{0, 1, 2, 3}}}), {});
+        copy.reshape({{str("v1"), str("node.remove"),
+                       obj({{"object", "v1"}, {"nodes", QJsonArray{0, 1, 2, 3}}}), none}},
+                     {});
         QVERIFY(copy.view()->sheets[0].layers[0].drawables.empty());
         QVERIFY(until([&] { return objectsIn(*c) == 0; }));
     }
@@ -8877,14 +8881,14 @@ private slots:
         shop.key(Qt::Key_Escape);
         shop.key(Qt::Key_Escape);
         QVERIFY(!nodes.panel() && action(shop.window, "Select")->isChecked());
-        // Two are too many.
+        // Two show the nodes of both, and a click is for what is under it.
         shop.click({10, 25}, Qt::ShiftModifier);
         QVERIFY(isSelected(shop, {str("v1"), str("v2")}));
         tool->trigger();
-        QVERIFY(nodes.says("Several"));
-        shop.click({10, 25});
-        QVERIFY(isSelected(shop, {str("v1")}));
         QVERIFY(nodes.says("Click a node"));
+        shop.click({10, 25});
+        QVERIFY(isSelected(shop, {str("v1"), str("v2")}));
+        QVERIFY(nodes.says("1 segment(s)"));
         // Other tools take its place, and it theirs.
         action(shop.window, "Scissors")->trigger();
         QVERIFY(!nodes.panel() && cutStrip(shop));
@@ -9621,6 +9625,270 @@ private slots:
         QCOMPARE(shop.messages, QStringList{});
     }
 
+    // ---- The nodes of several objects
+
+    static void takeNodesOfAll(Workshop& shop) {
+        shop.canvas().selectAll();
+        action(shop.window, "Edit Nodes")->trigger();
+        QVERIFY(Nodes{shop}.says("Click a node"));
+    }
+    // Those of the first two, in the project and then in the picture.
+    static bool bringsBoth(Workshop& shop, const char* wanted) {
+        const auto both = [](const proto::ViewPtr& view) {
+            return Nodes::of(view, 0) + str(" | ") + Nodes::of(view, 1);
+        };
+        const bool does = until([&] {
+            shop.agent->pump();
+            return both(shop.project().view()) == str(wanted);
+        });
+        if (!does)
+            qWarning() << both(shop.project().view()) << shop.messages;
+        return does && shop.settles() && both(shop.canvas().view()) == str(wanted);
+    }
+    // Around the right side of the first and the left one of the second.
+    static void frameBetween(Workshop& shop) {
+        shop.press({45, 52});
+        shop.go({90, 30});
+        shop.go({125, 3});
+        shop.release({125, 3});
+    }
+
+    void movesNodesOfTwoObjects() {
+        Workshop shop(2);
+        shop.canvas().setSnapping(false);
+        takeNodesOfAll(shop);
+        const Nodes nodes{shop};
+        frameBetween(shop);
+        QVERIFY(nodes.says("4 node(s)"));
+        QVERIFY(!nodes.field("x").isEnabled());
+        // With a key, and as one step.
+        shop.key(Qt::Key_Right);
+        QVERIFY(bringsBoth(shop, "10,10 61,10 61,40 10,40 | 111,10 160,10 160,40 111,40"));
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(bringsBoth(shop, kTwo));
+        action(shop.window, "Redo")->trigger();
+        QVERIFY(bringsBoth(shop, "10,10 61,10 61,40 10,40 | 111,10 160,10 160,40 111,40"));
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(bringsBoth(shop, kTwo));
+        // With the mouse all go the same way, whichever is taken.
+        QVERIFY(nodes.says("4 node(s)"));
+        shop.press({110, 40});
+        shop.go({112, 60});
+        shop.go({115, 90});
+        shop.release({115, 90});
+        QVERIFY(shop.settles());
+        const auto node = [&](std::size_t object, std::size_t i) {
+            return geom::nodesOf(contoursOf(shop, object)[0])[i].at;
+        };
+        const geom::Vec2 by = node(1, 3) - geom::Vec2{110, 40};
+        QVERIFY(geom::distance(by, {5, 50}) < 1.0);
+        QVERIFY(geom::distance(node(0, 1), geom::Vec2{60, 10} + by) < 1e-6);
+        QVERIFY(geom::distance(node(0, 2), geom::Vec2{60, 40} + by) < 1e-6);
+        QVERIFY(geom::distance(node(1, 0), geom::Vec2{110, 10} + by) < 1e-6);
+        QCOMPARE(node(0, 0), geom::Vec2(10, 10));
+        QCOMPARE(node(1, 2), geom::Vec2(160, 40));
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(bringsBoth(shop, kTwo));
+        // One of them has a place, and only its object changes.
+        shop.click({160, 40});
+        QVERIFY(nodes.says("1 node(s)"));
+        QVERIFY(nodes.isAt("160", "40"));
+        nodes.enter("x", "170");
+        QVERIFY(bringsBoth(shop, "10,10 60,10 60,40 10,40 | 110,10 160,10 170,40 110,40"));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    void dragsNodesOfTwoObjectsOntoAThird() {
+        Workshop shop(3);
+        shop.click({10, 25});
+        shop.click({110, 25}, Qt::ShiftModifier);
+        action(shop.window, "Edit Nodes")->trigger();
+        const Nodes nodes{shop};
+        QVERIFY(nodes.says("Click a node"));
+        frameBetween(shop);
+        QVERIFY(nodes.says("4 node(s)"));
+        // To a node of the other one that stays, and to one of an object that is not edited.
+        shop.press({110, 40});
+        shop.go({140, 41});
+        shop.go({160.6, 40.6});
+        QVERIFY(shop.canvas().snap());
+        QCOMPARE(shop.canvas().snap()->point, geom::Vec2(160, 40));
+        shop.go({210.6, 40.6});
+        QVERIFY(shop.canvas().snap());
+        shop.release({210.6, 40.6});
+        QVERIFY(bringsBoth(shop, "10,10 160,10 160,40 10,40 | 210,10 160,10 160,40 210,40"));
+        // What is not among them is edited alone, once it is clicked.
+        shop.click({260, 25});
+        QVERIFY(isSelected(shop, {str("v3")}));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    void changesNodesOfTwoObjects() {
+        Workshop shop(2);
+        takeNodesOfAll(shop);
+        const Nodes nodes{shop};
+        // Nothing is chosen: both turn round. One is: only its object does.
+        shop.key(Qt::Key_R);
+        QVERIFY(bringsBoth(shop, "10,10 10,40 60,40 60,10 | 110,10 110,40 160,40 160,10"));
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(bringsBoth(shop, kTwo));
+        shop.click({110, 40});
+        shop.key(Qt::Key_R);
+        QVERIFY(bringsBoth(shop, "10,10 60,10 60,40 10,40 | 110,10 110,40 160,40 160,10"));
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(bringsBoth(shop, kTwo));
+        // A new start is for one node, and a new node for one segment.
+        frameBetween(shop);
+        QVERIFY(nodes.says("4 node(s)"));
+        QVERIFY(!nodes.button("start").isEnabled());
+        QVERIFY(!nodes.button("add").isEnabled());
+        // The segments between the chosen nodes.
+        shop.key(Qt::Key_B);
+        QVERIFY(bringsBoth(shop, "10,10 60,10b 60,40 10,40 | 110,10 160,10 160,40 110,40b"));
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(bringsBoth(shop, kTwo));
+        shop.key(Qt::Key_X);
+        QVERIFY(bringsBoth(shop, "60,40 10,40 10,10 60,10 | 110,10 160,10 160,40 110,40"));
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(bringsBoth(shop, kTwo));
+        // A new node is then the only one that is chosen.
+        shop.click({10, 40});
+        shop.click({160, 25}, Qt::ShiftModifier);
+        QVERIFY(nodes.says("1 node(s) and 1 segment(s)"));
+        nodes.push("add");
+        QVERIFY(bringsBoth(shop, "10,10 60,10 60,40 10,40 | 110,10 160,10 160,25 160,40 110,40"));
+        QVERIFY(nodes.says("1 node(s) chosen"));
+        QVERIFY(nodes.isAt("160", "25"));
+        shop.click({10, 40}, Qt::ShiftModifier);
+        QVERIFY(nodes.says("2 node(s)"));
+        shop.key(Qt::Key_Delete);
+        QVERIFY(bringsBoth(shop, "10,10 60,10 60,40 | 110,10 160,10 160,40 110,40"));
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(bringsBoth(shop, "10,10 60,10 60,40 10,40 | 110,10 160,10 160,25 160,40 110,40"));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    void cutsTwoObjectsAtNodes() {
+        Workshop shop(2);
+        takeNodesOfAll(shop);
+        const Nodes nodes{shop};
+        shop.click({60, 40});
+        shop.click({110, 40}, Qt::ShiftModifier);
+        QVERIFY(nodes.says("2 node(s)"));
+        shop.key(Qt::Key_C);
+        QVERIFY(bringsBoth(shop, "60,40 10,40 10,10 60,10 60,40 | "
+                                 "110,40 110,10 160,10 160,40 110,40"));
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(bringsBoth(shop, kTwo));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    // If one cannot be changed, no other is.
+    void refusesNodesOfTwoObjectsTogether() {
+        Workshop shop(2);
+        takeNodesOfAll(shop);
+        const Nodes nodes{shop};
+        frameBetween(shop);
+        QVERIFY(nodes.says("4 node(s)"));
+        QVERIFY(shop.isDoneUnseen("transform.move",
+                                  obj({{"objects", str("v2")}, {"by", QJsonArray{0, 100}}})));
+        shop.key(Qt::Key_Right);
+        QVERIFY(bringsBoth(shop, "10,10 60,10 60,40 10,40 | 110,110 160,110 160,140 110,140"));
+        QCOMPARE(shop.messages.size(), 1);
+        QVERIFY2(shop.messages[0].endsWith(str("The nodes were not changed.")),
+                 qPrintable(shop.messages[0]));
+    }
+
+    // One of them is gone when all its nodes are, and what waits is for the other.
+    void removesOneOfTwoWithItsNodes() {
+        Workshop shop(2);
+        takeNodesOfAll(shop);
+        const Nodes nodes{shop};
+        shop.press({2, 48});
+        shop.go({30, 30});
+        shop.go({70, 4});
+        shop.release({70, 4});
+        shop.click({160, 25}, Qt::ShiftModifier);
+        QVERIFY(nodes.says("4 node(s) and 1 segment(s)"));
+        shop.key(Qt::Key_Delete);
+        QVERIFY(nodes.says("1 segment(s)"));
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(bringsBoth(shop, kTwo));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    // The same behind an Undo, where both have to wait.
+    void removesOneOfTwoWhileItWaits() {
+        Workshop shop(2);
+        takeNodesOfAll(shop);
+        const Nodes nodes{shop};
+        shop.press({2, 48});
+        shop.go({30, 30});
+        shop.go({70, 4});
+        shop.release({70, 4});
+        shop.click({160, 25}, Qt::ShiftModifier);
+        QVERIFY(nodes.says("4 node(s) and 1 segment(s)"));
+        shop.key(Qt::Key_Down);
+        QVERIFY(shop.settles());
+        action(shop.window, "Undo")->trigger();
+        shop.key(Qt::Key_Delete);
+        shop.key(Qt::Key_Right);
+        QVERIFY(until([&] {
+            shop.agent->pump();
+            return objectsIn(shop.project()) == 1 &&
+                   Nodes::of(shop.project().view()) == str("110,10 161,10 161,40 110,40");
+        }));
+        QVERIFY(shop.settles());
+        QVERIFY(nodes.says("1 segment(s)"));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    void leavesGroupsAmongSeveral() {
+        Workshop shop(3);
+        QVERIFY(doneAt(shop.agent->command("arrange.group", obj({{"objects", str("v2 v3")}}))) > 0);
+        QVERIFY(shop.settles());
+        takeNodesOfAll(shop);
+        const Nodes nodes{shop};
+        shop.key(Qt::Key_A, Qt::ControlModifier);
+        shop.canvas().selectAll();
+        QVERIFY(nodes.says("4 node(s)"));
+        shop.key(Qt::Key_Up);
+        QVERIFY(bringsBoth(shop, "10,11 60,11 60,41 10,41 | "
+                                 "110,10 160,10 160,40 110,40 210,10 260,10 260,40 210,40"));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    // Before it is known which of them have nodes.
+    void framesNodesOfTwoObjectsTooEarly() {
+        Workshop shop(2);
+        shop.canvas().selectAll();
+        QVERIFY(shop.settles());
+        action(shop.window, "Edit Nodes")->trigger();
+        frameBetween(shop);
+        shop.key(Qt::Key_Right);
+        QVERIFY(bringsBoth(shop, "10,10 61,10 61,40 10,40 | 111,10 160,10 160,40 111,40"));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    void limitsWhoseNodesAreShown() {
+        Workshop shop(1);
+        QVERIFY(doneAt(shop.agent->command("transform.array",
+                                           obj({{"objects", str("v1")},
+                                                {"kind", str("grid")},
+                                                {"columns", 41},
+                                                {"rows", 25},
+                                                {"spacing", QJsonArray{0.5, 0.5}}}))) > 0);
+        QVERIFY(shop.settles());
+        shop.canvas().selectAll();
+        QCOMPARE(shop.canvas().selectedHere().size(), NodeEditors::kMost + 1);
+        action(shop.window, "Edit Nodes")->trigger();
+        const Nodes nodes{shop};
+        QVERIFY(nodes.says("The nodes of at most 1024"));
+        shop.click({10, 25});
+        QVERIFY(nodes.says("Click a node"));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
     // It moves by as much as the pointer, wherever on the mark that took it, to a round number.
     void keepsTheGripOfANode() {
         Workshop shop(1);
@@ -9876,12 +10144,12 @@ private slots:
         QVERIFY(nodes.says("This is a group."));
         QVERIFY(!nodes.button("reverse").isEnabled());
         action(shop.window, "Ungroup")->trigger();
-        QVERIFY(nodes.says("Several"));
+        QVERIFY(nodes.says("Click a node"));
         QVERIFY(shop.settles());
         shop.messages.clear(); // of the group
         // Those on a locked layer are left alone.
         shop.click({110, 25});
-        QVERIFY(nodes.says("Click a node"));
+        QVERIFY(nodes.says("1 segment(s)"));
         (void)shop.agent->command("layer.lock", obj({{"id", layerIds(shop)[0]}, {"locked", true}}));
         QVERIFY(nodes.says("Click the outline"));
         QVERIFY(!nodes.button("reverse").isEnabled());
@@ -12633,8 +12901,10 @@ private slots:
         };
         const auto move = [&](double by) {
             copy.reshape(
-                copy.view()->sheets[0].layers[0].drawables[0], str("node.move"),
-                obj({{"object", "v1"}, {"nodes", QJsonArray{2}}, {"by", QJsonArray{by, 0}}}), {});
+                {{str("v1"), str("node.move"),
+                  obj({{"object", "v1"}, {"nodes", QJsonArray{2}}, {"by", QJsonArray{by, 0}}}),
+                  copy.view()->sheets[0].layers[0].drawables[0]}},
+                {});
         };
         const auto settles = [&] {
             const auto done = std::make_shared<bool>(false);
@@ -12683,10 +12953,12 @@ private slots:
         QCOMPARE(run(*c, "draw.rectangle", rectangle()), QString());
         QVERIFY(until([&] { return objectsIn(*c) == 2 && copy.view() == c->view(); }));
         const auto move = [&](const char* id, std::size_t object, double by) {
-            copy.reshape(
-                copy.view()->sheets[0].layers[0].drawables[object], str("node.move"),
-                obj({{"object", id}, {"nodes", QJsonArray{0, 1, 2, 3}}, {"by", QJsonArray{by, 0}}}),
-                {});
+            copy.reshape({{str(id), str("node.move"),
+                           obj({{"object", id},
+                                {"nodes", QJsonArray{0, 1, 2, 3}},
+                                {"by", QJsonArray{by, 0}}}),
+                           copy.view()->sheets[0].layers[0].drawables[object]}},
+                         {});
         };
         move("v1", 0, 1.5e9);
         move("v1", 0, 100);
