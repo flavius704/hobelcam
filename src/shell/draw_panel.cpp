@@ -107,9 +107,12 @@ void DrawPanel::take(const Drawing& drawing, const QString& blocked) {
             m_lines.front()->setFocus();
         line.setEnabled(drawing.isOfUse(i));
         // What a person is typing stays as it is, for example a comma with nothing after it.
-        if (drawing.isTyped(i))
+        // But one that was refused comes back with what had been typed for it.
+        const double number = drawing.numbers()[i];
+        if (drawing.isWrong(i) || (drawing.isTyped(i) && readNumber(line.text()) == number))
             continue;
-        line.showText(numberText(roundedTo(drawing.numbers()[i], kShownPerMm) + 0.0));
+        line.showText(
+            numberText(drawing.isTyped(i) ? number : roundedTo(number, kShownPerMm) + 0.0));
     }
     if (m_lettering)
         m_lettering->showText(drawing.lettering().text);
