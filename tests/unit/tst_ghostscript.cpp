@@ -630,6 +630,36 @@ private slots:
         leaving.replace("90 90 lineto fill }", "90 90 lineto fill mark } bind");
         QTest::newRow("a letter that leaves a mark")
             << leaving + "300 200 300 400 moveto <0061> ashow" << QString() << 2;
+        // Measuring one letter of a text goes into measuring the text. Each has to close what it
+        // opened, or the "end" of the file closes that, and names of the file stay hidden.
+        const QByteArray hiding = "/x 60000 def 5 dict begin /x 3 def ";
+        const QByteArray outside = " end x 700 moveto 10 10 rlineto stroke";
+        for (const auto& [name, shows] :
+             {std::pair("ashow", ".1 0 (l) ashow"), std::pair("widthshow", "1 0 108 (l) widthshow"),
+              std::pair("awidthshow", "1 0 108 1 0 (l) awidthshow"),
+              std::pair("kshow", "{ pop pop } (ll) kshow"), std::pair("xshow", "(l) [0] xshow"),
+              std::pair("yshow", "(l) [0] yshow"), std::pair("xyshow", "(l) [0 0] xyshow")})
+            QTest::newRow((QByteArray("the dictionary of the file ends after ") + name).constData())
+                << font + hiding + shows + outside << QString()
+                << (QByteArray(name) == "kshow" ? 4 : 3);
+        QTest::newRow("the dictionary of the file ends after show with other widths")
+            << widths + hiding + "(ln) show" + outside << QString() << 4;
+        // Here it is not the matrix of the letter's own font that moves it.
+        QByteArray boxedAll = named;
+        boxedAll.replace(".05 scalefont setfont", "[3 0 0 3 300 400] makefont setfont");
+        QTest::newRow("letters drawn by a procedure, all of the fonts moved away")
+            << boxedAll + "50 0 moveto <00610061> show" << QString() << 3;
+        QByteArray boxedSet = named;
+        boxedSet.replace("/FontType 0 /FontMatrix [1 0 0 1 0 0]",
+                         "/FontType 0 /FontMatrix [1 0 0 1 6000 8000]");
+        QTest::newRow("letters drawn by a procedure, moved by the font of fonts")
+            << boxedSet + "50 0 moveto <00610061> show" << QString() << 3;
+        QByteArray boxedCodes = numbered;
+        boxedCodes.replace(".05 scalefont setfont 300 400 moveto 768 glyphshow",
+                           "pop /X /Identity-H [/K] composefont [3 0 0 3 300 400] makefont setfont "
+                           "50 0 moveto <00610062> show");
+        QTest::newRow("letters by their numbers in a font of fonts that is moved away")
+            << boxedCodes << QString() << 3;
         // It fails, and what the file defines then must not land among the names used here.
         for (const char* show : {"show", "glyphshow"})
             QTest::newRow((QByteArray(show) + " without anything to show").constData())
