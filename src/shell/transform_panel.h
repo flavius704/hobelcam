@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #pragma once
 
+#include "shell/handles.h"
 #include "shell/path_tools.h"
 #include "shell/transformer.h"
 
@@ -33,6 +34,10 @@ public:
     void refresh(bool areOthers);
     void setPicking(bool isPicking); // a click in the picture gives the point
     void setFocusToFirst();
+    // What the mouse is doing to them, and where that brings the reference point. Nothing for both
+    // once it has done it, or has given up.
+    void follow(const std::optional<Pull>& pull, const std::optional<geom::Vec2>& point);
+    bool isProportional() const;
 
     // Where the point was chosen the last time.
     static Anchor remembered();
@@ -42,6 +47,7 @@ signals:
     void asked(const hobel::shell::TransformOrder& order);
     void anchorAsked(hobel::shell::Anchor anchor);
     void pickAsked(bool isPicking);
+    void proportionalChanged(bool isProportional);
     void escaped();
     void closed();
 
@@ -81,6 +87,14 @@ private:
     QComboBox* m_direction; // of a turn
     QCheckBox* m_isProportional;
     QLabel* m_hint;
+    // What stood there before the mouse began to pull.
+    struct Before {
+        geom::Bounds box;
+        std::optional<geom::Vec2> point;
+        std::array<State, 9> states;
+        std::array<QString, 9> texts;
+    };
+    std::optional<Before> m_before;
 };
 
 } // namespace hobel::shell

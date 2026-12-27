@@ -208,7 +208,8 @@ Result<bool> addArrangeCommands(Registry& registry) {
 }
 
 Result<bool> addShapeCommands(Registry& registry) {
-    for (auto* group : {booleanCommands, cornerCommands, pathCommands, nodeCommands})
+    for (auto* group :
+         {booleanCommands, cornerCommands, pathCommands, nodeCommands, shapeNumberCommands})
         if (const auto added = addAll(registry, group()); !added)
             return added;
     if (const auto added = registry.add(removeDoubledCommand()); !added)

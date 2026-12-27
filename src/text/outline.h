@@ -7,6 +7,7 @@
 
 #include <QString>
 
+#include <functional>
 #include <vector>
 
 namespace hobel::text {
@@ -36,9 +37,20 @@ struct Outline {
 // the font has pictures instead of outlines or the contours cannot be united.
 doc::Result<Outline> outline(const QString& text, const Style& style);
 
+// The family that is taken for this name as the system lists it, or nothing if there is none.
+// Capital letters do not matter, and a maker may be left out: which one it is then depends on
+// the style, or on the weight and the slant if that is empty.
+QString installedFamily(const QString& wanted, const QString& style, int weight, bool isItalic);
+
 // A doc::TextOutliner: the outline of a text object before x, y and the matrix.
 // docs/hbl-format.md, "Text", says where every letter stands. A style name wins over
 // weight and italic, which choose only if there is none.
 doc::Result<std::vector<geom::Contour>> outlineOf(const doc::TextShape& shape);
+
+// The same, for letters that nobody may want any more before they are done: those that lie on top
+// of each other can take minutes. `goesOn` is asked again and again, and once it returns false the
+// text is refused with "cancelled".
+doc::Result<std::vector<geom::Contour>> outlineWhile(const std::function<bool()>& goesOn,
+                                                     const doc::TextShape& shape);
 
 } // namespace hobel::text

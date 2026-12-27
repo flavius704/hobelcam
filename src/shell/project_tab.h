@@ -5,6 +5,7 @@
 #include "shell/corner_picker.h"
 #include "shell/project_client.h"
 #include "shell/scissors.h"
+#include "shell/shape_panel.h"
 #include "shell/sheet_index.h"
 #include "shell/tool.h"
 #include "shell/transformer.h"
@@ -32,6 +33,7 @@ class Canvas;
 class CheckPanel;
 class DrawPanel;
 class ImportDialog;
+class LetterMaker;
 class PathPanel;
 class NodeHand;
 class NodePanel;
@@ -142,12 +144,20 @@ private:
     void showTransformer();
     void pickReference(bool isPicking);
     void transform(const TransformOrder& order);
+    void beginToChangeShape();
+    void showShape(); // the numbers of the selected object
+    void askForNumbers(const doc::Id& object);
+    void changeShape();
+    void goToNumbers(); // with the keyboard, as soon as they are there
     void beginToEditNodes();
     void showNodes(); // of the selected object, if it has any to change
+    void changeNodesOf(const doc::Id& object);
     void showNodePanel();
     void askWhetherPath(const doc::Id& object);
-    void carryOut(const TransformOrder& order);
+    void carryOut(const TransformOrder& order, const Transformer& about);
     void copyBy(const std::vector<doc::Id>& ids, const Transformer::Call& call, geom::Vec2 by);
+    // What follows one of these tools once the host has done it to what is selected now.
+    std::function<void(const QJsonObject& result)> whenDone(const PathTool& tool);
     // For the strip of a tool that a single corner can be clicked for.
     bool isAtCorners() const;
     CornerPicker::Look showCorner(std::optional<geom::Vec2> point); // the pointer is there
@@ -172,12 +182,17 @@ private:
         Kind kind;
         std::function<void()> act;
         std::function<void()> giveUp = {}; // called if Undo takes it back
+        bool isRedo = false;               // of the kind History
     };
     void inTurn(Waiting next);            // at once if nothing is in its way
     void carryOutWaiting();               // as far as it can be
+    bool isHeldUp(Waiting::Kind kind) const; // by what has yet to come from the host
     bool dropWaiting(Waiting::Kind kind); // whether there was one
     // All of the kind, with every Undo behind the first one, as that may be about it.
     void giveUp(Waiting::Kind kind);
+    // Every Undo and Redo that is about the one whose turn it is, or about something before it.
+    // One about a step in between stays. Whether there was one to drop.
+    bool dropHistoryOfThis();
     // The one whose turn it is, for this reason.
     void giveUpThis(const QString& why);
     void cameToNothing(); // the one whose turn it is
@@ -235,6 +250,7 @@ private:
     std::vector<doc::Id> m_pathObjects; // that it knows
     std::int64_t m_pathSeen = 0;        // in this revision
     QPointer<DrawPanel> m_drawPanel;
+    QString m_unsentText; // of that panel, for the next time
     Scissors m_scissors;
     QPointer<QWidget> m_cutPanel;
     QPointer<QLabel> m_cutHint;
@@ -248,7 +264,21 @@ private:
     };
     CornerPicker m_corners;
     Transformer m_transformer;
+    // As it was when an order that still waits was entered. It follows the objects as the one above
+    // does, but not the person who chooses another point meanwhile.
+    std::weak_ptr<Transformer> m_entered; // with the point that is shown now
+    std::vector<std::weak_ptr<Transformer>> m_waitedAbout;
+    bool m_isPullEarly = false; // something was on its way when the mouse was pressed
     QPointer<TransformPanel> m_transformPanel;
+    QPointer<ShapePanel> m_shapePanel;
+    // What the host was asked about last, and the revision that its answer is from.
+    struct Numbered {
+        doc::Id object;
+        std::int64_t view = 0; // when it was asked
+        std::optional<std::int64_t> revision;
+    };
+    Numbered m_numbered;
+    bool m_goesToNumbers = false;
     std::unique_ptr<NodeHand> m_nodeHand;
     QPointer<NodePanel> m_nodePanel;
     QString m_noNodes; // why there are none
@@ -258,6 +288,7 @@ private:
         std::optional<bool> isPath; // once it has answered
     };
     Asked m_asked;
+    doc::Id m_nodesOf; // the object that is changed in the node tool, or may be if it is a path
     std::deque<Waiting> m_waiting;
     bool m_isCarryingOut = false; // one of them
     bool m_hasLeftOut = false;    // some of them, because of what was refused last
@@ -303,6 +334,7 @@ private:
     QWidget* m_notes;
     QLabel* m_noteText;
     Canvas* m_canvas;
+    LetterMaker* m_letterMaker; // for the panel of the tool
     SidePanel* m_panel;
     QVBoxLayout* m_below; // the picture
 };

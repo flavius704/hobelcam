@@ -174,7 +174,7 @@ void MainWindow::makeMenus() {
     };
     reorder(tr("Bring to &Front"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_PageUp), "front");
     reorder(tr("Bring For&ward"), QKeySequence(Qt::CTRL | Qt::Key_PageUp), "up");
-    reorder(tr("Send Back&ward"), QKeySequence(Qt::CTRL | Qt::Key_PageDown), "down");
+    reorder(tr("Send Bac&kward"), QKeySequence(Qt::CTRL | Qt::Key_PageDown), "down");
     reorder(tr("Send to &Back"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_PageDown), "back");
     arrange->addSeparator();
     m_toLayer = arrange->addMenu(tr("Move to &Layer"));
@@ -199,7 +199,7 @@ void MainWindow::makeMenus() {
     QMenu* path = menuBar()->addMenu(tr("&Path"));
     addTools(path, pathTools());
     path->addSeparator();
-    m_check = add(path, tr("C&heck Sheet"), {}, withProject(&ProjectTab::checkSheet));
+    m_check = add(path, tr("Chec&k Sheet"), {}, withProject(&ProjectTab::checkSheet));
 
     QMenu* view = menuBar()->addMenu(tr("&View"));
     m_zoomIn = add(view, tr("Zoom &In"), QKeySequence::ZoomIn,
@@ -250,9 +250,11 @@ void MainWindow::addDrawTools() {
             {Tool::Kind::Draw, &tool}, menu);
     menu->addSeparator();
     bar->addSeparator();
-    add(tr("Scissor&s"), {Tool::Kind::Cut}, menu);
+    add(tr("Sc&issors"), {Tool::Kind::Cut}, menu);
     // As in the programs for the same work. A line that is being typed in keeps its letters.
     add(tr("Edit &Nodes"), {Tool::Kind::Nodes}, menu)->setShortcut(Qt::Key_N);
+    // The key that changes a name elsewhere.
+    add(tr("Change S&hape"), {Tool::Kind::Shape}, menu)->setShortcut(Qt::Key_F2);
     m_transform = add(tr("Transform T&ool"), {Tool::Kind::Transform}, nullptr);
     m_transform->setShortcut(Qt::CTRL | Qt::Key_T);
     paintToolIcons();

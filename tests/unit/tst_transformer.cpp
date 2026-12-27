@@ -179,15 +179,61 @@ private slots:
         QVERIFY(isAt(transformer.point(), at));
     }
 
-    // That leaves its first point in place, but it is no movement.
+    // That leaves its first point in place, but the others go along.
     void sizedFromItsCorner() {
         Transformer transformer;
         transformer.take({object("a", {box({10, 20}, 20, 10)})});
         transformer.choose(Anchor::UpperRight);
         transformer.take({object("a", {box({10, 20}, 40, 20)})});
-        QVERIFY(isAt(transformer.point(), {30, 30}));
+        QVERIFY(isAt(transformer.point(), {50, 40}));
+        QCOMPARE(transformer.anchor(), std::optional(Anchor::UpperRight));
+        // One that is on none of the places keeps its own part of the way.
+        transformer.put({20, 25});
+        transformer.take({object("a", {box({10, 20}, 80, 10)})});
+        QVERIFY(isAt(transformer.point(), {30, 22.5}));
         QVERIFY(!transformer.anchor());
         QCOMPARE(transformer.chosen(), Anchor::UpperRight);
+    }
+
+    // Two of them, one also moved: there is no size of all.
+    void notSizedAlike() {
+        Transformer transformer;
+        transformer.take(two());
+        transformer.put({0, 0});
+        const auto sized = [](Vec2 by) {
+            return Objects{object("b", {box(Vec2{20, 40} + by, 40, 20)}),
+                           object("a", {box({100, 60}, 40, 40)})};
+        };
+        transformer.take(sized({0, 1}));
+        QVERIFY(isAt(transformer.point(), {0, 0}));
+        transformer.take(two());
+        transformer.put({5, 5});
+        transformer.take(sized({}));
+        QVERIFY(isAt(transformer.point(), {10, 10}));
+    }
+
+    void sizedLine() {
+        const auto line = [](double y, double length) {
+            return Objects{
+                object("a", {*geom::ContourBuilder({10, y}).lineTo({10 + length, y}).open()})};
+        };
+        Transformer transformer;
+        transformer.take(line(20, 30));
+        transformer.put({25, 24});
+        transformer.take(line(20, 60));
+        QVERIFY(isAt(transformer.point(), {40, 24}));
+    }
+
+    // The box of a square is the same after a quarter turn, but it is no size.
+    void aSquareThatTurned() {
+        Transformer transformer;
+        const geom::Contour square = box({0, 0}, 20, 20);
+        transformer.take({object("a", {square})});
+        transformer.put({0, 20});
+        // About (0, 0), so it is to the left of it.
+        transformer.take(
+            {object("a", {square.transformed(geom::Transform::rotationDegrees(90.0))})});
+        QVERIFY(isAt(transformer.point(), {0, 20}));
     }
 
     void otherObjects() {

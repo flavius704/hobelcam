@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #pragma once
 
+#include "geom/transform.h"
 #include "shell/project_client.h"
 #include "shell/sheet_index.h"
 
@@ -51,8 +52,13 @@ public:
     using Done = std::function<void(const QJsonObject& result)>;
     void change(const std::vector<doc::Id>& ids, const QString& command, const QJsonObject& args,
                 const QString& failed, Done done);
-    // The same for a command that finds its object itself, by a place. `ids` are those that the
-    // person saw there and counts on, the most important first: of very many, not all are guarded.
+    // The same for one that moves, turns or sizes them that way, which shows at once. It is about a
+    // place that was chosen by the picture, so it is not done if one before it is refused.
+    void pull(const std::vector<doc::Id>& ids, const QString& command, const QJsonObject& args,
+              const geom::Transform& way, const QString& failed, Done done);
+    // The same as change() for a command that finds its object itself, by a place. `ids` are those
+    // that the person saw there and counts on, the most important first: of very many, not all are
+    // guarded.
     void changeAt(const std::vector<doc::Id>& ids, const QString& command, const QJsonObject& args,
                   const QString& failed);
     // For a command about parts of one object, which it finds by their numbers. `shape` is the
@@ -69,6 +75,9 @@ public:
     void redo(ProjectClient::Reply reply, ProjectClient::Seen seen);
     // Whether something that the person did is on its way that view() does not show yet.
     bool isBehind() const;
+    // Whether view() shows something of theirs that the view of the host does not have yet. What
+    // is changed that way is there anew once the host has done it, at the same place.
+    bool isAhead() const;
     // The revision that the person can have seen.
     std::int64_t seen() const { return m_asSeen.value_or(m_began.value_or(m_client.seen())); }
     // Runs `act`, whose edits are about the project as it was seen in this revision.
@@ -88,10 +97,11 @@ private:
         std::vector<doc::Id> ids;
         QString failed; // for when it is refused
         // What is shown of it before the host's view has it.
-        std::optional<geom::Vec2> by;
+        std::optional<geom::Transform> way;
         bool isRemoval = false;
         doc::Id layer = {}; // where they go, if not empty
         bool isAtPlace = false; // so the command does not take the ids
+        bool isAboutPlace = false;     // it takes them, and a place that was chosen by the picture
         proto::DrawablePtr shape = {}; // what becomes of the only one
         Done done = {};
         // The one it made, once the host has said so.

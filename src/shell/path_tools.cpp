@@ -614,7 +614,7 @@ constexpr PathField kCircle[] = {
     {.kind = Kind::Flag,
      .name = "turn",
      .argument = "turn",
-     .label = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "&Turn them too"),
+     .label = QT_TRANSLATE_NOOP("hobel::shell::PathTool", "T&urn them too"),
      .usual = 1.0},
 };
 constexpr PathTool kArrangeTools[] = {

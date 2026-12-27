@@ -25,6 +25,8 @@ check(qtcore_in_geom src/geom/a.h "${spdx}#include <QtCore/qglobal.h>\n" "geom m
 check(widgets_in_io src/io/a.cpp "${spdx}#include <QtWidgets/QLabel>\n" "only shell may use QtWidgets")
 check(upward src/geom/a.cpp "${spdx}#include \"doc/document.h\"\n" "geom may not depend on doc")
 check(shell_io src/shell/a.cpp "${spdx}#include \"io/dxf.h\"\n" "shell may not depend on io")
+check(shell_render src/shell/a.cpp "${spdx}#include \"render/render.h\"\n" "shell may not depend on render")
+check(shell_text src/shell/a.cpp "${spdx}#include \"text/outline.h\"\n" ok)
 check(locale src/io/a.cpp "${spdx}double d = std::stod(s);\n" "depends on the locale")
 check(link src/io/CMakeLists.txt "target_link_libraries(x Qt6::Widgets)\n" "only shell may use QtWidgets")
 # Found by B in review.

@@ -63,6 +63,8 @@ public:
     // point. Unlike at() it takes the nearer of two however little that is, so that both mean
     // the same one.
     std::optional<Outline> outlineAt(geom::Vec2 point, double reach) const;
+    // All that come within reach of the point, the one in front first.
+    std::vector<Outline> outlinesAt(geom::Vec2 point, double reach) const;
     // The nearest place where a contour turns by at least so much, in radians. Vertex i is where
     // segment i starts.
     struct Corner {
@@ -103,6 +105,10 @@ private:
     class Nearest;
     static std::shared_ptr<const Shape> shapeOf(const proto::DrawablePtr& drawable);
     static bool touches(const Shape& shape, const geom::Bounds& frame);
+    // Calls visit(outline, distance) for each outline within reach, from back to front.
+    template <typename Visit>
+    static void eachNear(const std::vector<std::shared_ptr<const Shape>>& shapes, geom::Vec2 point,
+                         double reach, Visit&& visit);
     static std::optional<Outline> nearestOf(const std::vector<std::shared_ptr<const Shape>>& shapes,
                                             geom::Vec2 point, double reach);
     template <typename Wanted> void look(Nearest& nearest, Wanted&& isWanted) const;

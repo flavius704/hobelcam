@@ -561,6 +561,11 @@ private slots:
             {str("layer.add"), obj({{"sheet", "s1"}, {"name", "New"}})},
             {str("path.trim"), obj({{"object", "v1"}, {"at", QJsonArray{0, 0}}, {"radius", 1}})},
             {str("path.extend"), obj({{"object", "v1"}, {"at", QJsonArray{0, 0}}, {"radius", 1}})},
+            {str("shape.ellipse"), obj({{"object", "v1"}, {"rx", 7}})},
+            {str("shape.polygon"), obj({{"object", "v1"}, {"radius", 7}})},
+            {str("shape.rectangle"), obj({{"object", "v1"}, {"width", 7}})},
+            {str("shape.star"), obj({{"object", "v1"}, {"outer", 7}})},
+            {str("shape.text"), obj({{"object", "v1"}, {"em", 7}})},
             {str("transform.move"), obj({{"objects", "v1"}, {"by", QJsonArray{1, 2}}})}};
         int done = 0;
         for (const doc::Command* command : commands().all()) {

@@ -7,8 +7,9 @@ so HobelCAM cannot run a job on its own today.
 
 ## What it does now
 
-- **Draw:** lines, curves, arcs, rectangles, circles, ellipses, polygons and stars. Text so far only by command.
-- **Edit:** nodes and segments, snapping, exact moving, turning, scaling and mirroring by numbers.
+- **Draw:** lines, curves, arcs, rectangles, circles, ellipses, polygons, stars and text.
+- **Edit:** nodes and segments, snapping, moving, turning and scaling with the mouse or exactly by numbers, mirroring.
+  The numbers of a drawn shape and the words of a text can be changed later.
 - **Shape:** union, subtract, intersect, offsets with round, sharp or bevelled corners, fillets, chamfers, dogbones and
   T-bones.
 - **Repair:** join and close open vectors in several ways, find doubled ones. Import joins nothing by itself.

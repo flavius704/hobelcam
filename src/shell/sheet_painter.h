@@ -2,6 +2,7 @@
 #pragma once
 
 #include "doc/document.h"
+#include "geom/transform.h"
 #include "proto/view.h"
 #include "shell/camera.h"
 #include "shell/sheet_index.h"
@@ -11,6 +12,7 @@
 
 #include <atomic>
 #include <memory>
+#include <span>
 
 class QPainter;
 
@@ -33,15 +35,15 @@ public:
                        const std::atomic<bool>& stop) = 0;
 
     // The selected objects that the person can do something to, once more and in one colour,
-    // moved by so many mm.
+    // moved, turned or sized.
     struct Marks {
         SelectionPtr ids;
-        geom::Vec2 moved;
+        geom::Transform way;
         QColor colour;
     };
     virtual void paintMarks(QPainter& painter, const Camera& camera, const QRectF& area,
                             const Marks& marks, const std::atomic<bool>& stop) = 0;
-    // Around those objects, where they are before they are moved.
+    // Around those objects, where they are before that.
     virtual geom::Bounds boundsOf(const IdSet& ids) const = 0;
 };
 
@@ -50,5 +52,8 @@ std::unique_ptr<SheetPainter> makeSheetPainter();
 // One that is not in the view, looking like the selected ones.
 void paintOutline(QPainter& painter, const Camera& camera, const geom::Contour& outline,
                   const QColor& colour);
+// Several, moved to there.
+void paintOutlines(QPainter& painter, const Camera& camera, std::span<const geom::Contour> outlines,
+                   geom::Vec2 at, const QColor& colour);
 
 } // namespace hobel::shell

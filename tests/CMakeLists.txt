@@ -71,6 +71,8 @@ hobel_test(review_leftover SOURCES unit/review_leftover.cpp unit/doc_samples.h
     DEPENDS hobel_doc PARTS 3)
 hobel_test(tst_shape_commands SOURCES unit/tst_shape_commands.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
+hobel_test(tst_shape_numbers SOURCES unit/tst_shape_numbers.cpp unit/doc_samples.h
+    DEPENDS hobel_doc)
 hobel_test(tst_doc_text SOURCES unit/tst_doc_text.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
 hobel_test(tst_doc_import SOURCES unit/tst_doc_import.cpp unit/doc_samples.h
@@ -262,7 +264,9 @@ target_compile_definitions(review_open_window PRIVATE HOBEL_WINDOW="$<TARGET_FIL
 add_dependencies(review_open_window hobelcam hobel)
 hobel_test(tst_sheet_index SOURCES unit/tst_sheet_index.cpp DEPENDS hobel_shell)
 hobel_test(tst_corner_picker SOURCES unit/tst_corner_picker.cpp DEPENDS hobel_shell)
+hobel_test(tst_handles SOURCES unit/tst_handles.cpp DEPENDS hobel_shell)
 hobel_test(tst_transformer SOURCES unit/tst_transformer.cpp DEPENDS hobel_shell)
+hobel_test(tst_shown_numbers SOURCES unit/tst_shown_numbers.cpp DEPENDS hobel_shell)
 hobel_test(tst_node_editor SOURCES unit/tst_node_editor.cpp unit/doc_samples.h DEPENDS hobel_shell)
 hobel_test(tst_canvas SOURCES unit/tst_canvas.cpp support/widget_test_main.h DEPENDS hobel_shell)
 hobel_test(tst_path_tools SOURCES unit/tst_path_tools.cpp support/peer.h support/widget_test_main.h

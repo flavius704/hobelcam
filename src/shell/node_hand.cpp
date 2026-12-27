@@ -176,7 +176,8 @@ void NodeHand::press(const QMouseEvent& event) {
         std::make_shared<Press>(Press{.at = event.position(),
                                       .from = point,
                                       .spot = m_editor.spotAt(point, m_canvas.reach()),
-                                      .isAdding = event.modifiers().testFlag(Qt::ShiftModifier)});
+                                      .isAdding = event.modifiers().testFlag(Qt::ShiftModifier),
+                                      .wasUnknown = !m_editor.object()});
     m_doing = Doing::Press;
     emit began();
     m_afterOrders([this, press = m_press] {
@@ -204,7 +205,9 @@ void NodeHand::move(const QMouseEvent& event) {
     if (m_doing == Doing::Press) {
         if (!isFarFromPress(event.position()))
             return;
-        // It goes along once the picture has caught up.
+        // It goes along once the picture has caught up, or once it is known what is there.
+        if (!m_press->hadItsTurn && !m_editor.object())
+            return;
         if (m_press->spot.kind != Kind::None && (m_isBehind() || !m_press->hadItsTurn))
             return;
         m_doing = m_editor.grab(m_press->spot, m_press->from) ? Doing::Drag : Doing::Frame;
@@ -216,24 +219,29 @@ void NodeHand::move(const QMouseEvent& event) {
 void NodeHand::dragTo(QPointF at) {
     m_to = at;
     if (m_doing == Doing::Drag && m_editor.isGrabbed()) {
-        const Camera& camera = m_canvas.camera();
-        const Vec2 to = m_editor.grip() + (camera.toSheet(at) - m_press->from);
-        std::optional<Snap> snap;
-        // The end of a handle is no place on the object.
-        if (m_canvas.isSnapping() != m_isOther && !m_editor.isHandleGrabbed()) {
-            const IdSet own{m_editor.object()->id};
-            if (const auto node = m_editor.stillAt(to, m_canvas.reach()))
-                snap = Snap{Snap::Kind::End, *node};
-            else
-                snap = m_canvas.index().snap(to, m_canvas.reach(), &own);
-        }
-        m_canvas.setSnap(snap);
-        const double steps = camera.stepsPerMm();
-        m_editor.dragTo(snap ? snap->point : Vec2{roundedTo(to.x, steps), roundedTo(to.y, steps)},
-                        m_isAlone);
+        m_canvas.setSnap(
+            dragGrabbed(m_canvas.camera().toSheet(at) - m_press->from, m_isOther, m_isAlone));
         emit changed();
     }
     m_canvas.update();
+}
+
+// By `way` from where it was. Returns what it snaps to.
+std::optional<Snap> NodeHand::dragGrabbed(Vec2 way, bool isOther, bool isAlone) {
+    const Vec2 to = m_editor.grip() + way;
+    std::optional<Snap> snap;
+    // The end of a handle is no place on the object.
+    if (m_canvas.isSnapping() != isOther && !m_editor.isHandleGrabbed()) {
+        const IdSet own{m_editor.object()->id};
+        if (const auto node = m_editor.stillAt(to, m_canvas.reach()))
+            snap = Snap{Snap::Kind::End, *node};
+        else
+            snap = m_canvas.index().snap(to, m_canvas.reach(), &own);
+    }
+    const double steps = m_canvas.camera().stepsPerMm();
+    m_editor.dragTo(snap ? snap->point : Vec2{roundedTo(to.x, steps), roundedTo(to.y, steps)},
+                    isAlone);
+    return snap;
 }
 
 void NodeHand::release(const QMouseEvent& event) {
@@ -251,8 +259,19 @@ void NodeHand::release(const QMouseEvent& event) {
 }
 
 void NodeHand::done(Doing what, QPointF at) {
-    if (what == Doing::Press)
-        return isFarFromPress(at) ? void() : click();
+    if (what == Doing::Press && !isFarFromPress(at))
+        return click();
+    if (what == Doing::Press) {
+        // Where a node was seen that an edit on its way can change, a late drag could move another.
+        if (!m_press->wasUnknown)
+            return;
+        // A frame only chooses. As an order it would take along an Undo that follows it.
+        const bool canDrag =
+            m_editor.object() ? m_editor.spotAt(m_press->from, m_canvas.reach()).kind != Kind::None
+                              : !m_lateDrag.expired() || canBeNodeAt(m_press->from);
+        if (canDrag)
+            return dragLate(at);
+    }
     if (what == Doing::Drag)
         return finish(m_editor.drop());
     geom::Bounds frame;
@@ -264,19 +283,69 @@ void NodeHand::done(Doing what, QPointF at) {
     });
 }
 
+// The button is up before it was known what there is to drag. It is dragged when that is known.
+void NodeHand::dragLate(QPointF at) {
+    // One for all that wait: if the last is withdrawn, those before it still wait.
+    auto waits = m_lateDrag.lock();
+    if (!waits)
+        waits = std::make_shared<int>();
+    m_lateDrag = waits;
+    inTurn([this, waits, press = m_press, end = m_canvas.camera().toSheet(at), isOther = m_isOther,
+            isAlone = m_isAlone] {
+        choosePressed(*press);
+        if (m_editor.grab(press->spot, press->from)) {
+            dragGrabbed(end - press->from, isOther, isAlone);
+            return carryOut(m_editor.drop());
+        }
+        geom::Bounds frame;
+        frame.include(press->from);
+        frame.include(end);
+        m_editor.chooseIn(frame, press->isAdding);
+        carryOut({});
+    });
+}
+
 bool NodeHand::isFarFromPress(QPointF at) const {
     const QPointF way = at - m_press->at;
     return std::hypot(way.x(), way.y()) >= Canvas::kDragFrom;
 }
 
+// By the outline that is shown, before the nodes themselves are known.
+bool NodeHand::canBeNodeAt(Vec2 place) const {
+    const std::vector<doc::Id> selected = m_canvas.selectedHere();
+    if (selected.size() != 1)
+        return false;
+    const auto shown = m_canvas.index().objects({selected.front()});
+    if (shown.empty())
+        return false;
+    NodeEditor outline;
+    outline.take(shown.front().drawable);
+    return outline.spotAt(place, m_canvas.reach()).kind != Kind::None;
+}
+
 void NodeHand::click() {
-    if (m_press->spot.kind == Kind::None && !m_press->isAdding)
-        // Something else that is there is edited next.
-        if (const auto hit = m_canvas.index().at(m_press->from, m_canvas.reach()))
-            return m_canvas.selectOnly({*hit});
-    m_afterOrders([this, press = m_press] {
+    // Something else that is there is edited next.
+    const auto takesAnother = [this](const Press& press) {
+        if (press.isAdding)
+            return false;
+        const auto hit = m_canvas.index().at(press.from, m_canvas.reach());
+        if (!hit || (!m_editor.object() && m_canvas.selectedHere() == std::vector{*hit}))
+            return false;
+        m_canvas.selectOnly({*hit});
+        return true;
+    };
+    const bool isKnown = m_editor.object() != nullptr;
+    // A node goes before any outline. As long as the nodes are not known, the click waits only if
+    // one of them can be there: taking another object drops all clicks that wait.
+    const bool isNoneThere =
+        isKnown ? m_press->spot.kind == Kind::None : !canBeNodeAt(m_press->from);
+    if (isNoneThere && takesAnother(*m_press))
+        return;
+    m_afterOrders([this, press = m_press, isKnown, takesAnother] {
         const NodeEditor::Spot spot = m_editor.spotAt(press->from, m_canvas.reach());
         if (spot.kind == Kind::None) {
+            if (!isKnown && takesAnother(*press))
+                return;
             if (!press->isAdding)
                 m_editor.chooseNone();
         } else if (press->wasChosen) {
@@ -386,8 +455,28 @@ bool NodeHand::keyRelease(const QKeyEvent& event) {
 }
 
 void NodeHand::nudge(const QKeyEvent& event) {
+    int tenths = kTenths;
+    if (event.modifiers() & (Qt::ControlModifier | Qt::AltModifier))
+        tenths = 1;
+    else if (event.modifiers() & Qt::ShiftModifier)
+        tenths = 10 * kTenths;
+    int x = 0;
+    int y = 0;
+    if (event.key() == Qt::Key_Left || event.key() == Qt::Key_Right)
+        x = event.key() == Qt::Key_Left ? -tenths : tenths;
+    else
+        y = event.key() == Qt::Key_Down ? -tenths : tenths;
     if (m_doing == Doing::Nothing) {
-        if (m_isBehind() || !m_editor.grabChosen())
+        if (m_isBehind()) {
+            // The nodes are not known yet, as after an Undo.
+            return inTurn([this, by = Vec2{double(x) / kTenths, double(y) / kTenths}] {
+                if (!m_editor.grabChosen())
+                    return carryOut({});
+                m_editor.dragTo(by, false);
+                carryOut(m_editor.drop());
+            });
+        }
+        if (!m_editor.grabChosen())
             return;
         m_doing = Doing::Nudge;
         emit began();
@@ -396,16 +485,9 @@ void NodeHand::nudge(const QKeyEvent& event) {
     }
     if (m_doing != Doing::Nudge)
         return; // the mouse has them
-    int tenths = kTenths;
-    if (event.modifiers() & (Qt::ControlModifier | Qt::AltModifier))
-        tenths = 1;
-    else if (event.modifiers() & Qt::ShiftModifier)
-        tenths = 10 * kTenths;
     m_arrows.insert(event.key());
-    if (event.key() == Qt::Key_Left || event.key() == Qt::Key_Right)
-        m_nudgedX += event.key() == Qt::Key_Left ? -tenths : tenths;
-    else
-        m_nudgedY += event.key() == Qt::Key_Down ? -tenths : tenths;
+    m_nudgedX += x;
+    m_nudgedY += y;
     m_editor.dragTo({double(m_nudgedX) / kTenths, double(m_nudgedY) / kTenths}, false);
     m_canvas.update();
     emit changed();

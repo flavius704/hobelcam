@@ -34,11 +34,11 @@ struct Scene {
 
     // Never null.
     SelectionPtr selection = std::make_shared<const IdSet>();
-    // By how much the selected objects are moved in the picture, but not in the view yet.
-    geom::Vec2 moved;
-    // By how much a person has moved the selected objects ever, also in the view. Between
-    // two pictures of them it says how far they went, wherever the view has them.
-    geom::Vec2 travel;
+    // How the selected objects are moved, turned or sized in the picture, but not in the view yet.
+    geom::Transform moved;
+    // The same of all that a person has ever done to the selected objects with the mouse, also in
+    // the view. Between two pictures of them it says where they went, wherever the view has them.
+    geom::Transform travel;
 };
 
 // There are two pictures of a scene, one on the other. So a selection and a drag do not have

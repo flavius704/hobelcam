@@ -247,7 +247,14 @@ struct Pen {
     // With the frame around it.
     static QString text(const DrawCall& call) {
         const auto rounded = [](double v) { return std::round(v * 100.0) / 100.0; };
-        const geom::Bounds all = call.outline.bounds();
+        geom::Bounds all;
+        if (call.outline)
+            all = call.outline->bounds();
+        if (call.letters) {
+            all = call.letters->letters->bounds;
+            all.min = all.min + call.letters->at;
+            all.max = all.max + call.letters->at;
+        }
         return str("%1 %2,%3 %4,%5%6")
             .arg(call.command)
             .arg(rounded(all.min.x))
@@ -1252,6 +1259,63 @@ private slots:
         QVERIFY(!marked({160, 40}) && !marked({20, 80}));
         QVERIFY(!desk.canvas.drawing()->isBegun());
         QCOMPARE(pen.take().size(), 4);
+    }
+
+    // The letters come from elsewhere, so here they are blocks: 40 x 20 mm, and one far away.
+    void placesText() {
+        Desk desk(sample());
+        Pen pen(desk, DrawTool::Shape::Text);
+        desk.canvas.setSnapping(false);
+        const auto letters = [&] {
+            auto made = std::make_shared<Letters>();
+            made->of = *desk.canvas.drawing()->lettersWanted();
+            made->contours = {box({0, 0}, 40, 20), box({5000, 0}, 40, 20)};
+            made->bounds = made->contours[0].bounds();
+            return made;
+        };
+        const auto marked = [&](geom::Vec2 at) {
+            return hasMark(desk.canvas.grab().toImage(), desk.at(at));
+        };
+        // Nothing is written.
+        desk.click({20, 30});
+        QCOMPARE(pen.take(), QStringList{});
+        const Lettering words{.text = str("HI"), .family = str("Plain")};
+        desk.canvas.write(words);
+        QVERIFY(!marked({40, 30}));
+        desk.canvas.setLetters(letters());
+        // The pointer is there already.
+        QVERIFY(marked({40, 30}) && marked({20, 40}) && marked({60, 40}));
+        desk.go({100, 60});
+        QVERIFY(!marked({40, 30}) && marked({120, 60}) && marked({100, 70}));
+        QCOMPARE(desk.canvas.drawing()->sizeText(), QStringLiteral("40 \u00d7 20 mm"));
+        // It holds on to what is there.
+        desk.canvas.setSnapping(true);
+        const auto corner = desk.canvas.camera().toSheet(desk.at({100, 60}));
+        QCOMPARE(desk.canvas.drawing()->letters()->at, corner);
+        desk.canvas.setSnapping(false);
+
+        QEvent leave(QEvent::Leave);
+        QCoreApplication::sendEvent(&desk.canvas, &leave);
+        QCOMPARE(desk.canvas.drawing()->letters()->at, geom::Vec2(0, 0));
+        // One click, and it stays in sight until the view has it.
+        desk.click({100, 60});
+        QCOMPARE(pen.take(), QStringList{str("draw.text 100,60 140,80")});
+        QVERIFY(desk.canvas.drawing()->lettering().text.isEmpty());
+        desk.go({20, 20});
+        QVERIFY(marked({120, 60}));
+        desk.click({20, 20});
+        QCOMPARE(pen.take(), QStringList{});
+
+        // Refused, it can be put right, unless there is something new.
+        desk.canvas.drawn(pen.last, std::nullopt);
+        QCOMPARE(desk.canvas.drawing()->lettering().text, str("HI"));
+        QVERIFY(!marked({120, 60}) && marked({40, 20}));
+        desk.click({100, 60});
+        QCOMPARE(pen.take(), QStringList{str("draw.text 100,60 140,80")});
+        desk.canvas.write({.text = str("New"), .family = str("Plain")});
+        desk.canvas.drawn(pen.last, std::nullopt);
+        QCOMPARE(desk.canvas.drawing()->lettering().text, str("New"));
+        QVERIFY(!marked({120, 60}));
     }
 
     void drawingWaitsForTheKeyboard() {
