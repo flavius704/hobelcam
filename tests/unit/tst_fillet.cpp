@@ -517,6 +517,42 @@ private slots:
         }
     }
 
+    // The side of a sharp tip between a line and a curve whose handle there says nothing: it has no
+    // length and lies along the line, or it points past the line and the curve soon comes back.
+    void tipsWithTinyHandles_data() {
+        QTest::addColumn<double>("handle");
+        QTest::addColumn<double>("past");
+        QTest::addColumn<double>("bend");
+        QTest::newRow("none, along the line") << 0.0 << 0.0 << 0.0;
+        for (const double handle : {1e-9, 1e-7, 1e-6}) {
+            QTest::addRow("%g along the line", handle) << handle << 0.0 << 0.0;
+            QTest::addRow("%g past the line", handle) << handle << 0.8 << 1.0;
+        }
+        QTest::newRow("long enough to count") << 1e-4 << 0.01 << 1.0;
+    }
+    void tipsWithTinyHandles() {
+        QFETCH(const double, handle);
+        QFETCH(const double, past);
+        QFETCH(const double, bend);
+        for (int k = 0; k < 400; ++k) {
+            const double angle = 0.0157 * k;
+            const double side = k % 2 == 0 ? 1.0 : -1.0;
+            const auto at = [&](double x, double y) {
+                y *= side;
+                return Vec2{x * std::cos(angle) - y * std::sin(angle) + 300.0,
+                            x * std::sin(angle) + y * std::cos(angle) - 200.0};
+            };
+            ContourBuilder build(at(-20, 0));
+            build.lineTo(at(0, 0));
+            build.cubicTo(at(-handle * std::cos(past), -handle * std::sin(past)), at(-5, bend),
+                          at(-5, 5));
+            const Contour there = *build.open();
+            // The curve is above the line, which comes from the left.
+            QVERIFY2(turnAt(there, 1) * side > 0.0, qPrintable(QString::number(k)));
+            QVERIFY2(turnAt(there.reversed(), 1) * side < 0.0, qPrintable(QString::number(k)));
+        }
+    }
+
     void manyCurvesTakeNoTime() {
         ContourBuilder build({0, 0});
 #ifdef __SANITIZE_ADDRESS__

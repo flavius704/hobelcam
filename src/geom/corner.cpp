@@ -81,12 +81,6 @@ Bounds boundsOf(const std::vector<Segment>& segments) {
     return box;
 }
 
-bool apart(const Bounds& a, const Bounds& b) {
-    const double gap = tol::kSamePoint;
-    return a.max.x + gap < b.min.x || b.max.x + gap < a.min.x || a.max.y + gap < b.min.y ||
-           b.max.y + gap < a.min.y;
-}
-
 // The points within r of the spine from a to b, the area of a cut. For a disc a and b
 // are its centre.
 struct Swept {
@@ -531,6 +525,33 @@ std::optional<Vec2> pointAway(const Segment& s, bool atEnd, double away) {
     return at(high);
 }
 
+// Whether the handle at the end of the edge is too short to say where the edge goes.
+bool hasTinyHandle(const Segment& s, bool atEnd) {
+    return s.kind() == Segment::Kind::Cubic &&
+           length(atEnd ? s.end() - s.control2() : s.control1() - s.start()) <
+               16.0 * tol::kSamePoint;
+}
+
+// Which edge is on the left of the other where they first are more than kSamePoint apart, seen
+// from the corner: positive if the contour turns left there. 0 if they never are.
+double sideOfTip(const Segment& in, const Segment& out) {
+    double shorter = std::numeric_limits<double>::infinity();
+    for (const Segment* edge : {&in, &out})
+        if (const double far = distance(edge->start(), edge->end()); far > tol::kSamePoint)
+            shorter = std::min(shorter, far); // else it is a loop
+    for (double away = 4.0 * tol::kSamePoint;; away = std::min(2.0 * away, shorter)) {
+        const auto back = pointAway(in, true, away);
+        const auto on = pointAway(out, false, away);
+        if (!back || !on)
+            return 0.0;
+        const double apart = cross(*on - out.start(), *back - in.end()) / away;
+        if (std::abs(apart) > tol::kSamePoint)
+            return apart;
+        if (away >= shorter)
+            return 0.0;
+    }
+}
+
 // The turn from one edge to the next, to the left if positive.
 double turnBetween(const Segment& in, const Segment& out) {
     const Vec2 dIn = in.endDirection();
@@ -542,6 +563,10 @@ double turnBetween(const Segment& in, const Segment& out) {
     // they are at most open² / (2 bend) apart. If that is nothing, the side is the one
     // they are on after it.
     const double open = std::numbers::pi - std::abs(turn);
+    // A tiny handle can point past the other edge, or exactly along it, and tells neither the side
+    // nor the bend. What is drawn is the curve behind it.
+    if (open < 0.5 * std::numbers::pi && (hasTinyHandle(in, true) || hasTinyHandle(out, false)))
+        return turn * sideOfTip(in, out) < 0.0 ? -turn : turn;
     const double bend = -(curvature(in, true) + curvature(out, false)); // for a turn to the left
     if (turn * bend >= 0.0 || open * open >= 2.0 * std::abs(bend) * tol::kSamePoint)
         return turn;
@@ -741,6 +766,7 @@ private:
     bool smooth(double turn) const;
     // `shared` are the points where a neighbour's cut may join this one.
     bool meetsAccepted(const Accepted& accepted, const std::vector<Vec2>& shared) const;
+    void accept(Accepted accepted);
     bool clearOfContour(const std::vector<Segment>& shape, std::size_t in, std::size_t out,
                         Vec2 corner, Vec2 inExit, Vec2 outExit, const std::vector<Vec2>& shared);
     // Whether the contour, where it goes on from an end of `piece` whose edge is used up,
@@ -767,6 +793,14 @@ private:
     std::vector<double> m_trimStart;
     std::vector<double> m_trimEnd;
     std::vector<Accepted> m_accepted;
+    // Finds accepted cuts by place, though more keep coming: each tree has the boxes of those from
+    // `first` up to the next tree, and is made anew together with the one before once it is as
+    // large. So there are never many trees, and no box is sorted often.
+    struct Stretch {
+        std::size_t first;
+        detail::BoxTree boxes;
+    };
+    std::vector<Stretch> m_stretches;
     // Of a contour that ends where it starts, for replace(): the area it still
     // encloses, counted as positive, and the sign it had.
     bool m_returns = false;
@@ -905,7 +939,7 @@ CornerResult Corners::treat(std::size_t vertex, double angle) {
         return CornerResult::CutsContour;
     m_trimEnd[inIndex] = inExit->t;
     m_trimStart[vertex] = outExit->t;
-    m_accepted.push_back(std::move(accepted));
+    accept(std::move(accepted));
     return CornerResult::Treated;
 }
 
@@ -920,9 +954,7 @@ bool holds(const std::vector<Vec2>& points, Vec2 p) {
 }
 
 bool Corners::meetsAccepted(const Accepted& accepted, const std::vector<Vec2>& shared) const {
-    for (const Accepted& other : m_accepted) {
-        if (apart(accepted.bounds, other.bounds))
-            continue;
+    const auto meets = [&](const Accepted& other) {
         for (const Segment& mine : accepted.cut)
             for (const Segment& theirs : other.cut) {
                 if (sameLine(mine, theirs))
@@ -931,8 +963,33 @@ bool Corners::meetsAccepted(const Accepted& accepted, const std::vector<Vec2>& s
                     if (!holds(shared, meeting.point))
                         return true;
             }
+        return false;
+    };
+    const Bounds place = detail::grown(accepted.bounds, tol::kSamePoint);
+    bool found = false;
+    for (const Stretch& stretch : m_stretches) {
+        stretch.boxes.at(place, [&](std::size_t i) {
+            found = meets(m_accepted[stretch.first + i]);
+            return !found;
+        });
+        if (found)
+            break;
     }
-    return false;
+    return found;
+}
+
+void Corners::accept(Accepted accepted) {
+    std::size_t first = m_accepted.size();
+    m_accepted.push_back(std::move(accepted));
+    while (!m_stretches.empty() && first - m_stretches.back().first <= m_accepted.size() - first) {
+        first = m_stretches.back().first;
+        m_stretches.pop_back();
+    }
+    std::vector<Bounds> boxes;
+    boxes.reserve(m_accepted.size() - first);
+    for (std::size_t i = first; i < m_accepted.size(); ++i)
+        boxes.push_back(m_accepted[i].bounds);
+    m_stretches.push_back({first, detail::BoxTree(std::move(boxes))});
 }
 
 bool Corners::smooth(double turn) const {
@@ -1046,7 +1103,7 @@ CornerResult Corners::replace(std::size_t vertex, double turn) {
     m_area = area;
     m_trimEnd[inIndex] = tIn;
     m_trimStart[vertex] = tOut;
-    m_accepted.push_back(std::move(accepted));
+    accept(std::move(accepted));
     return CornerResult::Treated;
 }
 
