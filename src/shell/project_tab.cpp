@@ -2251,7 +2251,9 @@ void ProjectTab::close() {
                 }});
         break;
     default:
-        tryClose(false, true);
+        // The host may be further than is known here, with changes nobody has seen yet: those it
+        // has recovered, or those of an agent. Only a new project has nothing to lose.
+        tryClose(false, m_tried == proto::Mode::New);
         break;
     }
 }
