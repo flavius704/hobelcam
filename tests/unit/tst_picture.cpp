@@ -566,8 +566,12 @@ private slots:
                                     part({9e8, 9e8}, {9e8 + 0.02, 9e8 + 0.02},
                                          {{u"grid"_s, true}, {u"pixels"_s, pixels}}));
             const auto numbers = numbersBelow(p.image);
-            // With a wide font none fits whole into a small picture.
-            QVERIFY2(pixels < 600 || !numbers.empty(), qPrintable(QString::number(pixels)));
+#ifdef Q_OS_WIN
+            // With the wider font of that system none fits whole into a small picture.
+            if (pixels < 600 && numbers.empty())
+                continue;
+#endif
+            QVERIFY2(!numbers.empty(), qPrintable(QString::number(pixels)));
             for (const auto& [first, last] : numbers)
                 QVERIFY2(last - first < 130, qPrintable(QString::number(pixels)));
         }

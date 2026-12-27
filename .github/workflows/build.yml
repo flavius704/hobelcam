@@ -117,6 +117,13 @@ jobs:
           key: windows-${{ github.sha }}-${{ github.run_attempt }}
       - name: Collect the program with what it needs
         run: bash .github/windows-folder.sh build/dev/bin HobelCAM
+      # Without the folders of MSYS2 a missing library shows.
+      - name: Start the collected program
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          ./HobelCAM/hobel.exe --help
+          if ($LASTEXITCODE -ne 0) { exit 1 }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: HobelCAM-windows
