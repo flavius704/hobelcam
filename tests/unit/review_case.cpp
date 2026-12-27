@@ -23,6 +23,7 @@ using namespace hobel::proto;
 using For = ProjectPath::For;
 
 namespace {
+#ifdef Q_OS_UNIX
 
 // Linux compares the names on a FAT stick byte by byte, so only A to Z have a second spelling
 // if the names are UTF-8. NTFS and APFS know more letters, each with a table of its own.
@@ -53,6 +54,7 @@ QString onDisk(const QString& path) {
     }
     return at;
 }
+#endif
 
 } // namespace
 
