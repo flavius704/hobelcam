@@ -1219,6 +1219,13 @@ void Canvas::setLetters(std::shared_ptr<const Letters> letters) {
     drawingMoved();
 }
 
+void Canvas::setGroup(std::optional<doc::Id> group) {
+    if (!m_drawing || m_drawing->group() == group)
+        return;
+    m_drawing->setGroup(std::move(group));
+    drawingMoved();
+}
+
 void Canvas::addPoint() {
     if (!m_drawing)
         return;
@@ -1285,6 +1292,7 @@ void Canvas::drawn(int number, std::optional<std::int64_t> revision) {
             lettering.text = before->lettering().text;
             m_drawing->typeAsIn(now);
             m_drawing->write(lettering);
+            m_drawing->setGroup(now.group());
             pointAgain(); // the mouse may have moved since
             findLine();
             drawingMoved();
