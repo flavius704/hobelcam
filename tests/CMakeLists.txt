@@ -281,6 +281,13 @@ add_executable(review_open_offsets unit/review_open_offsets.cpp)
 target_link_libraries(review_open_offsets PRIVATE hobel_flags hobel_doc)
 target_compile_options(review_open_offsets PRIVATE -UQT_NO_CAST_FROM_ASCII)
 add_test(NAME review_open_offsets COMMAND review_open_offsets)
+hobel_test(tst_file_type SOURCES unit/tst_file_type.cpp support/widget_test_main.h
+    DEPENDS hobel_shell)
+target_compile_definitions(tst_file_type PRIVATE HOBEL_ICONS="${PROJECT_SOURCE_DIR}/icons")
+if(UNIX AND NOT APPLE)
+  add_test(NAME installed_files COMMAND ${CMAKE_COMMAND} "-DBUILD=${PROJECT_BINARY_DIR}"
+      "-DFOLDER=${CMAKE_CURRENT_BINARY_DIR}/installed" -P "${CMAKE_CURRENT_SOURCE_DIR}/installed_files.cmake")
+endif()
 hobel_test(tst_file_inbox SOURCES unit/tst_file_inbox.cpp support/widget_test_main.h
     DEPENDS hobel_shell)
 target_compile_definitions(tst_file_inbox PRIVATE HOBEL_WINDOW="$<TARGET_FILE:hobelcam>")
