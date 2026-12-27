@@ -3,6 +3,7 @@
 
 #include "shell/project_tab.h"
 
+#include <QHash>
 #include <QMainWindow>
 
 #include <utility>
@@ -81,6 +82,8 @@ private:
     QLabel* m_position;
     // The window closes once every project has agreed.
     bool m_isLeaving = false;
+    // Files that were asked for while their tabs were closing already.
+    QHash<ProjectTab*, QString> m_openAgain;
 };
 
 } // namespace hobel::shell

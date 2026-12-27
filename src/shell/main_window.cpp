@@ -313,8 +313,10 @@ void MainWindow::openProject(const QString& path) {
         return;
     }
     for (int i = 0; i < m_tabs->count(); ++i) {
-        if (project(i)->client().path() == found.value().shared()) {
+        if (ProjectTab* tab = project(i); tab->client().path() == found.value().shared()) {
             m_tabs->setCurrentIndex(i);
+            if (tab->isLeaving())
+                m_openAgain[tab] = path;
             return;
         }
     }
@@ -349,7 +351,10 @@ ProjectTab* MainWindow::add(proto::ProjectPath path, proto::Mode mode, QJsonObje
         showCurrent();
     });
     connect(tab, &ProjectTab::closed, this, [this, tab] { remove(tab); });
-    connect(tab, &ProjectTab::closeRefused, this, [this] { m_isLeaving = false; });
+    connect(tab, &ProjectTab::closeRefused, this, [this, tab] {
+        m_isLeaving = false;
+        m_openAgain.remove(tab);
+    });
     connect(tab, &ProjectTab::said, this, [this, tab](const QString& message) {
         if (tab == currentProject())
             statusBar()->showMessage(message, kSaidFor);
@@ -367,6 +372,8 @@ ProjectTab* MainWindow::add(proto::ProjectPath path, proto::Mode mode, QJsonObje
 void MainWindow::remove(ProjectTab* tab) {
     m_tabs->removeTab(m_tabs->indexOf(tab));
     tab->deleteLater();
+    if (const QString path = m_openAgain.take(tab); !path.isEmpty())
+        openProject(path);
     showCurrent();
     if (m_isLeaving)
         closeNext();
@@ -434,6 +441,7 @@ void MainWindow::closeEvent(QCloseEvent* event) {
     }
     event->ignore();
     m_isLeaving = true;
+    m_openAgain.clear();
     closeNext();
 }
 

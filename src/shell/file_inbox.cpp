@@ -157,7 +157,8 @@ bool FileInbox::pass(const proto::Registry& registry, const QStringList& files,
         return false;
     socket.write(message);
     // If it is there but too busy to answer, it still gets to them.
-    return hears(kTaken) || (until.hasExpired() && socket.state() == QLocalSocket::ConnectedState);
+    return hears(kTaken) || (until.hasExpired() && socket.state() == QLocalSocket::ConnectedState &&
+                             socket.bytesToWrite() == 0);
 }
 
 } // namespace hobel::shell

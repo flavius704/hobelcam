@@ -1239,6 +1239,45 @@ private slots:
         QVERIFY(QFile::exists(file("last.hbl")));
     }
 
+    // Asked for again while its tab was closing. It counts only if the tab does close then, and not
+    // if the window is told to close after that.
+    void opensAgainWhatWasClosing() {
+        makeFile("a.hbl");
+        MainWindow window(hosts());
+        window.show();
+        window.openProject(file("a.hbl"));
+        QVERIFY(shows(window, 0) && draw(window, 0));
+        window.close();
+        QVERIFY(question(window));
+        window.openPassed({file("a.hbl")}, {});
+        QVERIFY(press(question(window), "Cancel"));
+        QTest::qWait(50);
+        QCOMPARE(window.projectCount(), 1);
+
+        action(window, "Close Project")->trigger();
+        QVERIFY(press(question(window), "Don't Save"));
+        QVERIFY(until([&] { return window.projectCount() == 0; }));
+        QTest::qWait(100);
+        QCOMPARE(window.projectCount(), 0);
+
+        window.openProject(file("a.hbl"));
+        QVERIFY(shows(window, 0) && draw(window, 0));
+        const QPointer<ProjectTab> old = window.project(0);
+        action(window, "Close Project")->trigger();
+        QVERIFY(question(window));
+        window.openPassed({file("a.hbl")}, {});
+        QVERIFY(press(question(window), "Don't Save"));
+        QVERIFY(until([&] { return !old && window.projectCount() == 1; }));
+        QVERIFY(shows(window, 0) && draw(window, 0));
+
+        window.close();
+        QVERIFY(question(window));
+        window.openPassed({file("a.hbl")}, {});
+        window.close();
+        QVERIFY(press(question(window), "Don't Save"));
+        QVERIFY(until([&] { return window.projectCount() == 0 && !window.isVisible(); }));
+    }
+
     // Others are named before they are thrown out.
     void closesForOthersToo() {
         makeFile("a.hbl");
