@@ -5,6 +5,7 @@
 #include "geom/offset.h"
 #include "geom/shapes.h"
 #include "geom/tolerance.h"
+#include "geom/transform.h"
 
 #include <cmath>
 #include <cstdio>
@@ -120,6 +121,46 @@ void shortPieces() {
     }
 }
 
+// A straight line and an arc that runs back from its end, with the same tangent there: the arc is
+// always above the line, so the way round the tip is below, for each kind of corner. The end of the
+// line is off by as much as files round it, and the loop that this makes is far too thin to see.
+void backAlongAnArc() {
+    constexpr double kRadius = 40.0;
+    constexpr double kDistance = 3.0;
+    constexpr double kLeg = 50.0;
+    constexpr double kSweep = kPi / 3.0;
+    const Vec2 end{-kRadius * std::sin(kSweep), kRadius * (1.0 - std::cos(kSweep))};
+    // Between the two, the line at kDistance above the first meets the arc at kDistance inside.
+    const double meets = std::sqrt((kRadius + kDistance) * (kRadius + kDistance) -
+                                   (kRadius - kDistance) * (kRadius - kDistance));
+    const double between =
+        kLeg - meets + (kRadius + kDistance) * (kSweep - std::asin(meets / (kRadius + kDistance)));
+    const double legs = kLeg + (kRadius - kDistance) * kSweep;
+    for (const double off : {0.0, 1e-8, -1e-8, 1e-6, -1e-6, 1e-5, -1e-5, 1e-4, -1e-4}) {
+        const Contour line =
+            *ContourBuilder({-kLeg, off}).lineTo({0, 0}).arcTo(end, -std::tan(kSweep / 4.0)).open();
+        for (const double degrees : {0.0, 33.0, 200.0}) {
+            const Contour turned = line.transformed(Transform::rotationDegrees(degrees));
+            for (const OffsetCorners kind : kAll) {
+                const double tip = kind == OffsetCorners::Round ? kPi * kDistance
+                                   : kind == OffsetCorners::Bevel
+                                       ? 2.0 * kDistance
+                                       : 2.0 * kDistance * (1.0 + kSharpReach);
+                expectOne(nameOf(kind), off, parallel(turned, kDistance, LineSide::Left, kind),
+                          between, 0.01);
+                expectOne(nameOf(kind), off, parallel(turned, kDistance, LineSide::Right, kind),
+                          legs + tip, 0.01);
+                expectOne(nameOf(kind), off,
+                          parallel(turned.reversed(), kDistance, LineSide::Right, kind), between,
+                          0.01);
+                expectOne(nameOf(kind), off,
+                          parallel(turned.reversed(), kDistance, LineSide::Left, kind), legs + tip,
+                          0.01);
+            }
+        }
+    }
+}
+
 } // namespace
 
 int main() {
@@ -127,6 +168,7 @@ int main() {
     corners({20000, -30000});
     nearlyCircles();
     shortPieces();
+    backAlongAnArc();
     if (failures == 0)
         std::puts("ok");
     return failures == 0 ? 0 : 1;
