@@ -271,6 +271,19 @@ bool NodeHand::isFarFromPress(QPointF at) const {
     return std::hypot(way.x(), way.y()) >= Canvas::kDragFrom;
 }
 
+// By the outline that is shown, before the nodes themselves are known.
+bool NodeHand::canBeNodeAt(Vec2 place) const {
+    const std::vector<doc::Id> selected = m_canvas.selectedHere();
+    if (selected.size() != 1)
+        return false;
+    const auto shown = m_canvas.index().objects({selected.front()});
+    if (shown.empty())
+        return false;
+    NodeEditor outline;
+    outline.take(shown.front().drawable);
+    return outline.spotAt(place, m_canvas.reach()).kind != Kind::None;
+}
+
 void NodeHand::click() {
     // Something else that is there is edited next.
     const auto takesAnother = [this](const Press& press) {
@@ -283,9 +296,12 @@ void NodeHand::click() {
         return true;
     };
     const bool isKnown = m_editor.object() != nullptr;
-    if (isKnown && m_press->spot.kind == Kind::None && takesAnother(*m_press))
+    // A node goes before any outline. As long as the nodes are not known, the click waits only if
+    // one of them can be there: taking another object drops all clicks that wait.
+    const bool isNoneThere =
+        isKnown ? m_press->spot.kind == Kind::None : !canBeNodeAt(m_press->from);
+    if (isNoneThere && takesAnother(*m_press))
         return;
-    // As long as the nodes are not known, one of them can be there, and goes before any outline.
     m_afterOrders([this, press = m_press, isKnown, takesAnother] {
         const NodeEditor::Spot spot = m_editor.spotAt(press->from, m_canvas.reach());
         if (spot.kind == Kind::None) {

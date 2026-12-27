@@ -91,6 +91,7 @@ private:
     void done(Doing what, QPointF at);
     void click();
     bool isFarFromPress(QPointF at) const;
+    bool canBeNodeAt(geom::Vec2 place) const;
     void addAt(geom::Vec2 point);
     void nudge(const QKeyEvent& event);
     void look(QPointF at); // what the pointer is over
