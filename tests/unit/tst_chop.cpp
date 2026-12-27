@@ -962,7 +962,11 @@ private slots:
     // It took minutes to straighten the line, which can be a single piece.
     void alongVeryManyParts() {
         const Bounds strip{{0.0, 0.0}, {3.0, 100000.0}};
+#ifdef __SANITIZE_ADDRESS__
+        constexpr int kParts = 500; // all of them take over a minute then
+#else
         constexpr int kParts = 2000;
+#endif
         std::vector<Contour> parts;
         for (int i = 0; i < kParts; ++i)
             parts.push_back(box(i % 2 == 0 ? 2.0 : 0.2, 1.0 + 49.0 * i, 0.8, 0.8));
