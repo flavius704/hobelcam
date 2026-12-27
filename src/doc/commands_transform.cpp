@@ -87,11 +87,13 @@ bool samePieces(const Contour& a, const Contour& b) {
     const auto near = [](Vec2 p, Vec2 q) { return geom::distance(p, q) <= geom::tol::kSamePoint; };
     return a.closed() == b.closed() &&
            std::ranges::equal(a.segments(), b.segments(), [&](const Segment& s, const Segment& t) {
-               return s.kind() == t.kind() && near(s.start(), t.start()) &&
-                      near(s.end(), t.end()) &&
-                      (s.kind() != Segment::Kind::Arc || near(s.pointAt(0.5), t.pointAt(0.5))) &&
-                      (s.kind() != Segment::Kind::Cubic ||
-                       (near(s.control1(), t.control1()) && near(s.control2(), t.control2())));
+               // Nearly always they are exactly equal, and that is quick to see.
+               return s == t ||
+                      (s.kind() == t.kind() && near(s.start(), t.start()) &&
+                       near(s.end(), t.end()) &&
+                       (s.kind() != Segment::Kind::Arc || near(s.pointAt(0.5), t.pointAt(0.5))) &&
+                       (s.kind() != Segment::Kind::Cubic ||
+                        (near(s.control1(), t.control1()) && near(s.control2(), t.control2()))));
            });
 }
 

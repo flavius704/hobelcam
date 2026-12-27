@@ -158,6 +158,9 @@ private slots:
         QTest::newRow("nearly round") << 100.0 << 100.000001;
         QTest::newRow("thin") << 1000.0 << 0.01;
         QTest::newRow("sheet") << 1250.0 << 800.0;
+        // The pieces of the unit circle are kept for up to eight in a half, and made for more.
+        QTest::newRow("eight pieces in a half") << 15e3 << 9e3;
+        QTest::newRow("nine pieces in a half") << 16e3 << 9e3;
         QTest::newRow("huge") << 1e6 << 2e5;
         QTest::newRow("format limit") << 1e9 << 3e8;
         QTest::newRow("tiny") << 1e-5 << 3e-6;

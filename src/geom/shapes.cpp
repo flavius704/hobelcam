@@ -104,7 +104,7 @@ std::optional<Contour> ellipseOutline(Vec2 centre, double rx, double ry, const T
     }
     // The unit circle stretched: Segment::transformed() picks enough cubics for the
     // tolerance at the larger radius.
-    const auto circle = ellipseOutline({}, 1.0, 1.0);
+    static const auto circle = ellipseOutline({}, 1.0, 1.0);
     const Transform stretch = compose(Transform::translation(centre), Transform::scaling(rx, ry));
     return circle->transformed(compose(matrix, stretch));
 }
