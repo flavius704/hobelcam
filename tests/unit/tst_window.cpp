@@ -11,6 +11,7 @@
 #include "shell/draw_panel.h"
 #include "shell/handles.h"
 #include "shell/import_dialog.h"
+#include "shell/lettering_box.h"
 #include "shell/main_window.h"
 #include "shell/new_project_dialog.h"
 #include "shell/node_panel.h"
@@ -23,6 +24,7 @@
 #include "support/peer.h"
 #include "support/small_pdf.h"
 #include "support/widget_test_main.h"
+#include "text/outline.h"
 
 #include <QAbstractButton>
 #include <QAction>
@@ -6177,6 +6179,104 @@ private slots:
         QVERIFY2(!hint.contains(str("not installed")), qPrintable(hint));
     }
 
+    // Several makers can have a family of one name. A text that leaves the maker out has a font
+    // if the commands find one, whichever of them has its weight.
+    void fontWithoutItsMaker() {
+        LetteringBox box;
+        int tried = 0;
+        QStringList lost;
+        for (const QString& family : QFontDatabase::families()) {
+            const qsizetype maker = family.endsWith(u']') ? family.lastIndexOf(str(" [")) : -1;
+            if (maker < 1 || !QFontDatabase::isScalable(family))
+                continue;
+            for (const QString& style : QFontDatabase::styles(family)) {
+                doc::TextShape shape;
+                shape.text = str("H");
+                shape.family = family.first(maker);
+                shape.weight = std::clamp(QFontDatabase::weight(family, style), 1, 1000);
+                shape.italic = QFontDatabase::italic(family, style);
+                shape.em = 10.0;
+                if (!hobel::text::outlineOf(shape))
+                    continue;
+                ++tried;
+                if (!box.show({shape.text, shape.family, {}, shape.weight, shape.italic}))
+                    lost << str("%1 %2 %3")
+                                .arg(shape.family)
+                                .arg(shape.weight)
+                                .arg(shape.italic ? str("italic") : str("upright"));
+            }
+        }
+        if (tried == 0)
+            QSKIP("No family of several makers is installed here.");
+        lost.removeDuplicates();
+        QVERIFY2(lost.isEmpty(), qPrintable(lost.join(str(", "))));
+    }
+
+    // Chosen in place of a missing one, it lasts until it is applied or another text is shown.
+    void howLongAChosenFontLasts() {
+        const auto numbers = [](const char* id, double em) {
+            QString why;
+            return ShapeNumbers::of(
+                obj({{"id", str(id)},
+                     {"kind", str("text")},
+                     {"shape", obj({{"text", str("Hl")},
+                                    {"family", str("No Such Font 525")},
+                                    {"style", QString()},
+                                    {"weight", 400},
+                                    {"italic", false},
+                                    {"em", em},
+                                    {"align", str("left")},
+                                    {"letter_spacing", 0},
+                                    {"line_spacing", 1.2},
+                                    {"x", 0},
+                                    {"y", 0},
+                                    {"matrix", QJsonArray{1, 0, 0, 1, 0, 0}}})}}),
+                why);
+        };
+        ShapePanel strip;
+        strip.take(numbers("v1", 20), {});
+        QVERIFY(strip.shape());
+        auto* styles = strip.findChild<QComboBox*>(str("style"));
+        QVERIFY(styles);
+        QVERIFY(!strip.call());
+        emit styles->activated(styles->currentIndex());
+        QVERIFY(strip.call());
+        // Another program changes the same text.
+        strip.take(numbers("v1", 30), {});
+        QVERIFY(strip.call());
+        QCOMPARE(strip.call()->args.size(), 4);
+        // Refused twice.
+        for (int i = 0; i < 2; ++i) {
+            strip.follow(*strip.call());
+            QVERIFY(!strip.call());
+            strip.takeBack();
+            QVERIFY(strip.call());
+        }
+        // Another text whose font is missing, and the first one again.
+        strip.take(numbers("v2", 20), {});
+        QVERIFY(!strip.call());
+        strip.take(numbers("v1", 30), {});
+        QVERIFY(!strip.call());
+        // Nothing selected in between.
+        emit styles->activated(styles->currentIndex());
+        strip.take(std::nullopt, str("None"));
+        QVERIFY(!strip.call());
+        strip.take(numbers("v1", 30), {});
+        QVERIFY(!strip.call());
+        // Applied, and an Undo brings the missing font back.
+        emit styles->activated(styles->currentIndex());
+        const auto done = strip.call();
+        QVERIFY(done);
+        strip.follow(*done);
+        strip.take(strip.shape()->after(*done), {});
+        QVERIFY(!strip.call());
+        strip.takeBack();
+        QVERIFY(!strip.call());
+        strip.take(numbers("v1", 30), {});
+        QVERIFY(!strip.call());
+        QVERIFY(strip.findChild<QLabel*>(str("hint"))->text().contains(str("not installed")));
+    }
+
     // No change of these is possible, so the strip says so before a person types one.
     void shapesOfANewerVersion_data() {
         QTest::addColumn<int>("kind");
@@ -6226,6 +6326,11 @@ private slots:
             lists.choose(which, 0);
             lists.list(which).setFocus();
             QTest::keyClick(&lists.list(which), Qt::Key_F2);
+            QVERIFY2(!strip.panel(), which);
+            auto* name = lists.list(which).findChild<QLineEdit*>();
+            QVERIFY2(name, which);
+            // Again while it is typed.
+            QTest::keyClick(name, Qt::Key_F2);
             QVERIFY2(!strip.panel(), which);
             QVERIFY2(lists.list(which).findChild<QLineEdit*>(), which);
             lists.type(which, "Other");
@@ -10965,9 +11070,9 @@ private slots:
             action(shop.window, "Change Shape")->trigger();
             QVERIFY(strip.becomes("Rectangle width 50 height 30 radius 0"));
         }
+        QVERIFY(shop.settles());
         shop.agent.reset(); // or it would be asked about
         QVERIFY(until([&] { return shop.project().others().empty(); }));
-        QVERIFY(shop.settles());
         const auto pid = static_cast<pid_t>(pidOf(path));
         QCOMPARE(::kill(pid, SIGSTOP), 0);
         if (edit == u"number")
@@ -11033,7 +11138,7 @@ private slots:
             return boxes.size() == 1 && boxes.front()->text().contains(str("Save the changes"));
         }));
         QVERIFY(press(question(shop.window), "Cancel"));
-        QVERIFY(hasObjects(shop, 0));
+        QVERIFY(until([&] { return objectsIn(shop.project()) == 0; }));
         QCOMPARE(shop.window.projectCount(), 1);
     }
 

@@ -168,7 +168,8 @@ bool LetteringBox::show(const Lettering& lettering) {
     m_align->setCurrentIndex(std::max(0, m_align->findData(doc::alignName(lettering.align))));
     QString family = lettering.family;
     if (m_family->findText(family) < 0)
-        family = hobel::text::installedFamily(family);
+        family = hobel::text::installedFamily(family, lettering.style, lettering.weight,
+                                              lettering.isItalic);
     if (family.isEmpty() || m_family->findText(family) < 0)
         return false;
     m_family->setCurrentFont(QFont(family));
