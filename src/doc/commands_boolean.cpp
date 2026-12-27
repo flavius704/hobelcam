@@ -92,47 +92,6 @@ Error notComputable(const char* argument) {
                    argument);
 }
 
-// A part of the work of a command, which is 0 at its start and 1 at its end.
-struct Stretch {
-    double from = 0.0;
-    double to = 1.0;
-
-    double at(double part) const { return from + (to - from) * part; }
-    Stretch part(double begin, double end) const { return {at(begin), at(end)}; }
-    // One of `count` equal parts.
-    Stretch step(std::size_t index, std::size_t count) const {
-        return part(double(index) / double(count), double(index + 1) / double(count));
-    }
-};
-
-// Long work of one command, as parts from 0 to 1 of all of it. Once the command is cancelled,
-// nothing goes on any more.
-class Work {
-public:
-    Work(const CommandContext& context, QString message)
-        : m_context(context), m_message(std::move(message)) {}
-    Work(const Work&) = delete;
-    Work& operator=(const Work&) = delete;
-
-    bool goesOn(double part) {
-        m_isCancelled = m_isCancelled || !m_context.goesOn(part, m_message);
-        return !m_isCancelled;
-    }
-    // For a calculation that is one stretch of the work. Not to be kept longer than this.
-    geom::GoesOn during(Stretch stretch) {
-        return [this, stretch](double part) { return goesOn(stretch.at(part)); };
-    }
-    // Why a calculation has no result.
-    Error failed(const char* argument) const {
-        return m_isCancelled ? CommandContext::cancelled() : notComputable(argument);
-    }
-
-private:
-    const CommandContext& m_context;
-    QString m_message;
-    bool m_isCancelled = false;
-};
-
 // The area the objects cover together, each path by itself with the even-odd rule. Without
 // overlaps, so that it means the same under both rules. Open contours are refused, or put into
 // `lines` if it is given.
@@ -165,7 +124,7 @@ Result<Region> areaOf(Work& work, Stretch stretch, const std::vector<ObjectPtr>&
         auto merged =
             geom::mergeOverlaps({std::move(closed), FillRule::EvenOdd}, work.during(here));
         if (!merged)
-            return work.failed(argument);
+            return work.failed(notComputable(argument));
         std::ranges::move(*merged, std::back_inserter(all.contours));
     }
     // Each path now winds once around what it covers and never backwards, so what the sum winds
@@ -173,7 +132,7 @@ Result<Region> areaOf(Work& work, Stretch stretch, const std::vector<ObjectPtr>&
     if (paths.size() > 1) {
         auto merged = geom::mergeOverlaps(all, work.during(stretch.part(0.4, 1.0)));
         if (!merged)
-            return work.failed(argument);
+            return work.failed(notComputable(argument));
         all.contours = *std::move(merged);
     }
     return all;
@@ -281,7 +240,7 @@ Result<QJsonObject> intersect(CommandContext& context, const Arguments& argument
         auto smaller = geom::combine(BooleanOperation::Intersection, common, area.value(),
                                      work.during(here.part(0.5, 1.0)));
         if (!smaller)
-            return work.failed("objects");
+            return work.failed(notComputable("objects"));
         common.contours = *std::move(smaller);
     }
     return mergeInto(context, places.value(), std::move(common.contours));
@@ -335,13 +294,13 @@ Result<QJsonObject> subtract(CommandContext& context, const Arguments& arguments
                 const auto shared = geom::combine(BooleanOperation::Intersection, area.value(),
                                                   taken.value(), work.during(here.part(0.3, 0.6)));
                 if (!shared)
-                    return work.failed("objects");
+                    return work.failed(notComputable("objects"));
                 if (shared->empty())
                     return std::optional<std::vector<Contour>>();
                 auto left = geom::combine(BooleanOperation::Difference, area.value(), taken.value(),
                                           work.during(here.part(0.6, 1.0)));
                 if (!left)
-                    return work.failed("objects");
+                    return work.failed(notComputable("objects"));
                 more += segmentsOf(*left) - segmentsOf(std::get<Path>(object.content).contours);
                 return left;
             });
@@ -380,7 +339,7 @@ Result<std::vector<std::vector<Contour>>> besideLines(Work& work, Stretch stretc
             arguments.text("ends") == u"flat" ? geom::LineEnds::Flat : geom::LineEnds::Round;
         auto outline = geom::outlineOf(lines, distance, corners, ends, work.during(stretch));
         if (!outline)
-            return work.failed("distance");
+            return work.failed(notComputable("distance"));
         paths.push_back(*std::move(outline));
         return paths;
     }
@@ -397,7 +356,7 @@ Result<std::vector<std::vector<Contour>>> besideLines(Work& work, Stretch stretc
                 return CommandContext::cancelled();
             auto parts = geom::parallel(lines[i], distance, side, corners, work.during(here));
             if (!parts)
-                return work.failed("distance");
+                return work.failed(notComputable("distance"));
             std::ranges::move(*parts, std::back_inserter(path));
         }
     }
@@ -451,7 +410,7 @@ Result<QJsonObject> offsetObjects(CommandContext& context, const Arguments& argu
                     geom::offset(area.value(), distances[k], corners,
                                  work.during(whole.part(0.2, split).step(k, distances.size())));
                 if (!contours)
-                    return work.failed("distance");
+                    return work.failed(notComputable("distance"));
                 paths.push_back(*std::move(contours));
             }
         }

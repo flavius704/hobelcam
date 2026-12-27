@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "geom/boolean.h"
+#include "geom/corner.h"
 #include "geom/goes_on.h"
 #include "geom/offset.h"
 #include "support/test_parts.h"
@@ -18,6 +19,7 @@ namespace {
 
 using Contours = std::optional<std::vector<Contour>>;
 using Work = std::function<Contours(const GoesOn&)>;
+using Treat = std::function<CornerOutcome(const Contour&, const GoesOn&)>;
 
 // A ring of `count` arcs or lines around `centre`, uneven, so that the work is not over at once.
 Contour ring(Vec2 centre, double radius, int count, double bulge) {
@@ -52,6 +54,29 @@ Contour smoothWave(int count) {
                         at(to));
     }
     return *builder.open();
+}
+
+// A closed comb with `count` teeth, so four corners for each.
+Contour comb(int count) {
+    ContourBuilder builder({0.0, 0.0});
+    for (int i = 0; i < count; ++i) {
+        const double x = 20.0 * i;
+        builder.lineTo({x + 10.0, 0.0});
+        builder.lineTo({x + 10.0, 30.0});
+        builder.lineTo({x + 20.0, 30.0});
+        builder.lineTo({x + 20.0, 0.0});
+    }
+    builder.lineTo({20.0 * count, -50.0});
+    builder.lineTo({0.0, -50.0});
+    return *builder.close();
+}
+
+bool isSame(const CornerOutcome& a, const CornerOutcome& b) {
+    return a.contour.segments() == b.contour.segments() &&
+           std::equal(a.corners.begin(), a.corners.end(), b.corners.begin(), b.corners.end(),
+                      [](const CornerReport& x, const CornerReport& y) {
+                          return x.vertex == y.vertex && x.result == y.result;
+                      });
 }
 
 bool isSame(const Contours& a, const Contours& b) {
@@ -122,6 +147,47 @@ private slots:
             std::size_t asked = 0;
             QVERIFY(!work([&](double) { return ++asked < stop; }));
             QCOMPARE(asked, stop);
+        }
+    }
+
+    void asksAtCorners_data() {
+        QTest::addColumn<Treat>("treat");
+        QTest::newRow("round") << Treat(
+            [](const Contour& c, const GoesOn& goesOn) { return fillet(c, 1.0, {}, goesOn); });
+        QTest::newRow("bevel") << Treat(
+            [](const Contour& c, const GoesOn& goesOn) { return chamfer(c, 1.0, {}, goesOn); });
+        CornerOptions options;
+        options.radius = 1.0;
+        options.largestAngle = 2.0;
+        QTest::newRow("dogbone") << Treat([options](const Contour& c, const GoesOn& goesOn) {
+            return dogbone(c, options, goesOn);
+        });
+        options.cutter = Side::Right;
+        QTest::newRow("T-bone") << Treat([options](const Contour& c, const GoesOn& goesOn) {
+            return tbone(c, options, TboneEdge::Longer, 0.1, {}, goesOn);
+        });
+    }
+    void asksAtCorners() {
+        QFETCH(Treat, treat);
+        const Contour outline = comb(5000);
+        const CornerOutcome alone = treat(outline, {});
+        QVERIFY(alone.contour.segments().size() > outline.segments().size() + 5000);
+
+        std::vector<double> parts;
+        QVERIFY(isSame(alone, treat(outline, [&](double part) {
+                           parts.push_back(part);
+                           return true;
+                       })));
+        QVERIFY2(parts.size() >= 10, qPrintable(QString::number(parts.size())));
+        QVERIFY(std::is_sorted(parts.begin(), parts.end()));
+        QVERIFY(parts.front() < 0.3 && parts.back() > 0.6 && parts.back() <= 1.0);
+
+        const std::size_t step = std::max<std::size_t>(1, parts.size() / 6);
+        for (std::size_t stop = parts.size(); stop > 0; stop -= std::min(stop, step)) {
+            std::size_t asked = 0;
+            const CornerOutcome stopped = treat(outline, [&](double) { return ++asked < stop; });
+            QCOMPARE(asked, stop);
+            QVERIFY(isSame(stopped, CornerOutcome{outline, {}}));
         }
     }
 

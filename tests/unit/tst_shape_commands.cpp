@@ -921,6 +921,12 @@ private slots:
             {{str("objects"), shapes + u' ' + lines},
              {str("distance"), 1},
              {str("lines"), str("outline")}});
+        row("fillet", "corner.fillet", {{str("objects"), shapes}, {str("radius"), 2}});
+        row("chamfer", "corner.chamfer", {{str("objects"), shapes}, {str("distance"), 2}});
+        row("dogbone", "corner.dogbone",
+            {{str("objects"), shapes}, {str("radius"), 2}, {str("side"), str("inside")}});
+        row("T-bone", "corner.t-bone",
+            {{str("objects"), shapes}, {str("radius"), 2}, {str("side"), str("nesting")}});
     }
     void stopsWithoutATrace() {
         QFETCH(QString, name);
