@@ -202,7 +202,8 @@ public:
         const bool isSpeck = geom::distance(all.min, all.max) < m_tight;
         m_corners = isSpeck && m_asked == OffsetCorners::Sharp ? OffsetCorners::Round : m_asked;
         // The direction of a tiny one says nothing.
-        std::vector<Segment> edges;
+        std::vector<Segment>& edges = m_edges;
+        edges.clear();
         std::ranges::copy_if(contour.segments(), std::back_inserter(edges), [](const Segment& s) {
             const Bounds box = s.bounds();
             return geom::distance(box.min, box.max) >= tol::kSamePoint;
@@ -219,14 +220,21 @@ public:
                 ends[next].first = edges[next].startDirection();
             }
         }
-        for (std::size_t i = 0; i < edges.size(); ++i) {
-            if (!asking.mayGoOn(double(i) / double(edges.size()), kEdge))
+        for (std::size_t i = 0; i < edges.size();) {
+            std::size_t last = i;
+            while (m_isLine && last + 1 < edges.size() && isSmooth(edges[last], edges[last + 1]))
+                ++last;
+            if (!asking.mayGoOn(double(i) / double(edges.size()), kEdge * (last + 1 - i)))
                 return;
-            ends[i] = addEdge(edges[i], ends[i]);
+            const Ends found = addEdges(i, last, {ends[i].first, ends[last].last});
+            ends[i].first = found.first;
+            ends[last].last = found.last;
+            i = last + 1;
         }
         for (std::size_t i = 0; i < corners; ++i) {
             const std::size_t next = (i + 1) % edges.size();
-            addCorner(edges[i], ends[i].last, edges[next], ends[next].first);
+            if (!m_isLine || !isSmooth(edges[i], edges[next]))
+                addCorner(i, ends[i].last, next, ends[next].first);
         }
     }
 
@@ -247,11 +255,11 @@ public:
                 else
                     kept.push_back(next);
             }
-            if (kept.size() > 1 && goesOn(kept.back(), kept.front())) {
+            if (contour.closed() && kept.size() > 1 && goesOn(kept.back(), kept.front())) {
                 kept.front() = Segment::line(kept.back().start(), kept.front().end());
                 kept.pop_back();
             }
-            all.push_back(*Contour::fromSegments(std::move(kept), true));
+            all.push_back(*Contour::fromSegments(std::move(kept), contour.closed()));
         }
         return all;
     }
@@ -303,51 +311,68 @@ private:
         return isLong(before.reversed()) && isLong(after);
     }
 
-    // The directions that it returns differ from `ends` if a round cutter would show others.
-    Ends addEdge(const Segment& edge, const Ends& ends) {
+    // A node there means nothing: beside the tip of a cusp each part would have half of the tip.
+    static bool isSmooth(const Segment& before, const Segment& after) {
+        const Vec2 end = before.endDirection();
+        const Vec2 start = after.startDirection();
+        return before.kind() == Segment::Kind::Cubic && after.kind() == Segment::Kind::Cubic &&
+               dot(end, start) > 0.0 && std::abs(cross(end, start)) < tol::kSmooth;
+    }
+
+    // One edge, or curves that go on smoothly. The directions that it returns differ from `ends` if
+    // a round cutter would show others.
+    Ends addEdges(std::size_t first, std::size_t last, const Ends& ends) {
+        const Segment& edge = m_edges[first];
         if (edge.kind() == Segment::Kind::Line)
             addLineBand(edge.start(), edge.end());
         else if (edge.kind() == Segment::Kind::Arc)
             addArcBand(edge);
         else
-            return addCurve(edge, ends);
+            return addCurve(first, last, ends);
         return ends;
     }
 
-    Ends addCurve(const Segment& edge, Ends ends) {
+    struct Piece {
+        Segment segment;
+        std::size_t edge; // that it begins on
+    };
+
+    Ends addCurve(std::size_t first, std::size_t last, Ends ends) {
         // Reaching back over the curve, or slivers would stay between it and its arcs.
         const double back = 2.0 * m_tolerance;
-        std::vector<Segment> parts;
-        if (m_corners == OffsetCorners::Bevel)
-            followCentres(parts, edge);
-        else
-            parts.push_back(edge);
-        std::vector<Segment> pieces;
-        for (const Segment& part : parts) {
-            const Contour arcs = fitArcs(*Contour::fromSegments({part}, false), m_tolerance);
-            for (const Segment& piece : arcs.segments())
-                if (geom::distance(piece.start(), piece.end()) >= tol::kSamePoint)
-                    pieces.push_back(piece);
+        std::vector<Piece> pieces;
+        for (std::size_t number = first; number <= last; ++number) {
+            std::vector<Segment> parts;
+            if (m_corners == OffsetCorners::Bevel)
+                followCentres(parts, m_edges[number]);
+            else
+                parts.push_back(m_edges[number]);
+            for (const Segment& part : parts) {
+                const Contour arcs = fitArcs(*Contour::fromSegments({part}, false), m_tolerance);
+                for (const Segment& piece : arcs.segments())
+                    if (geom::distance(piece.start(), piece.end()) >= tol::kSamePoint)
+                        pieces.push_back({piece, number});
+            }
         }
         if (m_isLine)
-            pieces = withoutHooks(edge, pieces);
+            pieces = withoutHooks(pieces);
         if (pieces.empty()) { // back to its start, and hardly away from it
-            addDisc(m_pieces, edge.start(), tightDisc(back));
-            return {edge.startDirection(), edge.endDirection()};
+            addDisc(m_pieces, m_edges[first].start(), tightDisc(back));
+            return {m_edges[first].startDirection(), m_edges[last].endDirection()};
         }
         // A round cutter leaves what it would along the arcs themselves. Other corners show the
         // direction of the curve.
         if (m_corners == OffsetCorners::Round || m_isLine)
-            ends = {pieces.front().startDirection(), pieces.back().endDirection()};
+            ends = {pieces.front().segment.startDirection(), pieces.back().segment.endDirection()};
         Vec2 along = ends.first;
         const double disc = tightDisc(back);
         const double skipped = disc < m_distance ? disc / 2.0 : 0.0;
         std::optional<Vec2> lastTight;
         std::vector<Segment> run;
-        for (const Segment& piece : pieces) {
+        for (const auto& [piece, number] : pieces) {
             if (!continues(run, piece)) {
                 addRun(std::exchange(run, {}), back);
-                addBend(edge, piece.start(), along, piece.startDirection());
+                addBend(number, piece.start(), along, piece.startDirection());
             }
             if (piece.kind() == Segment::Kind::Line)
                 addLineBand(piece.start(), piece.end(), back);
@@ -366,57 +391,56 @@ private:
             along = piece.endDirection();
         }
         addRun(run, back);
-        addRound(edge.end(), along, ends.last);
+        addRound(m_edges[last].end(), along, ends.last);
         return ends;
     }
 
     // Without what turns back within m_tight at an end, or turns back the wrong way in between: each
     // piece of it would move its own way, and to one side of a line only one way is right. The next
     // piece begins where it began.
-    std::vector<Segment> withoutHooks(const Segment& edge,
-                                      const std::vector<Segment>& pieces) const {
-        std::vector<Segment> kept;
-        const auto keepFrom = [&](Vec2 start, const Segment& piece) {
-            kept.push_back(piece.kind() == Segment::Kind::Line
-                               ? Segment::line(start, piece.end())
-                               : Segment::arc(start, piece.end(), piece.bulge()));
+    std::vector<Piece> withoutHooks(const std::vector<Piece>& pieces) const {
+        const auto between = [](Vec2 start, Vec2 end, const Segment& piece) {
+            return piece.kind() == Segment::Kind::Line ? Segment::line(start, end)
+                                                       : Segment::arc(start, end, piece.bulge());
         };
+        std::vector<Piece> kept;
         for (std::size_t i = 0; i < pieces.size();) {
-            const Vec2 start = kept.empty() ? pieces[i].start() : kept.back().end();
+            const Vec2 start = kept.empty() ? pieces[i].segment.start() : kept.back().segment.end();
             std::size_t next = i;
             double turned = 0.0;
-            Vec2 along = kept.empty() ? pieces[i].startDirection() : kept.back().endDirection();
-            for (; next < pieces.size() && geom::distance(start, pieces[next].end()) < m_tight &&
-                   pieces[next].length() < m_tight * std::numbers::pi;
+            Vec2 along = kept.empty() ? pieces[i].segment.startDirection()
+                                      : kept.back().segment.endDirection();
+            for (; next < pieces.size() &&
+                   geom::distance(start, pieces[next].segment.end()) < m_tight &&
+                   pieces[next].segment.length() < m_tight * std::numbers::pi;
                  ++next) {
-                turned += turn(along, pieces[next].startDirection());
-                if (pieces[next].kind() == Segment::Kind::Arc)
-                    turned += pieces[next].sweep() * m_side;
-                along = pieces[next].endDirection();
+                turned += turn(along, pieces[next].segment.startDirection());
+                if (pieces[next].segment.kind() == Segment::Kind::Arc)
+                    turned += pieces[next].segment.sweep() * m_side;
+                along = pieces[next].segment.endDirection();
             }
             if (next < pieces.size())
-                turned += turn(along, pieces[next].startDirection());
+                turned += turn(along, pieces[next].segment.startDirection());
             const bool isEnd = next == pieces.size();
             const bool isHook = next > i && std::abs(turned) > kNearlyBack;
             // In between they are exact, unless they turn the other way than the curve does.
-            if (isHook &&
-                (isEnd || kept.empty() || wayAround(edge, pieces[i].start()) * turned <= 0.0)) {
+            if (isHook && (isEnd || kept.empty() ||
+                           wayAround(pieces[i].edge, pieces[i].segment.start()) * turned <= 0.0)) {
                 if (!isEnd)
-                    keepFrom(start, pieces[next]);
+                    kept.push_back(
+                        {between(start, pieces[next].segment.end(), pieces[next].segment),
+                         pieces[i].edge});
                 i = next + 1;
             } else {
-                keepFrom(start, pieces[i]);
+                kept.push_back(
+                    {between(start, pieces[i].segment.end(), pieces[i].segment), pieces[i].edge});
                 ++i;
             }
         }
         // The last one is to end where the curve does.
-        if (!kept.empty() && !(kept.back().end() == pieces.back().end())) {
-            const Segment last = kept.back();
-            kept.pop_back();
-            kept.push_back(last.kind() == Segment::Kind::Line
-                               ? Segment::line(last.start(), pieces.back().end())
-                               : Segment::arc(last.start(), pieces.back().end(), last.bulge()));
-        }
+        const Vec2 end = pieces.empty() ? Vec2{} : pieces.back().segment.end();
+        if (!kept.empty() && !(kept.back().segment.end() == end))
+            kept.back().segment = between(kept.back().segment.start(), end, kept.back().segment);
         return kept;
     }
 
@@ -604,77 +628,118 @@ private:
             addPiece(ContourBuilder(at).lineTo(a).arcTo(b, std::tan(angle / 4.0) * m_side));
     }
 
-    // Where an edge that leaves `from` is first as far away from it, or its end.
-    static Vec2 pointAway(const Segment& edge, double away) {
-        const Vec2 from = edge.start();
-        double inside = 0.0;
-        double outside = 1.0;
-        for (double t = 0.5; geom::distance(edge.pointAt(t), from) >= away && t > 1e-9; t /= 2.0)
-            outside = t;
-        inside = outside < 1.0 ? outside / 2.0 : 0.5;
+    // A way along the line from a place of it, on or back.
+    struct Way {
+        Segment first;      // begins at the place
+        std::size_t number; // of the edge that `first` is of
+        bool isBack;
+    };
+
+    // Where an edge is first as far away from the place, if it is.
+    static std::optional<Vec2> pointAway(const Segment& edge, Vec2 from, double away) {
+        const auto isAway = [&](double t) { return geom::distance(edge.pointAt(t), from) >= away; };
+        double outside = isAway(1.0) ? 1.0 : 0.5;
+        if (!isAway(outside))
+            return std::nullopt;
+        while (outside > 1e-9 && isAway(outside / 2.0))
+            outside /= 2.0;
+        double inside = outside / 2.0;
         for (int i = 0; i < kDeepestSplit; ++i) {
             const double middle = (inside + outside) / 2.0;
-            (geom::distance(edge.pointAt(middle), from) < away ? inside : outside) = middle;
+            (isAway(middle) ? outside : inside) = middle;
         }
         return edge.pointAt(outside);
     }
 
+    // The same for the whole way: a node can be anywhere, also beside a tip.
+    std::optional<Vec2> pointAway(const Way& way, double away) const {
+        const Vec2 from = way.first.start();
+        auto found = pointAway(way.first, from, away);
+        for (std::size_t i = way.number; !found;) {
+            if (way.isBack ? i == 0 : i + 1 == m_edges.size())
+                break;
+            i = way.isBack ? i - 1 : i + 1;
+            found = pointAway(way.isBack ? m_edges[i].reversed() : m_edges[i], from, away);
+        }
+        return found;
+    }
+
     // Which way a line turns at a thin tip, as anybody can see it: a loop that is too small to be
     // seen has the arc on the side where it is without it. Zero if the line runs back on itself.
-    double wayAround(const Segment& before, const Segment& after) const {
-        const Segment back = before.reversed();
-        const Vec2 at = after.start();
-        const Bounds a = back.bounds();
-        const Bounds b = after.bounds();
-        const double most = std::min(geom::distance(a.min, a.max), geom::distance(b.min, b.max));
+    double wayAround(const Way& back, const Way& on) const {
+        const Vec2 at = on.first.start();
         double way = 0.0;
-        for (double away = m_tight; away < most; away *= 2.0) {
-            const Vec2 p = pointAway(back, away);
-            const Vec2 q = pointAway(after, away);
-            const double apart = geom::distance(p, q);
+        for (double away = m_tight;; away *= 2.0) {
+            const auto p = pointAway(back, away);
+            const auto q = pointAway(on, away);
+            if (!p || !q)
+                break;
+            const double apart = geom::distance(*p, *q);
             if (apart >= tol::kSamePoint)
-                way = cross(at - p, q - at) * m_side;
+                way = cross(at - *p, *q - at) * m_side;
             if (apart >= tol::kCurve)
                 break;
         }
         return way;
     }
 
-    double wayAround(const Segment& edge, Vec2 at) const {
-        const auto [before, after] = edge.split(nearestParameter(edge, at));
-        return wayAround(before, after);
+    // At a place of an edge.
+    double wayAround(std::size_t number, Vec2 at) const {
+        const double t = nearestParameter(m_edges[number], at);
+        if (t <= 0.0)
+            return number > 0 ? wayAround(number - 1, number) : 0.0;
+        if (t >= 1.0)
+            return number + 1 < m_edges.size() ? wayAround(number, number + 1) : 0.0;
+        const auto [before, after] = m_edges[number].split(t);
+        return wayAround({before.reversed(), number, true}, {after, number, false});
     }
 
-    // The same for a line, where the side matters. The directions at a thin tip are not exact
-    // enough to tell it.
-    void addTip(const Segment& before, Vec2 from, const Segment& after, Vec2 to) {
-        const double angle = turn(from, to);
-        if (std::abs(angle) <= kNearlyBack ||
-            (before.kind() != Segment::Kind::Cubic && after.kind() != Segment::Kind::Cubic))
-            return addRound(after.start(), from, to);
-        if (wayAround(before, after) >= 0.0)
-            addArcAround(after.start(), from, to, angle < 0.0 ? angle + kFullCircle : angle);
+    // Between two edges.
+    double wayAround(std::size_t before, std::size_t after) const {
+        return wayAround({m_edges[before].reversed(), before, true},
+                         {m_edges[after], after, false});
+    }
+
+    // By how much a line turns to this side, as anybody can see it. The directions at a thin tip
+    // are not exact enough to tell the side.
+    static double turnSeen(double angle, double way) {
+        if (std::abs(angle) <= kNearlyBack || way == 0.0)
+            return angle;
+        if (way < 0.0)
+            return angle < 0.0 ? angle : angle - kFullCircle;
+        return angle < 0.0 ? angle + kFullCircle : angle;
     }
 
     // Within a curve.
-    void addBend(const Segment& edge, Vec2 at, Vec2 from, Vec2 to) {
-        if (!m_isLine || std::abs(turn(from, to)) <= kNearlyBack)
+    void addBend(std::size_t number, Vec2 at, Vec2 from, Vec2 to) {
+        const double angle = turn(from, to);
+        if (!m_isLine || std::abs(angle) <= kNearlyBack)
             return addRound(at, from, to);
-        const auto [before, after] = edge.split(nearestParameter(edge, at));
-        addTip(before, from, after, to);
+        // One that cannot be told is as good on both sides.
+        if (wayAround(number, at) >= 0.0)
+            addArcAround(at, from, to, angle < 0.0 ? angle + kFullCircle : angle);
     }
 
-    void addCorner(const Segment& before, Vec2 from, const Segment& after, Vec2 to) {
+    void addCorner(std::size_t beforeNumber, Vec2 from, std::size_t afterNumber, Vec2 to) {
+        const Segment& before = m_edges[beforeNumber];
+        const Segment& after = m_edges[afterNumber];
         const Vec2 at = after.start();
         double angle = turn(from, to);
-        // Back on itself it has no side there, so both of them go round the tip. Another corner
-        // would have to end somewhere.
-        if (m_isLine && std::numbers::pi - std::abs(angle) < tol::kSmooth &&
-            wayAround(before, after) == 0.0)
-            return addArcAround(at, from, to, std::abs(angle));
+        if (m_isLine && std::abs(angle) > kNearlyBack) {
+            const double way = wayAround(beforeNumber, afterNumber);
+            // Back on itself it has no side there, so both of them go round the tip. Another corner
+            // would have to end somewhere.
+            if (way == 0.0 && std::numbers::pi - std::abs(angle) < tol::kSmooth)
+                return addArcAround(at, from, to, std::abs(angle));
+            // Between two straight lines the directions are exact.
+            if (before.kind() != Segment::Kind::Line || after.kind() != Segment::Kind::Line)
+                angle = turnSeen(angle, way);
+        }
+        if (m_isLine && angle <= 0.0)
+            return;
         if (m_corners == OffsetCorners::Round)
-            return m_isLine ? addTip(before, from, after, to) : addRound(at, from, to);
-        if (m_corners == OffsetCorners::Sharp &&
+            return m_isLine ? addArcAround(at, from, to, angle) : addRound(at, from, to);
+        if (!m_isLine && m_corners == OffsetCorners::Sharp &&
             std::numbers::pi - std::abs(angle) < tol::kSmooth) {
             // Which way it turned is told by the edges, the directions are not exact enough.
             if (!opens(before, from, after))
@@ -750,6 +815,7 @@ private:
     double m_tolerance; // of the arcs that stand for a curve
     double m_tight;     // a bend of this radius is not seen
     bool m_isLine = false;
+    std::vector<Segment> m_edges; // of the contour that is being added
     std::vector<Contour> m_pieces;
     std::vector<Vec2> m_joints;
 };
@@ -918,16 +984,17 @@ std::optional<std::vector<Contour>> parallel(const Contour& line, double distanc
         return std::nullopt;
     std::vector<Contour> parts;
     const MovedLine wanted(line, distance, *passed);
-    const std::vector<Contour> contours = moved.withoutJoints(*outline);
     const auto done = [&](std::size_t i) {
-        return kOutlined + (1.0 - kOutlined) * double(i) / double(contours.size());
+        return kOutlined + (1.0 - kOutlined) * double(i) / double(outline->size());
     };
-    for (std::size_t i = 0; i < contours.size(); ++i) {
+    for (std::size_t i = 0; i < outline->size(); ++i) {
         asking.begin(done(i), done(i + 1));
-        addParts(parts, contours[i], wanted, asking);
+        addParts(parts, (*outline)[i], wanted, asking);
     }
     if (asking.isStopped())
         return std::nullopt;
+    // Only now, as the line itself and its other side can go on in each other.
+    parts = moved.withoutJoints(parts);
     // The outline has what is around the line on its left, so it runs back beside its left side.
     if (isLeft)
         for (Contour& part : parts)
