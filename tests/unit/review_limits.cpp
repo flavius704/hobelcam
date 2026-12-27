@@ -536,8 +536,59 @@ private slots:
             Author::Mcp);
         QCOMPARE(codeOf(reply), str("out_of_range"));
         QVERIFY2(reply.error().message.contains(u"objects"), qPrintable(reply.error().message));
-        QEXPECT_FAIL("", "It names the first step past any limit, here one of segments", Continue);
         QCOMPARE(reply.error().step.value_or(-1), 3);
+    }
+
+    // A step that asks for room before it makes anything is not to blame if an earlier one took it.
+    void blamesWhoTookTheRoom() {
+        const auto step = [](const char* command, QJsonObject with) {
+            return QJsonObject{{str("name"), str(command)}, {str("args"), with}};
+        };
+        const auto line = step(
+            "draw.line", {{str("on"), str("l1")}, {str("from"), xy(0, 0)}, {str("to"), xy(5, 5)}});
+        const auto name = step("layer.rename", {{str("id"), str("l1")}, {str("name"), str("A")}});
+        const auto copies =
+            step("arrange.copy", {{str("objects"), str("v1")}, {str("by"), xy(1, 1)}});
+        const auto blamed = [&](const QJsonArray& steps, int room) {
+            Session session(registry(), filled(kMostObjects - room, 0));
+            const ProjectPtr start = session.version();
+            const auto reply =
+                session.run(str("project.batch"), {{str("steps"), steps}}, Author::Mcp);
+            if (codeOf(reply) != u"out_of_range" || session.version() != start)
+                return std::pair(-2, QString());
+            return std::pair(reply.error().step.value_or(-1), reply.error().argument);
+        };
+        QCOMPARE(blamed({name, line, name, copies}, 0), std::pair(1, QString()));
+        QCOMPARE(blamed({name, line, name, copies}, 1), std::pair(3, str("objects")));
+        QCOMPARE(blamed({line, copies}, 0), std::pair(0, QString()));
+        QCOMPARE(blamed({copies}, 0), std::pair(0, str("objects")));
+    }
+
+    // With one step there is nothing to look for, so it is not run again.
+    void looksOnlyAmongSeveral() {
+        struct Watch : RunWatch {
+            int looks = 0;
+            bool isCancelled() const override { return false; }
+            void progress(std::optional<double> fraction, const QString&) override {
+                looks += !fraction;
+            }
+            std::optional<Error> admit(const Reply&, const Project*) override { return {}; }
+        };
+        const auto line = QJsonObject{
+            {str("name"), str("draw.line")},
+            {str("args"),
+             QJsonObject{{str("on"), str("l1")}, {str("from"), xy(0, 0)}, {str("to"), xy(5, 5)}}}};
+        for (const int steps : {1, 2}) {
+            Session session(registry(), filled(kMostObjects, 0));
+            Watch watch;
+            const auto reply = session.run(
+                str("project.batch"),
+                {{str("steps"), steps == 1 ? QJsonArray{line} : QJsonArray{line, line}}},
+                Author::Mcp, 0, &watch);
+            QCOMPARE(codeOf(reply), str("out_of_range"));
+            QCOMPARE(reply.error().step.value_or(-1), 0);
+            QCOMPARE(watch.looks, steps == 1 ? 0 : 2);
+        }
     }
 
     // Given up at any question, also while it looks for the step: nothing has changed, and what
@@ -633,6 +684,7 @@ private slots:
     void readsAgain() {
         int reads = 0;
         int most = 3;
+        int inSecond = 1;
         Registry r;
         QVERIFY(addDrawCommands(r) && addStructureCommands(r) &&
                 addImportCommand(
@@ -643,7 +695,9 @@ private slots:
                         ImportedDrawing drawing;
                         ImportedLayer layer;
                         layer.name = str("Read");
-                        layer.objects = {{boxes(str("a"))}};
+                        const int objects = reads == 2 ? inSecond : 1;
+                        for (int i = 0; i < objects; ++i)
+                            layer.objects.push_back({boxes(str("a"))});
                         drawing.layers.push_back(std::move(layer));
                         return drawing;
                     }));
@@ -666,6 +720,17 @@ private slots:
             QCOMPARE(reads, 2);
             QVERIFY(!reply && session.version() == start);
             QCOMPARE(reply.error().step.value_or(-1), may == 2 ? 2 : 0);
+        }
+        // With one object more in it the line before the right one would be blamed. With two more
+        // it does not fit any longer, which is then what is wrong.
+        most = 2;
+        for (const int objects : {2, 3}) {
+            inSecond = objects;
+            reads = 0;
+            Session changed(r, filled(kMostObjects - 2, 0));
+            const auto reply = changed.run(str("project.batch"), args, Author::Mcp);
+            QCOMPARE(codeOf(reply), str("out_of_range"));
+            QCOMPARE(reply.error().step, objects == 2 ? std::nullopt : std::optional(0));
         }
     }
 

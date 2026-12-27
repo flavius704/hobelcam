@@ -176,10 +176,11 @@ Result<QJsonArray> CommandContext::runSteps(const QJsonArray& calls) {
         commands.push_back(command.value());
     }
 
-    const auto runAll = [&](const auto& mayRun, const auto& hasRun) -> Result<QJsonArray> {
+    const auto runUpTo = [&](std::size_t end, const auto& mayRun,
+                             const auto& hasRun) -> Result<QJsonArray> {
         QJsonArray results;
         std::vector<QJsonObject> kept;
-        for (std::size_t i = 0; i < count; ++i) {
+        for (std::size_t i = 0; i < end; ++i) {
             if (!mayRun(i))
                 return cancelled();
             const auto args = replaceReferences(*commands[i], argsOf(i), kept);
@@ -209,39 +210,67 @@ Result<QJsonArray> CommandContext::runSteps(const QJsonArray& calls) {
         m_referred.clear();
         return results;
     };
-    auto results = runAll(
+    auto results = runUpTo(
+        count,
         [&](std::size_t i) {
             return goesOn(
                 double(i) / double(count),
                 QStringLiteral("Step %1 of %2: %3").arg(i + 1).arg(count).arg(commands[i]->name));
         },
         [](std::size_t) {});
-    if (!results || detail::withinLimits({}, detail::totals(m_project)))
-        return results;
-    const detail::Totals were = detail::totals(*m_committed);
-    const auto within = detail::withinLimits(were, detail::totals(m_project));
-    if (within)
-        return results;
 
-    // Steps in between may go over a limit, only the end counts. Counting looks at every
+    // Steps in between may go past a limit, only the end counts. Counting looks at every
     // object, so it is not done after each step until the batch is known to be refused.
-    // The steps give the same again, as they start from the same project and ids.
+    // Then either the end is past a limit, or a step found no room for what it makes.
+    detail::Totals were, last;
+    ProjectLimit limit{};
+    std::size_t end = count;
+    if (results) {
+        last = detail::totals(m_project);
+        if (detail::withinLimits({}, last))
+            return results;
+        were = detail::totals(*m_committed);
+        const auto within = detail::withinLimits(were, last);
+        if (within)
+            return results;
+        limit = *within.error().limit;
+    } else {
+        if (!results.error().limit)
+            return results;
+        // A command asks for room before it changes anything.
+        end = static_cast<std::size_t>(*results.error().step);
+        limit = *results.error().limit;
+        were = detail::totals(*m_committed);
+        last = detail::totals(m_project);
+        if (!detail::isPast(limit, were, last))
+            return results;
+    }
+    const Error refused = detail::pastLimit(limit, last);
+    if (end == 1)
+        return tagged(0, refused);
+
+    // An earlier step can be the one. The steps give the same again, as they start from the
+    // same project and ids.
     m_project = *m_committed;
     std::size_t blamed = 0;
-    bool wasWithin = true;
-    const auto again = runAll(
+    bool wasPast = false;
+    detail::Totals now = were;
+    const auto again = runUpTo(
+        end,
         [&](std::size_t) {
             return goesOn(std::nullopt, QStringLiteral("Looking for the step that made too much"));
         },
         [&](std::size_t i) {
-            const bool isWithin(detail::withinLimits(were, detail::totals(m_project)));
-            if (wasWithin && !isWithin)
+            now = detail::totals(m_project);
+            const bool isPast = detail::isPast(limit, were, now);
+            if (isPast && !wasPast)
                 blamed = i;
-            wasWithin = isWithin;
+            wasPast = isPast;
         });
     if (!again)
         return again;
-    return tagged(blamed, within.error());
+    // Unless a file they read has changed meanwhile. Better no step than the wrong one.
+    return now == last ? tagged(blamed, refused) : refused;
 }
 
 void CommandContext::completeList(const char* field, const std::function<QJsonArray()>& ids) {
