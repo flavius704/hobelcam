@@ -7870,6 +7870,19 @@ private slots:
         Pulling right{shop, kRight};
         right.drag({200, 10}, Qt::ShiftModifier);
         QVERIFY(numbers.brings("10.00,10.00 200.00,40.00"));
+        // In per cent it says how much larger it gets.
+        numbers.part<QComboBox>("unit").setCurrentIndex(1);
+        Pulling wider{shop, kRight};
+        wider.take();
+        wider.go({105, 10}, Qt::ShiftModifier | Qt::ControlModifier);
+        QVERIFY(shop.canvas().pull());
+        QCOMPARE(numbers.shows("width"), Numbers::shown(shop.canvas().pull()->factors.x * 100.0));
+        QCOMPARE(numbers.shows("height"), Numbers::shown(100));
+        shop.key(Qt::Key_Escape);
+        wider.release();
+        numbers.part<QComboBox>("unit").setCurrentIndex(0);
+        QVERIFY(shop.settles());
+        QCOMPARE(frameOf(shop, 0), str("10.00,10.00 200.00,40.00"));
         // The other side stays, not the point, which goes along.
         numbers.anchor(Anchor::LowerLeft);
         Pulling left{shop, kLeft};
@@ -7975,6 +7988,11 @@ private slots:
         QCOMPARE(stepped, 15.0 * std::round(stepped / 15.0));
         QVERIFY(stepped > 90.0 && stepped < 150.0);
         QCOMPARE(numbers.shows("angle"), Numbers::shown(stepped));
+        numbers.part<QComboBox>("direction").setCurrentIndex(1);
+        turn.go({-60, 10}, Qt::ShiftModifier);
+        QVERIFY(shop.canvas().pull()->angle > stepped);
+        QCOMPARE(numbers.shows("angle"), Numbers::shown(-shop.canvas().pull()->angle));
+        numbers.part<QComboBox>("direction").setCurrentIndex(0);
         turn.go({-30, 40});
         const Pull pull = *shop.canvas().pull();
         QVERIFY(std::abs(pull.angle - stepped) <= 7.5);
@@ -8089,6 +8107,50 @@ private slots:
         QCOMPARE(shop.messages.size(), 1);
         QVERIFY(numbers.isAt({10, 15}));
         QCOMPARE(numbers.shows("width"), Numbers::shown(50));
+    }
+
+    // One after another before the host has answered: the later one is about the earlier picture,
+    // and goes with it if that never comes to be.
+    void pullsInARow_data() {
+        QTest::addColumn<bool>("isRefused");
+        QTest::newRow("both done") << false;
+        QTest::newRow("the first refused") << true;
+    }
+    void pullsInARow() {
+        QFETCH(const bool, isRefused);
+        QSettings().remove(str("transformTool"));
+        Workshop shop(1);
+        takeTool(shop);
+        const auto shown = [&] {
+            return shop.canvas().view()->sheets[0].layers[0].drawables[0]->contours.front();
+        };
+        if (isRefused)
+            QVERIFY(shop.isDoneUnseen("transform.move",
+                                      obj({{"objects", str("v1")}, {"by", QJsonArray{0.0, 5.0}}})));
+        Pulling right{shop, kRight};
+        right.drag({150, 25}, Qt::ShiftModifier | Qt::ControlModifier);
+        const geom::Contour sized = shown();
+        QVERIFY(sized.bounds().width() > 130.0);
+        Pulling turn{shop, kTurn};
+        turn.take();
+        turn.go({-30, 40}, Qt::ControlModifier);
+        QVERIFY(shop.canvas().pull());
+        const geom::Bounds wanted = sized.transformed(shop.canvas().pull()->transform()).bounds();
+        turn.release();
+        if (!isRefused) {
+            QVERIFY(geom::distance(shown().bounds().min, wanted.min) < 1e-3);
+            QVERIFY(geom::distance(shown().bounds().max, wanted.max) < 1e-3);
+        }
+        QVERIFY(shop.settles());
+        const geom::Bounds is = contoursOf(shop, 0).front().bounds();
+        if (isRefused) {
+            QCOMPARE(frameOf(shop, 0), str("10.00,15.00 60.00,45.00"));
+            QCOMPARE(shop.messages.size(), 1);
+        } else {
+            QVERIFY(geom::distance(is.min, wanted.min) < 1e-3);
+            QVERIFY(geom::distance(is.max, wanted.max) < 1e-3);
+            QCOMPARE(shop.messages, QStringList{});
+        }
     }
 
     // A circle is one afterwards, and has its number.
