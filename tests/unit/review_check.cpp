@@ -4,7 +4,9 @@
 #include "geom/check.h"
 #include "support/test_main.h"
 
+#include <QElapsedTimer>
 #include <cmath>
+#include <numbers>
 #include <random>
 
 using namespace hobel::geom;
@@ -119,6 +121,80 @@ private slots:
             crossing += expected > 0;
         }
         QVERIFY(crossing > 500);
+    }
+
+    // Finely chopped smooth curves, by the signs of areas again. None that crosses itself may go
+    // without a finding, and none that does not may be told of as crossing.
+    void fineRandomCurves() {
+        std::mt19937_64 random(1227);
+        std::uniform_real_distribution<double> any(0.0, 1.0);
+        int crossing = 0;
+        for (int round = 0; round < 150; ++round) {
+            const std::size_t n = 200 + random() % 400;
+            const double step = std::pow(10.0, -2.9 + 2.4 * any(random));
+            const double size = double(n) * step / 12.0;
+            double x[4], y[4], px[4], py[4];
+            for (int k = 0; k < 4; ++k) {
+                x[k] = (2.0 * any(random) - 1.0) * size / (k + 1);
+                y[k] = (2.0 * any(random) - 1.0) * size / (k + 1);
+                px[k] = 6.3 * any(random);
+                py[k] = 6.3 * any(random);
+            }
+            std::vector<Vec2> p(n, Vec2{100.0, 100.0});
+            for (std::size_t i = 0; i < n; ++i)
+                for (int k = 0; k < 4; ++k) {
+                    const double t = (k + 1) * 2.0 * std::numbers::pi * double(i) / double(n);
+                    p[i].x += x[k] * std::sin(t + px[k]);
+                    p[i].y += y[k] * std::sin(t + py[k]);
+                }
+            bool crosses = false;
+            for (std::size_t i = 0; i < n && !crosses; ++i)
+                for (std::size_t k = i + 2; k < n && !crosses; ++k) {
+                    if (i == 0 && k + 1 == n)
+                        continue;
+                    const Vec2 a = p[i], b = p[i + 1], c = p[k], d = p[(k + 1) % n];
+                    crosses = (turn(a, b, c) > 0) != (turn(a, b, d) > 0) &&
+                              (turn(c, d, a) > 0) != (turn(c, d, b) > 0);
+                }
+            const Contour contour = path(p, true);
+            const double found = sizeOf({&contour}, Flaw::SelfCrossing);
+            if (crosses)
+                QVERIFY(found > 0.0 || sizeOf({&contour}, Flaw::Overlap) > 0.0);
+            else
+                QCOMPARE(found, 0.0);
+            crossing += crosses;
+        }
+        QVERIFY(crossing > 50);
+    }
+
+    // Many small parts along one long outline of curves, as when parts share their cuts. How long
+    // the outline is must not be worked out anew for each of them.
+    void manyPartsAlongALongOutline() {
+        const auto curve = [](Vec2 a, Vec2 b) {
+            const Vec2 third{(b.x - a.x) / 3.0, (b.y - a.y) / 3.0};
+            return Segment::cubic(a, {a.x + third.x, a.y + third.y}, {b.x - third.x, b.y - third.y},
+                                  b);
+        };
+        constexpr int kParts = 2000;
+        std::vector<Segment> outline;
+        for (int i = 0; i < 4 * kParts; ++i)
+            outline.push_back(curve({double(i), 0.0}, {i + 1.0, 0.0}));
+        std::vector<Contour> all{*Contour::fromSegments(outline, false)};
+        for (int i = 0; i < kParts; ++i) {
+            const double x = 4.0 * i;
+            all.push_back(*Contour::fromSegments(
+                {curve({x, 0.0}, {x + 1.0, 0.0}), curve({x + 1.0, 0.0}, {x + 1.0, 1.0}),
+                 curve({x + 1.0, 1.0}, {x, 1.0}), curve({x, 1.0}, {x, 0.0})},
+                true));
+        }
+        std::vector<const Contour*> contours;
+        for (const Contour& each : all)
+            contours.push_back(&each);
+        QElapsedTimer timer;
+        timer.start();
+        QCOMPARE(sizeOf(contours, Flaw::Overlap), double(kParts));
+        // Half a second, and ten times that with sanitizers.
+        QVERIFY2(timer.elapsed() < 12000, qPrintable(QString::number(timer.elapsed())));
     }
 };
 
