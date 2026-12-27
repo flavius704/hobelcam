@@ -492,21 +492,6 @@ Fitted fitted(const Segment& in, const Segment& out, bool sameEdge, double by) {
     return {result, fit};
 }
 
-// How sharply the segment bends to the left at one of its ends.
-double curvature(const Segment& s, bool atEnd) {
-    if (s.kind() == Segment::Kind::Line)
-        return 0.0;
-    if (s.kind() == Segment::Kind::Arc)
-        return (s.sweep() > 0.0 ? 1.0 : -1.0) / s.radius();
-    const Vec2 handle = atEnd ? s.end() - s.control2() : s.control1() - s.start();
-    const Vec2 middle = s.control2() - s.control1();
-    const double size = length(handle);
-    if (size < tol::kSamePoint) // then it can be anything
-        return 0.0;
-    const double across = atEnd ? cross(middle, handle) : cross(handle, middle);
-    return 2.0 / 3.0 * (across / size) / (size * size);
-}
-
 // Where the edge first is this far from the corner, which is at its end or at its start.
 std::optional<Vec2> pointAway(const Segment& s, bool atEnd, double away) {
     const Vec2 corner = atEnd ? s.end() : s.start();
@@ -518,37 +503,39 @@ std::optional<Vec2> pointAway(const Segment& s, bool atEnd, double away) {
         high *= 2.0;
     }
     double low = 0.0;
-    for (int k = 0; k < std::numeric_limits<double>::digits; ++k) {
+    for (int k = 0; k < 30; ++k) { // which gives it to a billionth of the way
         const double middle = 0.5 * (low + high);
         (distance(at(middle), corner) < away ? low : high) = middle;
     }
     return at(high);
 }
 
-// Whether the handle at the end of the edge is too short to say where the edge goes.
-bool hasTinyHandle(const Segment& s, bool atEnd) {
-    return s.kind() == Segment::Kind::Cubic &&
-           length(atEnd ? s.end() - s.control2() : s.control1() - s.start()) <
-               16.0 * tol::kSamePoint;
-}
-
 // Which edge is on the left of the other where they first are more than kSamePoint apart, seen
 // from the corner: positive if the contour turns left there. 0 if they never are.
 double sideOfTip(const Segment& in, const Segment& out) {
-    double shorter = std::numeric_limits<double>::infinity();
-    for (const Segment* edge : {&in, &out})
-        if (const double far = distance(edge->start(), edge->end()); far > tol::kSamePoint)
-            shorter = std::min(shorter, far); // else it is a loop
-    for (double away = 4.0 * tol::kSamePoint;; away = std::min(2.0 * away, shorter)) {
+    double away = 4.0 * tol::kSamePoint;
+    while (true) {
         const auto back = pointAway(in, true, away);
         const auto on = pointAway(out, false, away);
-        if (!back || !on)
+        if (back && on) {
+            const double apart = cross(*on - out.start(), *back - in.end()) / away;
+            if (std::abs(apart) > tol::kSamePoint)
+                return apart;
+            away *= 1.25; // larger steps miss a side that is only taken for a short way
+            continue;
+        }
+        // An edge that never gets that far says it with its far end. A long one may also end near
+        // the corner, as nearly a full circle does, but it gets that far.
+        double end = away;
+        if (!back)
+            end = std::min(end, distance(in.start(), in.end()));
+        if (!on)
+            end = std::min(end, distance(out.start(), out.end()));
+        const auto lastBack = pointAway(in, true, end);
+        const auto lastOn = pointAway(out, false, end);
+        if (end <= tol::kSamePoint || !lastBack || !lastOn)
             return 0.0;
-        const double apart = cross(*on - out.start(), *back - in.end()) / away;
-        if (std::abs(apart) > tol::kSamePoint)
-            return apart;
-        if (away >= shorter)
-            return 0.0;
+        return cross(*lastOn - out.start(), *lastBack - in.end());
     }
 }
 
@@ -557,33 +544,13 @@ double turnBetween(const Segment& in, const Segment& out) {
     const Vec2 dIn = in.endDirection();
     const Vec2 dOut = out.startDirection();
     const double turn = std::atan2(cross(dIn, dOut), dot(dIn, dOut));
-    // Close to 180 degrees, as between a circle and its tangent, rounding may give
-    // the wrong side. The edges leave the corner `open` apart in direction and bend
-    // toward the other side by `bend`, so they should cross again, and until then
-    // they are at most open² / (2 bend) apart. If that is nothing, the side is the one
-    // they are on after it.
-    const double open = std::numbers::pi - std::abs(turn);
-    // A tiny handle can point past the other edge, or exactly along it, and tells neither the side
-    // nor the bend. What is drawn is the curve behind it.
-    if (open < 0.5 * std::numbers::pi && (hasTinyHandle(in, true) || hasTinyHandle(out, false)))
-        return turn * sideOfTip(in, out) < 0.0 ? -turn : turn;
-    const double bend = -(curvature(in, true) + curvature(out, false)); // for a turn to the left
-    if (turn * bend >= 0.0 || open * open >= 2.0 * std::abs(bend) * tol::kSamePoint)
+    // In a sharp tip the directions at the corner may give the wrong side: by rounding if one edge
+    // is tangent to the other, and with a handle so short that it says nothing. What counts is on
+    // which side the edges are as soon as they can be told apart.
+    const bool isStraight = in.kind() == Segment::Kind::Line && out.kind() == Segment::Kind::Line;
+    if (isStraight || std::abs(turn) < 0.5 * std::numbers::pi)
         return turn;
-    // A curve with a short handle bends sharply, but not for long, and may never cross. So
-    // look where they are: here they are more than kSamePoint apart if they went on like that.
-    double away = 4.0 * std::sqrt(tol::kSamePoint / std::abs(bend));
-    // An edge that never gets that far says it with its far end. A long one may also end near
-    // the corner, as nearly a full circle does, and that end says nothing.
-    for (const Segment* edge : {&in, &out})
-        if (const double far = distance(edge->start(), edge->end());
-            far > tol::kSamePoint && far < away && !pointAway(*edge, edge == &in, away))
-            away = far;
-    const auto back = pointAway(in, true, away);
-    const auto on = pointAway(out, false, away);
-    if (back && on && turn * cross(*back - in.end(), *on - out.start()) > 0.0)
-        return -turn;
-    return turn;
+    return turn * sideOfTip(in, out) < 0.0 ? -turn : turn;
 }
 
 // Where the contour passes through a point, as unit vectors that lead away from it: back
