@@ -797,9 +797,13 @@ void TestBoolean::partsLimit() {
     QVERIFY(!mergeOverlaps(row, {}, &narrow));
     QVERIFY(narrow.isExceeded);
     // Far too many cuts are noticed before anything is made of them.
-    PartsLimit tiny{10};
-    QVERIFY(!combine(BooleanOperation::Union, row, {}, {}, &tiny));
-    QVERIFY(tiny.isExceeded);
+    PartsLimit few{2 * parts, 200};
+    QVERIFY(!combine(BooleanOperation::Union, row, {}, {}, &few));
+    QVERIFY(few.isExceeded);
+    // It says how the last call went.
+    few.mostWithCuts = 2 * parts;
+    QVERIFY(combine(BooleanOperation::Union, row, {}, {}, &few));
+    QVERIFY(!few.isExceeded);
 }
 
 // The same rectangle several times, with corners a little more than the tolerance apart: they
