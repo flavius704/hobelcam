@@ -159,9 +159,13 @@ bool isChopLine(const Object& object);     // open, and made of lines only
 struct Totals {
     std::int64_t objects = 0;
     std::int64_t segments = 0;
+
+    bool operator==(const Totals&) const = default;
 };
 Totals totals(const Object& object);
 Totals totals(const Project& project); // looks at every object
+bool isPast(ProjectLimit limit, Totals were, Totals all);
+Error pastLimit(ProjectLimit limit, Totals all, const char* argument = "");
 
 // Refused with out_of_range, naming `argument`, if `made` more would take the project
 // past kMostObjects or kMostSegments. The session checks what a command leaves behind as well.

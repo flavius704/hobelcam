@@ -11,6 +11,9 @@
 
 namespace hobel::doc {
 
+// What a project can have too much of.
+enum class ProjectLimit { Objects, Segments };
+
 // Why a command was refused. Agents act on `code`, people read `message`, and
 // `hint` says how to fix the call when that is known.
 struct Error {
@@ -26,6 +29,9 @@ struct Error {
     // What else a program needs to act on it, such as the ids that are at fault. The
     // protocol sends these beside the code.
     QJsonObject data = {};
+    // Set if the project would go past this limit. A batch looks for the step that did, and it is
+    // not sent.
+    std::optional<ProjectLimit> limit = std::nullopt;
 
     friend bool operator==(const Error&, const Error&) = default;
 };
