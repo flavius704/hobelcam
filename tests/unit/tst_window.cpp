@@ -16733,6 +16733,9 @@ private slots:
             QTest::newRow(qPrintable(str("group: ") + str(steps))) << str(steps) << true << false;
     }
     void withdrawsTheLastOnAnother() { actsAsWhenSlow(); }
+
+private:
+    // Not a test of its own.
     void actsAsWhenSlow() {
         QFETCH(const QString, steps);
         QFETCH(const bool, isGroup);
@@ -16820,6 +16823,7 @@ private slots:
         QCOMPARE(made[1], made[0]);
     }
 
+private slots:
     // A late drag that was given up, by taking another object or by leaving the tool, must not make
     // an order of the frame that follows: the Undo behind that would be lost.
     void undoesBehindAFrameAfterADragWasGivenUp_data() {
