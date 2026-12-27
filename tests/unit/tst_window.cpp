@@ -6292,6 +6292,106 @@ private slots:
         }
     }
 
+    // A second look at the text tool, after its repairs.
+
+    // Typing one more number while a text is on its way must not cost the text if it is refused.
+    void refusedTextAndTypedSize() {
+        QSettings().remove(str("draw"));
+        Workshop shop(0);
+        action(shop.window, "Text")->trigger();
+        const Writing writing{shop};
+        const QString lacking = str("Long words ") + QChar(0xE123);
+        writing.text().setPlainText(lacking);
+        shop.click({300, 200});
+        QCOMPARE(writing.text().toPlainText(), QString());
+        writing.strip.type(str("size 80"));
+        QVERIFY(until([&] { return !shop.messages.isEmpty(); }));
+        QVERIFY(shop.messages[0].contains(str("has no")));
+        // Canvas::drawn() takes the number for something new and drops the text.
+        QEXPECT_FAIL("", "known: the text is lost", Abort);
+        QCOMPARE(writing.text().toPlainText(), lacking);
+        QCOMPARE(shop.canvas().drawing()->lettering().text, lacking);
+        QCOMPARE(writing.strip.number("size").text(), str("80"));
+    }
+
+    // The first digit of 150 puts all lines on top of each other, which takes minutes.
+    void slowLettersHoldUpNothing() {
+        QSettings().remove(str("draw"));
+        for (const bool isClosed : {false, true}) {
+            auto shop = std::make_unique<Workshop>(0);
+            action(shop->window, "Text")->trigger();
+            const Writing writing{*shop};
+            writing.text().setPlainText((str("Hamburgefonstiv ").repeated(4) + u'\n').repeated(80));
+            QVERIFY(writing.hasLetters());
+            writing.strip.type(str("line-spacing 1"));
+            QTest::qWait(700);
+            QVERIFY(shop->canvas().drawing()->lettersWanted());
+            QElapsedTimer timer;
+            timer.start();
+            if (isClosed) {
+                shop.reset();
+            } else {
+                QTest::keyClicks(&writing.strip.number("line-spacing"), str("50"));
+                QVERIFY(writing.hasLetters());
+                QCOMPARE(shop->canvas().drawing()->letters()->letters->of.lineSpacing, 1.5);
+            }
+            qInfo("%s after %lld ms", isClosed ? "closed" : "wanted letters",
+                  static_cast<long long>(timer.elapsed()));
+            QVERIFY2(timer.elapsed() < 4000, qPrintable(QString::number(timer.elapsed())));
+        }
+    }
+
+    void lettersOfTheSameTextAgain() {
+        QSettings().remove(str("draw"));
+        Workshop shop(0);
+        action(shop.window, "Text")->trigger();
+        const Writing writing{shop};
+        for (std::size_t i = 1; i <= 3; ++i) {
+            writing.write("H");
+            QVERIFY(writing.hasLetters());
+            shop.click({100.0 * double(i), 200});
+            QVERIFY(until([&] { return objectsIn(shop.project()) == i; }));
+        }
+        // Empty lines and spaces of other kinds show nothing either.
+        writing.write("H");
+        QVERIFY(writing.hasLetters());
+        for (const QString& nothing : {str("\n\n"), QString(QChar(0x00A0)), QString()}) {
+            writing.text().selectAll();
+            writing.text().insertPlainText(nothing);
+            QVERIFY(!shop.canvas().drawing()->letters());
+            writing.text().selectAll();
+            writing.text().insertPlainText(str("H"));
+            QVERIFY(writing.hasLetters());
+        }
+    }
+
+    // Digits begin a number over the picture, but not after a click that had nothing to draw.
+    void clickBeforeWritingDigits() {
+        QSettings().remove(str("draw"));
+        Workshop shop(0);
+        action(shop.window, "Text")->trigger();
+        const Writing writing{shop};
+        for (const char* words : {"25", "x-y"}) {
+            shop.click({300, 200});
+            QTest::keyClicks(QApplication::focusWidget(), str(words));
+            QCOMPARE(writing.text().toPlainText(), str(words));
+            QCOMPARE(writing.strip.number("size").text(), str("50"));
+            writing.text().clear();
+        }
+        QCOMPARE(objectsIn(shop.project()), std::size_t(0));
+    }
+
+    void refusedLettersSayWhatToDo() {
+        QSettings().remove(str("draw"));
+        Workshop shop(0);
+        action(shop.window, "Text")->trigger();
+        const Writing writing{shop};
+        writing.text().setPlainText(str("A\tB"));
+        QVERIFY(until([&] { return writing.strip.hint().contains(str("use spaces for a tab")); }));
+        writing.text().setPlainText(QString(QChar(0xE123)));
+        QVERIFY(until([&] { return writing.strip.hint().contains(str("Choose a font")); }));
+    }
+
     // What is in the project afterwards is what was seen, and it goes through the third corner.
     void arcsAreKeptAsShown() {
         Workshop shop(2);
