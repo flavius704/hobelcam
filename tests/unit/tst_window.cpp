@@ -10697,9 +10697,9 @@ private slots:
             action(shop.window, "Change Shape")->trigger();
             QVERIFY(strip.becomes("Rectangle width 50 height 30 radius 0"));
         }
+        QVERIFY(shop.settles());
         shop.agent.reset(); // or it would be asked about
         QVERIFY(until([&] { return shop.project().others().empty(); }));
-        QVERIFY(shop.settles());
         const auto pid = static_cast<pid_t>(pidOf(path));
         QCOMPARE(::kill(pid, SIGSTOP), 0);
         if (edit == u"number")
@@ -10765,7 +10765,7 @@ private slots:
             return boxes.size() == 1 && boxes.front()->text().contains(str("Save the changes"));
         }));
         QVERIFY(press(question(shop.window), "Cancel"));
-        QVERIFY(hasObjects(shop, 0));
+        QVERIFY(until([&] { return objectsIn(shop.project()) == 0; }));
         QCOMPARE(shop.window.projectCount(), 1);
     }
 
