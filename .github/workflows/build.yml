@@ -119,6 +119,8 @@ jobs:
         run: bash .github/windows-folder.sh build/dev/bin HobelCAM
       # Without the folders of MSYS2 a missing library shows.
       - name: Start the collected program
+        # Without its platform plugin the program shows a message box, for which nobody is there.
+        timeout-minutes: 5
         shell: pwsh
         run: |
           $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
