@@ -612,6 +612,14 @@ private slots:
         boxed.replace(".05 scalefont setfont", "[3 0 0 3 300 400] makefont setfont");
         QTest::newRow("a letter drawn by a procedure in a font that is moved away")
             << boxed + "50 0 moveto (aa) show" << QString() << 3;
+        QByteArray boxedTwice = boxed;
+        boxedTwice.replace("100 100 setcachedevice", "100 100 0 -100 50 100 setcachedevice2");
+        QTest::newRow("the same with a box for two ways of writing")
+            << boxedTwice + "50 0 moveto (aa) show" << QString() << 3;
+        QByteArray boundTwice = boxedTwice;
+        boundTwice.replace("90 90 lineto fill }", "90 90 lineto fill } bind");
+        QTest::newRow("the same in a bound procedure")
+            << boundTwice + "50 0 moveto (aa) show" << QString() << 3;
         QByteArray boxedOne = named;
         boxedOne.replace("[/D findfont]", "[/D findfont [1 0 0 1 6000 8000] makefont]");
         QTest::newRow("the same as one of several fonts")
@@ -756,6 +764,22 @@ private slots:
         const double points = times * unit / kPoint;
         QCOMPARE(differs(reply, {{0.1 * points, 0.1 * points}, {0.4 * points, 0.3 * points}}, 0.02),
                  QString());
+    }
+
+    // Written downwards, a letter hangs from a place of its own and has a width of its own.
+    void lettersBelowEachOther() {
+        if (!m_isThere)
+            QSKIP("Ghostscript is not installed");
+        const auto reply = import(eps(
+            "/D << /FontType 3 /FontMatrix [.01 0 0 .01 0 0] /FontBBox [0 0 100 100] /Encoding 256 "
+            "array 0 1 255 { 1 index exch /a put } for /BuildChar { pop pop 100 0 0 0 100 100 "
+            "0 -100 50 100 setcachedevice2 0 0 moveto 90 0 lineto 90 90 lineto fill } >> "
+            "definefont "
+            "pop /C << /FontType 0 /FontMatrix [1 0 0 1 0 0] /WMode 1 /FMapType 2 /Encoding [0] "
+            "/FDepVector [/D findfont [1 0 0 1 .2 .4] makefont] >> definefont 10 scalefont setfont "
+            "50 60 moveto <00610061> show"));
+        // The matrix of the font moves each by 2 and 4 points.
+        QCOMPARE(differs(reply, {{47, 44}, {56, 63}}, 0.02), QString());
     }
 
     // What the clipping of the file hides is not missing. Rounded, the rough version shows some of
