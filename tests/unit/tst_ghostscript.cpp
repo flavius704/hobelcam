@@ -592,6 +592,50 @@ private slots:
         // The numbers may stand in a procedure.
         QTest::newRow("xshow with a procedure for its numbers")
             << back + "(lll) {300 -300 0} xshow" << QString() << 4;
+        // Both ends of the text are known, but not what is between them.
+        const QByteArray widths =
+            "0 0 moveto 100 0 lineto stroke /Helvetica findfont dup length dict begin "
+            "{ 1 index /FID eq { pop pop } { def } ifelse } forall "
+            "/Metrics << /l 6000000 /n -6000000 >> def currentdict end "
+            "/Far exch definefont .05 scalefont setfont 50 0 moveto ";
+        QTest::newRow("a font that goes far away and back")
+            << widths + "(ln) show" << QString() << 3;
+        // The matrix of only one of several fonts moves its letters away.
+        const QByteArray several =
+            "0 0 moveto 100 0 lineto stroke /Two << /FontType 0 /FontMatrix [1 0 0 1 0 0] /WMode 0 "
+            "/FMapType 2 /Encoding [0 1] /FDepVector [/Helvetica findfont /Helvetica findfont "
+            "[1 0 0 1 6000 8000] makefont] >> definefont .05 scalefont setfont 50 0 moveto ";
+        QTest::newRow("one font of several that is moved away")
+            << several + "<006C016C006C> show" << QString() << 4;
+        // What Ghostscript clips the letter to, does not move with it.
+        QByteArray boxed = drawn;
+        boxed.replace(".05 scalefont setfont", "[3 0 0 3 300 400] makefont setfont");
+        QTest::newRow("a letter drawn by a procedure in a font that is moved away")
+            << boxed + "50 0 moveto (aa) show" << QString() << 3;
+        QByteArray boxedOne = named;
+        boxedOne.replace("[/D findfont]", "[/D findfont [1 0 0 1 6000 8000] makefont]");
+        QTest::newRow("the same as one of several fonts")
+            << boxedOne + "50 0 moveto <00610061> show" << QString() << 3;
+        QByteArray boxedNumber = numbered;
+        boxedNumber.replace(".05 scalefont setfont 300 400",
+                            "[3 0 0 3 300 400] makefont setfont 50 0");
+        QTest::newRow("a letter by its number in a font that is moved away")
+            << boxedNumber << QString() << 2;
+        // The procedure of a letter closes a dictionary that is not its own, or leaves something.
+        QByteArray ending = named;
+        ending.replace("90 90 lineto fill }", "90 90 lineto fill end } bind");
+        QTest::newRow("a letter with an end too many")
+            << "5 dict begin " + ending + "300 200 300 400 moveto <0061> ashow" << QString() << 2;
+        QByteArray leaving = named;
+        leaving.replace("90 90 lineto fill }", "90 90 lineto fill mark } bind");
+        QTest::newRow("a letter that leaves a mark")
+            << leaving + "300 200 300 400 moveto <0061> ashow" << QString() << 2;
+        // It fails, and what the file defines then must not land among the names used here.
+        for (const char* show : {"show", "glyphshow"})
+            QTest::newRow((QByteArray(show) + " without anything to show").constData())
+                << font + "clear { " + show +
+                       " } stopped { clear } if /pages 5 def /counts 6 def /l 7 def (l) show"
+                << QString() << 2;
         QTest::newRow("a font that is moved away")
             << QByteArray("0 0 moveto 100 0 lineto stroke /Helvetica findfont "
                           "[.05 0 0 .05 300 400] makefont setfont 50 0 moveto (l) show")
