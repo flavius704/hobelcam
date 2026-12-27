@@ -199,7 +199,7 @@ void MainWindow::makeMenus() {
     QMenu* path = menuBar()->addMenu(tr("&Path"));
     addTools(path, pathTools());
     path->addSeparator();
-    m_check = add(path, tr("C&heck Sheet"), {}, withProject(&ProjectTab::checkSheet));
+    m_check = add(path, tr("Chec&k Sheet"), {}, withProject(&ProjectTab::checkSheet));
 
     QMenu* view = menuBar()->addMenu(tr("&View"));
     m_zoomIn = add(view, tr("Zoom &In"), QKeySequence::ZoomIn,
