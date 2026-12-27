@@ -106,6 +106,12 @@ class RecoveryTest : public QObject {
         connect(&finder, &HostFinder::failed, &finder, [&] { hasFailed = true; });
         finder.start();
         (void)QTest::qWaitFor([&] { return started.peer || hasFailed; }, 20000);
+        // Every client is told after hello, also before anything is loaded.
+        if (started.peer &&
+            started.peer->next("session.file") != obj({{"path", path.shared()},
+                                                       {"shown", path.toPass()},
+                                                       {"saved_revision", QJsonValue()}}))
+            started.peer.reset();
         return started;
     }
     static QString codeOfStart(const ProjectPath& path, Mode mode) {
