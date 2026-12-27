@@ -171,6 +171,32 @@ private slots:
         QCOMPARE(both.spotAt({10, 10}, 1.0).object, std::size_t{0});
     }
 
+    // As in one object, even if the handle belongs to the one in front.
+    void severalPutNodesBeforeHandles() {
+        NodeEditors both;
+        both.take({drawable({square({16, 0})}, "v1"), drawable({wave()}, "v2")});
+        both.choose(both.spotAt({10, 0}, 0.5), false);
+        QCOMPARE(both.each()[1].chosenNodes(), std::size_t{1});
+        QVERIFY(both.spotAt({7, 0}, 0.5).kind == Kind::In);
+        const auto spot = both.spotAt({16, 0}, 0.5);
+        QVERIFY(spot.kind == Kind::Node);
+        QCOMPARE(spot.object, std::size_t{0});
+    }
+
+    // What a drag snaps to is the nearest node that stays, whichever object it is of.
+    void severalSnapToTheNearest() {
+        NodeEditors all;
+        all.take({drawable({square({50, 0})}, "v1"), drawable({square({51, 0})}, "v2"),
+                  drawable({square()}, "v3")});
+        const auto spot = all.spotAt({0, 0}, 0.5);
+        QCOMPARE(spot.object, std::size_t{2});
+        all.choose(spot, false);
+        QVERIFY(all.grab(spot, {0, 0}));
+        QCOMPARE(all.stillAt({50.2, 0}, 2.0), std::optional(Vec2{50, 0}));
+        QCOMPARE(all.stillAt({50.8, 0}, 2.0), std::optional(Vec2{51, 0}));
+        QVERIFY(!all.stillAt({50.5, 5}, 2.0));
+    }
+
     void severalLetGoInAnotherOrder() {
         NodeEditors both;
         const auto one = drawable({square()}, "v1");

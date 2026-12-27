@@ -10589,6 +10589,340 @@ private slots:
         QCOMPARE(shop.messages, QStringList{});
     }
 
+    // With every node of 1024 objects in the hand.
+    void movesNodesOfAsManyAsCanBe() {
+        Workshop shop(1);
+        QVERIFY(doneAt(shop.agent->command("transform.array",
+                                           obj({{"objects", str("v1")},
+                                                {"kind", str("grid")},
+                                                {"columns", 32},
+                                                {"rows", 32},
+                                                {"spacing", QJsonArray{0.5, 0.5}}}))) > 0);
+        QVERIFY(shop.settles());
+        shop.canvas().setSnapping(false);
+        shop.canvas().selectAll();
+        QCOMPARE(shop.canvas().selectedHere().size(), NodeEditors::kMost);
+        action(shop.window, "Edit Nodes")->trigger();
+        const Nodes nodes{shop};
+        QVERIFY(nodes.says("Click a node"));
+        shop.key(Qt::Key_A, Qt::ControlModifier);
+        shop.canvas().selectAll();
+        QVERIFY(nodes.says("4096 node(s)"));
+        QElapsedTimer timer;
+        timer.start();
+        shop.press({10, 10});
+        for (int i = 1; i <= 20; ++i) {
+            shop.go({10.0 + i, 10.0 + i});
+            shop.canvas().repaint();
+        }
+        qInfo("20 moves with 4096 nodes in %lld ms", static_cast<long long>(timer.elapsed()));
+        shop.key(Qt::Key_Escape);
+        shop.release({30, 30});
+        shop.key(Qt::Key_Up);
+        QVERIFY(shop.settles());
+        QCOMPARE(frameOf(shop, 0), str("10.00,11.00 60.00,41.00"));
+        QCOMPARE(frameOf(shop, 1023), str("25.50,26.50 75.50,56.50"));
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(shop.settles());
+        QVERIFY(shop.settles());
+        QCOMPARE(frameOf(shop, 0), str("10.00,10.00 60.00,40.00"));
+        QCOMPARE(frameOf(shop, 1023), str("25.50,25.50 75.50,55.50"));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    void undoesNodesOfTwoObjectsInQuickSuccession() {
+        Workshop shop(2);
+        shop.canvas().setSnapping(false);
+        takeNodesOfAll(shop);
+        frameBetween(shop);
+        QVERIFY(Nodes{shop}.says("4 node(s)"));
+        shop.key(Qt::Key_Right);
+        shop.key(Qt::Key_B);
+        shop.key(Qt::Key_Up);
+        for (int i = 0; i < 3; ++i)
+            action(shop.window, "Undo")->trigger();
+        for (int i = 0; i < 2; ++i)
+            action(shop.window, "Redo")->trigger();
+        shop.key(Qt::Key_Right);
+        action(shop.window, "Undo")->trigger();
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(shop.settles());
+        QVERIFY(bringsBoth(shop, "10,10 61,10 61,40 10,40 | 111,10 160,10 160,40 111,40"));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    // While a node of both is dragged, one of them goes: by another client, or by Undo.
+    void oneOfTwoGoesInADrag() {
+        Workshop shop(2);
+        shop.canvas().setSnapping(false);
+        takeNodesOfAll(shop);
+        const Nodes nodes{shop};
+        frameBetween(shop);
+        QVERIFY(nodes.says("4 node(s)"));
+        shop.press({110, 40});
+        shop.go({112, 60});
+        shop.go({115, 90});
+        QVERIFY(doneAt(shop.agent->command("arrange.delete", obj({{"objects", str("v1")}}))) > 0);
+        QVERIFY(until([&] {
+            shop.agent->pump();
+            return objectsIn(shop.project()) == 1;
+        }));
+        shop.go({116, 92});
+        shop.release({116, 92});
+        QVERIFY(shop.settles());
+        QCOMPARE(Nodes::of(shop.project().view()), str("110,10 160,10 160,40 110,40"));
+        QVERIFY(nodes.says("2 node(s)"));
+        shop.key(Qt::Key_Right);
+        QVERIFY(nodes.brings("111,10 160,10 160,40 111,40"));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    // And before the window can know of it, while it still asks which of them are paths.
+    void oneOfTwoGoesBeforeTheAnswer() {
+        Workshop shop(2);
+        shop.canvas().selectAll();
+        QVERIFY(shop.settles());
+        QVERIFY(shop.isDoneUnseen("arrange.delete", obj({{"objects", str("v1")}})));
+        action(shop.window, "Edit Nodes")->trigger();
+        const Nodes nodes{shop};
+        shop.key(Qt::Key_Right);
+        QVERIFY(nodes.says("Click a node"));
+        QVERIFY(shop.settles());
+        QCOMPARE(Nodes::of(shop.project().view()), str("110,10 160,10 160,40 110,40"));
+        shop.click({110, 40});
+        shop.key(Qt::Key_Right);
+        QVERIFY(nodes.brings("110,10 160,10 160,40 111,40"));
+    }
+
+    // Others are chosen before the answer. What was pressed then is not for them.
+    void choosesOthersBeforeTheAnswer() {
+        Workshop shop(3);
+        shop.canvas().selectAll();
+        action(shop.window, "Edit Nodes")->trigger();
+        frameBetween(shop);
+        shop.key(Qt::Key_Right);
+        shop.canvas().selectOnly({str("v2")});
+        shop.canvas().setFocus();
+        shop.click({110, 10});
+        shop.key(Qt::Key_Down);
+        QVERIFY(shop.settles());
+        QVERIFY(shop.settles());
+        QCOMPARE(Nodes::of(shop.project().view(), 0), str("10,10 60,10 60,40 10,40"));
+        QCOMPARE(Nodes::of(shop.project().view(), 1), str("110,9 160,10 160,40 110,40"));
+    }
+
+    // The tool or the whole project goes while the answer is on its way.
+    void leavesNodesOfTwoObjectsTooEarly() {
+        Workshop shop(2);
+        shop.canvas().selectAll();
+        action(shop.window, "Edit Nodes")->trigger();
+        frameBetween(shop);
+        shop.key(Qt::Key_Right);
+        action(shop.window, "Scissors")->trigger();
+        QVERIFY(shop.settles());
+        QVERIFY(shop.settles());
+        QCOMPARE(frameOf(shop, 0), str("10.00,10.00 60.00,40.00"));
+        action(shop.window, "Select")->trigger();
+        shop.canvas().selectAll();
+        action(shop.window, "Edit Nodes")->trigger();
+        shop.press({110, 40});
+        shop.go({115, 60});
+        action(shop.window, "Close Project")->trigger();
+        QMessageBox* box = question(shop.window);
+        QVERIFY(box && press(box, "Don't Save"));
+        QVERIFY(until([&] { return shop.window.projectCount() == 0; }));
+    }
+
+    // Everything that can be bent, turned and typed, with objects that share a place.
+    void changesNodesOfObjectsAtTheSamePlace() {
+        Workshop shop(1);
+        rectangleAt(shop, {60, 10}, 50, 30);
+        shop.canvas().setSnapping(false);
+        takeNodesOfAll(shop);
+        const Nodes nodes{shop};
+        // The two on each other go together, and stay together.
+        shop.press({52, 48});
+        shop.go({60, 30});
+        shop.go({68, 32});
+        shop.release({68, 32});
+        QVERIFY(nodes.says("2 node(s)"));
+        QVERIFY(!nodes.field("x").isEnabled());
+        shop.key(Qt::Key_Up, Qt::ShiftModifier);
+        QVERIFY(bringsBoth(shop, "10,10 60,10 60,50 10,40 | 60,10 110,10 110,40 60,50"));
+        shop.key(Qt::Key_Escape);
+        // One of them alone, by its number.
+        shop.click({60, 50});
+        QVERIFY(nodes.says("1 node(s)"));
+        nodes.enter("y", "40.5");
+        QVERIFY(bringsBoth(shop, "10,10 60,10 60,50 10,40 | 60,10 110,10 110,40 60,40.5"));
+        shop.canvas().setFocus();
+        shop.key(Qt::Key_Delete);
+        QVERIFY(bringsBoth(shop, "10,10 60,10 60,50 10,40 | 60,10 110,10 110,40"));
+        // A segment is bent in its own object.
+        shop.press({110, 25});
+        shop.go({120, 25});
+        shop.go({130, 25});
+        shop.release({130, 25});
+        QVERIFY(shop.settles());
+        QCOMPARE(Nodes::of(shop.project().view(), 0), str("10,10 60,10 60,50 10,40"));
+        QCOMPARE(Nodes::of(shop.project().view(), 1), str("60,10 110,10a 110,40"));
+        for (int i = 0; i < 4; ++i)
+            action(shop.window, "Undo")->trigger();
+        QVERIFY(shop.settles());
+        QVERIFY(bringsBoth(shop, "10,10 60,10 60,40 10,40 | 60,10 110,10 110,40 60,40"));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    // Where the outlines of the moving objects were is nothing to snap to, of none of them.
+    void snapsToNothingOfTheMovingObjects() {
+        Workshop shop(2);
+        takeNodesOfAll(shop);
+        frameBetween(shop);
+        QVERIFY(Nodes{shop}.says("4 node(s)"));
+        shop.press({110, 40});
+        shop.go({100, 30});
+        for (const geom::Vec2 at : {geom::Vec2{60.4, 25.2}, geom::Vec2{110.4, 25.2}}) {
+            shop.go(at);
+            QVERIFY(!shop.canvas().snap());
+        }
+        shop.key(Qt::Key_Escape);
+        shop.release({110.4, 25.2});
+        QVERIFY(shop.settles());
+        QVERIFY(bringsBoth(shop, kTwo));
+    }
+
+    // Two groups have nothing to edit, and a click on one of them does not take the other away.
+    void clicksOneOfTwoGroups() {
+        Workshop shop(4);
+        for (const char* pair : {"v1 v2", "v3 v4"})
+            QVERIFY(doneAt(shop.agent->command("arrange.group", obj({{"objects", str(pair)}}))) >
+                    0);
+        QVERIFY(shop.settles());
+        shop.canvas().selectAll();
+        action(shop.window, "Edit Nodes")->trigger();
+        const Nodes nodes{shop};
+        QVERIFY(nodes.says("These are groups"));
+        const QStringList both = shop.selected();
+        QCOMPARE(both.size(), 2);
+        shop.click({10, 25});
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.selected(), both);
+        QVERIFY(nodes.says("These are groups"));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    // Both at once come out as each of them on its own.
+    void changesKindsOfTwoObjectsAsOfEach() {
+        const auto bend = [](Workshop& shop, const char* name) {
+            frameBetween(shop);
+            QVERIFY(Nodes{shop}.says("2 node(s)") || Nodes{shop}.says("4 node(s)"));
+            shop.key(Qt::Key_B);
+            QVERIFY(shop.settles());
+            shop.key(Qt::Key_Right);
+            QVERIFY(shop.settles());
+            Nodes{shop}.push(name);
+            QVERIFY(shop.settles());
+        };
+        for (const char* name :
+             {"line", "arc", "corner", "smooth", "symmetric", "remove", "removeSegments"}) {
+            Workshop both(2);
+            both.canvas().setSnapping(false);
+            takeNodesOfAll(both);
+            bend(both, name);
+            Workshop each(2);
+            each.canvas().setSnapping(false);
+            for (const char* id : {"v1", "v2"}) {
+                each.canvas().selectOnly({str(id)});
+                if (!action(each.window, "Edit Nodes")->isChecked())
+                    action(each.window, "Edit Nodes")->trigger();
+                QVERIFY(Nodes{each}.says("Click a node"));
+                bend(each, name);
+            }
+            for (std::size_t i = 0; i < 2; ++i)
+                QVERIFY2(contoursOf(both, i) == contoursOf(each, i), name);
+            QCOMPARE(both.messages, QStringList{});
+            // One step for both. They were corners already.
+            if (str(name) == str("corner"))
+                continue;
+            action(both.window, "Undo")->trigger();
+            QVERIFY(both.settles());
+            QVERIFY(both.settles());
+            QVERIFY(bringsBoth(both, "10,10 61,10b 61,40 10,40 | 111,10 160,10 160,40 111,40b"));
+        }
+    }
+
+    // The program behind the window dies before it has said which of them have nodes, and with
+    // nodes of both in the hand.
+    void theHostDiesWithNodesOfTwoObjects() {
+        for (const bool isHeld : {false, true}) {
+            Workshop shop(2);
+            shop.canvas().selectAll();
+            QVERIFY(shop.settles());
+            action(shop.window, "Edit Nodes")->trigger();
+            if (isHeld) {
+                QVERIFY(Nodes{shop}.says("Click a node"));
+                frameBetween(shop);
+                shop.press({110, 40});
+                shop.go({112, 60});
+                shop.go({115, 90});
+            } else {
+                frameBetween(shop);
+                shop.key(Qt::Key_Right);
+            }
+            QVERIFY(killHost(shop.window.project(0)));
+            shop.key(Qt::Key_Delete);
+            shop.release({115, 90});
+            QVERIFY(press(shop.window.project(0), "Reopen"));
+            QVERIFY(shows(shop.window, 0));
+            QCOMPARE(Nodes::of(shop.project().view(), 0) + str(" | ") +
+                         Nodes::of(shop.project().view(), 1),
+                     str(kTwo));
+        }
+    }
+
+    // Live shapes become paths by it, and the layer of one can be locked.
+    void changesNodesOfLiveShapes() {
+        Workshop shop(1);
+        QCOMPARE(
+            run(shop.project(), "draw.circle",
+                obj({{"on", layerIds(shop)[0]}, {"centre", QJsonArray{150, 25}}, {"radius", 20}})),
+            QString());
+        QVERIFY(shop.settles());
+        QCOMPARE(run(shop.project(), "layer.add", obj({{"sheet", "s1"}, {"name", "Upper"}})),
+                 QString());
+        QVERIFY(shop.settles());
+        QCOMPARE(run(shop.project(), "draw.rectangle",
+                     obj({{"on", layerIds(shop)[1]},
+                          {"corner", QJsonArray{210, 10}},
+                          {"size", QJsonArray{50, 30}}})),
+                 QString());
+        QVERIFY(shop.settles());
+        takeNodesOfAll(shop);
+        const Nodes nodes{shop};
+        shop.canvas().selectAll();
+        shop.key(Qt::Key_A, Qt::ControlModifier);
+        QVERIFY(nodes.says("10 node(s)"));
+        shop.key(Qt::Key_Up);
+        QVERIFY(shop.settles());
+        QCOMPARE(frameOf(shop, 0), str("10.00,11.00 60.00,41.00"));
+        QCOMPARE(frameOf(shop, 1), str("130.00,6.00 170.00,46.00"));
+        // One of the layers is locked: its object is no longer among them.
+        (void)shop.agent->command("layer.lock", obj({{"id", layerIds(shop)[1]}, {"locked", true}}));
+        QVERIFY(nodes.says("6 node(s)"));
+        shop.key(Qt::Key_Down);
+        QVERIFY(shop.settles());
+        QCOMPARE(frameOf(shop, 0), str("10.00,10.00 60.00,40.00"));
+        const auto& upper = shop.project().view()->sheets[0].layers[1].drawables;
+        QCOMPARE(upper.at(0)->contours[0].bounds().min, geom::Vec2(210, 11));
+        // Locked by someone else, before the window can know of it.
+        QVERIFY(
+            shop.isDoneUnseen("layer.lock", obj({{"id", layerIds(shop)[0]}, {"locked", true}})));
+        shop.key(Qt::Key_Down);
+        QVERIFY(shop.settles());
+        QCOMPARE(frameOf(shop, 0), str("10.00,10.00 60.00,40.00"));
+        QCOMPARE(shop.messages.size(), 1);
+    }
+
     // It moves by as much as the pointer, wherever on the mark that took it, to a round number.
     void keepsTheGripOfANode() {
         Workshop shop(1);
