@@ -7922,10 +7922,28 @@ private slots:
         QVERIFY(shop.settles());
         action(shop.window, "Undo")->trigger();
         numbers.enter("angle", "90");
+        // The first one is selected again, so it is the one that turns.
         QVERIFY(until([&] { return hasObjects(shop, 1); }));
         QVERIFY(shop.settles());
-        QCOMPARE(shop.messages, QStringList{str("What was selected is not there any more. Nothing "
-                                                "was changed.")});
+        QCOMPARE(frameOf(shop, 0), str("-20.00,10.00 10.00,60.00"));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    // Nothing is selected afterwards, if nothing was before. The tool is left then.
+    void numbersForWhatAnUndoLeavesNothingOf() {
+        Workshop shop(1);
+        rectangleAt(shop, {110, 10}, 50, 30);
+        shop.click({110, 25});
+        QCOMPARE(shop.selected().size(), 1);
+        action(shop.window, "Transform Tool")->trigger();
+        const Numbers numbers{shop};
+        QVERIFY(numbers.panel());
+        action(shop.window, "Undo")->trigger();
+        numbers.enter("angle", "90");
+        QVERIFY(until([&] { return hasObjects(shop, 1); }));
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.messages,
+                 QStringList{str("What was still waiting to be done was left out.")});
         QCOMPARE(frameOf(shop, 0), str("10.00,10.00 60.00,40.00"));
     }
 
@@ -9915,13 +9933,13 @@ private slots:
         shop.release({25, 25});
         QVERIFY(nodes.brings("10,10 60,10 60,40 10,40"));
         QVERIFY(nodes.says("1 node(s)"));
-        // Nor are the arrow keys for a node that may be another one.
+        // The arrow keys are for the node that was chosen, not for the one that had its number.
         shop.click({60, 40});
         shop.key(Qt::Key_P);
         QVERIFY(shop.settles());
         action(shop.window, "Undo")->trigger();
         shop.key(Qt::Key_Right);
-        QVERIFY(nodes.brings("10,10 60,10 60,40 10,40"));
+        QVERIFY(nodes.brings("10,10 60,10 61,40 10,40"));
         QCOMPARE(shop.messages, QStringList{});
     }
 
