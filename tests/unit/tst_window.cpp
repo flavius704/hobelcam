@@ -9062,14 +9062,27 @@ private slots:
     // goes along with the moves and sizes before it. So does the point that is shown in the end.
     void ordersWithTheirPoints_data() {
         QTest::addColumn<int>("seed");
+        QTest::addColumn<int>("objects");
+        QTest::addColumn<bool>("isGroup");
         for (int i = 1; i <= 12; ++i)
-            QTest::addRow("%d", i) << i;
+            QTest::addRow("%d", i) << i << 1 << false;
+        for (int i = 13; i <= 16; ++i) {
+            QTest::addRow("%d, two objects", i) << i << 2 << false;
+            QTest::addRow("%d, a group", i) << i << 2 << true;
+        }
     }
     void ordersWithTheirPoints() {
         QFETCH(const int, seed);
+        QFETCH(const int, objects);
+        QFETCH(const bool, isGroup);
         QSettings().remove(str("transformTool"));
-        Workshop shop(1);
-        takeTool(shop);
+        Workshop shop(objects);
+        if (isGroup)
+            QCOMPARE(run(shop.project(), "arrange.group", obj({{"objects", str("v1 v2")}})),
+                     QString());
+        QVERIFY(shop.settles());
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Transform Tool")->trigger();
         const Numbers numbers{shop};
         numbers.part<QCheckBox>("proportional").setChecked(false);
         std::mt19937 random(static_cast<unsigned>(seed));
@@ -9083,8 +9096,8 @@ private slots:
         std::vector<Entered> all;
         const auto enter = [&](unsigned kind, double value) {
             all.push_back({kind, value, *shop.canvas().reference()});
-            constexpr const char* kNames[] = {"angle", "byX",   "byY",   "toX",
-                                              "toY",   "width", "height"};
+            constexpr const char* kNames[] = {"angle", "byX",   "byY",    "toX",
+                                              "toY",   "width", "height", "slantX"};
             if (kind < std::size(kNames))
                 numbers.enter(kNames[kind], QByteArray::number(value, 'f', 4).constData());
             else
@@ -9110,9 +9123,10 @@ private slots:
             default:
                 break;
             }
-            const unsigned kind = below(8);
+            const unsigned kind = below(9);
+            const bool isAngle = kind == 0 || kind == 7;
             // Never the same number twice, as that could be nothing to do.
-            enter(kind, (kind == 0 ? 10.0 : 20.0) + below(kind == 0 ? 60 : 100) + (i + 1) / 16.0);
+            enter(kind, (isAngle ? 10.0 : 20.0) + below(isAngle ? 40 : 100) + (i + 1) / 16.0);
         }
         QCOMPARE(shop.project().view()->revision, revision);
         geom::Vec2 last = *shop.canvas().reference();
@@ -9122,7 +9136,10 @@ private slots:
         }));
         QVERIFY(shop.settles());
 
-        std::array<geom::Vec2, 4> corners{{{10, 10}, {60, 10}, {60, 40}, {10, 40}}};
+        std::vector<geom::Vec2> corners;
+        for (int i = 0; i < objects; ++i)
+            for (const geom::Vec2 corner : {geom::Vec2{10, 10}, {60, 10}, {60, 40}, {10, 40}})
+                corners.push_back(corner + geom::Vec2{100.0 * i, 0.0});
         const auto boxOf = [&] {
             geom::Bounds box;
             for (const geom::Vec2 corner : corners)
@@ -9147,20 +9164,49 @@ private slots:
                 way = geom::Transform::scaling(value / box.width(), 1.0, about);
             else if (kind == 6)
                 way = geom::Transform::scaling(1.0, value / box.height(), about);
-            else
+            else if (kind == 7) {
+                const double slope = std::tan(value * std::numbers::pi / 180.0);
+                way = {1.0, 0.0, slope, 1.0, -slope * about.y, 0.0};
+            } else
                 way = geom::Transform::scaling(-1.0, 1.0, about);
             for (geom::Vec2& corner : corners)
                 corner = way(corner);
-            if (kind == 0 || kind == 7)
+            if (kind == 0 || kind >= 7)
                 continue;
             for (std::size_t k = i + 1; k < all.size(); ++k)
                 all[k].about = way(all[k].about);
             last = way(last);
         }
-        const geom::Bounds is = boxesOf(shop.project().view())[0];
+        geom::Bounds is;
+        for (const geom::Bounds& box : boxesOf(shop.project().view()))
+            is.include(box);
         QVERIFY2(apart({boxOf()}, {is}) < 1e-6,
                  qPrintable(QString::number(apart({boxOf()}, {is}))));
         QVERIFY(geom::distance(*shop.canvas().reference(), last) < 1e-6);
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    // A copy of what the orders before it make, about the point that was shown then.
+    void copiesBehindAnOrder() {
+        QSettings().remove(str("transformTool"));
+        Workshop shop(1);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        numbers.anchor(Anchor::LowerLeft);
+        const std::int64_t revision = shop.project().view()->revision;
+        numbers.enter("angle", "90");
+        numbers.type("byX", "100");
+        numbers.press("copyBy");
+        numbers.enter("angle", "90");
+        QCOMPARE(shop.project().view()->revision, revision);
+        QVERIFY(until([&] {
+            shop.agent->pump();
+            return shop.project().view()->revision == revision + 3;
+        }));
+        QVERIFY(shop.settles());
+        QCOMPARE(frameOf(shop, 0), str("-20.00,10.00 10.00,60.00"));
+        // The turn after it was about the point of the first, and is done to the copy.
+        QCOMPARE(frameOf(shop, 1), str("60.00,-20.00 110.00,10.00"));
         QCOMPARE(shop.messages, QStringList{});
     }
 
