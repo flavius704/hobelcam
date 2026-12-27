@@ -327,7 +327,8 @@ std::vector<Command> queryCommands() {
         "the parameters as the .hbl format names them, with the matrix [a,b,c,d,e,f] from "
         "their local coordinates to the sheet. An object of a kind that only a newer version "
         "knows is unknown: stored_kind names it, and it can be transformed, if its shape has "
-        "a matrix, and made an ordinary path with arrange.convert-to-path.");
+        "a matrix, and made an ordinary path with arrange.convert-to-path. An object of a known "
+        "kind has stored_kind too if its shape has something that only a newer version knows.");
     all.push_back(std::move(getCommand));
 
     all.push_back(

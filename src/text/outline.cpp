@@ -538,8 +538,8 @@ doc::Error badSize(double size, const char* argument) {
 
 } // namespace
 
-QString installedFamily(const QString& wanted) {
-    const QString found = QFontInfo(QFont(wanted)).family();
+QString installedFamily(const QString& wanted, const QString& style, int weight, bool isItalic) {
+    const QString found = QFontInfo(fontAt({wanted, style, weight, isItalic}, 1000)).family();
     return isFamily(found, wanted) ? found : QString();
 }
 
