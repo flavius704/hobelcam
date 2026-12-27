@@ -373,8 +373,10 @@ private slots:
             QVERIFY(QTest::qWaitFor([&] { return window.project(i)->isReady(); }, 20000));
             open << window.project(i)->client().path();
         }
-        QVERIFY(open.contains(QFileInfo(a).canonicalFilePath()));
-        QVERIFY(open.contains(QFileInfo(other).canonicalFilePath()));
+        QVERIFY(open.contains(
+            proto::ProjectPath::of(a, proto::ProjectPath::For::Existing).value().shared()));
+        QVERIFY(open.contains(
+            proto::ProjectPath::of(other, proto::ProjectPath::For::Existing).value().shared()));
 
         // Nothing is left over from that.
         const QPointer<shell::ProjectTab> first = window.project(0);
