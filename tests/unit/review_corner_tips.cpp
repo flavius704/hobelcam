@@ -205,6 +205,47 @@ void firstApart(Random& random, int count) {
     report("where the edges are first apart", wrong, all);
 }
 
+// Rounded files also say straight on where the edges turn, and turn where they go straight on. The
+// handles at the corner are up to 0.003 mm long, the second ones are what anybody sees.
+void lastDigitsAgainstTheEdges(Random& random, int count) {
+    int hidden = 0; // corners said to be smooth
+    int made = 0;   // smooth points said to be corners
+    int corners = 0;
+    int smooth = 0;
+    for (int k = 0; k < count; ++k) {
+        const double size = inLog(random, 30, 300);
+        const bool isCorner = k % 2 == 0;
+        const double turn = isCorner ? in(random, 0.02, 1.4) * (k % 4 == 0 ? 1.0 : -1.0) : 0.0;
+        const double first = in(random, -pi, pi);
+        const Vec2 before{std::cos(first), std::sin(first)};
+        const Vec2 after{std::cos(first + turn), std::sin(first + turn)};
+        const auto digits = [&] {
+            return Vec2{0.001 * (int(in(random, 0, 5)) - 2), 0.001 * (int(in(random, 0, 5)) - 2)};
+        };
+        // In line at a corner, as chance has it at a smooth point.
+        const Vec2 on = digits();
+        const Vec2 back = isCorner ? on * -in(random, 0.5, 2.0) : digits();
+        if (on == Vec2{0, 0} || back == Vec2{0, 0})
+            continue;
+        const auto bend = [&] { return Vec2{in(random, -0.3, 0.3), in(random, -0.3, 0.3)}; };
+        ContourBuilder build(before * -size + bend() * size);
+        build.cubicTo(before * (-0.5 * size), back, {0, 0});
+        build.cubicTo(on, after * (0.5 * size), after * size + bend() * size);
+        const Contour there = *build.open();
+        const double found = turnAt(there, 1);
+        const double reversed = turnAt(there.reversed(), 1);
+        if (isCorner) {
+            ++corners;
+            hidden += std::abs(found - turn) > 1e-6 || std::abs(reversed + turn) > 1e-6 ? 1 : 0;
+        } else {
+            ++smooth;
+            made += std::abs(found) > 1e-6 || std::abs(reversed) > 1e-6 ? 1 : 0;
+        }
+    }
+    report("corners whose handles are in line", hidden, corners);
+    report("smooth points whose handles turn", made, smooth);
+}
+
 // Strokes of arcs that run back over themselves, as single-line letters do. The edges of the tip
 // are never apart, which should not take long to see.
 void strokesThereAndBack() {
@@ -240,6 +281,7 @@ int main(int argc, char** argv) {
     lastDigits(random, 2000 * times, true);
     firstApart(random, 1000 * times);
     lastDigitsAtPlainCorners(random, 4000 * times);
+    lastDigitsAgainstTheEdges(random, 4000 * times);
     strokesThereAndBack();
     std::printf("%d failures\n", failures);
     return failures == 0 ? 0 : 1;
