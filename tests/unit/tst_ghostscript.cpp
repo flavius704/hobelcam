@@ -660,6 +660,27 @@ private slots:
                            "50 0 moveto <00610062> show");
         QTest::newRow("letters by their numbers in a font of fonts that is moved away")
             << boxedCodes << QString() << 3;
+        // Such a procedure tells a letter's width, as Metrics do, and gets ten numbers and a name.
+        QByteArray telling = widths;
+        telling.replace("/Metrics << /l 6000000 /n -6000000 >> def",
+                        "/CDevProc { /l eq { 6000000 } { -6000000 } ifelse "
+                        "11 1 roll 10 -1 roll pop } def");
+        QTest::newRow("a font with a procedure for its widths")
+            << telling + "(ln) show" << QString() << 3;
+        // Measuring that is broken off, many times, must not count for what comes after it.
+        QByteArray stopping = named;
+        stopping.replace("0 0 moveto 90 0 lineto", "stop 0 0 moveto 90 0 lineto");
+        QTest::newRow("after letters that break off")
+            << stopping +
+                   "20 { { 300 200 300 400 moveto <00610061> ashow } stopped { clear } if } "
+                   "repeat " +
+                   font + hiding + ".1 0 (l) ashow" + outside
+            << QString() << 4;
+        // The procedure of a letter may take another font before it gives the box.
+        QByteArray wrapping = boxed;
+        wrapping.replace("{ pop pop 100", "{ pop pop /Helvetica findfont 9 scalefont setfont 100");
+        QTest::newRow("a letter of a moved font that takes another font")
+            << wrapping + "50 0 moveto (aa) show" << QString() << 3;
         // It fails, and what the file defines then must not land among the names used here.
         for (const char* show : {"show", "glyphshow"})
             QTest::newRow((QByteArray(show) + " without anything to show").constData())
