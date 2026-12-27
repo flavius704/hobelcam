@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "proto/host_finder.h"
 #include "proto/registry.h"
+#include "proto/system_path.h"
 #include "support/test_main.h"
 
 #include <QCryptographicHash>
@@ -382,6 +383,32 @@ private slots:
         QCOMPARE(*opened.value().find(before.value()).value(), host.record());
         QVERIFY(QFile::remove(name));
         QVERIFY(!ProjectPath::of(name, For::Existing));
+    }
+
+    // The system gets complete paths only, as it interprets nothing in long ones.
+    void incompletePaths() {
+        QVERIFY(QDir(m_dir->path()).mkpath(QStringLiteral("sub")));
+        const QString whole = file(QStringLiteral("sub"));
+        const auto expected = fileFacts(systemPath(whole));
+        QVERIFY(expected);
+        const QString before = QDir::currentPath();
+        QVERIFY(QDir::setCurrent(m_dir->path()));
+        const QString disk = QDir::currentPath().first(2);
+        QStringList wrong;
+        for (const QString& other :
+             {QStringLiteral("sub"), QStringLiteral("./x/../sub"), disk + QStringLiteral("sub"),
+              QDir::currentPath().sliced(2) + QStringLiteral("/sub"),
+              QDir::currentPath() + QStringLiteral("/x/..//sub/"),
+              QDir::toNativeSeparators(QDir::currentPath()) + QStringLiteral("\\sub")}) {
+            const auto facts = fileFacts(systemPath(other));
+            if (!facts || !facts->isSame(*expected))
+                wrong << other;
+        }
+        QVERIFY(QDir::setCurrent(before));
+        QVERIFY2(wrong.isEmpty(), qPrintable(wrong.join(u' ')));
+        QVERIFY(systemPath({}).empty());
+        QCOMPARE(systemPath(QStringLiteral("//server/share/a")).wstring(),
+                 std::wstring(L"\\\\?\\UNC\\server\\share\\a"));
     }
 
     // The system stores "job.hbl." and "job.hbl " as job.hbl, and "job.hbl:x" is a part of it.

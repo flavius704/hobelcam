@@ -3,6 +3,7 @@
 
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QString>
 
 #include <filesystem>
@@ -13,10 +14,17 @@ namespace hobel::proto {
 inline std::filesystem::path systemPath(const QString& path) {
 #ifdef Q_OS_WIN
     // With this prefix Windows takes more than 260 characters, and every name as it is written.
-    // It has to be a complete path then.
-    const QString whole = QDir::toNativeSeparators(path);
-    if (whole.startsWith(QLatin1StringView("\\\\?\\")) || !QDir::isAbsolutePath(path))
+    // Nothing in it is interpreted then, so it has to be complete and without "..".
+    if (path.isEmpty())
+        return {};
+    QString whole = QDir::toNativeSeparators(path);
+    if (whole.startsWith(QLatin1StringView("\\\\?\\")))
         return whole.toStdWString();
+    // Completing a path can change the names in it, so only where something is missing.
+    const bool isComplete = whole.startsWith(QLatin1StringView("\\\\")) ||
+                            whole.sliced(1).startsWith(QLatin1StringView(":\\"));
+    whole = QDir::toNativeSeparators(
+        QDir::cleanPath(isComplete ? path : QFileInfo(path).absoluteFilePath()));
     if (whole.startsWith(QLatin1StringView("\\\\")))
         return (QStringLiteral("\\\\?\\UNC") + whole.sliced(1)).toStdWString();
     return (QStringLiteral("\\\\?\\") + whole).toStdWString();

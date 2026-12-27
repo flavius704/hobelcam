@@ -201,8 +201,12 @@ doc::Result<ProjectPath> ProjectPath::of(const QString& path, For use) {
         return refusal("not_a_file", translated("\"%1\" is a folder.").arg(path));
 #ifdef Q_OS_WIN
     // As it was given: on the way to `typed` the system may have changed it.
-    const QString given = QDir::fromNativeSeparators(path);
-    if (!isPlainName(name) || !isPlainName(given.sliced(given.lastIndexOf(u'/') + 1)))
+    QString given = QDir::fromNativeSeparators(path);
+    given.remove(0, given.lastIndexOf(u'/') + 1);
+    // "C:job.hbl" is job.hbl in the current folder of that disk.
+    if (path.size() >= 2 && path.at(1) == u':' && path.at(0).isLetter() && given == path)
+        given.remove(0, 2);
+    if (!isPlainName(name) || !isPlainName(given))
         return refusal(
             "invalid_path",
             translated("Windows does not store a file under the name \"%1\".").arg(name));
