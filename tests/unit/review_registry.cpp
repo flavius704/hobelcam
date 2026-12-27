@@ -31,6 +31,7 @@
 #endif
 #ifdef Q_OS_UNIX
 #include <csignal>
+#include <cstdio>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -307,6 +308,31 @@ private slots:
         std::filesystem::create_directory(inner);
         std::filesystem::create_directory_symlink(inner, file(QStringLiteral("d")).toStdString());
         QCOMPARE(codeOf(file(QStringLiteral("d/new.hbl")), For::New), QStringLiteral("not_found"));
+    }
+
+    // Whoever saves puts another file in place of the old one. The old one then has no name left,
+    // which is not the same as several.
+    void replacedAllTheTime() {
+        const QString name = file(QStringLiteral("a.hbl"));
+        const std::string to = name.toStdString();
+        const std::string from = to + ".new";
+        std::ofstream(to) << "0";
+        std::atomic<bool> isDone = false;
+        const std::unique_ptr<QThread> saving(QThread::create([&] {
+            while (!isDone) {
+                std::ofstream(from) << "1";
+                std::rename(from.c_str(), to.c_str());
+            }
+        }));
+        saving->start();
+        QStringList codes;
+        for (int i = 0; i < 20000; ++i)
+            if (const QString code = codeOf(name, For::Existing);
+                !code.isEmpty() && !codes.contains(code))
+                codes << code;
+        isDone = true;
+        saving->wait();
+        QVERIFY2(codes.isEmpty(), qPrintable(codes.join(u' ')));
     }
 
     void otherEntries() {
