@@ -15419,6 +15419,8 @@ private slots:
     void closesOnceTheLastIsCancelled() {
         Workshop shop(1);
         savedOnce(shop);
+        shop.agent.reset(); // or it would be asked about
+        QVERIFY(until([&] { return shop.project().others().empty(); }));
         auto& c = const_cast<ProjectClient&>(shop.project());
         const auto pid = static_cast<pid_t>(pidOf(shop.project().path()));
         QCOMPARE(::kill(pid, SIGSTOP), 0);
