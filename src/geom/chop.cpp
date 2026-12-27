@@ -12,6 +12,7 @@
 #include <functional>
 #include <limits>
 #include <map>
+#include <numbers>
 #include <numeric>
 #include <queue>
 #include <tuple>
@@ -715,6 +716,47 @@ bool isFreeOf(const std::vector<Contour>& drawn, const Bounds& box) {
     });
 }
 
+// The directions in which a straight piece can leave a place and still pass near enough to others.
+class Wedge {
+public:
+    explicit Wedge(Vec2 from) : m_from(from) {}
+
+    void narrow(Vec2 to, double allowed) {
+        const double away = distance(m_from, to);
+        if (away <= allowed)
+            return;
+        const double half = std::asin(allowed / away);
+        const double angle = angleTo(to);
+        if (m_isOpen)
+            m_middle = angle;
+        const double turn = m_isOpen ? 0.0 : fromMiddle(angle);
+        m_isOpen = false;
+        m_low = std::max(m_low, turn - half);
+        m_high = std::min(m_high, turn + half);
+    }
+
+    // Only what is surely outside is not held.
+    bool holds(Vec2 to) const {
+        constexpr double kSpare = 1e-9;
+        if (m_isOpen || to == m_from)
+            return true;
+        const double turn = fromMiddle(angleTo(to));
+        return turn >= m_low - kSpare && turn <= m_high + kSpare;
+    }
+
+private:
+    double angleTo(Vec2 p) const { return std::atan2(p.y - m_from.y, p.x - m_from.x); }
+    double fromMiddle(double angle) const {
+        return std::remainder(angle - m_middle, 2.0 * std::numbers::pi);
+    }
+
+    Vec2 m_from;
+    bool m_isOpen = true;  // in every direction
+    double m_middle = 0.0; // of the first place that narrowed it
+    double m_low = -kInfinity;
+    double m_high = kInfinity;
+};
+
 struct Node {
     int column = 0;
     int row = 0;
@@ -1288,8 +1330,10 @@ private:
         for (std::size_t k = 0; k < m_parts.size(); ++k) {
             const auto body = std::size_t(m_bodies.of(int(k)));
             const Bounds& box = m_parts[body].box;
+            // Where many small ones lie together some have no node, and the way can be far away
+            // from its place there.
             const bool isOnLeft =
-                votes[body] != 0 ? votes[body] > 0 : midpoint(box.min, box.max).x < home;
+                votes[body] != 0 ? votes[body] > 0 : toTheLeft(midpoint(box.min, box.max)) > 0.0;
             m_sides[k] = isCrossed[body] ? Side::Crossed : isOnLeft ? Side::Left : Side::Right;
         }
     }
@@ -1613,69 +1657,134 @@ private:
         const bool canStartMove = isAtEdge(line.front());
         const bool canEndMove = isAtEdge(line.back());
         // How far off the middle it is, as a share of what is allowed; more than 1 if too far.
-        const auto offMiddle = [&](Vec2 a, Vec2 b, std::size_t from, std::size_t to) {
+        const auto offAt = [&](Vec2 a, Vec2 b, std::size_t k) {
+            return stops[k].isOnLine ? distanceToLine(a, b, stops[k].at) / stops[k].leeway : 0.0;
+        };
+        // `worst` becomes the place that is furthest off.
+        const auto offMiddle = [&](Vec2 a, Vec2 b, std::size_t from, std::size_t to,
+                                   std::size_t& worst) {
             double off = std::max(stops[from].off, stops[to].off);
             for (std::size_t k = from; k <= to && off <= 1.0; ++k)
-                if (stops[k].isOnLine)
-                    off = std::max(off, distanceToLine(a, b, stops[k].at) / stops[k].leeway);
+                if (const double here = offAt(a, b, k); here > off) {
+                    off = here;
+                    worst = k;
+                }
             return off;
         };
 
         struct Best {
             double cost = kInfinity;
-            std::size_t before = 0;
+            std::size_t before = 0; // which of the places that are looked at
             Vec2 from; // where the piece to here begins and ends, as an end may have moved
             Vec2 to;
         };
-        std::vector<Best> best(count);
-        best[0].cost = 0.0;
-        for (std::size_t i = 0; i < last; ++i) {
-            if (!mayGoOn())
-                return {};
-            if (best[i].cost == kInfinity)
-                continue;
-            // Along a round gap that is hardly wide enough there are thousands of places, and
-            // nothing but the next ones can be reached from any of them.
-            int misses = 0;
-            int hidden = 0;
-            bool isNext = stops[i].isOnLine;
-            for (std::size_t to = i + 1; to < count && misses < 40 && hidden < 100; ++to) {
-                bool isPossible = false;
-                bool isHidden = false;
-                // The next place of the line itself is always possible.
-                const bool isSure = isNext && stops[to].isOnLine;
-                const auto offer = [&](Vec2 a, Vec2 b) {
-                    // Measuring takes the longest, and here it could change nothing.
-                    if (best[i].cost + 1.0 >= best[to].cost) {
-                        isPossible = true;
-                        return;
-                    }
-                    const double off = offMiddle(a, b, i, to);
-                    isPossible = isPossible || off <= 1.0;
-                    const double all = best[i].cost + 1.0 + off;
-                    if (off > 1.0 || a == b || all >= best[to].cost)
-                        return;
-                    isHidden = !isClear(a, b);
-                    if (!isHidden)
-                        best[to] = {all, i, a, b};
-                };
-                const Vec2 a = stops[i].at;
-                const Vec2 b = stops[to].at;
-                if (isSure && best[i].cost + 1.0 < best[to].cost)
-                    best[to] = {best[i].cost + 1.0, i, a, b};
-                offer(a, b);
-                if (i == 0 && canStartMove)
-                    offer({b.x, a.y}, b);
-                if (to == last && canEndMove)
-                    offer(a, {a.x, b.y});
-                if (isSure)
-                    isNext = false;
-                misses = isPossible ? 0 : misses + 1;
-                hidden = isHidden ? hidden + 1 : 0;
+        // The best way through some of the stops, with pieces that pass at most `reach` of them.
+        // From each to the next one there is a piece that is always possible.
+        const auto bestThrough = [&](const std::vector<std::size_t>& among, std::size_t reach,
+                                     const auto& surePiece) {
+            std::vector<Best> best(among.size());
+            best[0].cost = 0.0;
+            for (std::size_t i = 0; i + 1 < among.size() && mayGoOn(); ++i) {
+                if (best[i].cost == kInfinity)
+                    continue;
+                // Along a round gap that is hardly wide enough there are thousands of places, and
+                // nothing but the next ones can be reached from any of them.
+                int misses = 0;
+                int hidden = 0;
+                std::size_t worst = among[i]; // the place furthest off a piece from here
+                Wedge wedge(stops[among[i]].at);
+                std::size_t inWedge = among[i];
+                const std::size_t end = std::min(among.size(), i + 1 + reach);
+                for (std::size_t to = i + 1; to < end && misses < 40 && hidden < 100; ++to) {
+                    bool isPossible = false;
+                    bool isHidden = false;
+                    while (inWedge < among[to])
+                        if (const Stop& stop = stops[++inWedge]; stop.isOnLine)
+                            wedge.narrow(stop.at, stop.leeway);
+                    const auto offer = [&](Vec2 a, Vec2 b) {
+                        // Measuring takes the longest, and here it could change nothing.
+                        if (best[i].cost + 1.0 >= best[to].cost) {
+                            isPossible = true;
+                            return;
+                        }
+                        if (a == stops[among[i]].at && !wedge.holds(b))
+                            return;
+                        // Mostly the place that was too far off is so again.
+                        const double least = offAt(a, b, worst);
+                        if (least > 1.0)
+                            return;
+                        if (best[i].cost + 1.0 + least >= best[to].cost) {
+                            isPossible = true;
+                            return;
+                        }
+                        const double off = offMiddle(a, b, among[i], among[to], worst);
+                        isPossible = isPossible || off <= 1.0;
+                        const double all = best[i].cost + 1.0 + off;
+                        if (off > 1.0 || a == b || all >= best[to].cost)
+                            return;
+                        isHidden = !isClear(a, b);
+                        if (!isHidden)
+                            best[to] = {all, i, a, b};
+                    };
+                    const Vec2 a = stops[among[i]].at;
+                    const Vec2 b = stops[among[to]].at;
+                    if (const std::optional<Best> sure = surePiece(i, to);
+                        sure && best[i].cost + sure->cost < best[to].cost)
+                        best[to] = {best[i].cost + sure->cost, i, sure->from, sure->to};
+                    offer(a, b);
+                    if (among[i] == 0 && canStartMove)
+                        offer({b.x, a.y}, b);
+                    if (among[to] == last && canEndMove)
+                        offer(a, {a.x, b.y});
+                    misses = isPossible ? 0 : misses + 1;
+                    hidden = isHidden ? hidden + 1 : 0;
+                }
             }
+            return best;
+        };
+
+        // A line along thousands of parts is first straightened over some of its length at a time,
+        // and then only the corners that are left are looked at. It would take minutes otherwise.
+        constexpr std::size_t kMany = 2000;
+        constexpr std::size_t kFar = 300;
+        std::vector<std::size_t> among(count);
+        std::iota(among.begin(), among.end(), std::size_t(0));
+        std::vector<std::size_t> nextOnLine(count, count);
+        for (std::size_t i = last; i-- > 0;)
+            nextOnLine[i] = stops[i + 1].isOnLine ? i + 1 : nextOnLine[i + 1];
+        // It has to be reached from the last one on the line, however many lie between.
+        std::size_t reach = count > kMany ? kFar : count;
+        for (std::size_t i = 0; i < last; ++i)
+            reach = std::max(reach, nextOnLine[i] - i);
+        std::vector<Best> best =
+            bestThrough(among, reach, [&](std::size_t i, std::size_t to) -> std::optional<Best> {
+                if (!stops[i].isOnLine || nextOnLine[i] != to)
+                    return {};
+                return Best{1.0, i, stops[i].at, stops[to].at};
+            });
+        if (m_isStopped)
+            return {};
+        if (count > reach) {
+            std::vector<std::size_t> corners{last};
+            for (std::size_t i = last; i != 0; i = best[i].before)
+                corners.push_back(best[i].before);
+            std::ranges::reverse(corners);
+            std::vector<Best> pieces(corners.size());
+            for (std::size_t i = 1; i < corners.size(); ++i) {
+                pieces[i] = best[corners[i]];
+                pieces[i].cost -= best[corners[i - 1]].cost;
+            }
+            best = bestThrough(corners, corners.size(),
+                               [&](std::size_t i, std::size_t to) -> std::optional<Best> {
+                                   if (to != i + 1)
+                                       return {};
+                                   return pieces[to];
+                               });
+            if (m_isStopped)
+                return {};
         }
-        std::vector<Vec2> result{best[last].to};
-        for (std::size_t i = last; i != 0; i = best[i].before)
+        std::vector<Vec2> result{best.back().to};
+        for (std::size_t i = best.size() - 1; i != 0; i = best[i].before)
             result.push_back(best[i].from);
         std::ranges::reverse(result);
         return result;
