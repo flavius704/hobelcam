@@ -272,6 +272,9 @@ Result<QJsonObject> drawCurveText(CommandContext& context, const Arguments& argu
 
 Result<QJsonObject> changeCurveText(CommandContext& context, const Arguments& arguments,
                                     const CurveTextOutliner& outliner) {
+    if (arguments.has("contour") && !arguments.has("along"))
+        return refusal("missing_argument", QStringLiteral("Of which object is this a contour?"),
+                       QStringLiteral("Give along too."), "along");
     if (const auto any =
             anyGiven(arguments, {"text", "family", "style", "weight", "italic", "em", "align",
                                  "letter_spacing", "along", "offset", "side", "distance"});
@@ -282,9 +285,6 @@ Result<QJsonObject> changeCurveText(CommandContext& context, const Arguments& ar
         return place.error();
     const Path& path = std::get<Path>(place.value().object->content);
     CurveTextShape shape = std::get<CurveTextShape>(path.live);
-    if (arguments.has("contour") && !arguments.has("along"))
-        return refusal("missing_argument", QStringLiteral("Of which object is this a contour?"),
-                       QStringLiteral("Give along too."), "along");
     if (arguments.has("along")) {
         const auto named = namedCurve(context.project(), arguments);
         if (!named)

@@ -88,7 +88,9 @@ Track::Place Track::at(double way) const {
     }
     const Segment& segment = piece->segment;
     const double within = way - piece->from;
-    if (!(within > 0.0))
+    // Rounding leaves some 1e-14 mm behind a node. A cubic split there, with its handle on the
+    // node, would go off in the direction of the rounding.
+    if (!(within > tol::kLength))
         return {segment.start(), segment.startDirection()};
     if (segment.kind() == Segment::Kind::Cubic) {
         const double t = parameterAt(segment, within, piece->length);
