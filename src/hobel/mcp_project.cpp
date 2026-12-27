@@ -88,11 +88,11 @@ void Project::connected() {
     ping();
 
     if (!found.hello.isReady) {
-        sendCommand(m_running->call);
+        sendCommand(m_running->call, &Project::opened);
     } else {
         // Not for a new project: the finder refuses one that is open already.
-        answered(QJsonObject{{text("revision"), qint64(found.hello.revision)},
-                             {text("value"), QJsonObject{{text("already_open"), true}}}});
+        opened(QJsonObject{{text("revision"), qint64(found.hello.revision)},
+                           {text("value"), QJsonObject{{text("already_open"), true}}}});
     }
     readSocket();
     if (m_socket && m_socket->state() != QLocalSocket::ConnectedState)
@@ -161,15 +161,23 @@ void Project::sendNext() {
                        (call.name == u"project.close" && call.args.value(u"save").toBool());
     if (saves && !call.args.contains(u"path"))
         call.args.insert(text("path"), m_path);
-    sendCommand(call);
+    sendCommand(call, &Project::answered);
 }
 
-void Project::sendCommand(const Call& call) {
+void Project::sendCommand(const Call& call, void (Project::*reply)(const Outcome&)) {
     QJsonObject params = call.controls;
     params.insert(text("name"), call.name);
     params.insert(text("args"), call.args);
-    m_runningId =
-        send(text("command"), params, [this](const Outcome& outcome) { answered(outcome); });
+    m_runningId = send(text("command"), params,
+                       [this, reply](const Outcome& outcome) { (this->*reply)(outcome); });
+}
+
+void Project::opened(const Outcome& outcome) {
+    if (std::holds_alternative<proto::RpcError>(outcome))
+        return answered(outcome);
+    // The host tells every client where the file is after hello and again after it has loaded.
+    m_opened = outcome;
+    m_runningId = 0;
 }
 
 void Project::answered(const Outcome& outcome) {
@@ -270,7 +278,9 @@ void Project::take(const proto::Frame& frame) {
         const QString path = params.value(u"path").toString();
         m_file = params.value(u"shown").toString();
         if (std::exchange(m_path, path) != path)
-            emit moved();
+            emit moved(); // this can be the end
+        if (const auto opened = std::exchange(m_opened, std::nullopt); opened && !m_over)
+            answered(*opened);
     } else if (method == u"session.detached") {
         m_isOwner = false; // a window has taken over
     } else if (method == u"session.closing") {

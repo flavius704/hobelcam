@@ -2,8 +2,10 @@
 // docs/mcp.md: the messages of both revisions, the tools, the directories, and projects in real
 // hosts. An agent is played by calling the server directly, and at the end over real pipes.
 #include "doc/commands.h"
+#include "hobel/journal.h"
 #include "hobel/mcp_server.h"
 #include "hobel/mcp_tools.h"
+#include "io/staged_file.h"
 #include "support/peer.h"
 #include "support/small_pdf.h"
 #include "support/test_main.h"
@@ -852,6 +854,63 @@ private slots:
         const int again = agent.sendTool("project_save", handle);
         QVERIFY(gui->until([&] { return agent.isAnswered(again); }));
         QVERIFY(agent.valueOf(again).value(str("path")).toString().endsWith(str("/w/other.hbl")));
+    }
+
+    // The file of a save was written, and then the host died before it could say so.
+    void recoveredElsewhere_data() {
+        QTest::addColumn<QString>("target");
+        QTest::newRow("inside") << str("w/other.hbl");
+        QTest::newRow("outside") << str("wide/other.hbl");
+    }
+    void recoveredElsewhere() {
+        QFETCH(const QString, target);
+        const auto pathOf = [](const QString& of) {
+            return ProjectPath::of(of, ProjectPath::For::Existing).value();
+        };
+        const auto journalOf = [&](const QString& of) {
+            return host::JournalFolder::ofUser().file(pathOf(of).key());
+        };
+        const auto bytesOf = [](const QString& of) {
+            QFile f(of);
+            return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+        };
+        const QString from = makeProject("w/job.hbl");
+        const QString to = m_dir->path() + u'/' + target;
+        const auto gui = window(from);
+        QVERIFY(gui);
+        QCOMPARE(
+            doneAt(gui->command("draw.circle",
+                                obj({{"on", "l1"}, {"centre", QJsonArray{9, 9}}, {"radius", 1}}))),
+            1);
+        const QByteArray before = bytesOf(journalOf(from));
+        QVERIFY(!before.isEmpty());
+        QCOMPARE(codeOf(gui->command("project.save-as", obj({{"path", to}}))), QString());
+        gui->process->kill();
+        QVERIFY(gui->process->waitForFinished(kLong));
+        QVERIFY(QFile::remove(journalOf(to)));
+        QVERIFY(write(journalOf(from), before));
+        {
+            const doc::Registry none;
+            const auto found =
+                host::Journal::find(host::JournalFolder::ofUser(), pathOf(from), none);
+            QVERIFY(found && found.value());
+            found.value()->journal->saving({pathOf(to), io::contentHash(bytesOf(to)), 1});
+        }
+
+        Agent agent(root());
+        agent.begin();
+        const QJsonObject recovered =
+            agent.tool("run_command", obj({{"command", "project.recover"}, {"path", from}}));
+        if (target.startsWith(u"wide")) {
+            QCOMPARE(codeOf(recovered), str("outside_roots"));
+            return;
+        }
+        QCOMPARE(recovered.value(str("file")), QJsonValue(pathOf(to).file()));
+        const QJsonObject handle = obj({{"project", recovered.value(str("project"))}});
+        QVERIFY(agent.tool("project_save", handle)
+                    .value(str("path"))
+                    .toString()
+                    .endsWith(str("/w/other.hbl")));
     }
 
     // ---- Handles
