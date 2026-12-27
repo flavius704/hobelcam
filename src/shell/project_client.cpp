@@ -353,6 +353,8 @@ void ProjectClient::finished(const Outcome& outcome) {
         for (const char* list : {"created", "changed", "deleted"})
             hasIds = hasIds || !result->value(text(list)).toArray().isEmpty();
         fate = hasIds || isHistory(done.name) ? Asked::Fate::Done : Asked::Fate::Nothing;
+        if (done.name == u"project.undo" && !done.isPreview)
+            emit undone(revision);
         // If this was the next revision, nobody else made one in between, and nothing unseen
         // is in it. A preview makes none: its revision may be one by somebody else.
         if (hasIds && !done.isPreview) {
@@ -493,10 +495,14 @@ void ProjectClient::takeNotification(const proto::Notification& notification) {
         emit othersChanged();
     } else if (method == u"activity.queued" || method == u"activity.started") {
         m_activities[params.value(text("activity")).toInteger()] = {
-            params.value(text("client")).toInteger(), params.value(text("command")).toString()};
+            params.value(text("client")).toInteger(), params.value(text("command")).toString(),
+            params.value(text("dry_run")).toBool()};
         emit othersChanged();
     } else if (method == u"activity.ended") {
-        m_activities.erase(params.value(text("activity")).toInteger());
+        const auto ended = m_activities.extract(params.value(text("activity")).toInteger());
+        if (ended && ended.mapped().command == u"project.undo" && !ended.mapped().isPreview &&
+            params.value(text("outcome")).toString() == u"done")
+            emit undone(params.value(text("revision")).toInteger());
         emit othersChanged();
     } else if (method == u"selection.changed") {
         emit selectionAnnounced(params.value(text("generation")).toInteger(),

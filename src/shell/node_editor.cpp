@@ -771,12 +771,12 @@ std::optional<NodeEdit> NodeEditor::remove() {
 std::optional<NodeEdit> NodeEditor::removeSegments() {
     const std::vector<Chosen> meant = segmentsMeant();
     std::vector<Part> parts;
+    // Nothing is chosen in any of them, or once more would take away something else.
     for (std::size_t p = 0; p < m_parts.size(); ++p) {
         if (!isAny(meant[p])) {
-            parts.push_back(m_parts[p]);
+            parts.emplace_back(m_parts[p].contour);
             continue;
         }
-        // None of these is chosen, or once more would take away what is beside the gap.
         for (Contour& piece : geom::removeSegments(m_parts[p].contour, meant[p]))
             parts.emplace_back(std::move(piece));
     }

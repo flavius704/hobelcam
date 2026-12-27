@@ -320,6 +320,9 @@ void ProjectTab::start(proto::Mode mode) {
     ProjectClient* client = m_client.get();
     connect(client, &ProjectClient::stateChanged, this, &ProjectTab::showState,
             Qt::QueuedConnection);
+    m_undos.clear();
+    connect(client, &ProjectClient::undone, this,
+            [this](qint64 revision) { m_undos.push_back(revision); });
     // Queued, and by then there can be another client.
     connect(
         client, &ProjectClient::unoccupied, this,
@@ -1564,7 +1567,9 @@ void ProjectTab::copyBy(const std::vector<doc::Id>& ids, const Transformer::Call
     m_copy->change(ids, call.command, call.args, tr("Nothing was copied."),
                    [this, by, from = *m_copy->selection()](const QJsonObject& result) {
                        // What was undone cannot come back after this.
-                       std::erase_if(m_copied, [](const Copied& each) { return !each.isThere; });
+                       std::erase_if(m_copied, [](const Copied& each) {
+                           return each.state == Copied::State::Expected;
+                       });
                        Copied copied{from, {}, by};
                        const QJsonObject value = result.value(text("value")).toObject();
                        if (value.contains(text("ids_total")))
@@ -1577,7 +1582,12 @@ void ProjectTab::copyBy(const std::vector<doc::Id>& ids, const Transformer::Call
 }
 
 bool ProjectTab::followCopies() {
-    if (m_copied.empty() || !isReady())
+    if (!isReady())
+        return false;
+    const bool wasUndone = std::erase_if(m_undos, [&](std::int64_t revision) {
+                               return revision <= m_copy->view()->revision;
+                           }) > 0;
+    if (m_copied.empty())
         return false;
     // One of each stands for all of them.
     IdSet looked;
@@ -1594,19 +1604,21 @@ bool ProjectTab::followCopies() {
     geom::Vec2 by;
     // Several steps may have come at once.
     for (Copied& each : m_copied | std::views::reverse) {
-        if (!each.isThere || there.contains(*each.made.begin()))
+        if (each.state != Copied::State::There || there.contains(*each.made.begin()))
             continue;
-        each.isThere = false;
-        if (now == each.made) {
+        // What is deleted must not lead to the original, or the next Delete takes that too.
+        each.state = wasUndone ? Copied::State::Expected : Copied::State::Deleted;
+        if (wasUndone && now == each.made) {
             now = each.from;
             by = by - each.by;
         }
     }
     for (Copied& each : m_copied) {
-        if (each.isThere || !there.contains(*each.made.begin()))
+        if (each.state == Copied::State::There || !there.contains(*each.made.begin()))
             continue;
-        each.isThere = true;
-        if (now == each.from) {
+        const bool isBack =
+            std::exchange(each.state, Copied::State::There) == Copied::State::Deleted;
+        if (!isBack && now == each.from) {
             now = each.made;
             by = by + each.by;
         }

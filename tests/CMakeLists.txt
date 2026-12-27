@@ -60,6 +60,8 @@ hobel_test(tst_path_commands SOURCES unit/tst_path_commands.cpp unit/doc_samples
 hobel_test(review_node_commands SOURCES unit/review_node_commands.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
 target_compile_options(review_node_commands PRIVATE -UQT_NO_CAST_FROM_ASCII)
+hobel_test(review_remove_segments SOURCES unit/review_remove_segments.cpp unit/doc_samples.h
+    DEPENDS hobel_doc)
 hobel_test(tst_node_commands SOURCES unit/tst_node_commands.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
 hobel_test(tst_doubled_commands SOURCES unit/tst_doubled_commands.cpp unit/doc_samples.h
@@ -309,6 +311,11 @@ if(UNIX) # hosts are stopped with signals
   target_compile_definitions(review_layers_by PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>"
       HOBEL_STUB_CDR="$<TARGET_FILE:stub_cdr>" HOBEL_STUB_DWG2DXF="$<TARGET_FILE:stub_dwg2dxf>")
   add_dependencies(review_layers_by hobel stub_cdr stub_dwg2dxf)
+  hobel_test(review_copies SOURCES unit/review_copies.cpp support/peer.h
+      support/widget_test_main.h
+      DEPENDS hobel_shell)
+  target_compile_definitions(review_copies PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>")
+  add_dependencies(review_copies hobel)
 endif()
 # Full of command names and arguments, so with plain string literals.
 hobel_test(review_preconditions SOURCES unit/review_preconditions.cpp unit/doc_samples.h DEPENDS hobel_doc)
