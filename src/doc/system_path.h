@@ -26,6 +26,9 @@ inline std::filesystem::path systemPath(const QString& path) {
                             whole.sliced(1).startsWith(QLatin1StringView(":\\"));
     whole = QDir::toNativeSeparators(
         QDir::cleanPath(isComplete ? path : QFileInfo(path).absoluteFilePath()));
+    // Above the root is the root.
+    while (whole.sliced(1).startsWith(QLatin1StringView(":\\..\\")))
+        whole.remove(2, 3);
     if (whole.startsWith(QLatin1StringView("\\\\")))
         return (QStringLiteral("\\\\?\\UNC") + whole.sliced(1)).toStdWString();
     return (QStringLiteral("\\\\?\\") + whole).toStdWString();

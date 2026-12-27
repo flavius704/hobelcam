@@ -147,13 +147,26 @@ bool isPlainName(const QString& name) {
 QString absolute(const QString& path) {
 #ifdef Q_OS_WIN
     // There the system itself takes ".." off first.
-    return QDir::cleanPath(QFileInfo(path).absoluteFilePath());
+    const auto whole = completePath(QDir::toNativeSeparators(path).toStdWString());
+    QString result = whole ? QDir::fromNativeSeparators(QString::fromStdWString(*whole)) : path;
+    constexpr qsizetype kRoot = 3; // "C:/"
 #else
     QString result = path.startsWith(u'/') ? path : QDir::currentPath() + u'/' + path;
-    while (result.size() > 1 && result.endsWith(u'/'))
+    constexpr qsizetype kRoot = 1;
+#endif
+    while (result.size() > kRoot && result.endsWith(u'/'))
         result.chop(1);
     return result;
+}
+
+// Where the path leads after all links. Empty if nothing is there.
+QString withoutLinks(const QString& path) {
+#ifdef Q_OS_WIN
+    // Qt keeps the names there as they were typed, and Windows has a second, short one for many.
+    if (const auto found = finalPath(doc::systemPath(path)))
+        return QDir::fromNativeSeparators(QString::fromStdWString(*found));
 #endif
+    return QFileInfo(path).canonicalFilePath();
 }
 
 } // namespace
@@ -224,13 +237,13 @@ doc::Result<ProjectPath> ProjectPath::of(const QString& path, For use) {
             return refusal("already_exists", translated("\"%1\" already exists.").arg(path));
         if (name == u"." || name == u"..")
             return refusal("not_a_file", translated("\"%1\" is a folder.").arg(path));
-        const QString folder = QFileInfo(parent).canonicalFilePath();
+        const QString folder = withoutLinks(parent);
         if (folder.isEmpty() || !QFileInfo(folder).isDir())
             return refusal("not_found",
                            translated("The folder \"%1\" does not exist.").arg(parent));
         canonical = (folder.endsWith(u'/') ? folder : folder + u'/') + name;
     } else {
-        canonical = QFileInfo(typed).canonicalFilePath();
+        canonical = withoutLinks(typed);
         const auto target =
             canonical.isEmpty() ? std::nullopt : fileFacts(doc::systemPath(canonical));
         if (!target)

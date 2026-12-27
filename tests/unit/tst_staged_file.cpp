@@ -475,7 +475,8 @@ private slots:
                   << folder.first(2) + name << folder.sliced(2) + u'/' + name
                   << native.sliced(2) + u'\\' + name
                   << folder.first(1).toLower() + folder.sliced(1) + u'/' + name
-                  << str("\\\\?\\") + native + u'\\' + name;
+                  << str("\\\\?\\") + native + u'\\' + name
+                  << folder.first(2) + str("/..") + folder.sliced(2) + u'/' + name;
 #endif
         const QString before = QDir::currentPath();
         QVERIFY(QDir::setCurrent(folder));
