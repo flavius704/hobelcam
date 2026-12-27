@@ -616,6 +616,10 @@ private slots:
         QTest::newRow("hatched circle")
             << QByteArray("50 50 20 0 360 arc clip newpath "
                           "0 .7 100 { dup 0 moveto 100 lineto stroke } for");
+        // Many paths lie within a dot of the clip, none of them in it.
+        QTest::newRow("lines that go on beside the clip")
+            << QByteArray("0 0 100 100 rectclip 0 1 60 { /i exch def 100 i .05 mul add i moveto "
+                          "0 .5 rlineto stroke } for 10 10 moveto 90 90 lineto stroke");
     }
     void hiddenIsNotLeftOut() {
         if (!m_isThere)
@@ -807,6 +811,15 @@ private slots:
         QVERIFY(reply);
         QCOMPARE(notesOf(reply.value()), QStringList{u"left_out"_s});
         QCOMPARE(reply.value().value.value(u"notes"_s)[0][u"count"_s].toInt(), 5);
+        // Also where others lie just outside of a clip, and are not counted.
+        const auto both =
+            import(eps("gsave 0 0 100 100 rectclip 0 1 60 { .05 mul 100.05 add 10 moveto 0 .5 "
+                       "rlineto stroke } for grestore " +
+                       lines));
+        QVERIFY(both);
+        const qsizetype at = notesOf(both.value()).indexOf(u"left_out"_s);
+        QVERIFY(at >= 0);
+        QCOMPARE(both.value().value.value(u"notes"_s)[at][u"count"_s].toInt(), 5);
     }
 
     // Each holds the one before ten times, with so many others between that none is remembered. All

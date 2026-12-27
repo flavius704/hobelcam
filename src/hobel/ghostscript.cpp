@@ -38,6 +38,10 @@ constexpr double kMargin = 50.0;
 // The pen of letters that are only outlined keeps its matrix, and a very flat and slanted one moves
 // them by hundreds of points. If less comes than in the rough version, this is tried.
 constexpr double kWideMargin = 5000.0;
+// If there is still less, the rough version may only show what lies just outside of a clip, as it
+// rounds to whole points. So it is made once more on this page of 50 m, which has room for finer
+// dots and still for lines that a pen moves.
+constexpr double kWidestMargin = 70000.0;
 // A file whose units are metres makes much of the steps. Such a drawing is made larger instead of
 // taking more dots. In millimetres, and at most so many times.
 constexpr double kFineStep = 1e-4;
@@ -503,6 +507,19 @@ Page pageAround(geom::Bounds bounds, double margin, double millimetresPerPoint) 
     return page;
 }
 
+// The rough version with finer dots. They come from making the drawing larger. The resolution
+// stays, so that nothing is lost, or drawn otherwise by the file, that only the final one leaves
+// out.
+Page closerRoughPage(const geom::Bounds& bounds) {
+    Page page = pageAround(bounds, kWidestMargin, 0.0);
+    const int times = page.resolution / kRoughPage.resolution;
+    page.resolution = kRoughPage.resolution;
+    page.magnified *= times;
+    for (qint64* const size : {&page.x, &page.y, &page.width, &page.height})
+        *size *= times;
+    return page;
+}
+
 // The bounds that kWritesBounds wrote for this page, the first one being 1.
 geom::Bounds writtenBounds(const QByteArray& written, qint64 page) {
     geom::Bounds bounds;
@@ -644,6 +661,13 @@ Result<qint64> convertPostScript(const doc::CommandContext& context, QByteArrayV
         missing = around == margin ? now : std::min(missing, now);
         if (missing == 0)
             break;
+        if (around == margin)
+            continue;
+        const auto closer = contentOf(closerRoughPage(bounds), false);
+        if (closer)
+            missing = std::min(missing, missingIn(fine.value(), closer.value()));
+        else if (closer.error().code == u"cancelled")
+            return closer.error();
     }
     return missing;
 }
