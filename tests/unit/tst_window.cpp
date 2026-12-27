@@ -13439,6 +13439,74 @@ private slots:
         QCOMPARE(Nodes::of(shop.project().view(), 1), second);
     }
 
+    // ---- Review of 6ee782e
+
+    // An object is clicked, and before the host has said whether it has nodes, another one, or also
+    // a node of that. What is chosen in the end must not depend on how fast the clicks come.
+    void clicksOneAfterAnotherAtOnce_data() {
+        QTest::addColumn<bool>("isSlow");
+        QTest::addColumn<QString>("between");
+        QTest::addColumn<bool>("hasNode");
+        for (const bool isSlow : {true, false})
+            for (const char* between : {"path", "group", "gone"})
+                for (const bool hasNode : {false, true})
+                    QTest::newRow(qPrintable(str(isSlow ? "slowly, " : "at once, ") + str(between) +
+                                             str(hasNode ? ", node" : "")))
+                        << isSlow << str(between) << hasNode;
+    }
+    void clicksOneAfterAnotherAtOnce() {
+        QFETCH(const bool, isSlow);
+        QFETCH(const QString, between);
+        QFETCH(const bool, hasNode);
+        Workshop shop(3);
+        rectangleAt(shop, {10, 100}, 50, 30);
+        savedOnce(shop);
+        if (between == u"group")
+            QVERIFY(doneAt(shop.agent->command("arrange.group", obj({{"objects", str("v2 v3")}}))) >
+                    0);
+        QVERIFY(shop.settles());
+        takeNodes(shop);
+        const auto& all = shop.canvas().view()->sheets[0].layers[0].drawables;
+        const doc::Id second = all[1]->id;
+        const doc::Id last = all.back()->id;
+        if (between == u"gone")
+            QVERIFY(shop.isDoneUnseen("arrange.delete", obj({{"objects", second}})));
+        const auto click = [&](geom::Vec2 point) {
+            shop.click(point);
+            if (isSlow)
+                settleAll(shop);
+        };
+        click({135, 10});
+        click({35, 100});
+        if (hasNode)
+            click({60, 130});
+        settleAll(shop);
+        QVERIFY2(isSelected(shop, {last}), qPrintable(shop.selected().join(u' ')));
+        QCOMPARE(Nodes{shop}.field("x").isEnabled(), hasNode);
+        if (hasNode)
+            QVERIFY(Nodes{shop}.isAt("60", "130"));
+    }
+
+    // The same with a delete behind it, before the first answer.
+    void clicksOneAfterAnotherAndDeletes() {
+        Workshop shop(3);
+        savedOnce(shop);
+        takeNodes(shop);
+        shop.click({135, 10});
+        shop.click({235, 10});
+        shop.click({260, 40});
+        action(shop.window, "Delete")->trigger();
+        action(shop.window, "Save")->trigger();
+        settleAll(shop);
+        settleAll(shop);
+        const auto of = [&](std::size_t i) { return Nodes::of(shop.project().view(), i); };
+        QCOMPARE(shop.messages.join(u'|'), QString());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(3));
+        QCOMPARE(of(0), str("10,10 60,10 60,40 10,40"));
+        QCOMPARE(of(1), str("110,10 160,10 160,40 110,40"));
+        QCOMPARE(of(2), str("210,10 260,10 210,40"));
+    }
+
     // The first side is clicked where a move has put it that is refused then, as the layer has been
     // locked. Another side of the object is there now, and nobody has clicked that.
     void sideOfAMoveThatIsRefused() {
