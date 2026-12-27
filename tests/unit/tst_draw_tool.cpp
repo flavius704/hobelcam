@@ -1146,6 +1146,137 @@ private slots:
             }
     }
 
+    // Every field, by numbers alone.
+    void anyFieldTypedOverAndTakenBack() {
+        for (const Shape shape : {Shape::Rectangle, Shape::Circle, Shape::Ellipse, Shape::Polygon,
+                                  Shape::Star, Shape::Arc, Shape::Text}) {
+            Drawing drawing = shape == Shape::Text ? written("Ab") : start(shape);
+            const double numbers[] = {50.125, 60, 70, 40, 12};
+            const std::size_t fields = drawing.numbers().size();
+            for (std::size_t i = 0; i < fields; ++i)
+                drawing.type(i, i < 5 ? numbers[i] : 33.0);
+            if (shape == Shape::Arc)
+                drawing.type(4, 40);
+            auto again = drawing.ifRefused();
+            QVERIFY(again);
+            const std::vector<double> before = again->numbers();
+            const QString made = madeBy(*again);
+            QVERIFY2(made != str("nothing") || shape == Shape::Text, toolOf(shape).name);
+            for (std::size_t i = 0; i < fields; ++i) {
+                for (const std::optional<double> over :
+                     {std::optional(5.0), std::optional<double>()}) {
+                    again->type(i, over);
+                    again->takeBack(i, before[i]);
+                    QVERIFY(again->isTyped(i) && !again->isWrong(i));
+                    QCOMPARE(again->numbers(), before);
+                    QCOMPARE(madeBy(*again), made);
+                }
+            }
+        }
+    }
+
+    // Typed over and taken back is as if that had never been, whatever happens before and between.
+    void takenBackWhateverHappens() {
+        std::mt19937 dice(42);
+        const auto roll = [&](std::size_t sides) { return std::size_t(dice()) % sides; };
+        const Shape shapes[] = {Shape::Rectangle, Shape::Circle, Shape::Ellipse, Shape::Polygon,
+                                Shape::Star,      Shape::Arc,    Shape::Arc,     Shape::Text};
+        const double usual[] = {50, 60, 120, 60, 40, 33};
+        const auto place = [&] {
+            return Drawing::Pointer{{10.0 * double(roll(20)), 10.0 * double(roll(20)) + 3.0},
+                                    roll(2) ? 0.0 : 1.0};
+        };
+        int compared = 0, clicked = 0, ofEnds = 0;
+        for (int run = 0; run < 40000; ++run) {
+            const Shape shape = shapes[roll(8)];
+            Drawing drawing = shape == Shape::Text ? written("Ab") : start(shape);
+            const std::size_t fields = drawing.numbers().size();
+            // Some typed, the rest by the mouse, before or after.
+            if (roll(2))
+                drawing.press(place());
+            for (std::size_t i = 0; i < fields; ++i)
+                if (roll(3))
+                    drawing.type(i, shape == Shape::Arc || i < 3 ? usual[i] : 30.0);
+            drawing.moveTo(place());
+            if (shape == Shape::Arc && drawing.isBegun() && !drawing.isEndSet())
+                drawing.press(place());
+            drawing.moveTo(place());
+            auto again = drawing.ifRefused();
+            if (!again)
+                continue;
+            std::vector<bool> isNoted;
+            for (std::size_t i = 0; i < fields; ++i)
+                isNoted.push_back(drawing.isTyped(i) && !drawing.isWrong(i));
+            const std::vector<double> sent = drawing.numbers();
+            const std::size_t field = roll(fields);
+            const auto happens = [&](std::vector<Drawing*> all) {
+                const std::size_t what = roll(5);
+                const Drawing::Pointer at = place();
+                const std::size_t other = (field + 1 + roll(fields - 1)) % fields;
+                bool isGoingOn = true;
+                for (Drawing* one : all) {
+                    const bool isEnd = one->isEndSet();
+                    if (what == 0 && one->press(at)) {
+                        isGoingOn = false;
+                    } else if (what == 1) {
+                        one->moveTo(at);
+                    } else if (what == 2) {
+                        one->type(other, 45.0);
+                    } else if (what == 3 && one->takeBackPoint()) {
+                        for (std::size_t i = isEnd ? 2 : 0; i < fields; ++i)
+                            isNoted[i] = false;
+                    } else if (what == 4 && shape == Shape::Text) {
+                        Drawing next = start(shape);
+                        next.type(other, 45.0);
+                        one->typeAsIn(next);
+                        isNoted[other] = false;
+                    }
+                }
+                clicked += what == 0;
+                return isGoingOn;
+            };
+            bool isGoingOn = true;
+            for (std::size_t i = roll(4); i > 0 && isGoingOn; --i)
+                isGoingOn = happens({&*again});
+            if (!isGoingOn || !isNoted[field])
+                continue;
+            Drawing left = *again;
+            left.type(field, sent[field]);
+            Drawing over = left;
+            // With no number a click chooses no end, and that is another way to go.
+            const bool isNumber = roll(3) > 0;
+            over.type(field, isNumber ? std::optional(35.0) : std::nullopt);
+            for (std::size_t i = isNumber ? roll(3) : 0; i > 0 && isGoingOn; --i)
+                isGoingOn = happens({&left, &over});
+            if (!isGoingOn || !isNoted[field])
+                continue;
+            over.takeBack(field, sent[field]);
+            const Drawing::Pointer at = place();
+            left.moveTo(at);
+            over.moveTo(at);
+            ++compared;
+            ofEnds += left.isEndSet();
+            const QByteArray which = QByteArray(toolOf(shape).name) + ' ' +
+                                     QByteArray::number(int(field)) + ", run " +
+                                     QByteArray::number(run);
+            QVERIFY2(over.isTyped(field) && !over.isWrong(field), which);
+            QVERIFY2(over.numbers()[field] == sent[field], which);
+            // An arc without an end has no radius yet, and shows the last one there was.
+            const bool hasRadius =
+                shape != Shape::Arc || left.isEndSet() || !left.isBegun() || left.isTyped(4);
+            for (std::size_t i = 0; i < fields; ++i)
+                if (i != 4 || hasRadius)
+                    QVERIFY2(over.numbers()[i] == left.numbers()[i], which);
+            QVERIFY2(over.isBegun() == left.isBegun(), which);
+            QVERIFY2(over.isEndSet() == left.isEndSet(), which);
+            QVERIFY2(madeBy(over) == madeBy(left), which);
+            for (std::size_t i = 0; i < fields; ++i)
+                QVERIFY2(over.isTyped(i) == left.isTyped(i), which);
+        }
+        qInfo() << compared << "compared," << clicked << "clicks," << ofEnds << "with a chosen end";
+        QVERIFY(compared > 5000 && ofEnds > 500);
+    }
+
     // X was sent as 50. The field shows the mouse at 100 when 60 is typed for the next text, then
     // the first one is refused. Nobody typed 100.
     void numberTypedMeanwhileIsNotTheOneSent() {

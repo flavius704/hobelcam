@@ -15515,6 +15515,133 @@ private slots:
             QVERIFY(std::abs(drawing.numbers()[0] - 200.0) < 1.0);
     }
 
+    // What else can happen to X between sending the text and its refusal.
+    void numbersWhileATextWasOnItsWay_data() {
+        QTest::addColumn<QStringList>("typed");
+        QTest::addColumn<bool>("isUndoneBefore");
+        QTest::addColumn<bool>("isOf50"); // or else the mouse's, once all is undone
+        QTest::newRow("undone before the refusal") << QStringList{str("60")} << true << true;
+        QTest::newRow("no number") << QStringList{str("-")} << false << false;
+        QTest::newRow("the same number") << QStringList{str("50")} << false << false;
+        QTest::newRow("two after each other")
+            << QStringList{str("60"), str("70")} << false << false;
+        QTest::newRow("nothing") << QStringList{} << false << true;
+    }
+    void numbersWhileATextWasOnItsWay() {
+        QFETCH(QStringList, typed);
+        QFETCH(bool, isUndoneBefore);
+        QFETCH(bool, isOf50);
+        QSettings().remove(str("draw"));
+        Workshop shop(0);
+        shop.canvas().setSnapping(false);
+        action(shop.window, "Text")->trigger();
+        const Writing writing{shop};
+        const QString lacking = str("Long words ") + QChar(0xE123);
+        writing.text().setPlainText(lacking);
+        shop.go({250, 150});
+        writing.strip.type(str("x 50"));
+        shop.click({300, 200});
+        shop.go({350, 250});
+        QLineEdit& line = writing.strip.number("x");
+        const auto undo = [&] {
+            line.setFocus();
+            for (int i = 0; i < 20 && line.isUndoAvailable(); ++i)
+                QTest::keyClick(&line, Qt::Key_Z, Qt::ControlModifier);
+        };
+        for (const QString& number : typed) {
+            line.setFocus();
+            line.selectAll();
+            QTest::keyClicks(&line, number);
+        }
+        if (isUndoneBefore)
+            undo();
+        QCOMPARE(shop.messages, QStringList{});
+        QVERIFY(until([&] { return !shop.messages.isEmpty(); }));
+        QCOMPARE(writing.text().toPlainText(), lacking);
+        const Drawing& drawing = *shop.canvas().drawing();
+        QVERIFY(drawing.isTyped(0));
+        QCOMPARE(line.text(), typed.isEmpty() || isUndoneBefore ? str("50") : typed.back());
+        if (isOf50) {
+            line.selectAll();
+            QTest::keyClicks(&line, str("7"));
+            QCOMPARE(drawing.numbers()[0], 7.0);
+        }
+        undo();
+        shop.go({200, 120});
+        QCOMPARE(drawing.isTyped(0), isOf50);
+        if (isOf50)
+            QCOMPARE(drawing.numbers()[0], 50.0);
+        else
+            QVERIFY(std::abs(drawing.numbers()[0] - 200.0) < 1.0);
+        QCOMPARE(readNumber(line.text()), std::optional(drawing.numbers()[0]));
+    }
+
+    // A number typed over before the click. Then Undo, Undo once more, Redo and Undo.
+    void undoneAcrossAClickAfterARefusal() {
+        Workshop shop(2);
+        shop.canvas().setSnapping(false);
+        action(shop.window, "Arc")->trigger();
+        const Strip strip{shop};
+        QVERIFY(shop.settles());
+        strip.type(str("x 50 y 60 end-x 120 end-y 60 radius 40"));
+        QVERIFY(shop.isDoneUnseen("layer.lock", obj({{"id", "l1"}})));
+        strip.enter("radius");
+        QVERIFY(until([&] { return !shop.messages.isEmpty(); }));
+        QVERIFY(doneAt(shop.agent->command("layer.lock", obj({{"id", "l1"}, {"locked", false}}))) >
+                0);
+        QVERIFY(shop.settles());
+        const Drawing& drawing = *shop.canvas().drawing();
+        for (const char* name : {"x", "end-x", "radius"}) {
+            QLineEdit& line = strip.number(name);
+            const QString sent = line.text();
+            const std::vector<double> before = drawing.numbers();
+            strip.type(str(name) + str(" 45"));
+            QVERIFY(drawing.numbers() != before);
+            if (!drawing.isBegun())
+                shop.click({150, 150});
+            QVERIFY(drawing.isBegun());
+            QVERIFY(line.isUndoAvailable());
+            line.setFocus();
+            for (int round = 0; round < 3; ++round) {
+                for (int i = 0; i < 9 && line.isUndoAvailable(); ++i)
+                    QTest::keyClick(&line, Qt::Key_Z, Qt::ControlModifier);
+                QCOMPARE(line.text(), sent);
+                QCOMPARE(drawing.numbers(), before);
+                QVERIFY(drawing.isEndSet());
+                for (int i = 0; i < 9 && line.isRedoAvailable(); ++i)
+                    QTest::keyClick(&line, Qt::Key_Z, Qt::ControlModifier | Qt::ShiftModifier);
+                QCOMPARE(line.text(), str("45"));
+                QVERIFY(drawing.numbers() != before);
+            }
+            for (int i = 0; i < 9 && line.isUndoAvailable(); ++i)
+                QTest::keyClick(&line, Qt::Key_Z, Qt::ControlModifier);
+            QCOMPARE(drawing.numbers(), before);
+        }
+        // There is nothing left to undo in the field, so the end is taken back, as after any click.
+        QLineEdit& line = strip.number("x");
+        line.setFocus();
+        QVERIFY(!line.isUndoAvailable());
+        QTest::keyClick(&line, Qt::Key_Z, Qt::ControlModifier);
+        QVERIFY(drawing.isBegun());
+        QVERIFY(!drawing.isEndSet());
+        QVERIFY(!drawing.isTyped(2) && !drawing.isTyped(3) && !drawing.isTyped(4));
+        QVERIFY(drawing.isTyped(0));
+        QCOMPARE(line.text(), str("50"));
+        // The end is the mouse's from here on, also if a number of it is undone.
+        QLineEdit& end = strip.number("end-x");
+        strip.type(str("end-x 45"));
+        for (int i = 0; i < 9 && end.isUndoAvailable(); ++i)
+            QTest::keyClick(&end, Qt::Key_Z, Qt::ControlModifier);
+        QVERIFY(!drawing.isTyped(2));
+        shop.go({170, 130});
+        QVERIFY(std::abs(drawing.numbers()[2] - 170.0) < 1.0);
+        // And once more: nothing is left of it.
+        line.setFocus();
+        QTest::keyClick(&line, Qt::Key_Z, Qt::ControlModifier);
+        QVERIFY(!drawing.isBegun());
+        QVERIFY(!drawing.isAnyTyped());
+    }
+
     // An arc by numbers is refused, and then begun with a click.
     void undoneStartOfAnArcByNumbers() {
         Workshop shop(2);
