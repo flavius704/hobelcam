@@ -187,7 +187,7 @@ public:
     enum class Side { Out, In };
 
     OneSided(Side side, double distance, OffsetCorners corners)
-        : m_side(side == Side::Out ? 1.0 : -1.0), m_distance(distance), m_corners(corners),
+        : m_side(side == Side::Out ? 1.0 : -1.0), m_distance(distance), m_asked(corners),
           // Finer where the edge moves by little, but not so fine that rounding shows.
           m_tolerance(std::clamp(distance / 4.0, 10.0 * tol::kSamePoint, tol::kCurve)),
           m_tight(kTight * m_tolerance) {}
@@ -195,6 +195,11 @@ public:
     // Not all of it if the answer to `asking` is no.
     void add(const Contour& contour, detail::Asking& asking) {
         m_isLine = !contour.closed();
+        // Where a hook crosses the next edge it encloses a speck of its own. Sharp corners there
+        // would be a spike that nobody has drawn.
+        const Bounds all = contour.bounds();
+        const bool isSpeck = geom::distance(all.min, all.max) < m_tight;
+        m_corners = isSpeck && m_asked == OffsetCorners::Sharp ? OffsetCorners::Round : m_asked;
         // The direction of a tiny one says nothing.
         std::vector<Segment> edges;
         std::ranges::copy_if(contour.segments(), std::back_inserter(edges), [](const Segment& s) {
@@ -618,7 +623,8 @@ private:
 
     double m_side; // 1 out, to the right of the boundary, and -1 in
     double m_distance;
-    OffsetCorners m_corners;
+    OffsetCorners m_asked;
+    OffsetCorners m_corners = OffsetCorners::Round; // of the contour that is added
     double m_tolerance; // of the arcs that stand for a curve
     double m_tight;     // a bend of this radius is not seen
     bool m_isLine = false;

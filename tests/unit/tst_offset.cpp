@@ -847,6 +847,10 @@ private slots:
         // A drawing with one decimal in points.
         QTest::newRow("0.1 pt down") << Vec2{0.0, -0.0353};
         QTest::newRow("0.1 pt down and to the right") << Vec2{0.0353, -0.0353};
+        // These cross the next edge and enclose a speck there.
+        QTest::newRow("0.1 pt down and to the left") << Vec2{-0.0353, -0.0353};
+        QTest::newRow("0.4 pt down and 0.1 to the left") << Vec2{-0.0353, -0.1412};
+        QTest::newRow("0.01 mm down and to the left") << Vec2{-0.02, -0.04};
     }
     void shortHandlesMakeNoSpikes() {
         QFETCH(Vec2, handle);
@@ -867,6 +871,22 @@ private slots:
             QVERIFY2(std::abs(area(*hooked) - area(*plain)) < length(handle) * 110.0,
                      qPrintable(QString::number(area(*hooked) - area(*plain))));
         }
+    }
+
+    // What is smaller than the tolerance has no sharp corners, and is not lost either.
+    void specksHaveNoSharpCorners() {
+        const auto square = [](double size) {
+            return *ContourBuilder({0, 0})
+                        .lineTo({size, 0})
+                        .lineTo({size, size})
+                        .lineTo({0, size})
+                        .close();
+        };
+        const auto speck = offset({{square(0.005)}}, 3.0, OffsetCorners::Sharp);
+        const auto drawn = offset({{square(0.01)}}, 3.0, OffsetCorners::Sharp);
+        QVERIFY(speck && drawn);
+        QVERIFY(std::abs(area(*speck) - 9.0 * std::numbers::pi) < 0.1);
+        QVERIFY(std::abs(area(*drawn) - 6.01 * 6.01) < 1e-6);
     }
 
     // Two curves that touch in a tip and leave it by a little more than that on the wrong sides of

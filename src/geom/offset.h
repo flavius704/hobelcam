@@ -33,11 +33,12 @@ inline constexpr double kSharpReach = 10.0;
 // hook, bent more tightly than what it is followed with (a radius of 0.001 mm), corners are what
 // they would be without the hook. It is none if the corner would be larger then and the handles
 // there are longer than eight times that radius, or both edges are cubics that go on smoothly, as
-// at the end of a long thin ellipse.
+// at the end of a long thin ellipse. A contour that fits into eight times that radius has no sharp
+// corners, only round ones: a hook that crosses the next edge encloses such a speck.
 //
-// Known limit: a corner that is not round can be off by more than tol::kCurve beside a cubic of a few
-// thousandths of a millimetre with irregular handles, and where the radius of a cubic dips for a
-// very short stretch. By about 0.02 mm as a rule, and 0.18 mm in the worst case that was found.
+// Known limit: a corner that is not round can be off by more than tol::kCurve beside a cubic of a
+// few thousandths of a millimetre with irregular handles, and where the radius of a cubic dips for
+// a very short stretch. By about 0.02 mm as a rule, and 0.18 mm in the worst case that was found.
 //
 // A distance smaller than tol::kSamePoint only merges overlaps. Empty if shrinking
 // leaves nothing. Nothing if a contour is open, distance is not
