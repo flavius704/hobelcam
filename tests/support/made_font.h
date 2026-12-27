@@ -26,9 +26,11 @@ public:
         int kind = 1;
         QString text;
     };
-    // The names in order of their language and then of their kind. "isBold" sets the mark that the
-    // system goes by.
-    static QByteArray ofSquares(const std::vector<Name>& names, int squares, bool isBold = false) {
+    // "advance" is how far the pen goes on
+    // after a letter. The names in order of their language and then of their kind. "isBold" sets
+    // the mark that the system goes by.
+    static QByteArray ofSquares(const std::vector<Name>& names, int squares, bool isBold = false,
+                                int advance = 2048) {
         constexpr int kUnits = 2048;
         constexpr int kAcross = 128;
         constexpr int kStep = kUnits / kAcross;
@@ -59,11 +61,11 @@ public:
         head.append(QByteArray(16, char(0))); // when it was made
         put(head, {0, 0, kUnits, kUnits, isBold ? 1 : 0, 8, 2, 1, 0});
         QByteArray hhea;
-        put(hhea, {1, 0, kUnits, 0, 0, kUnits, 0, 0, kUnits, 1, 0, 0, 0, 0, 0, 0, 0, 2});
+        put(hhea, {1, 0, kUnits, 0, 0, advance, 0, 0, kUnits, 1, 0, 0, 0, 0, 0, 0, 0, 2});
         QByteArray maxp;
         put(maxp, {1, 0, 2, 4 * squares, squares, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0});
         QByteArray hmtx;
-        put(hmtx, {kUnits, 0, kUnits, 0});
+        put(hmtx, {kUnits, 0, advance, 0});
         QByteArray cmap;
         put(cmap, {0, 1, 3, 1, 0, 12});
         put(cmap, {4, 32, 0, 4, 4, 1, 0, 'A', 0xFFFF, 0, 'A', 0xFFFF, 1 - 'A', 1, 0, 0});

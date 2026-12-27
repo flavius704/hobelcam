@@ -121,6 +121,7 @@ hobel_test(tst_file_writer SOURCES unit/tst_file_writer.cpp unit/doc_samples.h
 hobel_test(tst_doc_transform SOURCES unit/tst_doc_transform.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
 hobel_test(tst_text SOURCES unit/tst_text.cpp unit/doc_samples.h DEPENDS hobel_text)
+hobel_test(review_long_lines SOURCES unit/review_long_lines.cpp DEPENDS hobel_text)
 hobel_test(tst_curve_text SOURCES unit/tst_curve_text.cpp unit/doc_samples.h
     DEPENDS hobel_text hobel_io)
 # The rules of the format for a text along a curve, worked out again without the program (6 s).
@@ -378,7 +379,7 @@ add_test(NAME review_corner_tips COMMAND review_corner_tips)
 # Checks of earlier reviewers, small programs that return 0 if all is well. TIMEOUT as in hobel_test().
 # All need less than a second but review_corners (13 s, 9 of them to measure 48 reliefs at corners
 # without the code under test), review_winding (5 s, every cell of 64 crossing drawings) and
-# review_letters (5 s, a row of 10000 letters made one region).
+# review_letters (5 s, a row of 4096 letters made one region).
 foreach(check IN ITEMS carriers corners double_visits intersection_fixtures regions signs turns winding)
   add_executable(review_${check} unit/review_${check}.cpp)
   target_include_directories(review_${check} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

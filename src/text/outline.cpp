@@ -343,6 +343,15 @@ public:
     // that the next text can start there.
     double advance() const { return m_line.horizontalAdvance(); }
 
+    // As the font gives them, without kerning, and whichever way each letter is read.
+    double summedAdvances() const {
+        double sum = 0.0;
+        for (const QGlyphRun& run : m_runs)
+            for (const QPointF& advance : run.rawFont().advancesForGlyphIndexes(run.glyphIndexes()))
+                sum += std::abs(advance.x());
+        return sum;
+    }
+
     // What the font sets as one unit, with its accents: the glyphs of a letter all have
     // the index of its first character.
     std::size_t letterAt(qsizetype start) const {
@@ -557,6 +566,37 @@ constexpr std::size_t kMostPieces = 2000000;
 // In mm. From here on the numbers may be too coarse to unite letters, whatever the font is.
 constexpr double kFar = 1e8;
 
+// Qt shapes at most 4096 units of UTF-16 at once. It cuts a longer line without looking: a letter
+// of two units breaks into two signs for unknown letters, accents leave their letters, and kerning
+// stops there.
+constexpr qsizetype kLongestLine = 4096;
+// It counts in 64ths of a unit of the font with 32 bits, and what lies beyond comes out at the
+// other end. Half of that leaves room for the kerning.
+constexpr double kWidestLine = double(1 << 24);
+
+doc::Error tooLongLine(const QString& line, const QString& message) {
+    qsizetype shown = std::min<qsizetype>(line.size(), 24);
+    if (line.at(shown - 1).isHighSurrogate())
+        --shown;
+    return refusal("out_of_range", message.arg(line.first(shown)),
+                   QStringLiteral("Break it into several lines or texts."), "text");
+}
+
+// Before the line is shaped.
+std::optional<doc::Error> tooManyIn(const QString& line) {
+    if (line.size() <= kLongestLine)
+        return std::nullopt;
+    return tooLongLine(line,
+                       QStringLiteral("The line that begins with \"%2\" is too long. A line can "
+                                      "have at most %1 characters, and rare ones count twice.")
+                           .arg(kLongestLine));
+}
+
+doc::Error tooWide(const QString& line) {
+    return tooLongLine(
+        line, QStringLiteral("The line that begins with \"%1\" is too long for this font."));
+}
+
 doc::Error cancelled() {
     return refusal("cancelled", QStringLiteral("The letters were not finished."), {}, "text");
 }
@@ -683,7 +723,11 @@ doc::Result<Outline> outlineAs(const QString& text, const Face& face, double siz
         if (!goesOn())
             return cancelled();
         const double baseline = -step * number++;
+        if (auto error = tooManyIn(content))
+            return *std::move(error);
         const Line line(content, font.font);
+        if (line.summedAdvances() > kWidestLine)
+            return tooWide(content);
         const auto spaced = spread(line, setting.letterSpacing * font.units, goesOn);
         if (!spaced)
             return goesOn() ? letters.inseparable() : cancelled();
@@ -811,7 +855,11 @@ doc::Result<std::vector<geom::Contour>> outlineAlong(const doc::CurveTextShape& 
     const Font& font = found.value();
     const double scale = shape.em / font.units;
     Letters letters(face, font);
+    if (auto error = tooManyIn(shape.text))
+        return *std::move(error);
     const Line line(shape.text, font.font);
+    if (line.summedAdvances() > kWidestLine)
+        return tooWide(shape.text);
     const auto spaced = spread(line, shape.letterSpacing * font.units, goesOn, true);
     if (!spaced)
         return goesOn() ? letters.inseparable() : cancelled();

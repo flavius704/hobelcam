@@ -379,7 +379,7 @@ std::vector<Command> textCommands(TextOutliner outliner) {
         "style or letter is refused, never replaced by another. Refused with degenerate if no "
         "letter is visible, or if rounding at the place would make a piece of the outline end "
         "where it starts, as a tiny text far from the origin can. The limit of 10000 counts "
-        "characters, not UTF-16 units."));
+        "characters, not UTF-16 units. A line can have at most 4096 of those units."));
     all.push_back(shapeCommand(
         "shape.text", "Change a text, its font or its numbers.",
         {Field::text("text", "The text, lines separated by LF."),

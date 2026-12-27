@@ -738,10 +738,10 @@ private slots:
         QTest::addColumn<QString>("text");
         QTest::addColumn<double>("spacing");
         QString varied;
-        for (int i = 0; i < 9999; ++i)
+        for (int i = 0; i < 4096; ++i)
             varied += QChar(char16_t(u'!' + (i * 7) % 90));
-        QTest::newRow("10000 letters") << varied << 0.0;
-        QTest::newRow("10000 spaced letters") << varied << 0.1;
+        QTest::newRow("4096 letters") << varied << 0.0;
+        QTest::newRow("4096 spaced letters") << varied << 0.1;
         QTest::newRow("2000 on top") << varied.first(2000) << -0.55;
     }
     void asksOften() {
