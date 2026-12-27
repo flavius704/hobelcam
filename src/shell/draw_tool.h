@@ -130,7 +130,8 @@ public:
     void type(std::size_t field, std::optional<double> number);
     // What was typed for another one of the same tool.
     void typeAsIn(const Drawing& other);
-    // What was typed was taken back, down to this number that it showed before. The mouse has it.
+    // What was typed was taken back, down to this number that it showed before. The mouse has it,
+    // unless it came back typed from a refusal: then it is typed again.
     void takeBack(std::size_t field, double shown);
 
     struct Pointer {
@@ -240,7 +241,8 @@ private:
     const DrawTool* m_tool;
     std::vector<double> m_numbers;
     std::vector<Held> m_held;
-    std::vector<double> m_before; // numbers, when it was begun
+    std::vector<bool> m_cameTyped; // fields that ifRefused() gave back with a typed number
+    std::vector<double> m_before;  // numbers, when it was begun
     std::optional<geom::Vec2> m_anchor;
     geom::Vec2 m_placed; // where the mouse began it, also if other numbers were typed
     std::optional<Pointer> m_pointer;

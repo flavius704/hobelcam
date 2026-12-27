@@ -339,7 +339,7 @@ void rememberNumbers(const DrawTool& tool, const std::vector<double>& numbers) {
 
 Drawing::Drawing(const DrawTool& tool, std::vector<double> numbers)
     : m_tool(&tool), m_numbers(std::move(numbers)), m_held(tool.fields.size(), Held::No),
-      m_before(m_numbers) {
+      m_cameTyped(tool.fields.size(), false), m_before(m_numbers) {
     m_numbers.resize(tool.fields.size());
 }
 
@@ -382,10 +382,15 @@ void Drawing::typeAsIn(const Drawing& other) {
             continue;
         m_held[i] = other.m_held[i];
         m_numbers[i] = other.m_numbers[i];
+        m_cameTyped[i] = false;
     }
 }
 
 void Drawing::takeBack(std::size_t field, double shown) {
+    if (m_cameTyped[field]) {
+        type(field, shown);
+        return;
+    }
     const bool isChosenEnd =
         m_tool->shape == Shape::Arc && m_isEndSet && (field == kEndX || field == kEndY);
     // The end of an arc that was typed is chosen, as with a click, and the mouse is at the bend.
@@ -415,6 +420,7 @@ bool Drawing::has(Held held) const {
 
 void Drawing::release() {
     std::ranges::fill(m_held, Held::No);
+    m_cameTyped.assign(m_held.size(), false);
 }
 
 // ---- The mouse
@@ -660,7 +666,10 @@ bool Drawing::takeBackPoint() {
         m_isEndSet = false;
         m_placedEnd.reset();
         m_bend.reset();
-        m_held[kEndX] = m_held[kEndY] = m_held[kArcRadius] = Held::No;
+        for (const std::size_t field : {kEndX, kEndY, kArcRadius}) {
+            m_held[field] = Held::No;
+            m_cameTyped[field] = false;
+        }
         follow();
         return true;
     }
@@ -1091,6 +1100,11 @@ std::optional<Drawing> Drawing::ifRefused() const {
         again.m_placed = *m_anchor;
     if (m_placedEnd)
         again.m_placedEnd = {m_numbers[kEndX], m_numbers[kEndY]};
+    // Not for points: they are said in one of two ways, and an undone number of one way must not
+    // come back beside those of the other.
+    if (!m_tool->hasPoints())
+        for (std::size_t i = 0; i < m_held.size(); ++i)
+            again.m_cameTyped[i] = m_held[i] == Held::Typed;
     return again;
 }
 
