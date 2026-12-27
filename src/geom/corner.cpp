@@ -498,8 +498,9 @@ public:
     WayOut(const Segment& edge, bool atEnd)
         : m_edge(edge), m_atEnd(atEnd), m_corner(atEnd ? edge.end() : edge.start()) {}
 
-    // Where the edge first is this far from the corner, seen from there. Each time farther than
-    // the last one.
+    // Where the edge gets this far from the corner, seen from there. Each time farther than the
+    // last one. That is the first such place, except that an edge which gets hardly farther and
+    // comes back can be missed there.
     std::optional<Vec2> at(double away) {
         if (m_edge.kind() == Segment::Kind::Line) {
             const Vec2 whole = (m_atEnd ? m_edge.start() : m_edge.end()) - m_corner;
@@ -620,8 +621,6 @@ bool mayMislead(const Segment& s, bool atEnd) {
 
 // Whether the edges go off to the same side of the corner, whatever their directions there say.
 bool isTipNearby(const Segment& in, const Segment& out) {
-    if (!mayMislead(in, true) && !mayMislead(out, false))
-        return false;
     const auto back = WayOut(in, true).at(kTipStart);
     const auto on = WayOut(out, false).at(kTipStart);
     return back && on && dot(*back, *on) > 0.0;
@@ -632,11 +631,15 @@ double turnBetween(const Segment& in, const Segment& out) {
     const Vec2 dIn = in.endDirection();
     const Vec2 dOut = out.startDirection();
     const double turn = std::atan2(cross(dIn, dOut), dot(dIn, dOut));
-    // In a sharp tip the directions at the corner may give the wrong side: by rounding if one edge
-    // is tangent to the other, and with a handle so short that it says nothing. What counts is on
-    // which side the edges are as soon as they can be told apart.
+    // The directions at the corner may give the wrong side: in a sharp tip by rounding if one edge
+    // is tangent to the other, and anywhere with a handle so short that it says nothing. What
+    // counts is on which side the edges are as soon as they can be told apart.
     const bool isStraight = in.kind() == Segment::Kind::Line && out.kind() == Segment::Kind::Line;
-    if (isStraight || (std::abs(turn) < 0.5 * std::numbers::pi && !isTipNearby(in, out)))
+    if (isStraight || (std::abs(turn) < 0.5 * std::numbers::pi && !mayMislead(in, true) &&
+                       !mayMislead(out, false)))
+        return turn;
+    // Smooth curves can have such handles all along, and it takes long to see where they part.
+    if (std::abs(turn) <= tol::kSmooth && !isTipNearby(in, out))
         return turn;
     return turn * sideOfTip(in, out) < 0.0 ? -turn : turn;
 }
