@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "proto/project_path.h"
 
+#include "doc/system_path.h"
 #include "proto/private_dir.h"
-#include "proto/system_path.h"
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -67,12 +67,12 @@ std::optional<bool> ignoresCase(const QString& folder, const QString& name) {
     // Somebody who saves puts another file in its place. Asked for before and after that, one
     // name looks like two files. It would have to happen each time to leave this unanswered.
     for (int attempt = 0; attempt < 20; ++attempt) {
-        const auto facts = fileFacts(systemPath(folder + name));
+        const auto facts = fileFacts(doc::systemPath(folder + name));
         // Two names for one file are found as each other on any disk.
         if (!facts || (facts->kind == FileFacts::Kind::File && facts->names != 1))
             return std::nullopt;
         const auto isFoundAs = [&](const QString& other) {
-            const auto same = fileFacts(systemPath(folder + other));
+            const auto same = fileFacts(doc::systemPath(folder + other));
             return same && facts->isSame(*same);
         };
         if (std::ranges::any_of(spellings, isFoundAs))
@@ -98,7 +98,7 @@ std::optional<bool> ignoresCase(const QString& folder) {
     std::string upper = probe;
     std::ranges::transform(upper, upper.begin(),
                            [](char c) { return c >= 'a' && c <= 'z' ? char(c - 'a' + 'A') : c; });
-    return isAlsoFoundAs(systemPath(folder), probe, upper);
+    return isAlsoFoundAs(doc::systemPath(folder), probe, upper);
 }
 
 // The entries that differ from the name in case only.
@@ -213,7 +213,7 @@ doc::Result<ProjectPath> ProjectPath::of(const QString& path, For use) {
 #endif
 
     QString canonical;
-    const auto itself = fileFacts(systemPath(typed));
+    const auto itself = fileFacts(doc::systemPath(typed));
     if (use == For::New) {
         // Also for a link that leads nowhere: writing would go to its target.
         if (itself)
@@ -227,7 +227,8 @@ doc::Result<ProjectPath> ProjectPath::of(const QString& path, For use) {
         canonical = (folder.endsWith(u'/') ? folder : folder + u'/') + name;
     } else {
         canonical = QFileInfo(typed).canonicalFilePath();
-        const auto target = canonical.isEmpty() ? std::nullopt : fileFacts(systemPath(canonical));
+        const auto target =
+            canonical.isEmpty() ? std::nullopt : fileFacts(doc::systemPath(canonical));
         if (!target)
             return refusal("not_found", translated("\"%1\" does not exist.").arg(path));
         if (target->kind != FileFacts::Kind::File)

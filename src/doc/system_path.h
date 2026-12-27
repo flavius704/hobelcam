@@ -8,8 +8,9 @@
 
 #include <filesystem>
 
-// Paths for private_dir.h, which knows no Qt, in the encoding Qt itself uses for file names.
-namespace hobel::proto {
+// Paths for std::filesystem and the system, in the encoding Qt itself uses for file names. Here
+// because it is the one place that files, the protocol and the host all may use.
+namespace hobel::doc {
 
 inline std::filesystem::path systemPath(const QString& path) {
 #ifdef Q_OS_WIN
@@ -41,4 +42,4 @@ inline QString shownPath(const std::filesystem::path& path) {
 #endif
 }
 
-} // namespace hobel::proto
+} // namespace hobel::doc

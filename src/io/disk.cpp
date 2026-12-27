@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "io/disk.h"
 
-#include <QDir>
+#include "doc/system_path.h"
+
 #include <QFile>
-#include <QFileInfo>
 
 #include <cerrno>
 #include <filesystem>
@@ -18,25 +18,6 @@
 #endif
 
 namespace hobel::io {
-namespace {
-
-std::filesystem::path pathOf(const QString& path) {
-#ifdef Q_OS_WIN
-    // Only this way Windows takes more than 260 characters. Nothing in it is interpreted then, so
-    // it has to be complete.
-    const QString whole =
-        QDir::toNativeSeparators(QDir::cleanPath(QFileInfo(path).absoluteFilePath()));
-    if (whole.startsWith(QLatin1StringView("\\\\?\\")))
-        return whole.toStdWString();
-    if (whole.startsWith(QLatin1StringView("\\\\")))
-        return (QStringLiteral("\\\\?\\UNC") + whole.sliced(1)).toStdWString();
-    return (QStringLiteral("\\\\?\\") + whole).toStdWString();
-#else
-    return QFileInfo(path).filesystemFilePath();
-#endif
-}
-
-} // namespace
 
 bool syncToDisk(int descriptor) {
 #if defined(Q_OS_WIN)
@@ -86,7 +67,7 @@ qsizetype nameLength(const QString& name) {
 
 std::optional<QString> replaceFile(const QString& from, const QString& to) {
     std::error_code failed;
-    std::filesystem::rename(pathOf(from), pathOf(to), failed);
+    std::filesystem::rename(doc::systemPath(from), doc::systemPath(to), failed);
     if (failed)
         return QString::fromLocal8Bit(failed.message());
     return std::nullopt;
