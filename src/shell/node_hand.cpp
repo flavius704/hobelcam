@@ -263,9 +263,14 @@ void NodeHand::done(Doing what, QPointF at) {
         return click();
     if (what == Doing::Press) {
         // Where a node was seen that an edit on its way can change, a late drag could move another.
-        if (m_press->wasUnknown)
-            dragLate(at);
-        return;
+        if (!m_press->wasUnknown)
+            return;
+        // A frame only chooses. As an order it would take along an Undo that follows it.
+        const bool canDrag =
+            m_editor.object() ? m_editor.spotAt(m_press->from, m_canvas.reach()).kind != Kind::None
+                              : !m_lateDrag.expired() || canBeNodeAt(m_press->from);
+        if (canDrag)
+            return dragLate(at);
     }
     if (what == Doing::Drag)
         return finish(m_editor.drop());
@@ -280,7 +285,9 @@ void NodeHand::done(Doing what, QPointF at) {
 
 // The button is up before it was known what there is to drag. It is dragged when that is known.
 void NodeHand::dragLate(QPointF at) {
-    inTurn([this, press = m_press, end = m_canvas.camera().toSheet(at), isOther = m_isOther,
+    const auto waits = std::make_shared<int>();
+    m_lateDrag = waits;
+    inTurn([this, waits, press = m_press, end = m_canvas.camera().toSheet(at), isOther = m_isOther,
             isAlone = m_isAlone] {
         choosePressed(*press);
         if (m_editor.grab(press->spot, press->from)) {

@@ -120,6 +120,9 @@ private:
     };
     void choosePressed(Press& press);
     std::shared_ptr<Press> m_press = std::make_shared<Press>(); // the last one
+    // Held by the order of a late drag, so it expires when that was carried out or given up. Until
+    // then the outline that is shown does not tell where the nodes will be.
+    std::weak_ptr<int> m_lateDrag;
     QPointF m_to;           // where the pointer is in a drag
     bool m_isOther = false; // Ctrl is held: it snaps if it would not, and the other way round
     bool m_isAlone = false; // Shift is
