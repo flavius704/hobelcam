@@ -265,6 +265,67 @@ private slots:
         }
     }
 
+    // A handle that nobody can see changes nothing, wherever it points: at the ends of a line and
+    // at a corner in it, on both sides, with all corners.
+    void tinyHandles_data() {
+        QTest::addColumn<double>("handle");
+        for (const double handle : {1e-7, 1e-6, 1e-5, 1e-4, 1e-3, 9e-3})
+            QTest::addRow("%g mm", handle) << handle;
+    }
+    void tinyHandles() {
+        QFETCH(const double, handle);
+        const auto line = [](Vec2 first, Vec2 before, Vec2 after, Vec2 last) {
+            return *Contour::fromSegments(
+                {Segment::cubic({0, 0}, first, {30, 25}, {40, 0}),
+                 Segment::cubic({40, 0}, {40, 25}, Vec2{60, 5} + before, {60, 5}),
+                 Segment::cubic({60, 5}, Vec2{60, 5} + after, {45, -30}, {70, -40}),
+                 Segment::cubic({70, -40}, {90, -45}, Vec2{95, -10} + last, {95, -10})},
+                false);
+        };
+        const Contour plain = line({}, {}, {}, {});
+        for (int i = 0; i < 12; ++i) {
+            const auto tiny = [&](int more) {
+                return rotated(Vec2{handle, 0}, 2.0 * pi * (i + 0.37 * more) / 12.0);
+            };
+            const Contour hooked = line(tiny(0), tiny(5), tiny(11), tiny(16));
+            for (const OffsetCorners corners : {kRound, kSharp, kBevel}) {
+                for (const LineSide side : {kLeft, kRight}) {
+                    const auto wanted = parallel(plain, 4.0, side, corners);
+                    const auto made = parallel(hooked, 4.0, side, corners);
+                    QVERIFY(wanted && made && !wanted->empty());
+                    QCOMPARE(made->size(), wanted->size());
+                    // The curve itself moves by less than half of the handle.
+                    QVERIFY2(std::abs(total(*made) - total(*wanted)) < handle + 0.01,
+                             qPrintable(text(made)));
+                    for (const Contour& part : *made)
+                        for (const Segment& segment : part.segments())
+                            for (const double t : {0.0, 0.5, 1.0})
+                                QVERIFY2(nearest(*wanted, segment.pointAt(t)) < handle + kSlack,
+                                         qPrintable(text(made)));
+                }
+                const auto wanted = outlineOf({plain}, 4.0, corners, LineEnds::Flat);
+                const auto made = outlineOf({hooked}, 4.0, corners, LineEnds::Flat);
+                QVERIFY(wanted && made && made->size() == wanted->size());
+                QVERIFY2(std::abs(total(*made) - total(*wanted)) < 2.0 * handle + 0.02,
+                         qPrintable(text(made)));
+            }
+        }
+    }
+
+    // Nor does a short handle that belongs to the curve: it goes on smoothly there.
+    void shortHandlesOfASmoothNode() {
+        const Contour line =
+            *Contour::fromSegments({Segment::cubic({0, 0}, {20, 0}, {49.995, 0}, {50, 0}),
+                                    Segment::cubic({50, 0}, {50.005, 0}, {70, 20}, {70, 50})},
+                                   false);
+        for (const LineSide side : {kLeft, kRight}) {
+            const auto round = parallel(line, 4.0, side, kRound);
+            const auto sharp = parallel(line, 4.0, side, kSharp);
+            QVERIFY(round && sharp && round->size() == 1);
+            QCOMPARE(text(sharp), text(round));
+        }
+    }
+
     // A node close to a tip changes nothing.
     void cutBesideTheTip_data() {
         QTest::addColumn<double>("across");
