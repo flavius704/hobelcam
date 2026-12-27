@@ -592,6 +592,101 @@ private slots:
         // The numbers may stand in a procedure.
         QTest::newRow("xshow with a procedure for its numbers")
             << back + "(lll) {300 -300 0} xshow" << QString() << 4;
+        // Both ends of the text are known, but not what is between them.
+        const QByteArray widths =
+            "0 0 moveto 100 0 lineto stroke /Helvetica findfont dup length dict begin "
+            "{ 1 index /FID eq { pop pop } { def } ifelse } forall "
+            "/Metrics << /l 6000000 /n -6000000 >> def currentdict end "
+            "/Far exch definefont .05 scalefont setfont 50 0 moveto ";
+        QTest::newRow("a font that goes far away and back")
+            << widths + "(ln) show" << QString() << 3;
+        // The matrix of only one of several fonts moves its letters away.
+        const QByteArray several =
+            "0 0 moveto 100 0 lineto stroke /Two << /FontType 0 /FontMatrix [1 0 0 1 0 0] /WMode 0 "
+            "/FMapType 2 /Encoding [0 1] /FDepVector [/Helvetica findfont /Helvetica findfont "
+            "[1 0 0 1 6000 8000] makefont] >> definefont .05 scalefont setfont 50 0 moveto ";
+        QTest::newRow("one font of several that is moved away")
+            << several + "<006C016C006C> show" << QString() << 4;
+        // What Ghostscript clips the letter to, does not move with it.
+        QByteArray boxed = drawn;
+        boxed.replace(".05 scalefont setfont", "[3 0 0 3 300 400] makefont setfont");
+        QTest::newRow("a letter drawn by a procedure in a font that is moved away")
+            << boxed + "50 0 moveto (aa) show" << QString() << 3;
+        QByteArray boxedOne = named;
+        boxedOne.replace("[/D findfont]", "[/D findfont [1 0 0 1 6000 8000] makefont]");
+        QTest::newRow("the same as one of several fonts")
+            << boxedOne + "50 0 moveto <00610061> show" << QString() << 3;
+        QByteArray boxedNumber = numbered;
+        boxedNumber.replace(".05 scalefont setfont 300 400",
+                            "[3 0 0 3 300 400] makefont setfont 50 0");
+        QTest::newRow("a letter by its number in a font that is moved away")
+            << boxedNumber << QString() << 2;
+        // The procedure of a letter closes a dictionary that is not its own, or leaves something.
+        QByteArray ending = named;
+        ending.replace("90 90 lineto fill }", "90 90 lineto fill end } bind");
+        QTest::newRow("a letter with an end too many")
+            << "5 dict begin " + ending + "300 200 300 400 moveto <0061> ashow" << QString() << 2;
+        QByteArray leaving = named;
+        leaving.replace("90 90 lineto fill }", "90 90 lineto fill mark } bind");
+        QTest::newRow("a letter that leaves a mark")
+            << leaving + "300 200 300 400 moveto <0061> ashow" << QString() << 2;
+        // Measuring one letter of a text goes into measuring the text. Each has to close what it
+        // opened, or the "end" of the file closes that, and names of the file stay hidden.
+        const QByteArray hiding = "/x 60000 def 5 dict begin /x 3 def ";
+        const QByteArray outside = " end x 700 moveto 10 10 rlineto stroke";
+        for (const auto& [name, shows] :
+             {std::pair("ashow", ".1 0 (l) ashow"), std::pair("widthshow", "1 0 108 (l) widthshow"),
+              std::pair("awidthshow", "1 0 108 1 0 (l) awidthshow"),
+              std::pair("kshow", "{ pop pop } (ll) kshow"), std::pair("xshow", "(l) [0] xshow"),
+              std::pair("yshow", "(l) [0] yshow"), std::pair("xyshow", "(l) [0 0] xyshow")})
+            QTest::newRow((QByteArray("the dictionary of the file ends after ") + name).constData())
+                << font + hiding + shows + outside << QString()
+                << (QByteArray(name) == "kshow" ? 4 : 3);
+        QTest::newRow("the dictionary of the file ends after show with other widths")
+            << widths + hiding + "(ln) show" + outside << QString() << 4;
+        // Here it is not the matrix of the letter's own font that moves it.
+        QByteArray boxedAll = named;
+        boxedAll.replace(".05 scalefont setfont", "[3 0 0 3 300 400] makefont setfont");
+        QTest::newRow("letters drawn by a procedure, all of the fonts moved away")
+            << boxedAll + "50 0 moveto <00610061> show" << QString() << 3;
+        QByteArray boxedSet = named;
+        boxedSet.replace("/FontType 0 /FontMatrix [1 0 0 1 0 0]",
+                         "/FontType 0 /FontMatrix [1 0 0 1 6000 8000]");
+        QTest::newRow("letters drawn by a procedure, moved by the font of fonts")
+            << boxedSet + "50 0 moveto <00610061> show" << QString() << 3;
+        QByteArray boxedCodes = numbered;
+        boxedCodes.replace(".05 scalefont setfont 300 400 moveto 768 glyphshow",
+                           "pop /X /Identity-H [/K] composefont [3 0 0 3 300 400] makefont setfont "
+                           "50 0 moveto <00610062> show");
+        QTest::newRow("letters by their numbers in a font of fonts that is moved away")
+            << boxedCodes << QString() << 3;
+        // Such a procedure tells a letter's width, as Metrics do, and gets ten numbers and a name.
+        QByteArray telling = widths;
+        telling.replace("/Metrics << /l 6000000 /n -6000000 >> def",
+                        "/CDevProc { /l eq { 6000000 } { -6000000 } ifelse "
+                        "11 1 roll 10 -1 roll pop } def");
+        QTest::newRow("a font with a procedure for its widths")
+            << telling + "(ln) show" << QString() << 3;
+        // Measuring that is broken off, many times, must not count for what comes after it.
+        QByteArray stopping = named;
+        stopping.replace("0 0 moveto 90 0 lineto", "stop 0 0 moveto 90 0 lineto");
+        QTest::newRow("after letters that break off")
+            << stopping +
+                   "20 { { 300 200 300 400 moveto <00610061> ashow } stopped { clear } if } "
+                   "repeat " +
+                   font + hiding + ".1 0 (l) ashow" + outside
+            << QString() << 4;
+        // The procedure of a letter may take another font before it gives the box.
+        QByteArray wrapping = boxed;
+        wrapping.replace("{ pop pop 100", "{ pop pop /Helvetica findfont 9 scalefont setfont 100");
+        QTest::newRow("a letter of a moved font that takes another font")
+            << wrapping + "50 0 moveto (aa) show" << QString() << 3;
+        // It fails, and what the file defines then must not land among the names used here.
+        for (const char* show : {"show", "glyphshow"})
+            QTest::newRow((QByteArray(show) + " without anything to show").constData())
+                << font + "clear { " + show +
+                       " } stopped { clear } if /pages 5 def /counts 6 def /l 7 def (l) show"
+                << QString() << 2;
         QTest::newRow("a font that is moved away")
             << QByteArray("0 0 moveto 100 0 lineto stroke /Helvetica findfont "
                           "[.05 0 0 .05 300 400] makefont setfont 50 0 moveto (l) show")
