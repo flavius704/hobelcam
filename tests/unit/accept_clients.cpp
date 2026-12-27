@@ -2244,10 +2244,6 @@ void AcceptClients::files() {
     QCOMPARE(data(error).value("code"_L1), "path_changed"_L1);
     QCOMPARE(data(error).value("path"_L1), elsewhere);
 
-    QEXPECT_FAIL("",
-                 "The document sends session.file to every client after hello. The starter of an "
-                 "empty session gets it only once its project.new has succeeded.",
-                 Continue);
     QVERIFY2(told, "The starter gets no session.file after its hello.");
 }
 

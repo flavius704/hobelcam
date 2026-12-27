@@ -389,8 +389,7 @@ void Host::hello(Client& client, const proto::Request& request) {
               {text("owner"), m_owner == client.connection->number()}});
     if (Client* const previous = takesOver ? find(before) : nullptr)
         notify(*previous, text("session.detached"), {});
-    if (m_state == State::Ready)
-        notify(client, text("session.file"), file());
+    notify(client, text("session.file"), file());
     tellClients();
     if (client.role == Role::Gui) {
         m_generation = 0;
