@@ -16700,8 +16700,9 @@ private slots:
         send(QEvent::MouseButtonRelease, to, Qt::LeftButton, Qt::NoButton);
     }
 
-    // Any gestures on an object that was just clicked must end as they do when made slowly.
-    void actsOnAnotherAtOnce_data() {
+    // Any gestures on an object that was just clicked must end as they do when made slowly. In
+    // three tests, as all of it takes minutes.
+    static void addSteps(bool isSnapping) {
         QTest::addColumn<QString>("steps");
         QTest::addColumn<bool>("isGroup");
         QTest::addColumn<bool>("isSnapping");
@@ -16711,9 +16712,16 @@ private slots:
              {"BN",   "BNs", "BNu", "BNsu", "BNd", "BNM",  "BNMu", "BNO",  "BNOuu", "BnM",  "Bnd",
               "BnFd", "BF",  "BFd", "BFs",  "BFu", "BFsu", "BFN",  "BFNu", "BNF",   "BNFu", "BFC",
               "Bc",   "Bcu", "BnN", "BEd",  "BEu", "BCN",  "BCNu", "BK",   "BKFu"})
-            for (const bool isSnapping : {false, true})
-                QTest::newRow(qPrintable(str(steps) + str(isSnapping ? ", snapping" : "")))
-                    << str(steps) << false << isSnapping;
+            QTest::newRow(steps) << str(steps) << false << isSnapping;
+    }
+    void actsOnAnotherAtOnce_data() { addSteps(false); }
+    void actsOnAnotherAtOnce() { actsAsWhenSlow(); }
+    void actsOnAnotherWhileSnapping_data() { addSteps(true); }
+    void actsOnAnotherWhileSnapping() { actsAsWhenSlow(); }
+    void withdrawsTheLastOnAnother_data() {
+        QTest::addColumn<QString>("steps");
+        QTest::addColumn<bool>("isGroup");
+        QTest::addColumn<bool>("isSnapping");
         // The last of several drags is withdrawn, and the ones before it still wait. Left out is an
         // Undo right behind a drag and a frame, as that withdraws the frame.
         for (const char* steps :
@@ -16724,7 +16732,8 @@ private slots:
         for (const char* steps : {"BF", "BFs", "BFu"})
             QTest::newRow(qPrintable(str("group: ") + str(steps))) << str(steps) << true << false;
     }
-    void actsOnAnotherAtOnce() {
+    void withdrawsTheLastOnAnother() { actsAsWhenSlow(); }
+    static void actsAsWhenSlow() {
         QFETCH(const QString, steps);
         QFETCH(const bool, isGroup);
         QFETCH(const bool, isSnapping);
