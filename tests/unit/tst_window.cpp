@@ -16733,7 +16733,7 @@ private slots:
             QTest::newRow(qPrintable(str("group: ") + str(steps))) << str(steps) << true << false;
     }
     void withdrawsTheLastOnAnother() { actsAsWhenSlow(); }
-    static void actsAsWhenSlow() {
+    void actsAsWhenSlow() {
         QFETCH(const QString, steps);
         QFETCH(const bool, isGroup);
         QFETCH(const bool, isSnapping);
