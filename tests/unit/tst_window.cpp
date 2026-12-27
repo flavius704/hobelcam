@@ -13566,6 +13566,13 @@ private slots:
             for (const bool isSnapping : {false, true})
                 QTest::newRow(qPrintable(str(steps) + str(isSnapping ? ", snapping" : "")))
                     << str(steps) << false << isSnapping;
+        // The last of several drags is withdrawn, and the ones before it still wait. Left out is an
+        // Undo right behind a drag and a frame, as that withdraws the frame.
+        for (const char* steps :
+             {"BNuN",    "BNuF", "BNuFu", "BNuO",  "BNOuO", "BNOuOu", "BNOuOs", "BNOuuN",
+              "BNOuuFu", "BNFO", "BNFuN", "BNFOu", "BNsO",  "BNsFu",  "BG",     "BGu",
+              "BGN",     "BNG",  "BNGs",  "BNuG",  "BNuGu", "BNGO",   "BNOuG",  "BNOuM"})
+            QTest::newRow(steps) << str(steps) << false << false;
         for (const char* steps : {"BF", "BFs", "BFu"})
             QTest::newRow(qPrintable(str("group: ") + str(steps))) << str(steps) << true << false;
     }
@@ -13619,7 +13626,10 @@ private slots:
                     break; // a segment
                 case 'F':
                     drag(shop, {150, 60}, {170, 30});
-                    break; // a frame
+                    break; // a frame, or a segment that N has put there
+                case 'G':
+                    drag(shop, {180, 80}, {150, 50});
+                    break; // a frame, also behind N
                 case 'd':
                     action(shop.window, "Delete")->trigger();
                     break;
@@ -13651,6 +13661,35 @@ private slots:
             made << now.join(str(" | "));
         }
         QCOMPARE(made[1], made[0]);
+    }
+
+    // A late drag that was given up, by taking another object or by leaving the tool, must not make
+    // an order of the frame that follows: the Undo behind that would be lost.
+    void undoesBehindAFrameAfterADragWasGivenUp_data() {
+        QTest::addColumn<bool>("isToolLeft");
+        QTest::newRow("another object") << false;
+        QTest::newRow("tool left") << true;
+    }
+    void undoesBehindAFrameAfterADragWasGivenUp() {
+        QFETCH(const bool, isToolLeft);
+        Workshop shop(3);
+        QVERIFY(shop.settles());
+        takeNodes(shop);
+        shop.click({135, 10});
+        drag(shop, {160, 40}, {170, 70});
+        if (isToolLeft) {
+            shop.key(Qt::Key_Escape);
+            takeNodes(shop);
+        }
+        shop.click({235, 10});
+        drag(shop, {250, 60}, {270, 30}); // a frame
+        action(shop.window, "Undo")->trigger();
+        settleAll(shop);
+        settleAll(shop);
+        QCOMPARE(shop.messages,
+                 QStringList{str("What was still waiting to be done was left out.")});
+        QCOMPARE(objectsIn(shop.project()), std::size_t(2)); // the last one was drawn last
+        QCOMPARE(Nodes::of(shop.project().view(), 1), str("110,10 160,10 160,40 110,40"));
     }
 
     // The first side is clicked where a move has put it that is refused then, as the layer has been
