@@ -171,7 +171,10 @@ const char* const kWritesBounds =
     "/counts { home compares } bind def "
     "/tries { gsave mark exch stopped { $error /newerror false put } if cleartomark grestore } "
     "bind def "
-    "/gives { elsewhere 0 le { { counts } tries } if null } bind def "
+    // What a procedure of a font paints while its letter is only measured, in a much larger size,
+    // is not in the drawing.
+    "/isMeasuring false def "
+    "/gives { elsewhere 0 le isMeasuring not and { { counts } tries } if null } bind def "
     "/anew { pages /L 1e9 put pages /B 1e9 put pages /R -1e9 put pages /T -1e9 put } bind def "
     "currentglobal true setglobal /pages 6 dict def setglobal "
     "pages /last 0 put pages /ended false put anew "
@@ -220,7 +223,6 @@ const char* const kMeasuresLetters =
     "/measured { dup 1000 fails { 1 fails { currentpoint newpath moveto 0 0 rlineto counts } if } "
     "{ pop } ifelse } bind def "
     // What a letter of type 3 paints while it is only measured can come by here once more.
-    "/isMeasuring false def "
     "/looks { isMeasuring { pop } { /isMeasuring true def tries "
     "//HobelCAM /isMeasuring false put } ifelse } bind def "
     "/isLetter { elsewhere 0 le currentfont /FontType get dup 3 ne exch 10 ne and and } bind def "
