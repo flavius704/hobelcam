@@ -31,14 +31,14 @@ constexpr std::chrono::seconds kPatience{20};
 constexpr qint64 kMostMemory = 1000; // MiB
 
 // Whether the reader comes to an end. One that does not is left behind, as nothing can stop it.
-bool ends(const std::function<void()>& read) {
+bool ends(const std::function<void()>& read, std::chrono::seconds patience = kPatience) {
     auto done = std::make_shared<std::promise<void>>();
     std::future<void> end = done->get_future();
     std::thread([read, done] {
         read();
         done->set_value();
     }).detach();
-    return end.wait_for(kPatience) == std::future_status::ready;
+    return end.wait_for(patience) == std::future_status::ready;
 }
 
 // The most this program has had so far, in MiB. 0 where it is not known.
@@ -209,6 +209,64 @@ private slots:
             "70\n" +
             QByteArray::number(copies) + "\n0\nENDSEC\n0\nEOF\n";
         QVERIFY(ends([file, options] { readDxf(file, options); }));
+    }
+
+    // A parameter entity declares its attributes again each time it is used, for three letters.
+    void attributesInAnEntity() {
+        const QByteArray list =
+            "<!ENTITY % x \"<!ATTLIST g" +
+            repeated(300, [](int i) { return " a" + QByteArray::number(i) + " ID ''"; }) + ">\">";
+        const auto codeFor = [&](int uses) {
+            const QByteArray declared = list + QByteArray("%x;").repeated(uses);
+            const Imported drawing =
+                readSvg(svgOf("<path stroke=\"red\" d=\"M1 1h1\"/>", declared), {});
+            return drawing.error ? drawing.error->code : QString();
+        };
+        QCOMPARE(codeFor(1), QString());
+        QCOMPARE(codeFor(40), u"limit"_s); // 12,000
+    }
+
+    // A million objects are allowed, and so are 50 million steps. A drawing program that writes
+    // out the whole style of each path has to get along with that.
+    void ordinaryStyles() {
+        constexpr int kPaths = 1000;
+        SvgOptions options;
+        options.mostWork = options.mostWork / options.mostObjects * kPaths;
+        const QByteArray file = svgOf(repeated(kPaths, [](int i) {
+            return "<path id=\"path" + QByteArray::number(i) +
+                   "\" d=\"M 1,1 l 1,1 h 2\" style=\"fill:none;stroke:#000000;"
+                   "stroke-width:0.26458332px;stroke-linecap:butt;stroke-linejoin:miter;"
+                   "stroke-miterlimit:4;stroke-dasharray:none;stroke-dashoffset:0;"
+                   "stroke-opacity:1;fill-opacity:1;fill-rule:evenodd;display:inline;opacity:1;"
+                   "vector-effect:none;marker:none\"/>";
+        }));
+        const Imported drawing = readSvg(file, options);
+        QCOMPARE(drawing.error ? drawing.error->code : QString(), QString());
+    }
+
+    // Each one was cut out of the name by itself, with all that follows moved up.
+    void escapesInALongName() {
+        const QByteArray file = "0\nSECTION\n2\nENTITIES\n0\nLINE\n8\n" +
+                                QByteArray("\\U+00e9").repeated(140'000) +
+                                "\n10\n0\n20\n0\n11\n5\n21\n0\n0\nENDSEC\n0\nEOF\n";
+        QVERIFY(ends([file] { readDxf(file, {}); }));
+    }
+
+    // Packed, this is a file of 4 kB. The numbers belong to no instruction, and the form is drawn
+    // again until the limit stops it.
+    void numbersInAFormDrawnAgain() {
+        const auto packed = [](const QByteArray& content, const QByteArray& entries) {
+            return streamOf(qCompress(content, 9).sliced(4), entries + "/Filter/FlateDecode");
+        };
+        const QByteArray file =
+            pdfOf({{1, "<</Type/Catalog/Pages 2 0 R>>"},
+                   {2, "<</Type/Pages/Kids[3 0 R]>>"},
+                   {3, "<</Type/Page/Contents 4 0 R/Resources<</XObject<</F 5 0 R>>>>>>"},
+                   {4, packed(QByteArray("/F Do ").repeated(400), {})},
+                   {5, packed(QByteArray("1 ").repeated(1'900'000),
+                              "/Type/XObject/Subtype/Form/BBox[0 0 99 99]")}});
+        QVERIFY(file.size() < 10'000);
+        QVERIFY(ends([file] { readPdf(file, {}); }, std::chrono::seconds(60)));
     }
 };
 
