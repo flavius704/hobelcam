@@ -335,9 +335,26 @@ bool TransformPanel::isProportional() const {
 void TransformPanel::follow(const std::optional<Pull>& pull,
                             const std::optional<geom::Vec2>& point) {
     if (!pull && !point) {
-        if (m_angleBefore)
-            m_parts[Angle].line->showText(*std::exchange(m_angleBefore, std::nullopt));
+        if (const auto before = std::exchange(m_before, std::nullopt)) {
+            m_parts[Angle].line->showText(before->texts[Angle]);
+            // What was typed is still about what is so if nothing came of it.
+            const bool isAsBefore =
+                before->point == m_transformer.point() && before->box == m_transformer.box();
+            for (const std::size_t part : {ToX, ToY, Width, Height}) {
+                if (!isAsBefore || before->states[part] != State::Typed)
+                    continue;
+                m_parts[part].state = State::Typed;
+                m_parts[part].line->showText(before->texts[part]);
+            }
+        }
         return refresh(false);
+    }
+    if (!m_before) {
+        m_before = Before{m_transformer.box(), m_transformer.point(), {}, {}};
+        for (std::size_t i = 0; i < m_parts.size(); ++i) {
+            m_before->states[i] = m_parts[i].state;
+            m_before->texts[i] = m_parts[i].line->text();
+        }
     }
     const auto show = [&](std::size_t part, double value) {
         // What was typed there was about what is no longer so.
@@ -345,8 +362,6 @@ void TransformPanel::follow(const std::optional<Pull>& pull,
         m_parts[part].line->showText(shown(value));
     };
     if (pull && pull->kind == Pull::Kind::Turn) {
-        if (!m_angleBefore)
-            m_angleBefore = m_parts[Angle].line->text();
         m_parts[Angle].line->showText(shown(isClockwise() ? -pull->angle : pull->angle));
         look();
         return m_hint->setText(tr("With Shift it turns in steps of 15 degrees."));
@@ -383,6 +398,8 @@ std::optional<double> TransformPanel::shownValue(std::size_t part) const {
 
 void TransformPanel::refresh(bool areOthers) {
     const bool isPercent = m_unit->currentIndex() == 1;
+    if (areOthers && m_before)
+        m_before->states.fill(State::Shown);
     for (std::size_t i = 0; i < m_parts.size(); ++i) {
         Part& part = m_parts[i];
         const bool canBe = (i != Width || isPercent || m_transformer.hasWidth()) &&

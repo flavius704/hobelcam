@@ -153,7 +153,7 @@ private:
     void changeNodesOf(const doc::Id& object);
     void showNodePanel();
     void askWhetherPath(const doc::Id& object);
-    void carryOut(const TransformOrder& order);
+    void carryOut(const TransformOrder& order, const Transformer& about);
     void copyBy(const std::vector<doc::Id>& ids, const Transformer::Call& call, geom::Vec2 by);
     // What follows one of these tools once the host has done it to what is selected now.
     std::function<void(const QJsonObject& result)> whenDone(const PathTool& tool);
@@ -263,6 +263,11 @@ private:
     };
     CornerPicker m_corners;
     Transformer m_transformer;
+    // As it was when an order that still waits was entered. It follows the objects as the one above
+    // does, but not the person who chooses another point meanwhile.
+    std::weak_ptr<Transformer> m_entered; // with the point that is shown now
+    std::vector<std::weak_ptr<Transformer>> m_waitedAbout;
+    bool m_isPullEarly = false; // something was on its way when the mouse was pressed
     QPointer<TransformPanel> m_transformPanel;
     QPointer<ShapePanel> m_shapePanel;
     // What the host was asked about last, and the revision that its answer is from.

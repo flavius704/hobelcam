@@ -152,7 +152,9 @@ signals:
     void moveAsked(const std::vector<hobel::doc::Id>& ids, hobel::geom::Vec2 by);
     void removeAsked(const std::vector<hobel::doc::Id>& ids);
     void pulled(); // pull() or pulledPoint() is another one, or there is none any more
-    void pullAsked(const std::vector<hobel::doc::Id>& ids, const hobel::shell::Pull& pull);
+    // The box is the one that was pulled at.
+    void pullAsked(const std::vector<hobel::doc::Id>& ids, const hobel::shell::Pull& pull,
+                   const hobel::geom::Bounds& box);
     void referenceAsked(hobel::geom::Vec2 point);
 
     // An object was double-clicked. The first click has selected it.

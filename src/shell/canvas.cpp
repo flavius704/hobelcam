@@ -918,7 +918,7 @@ void Canvas::finishPull() {
         return;
     takeMoved();
     if (!m_pull->isNothing() && !m_moving.empty())
-        emit pullAsked(std::exchange(m_moving, {}), *m_pull);
+        emit pullAsked(std::exchange(m_moving, {}), *m_pull, m_pulling->box());
     changed();
 }
 
