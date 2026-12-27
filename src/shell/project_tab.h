@@ -217,6 +217,7 @@ private:
     void closeAsked(const proto::RpcError& error);
     void refuseClose();
     void stayOpen(const proto::RpcError& why);
+    void stayOpen();
     void askToCloseWithout();
     // Opens a question that leaves the other tabs alone. `answered` gets the number of the
     // button, or nothing for Cancel. The first one is the one for the return key.

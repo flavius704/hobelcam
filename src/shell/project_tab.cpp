@@ -1975,6 +1975,9 @@ void ProjectTab::exported(const QString& path, const QJsonObject& value) {
     const QJsonArray notes = value.value(text("notes")).toArray();
     if (notes.isEmpty())
         return;
+    // Or the box goes away unread. The host does not come back from closing.
+    if (m_client->state() != ProjectClient::State::Closing)
+        stayOpen();
     // A box with more would be higher than the screen.
     constexpr qsizetype kMostLines = 12;
     QStringList lines;
@@ -2243,6 +2246,10 @@ void ProjectTab::refuseClose() {
 void ProjectTab::stayOpen(const proto::RpcError& why) {
     if (why.code() == u"cancelled" && m_client->state() == ProjectClient::State::Closing)
         return;
+    stayOpen();
+}
+
+void ProjectTab::stayOpen() {
     // The window may be closing one project after the other, with this one still to come.
     if (!m_isLeaving) {
         emit closeRefused();

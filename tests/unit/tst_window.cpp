@@ -19259,8 +19259,40 @@ private slots:
         QVERIFY(box && box->text().contains(str("Not exactly as in the project")));
         QVERIFY(until([&] { return window.projectCount() < 2; }));
         QTest::qWait(500);
-        QEXPECT_FAIL("", "M5-45: the notes of an export go away when the window quits", Abort);
         QCOMPARE(window.projectCount(), 1);
+    }
+
+    // Or if it is the project itself that is being closed.
+    void staysWithItsOwnNotes() {
+        makeFile("a.hbl");
+        Hosts slow = hosts();
+        slow.program = str(HOBEL_SLOW_HOST);
+        MainWindow window(slow);
+        window.show();
+        window.openProject(file("a.hbl"));
+        QVERIFY(shows(window, 0));
+        auto& a = const_cast<ProjectClient&>(window.project(0)->client());
+        QCOMPARE(run(a, "draw.curve",
+                     obj({{"on", str("l1")},
+                          {"points", QJsonArray{QJsonArray{0, 100}, QJsonArray{30, 150},
+                                                QJsonArray{60, 50}, QJsonArray{90, 100}}}})),
+                 QString());
+        QCOMPARE(run(a, "project.save", {{str("path"), a.path()}, {str("overwrite"), false}}),
+                 QString());
+        action(window, "Export Sheet...")->trigger();
+        QVERIFY(chooseFile(window, file("slow.dxf")));
+        action(window, "Close Project")->trigger();
+        // The question whether to wait comes first, and goes away by itself.
+        QMessageBox* box = nullptr;
+        QVERIFY(until([&] {
+            box = question(window);
+            return box && box->text().contains(str("Not exactly as in the project"));
+        }));
+        QTest::qWait(500);
+        QCOMPARE(window.projectCount(), 1);
+        box->accept();
+        action(window, "Close Project")->trigger();
+        QVERIFY(until([&] { return window.projectCount() == 0; }));
     }
 
     // The export runs already when the host is told to close, and it stops that too.
