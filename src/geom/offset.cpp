@@ -25,6 +25,7 @@ constexpr double kPassed = 0.3;
 constexpr double kOutlined = 0.95;
 // For detail::Asking. A curve is fitted with arcs.
 constexpr std::size_t kEdge = 5000;
+constexpr std::size_t kPiece = 500; // of a curve
 
 // tan(180° / 4): the bulge of a half circle.
 constexpr double kHalfTurn = 1.0;
@@ -224,9 +225,9 @@ public:
             std::size_t last = i;
             while (m_isLine && last + 1 < edges.size() && isSmooth(edges[last], edges[last + 1]))
                 ++last;
-            if (!asking.mayGoOn(double(i) / double(edges.size()), kEdge * (last + 1 - i)))
+            if (!asking.mayGoOn(double(i) / double(edges.size()), kEdge))
                 return;
-            const Ends found = addEdges(i, last, {ends[i].first, ends[last].last});
+            const Ends found = addEdges(i, last, {ends[i].first, ends[last].last}, asking);
             ends[i].first = found.first;
             ends[last].last = found.last;
             i = last + 1;
@@ -321,14 +322,14 @@ private:
 
     // One edge, or curves that go on smoothly. The directions that it returns differ from `ends` if
     // a round cutter would show others.
-    Ends addEdges(std::size_t first, std::size_t last, const Ends& ends) {
+    Ends addEdges(std::size_t first, std::size_t last, const Ends& ends, detail::Asking& asking) {
         const Segment& edge = m_edges[first];
         if (edge.kind() == Segment::Kind::Line)
             addLineBand(edge.start(), edge.end());
         else if (edge.kind() == Segment::Kind::Arc)
             addArcBand(edge);
         else
-            return addCurve(first, last, ends);
+            return addCurve(first, last, ends, asking);
         return ends;
     }
 
@@ -337,11 +338,16 @@ private:
         std::size_t edge; // that it begins on
     };
 
-    Ends addCurve(std::size_t first, std::size_t last, Ends ends) {
+    Ends addCurve(std::size_t first, std::size_t last, Ends ends, detail::Asking& asking) {
         // Reaching back over the curve, or slivers would stay between it and its arcs.
         const double back = 2.0 * m_tolerance;
         std::vector<Piece> pieces;
+        const auto mayGoOn = [&](std::size_t number, std::size_t work) {
+            return asking.mayGoOn(double(number) / double(m_edges.size()), work);
+        };
         for (std::size_t number = first; number <= last; ++number) {
+            if (number > first && !mayGoOn(number, kEdge))
+                return ends;
             std::vector<Segment> parts;
             if (m_corners == OffsetCorners::Bevel)
                 followCentres(parts, m_edges[number]);
@@ -370,6 +376,8 @@ private:
         std::optional<Vec2> lastTight;
         std::vector<Segment> run;
         for (const auto& [piece, number] : pieces) {
+            if (!mayGoOn(number, kPiece))
+                return ends;
             if (!continues(run, piece)) {
                 addRun(std::exchange(run, {}), back);
                 addBend(number, piece.start(), along, piece.startDirection());

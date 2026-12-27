@@ -39,6 +39,21 @@ Contour wave(int count) {
     return *builder.open();
 }
 
+// Curves that go on smoothly, so that an offset takes them as one.
+Contour smoothWave(int count) {
+    const auto at = [](double x) { return Vec2{x, 5.0 * std::sin(x / 7.0)}; };
+    const auto along = [](double x) { return Vec2{1.0, 5.0 / 7.0 * std::cos(x / 7.0)}; };
+    constexpr double kStep = 3.0;
+    ContourBuilder builder(at(0.0));
+    for (int i = 0; i < count; ++i) {
+        const double from = kStep * i;
+        const double to = from + kStep;
+        builder.cubicTo(at(from) + kStep / 3.0 * along(from), at(to) - kStep / 3.0 * along(to),
+                        at(to));
+    }
+    return *builder.open();
+}
+
 bool isSame(const Contours& a, const Contours& b) {
     if (a.has_value() != b.has_value() || (a && a->size() != b->size()))
         return false;
@@ -75,6 +90,9 @@ private slots:
         QTest::newRow("beside a line") << Work([line = wave(1500)](const GoesOn& goesOn) {
             return parallel(line, 1.0, LineSide::Left, OffsetCorners::Round, goesOn);
         });
+        QTest::newRow("beside curves") << Work([line = smoothWave(1000)](const GoesOn& goesOn) {
+            return parallel(line, 2.0, LineSide::Left, OffsetCorners::Round, goesOn);
+        });
         QTest::newRow("around lines") << Work([line = wave(1500)](const GoesOn& goesOn) {
             return outlineOf({line}, 1.0, OffsetCorners::Round, LineEnds::Round, goesOn);
         });
@@ -105,6 +123,17 @@ private slots:
             QVERIFY(!work([&](double) { return ++asked < stop; }));
             QCOMPARE(asked, stop);
         }
+    }
+
+    // Fitting arcs to them all takes seconds in a long line.
+    void asksBetweenTheCurvesOfALine() {
+        const Contour line = smoothWave(2000);
+        std::size_t before = 0; // the merging, which has parts of its own
+        QVERIFY(parallel(line, 2.0, LineSide::Left, OffsetCorners::Round, [&](double part) {
+            before += part == 0.0 ? 1 : 0;
+            return true;
+        }));
+        QVERIFY2(before >= 10, qPrintable(QString::number(before)));
     }
 };
 

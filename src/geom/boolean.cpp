@@ -627,9 +627,15 @@ void Combiner::countAlong(bool vertical, double probe, std::vector<Count>& count
     std::size_t next = 0;
     std::size_t gone = 0;
     std::size_t done = 0;
+    // There can be very many pieces between two rays.
+    const auto mayGoOn = [&](std::size_t work) {
+        return m_asking.mayGoOn(double(done) / double(rays.size()), work);
+    };
     for (const Ray& ray : rays) {
         std::size_t work = kStep;
         for (; next < order.size() && lowest(order[next]) <= ray.level; ++next) {
+            if (!mayGoOn(kStep))
+                return;
             const std::size_t i = order[next];
             active[i] = true;
             beyond.add(lows[i], weighted(i), 1);
@@ -637,6 +643,8 @@ void Combiner::countAlong(bool vertical, double probe, std::vector<Count>& count
         }
         // All of these were added above, since a piece starts no higher than it ends.
         for (; gone < leaving.size() && highest(leaving[gone]) <= ray.level; ++gone) {
+            if (!mayGoOn(kStep))
+                return;
             const std::size_t i = leaving[gone];
             active[i] = false;
             beyond.add(lows[i], weighted(i), -1);
@@ -658,7 +666,8 @@ void Combiner::countAlong(bool vertical, double probe, std::vector<Count>& count
         const Piece& own = m_pieces[ray.piece];
         if ((level(own.end) > level(own.start)) != vertical)
             addTo(count, own.count, -1);
-        if (!m_asking.mayGoOn(double(++done) / double(rays.size()), work))
+        ++done;
+        if (!mayGoOn(work))
             return;
     }
 }
