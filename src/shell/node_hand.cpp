@@ -272,14 +272,25 @@ bool NodeHand::isFarFromPress(QPointF at) const {
 }
 
 void NodeHand::click() {
-    if (m_press->spot.kind == Kind::None && !m_press->isAdding)
-        // Something else that is there is edited next. If its nodes are not known yet, this waits.
-        if (const auto hit = m_canvas.index().at(m_press->from, m_canvas.reach());
-            hit && (m_editor.object() || m_canvas.selectedHere() != std::vector{*hit}))
-            return m_canvas.selectOnly({*hit});
-    m_afterOrders([this, press = m_press] {
+    // Something else that is there is edited next.
+    const auto takesAnother = [this](const Press& press) {
+        if (press.isAdding)
+            return false;
+        const auto hit = m_canvas.index().at(press.from, m_canvas.reach());
+        if (!hit || (!m_editor.object() && m_canvas.selectedHere() == std::vector{*hit}))
+            return false;
+        m_canvas.selectOnly({*hit});
+        return true;
+    };
+    const bool isKnown = m_editor.object() != nullptr;
+    if (isKnown && m_press->spot.kind == Kind::None && takesAnother(*m_press))
+        return;
+    // As long as the nodes are not known, one of them can be there, and goes before any outline.
+    m_afterOrders([this, press = m_press, isKnown, takesAnother] {
         const NodeEditor::Spot spot = m_editor.spotAt(press->from, m_canvas.reach());
         if (spot.kind == Kind::None) {
+            if (!isKnown && takesAnother(*press))
+                return;
             if (!press->isAdding)
                 m_editor.chooseNone();
         } else if (press->wasChosen) {

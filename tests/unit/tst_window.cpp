@@ -8664,6 +8664,9 @@ private slots:
         const auto& outline = shop.project().view()->sheets[0].layers[0].drawables[1]->contours[0];
         QCOMPARE(geom::nodesOf(outline).size(), std::size_t(4));
         QVERIFY(geom::distance(outline.segments()[1].end(), {170, 70}) < 0.5);
+        QCOMPARE(outline.segments()[0].start(), (geom::Vec2{110, 10}));
+        QCOMPARE(outline.segments()[0].end(), (geom::Vec2{160, 10}));
+        QCOMPARE(outline.segments()[2].end(), (geom::Vec2{110, 40}));
         QCOMPARE(shop.messages, QStringList{});
     }
     // Then what was clicked turns out to have no nodes, or to be gone.
@@ -10618,7 +10621,8 @@ private slots:
         QCOMPARE(shop.messages.size(), 1);
         QVERIFY2(shop.messages[0].endsWith(str("What was to follow was left out too.")),
                  qPrintable(shop.messages[0]));
-        QVERIFY2(!shop.messages[0].contains(str("clicked")), qPrintable(shop.messages[0]));
+        QVERIFY2(shop.messages[0].startsWith(str("This needs a number above 0. ")),
+                 qPrintable(shop.messages[0]));
     }
 
     // An order that is too far by then is like one that is refused.

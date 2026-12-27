@@ -551,20 +551,29 @@ void ProjectTab::giveUp(Waiting::Kind kind) {
 }
 
 bool ProjectTab::dropHistoryOfThis() {
-    // Of the steps that wait behind it, those that would be there to undo, and to redo.
+    // Of the steps that wait behind it, those that would be there to undo, and to redo. A Redo
+    // behind an Undo that is dropped would have brought back this one, so it goes with it.
     int made = 0;
     int undone = 0;
+    int dropped = 0;
     return std::erase_if(m_waiting, [&](const Waiting& each) {
                if (isEdit(each.kind)) {
                    ++made;
                    undone = 0;
+                   dropped = 0;
                }
                if (each.kind != Waiting::Kind::History)
                    return false;
+               if (each.isRedo && dropped > 0) {
+                   --dropped;
+                   return true;
+               }
                int& from = each.isRedo ? undone : made;
                int& to = each.isRedo ? made : undone;
-               if (from == 0)
+               if (from == 0) {
+                   dropped += each.isRedo ? 0 : 1;
                    return true;
+               }
                --from;
                ++to;
                return false;
@@ -1576,22 +1585,27 @@ void ProjectTab::showNodePanel() {
 
 void ProjectTab::askWhetherPath(const doc::Id& object) {
     m_asked = {object, std::nullopt};
-    m_client->command(text("query.nodes"), {{text("object"), object}, {text("limit"), 1}},
-                      [this, object](const ProjectClient::Outcome& outcome) {
-                          if (m_asked.object != object)
-                              return;
-                          const proto::RpcError* error = refusal(outcome);
-                          if (error && error->code() != u"not_a_path") {
-                              // Gone, for one. If it is ever shown again, it is asked about again.
-                              m_asked = {};
-                              changeNodesOf({});
-                          } else {
-                              m_asked.isPath = !error;
-                              showNodes();
-                          }
-                          // What was done to its nodes meanwhile.
-                          carryOutWaiting();
-                      });
+    const auto sent =
+        m_client->command(text("query.nodes"), {{text("object"), object}, {text("limit"), 1}},
+                          [this, object](const ProjectClient::Outcome& outcome) {
+                              if (m_asked.object != object)
+                                  return;
+                              const proto::RpcError* error = refusal(outcome);
+                              if (error && error->code() != u"not_a_path") {
+                                  // Gone, for one. If it is ever shown again, it is asked about
+                                  // again.
+                                  m_asked = {};
+                                  changeNodesOf({});
+                              } else {
+                                  m_asked.isPath = !error;
+                                  showNodes();
+                              }
+                              // What was done to its nodes meanwhile.
+                              carryOutWaiting();
+                          });
+    // No answer comes then, and nothing may wait for one.
+    if (sent == 0)
+        m_asked = {};
 }
 
 void ProjectTab::checkSheet() {
