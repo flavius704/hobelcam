@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <ctime>
 #include <map>
 #include <numbers>
 #include <vector>
@@ -54,6 +55,21 @@ Project blank() {
                 sheet(str("s2"), str("Back"), {layer(str("l3"), str("Cut"))})};
     return p;
 }
+
+// Cancels at the question `stop`.
+struct Watch final : RunWatch {
+    bool isCancelled() const override { return asked >= stop; }
+    void progress(std::optional<double> fraction, const QString&) override {
+        ++asked;
+        rises = rises && fraction && *fraction >= last && *fraction <= 1.0;
+        last = fraction.value_or(0.0);
+    }
+    std::optional<Error> admit(const Reply&, const Project*) override { return {}; }
+    int stop = 1'000'000'000;
+    int asked = 0;
+    double last = 0.0;
+    bool rises = true;
+};
 
 struct Drawing {
     Session session{registry(), blank()};
@@ -310,6 +326,56 @@ private slots:
                       {{str("cutters"), str("v9")}, {str("keep_cutters"), true}}));
         QCOMPARE(d.ids("l2"), str("v9"));
         NEAR(d.area("v1"), 75.0);
+    }
+
+    // Everything is put back in one go, wherever it lies: what is changed, what goes and the
+    // cutters.
+    void subtractAcrossLayers() {
+        Drawing d;
+        d.rectangle(0, 0, 10, 10);                  // v1, loses a corner
+        d.rectangle(8, 8, 4, 4);                    // v2, a cutter between the objects
+        d.rectangle(300, 0, 10, 10);                // v3, not named
+        d.rectangle(9, 9, 1, 1, "l2");              // v4, gone altogether
+        d.rectangle(100, 0, 10, 10, "l2");          // v5, in a group in a group with v6, which goes
+        d.rectangle(108, 8, 1, 1, "l2");            // v6
+        ACCEPTED(d.on("arrange.group", "v5 v6"));   // v7
+        d.rectangle(109, 109, 1, 1, "l2");          // v8
+        ACCEPTED(d.on("arrange.group", "v7 v8"));   // v9
+        d.rectangle(107, 7, 5, 5, "l2");            // v10, a cutter on top of the objects
+        d.rectangle(200, 0, 10, 10, "l2");          // v11, not reached
+        d.rectangle(150, 0, 1, 1);                  // v12, in a group of cutters with v13
+        d.rectangle(160, 0, 1, 1);                  // v13
+        ACCEPTED(d.on("arrange.group", "v12 v13")); // v14
+        QCOMPARE(d.ids("l2"), str("v4 v9(v7 v8) v10 v11"));
+        const Project before = d.session.project();
+        const QJsonObject cutters{{str("cutters"), str("v14 v10 v2")}};
+        const QJsonObject kept{{str("cutters"), str("v14 v10 v2")}, {str("keep_cutters"), true}};
+        const QJsonObject counts{{str("cut"), 2}, {str("removed"), 1}};
+
+        ACCEPTED(d.on("boolean.subtract", "v11 v9 v4 v1", cutters));
+        QCOMPARE(d.value, counts);
+        QCOMPARE(d.ids(), str("v1 v3"));
+        QCOMPARE(d.ids("l2"), str("v9(v7 v8) v11"));
+        const auto inner = findObject(d.session.project(), str("v7"))->object;
+        QCOMPARE(std::get<Group>(inner->content).children.size(), std::size_t(1));
+        NEAR(d.area("v1"), 96.0);
+        NEAR(d.area("v5"), 91.0);
+        QVERIFY(d.isLive("v3") && d.isLive("v8") && d.isLive("v11"));
+        ACCEPTED(d.run("project.undo", {}));
+        QVERIFY(sameContent(d.session.project(), before));
+
+        ACCEPTED(d.on("boolean.subtract", "v11 v9 v4 v1", kept));
+        QCOMPARE(d.value, counts);
+        QCOMPARE(d.ids(), str("v1 v2 v3 v14(v12 v13)"));
+        QCOMPARE(d.ids("l2"), str("v9(v7 v8) v10 v11"));
+        ACCEPTED(d.run("project.undo", {}));
+
+        // Nothing to put back at all.
+        const auto revision = d.session.revision();
+        ACCEPTED(d.on("boolean.subtract", "v3 v11", kept));
+        QCOMPARE(d.value, (QJsonObject{{str("cut"), 0}, {str("removed"), 0}}));
+        QCOMPARE(d.session.revision(), revision);
+        QVERIFY(sameContent(d.session.project(), before));
     }
 
     // Edges in common are no area in common.
@@ -884,6 +950,122 @@ private slots:
             QCOMPARE(d.session.revision(), revision);
         }
         QVERIFY(sameContent(d.session.project(), before));
+    }
+
+    // Putting the results back is part of what a person waits for, and nobody can stop it there.
+    void doesNotStallAfterTheLastQuestion_data() {
+        QTest::addColumn<QString>("name");
+        QTest::addColumn<QJsonObject>("args");
+        QTest::newRow("union") << str("boolean.union") << QJsonObject{};
+        QTest::newRow("fillet") << str("corner.fillet") << QJsonObject{{str("radius"), 0.3}};
+        QTest::newRow("dogbone") << str("corner.dogbone")
+                                 << QJsonObject{{str("radius"), 0.3}, {str("side"), str("inside")}};
+        QTest::newRow("subtract") << str("boolean.subtract")
+                                  << QJsonObject{{str("cutters"), str("layer=Strip")}};
+    }
+    void doesNotStallAfterTheLastQuestion() {
+        QFETCH(QString, name);
+        QFETCH(QJsonObject, args);
+        // Processor time, since the machine can be busy with something else.
+        struct Clock final : RunWatch {
+            bool isCancelled() const override { return false; }
+            void progress(std::optional<double>, const QString&) override { asked = std::clock(); }
+            std::optional<Error> admit(const Reply&, const Project*) override {
+                admitted = std::clock();
+                return {};
+            }
+            std::clock_t begun = std::clock();
+            std::clock_t asked = 0;
+            std::clock_t admitted = 0;
+        };
+        constexpr int kCount = 6000;
+        std::vector<ObjectPtr> squares;
+        for (int i = 0; i < kCount; ++i)
+            squares.push_back(
+                hobel::test::square(QStringLiteral("v%1").arg(i + 1), 3.0 * i, 0.0, 2.0));
+        Project many = blank();
+        many.next.object = kCount + 2;
+        many.next.layer = 3;
+        // One strip through the lower half of every square.
+        const auto strip = hobel::test::square(QStringLiteral("v%1").arg(kCount + 1), -1.0,
+                                               1.0 - 3.0 * kCount, 3.0 * kCount);
+        many.sheets[0] = sheet(str("s1"), str("Front"),
+                               {layer(str("l1"), str("Cut"), std::move(squares)),
+                                layer(str("l2"), str("Strip"), {strip})});
+        Session session(registry(), std::move(many));
+        args[str("objects")] = str("layer=Cut");
+        Clock clock;
+        const auto reply = session.run(name, args, Author::Mcp, 0, &clock);
+        QVERIFY2(reply, reply ? "" : qPrintable(reply.error().message));
+        const auto after = clock.admitted - clock.asked;
+        const auto before = clock.asked - clock.begun;
+        QVERIFY2(after < before, qPrintable(QStringLiteral("%1 s after %2 s of work")
+                                                .arg(double(after) / CLOCKS_PER_SEC)
+                                                .arg(double(before) / CLOCKS_PER_SEC)));
+    }
+
+    // Many small shapes as well as few large ones, wherever it is stopped.
+    void stopsWithoutATrace_data() {
+        QTest::addColumn<QString>("name");
+        QTest::addColumn<QJsonObject>("args");
+        const QString shapes = str("v1 v2 v3 v4 v5 v6"), lines = str("v7 v8");
+        const auto row = [](const char* label, const char* name, const QJsonObject& args) {
+            QTest::newRow(label) << str(name) << args;
+        };
+        row("union", "boolean.union", {{str("objects"), shapes}});
+        row("intersect", "boolean.intersect", {{str("objects"), shapes}});
+        row("subtract", "boolean.subtract",
+            {{str("objects"), str("v1 v2 v3 v4 v5")}, {str("cutters"), str("v6")}});
+        row("offset", "path.offset",
+            {{str("objects"), shapes}, {str("distance"), 1}, {str("side"), str("both")}});
+        row("offset lines", "path.offset",
+            {{str("objects"), lines}, {str("distance"), 1}, {str("lines"), str("both")}});
+        row("offset both", "path.offset",
+            {{str("objects"), shapes + u' ' + lines},
+             {str("distance"), 1},
+             {str("lines"), str("outline")}});
+        row("fillet", "corner.fillet", {{str("objects"), shapes}, {str("radius"), 2}});
+        row("chamfer", "corner.chamfer", {{str("objects"), shapes}, {str("distance"), 2}});
+        row("dogbone", "corner.dogbone",
+            {{str("objects"), shapes}, {str("radius"), 2}, {str("side"), str("inside")}});
+        row("T-bone", "corner.t-bone",
+            {{str("objects"), shapes}, {str("radius"), 2}, {str("side"), str("nesting")}});
+    }
+    void stopsWithoutATrace() {
+        QFETCH(QString, name);
+        QFETCH(QJsonObject, args);
+        Drawing d;
+        for (int i = 0; i < 6; ++i)
+            d.rectangle(i, i, 50, 40);
+        for (int i = 0; i < 2; ++i)
+            d.line({QJsonArray{0, 100 + 10 * i}, QJsonArray{50, 100}, QJsonArray{90, 130}}, false);
+        const Project before = d.session.project();
+        const auto revision = d.session.revision();
+        int asked = 1;
+        for (int stop = 1; stop <= asked; ++stop) {
+            Watch watch;
+            watch.stop = stop;
+            const auto reply = d.session.run(name, args, Author::Mcp, 0, &watch);
+            QVERIFY(!reply);
+            QCOMPARE(reply.error().code, str("cancelled"));
+            QCOMPARE(watch.asked, stop);
+            QCOMPARE(d.session.revision(), revision);
+            QVERIFY(sameContent(d.session.project(), before));
+            if (stop == 1) {
+                Drawing other;
+                for (int i = 0; i < 6; ++i)
+                    other.rectangle(i, i, 50, 40);
+                for (int i = 0; i < 2; ++i)
+                    other.line(
+                        {QJsonArray{0, 100 + 10 * i}, QJsonArray{50, 100}, QJsonArray{90, 130}},
+                        false);
+                Watch whole;
+                QVERIFY(other.session.run(name, args, Author::Mcp, 0, &whole));
+                QVERIFY(whole.rises);
+                asked = whole.asked;
+                QVERIFY(asked >= 2);
+            }
+        }
     }
 };
 

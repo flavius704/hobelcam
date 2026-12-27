@@ -2,9 +2,9 @@
 #pragma once
 
 #include "geom/contour.h"
+#include "geom/goes_on.h"
 
 #include <cstddef>
-#include <functional>
 #include <optional>
 #include <vector>
 
@@ -21,6 +21,13 @@ struct Region {
     FillRule rule = FillRule::EvenOdd;
 };
 
+// Many edges across each other come to very many parts, with about 700 bytes for each. So this
+// keeps the work at about 2 GB. Afterwards it says whether that is why there is no result.
+struct PartsLimit {
+    std::size_t most = 3'000'000;
+    bool isExceeded = false;
+};
+
 // The area covered by a and/or/without b.
 //
 // The result means the same under both fill rules: no contour crosses itself or
@@ -34,15 +41,14 @@ struct Region {
 // apart at tol::kSamePoint, or if the parts found do not form closed contours. The
 // last one is checked, so a wrong shape is not returned. It is known only of drawings with
 // sides of one to a few tol::kSamePoint, and there of fewer than one in a thousand.
+// Nothing either if `goesOn` stops the work, or if the edges cut each other into more parts than
+// `limit` allows.
 std::optional<std::vector<Contour>> combine(BooleanOperation operation, const Region& a,
-                                            const Region& b);
-
-// Asked again and again, with the number of pieces that the edges are cut into so far. All
-// that is kept for a piece takes about 800 bytes. Once it returns false, there is no result.
-using CuttingGoesOn = std::function<bool(std::size_t pieces)>;
+                                            const Region& b, const GoesOn& goesOn = {},
+                                            PartsLimit* limit = nullptr);
 
 // The same area without overlaps, for example for the outlines of a letter.
-std::optional<std::vector<Contour>>
-mergeOverlaps(const Region& region, const CuttingGoesOn& goesOn = [](std::size_t) { return true; });
+std::optional<std::vector<Contour>> mergeOverlaps(const Region& region, const GoesOn& goesOn = {},
+                                                  PartsLimit* limit = nullptr);
 
 } // namespace hobel::geom

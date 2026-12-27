@@ -51,8 +51,8 @@ const char* reasonName(CornerResult result) {
 class Nesting {
 public:
     // False if no sound outline can be made.
-    bool read(const std::vector<Contour>& contours) {
-        const auto parts = geom::mergeOverlaps({contours, geom::FillRule::EvenOdd});
+    bool read(const std::vector<Contour>& contours, const geom::GoesOn& goesOn) {
+        const auto parts = geom::mergeOverlaps({contours, geom::FillRule::EvenOdd}, goesOn);
         if (!parts)
             return false;
         for (const Contour& contour : *parts)
@@ -196,14 +196,26 @@ private:
     std::size_t m_passed = 0; // segments of the contours before
 };
 
+QString treating() {
+    return QStringLiteral("Working on corners");
+}
+
 // Treats one contour. `vertices` is empty for all of them.
-using Treat = std::function<CornerOutcome(const Contour&, Side, std::vector<std::size_t> vertices)>;
+using Treat = std::function<CornerOutcome(const Contour&, Side, std::vector<std::size_t> vertices,
+                                          const geom::GoesOn&)>;
 // On which side of a contour of that sheet the cutter runs; nothing if that cannot be told.
 using SideOf = std::function<std::optional<Side>(const Sheet&, const Contour&)>;
 
-Result<QJsonObject> treatCorners(CommandContext& context, const Arguments& arguments,
-                                 const std::vector<ObjectPlace>& places, const SideOf& sideOf,
-                                 const Treat& treat) {
+std::size_t segmentsOf(const std::vector<ObjectPlace>& places) {
+    std::int64_t count = 0;
+    for (const ObjectPlace& place : places)
+        count += totals(*place.object).segments;
+    return std::size_t(count);
+}
+
+Result<QJsonObject> treatCorners(CommandContext& context, Work& work, Stretch stretch,
+                                 const Arguments& arguments, const std::vector<ObjectPlace>& places,
+                                 const SideOf& sideOf, const Treat& treat) {
     if (arguments.has("segments")) {
         if (arguments.has("at"))
             return refusal("invalid_params",
@@ -217,13 +229,21 @@ Result<QJsonObject> treatCorners(CommandContext& context, const Arguments& argum
     ChosenCorners chosen(arguments);
     Reports reports;
     std::int64_t more = 0;
-    std::vector<ObjectPtr> results;
+    const double all = double(std::max<std::size_t>(segmentsOf(places), 1));
+    std::size_t done = 0;
+    Replacements results;
     for (const ObjectPlace& place : places) {
         auto made = withPaths(
             place.object, [&](const Object& object) -> Result<std::optional<std::vector<Contour>>> {
                 std::vector<Contour> contours = std::get<Path>(object.content).contours;
                 bool changed = false;
                 for (Contour& contour : contours) {
+                    const std::size_t count = contour.segments().size();
+                    const Stretch part =
+                        stretch.part(double(done) / all, double(done + count) / all);
+                    done += count;
+                    if (!work.goesOn(part.from))
+                        return CommandContext::cancelled();
                     std::vector<std::size_t> vertices;
                     if (!chosen.all()) {
                         vertices = chosen.on(contour);
@@ -235,13 +255,15 @@ Result<QJsonObject> treatCorners(CommandContext& context, const Arguments& argum
                         reports.add(object.id, contour.start(), "unclear_side");
                         continue;
                     }
-                    CornerOutcome outcome = treat(contour, *side, std::move(vertices));
+                    CornerOutcome outcome =
+                        treat(contour, *side, std::move(vertices), work.during(part));
+                    if (work.isCancelled())
+                        return CommandContext::cancelled();
                     reports.add(object.id, contour, outcome.corners);
                     if (std::ranges::count(outcome.corners, CornerResult::Treated,
                                            &geom::CornerReport::result) == 0)
                         continue;
-                    more += std::int64_t(outcome.contour.segments().size()) -
-                            std::int64_t(contour.segments().size());
+                    more += std::int64_t(outcome.contour.segments().size()) - std::int64_t(count);
                     contour = std::move(outcome.contour);
                     changed = true;
                 }
@@ -252,36 +274,37 @@ Result<QJsonObject> treatCorners(CommandContext& context, const Arguments& argum
         if (!made)
             return made.error();
         if (made.value() != place.object)
-            results.push_back(std::move(made).value());
+            results.insert(place.object->id, {std::move(made).value()});
     }
     if (const auto found = chosen.allFound(); !found)
         return found.error();
     if (const auto room = roomFor(context.project(), {0, more}, "objects"); !room)
         return room.error();
-    for (ObjectPtr& result : results)
-        replaceObject(context.project(), std::move(result));
+    replaceObjects(context.project(), results);
     return reports.json();
 }
 
 CommandHandler rounding(const char* size, CornerOutcome (*treat)(const Contour&, double,
-                                                                 const std::vector<std::size_t>&)) {
+                                                                 const std::vector<std::size_t>&,
+                                                                 const geom::GoesOn&)) {
     return
         [size, treat](CommandContext& context, const Arguments& arguments) -> Result<QJsonObject> {
             const auto places = editableObjects(context, arguments);
             if (!places)
                 return places.error();
             const double by = arguments.number(size);
+            Work work(context, treating());
             return treatCorners(
-                context, arguments, places.value(),
+                context, work, {}, arguments, places.value(),
                 [](const Sheet&, const Contour&) { return Side::Left; },
-                [&](const Contour& contour, Side, const std::vector<std::size_t>& vertices) {
-                    return treat(contour, by, vertices);
-                });
+                [&](const Contour& contour, Side, const std::vector<std::size_t>& vertices,
+                    const geom::GoesOn& goesOn) { return treat(contour, by, vertices, goesOn); });
         };
 }
 
 // For dogbone and T-bone: the side of every contour, by the argument "side".
-Result<SideOf> cutterSide(const Arguments& arguments, const std::vector<ObjectPlace>& places) {
+Result<SideOf> cutterSide(Work& work, Stretch stretch, const Arguments& arguments,
+                          const std::vector<ObjectPlace>& places) {
     // Contours by sheet, since those of one sheet say nothing about another's.
     std::map<const Sheet*, std::vector<Contour>> bySheet;
     for (const ObjectPlace& place : places) {
@@ -311,35 +334,42 @@ Result<SideOf> cutterSide(const Arguments& arguments, const std::vector<ObjectPl
         });
     }
     std::map<const Sheet*, Nesting> nesting;
+    std::size_t index = 0;
     for (const auto& [sheet, contours] : bySheet)
-        if (!nesting[sheet].read(contours))
-            return refusal("not_computable",
-                           QStringLiteral("Which of these contours lie inside others cannot be "
-                                          "told."),
-                           QStringLiteral("Say inside or outside instead."), "side");
+        if (!nesting[sheet].read(contours, work.during(stretch.step(index++, bySheet.size()))))
+            return work.failed(
+                refusal("not_computable",
+                        QStringLiteral("Which of these contours lie inside others cannot be "
+                                       "told."),
+                        QStringLiteral("Say inside or outside instead."), "side"));
     return SideOf([nesting = std::move(nesting)](const Sheet& sheet, const Contour& contour) {
         return nesting.at(&sheet).emptySide(contour);
     });
 }
 
-using Cut = std::function<CornerOutcome(const Contour&, const geom::CornerOptions&)>;
+using Cut =
+    std::function<CornerOutcome(const Contour&, const geom::CornerOptions&, const geom::GoesOn&)>;
 
 Result<QJsonObject> cutCorners(CommandContext& context, const Arguments& arguments,
                                double largestAngle, const Cut& cut) {
     const auto places = editableObjects(context, arguments);
     if (!places)
         return places.error();
-    const auto sideOf = cutterSide(arguments, places.value());
+    // Merging the contours takes about as long as cutting their corners.
+    const double sidesFound = arguments.text("side") == u"nesting" ? 0.5 : 0.0;
+    Work work(context, treating());
+    const auto sideOf = cutterSide(work, {0.0, sidesFound}, arguments, places.value());
     if (!sideOf)
         return sideOf.error();
     geom::CornerOptions options;
     options.radius = arguments.number("radius") + arguments.number("clearance");
     options.largestAngle = largestAngle;
-    return treatCorners(context, arguments, places.value(), sideOf.value(),
-                        [&](const Contour& contour, Side side, std::vector<std::size_t> vertices) {
+    return treatCorners(context, work, {sidesFound, 1.0}, arguments, places.value(), sideOf.value(),
+                        [&](const Contour& contour, Side side, std::vector<std::size_t> vertices,
+                            const geom::GoesOn& goesOn) {
                             options.cutter = side;
                             options.vertices = std::move(vertices);
-                            return cut(contour, options);
+                            return cut(contour, options, goesOn);
                         });
 }
 
@@ -361,8 +391,9 @@ Result<QJsonObject> tbone(CommandContext& context, const Arguments& arguments) {
     // Every corner the cutter cannot reach is looked at, so that those too far from a right
     // angle are reported.
     return cutCorners(context, arguments, radians(geom::kFlattestCorner),
-                      [&](const Contour& contour, const geom::CornerOptions& options) {
-                          return geom::tbone(contour, options, on, deviation, near);
+                      [&](const Contour& contour, const geom::CornerOptions& options,
+                          const geom::GoesOn& goesOn) {
+                          return geom::tbone(contour, options, on, deviation, near, goesOn);
                       });
 }
 

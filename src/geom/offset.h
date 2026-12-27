@@ -33,17 +33,20 @@ inline constexpr double kSharpReach = 10.0;
 // hook, bent more tightly than what it is followed with (a radius of 0.001 mm), corners are what
 // they would be without the hook. It is none if the corner would be larger then and the handles
 // there are longer than eight times that radius, or both edges are cubics that go on smoothly, as
-// at the end of a long thin ellipse.
+// at the end of a long thin ellipse. A contour that fits into eight times that radius has no sharp
+// corners, only round ones: a hook that crosses the next edge encloses such a speck.
 //
-// Known limit: a corner that is not round can be off by more than tol::kCurve, by about 0.02 mm at
-// most as far as was measured, beside a cubic of a few thousandths of a millimetre with irregular
-// handles, and where the radius of a cubic dips for a very short stretch.
+// Known limit: a corner that is not round can be off by more than tol::kCurve beside a cubic of a
+// few thousandths of a millimetre with irregular handles, and where the radius of a cubic dips for
+// a very short stretch. By about 0.02 mm as a rule, and 0.18 mm in the worst case that was found.
 //
 // A distance smaller than tol::kSamePoint only merges overlaps. Empty if shrinking
 // leaves nothing. Nothing if a contour is open, distance is not
-// finite, or the result would reach beyond what combine() can tell apart.
+// finite, or the result would reach beyond what combine() can tell apart, or if `goesOn`
+// stops the work.
 std::optional<std::vector<Contour>> offset(const Region& region, double distance,
-                                           OffsetCorners corners = OffsetCorners::Round);
+                                           OffsetCorners corners = OffsetCorners::Round,
+                                           const GoesOn& goesOn = {});
 
 // The sides of an open contour, seen along it from its start to its end.
 enum class LineSide { Left, Right };
@@ -62,7 +65,8 @@ enum class LineSide { Left, Right };
 // Nothing if the contour is closed, distance is not finite or smaller than tol::kSamePoint, or as
 // for offset().
 std::optional<std::vector<Contour>> parallel(const Contour& line, double distance, LineSide side,
-                                             OffsetCorners corners = OffsetCorners::Round);
+                                             OffsetCorners corners = OffsetCorners::Round,
+                                             const GoesOn& goesOn = {});
 
 enum class LineEnds {
     Round, // a half circle around the end
@@ -73,7 +77,8 @@ enum class LineEnds {
 // for offset(). Nothing as for parallel().
 std::optional<std::vector<Contour>> outlineOf(const std::vector<Contour>& lines, double distance,
                                               OffsetCorners corners = OffsetCorners::Round,
-                                              LineEnds ends = LineEnds::Round);
+                                              LineEnds ends = LineEnds::Round,
+                                              const GoesOn& goesOn = {});
 
 // The points within distance of the contour, open or closed, as a round cutter of
 // that radius covers them with its centre on the contour. Ends are round.

@@ -87,21 +87,27 @@ constexpr auto kModifies = Command::Effect::Modifies;
 Error notComputable(const char* argument) {
     return refusal("not_computable",
                    QStringLiteral("No sound outline could be made from these shapes."),
-                   QStringLiteral("Move them closer to the origin, or move one of them a little "
-                                  "if edges nearly coincide."),
+                   QStringLiteral("Take fewer of them at once, move them closer to the origin, or "
+                                  "move one of them a little if edges nearly coincide."),
                    argument);
 }
 
 // The area the objects cover together, each path by itself with the even-odd rule. Without
 // overlaps, so that it means the same under both rules. Open contours are refused, or put into
 // `lines` if it is given.
-Result<Region> areaOf(const std::vector<ObjectPtr>& objects, const char* argument,
-                      std::vector<Contour>* lines = nullptr) {
+Result<Region> areaOf(Work& work, Stretch stretch, const std::vector<ObjectPtr>& objects,
+                      const char* argument, std::vector<Contour>* lines = nullptr) {
     std::vector<ObjectPtr> paths;
     for (const ObjectPtr& object : objects)
         collectPaths(object, paths);
+    // Each by itself, then all of them together.
+    const Stretch alone = paths.size() > 1 ? stretch.part(0.0, 0.4) : stretch;
     Region all{{}, FillRule::NonZero};
-    for (const ObjectPtr& object : paths) {
+    for (std::size_t i = 0; i < paths.size(); ++i) {
+        const ObjectPtr& object = paths[i];
+        const Stretch here = alone.step(i, paths.size());
+        if (!work.goesOn(here.from))
+            return CommandContext::cancelled();
         std::vector<Contour> closed;
         for (const Contour& contour : std::get<Path>(object->content).contours)
             if (contour.closed())
@@ -115,17 +121,18 @@ Result<Region> areaOf(const std::vector<ObjectPtr>& objects, const char* argumen
                                QStringLiteral("Close it, or leave it out by adding the term "
                                               "\"closed\" to the selector."),
                                argument);
-        auto merged = geom::mergeOverlaps({std::move(closed), FillRule::EvenOdd});
+        auto merged =
+            geom::mergeOverlaps({std::move(closed), FillRule::EvenOdd}, work.during(here));
         if (!merged)
-            return notComputable(argument);
+            return work.failed(notComputable(argument));
         std::ranges::move(*merged, std::back_inserter(all.contours));
     }
     // Each path now winds once around what it covers and never backwards, so what the sum winds
     // around at all is what any of them covers.
     if (paths.size() > 1) {
-        auto merged = geom::mergeOverlaps(all);
+        auto merged = geom::mergeOverlaps(all, work.during(stretch.part(0.4, 1.0)));
         if (!merged)
-            return notComputable(argument);
+            return work.failed(notComputable(argument));
         all.contours = *std::move(merged);
     }
     return all;
@@ -157,6 +164,12 @@ std::vector<ObjectPtr> objectsOf(const std::vector<ObjectPlace>& places) {
     return all;
 }
 
+std::size_t pathsIn(const ObjectPtr& object) {
+    std::vector<ObjectPtr> paths;
+    collectPaths(object, paths);
+    return paths.size();
+}
+
 std::int64_t segmentsOf(const std::vector<Contour>& contours) {
     std::int64_t count = 0;
     for (const Contour& contour : contours)
@@ -181,9 +194,12 @@ Result<QJsonObject> mergeInto(CommandContext& context, const std::vector<ObjectP
         return room.error();
     auto merged = std::make_shared<Object>(*lowest);
     merged->content = Path{std::move(contours), {}, {}, {}};
-    for (std::size_t i = 1; i < places.size(); ++i)
-        removeItem(context.project(), places[i].object->id);
-    replaceObject(context.project(), std::move(merged));
+    Replacements by;
+    by.reserve(qsizetype(places.size()));
+    for (const ObjectPlace& place : places)
+        by.insert(place.object->id, {});
+    by.insert(lowest->id, {std::move(merged)});
+    replaceObjects(context.project(), by);
     return QJsonObject{{QStringLiteral("id"), lowest->id}};
 }
 
@@ -195,7 +211,8 @@ Result<QJsonObject> unite(CommandContext& context, const Arguments& arguments) {
         return nothingChosen("objects");
     if (const auto one = onOneSheet(places.value(), *places.value().front().sheet, "objects"); !one)
         return one.error();
-    auto area = areaOf(objectsOf(places.value()), "objects");
+    Work work(context, QStringLiteral("Merging"));
+    auto area = areaOf(work, {}, objectsOf(places.value()), "objects");
     if (!area)
         return area.error();
     return mergeInto(context, places.value(), std::move(area).value().contours);
@@ -212,18 +229,21 @@ Result<QJsonObject> intersect(CommandContext& context, const Arguments& argument
                        {}, "objects");
     if (const auto one = onOneSheet(places.value(), *places.value().front().sheet, "objects"); !one)
         return one.error();
+    Work work(context, QStringLiteral("Intersecting"));
     Region common;
     for (std::size_t i = 0; i < places.value().size(); ++i) {
-        auto area = areaOf({places.value()[i].object}, "objects");
+        const Stretch here = Stretch().step(i, places.value().size());
+        auto area = areaOf(work, here.part(0.0, 0.5), {places.value()[i].object}, "objects");
         if (!area)
             return area.error();
         if (i == 0) {
             common = std::move(area).value();
             continue;
         }
-        auto smaller = geom::combine(BooleanOperation::Intersection, common, area.value());
+        auto smaller = geom::combine(BooleanOperation::Intersection, common, area.value(),
+                                     work.during(here.part(0.5, 1.0)));
         if (!smaller)
-            return notComputable("objects");
+            return work.failed(notComputable("objects"));
         common.contours = *std::move(smaller);
     }
     return mergeInto(context, places.value(), std::move(common.contours));
@@ -255,56 +275,65 @@ Result<QJsonObject> subtract(CommandContext& context, const Arguments& arguments
                     QStringLiteral("Object %1 cannot be cut by itself.").arg(cutter.object->id),
                     QStringLiteral("Name it in objects or in cutters, not in both."), "cutters");
 
-    const auto taken = areaOf(objectsOf(cutters.value()), "cutters");
+    Work work(context, QStringLiteral("Subtracting"));
+    const auto taken = areaOf(work, {0.0, 0.3}, objectsOf(cutters.value()), "cutters");
     if (!taken)
         return taken.error();
     std::int64_t more = 0;
-    std::vector<std::pair<Id, ObjectPtr>> results;
-    for (const ObjectPlace& place : places.value()) {
+    Replacements by;
+    qint64 changed = 0;
+    qint64 removed = 0;
+    for (std::size_t i = 0; i < places.value().size(); ++i) {
+        const ObjectPlace& place = places.value()[i];
+        const Stretch whole = Stretch{0.3, 1.0}.step(i, places.value().size());
+        const std::size_t paths = pathsIn(place.object);
+        std::size_t path = 0;
         auto made = withPaths(
             place.object, [&](const Object& object) -> Result<std::optional<std::vector<Contour>>> {
-                const auto area = areaOf({std::make_shared<const Object>(object)}, "objects");
+                const Stretch here = whole.step(path++, paths);
+                const auto area = areaOf(work, here.part(0.0, 0.3),
+                                         {std::make_shared<const Object>(object)}, "objects");
                 if (!area)
                     return area.error();
                 // One the cutters do not reach stays as it is, a live shape included.
-                const auto shared =
-                    geom::combine(BooleanOperation::Intersection, area.value(), taken.value());
+                const auto shared = geom::combine(BooleanOperation::Intersection, area.value(),
+                                                  taken.value(), work.during(here.part(0.3, 0.6)));
                 if (!shared)
-                    return notComputable("objects");
+                    return work.failed(notComputable("objects"));
                 if (shared->empty())
                     return std::optional<std::vector<Contour>>();
-                auto left =
-                    geom::combine(BooleanOperation::Difference, area.value(), taken.value());
+                auto left = geom::combine(BooleanOperation::Difference, area.value(), taken.value(),
+                                          work.during(here.part(0.6, 1.0)));
                 if (!left)
-                    return notComputable("objects");
+                    return work.failed(notComputable("objects"));
                 more += segmentsOf(*left) - segmentsOf(std::get<Path>(object.content).contours);
                 return left;
             });
         if (!made)
             return made.error();
-        if (made.value() != place.object)
-            results.emplace_back(place.object->id, std::move(made).value());
+        if (made.value() == place.object)
+            continue;
+        if (made.value()) {
+            by.insert(place.object->id, {std::move(made).value()});
+            ++changed;
+        } else {
+            by.insert(place.object->id, {});
+            ++removed;
+        }
     }
     if (const auto room = roomFor(context.project(), {0, more}, "objects"); !room)
         return room.error();
-    qint64 changed = 0;
-    for (auto& [id, result] : results) {
-        changed += result != nullptr;
-        if (result)
-            replaceObject(context.project(), std::move(result));
-        else
-            removeItem(context.project(), id);
-    }
     if (!keep)
         for (const ObjectPlace& cutter : cutters.value())
-            removeItem(context.project(), cutter.object->id);
-    return QJsonObject{{QStringLiteral("cut"), changed},
-                       {QStringLiteral("removed"), qint64(results.size()) - changed}};
+            by.insert(cutter.object->id, {});
+    replaceObjects(context.project(), by);
+    return QJsonObject{{QStringLiteral("cut"), changed}, {QStringLiteral("removed"), removed}};
 }
 
 // The new paths beside open contours, one for each side or for the outline. Empty ones where
 // nothing is left.
-Result<std::vector<std::vector<Contour>>> besideLines(const std::vector<Contour>& lines,
+Result<std::vector<std::vector<Contour>>> besideLines(Work& work, Stretch stretch,
+                                                      const std::vector<Contour>& lines,
                                                       double distance, geom::OffsetCorners corners,
                                                       const Arguments& arguments) {
     const QString wanted = arguments.text("lines");
@@ -312,9 +341,9 @@ Result<std::vector<std::vector<Contour>>> besideLines(const std::vector<Contour>
     if (wanted == u"outline") {
         const auto ends =
             arguments.text("ends") == u"flat" ? geom::LineEnds::Flat : geom::LineEnds::Round;
-        auto outline = geom::outlineOf(lines, distance, corners, ends);
+        auto outline = geom::outlineOf(lines, distance, corners, ends, work.during(stretch));
         if (!outline)
-            return notComputable("distance");
+            return work.failed(notComputable("distance"));
         paths.push_back(*std::move(outline));
         return paths;
     }
@@ -322,11 +351,16 @@ Result<std::vector<std::vector<Contour>>> besideLines(const std::vector<Contour>
          {std::pair{geom::LineSide::Left, u"left"}, std::pair{geom::LineSide::Right, u"right"}}) {
         if (wanted != u"both" && wanted != name)
             continue;
+        const Stretch whole =
+            wanted == u"both" ? stretch.step(side == geom::LineSide::Right ? 1 : 0, 2) : stretch;
         std::vector<Contour>& path = paths.emplace_back();
-        for (const Contour& line : lines) {
-            auto parts = geom::parallel(line, distance, side, corners);
+        for (std::size_t i = 0; i < lines.size(); ++i) {
+            const Stretch here = whole.step(i, lines.size());
+            if (!work.goesOn(here.from))
+                return CommandContext::cancelled();
+            auto parts = geom::parallel(lines[i], distance, side, corners, work.during(here));
             if (!parts)
-                return notComputable("distance");
+                return work.failed(notComputable("distance"));
             std::ranges::move(*parts, std::back_inserter(path));
         }
     }
@@ -360,24 +394,33 @@ Result<QJsonObject> offsetObjects(CommandContext& context, const Arguments& argu
     std::vector<std::vector<ObjectPtr>> made;
     QJsonArray ids, vanished;
     Totals adding;
-    for (const ObjectPlace& place : places.value()) {
+    Work work(context, QStringLiteral("Offsetting"));
+    for (std::size_t i = 0; i < places.value().size(); ++i) {
+        const ObjectPlace& place = places.value()[i];
+        const Stretch whole = Stretch().step(i, places.value().size());
         made.emplace_back();
         std::vector<Contour> lines;
-        const auto area =
-            areaOf({place.object}, "objects", arguments.has("lines") ? &lines : nullptr);
+        const auto area = areaOf(work, whole.part(0.0, 0.2), {place.object}, "objects",
+                                 arguments.has("lines") ? &lines : nullptr);
         if (!area)
             return area.error();
         std::vector<std::vector<Contour>> paths;
-        if (lines.empty() || !area.value().contours.empty()) {
-            for (const double by : distances) {
-                auto contours = geom::offset(area.value(), by, corners);
+        const bool hasArea = lines.empty() || !area.value().contours.empty();
+        // What there is only one of takes the rest of the time.
+        const double split = lines.empty() ? 1.0 : hasArea ? 0.6 : 0.2;
+        if (hasArea) {
+            for (std::size_t k = 0; k < distances.size(); ++k) {
+                auto contours =
+                    geom::offset(area.value(), distances[k], corners,
+                                 work.during(whole.part(0.2, split).step(k, distances.size())));
                 if (!contours)
-                    return notComputable("distance");
+                    return work.failed(notComputable("distance"));
                 paths.push_back(*std::move(contours));
             }
         }
         if (!lines.empty()) {
-            auto beside = besideLines(lines, std::abs(distance), corners, arguments);
+            auto beside = besideLines(work, whole.part(split, 1.0), lines, std::abs(distance),
+                                      corners, arguments);
             if (!beside)
                 return beside.error();
             std::ranges::move(beside.value(), std::back_inserter(paths));
