@@ -48,11 +48,12 @@ template <typename Condition> bool until(Condition condition) {
 // A window with a project of rectangles of 50 x 30 mm, v1 from (10, 10), v2 from (110, 10) and so
 // on, and another program on the same project.
 struct Shop {
-    MainWindow window{Hosts{proto::Registry::open().value(), str(HOBEL_PROGRAM), {}}};
+    MainWindow window;
     std::unique_ptr<Peer> agent;
     QStringList messages;
 
-    explicit Shop(int rectangles) {
+    explicit Shop(int rectangles, const char* program = HOBEL_PROGRAM)
+        : window(Hosts{proto::Registry::open().value(), str(program), {}}) {
         window.resize(1200, 800);
         window.show();
         window.newProject({600, 400});
@@ -385,6 +386,105 @@ private slots:
         QCOMPARE(shop.selected(), QStringList{});
     }
 
+    // The creation of the copy is undone in one picture with other steps. If all of them were Undos
+    // nobody deleted it, and the original is selected as after one Undo. Once 33 pictures wait only
+    // the last is shown, so what is to be in it comes soon after the array.
+    void undoneInOnePicture_data() {
+        QTest::addColumn<QStringList>("then");
+        QTest::addColumn<bool>("isOriginalSelected");
+        const QString undo = str("project.undo");
+        const QStringList undos(35, undo);
+        QTest::newRow("only Undos") << undos << true;
+        QTest::newRow("a Redo between them")
+            << QStringList{str("project.redo"), undo} + undos << false;
+        QTest::newRow("another step between them")
+            << QStringList{str("transform.move")} + undos << false;
+    }
+    void undoneInOnePicture() {
+        QFETCH(const QStringList, then);
+        QFETCH(const bool, isOriginalSelected);
+        Shop shop(1);
+        QJsonArray zigzag;
+        for (int i = 0; i < 100; ++i)
+            zigzag.append(QJsonArray{0.5 * i, 100 + 10 * (i % 2)});
+        const QString line =
+            shop.agent->command("draw.polyline", obj({{"on", str("s1")}, {"points", zigzag}}))
+                .value(str("value"))[str("id")]
+                .toString();
+        const QJsonObject move = obj({{"objects", line}, {"by", QJsonArray{0, 1}}});
+        for (int i = 0; i < 36; ++i)
+            (void)shop.agent->command("transform.move", move);
+        QVERIFY(shop.settles());
+        shop.takeTransformTool();
+        shop.copy("100");
+        const QStringList copy = shop.selected();
+        const auto shown = shop.client().view()->revision;
+        std::vector<std::int64_t> seen;
+        const auto watch = connect(&shop.client(), &ProjectClient::viewChanged, this,
+                                   [&] { seen.push_back(shop.client().view()->revision); });
+        // The window reads nothing meanwhile, as in the test before.
+        auto last = shown;
+        const auto run = [&](const QString& name, const QJsonObject& args) {
+            const auto id = shop.agent->sendCommand(name.toLatin1().constData(), args);
+            for (shop.agent->pump(); !shop.agent->replies.contains(id); shop.agent->pump())
+                if (!shop.agent->socket().waitForReadyRead(20000))
+                    return false;
+            return Peer::content(shop.agent->replies.at(id)).value(str("revision")).toInteger() ==
+                   ++last;
+        };
+        QVERIFY(run(str("transform.array"), obj({{"objects", line},
+                                                 {"kind", str("grid")},
+                                                 {"columns", 100},
+                                                 {"rows", 90},
+                                                 {"spacing", QJsonArray{60, 40}}})));
+        QVERIFY(run(str("project.undo"), {})); // of the array
+        QVERIFY(run(str("project.undo"), {})); // of the copy
+        const auto undone = last;
+        for (const QString& name : then)
+            QVERIFY(run(name, name == u"transform.move" ? move : QJsonObject()));
+        QVERIFY(until([&] { return shop.client().view()->revision == last; }));
+        QVERIFY(shop.settles());
+        disconnect(watch);
+        QVERIFY(std::ranges::find(seen, undone) == seen.end());
+        QCOMPARE(shop.ids(), (QStringList{str("v1"), line}));
+        const QStringList original{str("v1")};
+        QCOMPARE(shop.selected(), isOriginalSelected ? original : QStringList{});
+        // Pictures come one by one again.
+        shop.click({10, 25});
+        shop.copy("200");
+        shop.act("Undo");
+        QVERIFY(shop.has(2));
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.selected(), original);
+        shop.act("Redo");
+        QVERIFY(shop.has(3));
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.selected().size(), 1);
+        QVERIFY(shop.selected() != original);
+    }
+
+    // The window says why none of them is selected, and an Undo afterwards is about the copying.
+    void tooManyCopiesToSelect() {
+        Shop shop(1, HOBEL_MANY_COPIES_HOST);
+        shop.takeTransformTool();
+        shop.type("byX", "100");
+        shop.type("byY", "0");
+        QTest::mouseClick(&shop.button("copyBy"), Qt::LeftButton);
+        QVERIFY(shop.has(2));
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.messages.size(), 1);
+        QVERIFY2(shop.messages.front().contains(str("too many copies")),
+                 qPrintable(shop.messages.front()));
+        const QStringList original{str("v1")};
+        QCOMPARE(shop.selected(), original);
+        shop.act("Undo");
+        QVERIFY(shop.has(1));
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.ids(), original);
+        QCOMPARE(shop.selected(), original);
+        QCOMPARE(shop.messages.size(), 1);
+    }
+
     // Back and forth over a copy, and then over a copy that was deleted.
     void walksOverADeletedCopy_data() {
         QTest::addColumn<bool>("isByAnother");
@@ -588,6 +688,17 @@ private slots:
         QVERIFY(!shop.selected().contains(str("v1")));
         // The host says a moment later that what is gone is not selected.
         QVERIFY(until([&] { return shop.selected().isEmpty(); }));
+        // And an Undo in the project that came back leads to the original as before.
+        shop.click({10, 25});
+        QCOMPARE(shop.selected(), QStringList{str("v1")});
+        QTest::mouseClick(&shop.button("copyBy"), Qt::LeftButton);
+        QVERIFY(until([&] { return shop.objects() == before + 1; }));
+        QVERIFY(answered());
+        QVERIFY(!shop.selected().contains(str("v1")));
+        shop.act("Undo");
+        QVERIFY(until([&] { return shop.objects() == before; }));
+        QVERIFY(answered());
+        QCOMPARE(shop.selected(), QStringList{str("v1")});
     }
 
     void copiesByADecimalNumber() {

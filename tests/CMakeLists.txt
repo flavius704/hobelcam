@@ -314,8 +314,11 @@ if(UNIX) # hosts are stopped with signals
   hobel_test(review_copies SOURCES unit/review_copies.cpp support/peer.h
       support/widget_test_main.h
       DEPENDS hobel_shell)
-  target_compile_definitions(review_copies PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>")
-  add_dependencies(review_copies hobel)
+  add_executable(many_copies_host support/many_copies_host.cpp)
+  target_link_libraries(many_copies_host PRIVATE hobel_hobel hobel_flags)
+  target_compile_definitions(review_copies PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>"
+      HOBEL_MANY_COPIES_HOST="$<TARGET_FILE:many_copies_host>")
+  add_dependencies(review_copies hobel many_copies_host)
 endif()
 # Full of command names and arguments, so with plain string literals.
 hobel_test(review_preconditions SOURCES unit/review_preconditions.cpp unit/doc_samples.h DEPENDS hobel_doc)
