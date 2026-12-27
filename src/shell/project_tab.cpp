@@ -1860,7 +1860,7 @@ void ProjectTab::exportTo(const QString& path, bool overwrite, const Export& wan
     const auto reply = [=, this](const ProjectClient::Outcome& outcome) {
         const auto* error = std::get_if<proto::RpcError>(&outcome);
         if (error)
-            stayOpen();
+            stayOpen(*error);
         if (!error) {
             exported(path, std::get<QJsonObject>(outcome).value(text("value")).toObject());
         } else if (error->code() == u"already_exists") {
@@ -2078,7 +2078,7 @@ void ProjectTab::saveHere(bool overwrite, Saved done) {
 void ProjectTab::saveRefused(const proto::RpcError& error, const QString& path, Saved done) {
     // One that is not a step of closing itself.
     if (!done)
-        stayOpen();
+        stayOpen(error);
     const QString code = error.code();
     QString question;
     if (code == u"already_exists") {
@@ -2149,9 +2149,11 @@ void ProjectTab::refuseClose() {
 }
 
 // Closing is over if a save or an export from before it has failed: the person has to learn of
-// it, and what is asked then may take the place of a question of close().
-void ProjectTab::stayOpen() {
-    if (!m_isLeaving)
+// it, and what is asked then may take the place of a question of close(). Not if it only came to
+// nothing because the host closes the project: that was not to be waited for.
+void ProjectTab::stayOpen(const proto::RpcError& why) {
+    if (!m_isLeaving ||
+        (why.code() == u"cancelled" && m_client->state() == ProjectClient::State::Closing))
         return;
     m_patience.stop();
     delete m_question;
