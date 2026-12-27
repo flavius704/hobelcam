@@ -28,6 +28,9 @@ template <typename T> using SystemResult = std::variant<T, SystemError>;
 class HeldLock {
 public:
     virtual ~HeldLock() = default;
+    // Whether this path still names the locked file. If someone has removed it, another process
+    // can lock a new one of the same name.
+    virtual bool isAt(const std::filesystem::path& file) const = 0;
 };
 
 // A folder that belongs to the user and that nobody else can enter. Names are single file

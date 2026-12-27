@@ -32,18 +32,6 @@ bool apart(const Bounds& a, const Bounds& b) {
            b.max.y + gap < a.min.y;
 }
 
-Segment withStart(const Segment& s, Vec2 p) {
-    switch (s.kind()) {
-    case Segment::Kind::Line:
-        return Segment::line(p, s.end());
-    case Segment::Kind::Arc:
-        return Segment::arc(p, s.end(), s.bulge());
-    case Segment::Kind::Cubic:
-        break;
-    }
-    return Segment::cubic(p, s.control1() + (p - s.start()), s.control2(), s.end());
-}
-
 // A position along a contour. Always t < 1: the end of segment i is (i + 1, 0),
 // and the end of an open contour is (n, 0). On a closed one (n, 0) is (0, 0).
 struct Position {
@@ -88,7 +76,7 @@ public:
         if (b >= 1.0)
             return s.split(a).second;
         const Segment first = s.split(b).first;
-        return a <= 0.0 ? first : withStart(first.split(a / b).second, s.pointAt(a));
+        return a <= 0.0 ? first : first.split(a / b).second.withEnds(s.pointAt(a), first.end());
     }
 
     // The segments from a forward to b. On a closed contour it wraps past the
@@ -236,7 +224,7 @@ std::optional<std::vector<Segment>> movedStart(const Segment& s, Vec2 p) {
         const auto [first, second] = s.split(0.5);
         parts = {first, second};
     }
-    parts.front() = withStart(parts.front(), p);
+    parts.front() = parts.front().withEnds(p, parts.front().end());
     if (samePlace(parts.front().start(), parts.front().end()))
         return std::nullopt;
     return parts;
@@ -537,38 +525,74 @@ PathOutcome extend(const Contour& contour, ContourEnd end, const std::vector<Con
     for (const Segment& s : contour.segments())
         obstacles.push_back(&s);
 
-    // The way the end may run, as segments in order, and how to rebuild the last
-    // segment from a point on the k-th of them at parameter t.
-    std::vector<Segment> runs;
     const Vec2 tip = last.end();
-    if (last.kind() == Segment::Kind::Line) {
-        double farthest = 0.0;
-        for (const Vec2 corner :
-             {reach.min, reach.max, Vec2{reach.min.x, reach.max.y}, Vec2{reach.max.x, reach.min.y}})
-            farthest = std::max(farthest, distance(corner, tip));
-        // Twice the farthest corner reaches past everything there is.
-        runs.push_back(Segment::line(tip, tip + last.endDirection() * (2.0 * farthest)));
+    double farthest = 0.0;
+    for (const Vec2 corner :
+         {reach.min, reach.max, Vec2{reach.min.x, reach.max.y}, Vec2{reach.max.x, reach.min.y}})
+        farthest = std::max({farthest, distance(corner, tip), distance(corner, last.start())});
+    // Twice the farthest corner reaches past everything there is.
+    const double past = 2.0 * farthest;
+
+    // The way the end may run, in order. An arc has turned by `before` where the run starts,
+    // counted from its own start, turns by `turn` along it, and has `left` to go to a full circle
+    // where it ends. The segment cannot tell its turn: a very flat arc is made a line.
+    struct Run {
+        Segment way;
+        double before = 0.0;
+        double turn = 0.0;
+        double left = 0.0;
+    };
+    std::vector<Run> runs;
+    const bool isArc = last.kind() == Segment::Kind::Arc;
+    const double side = isArc && last.sweep() < 0.0 ? -1.0 : 1.0;
+    const double turned = isArc ? std::abs(last.sweep()) : 0.0;
+    const double rest = 2.0 * std::numbers::pi - turned;
+    if (!isArc) {
+        runs.push_back({Segment::line(tip, tip + last.endDirection() * past)});
+    } else if (const double radius = last.radius(); past < 0.5 * radius) {
+        // An almost flat arc has its centre so far away that places found from there are off by
+        // more than tol::kSamePoint. So the parts near all the others, after the end and before
+        // the start, are made without it. The circle between them is out of reach.
+        const double turn = 2.0 * std::asin(past / (2.0 * radius));
+        const double bulge = side * std::tan(turn / 4.0);
+        const Vec2 ahead = rotated(last.endDirection(), side * turn / 2.0) * past;
+        const Vec2 behind = rotated(last.startDirection(), -side * turn / 2.0) * past;
+        runs.push_back({Segment::arc(tip, tip + ahead, bulge), turned, turn, rest - turn});
+        runs.push_back({Segment::arc(last.start() - behind, last.start(), bulge),
+                        2.0 * std::numbers::pi - turn, turn, 0.0});
     } else {
-        // The rest of the circle, in two halves so neither is close to a full turn.
-        const double turn = last.sweep() > 0.0 ? 1.0 : -1.0;
-        const double rest = 2.0 * std::numbers::pi - std::abs(last.sweep());
+        // In two halves, so neither is close to a full turn.
         const Vec2 centre = last.centre();
-        const Vec2 half = centre + rotated(tip - centre, turn * rest / 2.0);
-        runs.push_back(Segment::arc(tip, half, turn * std::tan(rest / 8.0)));
-        runs.push_back(Segment::arc(half, last.start(), turn * std::tan(rest / 8.0)));
+        const Vec2 half = centre + rotated(tip - centre, side * rest / 2.0);
+        const double bulge = side * std::tan(rest / 8.0);
+        runs.push_back({Segment::arc(tip, half, bulge), turned, rest / 2.0, rest / 2.0});
+        runs.push_back(
+            {Segment::arc(half, last.start(), bulge), turned + rest / 2.0, rest / 2.0, 0.0});
     }
 
-    for (std::size_t k = 0; k < runs.size(); ++k) {
-        const Segment& run = runs[k];
-        if (samePlace(run.start(), run.end()))
+    for (const Run& run : runs) {
+        const Segment& way = run.way;
+        if (samePlace(way.start(), way.end()))
             continue;
         std::optional<Meeting> first;
         for (const Segment* obstacle : obstacles) {
-            if (apart(run.bounds(), obstacle->bounds()))
+            if (apart(way.bounds(), obstacle->bounds()))
                 continue;
-            for (const Meeting& m : meetings(run, *obstacle)) {
+            const auto touches = [&](Vec2 p) {
+                return samePlace(obstacle->pointAt(nearestParameter(*obstacle, p)), p);
+            };
+            // Two that touch smoothly are so close there that rounding moves the place where they
+            // are found to meet along both. It is still the one place.
+            const auto meetsAt = [&](const Meeting& m, double t) {
+                const Vec2 place = way.pointAt(t);
+                return samePlace(m.point, place) ||
+                       (distance(m.point, place) < tol::kJoinGap && touches(place) &&
+                        touches(way.pointAt((m.ta + t) / 2.0)));
+            };
+            for (const Meeting& m : meetings(way, *obstacle)) {
                 // Not where it already ends; and an arc never closes on itself.
-                if (samePlace(m.point, tip) || samePlace(m.point, last.start()))
+                if ((&run == &runs.front() && meetsAt(m, 0.0)) ||
+                    (isArc && &run == &runs.back() && meetsAt(m, 1.0)))
                     continue;
                 if (!first || m.ta < first->ta)
                     first = m;
@@ -576,19 +600,98 @@ PathOutcome extend(const Contour& contour, ContourEnd end, const std::vector<Con
         }
         if (!first)
             continue;
-        if (last.kind() == Segment::Kind::Line) {
+        if (!isArc) {
             segments.back() = Segment::line(last.start(), first->point);
         } else {
-            const double turn = last.sweep() > 0.0 ? 1.0 : -1.0;
-            const double rest = 2.0 * std::numbers::pi - std::abs(last.sweep());
-            const double sweep =
-                std::abs(last.sweep()) + rest / 2.0 * (static_cast<double>(k) + first->ta);
-            segments.back() =
-                Segment::arc(last.start(), first->point, turn * std::tan(sweep / 4.0));
+            const double sweep = run.before + run.turn * first->ta;
+            // Near a full circle what is left says it more exactly.
+            const double left = run.left + run.turn * (1.0 - first->ta);
+            const double bulge = sweep < left ? std::tan(sweep / 4.0) : 1.0 / std::tan(left / 4.0);
+            segments.back() = Segment::arc(last.start(), first->point, side * bulge);
         }
         return {PathResult::Done, {contourOf(std::move(segments), false)}};
     }
     return {PathResult::NoBoundary, {}};
+}
+
+bool isStraight(const Contour& contour) {
+    const auto& segments = contour.segments();
+    if (!std::ranges::all_of(segments,
+                             [](const Segment& s) { return s.kind() == Segment::Kind::Line; }))
+        return false;
+    const Vec2 start = contour.start();
+    Vec2 farthest = start;
+    for (const Segment& s : segments)
+        if (distance(start, s.end()) > distance(start, farthest))
+            farthest = s.end();
+    const Vec2 along = farthest - start;
+    const double size = length(along);
+    return std::ranges::all_of(segments, [&](const Segment& s) {
+        return std::abs(cross(along, s.end() - start)) <= tol::kCurve * size;
+    });
+}
+
+bool enclosesNothing(const Contour& contour) {
+    const double size = contour.length();
+    if (!(size > 0.0))
+        return true;
+    // In a tiny shape everything is within the tolerance of everything else, so it is looked at
+    // enlarged.
+    constexpr double kLargeEnough = 100.0 * tol::kCurve;
+    const double scale = std::max(1.0, kLargeEnough / size);
+    const Contour large =
+        scale > 1.0 ? contour.transformed(Transform::scaling(scale, scale, contour.start()))
+                    : contour;
+    if (isStraight(large))
+        return true;
+    const std::vector<Segment>& segments = large.segments();
+    std::vector<Bounds> boxes;
+    boxes.reserve(segments.size());
+    for (const Segment& s : segments)
+        boxes.push_back(s.bounds());
+    const detail::BoxTree tree(std::move(boxes));
+
+    // Most contours are told by their first segment. Only one that runs over the same place
+    // thousands of times gets here.
+    const std::size_t mostPairs = 100'000 + 16 * segments.size();
+    std::size_t pairs = 0;
+    double alone = 0.0; // the length of what has no way back
+    for (std::size_t i = 0; i < segments.size(); ++i) {
+        const Segment& segment = segments[i];
+        // Where others begin (or end) to run along this one, and which way they go.
+        std::vector<std::pair<double, int>> changes{{0.0, 0}, {1.0, 0}};
+        tree.at(detail::grown(tree.box(i), detail::kSame), [&](std::size_t k) {
+            if (k == i)
+                return true;
+            const Segment& other = segments[k];
+            if (++pairs > mostPairs)
+                return false;
+            if (!detail::canOverlap(segment, tree.box(i), other, tree.box(k)))
+                return true;
+            for (const detail::Stretch& along : detail::commonStretches(segment, other)) {
+                const auto on = [&](double part) {
+                    return nearestParameter(other,
+                                            segment.pointAt(std::lerp(along.from, along.to, part)));
+                };
+                const int way = on(0.25) < on(0.75) ? 1 : -1;
+                changes.emplace_back(along.from, way);
+                changes.emplace_back(along.to, -way);
+            }
+            return true;
+        });
+        if (pairs > mostPairs)
+            return false;
+        std::ranges::sort(changes);
+        int ways = 1;
+        for (std::size_t c = 0; c + 1 < changes.size(); ++c) {
+            ways += changes[c].second;
+            if (ways != 0 && changes[c + 1].first > changes[c].first)
+                alone += detail::part(segment, changes[c].first, changes[c + 1].first).length();
+        }
+        if (alone > tol::kJoinGap)
+            return false;
+    }
+    return true;
 }
 
 bool runsBack(const Segment& before, const Segment& after, double width) {
@@ -597,8 +700,8 @@ bool runsBack(const Segment& before, const Segment& after, double width) {
     const Segment& longer = beforeIsShorter ? after : before;
     // Near where they meet everything is close, so a short one has to be closer.
     width = std::min(width, shorter.length() / 8.0);
-    // One that only crosses the other is beside it in one of these places at most. Directions
-    // would not tell: in a tight bend a true copy has another one at the nearest point.
+    // One that only crosses the other is not beside it in all of these places. Directions would
+    // not tell: in a tight bend a true copy has another one at the nearest point.
     return std::ranges::all_of(std::array{0.5, 0.25, 0.75}, [&](double t) {
         const Vec2 place = shorter.pointAt(t);
         return distance(longer.pointAt(nearestParameter(longer, place)), place) <= width;
@@ -720,7 +823,7 @@ JoinOutcome join(const std::vector<Contour>& contours, double gap, JoinRule rule
             else
                 addPair(e, only[e]);
         }
-    } else if (rule == JoinRule::NearestOfTwo) {
+    } else {
         if (ends.size() == 4) {
             // Each with the other end of both contours, so that two of them share no end.
             struct Way {
@@ -758,14 +861,6 @@ JoinOutcome join(const std::vector<Contour>& contours, double gap, JoinRule rule
                     addUnlessDoubled(otherA, otherB);
             }
         }
-    } else {
-        std::sort(ends.begin(), ends.end(),
-                  [&](std::size_t a, std::size_t b) { return endPoint(a).x < endPoint(b).x; });
-        for (std::size_t i = 0; i < ends.size(); ++i)
-            for (std::size_t j = i + 1;
-                 j < ends.size() && endPoint(ends[j]).x - endPoint(ends[i]).x <= reach; ++j)
-                if (withinGap(endPoint(ends[i]), endPoint(ends[j]), gap))
-                    addPair(ends[i], ends[j]);
     }
     std::sort(pairs.begin(), pairs.end(), [](const Pair& x, const Pair& y) {
         return std::tie(x.distance, x.middle.x, x.middle.y, x.a, x.b) <
@@ -863,6 +958,22 @@ JoinOutcome join(const std::vector<Contour>& contours, double gap, JoinRule rule
                 outcome.straight.push_back(midpoint(endPoint(a), endPoint(b)));
                 linked[a] = linked[b] = kNone;
             }
+            continue;
+        }
+        if (closed && enclosesNothing(*made.contour)) {
+            // Open it says the same, so the ends that are farthest apart stay as they are.
+            using Joint = std::tuple<double, double, double, std::size_t>;
+            Joint widest{-1.0, 0.0, 0.0, 0};
+            for (std::size_t joint = 0; joint < order.size(); ++joint) {
+                const Vec2 a = endPoint(order[joint].tail());
+                const Vec2 b = endPoint(order[(joint + 1) % order.size()].head());
+                const Vec2 middle = midpoint(a, b);
+                widest = std::max(widest, Joint{distance(a, b), middle.x, middle.y, joint});
+            }
+            const auto [apart, x, y, joint] = widest;
+            outcome.doubled.push_back({x, y});
+            linked[order[joint].tail()] = kNone;
+            linked[order[(joint + 1) % order.size()].head()] = kNone;
             continue;
         }
         for (const std::size_t source : sources)

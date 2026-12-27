@@ -265,8 +265,7 @@ bool isXmlName(QStringView text) {
     return !first;
 }
 
-QSet<QString> possiblePrefixes(QStringView text) {
-    QSet<QString> prefixes;
+void eachPossiblePrefix(QStringView text, const std::function<void(QStringView)>& tell) {
     qsizetype begin = -1; // of the name we are in
     for (qsizetype i = 0; i < text.size(); ++i) {
         const qsizetype at = i;
@@ -280,11 +279,10 @@ QSet<QString> possiblePrefixes(QStringView text) {
                 begin = at;
         } else if (begin >= 0 && !isIn(kNameRest, character)) {
             if (character == U':')
-                prefixes.insert(text.sliced(begin, at - begin).toString());
+                tell(text.sliced(begin, at - begin));
             begin = -1;
         }
     }
-    return prefixes;
 }
 
 bool isXmlText(QStringView text) {

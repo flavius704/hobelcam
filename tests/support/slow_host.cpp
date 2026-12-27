@@ -178,6 +178,9 @@ int main(int argc, char** argv) {
     // For how long the host waits for a client it has sent away to hang up.
     if (const int ms = qEnvironmentVariableIntValue("HOBEL_TEST_GOODBYE"); ms > 0)
         times.connection.goodbye = std::chrono::milliseconds(ms);
+    // Between two looks whether others still find it.
+    if (const int ms = qEnvironmentVariableIntValue("HOBEL_TEST_REGISTRATION"); ms > 0)
+        times.registration = std::chrono::milliseconds(ms);
     if (hasFiles)
         return host::runHost(app.arguments().mid(2), registry,
                              host::hblLoader(registry, {str("HobelCAM"), str("0.1.0")}), times);

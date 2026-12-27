@@ -70,6 +70,14 @@ class UnixLock : public HeldLock {
 public:
     explicit UnixLock(Descriptor file) : m_file(std::move(file)) {}
 
+    bool isAt(const std::filesystem::path& file) const override {
+        struct stat mine;
+        const auto there = fileFacts(file);
+        return there && ::fstat(m_file.get(), &mine) == 0 &&
+               there->device == std::uint64_t(mine.st_dev) &&
+               there->number == std::uint64_t(mine.st_ino);
+    }
+
 private:
     Descriptor m_file;
 };

@@ -152,6 +152,9 @@ private slots:
         wrong("attribute twice", "<a b=\"1\" b=\"2\"/>");
         wrong("attribute twice by namespace",
               "<a xmlns:p=\"u\" xmlns:q=\"u\" p:b=\"1\" q:b=\"2\"/>");
+        const QByteArray uri(100, 'u');
+        wrong("attribute twice by a long namespace",
+              "<a xmlns:p=\"" + uri + "\" xmlns:q=\"" + uri + "\" p:b=\"1\" q:b=\"2\"/>");
         wrong("less than in a value", "<a b=\"<\"/>");
         wrong("bare ampersand", "<a b=\"a & b\"/>");
         wrong("reference without end", "<a b=\"&amp\"/>");
@@ -225,6 +228,57 @@ private slots:
         QCOMPARE(refused.error()->code, QStringLiteral("limit"));
         QCOMPARE(refused.error()->measured, qint64(most.size()) + 1);
         QCOMPARE(refused.error()->allowed, qint64(most.size()));
+    }
+
+    // By the reviewer of M1-43: around the length from which namespaces are kept once.
+    void namespacesOfAnyLength() {
+        for (const int length : {1, 63, 64, 65, 66, 1000}) {
+            const QByteArray uri(length, 'u');
+            const auto twice = [&](const QByteArray& text) {
+                XmlReader reader(text);
+                Token token = reader.next();
+                while (token != Token::Failed && token != Token::Finished)
+                    token = reader.next();
+                return token == Token::Failed;
+            };
+            const QByteArray p = " xmlns:p=\"" + uri + '"';
+            const QByteArray q = " xmlns:q=\"" + uri + '"';
+            const QByteArray both = " p:b=\"1\" q:b=\"2\"";
+            QVERIFY(twice("<a" + p + q + both + "/>"));
+            // Declared by different elements, one of them after the first was closed.
+            QVERIFY(twice("<a" + p + "><c" + q + "><d" + both + "/></c></a>"));
+            QVERIFY(twice("<a" + p + "><c" + p + "/><c" + q + both + "/></a>"));
+            // Written with a reference, which is the same character.
+            QVERIFY(twice("<a" + p + " xmlns:q=\"&#117;" + uri.sliced(1) + '"' + both + "/>"));
+            // Others of the same length, a longer one, and one hidden by another.
+            QVERIFY(!twice("<a" + p + " xmlns:q=\"" + uri.sliced(1) + "v\"" + both + "/>"));
+            QVERIFY(!twice("<a" + p + " xmlns:q=\"" + uri + "u\"" + both + "/>"));
+            QVERIFY(!twice("<a" + p + q + "><c xmlns:q=\"" + uri + "w\"" + both + "/></a>"));
+            QVERIFY(!twice("<a" + p + q + " p:b=\"1\" q:c=\"2\" b=\"3\"/>"));
+        }
+    }
+
+    // The names of attributes are compared with their namespaces, each with each. Comparing
+    // these by their characters would take longer than a test may.
+    void longNamespaces() {
+        QByteArray declarations;
+        QByteArray attributes;
+        for (int i = 0; i < 128; ++i) {
+            const QByteArray prefix = 'p' + QByteArray::number(i);
+            declarations += " xmlns:" + prefix + "=\"" + QByteArray(256 << 10, 'u') +
+                            QByteArray::number(1000 + i) + '"';
+            attributes += ' ' + prefix + ":a=\"\"";
+        }
+        const int elements = 5000;
+        const QByteArray text =
+            "<r" + declarations + '>' + ("<e" + attributes + "/>").repeated(elements) + "</r>";
+        XmlReader reader(text);
+        int read = 0;
+        for (Token token = reader.next(); token != Token::Finished; token = reader.next()) {
+            QVERIFY(token != Token::Failed);
+            read += token == Token::Start;
+        }
+        QCOMPARE(read, 1 + elements);
     }
 
     // Damage ends in an error or in other XML, never in a crash or an endless loop.

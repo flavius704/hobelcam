@@ -92,14 +92,13 @@ enum class ContourEnd { Start, End };
 // Lengthens the first or last segment of an open contour, a line along its line
 // and an arc along its circle, to the first place where it meets one of
 // `boundaries` or the contour itself. A meeting at the present end does not
-// count, so extending again goes on to the next boundary. An arc stops before it
-// becomes a full circle.
+// count, so extending again goes on to the next boundary; nor does one up to tol::kJoinGap
+// further on if the two run so flatly that they are one all the way there. Neither does one at the
+// start of an arc: it stops before it becomes a full circle.
 PathOutcome extend(const Contour& contour, ContourEnd end, const std::vector<Contour>& boundaries);
 
 // Which ends join() joins, of those that are near each other.
 enum class JoinRule {
-    // Each end with the nearest one that is still free.
-    NearestFirst,
     // Only two ends that have no third one near either of them, so that nobody has to guess
     // which was meant, and that do not run back along each other from there, as doubled lines
     // do.
@@ -132,7 +131,8 @@ struct JoinOutcome {
     // For each contour, the inputs it was made from, in order along it.
     std::vector<std::vector<std::size_t>> sources;
     // Where OnlyPairs left ends apart: a place with more than two near each other, given once,
-    // by one of them; and one between two ends that run back along each other.
+    // by one of them; and one between two ends that run back along each other, or that would close
+    // a contour that encloses nothing.
     std::vector<Vec2> crowded;
     std::vector<Vec2> doubled;
     // Between ends for which Bridge::Curve has no curve.
@@ -140,13 +140,11 @@ struct JoinOutcome {
 };
 
 // Joins open contours end to end where their ends lie within `gap`, or within
-// tol::kSamePoint whatever `gap` is, reversing contours where needed. Pairs are
-// taken nearest first; exact ties go to the pair whose midpoint is further
-// left, then lower, then to the lower input indices. Each end joins at most
-// once, and a chain whose own two ends are paired is closed. That does not happen if
+// tol::kSamePoint whatever `gap` is, reversing contours where needed. Which ones, `rule`
+// says. A chain whose own two ends are paired is closed. That does not happen if
 // the whole chain is no longer than the gap, as its ends are then always near each
 // other. A `gap` that is not finite or below 0 counts as 0. Closed inputs pass
-// through unchanged. With another JoinRule the pairs are chosen as said there.
+// through unchanged.
 //
 // Ends within tol::kJoinGap are moved to their midpoint, and with Bridge::Move all are: a
 // line's end moves, an arc keeps its bulge and a cubic's end control point moves with its
@@ -155,7 +153,16 @@ struct JoinOutcome {
 // segment's ends within tol::kSamePoint of each other, a line closes the gap instead. Other
 // gaps get their line or curve after everything has been moved.
 JoinOutcome join(const std::vector<Contour>& contours, double gap,
-                 JoinRule rule = JoinRule::NearestFirst, Bridge bridge = Bridge::Move);
+                 JoinRule rule = JoinRule::OnlyPairs, Bridge bridge = Bridge::Move);
+
+// Whether it runs along one straight line, also when it turns back.
+bool isStraight(const Contour& contour);
+
+// Whether a closed contour is straight or runs back over all of its way, up to tol::kCurve beside
+// it: everywhere it goes as often one way as the other. It may turn anywhere and be cut into other
+// segments on the way back. A loop whose way round is shorter than tol::kJoinGap does not count.
+// One that takes too long to tell is said to enclose something.
+bool enclosesNothing(const Contour& contour);
 
 // Whether `after`, which starts where `before` ends, runs back along it: the middle of the
 // shorter one and the places a quarter from its ends lie within `width` of the other, or within
