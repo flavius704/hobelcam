@@ -385,6 +385,11 @@ void TransformPanel::follow(const std::optional<Pull>& pull,
                                  "the marked point."));
 }
 
+void TransformPanel::forgetTyped() {
+    if (m_before)
+        m_before->states.fill(State::Shown);
+}
+
 std::optional<double> TransformPanel::shownValue(std::size_t part) const {
     const auto& point = m_transformer.point();
     if (!point)
@@ -398,8 +403,8 @@ std::optional<double> TransformPanel::shownValue(std::size_t part) const {
 
 void TransformPanel::refresh(bool areOthers) {
     const bool isPercent = m_unit->currentIndex() == 1;
-    if (areOthers && m_before)
-        m_before->states.fill(State::Shown);
+    if (areOthers)
+        forgetTyped();
     for (std::size_t i = 0; i < m_parts.size(); ++i) {
         Part& part = m_parts[i];
         const bool canBe = (i != Width || isPercent || m_transformer.hasWidth()) &&

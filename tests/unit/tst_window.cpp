@@ -9280,6 +9280,52 @@ private slots:
         QCOMPARE(numbers.shows("width"), str("100"));
     }
 
+    // A number that was typed but not entered does not outlast a pull, also if that has to wait.
+    void typedBeforeAPullThatWaits() {
+        QSettings().remove(str("transformTool"));
+        Workshop shop(2);
+        QCOMPARE(run(shop.project(), "transform.move",
+                     obj({{"objects", str("v2")}, {"by", QJsonArray{0.0, 90.0}}})),
+                 QString());
+        QVERIFY(shop.settles());
+        takeTool(shop);
+        const Numbers numbers{shop};
+        numbers.type("width", "77");
+        action(shop.window, "Undo")->trigger();
+        const std::int64_t revision = shop.project().view()->revision;
+        Pulling{shop, kRight}.drag({110, 25}, Qt::ShiftModifier | Qt::ControlModifier);
+        QCOMPARE(shop.project().view()->revision, revision);
+        QCOMPARE(numbers.shows("width"), str("50"));
+        QVERIFY(numbers.brings("10.00,10.00 110.00,40.00"));
+        QVERIFY(shop.settles());
+        QCOMPARE(numbers.shows("width"), str("100"));
+    }
+
+    // One of two objects goes while a handle is held. The frame stays the same, but the number was
+    // typed for both.
+    void typedForOneMore() {
+        QSettings().remove(str("transformTool"));
+        Workshop shop(1);
+        QVERIFY(shop.isDoneUnseen("draw.rectangle", obj({{"on", layerIds(shop)[0]},
+                                                         {"corner", QJsonArray{10, 10}},
+                                                         {"size", QJsonArray{50, 30}}})));
+        QVERIFY(hasObjects(shop, 2));
+        action(shop.window, "Select All")->trigger();
+        action(shop.window, "Transform Tool")->trigger();
+        const Numbers numbers{shop};
+        numbers.type("width", "77");
+        Pulling pulling{shop, kRight};
+        pulling.take(Qt::ControlModifier);
+        pulling.go({100, 90}, Qt::ControlModifier);
+        QVERIFY(shop.isDoneUnseen("arrange.delete", obj({{"objects", str("v2")}})));
+        QVERIFY(hasObjects(shop, 1));
+        shop.key(Qt::Key_Escape);
+        pulling.release();
+        QVERIFY(shop.settles());
+        QCOMPARE(frameOf(shop, 0), str("10.00,10.00 60.00,40.00"));
+        QCOMPARE(numbers.shows("width"), str("50"));
+    }
+
     // The mouse and the arrow keys go on working, and the numbers follow.
     void movesByHandToo() {
         Workshop shop(1);
