@@ -73,6 +73,7 @@ int main(int argc, char** argv) {
         qunsetenv(name);
     int count = std::min(argc, 1);
     QGuiApplication app(count, argv);
+    text::forgetLanguage();
     qInstallMessageHandler(usual);
     doc::Registry registry;
     if (const auto added = doc::addProgramCommands(

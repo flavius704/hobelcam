@@ -207,6 +207,7 @@ private slots:
     void givesUp();
     void commandsGiveUp();
     void refusesTooManyCrossings();
+    void findsEveryName();
     void refusesTooManyPoints();
     void refusesThemBeforeCutting();
     void onAnotherThread();
@@ -858,6 +859,56 @@ void TestText::refusesTooManyCrossings() {
     shape.letterSpacing = -0.65;
     shape.lineSpacing = 0.001;
     QCOMPARE(refusalOf(shape), QStringLiteral("limit text"));
+}
+
+// A font can have its names in several languages. The system lists one of them, and which one can
+// depend on its own language: a text drawn in one country has to be found again in another.
+void TestText::findsEveryName() {
+    const QString english = QStringLiteral("Hobel Probe Sans");
+    const QString german = QStringLiteral("Hobel Probe Schrift");
+    const auto names = [&](const char* style, const char* stil) {
+        return std::vector<test::MadeFont::Name>{{0x407, 1, german},
+                                                 {0x407, 2, QString::fromLatin1(stil)},
+                                                 {0x409, 1, english},
+                                                 {0x409, 2, QString::fromLatin1(style)}};
+    };
+    QVERIFY(QFontDatabase::addApplicationFontFromData(
+                test::MadeFont::ofSquares(names("Regular", "Standard"), 1)) >= 0);
+    QVERIFY(QFontDatabase::addApplicationFontFromData(
+                test::MadeFont::ofSquares(names("Bold", "Fett"), 2, true)) >= 0);
+
+    const auto squares = [&](const QString& family, const char* style, int weight = 400) {
+        doc::TextShape shape = shapeOf(family, QStringLiteral("A"));
+        shape.style = QString::fromLatin1(style);
+        shape.weight = weight;
+        const auto letters = text::outlineOf(shape);
+        return letters ? QString::number(letters.value().size())
+                       : letters.error().code + u' ' + letters.error().argument;
+    };
+    text::FontName listed;
+    for (const QString& family : {english, german}) {
+        QCOMPARE(squares(family, "Regular"), QStringLiteral("1"));
+        QCOMPARE(squares(family, "Standard"), QStringLiteral("1"));
+        QCOMPARE(squares(family, "Bold"), QStringLiteral("2"));
+        QCOMPARE(squares(family, "Fett"), QStringLiteral("2"));
+        QCOMPARE(squares(family, ""), QStringLiteral("1"));
+        QCOMPARE(squares(family, "", 700), QStringLiteral("2"));
+        QCOMPARE(squares(family, "Halbfett"), QStringLiteral("font_not_found style"));
+        QCOMPARE(squares(family, "", 300), QStringLiteral("font_not_found weight"));
+
+        // Whatever a font was called, the list has it once.
+        for (const char* style : {"Bold", "Fett"}) {
+            const auto found =
+                text::installedFont({family, QString::fromLatin1(style)}, 400, false);
+            if (listed.family.isEmpty())
+                listed = found;
+            QCOMPARE(found.family, listed.family);
+            QCOMPARE(found.style, listed.style);
+            QVERIFY(QFontDatabase::styles(found.family).contains(found.style));
+        }
+    }
+    QCOMPARE(squares(QStringLiteral("Hobel Probe"), ""), QStringLiteral("font_not_found family"));
+    QVERIFY(text::installedFont({QStringLiteral("Hobel Probe"), {}}, 400, false).family.isEmpty());
 }
 
 // They are not all collected first: each takes about a megabyte.

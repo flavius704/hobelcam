@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "shell/file_inbox.h"
 #include "shell/main_window.h"
+#include "text/outline.h"
 
 #include <QApplication>
 #include <QDeadlineTimer>
@@ -13,6 +14,7 @@
 // `hobelcam [FILE...]`
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
+    hobel::text::forgetLanguage();
     QApplication::setApplicationName(QStringLiteral("HobelCAM"));
     QApplication::setOrganizationName(QStringLiteral("HobelCAM"));
     QApplication::setApplicationVersion(QStringLiteral(HOBEL_VERSION));

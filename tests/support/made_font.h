@@ -16,6 +16,19 @@ class MadeFont {
 public:
     // At most 16383 squares: a glyph has no more than 65535 points.
     static QByteArray ofSquares(const QString& family, int squares) {
+        return ofSquares({{0x409, 1, family}, {0x409, 2, QStringLiteral("Regular")}}, squares);
+    }
+
+    struct Name {
+        // As Windows counts them: 0x407 is German, 0x409 English.
+        int language = 0x409;
+        // 1 is the family, 2 the style.
+        int kind = 1;
+        QString text;
+    };
+    // The names in order of their language and then of their kind. "isBold" sets the mark that the
+    // system goes by.
+    static QByteArray ofSquares(const std::vector<Name>& names, int squares, bool isBold = false) {
         constexpr int kUnits = 2048;
         constexpr int kAcross = 128;
         constexpr int kStep = kUnits / kAcross;
@@ -44,7 +57,7 @@ public:
         QByteArray head;
         put(head, {1, 0, 1, 0, 0, 0, 0x5F0F, 0x3CF5, 0, kUnits});
         head.append(QByteArray(16, char(0))); // when it was made
-        put(head, {0, 0, kUnits, kUnits, 0, 8, 2, 1, 0});
+        put(head, {0, 0, kUnits, kUnits, isBold ? 1 : 0, 8, 2, 1, 0});
         QByteArray hhea;
         put(hhea, {1, 0, kUnits, 0, 0, kUnits, 0, 0, kUnits, 1, 0, 0, 0, 0, 0, 0, 0, 2});
         QByteArray maxp;
@@ -58,12 +71,16 @@ public:
         for (const auto offset : {qsizetype(0), qsizetype(0), glyph.size()})
             put(loca, {int(offset >> 16), int(offset & 0xFFFF)});
 
-        const QString style = QStringLiteral("Regular");
         QByteArray name;
-        put(name, {0, 2, 30, 3, 1, 0x409, 1, int(2 * family.size()), 0, //
-                   3, 1, 0x409, 2, int(2 * style.size()), int(2 * family.size())});
-        for (const QChar c : QString(family + style))
-            put(name, {c.unicode()});
+        QByteArray texts;
+        put(name, {0, int(names.size()), 6 + 12 * int(names.size())});
+        for (const Name& each : names) {
+            put(name,
+                {3, 1, each.language, each.kind, int(2 * each.text.size()), int(texts.size())});
+            for (const QChar c : each.text)
+                put(texts, {c.unicode()});
+        }
+        name += texts;
         name.append(QByteArray(-name.size() & 3, char(0)));
         QByteArray post;
         put(post, {3, 0});
