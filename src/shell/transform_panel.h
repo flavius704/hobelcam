@@ -87,7 +87,14 @@ private:
     QComboBox* m_direction; // of a turn
     QCheckBox* m_isProportional;
     QLabel* m_hint;
-    std::optional<QString> m_angleBefore; // what stood there before the mouse began to turn
+    // What stood there before the mouse began to pull.
+    struct Before {
+        geom::Bounds box;
+        std::optional<geom::Vec2> point;
+        std::array<State, 9> states;
+        std::array<QString, 9> texts;
+    };
+    std::optional<Before> m_before;
 };
 
 } // namespace hobel::shell
