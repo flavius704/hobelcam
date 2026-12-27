@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: EUPL-1.2
-// docs/protocol.md, "After a crash", and docs/decisions/002: hosts are killed at random
+// docs/protocol.md, "After a crash": hosts are killed at random
 // moments, and after each kill the project has to be one that fits everything the clients
 // were told. Written from the specification without reading the journal's code.
 //
@@ -91,7 +91,7 @@ QStringList recoveryFiles() {
         all << i.next();
     return all;
 }
-// A new journal is made beside the old one and then renamed (decision 002). A host that dies
+// A new journal is made beside the old one and then renamed. A host that dies
 // before that leaves a part of it, which nobody will ever offer to recover.
 bool isHalfMade(const QString& file) {
     return file.endsWith(str(".journal.new"));

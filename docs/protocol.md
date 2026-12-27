@@ -1,6 +1,6 @@
 # Local project protocol 1.0
 
-Approved by the owner on 2026-12-22 (M0-02). This is the private connection from
+Approved by the owner on 2026-12-22. This is the private connection from
 a shell tab, CLI or MCP adapter to one project host. MCP stdio and shell launch
 forwarding are separate protocols.
 
@@ -18,8 +18,8 @@ On Unix, before listen, connect or stale cleanup, encode the **entire**
 absolute socket pathname in filesystem bytes. Allow at most 106 bytes on
 Linux and 100 on other Unix systems including macOS, excluding the final
 NUL. These conservative protocol limits include the directory, slash and
-35-byte socket name. See the Linux trial (M0-06)
-and [Unix socket address rules](https://man7.org/linux/man-pages/man7/unix.7.html).
+35-byte socket name. See the
+[Unix socket address rules](https://man7.org/linux/man-pages/man7/unix.7.html).
 If too long, both peers use `/tmp/hc-<uid>` (decimal effective uid) for
 the socket alone. Keep locks and records in the original registry. Create
 the short directory atomically with mode 0700 or verify its ownership,
@@ -571,7 +571,7 @@ Loss of a guest cancels its pending work before commit where possible.
 On owner EOF, including shell death, stop accepting edits, cancel unfinished
 work, preserve committed changes and finish the recovery journal before exit.
 Never silently save an unsaved GUI edit. On a crash reopen only committed
-changes after the last valid history checkpoint (decision 002). Record
+changes after the last valid history checkpoint. Record
 resolved changes, never rerun imports or other commands. Finish writing
 the commit record to the OS before acknowledging success. Flush at least
 once per second under normal conditions. Power loss may lose recent writes.
@@ -602,8 +602,8 @@ timeout. Stop targets only the retained live handle for that tab. On macOS
 attachment or any platform without a verifiable termination handle, offer
 Wait or Disconnect with an explicit warning that the host may still be
 running. Never force-kill by numeric PID. Retry only through normal locked
-discovery. The owner accepts this limit on macOS for now. Task M3-01 stays
-open for a verified way to stop such hosts there.
+discovery. The owner accepts this limit on macOS for now. A
+verified way to stop such hosts there is still to be found.
 
 ## Acceptance tests
 

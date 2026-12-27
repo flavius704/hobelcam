@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: EUPL-1.2
-// Random sequences of draw, transform and arrange commands (HANDOFF section 12,
-// command properties), checked for what must hold whatever the code does:
+// Random sequences of draw, transform and arrange commands, checked for what must hold
+// whatever the code does:
 //   - a refused call and a dry run leave the version alone, an accepted one is sound;
 //   - no id is ever given twice;
 //   - a live shape's contour is what its parameters and matrix make;

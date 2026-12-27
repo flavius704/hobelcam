@@ -4,7 +4,7 @@
 #include "oracle.h"
 
 // Offsets with round, sharp or bevelled corners, from the definition in
-// tasks/M4-19-offset-sides-and-corners.md. Shares no code with src/geom, nor with oracle.cpp.
+// README.md. Shares no code with src/geom, nor with oracle.cpp.
 namespace oracle {
 enum class Corners { round, sharp, bevel };
 enum class Side { outwards, inwards };

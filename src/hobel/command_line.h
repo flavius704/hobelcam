@@ -8,7 +8,7 @@
 #include <QJsonObject>
 #include <QStringList>
 
-// `hobel <group> <action> <project.hbl> ...`, made from the registry (HANDOFF section 10 and
+// `hobel <group> <action> <project.hbl> ...`, made from the registry (see
 // docs/command-line.md). It is a client like the window: a host carries out the command.
 namespace hobel::cli {
 

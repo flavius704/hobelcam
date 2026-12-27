@@ -2,7 +2,7 @@
 // What the outline of a live shape may not lose in transform.* and arrange.copy:
 //   - no piece may be rounded away to length 0, as putOnTop refuses it for draw.*;
 //   - an ellipse stays within tol::kCurve of the true one its parameters and matrix
-//     describe (HANDOFF section 7), however it got its size.
+//     describe, however it got its size.
 #include "doc/commands.h"
 #include "doc/selector.h"
 #include "doc/session.h"

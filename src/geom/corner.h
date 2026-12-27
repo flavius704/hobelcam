@@ -76,7 +76,7 @@ struct CornerOutcome {
     std::vector<CornerReport> corners;
 };
 
-// HANDOFF section 8. The cutter centre moves along the bisector of the two edge
+// The cutter centre moves along the bisector of the two edge
 // directions until it is `radius` from the corner, and the contour takes in the disc
 // it cuts there. Below 90 degrees it also takes in the slot the cutter sweeps on the
 // way, from where its disc first touches both edges. Nothing is united: a corner

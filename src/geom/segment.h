@@ -13,8 +13,9 @@ namespace hobel::geom {
 // One piece of a contour: a line, a circular arc or a cubic Bezier.
 //
 // An arc is stored as its end points and its bulge, the tangent of a quarter of
-// the angle it covers, positive for counter-clockwise. docs/decisions/001 gives
-// the reasons. Angle and radius are calculated.
+// the angle it covers, positive for counter-clockwise. So neighbours share
+// their end points exactly, a half circle has its centre exactly, and moving, turning or
+// scaling it evenly never wears an arc down. Angle and radius are calculated.
 //
 // The parameter t runs from 0 to 1. On lines and arcs it is proportional to the
 // length, on cubics it is not.

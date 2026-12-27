@@ -16,7 +16,7 @@
 #include <vector>
 
 // The recovery journal: every edit is written down before it is acknowledged, so that a crash
-// loses none (docs/decisions/002-undo-and-recovery.md and docs/protocol.md, "Saving").
+// loses none (docs/protocol.md, "Saving").
 namespace hobel::host {
 
 // The project's file as the project knows it.
