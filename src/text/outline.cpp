@@ -247,7 +247,7 @@ std::optional<doc::Error> controlCharacter(const QString& text) {
 // One line of text as Qt sets it, in units of the font, from x = 0 to the right.
 class Line {
 public:
-    Line(const QString& text, const QFont& font) : m_text(text), m_layout(text, font) {
+    Line(const QString& text, const QFont& font) : m_text(shown(text)), m_layout(m_text, font) {
         QTextOption option;
         option.setWrapMode(QTextOption::NoWrap);
         m_layout.setTextOption(option);
@@ -288,10 +288,13 @@ public:
         bool isInvisible = false; // and without an advance
     };
     // The letters from left to right, whichever way each is read. Nothing if they do not
-    // cover the line without a gap.
-    std::optional<std::vector<Place>> places() const {
+    // cover the line without a gap, or nobody wants them any more.
+    std::optional<std::vector<Place>> places(const GoesOn& goesOn) const {
         std::vector<Place> all;
         for (std::size_t i = 0; i < letters(); ++i) {
+            // Qt looks through the whole line for each of them.
+            if (!goesOn())
+                return std::nullopt;
             // The rectangle of a run that the layout makes covers the advances, kerning
             // included. Cursor positions would not do: where the direction changes they
             // belong to the neighbour.
@@ -331,6 +334,15 @@ public:
     }
 
 private:
+    // A soft hyphen shows only where a line ends. Qt 6.11 leaves out the others, and then numbers
+    // the letters behind them as if they were not in the text either.
+    static QString shown(QString text) {
+        constexpr QChar kSoftHyphen(0xAD);
+        const bool isLast = text.endsWith(kSoftHyphen);
+        text.remove(kSoftHyphen);
+        return isLast ? text + kSoftHyphen : text;
+    }
+
     static constexpr QTextLayout::GlyphRunRetrievalFlags kEverything =
         QTextLayout::RetrieveGlyphIndexes | QTextLayout::RetrieveGlyphPositions |
         QTextLayout::RetrieveStringIndexes;
@@ -409,11 +421,12 @@ struct Spread {
     std::vector<double> middles = {};
 };
 
-std::optional<Spread> spread(const Line& line, double gap, bool withMiddles = false) {
+std::optional<Spread> spread(const Line& line, double gap, const GoesOn& goesOn,
+                             bool withMiddles = false) {
     Spread result{std::vector<double>(line.letters(), 0.0), 0.0, line.advance()};
     if (gap == 0.0 && !withMiddles)
         return result;
-    const auto places = line.places();
+    const auto places = line.places(goesOn);
     if (!places)
         return std::nullopt;
     if (withMiddles)
@@ -464,6 +477,9 @@ doc::Result<Font> fontFor(const QString& text, const Face& face) {
 // So that uniting the letters takes less than 2 GB. The longest text of ornate letters that do not
 // touch has about half as many.
 constexpr std::size_t kMostPieces = 2000000;
+
+// In mm. From here on the numbers may be too coarse to unite letters, whatever the font is.
+constexpr double kFar = 1e8;
 
 doc::Error cancelled() {
     return refusal("cancelled", QStringLiteral("The letters were not finished."), {}, "text");
@@ -525,15 +541,16 @@ public:
     }
 
     // Fonts fill by winding number. Contours of one letter, such as an ogonek on its
-    // letter, and letters set close together may overlap.
-    doc::Result<std::vector<geom::Contour>> united(const GoesOn& goesOn) {
+    // letter, and letters set close together may overlap. farBy is the argument that puts them
+    // far away, if they are.
+    doc::Result<std::vector<geom::Contour>> united(const GoesOn& goesOn, const char* farBy) {
         bool isTooMuch = false;
         const auto cutting = [&](std::size_t pieces) {
             isTooMuch = isTooMuch || pieces > kMostPieces;
             return !isTooMuch && goesOn();
         };
-        std::optional<std::vector<geom::Contour>> all =
-            geom::mergeOverlaps({m_converter.take(), geom::FillRule::NonZero}, cutting);
+        const geom::Region letters{m_converter.take(), geom::FillRule::NonZero};
+        std::optional<std::vector<geom::Contour>> all = geom::mergeOverlaps(letters, cutting);
         if (isTooMuch)
             return refusal("limit",
                            QStringLiteral("The letters cross each other too often to be united."),
@@ -542,6 +559,15 @@ public:
                            "text");
         if (!goesOn())
             return cancelled();
+        const bool isFar = std::ranges::any_of(letters.contours, [](const geom::Contour& contour) {
+            const geom::Bounds box = contour.bounds();
+            return std::max({-box.min.x, -box.min.y, box.max.x, box.max.y}) > kFar;
+        });
+        if (!all && isFar)
+            return refusal(
+                "out_of_range",
+                QStringLiteral("The letters are too far away or too large to be united."),
+                QStringLiteral("Stay within %1 mm.").arg(kFar, 0, 'f', 0), farBy);
         if (!all)
             return refusal(
                 "outline_failed",
@@ -575,9 +601,9 @@ doc::Result<Outline> outlineAs(const QString& text, const Face& face, double siz
             return cancelled();
         const double baseline = -step * number++;
         const Line line(content, font.font);
-        const auto spaced = spread(line, setting.letterSpacing * font.units);
+        const auto spaced = spread(line, setting.letterSpacing * font.units, goesOn);
         if (!spaced)
-            return letters.inseparable();
+            return goesOn() ? letters.inseparable() : cancelled();
         width = std::max(width, spaced->right - spaced->left);
         const double start = startOf(*spaced, setting.align);
         const auto placeOf = [&](std::size_t letter, geom::Vec2 pen) {
@@ -593,7 +619,7 @@ doc::Result<Outline> outlineAs(const QString& text, const Face& face, double siz
     }
     if (const auto error = letters.missing())
         return *error;
-    auto united = letters.united(goesOn);
+    auto united = letters.united(goesOn, "em");
     if (!united)
         return united.error();
     return Outline{std::move(united).value(), width * scale};
@@ -690,9 +716,9 @@ doc::Result<std::vector<geom::Contour>> outlineAlong(const doc::CurveTextShape& 
     const double scale = shape.em / font.units;
     Letters letters(face, font);
     const Line line(shape.text, font.font);
-    const auto spaced = spread(line, shape.letterSpacing * font.units, true);
+    const auto spaced = spread(line, shape.letterSpacing * font.units, goesOn, true);
     if (!spaced)
-        return letters.inseparable();
+        return goesOn() ? letters.inseparable() : cancelled();
 
     // Letters stand on the left of it and read along it.
     const geom::Contour curve =
@@ -722,7 +748,9 @@ doc::Result<std::vector<geom::Contour>> outlineAlong(const doc::CurveTextShape& 
         return *error;
     if (const auto error = tooLong(curve.closed(), track.length(), width, begin))
         return *error;
-    return letters.united(goesOn);
+    return letters.united(goesOn, std::abs(shape.distance) > kFar ? "distance"
+                                  : shape.em > kFar               ? "em"
+                                                                  : "along");
 }
 
 } // namespace hobel::text

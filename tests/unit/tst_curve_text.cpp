@@ -407,6 +407,25 @@ private slots:
         QVERIFY(!text::outlineAlong(shape).error().data.contains(str("after")));
     }
 
+    // One inside the line is not seen, and the letters behind it stand as without it.
+    void softHyphens() {
+        for (const double spacing : {0.0, 1.5}) {
+            CurveTextShape shape = along(line({0, 0}, {200, 0}), str("HOHE"));
+            shape.letterSpacing = spacing;
+            const auto plain = text::outlineAlong(shape);
+            QVERIFY(plain);
+            const QChar hyphen(0xAD);
+            for (const QString& word :
+                 {str("HO") + hyphen + str("HE"), hyphen + str("HOHE"),
+                  str("H") + hyphen + hyphen + str("OH") + hyphen + str("E")}) {
+                shape.text = word;
+                const auto made = text::outlineAlong(shape);
+                QVERIFY2(made, qPrintable(word));
+                QVERIFY2(made.value() == plain.value(), qPrintable(word));
+            }
+        }
+    }
+
     // Letters on top of each other are united, and that can be stopped anywhere.
     void givesUp() {
         CurveTextShape shape = along(line({0, 0}, {200, 0}), str("ROGROGROG"));
@@ -438,6 +457,8 @@ private slots:
         QCOMPARE(refused([](auto& s) { s.text = str("a\U0010FFFD"); }),
                  str("letters_missing@text"));
         QCOMPARE(refused([](auto& s) { s.em = 0; }), str("out_of_range@em"));
+        // So far out that numbers are too coarse. The font is not to blame.
+        QCOMPARE(refused([](auto& s) { s.distance = 9.5e8; }), str("out_of_range@distance"));
         QCOMPARE(refused([](auto& s) { s.curve = line({1, 1}, {1, 1}); }), str("degenerate@along"));
     }
 
@@ -514,6 +535,19 @@ private slots:
     void passesOnWhatTheFontSays() {
         Drawing d;
         QCOMPARE(d.draw({{str("family"), str("Other")}}), str("text_too_long@em"));
+        QCOMPARE(d.error.data.value(str("width")).toDouble(), 12.5);
+    }
+
+    // It did fit, so the refusal names something that was given.
+    void namesWhatMadeItTooLong() {
+        Drawing d;
+        QCOMPARE(d.draw(), str("accepted"));
+        const QString family = str("family");
+        const QString other = str("Other");
+        QCOMPARE(d.change({{family, other}}), str("text_too_long@family"));
+        QCOMPARE(d.change({{family, other}, {str("text"), str("Longer")}}),
+                 str("text_too_long@text"));
+        QCOMPARE(d.change({{family, other}, {str("em"), 50}}), str("text_too_long@em"));
         QCOMPARE(d.error.data.value(str("width")).toDouble(), 12.5);
     }
 

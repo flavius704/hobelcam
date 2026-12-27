@@ -438,6 +438,13 @@ void TestText::letterSpacing() {
     shape.align = doc::TextAlign::Right;
     QVERIFY(standsAt(
         shape, {{a, {-width, 0}}, {v, {kerned + 50 - width, 0}}, {l, {third + 100 - width, 0}}}));
+    // A soft hyphen inside a line is not seen and gets no space.
+    for (const QString& text : {QStringLiteral("A\u00ADVl"), QStringLiteral("\u00ADAV\u00ADl")}) {
+        shape.text = text;
+        QVERIFY(standsAt(
+            shape,
+            {{a, {-width, 0}}, {v, {kerned + 50 - width, 0}}, {l, {third + 100 - width, 0}}}));
+    }
     // Every line counts its own letters.
     shape.text = QStringLiteral("l\nll");
     shape.lineSpacing = 1.0;

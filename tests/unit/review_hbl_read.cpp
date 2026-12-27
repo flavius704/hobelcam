@@ -563,6 +563,62 @@ private slots:
         QCOMPARE(refused->measured.value_or(0), qint64(4000 * 1000 + 17));
     }
 
+    // The curve that a text runs along counts too, unless the text is from a newer version and
+    // kept as it was written.
+    void segmentsOfCurves() {
+#ifdef __SANITIZE_ADDRESS__
+        QSKIP("Reading four million segments three times takes minutes under the sanitizer");
+#endif
+        constexpr int kSegments = 5000;
+        constexpr int kTexts = int(doc::kMostSegments) / kSegments;
+        QByteArray d = "M 0 0";
+        for (int i = 1; i <= kSegments; ++i)
+            d += " L " + QByteArray::number(i) + ' ' + QByteArray::number(i % 2);
+        const auto texts = [&d](int count, const char* align) {
+            const QByteArray params =
+                QByteArray("{&quot;text&quot;:&quot;A&quot;,&quot;family&quot;:&quot;F&quot;,"
+                           "&quot;style&quot;:&quot;&quot;,&quot;weight&quot;:400,"
+                           "&quot;italic&quot;:false,&quot;em&quot;:1,&quot;align&quot;:&quot;") +
+                align +
+                "&quot;,&quot;letter_spacing&quot;:0,&quot;curve&quot;:{&quot;d&quot;:&quot;" + d +
+                "&quot;},&quot;offset&quot;:0,&quot;side&quot;:&quot;left&quot;,"
+                "&quot;distance&quot;:0,&quot;matrix&quot;:[1,0,0,1,0,0]}";
+            QByteArray all;
+            for (int i = 1; i <= count; ++i)
+                all += "<path id=\"v" + QByteArray::number(i) +
+                       "\" d=\"M 0 0 L 1 1\" h:kind=\"curvetext\" h:params=\"" + params + "\"/>\n";
+            return project(svg(layer("l1", all) + layer("l2", {})), {},
+                           "{\"s\":3,\"l\":4,\"v\":2000}");
+        };
+        const auto refusedAt = [](const std::optional<FileError>& error, qint64 measured) {
+            return error && error->code == u"limit" &&
+                   error->allowed.value_or(0) == qint64(doc::kMostSegments) &&
+                   error->measured.value_or(0) == measured;
+        };
+        // Each text has one segment of its own as well.
+        const HblRead tooMany = open(texts(kTexts, "left"));
+        QVERIFY2(refusedAt(tooMany.error, qint64(doc::kMostSegments) + kTexts) ||
+                     refusedAt(tooMany.error, qint64(doc::kMostSegments) + 1),
+                 qPrintable(codeOf(tooMany)));
+        const HblRead newer = open(texts(kTexts, "justify"));
+        QCOMPARE(codeOf(newer), str("accepted"));
+        QVERIFY(!HblSizes().check(newer.project, kWriter));
+
+        HblRead some = open(texts(2, "left"));
+        QCOMPARE(codeOf(some), str("accepted"));
+        doc::Sheet sheet = *some.project.sheets.front();
+        doc::Layer filled = *sheet.layers.front();
+        const doc::ObjectPtr text = filled.objects.front();
+        const auto refusal = [&](int count) {
+            filled.objects.assign(std::size_t(count), text);
+            sheet.layers.front() = std::make_shared<const doc::Layer>(filled);
+            some.project.sheets.front() = std::make_shared<const doc::Sheet>(sheet);
+            return HblSizes().check(some.project, kWriter);
+        };
+        QVERIFY(!refusal(kTexts - 1));
+        QVERIFY(refusedAt(refusal(kTexts), qint64(doc::kMostSegments) + kTexts));
+    }
+
     // By the reviewer of M1-43. What is counted after edits on both sides of the limit is what
     // a count from nothing says and what is written, also after taking an edit back.
     void sizesAroundTheLimit() {

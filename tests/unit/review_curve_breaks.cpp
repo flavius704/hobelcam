@@ -252,9 +252,6 @@ private slots:
         const auto said = [](const auto& made) {
             return made ? str("accepted") : made.error().code + u": " + made.error().message;
         };
-        if (text.contains(QChar(0xAD)) && spacing == 0.0)
-            QEXPECT_FAIL("", "Soft hyphens are refused along a curve, see the review of M4-08",
-                         Abort);
         QCOMPARE(said(b), said(a));
         if (a)
             QCOMPARE(Bounded{}.unlike(a.value(), b.value()), QString());
@@ -561,6 +558,158 @@ private slots:
         qInfo("20000 letters: %s %s", qPrintable(work.error.code), qPrintable(work.error.message));
         QVERIFY(work.draw({{str("em"), 1e-9}}) != u"internal_error");
         QVERIFY(work.draw({{str("em"), 1e9}}) == u"text_too_long@em");
+    }
+
+    // ---- Refusals that name the right thing (M4-39)
+
+    // A soft hyphen anywhere but at the end changes nothing. At the end it shows, as in plain text.
+    void softHyphens() {
+        const QChar hyphen(0xAD);
+        for (const char* word : {"HO VE", "fi ffl", "e\u0301x\u0323\u0301y", "\u05D0\u05D1 12 ab",
+                                 "\u0633\u0644\u0627\u0645"})
+            for (const double spacing : {0.0, 0.2, -0.3})
+                for (const Contour& curve :
+                     {line({0, 0}, {200, 0}),
+                      *ContourBuilder({0, 0}).cubicTo({40, 90}, {90, -50}, {160, 20}).open(),
+                      *geom::ellipseOutline({0, 0}, 30, 20)}) {
+                    CurveTextShape shape{curve};
+                    shape.family = str("DejaVu Sans");
+                    shape.em = 10;
+                    shape.letterSpacing = spacing;
+                    shape.align = TextAlign::Center;
+                    const QString bare = str(word);
+                    shape.text = bare;
+                    const auto plain = text::outlineAlong(shape);
+                    QVERIFY2(plain, word);
+                    for (qsizetype i = 0; i < bare.size(); ++i) {
+                        shape.text = QString(bare).insert(i, hyphen);
+                        const auto one = text::outlineAlong(shape);
+                        QVERIFY2(one && one.value() == plain.value(), word);
+                        shape.text = QString(bare).insert(i, QString(3, hyphen)).insert(0, hyphen);
+                        const auto many = text::outlineAlong(shape);
+                        QVERIFY2(many && many.value() == plain.value(), word);
+                    }
+                }
+        for (const char* word : {"ab\u00AD", "a\u00ADb\u00AD", "ab\u00AD\u00AD", "\u00AD"}) {
+            TextShape plain;
+            CurveTextShape curved{line({0, 0}, {500, 0})};
+            plain.text = curved.text = str(word);
+            plain.family = curved.family = str("DejaVu Sans");
+            plain.em = curved.em = 10;
+            const auto a = text::outlineOf(plain);
+            const auto b = text::outlineAlong(curved);
+            QVERIFY2(a && b, word);
+            QCOMPARE(Bounded{}.unlike(a.value(), b.value()), QString());
+            plain.text = str("ab");
+            QVERIFY2(a.value() != text::outlineOf(plain).value(), "the last one has to show");
+        }
+    }
+
+    // Whatever is given together, the refusal names one of them.
+    void namesWhatWasGiven() {
+        Work work;
+        QCOMPARE(work.draw(), str("accepted"));
+        std::mt19937 dice(39);
+        const std::vector<std::pair<const char*, std::vector<QJsonValue>>> all{
+            {"text", {str("A"), str("A text much longer than its curve")}},
+            {"family", {str("DejaVu Serif"), str("DejaVu Sans")}},
+            {"weight", {400, 700}},
+            {"italic", {true, false}},
+            {"em", {2, 60}},
+            {"align", {str("center"), str("right")}},
+            {"letter_spacing", {0, 5}},
+            {"along", {str("v1"), str("v2")}},
+            {"offset", {-3, 300}},
+            {"side", {str("right"), str("left")}},
+            {"distance", {1, -2}}};
+        const auto pick = [&](std::size_t of) { return std::size_t(dice()) % of; };
+        std::vector<QString> named;
+        int tooLong = 0;
+        for (int i = 0; i < 600; ++i) {
+            QJsonObject args{{str("object"), str("v6")}};
+            const std::size_t count = 1 + pick(4);
+            while (args.size() < qsizetype(count) + 1) {
+                const auto& [name, values] = all[pick(all.size())];
+                args[str(name)] = values[pick(values.size())];
+            }
+            const QString said = work.run("shape.curvetext", args);
+            if (said == u"accepted") {
+                if (work.session.lastCommit()) // not without a change
+                    QCOMPARE(work.run("project.undo", {}), str("accepted"));
+                continue;
+            }
+            if (!said.startsWith(u"text_too_long"))
+                continue;
+            ++tooLong;
+            QVERIFY2(args.contains(work.error.argument), qPrintable(work.error.argument));
+            named.push_back(work.error.argument);
+        }
+        std::ranges::sort(named);
+        QString counts;
+        for (auto it = named.begin(); it != named.end();) {
+            const auto end = std::upper_bound(it, named.end(), *it);
+            counts += *it + u' ' + QString::number(end - it) + u' ';
+            it = end;
+        }
+        qInfo("%d too long, naming %s", tooLong, qPrintable(counts));
+        QVERIFY(tooLong > 100);
+    }
+
+    // Far out the font is not to blame, whichever argument leads there.
+    void farAway() {
+        Work work;
+        QCOMPARE(work.draw(), str("accepted"));
+        const auto said = [&](const QString& answer) {
+            return answer + (answer == u"accepted"
+                                 ? QString()
+                                 : u" | " + work.error.message + u" | " + work.error.hint);
+        };
+        for (const double far : {1.01e8, 3e8, 5e8, 7e8, 9e8, 1e9, -9.5e8, -1e9})
+            for (const char* along : {"v1", "v2", "v3"}) {
+                const QString answer =
+                    work.draw({{str("distance"), far}, {str("along"), str(along)}});
+                qInfo("%s at %g: %s", along, far, qPrintable(said(answer)));
+                QVERIFY(answer == u"accepted" || answer == u"out_of_range@distance");
+            }
+        QCOMPARE(work.run("shape.curvetext", {{str("object"), str("v6")}, {str("distance"), -1e9}})
+                     .section(u'@', 1),
+                 str("distance"));
+        for (const double em : {1e8, 5e8, 1e9})
+            for (const char* word : {"A", "Hobel"}) {
+                const QString answer = work.run("draw.text", {{str("on"), str("l1")},
+                                                              {str("text"), str(word)},
+                                                              {str("family"), str("DejaVu Sans")},
+                                                              {str("em"), em},
+                                                              {str("at"), QJsonArray{0, 0}}});
+                qInfo("%s, em %g: %s", word, em, qPrintable(said(answer)));
+                QVERIFY(!answer.endsWith(u"@family"));
+            }
+    }
+
+    // Refused as too long after the places are found and before letters are united: so nearly
+    // every question comes while they are being found.
+    void placesCanBeGivenUp() {
+        CurveTextShape shape{line({0, 0}, {10, 0})};
+        shape.text = QString(1000, u'a');
+        shape.family = str("DejaVu Sans");
+        shape.em = 10;
+        int asked = 0;
+        const auto whole = text::outlineAlong(shape, [&] { return ++asked > 0; });
+        QVERIFY(!whole && whole.error().code == u"text_too_long");
+        QVERIFY2(asked >= 1000, qPrintable(QString::number(asked)));
+        TextShape plain;
+        plain.text = shape.text;
+        plain.family = shape.family;
+        plain.em = 10;
+        plain.letterSpacing = 0.1;
+        for (const int last : {0, 1, 500, 999}) {
+            int now = 0;
+            const auto a = text::outlineAlong(shape, [&] { return now++ < last; });
+            QVERIFY(!a && a.error().code == u"cancelled" && now <= last + 3);
+            now = 0;
+            const auto b = text::outlineOf(plain, [&] { return now++ < last; });
+            QVERIFY(!b && b.error().code == u"cancelled" && now <= last + 3);
+        }
     }
 
     // ---- Giving up
