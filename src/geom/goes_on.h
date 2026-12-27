@@ -40,6 +40,8 @@ public:
         }
         return !m_isStopped;
     }
+    // For work that turns out to be too much.
+    void stop() { m_isStopped = true; }
     bool isStopped() const { return m_isStopped; }
 
 private:

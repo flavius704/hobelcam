@@ -87,8 +87,8 @@ constexpr auto kModifies = Command::Effect::Modifies;
 Error notComputable(const char* argument) {
     return refusal("not_computable",
                    QStringLiteral("No sound outline could be made from these shapes."),
-                   QStringLiteral("Move them closer to the origin, or move one of them a little "
-                                  "if edges nearly coincide."),
+                   QStringLiteral("Take fewer of them at once, move them closer to the origin, or "
+                                  "move one of them a little if edges nearly coincide."),
                    argument);
 }
 

@@ -252,6 +252,9 @@ private:
         double t;
         std::size_t node;
     };
+    // A piece takes about 700 bytes with all that belongs to it. This keeps the work at about 2 GB.
+    static constexpr std::size_t kMostPieces = 3'000'000;
+    static constexpr std::size_t kMostCuts = 4 * kMostPieces;
     // A piece on the outline of the result, with the inside on its left.
     struct Step {
         std::size_t piece;
@@ -409,11 +412,14 @@ bool Combiner::cutOnce(bool onlyShorter) {
         return false;
 
     std::vector<std::vector<Cut>> cuts(m_pieces.size());
+    std::size_t made = 0;
     const auto cut = [&](std::size_t i, double t, std::size_t node) {
         const Piece& p = m_pieces[i];
         if (t <= 0.0 || t >= 1.0 || node == p.start || node == p.end)
             return;
         cuts[i].push_back({std::lerp(p.from, p.to, t), node});
+        if (++made > kMostCuts)
+            m_asking.stop();
     };
     std::vector<std::size_t> active;
     std::size_t done = 0;
@@ -455,6 +461,8 @@ bool Combiner::cutOnce(bool onlyShorter) {
     std::vector<Piece> pieces;
     for (std::size_t i = 0; i < m_pieces.size(); ++i) {
         const Piece& p = m_pieces[i];
+        if (pieces.size() > kMostPieces)
+            m_asking.stop();
         if (!m_asking.mayGoOn(1.0, kStep))
             return false;
         if (cuts[i].empty()) {
