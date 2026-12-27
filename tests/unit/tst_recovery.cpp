@@ -344,6 +344,9 @@ private slots:
     // the lock of the path in there keeps nobody away, and only the journal does.
 
     void registryGoneAfterAnEdit() {
+#ifdef Q_OS_WIN
+        QSKIP("The folder of the registry stays there as long as a host is registered.");
+#endif
         auto first = start(path("job.hbl"), Mode::New);
         QVERIFY(first.peer && draw(*first.peer) == 1 && doneAt(save(*first.peer)) == 1);
         for (int i = 2; i <= 3; ++i) { // with unsaved changes, and with none
@@ -361,6 +364,9 @@ private slots:
     }
 
     void registryGoneBeforeAnEdit() {
+#ifdef Q_OS_WIN
+        QSKIP("The folder of the registry stays there as long as a host is registered.");
+#endif
         auto first = start(path("job.hbl"), Mode::New);
         QVERIFY(first.peer && draw(*first.peer) == 1 && doneAt(save(*first.peer)) == 1);
         QCOMPARE(close(*first.peer), QString());
@@ -397,6 +403,9 @@ private slots:
 
     // Such a host can still save under another path, and what it has stays safe.
     void registryGoneAndUntitled() {
+#ifdef Q_OS_WIN
+        QSKIP("The folder of the registry stays there as long as a host is registered.");
+#endif
         const ProjectPath none = ProjectPath::untitled();
         const QJsonObject other = obj({{"path", file("other.hbl")}});
         auto gui = start(none, Mode::New);
@@ -416,6 +425,9 @@ private slots:
     // Only what is in the folder is removed. The end of the first host must not take the record
     // of the second with it, or no program finds the second one again.
     void registryEmptied() {
+#ifdef Q_OS_WIN
+        QSKIP("A test cannot have a registry of its own there, and must not empty that of the user.");
+#endif
         auto first = start(path("job.hbl"), Mode::New);
         QVERIFY(first.peer && draw(*first.peer) == 1 && doneAt(save(*first.peer)) == 1);
         QCOMPARE(close(*first.peer), QString());

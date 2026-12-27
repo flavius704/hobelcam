@@ -365,10 +365,12 @@ private slots:
         QVERIFY(made.index() == 0);
         RecordFile& records = *std::get<0>(made);
         QVERIFY(RecordFile::create(file("a")).index() == 1);
-        QCOMPARE(std::get<1>(RecordFile::open(file("a"))), RecordFile::Problem::Busy);
         QCOMPARE(std::get<1>(RecordFile::open(file("b"))), RecordFile::Problem::Missing);
+#ifndef Q_OS_WIN // where the registration of the host is the lock, and folders have the rights
+        QCOMPARE(std::get<1>(RecordFile::open(file("a"))), RecordFile::Problem::Busy);
         QCOMPARE(QFile::permissions(file("a")) & (QFile::ReadGroup | QFile::ReadOther),
                  QFile::Permissions());
+#endif
         QVERIFY(!records.append(1, body(1)));
         write(file("b"), "x");
         QVERIFY(!records.moveTo(file("b"), false));
@@ -376,7 +378,9 @@ private slots:
         QVERIFY(records.moveTo(file("b"), true));
         QVERIFY(!QFileInfo::exists(file("a")));
         QVERIFY(!records.append(2, body(2)) && records.sync());
+#ifndef Q_OS_WIN
         QCOMPARE(std::get<1>(RecordFile::open(file("b"))), RecordFile::Problem::Busy);
+#endif
         QVERIFY(records.remove());
         QVERIFY(!QFileInfo::exists(file("b")));
         QVERIFY(records.append(3, body(3)).has_value());

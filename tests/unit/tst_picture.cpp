@@ -566,7 +566,7 @@ private slots:
                                     part({9e8, 9e8}, {9e8 + 0.02, 9e8 + 0.02},
                                          {{u"grid"_s, true}, {u"pixels"_s, pixels}}));
             const auto numbers = numbersBelow(p.image);
-            QVERIFY(!numbers.empty());
+            QVERIFY2(!numbers.empty(), qPrintable(QString::number(pixels)));
             for (const auto& [first, last] : numbers)
                 QVERIFY2(last - first < 130, qPrintable(QString::number(pixels)));
         }
