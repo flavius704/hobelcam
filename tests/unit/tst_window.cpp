@@ -15971,6 +15971,77 @@ private slots:
         QVERIFY(hasObjects(shop, 3));
         QCOMPARE(lengthOf(shop), before - 160.0);
     }
+
+    // The strip shows what was clicked while closing waited, also if a refused save ends that.
+    void theStripGoesOnAfterARefusedSave() {
+        Workshop shop(1);
+        QCOMPARE(run(shop.project(), "draw.rectangle",
+                     obj({{"on", layerIds(shop)[0]},
+                          {"corner", QJsonArray{110, 10}},
+                          {"size", QJsonArray{60, 30}}})),
+                 QString());
+        QVERIFY(until([&] { return objectsIn(shop.project()) == 2; }));
+        savedOnce(shop);
+        const ShapeStrip strip{shop};
+        shop.click({10, 25});
+        action(shop.window, "Change Shape")->trigger();
+        QVERIFY(strip.becomes("Rectangle width 50 height 30 radius 0"));
+        write("b.hbl", "mine");
+        const auto pid = static_cast<pid_t>(pidOf(shop.project().path()));
+        QCOMPARE(::kill(pid, SIGSTOP), 0);
+        action(shop.window, "Save As...")->trigger();
+        const bool isChosen = chooseFile(shop.window, file("b.hbl"));
+        action(shop.window, "Close Project")->trigger();
+        shop.click({110, 25});
+        QCOMPARE(::kill(pid, SIGCONT), 0);
+        QVERIFY(isChosen);
+        QVERIFY(question(shop.window));
+        QVERIFY(strip.becomes("Rectangle width 60 height 30 radius 0"));
+        QCOMPARE(shop.window.projectCount(), 1);
+    }
+
+    // The host cancels what closing did not wait for. That is no refusal that keeps a project.
+    void leavesPastWhatClosingCancels_data() {
+        QTest::addColumn<QString>("entry");
+        QTest::newRow("save") << str("Save");
+        QTest::newRow("save as") << str("Save As...");
+    }
+    void leavesPastWhatClosingCancels() {
+        QFETCH(const QString, entry);
+        makeFile("a.hbl");
+        makeFile("b.hbl");
+        Hosts slow = hosts();
+        slow.program = str(HOBEL_SLOW_HOST);
+        MainWindow window(slow);
+        window.show();
+        window.openProject(file("a.hbl"));
+        window.openProject(file("b.hbl"));
+        QVERIFY(shows(window, 0) && shows(window, 1));
+        const auto agent = join(ProjectPath::of(file("b.hbl"), ProjectPath::For::Existing).value());
+        QVERIFY(agent);
+        agent->sendCommand("test.slow", obj({{"ms", 60000}}));
+        QVERIFY(until([&] {
+            agent->pump();
+            const auto others = window.project(1)->client().others();
+            return others.size() == 1 && !others.front().command.isEmpty();
+        }));
+        // It waits in the host, behind what the agent does.
+        action(window, qPrintable(entry))->trigger();
+        if (entry != u"Save")
+            QVERIFY(chooseFile(window, file("c.hbl")));
+        window.close();
+        QVERIFY(press(question(window), "Close Without Waiting"));
+        QVERIFY(until([&] {
+            const auto* box = question(window);
+            return box && box->text().contains(str("Close it for them too?"));
+        }));
+        QVERIFY(press(question(window), "Close"));
+        QVERIFY(until([&] {
+            agent->pump();
+            return window.projectCount() < 2;
+        }));
+        QVERIFY(until([&] { return window.projectCount() == 0 && !window.isVisible(); }));
+    }
 };
 
 HOBEL_WIDGET_TEST_MAIN(WindowTest)
