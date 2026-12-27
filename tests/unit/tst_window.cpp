@@ -16063,6 +16063,104 @@ private slots:
         QVERIFY(hasObjects(shop, 3));
         QCOMPARE(lengthOf(shop), before - 160.0);
     }
+
+    // What a pull leaves of the numbers that were typed before it is the same whether it waits.
+    void typedBeforeAPull_data() {
+        QTest::addColumn<bool>("isWaiting");
+        QTest::addColumn<QByteArray>("field");
+        for (const bool isWaiting : {false, true})
+            for (const char* field : {"toX", "toY", "width", "height"})
+                QTest::addRow("%s, %s", field, isWaiting ? "waits" : "at once")
+                    << isWaiting << QByteArray(field);
+    }
+    void typedBeforeAPull() {
+        QFETCH(const bool, isWaiting);
+        QFETCH(const QByteArray, field);
+        QSettings().remove(str("transformTool"));
+        Workshop shop(2);
+        QCOMPARE(run(shop.project(), "transform.move",
+                     obj({{"objects", str("v2")}, {"by", QJsonArray{0.0, 90.0}}})),
+                 QString());
+        QVERIFY(shop.settles());
+        takeTool(shop);
+        const Numbers numbers{shop};
+        numbers.anchor(Anchor::Centre);
+        numbers.type("angle", "12");
+        numbers.type("byX", "7");
+        numbers.type(field.constData(), "77");
+        if (isWaiting)
+            action(shop.window, "Undo")->trigger();
+        const std::int64_t revision = shop.project().view()->revision;
+        Pulling{shop, kRight}.drag({110, 25}, Qt::ShiftModifier | Qt::ControlModifier);
+        QCOMPARE(shop.project().view()->revision, revision);
+        QVERIFY(until([&] { return shop.project().view()->revision > revision; }));
+        QVERIFY(shop.settles());
+        QVERIFY(shop.settles());
+        const geom::Bounds box = boxesOf(shop.project().view())[0];
+        QCOMPARE(numbers.shows("angle"), str("12"));
+        QCOMPARE(numbers.shows("byX"), str("7"));
+        QCOMPARE(numbers.shows("width"), Numbers::shown(box.width()));
+        QCOMPARE(numbers.shows("height"), Numbers::shown(box.height()));
+        QVERIFY(numbers.isAt(*shop.canvas().reference()));
+    }
+
+    // Typed after the pull was asked for and before its turn, it is about what comes of it.
+    void typedWhileAPullWaits() {
+        QSettings().remove(str("transformTool"));
+        Workshop shop(2);
+        QCOMPARE(run(shop.project(), "transform.move",
+                     obj({{"objects", str("v2")}, {"by", QJsonArray{0.0, 90.0}}})),
+                 QString());
+        QVERIFY(shop.settles());
+        takeTool(shop);
+        const Numbers numbers{shop};
+        numbers.part<QCheckBox>("proportional").setChecked(false);
+        numbers.type("width", "77");
+        action(shop.window, "Undo")->trigger();
+        const std::int64_t revision = shop.project().view()->revision;
+        Pulling{shop, kRight}.drag({110, 25}, Qt::ControlModifier);
+        numbers.type("width", "66");
+        QCOMPARE(shop.project().view()->revision, revision);
+        QVERIFY(numbers.brings("10.00,10.00 110.00,40.00"));
+        QCOMPARE(numbers.shows("width"), str("66"));
+        QTest::keyClick(&numbers.field("width"), Qt::Key_Return);
+        QVERIFY(until([&] {
+            shop.agent->pump();
+            return qAbs(boxesOf(shop.project().view())[0].width() - 66.0) < 1e-6;
+        }));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    // The pull is given up when its turn comes. The numbers are those of the object.
+    void typedBeforeAPullThatIsGivenUp() {
+        QSettings().remove(str("transformTool"));
+        Workshop shop(1);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        numbers.enter("angle", "90");
+        numbers.type("width", "77");
+        Pulling{shop, kRight}.drag({110, 25}, Qt::ShiftModifier | Qt::ControlModifier);
+        QVERIFY(numbers.brings("-20.00,10.00 10.00,60.00"));
+        QCOMPARE(shop.messages.size(), 1);
+        QCOMPARE(numbers.shows("width"), str("30"));
+    }
+
+    // Held, but not moved: no pull, so the number stays.
+    void typedBeforeAPullToNowhere() {
+        QSettings().remove(str("transformTool"));
+        Workshop shop(1);
+        takeTool(shop);
+        const Numbers numbers{shop};
+        numbers.type("width", "77");
+        Pulling pulling{shop, kRight};
+        pulling.take(Qt::ControlModifier);
+        pulling.go({100, 25}, Qt::ControlModifier);
+        pulling.go({60, 25}, Qt::ControlModifier);
+        pulling.release(Qt::ControlModifier);
+        QVERIFY(shop.settles());
+        QCOMPARE(frameOf(shop, 0), str("10.00,10.00 60.00,40.00"));
+        QCOMPARE(numbers.shows("width"), str("77"));
+    }
 };
 
 HOBEL_WIDGET_TEST_MAIN(WindowTest)
