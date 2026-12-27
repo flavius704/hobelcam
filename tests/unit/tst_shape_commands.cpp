@@ -328,6 +328,56 @@ private slots:
         NEAR(d.area("v1"), 75.0);
     }
 
+    // Everything is put back in one go, wherever it lies: what is changed, what goes and the
+    // cutters.
+    void subtractAcrossLayers() {
+        Drawing d;
+        d.rectangle(0, 0, 10, 10);                  // v1, loses a corner
+        d.rectangle(8, 8, 4, 4);                    // v2, a cutter between the objects
+        d.rectangle(300, 0, 10, 10);                // v3, not named
+        d.rectangle(9, 9, 1, 1, "l2");              // v4, gone altogether
+        d.rectangle(100, 0, 10, 10, "l2");          // v5, in a group in a group with v6, which goes
+        d.rectangle(108, 8, 1, 1, "l2");            // v6
+        ACCEPTED(d.on("arrange.group", "v5 v6"));   // v7
+        d.rectangle(109, 109, 1, 1, "l2");          // v8
+        ACCEPTED(d.on("arrange.group", "v7 v8"));   // v9
+        d.rectangle(107, 7, 5, 5, "l2");            // v10, a cutter on top of the objects
+        d.rectangle(200, 0, 10, 10, "l2");          // v11, not reached
+        d.rectangle(150, 0, 1, 1);                  // v12, in a group of cutters with v13
+        d.rectangle(160, 0, 1, 1);                  // v13
+        ACCEPTED(d.on("arrange.group", "v12 v13")); // v14
+        QCOMPARE(d.ids("l2"), str("v4 v9(v7 v8) v10 v11"));
+        const Project before = d.session.project();
+        const QJsonObject cutters{{str("cutters"), str("v14 v10 v2")}};
+        const QJsonObject kept{{str("cutters"), str("v14 v10 v2")}, {str("keep_cutters"), true}};
+        const QJsonObject counts{{str("cut"), 2}, {str("removed"), 1}};
+
+        ACCEPTED(d.on("boolean.subtract", "v11 v9 v4 v1", cutters));
+        QCOMPARE(d.value, counts);
+        QCOMPARE(d.ids(), str("v1 v3"));
+        QCOMPARE(d.ids("l2"), str("v9(v7 v8) v11"));
+        const auto inner = findObject(d.session.project(), str("v7"))->object;
+        QCOMPARE(std::get<Group>(inner->content).children.size(), std::size_t(1));
+        NEAR(d.area("v1"), 96.0);
+        NEAR(d.area("v5"), 91.0);
+        QVERIFY(d.isLive("v3") && d.isLive("v8") && d.isLive("v11"));
+        ACCEPTED(d.run("project.undo", {}));
+        QVERIFY(sameContent(d.session.project(), before));
+
+        ACCEPTED(d.on("boolean.subtract", "v11 v9 v4 v1", kept));
+        QCOMPARE(d.value, counts);
+        QCOMPARE(d.ids(), str("v1 v2 v3 v14(v12 v13)"));
+        QCOMPARE(d.ids("l2"), str("v9(v7 v8) v10 v11"));
+        ACCEPTED(d.run("project.undo", {}));
+
+        // Nothing to put back at all.
+        const auto revision = d.session.revision();
+        ACCEPTED(d.on("boolean.subtract", "v3 v11", kept));
+        QCOMPARE(d.value, (QJsonObject{{str("cut"), 0}, {str("removed"), 0}}));
+        QCOMPARE(d.session.revision(), revision);
+        QVERIFY(sameContent(d.session.project(), before));
+    }
+
     // Edges in common are no area in common.
     void subtractNeighbours() {
         Drawing d;
