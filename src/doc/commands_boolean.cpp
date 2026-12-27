@@ -93,22 +93,29 @@ Error notComputable(const char* argument) {
 }
 
 // The area the objects cover together, each path by itself with the even-odd rule. Without
-// overlaps, so that it means the same under both rules.
-Result<Region> areaOf(const std::vector<ObjectPtr>& objects, const char* argument) {
+// overlaps, so that it means the same under both rules. Open contours are refused, or put into
+// `lines` if it is given.
+Result<Region> areaOf(const std::vector<ObjectPtr>& objects, const char* argument,
+                      std::vector<Contour>* lines = nullptr) {
     std::vector<ObjectPtr> paths;
     for (const ObjectPtr& object : objects)
         collectPaths(object, paths);
     Region all{{}, FillRule::NonZero};
     for (const ObjectPtr& object : paths) {
-        const Path& path = std::get<Path>(object->content);
-        if (!std::ranges::all_of(path.contours, &Contour::closed))
-            return refusal("open_contour",
-                           QStringLiteral("Object %1 has an open contour, which has no inside.")
-                               .arg(object->id),
-                           QStringLiteral("Close it, or leave it out by adding the term "
-                                          "\"closed\" to the selector."),
-                           argument);
-        auto merged = geom::mergeOverlaps({path.contours, FillRule::EvenOdd});
+        std::vector<Contour> closed;
+        for (const Contour& contour : std::get<Path>(object->content).contours)
+            if (contour.closed())
+                closed.push_back(contour);
+            else if (lines)
+                lines->push_back(contour);
+            else
+                return refusal("open_contour",
+                               QStringLiteral("Object %1 has an open contour, which has no inside.")
+                                   .arg(object->id),
+                               QStringLiteral("Close it, or leave it out by adding the term "
+                                              "\"closed\" to the selector."),
+                               argument);
+        auto merged = geom::mergeOverlaps({std::move(closed), FillRule::EvenOdd});
         if (!merged)
             return notComputable(argument);
         std::ranges::move(*merged, std::back_inserter(all.contours));
@@ -295,6 +302,37 @@ Result<QJsonObject> subtract(CommandContext& context, const Arguments& arguments
                        {QStringLiteral("removed"), qint64(results.size()) - changed}};
 }
 
+// The new paths beside open contours, one for each side or for the outline. Empty ones where
+// nothing is left.
+Result<std::vector<std::vector<Contour>>> besideLines(const std::vector<Contour>& lines,
+                                                      double distance, geom::OffsetCorners corners,
+                                                      const Arguments& arguments) {
+    const QString wanted = arguments.text("lines");
+    std::vector<std::vector<Contour>> paths;
+    if (wanted == u"outline") {
+        const auto ends =
+            arguments.text("ends") == u"flat" ? geom::LineEnds::Flat : geom::LineEnds::Round;
+        auto outline = geom::outlineOf(lines, distance, corners, ends);
+        if (!outline)
+            return notComputable("distance");
+        paths.push_back(*std::move(outline));
+        return paths;
+    }
+    for (const auto& [side, name] :
+         {std::pair{geom::LineSide::Left, u"left"}, std::pair{geom::LineSide::Right, u"right"}}) {
+        if (wanted != u"both" && wanted != name)
+            continue;
+        std::vector<Contour>& path = paths.emplace_back();
+        for (const Contour& line : lines) {
+            auto parts = geom::parallel(line, distance, side, corners);
+            if (!parts)
+                return notComputable("distance");
+            std::ranges::move(*parts, std::back_inserter(path));
+        }
+    }
+    return paths;
+}
+
 Result<QJsonObject> offsetObjects(CommandContext& context, const Arguments& arguments) {
     const double distance = arguments.number("distance");
     const QString side = arguments.has("side") ? arguments.text("side") : QString();
@@ -324,27 +362,41 @@ Result<QJsonObject> offsetObjects(CommandContext& context, const Arguments& argu
     Totals adding;
     for (const ObjectPlace& place : places.value()) {
         made.emplace_back();
-        const auto area = areaOf({place.object}, "objects");
+        std::vector<Contour> lines;
+        const auto area =
+            areaOf({place.object}, "objects", arguments.has("lines") ? &lines : nullptr);
         if (!area)
             return area.error();
+        std::vector<std::vector<Contour>> paths;
+        if (lines.empty() || !area.value().contours.empty()) {
+            for (const double by : distances) {
+                auto contours = geom::offset(area.value(), by, corners);
+                if (!contours)
+                    return notComputable("distance");
+                paths.push_back(*std::move(contours));
+            }
+        }
+        if (!lines.empty()) {
+            auto beside = besideLines(lines, std::abs(distance), corners, arguments);
+            if (!beside)
+                return beside.error();
+            std::ranges::move(beside.value(), std::back_inserter(paths));
+        }
         bool isMissing = false;
-        for (const double by : distances) {
-            auto contours = geom::offset(area.value(), by, corners);
-            if (!contours)
-                return notComputable("distance");
-            if (contours->empty()) {
+        for (std::vector<Contour>& contours : paths) {
+            if (contours.empty()) {
                 isMissing = true;
                 continue;
             }
-            if (const auto fits = storableContours(*contours, place.object->id); !fits)
+            if (const auto fits = storableContours(contours, place.object->id); !fits)
                 return fits.error();
             const auto id = context.newId(IdKind::Object);
             if (!id)
                 return id.error();
             adding.objects += 1;
-            adding.segments += segmentsOf(*contours);
+            adding.segments += segmentsOf(contours);
             made.back().push_back(std::make_shared<const Object>(
-                Object{id.value(), Path{*std::move(contours), {}, {}, {}}, {}}));
+                Object{id.value(), Path{std::move(contours), {}, {}, {}}, {}}));
             ids.append(id.value());
         }
         if (isMissing)
@@ -411,6 +463,15 @@ std::vector<Command> booleanCommands() {
                  "What becomes of corners that move away from their edges: outer ones on "
                  "the way out, inner ones on the way in.",
                  {QStringLiteral("round"), QStringLiteral("sharp"), QStringLiteral("bevel")})
+                 .orElse(QStringLiteral("round")),
+             Field::choice("lines",
+                           "What open contours get: a parallel line to their left or right, seen "
+                           "from their start, one on both sides, or an outline around them. "
+                           "Without it they are refused.",
+                           {QStringLiteral("left"), QStringLiteral("right"), QStringLiteral("both"),
+                            QStringLiteral("outline")}),
+             Field::choice("ends", "The ends of the outline around open contours.",
+                           {QStringLiteral("round"), QStringLiteral("flat")})
                  .orElse(QStringLiteral("round"))},
             {Field::of(ValueType::Id, "ids", "The new paths, in document order.").many().require(),
              Field::of(ValueType::Id, "vanished",
@@ -425,7 +486,11 @@ std::vector<Command> booleanCommands() {
         "meet, an arc or a curve going straight on from its end; one that would be more than 10 "
         "times the distance from the old corner is cut off there. Bevelled ones are a line "
         "between the ends of the moved edges. Arcs stay arcs. A group counts as one area. "
-        "Refused with open_contour if a contour is open, "
+        "The open contours of an object are moved by themselves, each into one path for a side, "
+        "the left one first, and all of them into one outline. The sign of distance and side do "
+        "not matter to them. A parallel line stays at the distance from its whole contour: what "
+        "would be nearer to another place of it is left out, so it can be in several parts. "
+        "Refused with open_contour if a contour is open and lines is not given, "
         "and with locked if an object is on a locked layer."));
     return all;
 }

@@ -379,6 +379,59 @@ private slots:
         NEAR(d.area("v9"), 8.0 * 44.0);
     }
 
+    void offsetOpenLines() {
+        Drawing d;
+        d.line({QJsonArray{0, 0}, QJsonArray{50, 0}}, false); // v1
+        const auto by = [](double distance, const char* lines, const char* ends = "round") {
+            return QJsonObject{
+                {str("distance"), distance}, {str("lines"), str(lines)}, {str("ends"), str(ends)}};
+        };
+        const auto startOf = [&](const char* id) { return d.path(id).contours.at(0).start(); };
+        ACCEPTED(d.on("path.offset", "v1", by(5, "left"))); // v2
+        QCOMPARE(startOf("v2"), (geom::Vec2{0, 5}));
+        // The sign is for areas.
+        ACCEPTED(d.on("path.offset", "v1", by(-5, "right"))); // v3
+        QCOMPARE(startOf("v3"), (geom::Vec2{0, -5}));
+        ACCEPTED(d.on("path.offset", "v1", by(5, "both"))); // v4 v5
+        QCOMPARE(d.value.value(str("ids")).toArray(), (QJsonArray{str("v4"), str("v5")}));
+        QCOMPARE(startOf("v4"), (geom::Vec2{0, 5}));
+        QCOMPARE(startOf("v5"), (geom::Vec2{0, -5}));
+        ACCEPTED(d.on("path.offset", "v1", by(5, "outline", "flat"))); // v6
+        NEAR(d.area("v6"), 500.0);
+        ACCEPTED(d.on("path.offset", "v1", by(5, "outline"))); // v7
+        NEAR(d.area("v7"), 500.0 + 25.0 * kPi);
+        QCOMPARE(d.ids(), str("v1 v7 v6 v4 v5 v3 v2"));
+        // A side with nothing left is told, as with areas.
+        ACCEPTED(d.run("draw.arc", {{str("on"), str("l1")}, // v8
+                                    {str("centre"), QJsonArray{100, 0}},
+                                    {str("radius"), 4},
+                                    {str("start"), 0},
+                                    {str("sweep"), 180}}));
+        ACCEPTED(d.on("path.offset", "v8", by(5, "both"))); // v9
+        QCOMPARE(d.value, (QJsonObject{{str("ids"), QJsonArray{str("v9")}},
+                                       {str("vanished"), QJsonArray{str("v8")}}}));
+        NEAR(startOf("v9").x, 109.0);
+    }
+
+    // What is closed goes on by side and sign, what is open by lines.
+    void offsetOpenAndClosedTogether() {
+        Drawing d;
+        d.rectangle(0, 0, 10, 10);                               // v1
+        d.line({QJsonArray{100, 0}, QJsonArray{150, 0}}, false); // v2
+        ACCEPTED(d.on("arrange.group", "v1 v2"));                // v3
+        ACCEPTED(d.on("path.offset", "v3",
+                      {{str("distance"), 2},
+                       {str("side"), str("inwards")},
+                       {str("lines"), str("right")}})); // v4 v5
+        QCOMPARE(d.value.value(str("ids")).toArray(), (QJsonArray{str("v4"), str("v5")}));
+        NEAR(d.area("v4"), 36.0);
+        QCOMPARE(d.path("v5").contours.at(0).start(), (geom::Vec2{100, -2}));
+        // And alone, an area does not mind.
+        d.rectangle(0, 50, 10, 10); // v6
+        ACCEPTED(d.on("path.offset", "v6", {{str("distance"), 2}, {str("lines"), str("both")}}));
+        QCOMPARE(d.value.value(str("ids")).toArray(), (QJsonArray{str("v7")}));
+    }
+
     // A group is one area: what its members have in common gets no line.
     void offsetGroupsAndHoles() {
         Drawing d;

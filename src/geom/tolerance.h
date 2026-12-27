@@ -10,6 +10,10 @@ namespace hobel::geom::tol {
 // machine can do.
 inline constexpr double kSamePoint = 1e-6;
 
+// Two ways that begin at one place run on each other as long as they are no farther apart. Closer
+// than kSamePoint, as ways that part smoothly are so for a while too.
+inline constexpr double kSameWay = 1e-9;
+
 // Largest distance between a curve and what replaces it, for example an
 // ellipse stored as cubics.
 inline constexpr double kCurve = 1e-3;

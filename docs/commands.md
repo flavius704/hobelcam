@@ -1189,7 +1189,7 @@ Draw outlines at a distance around or inside objects.
 hobel path offset <project.hbl>
 ```
 
-Each object gets one new path directly above it and stays as it is, with both sides two: the outer one and above that the inner one. Holes shrink when the shape grows. Round corners are arcs, as a round cutter leaves them. Sharp ones are where the moved edges meet, an arc or a curve going straight on from its end; one that would be more than 10 times the distance from the old corner is cut off there. Bevelled ones are a line between the ends of the moved edges. Arcs stay arcs. A group counts as one area. Refused with open_contour if a contour is open, and with locked if an object is on a locked layer.
+Each object gets one new path directly above it and stays as it is, with both sides two: the outer one and above that the inner one. Holes shrink when the shape grows. Round corners are arcs, as a round cutter leaves them. Sharp ones are where the moved edges meet, an arc or a curve going straight on from its end; one that would be more than 10 times the distance from the old corner is cut off there. Bevelled ones are a line between the ends of the moved edges. Arcs stay arcs. A group counts as one area. The open contours of an object are moved by themselves, each into one path for a side, the left one first, and all of them into one outline. The sign of distance and side do not matter to them. A parallel line stays at the distance from its whole contour: what would be nearer to another place of it is left out, so it can be in several parts. Refused with open_contour if a contour is open and lines is not given, and with locked if an object is on a locked layer.
 
 | Argument | Type | Notes | |
 |---|---|---|---|
@@ -1197,6 +1197,8 @@ Each object gets one new path directly above it and stays as it is, with both si
 | `distance` | number | required, mm | How far out, or inwards if it is negative. Above 0 if side is given. |
 | `side` | inwards\|outwards\|both |  | Where the new outline goes. Without it the sign of distance says it. |
 | `corners` | round\|sharp\|bevel | default round | What becomes of corners that move away from their edges: outer ones on the way out, inner ones on the way in. |
+| `lines` | left\|right\|both\|outline |  | What open contours get: a parallel line to their left or right, seen from their start, one on both sides, or an outline around them. Without it they are refused. |
+| `ends` | round\|flat | default round | The ends of the outline around open contours. |
 
 | Result | Type | Notes | |
 |---|---|---|---|
