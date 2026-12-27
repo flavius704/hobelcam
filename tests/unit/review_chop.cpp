@@ -452,8 +452,16 @@ private slots:
     void roundPartsAtTheEdges();
     void smallPartsAtTheEdges_data();
     void smallPartsAtTheEdges();
-    void oneGapInARowOutside_data();
-    void oneGapInARowOutside();
+    void smallPartsAtTheEdgesToo_data();
+    void smallPartsAtTheEdgesToo();
+    void oneGapInARowBelow_data();
+    void oneGapInARowBelow();
+    void oneGapInARowToTheRight_data();
+    void oneGapInARowToTheRight();
+    void oneGapInARowAbove_data();
+    void oneGapInARowAbove();
+    void oneGapInARowToTheLeft_data();
+    void oneGapInARowToTheLeft();
     void alongALargeDiscToAWall();
     void specksAcrossTheEdge_data();
     void specksAcrossTheEdge();
@@ -463,6 +471,8 @@ private slots:
 private:
     static void clearanceKept();
     static void nothingChanged();
+    static void smallPartsKept();
+    static void gapIsFound();
 };
 
 namespace {
@@ -1165,11 +1175,12 @@ void ReviewChop::coveredSheetByCommand() {
 
 namespace {
 
-void seeds(int usual) {
+// `half` is 1 for the next as many seeds.
+void seeds(int usual, int half = 0) {
     QTest::addColumn<int>("seed");
-    const int from = qEnvironmentVariableIntValue("REVIEW_FROM");
-    for (int seed = from; seed < from + (qEnvironmentVariableIsSet("REVIEW_MANY") ? 300 : usual);
-         ++seed)
+    const int count = qEnvironmentVariableIsSet("REVIEW_MANY") ? 300 : usual;
+    const int from = qEnvironmentVariableIntValue("REVIEW_FROM") + half * count;
+    for (int seed = from; seed < from + count; ++seed)
         QTest::addRow("%d", seed) << seed;
 }
 
@@ -1284,10 +1295,23 @@ void ReviewChop::roundPartsAtTheEdges() {
 // Clusters of parts smaller than the clearance, on, across and beyond the edges: no line gets
 // between most of them, and there must be no wall where one does.
 void ReviewChop::smallPartsAtTheEdges_data() {
-    seeds(40);
+    seeds(20);
 }
 
 void ReviewChop::smallPartsAtTheEdges() {
+    smallPartsKept();
+}
+
+// In two halves, as with the sanitizers one alone took over 360 s.
+void ReviewChop::smallPartsAtTheEdgesToo_data() {
+    seeds(20, 1);
+}
+
+void ReviewChop::smallPartsAtTheEdgesToo() {
+    smallPartsKept();
+}
+
+void ReviewChop::smallPartsKept() {
     QFETCH(int, seed);
     Random random(unsigned(seed) * 6007u + 3u);
     const Bounds area{{0, 0}, {pick(random, 200, 500), pick(random, 150, 400)}};
@@ -1313,23 +1337,60 @@ void ReviewChop::smallPartsAtTheEdges() {
     judged(drawn, area, chops);
 }
 
-// A row of small parts beyond the whole edge, with one gap. The line gets through it if the place
-// of the edge between the two is as far from them as the clearance, however near they are to each
-// other.
-void ReviewChop::oneGapInARowOutside_data() {
+namespace {
+
+// In quarter turns from the lower edge on.
+void gapsInRows(unsigned side) {
     QTest::addColumn<unsigned>("side");
     QTest::addColumn<double>("depth"); // of the row, in clearances
     QTest::addColumn<double>("size");
     QTest::addColumn<double>("room"); // from the middle of the gap, more or less than the clearance
-    for (const unsigned side : {0u, 1u, 2u, 3u})
-        for (const double depth : {0.02, 0.3, 0.6, 0.9, 0.98})
-            for (const double size : {0.004, 0.1, 0.4})
-                for (const double room : {-0.1, -0.01, -0.001, 0.001, 0.01, 0.1, 0.25})
-                    QTest::addRow("side %u, depth %g, size %g, room %g", side, depth, size, room)
-                        << side << depth << size << room;
+    for (const double depth : {0.02, 0.3, 0.6, 0.9, 0.98})
+        for (const double size : {0.004, 0.1, 0.4})
+            for (const double room : {-0.1, -0.01, -0.001, 0.001, 0.01, 0.1, 0.25})
+                QTest::addRow("depth %g, size %g, room %g", depth, size, room)
+                    << side << depth << size << room;
 }
 
-void ReviewChop::oneGapInARowOutside() {
+} // namespace
+
+// One edge at a time: all four together took over 360 s with the sanitizers.
+void ReviewChop::oneGapInARowBelow_data() {
+    gapsInRows(0);
+}
+
+void ReviewChop::oneGapInARowBelow() {
+    gapIsFound();
+}
+
+void ReviewChop::oneGapInARowToTheRight_data() {
+    gapsInRows(1);
+}
+
+void ReviewChop::oneGapInARowToTheRight() {
+    gapIsFound();
+}
+
+void ReviewChop::oneGapInARowAbove_data() {
+    gapsInRows(2);
+}
+
+void ReviewChop::oneGapInARowAbove() {
+    gapIsFound();
+}
+
+void ReviewChop::oneGapInARowToTheLeft_data() {
+    gapsInRows(3);
+}
+
+void ReviewChop::oneGapInARowToTheLeft() {
+    gapIsFound();
+}
+
+// A row of small parts beyond the whole edge, with one gap. The line gets through it if the place
+// of the edge between the two is as far from them as the clearance, however near they are to each
+// other.
+void ReviewChop::gapIsFound() {
     QFETCH(unsigned, side);
     QFETCH(double, depth);
     QFETCH(double, size);
