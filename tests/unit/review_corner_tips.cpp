@@ -66,6 +66,38 @@ void lastDigits(Random& random, int count, bool isForward) {
            all);
 }
 
+// The same between two edges that turn by less than 90 degrees, so no tip. At least one is a curve
+// with such a handle, the other one too or a line.
+void lastDigitsAtPlainCorners(Random& random, int count) {
+    int wrong = 0;
+    int all = 0;
+    for (int k = 0; k < count; ++k) {
+        const double size = inLog(random, 100, 300);
+        const double turn = in(random, 0.6, 1.4) * (k % 2 == 0 ? 1.0 : -1.0);
+        const auto handle = [&] {
+            return Vec2{0.001 * (int(in(random, 0, 3)) - 1), 0.001 * (int(in(random, 0, 3)) - 1)};
+        };
+        const Vec2 h1 = handle();
+        const Vec2 h2 = handle();
+        if (h1 == Vec2{0, 0} || h2 == Vec2{0, 0})
+            continue;
+        const Vec2 on{std::cos(turn), std::sin(turn)};
+        ContourBuilder build({-size, 0});
+        if (k % 4 < 2)
+            build.lineTo({0, 0});
+        else
+            build.cubicTo({-0.6 * size, 0}, h1, {0, 0});
+        build.cubicTo(h2, on * (0.6 * size), on * size);
+        const Contour there = *build.open();
+        if (std::abs(turnAt(there, 1)) < 1e-9) // straight on, where the directions make no corner
+            continue;
+        ++all;
+        if (!(turnAt(there, 1) * turn > 0.0) || !(turnAt(there.reversed(), 1) * turn < 0.0))
+            ++wrong;
+    }
+    report("handles of 0.001, turns below 90 degrees", wrong, all);
+}
+
 // An edge that leaves the corner at 0.
 struct Edge {
     enum Kind { Line, Arc, Cubic } kind = Line;
@@ -207,6 +239,7 @@ int main(int argc, char** argv) {
     lastDigits(random, 2000 * times, false);
     lastDigits(random, 2000 * times, true);
     firstApart(random, 1000 * times);
+    lastDigitsAtPlainCorners(random, 4000 * times);
     strokesThereAndBack();
     std::printf("%d failures\n", failures);
     return failures == 0 ? 0 : 1;
