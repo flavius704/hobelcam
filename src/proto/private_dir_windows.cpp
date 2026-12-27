@@ -53,6 +53,37 @@ SystemError lastError() {
     }
 }
 
+// Off comes what may stand before the disk, as in "\\?\C:\job.hbl" and "\\.\C:\job.hbl", or
+// before the server, as in "\\?\UNC\server\share".
+std::wstring withoutPrefix(const std::wstring& path) {
+    if (!path.starts_with(L"\\\\?\\") && !path.starts_with(L"\\\\.\\"))
+        return path;
+    const std::wstring rest = path.substr(4);
+    if (rest.size() > 2 && rest[1] == L':' && rest[2] == L'\\')
+        return rest;
+    if (rest.size() > 4 && (rest[0] == L'U' || rest[0] == L'u') &&
+        (rest[1] == L'N' || rest[1] == L'n') && (rest[2] == L'C' || rest[2] == L'c') &&
+        rest[3] == L'\\')
+        return L"\\\\" + rest.substr(4);
+    return path;
+}
+
+// What a function of Windows writes that tells the size it needs if there is too little room. That
+// can grow until it is asked again.
+template <typename Write> std::optional<std::wstring> textOf(Write write) {
+    std::wstring text(MAX_PATH, L'\0');
+    for (int attempt = 0; attempt < 5; ++attempt) {
+        const DWORD size = write(text.data(), DWORD(text.size()));
+        if (size == 0)
+            return std::nullopt;
+        const bool isWhole = size < text.size();
+        text.resize(size);
+        if (isWhole)
+            return text;
+    }
+    return std::nullopt;
+}
+
 // A file that was removed or replaced while somebody still reads it refuses all access on some
 // disks until it is closed. Records are read in a moment, so what is refused for longer has
 // another reason.
@@ -305,6 +336,41 @@ std::optional<FileFacts> fileFacts(const std::filesystem::path& path) {
     return FileFacts{kind, facts.dwVolumeSerialNumber,
                      std::uint64_t(facts.nFileIndexHigh) << 32 | facts.nFileIndexLow,
                      facts.nNumberOfLinks};
+}
+
+std::optional<std::wstring> completePath(const std::wstring& typed) {
+    if (typed.starts_with(L"\\\\?\\")) // is taken as it is written
+        return withoutPrefix(typed);
+    const auto whole = textOf([&](wchar_t* text, DWORD size) {
+        return ::GetFullPathNameW(typed.c_str(), size, text, nullptr);
+    });
+    return whole ? std::optional(withoutPrefix(*whole)) : std::nullopt;
+}
+
+std::optional<std::wstring> finalPath(const std::filesystem::path& path) {
+    const Handle there(::CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES,
+                                     FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                     nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr));
+    if (!there)
+        return std::nullopt;
+    const auto opened = textOf([&](wchar_t* text, DWORD size) {
+        return ::GetFinalPathNameByHandleW(there.get(), text, size,
+                                           FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    });
+    if (!opened)
+        return std::nullopt;
+    // Not every server and not Wine tells the long names above. This needs leave to list the
+    // folders on the way, so it cannot stand alone. Wine takes only plain paths here, and Windows
+    // only short ones of those.
+    const std::wstring plain = withoutPrefix(*opened);
+    const std::wstring& asked = plain.size() < MAX_PATH ? plain : *opened;
+    const auto longer = textOf(
+        [&](wchar_t* text, DWORD size) { return ::GetLongPathNameW(asked.c_str(), text, size); });
+    const std::wstring name = longer ? withoutPrefix(*longer) : plain;
+    // A disk without a letter has another kind of name.
+    const bool isOnADisk =
+        name.starts_with(L"\\\\") ? !name.starts_with(L"\\\\?") : name.find(L":\\") == 1;
+    return isOnADisk ? std::optional(name) : std::nullopt;
 }
 
 std::optional<bool> isAlsoFoundAs(const std::filesystem::path& folder, const std::string& name,

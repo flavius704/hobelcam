@@ -589,6 +589,67 @@ private slots:
         QCOMPARE(there.value(), whole.value());
     }
 
+    // Two names of one file would let two hosts open it.
+    void otherNamesOfAFolder_data() {
+        QTest::addColumn<QString>("typed"); // %1 for the folder, %2 for its short name
+        QTest::newRow("short") << QStringLiteral("%2/job.hbl");
+        QTest::newRow("dot at the end") << QStringLiteral("%1./job.hbl");
+        QTest::newRow("other case") << QStringLiteral("%3/job.hbl");
+        QTest::newRow("backslashes") << QStringLiteral("%4\\job.hbl");
+        QTest::newRow("device") << QStringLiteral("//./%1/job.hbl");
+        QTest::newRow("as it is written") << QStringLiteral("//?/%1/job.hbl");
+        QTest::newRow("up and down") << QStringLiteral("%1/a/../job.hbl");
+    }
+    void otherNamesOfAFolder() {
+        QFETCH(QString, typed);
+        const QString folder = file(QStringLiteral("a long name for a folder"));
+        QVERIFY(QDir().mkdir(folder));
+        std::wstring shorter(1000, 0);
+        shorter.resize(::GetShortPathNameW(folder.toStdWString().c_str(), shorter.data(), 1000));
+        typed.replace(QStringLiteral("%1"), folder)
+            .replace(QStringLiteral("%2"), QString::fromStdWString(shorter))
+            .replace(QStringLiteral("%3"), folder.toUpper())
+            .replace(QStringLiteral("%4"), QDir::toNativeSeparators(folder));
+        qInfo() << typed;
+        const QString name = folder + QStringLiteral("/job.hbl");
+        const auto plain = ProjectPath::of(name, For::New);
+        QVERIFY2(plain, plain ? "" : qPrintable(plain.error().message));
+        const auto fresh = ProjectPath::of(typed, For::New);
+        QVERIFY2(fresh, fresh ? "" : qPrintable(fresh.error().message));
+        QCOMPARE(fresh.value(), plain.value());
+        QCOMPARE(fresh.value().key(), plain.value().key());
+        write(name);
+        QCOMPARE(codeOf(typed, For::New), QStringLiteral("already_exists"));
+        for (const QString& each : {name, typed}) {
+            const auto there = ProjectPath::of(each, For::Existing);
+            QVERIFY2(there, there ? "" : qPrintable(there.error().message));
+            QCOMPARE(there.value(), plain.value());
+        }
+    }
+    void shortNameOfAFile() {
+        const QString name = file(QStringLiteral("a long name for a job.hbl"));
+        const auto fresh = ProjectPath::of(name, For::New);
+        QVERIFY(fresh);
+        write(name);
+        std::wstring shorter(1000, 0);
+        shorter.resize(::GetShortPathNameW(name.toStdWString().c_str(), shorter.data(), 1000));
+        const QString typed = QString::fromStdWString(shorter);
+        if (typed.contains(QStringLiteral("a long name for a job")))
+            QSKIP("this disk gives no short names");
+        const auto there = ProjectPath::of(typed, For::Existing);
+        QVERIFY2(there, there ? "" : qPrintable(there.error().message));
+        QCOMPARE(there.value(), fresh.value());
+    }
+    void aboveTheRoot() {
+        const QString name = file(QStringLiteral("job.hbl"));
+        const auto plain = ProjectPath::of(name, For::New);
+        QVERIFY(plain);
+        const auto above =
+            ProjectPath::of(QString(name).insert(3, QStringLiteral("../../")), For::New);
+        QVERIFY2(above, above ? "" : qPrintable(above.error().message));
+        QCOMPARE(above.value(), plain.value());
+    }
+
     // What is refused for a moment works if it is asked again, and what is refused for good is
     // told soon.
     void refusedForAMoment() {
@@ -718,12 +779,17 @@ private slots:
         const ProjectPath path = project();
         std::optional<FakeHost> host;
         host.emplace(registry(), path, [&](QLocalSocket& socket, int) {
-            const QByteArray all = host->welcome();
-            for (qsizetype i = 0; i < all.size(); ++i)
-                QTimer::singleShot(int(i), &socket, [&socket, one = all.sliced(i, 1)] {
-                    socket.write(one);
+            // One timer for all of them: many would not go off in their order on Windows.
+            auto* timer = new QTimer(&socket);
+            QObject::connect(
+                timer, &QTimer::timeout, &socket,
+                [&socket, timer, all = host->welcome(), sent = qsizetype(0)]() mutable {
+                    socket.write(all.sliced(sent, 1));
                     socket.flush();
+                    if (++sent == all.size())
+                        timer->stop();
                 });
+            timer->start(1);
         });
         QVERIFY(host->start());
         const auto client = look(registry(), path);
