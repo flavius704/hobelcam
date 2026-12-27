@@ -249,6 +249,53 @@ Result<QJsonObject> intersect(CommandContext& context, const Arguments& argument
     return mergeInto(context, places.value(), std::move(common.contours));
 }
 
+geom::Bounds boundsOf(const std::vector<Contour>& contours) {
+    geom::Bounds all;
+    for (const Contour& contour : contours)
+        all.include(contour.bounds());
+    return all;
+}
+
+// The contours of an area that can matter for an object: one whose box does not reach the
+// object winds round none of its points. With all of them for every object, many small parts
+// and as many cutters would take hours.
+class NearContours {
+public:
+    explicit NearContours(const Region& area) : m_rule(area.rule) {
+        for (const Contour& contour : area.contours) {
+            const geom::Bounds box = contour.bounds();
+            m_widest = std::max(m_widest, box.width());
+            m_contours.push_back({box, &contour});
+        }
+        std::stable_sort(m_contours.begin(), m_contours.end(),
+                         [](const Boxed& a, const Boxed& b) { return a.box.min.x < b.box.min.x; });
+    }
+
+    Region at(const geom::Bounds& box) const {
+        Region reaching{{}, m_rule};
+        if (box.empty())
+            return reaching;
+        const double apart = geom::tol::kJoinGap;
+        auto next = std::lower_bound(
+            m_contours.begin(), m_contours.end(), box.min.x - apart - m_widest,
+            [](const Boxed& contour, double left) { return contour.box.min.x < left; });
+        for (; next != m_contours.end() && next->box.min.x <= box.max.x + apart; ++next)
+            if (next->box.max.x >= box.min.x - apart && next->box.min.y <= box.max.y + apart &&
+                next->box.max.y >= box.min.y - apart)
+                reaching.contours.push_back(*next->contour);
+        return reaching;
+    }
+
+private:
+    struct Boxed {
+        geom::Bounds box;
+        const Contour* contour;
+    };
+    std::vector<Boxed> m_contours; // from left to right
+    double m_widest = 0.0;
+    FillRule m_rule;
+};
+
 Result<QJsonObject> subtract(CommandContext& context, const Arguments& arguments) {
     const bool keep = arguments.boolean("keep_cutters");
     const auto places = editableObjects(context, arguments);
@@ -279,6 +326,7 @@ Result<QJsonObject> subtract(CommandContext& context, const Arguments& arguments
     const auto taken = areaOf(work, {0.0, 0.3}, objectsOf(cutters.value()), "cutters");
     if (!taken)
         return taken.error();
+    const NearContours cutting(taken.value());
     std::int64_t more = 0;
     Replacements by;
     qint64 changed = 0;
@@ -296,13 +344,16 @@ Result<QJsonObject> subtract(CommandContext& context, const Arguments& arguments
                 if (!area)
                     return area.error();
                 // One the cutters do not reach stays as it is, a live shape included.
+                const Region reaching = cutting.at(boundsOf(area.value().contours));
+                if (reaching.contours.empty())
+                    return std::optional<std::vector<Contour>>();
                 const auto shared = geom::combine(BooleanOperation::Intersection, area.value(),
-                                                  taken.value(), work.during(here.part(0.3, 0.6)));
+                                                  reaching, work.during(here.part(0.3, 0.6)));
                 if (!shared)
                     return work.failed(notComputable("objects"));
                 if (shared->empty())
                     return std::optional<std::vector<Contour>>();
-                auto left = geom::combine(BooleanOperation::Difference, area.value(), taken.value(),
+                auto left = geom::combine(BooleanOperation::Difference, area.value(), reaching,
                                           work.during(here.part(0.6, 1.0)));
                 if (!left)
                     return work.failed(notComputable("objects"));

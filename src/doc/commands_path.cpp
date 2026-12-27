@@ -534,7 +534,8 @@ Result<Target> targetArgument(const CommandContext& context, const Arguments& ar
 }
 
 // The contours the target can meet: those of the objects `name` chooses, or all that are
-// visible on its sheet. Without the target itself, and only what `counts`, as they are copied.
+// visible on its sheet and the others of its own path. Without the target itself, and only what
+// `counts`, as they are copied.
 Result<std::vector<Contour>> othersThan(const CommandContext& context, const Arguments& arguments,
                                         const Target& target, const char* name,
                                         const std::function<bool(const Contour&)>& counts) {
@@ -568,6 +569,8 @@ Result<std::vector<Contour>> othersThan(const CommandContext& context, const Arg
         if (layer->visible)
             for (const ObjectPtr& object : layer->objects)
                 add(object);
+    if (!target.place.layer->visible)
+        add(target.place.object);
     return others;
 }
 
