@@ -10,6 +10,7 @@
 #include "support/widget_test_main.h"
 
 #include <QAbstractButton>
+#include <QDir>
 #include <QFile>
 #include <QLabel>
 #include <QScopeGuard>
@@ -241,10 +242,16 @@ private slots:
 
     // The disk with the new file is taken out before Reopen. Where the changes went is said then,
     // and neither the old file without them nor an older copy is shown in their place.
+    void reopensWithoutTheOtherFile_data() {
+        QTest::addColumn<bool>("isLinked");
+        QTest::newRow("a folder") << false;
+        QTest::newRow("a folder behind a link") << true;
+    }
     void reopensWithoutTheOtherFile() {
 #ifndef HOBEL_DYING_HOST
         QSKIP("Only on Linux.");
 #else
+        QFETCH(const bool, isLinked);
         qputenv("HOBEL_TEST_FILES", "1");
         QStringList wrong;
         QStringList went;
@@ -253,7 +260,9 @@ private slots:
         for (int point = 0; point <= last; point = std::max(point + 1, first)) {
             m_dir = std::make_unique<QTemporaryDir>();
             const QString a = file(str("a.hbl"));
-            const QString b = file(str("b.hbl"));
+            QVERIFY(QDir().mkdir(file(str("disk"))));
+            QVERIFY(QFile::link(file(str("disk")), file(str("link"))));
+            const QString b = file(isLinked ? str("link/b.hbl") : str("disk/b.hbl"));
             {
                 MainWindow window(hosts(HOBEL_PROGRAM));
                 window.show();
@@ -302,10 +311,22 @@ private slots:
                 return isShown(tab) ||
                        (tab->client().state() == State::Ended &&
                         tab->client().end() == ProjectClient::End::Failed && message->isVisible() &&
-                        message->text() != u"This project stopped working.");
+                        message->text().contains(str("could not be recovered")));
             }));
             if (!isShown(tab)) {
                 went << str("%1:said").arg(point);
+                if (const auto labels = tab->findChildren<QLabel*>();
+                    std::ranges::none_of(labels, [](const QLabel* label) {
+                        return label->isVisible() && label->text().contains(str("b.hbl"));
+                    })) {
+                    QStringList texts;
+                    for (const QLabel* label : labels)
+                        if (label->isVisible())
+                            texts << label->text();
+                    wrong << str("died at %1: the new file is not named: %2")
+                                 .arg(point)
+                                 .arg(texts.join(u'|'));
+                }
                 continue;
             }
             const QString name = tab->client().shownPath().section(u'/', -1);
