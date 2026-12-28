@@ -134,15 +134,19 @@ class ReviewWindowOlder : public QObject {
                 return a;
         qFatal("There is no %s", title);
     }
+    // What is asked now, or null.
+    static QMessageBox* openQuestion(const MainWindow& window) {
+        QMessageBox* found = nullptr;
+        const auto boxes = window.findChildren<QMessageBox*>();
+        for (QMessageBox* box : boxes)
+            if (box->isVisible())
+                found = box;
+        return found;
+    }
+    // Waits for it, so where none is expected this takes very long.
     static QMessageBox* question(const MainWindow& window) {
         QMessageBox* found = nullptr;
-        (void)until([&] {
-            const auto boxes = window.findChildren<QMessageBox*>();
-            for (QMessageBox* box : boxes)
-                if (box->isVisible())
-                    found = box;
-            return found != nullptr;
-        });
+        (void)until([&] { return (found = openQuestion(window)) != nullptr; });
         return found;
     }
     static bool press(QWidget* in, const char* title) {
@@ -773,7 +777,7 @@ private slots:
             QVERIFY(until([&] { return shop.project().state() == ProjectClient::State::Closing; }));
             rename("Second");
         }
-        QVERIFY(until([&] { return !shop.window.project(0) || question(shop.window); }));
+        QVERIFY(until([&] { return !shop.window.project(0) || openQuestion(shop.window); }));
         QVERIFY2(shop.window.project(0), "It closed, and nobody was asked about the second name");
     }
 
@@ -802,13 +806,102 @@ private slots:
             shop.go({160, 260});
             shop.release({160, 260});
         }
-        QVERIFY(until([&] { return !shop.window.project(0) || question(shop.window); }));
+        QVERIFY(until([&] { return !shop.window.project(0) || openQuestion(shop.window); }));
         QVERIFY2(shop.window.project(0), "It closed, and nobody was asked about the rectangle");
         if (isSaved)
             return;
         QVERIFY(ReviewWindowOlder::press(question(shop.window), "Cancel"));
         QVERIFY(shop.settles());
         QVERIFY2(objectsIn(shop.project()) == 2, qPrintable(shop.messages.join(u' ')));
+    }
+
+    // The button or the key comes up when the host has closed already.
+    void stillHeldAsTheHostCloses_data() {
+        QTest::addColumn<QString>("what");
+        for (const char* what : {"a rectangle", "an object", "an arrow key", "nothing"})
+            QTest::newRow(what) << QString::fromLatin1(what);
+    }
+    void stillHeldAsTheHostCloses() {
+        QFETCH(const QString, what);
+        Workshop shop(1);
+        shop.agent.reset();
+        QCOMPARE(run(shop.project(), "project.save-as", obj({{"path", file("p.hbl")}})), QString());
+        if (what != u"a rectangle") {
+            shop.click({10, 25});
+            QCOMPARE(shop.selected(), QStringList{str("v1")});
+        } else {
+            action(shop.window, "Rectangle")->trigger();
+        }
+        QVERIFY(shop.settles());
+        QTest::qWait(300);
+        {
+            const Hold hold(shop);
+            action(shop.window, "Close Project")->trigger();
+            QVERIFY(until([&] { return shop.project().state() == ProjectClient::State::Closing; }));
+            if (what == u"an arrow key") {
+                QTest::keyPress(&shop.canvas(), Qt::Key_Right);
+            } else {
+                shop.press({10, 25});
+                if (what != u"nothing") {
+                    shop.go({40, 60});
+                    shop.go({70, 90});
+                }
+            }
+        }
+        QVERIFY(until([&] { return !shop.window.project(0) || openQuestion(shop.window); }));
+        if (what == u"nothing") {
+            QVERIFY(!shop.window.project(0));
+            return;
+        }
+        QVERIFY2(shop.window.project(0), "It closed, and nobody was asked about it");
+        QMessageBox* const box = question(shop.window);
+        QVERIFY(box);
+        QVERIFY2(box->text().contains(str("came too late")), qPrintable(box->text()));
+        QVERIFY(ReviewWindowOlder::press(box, "Cancel"));
+        QVERIFY(until([&] {
+            return shop.window.project(0) &&
+                   shop.project().state() == ProjectClient::State::Ready && shop.project().view();
+        }));
+        // Nothing goes on that began before.
+        shop.go({120, 120});
+        QTest::qWait(300);
+        QVERIFY(!shop.canvas().isChanging());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(1));
+    }
+
+    // "Close Without It" was about what was half done then.
+    void halfDoneBehindTheCloseWithoutIt() {
+        Workshop shop(1);
+        shop.agent.reset();
+        action(shop.window, "Line")->trigger();
+        for (const double x : {200.0, 240.0}) {
+            shop.go({x, 200});
+            shop.click({x, 200});
+        }
+        QVERIFY(shop.settles());
+        QCOMPARE(run(shop.project(), "project.save-as", obj({{"path", file("p.hbl")}})), QString());
+        QCOMPARE(run(shop.project(), "layer.add", obj({{"sheet", "s1"}, {"name", "Holes"}})),
+                 QString());
+        QVERIFY(shop.settles());
+        action(shop.window, "Close Project")->trigger();
+        QVERIFY(ReviewWindowOlder::press(question(shop.window), "Close Without It"));
+        QPointer<QMessageBox> save;
+        QVERIFY(until([&] {
+            save = question(shop.window);
+            return save && save->text().startsWith(str("Save the changes"));
+        }));
+        {
+            const Hold hold(shop);
+            QVERIFY(ReviewWindowOlder::press(save, "Save"));
+            QVERIFY(until([&] { return shop.project().state() == ProjectClient::State::Closing; }));
+            shop.go({280, 230});
+            shop.click({280, 230});
+        }
+        QVERIFY(until([&] { return !shop.window.project(0) || openQuestion(shop.window); }));
+        QVERIFY2(shop.window.project(0), "It closed, and nobody was asked about the new point");
+        QMessageBox* const box = question(shop.window);
+        QVERIFY(box);
+        QVERIFY2(box->text().startsWith(str("What you are drawing")), qPrintable(box->text()));
     }
 
     // An agent comes while the question is open, changes something and leaves again.
@@ -1419,7 +1512,7 @@ private slots:
             close();
         }
         if (asked.isEmpty()) {
-            QVERIFY(until([&] { return !shop.window.project(0) || question(shop.window); }));
+            QVERIFY(until([&] { return !shop.window.project(0) || openQuestion(shop.window); }));
             QVERIFY(!shop.window.project(0));
             return;
         }
@@ -1429,9 +1522,9 @@ private slots:
         QVERIFY2(box->text().startsWith(asked), qPrintable(box->text()));
         QCOMPARE(box->defaultButton()->text().remove(u'&'), str("Cancel"));
         QVERIFY(ReviewWindowOlder::press(box, "Cancel"));
-        QTest::qWait(300);
+        QTest::qWait(1000);
         QVERIFY(shop.window.project(0));
-        QVERIFY(!question(shop.window));
+        QVERIFY(!openQuestion(shop.window));
         // The host had closed the project, and it is opened again.
         if (isLate)
             QVERIFY(until([&] {
@@ -1515,7 +1608,7 @@ private slots:
         // As it was before, so there is nothing to ask.
         text()->setPlainText(str("Ab"));
         action(shop.window, "Close Project")->trigger();
-        QVERIFY(until([&] { return !shop.window.project(0) || question(shop.window); }));
+        QVERIFY(until([&] { return !shop.window.project(0) || openQuestion(shop.window); }));
         QVERIFY(!shop.window.project(0));
     }
 
@@ -1837,7 +1930,7 @@ private slots:
             QVERIFY(ReviewWindowOlder::press(box, "Cancel"));
         shop.go({120, 125}); // with no button down
         action(shop.window, "Close Project")->trigger();
-        QVERIFY(until([&] { return !shop.window.project(0) || question(shop.window); }));
+        QVERIFY(until([&] { return !shop.window.project(0) || openQuestion(shop.window); }));
         for (const QMessageBox* one : shop.window.findChildren<QMessageBox*>())
             QVERIFY2(!one->isVisible() || !one->text().startsWith(str("What you asked for last")),
                      "It waits for a button that nobody holds");
@@ -1903,7 +1996,7 @@ private slots:
             shop.window.close();
         else
             action(shop.window, "Close Project")->trigger();
-        QVERIFY(until([&] { return !shop.window.project(0) || question(shop.window); }));
+        QVERIFY(until([&] { return !shop.window.project(0) || openQuestion(shop.window); }));
         QVERIFY2(shop.window.project(0) || contentOf("p.hbl") != before,
                  "It closed, and nobody was asked about the name");
         QPointer<QMessageBox> box = question(shop.window);
@@ -1994,7 +2087,7 @@ private slots:
             lists.list("layers").editItem(lists.list("layers").topLevelItem(0), 0);
             lists.type("layers", "Other", !isWriting);
         }
-        QVERIFY(until([&] { return !shop.window.project(0) || question(shop.window); }));
+        QVERIFY(until([&] { return !shop.window.project(0) || openQuestion(shop.window); }));
         QVERIFY2(shop.window.project(0), "It closed, and nobody was asked about the name");
         QMessageBox* const box = question(shop.window);
         QVERIFY(box);
@@ -2048,7 +2141,7 @@ private slots:
             QTest::keyClicks(width(), typed);
         }
         action(shop.window, "Close Project")->trigger();
-        QVERIFY(until([&] { return !shop.window.project(0) || question(shop.window); }));
+        QVERIFY(until([&] { return !shop.window.project(0) || openQuestion(shop.window); }));
         QCOMPARE(shop.window.project(0) != nullptr, asks);
         if (!asks)
             return;
@@ -2480,9 +2573,11 @@ private slots:
             QCOMPARE(found->text(), str("Nothing was found that would go wrong."));
         } else {
             QVERIFY(chooseFile(shop.window, file("a.svg")));
-            QVERIFY(until(
-                [&] { return contentOf("a.svg").contains("</svg>") || question(shop.window); }));
-            QMessageBox* box = question(shop.window);
+            QVERIFY(until([&] {
+                return contentOf("a.svg").contains("</svg>") || openQuestion(shop.window);
+            }));
+            QTest::qWait(1000);
+            QMessageBox* box = openQuestion(shop.window);
             QVERIFY2(!box, box ? qPrintable(box->text()) : "");
         }
         QVERIFY(shop.settles());

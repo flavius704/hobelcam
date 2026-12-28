@@ -515,6 +515,13 @@ void Canvas::mouseMoveEvent(QMouseEvent* event) {
     emit pointerMoved(m_snap ? m_snap->point : m_scene.camera.toSheet(event->position()));
 }
 
+bool Canvas::isChanging() const {
+    if (m_gesture == Gesture::Nudge)
+        return true;
+    return m_isHeld && (m_hand || (m_drawing && m_drawnFrom && m_isPulled) ||
+                        m_gesture == Gesture::Move || m_gesture == Gesture::Pull);
+}
+
 void Canvas::letGo() {
     if (!m_isHeld)
         return;

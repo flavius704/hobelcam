@@ -77,8 +77,9 @@ public:
     void undo(ProjectClient::Reply reply, ProjectClient::Seen seen);
     void redo(ProjectClient::Reply reply, ProjectClient::Seen seen);
     // When no answer comes any more. Whether there was an edit that has none, so that nobody knows
-    // whether the host still did it.
-    bool giveUp();
+    // whether the host still did it. What was left out by then may count or not.
+    bool giveUp(bool withLeftOut);
+    void leaveOutUnanswered(); // the person does not want to wait for what has no answer now
     // Whether something that the person did is on its way that view() does not show yet.
     bool isBehind() const;
     // Whether view() shows something of theirs that the view of the host does not have yet. What
@@ -114,6 +115,7 @@ private:
         // The one it made, once the host has said so.
         std::optional<std::int64_t> revision = {};
         std::int64_t number = 0; // of the command
+        bool isLeftOut = false;  // see leaveOutUnanswered()
     };
     struct Selected {
         SelectionPtr ids;
