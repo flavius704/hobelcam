@@ -94,6 +94,7 @@ private slots:
     void everyName();
     void neverAnotherWeight_data();
     void neverAnotherWeight();
+    void everyListedWeight();
 };
 
 void ReviewFontNames::everyName_data() {
@@ -182,6 +183,31 @@ void ReviewFontNames::neverAnotherWeight() {
     }
     const auto box = letters.value().front().bounds();
     QCOMPARE(qRound(box.max.x - box.min.x), 8 + 128 * (weight - 100) / 100);
+}
+
+// What the list of the window offers can be drawn, and in that weight.
+void ReviewFontNames::everyListedWeight() {
+    int seen = 0;
+    for (const QString& family : QFontDatabase::families()) {
+        if (!family.contains(u"Wander") && !family.contains(u"Schritt"))
+            continue;
+        for (const QString& style : QFontDatabase::styles(family)) {
+            const QString name = family + u", " + style;
+            doc::TextShape shape;
+            shape.text = QStringLiteral("A");
+            shape.family = family;
+            shape.style = style;
+            shape.em = 2048.0;
+            const auto letters = text::outlineOf(shape);
+            QVERIFY2(letters, qPrintable(name));
+            const auto box = letters.value().front().bounds();
+            const int weight = QFontDatabase::weight(family, style);
+            QVERIFY2(qRound(box.max.x - box.min.x) == 8 + 128 * (weight - 100) / 100,
+                     qPrintable(name));
+            ++seen;
+        }
+    }
+    QVERIFY(seen >= 6);
 }
 
 int main(int argc, char** argv) {

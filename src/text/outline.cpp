@@ -12,6 +12,7 @@
 #include <QFontMetricsF>
 #include <QGlyphRun>
 #include <QGuiApplication>
+#include <QHash>
 #include <QPainterPath>
 #include <QRawFont>
 #include <QTextLayout>
@@ -111,6 +112,40 @@ double unitsOf(const QRawFont& font) {
     return 256.0 * static_cast<unsigned char>(head[18]) + static_cast<unsigned char>(head[19]);
 }
 
+// The numbers in a table of a font, the high byte first. 0 behind its end.
+qsizetype numberIn(QByteArrayView table, qsizetype at) {
+    if (at < 0 || at + 2 > table.size())
+        return 0;
+    return 256 * static_cast<unsigned char>(table[at]) + static_cast<unsigned char>(table[at + 1]);
+}
+
+// The weights and widths a variable font has names for: the table "fvar".
+struct NamedInstance {
+    qsizetype name = 0; // its number in the table "name"
+    bool isDefault = false;
+};
+
+std::vector<NamedInstance> instancesOf(const QRawFont& font) {
+    const QByteArray table = font.fontTable("fvar");
+    const qsizetype axes = numberIn(table, 4);
+    const qsizetype axisCount = numberIn(table, 8);
+    const qsizetype axisSize = numberIn(table, 10);
+    const qsizetype count = numberIn(table, 12);
+    const qsizetype size = numberIn(table, 14);
+    std::vector<NamedInstance> result;
+    for (qsizetype i = 0; i < count; ++i) {
+        const qsizetype instance = axes + axisCount * axisSize + i * size;
+        if (instance + 4 + 4 * axisCount > table.size())
+            break;
+        bool isDefault = true;
+        for (qsizetype k = 0; k < axisCount; ++k)
+            isDefault = isDefault && QByteArrayView(table).sliced(instance + 4 + 4 * k, 4) ==
+                                         QByteArrayView(table).mid(axes + k * axisSize + 8, 4);
+        result.push_back({numberIn(table, instance), isDefault});
+    }
+    return result;
+}
+
 // What a font calls itself. It can have several names: "DejaVu Sans", "Condensed" is
 // "DejaVu Sans Condensed", "Book" as well, and each of them in several languages. The system finds
 // it by all of them, but tells only one of the font it has taken: which one can depend on the
@@ -118,36 +153,28 @@ double unitsOf(const QRawFont& font) {
 class Names {
 public:
     explicit Names(const QRawFont& font) {
-        const QByteArray table = font.fontTable("name");
-        const auto number = [&table](qsizetype at) -> qsizetype {
-            if (at + 2 > table.size())
-                return 0;
-            return 256 * static_cast<unsigned char>(table[at]) +
-                   static_cast<unsigned char>(table[at + 1]);
-        };
-        const qsizetype count = number(2);
-        const qsizetype texts = number(4);
-        for (qsizetype i = 0; i < count; ++i) {
-            const qsizetype record = 6 + 12 * i;
-            const qsizetype platform = number(record);
-            const qsizetype kind = number(record + 6);
-            // Unicode and Windows write two bytes for each character, the high one first. Those of
-            // the old Macintosh are in both as well.
-            if (platform != 0 && platform != 3)
-                continue;
-            const auto known = std::ranges::find_if(
-                kKinds, [&](const auto& k) { return kind == k.first || kind == k.second; });
-            if (known == kKinds.end())
-                continue;
-            const QByteArrayView bytes =
-                QByteArrayView(table).mid(texts + number(record + 10), number(record + 8));
-            QString name;
-            for (qsizetype k = 0; k + 1 < bytes.size(); k += 2)
-                name += QChar(static_cast<char16_t>(256 * static_cast<unsigned char>(bytes[k]) +
-                                                    static_cast<unsigned char>(bytes[k + 1])));
-            Pair& names = m_names[static_cast<std::size_t>(known - kKinds.begin())];
-            (kind == known->first ? names.families : names.styles) << name;
-        }
+        const std::vector<NamedInstance> instances = instancesOf(font);
+        const QHash<qsizetype, QStringList> names = namesOf(font, instances);
+        for (std::size_t i = 0; i < kKinds.size(); ++i)
+            m_names[i] = {names.value(kKinds[i].first), names.value(kKinds[i].second)};
+        if (instances.empty())
+            return;
+
+        // These are the names of the default weight of a variable font. One that is taken by
+        // another name has only its own, in the family that all of them are in.
+        const auto taken = std::ranges::find_if(instances, [&](const NamedInstance& instance) {
+            return names.value(instance.name).contains(font.styleName());
+        });
+        const bool isKnown = taken != instances.end();
+        const bool isDefault =
+            isKnown ? taken->isDefault : std::ranges::any_of(m_names, [&](const Pair& pair) {
+                return pair.styles.contains(font.styleName());
+            });
+        Pair own{m_names[1].families.isEmpty() ? m_names[0].families : m_names[1].families,
+                 isKnown ? names.value(taken->name) : QStringList()};
+        if (!isDefault)
+            m_names = {};
+        m_names.back() = std::move(own);
     }
 
     [[nodiscard]] bool has(const QString& family) const {
@@ -174,12 +201,46 @@ private:
         QStringList styles;
     };
 
+    // Of these kinds and of the instances, by their numbers.
+    static QHash<qsizetype, QStringList> namesOf(const QRawFont& font,
+                                                 const std::vector<NamedInstance>& instances) {
+        QHash<qsizetype, QStringList> names;
+        for (const auto& [family, style] : kKinds) {
+            names.insert(family, {});
+            names.insert(style, {});
+        }
+        for (const NamedInstance& instance : instances)
+            names.insert(instance.name, {});
+        const QByteArray table = font.fontTable("name");
+        const qsizetype count = numberIn(table, 2);
+        const qsizetype texts = numberIn(table, 4);
+        for (qsizetype i = 0; i < count; ++i) {
+            const qsizetype record = 6 + 12 * i;
+            const qsizetype platform = numberIn(table, record);
+            // Unicode and Windows write two bytes for each character, the high one first. Those of
+            // the old Macintosh are in both as well.
+            if (platform != 0 && platform != 3)
+                continue;
+            const auto known = names.find(numberIn(table, record + 6));
+            if (known == names.end())
+                continue;
+            const QByteArrayView bytes = QByteArrayView(table).mid(
+                texts + numberIn(table, record + 10), numberIn(table, record + 8));
+            QString name;
+            for (qsizetype k = 0; k + 1 < bytes.size(); k += 2)
+                name += QChar(static_cast<char16_t>(numberIn(bytes, k)));
+            *known << name;
+        }
+        return names;
+    }
+
     static bool isOneOf(const Pair& names, const QString& family) {
         return std::ranges::any_of(names.families,
                                    [&](const QString& name) { return isFamily(family, name); });
     }
 
-    std::array<Pair, kKinds.size()> m_names;
+    // By these kinds, and at last the names of a weight of a variable font.
+    std::array<Pair, kKinds.size() + 1> m_names;
 };
 
 // The same font by the names the system lists, for one it knows by others. Nothing if it is not
