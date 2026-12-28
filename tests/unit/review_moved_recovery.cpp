@@ -324,6 +324,120 @@ private slots:
         const QByteArray left = hobel("unsaved").out;
         QVERIFY2(!left.contains("job.hbl") && !left.contains("other.hbl"), left.constData());
     }
+    // What `recover` finds out about the other file is told only once, so also if the changes then
+    // cannot be saved. Otherwise the next step is to give them up, without a word of that file.
+    void notedAlsoIfNotSaved_data() {
+        QTest::addColumn<QByteArray>("typed");
+        QTest::addColumn<bool>("isTaken");
+        for (const char* typed : {"project recover job.hbl", "project recover job.hbl --json",
+                                  "project save job.hbl"}) {
+            QTest::addRow("%s, open in a window", typed) << QByteArray(typed) << true;
+            QTest::addRow("%s, changed since", typed) << QByteArray(typed) << false;
+        }
+    }
+    void notedAlsoIfNotSaved() {
+        QFETCH(const QByteArray, typed);
+        QFETCH(const bool, isTaken);
+        crash(false);
+        if (QTest::currentTestFailed())
+            return;
+        std::unique_ptr<Peer> window;
+        if (isTaken) {
+            window = opened("other.hbl");
+            QVERIFY(window);
+        } else {
+            QCOMPARE(hobel("layer add other.hbl --sheet s1 --name Elm").exit, 0);
+        }
+        // Somebody has replaced the file, so nothing is written over it.
+        QVERIFY(QFile::remove(file("job.hbl")));
+        QCOMPARE(hobel("project new job.hbl --size 300x100").exit, 1); // has recovery data
+        QCOMPARE(hobel("project new third.hbl --size 300x100").exit, 0);
+        QVERIFY(QFile::rename(file("third.hbl"), file("job.hbl")));
+        const QByteArray replaced = bytesOf(file("job.hbl"));
+
+        const Ran ran = hobel(typed.constData());
+        QCOMPARE(ran.exit, 1);
+        QCOMPARE(bytesOf(file("job.hbl")), replaced);
+        QVERIFY(hobel("unsaved").out.contains("job.hbl"));
+        QVERIFY2(ran.err.contains("save_unconfirmed") || !typed.endsWith("--json"),
+                 ran.err.constData());
+        QVERIFY2(ran.err.contains("other.hbl"), ran.err.constData());
+        if (typed.endsWith("--json"))
+            for (const QByteArray& line : ran.err.trimmed().split('\n'))
+                QVERIFY2(QJsonDocument::fromJson(line).isObject(), line);
+    }
+
+    // A file that is gone shows nothing either.
+    void otherIsGone() {
+        crash(true);
+        if (QTest::currentTestFailed())
+            return;
+        QVERIFY(QFile::remove(file("other.hbl")));
+        const Ran ran = hobel("project save job.hbl --overwrite --json");
+        QCOMPARE(ran.exit, 0);
+        int notes = 0;
+        for (const QByteArray& line : ran.err.trimmed().split('\n')) {
+            const QJsonObject said = QJsonDocument::fromJson(line).object();
+            QVERIFY2(!said.isEmpty(), line);
+            if (!line.contains("save_unconfirmed"))
+                continue;
+            ++notes;
+            QVERIFY2(line.contains("other.hbl"), line);
+        }
+        QCOMPARE(notes, 1);
+        QVERIFY(!QFile::exists(file("other.hbl")));
+        QVERIFY(isIn("job.hbl", "Ash"));
+        QVERIFY(hobel("unsaved").out.contains("none"));
+    }
+    // An agent is told the same, once.
+    void agentIsTold() {
+        crash(false);
+        if (QTest::currentTestFailed())
+            return;
+        const auto window = opened("other.hbl");
+        QVERIFY(window);
+        QProcess agent;
+        agent.setWorkingDirectory(m_dir->path());
+        agent.start(str(HOBEL_PROGRAM), {str("mcp"), str("--root"), m_dir->path()});
+        QVERIFY(agent.waitForStarted(kLong));
+        const auto ask = [&](int id, const char* method, const QJsonObject& params) {
+            agent.write(
+                QJsonDocument(
+                    obj({{"jsonrpc", "2.0"}, {"id", id}, {"method", method}, {"params", params}}))
+                    .toJson(QJsonDocument::Compact) +
+                '\n');
+            QByteArray answer;
+            while (!answer.contains("\"id\":" + QByteArray::number(id))) {
+                if (!agent.canReadLine() && !agent.waitForReadyRead(kLong))
+                    return QByteArray();
+                answer = agent.readLine();
+            }
+            return answer;
+        };
+        QVERIFY(!ask(1, "initialize",
+                     obj({{"protocolVersion", "2025-11-25"},
+                          {"capabilities", QJsonObject()},
+                          {"clientInfo", obj({{"name", "test"}, {"version", "1"}})}}))
+                     .isEmpty());
+        agent.write("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n");
+        const QByteArray told = ask(
+            2, "tools/call",
+            obj({{"name", "run_command"},
+                 {"arguments", obj({{"command", "project.recover"}, {"path", file("job.hbl")}})}}));
+        const QJsonArray notes =
+            QJsonDocument::fromJson(told)
+                .object()[str("result")][str("structuredContent")][str("notes")]
+                .toArray();
+        QVERIFY2(notes.size() == 1, told);
+        QCOMPARE(notes[0][str("code")].toString(), str("save_unconfirmed"));
+        QCOMPARE(notes[0][str("path")].toString(), pathOf("other.hbl").file());
+        agent.closeWriteChannel();
+        QVERIFY(agent.waitForFinished(kLong));
+        // Without a save the changes are still there.
+        QVERIFY(hobel("unsaved").out.contains("job.hbl"));
+        QCOMPARE(bytesOf(file("job.hbl")), m_job);
+        QCOMPARE(bytesOf(file("other.hbl")), m_other);
+    }
 };
 
 HOBEL_TEST_MAIN(ReviewMovedRecovery)
