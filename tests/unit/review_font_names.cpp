@@ -225,14 +225,17 @@ void ReviewFontNames::weightWithoutAStyle_data() {
     QTest::addColumn<QString>("family");
     QTest::addColumn<int>("weight");
     QTest::addColumn<int>("width"); // of the letter, 0 for a refusal
-    const auto row = [](const char* family, int weight, int width) {
-        QTest::addRow("%s, %d", family, weight) << QString::fromLatin1(family) << weight << width;
+    QTest::addColumn<bool>("isSure");
+    const auto row = [](const char* family, int weight, int width, bool isSure = true) {
+        QTest::addRow("%s, %d", family, weight)
+            << QString::fromLatin1(family) << weight << width << isSure;
     };
     row("Hobel Wander", 400, 8 + 3 * 128);
     row("Hobel Wander", 700, 8 + 6 * 128);
     row("Hobel Plank", 400, 8);
-    // The system says 700 and draws 400.
-    row("Hobel Plank", 700, 0);
+    // The system says 700 and draws 700 or 400, one time this and the next time that. The letters
+    // of 400 are refused.
+    row("Hobel Plank", 700, 8 + 1024 * 3 / 5, false);
     row("Hobel Plank", 900, 0);
 }
 
@@ -240,13 +243,14 @@ void ReviewFontNames::weightWithoutAStyle() {
     QFETCH(const QString, family);
     QFETCH(const int, weight);
     QFETCH(const int, width);
+    QFETCH(const bool, isSure);
     doc::TextShape shape;
     shape.text = QStringLiteral("A");
     shape.family = family;
     shape.weight = weight;
     shape.em = 2048.0;
     const auto letters = text::outlineOf(shape);
-    if (width == 0) {
+    if (width == 0 || (!isSure && !letters)) {
         QVERIFY(!letters);
         QCOMPARE(letters.error().code, QStringLiteral("font_not_found"));
         QCOMPARE(letters.error().argument, QStringLiteral("weight"));
