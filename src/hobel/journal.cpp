@@ -8,6 +8,7 @@
 
 #include <QCborMap>
 #include <QCborValue>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -454,11 +455,19 @@ std::optional<Journal::Glance> Journal::glance(const QString& path) {
 }
 
 std::optional<QString> Journal::movedFrom(const JournalFolder& folder, const ProjectPath& path) {
-    for (const QString& file : folder.files())
-        if (const auto found = glance(file);
-            found && found->isItsOwn && found->movedFrom == path.key())
-            return found->project;
-    return std::nullopt;
+    // It may have been saved under several names, each time with a crash. The last one counts.
+    std::optional<QString> project;
+    QDateTime last;
+    for (const QString& file : folder.files()) {
+        const auto found = glance(file);
+        if (!found || !found->isItsOwn || found->movedFrom != path.key())
+            continue;
+        if (const QDateTime written = QFileInfo(file).lastModified(); !project || written > last) {
+            project = found->project;
+            last = written;
+        }
+    }
+    return project;
 }
 
 std::optional<Error> Journal::makeWay(const JournalFolder& folder, const ProjectPath& path,

@@ -497,8 +497,10 @@ void ProjectTab::showEnd() {
     }
     const doc::Error& error = m_client->error();
     const bool wasRecovering = m_tried == Mode::Recover;
+    // A host that stopped while it brought the project back has said nothing new about that.
     if (end != End::Failed)
-        m_mayHaveMoved = m_client->mayHaveMoved();
+        m_mayHaveMoved =
+            m_client->mayHaveMoved() || (m_mayHaveMoved && wasRecovering && !m_client->view());
     if (end == End::Failed && wasRecovering && error.code == u"not_found" && !m_isLeaving) {
         // It stopped just after a save-as, and what is under the old path is older. Only if this
         // window has seen one begin: such a trace can also be from another day.
