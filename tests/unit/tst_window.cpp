@@ -6386,6 +6386,57 @@ private slots:
         QVERIFY(!hobel::text::installedFont({family, {}}, 400, false).family.isEmpty());
     }
 
+    // What the system knows of such a name depends on what was asked before: only the upright one
+    // may be missing by then, and not the slanted one or one with the name of a style.
+    void noStyleOfANameThatStandsForAFont() {
+        QSettings().remove(str("draw"));
+        LetteringBox box(false);
+        const QString before = box.lettering().family;
+        const QStringList families = QFontDatabase::families();
+        int tried = 0;
+        for (const char* name : {"Sans Serif", "Serif", "Monospace"}) {
+            const QString alias = str(name);
+            if (!families.contains(alias) || QFontInfo(QFont(alias)).family() == alias)
+                continue;
+            ++tried;
+            for (const QString& style : QStringList{{}} + QFontDatabase::styles(alias))
+                for (const bool isItalic : {false, true}) {
+                    const bool hasFont = box.show({str("H"), alias, style, 400, isItalic});
+                    QVERIFY2(!hasFont, qPrintable(alias + u' ' + style));
+                    QCOMPARE(box.lettering().family, before);
+                }
+        }
+        if (tried == 0)
+            QSKIP("needs a name in the list that only stands for a font");
+    }
+
+    // A text in such a name, as another program can write it, is one whose font is missing.
+    void textInANameThatStandsForAFont() {
+        const QString alias = str("Sans Serif");
+        if (!QFontDatabase::families().contains(alias))
+            QSKIP("needs a name in the list that only stands for a font");
+        QSettings().remove(str("draw"));
+        doc::TextShape shape;
+        shape.text = str("Hl");
+        shape.family = alias;
+        shape.em = 20.0;
+        makeFileOf("alias.hbl", shape);
+        MainWindow window(hosts());
+        window.show();
+        window.openProject(file("alias.hbl"));
+        QVERIFY(shows(window, 0));
+        ShapePanel* strip = stripFor(window);
+        QVERIFY(strip && strip->shape());
+        QVERIFY(strip->findChild<QLabel*>(str("hint"))->text().contains(str("not installed")));
+        QVERIFY(!strip->call());
+        auto* size = strip->findChild<QLineEdit*>(str("size"));
+        size->selectAll();
+        QTest::keyClicks(size, str("30"));
+        QVERIFY(strip->call());
+        const QString family = strip->call()->args[str("family")].toString();
+        QVERIFY2(!family.isEmpty() && family != alias, qPrintable(family));
+    }
+
     // Whatever the commands draw is shown as installed.
     void obliqueStyleOfEveryFont() {
         QSettings().remove(str("draw"));
