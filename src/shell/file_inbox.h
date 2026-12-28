@@ -15,6 +15,14 @@ class QLocalSocket;
 
 namespace hobel::shell {
 
+// The files that the program was started with.
+struct StartFiles {
+    QStringList files; // with their whole paths: the window that opens them can have another folder
+    QStringList refused; // as they are shown. Their real names are bytes that are no text.
+};
+// `arguments` without the name of the program and without options.
+StartFiles startFiles(const QStringList& arguments, const char* const* asBytes);
+
 // Where the files arrive that are opened while this window is there already: from a later start of
 // the program, and from the desktop. Only one window of the user gets those of later starts.
 //

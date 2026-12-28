@@ -24,8 +24,8 @@ QString translated(const char* text) {
 
 const QLatin1StringView kUntitled("untitled:");
 
-doc::Error refusal(const char* code, const QString& message) {
-    return {QString::fromLatin1(code), message, {}, QStringLiteral("path")};
+doc::Error refusal(const char* code, const QString& message, const QString& hint = {}) {
+    return {QString::fromLatin1(code), message, hint, QStringLiteral("path")};
 }
 
 doc::Error aliases(const QString& path) {
@@ -144,14 +144,21 @@ bool isPlainName(const QString& name) {
 
 // Absolute, and without separators at the end. Links and ".." are left to the system: after a
 // link ".." is the folder above its target.
-QString absolute(const QString& path) {
+// Nothing if it goes on from a folder whose name cannot be told.
+std::optional<QString> absolute(const QString& path) {
 #ifdef Q_OS_WIN
     // There the system itself takes ".." off first.
     const auto whole = completePath(QDir::toNativeSeparators(path).toStdWString());
     QString result = whole ? QDir::fromNativeSeparators(QString::fromStdWString(*whole)) : path;
     constexpr qsizetype kRoot = 3; // "C:/"
 #else
-    QString result = path.startsWith(u'/') ? path : QDir::currentPath() + u'/' + path;
+    QString result = path;
+    if (!path.startsWith(u'/')) {
+        const auto folder = doc::currentFolder();
+        if (!folder)
+            return std::nullopt;
+        result = *folder + u'/' + path;
+    }
     constexpr qsizetype kRoot = 1;
 #endif
     while (result.size() > kRoot && result.endsWith(u'/'))
@@ -159,14 +166,21 @@ QString absolute(const QString& path) {
     return result;
 }
 
-// Where the path leads after all links. Empty if nothing is there.
-QString withoutLinks(const QString& path) {
+// As doc::behindLinks().
+std::optional<QString> withoutLinks(const QString& path) {
 #ifdef Q_OS_WIN
     // Qt keeps the names there as they were typed, and Windows has a second, short one for many.
     if (const auto found = finalPath(doc::systemPath(path)))
         return QDir::fromNativeSeparators(QString::fromStdWString(*found));
 #endif
-    return QFileInfo(path).canonicalFilePath();
+    return doc::behindLinks(path);
+}
+
+doc::Error noText(const QString& path) {
+    return refusal(
+        "invalid_path",
+        translated("\"%1\" leads to a file or folder whose name is not UTF-8.").arg(path),
+        translated("Give it another name first."));
 }
 
 } // namespace
@@ -210,7 +224,12 @@ doc::Result<ProjectPath> ProjectPath::of(const QString& path, For use) {
     // process, and so another path.
     if (path.isEmpty() || path.contains(QChar(0)) || !path.isValidUtf16())
         return refusal("invalid_path", translated("This is not the path of a file."));
-    const QString typed = absolute(path);
+    const auto whole = absolute(path);
+    if (!whole)
+        return refusal("invalid_path",
+                       translated("The current folder is gone, or its name is not UTF-8."),
+                       translated("Give the whole path, or the folder another name."));
+    const QString& typed = *whole;
     const qsizetype slash = typed.lastIndexOf(u'/');
     const QString name = typed.sliced(slash + 1);
     const QString parent = typed.first(slash + 1);
@@ -240,13 +259,19 @@ doc::Result<ProjectPath> ProjectPath::of(const QString& path, For use) {
             return alreadyExists();
         if (name == u"." || name == u"..")
             return refusal("not_a_file", translated("\"%1\" is a folder.").arg(path));
-        const QString folder = withoutLinks(parent);
+        const auto above = withoutLinks(parent);
+        if (!above)
+            return noText(path);
+        const QString& folder = *above;
         if (folder.isEmpty() || !QFileInfo(folder).isDir())
             return refusal("not_found",
                            translated("The folder \"%1\" does not exist.").arg(parent));
         canonical = (folder.endsWith(u'/') ? folder : folder + u'/') + name;
     } else {
-        canonical = withoutLinks(typed);
+        const auto end = withoutLinks(typed);
+        if (!end)
+            return noText(path);
+        canonical = *end;
         const auto target =
             canonical.isEmpty() ? std::nullopt : fileFacts(doc::systemPath(canonical));
         if (!target)

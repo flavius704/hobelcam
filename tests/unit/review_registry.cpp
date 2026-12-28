@@ -314,12 +314,15 @@ private slots:
         const QString typed = QString::fromLocal8Bit(raw.c_str());
         QCOMPARE(codeOf(typed, For::Existing), QStringLiteral("not_found"));
         QVERIFY(QDir(m_dir->path()).exists());
+        // The links do lead to something. Saying that nothing is there would be wrong.
         std::filesystem::create_symlink(raw, file(QStringLiteral("l.hbl")).toStdString());
-        QCOMPARE(codeOf(file(QStringLiteral("l.hbl")), For::Existing), QStringLiteral("not_found"));
+        QCOMPARE(codeOf(file(QStringLiteral("l.hbl")), For::Existing),
+                 QStringLiteral("invalid_path"));
         const std::string inner = m_dir->path().toStdString() + "/d\xfe";
         std::filesystem::create_directory(inner);
         std::filesystem::create_directory_symlink(inner, file(QStringLiteral("d")).toStdString());
-        QCOMPARE(codeOf(file(QStringLiteral("d/new.hbl")), For::New), QStringLiteral("not_found"));
+        QCOMPARE(codeOf(file(QStringLiteral("d/new.hbl")), For::New),
+                 QStringLiteral("invalid_path"));
     }
 
     // Whoever saves puts another file in place of the old one. The old one then has no name left,

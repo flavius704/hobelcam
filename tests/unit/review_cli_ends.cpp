@@ -71,17 +71,65 @@ private slots:
                        "cd \"$(printf 'd\\357\\277\\275')\" && \"$0\" project new in.hbl && "
                        "cp in.hbl before && cp in.hbl \"$(printf '../d\\377/in.hbl')\""),
                  0);
-        shell("cd \"$(printf 'd\\377')\" && \"$0\" layer add in.hbl --sheet s1 --name Holes");
-        QEXPECT_FAIL("", "Open: the file in the folder with the other name is changed", Continue);
+        const auto isRefused = [&](const QByteArray& script) {
+            const int code = shell(script + " --json");
+            const auto error = QJsonDocument::fromJson(m_error).object().value(u"error").toObject();
+            return code != 0 && error.value(u"code").toString() == u"invalid_path";
+        };
+        QVERIFY2(isRefused("cd \"$(printf 'd\\377')\" && "
+                           "\"$0\" layer add in.hbl --sheet s1 --name Holes"),
+                 m_error);
         QCOMPARE(shell("cd \"$(printf 'd\\357\\277\\275')\" && cmp in.hbl before"), 0);
 
         QCOMPARE(shell("\"$0\" project new \"$(printf 'f\\357\\277\\275.hbl')\" && "
                        "cp f*.hbl before && cp before \"$(printf 'f\\377.hbl')\" && "
                        "ln -s \"$(printf 'f\\377.hbl')\" link.hbl"),
                  0);
-        shell("\"$0\" layer add link.hbl --sheet s1 --name Holes");
-        QEXPECT_FAIL("", "Open: another file than that of the link is changed", Continue);
+        QVERIFY2(isRefused("\"$0\" layer add link.hbl --sheet s1 --name Holes"), m_error);
         QCOMPARE(shell("cmp \"$(printf 'f\\357\\277\\275.hbl')\" before"), 0);
+    }
+
+    void bytesThatWereNotTypedOfOtherFiles() {
+        const auto refusedWith = [&](const QByteArray& script) {
+            const int code = shell(script + " --json");
+            const auto error = QJsonDocument::fromJson(m_error).object().value(u"error").toObject();
+            return code == 1 || code == 2 ? error.value(u"code").toString() : QString::number(code);
+        };
+        const QString kPath = QStringLiteral("invalid_path");
+        QCOMPARE(shell("mkdir \"$(printf 'd\\377')\" \"$(printf 'd\\357\\277\\275')\" && "
+                       "ln -s \"$(printf 'd\\377')\" folder && \"$0\" project new a.hbl && "
+                       "echo mine > \"$(printf 'd\\357\\277\\275/a.svg')\" && "
+                       "ln -s \"$(printf 'd\\377/a.svg')\" link.svg"),
+                 0);
+        const auto isUntouched = [&] {
+            return shell("cd \"$(printf 'd\\357\\277\\275')\" && test \"$(ls)\" = a.svg && "
+                         "test \"$(cat a.svg)\" = mine") == 0;
+        };
+        // A new project behind a link, a file from the current folder, and one behind a link that
+        // leads nowhere yet and then to a file.
+        QCOMPARE(refusedWith("\"$0\" project new folder/b.hbl"), kPath);
+        QVERIFY(isUntouched());
+        QCOMPARE(refusedWith("p=\"$PWD/a.hbl\" && cd \"$(printf 'd\\377')\" && "
+                             "\"$0\" project export \"$p\" --sheet s1 --file a.svg"),
+                 kPath);
+        QVERIFY(isUntouched());
+        const QByteArray over = "\"$0\" project export a.hbl --sheet s1 --file link.svg "
+                                "--overwrite true";
+        QCOMPARE(refusedWith(over), QStringLiteral("not_a_file"));
+        QVERIFY(isUntouched());
+        QCOMPARE(shell("echo old > \"$(printf 'd\\377/a.svg')\""), 0);
+        QCOMPARE(refusedWith(over), QStringLiteral("not_a_file"));
+        QVERIFY(isUntouched());
+        QCOMPARE(shell("test \"$(cat \"$(printf 'd\\377/a.svg')\")\" = old"), 0);
+
+        // With the whole path of the file the folder does not matter.
+        QCOMPARE(
+            shell("p=\"$PWD\" && cd \"$(printf 'd\\377')\" && \"$0\" project export "
+                  "\"$p/a.hbl\" --sheet s1 --file \"$p/whole.svg\" && test -s \"$p/whole.svg\""),
+            0);
+        // Without its folder the system has no name for it.
+        QCOMPARE(refusedWith("mkdir gone && cd gone && rmdir ../gone && \"$0\" project new c.hbl"),
+                 kPath);
     }
 
     void saysWhatIsWrong() {
@@ -105,6 +153,84 @@ private slots:
         QCOMPARE(shell("\"$0\" layer add a.hbl --sheet s1 --name More > /dev/full"), 4);
         QVERIFY2(m_error.contains("could not be printed"), m_error);
         QCOMPARE(shell("\"$0\" project info a.hbl | grep -c 'Holes\\|More'"), 0);
+    }
+
+    // By the reviewer of M1-88: every other way to such a file. U is the name with the sign for
+    // what is no text, and B the one with the bytes.
+    void otherWaysToThem() {
+        const QByteArray names = "U=\"$(printf 'f\\357\\277\\275')\" B=\"$(printf 'f\\377')\" && ";
+        const auto code = [&](const QByteArray& script) {
+            const int exit = shell(names + script + " --json");
+            if (exit != 1 && exit != 2)
+                return QString::number(exit);
+            const QByteArray last = m_error.trimmed().split('\n').last();
+            return QJsonDocument::fromJson(last).object()[u"error"][u"code"].toString();
+        };
+        const QString kPath = QStringLiteral("invalid_path");
+        // The sign itself is a name as any other.
+        QCOMPARE(shell(names +
+                       "mkdir \"$U\" \"$B\" && \"$0\" project new \"$U.hbl\" && "
+                       "\"$0\" project new b.hbl && \"$0\" layer add b.hbl --sheet s1 --name Mine "
+                       "&& cp b.hbl \"$B.hbl\" && cp \"$U.hbl\" before && "
+                       "cp before \"$U/in.hbl\" && cp b.hbl \"$B/in.hbl\" && "
+                       "ln -s \"$B.hbl\" one.hbl && ln -s one.hbl two.hbl && "
+                       "ln -s \"$B\" folder && mkdir \"$B/below\" && cp b.hbl \"$B/below/in.hbl\""),
+                 0);
+        const auto isUntouched = [&] {
+            return shell(names + "cmp before \"$U.hbl\" && cmp before \"$U/in.hbl\" && "
+                                 "cmp b.hbl \"$B.hbl\" && cmp b.hbl \"$B/in.hbl\"") == 0;
+        };
+        QVERIFY2(isUntouched(), m_error);
+        const char* const ways[] = {
+            "\"$0\" project info two.hbl",
+            "\"$0\" layer add two.hbl --sheet s1 --name Holes",
+            "\"$0\" layer add folder/in.hbl --sheet s1 --name Holes",
+            "\"$0\" layer add folder/below/in.hbl --sheet s1 --name Holes",
+            "\"$0\" layer add folder/below/../in.hbl --sheet s1 --name Holes",
+            "cd \"$B/below\" && \"$0\" layer add ../in.hbl --sheet s1 --name Holes",
+            "cd \"$B\" && \"$0\" layer add ./in.hbl --sheet s1 --name Holes",
+            "cd \"$B\" && \"$0\" project new new.hbl",
+            "cd \"$B\" && \"$0\" project recover in.hbl",
+            "cd \"$B\" && \"$0\" project close in.hbl --discard",
+            "\"$0\" project save-as b.hbl --path two.hbl --overwrite",
+            "\"$0\" project save-as b.hbl --path folder/in.hbl --overwrite",
+            "p=\"$PWD\" && cd \"$B\" && \"$0\" project save-as \"$p/b.hbl\" --path in.hbl "
+            "--overwrite",
+        };
+        for (const char* way : ways) {
+            const QString refused = code(way);
+            QVERIFY2(refused == kPath, (QByteArray(way) + ": " + m_error).constData());
+            QVERIFY2(isUntouched(), way);
+        }
+        // Whole paths reach what they name from there, and so does the way back up.
+        QCOMPARE(code("p=\"$PWD\" && cd \"$B\" && \"$0\" project info \"$p/b.hbl\""),
+                 QStringLiteral("0"));
+        QCOMPARE(shell(names + "cd \"$B\" && \"$0\" --help > ../help && test -s ../help"), 0);
+    }
+
+    // The project is in the file with the sign, and the link leads to the one with the bytes.
+    void savedAsThroughALink() {
+        const QByteArray names =
+            "U=\"$(printf 'f\\357\\277\\275.hbl')\" B=\"$(printf 'f\\377.hbl')\" && ";
+        QCOMPARE(shell(names + "\"$0\" project new \"$U\" && \"$0\" project new b.hbl && "
+                               "cp b.hbl \"$B\" && ln -s \"$B\" link.hbl"),
+                 0);
+        const int code = shell(names + "\"$0\" project save-as \"$U\" --path link.hbl --overwrite");
+        QCOMPARE(shell(names + "cmp b.hbl \"$B\""), 0);
+        QVERIFY2(code != 0, "said to be saved there, and is not");
+    }
+
+    // A file to import is read from where the system finds it. The other one is no drawing.
+    void importsTheRightOne() {
+        const QByteArray names =
+            "U=\"$(printf 'f\\357\\277\\275.svg')\" B=\"$(printf 'f\\377.svg')\" && ";
+        QCOMPARE(shell(names + "\"$0\" project new a.hbl --size 90x90 && echo none > \"$U\" && "
+                               "echo '<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"50mm\" "
+                               "height=\"50mm\" viewBox=\"0 0 50 50\"><path d=\"M1 1H9V9Z\" "
+                               "stroke=\"black\"/></svg>' > \"$B\" && ln -s \"$B\" link.svg"),
+                 0);
+        QVERIFY(shell(names + "\"$0\" import a.hbl \"$U\" --sheet s1") > 0);
+        QCOMPARE(shell("\"$0\" import a.hbl link.svg --sheet s1"), 0);
     }
 };
 

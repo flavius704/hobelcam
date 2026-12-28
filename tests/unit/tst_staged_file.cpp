@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <array>
 #include <exception>
+#include <filesystem>
 #include <memory>
 #include <random>
 #include <vector>
@@ -227,6 +228,71 @@ private slots:
         QCOMPARE(files().size(), 2);
 #endif
     }
+
+#ifdef Q_OS_LINUX
+    // Qt shows both folders by the same name. What the link leads to cannot be told then.
+    void namesThatAreNoText() {
+        const std::filesystem::path in(m_dir->path().toStdString());
+        const auto wrong = in / "d\377";
+        const auto alike = in / "d\357\277\275";
+        std::error_code failed;
+        for (const auto& folder : {wrong, alike})
+            QVERIFY(std::filesystem::create_directory(folder, failed));
+        std::filesystem::create_symlink(wrong / "a.svg", in / "link", failed);
+        QVERIFY(!failed);
+        const QString mine = m_dir->filePath(QString::fromUtf8("d\357\277\275/a.svg"));
+        QFile file(mine);
+        QVERIFY(file.open(QFile::WriteOnly) && file.write("mine") == 4);
+        file.close();
+        for (const bool isThere : {false, true}) {
+            if (isThere) {
+                std::filesystem::copy_file(alike / "a.svg", wrong / "a.svg", failed);
+                QVERIFY(!failed);
+            }
+            StagedFile staged(m_dir->filePath(str("link")));
+            const auto error = staged.writeBytes("new", goesOn);
+            QVERIFY(error);
+            QCOMPARE(error->code, str("write_failed"));
+            QCOMPARE(bytesOf(mine), "mine");
+            QCOMPARE(std::filesystem::file_size(wrong / "a.svg", failed),
+                     isThere ? std::uintmax_t(4) : static_cast<std::uintmax_t>(-1));
+        }
+    }
+#endif
+
+#ifdef Q_OS_LINUX
+    // By the reviewer of M1-88: the link leads to another one, and that to such a name, where
+    // nothing is yet. The same for a link that is reached through such a folder.
+    void linkToALinkThatIsNoText_data() {
+        QTest::addColumn<QString>("link");
+        QTest::newRow("to a link") << str("first");
+        QTest::newRow("in such a folder") << str("folder/below");
+    }
+    void linkToALinkThatIsNoText() {
+        QFETCH(const QString, link);
+        const std::filesystem::path in(m_dir->path().toStdString());
+        const auto wrong = in / "d\377";
+        const auto alike = in / "d\357\277\275";
+        std::error_code failed;
+        for (const auto& folder : {wrong, alike})
+            QVERIFY(std::filesystem::create_directory(folder, failed));
+        std::filesystem::create_symlink(wrong / "a.svg", in / "second", failed);
+        std::filesystem::create_symlink("second", in / "first", failed);
+        std::filesystem::create_directory_symlink(wrong, in / "folder", failed);
+        std::filesystem::create_symlink("a.svg", wrong / "below", failed);
+        QVERIFY(!failed);
+        const QString mine = m_dir->filePath(QString::fromUtf8("d\357\277\275/a.svg"));
+        QFile file(mine);
+        QVERIFY(file.open(QFile::WriteOnly) && file.write("mine") == 4);
+        file.close();
+        StagedFile staged(m_dir->filePath(link));
+        if (!staged.writeBytes("new", goesOn))
+            (void)staged.replace();
+        QEXPECT_FAIL("to a link", "only the first link is looked at, and Qt follows the others",
+                     Continue);
+        QCOMPARE(bytesOf(mine), "mine");
+    }
+#endif
 
     // By the reviewer of M1-51: what must not differ between a short and a long name.
     void anyNameTheSame_data() {

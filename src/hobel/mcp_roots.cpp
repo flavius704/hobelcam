@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "hobel/mcp_roots.h"
 
+#include "doc/system_path.h"
+
 #include <QDir>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -25,14 +27,15 @@ bool isWithin(const QString& path, const QString& folder) {
 }
 
 // Follows the links of the part that exists. Empty if a link leads nowhere: writing through it
-// would make a file at a place that was not looked at.
+// would make a file at a place that was not looked at. So it is with a place whose name cannot be
+// told, as that is a name of another one.
 QString resolved(const QString& absolute) {
     QString at = QDir::cleanPath(absolute);
     QString rest;
     while (true) {
         const QFileInfo info(at);
         if (info.exists()) {
-            const QString real = info.canonicalFilePath();
+            const QString real = doc::behindLinks(at).value_or(QString());
             if (real.isEmpty() || rest.isEmpty())
                 return real;
             return (real.endsWith(u'/') ? real : real + u'/') + rest;
@@ -58,7 +61,13 @@ Result<Roots> Roots::of(const QStringList& folders) {
         const QFileInfo info(folder);
         if (folder.isEmpty() || !info.isDir())
             return Error{text("not_found"), text("%1 is not a directory.").arg(folder), {}, {}};
-        real << info.canonicalFilePath();
+        const auto end = doc::behindLinks(folder);
+        if (!end)
+            return Error{text("invalid_path"),
+                         text("%1 leads to a directory whose name is not UTF-8.").arg(folder),
+                         {},
+                         {}};
+        real << *end;
     }
     return Roots(real);
 }

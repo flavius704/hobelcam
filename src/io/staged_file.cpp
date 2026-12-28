@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "io/staged_file.h"
 
+#include "doc/system_path.h"
 #include "io/disk.h"
 #include "io/hbl_format.h"
 
@@ -25,13 +26,20 @@ FileError writeFailed(const QString& why) {
             {}};
 }
 
-// Where a link leads, as only that is replaced.
-QString behindLinks(const QString& path) {
+// Where a link leads, as only that is replaced. Empty if the name of that place cannot be told.
+QString behindLink(const QString& path) {
     const QFileInfo info(path);
     if (!info.isSymLink())
         return path;
-    const QString end = info.canonicalFilePath();
-    return end.isEmpty() ? info.symLinkTarget() : end;
+    const QString end = doc::behindLinks(path).value_or(QString());
+    if (!end.isEmpty() || info.exists())
+        return end;
+#ifndef Q_OS_WIN
+    std::error_code failed;
+    if (!doc::isText(std::filesystem::read_symlink(doc::systemPath(path), failed).c_str()))
+        return {};
+#endif
+    return info.symLinkTarget();
 }
 
 constexpr qsizetype kHalfOfShortName = 16; // digits
@@ -69,7 +77,7 @@ void removeLeftOver(const QString& path) {
 class StagedFile::Device final : public QIODevice {
 public:
     explicit Device(const QString& path)
-        : destination(behindLinks(path)), shortName(besideLongName(destination)),
+        : destination(behindLink(path)), shortName(besideLongName(destination)),
           file(shortName.isEmpty() ? destination : shortName) {}
 
     const QString destination;
@@ -119,6 +127,9 @@ StagedFile::~StagedFile() = default;
 
 std::optional<FileError> StagedFile::begin(const std::function<bool()>& isCancelled) {
     QSaveFile& file = m_device->file;
+    if (m_device->destination.isEmpty())
+        return writeFailed(
+            QStringLiteral("the link leads to a file or folder whose name is not UTF-8."));
     const QFileInfo old(m_device->destination);
     const bool isShort = !m_device->shortName.isEmpty();
     // QSaveFile sees to both itself if it knows the old file.
