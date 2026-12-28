@@ -18407,6 +18407,46 @@ private slots:
         QCOMPARE(shop.canvas().drawing()->numbers()[0], 50.12345);
     }
 
+    // The preview was quicker than the click. Nobody is asked then, and nothing may get lost: the
+    // text, its numbers and the reason stay, and once the letter is gone the same click draws it.
+    void missingLetterKnownBeforeTheClick() {
+        QSettings().remove(str("draw"));
+        Workshop shop(0);
+        shop.canvas().setSnapping(false);
+        action(shop.window, "Text")->trigger();
+        const Writing writing{shop};
+        const QString lacking = str("Long words ") + QChar(0xE123);
+        shop.go({250, 150});
+        writing.strip.type(str("x 50"));
+        writing.text().setPlainText(lacking);
+        QVERIFY(until([&] { return writing.strip.hint().contains(str("Choose a font")); }));
+        const auto isAllThere = [&] {
+            const Drawing* drawing = shop.canvas().drawing();
+            return drawing && writing.text().toPlainText() == lacking &&
+                   drawing->lettering().text == lacking && drawing->isTyped(0) &&
+                   drawing->numbers()[0] == 50.0 && writing.strip.number("x").text() == str("50") &&
+                   writing.strip.hint().contains(str("Choose a font"));
+        };
+        shop.click({300, 200});
+        QVERIFY(isAllThere());
+        QVERIFY(writing.text().hasFocus());
+        writing.strip.enter("x");
+        QVERIFY(isAllThere());
+        QVERIFY(shop.settles());
+        QVERIFY(isAllThere());
+        QCOMPARE(shop.messages, QStringList{});
+        QCOMPARE(objectsIn(shop.project()), std::size_t(0));
+        // Nor does it get lost with the tool.
+        action(shop.window, "Select")->trigger();
+        action(shop.window, "Text")->trigger();
+        QCOMPARE(writing.text().toPlainText(), lacking);
+        writing.text().setPlainText(str("Long words"));
+        shop.click({300, 200});
+        QVERIFY(hasObjects(shop, 1));
+        QCOMPARE(writing.shape(0)[str("text")].toString(), str("Long words"));
+        QCOMPARE(writing.text().toPlainText(), QString());
+    }
+
     // Half a number is no reason either, and it can be typed to its end.
     void refusedTextAndHalfANumber() {
         QSettings().remove(str("draw"));
