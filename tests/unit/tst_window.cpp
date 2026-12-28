@@ -6301,6 +6301,104 @@ private slots:
         }
     }
 
+    // The names in the list can be others than the one the system says for the same file, as with
+    // "Regular" and "Condensed" in a family that is condensed as a whole.
+    void plainStyleOfEveryFont() {
+        QSettings().remove(str("draw"));
+        LetteringBox box(false);
+        auto* families = box.findChild<QFontComboBox*>();
+        QStringList wrong;
+        for (const QString& family : QFontDatabase::families()) {
+            if (!QFontDatabase::isScalable(family))
+                continue;
+            const auto isPlain = [&](const QString& style) {
+                return QFontDatabase::weight(family, style) == QFont::Normal &&
+                       QFontDatabase::font(family, style, 10).style() == QFont::StyleNormal;
+            };
+            families->setCurrentFont(QFont(family));
+            const Lettering now = box.lettering();
+            const QStringList styles = QFontDatabase::styles(family);
+            if (now.family == family && !isPlain(now.style) && std::ranges::any_of(styles, isPlain))
+                wrong << str("%1: %2 of %3").arg(family, now.style, styles.join(str(", ")));
+        }
+        QVERIFY2(wrong.isEmpty(), qPrintable(wrong.join(u'\n')));
+    }
+
+    // Whatever the commands draw is shown as installed.
+    void obliqueStyleOfEveryFont() {
+        QSettings().remove(str("draw"));
+        LetteringBox box(false);
+        int tried = 0;
+        QStringList lost;
+        for (const QString& family : QFontDatabase::families()) {
+            if (!QFontDatabase::isScalable(family))
+                continue;
+            for (const QString& style : QFontDatabase::styles(family)) {
+                if (QFontDatabase::font(family, style, 10).style() != QFont::StyleOblique)
+                    continue;
+                doc::TextShape shape;
+                shape.text = str("H");
+                shape.family = family;
+                shape.weight = std::clamp(QFontDatabase::weight(family, style), 1, 1000);
+                shape.italic = true;
+                shape.em = 10.0;
+                if (!hobel::text::outlineOf(shape))
+                    continue;
+                ++tried;
+                if (!box.show({shape.text, family, {}, shape.weight, true}))
+                    lost << str("%1 %2").arg(family).arg(shape.weight);
+            }
+        }
+        if (tried == 0)
+            QSKIP("needs a font with an oblique style");
+        QVERIFY2(lost.isEmpty(), qPrintable(lost.join(u'\n')));
+    }
+
+    void halfACharacter_data() {
+        QTest::addColumn<QString>("words");
+        QTest::addColumn<bool>("isWhole");
+        const QChar high(0xd835), low(0xdd38);
+        QTest::newRow("first half") << str("a") + high + str("b") << false;
+        QTest::newRow("second half") << str("a") + low + str("b") << false;
+        QTest::newRow("at the end") << str("ab") + high << false;
+        QTest::newRow("wrong order") << str("a") + low + high << false;
+        QTest::newRow("whole") << str("a") + high + low << true;
+    }
+    // Refused before the click, also along a line.
+    void halfACharacter() {
+        QFETCH(const QString, words);
+        QFETCH(const bool, isWhole);
+        QSettings().remove(str("draw"));
+        const QString family = str("DejaVu Sans");
+        if (!QFontDatabase::families().contains(family))
+            QSKIP("needs a font with many scripts");
+        Workshop shop(0);
+        QCOMPARE(run(shop.project(), "draw.arc",
+                     {{str("on"), layerIds(shop)[0]},
+                      {str("centre"), QJsonArray{300, 100}},
+                      {str("radius"), 200},
+                      {str("start"), 0},
+                      {str("sweep"), 180}}),
+                 QString());
+        QVERIFY(hasObjects(shop, 1) && shop.settles());
+        action(shop.window, "Text")->trigger();
+        const Writing writing{shop};
+        for (const int place : {0, 1}) {
+            writing.choose("place", place);
+            writing.box<QFontComboBox>("family").setCurrentFont(QFont(family));
+            writing.text().setPlainText(words);
+            shop.go({300, 300});
+            if (isWhole) {
+                QVERIFY2(writing.hasLetters(), qPrintable(writing.strip.hint()));
+                continue;
+            }
+            QVERIFY(until([&] { return !shop.canvas().drawing()->why().isEmpty(); }));
+            QVERIFY2(shop.canvas().drawing()->why().contains(str("half a character")),
+                     qPrintable(shop.canvas().drawing()->why()));
+            QVERIFY(!shop.canvas().drawing()->letters());
+        }
+    }
+
     // Several makers can have a family of one name. A text that leaves the maker out has a font
     // if the commands find one, whichever of them has its weight.
     void fontWithoutItsMaker() {
