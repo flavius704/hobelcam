@@ -34,6 +34,21 @@ using namespace hobel;
 using namespace std::chrono_literals;
 using shell::FileInbox;
 
+namespace {
+
+// Whether all of it has left. flush() does not wait: on Windows the bytes can still be under way
+// then, and it says false.
+bool isSent(QLocalSocket& socket, const QByteArray& bytes) {
+    if (socket.write(bytes) != bytes.size())
+        return false;
+    while (socket.bytesToWrite() > 0)
+        if (!socket.waitForBytesWritten(5000))
+            return false;
+    return true;
+}
+
+} // namespace
+
 class OpenWindowReview : public QObject {
     Q_OBJECT
 
@@ -186,8 +201,8 @@ private slots:
         });
         QVERIFY(server.waitForNewConnection(5000));
         const std::unique_ptr<QLocalSocket> socket(server.nextPendingConnection());
-        socket->write(proto::frameBytes(proto::FrameKind::Message, "{\"ready\":true}").value());
-        QVERIFY(socket->flush());
+        QVERIFY(isSent(*socket,
+                       proto::frameBytes(proto::FrameKind::Message, "{\"ready\":true}").value()));
         const bool isPassed = start.get(); // busy meanwhile
         proto::FrameReader reader(proto::FrameReader::End::Host);
         bool isWhole = false;
@@ -224,8 +239,8 @@ private slots:
         QVERIFY(server.waitForNewConnection(5000));
         const std::unique_ptr<QLocalSocket> socket(server.nextPendingConnection());
         socket->setReadBufferSize(64 * 1024);
-        socket->write(proto::frameBytes(proto::FrameKind::Message, "{\"ready\":true}").value());
-        QVERIFY(socket->flush());
+        QVERIFY(isSent(*socket,
+                       proto::frameBytes(proto::FrameKind::Message, "{\"ready\":true}").value()));
         proto::FrameReader reader(proto::FrameReader::End::Host);
         bool isWhole = false;
         while (!isWhole && (socket->bytesAvailable() > 0 || socket->waitForReadyRead(500))) {
@@ -370,7 +385,8 @@ private slots:
         QCOMPARE(window.projectCount(), 2);
         QStringList open;
         for (int i = 0; i < 2; ++i) {
-            QVERIFY(QTest::qWaitFor([&] { return window.project(i)->isReady(); }, 20000));
+            QVERIFY2(QTest::qWaitFor([&] { return window.project(i)->isReady(); }, 20000),
+                     qPrintable(window.project(i)->client().error().message));
             open << window.project(i)->client().path();
         }
         QVERIFY(open.contains(
