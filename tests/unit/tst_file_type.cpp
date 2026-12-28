@@ -40,36 +40,53 @@ private:
 };
 
 void TestFileType::registers() {
+    const QSettings none(m_folder.filePath(text("none.ini")), QSettings::IniFormat);
     QSettings own(m_folder.filePath(text("new.ini")), QSettings::IniFormat);
-    QVERIFY(shell::registerFileType(own, {}, text("/some folder/hobelcam.exe")));
-    const QString file = QDir::toNativeSeparators(text("/some folder/hobelcam.exe"));
+    const auto program = text("/some folder/hobelcam.exe");
+    QVERIFY(shell::registerFileType(own, none, program));
+    const QString file = QDir::toNativeSeparators(program);
     QCOMPARE(value(own, ".hbl/."), text("HobelCAM.Project"));
     QVERIFY(own.contains(text(".hbl/OpenWithProgids/HobelCAM.Project")));
     QCOMPARE(value(own, "HobelCAM.Project/shell/open/command/."),
              text("\"") + file + text("\" \"%1\""));
     QCOMPARE(value(own, "HobelCAM.Project/DefaultIcon/."), text("\"") + file + text("\",-2"));
 
-    const auto same = text("/some folder/hobelcam.exe");
-    QVERIFY(!shell::registerFileType(own, text("HobelCAM.Project"), same));
+    QVERIFY(!shell::registerFileType(own, none, program));
 }
 
 void TestFileType::leavesTheChoiceOfAnother() {
+    const auto program = text("/hobelcam.exe");
+    const QSettings none(m_folder.filePath(text("none.ini")), QSettings::IniFormat);
     QSettings own(m_folder.filePath(text("other.ini")), QSettings::IniFormat);
     own.setValue(text(".hbl/."), text("Another.Program"));
-    QVERIFY(shell::registerFileType(own, text("Another.Program"), text("/hobelcam.exe")));
-    QCOMPARE(value(own, ".hbl/."), text("Another.Program"));
-    QVERIFY(own.contains(text(".hbl/OpenWithProgids/HobelCAM.Project")));
+    // Also at the second start, when there is something of ours.
+    for (const bool isFirst : {true, false}) {
+        QCOMPARE(shell::registerFileType(own, none, program), isFirst);
+        QCOMPARE(value(own, ".hbl/."), text("Another.Program"));
+        QVERIFY(own.contains(text(".hbl/OpenWithProgids/HobelCAM.Project")));
+    }
 
-    // One that the computer has for all users is not in the settings of this one.
-    QSettings ofAll(m_folder.filePath(text("all.ini")), QSettings::IniFormat);
-    QVERIFY(shell::registerFileType(ofAll, text("Another.Program"), text("/hobelcam.exe")));
-    QVERIFY(!ofAll.contains(text(".hbl/.")));
+    // One that the computer has for all users.
+    QSettings all(m_folder.filePath(text("all.ini")), QSettings::IniFormat);
+    all.setValue(text(".hbl/."), text("Another.Program"));
+    QSettings mine(m_folder.filePath(text("mine.ini")), QSettings::IniFormat);
+    for (const bool isFirst : {true, false}) {
+        QCOMPARE(shell::registerFileType(mine, all, program), isFirst);
+        QVERIFY(!mine.contains(text(".hbl/.")));
+        QVERIFY(mine.contains(text(".hbl/OpenWithProgids/HobelCAM.Project")));
+    }
+
+    // What this user has chosen counts more than that.
+    mine.setValue(text(".hbl/."), text("HobelCAM.Project"));
+    QVERIFY(!shell::registerFileType(mine, all, program));
+    QCOMPARE(value(mine, ".hbl/."), text("HobelCAM.Project"));
 }
 
 void TestFileType::movesWithTheProgram() {
+    const QSettings none(m_folder.filePath(text("none.ini")), QSettings::IniFormat);
     QSettings own(m_folder.filePath(text("moved.ini")), QSettings::IniFormat);
-    QVERIFY(shell::registerFileType(own, {}, text("/old/hobelcam.exe")));
-    QVERIFY(shell::registerFileType(own, text("HobelCAM.Project"), text("/new/hobelcam.exe")));
+    QVERIFY(shell::registerFileType(own, none, text("/old/hobelcam.exe")));
+    QVERIFY(shell::registerFileType(own, none, text("/new/hobelcam.exe")));
     QVERIFY(value(own, "HobelCAM.Project/shell/open/command/.").contains(text("new")));
     QVERIFY(value(own, "HobelCAM.Project/DefaultIcon/.").contains(text("new")));
 }

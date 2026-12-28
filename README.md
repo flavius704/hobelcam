@@ -37,6 +37,9 @@ update-mime-database ~/.local/share/mime
 update-desktop-database ~/.local/share/applications
 ```
 
+`~/.local/bin` has to be in the `PATH` of your desktop for this. Otherwise the menu does not show the program, and `.hbl` files open
+in another one.
+
 On Windows the window enters itself as the program for `.hbl` files when it starts, unless another one has them.
 
 `build/release/bin/hobel` is the command line. To build for development and run the tests, use the preset `dev`, then
