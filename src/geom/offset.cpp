@@ -183,7 +183,7 @@ constexpr double kTight = 8.0;
 // other handle is at least.
 constexpr double kLongestHook = tol::kJoinGap;
 constexpr double kPlainlyLonger = 10.0;
-// A piece so many times longer than a gap can start at its other side: it hardly turns.
+// A piece whose half is so many times longer than a gap can close it: that half hardly turns.
 constexpr double kTakesGap = 100.0;
 // Shorter steps of an open line are taken together.
 constexpr double kStep = 10.0 * tol::kSamePoint;
@@ -1062,28 +1062,64 @@ bool canMove(const Contour& line, double distance) {
     return !line.closed() && std::isfinite(distance) && distance >= tol::kSamePoint;
 }
 
-double angleBetween(Vec2 a, Vec2 b) {
-    return std::abs(std::atan2(cross(a, b), dot(a, b)));
+// From one direction to the other, to the left if positive.
+double turnBetween(Vec2 a, Vec2 b) {
+    return std::atan2(cross(a, b), dot(a, b));
 }
 
-// How far the direction turns in all, both ways counted, from the end of `before` to the start of
-// `after`, along the pieces between them. Either may be missing at an end of the line.
-double turnedAlong(const Segment* before, std::span<const Segment> pieces, const Segment* after) {
-    double turned = 0.0;
+struct Turning {
+    double left = 0.0;
+    double right = 0.0;
+    double all = 0.0;
+    double inPieces = 0.0; // what of that is not at a corner
+
+    void add(double turn) {
+        const double size = std::abs(turn);
+        all += size;
+        // Straight back is both.
+        const bool isBack = size > std::numbers::pi - tol::kSmooth;
+        if (turn > 0.0 || isBack)
+            left += size;
+        if (turn < 0.0 || isBack)
+            right += size;
+    }
+};
+
+// How the direction turns from the end of `before` to the start of `after`, along the pieces
+// between them. Either may be missing at an end of the line.
+Turning turningAlong(const Segment* before, std::span<const Segment> pieces, const Segment* after) {
+    Turning turning;
     std::optional<Vec2> last;
     if (before)
         last = before->endDirection();
     for (const Segment& piece : pieces) {
         if (last)
-            turned += angleBetween(*last, piece.startDirection());
-        turned += piece.kind() == Segment::Kind::Arc
-                      ? 4.0 * std::abs(std::atan(piece.bulge()))
-                      : angleBetween(piece.startDirection(), piece.endDirection());
+            turning.add(turnBetween(*last, piece.startDirection()));
+        const double inside = piece.kind() == Segment::Kind::Arc
+                                  ? 4.0 * std::atan(piece.bulge())
+                                  : turnBetween(piece.startDirection(), piece.endDirection());
+        turning.add(inside);
+        turning.inPieces += std::abs(inside);
         last = piece.endDirection();
     }
     if (last && after)
-        turned += angleBetween(*last, after->startDirection());
-    return turned;
+        turning.add(turnBetween(*last, after->startDirection()));
+    return turning;
+}
+
+// Whether short pieces that begin and end `gap` apart only turn, as a bevel or a fillet does, and
+// neither go out and back nor make a loop that nobody can see. The numbers of a file are too
+// coarse for a tiny fillet to begin and end quite smoothly.
+bool onlyTurns(const Turning& turning, double gap) {
+    const double most = std::max(turning.left, turning.right);
+    const double other = std::min(turning.left, turning.right);
+    // After more than half a turn the lines before and after come closer. The end of a narrow
+    // tip does that too, but they meet far away or not at all.
+    const double beyond = most - std::numbers::pi;
+    if (beyond > 0.0 && gap <= kLongestHook * std::sin(std::min(beyond, std::numbers::pi / 2.0)))
+        return false;
+    return other <= tol::kSmooth ||
+           (kPlainlyLonger * other <= most && 2.0 * turning.inPieces >= most);
 }
 
 // The line without what nobody can see beside plainly longer pieces: at a free end what goes
@@ -1114,30 +1150,33 @@ Contour withoutStubs(const Contour& line) {
             return !piece || sizeOf(*piece) >= kPlainlyLonger * reach;
         };
         i = end;
-        const double turned = turnedAlong(before, few, after);
-        const double direct = before && after ? turnedAlong(before, {}, after) : 0.0;
-        const bool isHidden = (before || after) && isLonger(before) && isLonger(after) &&
-                              turned > direct + tol::kSmooth;
+        const Turning turning = turningAlong(before, few, after);
+        const double direct = before && after ? turningAlong(before, {}, after).all : 0.0;
+        const bool isHidden =
+            (before || after) && isLonger(before) && isLonger(after) &&
+            turning.all > direct + tol::kSmooth &&
+            !(before && after && onlyTurns(turning, geom::distance(before->end(), after->start())));
         if (isHidden && !(before && after))
             continue;
         if (isHidden) {
             const Vec2 from = before->end();
             const Vec2 to = after->start();
-            // An arc of more than half a turn can become quite another one.
-            const auto takesGap = [&](const Segment& piece) {
-                return (piece.kind() != Segment::Kind::Arc || std::abs(piece.bulge()) <= 1.0) &&
-                       geom::distance(piece.start(), piece.end()) >=
-                           kTakesGap * geom::distance(from, to);
-            };
             if (from == to)
                 continue;
-            if (takesGap(*after)) {
-                kept.push_back(startingAt(from, *after));
-                ++i;
-                continue;
-            }
-            if (takesGap(*before)) {
-                kept.back() = startingAt(to, before->reversed()).reversed();
+            // Only half of a piece turns. At a free end the offset would end in another place.
+            const auto [stays, meets] = before->split(0.5);
+            const auto [follows, goesOn] = after->split(0.5);
+            const double room = geom::distance(stays.end(), from);
+            const double roomAfter = geom::distance(to, follows.end());
+            if (std::max(room, roomAfter) >= kTakesGap * geom::distance(from, to)) {
+                if (roomAfter > room) {
+                    kept.push_back(startingAt(from, follows));
+                    kept.push_back(goesOn);
+                    ++i;
+                } else {
+                    kept.back() = stays;
+                    kept.push_back(startingAt(to, meets.reversed()).reversed());
+                }
                 continue;
             }
         }
