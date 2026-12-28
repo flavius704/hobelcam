@@ -195,4 +195,20 @@ inline bool randomEdit(doc::Project& project, std::mt19937& random) {
     }
 }
 
+// Room in the lists of objects that nothing uses. Undo keeps it with every version.
+inline std::size_t roomToSpare(const std::vector<doc::ObjectPtr>& objects) {
+    std::size_t spare = objects.capacity() - objects.size();
+    for (const doc::ObjectPtr& object : objects)
+        if (const auto* group = std::get_if<doc::Group>(&object->content))
+            spare += roomToSpare(group->children);
+    return spare;
+}
+inline std::size_t roomToSpare(const doc::Project& project) {
+    std::size_t spare = 0;
+    for (const doc::SheetPtr& sheet : project.sheets)
+        for (const doc::LayerPtr& layer : sheet->layers)
+            spare += roomToSpare(layer->objects);
+    return spare;
+}
+
 } // namespace hobel::test

@@ -54,6 +54,7 @@ private slots:
     void unknownDataIsData();
     void differenceOrder();
     void applyRefusesWhatDoesNotFit();
+    void listsHaveNoRoomToSpare();
     void randomEditsRoundTrip();
 };
 
@@ -369,6 +370,34 @@ void TestDocument::applyRefusesWhatDoesNotFit() {
     QVERIFY(!apply(before, unknownDeleted));
 
     QVERIFY(!apply(after, good)); // v6 would be there twice
+}
+
+void TestDocument::listsHaveNoRoomToSpare() {
+    Project project = sample();
+    QCOMPARE(test::roomToSpare(project), std::size_t(0));
+    for (const char* into : {"l1", "v2"}) {
+        const Project before = project;
+        for (int i = 0; i < 20; ++i) {
+            const QString made = QStringLiteral("v%1").arg(project.next.object++);
+            QVERIFY(insertObject(project, id(into), std::size_t(i / 2), square(made, 0, 0)));
+            QCOMPARE(test::roomToSpare(project), std::size_t(0));
+        }
+        const auto applied = apply(before, difference(before, project));
+        QVERIFY(applied);
+        QVERIFY(sameContent(*applied, project));
+        QCOMPARE(test::roomToSpare(*applied), std::size_t(0));
+    }
+    // One less, and one replaced by several, first and last in its list.
+    for (const char* gone : {"v1", "v3", "v5"}) {
+        const Id second = QStringLiteral("v%1").arg(project.next.object++);
+        const Id third = QStringLiteral("v%1").arg(project.next.object++);
+        QVERIFY(replaceObjects(
+            project,
+            {{id(gone), {square(id(gone), 1, 1), square(second, 2, 2), square(third, 3, 3)}}}));
+        QCOMPARE(test::roomToSpare(project), std::size_t(0));
+        QVERIFY(removeItem(project, id(gone)));
+        QCOMPARE(test::roomToSpare(project), std::size_t(0));
+    }
 }
 
 void TestDocument::randomEditsRoundTrip() {

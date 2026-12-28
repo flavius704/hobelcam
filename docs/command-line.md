@@ -128,3 +128,8 @@ its form may change. With `--json`:
 Names and arguments are those of the protocol. Empty lines are skipped. `$0.id` is the result `id` of
 the first step ([protocol.md](protocol.md), "References between batch steps"). Either all steps are done
 or none, and they are undone together.
+
+A batch also takes less memory than the same steps one by one. Undo has no limit. Each step keeps 16 bytes
+for every object of the layers it changed, and the new or changed objects themselves, until the project is
+closed: 2000 steps on a layer of 10,000 objects take about 300 MB, 10,000 objects drawn one by one about
+800 MB. A batch counts as one step.
