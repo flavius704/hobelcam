@@ -17992,9 +17992,10 @@ private slots:
         action(shop.window, "Text")->trigger();
         const Writing writing{shop};
         const QString lacking = str("Long words ") + QChar(0xE123);
-        writing.text().setPlainText(lacking);
         shop.go({250, 150});
         writing.strip.type(str("x 50"));
+        // Last, or the window may know before the click that a letter is missing and ask nobody.
+        writing.text().setPlainText(lacking);
         shop.click({300, 200});
         QCOMPARE(writing.text().toPlainText(), QString());
         shop.go({350, 250}); // and the field shows where the mouse is
@@ -18037,9 +18038,10 @@ private slots:
         action(shop.window, "Text")->trigger();
         const Writing writing{shop};
         const QString lacking = str("Long words ") + QChar(0xE123);
-        writing.text().setPlainText(lacking);
         shop.go({250, 150});
         writing.strip.type(str("x 50"));
+        // Last, or the window may know before the click that a letter is missing and ask nobody.
+        writing.text().setPlainText(lacking);
         shop.click({300, 200});
         shop.go({350, 250});
         QLineEdit& line = writing.strip.number("x");
@@ -18360,8 +18362,9 @@ private slots:
         const Writing writing{shop};
         const QString lacking = str("Long words ") + QChar(0xE123);
         shop.go({250, 150});
-        writing.text().setPlainText(lacking);
         writing.strip.type(str("x 50 y 60"));
+        // Last, or the window may know before the click that a letter is missing and ask nobody.
+        writing.text().setPlainText(lacking);
         writing.strip.enter("y");
         QCOMPARE(writing.text().toPlainText(), QString());
         shop.go({300, 200});
@@ -18382,8 +18385,9 @@ private slots:
         const Writing writing{shop};
         const QString lacking = str("Long words ") + QChar(0xE123);
         shop.go({250, 150});
-        writing.text().setPlainText(lacking);
         writing.strip.type(str("x 50.12345 y 60.12345"));
+        // Last, or the window may know before the click that a letter is missing and ask nobody.
+        writing.text().setPlainText(lacking);
         writing.strip.enter("y");
         shop.go({300, 200});
         writing.strip.type(str("y 7"));
@@ -18401,6 +18405,46 @@ private slots:
         // The next drag of the mouse leaves the typed place alone.
         shop.go({310, 210});
         QCOMPARE(shop.canvas().drawing()->numbers()[0], 50.12345);
+    }
+
+    // The preview was quicker than the click. Nobody is asked then, and nothing may get lost: the
+    // text, its numbers and the reason stay, and once the letter is gone the same click draws it.
+    void missingLetterKnownBeforeTheClick() {
+        QSettings().remove(str("draw"));
+        Workshop shop(0);
+        shop.canvas().setSnapping(false);
+        action(shop.window, "Text")->trigger();
+        const Writing writing{shop};
+        const QString lacking = str("Long words ") + QChar(0xE123);
+        shop.go({250, 150});
+        writing.strip.type(str("x 50"));
+        writing.text().setPlainText(lacking);
+        QVERIFY(until([&] { return writing.strip.hint().contains(str("Choose a font")); }));
+        const auto isAllThere = [&] {
+            const Drawing* drawing = shop.canvas().drawing();
+            return drawing && writing.text().toPlainText() == lacking &&
+                   drawing->lettering().text == lacking && drawing->isTyped(0) &&
+                   drawing->numbers()[0] == 50.0 && writing.strip.number("x").text() == str("50") &&
+                   writing.strip.hint().contains(str("Choose a font"));
+        };
+        shop.click({300, 200});
+        QVERIFY(isAllThere());
+        QVERIFY(writing.text().hasFocus());
+        writing.strip.enter("x");
+        QVERIFY(isAllThere());
+        QVERIFY(shop.settles());
+        QVERIFY(isAllThere());
+        QCOMPARE(shop.messages, QStringList{});
+        QCOMPARE(objectsIn(shop.project()), std::size_t(0));
+        // Nor does it get lost with the tool.
+        action(shop.window, "Select")->trigger();
+        action(shop.window, "Text")->trigger();
+        QCOMPARE(writing.text().toPlainText(), lacking);
+        writing.text().setPlainText(str("Long words"));
+        shop.click({300, 200});
+        QVERIFY(hasObjects(shop, 1));
+        QCOMPARE(writing.shape(0)[str("text")].toString(), str("Long words"));
+        QCOMPARE(writing.text().toPlainText(), QString());
     }
 
     // Half a number is no reason either, and it can be typed to its end.
