@@ -36,9 +36,11 @@ using shell::FileInbox;
 
 namespace {
 
-// Whether all that was written to it has left. flush() does not say so: on Windows it is false also
-// if everything is gone already.
-bool isSent(QLocalSocket& socket) {
+// Whether all of it has left. flush() does not wait: on Windows the bytes can still be under way
+// then, and it says false.
+bool isSent(QLocalSocket& socket, const QByteArray& bytes) {
+    if (socket.write(bytes) != bytes.size())
+        return false;
     while (socket.bytesToWrite() > 0)
         if (!socket.waitForBytesWritten(5000))
             return false;
@@ -199,8 +201,8 @@ private slots:
         });
         QVERIFY(server.waitForNewConnection(5000));
         const std::unique_ptr<QLocalSocket> socket(server.nextPendingConnection());
-        socket->write(proto::frameBytes(proto::FrameKind::Message, "{\"ready\":true}").value());
-        QVERIFY(isSent(*socket));
+        QVERIFY(isSent(*socket,
+                       proto::frameBytes(proto::FrameKind::Message, "{\"ready\":true}").value()));
         const bool isPassed = start.get(); // busy meanwhile
         proto::FrameReader reader(proto::FrameReader::End::Host);
         bool isWhole = false;
@@ -237,8 +239,8 @@ private slots:
         QVERIFY(server.waitForNewConnection(5000));
         const std::unique_ptr<QLocalSocket> socket(server.nextPendingConnection());
         socket->setReadBufferSize(64 * 1024);
-        socket->write(proto::frameBytes(proto::FrameKind::Message, "{\"ready\":true}").value());
-        QVERIFY(isSent(*socket));
+        QVERIFY(isSent(*socket,
+                       proto::frameBytes(proto::FrameKind::Message, "{\"ready\":true}").value()));
         proto::FrameReader reader(proto::FrameReader::End::Host);
         bool isWhole = false;
         while (!isWhole && (socket->bytesAvailable() > 0 || socket->waitForReadyRead(500))) {
