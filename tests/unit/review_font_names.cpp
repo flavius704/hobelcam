@@ -39,7 +39,33 @@ bool writeFonts(const QTemporaryDir& folder) {
                                             {kEnglish, 17, QStringLiteral("Black")},
                                             {kGerman, 16, QStringLiteral("Hobel Sorte")},
                                             {kGerman, 17, QStringLiteral("Schwarz")}};
+    // A variable font whose default is its thinnest weight, as many are. The names of the font are
+    // those of that weight alone, the other weights have only the name of their style.
+    const std::vector<test::MadeFont::Weight> weights{{100, 257}, {400, 258}, {700, 259}};
+    std::vector<test::MadeFont::Name> variable{{kEnglish, 1, QStringLiteral("Hobel Wander Thin")},
+                                               {kEnglish, 2, QStringLiteral("Regular")},
+                                               {kEnglish, 16, QStringLiteral("Hobel Wander")},
+                                               {kEnglish, 17, QStringLiteral("Thin")},
+                                               {kEnglish, 256, QStringLiteral("Weight")},
+                                               {kEnglish, 257, QStringLiteral("Thin")},
+                                               {kEnglish, 258, QStringLiteral("Regular")},
+                                               {kEnglish, 259, QStringLiteral("Bold")}};
+    std::vector<test::MadeFont::Name> both{{kGerman, 1, QStringLiteral("Hobel Schritt Fein")},
+                                           {kGerman, 2, QStringLiteral("Standard")},
+                                           {kGerman, 16, QStringLiteral("Hobel Schritt")},
+                                           {kGerman, 17, QStringLiteral("Fein")},
+                                           {kGerman, 257, QStringLiteral("Fein")},
+                                           {kGerman, 258, QStringLiteral("Standard")},
+                                           {kGerman, 259, QStringLiteral("Fett")}};
+    for (test::MadeFont::Name name : variable) {
+        name.text.replace(QStringLiteral("Wander"), QStringLiteral("Stride"));
+        both.push_back(name);
+    }
     return folder.isValid() &&
+           write(folder.filePath(QStringLiteral("4.ttf")),
+                 test::MadeFont::ofSquares(variable, 1, false, 2048, weights)) &&
+           write(folder.filePath(QStringLiteral("5.ttf")),
+                 test::MadeFont::ofSquares(both, 1, false, 2048, weights)) &&
            write(folder.filePath(QStringLiteral("1.ttf")),
                  test::MadeFont::ofSquares(names("Regular", "Standard"), 1)) &&
            write(folder.filePath(QStringLiteral("2.ttf")),
@@ -66,6 +92,8 @@ private slots:
     }
     void everyName_data();
     void everyName();
+    void neverAnotherWeight_data();
+    void neverAnotherWeight();
 };
 
 void ReviewFontNames::everyName_data() {
@@ -111,6 +139,49 @@ void ReviewFontNames::everyName() {
         QFontDatabase::styles(listed.family).contains(listed.style),
         qPrintable(
             QStringLiteral("\"%1\", \"%2\" is not in the list").arg(listed.family, listed.style)));
+}
+
+void ReviewFontNames::neverAnotherWeight_data() {
+    QTest::addColumn<QString>("family");
+    QTest::addColumn<QString>("style");
+    QTest::addColumn<int>("weight");
+    const auto row = [](const char* family, const char* style, int weight) {
+        QTest::addRow("%s, %s", family, style)
+            << QString::fromLatin1(family) << QString::fromLatin1(style) << weight;
+    };
+    row("Hobel Wander", "Thin", 100);
+    row("Hobel Wander", "Regular", 400);
+    row("Hobel Wander", "Bold", 700);
+    // The list of the system has this one as well.
+    row("Hobel Wander Thin", "Regular", 100);
+    row("Hobel Schritt", "Fein", 100);
+    row("Hobel Schritt", "Standard", 400);
+    row("Hobel Schritt", "Fett", 700);
+    row("Hobel Schritt Fein", "Standard", 100);
+    // As the list of a system set to English has them.
+    row("Hobel Stride", "Thin", 100);
+    row("Hobel Stride", "Regular", 400);
+    row("Hobel Stride", "Bold", 700);
+    row("Hobel Stride Thin", "Regular", 100);
+}
+
+// A refusal is no fault here, only another weight than the one with that name.
+void ReviewFontNames::neverAnotherWeight() {
+    QFETCH(const QString, family);
+    QFETCH(const QString, style);
+    QFETCH(const int, weight);
+    doc::TextShape shape;
+    shape.text = QStringLiteral("A");
+    shape.family = family;
+    shape.style = style;
+    shape.em = 2048.0;
+    const auto letters = text::outlineOf(shape);
+    if (!letters) {
+        QCOMPARE(letters.error().code, QStringLiteral("font_not_found"));
+        return;
+    }
+    const auto box = letters.value().front().bounds();
+    QCOMPARE(qRound(box.max.x - box.min.x), 8 + 128 * (weight - 100) / 100);
 }
 
 int main(int argc, char** argv) {

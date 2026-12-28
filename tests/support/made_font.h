@@ -26,11 +26,19 @@ public:
         int kind = 1;
         QString text;
     };
+    // One of the weights that a variable font offers by name.
+    struct Weight {
+        int weight = 400;
+        // Of its name, from 257 on.
+        int kind = 257;
+    };
     // "advance" is how far the pen goes on
     // after a letter. The names in order of their language and then of their kind. "isBold" sets
     // the mark that the system goes by.
+    // With weights it is a variable font from 100, its default, to 900, and has to be of one
+    // square: that is 8 units wide at 100 and gets 128 wider with every 100 more.
     static QByteArray ofSquares(const std::vector<Name>& names, int squares, bool isBold = false,
-                                int advance = 2048) {
+                                int advance = 2048, const std::vector<Weight>& weights = {}) {
         constexpr int kUnits = 2048;
         constexpr int kAcross = 128;
         constexpr int kStep = kUnits / kAcross;
@@ -88,15 +96,25 @@ public:
         put(post, {3, 0});
         post.append(QByteArray(28, char(0)));
 
-        return file({{"cmap", cmap},
-                     {"glyf", glyph},
-                     {"head", head},
-                     {"hhea", hhea},
-                     {"hmtx", hmtx},
-                     {"loca", loca},
-                     {"maxp", maxp},
-                     {"name", name},
-                     {"post", post}});
+        std::vector<std::pair<QByteArray, QByteArray>> tables{
+            {"cmap", cmap}, {"glyf", glyph}, {"head", head}, {"hhea", hhea}, {"hmtx", hmtx},
+            {"loca", loca}, {"maxp", maxp},  {"name", name}, {"post", post}};
+        if (!weights.empty()) {
+            QByteArray fvar;
+            put(fvar, {1, 0, 16, 2, 1, 20, int(weights.size()), 8});
+            fvar += "wght";
+            put(fvar, {100, 0, 100, 0, 900, 0, 0, 256});
+            for (const Weight& each : weights)
+                put(fvar, {each.kind, 0, each.weight, 0});
+            // The right side of the square goes 1024 units to the right on the way to 900.
+            QByteArray gvar;
+            put(gvar, {1, 0, 1, 0, 0, 26, 2, 0, 0, 26, 0, 0, 10});
+            put(gvar, {0x8001, 10, 8, 0x8000, 0x4000});
+            gvar += QByteArray::fromHex("00 81 41 0400 0400 83 87 00");
+            tables.insert(tables.begin() + 1, {"fvar", fvar});
+            tables.insert(tables.begin() + 3, {"gvar", gvar});
+        }
+        return file(tables);
     }
 
 private:
