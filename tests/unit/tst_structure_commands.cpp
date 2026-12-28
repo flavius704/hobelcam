@@ -542,6 +542,10 @@ private slots:
         QCOMPARE(merged.value().changes.changed,
                  (std::vector<Id>{str("l3"), str("s1"), str("v1"), str("v2")}));
         QVERIFY(run("project.undo"));
+        QVERIFY(run("layer.merge", {{str("id"), str("l3")}, {str("into"), str("l1")}}));
+        QCOMPARE(objectsOn(session.project(), "l1"), str("v1 v2 v4"));
+        QCOMPARE(test::roomToSpare(session.project()), std::size_t(0));
+        QVERIFY(run("project.undo"));
 
         QCOMPARE(code(run("layer.merge", {{str("id"), str("l1")}, {str("into"), str("l1")}})),
                  str("same_layer"));

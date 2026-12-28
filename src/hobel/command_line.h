@@ -30,6 +30,9 @@ struct Setup {
 // `words` are those after the name of the program.
 Answer runCommandLine(const doc::Registry& commands, const QStringList& words, const Setup& setup);
 
+// A failure around a command, for stderr in the form that `words` ask for.
+Answer failure(const QStringList& words, Exit exit, const proto::RpcError& error);
+
 // The result as people read it: a line for each field, in the order it is declared, and one
 // for each item of a list of objects. Control characters from a file never reach the terminal.
 QString readable(const std::vector<doc::Field>& fields, const QJsonObject& result);

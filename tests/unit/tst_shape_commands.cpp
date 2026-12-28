@@ -1004,6 +1004,27 @@ private slots:
                                                 .arg(double(before) / CLOCKS_PER_SEC)));
     }
 
+    // An open line has no inside to a boolean command. Here it is often what is to be moved.
+    void hintsNameWhatHelps() {
+        Drawing d;
+        d.rectangle(0, 0, 100, 60);
+        d.line({QJsonArray{0, 100}, QJsonArray{50, 100}}, false);
+        const auto hint = [&](const char* name, const QJsonObject& args) {
+            const auto reply = d.session.run(str(name), args, Author::Mcp);
+            return reply ? str("accepted") : reply.error().code + u": " + reply.error().hint;
+        };
+        const QString open =
+            hint("path.offset", {{str("objects"), str("v2")}, {str("distance"), 1}});
+        QVERIFY2(open.startsWith(u"open_contour") && open.contains(u"\"lines\""), qPrintable(open));
+        const QString merged = hint("boolean.union", {{str("objects"), str("v1 v2")}});
+        QVERIFY2(merged.startsWith(u"open_contour: Close it") && !merged.contains(u"lines"),
+                 qPrintable(merged));
+        const QString far =
+            hint("path.offset", {{str("objects"), str("v1")}, {str("distance"), 1e9}});
+        QVERIFY2(far.startsWith(u"not_computable") && far.contains(u"smaller distance"),
+                 qPrintable(far));
+    }
+
     // Many small shapes as well as few large ones, wherever it is stopped.
     void stopsWithoutATrace_data() {
         QTest::addColumn<QString>("name");

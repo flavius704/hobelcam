@@ -2,7 +2,9 @@
 // docs/command-line.md: what is typed, what is printed, the exit codes, and real files.
 #include "doc/commands.h"
 #include "hobel/command_line.h"
+#include "hobel/journal.h"
 #include "hobel/typed_call.h"
+#include "io/staged_file.h"
 #include "support/peer.h"
 #include "support/small_pdf.h"
 #include "support/test_main.h"
@@ -846,6 +848,76 @@ private slots:
         ran = hobel(words({"unsaved", "job.hbl", "--json"}));
         QCOMPARE(ran.exit, 2);
         QCOMPARE(ran.error().value(str("code")).toString(), str("unexpected_argument"));
+    }
+
+    // The host was killed while it noted that the project is in another file now. The recovery
+    // finds that out, and what the command does next has to go there.
+    void recoveredElsewhere_data() {
+        QTest::addColumn<QStringList>("command");
+        QTest::addColumn<bool>("isSaved"); // all of it, before the crash
+        const auto row = [](const char* name, const char* line, bool isSaved) {
+            QTest::newRow(name) << str(line).split(u' ') << isSaved;
+        };
+        row("recover", "project recover job.hbl", true);
+        row("recover, more unsaved", "project recover job.hbl", false);
+        row("save", "project save job.hbl", true);
+        row("save, more unsaved", "project save job.hbl", false);
+    }
+    void recoveredElsewhere() {
+        QFETCH(const QStringList, command);
+        QFETCH(const bool, isSaved);
+        qputenv("XDG_STATE_HOME", file("state").toUtf8());
+        const auto pathOf = [&](const char* of) {
+            return ProjectPath::of(file(of), ProjectPath::For::Existing).value();
+        };
+        const auto journalOf = [&](const char* of) {
+            return host::JournalFolder::ofUser().file(pathOf(of).key());
+        };
+        const auto bytesOf = [](const QString& of) {
+            QFile f(of);
+            return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+        };
+        makeProject("job.hbl");
+        const auto gui = opened("job.hbl");
+        QVERIFY(gui);
+        const auto rename = [&](const char* to) {
+            return doneAt(gui->command("layer.rename", obj({{"id", "l1"}, {"name", to}})));
+        };
+        QCOMPARE(rename("Oak"), 1);
+        QCOMPARE(rename("Ash"), 2);
+        const QByteArray before = bytesOf(journalOf("job.hbl"));
+        QVERIFY(!before.isEmpty());
+        QVERIFY(gui->command("project.save-as", obj({{"path", file("other.hbl")}}))
+                    .contains(str("value")));
+        const QByteArray old = bytesOf(file("job.hbl"));
+        const QByteArray saved = bytesOf(file("other.hbl"));
+        gui->process->kill();
+        QVERIFY(gui->process->waitForFinished(kLong));
+        QVERIFY(QFile::remove(journalOf("other.hbl")));
+        {
+            QFile journal(journalOf("job.hbl"));
+            QVERIFY(journal.open(QIODevice::WriteOnly) && journal.write(before) == before.size());
+        }
+        {
+            const doc::Registry none;
+            const auto found =
+                host::Journal::find(host::JournalFolder::ofUser(), pathOf("job.hbl"), none);
+            QVERIFY(found && found.value());
+            found.value()->journal->saving(
+                {pathOf("other.hbl"), io::contentHash(saved), isSaved ? 2 : 1});
+        }
+
+        const Ran ran = hobel(command);
+        QVERIFY2(ran.exit == 0, ran.err.constData());
+        QVERIFY2(ran.err.contains("other.hbl") && !ran.err.contains("job.hbl"),
+                 ran.err.constData());
+        QCOMPARE(bytesOf(file("job.hbl")), old);
+        if (isSaved && command[1] == u"recover")
+            QCOMPARE(bytesOf(file("other.hbl")), saved);
+        QCOMPARE(ask(words({"unsaved"})), obj({{"projects", QJsonArray()}}));
+        const auto again = opened("other.hbl");
+        QVERIFY(again);
+        QVERIFY(QJsonDocument(again->command("project.info")).toJson().contains("Ash"));
     }
 
     // Those that cannot be recovered now are named with the reason, and stay as they are.

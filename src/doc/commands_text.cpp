@@ -359,7 +359,9 @@ std::vector<Command> textCommands(TextOutliner outliner) {
     all.push_back(drawCommand(
         "draw.text", "Draw text as the outlines of its letters.",
         {Field::text("text", "The text, lines separated by LF.").require(),
-         Field::text("family", "An installed font family.").require(),
+         Field::text("family",
+                     "An installed font family. Any name of the font will do, in any language.")
+             .require(),
          Field::text("style", "A style of the family, such as \"Bold Condensed\". Empty: "
                               "the one weight and italic choose.")
              .orElse(QString()),
@@ -377,11 +379,12 @@ std::vector<Command> textCommands(TextOutliner outliner) {
         "style or letter is refused, never replaced by another. Refused with degenerate if no "
         "letter is visible, or if rounding at the place would make a piece of the outline end "
         "where it starts, as a tiny text far from the origin can. The limit of 10000 counts "
-        "characters, not UTF-16 units."));
+        "characters, not UTF-16 units. A line can have at most 4096 of those units."));
     all.push_back(shapeCommand(
         "shape.text", "Change a text, its font or its numbers.",
         {Field::text("text", "The text, lines separated by LF."),
-         Field::text("family", "An installed font family."),
+         Field::text("family",
+                     "An installed font family. Any name of the font will do, in any language."),
          Field::text("style", "A style of the family. Empty: weight and italic choose."),
          weightField(), italicField(), emField(), align(), letterSpacingField(), lineSpacing()},
         [outliner = std::move(outliner)](CommandContext& context, const Arguments& arguments) {
@@ -432,7 +435,9 @@ std::vector<Command> curveTextCommands(CurveTextOutliner outliner) {
     all.push_back(drawCommand(
         "draw.curvetext", "Draw one line of text along a curve.",
         {Field::text("text", "The text, without a line break.").require(),
-         Field::text("family", "An installed font family.").require(),
+         Field::text("family",
+                     "An installed font family. Any name of the font will do, in any language.")
+             .require(),
          Field::text("style", "A style of the family, such as \"Bold Condensed\". Empty: "
                               "the one weight and italic choose.")
              .orElse(QString()),
@@ -452,7 +457,8 @@ std::vector<Command> curveTextCommands(CurveTextOutliner outliner) {
     all.push_back(shapeCommand(
         "shape.curvetext", "Change a text along a curve, its font, its curve or its place on it.",
         {Field::text("text", "The text, without a line break."),
-         Field::text("family", "An installed font family."),
+         Field::text("family",
+                     "An installed font family. Any name of the font will do, in any language."),
          Field::text("style", "A style of the family. Empty: weight and italic choose."),
          weightField(), italicField(), emField(), align(), letterSpacingField(), along(), contour(),
          offset(), side(), distance()},

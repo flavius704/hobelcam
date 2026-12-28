@@ -65,6 +65,30 @@ bool isInReach(const geom::Contour& contour) {
            });
 }
 
+// Adds `segment` with these ends, which lie at most a tiny piece beside its own. False if nothing
+// is left of it then.
+bool addMoved(std::vector<Segment>& kept, const Segment& segment, geom::Vec2 start,
+              geom::Vec2 end) {
+    const double shift =
+        geom::distance(segment.start(), start) + geom::distance(segment.end(), end);
+    // An arc keeps its shape, so that its far side moves by this much. The ends of nearly a full
+    // turn are close together, and a tiny shift would change its size. Its halves have ends that
+    // are far apart.
+    if (segment.kind() == Segment::Kind::Arc &&
+        std::abs(segment.bulge()) / 2.0 * shift > geom::tol::kSamePoint &&
+        segment.length() > 4.0 * geom::tol::kSamePoint) {
+        const auto [first, second] = segment.split(0.5);
+        kept.push_back(first.withEnds(start, first.end()));
+        kept.push_back(second.withEnds(second.start(), end));
+        return true;
+    }
+    const Segment moved = segment.withEnds(start, end);
+    if (isTiny(moved))
+        return false;
+    kept.push_back(moved);
+    return true;
+}
+
 bool isFinite(const geom::Bounds& box) {
     return std::isfinite(box.min.x) && std::isfinite(box.min.y) && std::isfinite(box.max.x) &&
            std::isfinite(box.max.y);
@@ -90,18 +114,18 @@ CleanContour cleanContour(const std::vector<Segment>& segments, bool closed) {
     for (const Segment& segment : segments) {
         if (!isFinite(segment.bounds()))
             return result;
-        const Segment next =
-            kept.empty() ? segment : segment.withEnds(kept.back().end(), segment.end());
-        if (isTiny(next))
+        // From the end of the last piece that was kept, or from the beginning, so that many tiny
+        // ones add up to one that stays.
+        const geom::Vec2 from = kept.empty() ? segments.front().start() : kept.back().end();
+        if (!addMoved(kept, segment, from, segment.end()))
             ++result.tinyPieces;
-        else
-            kept.push_back(next);
     }
     while (closed && !kept.empty() && kept.back().end() != kept.front().start()) {
-        kept.back() = kept.back().withEnds(kept.back().start(), kept.front().start());
-        if (!isTiny(kept.back()))
-            break;
+        const geom::Vec2 beginning = kept.front().start();
+        const Segment last = kept.back();
         kept.pop_back();
+        if (addMoved(kept, last, last.start(), beginning))
+            break;
         ++result.tinyPieces;
     }
     result.vanished = kept.empty();

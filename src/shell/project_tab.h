@@ -114,6 +114,39 @@ private:
     void showSheet(const doc::Id& sheet); // or the first one if it is not there
     // Empty, and the person told why, if there is none that can be changed.
     std::vector<doc::Id> takeSelected();
+    // What was selected, and by which choice of the person. What the window selects in its place
+    // counts as the same choice. The same objects chosen once more are another one.
+    struct Selection {
+        IdSet ids;
+        std::int64_t choice = 0;
+        bool operator==(const Selection&) const = default;
+    };
+    Selection selection() const;
+    // What an order is about. The ids are those that it can change.
+    struct Chosen {
+        std::vector<doc::Id> ids;
+        Selection all;
+        int leftOut = 0; // as their layer is hidden or locked
+    };
+    // What was selected when an order was given. What a tool before it selects later takes the
+    // place of that here too, but nothing that anyone selects otherwise.
+    struct Aim {
+        Selection what;
+        doc::Id sheet;
+    };
+    // While a tool that selects what it makes has not come so far. Whoever holds it is one.
+    using Coming = std::shared_ptr<const bool>;
+    std::shared_ptr<Aim> takeAim();
+    Chosen chosenBy(const Aim& aim) const;
+    Coming coming();
+    Coming comingOf(const PathTool& tool); // or null, if it selects nothing new
+    // Lets an order about what is selected take its turn. `act` keeps the last argument until
+    // its tool has selected something.
+    using AboutSelected = std::function<void(const Chosen& chosen, const Coming& coming)>;
+    void aboutSelected(AboutSelected act, const PathTool* tool = nullptr,
+                       bool needsPicture = false);
+    // The same for what was selected at another moment.
+    void aboutAim(std::shared_ptr<Aim> aim, AboutSelected act, Coming coming = {});
     void moveSelectedBy(int layers);
     void moveBy(const std::vector<doc::Id>& ids, int layers, const doc::Id& sheet);
     void edit(const PanelEdit& edit);
@@ -130,7 +163,10 @@ private:
     void exportTo(const QString& path, bool overwrite, const Export& wanted);
     void exported(const QString& path, const QJsonObject& value);
     void runPathTool(const PathTool& tool, QJsonObject args);
-    void pathDone(const PathTool& tool, const IdSet& before, const QJsonObject& result);
+    // `leftOut` is to be said with it.
+    void pathDone(const PathTool& tool, const Selection& before, const QJsonObject& result,
+                  int leftOut = 0);
+    std::vector<doc::Id> fromTheBack(std::vector<doc::Id> ids) const; // as the picture has them now
     void draw(const DrawCall& call, int number);
     const proto::ViewLayer* activeLayer() const; // or null
     QString whyNotDrawn() const;                 // empty if it can be
@@ -175,12 +211,13 @@ private:
     // is then done in the order it was asked for.
     struct Waiting {
         enum class Kind {
-            Order,   // of a tool, about what comes of the one before it
-            Click,   // of a tool, about something in the picture
-            Edit,    // any other one
-            History, // undo or redo
-            Choice,  // of nodes, which is no step to undo
-            File,    // saves or reads and changes nothing that Undo is about
+            Order,    // of a tool, about what comes of the one before it
+            Click,    // of a tool, about something in the picture
+            Selected, // about what something before it is going to select
+            Edit,     // any other one
+            History,  // undo or redo
+            Choice,   // of nodes, which is no step to undo
+            File,     // saves or reads and changes nothing that Undo is about
             Close
         };
         Kind kind;
@@ -216,12 +253,18 @@ private:
     void tryClose(bool save, bool discard);
     void closeAsked(const proto::RpcError& error);
     void refuseClose();
+    bool isWaitedFor() const;
     void stayOpen(const proto::RpcError& why);
+    void stayOpen();
     void askToCloseWithout();
     // Opens a question that leaves the other tabs alone. `answered` gets the number of the
     // button, or nothing for Cancel. The first one is the one for the return key.
     using Answered = std::function<void(std::optional<qsizetype>)>;
+    // One after the other, if something is being asked already.
     QMessageBox* ask(const QString& question, const QStringList& buttons, Answered answered);
+    void askNext();
+    bool isAskedFirst() const;
+    void withdraw(QPointer<QMessageBox>& question);
     void tell(const QString& what, const proto::RpcError& error);
     QString nameOfFile() const;
     QString nameToExport() const; // without the ending
@@ -229,6 +272,7 @@ private:
     Hosts m_hosts;
     // How to open it when there is nothing to recover.
     proto::ProjectPath m_path;
+    bool m_mayHaveMoved = false; // when it stopped, see ProjectClient
     proto::Mode m_mode; // how to begin without recovering
     QJsonObject m_args;
     proto::Mode m_tried;          // by the client there is
@@ -241,10 +285,13 @@ private:
     bool m_isLeaving = false;            // close() has begun
     bool m_hasNotes = false;  // they have been shown
     QJsonArray m_disconnect;  // clients that the person has agreed to disconnect by that
-    QPointer<QMessageBox> m_question;
+    // The first one is shown. What is asked about waits for the answer, so none may get lost.
+    std::deque<QPointer<QMessageBox>> m_questions;
+    QPointer<QMessageBox> m_closing;    // the one of close()
     QPointer<QFileDialog> m_savingAs;   // before closing
     QPointer<QMessageBox> m_unfinished; // the one that askToCloseWithout() shows
     QTimer m_patience;                  // of close() with what is not finished
+    QStringList m_exporting;            // names of files, while the host is at it
     QPointer<ImportDialog> m_importing;
     // To be selected once the window shows them.
     struct Imported {
@@ -257,6 +304,7 @@ private:
     std::optional<Imported> m_imported;
     QPointer<PathPanel> m_pathPanel;
     std::vector<doc::Id> m_pathObjects; // that it knows
+    int m_pathLeftOut = 0;
     std::int64_t m_pathSeen = 0;        // in this revision
     QPointer<DrawPanel> m_drawPanel;
     QString m_unsentText; // of that panel, for the next time
@@ -317,15 +365,21 @@ private:
     struct Broken {
         std::int64_t revision = 0;
         IdSet ids;
-        IdSet before; // what was selected
+        Selection before;
+        Coming coming;
     };
     std::optional<Broken> m_broken;
+    std::vector<std::weak_ptr<Aim>> m_aims; // of orders that wait
+    std::weak_ptr<const bool> m_coming;
+    // Of the arrow keys that are held, if they began while something else was to be selected.
+    std::shared_ptr<Aim> m_nudged;
     // Copies that were made to go on with. They are selected once they show, also by a Redo, and
     // what they are of once they are gone by an Undo. Each time only if nothing else was selected.
     struct Copied {
-        IdSet from;
+        Selection from;
         IdSet made;
         geom::Vec2 by;
+        Coming coming; // until they show for the first time
         // In the view that was shown last. Expected are new ones and those that were undone.
         enum class State { Expected, There, Deleted };
         State state = State::Expected;
@@ -333,7 +387,12 @@ private:
     std::vector<Copied> m_copied;         // oldest first
     std::optional<geom::Vec2> m_followed; // how far the next ones selected are from the last
     bool followCopies();
-    std::vector<std::int64_t> m_undos; // the revisions they led to, if not shown yet
+    std::int64_t m_choice = 0; // the last one of the person
+    struct Undone {
+        std::int64_t revision; // the one it led to
+        std::int64_t choice;   // the last one when it was given
+    };
+    std::vector<Undone> m_undos;       // not shown yet
     std::int64_t m_followedTo = 0;     // the revision that followCopies() saw last
     // Said once the window shows the revision.
     struct Conflict {

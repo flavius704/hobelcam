@@ -1967,31 +1967,53 @@ private slots:
             Random random(1);
             const int rounds = 40;
             int turned = 0;
+            QStringList raced; // who made the step where both were free to
+            bool isLocked = false;
+            int place = 0; // of the first sheet
             for (int i = 0; i < rounds; ++i) {
                 const bool isLock = i % 4 != 3;
                 const char* const name = isLock ? "layer.lock" : "sheet.reorder";
                 const QJsonObject args =
                     isLock ? obj({{"id", "l1"}, {"locked", i % 2 == 0}})
                            : obj({{"id", "s1"}, {"position", i % 8 == 3 ? 1 : 0}});
+                // Whichever of the two comes first makes a step, unless it is so already.
+                const bool wasLocked = isLocked;
+                const int from = place;
+                if (isLock)
+                    isLocked = i % 2 == 0;
+                else
+                    place = i % 8 == 3 ? 1 : 0;
+                const bool isDue = isLocked != wasLocked || place != from;
                 QStringList order{str("gui"), str("cli")};
                 if (random.chance(50))
                     order.swapItemsAt(0, 1);
+                // On a busy machine the host may find both at once every time. So that each client
+                // makes steps all the same, the second one sometimes waits for the first's answer.
+                const bool isOneByOne = i % 8 == 1;
+                if (isOneByOne)
+                    order = {str(i % 16 == 1 ? "gui" : "cli"), str(i % 16 == 1 ? "cli" : "gui")};
 #ifdef Q_OS_UNIX
                 // So that it finds both at once and does not simply take the first one first. It
                 // then always takes the same client first, so not every time.
                 const auto pid = pid_t(m_gui->process->processId());
-                if (random.chance(50))
+                if (random.chance(50) && !isOneByOne)
                     need(::kill(pid, SIGSTOP) == 0, str("cannot stop the host"));
 #endif
-                for (const QString& author : order)
-                    (void)client(author).sendCommand(name, args);
+                std::map<QString, QJsonObject> replies;
+                for (const QString& author : order) {
+                    Peer& peer = client(author);
+                    (void)peer.sendCommand(name, args);
+                    if (isOneByOne)
+                        replies[author] = Peer::content(peer.reply(peer.lastId()));
+                }
 #ifdef Q_OS_UNIX
                 need(::kill(pid, SIGCONT) == 0, str("cannot wake the host"));
 #endif
                 QStringList tellers;
                 for (const QString& author : order) {
                     Peer& peer = client(author);
-                    const QJsonObject reply = Peer::content(peer.reply(peer.lastId()));
+                    const QJsonObject reply =
+                        isOneByOne ? replies[author] : Peer::content(peer.reply(peer.lastId()));
                     const std::int64_t at = doneAt(reply);
                     need(at == authors.size() + 1 || at == authors.size(),
                          str("unexpected reply ") + text(reply));
@@ -2001,20 +2023,28 @@ private slots:
                 const QJsonArray steps = history();
                 if (steps.size() == authors.size()) {
                     need(tellers.isEmpty(), str("told of a change that made no step"));
+                    need(!isDue, str("the step of round %1 is lost").arg(i));
                     continue;
                 }
+                need(isDue, str("round %1 changed nothing and made a step").arg(i));
                 need(steps.size() == authors.size() + 1, str("two steps of one change"));
                 const QString author = steps.last()[str("author")].toString();
+                need(!isOneByOne || author == order[0], str("the step is not of the first one"));
                 if (isLock)
                     need(tellers == QStringList(author),
                          str("the step is of %1, told: %2").arg(author, tellers.join(u' ')));
                 else
                     need(tellers.isEmpty(), str("sheet.reorder lists something"));
                 turned += author != order[0];
+                if (!isOneByOne)
+                    raced << author;
                 authors << author;
             }
             qInfo("%lld steps, %lld of them by cli, %d by the one who sent second",
                   qint64(authors.size()), qint64(authors.count(str("cli"))), turned);
+            // Who wins a race is up to the host, so this is only told.
+            if (!raced.contains(str("gui")) || !raced.contains(str("cli")))
+                qInfo("One client won all %lld races.", qint64(raced.size()));
             need(authors.mid(1).contains(str("gui")) && authors.contains(str("cli")),
                  str("only one client made steps"));
             const QJsonArray before = history();

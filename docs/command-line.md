@@ -30,6 +30,8 @@ projects. See [mcp.md](mcp.md).
   `--size 2500x1250`.
 - After `--` nothing is an option any more, for a project whose name starts with a dash.
 - Files are looked for from the current directory.
+- Names and texts have to be UTF-8. A file whose name is not, as some old disks have them, needs
+  another name first. `hobel` refuses such a command line with exit code 2.
 - `hobel import <project.hbl> <file>` is short for `hobel project import <project.hbl> --file <file>`,
   and `export` for `project export` in the same way. `hobel check <project.hbl>` is short for
   `hobel project check <project.hbl>`. That it found something is no failure: the exit code is 0, and
@@ -82,6 +84,13 @@ this list. Then, and also instead of `recover`, three commands say what becomes 
 - `hobel project save-as job.hbl --path other.hbl` writes the project with them to another file.
 - `hobel project close job.hbl --discard` gives them up. The file stays as it is.
 
+If the project was saved under another name just before the crash, `hobel` says so with the note
+`saved_elsewhere`, whose `path` is that file. The changes belong to it, and are saved there:
+`--overwrite` then does not hold, as it was meant for `job.hbl`, and `--discard` is refused with the
+code `saved_elsewhere` if anything is unsaved. Name the other file to give them up.
+If that file was changed since, nothing shows that the project was saved there: the changes are then
+those of `job.hbl`.
+
 Every other command is refused with `recovery_required` and leaves them alone.
 
 ## When it is saved
@@ -104,6 +113,9 @@ its form may change. With `--json`:
   know, and `{"error":{"code":...,"message":...}}` if it failed. An error can also have `hint`,
   `field` (the argument), `step` (of a batch, counted from 0) and `line` (of its input, counted from 1).
 - If the command failed, stdout is empty.
+
+If something is to be printed and stdout is closed or full, that is an error with the code
+`cannot_write` and exit code 4. What the command changes is done all the same.
 
 ## Exit codes
 
@@ -128,3 +140,8 @@ its form may change. With `--json`:
 Names and arguments are those of the protocol. Empty lines are skipped. `$0.id` is the result `id` of
 the first step ([protocol.md](protocol.md), "References between batch steps"). Either all steps are done
 or none, and they are undone together.
+
+A batch also takes less memory than the same steps one by one. Undo has no limit. Each step keeps 16 bytes
+for every object of the layers it changed, and the new or changed objects themselves, until the project is
+closed: 2000 steps on a layer of 10,000 objects take about 300 MB, 10,000 objects drawn one by one about
+800 MB. A batch counts as one step.

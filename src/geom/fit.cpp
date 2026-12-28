@@ -70,18 +70,58 @@ std::optional<std::size_t> farthest(const std::vector<Vec2>& points, std::size_t
     return at;
 }
 
+// A corner of the drawing near the middle of the run: from the vertex nearest to it that is more
+// than half as far as the farthest, and further than `beyond`, on to where it goes no further away.
+// That first one can be anywhere along a stroke, and would be kept for nothing.
+std::optional<std::size_t> farNearMiddle(const std::vector<Vec2>& points, std::size_t from,
+                                         std::size_t to, double beyond) {
+    const auto most = farthest(points, from, to, beyond);
+    if (!most)
+        return std::nullopt;
+    const auto away = [&](std::size_t i) {
+        return distanceToSegment(points[i], points[from], points[to]);
+    };
+    const double half = std::max(beyond, away(*most) / 2.0);
+    const auto fromMiddle = [&](std::size_t i) {
+        return i - from > to - i ? (i - from) - (to - i) : (to - i) - (i - from);
+    };
+    std::size_t best = *most;
+    for (std::size_t i = from + 1; i < to; ++i)
+        if (fromMiddle(i) < fromMiddle(best) && away(i) > half)
+            best = i;
+    while (best + 1 < to && away(best + 1) > away(best))
+        ++best;
+    while (best - 1 > from && away(best - 1) > away(best))
+        --best;
+    return best;
+}
+
+// How many times over the vertices of a run are looked at before it counts as one that goes to
+// and fro. Others need about twice the number of times the run can be halved.
+constexpr std::size_t kMostLooks = 64;
+
 // Marks the vertices between from and to that simplify() keeps.
 void subdivide(const std::vector<Vec2>& points, std::size_t from, std::size_t to, double tolerance,
-               std::vector<char>& keep) {
+               std::vector<char>& keep, detail::Asking& asking) {
     std::vector<std::pair<std::size_t, std::size_t>> pending{{from, to}};
+    std::size_t looks = 0;
     while (!pending.empty()) {
         const auto [a, b] = pending.back();
         pending.pop_back();
+        looks += b - a;
+        // What comes after b is done, and what comes before `from` as well.
+        const std::size_t done = from + (to - b);
+        if (!asking.mayGoOn(double(done) / double(points.size()), 4 * (b - a)))
+            return;
         // A run that comes back to where it started would become a line of no
         // length, so its farthest vertex stays whatever the tolerance.
         const double beyond =
             distance(points[a], points[b]) <= tol::kSamePoint ? tol::kSamePoint : tolerance;
-        if (const auto at = farthest(points, a, b, beyond)) {
+        // In a hatch drawn in one stroke the farthest vertex is always at an end of the run,
+        // so each step would split off a single line and look at all the others again.
+        const auto at = looks / kMostLooks < to - from ? farthest(points, a, b, beyond)
+                                                       : farNearMiddle(points, a, b, beyond);
+        if (at) {
             keep[*at] = 1;
             pending.push_back({a, *at});
             pending.push_back({*at, b});
@@ -174,14 +214,22 @@ std::optional<std::size_t> longest(std::size_t least, std::size_t last,
 }
 
 void fitLines(const std::vector<Vec2>& points, std::size_t first, std::size_t last,
-              double tolerance, std::vector<Segment>& out) {
+              double tolerance, std::vector<Segment>& out, detail::Asking& asking) {
     std::size_t at = first;
-    while (at < last) {
-        const std::size_t lineEnd = *longest(
-            at + 1, last, [&](std::size_t to) { return lineFits(points, at, to, tolerance); });
-        const std::optional<std::size_t> arcEnd = longest(at + 2, last, [&](std::size_t to) {
-            return arcFits(points, at, to, tolerance).has_value();
+    // Once it was told to stop nothing fits any more, so the search ends too.
+    const auto mayTry = [&](std::size_t to) {
+        return asking.mayGoOn(double(at) / double(points.size()), 10 * (to - at));
+    };
+    while (at < last && !asking.isStopped()) {
+        const auto line = longest(at + 1, last, [&](std::size_t to) {
+            return mayTry(to) && lineFits(points, at, to, tolerance);
         });
+        const std::optional<std::size_t> arcEnd = longest(at + 2, last, [&](std::size_t to) {
+            return mayTry(to) && arcFits(points, at, to, tolerance).has_value();
+        });
+        if (asking.isStopped())
+            return;
+        const std::size_t lineEnd = *line;
         if (arcEnd && *arcEnd > lineEnd) {
             out.push_back(*arcFits(points, at, *arcEnd, tolerance));
             at = *arcEnd;
@@ -278,7 +326,14 @@ bool biarcFits(const Segment& cubic, const std::pair<Segment, Segment>& arcs, do
     return true;
 }
 
-void fitPiece(const Segment& cubic, double tolerance, int halvings, std::vector<Segment>& out) {
+// Trying whether two arcs fit takes some tens of microseconds.
+constexpr std::size_t kStepsPerPiece = 10'000;
+
+// goesOn() is asked before each piece.
+void fitPiece(const Segment& cubic, double tolerance, int halvings, std::vector<Segment>& out,
+              const std::function<bool()>& goesOn) {
+    if (!goesOn())
+        return;
     // A piece no longer than the tolerance lies within it of its chord.
     if (halvings >= kMaxHalvings || cubic.length() <= tolerance) {
         if (cubic.start() != cubic.end())
@@ -291,14 +346,15 @@ void fitPiece(const Segment& cubic, double tolerance, int halvings, std::vector<
         return;
     }
     const auto [left, right] = cubic.split(0.5);
-    fitPiece(left, tolerance, halvings + 1, out);
-    fitPiece(right, tolerance, halvings + 1, out);
+    fitPiece(left, tolerance, halvings + 1, out, goesOn);
+    fitPiece(right, tolerance, halvings + 1, out, goesOn);
 }
 
 // A pair of arcs turns one way each but may turn both ways together; a cubic
 // that changes its way of turning is first cut where it does, so each piece
 // starts with a fair chance of fitting.
-void fitCubic(const Segment& cubic, double tolerance, std::vector<Segment>& out) {
+void fitCubic(const Segment& cubic, double tolerance, std::vector<Segment>& out,
+              const std::function<bool()>& goesOn) {
     // The derivative is 3(At² + Bt + C); the curvature changes sign where
     // cross(derivative, second derivative) does, which is
     // -cross(A, B)t² + 2cross(C, A)t + cross(C, B).
@@ -314,17 +370,22 @@ void fitCubic(const Segment& cubic, double tolerance, std::vector<Segment>& out)
     double done = 0.0;
     for (const double t : inflections) {
         const auto [piece, after] = rest.split((t - done) / (1.0 - done));
-        fitPiece(piece, tolerance, 0, out);
+        fitPiece(piece, tolerance, 0, out, goesOn);
         rest = after;
         done = t;
     }
-    fitPiece(rest, tolerance, 0, out);
+    fitPiece(rest, tolerance, 0, out, goesOn);
 }
 
 } // namespace
 
 Contour simplify(const Contour& contour, double tolerance) {
+    return *simplify(contour, tolerance, {});
+}
+
+std::optional<Contour> simplify(const Contour& contour, double tolerance, const GoesOn& goesOn) {
     tolerance = effective(tolerance);
+    detail::Asking asking(goesOn);
     const std::vector<Segment>& segments = contour.segments();
     const std::size_t n = segments.size();
     const std::vector<Vec2> points = vertices(contour);
@@ -344,10 +405,12 @@ Contour simplify(const Contour& contour, double tolerance) {
     std::size_t from = 0;
     for (std::size_t i = 1; i <= n; ++i) {
         if (keep[i]) {
-            subdivide(points, from, i, tolerance, keep);
+            subdivide(points, from, i, tolerance, keep, asking);
             from = i;
         }
     }
+    if (asking.isStopped())
+        return std::nullopt;
     if (contour.closed() && onlyLines && n >= 3 &&
         std::count(keep.begin(), keep.end() - 1, 1) < 3) {
         // Two vertices would make a closed contour with no inside: keep the one
@@ -378,31 +441,41 @@ Contour simplify(const Contour& contour, double tolerance) {
 }
 
 Contour fitArcs(const Contour& contour, double tolerance) {
+    return *fitArcs(contour, tolerance, {});
+}
+
+std::optional<Contour> fitArcs(const Contour& contour, double tolerance, const GoesOn& goesOn) {
     tolerance = effective(tolerance);
+    detail::Asking asking(goesOn);
     const std::vector<Segment>& segments = contour.segments();
     const std::vector<Vec2> points = vertices(contour);
     std::vector<Segment> out;
     std::size_t i = 0;
-    while (i < segments.size()) {
+    const auto nextPiece = [&] {
+        return asking.mayGoOn(double(i) / double(segments.size()), kStepsPerPiece);
+    };
+    while (i < segments.size() && !asking.isStopped()) {
         switch (segments[i].kind()) {
         case Segment::Kind::Arc:
             out.push_back(segments[i]);
             ++i;
             break;
         case Segment::Kind::Cubic:
-            fitCubic(segments[i], tolerance, out);
+            fitCubic(segments[i], tolerance, out, nextPiece);
             ++i;
             break;
         case Segment::Kind::Line: {
             std::size_t j = i;
             while (j < segments.size() && segments[j].kind() == Segment::Kind::Line)
                 ++j;
-            fitLines(points, i, j, tolerance, out);
+            fitLines(points, i, j, tolerance, out, asking);
             i = j;
             break;
         }
         }
     }
+    if (asking.isStopped())
+        return std::nullopt;
     if (out.empty())
         return contour; // a cubic shorter than the tolerance that ends where it starts
     return made(std::move(out), contour);

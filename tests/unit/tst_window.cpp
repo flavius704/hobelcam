@@ -6281,6 +6281,146 @@ private slots:
         QVERIFY2(!hint.contains(str("not installed")), qPrintable(hint));
     }
 
+    // The styles are listed in the order of the files on the disk, which differs between computers.
+    void plainStyleFirst() {
+        QSettings().remove(str("draw"));
+        const QString family = str("DejaVu Sans");
+        if (!QFontDatabase::styles(family).contains(str("Oblique")))
+            QSKIP("needs a font with an oblique style");
+        LetteringBox box(false);
+        box.findChild<QFontComboBox*>()->setCurrentFont(QFont(family));
+        QCOMPARE(box.lettering().family, family);
+        QCOMPARE(box.lettering().style, str("Book"));
+
+        // Written without the name of a style, it is drawn in the one that the system takes.
+        for (const auto& [weight, isItalic, style] :
+             {std::tuple(400, true, "Oblique"), std::tuple(400, false, "Book"),
+              std::tuple(700, true, "Bold Oblique"), std::tuple(700, false, "Bold")}) {
+            QVERIFY(box.show({str("H"), family, {}, weight, isItalic}));
+            QCOMPARE(box.lettering().style, str(style));
+        }
+    }
+
+    // The names in the list can be others than the one the system says for the same file, as with
+    // "Regular" and "Condensed" in a family that is condensed as a whole.
+    void plainStyleOfEveryFont() {
+        QSettings().remove(str("draw"));
+        LetteringBox box(false);
+        auto* families = box.findChild<QFontComboBox*>();
+        QStringList wrong;
+        for (const QString& family : QFontDatabase::families()) {
+            if (!QFontDatabase::isScalable(family))
+                continue;
+            const auto isPlain = [&](const QString& style) {
+                return QFontDatabase::weight(family, style) == QFont::Normal &&
+                       QFontDatabase::font(family, style, 10).style() == QFont::StyleNormal;
+            };
+            families->setCurrentFont(QFont(family));
+            const Lettering now = box.lettering();
+            const QStringList styles = QFontDatabase::styles(family);
+            if (now.family == family && !isPlain(now.style) && std::ranges::any_of(styles, isPlain))
+                wrong << str("%1: %2 of %3").arg(family, now.style, styles.join(str(", ")));
+        }
+        QVERIFY2(wrong.isEmpty(), qPrintable(wrong.join(u'\n')));
+    }
+
+    // Also in a family without a normal weight, such as one that is light as a whole.
+    void uprightStyleOfEveryFont() {
+        QSettings().remove(str("draw"));
+        LetteringBox box(false);
+        auto* families = box.findChild<QFontComboBox*>();
+        QStringList slanted;
+        for (const QString& family : QFontDatabase::families()) {
+            if (!QFontDatabase::isScalable(family))
+                continue;
+            const auto isUpright = [&](const QString& style) {
+                return QFontDatabase::font(family, style, 10).style() == QFont::StyleNormal;
+            };
+            families->setCurrentFont(QFont(family));
+            const Lettering now = box.lettering();
+            const QStringList styles = QFontDatabase::styles(family);
+            if (now.family == family && !isUpright(now.style) &&
+                std::ranges::any_of(styles, isUpright))
+                slanted << str("%1: %2 of %3").arg(family, now.style, styles.join(str(", ")));
+        }
+        QVERIFY2(slanted.isEmpty(), qPrintable(slanted.join(u'\n')));
+    }
+
+    // Whatever the commands draw is shown as installed.
+    void obliqueStyleOfEveryFont() {
+        QSettings().remove(str("draw"));
+        LetteringBox box(false);
+        int tried = 0;
+        QStringList lost;
+        for (const QString& family : QFontDatabase::families()) {
+            if (!QFontDatabase::isScalable(family))
+                continue;
+            for (const QString& style : QFontDatabase::styles(family)) {
+                if (QFontDatabase::font(family, style, 10).style() != QFont::StyleOblique)
+                    continue;
+                doc::TextShape shape;
+                shape.text = str("H");
+                shape.family = family;
+                shape.weight = std::clamp(QFontDatabase::weight(family, style), 1, 1000);
+                shape.italic = true;
+                shape.em = 10.0;
+                if (!hobel::text::outlineOf(shape))
+                    continue;
+                ++tried;
+                if (!box.show({shape.text, family, {}, shape.weight, true}))
+                    lost << str("%1 %2").arg(family).arg(shape.weight);
+            }
+        }
+        if (tried == 0)
+            QSKIP("needs a font with an oblique style");
+        QVERIFY2(lost.isEmpty(), qPrintable(lost.join(u'\n')));
+    }
+
+    void halfACharacter_data() {
+        QTest::addColumn<QString>("words");
+        QTest::addColumn<bool>("isWhole");
+        const QChar high(0xd835), low(0xdd38);
+        QTest::newRow("first half") << str("a") + high + str("b") << false;
+        QTest::newRow("second half") << str("a") + low + str("b") << false;
+        QTest::newRow("at the end") << str("ab") + high << false;
+        QTest::newRow("wrong order") << str("a") + low + high << false;
+        QTest::newRow("whole") << str("a") + high + low << true;
+    }
+    // Refused before the click, also along a line.
+    void halfACharacter() {
+        QFETCH(const QString, words);
+        QFETCH(const bool, isWhole);
+        QSettings().remove(str("draw"));
+        const QString family = str("DejaVu Sans");
+        if (!QFontDatabase::families().contains(family))
+            QSKIP("needs a font with many scripts");
+        Workshop shop(0);
+        QCOMPARE(run(shop.project(), "draw.arc",
+                     {{str("on"), layerIds(shop)[0]},
+                      {str("centre"), QJsonArray{300, 100}},
+                      {str("radius"), 200},
+                      {str("start"), 0},
+                      {str("sweep"), 180}}),
+                 QString());
+        QVERIFY(hasObjects(shop, 1) && shop.settles());
+        action(shop.window, "Text")->trigger();
+        const Writing writing{shop};
+        for (const int place : {0, 1}) {
+            writing.choose("place", place);
+            writing.box<QFontComboBox>("family").setCurrentFont(QFont(family));
+            writing.text().setPlainText(words);
+            shop.go({300, 300});
+            if (isWhole) {
+                QVERIFY2(writing.hasLetters(), qPrintable(writing.strip.hint()));
+                continue;
+            }
+            QVERIFY(until([&] { return !shop.canvas().drawing()->why().isEmpty(); }));
+            QVERIFY2(shop.canvas().drawing()->why().contains(str("half a character")),
+                     qPrintable(shop.canvas().drawing()->why()));
+            QVERIFY(!shop.canvas().drawing()->letters());
+        }
+    }
+
     // Several makers can have a family of one name. A text that leaves the maker out has a font
     // if the commands find one, whichever of them has its weight.
     void fontWithoutItsMaker() {
@@ -17992,9 +18132,10 @@ private slots:
         action(shop.window, "Text")->trigger();
         const Writing writing{shop};
         const QString lacking = str("Long words ") + QChar(0xE123);
-        writing.text().setPlainText(lacking);
         shop.go({250, 150});
         writing.strip.type(str("x 50"));
+        // Last, or the window may know before the click that a letter is missing and ask nobody.
+        writing.text().setPlainText(lacking);
         shop.click({300, 200});
         QCOMPARE(writing.text().toPlainText(), QString());
         shop.go({350, 250}); // and the field shows where the mouse is
@@ -18037,9 +18178,10 @@ private slots:
         action(shop.window, "Text")->trigger();
         const Writing writing{shop};
         const QString lacking = str("Long words ") + QChar(0xE123);
-        writing.text().setPlainText(lacking);
         shop.go({250, 150});
         writing.strip.type(str("x 50"));
+        // Last, or the window may know before the click that a letter is missing and ask nobody.
+        writing.text().setPlainText(lacking);
         shop.click({300, 200});
         shop.go({350, 250});
         QLineEdit& line = writing.strip.number("x");
@@ -18360,8 +18502,9 @@ private slots:
         const Writing writing{shop};
         const QString lacking = str("Long words ") + QChar(0xE123);
         shop.go({250, 150});
-        writing.text().setPlainText(lacking);
         writing.strip.type(str("x 50 y 60"));
+        // Last, or the window may know before the click that a letter is missing and ask nobody.
+        writing.text().setPlainText(lacking);
         writing.strip.enter("y");
         QCOMPARE(writing.text().toPlainText(), QString());
         shop.go({300, 200});
@@ -18382,8 +18525,9 @@ private slots:
         const Writing writing{shop};
         const QString lacking = str("Long words ") + QChar(0xE123);
         shop.go({250, 150});
-        writing.text().setPlainText(lacking);
         writing.strip.type(str("x 50.12345 y 60.12345"));
+        // Last, or the window may know before the click that a letter is missing and ask nobody.
+        writing.text().setPlainText(lacking);
         writing.strip.enter("y");
         shop.go({300, 200});
         writing.strip.type(str("y 7"));
@@ -18401,6 +18545,46 @@ private slots:
         // The next drag of the mouse leaves the typed place alone.
         shop.go({310, 210});
         QCOMPARE(shop.canvas().drawing()->numbers()[0], 50.12345);
+    }
+
+    // The preview was quicker than the click. Nobody is asked then, and nothing may get lost: the
+    // text, its numbers and the reason stay, and once the letter is gone the same click draws it.
+    void missingLetterKnownBeforeTheClick() {
+        QSettings().remove(str("draw"));
+        Workshop shop(0);
+        shop.canvas().setSnapping(false);
+        action(shop.window, "Text")->trigger();
+        const Writing writing{shop};
+        const QString lacking = str("Long words ") + QChar(0xE123);
+        shop.go({250, 150});
+        writing.strip.type(str("x 50"));
+        writing.text().setPlainText(lacking);
+        QVERIFY(until([&] { return writing.strip.hint().contains(str("Choose a font")); }));
+        const auto isAllThere = [&] {
+            const Drawing* drawing = shop.canvas().drawing();
+            return drawing && writing.text().toPlainText() == lacking &&
+                   drawing->lettering().text == lacking && drawing->isTyped(0) &&
+                   drawing->numbers()[0] == 50.0 && writing.strip.number("x").text() == str("50") &&
+                   writing.strip.hint().contains(str("Choose a font"));
+        };
+        shop.click({300, 200});
+        QVERIFY(isAllThere());
+        QVERIFY(writing.text().hasFocus());
+        writing.strip.enter("x");
+        QVERIFY(isAllThere());
+        QVERIFY(shop.settles());
+        QVERIFY(isAllThere());
+        QCOMPARE(shop.messages, QStringList{});
+        QCOMPARE(objectsIn(shop.project()), std::size_t(0));
+        // Nor does it get lost with the tool.
+        action(shop.window, "Select")->trigger();
+        action(shop.window, "Text")->trigger();
+        QCOMPARE(writing.text().toPlainText(), lacking);
+        writing.text().setPlainText(str("Long words"));
+        shop.click({300, 200});
+        QVERIFY(hasObjects(shop, 1));
+        QCOMPARE(writing.shape(0)[str("text")].toString(), str("Long words"));
+        QCOMPARE(writing.text().toPlainText(), QString());
     }
 
     // Half a number is no reason either, and it can be typed to its end.
@@ -19026,6 +19210,513 @@ private slots:
         QVERIFY(until([&] { return !isAsked(); }));
         QCOMPARE(window.projectCount(), 1);
         window.close();
+        QVERIFY(until([&] { return window.projectCount() == 0 && !window.isVisible(); }));
+    }
+
+    // Three projects, and the shown one asks about its changes. The save or the export of
+    // another one is refused meanwhile. Each question gets its own answer, and only what the
+    // person agreed to closes.
+    void quittingEndsWithARefusalElsewhere_data() {
+        QTest::addColumn<QString>("entry");
+        QTest::addColumn<QString>("answer");
+        for (const char* answer : {"Save", "Don't Save", "Cancel"}) {
+            QTest::addRow("save as, %s", answer) << str("Save As...") << str(answer);
+            QTest::addRow("export, %s", answer) << str("Export Sheet...") << str(answer);
+        }
+    }
+    void quittingEndsWithARefusalElsewhere() {
+        QFETCH(const QString, entry);
+        QFETCH(const QString, answer);
+        for (const char* name : {"a.hbl", "b.hbl", "c.hbl"})
+            makeFile(name);
+        MainWindow window(hosts());
+        window.show();
+        for (const char* name : {"c.hbl", "b.hbl", "a.hbl"})
+            window.openProject(file(name));
+        QVERIFY(shows(window, 0) && shows(window, 1) && shows(window, 2));
+        QVERIFY(draw(window, 1, 200) && draw(window, 2, 200));
+        const auto pid = static_cast<pid_t>(pidOf(window.project(1)->client().path()));
+        window.findChild<QTabWidget*>()->setCurrentIndex(1);
+        QCOMPARE(::kill(pid, SIGSTOP), 0);
+        action(window, qPrintable(entry))->trigger();
+        QVERIFY(chooseFile(window, file(entry == u"Save As..." ? "none/x.hbl" : "none/x.svg")));
+        window.findChild<QTabWidget*>()->setCurrentIndex(2);
+        window.close();
+        const auto boxWith = [&](const char* words) {
+            QMessageBox* found = nullptr;
+            for (QMessageBox* box : window.findChildren<QMessageBox*>())
+                if (box->text().contains(str(words)))
+                    found = box;
+            return found;
+        };
+        QVERIFY(until([&] { return boxWith("Save the changes to a"); }));
+        QCOMPARE(::kill(pid, SIGCONT), 0);
+        QVERIFY(until([&] { return boxWith("was not "); }));
+        QVERIFY(boxWith("Save the changes to a")); // that one is still to be answered
+        QVERIFY(press(boxWith("Save the changes to a"), qPrintable(answer)));
+        const int left = answer == u"Cancel" ? 3 : 2;
+        QVERIFY(until([&] { return window.projectCount() == left; }));
+        QTest::qWait(500);
+        QCOMPARE(window.projectCount(), left);
+        QVERIFY(window.isVisible());
+        QVERIFY(press(boxWith("was not "), "OK"));
+        QVERIFY(until([&] { return window.findChildren<QMessageBox*>().isEmpty(); }));
+
+        // Quitting again asks about what is not saved, one after the other.
+        window.close();
+        if (answer == u"Cancel") {
+            QVERIFY(until([&] { return boxWith("Save the changes to a"); }));
+            QVERIFY(press(boxWith("Save the changes to a"), "Don't Save"));
+        }
+        QVERIFY(until([&] { return boxWith("Save the changes to b"); }));
+        QVERIFY(press(boxWith("Save the changes to b"), "Save"));
+        QVERIFY(until([&] { return window.projectCount() == 0 && !window.isVisible(); }));
+        MainWindow again(hosts());
+        again.openProject(file("a.hbl"));
+        again.openProject(file("b.hbl"));
+        QVERIFY(shows(again, 0) && shows(again, 1));
+        QCOMPARE(objectsIn(again.project(0)->client()), std::size_t(answer == u"Save" ? 2 : 1));
+        QCOMPARE(objectsIn(again.project(1)->client()), std::size_t(2));
+    }
+
+    // While quitting waits for the shown project, the other one is closed by its cross, or its
+    // host dies. Both still end as they do without quitting.
+    void quittingWhileAnotherGoesItself_data() {
+        QTest::addColumn<QString>("what");
+        for (const char* what : {"cross", "cross and refused", "host dies", "own host dies"})
+            QTest::newRow(what) << str(what);
+    }
+    void quittingWhileAnotherGoesItself() {
+        QFETCH(const QString, what);
+        makeFile("a.hbl");
+        makeFile("b.hbl");
+        Hosts slow = hosts();
+        slow.program = str(HOBEL_SLOW_HOST);
+        MainWindow window(slow);
+        window.show();
+        window.openProject(file("a.hbl"));
+        window.openProject(file("b.hbl"));
+        QVERIFY(shows(window, 0) && shows(window, 1));
+        auto* tabs = window.findChild<QTabWidget*>();
+        const QPointer<ProjectTab> a = window.project(0);
+        const QPointer<ProjectTab> b = window.project(1);
+        const auto pidA = static_cast<pid_t>(pidOf(a->client().path()));
+        const auto pidB = static_cast<pid_t>(pidOf(b->client().path()));
+        const bool isRefused = what != u"cross" && what != u"host dies";
+        QCOMPARE(::kill(pidB, SIGSTOP), 0);
+        action(window, "Export Sheet...")->trigger();
+        QVERIFY(chooseFile(window, file(isRefused ? "none/b.svg" : "b.svg")));
+        tabs->setCurrentIndex(0);
+        action(window, "Export Sheet...")->trigger();
+        QVERIFY(chooseFile(window, file("slow.svg")));
+        window.close();
+        if (what.startsWith(u"cross"))
+            emit tabs->tabCloseRequested(1);
+        QTest::qWait(200);
+        if (what == u"own host dies")
+            QCOMPARE(::kill(pidA, SIGKILL), 0);
+        QCOMPARE(::kill(pidB, what == u"host dies" ? SIGKILL : SIGCONT), 0);
+        if (!isRefused) {
+            QVERIFY(until([&] { return window.projectCount() == 0 && !window.isVisible(); }));
+            return;
+        }
+        QVERIFY(until([&] {
+            const auto boxes = window.findChildren<QMessageBox*>();
+            return std::ranges::any_of(boxes, [](const QMessageBox* box) {
+                return box->text().contains(str("was not exported"));
+            });
+        }));
+        QTest::qWait(2500);
+        QVERIFY(b && window.isVisible());
+        QCOMPARE(b->client().state(), ProjectClient::State::Ready);
+        QCOMPARE(window.findChildren<QMessageBox*>().size(), 1);
+        QVERIFY(press(question(window), "OK"));
+        QTest::qWait(100);
+        QVERIFY(b);
+        window.close();
+        QVERIFY(until([&] { return window.projectCount() == 0 && !window.isVisible(); }));
+    }
+
+    // Quitting is asked for twice, the second time behind the back of the question.
+    void quitsAgainPastTheQuestion() {
+        makeFile("a.hbl");
+        makeFile("b.hbl");
+        write("c.svg", "mine");
+        Hosts slow = hosts();
+        slow.program = str(HOBEL_SLOW_HOST);
+        MainWindow window(slow);
+        window.show();
+        window.openProject(file("a.hbl"));
+        window.openProject(file("b.hbl"));
+        QVERIFY(shows(window, 0) && shows(window, 1));
+        const auto pid = static_cast<pid_t>(pidOf(window.project(1)->client().path()));
+        QCOMPARE(::kill(pid, SIGSTOP), 0);
+        action(window, "Export Sheet...")->trigger();
+        QVERIFY(chooseFile(window, file("c.svg")));
+        window.findChild<QTabWidget*>()->setCurrentIndex(0);
+        action(window, "Export Sheet...")->trigger();
+        QVERIFY(chooseFile(window, file("slow.svg")));
+        window.close();
+        window.close(); // twice quickly is once
+        QTest::qWait(200);
+        QCOMPARE(::kill(pid, SIGCONT), 0);
+        QMessageBox* box = question(window);
+        QVERIFY(box && box->text().contains(str("There is a file named")));
+        // Nobody can do this with the mouse: the question is modal.
+        QCOMPARE(box->windowModality(), Qt::WindowModal);
+        QVERIFY(until([&] { return window.projectCount() < 2; }));
+        QTest::qWait(500);
+        QCOMPARE(window.projectCount(), 1);
+        QVERIFY(press(question(window), "Overwrite"));
+        window.close();
+        QVERIFY(until([&] { return window.projectCount() == 0 && !window.isVisible(); }));
+        QVERIFY(contentOf("c.svg") != QByteArray("mine"));
+    }
+
+    // The shown project does not get ready. The question whether to close it without waiting
+    // stays when another one is refused something, and it is about the shown one only.
+    void quittingWithoutWaitingEndsToo_data() {
+        QTest::addColumn<QString>("answer");
+        QTest::newRow("closed") << str("Close Without Waiting");
+        QTest::newRow("cancelled") << str("Cancel");
+    }
+    void quittingWithoutWaitingEndsToo() {
+        QFETCH(const QString, answer);
+        makeFile("a.hbl");
+        makeFile("b.hbl");
+        MainWindow window(hosts());
+        window.show();
+        window.openProject(file("a.hbl"));
+        window.openProject(file("b.hbl"));
+        QVERIFY(shows(window, 0) && shows(window, 1));
+        const auto pidA = static_cast<pid_t>(pidOf(window.project(0)->client().path()));
+        const auto pidB = static_cast<pid_t>(pidOf(window.project(1)->client().path()));
+        for (const int i : {1, 0}) {
+            window.findChild<QTabWidget*>()->setCurrentIndex(i);
+            QCOMPARE(::kill(i == 1 ? pidB : pidA, SIGSTOP), 0);
+            action(window, "Export Sheet...")->trigger();
+            QVERIFY(chooseFile(window, file(i == 1 ? "none/b.svg" : "a.svg")));
+        }
+        window.close();
+        const auto boxWith = [&](const char* words) {
+            QMessageBox* found = nullptr;
+            for (QMessageBox* box : window.findChildren<QMessageBox*>())
+                if (box->text().contains(str(words)))
+                    found = box;
+            return found;
+        };
+        QVERIFY(until([&] { return boxWith("Close a"); }));
+        QCOMPARE(::kill(pidB, SIGCONT), 0);
+        QVERIFY(until([&] { return boxWith("b.svg was not exported"); }));
+        QVERIFY(boxWith("Close a"));
+        QVERIFY(press(boxWith("Close a"), qPrintable(answer)));
+        QCOMPARE(::kill(pidA, SIGCONT), 0);
+        const int left = answer == u"Cancel" ? 2 : 1;
+        QVERIFY(until([&] { return window.projectCount() == left; }));
+        QTest::qWait(1500);
+        QCOMPARE(window.projectCount(), left);
+        QVERIFY(window.isVisible());
+        QVERIFY(press(boxWith("b.svg was not exported"), "OK"));
+        window.close();
+        QVERIFY(until([&] { return window.projectCount() == 0 && !window.isVisible(); }));
+    }
+
+    // An export that succeeds says what is not exactly as in the project.
+    void staysWithTheNotesOfAnotherProject() {
+        makeFile("a.hbl");
+        makeFile("b.hbl");
+        Hosts slow = hosts();
+        slow.program = str(HOBEL_SLOW_HOST);
+        MainWindow window(slow);
+        window.show();
+        window.openProject(file("a.hbl"));
+        window.openProject(file("b.hbl"));
+        QVERIFY(shows(window, 0) && shows(window, 1));
+        auto* tabs = window.findChild<QTabWidget*>();
+        tabs->setCurrentIndex(1);
+        auto& b = const_cast<ProjectClient&>(window.project(1)->client());
+        QCOMPARE(run(b, "draw.curve",
+                     obj({{"on", str("l1")},
+                          {"points", QJsonArray{QJsonArray{0, 100}, QJsonArray{30, 150},
+                                                QJsonArray{60, 50}, QJsonArray{90, 100}}}})),
+                 QString());
+        QCOMPARE(run(b, "project.save", {{str("path"), b.path()}, {str("overwrite"), false}}),
+                 QString());
+        const auto pid = static_cast<pid_t>(pidOf(b.path()));
+        QCOMPARE(::kill(pid, SIGSTOP), 0);
+        action(window, "Export Sheet...")->trigger();
+        QVERIFY(chooseFile(window, file("b.dxf")));
+        tabs->setCurrentIndex(0);
+        action(window, "Export Sheet...")->trigger();
+        QVERIFY(chooseFile(window, file("slow.svg")));
+        window.close();
+        QTest::qWait(100);
+        QCOMPARE(::kill(pid, SIGCONT), 0);
+        QMessageBox* box = question(window);
+        QVERIFY(box && box->text().contains(str("Not exactly as in the project")));
+        QVERIFY(until([&] { return window.projectCount() < 2; }));
+        QTest::qWait(500);
+        QCOMPARE(window.projectCount(), 1);
+    }
+
+    // Or if it is the project itself that is being closed.
+    void staysWithItsOwnNotes() {
+        makeFile("a.hbl");
+        Hosts slow = hosts();
+        slow.program = str(HOBEL_SLOW_HOST);
+        MainWindow window(slow);
+        window.show();
+        window.openProject(file("a.hbl"));
+        QVERIFY(shows(window, 0));
+        auto& a = const_cast<ProjectClient&>(window.project(0)->client());
+        QCOMPARE(run(a, "draw.curve",
+                     obj({{"on", str("l1")},
+                          {"points", QJsonArray{QJsonArray{0, 100}, QJsonArray{30, 150},
+                                                QJsonArray{60, 50}, QJsonArray{90, 100}}}})),
+                 QString());
+        QCOMPARE(run(a, "project.save", {{str("path"), a.path()}, {str("overwrite"), false}}),
+                 QString());
+        action(window, "Export Sheet...")->trigger();
+        QVERIFY(chooseFile(window, file("slow.dxf")));
+        action(window, "Close Project")->trigger();
+        // The question whether to wait comes first, and goes away by itself.
+        QMessageBox* box = nullptr;
+        QVERIFY(until([&] {
+            box = question(window);
+            return box && box->text().contains(str("Not exactly as in the project"));
+        }));
+        QTest::qWait(500);
+        QCOMPARE(window.projectCount(), 1);
+        box->accept();
+        action(window, "Close Project")->trigger();
+        QVERIFY(until([&] { return window.projectCount() == 0; }));
+    }
+
+    // A curve is an arc in a DXF file, and the export says so.
+    static bool drawCurve(MainWindow& window, int index, bool isSaved) {
+        auto& c = const_cast<ProjectClient&>(window.project(index)->client());
+        return run(c, "draw.curve",
+                   obj({{"on", str("l1")},
+                        {"points", QJsonArray{QJsonArray{0, 100}, QJsonArray{30, 150},
+                                              QJsonArray{60, 50}, QJsonArray{90, 100}}}}))
+                   .isEmpty() &&
+               (!isSaved ||
+                run(c, "project.save", {{str("path"), c.path()}, {str("overwrite"), false}})
+                    .isEmpty());
+    }
+    static QList<QMessageBox*> boxesWith(const MainWindow& window, const char* words) {
+        QList<QMessageBox*> found;
+        for (QMessageBox* box : window.findChildren<QMessageBox*>())
+            if (box->isVisible() && box->text().contains(str(words)))
+                found << box;
+        return found;
+    }
+
+    // Both projects have notes, the one that is closing and the one still to come.
+    void staysWithTheNotesOfTwoProjects() {
+        makeFile("a.hbl");
+        makeFile("b.hbl");
+        Hosts slow = hosts();
+        slow.program = str(HOBEL_SLOW_HOST);
+        MainWindow window(slow);
+        window.show();
+        window.openProject(file("a.hbl"));
+        window.openProject(file("b.hbl"));
+        QVERIFY(shows(window, 0) && shows(window, 1));
+        QVERIFY(drawCurve(window, 0, true) && drawCurve(window, 1, true));
+        for (const int i : {1, 0}) {
+            window.findChild<QTabWidget*>()->setCurrentIndex(i);
+            action(window, "Export Sheet...")->trigger();
+            QVERIFY(chooseFile(window, file(i == 1 ? "slow-b.dxf" : "slow-a.dxf")));
+        }
+        window.close();
+        QVERIFY(until([&] { return boxesWith(window, "Not exactly").size() == 2; }));
+        QTest::qWait(1500); // no question about waiting comes after it
+        QCOMPARE(window.projectCount(), 2);
+        QCOMPARE(window.findChildren<QMessageBox*>().size(), 2);
+        for (QMessageBox* box : boxesWith(window, "Not exactly"))
+            QVERIFY(press(box, "OK"));
+        QTest::qWait(300);
+        QCOMPARE(window.projectCount(), 2);
+        window.close();
+        QVERIFY(until([&] { return window.projectCount() == 0 && !window.isVisible(); }));
+        QVERIFY(contentOf("slow-a.dxf").contains("ENTITIES"));
+        QVERIFY(contentOf("slow-b.dxf").contains("ENTITIES"));
+    }
+
+    // The person does not wait, and is asked about the changes when the notes come. Nothing
+    // closes unasked, and closing again asks again.
+    void notesWhileAskedAboutChanges() {
+        makeFile("a.hbl");
+        Hosts slow = hosts();
+        slow.program = str(HOBEL_SLOW_HOST);
+        MainWindow window(slow);
+        window.show();
+        window.openProject(file("a.hbl"));
+        QVERIFY(shows(window, 0) && drawCurve(window, 0, false));
+        action(window, "Export Sheet...")->trigger();
+        QVERIFY(chooseFile(window, file("slow.dxf")));
+        window.close();
+        QVERIFY(press(question(window), "Close Without Waiting"));
+        QVERIFY(until([&] { return !boxesWith(window, "Save the changes").isEmpty(); }));
+        QVERIFY(until([&] { return !boxesWith(window, "Not exactly").isEmpty(); }));
+        QTest::qWait(300);
+        QCOMPARE(boxesWith(window, "Save the changes").size(), 1);
+        QCOMPARE(window.projectCount(), 1);
+        QVERIFY(window.isVisible());
+        QVERIFY(press(boxesWith(window, "Not exactly").front(), "OK"));
+        QVERIFY(press(boxesWith(window, "Save the changes").front(), "Cancel"));
+        QTest::qWait(300);
+        window.close();
+        QVERIFY(until([&] { return !boxesWith(window, "Save the changes").isEmpty(); }));
+        QVERIFY(press(question(window), "Save"));
+        QVERIFY(until([&] { return window.projectCount() == 0 && !window.isVisible(); }));
+        MainWindow again(hosts());
+        again.openProject(file("a.hbl"));
+        QVERIFY(shows(again, 0));
+        QCOMPARE(objectsIn(again.project(0)->client()), std::size_t(2));
+    }
+
+    // The same with the name of a new project half typed.
+    void notesWhileAskedForAName() {
+        Hosts slow = hosts();
+        slow.program = str(HOBEL_SLOW_HOST);
+        MainWindow window(slow);
+        window.show();
+        window.newProject({600, 400});
+        QVERIFY(shows(window, 0) && drawCurve(window, 0, false));
+        action(window, "Export Sheet...")->trigger();
+        QVERIFY(chooseFile(window, file("slow.dxf")));
+        window.close();
+        QVERIFY(press(question(window), "Close Without Waiting"));
+        QVERIFY(until([&] { return !boxesWith(window, "Save the changes").isEmpty(); }));
+        QVERIFY(press(question(window), "Save"));
+        QVERIFY(until([&] { return window.findChild<QFileDialog*>() != nullptr; }));
+        QVERIFY(boxesWith(window, "Not exactly").isEmpty());
+        QVERIFY(until([&] { return !boxesWith(window, "Not exactly").isEmpty(); }));
+        QTest::qWait(300);
+        QVERIFY(window.findChild<QFileDialog*>());
+        QVERIFY(press(boxesWith(window, "Not exactly").front(), "OK"));
+        QVERIFY(chooseFile(window, file("new.hbl")));
+        QVERIFY(until([&] { return window.projectCount() == 0 && !window.isVisible(); }));
+        QVERIFY(QFile::exists(file("new.hbl")));
+    }
+
+    // Two exports, and closing waits for both. The person has both notes to read, also if they
+    // chose at the question about waiting to stay.
+    void staysWithTheNotesOfTwoExports_data() {
+        QTest::addColumn<bool>("isCancelled");
+        QTest::newRow("waiting") << false;
+        QTest::newRow("cancelled") << true;
+    }
+    void staysWithTheNotesOfTwoExports() {
+        QFETCH(const bool, isCancelled);
+        makeFile("a.hbl");
+        Hosts slow = hosts();
+        slow.program = str(HOBEL_SLOW_HOST);
+        MainWindow window(slow);
+        window.show();
+        window.openProject(file("a.hbl"));
+        QVERIFY(shows(window, 0) && drawCurve(window, 0, true));
+        for (const char* name : {"slow-1.dxf", "slow-2.dxf"}) {
+            action(window, "Export Sheet...")->trigger();
+            QVERIFY(chooseFile(window, file(name)));
+        }
+        window.close();
+        if (isCancelled)
+            QVERIFY(press(question(window), "Cancel"));
+        QVERIFY(until([&] { return boxesWith(window, "Not exactly").size() == 2; }));
+        QTest::qWait(1500);
+        QCOMPARE(window.projectCount(), 1);
+        QCOMPARE(window.findChildren<QMessageBox*>().size(), 2);
+        for (QMessageBox* box : boxesWith(window, "Not exactly"))
+            QVERIFY(press(box, "OK"));
+        window.close();
+        QVERIFY(until([&] { return window.projectCount() == 0 && !window.isVisible(); }));
+    }
+
+    // The person does not wait for the shown one and is asked about its changes. The notes of
+    // the other one end quitting, but leave that question alone, and its answer still counts.
+    void notesElsewhereWhileAskedAboutChanges_data() {
+        QTest::addColumn<QString>("answer");
+        for (const char* answer : {"Save", "Don't Save", "Cancel"})
+            QTest::newRow(answer) << str(answer);
+    }
+    void notesElsewhereWhileAskedAboutChanges() {
+        QFETCH(const QString, answer);
+        makeFile("a.hbl");
+        makeFile("b.hbl");
+        Hosts slow = hosts();
+        slow.program = str(HOBEL_SLOW_HOST);
+        MainWindow window(slow);
+        window.show();
+        window.openProject(file("a.hbl"));
+        window.openProject(file("b.hbl"));
+        QVERIFY(shows(window, 0) && shows(window, 1));
+        QVERIFY(drawCurve(window, 0, false) && drawCurve(window, 1, true));
+        const auto pid = static_cast<pid_t>(pidOf(window.project(1)->client().path()));
+        QCOMPARE(::kill(pid, SIGSTOP), 0);
+        for (const int i : {1, 0}) {
+            window.findChild<QTabWidget*>()->setCurrentIndex(i);
+            action(window, "Export Sheet...")->trigger();
+            QVERIFY(chooseFile(window, file(i == 1 ? "b.dxf" : "slow-a.dxf")));
+        }
+        window.close();
+        QVERIFY(press(question(window), "Close Without Waiting"));
+        QVERIFY(until([&] { return !boxesWith(window, "Save the changes to a").isEmpty(); }));
+        QVERIFY(until([&] { return boxesWith(window, "Not exactly").size() == 1; }));
+        QCOMPARE(::kill(pid, SIGCONT), 0);
+        QVERIFY(until([&] { return boxesWith(window, "Not exactly").size() == 2; }));
+        QTest::qWait(300);
+        QCOMPARE(window.projectCount(), 2);
+        QCOMPARE(boxesWith(window, "Save the changes to a").size(), 1);
+        QVERIFY(press(boxesWith(window, "Save the changes to a").front(), qPrintable(answer)));
+        const int left = answer == u"Cancel" ? 2 : 1;
+        QVERIFY(until([&] { return window.projectCount() == left; }));
+        QTest::qWait(500);
+        QCOMPARE(window.projectCount(), left);
+        QVERIFY(window.isVisible());
+        QCOMPARE(boxesWith(window, "to b.dxf").size(), 1);
+        MainWindow again(hosts());
+        if (answer != u"Cancel") {
+            again.openProject(file("a.hbl"));
+            QVERIFY(shows(again, 0));
+            QCOMPARE(objectsIn(again.project(0)->client()), std::size_t(answer == u"Save" ? 2 : 1));
+        }
+    }
+
+    // The host is told to close before the answer of the export is read.
+    void notesWhileTheHostCloses_data() {
+        QTest::addColumn<bool>("isSaved");
+        QTest::newRow("saved") << true;
+        QTest::newRow("unsaved") << false;
+    }
+    void notesWhileTheHostCloses() {
+        QFETCH(const bool, isSaved);
+        makeFile("a.hbl");
+        makeFile("b.hbl");
+        MainWindow window(hosts());
+        window.show();
+        window.openProject(file("b.hbl"));
+        window.openProject(file("a.hbl"));
+        QVERIFY(shows(window, 0) && shows(window, 1) && drawCurve(window, 1, isSaved));
+        const auto pid = static_cast<pid_t>(pidOf(window.project(1)->client().path()));
+        QCOMPARE(::kill(pid, SIGSTOP), 0);
+        action(window, "Export Sheet...")->trigger();
+        QVERIFY(chooseFile(window, file("a.dxf")));
+        window.close();
+        QVERIFY(press(question(window), "Close Without Waiting"));
+        QCOMPARE(::kill(pid, SIGCONT), 0);
+        if (!isSaved) {
+            QVERIFY(until([&] {
+                return !boxesWith(window, "Save the changes").isEmpty() ||
+                       !boxesWith(window, "Not exactly").isEmpty();
+            }));
+            QTest::qWait(500);
+            QCOMPARE(window.projectCount(), 2);
+            QCOMPARE(boxesWith(window, "Save the changes").size(), 1);
+            QVERIFY(press(boxesWith(window, "Save the changes").front(), "Don't Save"));
+        }
         QVERIFY(until([&] { return window.projectCount() == 0 && !window.isVisible(); }));
     }
 

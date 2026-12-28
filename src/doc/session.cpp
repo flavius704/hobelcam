@@ -653,8 +653,14 @@ Result<bool> Session::replayOne(const Commit& commit) {
 }
 
 void Session::makeRoom() {
-    m_history.versions.reserve(m_history.cursor + 2);
-    m_history.steps.reserve(m_history.cursor + 1);
+    // Not just for one more: each step would copy both lists, and leave a gap in the memory that
+    // the next, longer ones do not fit in.
+    const auto roomFor = [](auto& list, std::size_t count) {
+        if (list.capacity() < count)
+            list.reserve(std::max(count, 2 * list.capacity()));
+    };
+    roomFor(m_history.versions, m_history.cursor + 2);
+    roomFor(m_history.steps, m_history.cursor + 1);
 }
 
 void Session::commitStep(ProjectPtr project, const StepInfo& step) {

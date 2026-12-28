@@ -329,6 +329,10 @@ bool NodeHand::canBeNodeAt(Vec2 place) const {
 }
 
 void NodeHand::click() {
+    // Chosen by hand, also if it is the one that is edited already: what is ordered next is about
+    // this one and not about what an order before it is going to select.
+    if (!m_press->isAdding && m_canvas.index().at(m_press->from, m_canvas.reach()))
+        emit m_canvas.chosen();
     // Something else that is there is edited next.
     const auto takesAnother = [this](const Press& press) {
         if (press.isAdding)

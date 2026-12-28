@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: EUPL-1.2
+[Desktop Entry]
+Type=Application
+Version=1.1
+Name=HobelCAM
+GenericName=CNC Vector Program
+Comment=Draw and prepare vectors for CNC machines
+Exec=hobelcam %F
+Icon=hobelcam
+Terminal=false
+Categories=Graphics;2DGraphics;VectorGraphics;
+Keywords=CNC;CAM;CAD;DXF;router;
+MimeType=application/x-hobelcam;

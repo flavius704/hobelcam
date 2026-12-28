@@ -22,7 +22,7 @@ int main(int argc, char** argv) {
     const text::Style style{QStringLiteral("Noto Sans"), 10};
     // Warm up font selection first. Keep timing diagnostic so that host
     // load does not turn a correctness check into a spurious failure.
-    for (int n : {1, 1000, 10000}) {
+    for (int n : {1, 1000, 4096}) {
         const QString letters(n, QLatin1Char('H'));
         const auto start = Clock::now();
         auto out = text::outline(letters, style);

@@ -25,6 +25,8 @@ QString loader(proto::Mode mode) {
     return text("project.recover");
 }
 
+constexpr QStringView kSaveAs = u"project.save-as";
+
 bool isHistory(const QString& name) {
     return name == u"project.undo" || name == u"project.redo";
 }
@@ -149,7 +151,8 @@ void ProjectClient::load() {
                                 // Closing it is not a failure to open it.
                                 if (m_isClosing)
                                     return;
-                                m_error = {error->code(), error->message, error->hint(), {}};
+                                m_error = {error->code(), error->message, error->hint(), {}, {},
+                                           error->data};
                                 finish(End::Failed);
                                 return;
                             }
@@ -355,6 +358,8 @@ void ProjectClient::finished(const Outcome& outcome) {
         fate = hasIds || isHistory(done.name) ? Asked::Fate::Done : Asked::Fate::Nothing;
         if (done.name == u"project.undo" && !done.isPreview)
             emit undone(revision);
+        if (done.name == kSaveAs)
+            m_mayHaveMoved = true; // until session.file
         // If this was the next revision, nobody else made one in between, and nothing unseen
         // is in it. A preview makes none: its revision may be one by somebody else.
         if (hasIds && !done.isPreview) {
@@ -399,8 +404,10 @@ void ProjectClient::close(const QJsonObject& args, Reply refused) {
     send(text("command"), {{text("name"), text("project.close")}, {text("args"), args}},
          [this, refused = std::move(refused)](const Outcome& outcome) {
              // Otherwise the host says next that it is closing.
-             if (!std::holds_alternative<proto::RpcError>(outcome))
+             if (!std::holds_alternative<proto::RpcError>(outcome)) {
+                 m_isClosed = true;
                  return;
+             }
              m_isClosing = false;
              emit stateChanged();
              refused(outcome);
@@ -487,6 +494,7 @@ void ProjectClient::takeNotification(const proto::Notification& notification) {
         const QJsonValue saved = params.value(text("saved_revision"));
         m_savedRevision =
             saved.isDouble() ? std::optional<std::int64_t>(saved.toInteger()) : std::nullopt;
+        m_mayHaveMoved = false;
         emit fileChanged();
     } else if (method == u"session.clients") {
         m_clients.clear();
@@ -503,6 +511,8 @@ void ProjectClient::takeNotification(const proto::Notification& notification) {
         if (ended && ended.mapped().command == u"project.undo" && !ended.mapped().isPreview &&
             params.value(text("outcome")).toString() == u"done")
             emit undone(params.value(text("revision")).toInteger());
+        if (ended && ended.mapped().command == kSaveAs)
+            m_mayHaveMoved = true; // until session.file
         emit othersChanged();
     } else if (method == u"selection.changed") {
         emit selectionAnnounced(params.value(text("generation")).toInteger(),
@@ -587,7 +597,9 @@ void ProjectClient::lost() {
         return;
     // Its last words, such as why it closes, can still be there.
     readSocket();
-    finish(m_isClosing ? End::Closed : End::Crashed);
+    // Dying is no answer to being asked to close: there can be changes that are in no file, and
+    // a save that was to come first may not have taken place.
+    finish(m_isClosed ? End::Closed : End::Crashed);
 }
 
 void ProjectClient::finish(End end) {
@@ -595,6 +607,10 @@ void ProjectClient::finish(End end) {
         return;
     m_state = State::Ended;
     m_end = end;
+    m_mayHaveMoved = m_mayHaveMoved || (m_running && m_running->name == kSaveAs) ||
+                     std::ranges::any_of(m_activities, [](const auto& entry) {
+                         return entry.second.command == kSaveAs;
+                     });
     m_ping.stop();
     m_patience.stop();
     m_replies.clear();

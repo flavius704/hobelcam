@@ -170,7 +170,8 @@ void PathPanel::setFocusToFirst() {
     }
 }
 
-void PathPanel::take(std::vector<doc::Id> objects) {
+void PathPanel::take(std::vector<doc::Id> objects, int leftOut) {
+    m_leftOut = leftOut;
     m_objects = std::move(objects);
     look();
 }
@@ -261,8 +262,12 @@ void PathPanel::looked(const ProjectClient::Outcome& outcome) {
 
 void PathPanel::showResult(const QString& result, const QString& left, bool canApply) {
     m_result->setText(result);
-    m_left->setText(left);
-    m_left->setVisible(!left.isEmpty());
+    QStringList all;
+    for (const QString& each : {left, leftOutText(m_leftOut)})
+        if (!each.isEmpty())
+            all << each;
+    m_left->setText(all.join(u' '));
+    m_left->setVisible(!all.isEmpty());
     m_apply->setEnabled(canApply);
 }
 

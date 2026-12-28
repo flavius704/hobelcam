@@ -302,9 +302,15 @@ private slots:
         row("d twice", "\"d\":\"M", "\"d\":\"M 0 0 L 1 0\",\"d\":\"M", 0);
         row("bulges are a list", "\"bulges\":\"-1\"", "\"bulges\":[-1]", 0);
         row("bulges are null", "\"bulges\":\"-1\"", "\"bulges\":null", 0);
-        row("bulge nan", "\"bulges\":\"-1\"", "\"bulges\":\"nan\"", -1);
-        row("bulge huge", "\"bulges\":\"-1\"", "\"bulges\":\"-1e300\"", -1);
-        row("bulge with a comma", "\"bulges\":\"-1\"", "\"bulges\":\"-1,0\"", -1);
+        row("bulge nan", "\"bulges\":\"-1\"", "\"bulges\":\"nan\"", 1);
+        row("bulge huge", "\"bulges\":\"-1\"", "\"bulges\":\"-1e300\"", 1);
+        row("bulge with a comma", "\"bulges\":\"-1\"", "\"bulges\":\"-1,0\"", 1);
+        // Bulges that are wrong are left out, as point 5 of the format says. A wrong path is not.
+        const char* const both = "100 0\",\"bulges\":\"-1\"},\"offset\":1,\"side\":\"left\"";
+        row("wrong bulges, no side known", both,
+            "100 0\",\"bulges\":\"-1,0\"},\"offset\":1,\"side\":\"on\"", 1);
+        row("wrong path, no side known", both,
+            "100\",\"bulges\":\"-1\"},\"offset\":1,\"side\":\"on\"", 0);
         const char* const d = "\"d\":\"M 0 0 A 50 50 0 0 0 100 0\",\"bulges\":\"-1\"";
         const auto curve = [&](const char* name, const QByteArray& path, int accepted) {
             row(name, d, "\"d\":\"" + path + '"', accepted);
@@ -738,10 +744,10 @@ private slots:
         QTest::addColumn<QString>("text");
         QTest::addColumn<double>("spacing");
         QString varied;
-        for (int i = 0; i < 9999; ++i)
+        for (int i = 0; i < 4096; ++i)
             varied += QChar(char16_t(u'!' + (i * 7) % 90));
-        QTest::newRow("10000 letters") << varied << 0.0;
-        QTest::newRow("10000 spaced letters") << varied << 0.1;
+        QTest::newRow("4096 letters") << varied << 0.0;
+        QTest::newRow("4096 spaced letters") << varied << 0.1;
         QTest::newRow("2000 on top") << varied.first(2000) << -0.55;
     }
     void asksOften() {

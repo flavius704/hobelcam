@@ -29,6 +29,19 @@ cmake --build --preset release
 build/release/bin/hobelcam
 ```
 
+On Linux this installs it for you alone, with its icons and as the program for `.hbl` files:
+
+```
+cmake --install build/release --prefix ~/.local
+update-mime-database ~/.local/share/mime
+update-desktop-database ~/.local/share/applications
+```
+
+`~/.local/bin` has to be in the `PATH` of your desktop for this. Otherwise the menu does not show the program, and `.hbl` files open
+in another one.
+
+On Windows the window enters itself as the program for `.hbl` files when it starts, unless another one has them.
+
 `build/release/bin/hobel` is the command line. To build for development and run the tests, use the preset `dev`, then
 `ctest --preset dev`. The tests also run with Lithuanian number formats and fail without the locale
 `lt_LT.UTF-8`. Some are skipped without Ghostscript or the fonts Noto Sans and DejaVu Sans.

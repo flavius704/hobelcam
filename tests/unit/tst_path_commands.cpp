@@ -846,6 +846,23 @@ private slots:
         QCOMPARE(d.made(), str("v1 v6"));
     }
 
+    // The other contours of the path itself count on a hidden layer too.
+    void itselfOnAHiddenLayer() {
+        for (const bool visible : {true, false}) {
+            Drawing d{
+                Session{registry(), withPath({open({{0, 0}, {30, 0}}), open({{10, -5}, {10, 5}}),
+                                              open({{40, -5}, {40, 5}})})},
+                {}};
+            if (!visible)
+                ACCEPTED(d.run("layer.show", {{str("id"), str("l1")}, {str("visible"), false}}));
+            ACCEPTED(d.run("path.trim", atPoint("object", "v1", 25, 0)));
+            QCOMPARE(d.shape("v1"), str("0,0 10,0 | 10,-5 10,5 | 40,-5 40,5"));
+            ACCEPTED(d.run("project.undo", {}));
+            ACCEPTED(d.run("path.extend", atPoint("object", "v1", 30, 0)));
+            QCOMPARE(d.shape("v1"), str("0,0 40,0 | 10,-5 10,5 | 40,-5 40,5"));
+        }
+    }
+
     void trimClosedAndItself() {
         Drawing d;
         d.rectangle(0, 0, 10, 10);
@@ -1179,6 +1196,93 @@ private slots:
             QVERIFY(d.run("path.split", {{str("object"), str("v1")}, {str("nodes"), nodes}}) !=
                     str("accepted"));
             QCOMPARE(d.session.revision(), revision);
+        }
+    }
+
+    // ---- Stopping
+
+    void stopsWithoutATrace_data() {
+        QTest::addColumn<QString>("name");
+        QTest::addColumn<QJsonObject>("args");
+        QTest::addColumn<int>("least"); // times it asks at the least
+        const auto row = [](const char* title, const char* name, const QJsonObject& args,
+                            int least) { QTest::newRow(title) << str(name) << args << least; };
+        // v1 is one path of curves, v2 one hatch, v3 has many short lines, and v4 has long ones
+        // across the hatch.
+        row("simplify", "path.simplify", {{str("objects"), str("v2")}}, 5);
+        row("fit arcs", "path.fit-arcs", {{str("objects"), str("v1")}}, 5);
+        row("fit arcs to lines", "path.fit-arcs", {{str("objects"), str("v2")}}, 2);
+        row("join", "path.join", {{str("objects"), str("v3")}}, 3);
+        row("close", "path.close", {{str("objects"), str("v3")}}, 3000);
+        row("break apart", "path.break-apart", {{str("objects"), str("v3")}}, 3000);
+        row("break into segments", "path.break-apart",
+            {{str("objects"), str("v2")}, {str("into"), str("segments")}}, 3000);
+        QJsonArray points;
+        for (int i = 1; i <= 5; ++i)
+            points.append(QJsonArray{i * 10.0, 0.0});
+        row("split", "path.split", {{str("object"), str("v1")}, {str("at"), points}}, 5);
+        row("trim", "path.trim",
+            {{str("object"), str("v2")}, {str("at"), QJsonArray{100.054, -28.0}}}, 20);
+    }
+    void stopsWithoutATrace() {
+        QFETCH(QString, name);
+        QFETCH(QJsonObject, args);
+        QFETCH(int, least);
+        struct Watch final : RunWatch {
+            bool isCancelled() const override { return asked >= stop; }
+            void progress(std::optional<double> fraction, const QString&) override {
+                ++asked;
+                rises = rises && fraction && *fraction >= last && *fraction <= 1.0;
+                last = fraction.value_or(0.0);
+            }
+            std::optional<Error> admit(const Reply&, const Project*) override { return {}; }
+            int stop = 1'000'000'000;
+            int asked = 0;
+            double last = 0.0;
+            bool rises = true;
+        };
+        std::vector<Segment> curves;
+        for (int i = 0; i < 600; ++i)
+            curves.push_back(Segment::cubic({i * 10.0, 0.0}, {i * 10.0 + 4.0, 9.0},
+                                            {i * 10.0 + 6.0, -9.0}, {i * 10.0 + 10.0, 0.0}));
+        std::vector<Vec2> hatch;
+        for (int i = 0; i < 40000; ++i)
+            hatch.push_back({i * 0.1, i % 2 ? -5.0 : -55.0});
+        std::vector<Contour> lines;
+        for (int i = 0; i < 6000; ++i)
+            lines.push_back(open({{i * 1.0, 100.0 + i % 2}, {i + 1.0, 100.0 + (i + 1) % 2}}));
+        std::vector<Contour> across;
+        for (int i = 0; i < 10; ++i)
+            across.push_back(open({{-1.0, -10.0 - i * 4.0}, {4001.0, -10.0 - i * 4.0}}));
+        Project drawn = blank();
+        drawn.next.object = 5;
+        std::vector<ObjectPtr> objects;
+        for (auto& contours : {std::vector{*Contour::fromSegments(curves, false)},
+                               std::vector{open(hatch)}, lines, across})
+            objects.push_back(std::make_shared<Object>(Object{
+                QStringLiteral("v%1").arg(objects.size() + 1), Path{contours, {}, {}, {}}, {}}));
+        drawn.sheets[0] =
+            sheet(str("s1"), str("Front"),
+                  {layer(str("l1"), str("Cut"), objects), layer(str("l2"), str("Mark"))});
+
+        Watch whole;
+        Session all{registry(), drawn};
+        const auto done = all.run(name, args, Author::Mcp, 0, &whole);
+        QVERIFY2(done, done ? "" : qPrintable(done.error().message));
+        QVERIFY(whole.rises);
+        QVERIFY2(whole.asked >= least, QByteArray::number(whole.asked));
+
+        Session session{registry(), drawn};
+        const auto revision = session.revision();
+        for (const int stop : std::set{1, 2, whole.asked / 2, whole.asked}) {
+            Watch watch;
+            watch.stop = stop;
+            const auto reply = session.run(name, args, Author::Mcp, 0, &watch);
+            QVERIFY(!reply);
+            QCOMPARE(reply.error().code, str("cancelled"));
+            QCOMPARE(watch.asked, stop);
+            QCOMPARE(session.revision(), revision);
+            QVERIFY(sameContent(session.project(), drawn));
         }
     }
 };

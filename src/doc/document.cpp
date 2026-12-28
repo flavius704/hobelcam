@@ -110,6 +110,26 @@ bool pathTo(const std::vector<ObjectPtr>& objects, const Id& id, std::vector<std
     return false;
 }
 
+// Every version kept for undo has a list of its own for each layer it changed. So the lists get no
+// more room than they need, and none is made only to be thrown away: that would leave a gap that
+// the next one, longer by one, does not fit in.
+LayerPtr withObjects(const Layer& layer, std::vector<ObjectPtr> objects) {
+    return std::make_shared<const Layer>(Layer{layer.id, layer.name, layer.colour, layer.visible,
+                                               layer.locked, std::move(objects), layer.unknown,
+                                               layer.unknownAttributes});
+}
+
+std::vector<ObjectPtr> withInserted(const std::vector<ObjectPtr>& list, std::size_t position,
+                                    ObjectPtr object) {
+    const auto at = list.begin() + static_cast<std::ptrdiff_t>(std::min(position, list.size()));
+    std::vector<ObjectPtr> made;
+    made.reserve(list.size() + 1);
+    made.assign(list.begin(), at);
+    made.push_back(std::move(object));
+    made.insert(made.end(), at, list.end());
+    return made;
+}
+
 // The list with the replacements made in it and in its groups, or nothing if it needs none.
 // Takes the replacements it made off `left`, to stop looking after the last one.
 std::optional<std::vector<ObjectPtr>> replacedIn(const std::vector<ObjectPtr>& list,
@@ -117,9 +137,11 @@ std::optional<std::vector<ObjectPtr>> replacedIn(const std::vector<ObjectPtr>& l
     std::optional<std::vector<ObjectPtr>> made;
     for (std::size_t i = 0; i < list.size(); ++i) {
         if (left == 0) {
-            if (made)
+            if (made) {
                 made->insert(made->end(), list.begin() + static_cast<std::ptrdiff_t>(i),
                              list.end());
+                made->shrink_to_fit();
+            }
             return made;
         }
         const ObjectPtr& object = list[i];
@@ -146,6 +168,8 @@ std::optional<std::vector<ObjectPtr>> replacedIn(const std::vector<ObjectPtr>& l
         if (made)
             made->push_back(object);
     }
+    if (made)
+        made->shrink_to_fit();
     return made;
 }
 
@@ -471,24 +495,22 @@ bool replaceObjects(Project& project, const Replacements& by) {
 }
 
 bool insertObject(Project& project, const Id& into, std::size_t position, ObjectPtr object) {
-    const auto insert = [&](std::vector<ObjectPtr>& list) {
-        list.insert(list.begin() + static_cast<std::ptrdiff_t>(std::min(position, list.size())),
-                    std::move(object));
-    };
     if (!isId(into))
         return false;
     if (kindOf(into) == IdKind::Layer)
         return editLayer(project, into, [&](std::vector<LayerPtr>& layers, std::size_t at) {
-            auto layer = std::make_shared<Layer>(*layers[at]);
-            insert(layer->objects);
-            layers[at] = std::move(layer);
+            layers[at] = withObjects(
+                *layers[at], withInserted(layers[at]->objects, position, std::move(object)));
         });
     const auto place = findObject(project, into);
-    if (!place || !asGroup(*place->object))
+    const Group* group = place ? asGroup(*place->object) : nullptr;
+    if (!group)
         return false;
-    auto copy = std::make_shared<Object>(*place->object);
-    insert(std::get<Group>(copy->content).children);
-    return replaceObject(project, std::move(copy));
+    return replaceObject(
+        project,
+        std::make_shared<const Object>(Object{
+            place->object->id, Group{withInserted(group->children, position, std::move(object))},
+            place->object->unknown}));
 }
 
 bool removeItem(Project& project, const Id& id) {
@@ -626,6 +648,7 @@ std::optional<Project> apply(const Project& before, const Delta& delta) {
         if (!group)
             return object;
         std::vector<ObjectPtr> children;
+        children.reserve(group->children.size());
         for (const ObjectPtr& child : group->children)
             if (ObjectPtr built = buildObject(child->id))
                 children.push_back(std::move(built));
@@ -642,6 +665,7 @@ std::optional<Project> apply(const Project& before, const Delta& delta) {
         if (!layer)
             return nullptr;
         std::vector<ObjectPtr> objects;
+        objects.reserve(layer->objects.size());
         for (const ObjectPtr& object : layer->objects)
             if (ObjectPtr built = buildObject(object->id))
                 objects.push_back(std::move(built));
@@ -649,9 +673,7 @@ std::optional<Project> apply(const Project& before, const Delta& delta) {
                 return nullptr;
         if (!recorded && objects == layer->objects)
             return layer;
-        auto copy = std::make_shared<Layer>(*layer);
-        copy->objects = std::move(objects);
-        return copy;
+        return withObjects(*layer, std::move(objects));
     };
     const auto buildSheet = [&](const Id& id) -> SheetPtr {
         auto [sheet, recorded] = pick(id, newSheets, oldSheets);

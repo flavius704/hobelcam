@@ -36,6 +36,7 @@ public:
 
 signals:
     void moveAsked(int from, int to); // rows, `to` as it is after the move
+    void stepAsked(int from, int by); // the same for one up or down, and maybe past an end
     void removeAsked();               // the delete key
     void chosen();                    // the return key
     // The name was typed, or left as it was. The caller sets the name again.

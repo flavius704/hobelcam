@@ -1,0 +1,4 @@
+// SPDX-License-Identifier: EUPL-1.2
+// Windows shows the program with the first one. file_type.cpp names the second for .hbl files.
+1 ICON "hobelcam.ico"
+2 ICON "hobelcam-project.ico"

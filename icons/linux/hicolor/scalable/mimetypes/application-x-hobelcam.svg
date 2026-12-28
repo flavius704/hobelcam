@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+<!-- HobelCAM icon -->
+<path d="M14 3H40L54 17V57Q54 61 50 61H14Q10 61 10 57V7Q10 3 14 3Z" fill="#F4F6F5" stroke="#1D5566" stroke-width="2.5" stroke-linejoin="round"/>
+<path d="M40 3V14Q40 17 43 17H54Z" fill="#1D5566" stroke="#1D5566" stroke-width="2.5" stroke-linejoin="round"/>
+<g transform="translate(8 11.500) scale(.75)">
+<path d="M8 38H22V50H42V38H56V52Q56 56 52 56H12Q8 56 8 52Z" fill="#1D5566"/>
+<path d="M25 8H39V24H25Z" fill="#8FA3AB"/>
+<path d="M25 24H39L25 32ZM25 36.5L39 28.5V33L25 41ZM25 45.5L39 37.5V42.5L30 48H25ZM39 46.5V48H36.5Z" fill="#F26B21"/>
+</g>
+</svg>
