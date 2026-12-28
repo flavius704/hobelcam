@@ -123,13 +123,13 @@ constexpr std::chrono::milliseconds kPatience(1000);
 // Whether it can only be done once the picture has everything before it.
 bool needsPicture(auto kind) {
     using Kind = decltype(kind);
-    return kind == Kind::Order || kind == Kind::Click;
+    return kind == Kind::Order || kind == Kind::Click || kind == Kind::Step;
 }
 
 // Whether it is a step to undo.
 bool isEdit(auto kind) {
     using Kind = decltype(kind);
-    return kind == Kind::Order || kind == Kind::Click || kind == Kind::Edit;
+    return kind == Kind::Order || kind == Kind::Click || kind == Kind::Step || kind == Kind::Edit;
 }
 
 // How a project begins that has nothing to recover.
@@ -203,6 +203,16 @@ ProjectTab::ProjectTab(Hosts hosts, proto::ProjectPath path, proto::Mode mode, Q
     connect(m_leave, &QPushButton::clicked, this, &ProjectTab::close);
     connect(m_panel, &SidePanel::sheetAsked, this, &ProjectTab::showSheet);
     connect(m_panel, &SidePanel::editAsked, this, &ProjectTab::edit);
+    connect(m_panel, &SidePanel::stepAsked, this,
+            [this](const std::function<std::optional<PanelEdit>()>& make) {
+                if (!isReady())
+                    return;
+                m_canvas->leaveGesture();
+                inTurn({Waiting::Kind::Step, [this, make] {
+                            if (const std::optional<PanelEdit> edit = make())
+                                carryOutEdit(*edit);
+                        }});
+            });
     connect(m_canvas, &Canvas::moveAsked, this,
             [this](const std::vector<doc::Id>& ids, geom::Vec2 by) {
                 inTurn({Waiting::Kind::Edit, [this, ids, by] { m_copy->move(ids, by); }});
@@ -422,7 +432,6 @@ void ProjectTab::showState() {
             }))
             emit said(tr("What was still waiting to be done was left out."));
         m_waiting.clear();
-        m_panel->forgetMoves();
         leaveTool();
         showEnd();
         // No answer comes any more, and "Exporting..." would be a promise.
@@ -580,7 +589,7 @@ void ProjectTab::inTurn(Waiting next) {
     if (m_waiting.empty() && !m_isCarryingOut && !isHeldUp(next.kind))
         return next.act();
     // Others may change what it is about before its turn comes.
-    if (next.kind == Kind::Edit)
+    if (next.kind == Kind::Edit || next.kind == Kind::Step)
         next.act = [this, seen = m_copy->seen(), act = std::move(next.act)] {
             m_copy->asSeen(seen, act);
         };
@@ -693,20 +702,21 @@ void ProjectTab::edit(const PanelEdit& edit) {
 void ProjectTab::send(const PanelEdit& edit) {
     m_canvas->leaveGesture();
     // Taken back or refused, the panel shows what the person did, and the host has something else.
-    const auto showAgain = [this] { showSheet(m_canvas->sheet()); };
+    inTurn({Waiting::Kind::Edit, [this, edit] { carryOutEdit(edit); },
+            [this] { showSheet(m_canvas->sheet()); }});
+}
+
+void ProjectTab::carryOutEdit(const PanelEdit& edit) {
     const auto reply =
-        [this, edit, showAgain](const ProjectClient::Outcome& outcome) {
+        [this, edit](const ProjectClient::Outcome& outcome) {
             const auto* error = refusal(outcome);
-            if (edit.answered)
-                edit.answered(
-                    error ? 0 : std::get<QJsonObject>(outcome).value(text("revision")).toInteger());
             if (error) {
                 sayRefused(
                     (error->code() == u"items_changed" || error->code() == u"revision_conflict"
                          ? tr("Another program changed this meanwhile.")
                          : error->message) +
                     u' ' + edit.failed);
-                showAgain();
+                showSheet(m_canvas->sheet());
             } else if (!edit.showsSheet.isEmpty()) {
                 // The view with it comes later than the reply.
                 m_nextSheet = std::get<QJsonObject>(outcome)
@@ -717,16 +727,7 @@ void ProjectTab::send(const PanelEdit& edit) {
                 showView();
             }
         };
-    inTurn({Waiting::Kind::Edit,
-            [this, edit, reply] {
-                m_copy->run(edit.command, edit.args, reply,
-                            [controls = edit.controls] { return controls; });
-            },
-            [edit, showAgain] {
-                if (edit.answered)
-                    edit.answered(0);
-                showAgain();
-            }});
+    m_copy->run(edit.command, edit.args, reply, [controls = edit.controls] { return controls; });
 }
 
 // ---- What is done with the selection
@@ -778,7 +779,7 @@ void ProjectTab::moveSelectedDown() {
 void ProjectTab::moveSelectedBy(int layers) {
     // Which layer that is depends on what waits.
     if (const auto ids = takeSelected(); !ids.empty())
-        inTurn({Waiting::Kind::Edit,
+        inTurn({Waiting::Kind::Step,
                 [this, ids, layers, sheet = m_canvas->sheet()] { moveBy(ids, layers, sheet); }});
 }
 
@@ -2124,7 +2125,8 @@ void ProjectTab::undo() {
     const auto behind =
         std::ranges::find_if(m_waiting.rbegin(), m_waiting.rend(),
                              [](const auto& w) { return w.kind != Waiting::Kind::Choice; });
-    if (behind != m_waiting.rend() && isEdit(behind->kind)) {
+    // A step may yet come to nothing, and then it is about the one before.
+    if (behind != m_waiting.rend() && isEdit(behind->kind) && behind->kind != Waiting::Kind::Step) {
         const Waiting last = std::move(*behind);
         m_waiting.erase(std::next(behind).base());
         if (last.giveUp)
@@ -2144,7 +2146,7 @@ void ProjectTab::redo() {
     const auto last = std::ranges::find_if(m_waiting.rbegin(), m_waiting.rend(), [](const auto& w) {
         return isEdit(w.kind) || w.kind == Waiting::Kind::History;
     });
-    if (last != m_waiting.rend() && isEdit(last->kind)) {
+    if (last != m_waiting.rend() && isEdit(last->kind) && last->kind != Waiting::Kind::Step) {
         emit said(tr("Nothing to redo."));
         return;
     }

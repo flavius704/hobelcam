@@ -250,20 +250,27 @@ class ReviewWindowOlder : public QObject {
                     return false;
             return doneAt(Peer::content(agent->replies.at(id))) > 0;
         }
-        // Once everything has been answered.
+        // Once everything has been answered. An order may wait for the picture of the one before
+        // it, so this takes as long as there comes something new.
         bool settles() {
-            const auto done = std::make_shared<bool>(false);
-            project().command(str("project.info"), {}, [done](const auto&) { *done = true; });
-            return until([&] {
-                       if (agent)
-                           agent->pump();
-                       return *done;
-                   }) &&
-                   until([&] {
-                       if (agent)
-                           agent->pump();
-                       return project().view()->revision == project().seen();
-                   });
+            const auto comes = [&](const std::function<bool()>& is) {
+                return until([&] {
+                    if (agent)
+                        agent->pump();
+                    return is();
+                });
+            };
+            for (int quiet = 0; quiet < 2; ++quiet) {
+                const std::int64_t before = project().seen();
+                const auto done = std::make_shared<bool>(false);
+                project().command(str("project.info"), {}, [done](const auto&) { *done = true; });
+                if (!comes([&] { return *done; }) ||
+                    !comes([&] { return project().view()->revision == project().seen(); }))
+                    return false;
+                if (project().seen() != before)
+                    quiet = -1;
+            }
+            return true;
         }
     };
     struct Lists {
@@ -1230,32 +1237,41 @@ private slots:
 
     // Moves in the lists, all of them before the host has answered the first.
     void stepsInTheLists_data() {
+        QTest::addColumn<QByteArray>("which");
         QTest::addColumn<QString>("steps"); // u and d move, z undoes, 0 to 4 choose by the name
-        for (const char* steps : {"2uu", "2uuuuuud", "2dddddddu", "2udud", "2uzu", "2uuzzd", "1d3u",
-                                  "1d2d1d", "3u2u", "2uy2d", "3d2u"})
-            QTest::newRow(steps) << str(steps);
+        for (const char* steps :
+             {"2uu", "2uuuuuud", "2dddddddu", "2udud", "2uzu", "2uuzzd", "1d3u", "1d2d1d", "3u2u",
+              "2uy2d", "3d2u", "2uuzu", "2uuuuuz", "2uuuuuzy", "1dzd2u", "4u3u2u"})
+            QTest::newRow(steps) << QByteArray("layers") << str(steps);
+        for (const char* steps : {"2uu", "2uzu", "2uuzzd", "3d2u", "1d2d1d", "2uuuuuz"})
+            QTest::addRow("sheets %s", steps) << QByteArray("sheets") << str(steps);
     }
     void stepsInTheLists() {
+        QFETCH(const QByteArray, which);
         QFETCH(const QString, steps);
         QStringList after[2];
         for (const bool isSlow : {false, true}) {
             Workshop shop(1);
             for (const char* name : {"1", "2", "3", "4"})
-                (void)shop.agent->command("layer.add", obj({{"sheet", "s1"}, {"name", name}}));
+                (void)(which == "layers" ? shop.agent->command(
+                                               "layer.add", obj({{"sheet", "s1"}, {"name", name}}))
+                                         : shop.agent->command("sheet.add", obj({{"name", name}})));
             const Lists lists{shop};
-            QVERIFY(until([&] { return lists.names("layers").size() == 5; }));
+            QVERIFY(until([&] { return lists.names(which).size() == 5; }));
             // One is hidden and one locked, which is no reason not to move them.
-            (void)shop.agent->command("layer.lock", obj({{"id", "l3"}, {"locked", true}}));
-            (void)shop.agent->command("layer.show", obj({{"id", "l4"}, {"visible", false}}));
+            if (which == "layers") {
+                (void)shop.agent->command("layer.lock", obj({{"id", "l3"}, {"locked", true}}));
+                (void)shop.agent->command("layer.show", obj({{"id", "l4"}, {"visible", false}}));
+            }
             QVERIFY(shop.settles());
             {
                 std::optional<Hold> hold;
                 if (isSlow)
                     hold.emplace(shop);
                 for (const QChar step : steps) {
-                    QTreeWidget& list = lists.list("layers");
+                    QTreeWidget& list = lists.list(which);
                     if (step.isDigit())
-                        lists.choose("layers", int(lists.names("layers").indexOf(step)));
+                        lists.choose(which, int(lists.names(which).indexOf(step)));
                     else if (step == u'z' || step == u'y')
                         action(shop.window, step == u'z' ? "Undo" : "Redo")->trigger();
                     else
@@ -1267,7 +1283,7 @@ private slots:
             }
             QVERIFY(shop.settles());
             QVERIFY(shop.settles());
-            after[isSlow] = lists.names("layers");
+            after[isSlow] = lists.names(which);
         }
         QCOMPARE(after[1], after[0]);
     }

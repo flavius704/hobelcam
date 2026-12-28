@@ -117,6 +117,7 @@ private:
     void moveSelectedBy(int layers);
     void moveBy(const std::vector<doc::Id>& ids, int layers, const doc::Id& sheet);
     void edit(const PanelEdit& edit);
+    void carryOutEdit(const PanelEdit& edit);
     void send(const PanelEdit& edit);
     void showEnd();
     void askImport(const QString& path);
@@ -181,6 +182,7 @@ private:
         enum class Kind {
             Order,   // of a tool, about what comes of the one before it
             Click,   // of a tool, about something in the picture
+            Step,    // by so many places, from where the picture has things
             Edit,    // any other one
             History, // undo or redo
             Choice,  // of nodes, which is no step to undo
