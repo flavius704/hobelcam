@@ -18,7 +18,6 @@
 #include "shell/working_copy.h"
 
 #include <QCoreApplication>
-#include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHBoxLayout>
@@ -537,8 +536,11 @@ ProjectTab::Moved ProjectTab::movedTo() const {
         auto path = there(file);
         if (asked && path && asked->key() == path->key())
             return {true, std::move(path)};
-        // The disk that it is on may have been taken out.
-        if (!path && QDir::cleanPath(file) == QDir::cleanPath(m_movesTo))
+        // The disk that it is on may have been taken out. Without it the two paths cannot be
+        // resolved, and links or upper case may make them differ, so the name has to do.
+        if (!asked && !path &&
+            QFileInfo(file).fileName().compare(QFileInfo(m_movesTo).fileName(),
+                                               Qt::CaseInsensitive) == 0)
             return {true, {}};
     }
     return {};
