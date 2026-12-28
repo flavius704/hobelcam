@@ -4,6 +4,7 @@
 #include "proto/registry.h"
 #include "shell/canvas.h"
 #include "shell/check_panel.h"
+#include "shell/draw_tool.h"
 #include "shell/import_dialog.h"
 #include "shell/main_window.h"
 #include "shell/path_panel.h"
@@ -14,6 +15,7 @@
 
 #include <QAbstractButton>
 #include <QAction>
+#include <QComboBox>
 #include <QCursor>
 #include <QDir>
 #include <QDirIterator>
@@ -1413,6 +1415,66 @@ private slots:
         }
         QVERIFY2(objectsIn(shop.project()) == all || !shop.messages.isEmpty(),
                  "A curve is gone, and nothing says so");
+    }
+
+    // A line is chosen and words are begun for it when the host is killed. They stay, a click at
+    // the dead project does nothing, and after Recover they go on the line.
+    void wordsOnALineWhenTheHostDies_data() {
+        QTest::addColumn<bool>("removed");
+        QTest::newRow("line there") << false;
+        QTest::newRow("line removed afterwards") << true;
+    }
+    void wordsOnALineWhenTheHostDies() {
+        QFETCH(const bool, removed);
+        QSettings().remove(str("draw"));
+        Workshop shop(1);
+        shop.agent.reset();
+        QVERIFY(shop.settles());
+        const doc::Id line = shop.project().view()->sheets[0].layers[0].drawables[0]->id;
+        action(shop.window, "Text")->trigger();
+        const auto words = [&] {
+            const auto* text = shop.window.findChild<QPlainTextEdit*>(str("text"));
+            return text ? text->toPlainText() : str("no field");
+        };
+        auto* place = shop.window.findChild<QComboBox*>(str("place"));
+        QVERIFY(place);
+        place->setCurrentIndex(1);
+        emit place->activated(1);
+        shop.window.findChild<QPlainTextEdit*>(str("text"))->setPlainText(str("one"));
+        const auto isOnLine = [&] {
+            return until([&] {
+                const Drawing* drawing = shop.canvas().drawing();
+                return drawing && drawing->line() && drawing->letters() &&
+                       !drawing->lettersWanted();
+            });
+        };
+        shop.go({31, 10});
+        QVERIFY(isOnLine());
+        QVERIFY(killHost(shop.window.project(0)));
+        QVERIFY(shop.canvas().drawing());
+        shop.go({40, 10});
+        shop.click({40, 10});
+        QVERIFY(shop.canvas().drawing());
+        QCOMPARE(words(), str("one"));
+        QVERIFY(comesBack(shop));
+        QVERIFY(shop.settles());
+        QVERIFY(shop.canvas().drawing());
+        QCOMPARE(words(), str("one"));
+        QCOMPARE(objectsIn(shop.project()), std::size_t(1));
+        if (removed) {
+            QCOMPARE(run(shop.project(), "arrange.delete", obj({{"objects", line}})), QString());
+            QVERIFY(shop.settles());
+            shop.click({40, 10});
+            QVERIFY(shop.settles());
+            QCOMPARE(objectsIn(shop.project()), std::size_t(0));
+            QCOMPARE(words(), str("one"));
+            return;
+        }
+        shop.go({40, 10});
+        QVERIFY(isOnLine());
+        shop.click({40, 10});
+        QVERIFY(until([&] { return objectsIn(shop.project()) == 2; }));
+        QCOMPARE(words(), QString());
     }
 
     // The changed text of a shape is sent, and the host is killed before it answers.
