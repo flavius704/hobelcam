@@ -445,6 +445,62 @@ private slots:
         readPdf(file, {});
         QVERIFY2(peakMemory() < before + 800, qPrintable(QString::number(peakMemory())));
     }
+    // The path of each form waits while the next one is drawn. Only the innermost was counted, so
+    // 16 of them took more than 4 GB, in a file of 340 kB when packed.
+    void pathsThatWaitForForms() {
+        constexpr int kForms = 4;
+        const QByteArray path = QByteArray("0 0 9 9 re ").repeated(990'000);
+        const auto name = [](int i) { return "/F" + QByteArray::number(i); };
+        const QByteArray names = repeated(
+            kForms, [&](int i) { return name(i) + ' ' + QByteArray::number(10 + i) + " 0 R"; });
+        std::vector<std::pair<int, QByteArray>> objects{
+            {1, "<</Type/Catalog/Pages 2 0 R>>"},
+            {2, "<</Type/Pages/Kids[3 0 R]>>"},
+            {3, "<</Type/Page/Contents 4 0 R/Resources<</XObject<<" + names + ">>>>>>"},
+            {4, streamOf("/F0 Do")}};
+        for (int i = 0; i < kForms; ++i)
+            objects.emplace_back(10 + i,
+                                 streamOf("n " + path + (i + 1 < kForms ? name(i + 1) + " Do" : ""),
+                                          "/Type/XObject/Subtype/Form/BBox[0 0 99 99]"));
+        const QByteArray file = pdfOf(objects);
+        const qint64 before = peakMemory();
+        readPdf(file, {});
+        QVERIFY2(peakMemory() < before + 800, qPrintable(QString::number(peakMemory())));
+    }
+    // A form can end without painting its path, which then no longer counts.
+    void pathsThatFormsLeaveBehind() {
+        constexpr int kTimes = 8;
+        const QByteArray path = QByteArray("0 0 9 9 re ").repeated(200'000);
+        const ImportedPdf result =
+            readPdf(pdfOf({{1, "<</Type/Catalog/Pages 2 0 R>>"},
+                           {2, "<</Type/Pages/Kids[3 0 R]>>"},
+                           {3, "<</Type/Page/Contents 4 0 R/Resources<</XObject<</F 5 0 R>>>>>>"},
+                           {4, streamOf(QByteArray("/F Do 10 10 m 20 20 l S ").repeated(kTimes))},
+                           {5, streamOf(path, "/Type/XObject/Subtype/Form/BBox[0 0 99 99]")}}),
+                    {});
+        QVERIFY2(!result.error, result.error ? qPrintable(result.error->message) : "");
+        qsizetype objects = 0;
+        for (const ImportedLayer& layer : result.layers)
+            objects += std::ssize(layer.objects);
+        QCOMPARE(objects, kTimes);
+    }
+    // Below the deepest level each bracket is an empty array of its own, and takes some seventy
+    // bytes. This took 2.5 GB, in a file of 32 kB when packed.
+    void bracketsBelowTheDeepestLevel() {
+        constexpr int kObjects = 17;
+        const QByteArray brackets = "<</X" + QByteArray(1'900'000, '[') + "endobj";
+        std::vector<std::pair<int, QByteArray>> objects{
+            {1, "<</Type/Catalog/Pages 2 0 R>>"},
+            {2, "<</Type/Pages/Kids[" + repeated(kObjects, [](int i) {
+                    return QByteArray::number(10 + i) + " 0 R ";
+                }) + "]>>"}};
+        for (int i = 0; i < kObjects; ++i)
+            objects.emplace_back(10 + i, brackets);
+        const QByteArray file = pdfOf(objects);
+        const qint64 before = peakMemory();
+        readPdf(file, {});
+        QVERIFY2(peakMemory() < before + 1000, qPrintable(QString::number(peakMemory())));
+    }
     // Each layer keeps its own copy. 3000 of them would take more than 4 GB, in a file of 30 kB
     // when packed.
     void layersThatShareOneLongName() {

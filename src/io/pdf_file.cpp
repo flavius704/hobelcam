@@ -15,6 +15,8 @@ constexpr int kMostFilters = 8;
 constexpr qint64 kLargestNumber = 8'388'607;
 // An object takes about so many times the memory its text does.
 constexpr qint64 kWorkForText = 16;
+// At least so much for each array and dictionary, whose text can be a single byte.
+constexpr qint64 kWorkForList = 128;
 constexpr qint64 kWorkForTable = 2; // a byte of a table, of which little is kept
 constexpr qint64 kWorkForRow = 16;  // of a table that is in a stream
 constexpr int kLongestChain = 32; // of references to references
@@ -122,8 +124,10 @@ bool File::pay(qint64 work) {
 
 std::optional<Value> File::read(Lexer& lexer, qint64 workForByte) {
     const qint64 before = lexer.at() + lexer.readAgain();
+    const qint64 listsBefore = lexer.lists();
     auto value = lexer.next();
-    pay(workForByte * (lexer.at() + lexer.readAgain() - before));
+    pay(std::max(workForByte * (lexer.at() + lexer.readAgain() - before),
+                 kWorkForList * (lexer.lists() - listsBefore)));
     return value;
 }
 

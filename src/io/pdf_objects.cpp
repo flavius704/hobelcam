@@ -194,6 +194,7 @@ std::optional<Value> Lexer::read(int depth) {
 // An array or dictionary that is not closed ends where the bytes do, or at a word that can only
 // come after it.
 Value Lexer::arrayOf(int depth) {
+    ++m_lists;
     auto all = std::make_shared<Array>();
     while (depth <= kDeepest) {
         auto item = read(depth);
@@ -213,6 +214,7 @@ Value Lexer::arrayOf(int depth) {
 }
 
 Value Lexer::dictionaryOf(int depth) {
+    ++m_lists;
     auto all = std::make_shared<Dictionary>();
     while (depth <= kDeepest) {
         const auto key = read(depth);

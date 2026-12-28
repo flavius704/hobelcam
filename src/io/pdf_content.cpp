@@ -242,11 +242,13 @@ private:
         std::optional<Vec2> start, current; // on the sheet
         bool startsAnew = true;             // the next line begins a new part of the path
         bool clips = false;
+        qint64 segments = 0; // of the path
     };
 
     bool carryOut(Operator what, Run& run, Lexer& lexer);
     bool addSegment(Run& run, const Segment& segment);
     bool close(Run& run);
+    std::vector<Subpath> takePath(Run& run);
     bool finish(Run& run, bool stroke, bool fill);
     std::optional<qint64> exactPathAt(const QByteArray& mark) const;
     std::optional<bool> makeExactPath(Run& run, qint64 from);
@@ -299,7 +301,7 @@ private:
         std::optional<Groups::Membership> membership;
     };
     QHash<std::pair<const void*, QByteArray>, NamedGroup> m_namedGroups;
-    qint64 m_segments = 0; // of the path that is being made
+    qint64 m_segments = 0; // of the paths that are being made, also in the forms around this one
 };
 
 bool Drawing::work(qint64 amount) {
@@ -360,6 +362,7 @@ bool Drawing::draw(QByteArrayView content, const Value& resources, State state,
         run.operands.clear();
         lexer.forgetParts();
     }
+    takePath(run); // one that was never painted no longer counts
     return pay();
 }
 
@@ -586,6 +589,7 @@ bool Drawing::addSegment(Run& run, const Segment& segment) {
     run.startsAnew = false;
     run.path.back().segments.push_back(segment);
     run.current = segment.end();
+    ++run.segments;
     return m_builder.hasRoomFor(++m_segments);
 }
 
@@ -600,13 +604,17 @@ bool Drawing::close(Run& run) {
     return goesOn;
 }
 
+std::vector<Subpath> Drawing::takePath(Run& run) {
+    m_segments -= std::exchange(run.segments, 0);
+    return std::exchange(run.path, {});
+}
+
 bool Drawing::finish(Run& run, bool stroke, bool fill) {
-    std::vector<Subpath> path = std::exchange(run.path, {});
+    std::vector<Subpath> path = takePath(run);
     const bool isPoint = path.empty() && run.start;
     const bool clips = std::exchange(run.clips, false);
     run.start = run.current = std::nullopt;
     run.startsAnew = true;
-    m_segments = 0;
     if (path.empty()) {
         if (isPoint && (stroke || fill))
             m_builder.note("vanished", QStringLiteral("path"));
@@ -632,10 +640,9 @@ bool Drawing::finish(Run& run, bool stroke, bool fill) {
         if (mark.isPainted)
             return true;
         const auto isMade = makeExactPath(run, *mark.path);
-        std::vector<Subpath> exact = std::exchange(run.path, {});
+        std::vector<Subpath> exact = takePath(run);
         run.start = run.current = std::nullopt;
         run.startsAnew = true;
-        m_segments = 0;
         if (isMade && !*isMade)
             return false;
         painted.isExact = isMade && isAlike(boundsOf(exact), boundsOf(painted.subpaths));

@@ -79,6 +79,8 @@ public:
     // How many values and words were read so far, by whichever way, with those that were passed
     // over. Each takes time, also if nothing comes of it.
     qint64 reads() const { return m_reads; }
+    // How many arrays and dictionaries were begun so far. One takes far more memory than its text.
+    qint64 lists() const { return m_lists; }
     // Something that begins like a number was none, and 0 was read. Once for each time.
     bool takeBadNumber() { return std::exchange(m_isBadNumber, false); }
 
@@ -106,6 +108,7 @@ private:
     qint64 m_readAgain = 0;
     int m_parts = 0; // of the object that is read
     qint64 m_reads = 0;
+    qint64 m_lists = 0;
     bool m_isBadNumber = false;
     References m_references;
     Numbers m_numbers;
