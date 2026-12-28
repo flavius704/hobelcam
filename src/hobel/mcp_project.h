@@ -43,7 +43,8 @@ public:
     ~Project() override;
 
     // Starts a host and runs `loader` there, or joins the one that has the project open. The
-    // answer is that of the host with the member "already_open".
+    // answer is that of the host with the member "already_open". It comes when path() and file()
+    // are right: a recovery can find that the project was saved elsewhere.
     void open(Call loader);
 
     // Calls run one after the other, in this order. Each gets one answer, unless it is
@@ -78,9 +79,10 @@ private:
 
     void connected();
     void sendNext();
-    void sendCommand(const Call& call);
+    void sendCommand(const Call& call, void (Project::*reply)(const Outcome&));
     std::int64_t add(Call call);
     std::int64_t send(const QString& method, const QJsonObject& params, Reply reply);
+    void opened(const Outcome& outcome);
     void answered(const Outcome& outcome);
     void readSocket();
     void take(const proto::Frame& frame);

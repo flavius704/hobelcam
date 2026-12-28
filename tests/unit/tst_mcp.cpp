@@ -2,8 +2,10 @@
 // docs/mcp.md: the messages of both revisions, the tools, the directories, and projects in real
 // hosts. An agent is played by calling the server directly, and at the end over real pipes.
 #include "doc/commands.h"
+#include "hobel/journal.h"
 #include "hobel/mcp_server.h"
 #include "hobel/mcp_tools.h"
+#include "io/staged_file.h"
 #include "support/peer.h"
 #include "support/small_pdf.h"
 #include "support/test_main.h"
@@ -17,8 +19,8 @@
 #include <QSet>
 #include <QTemporaryDir>
 #include <QTest>
-#include <QtEndian>
 #include <QTimer>
+#include <QtEndian>
 
 #include <csignal>
 #include <functional>
@@ -262,6 +264,22 @@ class McpTest : public QObject {
     QStringList sockets() const {
         return QDir(file("run/hobelcam")).entryList({str("*.json")}, QDir::Files);
     }
+
+    // The host of the stub loads at once and then does what its variable says.
+    struct Stub {
+        explicit Stub(const char* opening, const QString& folder) {
+            qputenv("HOBEL_STUB_OPENING", opening);
+            qputenv("HOBEL_STUB_REGISTRY", (folder + str("/run/hobelcam")).toUtf8());
+            qputenv("HOBEL_STUB_LOG", (folder + str("/stub.log")).toUtf8());
+        }
+        ~Stub() {
+            for (const char* name : {"HOBEL_STUB_OPENING", "HOBEL_STUB_REGISTRY", "HOBEL_STUB_LOG",
+                                     "HOBEL_STUB_MOVED"})
+                qunsetenv(name);
+        }
+        Stub(const Stub&) = delete;
+        Stub& operator=(const Stub&) = delete;
+    };
 
 private slots:
     void init() {
@@ -852,6 +870,276 @@ private slots:
         const int again = agent.sendTool("project_save", handle);
         QVERIFY(gui->until([&] { return agent.isAnswered(again); }));
         QVERIFY(agent.valueOf(again).value(str("path")).toString().endsWith(str("/w/other.hbl")));
+    }
+
+    // The file of a save was written, and then the host died before it could say so.
+    void recoveredElsewhere_data() {
+        QTest::addColumn<QString>("target");
+        QTest::newRow("inside") << str("w/other.hbl");
+        QTest::newRow("outside") << str("wide/other.hbl");
+    }
+    void recoveredElsewhere() {
+        QFETCH(const QString, target);
+        const auto pathOf = [](const QString& of) {
+            return ProjectPath::of(of, ProjectPath::For::Existing).value();
+        };
+        const auto journalOf = [&](const QString& of) {
+            return host::JournalFolder::ofUser().file(pathOf(of).key());
+        };
+        const auto bytesOf = [](const QString& of) {
+            QFile f(of);
+            return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+        };
+        const QString from = makeProject("w/job.hbl");
+        const QString to = m_dir->path() + u'/' + target;
+        const auto gui = window(from);
+        QVERIFY(gui);
+        QCOMPARE(
+            doneAt(gui->command("draw.circle",
+                                obj({{"on", "l1"}, {"centre", QJsonArray{9, 9}}, {"radius", 1}}))),
+            1);
+        const QByteArray before = bytesOf(journalOf(from));
+        QVERIFY(!before.isEmpty());
+        QCOMPARE(codeOf(gui->command("project.save-as", obj({{"path", to}}))), QString());
+        gui->process->kill();
+        QVERIFY(gui->process->waitForFinished(kLong));
+        QVERIFY(QFile::remove(journalOf(to)));
+        QVERIFY(write(journalOf(from), before));
+        {
+            const doc::Registry none;
+            const auto found =
+                host::Journal::find(host::JournalFolder::ofUser(), pathOf(from), none);
+            QVERIFY(found && found.value());
+            found.value()->journal->saving({pathOf(to), io::contentHash(bytesOf(to)), 1});
+        }
+
+        Agent agent(root());
+        agent.begin();
+        const QJsonObject recovered =
+            agent.tool("run_command", obj({{"command", "project.recover"}, {"path", from}}));
+        if (target.startsWith(u"wide")) {
+            QCOMPARE(codeOf(recovered), str("outside_roots"));
+            QVERIFY2(recovered.value(str("message")).toString().contains(pathOf(to).file()),
+                     "It does not say where the project is");
+            // Nothing is given up. All of it had reached the file, so that is where it is.
+            QVERIFY(QTest::qWaitFor([&] { return sockets().isEmpty(); }, kLong));
+            Agent other({file("wide")});
+            other.begin();
+            const QString there = other.open(to);
+            QCOMPARE(
+                other.tool("list_objects", every(there)).value(str("objects")).toArray().size(), 2);
+            return;
+        }
+        QCOMPARE(recovered.value(str("file")), QJsonValue(pathOf(to).file()));
+        const QJsonObject handle = obj({{"project", recovered.value(str("project"))}});
+        QVERIFY(agent.tool("project_save", handle)
+                    .value(str("path"))
+                    .toString()
+                    .endsWith(str("/w/other.hbl")));
+    }
+
+    void hostEndsWhileOpening_data() {
+        QTest::addColumn<QString>("code");
+        QTest::newRow("dies-loading") << str("host_lost");
+        QTest::newRow("hangs-up-loading") << str("host_lost");
+        QTest::newRow("closes-loading") << str("project_closed");
+        QTest::newRow("silent-loading") << str("host_silent");
+        QTest::newRow("error") << str("damaged");
+        QTest::newRow("dies") << str("host_lost");
+        QTest::newRow("nonsense") << str("host_lost");
+        QTest::newRow("closing") << str("project_closed");
+        QTest::newRow("silent-loaded") << str("host_silent");
+        QTest::newRow("dies-at-ping") << str("host_lost");
+        QTest::newRow("closes-at-ping") << str("project_closed");
+    }
+    // At every step from the command that loads to the ping after its answer.
+    void hostEndsWhileOpening() {
+        QFETCH(const QString, code);
+        const QString path = makeProject("w/job.hbl");
+        const Stub stub(QTest::currentDataTag(), m_dir->path());
+        cli::CallTimes times;
+        times.ping = std::chrono::milliseconds(100);
+        times.silent = std::chrono::milliseconds(1000);
+        Agent agent(root(), HOBEL_STUB_HOST, times);
+        agent.begin();
+        const int opening = agent.sendTool("project_open", obj({{"path", path}}));
+        QCOMPARE(codeOf(agent.valueOf(opening)), code);
+        QTest::qWait(200);
+        QCOMPARE(std::ranges::count_if(agent.got,
+                                       [&](const QJsonObject& m) {
+                                           return m.value(str("id")) == QJsonValue(opening);
+                                       }),
+                 1);
+        // Nobody who asks again gets a handle of a host that is gone.
+        QVERIFY(QTest::qWaitFor([&] { return agent.server().findChildren<QObject*>().isEmpty(); },
+                                kLong));
+    }
+
+    void fileInAnyOrder_data() {
+        QTest::addColumn<bool>("isInside");
+        for (const char* when :
+             {"moved-before", "moved-after", "moved-twice", "moved-at-ping", "moved-last"}) {
+            QTest::addRow("%s inside", when) << true;
+            QTest::addRow("%s outside", when) << false;
+        }
+    }
+    // A recovery has moved the project, and the host says so at one moment or another.
+    void fileInAnyOrder() {
+        QFETCH(const bool, isInside);
+        const QByteArray when = QByteArray(QTest::currentDataTag()).split(' ').first();
+        const QString path = makeProject("w/job.hbl");
+        const QString to = isInside ? makeProject("w/other.hbl") : file("wide/other.hbl");
+        const Stub stub(when.constData(), m_dir->path());
+        qputenv("HOBEL_STUB_MOVED", to.toUtf8());
+        Agent agent(root(), HOBEL_STUB_HOST);
+        agent.begin();
+        const int opening = agent.sendTool("project_open", obj({{"path", path}}));
+        QVERIFY(QTest::qWaitFor([&] { return agent.isAnswered(opening); }, 5000));
+        const QJsonObject opened = agent.valueOf(opening);
+        const QJsonObject handle = obj({{"project", opened.value(str("project"))}});
+        if (when == "moved-last") {
+            // Said later than any answer, it counts from then on, as after a save by another.
+            QCOMPARE(opened.value(str("file")), QJsonValue(path));
+            QTest::qWait(500);
+            if (!isInside) {
+                const QJsonObject later = agent.tool("project_info", handle);
+                QCOMPARE(codeOf(later), str("unknown_project"));
+                QVERIFY(later.value(str("message")).toString().contains(to));
+                return;
+            }
+        } else if (!isInside) {
+            QCOMPARE(codeOf(opened), str("outside_roots"));
+            QVERIFY(opened.value(str("message")).toString().contains(to));
+            return;
+        } else {
+            QCOMPARE(opened.value(str("file")), QJsonValue(to));
+        }
+        // The stub answers with the path it was asked to save.
+        QCOMPARE(agent.tool("project_save", handle).value(str("path")), QJsonValue(to));
+    }
+
+    void openedWithoutFile_data() {
+        QTest::addColumn<QByteArray>("opening");
+        QTest::newRow("never said") << QByteArray("no-file");
+        QTest::newRow("ping refused") << QByteArray("ping-refused");
+    }
+    // A host that never says where the file is has it where it was asked for.
+    void openedWithoutFile() {
+        QFETCH(const QByteArray, opening);
+        const QString path = makeProject("w/job.hbl");
+        const Stub stub(opening.constData(), m_dir->path());
+        Agent agent(root(), HOBEL_STUB_HOST);
+        agent.begin();
+        const int id = agent.sendTool("project_open", obj({{"path", path}}));
+        QVERIFY(QTest::qWaitFor([&] { return agent.isAnswered(id); }, 5000));
+        QCOMPARE(agent.valueOf(id).value(str("file")), QJsonValue(path));
+    }
+
+    // The protocol does not say which of the two comes first.
+    void fileBeforeTheAnswer() {
+        const QString path = makeProject("w/job.hbl");
+        const Stub stub("file-before", m_dir->path());
+        cli::CallTimes times;
+        times.ping = std::chrono::milliseconds(100);
+        times.silent = std::chrono::milliseconds(1000);
+        Agent agent(root(), HOBEL_STUB_HOST, times);
+        agent.begin();
+        const int opening = agent.sendTool("project_open", obj({{"path", path}}));
+        QVERIFY2(QTest::qWaitFor([&] { return agent.isAnswered(opening); }, 5000),
+                 "The agent waits for ever");
+        QVERIFY(agent.valueOf(opening).value(str("file")).toString().endsWith(str("/w/job.hbl")));
+    }
+
+    void leftWhileOpening_data() {
+        QTest::addColumn<bool>("isCancelled");
+        QTest::newRow("cancelled") << true;
+        QTest::newRow("server ends") << false;
+    }
+    void leftWhileOpening() {
+        QFETCH(const bool, isCancelled);
+        const QString path = makeProject("w/job.hbl");
+        const Stub stub("late", m_dir->path());
+        const auto log = [&] { return content(file("stub.log")); };
+        {
+            Agent agent(root(), HOBEL_STUB_HOST);
+            agent.begin();
+            const int opening = agent.sendTool("project_open", obj({{"path", path}}));
+            QVERIFY(QTest::qWaitFor([&] { return log().contains(str("command")); }, kLong));
+            QTest::qWait(100); // for the answer to arrive
+            QVERIFY(!agent.isAnswered(opening));
+            if (isCancelled)
+                agent.cancel(opening);
+            else
+                agent.server().end();
+            QVERIFY(QTest::qWaitFor([&] { return sockets().isEmpty(); }, kLong));
+            QTest::qWait(600);
+            QVERIFY(!agent.isAnswered(opening));
+        }
+        // It only hung up, and did not close anything.
+        QCOMPARE(log(), str("start\ncommand\n"));
+    }
+
+    // The same with a real host that has work which was never saved, stopped at any moment.
+    void recoveryIsNotGivenUp_data() { leftWhileOpening_data(); }
+    void recoveryIsNotGivenUp() {
+        QFETCH(const bool, isCancelled);
+        const QString path = makeProject("w/job.hbl");
+        const auto gui = window(path);
+        QVERIFY(gui);
+        QCOMPARE(
+            doneAt(gui->command("draw.circle",
+                                obj({{"on", "l1"}, {"centre", QJsonArray{9, 9}}, {"radius", 1}}))),
+            1);
+        gui->process->kill();
+        QVERIFY(gui->process->waitForFinished(kLong));
+        const QJsonObject recover = obj({{"command", "project.recover"}, {"path", path}});
+        for (const int after : {0, 20, 40, 60, 80, 120, 200}) {
+            Agent agent(root());
+            agent.begin();
+            const int opening = agent.sendTool("run_command", recover);
+            QTest::qWait(after);
+            if (isCancelled)
+                agent.cancel(opening);
+            else
+                agent.server().end();
+            // The end of this block waits until the host is gone.
+        }
+        Agent agent(root());
+        agent.begin();
+        const QJsonObject recovered = agent.tool("run_command", recover);
+        QCOMPARE(agent.tool("list_objects", every(recovered.value(str("project")).toString()))
+                     .value(str("objects"))
+                     .toArray()
+                     .size(),
+                 2);
+    }
+
+    // Its handle is not known yet, but the same path can be asked for once more.
+    void openedTwiceAtOnce() {
+        const QString path = makeProject("w/job.hbl");
+        Agent agent(root());
+        agent.begin();
+        const int first = agent.sendTool("project_open", obj({{"path", path}}));
+        const int second = agent.sendTool("project_open", obj({{"path", path}}));
+        const int third = agent.sendTool("project_open", obj({{"path", path}}));
+        for (const int id : {first, second, third})
+            QVERIFY2(QTest::qWaitFor([&] { return agent.isAnswered(id); }, kLong),
+                     qPrintable(QString::number(id)));
+        // Each starts a host, and any of them can be the one that gets the project.
+        int loaded = 0;
+        QSet<QString> handles;
+        for (const int id : {first, second, third}) {
+            const QJsonObject value = agent.valueOf(id);
+            QVERIFY2(value.contains(str("project")), qPrintable(QString::number(id)));
+            if (!value.value(str("already_open")).toBool())
+                ++loaded;
+            const QString handle = value.value(str("project")).toString();
+            handles.insert(handle);
+            QCOMPARE(value.value(str("file")), QJsonValue(path));
+            QVERIFY(agent.tool("list_objects", every(handle)).contains(str("objects")));
+        }
+        QCOMPARE(loaded, 1);
+        QCOMPARE(handles.size(), 3);
     }
 
     // ---- Handles
