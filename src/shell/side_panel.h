@@ -33,8 +33,6 @@ struct PanelEdit {
     std::function<bool(const proto::View&)> isStillSo;
     // The field of the result with a sheet to show, if any.
     QString showsSheet;
-    // Called once it is known what became of it, with the revision, or 0 if it was not done.
-    std::function<void(std::int64_t revision)> answered = {};
 };
 
 // The sheets of a project, and the layers of the one that is shown. It changes nothing itself:
@@ -46,11 +44,14 @@ public:
     explicit SidePanel(QWidget* parent = nullptr);
 
     void show(const proto::ViewPtr& view, const doc::Id& sheet);
-    void forgetMoves(); // no answer comes any more
+    bool isNaming() const; // somebody is writing a name in one of the lists
+    void finishNaming();
 
 signals:
     void sheetAsked(const doc::Id& sheet);
     void editAsked(const PanelEdit& edit);
+    // For one that counts from where things are. What it is about must have been shown by then.
+    void stepAsked(const std::function<std::optional<PanelEdit>()>& make);
 
 private:
     void makeActions();
@@ -70,29 +71,20 @@ private:
     void duplicateSheet();
     void resizeSheet();
     void removeSheet();
-    // Where one goes by a move that the view does not show yet. The next step goes on from there.
-    struct Moving {
-        doc::Id id;
-        int row;
-        int number;                // of the move, as only the answer to the last one counts
-        std::int64_t revision = 0; // that has it, once that is known
-    };
-    using Move = void (SidePanel::*)(int from, int to);
-    void stepBy(const NamedList* list, const std::optional<Moving>& moving, int from, int by,
-                Move how);
-    void moveTo(std::optional<Moving>& moving, const char* command, const doc::Id& id, int row,
-                int position, const QString& failed);
     void moveSheet(int from, int to);
+    void stepSheet(int from, int by);
     void addLayer();
     void activateLayer(const doc::Id& id);
     void colourLayer(const doc::Id& id);
     void mergeLayer();
     void removeLayer();
     void moveLayer(int from, int to);
+    void stepLayer(int from, int by);
 
     // About one sheet or layer as the view has it.
-    void ask(const char* command, const doc::Id& id, QJsonObject args, const QString& failed,
-             std::function<void(std::int64_t revision)> answered = {});
+    void ask(const char* command, const doc::Id& id, QJsonObject args, const QString& failed);
+    PanelEdit about(const char* command, const doc::Id& id, QJsonObject args,
+                    const QString& failed) const;
     QJsonObject unchangedLayers(const std::vector<doc::Id>& ids, bool withContents) const;
 
     proto::ViewPtr m_view;
@@ -100,9 +92,6 @@ private:
     bool m_isShowing = false; // it is this class that changes the lists
     NamedList* m_sheets;
     NamedList* m_layers;
-    std::optional<Moving> m_movingSheet;
-    std::optional<Moving> m_movingLayer;
-    int m_moves = 0; // so far
     // Those that are not always possible.
     QAction* m_removeSheet = nullptr;
     QAction* m_sheetUp = nullptr;

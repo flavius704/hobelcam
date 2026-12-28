@@ -1,0 +1,216 @@
+// SPDX-License-Identifier: EUPL-1.2
+// Reviewer's checks of what Reopen shows if a host has died at the end of a save-as: when the host
+// that is to bring it back dies too, and when an earlier save-as has left such a trace as well.
+#include "proto/registry.h"
+#include "shell/main_window.h"
+#include "shell/project_client.h"
+#include "shell/project_tab.h"
+#include "support/peer.h"
+#include "support/widget_test_main.h"
+
+#include <QAbstractButton>
+#include <QFile>
+#include <QLabel>
+#include <QScopeGuard>
+#include <QTemporaryDir>
+#include <QTest>
+
+#include <signal.h>
+
+#include <algorithm>
+#include <memory>
+#include <optional>
+
+using namespace hobel;
+using namespace hobel::shell;
+using hobel::proto::Mode;
+using hobel::proto::ProjectPath;
+using hobel::test::obj;
+using hobel::test::str;
+
+namespace {
+
+using State = ProjectClient::State;
+
+template <typename Condition> bool until(Condition condition, int ms = 20000) {
+    return QTest::qWaitFor(condition, ms);
+}
+
+int objectsIn(const ProjectClient& client) {
+    int n = 0;
+    if (client.view())
+        for (const auto& sheet : client.view()->sheets)
+            for (const auto& layer : sheet.layers)
+                n += int(layer.drawables.size());
+    return n;
+}
+
+} // namespace
+
+class MovedProjectsReview : public QObject {
+    Q_OBJECT
+
+    std::unique_ptr<QTemporaryDir> m_dir;
+
+    QString file(const QString& name) const { return m_dir->path() + u'/' + name; }
+    static Hosts hosts(const char* program) {
+        return {proto::Registry::open().value(), str(program), {}};
+    }
+    static bool isShown(const ProjectTab* tab) {
+        return tab->client().state() == State::Ready && tab->client().view() != nullptr;
+    }
+    // The code if it was refused, "gone" if the host died.
+    static QString run(const ProjectTab* tab, const char* name, const QJsonObject& args) {
+        auto& client = const_cast<ProjectClient&>(tab->client());
+        std::optional<QString> code;
+        client.command(str(name), args, [&code](const ProjectClient::Outcome& outcome) {
+            const auto* error = std::get_if<proto::RpcError>(&outcome);
+            code = error ? error->code() : QString();
+        });
+        (void)until([&] { return code.has_value() || client.state() == State::Ended; });
+        return code.value_or(str("gone"));
+    }
+    static bool draw(const ProjectTab* tab) {
+        const int before = objectsIn(tab->client());
+        return run(tab, "draw.rectangle",
+                   obj({{"on", str("l1")},
+                        {"corner", QJsonArray{before * 60, 10}},
+                        {"size", QJsonArray{50, 30}}}))
+                   .isEmpty() &&
+               until([&] { return objectsIn(tab->client()) == before + 1; });
+    }
+    static QString saveAs(const ProjectTab* tab, const QString& path) {
+        return run(tab, "project.save-as", obj({{"path", path}}));
+    }
+    static bool press(const ProjectTab* tab, const char* title) {
+        for (QAbstractButton* button : tab->findChildren<QAbstractButton*>())
+            if (button->isVisible() && button->text().remove(u'&') == str(title)) {
+                button->click();
+                return true;
+            }
+        return false;
+    }
+    static bool hasStopped(const ProjectTab* tab) {
+        return until([&] {
+            return tab->findChild<QLabel*>(str("message"))->text() ==
+                   u"This project stopped working.";
+        });
+    }
+    static bool killHost(const QString& path) {
+        const auto known = ProjectPath::of(path, ProjectPath::For::Existing);
+        const auto entry = proto::Registry::open().value().find(known.value());
+        return entry && entry.value() &&
+               ::kill(static_cast<pid_t>(entry.value()->pid), SIGKILL) == 0;
+    }
+    static int linesOf(const QString& path) {
+        QFile log(path);
+        return log.open(QFile::ReadOnly) ? int(log.readAll().count('\n')) : 0;
+    }
+
+private slots:
+    void cleanup() {
+        for (const char* name : {"HOBEL_DIE_AT", "HOBEL_DIE_LOG", "HOBEL_TEST_FILES"})
+            qunsetenv(name);
+    }
+
+    void reopens_data() {
+        QTest::addColumn<bool>("again");
+        QTest::addColumn<bool>("isOlderAround");
+        QTest::newRow("one crash") << false << false;
+        QTest::newRow("the next host dies too") << true << false;
+        QTest::newRow("an older save-as") << false << true;
+    }
+    void reopens() {
+#ifndef HOBEL_DYING_HOST
+        QSKIP("Only on Linux.");
+#else
+        QFETCH(const bool, again);
+        QFETCH(const bool, isOlderAround);
+        qputenv("HOBEL_TEST_FILES", "1");
+        QStringList wrong;
+        int followed = 0;
+        int first = 1;
+        int last = 0;
+        for (int point = 0; point <= last; point = std::max(point + 1, first)) {
+            m_dir = std::make_unique<QTemporaryDir>();
+            const QString a = file(str("a.hbl"));
+            // Several, so that some of their recovery data has a name before that of the last.
+            if (isOlderAround)
+                for (int i = 0; i < 4; ++i) {
+                    MainWindow window(hosts(HOBEL_PROGRAM));
+                    window.show();
+                    i == 0 ? window.newProject({600, 400}) : window.openProject(a);
+                    ProjectTab* tab = window.project(0);
+                    QVERIFY(until([&] { return isShown(tab); }));
+                    if (i == 0)
+                        QVERIFY(draw(tab) && saveAs(tab, a).isEmpty());
+                    const QString old = file(str("old%1.hbl").arg(i));
+                    QCOMPARE(saveAs(tab, old), QString());
+                    QVERIFY(killHost(old) && hasStopped(tab));
+                }
+            const QString log = file(str("calls"));
+            qputenv("HOBEL_DIE_AT", QByteArray::number(point));
+            if (point == 0)
+                qputenv("HOBEL_DIE_LOG", QFile::encodeName(log));
+            const auto off = qScopeGuard([] {
+                qunsetenv("HOBEL_DIE_AT");
+                qunsetenv("HOBEL_DIE_LOG");
+            });
+            MainWindow window(hosts(HOBEL_DYING_HOST));
+            window.show();
+            isOlderAround ? window.openProject(a) : window.newProject({600, 400});
+            ProjectTab* tab = window.project(0);
+            (void)until([&] { return isShown(tab) || tab->client().state() == State::Ended; });
+            const bool isReady = isShown(tab) &&
+                                 (isOlderAround || (draw(tab) && saveAs(tab, a).isEmpty())) &&
+                                 draw(tab) && draw(tab);
+            if (point == 0)
+                first = std::max(1, linesOf(log) - 3);
+            if (!isReady)
+                continue;
+            const int shown = objectsIn(tab->client());
+            const QString code = saveAs(tab, file(str("b.hbl")));
+            qunsetenv("HOBEL_DIE_AT");
+            qunsetenv("HOBEL_DIE_LOG");
+            if (code != u"gone") {
+                if (point == 0)
+                    last = linesOf(log) + 4;
+                (void)killHost(tab->client().path());
+                continue;
+            }
+            const QString where = str("died at %1: ").arg(point);
+            QVERIFY(hasStopped(tab) && press(tab, "Reopen"));
+            if (again) {
+                // As soon as it is found, which is before it has said anything.
+                QVERIFY(until([&] { return tab->client().state() != State::Finding; }));
+                if (tab->client().state() != State::Loading ||
+                    !killHost(tab->client().path().isEmpty() ? a : tab->client().path())) {
+                    wrong << where + str("the second host is not caught");
+                    continue;
+                }
+                QVERIFY2(hasStopped(tab),
+                         qPrintable(tab->findChild<QLabel*>(str("message"))->text()));
+                QVERIFY(press(tab, "Reopen"));
+            }
+            (void)until([&] {
+                return isShown(tab) || (tab->client().state() == State::Ended &&
+                                        tab->client().end() == ProjectClient::End::Crashed);
+            });
+            const QString path = tab->client().shownPath();
+            followed += path.endsWith(u"/b.hbl");
+            if (objectsIn(tab->client()) != shown)
+                wrong << where + str("%1 of %2 objects, in %3")
+                                     .arg(objectsIn(tab->client()))
+                                     .arg(shown)
+                                     .arg(path.section(u'/', -1));
+            (void)killHost(tab->client().path());
+        }
+        qInfo("points %d to %d, %d found under the new name", first, last, followed);
+        QVERIFY2(wrong.isEmpty(), qPrintable(wrong.join(u'\n')));
+        QVERIFY(followed > 0);
+#endif
+    }
+};
+
+HOBEL_WIDGET_TEST_MAIN(MovedProjectsReview)
+#include "review_moved_projects.moc"

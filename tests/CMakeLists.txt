@@ -362,6 +362,14 @@ if(UNIX) # hosts are stopped with signals
         PRIVATE HOBEL_DYING_HOST="$<TARGET_FILE:dying_host>")
     add_dependencies(review_window_saving dying_host)
   endif()
+  # Reviewer's checks of Reopen after a host has died at the end of a save-as.
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    hobel_test(review_moved_projects SOURCES unit/review_moved_projects.cpp support/peer.h
+        support/widget_test_main.h DEPENDS hobel_shell)
+    target_compile_definitions(review_moved_projects PRIVATE
+        HOBEL_PROGRAM="$<TARGET_FILE:hobel>" HOBEL_DYING_HOST="$<TARGET_FILE:dying_host>")
+    add_dependencies(review_moved_projects hobel dying_host)
+  endif()
   # Kills hosts through their registry entry. HOBEL_UNSAVED_DELAYS makes it longer.
   if(UNIX)
     hobel_test(tst_unsaved_work SOURCES unit/tst_unsaved_work.cpp support/peer.h

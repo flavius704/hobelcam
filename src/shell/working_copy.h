@@ -61,8 +61,9 @@ public:
     // The same as change() for a command that finds its object itself, by a place. `ids` are those
     // that the person saw there and counts on, the most important first: of very many, not all are
     // guarded.
+    // `lost` is called before refused() if it is not carried out, or by giveUp().
     void changeAt(const std::vector<doc::Id>& ids, const QString& command, const QJsonObject& args,
-                  const QString& failed);
+                  const QString& failed, std::function<void()> lost = {});
     // For commands about parts of objects, which they find by their numbers. At most 1024, each
     // about another object. They are one step to undo, and if one is refused none is done. Those
     // with a shape show at once.
@@ -75,6 +76,9 @@ public:
     void wasRun(std::int64_t revision);
     void undo(ProjectClient::Reply reply, ProjectClient::Seen seen);
     void redo(ProjectClient::Reply reply, ProjectClient::Seen seen);
+    // When no answer comes any more. Whether there was an edit that has none, so that nobody knows
+    // whether the host still did it.
+    bool giveUp();
     // Whether something that the person did is on its way that view() does not show yet.
     bool isBehind() const;
     // Whether view() shows something of theirs that the view of the host does not have yet. What
@@ -106,6 +110,7 @@ private:
         bool isAboutPlace = false;     // it takes them, and a place that was chosen by the picture
         std::vector<proto::DrawablePtr> shapes = {}; // what becomes of each of them
         Done done = {};
+        std::function<void()> lost = {};
         // The one it made, once the host has said so.
         std::optional<std::int64_t> revision = {};
         std::int64_t number = 0; // of the command

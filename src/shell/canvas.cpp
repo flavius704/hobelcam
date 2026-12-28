@@ -3,6 +3,7 @@
 
 #include "shell/snap_mark.h"
 
+#include <QGuiApplication>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QNativeGestureEvent>
@@ -463,6 +464,9 @@ void Canvas::mousePressEvent(QMouseEvent* event) {
     const bool moves =
         event->button() == Qt::MiddleButton || (event->button() == Qt::LeftButton && m_hasSpace);
     if (!moves && event->button() == Qt::LeftButton) {
+        m_isHeld = true;
+        m_heldAt = event->position();
+        m_wasLetGo = false;
         if (m_hand)
             return m_hand->press(*event);
         if (m_isPicking)
@@ -487,6 +491,7 @@ void Canvas::mousePressEvent(QMouseEvent* event) {
 }
 
 void Canvas::mouseMoveEvent(QMouseEvent* event) {
+    m_heldAt = event->position();
     if (m_dragged) {
         Camera camera = m_scene.camera;
         camera.pan(event->position() - *std::exchange(m_dragged, event->position()));
@@ -510,9 +515,30 @@ void Canvas::mouseMoveEvent(QMouseEvent* event) {
     emit pointerMoved(m_snap ? m_snap->point : m_scene.camera.toSheet(event->position()));
 }
 
+void Canvas::letGo() {
+    if (!m_isHeld)
+        return;
+    QMouseEvent release(QEvent::MouseButtonRelease, m_heldAt, mapToGlobal(m_heldAt), Qt::LeftButton,
+                        Qt::NoButton, QGuiApplication::keyboardModifiers());
+    mouseReleaseEvent(&release);
+    m_isHeld = false;
+    m_wasLetGo = true;
+}
+
 void Canvas::mouseReleaseEvent(QMouseEvent* event) {
-    if (event->button() == Qt::LeftButton && !(m_dragged && m_dragButton == Qt::LeftButton))
-        return m_hand ? m_hand->release(*event) : m_drawing ? drawRelease(*event) : release(*event);
+    if (event->button() == Qt::LeftButton && !(m_dragged && m_dragButton == Qt::LeftButton)) {
+        if (std::exchange(m_wasLetGo, false))
+            return;
+        if (m_hand)
+            m_hand->release(*event);
+        else if (m_drawing)
+            drawRelease(*event);
+        else
+            release(*event);
+        m_isHeld = false;
+        emit released();
+        return;
+    }
     if (!m_dragged || event->button() != m_dragButton)
         return;
     m_dragged.reset();
@@ -1276,32 +1302,44 @@ void Canvas::escapeDrawing() {
         emit drawingLeft();
 }
 
-void Canvas::drawn(int number, std::optional<std::int64_t> revision) {
+std::optional<Drawing> Canvas::sentDrawing(int number) const {
+    const auto sent = std::ranges::find(m_sent, number, &Sent::number);
+    return sent == m_sent.end() ? std::nullopt : sent->ifRefused;
+}
+
+// Not if there is something new already. Only a text is more than its numbers.
+bool Canvas::bringBack(const Drawing& before) {
+    if (!m_drawing || &m_drawing->tool() != &before.tool() || m_drawing->isBegun() ||
+        (m_drawing->isAnyTyped() && !before.hasText()) || m_drawing->hasText())
+        return false;
+    // The boxes may say something else about its letters by now.
+    const Drawing now = *std::exchange(m_drawing, before);
+    Lettering lettering = now.lettering();
+    lettering.text = before.lettering().text;
+    m_drawing->typeAsIn(now);
+    m_drawing->write(lettering);
+    m_drawing->setGroup(now.group());
+    pointAgain(); // the mouse may have moved since
+    findLine();
+    drawingMoved();
+    return true;
+}
+
+bool Canvas::drawn(int number, std::optional<std::int64_t> revision) {
     const auto sent = std::ranges::find(m_sent, number, &Sent::number);
     if (sent == m_sent.end())
-        return;
+        return false;
+    bool isBack = false;
     if (revision) {
         sent->revision = revision;
     } else {
         const std::optional<Drawing> before = std::move(sent->ifRefused);
         m_sent.erase(sent);
-        // Unless there is something new already. Only a text is more than its numbers.
-        if (before && m_drawing && &m_drawing->tool() == &before->tool() && !m_drawing->isBegun() &&
-            (!m_drawing->isAnyTyped() || before->hasText()) && !m_drawing->hasText()) {
-            // The boxes may say something else about its letters by now.
-            const Drawing now = *std::exchange(m_drawing, before);
-            Lettering lettering = now.lettering();
-            lettering.text = before->lettering().text;
-            m_drawing->typeAsIn(now);
-            m_drawing->write(lettering);
-            m_drawing->setGroup(now.group());
-            pointAgain(); // the mouse may have moved since
-            findLine();
-            drawingMoved();
-        }
+        isBack = before && bringBack(*before);
     }
     forgetSent();
     update();
+    return isBack;
 }
 
 void Canvas::forgetDrawn() {

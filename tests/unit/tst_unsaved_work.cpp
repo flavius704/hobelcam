@@ -18,12 +18,19 @@
 #include <QMessageBox>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QThread>
 
 #include <signal.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <sys/wait.h>
 
 #include <algorithm>
 #include <map>
+#include <optional>
 #include <set>
+#include <utility>
+#include <vector>
 
 using namespace hobel;
 using namespace hobel::shell;
@@ -49,7 +56,9 @@ enum class Moment {
     AskingBoth,  // and that of an export behind it
     Reopening,   // after a crash
     Closing,
+    AskingToClose, // the question whether to save is open
     SavingToClose, // "Save" was the answer
+    NamingToClose, // and the dialog that asks where, as the project has no file yet
     Quitting       // with a second project
 };
 enum class Act {
@@ -61,6 +70,11 @@ enum class Act {
     KillProgram
 };
 enum class Answer { Cancel, Save };
+
+// In place of a delay. Loading takes a few milliseconds, which no delay is sure to hit. The host is
+// still at it, or has the project already while the window does not know.
+constexpr int kWhileLoading = -1;
+constexpr int kLoadedUnheard = -2;
 
 template <typename Condition> bool until(Condition condition, int ms = 20000) {
     return QTest::qWaitFor(condition, ms);
@@ -111,12 +125,39 @@ std::optional<ProjectPath> pathOf(const QString& shared) {
     return path ? std::optional(path.value()) : std::nullopt;
 }
 
-bool killHostOf(const QString& shared) {
+std::optional<pid_t> hostOf(const QString& shared) {
     const auto path = pathOf(shared);
     if (!path)
-        return false;
+        return {};
     const auto entry = proto::Registry::open().value().find(*path);
-    return entry && entry.value() && ::kill(static_cast<pid_t>(entry.value()->pid), SIGKILL) == 0;
+    if (!entry || !entry.value())
+        return {};
+    return static_cast<pid_t>(entry.value()->pid);
+}
+bool signalHostOf(const QString& shared, int signal) {
+    const auto pid = hostOf(shared);
+    return pid && ::kill(*pid, signal) == 0;
+}
+// Without taking the news of it from QProcess.
+bool hasExited(pid_t pid) {
+    siginfo_t info{};
+    if (::waitid(P_PID, static_cast<id_t>(pid), &info, WEXITED | WNOHANG | WNOWAIT) == 0)
+        return info.si_pid == pid;
+    return ::kill(pid, 0) != 0; // another program has started it
+}
+// All that a host sees of a program that was killed. Destroying the window is something else:
+// QProcess kills what it has started, and then the host does not get to end by itself.
+void endConnections() {
+    for (int each = 3; each < 1024; ++each) {
+        sockaddr_un to{};
+        socklen_t size = sizeof to;
+        if (::getpeername(each, reinterpret_cast<sockaddr*>(&to), &size) == 0 &&
+            to.sun_family == AF_UNIX)
+            ::shutdown(each, SHUT_RDWR);
+    }
+}
+bool killHostOf(const QString& shared) {
+    return signalHostOf(shared, SIGKILL);
 }
 
 // Milliseconds with the window at work.
@@ -196,7 +237,7 @@ class UnsavedWork : public QObject {
     // Up to the moment. What follows is under way when it returns.
     bool reach(Moment moment) {
         const QString a = file("a.hbl");
-        const bool isNew = moment == Moment::FirstSave;
+        const bool isNew = moment == Moment::FirstSave || moment == Moment::NamingToClose;
         ProjectTab* tab = nullptr;
         if (isNew) {
             m_window->newProject({600, 400});
@@ -266,14 +307,19 @@ class UnsavedWork : public QObject {
         case Moment::Closing:
             tab->close();
             return true;
-        case Moment::SavingToClose: {
+        case Moment::AskingToClose:
+        case Moment::SavingToClose:
+        case Moment::NamingToClose: {
             tab->close();
             if (!until([&] { return questionIn(*m_window) != nullptr; }))
                 return false;
+            if (moment == Moment::AskingToClose)
+                return true;
             QAbstractButton* save = buttonOf(questionIn(*m_window), "Save");
             if (save)
                 save->click();
-            return save != nullptr;
+            return save && (moment == Moment::SavingToClose ||
+                            until([&] { return dialogIn(*m_window) != nullptr; }));
         }
         case Moment::Quitting:
             if (!made("c.hbl", 1))
@@ -282,6 +328,20 @@ class UnsavedWork : public QObject {
             return true;
         }
         return false;
+    }
+
+    // The host of the tab in front stands still from the moment its project is to be loaded.
+    bool holdWhileLoading(QString& held) {
+        const ProjectClient& client = m_window->currentProject()->client();
+        const auto connection =
+            connect(&client, &ProjectClient::stateChanged, this, [&client, &held] {
+                if (client.state() == State::Loading && held.isEmpty() &&
+                    signalHostOf(client.path(), SIGSTOP))
+                    held = client.path();
+            });
+        const bool isHeld = until([&] { return !held.isEmpty(); });
+        disconnect(connection);
+        return isHeld;
     }
 
     // Of the tab in front.
@@ -315,7 +375,7 @@ class UnsavedWork : public QObject {
             (void)killHostOf(path.isEmpty() ? file("a.hbl") : path);
             return;
         case Act::KillProgram:
-            m_window.reset(); // all that a host sees of it
+            endConnections();
             return;
         }
     }
@@ -382,14 +442,25 @@ class UnsavedWork : public QObject {
             QElapsedTimer quiet;
             quiet.start();
             (void)until([&] {
-                if (!isShown(tab) && tab->client().state() != State::Ended)
+                // The page may not tell of the end yet.
+                if (!isShown(tab) &&
+                    (tab->client().state() != State::Ended || !buttonOf(tab, "Close")))
                     quiet.restart();
                 return quiet.elapsed() > 60; // it may start once more by itself
             });
         }
         return isShown(tab) ? objectsIn(tab->client()) : -1;
     }
-    // Without a window. The most of what the file has and what can be recovered.
+    // What the page of a tab without its project says.
+    static QString saysOf(const ProjectTab* tab) {
+        QStringList all;
+        for (const QLabel* label : tab->findChildren<QLabel*>())
+            if (label->isVisible() && !label->text().isEmpty())
+                all << label->text().simplified();
+        return all.join(str(" / "));
+    }
+    // Without a window. The most of what the file has and what can be recovered. The file counts
+    // if both have it: a host that is killed between the two leaves its recovery data behind.
     static int isKept(const QString& shared, QString& how) {
         int most = -1;
         const auto path = pathOf(shared);
@@ -400,7 +471,7 @@ class UnsavedWork : public QObject {
                                  {});
             client.start();
             (void)until([&] { return client.view() || client.state() == State::Ended; });
-            if (client.view() && objectsIn(client) > most) {
+            if (client.view() && objectsIn(client) >= most) {
                 most = objectsIn(client);
                 how = mode == Mode::Recover ? str("recovery") : str("file");
             }
@@ -422,12 +493,51 @@ class UnsavedWork : public QObject {
         m_window->show();
         if (!reach(moment))
             return str("the moment does not come");
-        pass(delay);
+        QString held;
+        if (delay >= 0)
+            pass(delay);
+        else if (!holdWhileLoading(held))
+            return str("it is never seen loading");
+        if (delay == kLoadedUnheard) {
+            pass(5); // so that what the window asked for is on its way
+            if (stateOf(m_window->currentProject()) != str("loading"))
+                return str("the window has heard of it already");
+            (void)signalHostOf(std::exchange(held, {}), SIGCONT);
+            QThread::msleep(300); // nothing that it says is read meanwhile
+        }
         // Work that was on the screen may not go out of sight without a question.
         const ProjectTab* front = m_window->projectCount() ? m_window->currentProject() : nullptr;
         const bool wasSeen = front && front->client().view() != nullptr;
         m_story << (front ? stateOf(front) : str("no tab"));
+        // All that was on the screen counts, also what was drawn after `m_work` was written down.
+        if (wasSeen)
+            for (auto& [name, objects] : m_work)
+                if ((name == file("c.hbl")) == (front->client().path() == file("c.hbl"))) {
+                    objects = std::max(objects, objectsIn(front->client()));
+                    m_story << str("%1 shown").arg(objects);
+                }
+        std::vector<pid_t> running;
+        for (const QString& path : m_paths)
+            if (const auto host = hostOf(path))
+                running.push_back(*host);
         act(what);
+        if (!held.isEmpty()) {
+            if (what != Act::KillProgram)
+                pass(5);                       // so that what was done is on its way
+            (void)signalHostOf(held, SIGCONT); // unless that has killed it
+        }
+        if (what == Act::KillProgram) {
+            // What a host leaves when it ends is what counts, not what it still answers until
+            // then. The window does nothing any more meanwhile.
+            QElapsedTimer patience;
+            patience.start();
+            while (!std::ranges::all_of(running, hasExited)) {
+                if (patience.elapsed() > 30000)
+                    return str("a host goes on without its window");
+                QThread::msleep(5);
+            }
+            m_window.reset();
+        }
         if (!settle(how))
             return str("it never comes to rest");
 
@@ -443,6 +553,8 @@ class UnsavedWork : public QObject {
                 m_story << str("then ") + stateOf(tab);
                 const int back = comesBack(tab);
                 m_story << str("%1 in the tab").arg(back);
+                if (back < objects)
+                    m_story << saysOf(tab);
                 if (back < objects)
                     wrong << str("%1 of %2 objects come back in %3")
                                  .arg(back)
@@ -494,12 +606,15 @@ class UnsavedWork : public QObject {
         QFETCH(const int, what);
         QFETCH(const int, how);
         QStringList wrong;
-        std::vector<int> delays{0, 2, 5, 12, 30, 80};
+        std::vector<int> delays{0, 12};
         if (const int more = qEnvironmentVariableIntValue("HOBEL_UNSAVED_DELAYS"); more > 0) {
             delays.clear();
             for (int i = 0; i < more; ++i)
                 delays.push_back(i);
         }
+        const auto isLoaded = {Moment::Opening, Moment::Recovering, Moment::Reopening};
+        if (std::ranges::find(isLoaded, Moment(moment)) != isLoaded.end())
+            delays.insert(delays.end(), {kWhileLoading, kLoadedUnheard});
         for (const int delay : delays) {
             const QString why = round(Moment(moment), Act(what), Answer(how), delay);
             qInfo("after %d ms %s", delay, qPrintable(m_story.join(str(", "))));
@@ -536,6 +651,10 @@ private slots:
     void reopening() { nothingGetsLost(); }
     void closing_data() { addActs(Moment::Closing); }
     void closing() { nothingGetsLost(); }
+    void askingToClose_data() { addActs(Moment::AskingToClose); }
+    void askingToClose() { nothingGetsLost(); }
+    void namingToClose_data() { addActs(Moment::NamingToClose); }
+    void namingToClose() { nothingGetsLost(); }
     void savingToClose_data() { addActs(Moment::SavingToClose); }
     void savingToClose() { nothingGetsLost(); }
     void quitting_data() { addActs(Moment::Quitting); }

@@ -129,6 +129,15 @@ bool NamedList::event(QEvent* event) {
     return QTreeWidget::event(event);
 }
 
+void NamedList::finishNaming() {
+    if (!m_edited)
+        return;
+    if (QWidget* editor = indexWidget(indexFromItem(m_edited))) {
+        commitData(editor);
+        closeEditor(editor, QAbstractItemDelegate::NoHint);
+    }
+}
+
 void NamedList::keyPressEvent(QKeyEvent* event) {
     const int row = indexOfTopLevelItem(currentItem());
     if (state() == EditingState) {

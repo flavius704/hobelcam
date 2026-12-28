@@ -10,6 +10,7 @@
 #include "shell/tool.h"
 #include "shell/transformer.h"
 
+#include <QElapsedTimer>
 #include <QPointer>
 #include <QTimer>
 #include <QWidget>
@@ -17,6 +18,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -108,7 +110,7 @@ private:
     // Called with whether it was saved.
     using Saved = std::function<void(bool)>;
 
-    void start(proto::Mode mode);
+    void start(proto::Mode mode); // what is half done stays
     void showState();
     void showView();
     void showSheet(const doc::Id& sheet); // or the first one if it is not there
@@ -140,16 +142,35 @@ private:
     Chosen chosenBy(const Aim& aim) const;
     Coming coming();
     Coming comingOf(const PathTool& tool); // or null, if it selects nothing new
+    // What the person does while something before it still has to be worked out waits for that, and
+    // is then done in the order it was asked for.
+    struct Waiting {
+        enum class Kind {
+            Order,    // of a tool, about what comes of the one before it
+            Click,    // of a tool, about something in the picture
+            Selected, // about what something before it is going to select
+            Step,     // by so many places, from where the picture has things
+            Edit,     // any other one
+            History,  // undo or redo
+            Choice,   // of nodes, which is no step to undo
+            File      // saves or reads and changes nothing that Undo is about
+        };
+        Kind kind;
+        std::function<void()> act;
+        std::function<void()> giveUp = {}; // called if Undo takes it back
+        bool isRedo = false;               // of the kind History
+    };
     // Lets an order about what is selected take its turn. `act` keeps the last argument until
     // its tool has selected something.
     using AboutSelected = std::function<void(const Chosen& chosen, const Coming& coming)>;
     void aboutSelected(AboutSelected act, const PathTool* tool = nullptr,
-                       bool needsPicture = false);
+                       Waiting::Kind kind = Waiting::Kind::Edit);
     // The same for what was selected at another moment.
     void aboutAim(std::shared_ptr<Aim> aim, AboutSelected act, Coming coming = {});
     void moveSelectedBy(int layers);
     void moveBy(const std::vector<doc::Id>& ids, int layers, const doc::Id& sheet);
     void edit(const PanelEdit& edit);
+    void carryOutEdit(const PanelEdit& edit);
     void send(const PanelEdit& edit);
     void showEnd();
     void askImport(const QString& path);
@@ -186,7 +207,11 @@ private:
     void showShape(); // the numbers of the selected object
     void askForNumbers(const doc::Id& object);
     void askAboutLine();                  // that a text is to go along
-    void keepWords(const QString& words); // of a text that was refused
+    // Of a text that was refused. False if there are newer ones, and these have to wait.
+    bool keepWords(const QString& words);
+    void bringBackRefused(); // if there is room for it by now
+    void bringBackUnplaced();
+    bool takesOrders() const; // or lets them wait, as while the host is asked to close
     void changeShape();
     void goToNumbers(); // with the keyboard, as soon as they are there
     void beginToEditNodes();
@@ -207,24 +232,6 @@ private:
     struct NextClick;
     void cutNext(const NextClick& next);
     void pickNext(const NextClick& next);
-    // What the person does while something before it still has to be worked out waits for that, and
-    // is then done in the order it was asked for.
-    struct Waiting {
-        enum class Kind {
-            Order,    // of a tool, about what comes of the one before it
-            Click,    // of a tool, about something in the picture
-            Selected, // about what something before it is going to select
-            Edit,     // any other one
-            History,  // undo or redo
-            Choice,   // of nodes, which is no step to undo
-            File,     // saves or reads and changes nothing that Undo is about
-            Close
-        };
-        Kind kind;
-        std::function<void()> act;
-        std::function<void()> giveUp = {}; // called if Undo takes it back
-        bool isRedo = false;               // of the kind History
-    };
     void inTurn(Waiting next);            // at once if nothing is in its way
     void carryOutWaiting();               // as far as it can be
     bool isHeldUp(Waiting::Kind kind) const; // by what has yet to come from the host
@@ -250,9 +257,17 @@ private:
     void saveTo(const QString& path, bool overwrite, Saved done);
     void saveHere(bool overwrite, Saved done);
     void saveRefused(const proto::RpcError& error, const QString& path, Saved done);
-    void tryClose(bool save, bool discard);
+    // Refused with `ifRevision` once the project has a newer one, and then asked about again.
+    void tryClose(bool save, bool discard, std::optional<std::int64_t> ifRevision = {});
     void closeAsked(const proto::RpcError& error);
     void refuseClose();
+    bool isCloseHeldUp() const; // by what has yet to be done
+    void closeInTurn();         // or not yet
+    // What the person has begun and the project knows nothing of, in words, or nothing.
+    QString halfDone() const;
+    // Asks whether to close without it, and then does `next`. False if there is nothing to ask.
+    bool askAboutHalfDone(std::function<void()> next);
+    void keepShapeText(); // that is changed and not applied, when its shape is about to go
     bool isWaitedFor() const;
     void stayOpen(const proto::RpcError& why);
     void stayOpen();
@@ -283,6 +298,13 @@ private:
     bool m_hadSelection = false;         // when changed() was sent
     bool m_wasDrawing = false;           // then too
     bool m_isLeaving = false;            // close() has begun
+    bool m_closeWaits = false;           // it lets everything else have its turn first
+    bool m_leavesHalfDone = false;       // or without what is not finished or placed
+    QElapsedTimer m_changedWhileAsked;   // valid if the project was, since close()
+    bool m_hasDiscarded = false;         // the last try to close was to throw the changes away
+    bool m_isTooLate = false;            // something was asked for after the host had agreed
+    std::int64_t m_toldOf = 0;           // the newest revision that its question has told of
+    bool m_leavesOut = false;            // the person has chosen to close without what waits
     bool m_hasNotes = false;  // they have been shown
     QJsonArray m_disconnect;  // clients that the person has agreed to disconnect by that
     // The first one is shown. What is asked about waits for the answer, so none may get lost.
@@ -291,7 +313,7 @@ private:
     QPointer<QFileDialog> m_savingAs;   // before closing
     QPointer<QMessageBox> m_unfinished; // the one that askToCloseWithout() shows
     QTimer m_patience;                  // of close() with what is not finished
-    QStringList m_exporting;            // names of files, while the host is at it
+    QStringList m_exporting;            // names of files, until they are written or given up
     QPointer<ImportDialog> m_importing;
     // To be selected once the window shows them.
     struct Imported {
@@ -308,6 +330,12 @@ private:
     std::int64_t m_pathSeen = 0;        // in this revision
     QPointer<DrawPanel> m_drawPanel;
     QString m_unsentText; // of that panel, for the next time
+    QStringList m_refusedTexts; // that newer ones were in the way of, the oldest first
+    // The host was gone before it answered to them, and there was no room to show them again. The
+    // oldest first.
+    std::vector<Drawing> m_unplaced;
+    bool m_isMissing = false; // one of those that cannot be shown again
+    QStringList m_lostWords;  // of shapes that were to be changed and were not
     // What the host was asked about last for a text along a line, and in what view. Only it knows
     // what is a group.
     struct AskedLine {
@@ -357,6 +385,8 @@ private:
     // Who is selected in the node tool, if there are or may be paths among them.
     IdSet m_nodesOf;
     std::deque<Waiting> m_waiting;
+    // Drawings that the host has and has not answered, by their numbers: what brings them back.
+    std::map<int, std::function<void()>> m_unanswered;
     bool m_isCarryingOut = false; // one of them
     bool m_hasLeftOut = false;    // some of them, because of what was refused last
     QPointer<CheckPanel> m_checkPanel;

@@ -30,6 +30,9 @@ public:
     static doc::Id idOf(const QTreeWidgetItem* item);
     void setCurrentId(const doc::Id& id); // nothing if it is not there
     void editCurrentName();
+    bool isNaming() const { return m_edited != nullptr; }
+    // Takes the name as it is written by now, as a click elsewhere does.
+    void finishNaming();
     // The number given to noteRevision() last when the editing of the name began.
     std::int64_t editedSince() const { return m_editedSince; }
     void noteRevision(std::int64_t revision) { m_revision = revision; }

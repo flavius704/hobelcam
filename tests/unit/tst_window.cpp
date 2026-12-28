@@ -7508,11 +7508,14 @@ private slots:
         writing.choose("place", 1);
         shop.go({31, 10});
         QVERIFY(writing.hasLetters());
-        // The host dies with a line chosen and words begun.
+        // The host dies with a line chosen and words begun. They are kept, and can be placed once
+        // the project is back.
         QVERIFY(killHost(shop.window.project(0)));
-        QVERIFY(!shop.canvas().drawing());
+        QVERIFY(shop.canvas().drawing());
         shop.go({40, 10});
         shop.click({40, 10});
+        QVERIFY(shop.canvas().drawing());
+        QCOMPARE(writing.text().toPlainText(), str("one"));
     }
 
     // Two outlines in one place: the free one before the locked one, and never what is hidden.
@@ -7744,6 +7747,76 @@ private slots:
         QTest::keyClicks(&writing.text(), str("A"));
         QVERIFY(until([&] { return shop.messages.size() == 3; }));
         QCOMPARE(writing.text().toPlainText(), str("A"));
+    }
+
+    // The words of each refused text can be had back, also if newer ones were there first.
+    void refusedTextsBehindANewerOne() {
+        const QString first = str("One ") + QChar(0xE123);
+        const QString second = str("Two ") + QChar(0xE123);
+        for (const bool isLeft : {false, true}) {
+            QSettings().remove(str("draw"));
+            Workshop shop(0);
+            action(shop.window, "Text")->trigger();
+            const Writing writing{shop};
+            const auto words = [&] { return writing.text().toPlainText(); };
+            const auto refuse = [&](const QString& what) {
+                // The text comes last, or the preview knows it before the host does.
+                writing.text().setPlainText(what);
+                shop.click({300, 200});
+                writing.text().setPlainText(str("H"));
+            };
+            const auto place = [&](const char* what) {
+                writing.text().setPlainText(str(what));
+                QVERIFY(writing.hasLetters());
+                shop.click({100, 100});
+            };
+            const auto leave = [&] {
+                action(shop.window, "Line")->trigger();
+                action(shop.window, "Text")->trigger();
+            };
+            refuse(first);
+            refuse(second);
+            QVERIFY(until([&] { return shop.messages.size() == 2; }));
+            for (const QString& message : shop.messages) {
+                QVERIFY2(message.contains(str("has no")), qPrintable(message));
+                QVERIFY2(message.contains(str("is kept")), qPrintable(message));
+            }
+            QCOMPARE(words(), str("H"));
+            if (isLeft) {
+                leave();
+                QCOMPARE(words(), str("H"));
+            }
+            // Room is made by placing the newer one, and in the order they were written.
+            place("H");
+            if (isLeft)
+                action(shop.window, "Line")->trigger();
+            QVERIFY(until([&] { return objectsIn(shop.project()) == 1; }) && shop.settles());
+            if (isLeft)
+                action(shop.window, "Text")->trigger();
+            QCOMPARE(words(), first);
+            QCOMPARE(shop.canvas().drawing()->lettering().text, first);
+            QVERIFY(shop.messages.last().contains(str("refused before")));
+            // Emptying the box throws away this one, and not the other.
+            writing.text().clear();
+            QVERIFY(shop.settles());
+            QCOMPARE(words(), QString());
+            if (isLeft) {
+                leave();
+            } else {
+                shop.agent.reset();
+                action(shop.window, "Close Project")->trigger();
+                QVERIFY(until([&] { return question(shop.window) != nullptr; }));
+                const QString asked = question(shop.window)->text();
+                QVERIFY2(asked.startsWith(str("A text in")), qPrintable(asked));
+                QVERIFY(press(question(shop.window), "Cancel"));
+                QVERIFY(until([&] { return !words().isEmpty(); }));
+            }
+            QCOMPARE(words(), second);
+            writing.text().clear();
+            leave();
+            QCOMPARE(words(), QString());
+            QCOMPARE(objectsIn(shop.project()), std::size_t(1));
+        }
     }
 
     // The first digit of 150 puts all lines on top of each other, which takes minutes.
@@ -8441,15 +8514,20 @@ private slots:
         Workshop shop(1);
         QVERIFY(shop.settles());
         action(shop.window, "Line")->trigger();
-        shop.click({200, 200});
-        shop.click({250, 200});
+        shop.click({200, 200}); // a first point alone is not asked about
         const auto pid = static_cast<pid_t>(pidOf(shop.project().path()));
         QCOMPARE(::kill(pid, SIGSTOP), 0);
         shop.window.project(0)->close();
+        // After the host was asked. The canvas hears of it a moment later, and takes no more.
+        shop.click({250, 200});
+        QTest::qWait(50);
         shop.go({250, 250});
         shop.key(Qt::Key_Return);
+        QVERIFY(shop.canvas().drawing()->isBegun());
         QCOMPARE(::kill(pid, SIGCONT), 0);
-        QVERIFY(press(question(shop.window), "Cancel"));
+        QMessageBox* box = question(shop.window);
+        QVERIFY(box && box->text().startsWith(str("What you are drawing")));
+        QVERIFY(press(box, "Cancel"));
         QVERIFY(until([&] { return shop.window.project(0)->isReady(); }));
         QVERIFY(shop.canvas().drawing()->isBegun());
         shop.go({250, 240});
@@ -12012,6 +12090,10 @@ private slots:
         shop.press({110, 40});
         shop.go({115, 60});
         action(shop.window, "Close Project")->trigger();
+        // Waits for what is still held.
+        QTest::qWait(100);
+        QVERIFY(shop.window.findChildren<QMessageBox*>().isEmpty());
+        shop.release({115, 60});
         QMessageBox* box = question(shop.window);
         QVERIFY(box && press(box, "Don't Save"));
         QVERIFY(until([&] { return shop.window.projectCount() == 0; }));
@@ -13621,7 +13703,9 @@ private slots:
         const QString frame = frameOf(shop, 0);
         QVERIFY2(frame == u"10.00,10.00 60.00,40.00" || frame == u"-20.00,10.00 10.00,60.00",
                  qPrintable(frame));
-        QCOMPARE(shop.messages, QStringList{});
+        QCOMPARE(shop.messages,
+                 QStringList{str("What was still waiting to be done was left out. What you did last "
+                                 "may be missing. Look at it when the project is open again.")});
     }
 
     // An export that is refused takes the Undo behind it along, and that takes the size along.

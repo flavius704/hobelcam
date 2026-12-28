@@ -79,13 +79,21 @@ public:
     // These two for a tool that draws a text.
     void write(const Lettering& lettering);
     void setLetters(std::shared_ptr<const Letters> letters);
+    // The left button is down, and what it is doing is not finished before released().
+    bool isHeld() const { return m_isHeld; }
+    // Lets go of it where the mouse was last, for someone who cannot wait for the button.
+    void letGo();
     void addPoint();
     void finishDrawing(); // if it is complete
     bool takeBackPoint(); // false if nothing is being drawn
     // Gives up what is being drawn, or the tool if there is nothing.
     void escapeDrawing();
     // About drawAsked(): it is there in this revision, or not at all.
-    void drawn(int number, std::optional<std::int64_t> revision);
+    // Whether a refused one is there again, to be changed and drawn once more.
+    bool drawn(int number, std::optional<std::int64_t> revision);
+    // What drawn() would bring back, to do so later if there is no room for it now.
+    std::optional<Drawing> sentDrawing(int number) const;
+    bool bringBack(const Drawing& before); // whether there was room for it
     void forgetDrawn(); // nobody will say so any more
     void setGroup(std::optional<doc::Id> group); // see Drawing::setGroup()
 
@@ -155,6 +163,7 @@ signals:
     void gestureEnded();
     // Someone chose what is to be selected, also if it is what is selected already. Comes first.
     void chosen();
+    void released(); // the left button, and what it did has been asked for
     void selectAsked(const std::vector<hobel::doc::Id>& ids); // instead of what is selected
     void moveAsked(const std::vector<hobel::doc::Id>& ids, hobel::geom::Vec2 by);
     void removeAsked(const std::vector<hobel::doc::Id>& ids);
@@ -250,6 +259,9 @@ private:
     std::map<doc::Id, Camera> m_cameras;
     // Nobody has zoomed or moved yet, so the sheet stays fitted when the size changes.
     bool m_isFitted = true;
+    bool m_isHeld = false;            // see isHeld()
+    QPointF m_heldAt;                 // where the mouse was last while it is
+    bool m_wasLetGo = false;          // by letGo(), so the release still to come is of nothing
     std::optional<QPointF> m_dragged; // from here
     Qt::MouseButton m_dragButton = Qt::NoButton;
     bool m_hasSpace = false;

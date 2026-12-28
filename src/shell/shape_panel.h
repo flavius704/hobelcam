@@ -36,6 +36,9 @@ public:
     // It was refused. What was typed is there again, to be put right.
     void takeBack();
     void setFocusToFirst();
+    // The text was written anew, and nobody has asked for the change yet.
+    bool isTextChanged() const;
+    QString words() const;
 
 signals:
     void asked(); // for the change

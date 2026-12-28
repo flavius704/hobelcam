@@ -51,6 +51,12 @@ struct Desk {
     explicit Desk(const proto::View& view = sample()) {
         QObject::connect(&panel, &SidePanel::editAsked, &panel,
                          [this](const PanelEdit& edit) { edits.push_back(edit); });
+        // As the project's tab does it when nothing is under way.
+        QObject::connect(&panel, &SidePanel::stepAsked, &panel,
+                         [this](const std::function<std::optional<PanelEdit>()>& make) {
+                             if (const std::optional<PanelEdit> edit = make())
+                                 edits.push_back(*edit);
+                         });
         QObject::connect(&panel, &SidePanel::sheetAsked, &panel,
                          [this](const doc::Id& sheet) { sheets << sheet; });
         panel.resize(320, 500);
