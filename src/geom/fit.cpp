@@ -70,18 +70,54 @@ std::optional<std::size_t> farthest(const std::vector<Vec2>& points, std::size_t
     return at;
 }
 
+// A corner of the drawing near the middle of the run: from the vertex nearest to it that is more
+// than half as far as the farthest, and further than `beyond`, on to where it goes no further away.
+// That first one can be anywhere along a stroke, and would be kept for nothing.
+std::optional<std::size_t> farNearMiddle(const std::vector<Vec2>& points, std::size_t from,
+                                         std::size_t to, double beyond) {
+    const auto most = farthest(points, from, to, beyond);
+    if (!most)
+        return std::nullopt;
+    const auto away = [&](std::size_t i) {
+        return distanceToSegment(points[i], points[from], points[to]);
+    };
+    const double half = std::max(beyond, away(*most) / 2.0);
+    const auto fromMiddle = [&](std::size_t i) {
+        return i - from > to - i ? (i - from) - (to - i) : (to - i) - (i - from);
+    };
+    std::size_t best = *most;
+    for (std::size_t i = from + 1; i < to; ++i)
+        if (fromMiddle(i) < fromMiddle(best) && away(i) > half)
+            best = i;
+    while (best + 1 < to && away(best + 1) > away(best))
+        ++best;
+    while (best - 1 > from && away(best - 1) > away(best))
+        --best;
+    return best;
+}
+
+// How many times over the vertices of a run are looked at before it counts as one that goes to
+// and fro. Others need about twice the number of times the run can be halved.
+constexpr std::size_t kMostLooks = 64;
+
 // Marks the vertices between from and to that simplify() keeps.
 void subdivide(const std::vector<Vec2>& points, std::size_t from, std::size_t to, double tolerance,
                std::vector<char>& keep) {
     std::vector<std::pair<std::size_t, std::size_t>> pending{{from, to}};
+    std::size_t looks = 0;
     while (!pending.empty()) {
         const auto [a, b] = pending.back();
         pending.pop_back();
+        looks += b - a;
         // A run that comes back to where it started would become a line of no
         // length, so its farthest vertex stays whatever the tolerance.
         const double beyond =
             distance(points[a], points[b]) <= tol::kSamePoint ? tol::kSamePoint : tolerance;
-        if (const auto at = farthest(points, a, b, beyond)) {
+        // In a hatch drawn in one stroke the farthest vertex is always at an end of the run,
+        // so each step would split off a single line and look at all the others again.
+        const auto at = looks / kMostLooks < to - from ? farthest(points, a, b, beyond)
+                                                       : farNearMiddle(points, a, b, beyond);
+        if (at) {
             keep[*at] = 1;
             pending.push_back({a, *at});
             pending.push_back({*at, b});

@@ -3,6 +3,7 @@
 #include "geom/intersect.h"
 #include "geom/tolerance.h"
 #include "support/test_main.h"
+#include "support/work_timer.h"
 
 #include <algorithm>
 #include <cmath>
@@ -99,6 +100,19 @@ class TestFit : public QObject {
     Q_OBJECT
 
 private slots:
+    // Strokes that grow: the farthest vertex is the last but one in every step.
+    void simplifyLongHatches() {
+        for (const double grows : {0.0, 0.001}) {
+            std::vector<Vec2> points;
+            for (int i = 0; i < 100000; ++i)
+                points.push_back({i * 0.1, i % 2 ? 20.0 + i * grows : 0.0});
+            const Contour hatch = through(points, false);
+            const hobel::test::WorkTimer timer;
+            QCOMPARE(simplify(hatch, 1e-3), hatch);
+            QVERIFY2(timer.elapsed() < 10000, QByteArray::number(timer.elapsed()));
+        }
+    }
+
     void simplifyStraightNoise() {
         const Contour noisy = polyline({{0, 0}, {1, 0.0004}, {2, -0.0003}, {3, 0.0002}, {4, 0}});
         QCOMPARE(simplify(noisy, 1e-3), polyline({{0, 0}, {4, 0}}));

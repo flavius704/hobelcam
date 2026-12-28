@@ -59,6 +59,14 @@ hobel_test(tst_doc_arrange SOURCES unit/tst_doc_arrange.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
 hobel_test(tst_path_commands SOURCES unit/tst_path_commands.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
+hobel_test(review_shape_commands SOURCES unit/review_shape_commands.cpp unit/doc_samples.h
+    DEPENDS hobel_doc)
+hobel_test(review_offset_hints SOURCES unit/review_offset_hints.cpp unit/doc_samples.h
+    DEPENDS hobel_doc)
+hobel_test(review_older_repairs SOURCES unit/review_older_repairs.cpp unit/doc_samples.h
+    DEPENDS hobel_doc)
+hobel_test(review_older_commands SOURCES unit/review_older_commands.cpp unit/doc_samples.h
+    DEPENDS hobel_doc)
 hobel_test(review_node_commands SOURCES unit/review_node_commands.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
 target_compile_options(review_node_commands PRIVATE -UQT_NO_CAST_FROM_ASCII)

@@ -846,6 +846,23 @@ private slots:
         QCOMPARE(d.made(), str("v1 v6"));
     }
 
+    // The other contours of the path itself count on a hidden layer too.
+    void itselfOnAHiddenLayer() {
+        for (const bool visible : {true, false}) {
+            Drawing d{
+                Session{registry(), withPath({open({{0, 0}, {30, 0}}), open({{10, -5}, {10, 5}}),
+                                              open({{40, -5}, {40, 5}})})},
+                {}};
+            if (!visible)
+                ACCEPTED(d.run("layer.show", {{str("id"), str("l1")}, {str("visible"), false}}));
+            ACCEPTED(d.run("path.trim", atPoint("object", "v1", 25, 0)));
+            QCOMPARE(d.shape("v1"), str("0,0 10,0 | 10,-5 10,5 | 40,-5 40,5"));
+            ACCEPTED(d.run("project.undo", {}));
+            ACCEPTED(d.run("path.extend", atPoint("object", "v1", 30, 0)));
+            QCOMPARE(d.shape("v1"), str("0,0 40,0 | 10,-5 10,5 | 40,-5 40,5"));
+        }
+    }
+
     void trimClosedAndItself() {
         Drawing d;
         d.rectangle(0, 0, 10, 10);
