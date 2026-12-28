@@ -33,14 +33,16 @@ struct Outline {
 // Needs a QGuiApplication, on any thread. Refuses rather than replaces anything:
 // "font_not_found" if the family or style is not installed, "letters_missing" if the
 // font lacks a letter, "invalid_format" for a control character other than LF,
-// "out_of_range" for a size that is not a positive finite number, and "outline_failed" if
-// the font has pictures instead of outlines or the contours cannot be united.
+// "out_of_range" for a size that is not a positive finite number or a line that is too long to be
+// set at once, and "outline_failed" if the font has pictures instead of outlines or the contours
+// cannot be united.
 doc::Result<Outline> outline(const QString& text, const Style& style);
 
 // Some fonts have other letters for some languages, and by itself the system takes those of the
 // language it is set to. The same text has to give the same contours everywhere, so every program
 // that draws texts calls this once, right after its QGuiApplication and before there is another
-// thread.
+// thread. If that one can load the theme of a desktop, it is too late by then: see
+// src/shell/main.cpp.
 void forgetLanguage();
 
 struct FontName {

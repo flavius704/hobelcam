@@ -188,17 +188,20 @@ std::optional<Face> asListed(const Face& face) {
     const QFont font = fontAt(face, 1000);
     const QFontInfo info(font);
     const Names names(QRawFont::fromFont(font));
-    if (!isFamily(info.family(), face.family) && !names.has(face.family))
-        return std::nullopt;
+    const bool isFound = isFamily(info.family(), face.family) || names.has(face.family);
     Face listed = face;
     listed.family = info.family();
     if (face.style.isEmpty())
-        return listed;
+        return isFound ? std::optional(listed) : std::nullopt;
+    const QStringList styles = QFontDatabase::styles(listed.family);
     listed.style = info.styleName();
-    if (listed.style == face.style || names.has(face.family, face.style))
+    // It can repeat the name that was asked for, even if its list has another one.
+    if (isFound && (listed.style == face.style || names.has(face.family, face.style)) &&
+        styles.contains(listed.style))
         return listed;
-    // The system does not look for a style by its other names and has taken some other one.
-    for (const QString& style : QFontDatabase::styles(listed.family)) {
+    // The system does not look for a style by its other names and has taken some other one. One
+    // weight can even have a family name of its own, which that other one does not have.
+    for (const QString& style : styles) {
         listed.style = style;
         if (Names(QRawFont::fromFont(fontAt(listed, 1000))).has(face.family, face.style))
             return listed;
@@ -234,26 +237,32 @@ doc::Result<Font> find(const Face& face) {
     // was given, and the maker to be part of the family.
     const QFontInfo info(taken->font);
     const Names names(probe);
-    if (!isFamily(info.family(), face.family) && !names.has(face.family))
+    const auto byOtherNames = [&]() -> std::optional<Font> {
+        const auto listed = asListed(face);
+        if (!listed)
+            return std::nullopt;
+        const QFont other = fontAt(*listed, 1000);
+        return fontOf(QRawFont::fromFont(other), other);
+    };
+    if (!isFamily(info.family(), face.family) && !names.has(face.family)) {
+        if (!face.style.isEmpty())
+            if (const auto found = byOtherNames())
+                return *found;
         return refusal("font_not_found",
                        QStringLiteral("The font \"%1\" is not installed.").arg(face.family),
                        QStringLiteral("Choose an installed font. The system would take \"%1\" "
                                       "instead.")
                            .arg(info.family()),
                        "family");
+    }
     if (!face.style.isEmpty()) {
         if (info.styleName() != face.style && !names.has(face.family, face.style)) {
-            const auto listed = asListed(face);
-            if (!listed)
-                return refusal("font_not_found",
-                               QStringLiteral("The font \"%1\" has no style \"%2\".")
-                                   .arg(face.family, face.style),
-                               stylesOf(info.family()), "style");
-            const QFont other = fontAt(*listed, 1000);
-            const auto found = fontOf(QRawFont::fromFont(other), other);
-            if (!found)
-                return unreadable();
-            return *found;
+            if (const auto found = byOtherNames())
+                return *found;
+            return refusal(
+                "font_not_found",
+                QStringLiteral("The font \"%1\" has no style \"%2\".").arg(face.family, face.style),
+                stylesOf(info.family()), "style");
         }
     } else if (info.weight() != face.weight) {
         return refusal(
@@ -579,7 +588,9 @@ doc::Error tooLongLine(const QString& line, const QString& message) {
     if (line.at(shown - 1).isHighSurrogate())
         --shown;
     return refusal("out_of_range", message.arg(line.first(shown)),
-                   QStringLiteral("Break it into several lines or texts."), "text");
+                   QStringLiteral("Break it into several texts, or into lines where a text can "
+                                  "have them."),
+                   "text");
 }
 
 // Before the line is shaped.
