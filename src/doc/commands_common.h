@@ -13,6 +13,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <initializer_list>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -116,9 +117,13 @@ struct Totals {
     std::int64_t segments = 0;
 };
 Totals totals(const Object& object);
+Totals totals(const Project& project); // looks at every object
 
 // Refused with out_of_range, naming `argument`, if `made` more would take the project
-// past kMostObjects or kMostSegments.
+// past kMostObjects or kMostSegments. The session checks what a command leaves behind as well.
+// This is for commands that can make very much, before they do. There can be more than that
+// already if somebody else wrote the project: then it can get less, and more of the other.
+Result<bool> withinLimits(Totals were, Totals all, const char* argument = "");
 Result<bool> roomFor(const Project& project, Totals made, const char* argument);
 
 // For commands that make new contours from paths, whatever they were before.
@@ -177,6 +182,34 @@ Result<const Layer*> targetLayer(const Project& project, const Arguments& argume
 Result<QJsonObject> putOnTop(CommandContext& context, const Arguments& arguments, Path path,
                              const char* shapeArgument);
 
+// ---- Live shapes, for the commands that draw one and those that change its numbers
+
+// The .hbl limit on polygon vertices and star tips.
+inline constexpr int kMostCorners = 10000;
+
+// The outline of a shape under its matrix, or nothing if these values do not make one. Not for a
+// text, which needs fonts, nor for what has no numbers.
+std::optional<geom::Contour> outlineOf(const Live& live, const geom::Transform& matrix);
+// What one argument cannot say: the radius of round corners and the inner one of a star depend on
+// another number. Refused with out_of_range.
+Result<bool> fitting(const RectangleShape& rectangle);
+Result<bool> fitting(const StarShape& star);
+// Refused naming shapeArgument: with out_of_range if the new outline of an object reaches beyond
+// kLargestCoordinate, and with degenerate if rounding makes a piece of it end where it starts.
+Result<bool> storableOutline(const std::vector<geom::Contour>& contours, const char* shapeArgument);
+
+// The path "object" names, if its shape is a T: refused like editablePath(), with other_shape for
+// another one, and with unknown_kind if a newer version gave it something this one does not know.
+template <typename T> Result<ObjectPlace> editableShape(const Project&, const Arguments&);
+// Gives it other numbers and the outline they make, which stays where it is in the drawing order.
+// The matrix stays. Refused as storableOutline() refuses.
+Result<QJsonObject> changeShape(CommandContext& context, const ObjectPlace& place, Live live,
+                                std::vector<geom::Contour> contours, const char* shapeArgument);
+// Refused with missing_argument if there is nothing but "object".
+Result<bool> anyGiven(const Arguments& arguments, std::initializer_list<const char*> names);
+Command shapeCommand(const char* name, const char* summary, std::vector<Field> arguments,
+                     CommandHandler run, const char* details);
+
 std::vector<Command> projectCommands();
 std::vector<Command> fileCommands();
 std::vector<Command> sheetCommands();
@@ -190,10 +223,12 @@ std::vector<Command> booleanCommands();
 std::vector<Command> cornerCommands();
 std::vector<Command> pathCommands();
 std::vector<Command> nodeCommands();
+std::vector<Command> shapeNumberCommands();
 Command removeDoubledCommand();
 Command cutLeftoverCommand();
 Command chopContourCommand();
 std::vector<Command> textCommands(TextOutliner outliner);
+std::vector<Command> curveTextCommands(CurveTextOutliner outliner);
 Command importCommand(DrawingReader reader);
 Command exportCommand(DrawingWriter writer);
 Command renderCommand(SheetPainter painter, FileWriter files);

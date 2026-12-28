@@ -200,6 +200,8 @@ void ProjectClient::cancel(std::int64_t command) {
     // Also while the host is asked to close, as it may refuse.
     if (std::erase_if(m_waiting, [&](const Waiting& w) { return w.number == command; }) > 0)
         note(command, Asked::Fate::Missing);
+    if (!isOccupied())
+        emit unoccupied();
 }
 
 void ProjectClient::note(std::int64_t command, Asked::Fate fate) {
@@ -256,6 +258,29 @@ bool ProjectClient::isMeantForAnother(std::int64_t history) const {
     const auto asked = std::ranges::find(m_asked, history, &Asked::number);
     return asked != m_asked.end() && asked->kind != Asked::Kind::Step &&
            stepFor(*asked, By::Person) != stepFor(*asked, By::Host);
+}
+
+// Behind a refused step or undo, those that directly follow it. Behind a refused saving, all that
+// would take something from the state that was to be saved, whatever is in between.
+bool ProjectClient::dropBehind(const Waiting& refused) {
+    const bool isSaving = !isStep(refused.name) && !isHistory(refused.name);
+    bool isDropping = false;
+    for (auto at = m_waiting.begin(); at != m_waiting.end();) {
+        const auto asked = std::ranges::find(m_asked, at->number, &Asked::number);
+        const bool isMove = isHistory(at->name) && asked != m_asked.end();
+        if (!isMove && !isSaving)
+            break;
+        // Zero stands for nothing to take. That changes nothing, and the host says so.
+        const std::int64_t step = isMove && isSaving ? stepFor(*asked, By::Person) : 0;
+        if (!isMove || (isSaving && (step == 0 || step > refused.number))) {
+            ++at;
+            continue;
+        }
+        note(at->number, Asked::Fate::Missing);
+        at = m_waiting.erase(at);
+        isDropping = true;
+    }
+    return isDropping;
 }
 
 ProjectClient::Seen ProjectClient::seenNow() {
@@ -341,28 +366,22 @@ void ProjectClient::finished(const Outcome& outcome) {
         fate = Asked::Fate::Nothing;
     }
     note(done.number, fate);
-    // An undo behind a refused saving goes too, as the state before it was to be saved, also with
-    // a question in between, such as a click. Questions and an undo of nothing leave all as it was.
-    bool isDropping = false;
-    if (fate == Asked::Fate::Missing && !done.isPreview && !isQuestion(done.name)) {
-        const bool looksFurther = !isStep(done.name) && !isHistory(done.name);
-        for (auto at = m_waiting.begin(); at != m_waiting.end();) {
-            if (isHistory(at->name)) {
-                note(at->number, Asked::Fate::Missing);
-                at = m_waiting.erase(at);
-                isDropping = true;
-            } else if (looksFurther && (at->isPreview || isQuestion(at->name))) {
-                ++at;
-            } else {
-                break;
-            }
-        }
-    }
+    const bool isDropping = fate == Asked::Fate::Missing && !done.isPreview &&
+                            !isQuestion(done.name) && dropBehind(done);
     if (done.reply)
         done.reply(outcome);
     if (isDropping)
         emit historyDropped();
     sendNext();
+    if (!isOccupied())
+        emit unoccupied();
+}
+
+bool ProjectClient::isOccupied() const {
+    const auto isWork = [](const Waiting& each) {
+        return !each.isPreview && !isQuestion(each.name);
+    };
+    return (m_running && isWork(*m_running)) || std::ranges::any_of(m_waiting, isWork);
 }
 
 void ProjectClient::close(const QJsonObject& args, Reply refused) {

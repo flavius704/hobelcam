@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #pragma once
 
+#include "geom/transform.h"
 #include "shell/sheet_index.h"
 
 #include <QJsonObject>
@@ -44,8 +45,8 @@ struct TransformOrder {
 class Transformer {
 public:
     // Of other objects than before, the point is again where it was last chosen on the box. Of
-    // the same ones, it goes along if all of them moved alike, whoever moved them. Otherwise it
-    // stays, as it is what they were turned or sized about. Returns whether they are others.
+    // the same ones, it goes along if all of them were moved or sized alike, whoever did it.
+    // Otherwise it stays, as it is what they were turned about. Returns whether they are others.
     bool take(std::vector<SheetIndex::Object> objects);
     // Copies that are this far from those that were there, or those that the copies came from.
     // The point goes along.
@@ -79,7 +80,7 @@ private:
     // By how much a size makes them larger. Nothing if it cannot be done.
     std::optional<geom::Vec2> factors(const TransformOrder& order) const;
     geom::Vec2 way(const TransformOrder& order) const; // of one that moves
-    void moveAlong(const std::optional<Anchor>& on, geom::Vec2 by);
+    void goAlong(const std::optional<Anchor>& on, const geom::Transform& way);
     void set(std::vector<SheetIndex::Object> objects);
 
     std::vector<SheetIndex::Object> m_objects; // by their ids

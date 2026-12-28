@@ -108,6 +108,17 @@ QByteArray unescaped(QByteArray text) {
         .replace("&amp;", "&");
 }
 
+// The example of docs/hbl-format.md, but for its style.
+doc::CurveTextShape halfRound() {
+    doc::CurveTextShape shape{*geom::ContourBuilder({0, 0}).arcTo({100, 0}, -1.0).open()};
+    shape.text = QStringLiteral("HOBEL");
+    shape.family = QStringLiteral("Example");
+    shape.em = 10;
+    shape.align = doc::TextAlign::Center;
+    shape.distance = 2;
+    return shape;
+}
+
 doc::Attribute declaration(const char* prefix, const char* uri) {
     return {QLatin1String(doc::kXmlnsNamespace), QLatin1String(prefix), QLatin1String(uri)};
 }
@@ -203,6 +214,31 @@ private slots:
                  "\"style\":\"\",\"weight\":700,\"italic\":true,\"em\":0.1,\"align\":\"center\","
                  "\"letter_spacing\":-0.05,\"line_spacing\":1.2,\"x\":0,\"y\":0,"
                  "\"matrix\":[1,0,0,1,0,0]}\"/>");
+        // The example of the format's text along a curve.
+        doc::CurveTextShape curved = halfRound();
+        curved.style = QStringLiteral("Regular");
+        QCOMPARE(parameters(curved),
+                 " h:kind=\"curvetext\" h:params=\"{\"text\":\"HOBEL\",\"family\":\"Example\","
+                 "\"style\":\"Regular\",\"weight\":400,\"italic\":false,\"em\":10,"
+                 "\"align\":\"center\",\"letter_spacing\":0,"
+                 "\"curve\":{\"d\":\"M 0 0 A 50 50 0 0 0 100 0\",\"bulges\":\"-1\"},"
+                 "\"offset\":0,\"side\":\"left\",\"distance\":2,\"matrix\":[1,0,0,1,0,0]}\"/>");
+    }
+
+    void refusedMembersOfACurve() {
+        for (const auto& [name, json] : std::vector<std::pair<const char*, QByteArray>>{
+                 {"d", "1"},
+                 {"bulges", "1"},
+                 {"a", "1."},
+                 {"a", "\"\xEF\xBF\xBF\""},
+                 {"a", QByteArray(63, '[') + QByteArray(63, ']')}}) {
+            doc::CurveTextShape shape = halfRound();
+            shape.unknownCurve = {{QString::fromLatin1(name), json}};
+            QVERIFY2(pathLine(live(shape)).startsWith("invalid_project"), json.constData());
+        }
+        doc::CurveTextShape shape = halfRound();
+        shape.unknownCurve = {{QStringLiteral("a"), QByteArray(62, '[') + QByteArray(62, ']')}};
+        QVERIFY(pathLine(live(shape)).startsWith("<path"));
     }
 
     void contours() {
@@ -452,6 +488,21 @@ private slots:
         text("letter spacing", [](doc::TextShape& t) { t.letterSpacing = -1.1; });
         text("line spacing", [](doc::TextShape& t) { t.lineSpacing = 0; });
         text("y", [](doc::TextShape& t) { t.y = 1.1e9; });
+        const auto curved = [&shape](const char* name, const auto& edit) {
+            doc::CurveTextShape valid = halfRound();
+            edit(valid);
+            shape(name, valid);
+        };
+        using OnCurve = doc::CurveTextShape;
+        curved("two lines", [](OnCurve& t) { t.text = QStringLiteral("a\nb"); });
+        curved("no family", [](OnCurve& t) { t.family.clear(); });
+        curved("offset", [nan](OnCurve& t) { t.offset = nan; });
+        curved("distance", [](OnCurve& t) { t.distance = -1.1e9; });
+        curved("far curve", [](OnCurve& t) {
+            t.curve = *geom::ContourBuilder({0, 0}).lineTo({1.1e9, 0}).open();
+        });
+        curved("no curve",
+               [](OnCurve& t) { t.curve = *geom::ContourBuilder({1, 0}).lineTo({1, 0}).open(); });
         row("flat matrix", [](doc::Path& path) {
             path.live = doc::EllipseShape{0, 0, 1, 1};
             path.matrix = {1, 1, 1, 1, 0, 0};

@@ -436,7 +436,22 @@ std::optional<geom::Transform> readMatrix(const JsonValue* value) {
 
 constexpr qint64 kLargestCount = std::numeric_limits<int>::max(); // parameterProblem() is stricter
 
-// Reads the members of a kind this version knows into path.live. False if it is another kind.
+// What both kinds of text have. False if the align is none that this version knows.
+template <typename Shape> bool readLettering(Members& members, Shape& shape) {
+    shape.text = members.string("text");
+    shape.family = members.string("family");
+    shape.style = members.string("style");
+    shape.weight = int(members.integer("weight", 0, kLargestCount));
+    shape.italic = members.boolean("italic");
+    shape.em = members.number("em");
+    const auto align = doc::alignNamed(members.string("align"));
+    shape.align = align.value_or(doc::TextAlign::Left);
+    shape.letterSpacing = members.number("letter_spacing");
+    return align.has_value();
+}
+
+// Reads the members of a kind this version knows into path.live. False if it is another kind,
+// or "curvetext", whose curve counts among the segments of the project.
 bool readKnownKind(const QString& kind, Members& members, doc::Path& path, bool& newerValue) {
     if (kind == u"rectangle") {
         doc::RectangleShape shape;
@@ -472,16 +487,7 @@ bool readKnownKind(const QString& kind, Members& members, doc::Path& path, bool&
         path.live = shape;
     } else if (kind == u"text") {
         doc::TextShape shape;
-        shape.text = members.string("text");
-        shape.family = members.string("family");
-        shape.style = members.string("style");
-        shape.weight = int(members.integer("weight", 0, kLargestCount));
-        shape.italic = members.boolean("italic");
-        shape.em = members.number("em");
-        const auto align = doc::alignNamed(members.string("align"));
-        newerValue = !align;
-        shape.align = align.value_or(doc::TextAlign::Left);
-        shape.letterSpacing = members.number("letter_spacing");
+        newerValue = !readLettering(members, shape);
         shape.lineSpacing = members.number("line_spacing");
         shape.x = members.number("x");
         shape.y = members.number("y");
@@ -826,36 +832,57 @@ private:
         return true;
     }
 
-    // The attributes of a path.
-    bool path(doc::Path& path, const doc::Id& id) {
-        const XmlAttribute* d = find("d");
-        if (!d)
-            return wrong(QStringLiteral("The object has no outline."), id);
-        const XmlAttribute* stored = find("bulges", kHobelNamespace);
+    // The contours that d and the bulges make, which count among the segments. Nothing after an
+    // error. An empty text of bulges is not the same as none.
+    std::optional<std::vector<geom::Contour>> outline(QByteArrayView d,
+                                                      std::optional<QByteArrayView> stored,
+                                                      const doc::Id& id, qint64 offset,
+                                                      bool& wasRepaired) {
         std::optional<std::vector<double>> bulges;
         if (!stored)
             bulges.emplace();
-        else if (bulges = readBulges(stored->value); bulges && bulges->empty())
+        else if (bulges = readBulges(*stored); bulges && bulges->empty())
             bulges.reset(); // an outline without arcs has no such attribute
 
         const qint64 most = doc::kMostSegments - m_totals.segments;
         Outline outline;
         auto outcome = Outline::Outcome::NoBulges;
         if (bulges)
-            outcome = outline.read(d->value, &*bulges, most);
+            outcome = outline.read(d, &*bulges, most);
         const bool ignored = outcome == Outline::Outcome::NoBulges;
         if (ignored)
-            outcome = outline.read(d->value, nullptr, most);
-        if (outcome == Outline::Outcome::Wrong && outline.longest > 0)
-            return tooMany("Bytes in a number", outline.longest, kLongestNumber, id);
-        if (outcome == Outline::Outcome::Wrong)
-            return fail(outline.code, outline.problem, id, d->offset);
+            outcome = outline.read(d, nullptr, most);
+        if (outcome == Outline::Outcome::Wrong && outline.longest > 0) {
+            tooMany("Bytes in a number", outline.longest, kLongestNumber, id);
+            return std::nullopt;
+        }
+        if (outcome == Outline::Outcome::Wrong) {
+            fail(outline.code, outline.problem, id, offset);
+            return std::nullopt;
+        }
         m_totals.segments += outline.segments;
-        if (m_totals.segments > doc::kMostSegments)
-            return tooMany("Segments", m_totals.segments, doc::kMostSegments, id);
-        if (ignored || outline.flattened)
+        if (m_totals.segments > doc::kMostSegments) {
+            tooMany("Segments", m_totals.segments, doc::kMostSegments, id);
+            return std::nullopt;
+        }
+        wasRepaired = ignored || outline.flattened;
+        return std::move(outline.contours);
+    }
+
+    // The attributes of a path.
+    bool path(doc::Path& path, const doc::Id& id) {
+        const XmlAttribute* d = find("d");
+        if (!d)
+            return wrong(QStringLiteral("The object has no outline."), id);
+        const XmlAttribute* stored = find("bulges", kHobelNamespace);
+        bool wasRepaired = false;
+        auto contours = outline(d->value, stored ? std::optional(stored->value) : std::nullopt, id,
+                                d->offset, wasRepaired);
+        if (!contours)
+            return false;
+        path.contours = std::move(*contours);
+        if (wasRepaired)
             m_arcs.push_back(id);
-        path.contours = std::move(outline.contours);
 
         const XmlAttribute* kind = find("kind", kHobelNamespace);
         const XmlAttribute* params = find("params", kHobelNamespace);
@@ -891,7 +918,39 @@ private:
         const std::optional<geom::Transform> matrix = readMatrix(members.find(u"matrix"));
         path.matrix = matrix.value_or(geom::Transform{});
         bool newerValue = false;
-        const bool known = readKnownKind(kind, members, path, newerValue);
+        bool repairedCurve = false;
+        const bool onCurve = kind == u"curvetext";
+        const bool known = onCurve || readKnownKind(kind, members, path, newerValue);
+        if (onCurve) {
+            const qint64 before = m_totals.segments;
+            Members curve(members.object("curve"), m_entry, problem);
+            const QByteArray d = curve.string("d").toUtf8();
+            std::optional<QByteArray> bulges;
+            if (curve.find(u"bulges"))
+                bulges = curve.string("bulges").toUtf8();
+            if (problem)
+                return refuse(*std::move(problem));
+            auto contours =
+                outline(d, bulges ? std::optional<QByteArrayView>(*bulges) : std::nullopt, id,
+                        params.offset, repairedCurve);
+            if (!contours)
+                return false;
+            if (contours->size() != 1)
+                return refuse(invalidProject(
+                    QStringLiteral("The curve of the text has more than one contour.")));
+            doc::CurveTextShape shape{std::move(contours->front())};
+            newerValue = !readLettering(members, shape);
+            shape.offset = members.number("offset");
+            const auto side = doc::sideNamed(members.string("side"));
+            newerValue = newerValue || !side;
+            shape.side = side.value_or(doc::CurveSide::Left);
+            shape.distance = members.number("distance");
+            shape.unknownCurve = curve.rest();
+            path.live = std::move(shape);
+            // Kept as text then, whose curve the writer does not count either.
+            if (newerValue)
+                m_totals.segments = before;
+        }
         if (known) {
             members.array("matrix"); // it is known, and must be there
             if (!problem && !matrix)
@@ -909,8 +968,11 @@ private:
             path.unknownParams = members.rest();
         if (const auto wrong = parameterProblem(path))
             return refuse(invalidProject(*wrong));
-        if (!known || newerValue || !path.unknownParams.empty())
+        if (path.isFromNewer())
             m_unknown.push_back(id);
+        // One that stays as it is in the file was not repaired.
+        else if (repairedCurve && (m_arcs.empty() || m_arcs.back() != id))
+            m_arcs.push_back(id);
         return true;
     }
 

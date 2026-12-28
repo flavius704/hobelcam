@@ -3,9 +3,8 @@
 
 #include "shell/canvas.h"
 #include "shell/hand.h"
-#include "shell/node_editor.h"
+#include "shell/node_editors.h"
 
-#include <QJsonArray>
 #include <QObject>
 #include <QPointF>
 #include <QSet>
@@ -38,9 +37,9 @@ public:
     NodeHand(Canvas& canvas, InTurn inTurn, AfterOrders afterOrders, IsBehind isBehind);
     ~NodeHand() override;
 
-    const NodeEditor& editor() const { return m_editor; }
-    // As those of the editor.
-    void take(proto::DrawablePtr object);
+    const NodeEditors& nodes() const { return m_nodes; }
+    // As those of the editors.
+    void take(const std::vector<proto::DrawablePtr>& objects);
 
     void act(NodeAction action);
     void moveTo(std::optional<double> x, std::optional<double> y);
@@ -68,9 +67,9 @@ signals:
     void ended();
     // What is chosen, or where it is.
     void changed();
-    void edited(const hobel::shell::NodeEdit& edit);
-    void cutAsked(const QJsonArray& nodes); // at these, by their numbers
-    void notMoved();                        // to the place that moveTo() got, as it cannot be there
+    void edited(const hobel::shell::NodeEdits& edits);
+    void cutAsked(const hobel::shell::NodeEdits& cuts);
+    void notMoved(); // to the place that moveTo() got, as it cannot be there
     void left();
     // By an order whose turn it was, as there was nothing left to change.
     void cameToNothing();
@@ -85,12 +84,15 @@ private:
     };
     // After what the hand is doing.
     void inTurn(std::function<void()> what);
-    void finish(const std::optional<NodeEdit>& edit);
-    void carryOut(const std::optional<NodeEdit>& edit); // of an order
+    void finish(const NodeEdits& edits);
+    void carryOut(const NodeEdits& edits); // of an order
     void dragTo(QPointF at);
+    std::optional<Snap> dragGrabbed(geom::Vec2 way, bool isOther, bool isAlone);
+    void dragLate(QPointF at);
     void done(Doing what, QPointF at);
     void click();
     bool isFarFromPress(QPointF at) const;
+    bool canBeNodeAt(geom::Vec2 place) const;
     void addAt(geom::Vec2 point);
     void nudge(const QKeyEvent& event);
     void look(QPointF at); // what the pointer is over
@@ -100,7 +102,7 @@ private:
     void paintNodes(QPainter& painter) const;
 
     Canvas& m_canvas;
-    NodeEditor m_editor;
+    NodeEditors m_nodes;
     InTurn m_inTurn;
     AfterOrders m_afterOrders;
     IsBehind m_isBehind;
@@ -109,13 +111,17 @@ private:
     struct Press {
         QPointF at; // on the canvas
         geom::Vec2 from;
-        NodeEditor::Spot spot;
+        NodeEditors::Spot spot;
         bool isAdding = false;  // to what is chosen
         bool wasChosen = false; // the spot
         bool hadItsTurn = false;
+        bool wasUnknown = false; // what nodes there are
     };
     void choosePressed(Press& press);
     std::shared_ptr<Press> m_press = std::make_shared<Press>(); // the last one
+    // Held by the order of a late drag, so it expires when that was carried out or given up. Until
+    // then the outline that is shown does not tell where the nodes will be.
+    std::weak_ptr<int> m_lateDrag;
     QPointF m_to;           // where the pointer is in a drag
     bool m_isOther = false; // Ctrl is held: it snaps if it would not, and the other way round
     bool m_isAlone = false; // Shift is
@@ -124,7 +130,7 @@ private:
     int m_nudgedX = 0;
     int m_nudgedY = 0;
     std::optional<QPointF> m_pointer; // while it is over the canvas
-    NodeEditor::Spot m_over;
+    NodeEditors::Spot m_over;
 };
 
 } // namespace hobel::shell

@@ -7,6 +7,7 @@
 
 #include <QString>
 
+#include <functional>
 #include <vector>
 
 namespace hobel::text {
@@ -36,9 +37,31 @@ struct Outline {
 // the font has pictures instead of outlines or the contours cannot be united.
 doc::Result<Outline> outline(const QString& text, const Style& style);
 
+// The family that is taken for this name as the system lists it, or nothing if there is none.
+// Capital letters do not matter, and a maker may be left out: which one it is then depends on
+// the style, or on the weight and the slant if that is empty.
+QString installedFamily(const QString& wanted, const QString& style, int weight, bool isItalic);
+
+// Letters that lie on top of each other can take minutes, and nobody may want them any more before
+// they are done. So this is asked again and again, and once it returns false the text is refused
+// with "cancelled".
+using GoesOn = std::function<bool()>;
+inline bool toTheEnd() {
+    return true;
+}
+
 // A doc::TextOutliner: the outline of a text object before x, y and the matrix.
 // docs/hbl-format.md, "Text", says where every letter stands. A style name wins over
-// weight and italic, which choose only if there is none.
-doc::Result<std::vector<geom::Contour>> outlineOf(const doc::TextShape& shape);
+// weight and italic, which choose only if there is none. Refuses with "limit" letters that cross
+// each other so often that they would take too much memory.
+doc::Result<std::vector<geom::Contour>> outlineOf(const doc::TextShape& shape,
+                                                  const GoesOn& goesOn = toTheEnd);
+
+// A doc::CurveTextOutliner: the same for one line of text along a curve, before the matrix. The
+// section "Text along a curve" of that file says where every letter stands. Refuses with
+// "text_too_long" what does not fit on the curve, with `width` and `length` in mm as data and, on
+// an open curve, how far the text reaches beyond its ends as `before` and `after`.
+doc::Result<std::vector<geom::Contour>> outlineAlong(const doc::CurveTextShape& shape,
+                                                     const GoesOn& goesOn = toTheEnd);
 
 } // namespace hobel::text

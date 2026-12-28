@@ -20,5 +20,6 @@ hobel_module(geom SOURCES
   segment.cpp segment.h
   shapes.cpp shapes.h
   tolerance.h
+  track.cpp track.h
   transform.cpp transform.h
   vec2.h)

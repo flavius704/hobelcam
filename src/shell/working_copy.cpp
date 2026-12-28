@@ -2,6 +2,7 @@
 #include "shell/working_copy.h"
 
 #include "geom/transform.h"
+#include "shell/node_editor.h"
 
 #include <QHash>
 #include <QJsonArray>
@@ -86,8 +87,8 @@ void WorkingCopy::build() {
     if (m_edits.empty() || !m_view)
         return;
     struct Change {
-        geom::Vec2 by;
-        proto::DrawablePtr shape = {}; // before it is moved
+        geom::Transform way;
+        proto::DrawablePtr shape = {}; // before it goes that way
         bool isRemoved = false;
         doc::Id layer;
     };
@@ -95,14 +96,14 @@ void WorkingCopy::build() {
     for (const Edit& edit : m_edits) {
         if (!isShown(edit))
             continue;
-        for (const doc::Id& id : edit.ids) {
-            Change& change = changes[id];
-            if (edit.by)
-                change.by = change.by + *edit.by;
+        for (std::size_t i = 0; i < edit.ids.size(); ++i) {
+            Change& change = changes[edit.ids[i]];
+            if (edit.way)
+                change.way = geom::compose(*edit.way, change.way);
             else if (edit.isRemoval)
                 change.isRemoved = true;
-            else if (edit.shape)
-                change = {{}, edit.shape, false, change.layer}; // it has what came before
+            else if (!edit.shapes.empty()) // it has what came before
+                change = {{}, edit.shapes[i], edit.shapes[i]->contours.empty(), change.layer};
             else
                 change.layer = edit.layer;
         }
@@ -126,7 +127,7 @@ void WorkingCopy::build() {
                 // If the layer is gone they stay where they are, until the host refuses.
                 const auto target = arriving.find(change->layer);
                 const bool leaves = change->layer != layer.id && target != arriving.end();
-                if (change->by == geom::Vec2{}) {
+                if (change->way == geom::Transform{}) {
                     if (leaves)
                         target->push_back(std::move(drawable));
                     return leaves;
@@ -134,9 +135,8 @@ void WorkingCopy::build() {
                 auto moved = std::make_shared<proto::Drawable>();
                 moved->id = drawable->id;
                 moved->contours.reserve(drawable->contours.size());
-                const auto by = geom::Transform::translation(change->by);
                 for (const geom::Contour& contour : drawable->contours)
-                    moved->contours.push_back(contour.transformed(by));
+                    moved->contours.push_back(contour.transformed(change->way));
                 if (leaves)
                     target->push_back(std::move(moved));
                 else
@@ -155,7 +155,16 @@ void WorkingCopy::build() {
 
 void WorkingCopy::move(const std::vector<doc::Id>& ids, geom::Vec2 by) {
     send(text("transform.move"), {{text("by"), QJsonArray{by.x, by.y}}},
-         {ids, tr("Nothing was moved."), by}, seen());
+         {ids, tr("Nothing was moved."), geom::Transform::translation(by)}, seen());
+}
+
+void WorkingCopy::pull(const std::vector<doc::Id>& ids, const QString& command,
+                       const QJsonObject& args, const geom::Transform& way, const QString& failed,
+                       Done done) {
+    Edit edit{ids, failed, way};
+    edit.isAboutPlace = true;
+    edit.done = std::move(done);
+    send(command, args, std::move(edit), seen());
 }
 
 void WorkingCopy::remove(const std::vector<doc::Id>& ids) {
@@ -189,13 +198,25 @@ void WorkingCopy::changeAt(const std::vector<doc::Id>& ids, const QString& comma
     send(command, args, std::move(edit), seen());
 }
 
-void WorkingCopy::reshape(const proto::DrawablePtr& shape, const QString& command,
-                          const QJsonObject& args, const QString& failed) {
-    Edit edit{{shape->id}, failed, {}};
+void WorkingCopy::reshape(const std::vector<NodeEdit>& edits, const QString& failed) {
+    if (edits.empty())
+        return;
+    Edit edit{{}, failed, {}};
     edit.isAtPlace = true;
-    edit.isRemoval = shape->contours.empty();
-    edit.shape = shape;
-    send(command, args, std::move(edit), seen());
+    QJsonArray steps;
+    for (const NodeEdit& each : edits) {
+        edit.ids.push_back(each.object);
+        if (each.shape)
+            edit.shapes.push_back(each.shape);
+        steps.append(QJsonObject{{text("name"), each.command}, {text("args"), each.args}});
+    }
+    // Only if all of them can be shown.
+    if (edit.shapes.size() < edit.ids.size())
+        edit.shapes.clear();
+    if (edits.size() == 1)
+        send(edits.front().command, edits.front().args, std::move(edit), seen());
+    else
+        send(text("project.batch"), {{text("steps"), steps}}, std::move(edit), seen());
 }
 
 void WorkingCopy::run(const QString& command, const QJsonObject& args, ProjectClient::Reply reply,
@@ -243,8 +264,12 @@ bool WorkingCopy::isBehind() const {
            (m_client.view() && m_client.view()->revision < m_stepped);
 }
 
+bool WorkingCopy::isAhead() const {
+    return std::ranges::any_of(m_edits, &WorkingCopy::isShown);
+}
+
 bool WorkingCopy::isShown(const Edit& edit) {
-    return edit.by || edit.isRemoval || edit.shape || !edit.layer.isEmpty();
+    return edit.way || edit.isRemoval || !edit.shapes.empty() || !edit.layer.isEmpty();
 }
 
 void WorkingCopy::send(const QString& command, QJsonObject args, Edit edit, std::int64_t seen) {
@@ -321,13 +346,16 @@ void WorkingCopy::edited(std::list<Edit>::iterator edit, const ProjectClient::Ou
 // to be. The host cannot know that. It has not got any of them yet, as each waits for the answer
 // to the one before.
 void WorkingCopy::dropAfter(std::list<Edit>::iterator refused) {
-    const IdSet wrong(refused->ids.begin(), refused->ids.end());
+    IdSet wrong(refused->ids.begin(), refused->ids.end());
     for (auto edit = std::next(refused); edit != m_edits.end();) {
         const bool isWrong =
-            edit->isAtPlace &&
+            (edit->isAtPlace || edit->isAboutPlace) &&
             std::ranges::any_of(edit->ids, [&](const doc::Id& id) { return wrong.contains(id); });
-        if (isWrong)
+        if (isWrong) {
             m_client.cancel(edit->number);
+            // Neither will this one have happened, and it can be about more objects.
+            wrong.unite(IdSet(edit->ids.begin(), edit->ids.end()));
+        }
         edit = isWrong ? m_edits.erase(edit) : std::next(edit);
     }
 }

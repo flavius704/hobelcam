@@ -211,13 +211,11 @@ std::optional<doc::Id> SheetIndex::at(geom::Vec2 point, double reach, const IdSe
     return best ? std::optional(best->drawable->id) : std::nullopt;
 }
 
-std::optional<SheetIndex::Outline>
-SheetIndex::nearestOf(const std::vector<std::shared_ptr<const Shape>>& shapes, geom::Vec2 point,
-                      double reach) {
+template <typename Visit>
+void SheetIndex::eachNear(const std::vector<std::shared_ptr<const Shape>>& shapes, geom::Vec2 point,
+                          double reach, Visit&& visit) {
     const geom::Vec2 around{reach, reach};
     const geom::Bounds box{point - around, point + around};
-    std::optional<Outline> best;
-    double least = reach;
     for (const auto& shape : shapes) {
         if (!overlap(shape->bounds, box))
             continue;
@@ -231,18 +229,51 @@ SheetIndex::nearestOf(const std::vector<std::shared_ptr<const Shape>>& shapes, g
             const geom::ContourPlace place = geom::nearestPlace(contours[i], point);
             const double distance =
                 geom::distance(contours[i].segments()[place.segment].pointAt(place.t), point);
-            // Of equally near ones the last, which is the one in front.
-            if (distance <= least) {
-                least = distance;
-                best = Outline{shape->drawable, i};
-            }
+            if (distance <= reach)
+                visit(Outline{shape->drawable, i}, distance);
         }
     }
+}
+
+std::optional<SheetIndex::Outline>
+SheetIndex::nearestOf(const std::vector<std::shared_ptr<const Shape>>& shapes, geom::Vec2 point,
+                      double reach) {
+    std::optional<Outline> best;
+    double least = reach;
+    eachNear(shapes, point, reach, [&](Outline outline, double distance) {
+        // Of equally near ones the last, which is the one in front.
+        if (distance > least)
+            return;
+        least = distance;
+        best = std::move(outline);
+    });
     return best;
 }
 
 std::optional<SheetIndex::Outline> SheetIndex::outlineAt(geom::Vec2 point, double reach) const {
     return nearestOf(m_shapes, point, reach);
+}
+
+std::vector<SheetIndex::Outline> SheetIndex::outlinesAt(geom::Vec2 point, double reach) const {
+    std::vector<Outline> all;
+    eachNear(m_shapes, point, reach,
+             [&](Outline outline, double) { all.push_back(std::move(outline)); });
+    std::ranges::reverse(all);
+    return all;
+}
+
+std::optional<SheetIndex::Outline> SheetIndex::lineAt(geom::Vec2 point, double reach) const {
+    const auto free = outlineAt(point, reach);
+    return free ? free : nearestOf(m_locked, point, reach);
+}
+
+std::optional<SheetIndex::Outline> SheetIndex::now(const Outline& before) const {
+    for (const auto* shapes : {&m_shapes, &m_locked})
+        for (const auto& shape : *shapes)
+            if (const proto::DrawablePtr& drawable = shape->drawable;
+                drawable->id == before.drawable->id && before.contour < drawable->contours.size())
+                return Outline{drawable, before.contour};
+    return std::nullopt;
 }
 
 std::optional<SheetIndex::Corner> SheetIndex::cornerAt(geom::Vec2 point, double reach,

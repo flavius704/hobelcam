@@ -102,6 +102,23 @@ QJsonObject shapeJson(const Path& path) {
                         {QStringLiteral("line_spacing"), live.lineSpacing},
                         {QStringLiteral("x"), live.x},
                         {QStringLiteral("y"), live.y}};
+            else if constexpr (std::is_same_v<T, CurveTextShape>)
+                return {
+                    {QStringLiteral("text"), live.text},
+                    {QStringLiteral("family"), live.family},
+                    {QStringLiteral("style"), live.style},
+                    {QStringLiteral("weight"), live.weight},
+                    {QStringLiteral("italic"), live.italic},
+                    {QStringLiteral("em"), live.em},
+                    {QStringLiteral("align"), alignName(live.align)},
+                    {QStringLiteral("letter_spacing"), live.letterSpacing},
+                    {QStringLiteral("curve"),
+                     QJsonObject{{QStringLiteral("closed"), live.curve.closed()},
+                                 {QStringLiteral("segments"), qint64(live.curve.segments().size())},
+                                 {QStringLiteral("length"), live.curve.length()}}},
+                    {QStringLiteral("offset"), live.offset},
+                    {QStringLiteral("side"), sideName(live.side)},
+                    {QStringLiteral("distance"), live.distance}};
             else if constexpr (std::is_same_v<T, UnknownShape>)
                 return unknownJson(live);
             else
@@ -135,6 +152,11 @@ QJsonObject summary(const ObjectPlace& place) {
         json.insert(QStringLiteral("shape"), shapeJson(path));
         if (const auto* unknown = std::get_if<UnknownShape>(&path.live))
             json.insert(QStringLiteral("stored_kind"), unknown->kind);
+        else if (!path.unknownParams.empty())
+            json.insert(QStringLiteral("stored_kind"),
+                        std::holds_alternative<EllipseShape>(path.live)
+                            ? kindName(ObjectKind::Ellipse)
+                            : kindName(objectKind(object)));
     }
     return json;
 }
@@ -320,9 +342,12 @@ std::vector<Command> queryCommands() {
         "closed is true when every contour is closed. kind is the most specific one, so a "
         "circle is not called an ellipse. bounds has min and max corners in mm. shape holds "
         "the parameters as the .hbl format names them, with the matrix [a,b,c,d,e,f] from "
-        "their local coordinates to the sheet. An object of a kind that only a newer version "
+        "their local coordinates to the sheet. The curve of a curvetext is only described: "
+        "closed, segments and its length before the matrix. An object of a kind that only a newer "
+        "version "
         "knows is unknown: stored_kind names it, and it can be transformed, if its shape has "
-        "a matrix, and made an ordinary path with arrange.convert-to-path.");
+        "a matrix, and made an ordinary path with arrange.convert-to-path. An object of a known "
+        "kind has stored_kind too if its shape has something that only a newer version knows.");
     all.push_back(std::move(getCommand));
 
     all.push_back(

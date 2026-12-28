@@ -77,7 +77,8 @@ std::optional<QString> problemOf(const doc::UnknownShape& shape) {
     return std::nullopt;
 }
 
-std::optional<QString> problemOf(const doc::TextShape& shape) {
+// Of what both kinds of text have.
+template <typename Shape> std::optional<QString> letteringProblem(const Shape& shape) {
     if (!shape.text.isValidUtf16() || !shape.family.isValidUtf16() || !shape.style.isValidUtf16())
         return QStringLiteral("The text, family or style is not valid Unicode.");
     if (shape.text.contains(u'\r'))
@@ -90,10 +91,30 @@ std::optional<QString> problemOf(const doc::TextShape& shape) {
         return QStringLiteral("The size of the text is out of range.");
     if (!(shape.letterSpacing >= -1.0) || !(shape.letterSpacing <= 10.0))
         return QStringLiteral("The letter spacing is out of range.");
+    return std::nullopt;
+}
+
+std::optional<QString> problemOf(const doc::TextShape& shape) {
+    if (auto problem = letteringProblem(shape))
+        return problem;
     if (!(shape.lineSpacing > 0.0) || !(shape.lineSpacing <= 10.0))
         return QStringLiteral("The line spacing is out of range.");
     if (!isCoordinate(shape.x) || !isCoordinate(shape.y))
         return QStringLiteral("The anchor of the text is out of range.");
+    return std::nullopt;
+}
+
+// Without whether it fits on the curve, which only counts when someone edits it.
+std::optional<QString> problemOf(const doc::CurveTextShape& shape) {
+    if (auto problem = letteringProblem(shape))
+        return problem;
+    if (shape.text.contains(u'\n'))
+        return QStringLiteral("The text along a curve has more than one line.");
+    if (!isCoordinate(shape.offset) || !isCoordinate(shape.distance))
+        return QStringLiteral("The place of the text on its curve is out of range.");
+    if (std::ranges::none_of(shape.curve.segments(),
+                             [](const geom::Segment& s) { return s.length() > 0.0; }))
+        return QStringLiteral("The curve of the text has no length.");
     return std::nullopt;
 }
 
@@ -215,6 +236,8 @@ QString kindName(const doc::Live& live) {
                 return QStringLiteral("star");
             else if constexpr (std::is_same_v<Shape, doc::TextShape>)
                 return QStringLiteral("text");
+            else if constexpr (std::is_same_v<Shape, doc::CurveTextShape>)
+                return QStringLiteral("curvetext");
             else if constexpr (std::is_same_v<Shape, doc::UnknownShape>)
                 return shape.kind;
             else

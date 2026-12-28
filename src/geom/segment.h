@@ -41,6 +41,9 @@ public:
     // Cubics only.
     Vec2 control1() const;
     Vec2 control2() const;
+    // Where the speed, the length of derivativeAt(), is lowest or highest, in rising order and
+    // without the ends. A cusp is such a place.
+    std::vector<double> speedTurns() const;
 
     // Exactly start() at 0 and end() at 1.
     Vec2 pointAt(double t) const;

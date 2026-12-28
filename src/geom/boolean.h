@@ -3,6 +3,8 @@
 
 #include "geom/contour.h"
 
+#include <cstddef>
+#include <functional>
 #include <optional>
 #include <vector>
 
@@ -35,7 +37,12 @@ struct Region {
 std::optional<std::vector<Contour>> combine(BooleanOperation operation, const Region& a,
                                             const Region& b);
 
+// Asked again and again, with the number of pieces that the edges are cut into so far. All
+// that is kept for a piece takes about 800 bytes. Once it returns false, there is no result.
+using CuttingGoesOn = std::function<bool(std::size_t pieces)>;
+
 // The same area without overlaps, for example for the outlines of a letter.
-std::optional<std::vector<Contour>> mergeOverlaps(const Region& region);
+std::optional<std::vector<Contour>>
+mergeOverlaps(const Region& region, const CuttingGoesOn& goesOn = [](std::size_t) { return true; });
 
 } // namespace hobel::geom

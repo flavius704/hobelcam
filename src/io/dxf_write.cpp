@@ -442,6 +442,7 @@ void Writer::add(const doc::Object& object, const QByteArray& layer) {
     }
     const auto& path = std::get<doc::Path>(object.content);
     if (std::holds_alternative<doc::TextShape>(path.live) ||
+        std::holds_alternative<doc::CurveTextShape>(path.live) ||
         std::holds_alternative<doc::UnknownShape>(path.live))
         ++m_outlines[kindName(path.live)];
     else if (path.contours.size() > 1)

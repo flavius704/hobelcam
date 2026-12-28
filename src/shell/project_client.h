@@ -117,6 +117,8 @@ public:
     // for now.
     void undo(Reply reply, Seen seen = {});
     void redo(Reply reply, Seen seen = {});
+    // Whether something that this client asked for is still to be done, other than questions.
+    bool isOccupied() const;
     // Asks the host to close, ahead of all commands. The args are those of project.close. If
     // it agrees the client ends.
     void close(const QJsonObject& args, Reply refused);
@@ -133,6 +135,7 @@ signals:
     void stateChanged();
     // Some undo() or redo() will get no reply. It comes after that of the refused command.
     void historyDropped();
+    void unoccupied();
     void viewChanged();
     void fileChanged(); // path, name or unsaved changes
     void othersChanged();
@@ -177,6 +180,7 @@ private:
     std::int64_t add(Waiting waiting);
     void sendNext();
     void note(std::int64_t command, Asked::Fate fate);
+    bool dropBehind(const Waiting& refused); // undos and redos; whether there were any
     std::int64_t stepFor(const Asked& history, By by) const;
     bool isMeantForAnother(std::int64_t history) const;
     void finished(const Outcome& outcome);

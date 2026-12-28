@@ -10,7 +10,8 @@ set(HOBEL_ALLOWED_text geom doc)
 set(HOBEL_ALLOWED_render geom doc text)
 set(HOBEL_ALLOWED_proto geom json doc)
 set(HOBEL_ALLOWED_hobel geom json doc io text render proto)
-set(HOBEL_ALLOWED_shell geom doc proto)
+# text is for the preview of the text tool. Files are read and pictures made by hosts only.
+set(HOBEL_ALLOWED_shell geom doc text proto)
 
 # Sets `out` to a list of problems with linking `targets` into module `name`.
 function(hobel_dependency_problems out name)

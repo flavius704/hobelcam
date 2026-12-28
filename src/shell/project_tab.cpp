@@ -6,6 +6,8 @@
 #include "shell/check_panel.h"
 #include "shell/draw_panel.h"
 #include "shell/import_dialog.h"
+#include "shell/letter_maker.h"
+#include "shell/lettering_box.h"
 #include "shell/node_hand.h"
 #include "shell/node_panel.h"
 #include "shell/path_panel.h"
@@ -40,6 +42,15 @@ constexpr qsizetype kMostNotes = 6;
 
 QString text(const char* latin1) {
     return QString::fromLatin1(latin1);
+}
+
+const PathTool& transformTool(QStringView command) {
+    return *std::ranges::find(transformTools(), command,
+                              [](const PathTool& each) { return text(each.command); });
+}
+
+QString whyNot(const PathTool& tool) {
+    return QCoreApplication::translate("hobel::shell::PathTool", tool.failed);
 }
 
 // Names and messages come from files and other programs, and must not be read as HTML.
@@ -83,8 +94,9 @@ QString cutHint(Scissors::Cut::Kind kind) {
     case Kind::Object:
         return ProjectTab::tr("This outline meets others at its ends only, so all of it goes.");
     case Kind::Contour:
-        return ProjectTab::tr("Nothing would be left of this outline. Break the object apart into "
-                              "outlines to remove one of them.");
+        // The picture does not say which of the two it is.
+        return ProjectTab::tr("Nothing would be left of this outline. Ungroup the object, or break "
+                              "it apart into outlines, to remove one of them.");
     case Kind::Nothing:
     case Kind::Piece:
         break;
@@ -94,18 +106,23 @@ QString cutHint(Scissors::Cut::Kind kind) {
 }
 
 // Worked out from two views, so not to the last bit.
+bool isSameBox(const geom::Bounds& a, const geom::Bounds& b) {
+    return geom::distance(a.min, b.min) <= geom::tol::kSamePoint &&
+           geom::distance(a.max, b.max) <= geom::tol::kSamePoint;
+}
+
 bool isSamePiece(const geom::Contour& a, const geom::Contour& b) {
-    const geom::Bounds in = a.bounds();
-    const geom::Bounds out = b.bounds();
-    return geom::distance(in.min, out.min) <= geom::tol::kSamePoint &&
-           geom::distance(in.max, out.max) <= geom::tol::kSamePoint &&
+    return isSameBox(a.bounds(), b.bounds()) &&
            std::abs(a.length() - b.length()) <= geom::tol::kSamePoint;
 }
+
+// How long closing waits for what is not finished before it asks.
+constexpr std::chrono::milliseconds kPatience(1000);
 
 // Whether it can only be done once the picture has everything before it.
 bool needsPicture(auto kind) {
     using Kind = decltype(kind);
-    return kind == Kind::Order || kind == Kind::Click || kind == Kind::Close;
+    return kind == Kind::Order || kind == Kind::Click;
 }
 
 // Whether it is a step to undo.
@@ -130,8 +147,8 @@ ProjectTab::ProjectTab(Hosts hosts, proto::ProjectPath path, proto::Mode mode, Q
       m_pages(new QStackedLayout(this)), m_page(new QWidget), m_message(plainLabel()),
       m_details(plainLabel()), m_progress(new QProgressBar), m_again(new QPushButton),
       m_leave(new QPushButton), m_work(new QWidget), m_stop(new QPushButton),
-      m_noteText(plainLabel()), m_canvas(new Canvas), m_panel(new SidePanel),
-      m_below(new QVBoxLayout) {
+      m_noteText(plainLabel()), m_canvas(new Canvas), m_letterMaker(new LetterMaker(this)),
+      m_panel(new SidePanel), m_below(new QVBoxLayout) {
     m_message->setAlignment(Qt::AlignCenter);
     m_message->setObjectName(text("message"));
     m_details->setAlignment(Qt::AlignCenter);
@@ -189,11 +206,53 @@ ProjectTab::ProjectTab(Hosts hosts, proto::ProjectPath path, proto::Mode mode, Q
             [this](const std::vector<doc::Id>& ids, geom::Vec2 by) {
                 inTurn({Waiting::Kind::Edit, [this, ids, by] { m_copy->move(ids, by); }});
             });
+    connect(m_canvas, &Canvas::pullAsked, this,
+            [this](const std::vector<doc::Id>& ids, const Pull& pull, const geom::Bounds& box) {
+                if (m_transformPanel)
+                    m_transformPanel->forgetTyped();
+                const auto act = [this, ids, pull] {
+                    const PathTool& tool = transformTool(pull.command());
+                    m_copy->pull(ids, pull.command(), pull.args(), pull.transform(), whyNot(tool),
+                                 whenDone(tool));
+                };
+                if (!m_isPullEarly && !m_copy->isBehind())
+                    return inTurn({Waiting::Kind::Edit, act});
+                inTurn({Waiting::Kind::Order, [this, act, box] {
+                            if (m_transformer.isEmpty() || !isSameBox(box, m_transformer.box()))
+                                return giveUpThis(tr("What was done before has changed the size or "
+                                                     "place meanwhile. Pull at the handle again."));
+                            act();
+                        }});
+            });
+    // What is pulled then is about a picture that something on its way can change.
+    connect(m_canvas, &Canvas::gestureBegan, this,
+            [this] { m_isPullEarly = m_copy && m_copy->isBehind(); });
+    connect(m_canvas, &Canvas::pulled, this, [this] {
+        if (m_transformPanel)
+            m_transformPanel->follow(m_canvas->pull(), m_canvas->pulledPoint());
+    });
+    connect(m_canvas, &Canvas::referenceAsked, this, [this](geom::Vec2 point) {
+        if (!m_transformPanel)
+            return;
+        m_entered.reset();
+        m_transformer.put(point);
+        m_canvas->setReference(m_transformer.point());
+    });
     connect(m_canvas, &Canvas::removeAsked, this, [this](const std::vector<doc::Id>& ids) {
         inTurn({Waiting::Kind::Edit, [this, ids] { m_copy->remove(ids); }});
     });
+    connect(m_canvas, &Canvas::openAsked, this, [this] {
+        // Beside other work the second click is only a click.
+        if (!m_pathPanel && (m_shapePanel || tool() == Tool{}))
+            useTool({Tool::Kind::Shape});
+    });
     connect(m_canvas, &Canvas::drawingChanged, this, &ProjectTab::showDrawing);
     connect(m_canvas, &Canvas::drawAsked, this, &ProjectTab::draw);
+    connect(m_letterMaker, &LetterMaker::made, m_canvas, &Canvas::setLetters);
+    connect(m_canvas, &Canvas::textMissed, this, [this] {
+        if (m_drawPanel && m_drawPanel->lettering())
+            m_drawPanel->lettering()->setFocusToText();
+    });
     connect(m_canvas, &Canvas::drawBlocked, this, [this] { emit said(whyNotDrawn()); });
     connect(m_canvas, &Canvas::drawingLeft, this, [this] { useTool({}); });
     connect(m_canvas, &Canvas::pointedAt, this, [this](geom::Vec2 point) {
@@ -211,6 +270,7 @@ ProjectTab::ProjectTab(Hosts hosts, proto::ProjectPath path, proto::Mode mode, Q
     });
     connect(m_canvas, &Canvas::picked, this, [this](geom::Vec2 point) {
         if (m_transformPanel) {
+            m_entered.reset();
             m_transformer.put(point);
             pickReference(false);
         } else {
@@ -227,6 +287,8 @@ ProjectTab::ProjectTab(Hosts hosts, proto::ProjectPath path, proto::Mode mode, Q
         if (m_drawPanel)
             m_drawPanel->beginNumber(typed);
     });
+    m_patience.setSingleShot(true);
+    connect(&m_patience, &QTimer::timeout, this, &ProjectTab::askToCloseWithout);
     start(m_tried);
 }
 
@@ -242,6 +304,7 @@ void ProjectTab::start(proto::Mode mode) {
     m_broken.reset();
     m_copied.clear();
     m_waiting.clear();
+    m_patience.stop();
     closePathPanel();
     closeCheckPanel();
     leaveTool();
@@ -255,10 +318,22 @@ void ProjectTab::start(proto::Mode mode) {
     ProjectClient* client = m_client.get();
     connect(client, &ProjectClient::stateChanged, this, &ProjectTab::showState,
             Qt::QueuedConnection);
+    // Queued, and by then there can be another client.
+    connect(
+        client, &ProjectClient::unoccupied, this,
+        [this] {
+            if (!m_waiting.empty())
+                carryOutWaiting();
+        },
+        Qt::QueuedConnection);
     m_copy = std::make_unique<WorkingCopy>(*client);
     WorkingCopy* copy = m_copy.get();
     connect(copy, &WorkingCopy::changed, this, &ProjectTab::showView);
     connect(copy, &WorkingCopy::refused, this, [this](const QString& message) {
+        // The strip shows what was to become of the shape.
+        m_numbered = {};
+        if (m_shapePanel)
+            m_shapePanel->takeBack();
         leaveOut();
         sayRefused(message);
     });
@@ -325,6 +400,7 @@ void ProjectTab::showState() {
     case State::Closing:
         break;
     case State::Ended:
+        m_patience.stop();
         delete m_question;
         delete m_importing;
         delete m_pathPanel;
@@ -454,9 +530,20 @@ void ProjectTab::showSheet(const doc::Id& sheet) {
 
 // ---- What waits
 
+bool ProjectTab::isHeldUp(Waiting::Kind kind) const {
+    using Kind = Waiting::Kind;
+    if (needsPicture(kind) && m_copy->isBehind())
+        return true;
+    // The host closes ahead of what it has not done yet, and then that is lost.
+    if (kind == Kind::Close)
+        return m_client->isOccupied();
+    // Whether there are nodes at all, the host has yet to say.
+    return (kind == Kind::Order || kind == Kind::Choice) && !m_nodesOf.isEmpty() && !m_asked.paths;
+}
+
 void ProjectTab::inTurn(Waiting next) {
     using Kind = Waiting::Kind;
-    if (m_waiting.empty() && !m_isCarryingOut && !(needsPicture(next.kind) && m_copy->isBehind()))
+    if (m_waiting.empty() && !m_isCarryingOut && !isHeldUp(next.kind))
         return next.act();
     // Others may change what it is about before its turn comes.
     if (next.kind == Kind::Edit)
@@ -471,12 +558,15 @@ void ProjectTab::carryOutWaiting() {
     if (m_isCarryingOut)
         return;
     m_isCarryingOut = true;
-    while (!m_waiting.empty() && !(needsPicture(m_waiting.front().kind) && m_copy->isBehind())) {
+    while (!m_waiting.empty() && !isHeldUp(m_waiting.front().kind)) {
         const Waiting next = std::move(m_waiting.front());
         m_waiting.pop_front();
         next.act();
     }
     m_isCarryingOut = false;
+    // It does not ask as long as something waits.
+    if (m_waiting.empty())
+        showShape();
 }
 
 bool ProjectTab::dropWaiting(Waiting::Kind kind) {
@@ -496,8 +586,38 @@ void ProjectTab::giveUp(Waiting::Kind kind) {
     sayRefused(tr("What was still waiting to be done was left out."));
 }
 
+bool ProjectTab::dropHistoryOfThis() {
+    // Of the steps that wait behind it, those that would be there to undo, and to redo. A Redo
+    // behind an Undo that is dropped would have brought back this one, so it goes with it.
+    int made = 0;
+    int undone = 0;
+    int dropped = 0;
+    return std::erase_if(m_waiting, [&](const Waiting& each) {
+               if (isEdit(each.kind)) {
+                   ++made;
+                   undone = 0;
+                   dropped = 0;
+               }
+               if (each.kind != Waiting::Kind::History)
+                   return false;
+               if (each.isRedo && dropped > 0) {
+                   --dropped;
+                   return true;
+               }
+               int& from = each.isRedo ? undone : made;
+               int& to = each.isRedo ? made : undone;
+               if (from == 0) {
+                   dropped += each.isRedo ? 0 : 1;
+                   return true;
+               }
+               --from;
+               ++to;
+               return false;
+           }) > 0;
+}
+
 void ProjectTab::giveUpThis(const QString& why) {
-    m_hasLeftOut = dropWaiting(Waiting::Kind::History);
+    m_hasLeftOut = dropHistoryOfThis();
     sayRefused(why);
 }
 
@@ -778,6 +898,7 @@ void ProjectTab::showPanels() {
             m_checkPanel->setShown(m_client->view()->revision);
     }
     showTransformer();
+    showShape();
     showNodes();
     if (!m_pathPanel)
         return;
@@ -802,7 +923,7 @@ bool ProjectTab::isAtCorners() const {
 CornerPicker::Look ProjectTab::showCorner(std::optional<geom::Vec2> point) {
     const PathTool& tool = m_pathPanel->tool();
     const bool wasHeld = m_corners.kept().has_value();
-    m_corners.check(m_canvas->index(), m_copy->isBehind());
+    m_corners.check(m_canvas->index(), m_copy->isBehind() || m_copy->isAhead());
     if (wasHeld && !m_corners.kept())
         emit said(tr("The side that was clicked first has changed. Click it again."));
     CornerPicker::Look look;
@@ -854,7 +975,9 @@ void ProjectTab::pickNext(const NextClick& next) {
     if (next.first)
         m_corners.keep(m_canvas->index(), *next.first, m_canvas->reach());
     const CornerPicker::Look now = showCorner(next.point);
-    if (now.cut && isSamePiece(*now.cut, next.piece))
+    if (QString why; !m_pathPanel->args(&why)) // without a number nothing is cut anywhere
+        giveUpThis(why);
+    else if (now.cut && isSamePiece(*now.cut, next.piece))
         carryOut(now, next.point);
     else
         giveUpThis(tr("What was clicked has changed meanwhile. The corner was left as it was."));
@@ -870,7 +993,8 @@ void ProjectTab::carryOut(const CornerPicker::Look& look, geom::Vec2 point) {
     case Kind::Nothing:
         return;
     case Kind::Side:
-        m_corners.keep(m_canvas->index(), point, m_canvas->reach(), m_copy->isBehind());
+        m_corners.keep(m_canvas->index(), point, m_canvas->reach(),
+                       m_copy->isBehind() || m_copy->isAhead());
         showCorner(point);
         return;
     case Kind::Same:
@@ -911,6 +1035,8 @@ Tool ProjectTab::tool() const {
         return {Tool::Kind::Nodes};
     if (m_transformPanel)
         return {Tool::Kind::Transform};
+    if (m_shapePanel)
+        return {Tool::Kind::Shape};
     if (m_canvas->isPicking())
         return {Tool::Kind::Cut};
     const Drawing* drawing = m_canvas->drawing();
@@ -920,7 +1046,10 @@ Tool ProjectTab::tool() const {
 void ProjectTab::useTool(const Tool& tool) {
     if (m_transformPanel && tool.kind == Tool::Kind::Transform)
         m_transformPanel->setFocusToFirst();
-    if (tool == this->tool() || (tool != Tool{} && !isReady()))
+    if (m_shapePanel && tool.kind == Tool::Kind::Shape)
+        goToNumbers();
+    // The button of the text tool leaves the way that was chosen to place it.
+    if (tool.hasButtonOf(this->tool()) || (tool != Tool{} && !isReady()))
         return;
     leaveTool();
     if (tool != Tool{})
@@ -929,6 +1058,8 @@ void ProjectTab::useTool(const Tool& tool) {
         beginToCut();
     } else if (tool.kind == Tool::Kind::Transform) {
         beginToTransform();
+    } else if (tool.kind == Tool::Kind::Shape) {
+        beginToChangeShape();
     } else if (tool.kind == Tool::Kind::Nodes) {
         beginToEditNodes();
     } else if (tool.kind == Tool::Kind::Draw) {
@@ -936,6 +1067,7 @@ void ProjectTab::useTool(const Tool& tool) {
         m_drawPanel->setObjectName(text("drawPanel"));
         m_below->insertWidget(0, m_drawPanel);
         connect(m_drawPanel, &DrawPanel::typed, m_canvas, &Canvas::typeNumber);
+        connect(m_drawPanel, &DrawPanel::takenBack, m_canvas, &Canvas::takeBackNumber);
         connect(m_drawPanel, &DrawPanel::pointAsked, m_canvas, &Canvas::addPoint);
         connect(m_drawPanel, &DrawPanel::finishAsked, m_canvas, &Canvas::finishDrawing);
         connect(m_drawPanel, &DrawPanel::escaped, this, [this] {
@@ -943,16 +1075,36 @@ void ProjectTab::useTool(const Tool& tool) {
             m_canvas->escapeDrawing();
         });
         connect(m_drawPanel, &DrawPanel::closed, this, [this] { useTool({}); });
+        connect(m_drawPanel, &DrawPanel::placeAsked, this, &ProjectTab::placeText);
         m_canvas->setDrawTool(tool.draw, rememberedNumbers(*tool.draw));
+        if (LetteringBox* box = m_drawPanel->lettering()) {
+            box->showText(m_unsentText);
+            const auto write = [this, box] { m_canvas->write(box->lettering()); };
+            connect(box, &LetteringBox::changed, m_canvas, write);
+            write();
+        }
         m_drawPanel->show(); // now, so that it can have the keyboard
     }
     m_canvas->setFocus();
+    if (m_drawPanel && m_drawPanel->lettering())
+        m_drawPanel->lettering()->setFocusToText();
     if (m_transformPanel && !m_transformer.isEmpty())
         m_transformPanel->setFocusToFirst();
     emit changed();
 }
 
+void ProjectTab::placeText(bool isAlong) {
+    // The other one begins with what was chosen here.
+    const Drawing& drawing = *m_canvas->drawing();
+    rememberNumbers(drawing.tool(), drawing.numbers());
+    LetteringBox::remember(drawing.lettering());
+    leaveTool();
+    useTool({Tool::Kind::Draw, &textTool(isAlong)});
+}
+
 void ProjectTab::leaveTool() {
+    if (m_drawPanel && m_drawPanel->lettering())
+        m_unsentText = m_canvas->drawing()->lettering().text;
     m_canvas->setDrawTool(nullptr);
     m_canvas->setPicking(false);
     giveUp(Waiting::Kind::Click);
@@ -972,6 +1124,7 @@ void ProjectTab::leaveTool() {
         m_nodePanel->deleteLater();
         m_nodePanel = nullptr;
         m_asked = {};
+        m_nodesOf.clear();
     }
     if (m_transformPanel) {
         m_transformPanel->hide();
@@ -981,12 +1134,22 @@ void ProjectTab::leaveTool() {
         m_transformer = {};
         giveUp(Waiting::Kind::Order);
         m_canvas->setReference({});
+        m_canvas->setBox({});
+    }
+    if (m_shapePanel) {
+        m_shapePanel->hide();
+        m_shapePanel->disconnect(this);
+        m_shapePanel->deleteLater();
+        m_shapePanel = nullptr;
+        m_numbered = {};
+        m_goesToNumbers = false;
     }
     if (!m_drawPanel)
         return;
     m_drawPanel->hide();
     m_drawPanel->disconnect(this);
     m_drawPanel->disconnect(m_canvas);
+    m_letterMaker->forget();
     m_drawPanel->deleteLater();
     m_drawPanel = nullptr;
 }
@@ -1024,6 +1187,12 @@ void ProjectTab::showDrawing() {
     const QString blocked = whyNotDrawn();
     m_canvas->setCanDraw(blocked.isEmpty());
     m_drawPanel->take(*m_canvas->drawing(), blocked);
+    if (!m_drawPanel->lettering())
+        return;
+    if (const auto wanted = m_canvas->drawing()->lettersWanted())
+        m_letterMaker->request(*wanted);
+    else if (!m_canvas->drawing()->hasText())
+        m_letterMaker->forget();
 }
 
 void ProjectTab::draw(const DrawCall& call, int number) {
@@ -1034,12 +1203,22 @@ void ProjectTab::draw(const DrawCall& call, int number) {
     }
     const Drawing& drawing = *m_canvas->drawing();
     rememberNumbers(drawing.tool(), drawing.numbers());
+    if (m_drawPanel && m_drawPanel->lettering()) {
+        LetteringBox::remember(drawing.lettering());
+        // For the next one.
+        m_drawPanel->lettering()->setFocusToText();
+    }
     QJsonObject args = call.args;
     args.insert(text("on"), layer->id);
     const auto reply = [this, number](const ProjectClient::Outcome& outcome) {
         if (const auto* error = refusal(outcome)) {
             m_canvas->drawn(number, std::nullopt);
-            sayRefused(error->message + u' ' + tr("Nothing was drawn."));
+            // Only the host knows that a line is in a group.
+            const QString what =
+                error->code() == u"not_a_path"
+                    ? tr("This line is in a group. Ungroup it to write along the line.")
+                    : error->message;
+            sayRefused(what + u' ' + tr("Nothing was drawn."));
             return;
         }
         const QJsonObject& result = std::get<QJsonObject>(outcome);
@@ -1131,9 +1310,102 @@ void ProjectTab::carryOut(const Scissors::Cut& cut, geom::Vec2 point) {
                      tr("Nothing was cut."));
 }
 
+// ---- The numbers that a shape was drawn with
+
+void ProjectTab::beginToChangeShape() {
+    m_shapePanel = new ShapePanel;
+    m_shapePanel->setObjectName(text("shapePanel"));
+    m_below->insertWidget(0, m_shapePanel);
+    m_shapePanel->show(); // now, so that it can have the keyboard
+    connect(m_shapePanel, &ShapePanel::asked, this, &ProjectTab::changeShape);
+    connect(m_shapePanel, &ShapePanel::escaped, this, [this] { useTool({}); });
+    connect(m_shapePanel, &ShapePanel::closed, this, [this] { useTool({}); });
+    m_goesToNumbers = true;
+    showShape();
+}
+
+void ProjectTab::showShape() {
+    if (!m_shapePanel)
+        return;
+    const std::vector<doc::Id> ids = m_canvas->selectedHere();
+    const auto showNone = [this](const QString& why) {
+        m_numbered = {};
+        // Or it would go on to a button.
+        if (m_shapePanel->isAncestorOf(window()->focusWidget()))
+            m_canvas->setFocus();
+        m_shapePanel->take(std::nullopt, why);
+    };
+    if (ids.empty())
+        return showNone(tr("Click a shape to change the numbers it was drawn with."));
+    if (ids.size() > 1)
+        return showNone(tr("Only one shape can be changed at a time."));
+    const std::int64_t view = m_client->view()->revision;
+    if (m_numbered.object == ids.front() && m_numbered.view == view)
+        return;
+    if (!m_copy->isBehind() && m_waiting.empty())
+        return askForNumbers(ids.front());
+    // Its numbers may not be the same after that. Those of another shape must not stay.
+    if (m_shapePanel->shape() && m_shapePanel->shape()->id() != ids.front())
+        showNone(tr("Something before this is still being worked out."));
+}
+
+void ProjectTab::askForNumbers(const doc::Id& object) {
+    m_numbered = {object, m_client->view()->revision, {}};
+    m_client->command(
+        text("query.get"), {{text("object"), object}},
+        [this, object, view = m_numbered.view](const ProjectClient::Outcome& outcome) {
+            if (!m_shapePanel || m_numbered.object != object || m_numbered.view != view)
+                return;
+            QString why;
+            std::optional<ShapeNumbers> numbers;
+            if (const proto::RpcError* error = refusal(outcome)) {
+                why = error->message;
+            } else {
+                const QJsonObject& reply = std::get<QJsonObject>(outcome);
+                m_numbered.revision = reply.value(text("revision")).toInteger();
+                numbers = ShapeNumbers::of(
+                    reply.value(text("value")).toObject().value(text("object")).toObject(), why);
+            }
+            const bool hadKeyboard = m_shapePanel->isAncestorOf(window()->focusWidget());
+            if (!numbers && hadKeyboard)
+                m_canvas->setFocus();
+            m_shapePanel->take(std::move(numbers), why);
+            if (std::exchange(m_goesToNumbers, false) && m_shapePanel->shape())
+                m_shapePanel->setFocusToFirst();
+        });
+}
+
+void ProjectTab::goToNumbers() {
+    m_goesToNumbers = !m_numbered.revision;
+    if (!m_goesToNumbers && m_shapePanel->shape())
+        m_shapePanel->setFocusToFirst();
+}
+
+void ProjectTab::changeShape() {
+    if (!isReady())
+        return;
+    const auto call = m_shapePanel->call();
+    if (!call)
+        return;
+    // What the arrow keys did comes first.
+    const std::vector<doc::Id> ids = takeSelected();
+    const doc::Id object = m_shapePanel->shape()->id();
+    // The numbers are worked out from how it is turned and scaled, so that must be known.
+    if (ids != std::vector{object} || m_numbered.object != object || !m_numbered.revision ||
+        m_numbered.view != m_client->view()->revision || m_copy->isBehind() || !m_waiting.empty())
+        return emit said(tr("Something before this is still being worked out. Try it again."));
+    QJsonObject args = call->args;
+    args.insert(text("object"), object);
+    m_shapePanel->follow(*call);
+    m_copy->asSeen(*m_numbered.revision, [&] {
+        m_copy->changeAt({object}, call->command, args, tr("Nothing was changed."));
+    });
+}
+
 // ---- Moving, turning and sizing by numbers
 
 void ProjectTab::beginToTransform() {
+    m_entered.reset();
     m_transformer = {};
     m_transformer.choose(TransformPanel::remembered());
     m_transformPanel = new TransformPanel(m_transformer);
@@ -1142,7 +1414,11 @@ void ProjectTab::beginToTransform() {
     m_transformPanel->show(); // now, so that it can have the keyboard
     connect(m_transformPanel, &TransformPanel::asked, this, &ProjectTab::transform);
     connect(m_transformPanel, &TransformPanel::pickAsked, this, &ProjectTab::pickReference);
+    m_canvas->setProportional(m_transformPanel->isProportional());
+    connect(m_transformPanel, &TransformPanel::proportionalChanged, m_canvas,
+            &Canvas::setProportional);
     connect(m_transformPanel, &TransformPanel::anchorAsked, this, [this](Anchor anchor) {
+        m_entered.reset();
         m_transformer.choose(anchor);
         pickReference(false);
     });
@@ -1159,7 +1435,12 @@ void ProjectTab::showTransformer() {
     std::vector<SheetIndex::Object> objects =
         m_canvas->index().objects(IdSet(ids.begin(), ids.end()));
     bool areOthers = false;
-    if (const auto by = std::exchange(m_followed, std::nullopt))
+    const auto by = std::exchange(m_followed, std::nullopt);
+    std::erase_if(m_waitedAbout, [](const auto& each) { return each.expired(); });
+    for (const auto& each : m_waitedAbout)
+        if (const auto about = each.lock())
+            by ? about->follow(objects, *by) : void(about->take(objects));
+    if (by)
         m_transformer.follow(std::move(objects), *by);
     else
         areOthers = m_transformer.take(std::move(objects));
@@ -1169,7 +1450,11 @@ void ProjectTab::showTransformer() {
     if (m_transformer.isEmpty() && m_transformPanel->isAncestorOf(window()->focusWidget()))
         m_canvas->setFocus();
     m_canvas->setReference(m_transformer.point());
+    m_canvas->setBox(m_transformer.isEmpty() ? std::nullopt : std::optional(m_transformer.box()));
     m_transformPanel->refresh(areOthers);
+    // What a handle does goes on.
+    if (m_canvas->pull() || m_canvas->pulledPoint())
+        m_transformPanel->follow(m_canvas->pull(), m_canvas->pulledPoint());
     if (m_transformer.isEmpty() && m_canvas->isPicking())
         pickReference(false);
 }
@@ -1185,32 +1470,41 @@ void ProjectTab::transform(const TransformOrder& order) {
     if (!isReady())
         return;
     // What the arrow keys did comes first.
-    if (!takeSelected().empty())
-        inTurn({Waiting::Kind::Order, [this, order] { carryOut(order); }});
+    if (takeSelected().empty())
+        return;
+    // About the point that is shown now, also if the person chooses another one before its turn.
+    std::shared_ptr<Transformer> about = m_entered.lock();
+    if (!about) {
+        about = std::make_shared<Transformer>(m_transformer);
+        m_entered = about;
+        m_waitedAbout.push_back(about);
+    }
+    inTurn({Waiting::Kind::Order, [this, order, about] { carryOut(order, *about); }});
 }
 
-void ProjectTab::carryOut(const TransformOrder& order) {
+void ProjectTab::carryOut(const TransformOrder& order, const Transformer& about) {
     // Without ending what the person is doing by now. That is about the picture after this.
     const std::vector<doc::Id> ids = m_canvas->selectedHere();
-    if (m_transformer.isTooFar(order)) {
+    if (about.isTooFar(order)) {
         leaveOut();
         sayRefused(TransformPanel::whyTooFar());
         return;
     }
-    const auto call = m_transformer.call(order);
+    const auto call = about.call(order);
     if (ids.empty() || !call)
         return cameToNothing();
     if (call->by)
         return m_copy->move(ids, *call->by);
     if (order.kind == TransformOrder::Kind::CopyBy)
         return copyBy(ids, *call, {order.x.value_or(0.0), order.y.value_or(0.0)});
-    const PathTool& tool = *std::ranges::find(
-        transformTools(), call->command, [](const PathTool& each) { return text(each.command); });
-    m_copy->change(ids, call->command, call->args,
-                   QCoreApplication::translate("hobel::shell::PathTool", tool.failed),
-                   [this, &tool, before = *m_copy->selection()](const QJsonObject& result) {
-                       pathDone(tool, before, result);
-                   });
+    const PathTool& tool = transformTool(call->command);
+    m_copy->change(ids, call->command, call->args, whyNot(tool), whenDone(tool));
+}
+
+std::function<void(const QJsonObject& result)> ProjectTab::whenDone(const PathTool& tool) {
+    return [this, &tool, before = *m_copy->selection()](const QJsonObject& result) {
+        pathDone(tool, before, result);
+    };
 }
 
 void ProjectTab::copyBy(const std::vector<doc::Id>& ids, const Transformer::Call& call,
@@ -1275,8 +1569,9 @@ bool ProjectTab::followCopies() {
 
 void ProjectTab::cameToNothing() {
     // It may have become so by what was done before it. No need to say so, but for an Undo.
-    if (std::ranges::find(m_waiting, Waiting::Kind::History, &Waiting::kind) != m_waiting.end())
-        giveUpThis(tr("Nothing was changed."));
+    m_hasLeftOut = dropHistoryOfThis();
+    if (m_hasLeftOut)
+        sayRefused(tr("Nothing was changed."));
 }
 
 // ---- Nodes
@@ -1297,14 +1592,11 @@ void ProjectTab::beginToEditNodes() {
     connect(hand, &NodeHand::began, copy, &WorkingCopy::begin);
     connect(hand, &NodeHand::ended, copy, &WorkingCopy::end);
     connect(hand, &NodeHand::changed, this, &ProjectTab::showNodePanel);
-    connect(hand, &NodeHand::edited, copy, [copy](const NodeEdit& edit) {
-        copy->reshape(edit.shape, edit.command, edit.args, tr("The nodes were not changed."));
+    connect(hand, &NodeHand::edited, copy, [copy](const NodeEdits& edits) {
+        copy->reshape(edits, tr("The nodes were not changed."));
     });
-    connect(hand, &NodeHand::cutAsked, copy, [copy, hand](const QJsonArray& nodes) {
-        const doc::Id id = hand->editor().object()->id;
-        copy->changeAt({id}, text("path.split"), {{text("object"), id}, {text("nodes"), nodes}},
-                       tr("Nothing was cut."));
-    });
+    connect(hand, &NodeHand::cutAsked, copy,
+            [copy](const NodeEdits& cuts) { copy->reshape(cuts, tr("Nothing was cut.")); });
     connect(hand, &NodeHand::left, this, [this] { useTool({}); });
     connect(hand, &NodeHand::cameToNothing, this, &ProjectTab::cameToNothing);
     connect(hand, &NodeHand::notMoved, m_nodePanel, &NodePanel::takeBack);
@@ -1324,50 +1616,84 @@ void ProjectTab::showNodes() {
     if (!m_nodePanel)
         return;
     const std::vector<doc::Id> ids = m_canvas->selectedHere();
-    proto::DrawablePtr object;
+    const IdSet all(ids.begin(), ids.end());
+    std::vector<proto::DrawablePtr> objects;
+    IdSet nodesOf;
     m_noNodes.clear();
-    if (ids.empty()) {
+    if (all.isEmpty()) {
         m_noNodes = tr("Click the outline that is to be changed.");
-    } else if (ids.size() > 1) {
-        m_noNodes = tr("Several objects are selected. Click the one that is to be changed.");
+    } else if (ids.size() > NodeEditors::kMost) {
+        m_noNodes = tr("The nodes of at most %1 objects can be changed at once. Select fewer, or "
+                       "click the one that is to be changed.")
+                        .arg(NodeEditors::kMost);
     } else {
-        if (ids.front() != m_asked.object)
-            askWhetherPath(ids.front());
-        if (m_asked.isPath == true)
-            object = m_canvas->index().objects({ids.front()}).front().drawable;
-        else if (m_asked.isPath == false)
+        // Of those that stay when others are gone it is known.
+        if (!m_asked.objects.contains(all))
+            askWhichArePaths(all);
+        if (m_asked.paths)
+            for (const SheetIndex::Object& object : m_canvas->index().objects(all & *m_asked.paths))
+                objects.push_back(object.drawable);
+        if (!m_asked.paths || !objects.empty())
+            nodesOf = all;
+        else if (all.size() == 1)
             m_noNodes = tr("This is a group. Ungroup it to change the nodes of what is in it.");
+        else
+            m_noNodes =
+                tr("These are groups. Ungroup them to change the nodes of what is in them.");
     }
-    const auto idOf = [](const proto::DrawablePtr& each) { return each ? each->id : doc::Id(); };
-    // What waits is about the nodes of the one that was there.
-    if (!object || object->id != idOf(m_nodeHand->editor().object())) {
-        giveUp(Waiting::Kind::Order);
-        dropWaiting(Waiting::Kind::Choice);
-    }
-    m_nodeHand->take(std::move(object));
+    changeNodesOf(nodesOf);
+    m_nodeHand->take(objects);
     showNodePanel();
+}
+
+void ProjectTab::changeNodesOf(const IdSet& objects) {
+    const IdSet before = std::exchange(m_nodesOf, objects);
+    // Some of them can be gone because they have no nodes left. What waits is for the others then.
+    if (before == objects || (!objects.isEmpty() && before.contains(objects) &&
+                              m_canvas->index().objects(before - objects).empty()))
+        return;
+    // What waits is about the nodes of those before.
+    giveUp(Waiting::Kind::Order);
+    dropWaiting(Waiting::Kind::Choice);
 }
 
 void ProjectTab::showNodePanel() {
     if (m_nodePanel)
-        m_nodePanel->refresh(m_nodeHand->editor(), m_noNodes);
+        m_nodePanel->refresh(m_nodeHand->nodes(), m_noNodes);
 }
 
-void ProjectTab::askWhetherPath(const doc::Id& object) {
-    m_asked = {object, std::nullopt};
-    m_client->command(text("query.nodes"), {{text("object"), object}, {text("limit"), 1}},
-                      [this, object](const ProjectClient::Outcome& outcome) {
-                          if (m_asked.object != object)
-                              return;
-                          const proto::RpcError* error = refusal(outcome);
-                          if (error && error->code() != u"not_a_path") {
-                              // Gone, for one. If it is ever shown again, it is asked about again.
-                              m_asked = {};
-                              return;
-                          }
-                          m_asked.isPath = !error;
-                          showNodes();
-                      });
+void ProjectTab::askWhichArePaths(const IdSet& objects) {
+    m_asked = {objects, std::nullopt};
+    const auto sent = m_client->command(
+        text("query.list"),
+        {{text("objects"), QStringList(objects.begin(), objects.end()).join(u' ')}},
+        [this, objects](const ProjectClient::Outcome& outcome) {
+            if (m_asked.objects != objects)
+                return;
+            if (refusal(outcome)) {
+                // One is gone, for example. If the picture shows that already, it is asked
+                // about the others, and else once it does.
+                m_asked = {};
+                changeNodesOf({});
+                const std::vector<doc::Id> ids = m_canvas->selectedHere();
+                if (IdSet(ids.begin(), ids.end()) != objects)
+                    showNodes();
+            } else {
+                IdSet paths;
+                const QJsonObject value =
+                    std::get<QJsonObject>(outcome).value(text("value")).toObject();
+                for (const QJsonValue& each : value.value(text("objects")).toArray())
+                    if (each[text("kind")] != text("group"))
+                        paths.insert(each[text("id")].toString());
+                m_asked.paths = std::move(paths);
+                showNodes();
+            }
+            // What was done to its nodes meanwhile.
+            carryOutWaiting();
+        });
+    // No answer comes then, and nothing may wait for one.
+    if (sent == 0)
+        m_asked = {};
 }
 
 void ProjectTab::checkSheet() {
@@ -1568,6 +1894,8 @@ void ProjectTab::exportTo(const QString& path, bool overwrite, const Export& wan
     emit said(tr("Exporting %1...").arg(name));
     const auto reply = [=, this](const ProjectClient::Outcome& outcome) {
         const auto* error = std::get_if<proto::RpcError>(&outcome);
+        if (error)
+            stayOpen(*error);
         if (!error) {
             exported(path, std::get<QJsonObject>(outcome).value(text("value")).toObject());
         } else if (error->code() == u"already_exists") {
@@ -1653,11 +1981,14 @@ void ProjectTab::redo() {
         emit said(tr("Nothing to redo."));
         return;
     }
-    inTurn({Waiting::Kind::History, [this, seen = m_client->seenNow()] {
+    inTurn({Waiting::Kind::History,
+            [this, seen = m_client->seenNow()] {
                 m_copy->redo(
                     [this](const auto& outcome) { historyReply(outcome, tr("Nothing to redo.")); },
                     seen);
-            }});
+            },
+            {},
+            true});
 }
 
 void ProjectTab::historyReply(const ProjectClient::Outcome& outcome, const QString& nothing) {
@@ -1780,6 +2111,9 @@ void ProjectTab::saveHere(bool overwrite, Saved done) {
 
 // `path` is where it was to go, or empty for its own file.
 void ProjectTab::saveRefused(const proto::RpcError& error, const QString& path, Saved done) {
+    // One that is not a step of closing itself.
+    if (!done)
+        stayOpen(error);
     const QString code = error.code();
     QString question;
     if (code == u"already_exists") {
@@ -1831,11 +2165,12 @@ void ProjectTab::close() {
         break;
     case ProjectClient::State::Ready:
         m_canvas->leaveGesture();
-        // The host closes ahead of what it has not got yet.
-        if (m_waiting.empty())
-            tryClose(false, false);
-        else
-            inTurn({Waiting::Kind::Close, [this] { tryClose(false, false); }});
+        m_patience.start(kPatience);
+        inTurn({Waiting::Kind::Close, [this] {
+                    m_patience.stop();
+                    delete m_unfinished;
+                    tryClose(false, false);
+                }});
         break;
     default:
         tryClose(false, true);
@@ -1846,6 +2181,36 @@ void ProjectTab::close() {
 void ProjectTab::refuseClose() {
     m_isLeaving = false;
     emit closeRefused();
+}
+
+// Closing is over if a save or an export from before it has failed: the person has to learn of
+// it, and what is asked then may take the place of a question of close(). Not if it only came to
+// nothing because the host closes the project: that was not to be waited for.
+void ProjectTab::stayOpen(const proto::RpcError& why) {
+    if (!m_isLeaving ||
+        (why.code() == u"cancelled" && m_client->state() == ProjectClient::State::Closing))
+        return;
+    m_patience.stop();
+    delete m_question;
+    dropWaiting(Waiting::Kind::Close);
+    refuseClose();
+    carryOutWaiting();
+}
+
+// It can take minutes, or the host does not answer at all. The question goes away by itself if it
+// is finished after all.
+void ProjectTab::askToCloseWithout() {
+    m_unfinished =
+        ask(tr("What you asked for last is not finished yet. Close %1 without waiting for it?")
+                .arg(nameOfFile()),
+            {tr("Close Without Waiting")}, [this](std::optional<qsizetype> answer) {
+                dropWaiting(Waiting::Kind::Close);
+                if (answer)
+                    return tryClose(false, false);
+                refuseClose();
+                carryOutWaiting();
+            });
+    m_unfinished->setDefaultButton(QMessageBox::Cancel);
 }
 
 void ProjectTab::tryClose(bool save, bool discard) {

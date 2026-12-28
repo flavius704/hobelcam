@@ -4,12 +4,14 @@
 #include "doc_samples.h"
 #include <QJsonArray>
 #include <cstdio>
+#include <functional>
 
 int main() {
     using namespace hobel::doc;
     using namespace hobel::geom;
     Registry r;
-    const auto out = [](const TextShape& shape) -> Result<std::vector<Contour>> {
+    const auto out = [](const TextShape& shape,
+                        const std::function<bool()>&) -> Result<std::vector<Contour>> {
         if (shape.weight != 520 || shape.style != "Book" || !shape.italic)
             return Error{};
         double side = shape.em;

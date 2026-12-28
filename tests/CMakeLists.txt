@@ -24,6 +24,7 @@ hobel_test(tst_fillet SOURCES unit/tst_fillet.cpp DEPENDS hobel_geom)
 hobel_test(tst_intersect SOURCES unit/tst_intersect.cpp DEPENDS hobel_geom)
 hobel_test(tst_nodes SOURCES unit/tst_nodes.cpp DEPENDS hobel_geom)
 hobel_test(review_nodes SOURCES unit/review_nodes.cpp DEPENDS hobel_geom)
+hobel_test(tst_track SOURCES unit/tst_track.cpp DEPENDS hobel_geom)
 hobel_test(tst_path SOURCES unit/tst_path.cpp DEPENDS hobel_geom)
 hobel_test(review_path SOURCES unit/review_path.cpp DEPENDS hobel_geom)
 hobel_test(review_join SOURCES unit/review_join.cpp DEPENDS hobel_geom)
@@ -36,6 +37,7 @@ if(HOBEL_SANITIZE)
 endif()
 hobel_test(tst_corner SOURCES unit/tst_corner.cpp DEPENDS hobel_geom)
 hobel_test(tst_offset SOURCES unit/tst_offset.cpp DEPENDS hobel_geom PARTS 4)
+hobel_test(tst_parallel SOURCES unit/tst_parallel.cpp DEPENDS hobel_geom PARTS 2)
 hobel_test(tst_command SOURCES unit/tst_command.cpp DEPENDS hobel_doc)
 hobel_test(tst_document SOURCES unit/tst_document.cpp unit/doc_samples.h DEPENDS hobel_doc)
 hobel_test(tst_many_objects SOURCES unit/tst_many_objects.cpp unit/doc_samples.h DEPENDS hobel_doc)
@@ -70,6 +72,8 @@ hobel_test(review_chop SOURCES unit/review_chop.cpp unit/doc_samples.h
 hobel_test(review_leftover SOURCES unit/review_leftover.cpp unit/doc_samples.h
     DEPENDS hobel_doc PARTS 3)
 hobel_test(tst_shape_commands SOURCES unit/tst_shape_commands.cpp unit/doc_samples.h
+    DEPENDS hobel_doc)
+hobel_test(tst_shape_numbers SOURCES unit/tst_shape_numbers.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
 hobel_test(tst_doc_text SOURCES unit/tst_doc_text.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
@@ -114,6 +118,16 @@ hobel_test(tst_file_writer SOURCES unit/tst_file_writer.cpp unit/doc_samples.h
 hobel_test(tst_doc_transform SOURCES unit/tst_doc_transform.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
 hobel_test(tst_text SOURCES unit/tst_text.cpp unit/doc_samples.h DEPENDS hobel_text)
+hobel_test(tst_curve_text SOURCES unit/tst_curve_text.cpp unit/doc_samples.h
+    DEPENDS hobel_text hobel_io)
+# The rules of the format for a text along a curve, worked out again without the program (6 s).
+hobel_test(review_curve_text SOURCES unit/review_curve_text.cpp unit/doc_samples.h
+    DEPENDS hobel_text)
+# Damaged files, odd fonts, refusals, giving up (40 s).
+hobel_test(review_curve_breaks SOURCES unit/review_curve_breaks.cpp unit/doc_samples.h
+    DEPENDS hobel_text hobel_io)
+# Every kind of command that adds, at both limits of a project (12 s).
+hobel_test(review_limits SOURCES unit/review_limits.cpp unit/doc_samples.h DEPENDS hobel_doc)
 hobel_test(tst_inflate SOURCES unit/tst_inflate.cpp DEPENDS hobel_io)
 hobel_test(tst_json SOURCES unit/tst_json.cpp DEPENDS hobel_io)
 hobel_test(tst_proto SOURCES unit/tst_proto.cpp DEPENDS hobel_proto)
@@ -251,6 +265,14 @@ add_test(NAME review_offset_thin_ends COMMAND review_offset_thin_ends)
 add_executable(review_offset_tight_bends unit/review_offset_tight_bends.cpp)
 target_link_libraries(review_offset_tight_bends PRIVATE hobel_flags hobel_geom)
 add_test(NAME review_offset_tight_bends COMMAND review_offset_tight_bends)
+# Reviewer's checks for lines beside open contours, and for the command that makes them.
+add_executable(review_parallel unit/review_parallel.cpp)
+target_link_libraries(review_parallel PRIVATE hobel_flags hobel_geom)
+add_test(NAME review_parallel COMMAND review_parallel)
+add_executable(review_open_offsets unit/review_open_offsets.cpp)
+target_link_libraries(review_open_offsets PRIVATE hobel_flags hobel_doc)
+target_compile_options(review_open_offsets PRIVATE -UQT_NO_CAST_FROM_ASCII)
+add_test(NAME review_open_offsets COMMAND review_open_offsets)
 hobel_test(tst_file_inbox SOURCES unit/tst_file_inbox.cpp support/widget_test_main.h
     DEPENDS hobel_shell)
 target_compile_definitions(tst_file_inbox PRIVATE HOBEL_WINDOW="$<TARGET_FILE:hobelcam>")
@@ -262,7 +284,9 @@ target_compile_definitions(review_open_window PRIVATE HOBEL_WINDOW="$<TARGET_FIL
 add_dependencies(review_open_window hobelcam hobel)
 hobel_test(tst_sheet_index SOURCES unit/tst_sheet_index.cpp DEPENDS hobel_shell)
 hobel_test(tst_corner_picker SOURCES unit/tst_corner_picker.cpp DEPENDS hobel_shell)
+hobel_test(tst_handles SOURCES unit/tst_handles.cpp DEPENDS hobel_shell)
 hobel_test(tst_transformer SOURCES unit/tst_transformer.cpp DEPENDS hobel_shell)
+hobel_test(tst_shown_numbers SOURCES unit/tst_shown_numbers.cpp DEPENDS hobel_shell)
 hobel_test(tst_node_editor SOURCES unit/tst_node_editor.cpp unit/doc_samples.h DEPENDS hobel_shell)
 hobel_test(tst_canvas SOURCES unit/tst_canvas.cpp support/widget_test_main.h DEPENDS hobel_shell)
 hobel_test(tst_path_tools SOURCES unit/tst_path_tools.cpp support/peer.h support/widget_test_main.h
@@ -323,6 +347,10 @@ add_test(NAME review_round_handles COMMAND review_round_handles)
 add_executable(review_round_sides unit/review_round_sides.cpp)
 target_link_libraries(review_round_sides PRIVATE hobel_flags hobel_geom)
 add_test(NAME review_round_sides COMMAND review_round_sides)
+# Reviewer's checks for tips whose directions at the corner say little.
+add_executable(review_corner_tips unit/review_corner_tips.cpp)
+target_link_libraries(review_corner_tips PRIVATE hobel_flags hobel_geom)
+add_test(NAME review_corner_tips COMMAND review_corner_tips)
 
 # Checks of earlier reviewers, small programs that return 0 if all is well. TIMEOUT as in hobel_test().
 # All need less than a second but review_corners (13 s, 9 of them to measure the reliefs of 32 corners

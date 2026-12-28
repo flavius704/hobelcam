@@ -7,6 +7,7 @@
 #include "geom/shapes.h"
 #include "geom/transform.h"
 #include "shell/node_editor.h"
+#include "shell/node_editors.h"
 #include "support/test_main.h"
 
 #include <QJsonArray>
@@ -142,6 +143,106 @@ class NodeEditorTest : public QObject {
     Q_OBJECT
 
 private slots:
+    // ---- Several objects
+
+    void severalPutNodesBeforeSegments() {
+        // The left side of the second one lies nearer to the pointer than any node of the first.
+        NodeEditors both;
+        both.take({drawable({square()}, "v1"), drawable({square({10.5, 5})}, "v2")});
+        const auto spot = both.spotAt({10.4, 10}, 1.0);
+        QVERIFY(spot.kind == Kind::Node);
+        QCOMPARE(spot.object, std::size_t{0});
+        // The other way round too.
+        both.take({drawable({square({10.5, 5})}, "v2"), drawable({square()}, "v1")});
+        QVERIFY(both.spotAt({10.4, 10}, 1.0).kind == Kind::Node);
+        QCOMPARE(both.spotAt({10.4, 10}, 1.0).object, std::size_t{1});
+    }
+
+    void severalWithNodesOnEachOther() {
+        NodeEditors both;
+        both.take({drawable({square()}, "v1"), drawable({square({10, 10})}, "v2")});
+        const auto front = both.spotAt({10, 10}, 1.0);
+        QCOMPARE(front.object, std::size_t{1});
+        both.chooseIn({{9, 9}, {11, 11}}, false);
+        both.choose(front, true);
+        // Only that of the lower one is still chosen.
+        QCOMPARE(both.each()[0].chosenNodes(), std::size_t{1});
+        QCOMPARE(both.each()[1].chosenNodes(), std::size_t{0});
+        QCOMPARE(both.spotAt({10, 10}, 1.0).object, std::size_t{0});
+    }
+
+    // As in one object, even if the handle belongs to the one in front.
+    void severalPutNodesBeforeHandles() {
+        NodeEditors both;
+        both.take({drawable({square({16, 0})}, "v1"), drawable({wave()}, "v2")});
+        both.choose(both.spotAt({10, 0}, 0.5), false);
+        QCOMPARE(both.each()[1].chosenNodes(), std::size_t{1});
+        QVERIFY(both.spotAt({7, 0}, 0.5).kind == Kind::In);
+        const auto spot = both.spotAt({16, 0}, 0.5);
+        QVERIFY(spot.kind == Kind::Node);
+        QCOMPARE(spot.object, std::size_t{0});
+    }
+
+    // What a drag snaps to is the nearest node that stays, whichever object it is of.
+    void severalSnapToTheNearest() {
+        NodeEditors all;
+        all.take({drawable({square({50, 0})}, "v1"), drawable({square({51, 0})}, "v2"),
+                  drawable({square()}, "v3")});
+        const auto spot = all.spotAt({0, 0}, 0.5);
+        QCOMPARE(spot.object, std::size_t{2});
+        all.choose(spot, false);
+        QVERIFY(all.grab(spot, {0, 0}));
+        QCOMPARE(all.stillAt({50.2, 0}, 2.0), std::optional(Vec2{50, 0}));
+        QCOMPARE(all.stillAt({50.8, 0}, 2.0), std::optional(Vec2{51, 0}));
+        QVERIFY(!all.stillAt({50.5, 5}, 2.0));
+    }
+
+    void severalLetGoInAnotherOrder() {
+        NodeEditors both;
+        const auto one = drawable({square()}, "v1");
+        const auto two = drawable({square({50, 0})}, "v2");
+        QVERIFY(both.take({one, two}));
+        QVERIFY(!both.take({one, two}));
+        const auto spot = both.spotAt({50, 0}, 1.0);
+        both.choose(spot, false);
+        QVERIFY(both.grab(spot, {50, 0}));
+        // What was taken hold of has another number now.
+        QVERIFY(both.take({two, one}));
+        QVERIFY(!both.isGrabbed());
+        QCOMPARE(both.chosenNodes(), std::size_t{1});
+        QVERIFY(both.isChosen(both.spotAt({50, 0}, 1.0)));
+    }
+
+    void severalStayTogether() {
+        // Its end cannot go to its start, as nothing would be left.
+        const Contour line = *ContourBuilder({50, 0}).lineTo({60, 0}).open();
+        NodeEditors both;
+        both.take({drawable({square()}, "v1"), drawable({line}, "v2")});
+        both.choose(both.spotAt({10, 0}, 1.0), false);
+        both.choose(both.spotAt({60, 0}, 1.0), true);
+        QVERIFY(both.grab(both.spotAt({10, 0}, 1.0), {10, 0}));
+        both.dragTo({8, 0}, false);
+        both.dragTo({0, 0}, false);
+        const auto edits = both.drop();
+        QCOMPARE(edits.size(), std::size_t{2});
+        QCOMPARE(edits[0].shape->contours[0].segments()[0].end(), Vec2(8, 0));
+        QCOMPARE(edits[1].shape->contours[0].end(), Vec2(58, 0));
+    }
+
+    void severalHaveOneStart() {
+        NodeEditors both;
+        both.take({drawable({square()}, "v1"), drawable({square({50, 0})}, "v2")});
+        both.choose(both.spotAt({10, 0}, 1.0), false);
+        QVERIFY(both.can(Action::Start));
+        both.choose(both.spotAt({60, 0}, 1.0), true);
+        QVERIFY(!both.can(Action::Start));
+        QVERIFY(both.act(Action::Start).empty());
+        // A new node is chosen alone.
+        const auto edits = both.addAt(both.spotAt({55, 10}, 1.0));
+        QCOMPARE(edits.size(), std::size_t{1});
+        QCOMPARE(both.each()[0].chosenNodes(), std::size_t{0});
+    }
+
     void findsWhatIsThere() {
         Editing e({square(), wave()});
         // Two nodes are at (10, 0): the one in front, unless the other is chosen.

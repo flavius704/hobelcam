@@ -2,6 +2,9 @@
 #include "text/outline.h"
 
 #include "geom/boolean.h"
+#include "geom/tolerance.h"
+#include "geom/track.h"
+#include "geom/transform.h"
 
 #include <QFont>
 #include <QFontDatabase>
@@ -14,6 +17,7 @@
 #include <QTextLayout>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <optional>
@@ -105,6 +109,48 @@ double unitsOf(const QRawFont& font) {
     return 256.0 * static_cast<unsigned char>(head[18]) + static_cast<unsigned char>(head[19]);
 }
 
+// Whether the font itself says that it has this family and style. A font can have several names:
+// "DejaVu Sans", "Condensed" is "DejaVu Sans Condensed", "Book" as well. The system lists both,
+// but tells only one of them of the font it has taken.
+bool isNamed(const QRawFont& font, const QString& family, const QString& style) {
+    const QByteArray table = font.fontTable("name");
+    const auto number = [&table](qsizetype at) -> qsizetype {
+        if (at + 2 > table.size())
+            return 0;
+        return 256 * static_cast<unsigned char>(table[at]) +
+               static_cast<unsigned char>(table[at + 1]);
+    };
+    // Family and style by the numbers of their kinds: for programs that know four styles in a
+    // family, for all others, and by weight, width and slope alone.
+    constexpr std::array<std::pair<qsizetype, qsizetype>, 3> kKinds{{{1, 2}, {16, 17}, {21, 22}}};
+    std::array<std::pair<bool, bool>, kKinds.size()> fits{};
+    const qsizetype count = number(2);
+    const qsizetype texts = number(4);
+    for (qsizetype i = 0; i < count; ++i) {
+        const qsizetype record = 6 + 12 * i;
+        const qsizetype platform = number(record);
+        const qsizetype kind = number(record + 6);
+        const QByteArrayView bytes =
+            QByteArrayView(table).mid(texts + number(record + 10), number(record + 8));
+        // Unicode and Windows write two bytes for each character, the high one first. Those of
+        // the old Macintosh are in both as well.
+        if (platform != 0 && platform != 3)
+            continue;
+        QString name;
+        for (qsizetype k = 0; k + 1 < bytes.size(); k += 2)
+            name += QChar(static_cast<char16_t>(256 * static_cast<unsigned char>(bytes[k]) +
+                                                static_cast<unsigned char>(bytes[k + 1])));
+        for (std::size_t k = 0; k < kKinds.size(); ++k) {
+            if (kind == kKinds[k].first && isFamily(family, name))
+                fits[k].first = true;
+            // Some end with a space, which the system lists as it is or without.
+            if (kind == kKinds[k].second && name.trimmed() == style.trimmed())
+                fits[k].second = true;
+        }
+    }
+    return std::ranges::any_of(fits, [](const auto& fit) { return fit.first && fit.second; });
+}
+
 doc::Result<Font> find(const Face& face) {
     const auto unreadable = [&] {
         return refusal("font_not_found",
@@ -130,7 +176,7 @@ doc::Result<Font> find(const Face& face) {
                            .arg(info.family()),
                        "family");
     if (!face.style.isEmpty()) {
-        if (info.styleName() != face.style)
+        if (info.styleName() != face.style && !isNamed(probe, face.family, face.style))
             return refusal(
                 "font_not_found",
                 QStringLiteral("The font \"%1\" has no style \"%2\".").arg(face.family, face.style),
@@ -201,7 +247,7 @@ std::optional<doc::Error> controlCharacter(const QString& text) {
 // One line of text as Qt sets it, in units of the font, from x = 0 to the right.
 class Line {
 public:
-    Line(const QString& text, const QFont& font) : m_text(text), m_layout(text, font) {
+    Line(const QString& text, const QFont& font) : m_text(shown(text)), m_layout(m_text, font) {
         QTextOption option;
         option.setWrapMode(QTextOption::NoWrap);
         m_layout.setTextOption(option);
@@ -239,12 +285,16 @@ public:
         double left = 0.0;
         double advance = 0.0;
         std::size_t letter = 0;
+        bool isInvisible = false; // and without an advance
     };
     // The letters from left to right, whichever way each is read. Nothing if they do not
-    // cover the line without a gap.
-    std::optional<std::vector<Place>> places() const {
+    // cover the line without a gap, or nobody wants them any more.
+    std::optional<std::vector<Place>> places(const GoesOn& goesOn) const {
         std::vector<Place> all;
         for (std::size_t i = 0; i < letters(); ++i) {
+            // Qt looks through the whole line for each of them.
+            if (!goesOn())
+                return std::nullopt;
             // The rectangle of a run that the layout makes covers the advances, kerning
             // included. Cursor positions would not do: where the direction changes they
             // belong to the neighbour.
@@ -274,15 +324,25 @@ public:
         }
         if (std::abs(end - advance()) >= kUnit)
             return std::nullopt;
-        std::erase_if(all, [&](const Place& place) {
+        for (Place& place : all) {
             const auto characters = letter(place.letter).toUcs4();
-            return place.advance == 0.0 &&
-                   std::all_of(characters.begin(), characters.end(), isInvisible);
-        });
+            place.isInvisible =
+                place.advance == 0.0 && std::all_of(characters.begin(), characters.end(),
+                                                    [](char32_t c) { return isInvisible(c); });
+        }
         return all;
     }
 
 private:
+    // A soft hyphen shows only where a line ends. Qt 6.11 leaves out the others, and then numbers
+    // the letters behind them as if they were not in the text either.
+    static QString shown(QString text) {
+        constexpr QChar kSoftHyphen(0xAD);
+        const bool isLast = text.endsWith(kSoftHyphen);
+        text.remove(kSoftHyphen);
+        return isLast ? text + kSoftHyphen : text;
+    }
+
     static constexpr QTextLayout::GlyphRunRetrievalFlags kEverything =
         QTextLayout::RetrieveGlyphIndexes | QTextLayout::RetrieveGlyphPositions |
         QTextLayout::RetrieveStringIndexes;
@@ -301,17 +361,15 @@ private:
 
 class Converter {
 public:
-    explicit Converter(double scale) : m_scale(scale) {}
-
     // Qt closes every contour of a glyph with a line back to its start, so the
     // builder adds none. Lines of zero length are left to the union, which drops
     // everything shorter than the tolerance.
     // One builder for each contour, from its move to the next: an optional builder
     // reused across contours made GCC 15 at -O3 report its storage as maybe
     // uninitialized (M1-18).
-    // origin: where the origin of the path goes, in mm.
-    bool add(const QPainterPath& path, geom::Vec2 origin) {
-        m_origin = origin;
+    // place: from the units of the path, with y down, to mm with y up.
+    bool add(const QPainterPath& path, const geom::Transform& place) {
+        m_place = place;
         const int count = path.elementCount();
         int i = 0;
         while (i < count) {
@@ -348,12 +406,9 @@ public:
     std::vector<geom::Contour> take() { return std::move(m_contours); }
 
 private:
-    geom::Vec2 point(QPointF p) const {
-        return {m_origin.x + p.x() * m_scale, m_origin.y - p.y() * m_scale};
-    }
+    geom::Vec2 point(QPointF p) const { return m_place(geom::Vec2{p.x(), p.y()}); }
 
-    double m_scale;
-    geom::Vec2 m_origin;
+    geom::Transform m_place;
     std::vector<geom::Contour> m_contours;
 };
 
@@ -362,22 +417,36 @@ struct Spread {
     std::vector<double> shifts;
     double left = 0.0;
     double right = 0.0;
+    // Of the advance of every letter once it moved. Only if asked for.
+    std::vector<double> middles = {};
 };
 
-std::optional<Spread> spread(const Line& line, double gap) {
+std::optional<Spread> spread(const Line& line, double gap, const GoesOn& goesOn,
+                             bool withMiddles = false) {
     Spread result{std::vector<double>(line.letters(), 0.0), 0.0, line.advance()};
-    if (gap == 0.0)
+    if (gap == 0.0 && !withMiddles)
         return result;
-    const auto places = line.places();
+    const auto places = line.places(goesOn);
     if (!places)
         return std::nullopt;
+    if (withMiddles)
+        result.middles.assign(line.letters(), 0.0);
     double shift = 0.0;
+    bool isFirst = true;
     for (const Line::Place& place : *places) {
+        if (withMiddles)
+            result.middles[place.letter] = place.left + shift + place.advance / 2.0;
+        // One that only says how its neighbours are set gets no gap of its own.
+        if (place.isInvisible)
+            continue;
         const double left = place.left + shift;
         const double right = left + place.advance;
         // With a gap below zero the last letter can be the leftmost.
-        result.left = shift == 0.0 ? left : std::min(result.left, left);
-        result.right = shift == 0.0 ? right : std::max(result.right, right);
+        if (gap != 0.0) {
+            result.left = isFirst ? left : std::min(result.left, left);
+            result.right = isFirst ? right : std::max(result.right, right);
+        }
+        isFirst = false;
         result.shifts[place.letter] = shift;
         shift += gap;
     }
@@ -396,38 +465,43 @@ double startOf(const Spread& line, doc::TextAlign align) {
     return line.left;
 }
 
-doc::Result<Outline> outlineAs(const QString& text, const Face& face, double size,
-                               const Setting& setting) {
+doc::Result<Font> fontFor(const QString& text, const Face& face) {
     if (!qobject_cast<const QGuiApplication*>(QCoreApplication::instance()))
         return refusal("internal_error", QStringLiteral("Fonts need a QGuiApplication."), {},
                        "family");
     if (const auto error = controlCharacter(text))
         return *error;
-    const auto found = find(face);
-    if (!found)
-        return found.error();
-    const auto& [font, units, hasPictures] = found.value();
-    const auto failed = [&](const char* message) {
-        return refusal("outline_failed", QString::fromLatin1(message).arg(face.family),
-                       QStringLiteral("Choose another font."), "family");
-    };
+    return find(face);
+}
 
-    const double scale = size / units;
-    const double step = setting.lineSpacing ? *setting.lineSpacing * size
-                                            : QFontMetricsF(font).lineSpacing() * scale;
-    Converter converter(scale);
-    QStringList missing;
-    double width = 0.0;
-    int number = 0;
-    // One layout for each, as every line has a reading direction of its own.
-    for (const QString& content : text.split(u'\n')) {
-        const double baseline = -step * number++;
-        const Line line(content, font);
-        const auto spaced = spread(line, setting.letterSpacing * units);
-        if (!spaced)
-            return failed("The letters of the font \"%1\" cannot be told apart to space them.");
-        width = std::max(width, spaced->right - spaced->left);
-        const double start = startOf(*spaced, setting.align);
+// So that uniting the letters takes less than 2 GB. The longest text of ornate letters that do not
+// touch has about half as many.
+constexpr std::size_t kMostPieces = 2000000;
+
+// In mm. From here on the numbers may be too coarse to unite letters, whatever the font is.
+constexpr double kFar = 1e8;
+
+doc::Error cancelled() {
+    return refusal("cancelled", QStringLiteral("The letters were not finished."), {}, "text");
+}
+
+// Collects the letters of a text line by line.
+class Letters {
+public:
+    Letters(const Face& face, const Font& font) : m_family(face.family), m_font(font) {}
+
+    doc::Error failed(const char* message) const {
+        return refusal("outline_failed", QString::fromLatin1(message).arg(m_family),
+                       QStringLiteral("Choose another font."), "family");
+    }
+    doc::Error inseparable() const {
+        return failed("The letters of the font \"%1\" cannot be told apart to space them.");
+    }
+
+    // placeOf(letter, pen) says where a glyph goes, as Converter::add() wants it. The pen is where
+    // Qt sets the glyph, from the start of the line and above its baseline.
+    template <typename PlaceOf>
+    std::optional<doc::Error> add(const Line& line, const PlaceOf& placeOf) {
         for (const QGlyphRun& run : line.runs()) {
             const QRawFont raw = run.rawFont();
             const auto glyphs = run.glyphIndexes();
@@ -439,39 +513,156 @@ doc::Result<Outline> outlineAs(const QString& text, const Face& face, double siz
                 // Without font merging a letter the font lacks becomes glyph 0, the box.
                 if (glyphs[i] == 0) {
                     if (const QString name = nameOf(letter);
-                        !name.isEmpty() && !missing.contains(name))
-                        missing << name;
+                        !name.isEmpty() && !m_missing.contains(name))
+                        m_missing << name;
                     continue;
                 }
                 const QPainterPath path = raw.pathForGlyph(glyphs[i]);
-                if (path.isEmpty() && hasPictures) {
+                if (path.isEmpty() && m_font.hasPictures) {
                     const auto characters = letter.toUcs4();
                     if (!std::all_of(characters.begin(), characters.end(), isBlank))
                         return failed("The font \"%1\" has pictures instead of outlines.");
                 }
-                const geom::Vec2 origin{(positions[i].x() + spaced->shifts[which] - start) * scale,
-                                        baseline + (line.baseline() - positions[i].y()) * scale};
-                if (!converter.add(path, origin))
+                const geom::Vec2 pen{positions[i].x(), line.baseline() - positions[i].y()};
+                if (!m_converter.add(path, placeOf(which, pen)))
                     return failed("A letter of the font \"%1\" has an unusable outline.");
             }
         }
+        return std::nullopt;
     }
-    if (!missing.isEmpty())
+
+    std::optional<doc::Error> missing() const {
+        if (m_missing.isEmpty())
+            return std::nullopt;
         return refusal("letters_missing",
                        QStringLiteral("The font \"%1\" has no %2.")
-                           .arg(face.family, missing.join(QStringLiteral(", "))),
+                           .arg(m_family, m_missing.join(QStringLiteral(", "))),
                        QStringLiteral("Choose a font that has these letters."), "text");
+    }
 
     // Fonts fill by winding number. Contours of one letter, such as an ogonek on its
-    // letter, and letters set close together may overlap.
-    std::optional<std::vector<geom::Contour>> united =
-        geom::mergeOverlaps({converter.take(), geom::FillRule::NonZero});
+    // letter, and letters set close together may overlap. farBy is the argument that puts them
+    // far away, if they are.
+    doc::Result<std::vector<geom::Contour>> united(const GoesOn& goesOn, const char* farBy) {
+        bool isTooMuch = false;
+        const auto cutting = [&](std::size_t pieces) {
+            isTooMuch = isTooMuch || pieces > kMostPieces;
+            return !isTooMuch && goesOn();
+        };
+        const geom::Region letters{m_converter.take(), geom::FillRule::NonZero};
+        std::optional<std::vector<geom::Contour>> all = geom::mergeOverlaps(letters, cutting);
+        if (isTooMuch)
+            return refusal("limit",
+                           QStringLiteral("The letters cross each other too often to be united."),
+                           QStringLiteral("Take more space between lines and letters, or draw "
+                                          "the text in several parts."),
+                           "text");
+        if (!goesOn())
+            return cancelled();
+        const bool isFar = std::ranges::any_of(letters.contours, [](const geom::Contour& contour) {
+            const geom::Bounds box = contour.bounds();
+            return std::max({-box.min.x, -box.min.y, box.max.x, box.max.y}) > kFar;
+        });
+        if (!all && isFar)
+            return refusal(
+                "out_of_range",
+                QStringLiteral("The letters are too far away or too large to be united."),
+                QStringLiteral("Stay within %1 mm.").arg(kFar, 0, 'f', 0), farBy);
+        if (!all)
+            return refusal(
+                "outline_failed",
+                QStringLiteral("The letters of the font \"%1\" could not be united.").arg(m_family),
+                QStringLiteral("Try another font or size."), "family");
+        return *std::move(all);
+    }
+
+private:
+    QString m_family;
+    const Font& m_font;
+    Converter m_converter;
+    QStringList m_missing;
+};
+
+doc::Result<Outline> outlineAs(const QString& text, const Face& face, double size,
+                               const Setting& setting, const GoesOn& goesOn) {
+    const auto found = fontFor(text, face);
+    if (!found)
+        return found.error();
+    const Font& font = found.value();
+    const double scale = size / font.units;
+    const double step = setting.lineSpacing ? *setting.lineSpacing * size
+                                            : QFontMetricsF(font.font).lineSpacing() * scale;
+    Letters letters(face, font);
+    double width = 0.0;
+    int number = 0;
+    // One layout for each, as every line has a reading direction of its own.
+    for (const QString& content : text.split(u'\n')) {
+        if (!goesOn())
+            return cancelled();
+        const double baseline = -step * number++;
+        const Line line(content, font.font);
+        const auto spaced = spread(line, setting.letterSpacing * font.units, goesOn);
+        if (!spaced)
+            return goesOn() ? letters.inseparable() : cancelled();
+        width = std::max(width, spaced->right - spaced->left);
+        const double start = startOf(*spaced, setting.align);
+        const auto placeOf = [&](std::size_t letter, geom::Vec2 pen) {
+            return geom::Transform{scale,
+                                   0.0,
+                                   0.0,
+                                   -scale,
+                                   (pen.x + spaced->shifts[letter] - start) * scale,
+                                   baseline + pen.y * scale};
+        };
+        if (const auto error = letters.add(line, placeOf))
+            return *error;
+    }
+    if (const auto error = letters.missing())
+        return *error;
+    auto united = letters.united(goesOn, "em");
     if (!united)
-        return refusal(
-            "outline_failed",
-            QStringLiteral("The letters of the font \"%1\" could not be united.").arg(face.family),
-            QStringLiteral("Try another font or size."), "family");
-    return Outline{*std::move(united), width * scale};
+        return united.error();
+    return Outline{std::move(united).value(), width * scale};
+}
+
+// Where on the reading curve a text of this width begins.
+double beginOn(const geom::Contour& curve, double length, double width,
+               const doc::CurveTextShape& shape) {
+    const double end = curve.closed() ? 0.0 : length;
+    switch (shape.align) {
+    case doc::TextAlign::Left:
+        return shape.offset;
+    case doc::TextAlign::Center:
+        return end / 2.0 + shape.offset - width / 2.0;
+    case doc::TextAlign::Right:
+        return end + shape.offset - width;
+    }
+    return shape.offset;
+}
+
+std::optional<doc::Error> tooLong(bool isClosed, double length, double width, double begin) {
+    const double before = std::max(0.0, -begin);
+    const double after = std::max(0.0, begin + width - length);
+    const double most = geom::tol::kLength;
+    if (isClosed ? width <= length + most : before <= most && after <= most)
+        return std::nullopt;
+    const auto rounded = [](double value) { return QString::number(value, 'f', 2); };
+    doc::Error error = refusal(
+        "text_too_long",
+        width > length + most ? QStringLiteral("The text is %1 mm long and the curve only %2 mm.")
+                                    .arg(rounded(width), rounded(length))
+                              : QStringLiteral("The text reaches %1 mm beyond an end of the curve.")
+                                    .arg(rounded(std::max(before, after))),
+        width > length + most
+            ? QStringLiteral("Take a smaller em or letter_spacing, or a longer curve.")
+            : QStringLiteral("Choose another offset or align."),
+        width > length + most ? "em" : "offset");
+    error.data = {{QStringLiteral("width"), width}, {QStringLiteral("length"), length}};
+    if (!isClosed) {
+        error.data[QStringLiteral("before")] = before;
+        error.data[QStringLiteral("after")] = after;
+    }
+    return error;
 }
 
 bool isSize(double size) {
@@ -487,21 +678,79 @@ doc::Error badSize(double size, const char* argument) {
 
 } // namespace
 
+QString installedFamily(const QString& wanted, const QString& style, int weight, bool isItalic) {
+    const QString found = QFontInfo(fontAt({wanted, style, weight, isItalic}, 1000)).family();
+    return isFamily(found, wanted) ? found : QString();
+}
+
 doc::Result<Outline> outline(const QString& text, const Style& style) {
     if (!isSize(style.size))
         return badSize(style.size, "size");
-    return outlineAs(text, {style.family, {}, style.bold ? 700 : 400, style.italic}, style.size,
-                     {});
+    return outlineAs(text, {style.family, {}, style.bold ? 700 : 400, style.italic}, style.size, {},
+                     toTheEnd);
 }
 
-doc::Result<std::vector<geom::Contour>> outlineOf(const doc::TextShape& shape) {
+doc::Result<std::vector<geom::Contour>> outlineOf(const doc::TextShape& shape,
+                                                  const GoesOn& goesOn) {
     if (!isSize(shape.em))
         return badSize(shape.em, "em");
     auto made = outlineAs(shape.text, {shape.family, shape.style, shape.weight, shape.italic},
-                          shape.em, {shape.align, shape.letterSpacing, shape.lineSpacing});
+                          shape.em, {shape.align, shape.letterSpacing, shape.lineSpacing}, goesOn);
     if (!made)
         return made.error();
     return std::move(made).value().contours;
+}
+
+doc::Result<std::vector<geom::Contour>> outlineAlong(const doc::CurveTextShape& shape,
+                                                     const GoesOn& goesOn) {
+    if (!isSize(shape.em))
+        return badSize(shape.em, "em");
+    if (shape.text.contains(u'\n'))
+        return refusal("invalid_format", QStringLiteral("Text along a curve has only one line."),
+                       {}, "text");
+    const Face face{shape.family, shape.style, shape.weight, shape.italic};
+    const auto found = fontFor(shape.text, face);
+    if (!found)
+        return found.error();
+    const Font& font = found.value();
+    const double scale = shape.em / font.units;
+    Letters letters(face, font);
+    const Line line(shape.text, font.font);
+    const auto spaced = spread(line, shape.letterSpacing * font.units, goesOn, true);
+    if (!spaced)
+        return goesOn() ? letters.inseparable() : cancelled();
+
+    // Letters stand on the left of it and read along it.
+    const geom::Contour curve =
+        shape.side == doc::CurveSide::Left ? shape.curve : shape.curve.reversed();
+    const geom::Track track(curve);
+    if (!(track.length() > 0.0))
+        return refusal("degenerate", QStringLiteral("The curve has no length."), {}, "along");
+    const double width = (spaced->right - spaced->left) * scale;
+    const double begin = beginOn(curve, track.length(), width, shape);
+    const auto placeOf = [&](std::size_t letter, geom::Vec2 pen) {
+        const double middle = spaced->middles[letter];
+        const auto [point, along] = track.at(begin + (middle - spaced->left) * scale);
+        const geom::Vec2 up{-along.y, along.x};
+        const double ahead = (pen.x + spaced->shifts[letter] - middle) * scale;
+        const double above = shape.distance + pen.y * scale;
+        return geom::Transform{along.x * scale,
+                               along.y * scale,
+                               -up.x * scale,
+                               -up.y * scale,
+                               point.x + along.x * ahead + up.x * above,
+                               point.y + along.y * ahead + up.y * above};
+    };
+    if (const auto error = letters.add(line, placeOf))
+        return *error;
+    // A missing letter has a width that means nothing.
+    if (const auto error = letters.missing())
+        return *error;
+    if (const auto error = tooLong(curve.closed(), track.length(), width, begin))
+        return *error;
+    return letters.united(goesOn, std::abs(shape.distance) > kFar ? "distance"
+                                  : shape.em > kFar               ? "em"
+                                                                  : "along");
 }
 
 } // namespace hobel::text

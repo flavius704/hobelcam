@@ -108,9 +108,13 @@ void FrameMaker::paintMarks(const Scene& scene) {
     Frame frame{Frame::Kind::Marks, scene, {}, {}};
     const geom::Bounds bounds = m_painter->boundsOf(*scene.selection);
     if (!bounds.empty()) {
-        const QRectF whole(
-            scene.camera.toCanvas(geom::Vec2{bounds.min.x, bounds.max.y} + scene.moved),
-            scene.camera.toCanvas(geom::Vec2{bounds.max.x, bounds.min.y} + scene.moved));
+        geom::Bounds around;
+        for (const geom::Vec2 corner :
+             {bounds.min, bounds.max, geom::Vec2{bounds.min.x, bounds.max.y},
+              geom::Vec2{bounds.max.x, bounds.min.y}})
+            around.include(scene.moved(corner));
+        const QRectF whole(scene.camera.toCanvas({around.min.x, around.max.y}),
+                           scene.camera.toCanvas({around.max.x, around.min.y}));
         // Only that much, as it is laid over the other picture at every step of a drag.
         const QRectF part = whole.adjusted(-kAround, -kAround, kAround, kAround) & scene.area;
         if (!part.isEmpty())
