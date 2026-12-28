@@ -347,11 +347,17 @@ Journal::find(const JournalFolder& folder, const ProjectPath& path, const doc::R
     const Found& found = *whole;
     if (old && old.value()) {
         const Found& other = *old.value();
-        // An old one that went on is ahead of a new one that nobody has cleared away.
-        if (found.session->revision() <= other.session->revision() ||
-            savedAt(found) < savedAt(other))
+        // The old one goes on from here. Left beside it, the new one would one day be taken for
+        // the newer of the two.
+        if (found.session->revision() <= other.session->revision()) {
+            whole.reset(); // Windows removes no file that is open
+            QFile::remove(file + kFresh);
             return old;
-    } else if (old && !found.hasUnsaved()) {
+        }
+        if (savedAt(found) < savedAt(other))
+            return old;
+    } else if (!found.hasUnsaved()) {
+        // Taken in place of a damaged one, it would hide that changes are missing.
         return old;
     }
     if (!old || old.value()) {

@@ -669,8 +669,7 @@ private slots:
         restore(files);
         auto found = find("a.hbl");
         QVERIFY(found && found.value());
-        std::optional<Journal::Found> taken = std::move(found).value();
-        Open next(std::move(*taken));
+        Open next(*std::move(found).value());
         const auto first = next.session->history().revision;
         for (int seed = 80; seed < 90; ++seed)
             QCOMPARE(next.random(seed), QString());

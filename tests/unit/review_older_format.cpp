@@ -636,7 +636,9 @@ private slots:
         QVERIFY(left != all.end());
         auto open = prepared(*left);
         const QString fresh = journalOf("a.hbl") + str(".new");
-        QVERIFY(QFileInfo::exists(fresh));
+        // One that is whole and holds nothing newer went when the project was opened.
+        QVERIFY(!QFileInfo::exists(fresh));
+        write(fresh, "not whole");
         if (target.isEmpty()) {
             open->journal->remove();
         } else {
