@@ -1418,6 +1418,7 @@ private slots:
     // The changed text of a shape is sent, and the host is killed before it answers.
     void changedTextWithoutAnAnswer_data() {
         QTest::addColumn<QString>("then");
+        QTest::newRow("host lives") << str("lives");
         QTest::newRow("stays") << QString();
         QTest::newRow("panel left") << str("leave");
         QTest::newRow("deselected") << str("none");
@@ -1438,6 +1439,22 @@ private slots:
                                  {"em", 40}});
         QCOMPARE(run(shop.project(), "draw.text", placed), QString());
         QVERIFY(shop.settles());
+        const auto inProject = [&] {
+            for (const auto& each : shop.project().view()->sheets[0].layers[0].drawables) {
+                std::optional<QString> words;
+                shop.project().command(str("query.get"), {{str("object"), each->id}},
+                                       [&words](const ProjectClient::Outcome& outcome) {
+                                           const auto* reply = std::get_if<QJsonObject>(&outcome);
+                                           words = reply ? QString::fromUtf8(
+                                                               QJsonDocument(*reply).toJson())
+                                                         : str("no answer");
+                                       });
+                if (until([&] { return words.has_value(); }) && words->contains(str("\"Abc\"")))
+                    return true;
+            }
+            return false;
+        };
+        QVERIFY(!inProject());
         shop.key(Qt::Key_A, Qt::ControlModifier);
         QVERIFY(until([&] { return shop.selected().size() == 1; }));
         QMetaObject::invokeMethod(&shop.canvas(), "openAsked");
@@ -1450,6 +1467,11 @@ private slots:
                 change = one;
         QVERIFY(change);
         QVERIFY(until([&] { return change->isEnabled(); }));
+        if (then == u"lives") {
+            change->click();
+            QVERIFY(until(inProject));
+            return;
+        }
         {
             const Hold hold(shop);
             change->click();
@@ -1461,6 +1483,8 @@ private slots:
             QVERIFY(killHost(shop.window.project(0)));
         }
         QVERIFY(comesBack(shop));
+        if (inProject())
+            return;
         action(shop.window, "Text")->trigger();
         const auto* written = shop.window.findChild<QPlainTextEdit*>(str("text"));
         QVERIFY(written);
