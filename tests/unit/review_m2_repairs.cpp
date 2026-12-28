@@ -296,6 +296,10 @@ private slots:
             << '[' + QByteArray("<</a<<>>>>").repeated(660'000) + ']';
         QTest::newRow("arrays in arrays")
             << (QByteArray(15, '[') + QByteArray(15, ']')).repeated(126'000);
+        QTest::newRow("arrays in place of names")
+            << "<<" + QByteArray("[]").repeated(1'900'000) + ">>";
+        QTest::newRow("arrays in an inline image")
+            << "BI /a [" + QByteArray("[[]]").repeated(900'000) + "] ID EI ";
     }
     void numbersInAFormDrawnAgain() {
         QFETCH(QByteArray, content);
