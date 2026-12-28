@@ -65,6 +65,13 @@ QString styleOf(const QString& family, int weight, bool isItalic) {
     return same;
 }
 
+// The list also has names that only stand for a font, such as "Sans Serif", and no text can be
+// drawn in those.
+bool isInstalled(const QFontComboBox& list, const QString& family) {
+    return list.findText(family) >= 0 &&
+           !hobel::text::installedFont({family, {}}, QFont::Normal, false).family.isEmpty();
+}
+
 // The one that a person expects who has not chosen any.
 QString plainStyle(const QString& family) {
     if (const QString plain = styleOf(family, QFont::Normal, false); !plain.isEmpty())
@@ -137,7 +144,7 @@ LetteringBox::LetteringBox(bool isAlong, QWidget* parent)
     // The font of the desktop may be a name that only stands for one, such as "Sans Serif", and a
     // text needs the one that is installed.
     const QString installed = QFontInfo(m_family->currentFont()).family();
-    if (!last.isEmpty() && m_family->findText(last) >= 0)
+    if (!last.isEmpty() && isInstalled(*m_family, last))
         m_family->setCurrentFont(QFont(last));
     else if (m_family->findText(installed) >= 0)
         m_family->setCurrentFont(QFont(installed));
@@ -227,7 +234,7 @@ bool LetteringBox::show(const Lettering& lettering) {
         m_side->setCurrentIndex(std::max(0, m_side->findData(doc::sideName(lettering.side))));
     QString family = lettering.family;
     QString same = lettering.style;
-    if (m_family->findText(family) < 0 ||
+    if (!isInstalled(*m_family, family) ||
         (!same.isEmpty() && !QFontDatabase::styles(family).contains(same))) {
         // By the names in the list: the others can be in another language.
         const auto listed =
@@ -237,7 +244,7 @@ bool LetteringBox::show(const Lettering& lettering) {
             same = listed.style;
         }
     }
-    if (m_family->findText(family) < 0)
+    if (!isInstalled(*m_family, family))
         return false;
     m_family->setCurrentFont(QFont(family));
     if (same.isEmpty())
