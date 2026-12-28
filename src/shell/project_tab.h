@@ -257,7 +257,11 @@ private:
     void tell(const QString& what, const proto::RpcError& error);
     QString nameOfFile() const;
     QString nameToExport() const; // without the ending
-    std::optional<proto::ProjectPath> movedTo() const;
+    struct Moved {
+        bool isSo = false;
+        std::optional<proto::ProjectPath> path = {}; // nothing if it is not there now
+    };
+    Moved movedTo() const;
 
     Hosts m_hosts;
     // How to open it when there is nothing to recover.

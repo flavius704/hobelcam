@@ -18,6 +18,7 @@
 #include "shell/working_copy.h"
 
 #include <QCoreApplication>
+#include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHBoxLayout>
@@ -511,25 +512,36 @@ void ProjectTab::showState() {
 }
 
 // Where the host that found nothing under the old path says the project went.
-std::optional<proto::ProjectPath> ProjectTab::movedTo() const {
+ProjectTab::Moved ProjectTab::movedTo() const {
     using proto::ProjectPath;
     const QJsonObject& told = m_client->error().data;
+    if (!m_mayHaveMoved || !told.contains(text("moved_to")))
+        return {};
     QStringList files{told.value(text("moved_to")).toString()};
     for (const QJsonValue& file : told.value(text("also_moved_to")).toArray())
         files << file.toString();
-    const auto asked = ProjectPath::of(m_movesTo, ProjectPath::For::Existing);
-    std::optional<ProjectPath> newest;
-    for (const QString& file : files) {
+    const auto there = [](const QString& file) -> std::optional<ProjectPath> {
         const auto path = ProjectPath::of(file, ProjectPath::For::Existing);
-        if (!path)
-            continue;
-        // The others only go by the times of the files.
-        if (asked && asked.value().key() == path.value().key())
-            return path.value();
-        if (!newest)
-            newest = path.value();
+        return path ? std::optional(path.value()) : std::nullopt;
+    };
+    if (m_movesTo.isEmpty()) {
+        // Somebody else saved it. Which one that was, only the times of the files tell.
+        for (const QString& file : files)
+            if (auto path = there(file))
+                return {true, std::move(path)};
+        return {true, {}};
     }
-    return newest;
+    // This window asked for a name. A trace of another one is from an earlier crash.
+    const auto asked = there(m_movesTo);
+    for (const QString& file : files) {
+        auto path = there(file);
+        if (asked && path && asked->key() == path->key())
+            return {true, std::move(path)};
+        // The disk that it is on may have been taken out.
+        if (!path && QDir::cleanPath(file) == QDir::cleanPath(m_movesTo))
+            return {true, {}};
+    }
+    return {};
 }
 
 void ProjectTab::showEnd() {
@@ -550,18 +562,17 @@ void ProjectTab::showEnd() {
     if (end == End::Failed && wasRecovering && error.code == u"not_found" && !m_isLeaving) {
         // It stopped just after a save-as, and what is under the old path is older. Only if this
         // window has seen one begin: such a trace can also be from another day.
-        const bool hasMoved = m_mayHaveMoved && error.data.contains(text("moved_to"));
-        if (hasMoved)
-            if (const auto path = movedTo()) {
-                m_movedFrom = nameOfFile();
-                m_path = *path;
-                m_mode = Mode::Open;
-                m_args = {};
-                start(Mode::Recover);
-                return;
-            }
+        const Moved moved = movedTo();
+        if (moved.path) {
+            m_movedFrom = nameOfFile();
+            m_path = *moved.path;
+            m_mode = Mode::Open;
+            m_args = {};
+            start(Mode::Recover);
+            return;
+        }
         // It stopped before anything was changed, or somebody saved it meanwhile.
-        if (!hasMoved && (m_mode == Mode::Open || !m_args.isEmpty())) {
+        if (!moved.isSo && (m_mode == Mode::Open || !m_args.isEmpty())) {
             start(m_mode);
             return;
         }
