@@ -64,6 +64,26 @@ private slots:
             QVERIFY2(QJsonDocument::fromJson(line).isObject(), line);
     }
 
+    // The bytes can also come from the current folder, or from what a link points to. Nothing of
+    // this is typed.
+    void bytesThatWereNotTyped() {
+        QCOMPARE(shell("mkdir \"$(printf 'd\\377')\" \"$(printf 'd\\357\\277\\275')\" && "
+                       "cd \"$(printf 'd\\357\\277\\275')\" && \"$0\" project new in.hbl && "
+                       "cp in.hbl before && cp in.hbl \"$(printf '../d\\377/in.hbl')\""),
+                 0);
+        shell("cd \"$(printf 'd\\377')\" && \"$0\" layer add in.hbl --sheet s1 --name Holes");
+        QEXPECT_FAIL("", "Open: the file in the folder with the other name is changed", Continue);
+        QCOMPARE(shell("cd \"$(printf 'd\\357\\277\\275')\" && cmp in.hbl before"), 0);
+
+        QCOMPARE(shell("\"$0\" project new \"$(printf 'f\\357\\277\\275.hbl')\" && "
+                       "cp f*.hbl before && cp before \"$(printf 'f\\377.hbl')\" && "
+                       "ln -s \"$(printf 'f\\377.hbl')\" link.hbl"),
+                 0);
+        shell("\"$0\" layer add link.hbl --sheet s1 --name Holes");
+        QEXPECT_FAIL("", "Open: another file than that of the link is changed", Continue);
+        QCOMPARE(shell("cmp \"$(printf 'f\\357\\277\\275.hbl')\" before"), 0);
+    }
+
     void saysWhatIsWrong() {
         QCOMPARE(shell("\"$0\" project info \"$(printf 'a\\377.hbl')\" --json"), 2);
         const auto error = QJsonDocument::fromJson(m_error).object().value(u"error").toObject();
