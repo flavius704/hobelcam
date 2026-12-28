@@ -84,6 +84,13 @@ this list. Then, and also instead of `recover`, three commands say what becomes 
 - `hobel project save-as job.hbl --path other.hbl` writes the project with them to another file.
 - `hobel project close job.hbl --discard` gives them up. The file stays as it is.
 
+If the project was saved under another name just before the crash, `hobel` says so with the note
+`saved_elsewhere`, whose `path` is that file. The changes belong to it, and are saved there:
+`--overwrite` then does not hold, as it was meant for `job.hbl`, and `--discard` is refused with the
+code `saved_elsewhere` if anything is unsaved. Name the other file to give them up.
+If that file was changed since, nothing shows that the project was saved there: the changes are then
+those of `job.hbl`.
+
 Every other command is refused with `recovery_required` and leaves them alone.
 
 ## When it is saved
@@ -107,8 +114,8 @@ its form may change. With `--json`:
   `field` (the argument), `step` (of a batch, counted from 0) and `line` (of its input, counted from 1).
 - If the command failed, stdout is empty.
 
-If stdout is closed or full, that is an error with the code `cannot_write` and exit code 4. What the
-command changes is done all the same.
+If something is to be printed and stdout is closed or full, that is an error with the code
+`cannot_write` and exit code 4. What the command changes is done all the same.
 
 ## Exit codes
 

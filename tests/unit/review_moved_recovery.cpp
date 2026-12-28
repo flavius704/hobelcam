@@ -232,15 +232,34 @@ private slots:
         QVERIFY(hobel("unsaved").out.contains("job.hbl") || isIn("job.hbl", "Ash"));
         QCOMPARE(bytesOf(file("other.hbl")), m_other);
     }
+
+    // Then nothing shows any more that the project was saved there. The changes are those of the
+    // file that is named, also in the list, and what is said of it holds.
+    void otherWasChanged_data() {
+        QTest::addColumn<QByteArray>("typed");
+        QTest::addColumn<bool>("isKept");
+        QTest::newRow("recover") << QByteArray("project recover job.hbl") << true;
+        QTest::newRow("save") << QByteArray("project save job.hbl --overwrite") << true;
+        QTest::newRow("discard") << QByteArray("project close job.hbl --discard") << false;
+    }
     void otherWasChanged() {
+        QFETCH(const QByteArray, typed);
+        QFETCH(const bool, isKept);
         crash(false);
         if (QTest::currentTestFailed())
             return;
         QCOMPARE(hobel("layer add other.hbl --sheet s1 --name Elm").exit, 0);
         const QByteArray now = bytesOf(file("other.hbl"));
-        hobel("project recover job.hbl");
-        QVERIFY(hobel("unsaved").out.contains("job.hbl") || isIn("job.hbl", "Ash"));
+        const QByteArray list = hobel("unsaved").out;
+        QVERIFY2(list.contains("job.hbl") && !list.contains("other.hbl"), list.constData());
+        const Ran ran = hobel(typed.constData());
+        QCOMPARE(ran.exit, 0);
+        QVERIFY2(!ran.err.contains("other.hbl"), ran.err.constData());
+        QCOMPARE(bytesOf(file("job.hbl")) != m_job, isKept);
+        QCOMPARE(isIn("job.hbl", "Ash"), isKept);
         QCOMPARE(bytesOf(file("other.hbl")), now);
+        const QByteArray left = hobel("unsaved").out;
+        QVERIFY2(!left.contains("job.hbl") && !left.contains("other.hbl"), left.constData());
     }
 };
 

@@ -339,6 +339,7 @@ private:
         if (path.isEmpty() || path == m_file)
             return std::nullopt;
         m_file = path;
+        m_isElsewhere = true;
         m_isSettled = file.value(u"saved_revision").toInteger(-1) >= revision;
         m_shown = file.value(u"shown").toString();
         m_teller.note(text("saved_elsewhere"),
@@ -366,6 +367,16 @@ private:
 
     Outcome command() {
         QJsonObject args = m_call.args;
+        // Both words were meant for the file that was named, not for the one the project turned
+        // out to be in.
+        if (m_isElsewhere && !m_isSettled && args.value(u"discard").toBool())
+            return proto::rpcError(
+                text("saved_elsewhere"),
+                text("The unsaved changes belong to \"%1\", not to the file that was named. They "
+                     "are kept.")
+                    .arg(m_shown));
+        if (m_isElsewhere && !args.contains(u"path"))
+            args.remove(text("overwrite"));
         // The host makes sure that this is still where the project is.
         if (savesByPath(m_call) && !args.contains(u"path"))
             args.insert(text("path"), m_file);
@@ -405,6 +416,7 @@ private:
     const proto::ProjectPath& m_path;
     QString m_file = m_path.shared(); // where it is now
     QString m_shown = m_path.toPass();
+    bool m_isElsewhere = false; // than the file that was named
     bool m_isRecovery;
     Teller& m_teller;
     bool m_isLoaded = false;
