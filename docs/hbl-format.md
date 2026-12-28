@@ -211,10 +211,10 @@ curve tolerance (currently 0.001 mm in sheet space).
 
 A letter is what the font sets as one unit, with its accents. Spaces are letters too.
 **Ligatures:** with letter_spacing 0 the font's own are used, as for "fi", and each counts
-as one letter. With any other letter_spacing none are formed (the font features `liga`
-and `clig` are off), so that "f" and "i" are two letters with the space between them. Only
-forms that the font marks as required by the script (`rlig`) stay one letter, such as lam
-with alef in Arabic.
+as one letter. With any other letter_spacing the font features `liga` and `clig` are off,
+so that "f" and "i" are two letters with the space between them. Forms that the script
+needs stay one letter, such as lam with alef in Arabic (`rlig`) or conjuncts in Indic
+scripts.
 This holds for text along a curve too.
 
 A letter's **advance** is the width the font gives it, kerning included. A line's letters
@@ -302,9 +302,9 @@ parameter is edited, never on load. A file whose text does not fit by them
 still opens and shows the stored outline.
 
 The rule for unknown kinds covers an unknown value of `side`, but not the spelling of
-`curve`. A `d` or `bulges` that breaks points 3 to 5 is invalid data, and the file is
-refused, even if `side` is unknown too. A later version that needs another spelling
-must therefore use another member or kind.
+`curve`. A `d` that breaks points 3 to 5 is invalid data, and the file is refused, even if
+`side` is unknown too. Wrong `bulges` are ignored as in point 5. A later version that needs
+another spelling must therefore use another member or kind.
 
 An example of h:params before XML escaping, for text over a half circle:
 
