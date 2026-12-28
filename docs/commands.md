@@ -399,7 +399,7 @@ Letters are turned and not bent, each with the middle of its width on the curve.
 |---|---|---|---|
 | `on` | id | required | A layer, or a sheet to draw on its active layer. |
 | `text` | text | required | The text, without a line break. |
-| `family` | text | required | An installed font family. |
+| `family` | text | required | An installed font family. Any name of the font will do, in any language. |
 | `style` | text | default  | A style of the family, such as "Bold Condensed". Empty: the one weight and italic choose. |
 | `weight` | integer | at least 1 and at most 1000, default 400 | From 1 to 1000: 400 is regular, 700 bold. |
 | `italic` | true\|false | default false | Italic or oblique letters. |
@@ -564,13 +564,13 @@ Draw text as the outlines of its letters.
 hobel draw text <project.hbl>
 ```
 
-A text object: it keeps its parameters, and its contours are the outline the installed font gives now, which stays even where the font is missing. A missing font, style or letter is refused, never replaced by another. Refused with degenerate if no letter is visible, or if rounding at the place would make a piece of the outline end where it starts, as a tiny text far from the origin can. The limit of 10000 counts characters, not UTF-16 units.
+A text object: it keeps its parameters, and its contours are the outline the installed font gives now, which stays even where the font is missing. A missing font, style or letter is refused, never replaced by another. Refused with degenerate if no letter is visible, or if rounding at the place would make a piece of the outline end where it starts, as a tiny text far from the origin can. The limit of 10000 counts characters, not UTF-16 units. A line can have at most 4096 of those units.
 
 | Argument | Type | Notes | |
 |---|---|---|---|
 | `on` | id | required | A layer, or a sheet to draw on its active layer. |
 | `text` | text | required | The text, lines separated by LF. |
-| `family` | text | required | An installed font family. |
+| `family` | text | required | An installed font family. Any name of the font will do, in any language. |
 | `style` | text | default  | A style of the family, such as "Bold Condensed". Empty: the one weight and italic choose. |
 | `weight` | integer | at least 1 and at most 1000, default 400 | From 1 to 1000: 400 is regular, 700 bold. |
 | `italic` | true\|false | default false | Italic or oblique letters. |
@@ -1796,7 +1796,7 @@ What is not given stays, and so does the matrix: the values are those that query
 |---|---|---|---|
 | `object` | id | required | The shape, on a layer or in a group. |
 | `text` | text |  | The text, without a line break. |
-| `family` | text |  | An installed font family. |
+| `family` | text |  | An installed font family. Any name of the font will do, in any language. |
 | `style` | text |  | A style of the family. Empty: weight and italic choose. |
 | `weight` | integer | at least 1 and at most 1000 | From 1 to 1000: 400 is regular, 700 bold. |
 | `italic` | true\|false |  | Italic or oblique letters. |
@@ -1921,7 +1921,7 @@ What is not given stays, and so does the matrix: the values are those that query
 |---|---|---|---|
 | `object` | id | required | The shape, on a layer or in a group. |
 | `text` | text |  | The text, lines separated by LF. |
-| `family` | text |  | An installed font family. |
+| `family` | text |  | An installed font family. Any name of the font will do, in any language. |
 | `style` | text |  | A style of the family. Empty: weight and italic choose. |
 | `weight` | integer | at least 1 and at most 1000 | From 1 to 1000: 400 is regular, 700 bold. |
 | `italic` | true\|false |  | Italic or oblique letters. |
