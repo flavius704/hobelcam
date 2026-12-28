@@ -328,7 +328,7 @@ void ProjectTab::start(proto::Mode mode) {
     connect(
         client, &ProjectClient::unoccupied, this,
         [this] {
-            if (!m_waiting.empty())
+            if (!m_waiting.empty() || m_closeWaits)
                 carryOutWaiting();
         },
         Qt::QueuedConnection);
@@ -407,6 +407,7 @@ void ProjectTab::showState() {
         break;
     case State::Ended:
         m_patience.stop();
+        m_closeWaits = false;
         while (!m_questions.empty()) {
             delete m_questions.front();
             m_questions.pop_front();
@@ -414,6 +415,11 @@ void ProjectTab::showState() {
         delete m_importing;
         delete m_pathPanel;
         delete m_checkPanel;
+        if (std::ranges::any_of(m_waiting, [](const Waiting& each) {
+                return isEdit(each.kind) || each.kind == Waiting::Kind::History ||
+                       each.kind == Waiting::Kind::File;
+            }))
+            emit said(tr("What was still waiting to be done was left out."));
         m_waiting.clear();
         m_panel->forgetMoves();
         leaveTool();
@@ -561,9 +567,9 @@ bool ProjectTab::isHeldUp(Waiting::Kind kind) const {
     using Kind = Waiting::Kind;
     if (needsPicture(kind) && m_copy->isBehind())
         return true;
-    // The host closes ahead of what it has not done yet, and then that is lost.
-    if (kind == Kind::Close)
-        return m_client->isOccupied() || isAskedFirst();
+    // The client takes nothing then. The host may yet refuse to close.
+    if (m_client->state() == ProjectClient::State::Closing)
+        return true;
     // Whether there are nodes at all, the host has yet to say.
     return (kind == Kind::Order || kind == Kind::Choice) && !m_nodesOf.isEmpty() && !m_asked.paths;
 }
@@ -591,9 +597,11 @@ void ProjectTab::carryOutWaiting() {
         next.act();
     }
     m_isCarryingOut = false;
+    if (!m_waiting.empty())
+        return;
     // It does not ask as long as something waits.
-    if (m_waiting.empty())
-        showShape();
+    closeInTurn();
+    showShape();
 }
 
 bool ProjectTab::dropWaiting(Waiting::Kind kind) {
@@ -1997,6 +2005,9 @@ QString ProjectTab::nameToExport() const {
 }
 
 void ProjectTab::askExport(Export wanted, const QString& name) {
+    // Who has to choose a name first is not closing yet.
+    if (m_closeWaits)
+        stayOpen();
     const QString kFolder = text("export/folder");
     const QString kFormat = text("export/format");
     const QString svg = tr("SVG drawings (*.svg)");
@@ -2040,16 +2051,20 @@ void ProjectTab::exportTo(const QString& path, bool overwrite, const Export& wan
     emit said(tr("Exporting %1...").arg(name));
     m_exporting << name;
     const auto reply = [=, this](const ProjectClient::Outcome& outcome) {
-        m_exporting.removeOne(name);
         const auto* error = std::get_if<proto::RpcError>(&outcome);
+        // What is asked about is not given up yet, and the host can end before the answer.
+        const bool isAsked = error && error->code() == u"already_exists";
+        if (!isAsked)
+            m_exporting.removeOne(name);
         if (error)
             stayOpen(*error);
         if (!error) {
             exported(path, std::get<QJsonObject>(outcome).value(text("value")).toObject());
-        } else if (error->code() == u"already_exists") {
+        } else if (isAsked) {
             ask(tr("There is a file named %1 already.").arg(name),
                 {tr("Choose Another Name..."), tr("Overwrite")},
                 [=, this](std::optional<qsizetype> answer) {
+                    m_exporting.removeOne(name);
                     if (answer == 0)
                         askExport(wanted, QFileInfo(path).completeBaseName());
                     else if (answer)
@@ -2178,7 +2193,7 @@ QMessageBox* ProjectTab::ask(const QString& question, const QStringList& buttons
                 std::erase(m_questions, box);
                 answered(index < 0 ? std::nullopt : std::optional<qsizetype>(index));
                 // close() may have waited for it.
-                if (!m_waiting.empty())
+                if (!m_waiting.empty() || m_closeWaits)
                     carryOutWaiting();
                 askNext();
             });
@@ -2237,6 +2252,8 @@ void ProjectTab::saveAs() {
 }
 
 void ProjectTab::askPath(Saved done) {
+    if (m_closeWaits)
+        stayOpen();
     auto* dialog = new QFileDialog(this, tr("Save Project As"));
     if (done)
         m_savingAs = dialog;
@@ -2331,6 +2348,7 @@ void ProjectTab::close() {
     if (m_isLeaving)
         return;
     m_isLeaving = true;
+    m_leavesOut = false;
     m_disconnect = {};
     if (m_importing)
         m_importing->close();
@@ -2341,11 +2359,8 @@ void ProjectTab::close() {
     case ProjectClient::State::Ready:
         m_canvas->leaveGesture();
         m_patience.start(kPatience);
-        inTurn({Waiting::Kind::Close, [this] {
-                    m_patience.stop();
-                    withdraw(m_unfinished);
-                    tryClose(false, false);
-                }});
+        m_closeWaits = true;
+        closeInTurn();
         break;
     default:
         // The host may be further than is known here, with changes nobody has seen yet: those it
@@ -2355,16 +2370,38 @@ void ProjectTab::close() {
     }
 }
 
+// The host closes ahead of what it has not done yet, and then that is lost.
+bool ProjectTab::isCloseHeldUp() const {
+    return !m_waiting.empty() || m_isCarryingOut || m_client->isOccupied() || isAskedFirst();
+}
+
+// Also after what was given since close(), or it would be lost without a question.
+void ProjectTab::closeInTurn() {
+    if (!m_closeWaits || isCloseHeldUp())
+        return;
+    // This can send something, or lead to here again.
+    m_canvas->leaveGesture();
+    if (!m_closeWaits || isCloseHeldUp())
+        return;
+    m_closeWaits = false;
+    m_patience.stop();
+    withdraw(m_unfinished);
+    tryClose(false, false);
+}
+
 void ProjectTab::refuseClose() {
     m_isLeaving = false;
+    m_closeWaits = false;
     emit closeRefused();
+    // What was given while the host was asked to close.
+    if (!m_waiting.empty())
+        carryOutWaiting();
 }
 
 // Whether close() has not begun or lets what came before it finish. Not after "Close Without
 // Waiting": then it goes on, and may be asking something by now.
 bool ProjectTab::isWaitedFor() const {
-    return !m_isLeaving ||
-           std::ranges::find(m_waiting, Waiting::Kind::Close, &Waiting::kind) != m_waiting.end();
+    return !m_isLeaving || m_closeWaits;
 }
 
 // Closing is over if a save or an export from before it has failed: the person has to learn of
@@ -2386,9 +2423,7 @@ void ProjectTab::stayOpen() {
     withdraw(m_unfinished);
     withdraw(m_closing);
     delete m_savingAs;
-    dropWaiting(Waiting::Kind::Close);
     refuseClose();
-    carryOutWaiting();
 }
 
 // It can take minutes, or the host does not answer at all. The question goes away by itself if it
@@ -2398,11 +2433,11 @@ void ProjectTab::askToCloseWithout() {
         ask(tr("What you asked for last is not finished yet. Close %1 without waiting for it?")
                 .arg(nameOfFile()),
             {tr("Close Without Waiting")}, [this](std::optional<qsizetype> answer) {
-                dropWaiting(Waiting::Kind::Close);
-                if (answer)
+                m_closeWaits = false;
+                m_leavesOut = answer.has_value();
+                if (m_leavesOut)
                     return tryClose(false, false);
                 refuseClose();
-                carryOutWaiting();
             });
     m_unfinished->setDefaultButton(QMessageBox::Cancel);
 }
@@ -2422,6 +2457,12 @@ void ProjectTab::closeAsked(const proto::RpcError& error) {
     // stayOpen() was faster, and its question is the one that matters.
     if (!m_isLeaving)
         return;
+    // Given while the host was asked. What is answered now would otherwise leave it out.
+    if (!m_waiting.empty() && !m_leavesOut) {
+        m_closeWaits = true;
+        m_patience.start(kPatience);
+        return carryOutWaiting();
+    }
     const QString code = error.code();
     // Saves in a step of its own, so that what stands in its way can be asked.
     const Saved thenClose = [this](bool isSaved) {

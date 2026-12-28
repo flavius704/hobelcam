@@ -184,8 +184,7 @@ private:
             Edit,    // any other one
             History, // undo or redo
             Choice,  // of nodes, which is no step to undo
-            File,    // saves or reads and changes nothing that Undo is about
-            Close
+            File     // saves or reads and changes nothing that Undo is about
         };
         Kind kind;
         std::function<void()> act;
@@ -220,6 +219,8 @@ private:
     void tryClose(bool save, bool discard);
     void closeAsked(const proto::RpcError& error);
     void refuseClose();
+    bool isCloseHeldUp() const; // by what has yet to be done
+    void closeInTurn();         // or not yet
     bool isWaitedFor() const;
     void stayOpen(const proto::RpcError& why);
     void stayOpen();
@@ -250,6 +251,8 @@ private:
     bool m_hadSelection = false;         // when changed() was sent
     bool m_wasDrawing = false;           // then too
     bool m_isLeaving = false;            // close() has begun
+    bool m_closeWaits = false;           // it lets everything else have its turn first
+    bool m_leavesOut = false;            // the person has chosen to close without what waits
     bool m_hasNotes = false;  // they have been shown
     QJsonArray m_disconnect;  // clients that the person has agreed to disconnect by that
     // The first one is shown. What is asked about waits for the answer, so none may get lost.
@@ -258,7 +261,7 @@ private:
     QPointer<QFileDialog> m_savingAs;   // before closing
     QPointer<QMessageBox> m_unfinished; // the one that askToCloseWithout() shows
     QTimer m_patience;                  // of close() with what is not finished
-    QStringList m_exporting;            // names of files, while the host is at it
+    QStringList m_exporting;            // names of files, until they are written or given up
     QPointer<ImportDialog> m_importing;
     // To be selected once the window shows them.
     struct Imported {

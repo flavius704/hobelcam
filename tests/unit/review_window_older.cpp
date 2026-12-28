@@ -1014,6 +1014,36 @@ private slots:
         QCOMPARE(objectsIn(shop.project()), std::size_t(1));
     }
 
+    // Given between the question to the host whether it may close and its answer that something is
+    // unsaved. "Save" is about that change too.
+    void changesWhileTheHostIsAsked() {
+        Workshop shop(2);
+        shop.agent.reset();
+        QCOMPARE(run(shop.project(), "project.save-as", obj({{"path", file("p.hbl")}})), QString());
+        shop.click({10, 25});
+        QCOMPARE(shop.selected(), QStringList{str("v1")});
+        QVERIFY(draw(shop.window, 0, 200));
+        QVERIFY(shop.settles());
+        shop.click({10, 25});
+        QCOMPARE(shop.selected(), QStringList{str("v1")});
+        QTest::qWait(300);
+        const QByteArray before = contentOf("p.hbl");
+        {
+            const Hold hold(shop);
+            QAction* remove = action(shop.window, "Delete");
+            action(shop.window, "Close Project")->trigger();
+            QVERIFY(remove->isEnabled());
+            remove->trigger();
+        }
+        QPointer<QMessageBox> box;
+        QVERIFY(until([&] { return (box = question(shop.window)) != nullptr; }));
+        QVERIFY(box->text().startsWith(str("Save the changes")));
+        QCOMPARE(objectsIn(shop.project()), std::size_t(2));
+        QVERIFY(ReviewWindowOlder::press(box, "Save"));
+        QVERIFY(until([&] { return !shop.window.project(0); }));
+        QVERIFY(contentOf("p.hbl") != before);
+    }
+
     // The host stops while the window asks about one export and another one waits to be asked
     // about.
     void hostEndsBehindQuestions() {

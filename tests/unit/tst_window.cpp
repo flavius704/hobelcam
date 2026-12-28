@@ -13481,7 +13481,8 @@ private slots:
         const QString frame = frameOf(shop, 0);
         QVERIFY2(frame == u"10.00,10.00 60.00,40.00" || frame == u"-20.00,10.00 10.00,60.00",
                  qPrintable(frame));
-        QCOMPARE(shop.messages, QStringList{});
+        QCOMPARE(shop.messages,
+                 QStringList{str("What was still waiting to be done was left out.")});
     }
 
     // An export that is refused takes the Undo behind it along, and that takes the size along.
