@@ -8,6 +8,7 @@
 #include "shell/project_client.h"
 #include "shell/project_tab.h"
 #include "shell/transform_panel.h"
+#include "support/peer.h"
 #include "support/widget_test_main.h"
 
 #include <QAction>
@@ -23,6 +24,7 @@
 #include <algorithm>
 #include <cmath>
 #include <memory>
+#include <set>
 
 using namespace hobel;
 using namespace hobel::shell;
@@ -151,6 +153,60 @@ struct Shop {
         click({300, 200});
         click({350, 260});
         act(str("Select"));
+    }
+    // 1200 pairs of lines, and the list of what can be done with them.
+    void drawPairs() {
+        for (int part = 0; part < 3; ++part) {
+            QJsonArray steps;
+            const auto line = [&](int x, int y, int toX, int toY) {
+                steps.append(
+                    QJsonObject{{str("name"), str("draw.line")},
+                                {str("args"), QJsonObject{{str("on"), str("l1")},
+                                                          {str("from"), QJsonArray{x, y}},
+                                                          {str("to"), QJsonArray{toX, toY}}}}});
+            };
+            for (int i = 0; i < 400; ++i) {
+                const int x = 10 + 10 * (i % 40);
+                const int y = 60 + 100 * part + 8 * (i / 40);
+                line(x, y, x + 2, y);
+                line(x + 2, y, x + 2, y + 3);
+            }
+            run("project.batch", {{str("steps"), steps}});
+        }
+    }
+    // The button that joins all that is there.
+    QPushButton& readyToJoin() {
+        canvas().selectAll();
+        if (!settles())
+            qFatal("No answer");
+        act(str("By Coincident Nodes..."));
+        QPushButton* apply = nullptr;
+        if (!until([&] {
+                for (PathPanel* panel : window.findChildren<PathPanel*>())
+                    apply = panel->findChild<QPushButton*>(str("apply"));
+                return apply && apply->isEnabled();
+            }))
+            qFatal("Nothing to join");
+        messages.clear();
+        return *apply;
+    }
+    void order(const QString& what) const {
+        if (what == u"arrow")
+            QTest::keyClick(&canvas(), Qt::Key_Right);
+        else if (what == u"draw")
+            draw();
+        else if (what == u"first one")
+            click({10, 25});
+        else
+            act(what);
+    }
+    std::set<doc::Id> there(const char* layer) const {
+        std::set<doc::Id> all;
+        for (const auto& one : client().view()->sheets[0].layers)
+            if (one.id == str(layer))
+                for (const auto& each : one.drawables)
+                    all.insert(each->id);
+        return all;
     }
     void press(const char* button) const {
         QAbstractButton* one = panel().findChild<QAbstractButton*>(str(button));
@@ -388,48 +444,26 @@ private slots:
         QTest::newRow("arrow") << QStringList{str("arrow")};
         QTest::newRow("delete") << QStringList{str("Delete")};
         QTest::newRow("undo, delete") << QStringList{str("Undo"), str("Delete")};
+        QTest::newRow("undo, arrow, delete")
+            << QStringList{str("Undo"), str("arrow"), str("Delete")};
+        QTest::newRow("undo, redo, arrow") << QStringList{str("Undo"), str("Redo"), str("arrow")};
+        QTest::newRow("undo, redo, undo, delete")
+            << QStringList{str("Undo"), str("Redo"), str("Undo"), str("Delete")};
+        QTest::newRow("draw, delete") << QStringList{str("draw"), str("Delete")};
+        QTest::newRow("undo, draw, delete") << QStringList{str("Undo"), str("draw"), str("Delete")};
+        QTest::newRow("undo, first one, delete")
+            << QStringList{str("Undo"), str("first one"), str("Delete")};
     }
     void manyJoined() {
         QFETCH(const QStringList, orders);
         const auto drawn = [&](bool isAtOnce, QStringList& messages) {
             Shop shop(1);
-            for (int part = 0; part < 3; ++part) {
-                QJsonArray steps;
-                const auto line = [&](int x, int y, int toX, int toY) {
-                    steps.append(
-                        QJsonObject{{str("name"), str("draw.line")},
-                                    {str("args"), QJsonObject{{str("on"), str("l1")},
-                                                              {str("from"), QJsonArray{x, y}},
-                                                              {str("to"), QJsonArray{toX, toY}}}}});
-                };
-                for (int i = 0; i < 400; ++i) {
-                    const int x = 10 + 10 * (i % 40);
-                    const int y = 60 + 100 * part + 8 * (i / 40);
-                    line(x, y, x + 2, y);
-                    line(x + 2, y, x + 2, y + 3);
-                }
-                shop.run("project.batch", {{str("steps"), steps}});
-            }
-            shop.canvas().selectAll();
-            if (!shop.settles())
-                qFatal("No answer");
-            shop.act(str("By Coincident Nodes..."));
-            QPushButton* apply = nullptr;
-            if (!until([&] {
-                    for (PathPanel* panel : shop.window.findChildren<PathPanel*>())
-                        apply = panel->findChild<QPushButton*>(str("apply"));
-                    return apply && apply->isEnabled();
-                }))
-                qFatal("Nothing to join");
-            shop.messages.clear();
-            apply->click();
+            shop.drawPairs();
+            shop.readyToJoin().click();
             for (const QString& order : orders) {
                 if (!isAtOnce && !shop.settles())
                     qFatal("No answer");
-                if (order == u"arrow")
-                    QTest::keyClick(&shop.canvas(), Qt::Key_Right);
-                else
-                    shop.act(order);
+                shop.order(order);
             }
             if (!shop.settles())
                 qFatal("No answer");
@@ -444,6 +478,165 @@ private slots:
                 << slowly << "at once" << is.size() << is.first(std::min<qsizetype>(is.size(), 2))
                 << quickly;
         QVERIFY(is == wanted);
+    }
+
+    // Another program changes the project right before and right behind the Join, and the window
+    // hears of all of it at once.
+    void joinedAmongOthers_data() {
+        QTest::addColumn<int>("before");
+        QTest::addColumn<int>("behind");
+        QTest::addColumn<QStringList>("orders");
+        QTest::addColumn<bool>("isRefusedBefore");
+        const QStringList none;
+        const QStringList deletes{str("Delete")};
+        QTest::newRow("some") << 3 << 5 << none << false;
+        QTest::newRow("some, delete") << 3 << 5 << deletes << false;
+        QTest::newRow("some, undo, delete")
+            << 3 << 5 << QStringList{str("Undo"), str("Delete")} << false;
+        // So many that the host sends only the last one.
+        QTest::newRow("many") << 12 << 60 << none << false;
+        QTest::newRow("many, delete") << 12 << 60 << deletes << false;
+        QTest::newRow("many, arrow") << 12 << 60 << QStringList{str("arrow")} << false;
+        QTest::newRow("many, delete, undo")
+            << 12 << 60 << QStringList{str("Delete"), str("Undo")} << false;
+        QTest::newRow("many, after a refusal") << 12 << 60 << none << true;
+    }
+    void joinedAmongOthers() {
+        QFETCH(const int, before);
+        QFETCH(const int, behind);
+        QFETCH(const QStringList, orders);
+        QFETCH(const bool, isRefusedBefore);
+        Shop shop(1);
+        shop.drawPairs();
+        std::unique_ptr<test::Peer> other;
+        proto::HostFinder finder(proto::Registry::open().value(),
+                                 *proto::ProjectPath::readUntitled(shop.client().path()),
+                                 proto::Role::Mcp, proto::Mode::Open, {});
+        connect(&finder, &proto::HostFinder::found, &finder,
+                [&] { other = std::make_unique<test::Peer>(finder.take()); });
+        finder.start();
+        QVERIFY(until([&] { return other != nullptr; }));
+        if (isRefusedBefore) {
+            // Something was left out some time ago.
+            shop.click({10, 25});
+            shop.client().command(str("arrange.group"), {{str("objects"), str("v1 v2")}},
+                                  [](const auto&) {});
+            shop.act(str("Duplicate"));
+            shop.act(str("Delete"));
+            QVERIFY(shop.settles());
+            QVERIFY(shop.messages.last().endsWith(u"What was to follow was left out too."));
+            shop.act(str("Undo"));
+            QVERIFY(shop.settles());
+        }
+        QPushButton& apply = shop.readyToJoin();
+        const std::set<doc::Id> all = shop.there("l1");
+        // Nothing of this is selected. Its pictures are large.
+        const QString layer = other->command("layer.add", test::obj({{"sheet", "s1"}}))
+                                  .value(str("value"))[str("id")]
+                                  .toString();
+        for (int part = 0; part < 3; ++part) {
+            QJsonArray steps;
+            for (int i = 0; i < 1000; ++i)
+                steps.append(
+                    QJsonObject{{str("name"), str("draw.rectangle")},
+                                {str("args"), test::obj({{"on", layer},
+                                                         {"corner", QJsonArray{i % 500, 380}},
+                                                         {"size", QJsonArray{1, 1}}})}});
+            QVERIFY(test::doneAt(other->command("project.batch", {{str("steps"), steps}})) > 0);
+        }
+        QVERIFY(shop.settles());
+        QVERIFY(apply.isEnabled());
+        QCOMPARE(shop.canvas().selection().size(), qsizetype(all.size()));
+        const auto unseen = [&](const char* name, const QJsonObject& args) {
+            const std::int64_t id = other->sendCommand(name, args);
+            for (other->pump(); !other->replies.contains(id); other->pump())
+                if (!other->socket().waitForReadyRead(20000))
+                    qFatal("No answer");
+            return test::doneAt(test::Peer::content(other->replies.at(id)));
+        };
+        const auto moves = [&](int times) {
+            std::int64_t revision = 0;
+            for (int i = 0; i < times; ++i)
+                revision = unseen("transform.move", test::obj({{"objects", str("layer=") + layer},
+                                                               {"by", QJsonArray{1, 0}}}));
+            return revision;
+        };
+        std::vector<std::int64_t> pictures;
+        connect(&shop.client(), &ProjectClient::viewChanged, &shop.window,
+                [&] { pictures.push_back(shop.client().view()->revision); });
+        shop.messages.clear();
+        const std::int64_t last = moves(before);
+        QVERIFY(last > 0);
+        apply.click();
+        for (const QString& order : orders)
+            shop.order(order);
+        // Until the host has got it, and nothing longer.
+        while (unseen("project.info", {}) == last)
+            QCoreApplication::processEvents();
+        QCOMPARE(moves(behind), last + 1 + behind);
+        QVERIFY(shop.settles());
+        const bool isSeen = std::ranges::find(pictures, last + 1) != pictures.end();
+        const std::set<doc::Id> left = shop.there("l1");
+        const IdSet& is = shop.canvas().selection();
+        const std::set<doc::Id> selected(is.begin(), is.end());
+        qInfo() << "seen" << isSeen << "left" << left.size() << "selected" << selected.size()
+                << shop.messages;
+        QCOMPARE(isSeen, behind < 32);
+        QCOMPARE(shop.there(layer.toLatin1().constData()).size(), std::size_t(3000));
+        const bool isDeleted = orders.startsWith(str("Delete"));
+        if (isSeen) {
+            QCOMPARE(left.size(), std::size_t(isDeleted ? 0 : 1201));
+            QVERIFY(orders.contains(str("Undo")) || selected == left);
+            return;
+        }
+        // What was ordered is not done to a part of them, and the person hears of it.
+        QCOMPARE(left.size(), std::size_t(1201));
+        QVERIFY(selected.empty());
+        const QString said = shop.messages.join(u'|');
+        QVERIFY(said.contains(u"There are too many objects to select what is left of them."));
+        // An Undo takes back the Delete that still waits, and then there is nothing to leave out.
+        QCOMPARE(said.contains(u"What was to follow was left out too."),
+                 !orders.isEmpty() && !orders.contains(str("Undo")));
+        // And the window goes on as ever.
+        shop.click({10, 25});
+        shop.act(str("Delete"));
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.there("l1").size(), std::size_t(1200));
+    }
+
+    // Another program takes the Join back before the window has shown it. What is ordered behind it
+    // is about what the Join has left.
+    void joinedAndUndoneByAnother() {
+        Shop shop(1);
+        shop.drawPairs();
+        std::unique_ptr<test::Peer> other;
+        proto::HostFinder finder(proto::Registry::open().value(),
+                                 *proto::ProjectPath::readUntitled(shop.client().path()),
+                                 proto::Role::Mcp, proto::Mode::Open, {});
+        connect(&finder, &proto::HostFinder::found, &finder,
+                [&] { other = std::make_unique<test::Peer>(finder.take()); });
+        finder.start();
+        QVERIFY(until([&] { return other != nullptr; }));
+        QPushButton& apply = shop.readyToJoin();
+        const auto unseen = [&](const char* name) {
+            const std::int64_t id = other->sendCommand(name, {});
+            for (other->pump(); !other->replies.contains(id); other->pump())
+                if (!other->socket().waitForReadyRead(20000))
+                    qFatal("No answer");
+            return test::doneAt(test::Peer::content(other->replies.at(id)));
+        };
+        const std::int64_t last = unseen("project.info");
+        apply.click();
+        shop.act(str("Delete"));
+        while (unseen("project.info") == last)
+            QCoreApplication::processEvents();
+        const std::int64_t undone = unseen("project.undo");
+        QVERIFY(shop.settles());
+        qInfo() << "undone" << undone - last << "left" << shop.there("l1").size() << "selected"
+                << shop.canvas().selection().size() << shop.messages;
+        QCOMPARE(undone, last + 2);
+        QCOMPARE(shop.there("l1").size(), std::size_t(2401));
+        QVERIFY(!shop.messages.filter(str("Nothing was deleted.")).isEmpty());
     }
 
     // The arrow keys are as quick as ever once what is left is shown.
