@@ -16,6 +16,7 @@
 #include <QAction>
 #include <QCursor>
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
 #include <QFileDialog>
 #include <QJsonDocument>
@@ -28,6 +29,7 @@
 #include <QPushButton>
 #include <QScopeGuard>
 #include <QSet>
+#include <QSettings>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTreeWidget>
@@ -1360,6 +1362,299 @@ private slots:
         const QString said = shop.messages.join(u'|');
         QVERIFY2(said.contains(str("a.svg was not exported")), qPrintable(said));
         QVERIFY2(said.contains(str("b.svg was not exported")), qPrintable(said));
+    }
+
+    // A curve of three points; without the last key it is left half done.
+    static void curve(Workshop& shop, double x, bool isMade) {
+        for (const geom::Vec2 point : {geom::Vec2{x, 200}, {x + 20, 230}, {x + 40, 200}}) {
+            shop.go(point);
+            shop.click(point);
+        }
+        if (isMade)
+            shop.key(Qt::Key_Return);
+    }
+
+    // Curves that are sent when the host is killed. Each of them has to come back, one after the
+    // other as texts do, or the window has to say that there were more.
+    void curvesWithoutAnAnswer_data() {
+        QTest::addColumn<int>("made");
+        QTest::addColumn<QString>("then");
+        QTest::newRow("one") << 1 << QString();
+        QTest::newRow("two") << 2 << QString();
+        QTest::newRow("one, and another begun") << 1 << str("begin");
+        QTest::newRow("one, and the tool left") << 1 << str("leave");
+    }
+    void curvesWithoutAnAnswer() {
+        QFETCH(const int, made);
+        QFETCH(const QString, then);
+        Workshop shop(1);
+        shop.agent.reset();
+        QVERIFY(shop.settles());
+        action(shop.window, "Curve")->trigger();
+        {
+            const Hold hold(shop);
+            for (int i = 0; i < made; ++i)
+                curve(shop, 100 + 100 * i, true);
+            if (then == u"begin")
+                curve(shop, 400, false);
+            else if (then == u"leave")
+                action(shop.window, "Select")->trigger();
+            QVERIFY(killHost(shop.window.project(0)));
+        }
+        QVERIFY(comesBack(shop));
+        action(shop.window, "Curve")->trigger();
+        const std::size_t all = 1 + made + (then == u"begin" ? 1 : 0);
+        for (std::size_t n = objectsIn(shop.project()) + 1; n <= all; ++n) {
+            if (!shop.canvas().drawing() || !shop.canvas().drawing()->hasWork())
+                break;
+            shop.key(Qt::Key_Return);
+            QVERIFY(until([&] { return objectsIn(shop.project()) == n; }));
+            QVERIFY(shop.settles());
+        }
+        QVERIFY2(objectsIn(shop.project()) == all || !shop.messages.isEmpty(),
+                 "A curve is gone, and nothing says so");
+    }
+
+    // The changed text of a shape is sent, and the host is killed before it answers.
+    void changedTextWithoutAnAnswer_data() {
+        QTest::addColumn<QString>("then");
+        QTest::newRow("stays") << QString();
+        QTest::newRow("panel left") << str("leave");
+        QTest::newRow("deselected") << str("none");
+    }
+    void changedTextWithoutAnAnswer() {
+        QFETCH(const QString, then);
+        QSettings().remove(str("draw"));
+        Workshop shop(0);
+        shop.agent.reset();
+        const auto text = [&] {
+            const auto* panel = shop.window.findChild<ShapePanel*>();
+            return panel ? panel->findChild<QPlainTextEdit*>(str("text")) : nullptr;
+        };
+        const auto placed = obj({{"on", shop.project().view()->sheets[0].activeLayer},
+                                 {"at", QJsonArray{300, 200}},
+                                 {"text", str("Ab")},
+                                 {"family", str("DejaVu Sans")},
+                                 {"em", 40}});
+        QCOMPARE(run(shop.project(), "draw.text", placed), QString());
+        QVERIFY(shop.settles());
+        shop.key(Qt::Key_A, Qt::ControlModifier);
+        QVERIFY(until([&] { return shop.selected().size() == 1; }));
+        QMetaObject::invokeMethod(&shop.canvas(), "openAsked");
+        QVERIFY(until([&] { return text() && text()->toPlainText() == str("Ab"); }));
+        text()->setPlainText(str("Abc"));
+        auto* panel = shop.window.findChild<ShapePanel*>();
+        QPushButton* change = nullptr;
+        for (QPushButton* one : panel->findChildren<QPushButton*>())
+            if (one->text().remove(u'&') == str("Change"))
+                change = one;
+        QVERIFY(change);
+        QVERIFY(until([&] { return change->isEnabled(); }));
+        {
+            const Hold hold(shop);
+            change->click();
+            QTest::qWait(50);
+            if (then == u"leave")
+                action(shop.window, "Select")->trigger();
+            else if (then == u"none")
+                action(shop.window, "Select None")->trigger();
+            QVERIFY(killHost(shop.window.project(0)));
+        }
+        QVERIFY(comesBack(shop));
+        action(shop.window, "Text")->trigger();
+        const auto* written = shop.window.findChild<QPlainTextEdit*>(str("text"));
+        QVERIFY(written);
+        QVERIFY2(written->toPlainText() == str("Abc") || !shop.messages.isEmpty(),
+                 "The changed words are gone, and nothing says so");
+    }
+
+    // The box about what is not finished comes while the button is still down. It takes the
+    // release, so that nothing ever ends the drag.
+    void boxDuringADrag() {
+        Workshop shop(1);
+        shop.agent.reset();
+        QCOMPARE(run(shop.project(), "project.save-as", obj({{"path", file("p.hbl")}})), QString());
+        QVERIFY(shop.settles());
+        shop.canvas().setSnapping(false);
+        shop.press({10, 25});
+        shop.go({60, 60});
+        shop.go({110, 125});
+        action(shop.window, "Close Project")->trigger();
+        QPointer<QMessageBox> box = question(shop.window);
+        QVERIFY(box);
+        // As the mouse does it: through the window, which the box keeps from hearing it.
+        QTest::mouseRelease(shop.window.windowHandle(), Qt::LeftButton, {},
+                            shop.canvas().mapTo(&shop.window, shop.at({110, 125})));
+        QTest::qWait(200);
+        if (box && box->isVisible() && box->text().startsWith(str("What you asked for last")))
+            QVERIFY(ReviewWindowOlder::press(box, "Cancel"));
+        shop.go({120, 125}); // with no button down
+        action(shop.window, "Close Project")->trigger();
+        QVERIFY(until([&] { return !shop.window.project(0) || question(shop.window); }));
+        for (const QMessageBox* one : shop.window.findChildren<QMessageBox*>())
+            QVERIFY2(!one->isVisible() || !one->text().startsWith(str("What you asked for last")),
+                     "It waits for a button that nobody holds");
+    }
+
+    // The name of a layer is written, but not entered yet.
+    void nameBeingWrittenAtClose_data() {
+        QTest::addColumn<bool>("isQuit");
+        QTest::newRow("close") << false;
+        QTest::newRow("quit") << true;
+    }
+    void nameBeingWrittenAtClose() {
+        QFETCH(const bool, isQuit);
+        Workshop shop(1);
+        shop.agent.reset();
+        QCOMPARE(run(shop.project(), "project.save-as", obj({{"path", file("p.hbl")}})), QString());
+        QVERIFY(shop.settles());
+        const QByteArray before = contentOf("p.hbl");
+        const Lists lists{shop};
+        lists.list("layers").editItem(lists.list("layers").topLevelItem(0), 0);
+        lists.type("layers", "Other", false);
+        if (isQuit)
+            shop.window.close();
+        else
+            action(shop.window, "Close Project")->trigger();
+        QVERIFY(until([&] { return !shop.window.project(0) || question(shop.window); }));
+        QVERIFY2(shop.window.project(0) || contentOf("p.hbl") != before,
+                 "It closed, and nobody was asked about the name");
+    }
+
+    // What is half done outlives a second crash, a closing while it is recovered, and recovery data
+    // that cannot be read.
+    void halfDoneAfterSeveralCrashes_data() {
+        QTest::addColumn<QString>("tool");
+        QTest::newRow("curve") << str("Curve");
+        QTest::newRow("text") << str("Text");
+    }
+    void halfDoneAfterSeveralCrashes() {
+        QFETCH(const QString, tool);
+        Workshop shop(1);
+        shop.agent.reset();
+        QCOMPARE(run(shop.project(), "project.save-as", obj({{"path", file("p.hbl")}})), QString());
+        QVERIFY(draw(shop.window, 0, 200));
+        QVERIFY(shop.settles());
+        action(shop.window, qPrintable(tool))->trigger();
+        if (tool == u"Text")
+            shop.window.findChild<QPlainTextEdit*>(str("text"))->setPlainText(str("Words"));
+        else
+            curve(shop, 100, false);
+        const auto isThere = [&] {
+            const Drawing* drawing = shop.canvas().drawing();
+            return drawing && drawing->hasWork() &&
+                   (tool != u"Text" || drawing->lettering().text == u"Words");
+        };
+        ProjectTab* tab = shop.window.project(0);
+        for (int i = 0; i < 2; ++i) {
+            QVERIFY(killHost(tab));
+            QVERIFY(isThere());
+            QVERIFY(comesBack(shop));
+            QVERIFY(isThere());
+        }
+        auto* again = tab->findChild<QPushButton*>(str("again"));
+        QVERIFY(killHost(tab));
+        again->click();
+        action(shop.window, "Close Project")->trigger();
+        QPointer<QMessageBox> box = question(shop.window);
+        QVERIFY(box);
+        QVERIFY2(box->text().contains(str("Close without it?")), qPrintable(box->text()));
+        QVERIFY(ReviewWindowOlder::press(box, "Cancel"));
+        QVERIFY(
+            until([&] { return tab->client().state() == State::Ready && tab->client().view(); }));
+        QVERIFY(isThere());
+        QVERIFY(killHost(tab));
+        QDirIterator all(qEnvironmentVariable("XDG_STATE_HOME"), QDir::Files,
+                         QDirIterator::Subdirectories);
+        while (all.hasNext()) {
+            QFile one(all.next());
+            QVERIFY(one.open(QFile::ReadWrite));
+            one.write(QByteArray(one.size(), 'x'));
+        }
+        again->click();
+        QVERIFY(until([&] { return tab->client().state() == State::Ended && again->isVisible(); }));
+        QVERIFY(isThere());
+        QVERIFY(comesBack(shop)); // the saved file
+        QVERIFY(isThere());
+        QCOMPARE(objectsIn(shop.project()), std::size_t(1));
+    }
+
+    // Closing without it is only meant if the project then closes.
+    void closesWithoutItAndStays() {
+        Workshop shop(1);
+        shop.agent.reset();
+        QVERIFY(shop.settles());
+        action(shop.window, "Curve")->trigger();
+        curve(shop, 100, false);
+        for (int i = 0; i < 2; ++i) {
+            action(shop.window, "Close Project")->trigger();
+            QPointer<QMessageBox> box = question(shop.window);
+            QVERIFY(box);
+            QVERIFY2(box->text().startsWith(str("What you are drawing")), qPrintable(box->text()));
+            QVERIFY(ReviewWindowOlder::press(box, "Close Without It"));
+            QVERIFY(until([&] { return !box; }));
+            box = question(shop.window);
+            QVERIFY(box);
+            QVERIFY2(box->text().startsWith(str("Save the changes")), qPrintable(box->text()));
+            QVERIFY(ReviewWindowOlder::press(box, "Cancel"));
+            QVERIFY(until([&] { return !box; }));
+            QVERIFY(shop.canvas().drawing()->hasWork());
+        }
+        shop.key(Qt::Key_Return);
+        QVERIFY(until([&] { return objectsIn(shop.project()) == 2; }));
+    }
+
+    // By chance, in both lists: as quick as the keys come and one after the other.
+    void anyStepsInTheLists() {
+        std::mt19937 random(320);
+        int moved = 0;
+        for (int round = 0; round < 8; ++round) {
+            QString steps;
+            for (int i = 0; i < 9; ++i)
+                steps += str("uuudddzzyLS1234")[qsizetype(random() % 15)];
+            QStringList after[2];
+            for (const bool isQuick : {false, true}) {
+                Workshop shop(1);
+                for (const char* name : {"1", "2", "3", "4"}) {
+                    (void)shop.agent->command("layer.add", obj({{"sheet", "s1"}, {"name", name}}));
+                    (void)shop.agent->command("sheet.add", obj({{"name", name}}));
+                }
+                const Lists lists{shop};
+                QVERIFY(until([&] {
+                    return lists.names("sheets").size() == 5 && lists.names("layers").size() == 5;
+                }));
+                QVERIFY(shop.settles());
+                const QStringList before = lists.names("layers") + lists.names("sheets");
+                {
+                    std::optional<Hold> hold;
+                    if (isQuick)
+                        hold.emplace(shop);
+                    const char* which = "layers";
+                    for (const QChar step : steps) {
+                        if (step == u'L' || step == u'S') {
+                            which = step == u'L' ? "layers" : "sheets";
+                        } else if (step.isDigit()) {
+                            // Another sheet would show other layers.
+                            lists.choose("layers", int(lists.names("layers").indexOf(step)));
+                        } else if (step == u'z' || step == u'y') {
+                            action(shop.window, step == u'z' ? "Undo" : "Redo")->trigger();
+                        } else {
+                            QTest::keyClick(&lists.list(which),
+                                            step == u'u' ? Qt::Key_Up : Qt::Key_Down,
+                                            Qt::AltModifier);
+                        }
+                        if (!isQuick)
+                            QVERIFY(shop.settles());
+                    }
+                }
+                QVERIFY(shop.settles());
+                QVERIFY(shop.settles());
+                after[isQuick] = lists.names("layers") + lists.names("sheets");
+                moved += after[isQuick] != before;
+            }
+            QVERIFY2(after[0] == after[1], qPrintable(steps));
+        }
+        QVERIFY(moved > 4);
     }
 
     // Moves in the lists, all of them before the host has answered the first.
