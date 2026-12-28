@@ -191,8 +191,10 @@ void WorkingCopy::change(const std::vector<doc::Id>& ids, const QString& command
 }
 
 void WorkingCopy::changeAt(const std::vector<doc::Id>& ids, const QString& command,
-                           const QJsonObject& args, const QString& failed) {
+                           const QJsonObject& args, const QString& failed,
+                           std::function<void()> lost) {
     Edit edit{ids, failed, {}};
+    edit.lost = std::move(lost);
     if (edit.ids.size() > kMostNamed)
         edit.ids.resize(kMostNamed);
     edit.isAtPlace = true;
@@ -253,6 +255,18 @@ ProjectClient::Reply WorkingCopy::step(ProjectClient::Reply reply) {
         if (!isBehind())
             emit changed();
     };
+}
+
+bool WorkingCopy::giveUp() {
+    bool isAny = false;
+    for (Edit& edit : m_edits) {
+        if (edit.revision)
+            continue;
+        isAny = true;
+        if (const auto lost = std::exchange(edit.lost, {}))
+            lost();
+    }
+    return isAny;
 }
 
 bool WorkingCopy::isBehind() const {
@@ -337,6 +351,8 @@ void WorkingCopy::edited(std::list<Edit>::iterator edit, const ProjectClient::Ou
     if (error && isShown(*edit))
         dropAfter(edit);
     const QString nothing = edit->failed;
+    if (error && edit->lost)
+        edit->lost();
     m_edits.erase(edit);
     build();
     if (error)
@@ -355,6 +371,8 @@ void WorkingCopy::dropAfter(std::list<Edit>::iterator refused) {
             std::ranges::any_of(edit->ids, [&](const doc::Id& id) { return wrong.contains(id); });
         if (isWrong) {
             m_client.cancel(edit->number);
+            if (edit->lost)
+                edit->lost();
             // Neither will this one have happened, and it can be about more objects.
             wrong.unite(IdSet(edit->ids.begin(), edit->ids.end()));
         }

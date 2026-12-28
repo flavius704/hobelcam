@@ -159,6 +159,7 @@ private:
     // Of a text that was refused. False if there are newer ones, and these have to wait.
     bool keepWords(const QString& words);
     void bringBackRefused(); // if there is room for it by now
+    void bringBackUnplaced();
     void changeShape();
     void goToNumbers(); // with the keyboard, as soon as they are there
     void beginToEditNodes();
@@ -290,6 +291,11 @@ private:
     QPointer<DrawPanel> m_drawPanel;
     QString m_unsentText; // of that panel, for the next time
     QStringList m_refusedTexts; // that newer ones were in the way of, the oldest first
+    // The host was gone before it answered to them, and there was no room to show them again. The
+    // oldest first.
+    std::vector<Drawing> m_unplaced;
+    bool m_isMissing = false; // one of those that cannot be shown again
+    QStringList m_lostWords;  // of shapes that were to be changed and were not
     // What the host was asked about last for a text along a line, and in what view. Only it knows
     // what is a group.
     struct AskedLine {

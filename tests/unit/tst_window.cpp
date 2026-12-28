@@ -7368,11 +7368,14 @@ private slots:
         writing.choose("place", 1);
         shop.go({31, 10});
         QVERIFY(writing.hasLetters());
-        // The host dies with a line chosen and words begun.
+        // The host dies with a line chosen and words begun. They are kept, and can be placed once
+        // the project is back.
         QVERIFY(killHost(shop.window.project(0)));
-        QVERIFY(!shop.canvas().drawing());
+        QVERIFY(shop.canvas().drawing());
         shop.go({40, 10});
         shop.click({40, 10});
+        QVERIFY(shop.canvas().drawing());
+        QCOMPARE(writing.text().toPlainText(), str("one"));
     }
 
     // Two outlines in one place: the free one before the locked one, and never what is hidden.
@@ -13561,7 +13564,8 @@ private slots:
         QVERIFY2(frame == u"10.00,10.00 60.00,40.00" || frame == u"-20.00,10.00 10.00,60.00",
                  qPrintable(frame));
         QCOMPARE(shop.messages,
-                 QStringList{str("What was still waiting to be done was left out.")});
+                 QStringList{str("What was still waiting to be done was left out. What you did last "
+                                 "may be missing. Look at it when the project is open again.")});
     }
 
     // An export that is refused takes the Undo behind it along, and that takes the size along.

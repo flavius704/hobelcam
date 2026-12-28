@@ -355,7 +355,15 @@ void ProjectTab::start(proto::Mode mode) {
         if (m_shapePanel)
             m_shapePanel->takeBack();
         leaveOut();
-        sayRefused(message);
+        // The panel has them again, unless it is about something else by now.
+        QString kept;
+        for (const QString& words : std::exchange(m_lostWords, {})) {
+            if (m_shapePanel && m_shapePanel->isTextChanged() && m_shapePanel->words() == words)
+                continue;
+            keepWords(words);
+            kept = u' ' + tr("The changed text is kept for the text tool.");
+        }
+        sayRefused(message + kept);
     });
     connect(copy, &WorkingCopy::stepRefused, this, &ProjectTab::leaveOut);
     connect(m_canvas, &Canvas::gestureBegan, copy, &WorkingCopy::begin);
@@ -429,11 +437,10 @@ void ProjectTab::showState() {
         delete m_importing;
         delete m_pathPanel;
         delete m_checkPanel;
-        if (std::ranges::any_of(m_waiting, [](const Waiting& each) {
-                return isEdit(each.kind) || each.kind == Waiting::Kind::History ||
-                       each.kind == Waiting::Kind::File;
-            }))
-            emit said(tr("What was still waiting to be done was left out."));
+        const bool hasWaited = std::ranges::any_of(m_waiting, [](const Waiting& each) {
+            return isEdit(each.kind) || each.kind == Waiting::Kind::History ||
+                   each.kind == Waiting::Kind::File;
+        });
         // What was drawn and written is there to be placed again, unless the person has closed the
         // project without waiting for it. Nobody knows whether the host still did what it has not
         // answered. Placed twice is better than lost.
@@ -444,6 +451,24 @@ void ProjectTab::showState() {
         for (const Waiting& each : std::exchange(m_waiting, {}))
             if (each.giveUp && !isLeftOut)
                 each.giveUp();
+        const bool isUnanswered = m_copy && m_copy->giveUp();
+        const QStringList words = std::exchange(m_lostWords, {});
+        const bool isMissing = std::exchange(m_isMissing, false) || isUnanswered;
+        QStringList left;
+        if (hasWaited)
+            left += tr("What was still waiting to be done was left out.");
+        if (!isLeftOut) {
+            for (const QString& each : words)
+                keepWords(each);
+            if (isMissing)
+                left += tr("What you did last may be missing. Look at it when the project is open "
+                           "again.");
+            if (!m_unplaced.empty())
+                left += tr("Shapes that may not have been drawn come back with their tool, one "
+                           "after the other.");
+        }
+        if (!left.isEmpty())
+            emit said(left.join(u' '));
         // Begun after the host was asked, which has closed the project by now.
         if (m_client->end() != ProjectClient::End::Closed ||
             !askAboutHalfDone([this] { emit closed(); })) {
@@ -1185,6 +1210,7 @@ void ProjectTab::useTool(const Tool& tool) {
             connect(box, &LetteringBox::changed, m_canvas, write);
             write();
         }
+        bringBackUnplaced();
         m_drawPanel->show(); // now, so that it can have the keyboard
     }
     m_canvas->setFocus();
@@ -1357,6 +1383,18 @@ void ProjectTab::bringBackRefused() {
     emit said(tr("Here is the text that was refused before."));
 }
 
+void ProjectTab::bringBackUnplaced() {
+    const Drawing* drawing = m_canvas->drawing();
+    if (!drawing)
+        return;
+    const auto next = std::ranges::find(m_unplaced, &drawing->tool(),
+                                        [](const Drawing& each) { return &each.tool(); });
+    if (next == m_unplaced.end() || !m_canvas->bringBack(*next))
+        return;
+    m_unplaced.erase(next);
+    emit said(tr("Here is a shape that may not have been drawn. Finish it, or press Escape."));
+}
+
 void ProjectTab::draw(const DrawCall& call, int number) {
     const proto::ViewLayer* layer = activeLayer();
     if (!layer) {
@@ -1374,7 +1412,17 @@ void ProjectTab::draw(const DrawCall& call, int number) {
     args.insert(text("on"), layer->id);
     // Another tool or another sheet may be there by then.
     const auto isNotDrawn = [this, number, words = args.value(text("text")).toString()] {
-        return m_canvas->drawn(number, std::nullopt) || keepWords(words);
+        const std::optional<Drawing> sent = m_canvas->sentDrawing(number);
+        if (m_canvas->drawn(number, std::nullopt))
+            return true;
+        if (words.isEmpty() && m_client->state() == ProjectClient::State::Ended) {
+            // Nobody has seen why, so it is not simply done again.
+            if (sent)
+                m_unplaced.push_back(*sent);
+            else
+                m_isMissing = true;
+        }
+        return keepWords(words);
     };
     const auto reply = [this, number, isNotDrawn](const ProjectClient::Outcome& outcome) {
         m_unanswered.erase(number);
@@ -1404,6 +1452,7 @@ void ProjectTab::draw(const DrawCall& call, int number) {
         if (m_client->view())
             showView();
         bringBackRefused();
+        bringBackUnplaced();
     };
     inTurn({Waiting::Kind::Edit,
             [this, number, command = call.command, args, reply, isNotDrawn] {
@@ -1571,9 +1620,12 @@ void ProjectTab::changeShape() {
         return emit said(tr("Something before this is still being worked out. Try it again."));
     QJsonObject args = call->args;
     args.insert(text("object"), object);
+    std::function<void()> lost;
+    if (m_shapePanel->isTextChanged())
+        lost = [this, words = m_shapePanel->words()] { m_lostWords += words; };
     m_shapePanel->follow(*call);
     m_copy->asSeen(*m_numbered.revision, [&] {
-        m_copy->changeAt({object}, call->command, args, tr("Nothing was changed."));
+        m_copy->changeAt({object}, call->command, args, tr("Nothing was changed."), lost);
     });
 }
 
@@ -2448,6 +2500,8 @@ QString ProjectTab::halfDone() const {
         return tr("What you are drawing in %1 is not finished.").arg(nameOfFile());
     if (!m_refusedTexts.isEmpty())
         return tr("A text in %1 was refused and is not placed yet.").arg(nameOfFile());
+    if (!m_unplaced.empty())
+        return tr("A shape you have drawn in %1 may not be in it yet.").arg(nameOfFile());
     return {};
 }
 
@@ -2463,6 +2517,7 @@ bool ProjectTab::askAboutHalfDone(std::function<void()> next) {
                     [this, next = std::move(next)](std::optional<qsizetype> answer) {
                         if (!answer) {
                             bringBackRefused();
+                            bringBackUnplaced();
                             refuseClose();
                             if (m_client->state() == ProjectClient::State::Ended &&
                                 m_client->end() == ProjectClient::End::Closed)
@@ -2545,6 +2600,13 @@ void ProjectTab::stayOpen() {
 // It can take minutes, or the host does not answer at all. The question goes away by itself if it
 // is finished after all.
 void ProjectTab::askToCloseWithout() {
+    // The question would take the release, and nothing would ever end the drag.
+    if (m_canvas->isHeld()) {
+        m_canvas->letGo(); // this leads to closeInTurn()
+        if (m_closeWaits)
+            m_patience.start(kPatience);
+        return;
+    }
     m_unfinished =
         ask(tr("What you asked for last is not finished yet. Close %1 without waiting for it?")
                 .arg(nameOfFile()),

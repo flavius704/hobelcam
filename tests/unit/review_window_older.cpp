@@ -1405,7 +1405,7 @@ private slots:
         }
         QVERIFY(comesBack(shop));
         action(shop.window, "Curve")->trigger();
-        const std::size_t all = 1 + made + (then == u"begin" ? 1 : 0);
+        const auto all = std::size_t(1 + made + (then == u"begin" ? 1 : 0));
         for (std::size_t n = objectsIn(shop.project()) + 1; n <= all; ++n) {
             if (!shop.canvas().drawing() || !shop.canvas().drawing()->hasWork())
                 break;
@@ -1580,6 +1580,41 @@ private slots:
         for (const QMessageBox* one : shop.window.findChildren<QMessageBox*>())
             QVERIFY2(!one->isVisible() || !one->text().startsWith(str("What you asked for last")),
                      "It waits for a button that nobody holds");
+    }
+
+    // Closing ends a drag that goes on and on, where the mouse is. What it did is there, asked
+    // about, and can be undone.
+    void dragThatOutlastsTheClosing() {
+        Workshop shop(1);
+        shop.agent.reset();
+        QCOMPARE(run(shop.project(), "project.save-as", obj({{"path", file("p.hbl")}})), QString());
+        QVERIFY(shop.settles());
+        const auto bounds = [&] {
+            return shop.project().view()->sheets[0].layers[0].drawables[0]->contours[0].bounds();
+        };
+        const geom::Bounds before = bounds();
+        shop.canvas().setSnapping(false);
+        shop.press({10, 25});
+        shop.go({60, 60});
+        shop.go({110, 125});
+        action(shop.window, "Close Project")->trigger();
+        QPointer<QMessageBox> box = question(shop.window);
+        QVERIFY(box);
+        QVERIFY2(box->text().startsWith(str("Save the changes")), qPrintable(box->text()));
+        shop.release({115, 125});
+        QVERIFY(ReviewWindowOlder::press(box, "Cancel"));
+        QVERIFY(shop.settles());
+        QVERIFY(std::abs(bounds().min.x - before.min.x - 100) < 1);
+        QVERIFY(std::abs(bounds().min.y - before.min.y - 100) < 1);
+        // The next press is one like any other.
+        shop.press({110, 125});
+        shop.go({130, 125});
+        shop.go({160, 125});
+        shop.release({160, 125});
+        QVERIFY(until([&] { return std::abs(bounds().min.x - before.min.x - 150) < 1; }));
+        action(shop.window, "Undo")->trigger();
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(until([&] { return bounds() == before; }));
     }
 
     // The name of a layer is written, but not entered yet.
