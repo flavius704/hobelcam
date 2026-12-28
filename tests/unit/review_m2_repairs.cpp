@@ -274,18 +274,26 @@ private slots:
 
     // Packed, this is a file of 4 kB. The numbers belong to no instruction, and the form is drawn
     // again until the limit stops it.
+    void numbersInAFormDrawnAgain_data() {
+        QTest::addColumn<QByteArray>("content");
+        QTest::newRow("numbers") << QByteArray("1 ").repeated(1'900'000);
+        QTest::newRow("dictionaries in an array")
+            << '[' + QByteArray("<</a<<>>>>").repeated(660'000) + ']';
+        QTest::newRow("arrays in arrays")
+            << (QByteArray(15, '[') + QByteArray(15, ']')).repeated(126'000);
+    }
     void numbersInAFormDrawnAgain() {
-        const auto packed = [](const QByteArray& content, const QByteArray& entries) {
-            return streamOf(qCompress(content, 9).sliced(4), entries + "/Filter/FlateDecode");
+        QFETCH(QByteArray, content);
+        const auto packed = [](const QByteArray& bytes, const QByteArray& entries) {
+            return streamOf(qCompress(bytes, 9).sliced(4), entries + "/Filter/FlateDecode");
         };
         const QByteArray file =
             pdfOf({{1, "<</Type/Catalog/Pages 2 0 R>>"},
                    {2, "<</Type/Pages/Kids[3 0 R]>>"},
                    {3, "<</Type/Page/Contents 4 0 R/Resources<</XObject<</F 5 0 R>>>>>>"},
                    {4, packed(QByteArray("/F Do ").repeated(400), {})},
-                   {5, packed(QByteArray("1 ").repeated(1'900'000),
-                              "/Type/XObject/Subtype/Form/BBox[0 0 99 99]")}});
-        QVERIFY(file.size() < 10'000);
+                   {5, packed(content, "/Type/XObject/Subtype/Form/BBox[0 0 99 99]")}});
+        QVERIFY(file.size() < 20'000);
         QVERIFY(ends([file] { readPdf(file, {}); }, std::chrono::seconds(60)));
     }
 };
