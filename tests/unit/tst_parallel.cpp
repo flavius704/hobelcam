@@ -945,6 +945,48 @@ private slots:
             QVERIFY2(right->size() == 1 && distance(last, beside) < 0.001, qPrintable(text(right)));
         }
     }
+
+    // A step of a few micrometres between two pieces may be left out, but neither of them may turn
+    // for it: at the free end the offset goes astray by as much as its distance is long.
+    void neighboursOfABitDoNotTurn_data() {
+        QTest::addColumn<Contour>("line");
+        QTest::addColumn<double>("by");
+        QTest::newRow("a short piece at the end")
+            << lines({{-20, 0}, {0, 0}, {0, 0.008}, {0.8, 0.008}}) << 3.0;
+        QTest::newRow("a short piece at the start")
+            << lines({{0.8, 0.008}, {0, 0.008}, {0, 0}, {-20, 0}}) << 3.0;
+        QTest::newRow("a short piece, farther")
+            << lines({{-20, 0}, {0, 0}, {0, 0.008}, {0.8, 0.008}}) << 20.0;
+        QTest::newRow("equally long pieces, far")
+            << lines({{-10, 0}, {0, 0}, {0, 0.005}, {10, 0.005}}) << 100.0;
+    }
+    void neighboursOfABitDoNotTurn() {
+        QFETCH(Contour, line);
+        QFETCH(double, by);
+        for (const LineSide side : {LineSide::Left, LineSide::Right}) {
+            const auto made = parallel(line, by, side, OffsetCorners::Round);
+            QVERIFY(made && made->size() == 1);
+            const auto beside = [&](Vec2 at, Vec2 along) {
+                const Vec2 left{-along.y, along.x};
+                return at + (side == LineSide::Left ? by : -by) * left;
+            };
+            const Vec2 first = beside(line.start(), line.segments().front().startDirection());
+            const Vec2 last = beside(line.end(), line.segments().back().endDirection());
+            QVERIFY2(distance(made->front().start(), first) < 0.02 &&
+                         distance(made->front().end(), last) < 0.02,
+                     qPrintable(text(made)));
+        }
+    }
+
+    // Two corners the same way, a little more than half a turn in all: nothing goes out and back.
+    void narrowTurnStays() {
+        const Contour line = lines({{0, 0}, {10, 0}, {10, 0.008}, {0, 0.002}});
+        const auto made = parallel(line, 3.0, LineSide::Right, OffsetCorners::Sharp);
+        QVERIFY(made && made->size() == 1);
+        // Round the square end of the turn: 10 mm there, 3 + 6 + 3 mm round it, and back.
+        const double length = made->front().length();
+        QVERIFY2(std::abs(length - 32.0) < 0.05, qPrintable(text(made)));
+    }
 };
 
 HOBEL_PARTS_TEST_MAIN(TestParallel)
