@@ -7966,19 +7966,22 @@ private slots:
         QCOMPARE(writing.text().toPlainText(), str("A"));
     }
 
-    // The first digit of 150 puts all lines on top of each other, which takes minutes.
+    // The first digit of 150 puts all lines on top of each other, which takes long.
     void slowLettersHoldUpNothing() {
         QSettings().remove(str("draw"));
         for (const bool isClosed : {false, true}) {
             auto shop = std::make_unique<Workshop>(0);
             action(shop->window, "Text")->trigger();
             const Writing writing{*shop};
+            // How long such letters take on this computer, and beside whatever else it does now.
+            QElapsedTimer timer;
+            timer.start();
             writing.text().setPlainText((str("Hamburgefonstiv ").repeated(4) + u'\n').repeated(80));
             QVERIFY(writing.hasLetters());
+            const qint64 usual = timer.elapsed();
             writing.strip.type(str("line-spacing 1"));
             QTest::qWait(700);
             QVERIFY(shop->canvas().drawing()->lettersWanted());
-            QElapsedTimer timer;
             timer.start();
             if (isClosed) {
                 shop.reset();
@@ -7987,9 +7990,12 @@ private slots:
                 QVERIFY(writing.hasLetters());
                 QCOMPARE(shop->canvas().drawing()->letters()->letters->of.lineSpacing, 1.5);
             }
-            qInfo("%s after %lld ms", isClosed ? "closed" : "wanted letters",
-                  static_cast<long long>(timer.elapsed()));
-            QVERIFY2(timer.elapsed() < 4000, qPrintable(QString::number(timer.elapsed())));
+            const qint64 now = timer.elapsed();
+            qInfo("%s after %lld ms, usually %lld", isClosed ? "closed" : "wanted letters",
+                  static_cast<long long>(now), static_cast<long long>(usual));
+            // Closing makes no letters. The slow ones take about six times as long as these, so that
+            // to wait for them is over either limit.
+            QVERIFY(now < 1000 + (isClosed ? 1 : 3) * usual);
         }
     }
 
