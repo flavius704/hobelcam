@@ -4,6 +4,7 @@
 #include "geom/shapes.h"
 #include "geom/tolerance.h"
 #include "support/test_parts.h"
+#include "support/work_timer.h"
 
 #include <algorithm>
 #include <cmath>
@@ -830,6 +831,42 @@ private slots:
                         QVERIFY2(nearest(*around, there) < kTipSlack, qPrintable(text(line)));
                 }
             }
+        }
+    }
+
+    // All that is beside the steps of the tight turns lies across each other. 700 of them once took
+    // 15 seconds.
+    void veryManyStepsInOnePlace_data() {
+        QTest::addColumn<int>("count");
+        for (const int count : {60, 200, 700, 3000})
+            QTest::addRow("%d", count) << count;
+    }
+    void veryManyStepsInOnePlace() {
+        QFETCH(int, count);
+        constexpr double kBy = 4.0;
+        const Segment curve = Segment::cubic({0, 0}, {40, 30}, {0, 30}, {40, 0});
+        ContourBuilder builder(curve.start());
+        for (int i = 1; i < count; ++i)
+            builder.lineTo(curve.pointAt(double(i) / count));
+        const Contour line = *builder.lineTo(curve.end()).open();
+        const Contour exact = *ContourBuilder(curve.start())
+                                   .cubicTo(curve.control1(), curve.control2(), curve.end())
+                                   .open();
+        // The steps leave the curve by less and less.
+        const double slack = std::max(0.005, 400.0 / count / count);
+        for (const LineSide side : {LineSide::Left, LineSide::Right}) {
+            const hobel::test::WorkTimer time;
+            const auto made = parallel(line, kBy, side, OffsetCorners::Round);
+            QVERIFY2(time.elapsed() < 6000, qPrintable(QString::number(time.elapsed())));
+            const auto wanted = parallel(exact, kBy, side, OffsetCorners::Round);
+            QVERIFY(made && wanted);
+            QCOMPARE(made->size(), wanted->size());
+            for (const auto& [some, others] : {std::pair(&*made, &*wanted), {&*wanted, &*made}})
+                for (const Contour& contour : *some)
+                    for (const Segment& segment : contour.segments()) {
+                        const double off = nearest(*others, segment.pointAt(0.5));
+                        QVERIFY2(off < slack, qPrintable(QString::number(off)));
+                    }
         }
     }
 };
