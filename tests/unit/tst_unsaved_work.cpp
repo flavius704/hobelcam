@@ -382,14 +382,25 @@ class UnsavedWork : public QObject {
             QElapsedTimer quiet;
             quiet.start();
             (void)until([&] {
-                if (!isShown(tab) && tab->client().state() != State::Ended)
+                // The page may not tell of the end yet.
+                if (!isShown(tab) &&
+                    (tab->client().state() != State::Ended || !buttonOf(tab, "Close")))
                     quiet.restart();
                 return quiet.elapsed() > 60; // it may start once more by itself
             });
         }
         return isShown(tab) ? objectsIn(tab->client()) : -1;
     }
-    // Without a window. The most of what the file has and what can be recovered.
+    // What the page of a tab without its project says.
+    static QString saysOf(const ProjectTab* tab) {
+        QStringList all;
+        for (const QLabel* label : tab->findChildren<QLabel*>())
+            if (label->isVisible() && !label->text().isEmpty())
+                all << label->text().simplified();
+        return all.join(str(" / "));
+    }
+    // Without a window. The most of what the file has and what can be recovered. The file counts
+    // if both have it: a host that is killed between the two leaves its recovery data behind.
     static int isKept(const QString& shared, QString& how) {
         int most = -1;
         const auto path = pathOf(shared);
@@ -400,7 +411,7 @@ class UnsavedWork : public QObject {
                                  {});
             client.start();
             (void)until([&] { return client.view() || client.state() == State::Ended; });
-            if (client.view() && objectsIn(client) > most) {
+            if (client.view() && objectsIn(client) >= most) {
                 most = objectsIn(client);
                 how = mode == Mode::Recover ? str("recovery") : str("file");
             }
@@ -443,6 +454,8 @@ class UnsavedWork : public QObject {
                 m_story << str("then ") + stateOf(tab);
                 const int back = comesBack(tab);
                 m_story << str("%1 in the tab").arg(back);
+                if (back < objects)
+                    m_story << saysOf(tab);
                 if (back < objects)
                     wrong << str("%1 of %2 objects come back in %3")
                                  .arg(back)
