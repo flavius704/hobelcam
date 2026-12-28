@@ -24,6 +24,7 @@ constexpr int kDeepestForm = 16;
 constexpr std::size_t kMostSaved = 1024;  // states and marks. Real files have about ten
 constexpr std::size_t kMostOperands = 64; // 33 are allowed
 constexpr qint64 kWorkForWord = 3; // beside its bytes: a short one takes as long as a long one
+constexpr qint64 kWorkForInstruction = 16; // beside its words, as looking it up takes longer
 constexpr qint64 kWorkForForm = 200;      // beside its bytes, so that empty ones cost something
 
 enum class Operator {
@@ -347,6 +348,8 @@ bool Drawing::draw(QByteArrayView content, const Value& resources, State state,
             run.operands.push_back(std::move(*next));
             continue;
         }
+        if (!work(kWorkForInstruction))
+            return false;
         const auto found = operators().constFind(word);
         if (found == operators().cend())
             mistake();
