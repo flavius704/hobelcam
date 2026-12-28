@@ -360,24 +360,26 @@ Journal::find(const JournalFolder& folder, const ProjectPath& path, const doc::R
         if (found.session->revision() == other.session->revision() &&
             savedAt(found) >= savedAt(other) &&
             !(other.unconfirmed && other.unconfirmed->hasTakenPlace()) &&
-            sameContent(found.session->project(), other.session->project())) {
+            sameContent(found.session->project(), other.session->project()) &&
+            whole->journal->m_file->sync()) {
             // It was written because the old one was in doubt: after an error of the disk that
-            // one may be whole only until the computer stops. So the exchange is finished.
+            // one may be whole only until the computer stops. So the exchange is finished,
+            // once the new one is on the disk for certain.
             old = std::optional<Found>(); // Windows replaces no file that is open
             if (!whole->journal->m_file->moveTo(file, true))
                 return mayNotChange();
             return whole;
         }
         // The old one goes on from here. Left beside it, the new one would one day be taken for
-        // the newer of the two. But it may have what the old one has lost, so it is kept.
-        if (found.session->revision() <= other.session->revision()) {
+        // the newer of the two, or go with it at the next save. But it may have what the old one
+        // has lost, so it is kept.
+        if (found.session->revision() <= other.session->revision() ||
+            savedAt(found) < savedAt(other)) {
             whole.reset(); // Windows moves no file that is open
             if (!putAside(file + kFresh))
                 return mayNotChange();
             return old;
         }
-        if (savedAt(found) < savedAt(other))
-            return old;
     } else if (!found.hasUnsaved()) {
         // Taken in place of a damaged one, it would hide that changes are missing.
         return old;
