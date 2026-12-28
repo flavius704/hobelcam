@@ -57,7 +57,9 @@ enum class LineSide { Left, Right };
 // only they can be nearer or farther than distance. It ends at right angles to the ends of the
 // contour, or where it comes within distance of one of them. A part that goes round and meets
 // itself is closed. Where the contour runs back exactly on itself, both sides go round that place
-// in an arc, with all corners.
+// in an arc, with all corners. A handle of a cubic up to tol::kJoinGap long counts as none at an
+// end or a corner if the cubic goes on another way: the result would show a hook that nobody can
+// see.
 //
 // Cubics and corners are followed as offset() does. Parts shorter than tol::kCurve are left out.
 // Far smaller distances than that can leave many tiny parts beside curves.

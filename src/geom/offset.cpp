@@ -176,6 +176,10 @@ constexpr double kNothingHidden = 0.5;
 // about one, as beside a handle that is hardly there because a file rounds its numbers. Neither
 // their directions nor its own mean anything there.
 constexpr double kTight = 8.0;
+// The longest handle in a line that nobody can see or mean, and how many times farther away the
+// other handle is at least.
+constexpr double kLongestHook = tol::kJoinGap;
+constexpr double kPlainlyLonger = 10.0;
 constexpr double kFullCircle = 2.0 * std::numbers::pi;
 constexpr double kNearlyBack = 0.75 * std::numbers::pi;
 // How many times farther apart two ways along a line are, at twice the distance from where they
@@ -950,6 +954,40 @@ bool canMove(const Contour& line, double distance) {
     return !line.closed() && std::isfinite(distance) && distance >= tol::kSamePoint;
 }
 
+// The cubic with its first handle on its start, if that handle is hardly there and points away from
+// where the curve goes. Nobody can see such a hook, but the end of a line moves at right angles to
+// it. The curve changes by less than half of the length of the handle.
+Segment withoutStartHook(const Segment& cubic) {
+    const Vec2 handle = cubic.control1() - cubic.start();
+    const Vec2 next = cubic.control2() - cubic.start();
+    const double size = length(handle);
+    if (size == 0.0 || size > kLongestHook || length(next) < kPlainlyLonger * size)
+        return cubic;
+    if (dot(handle, next) > 0.0 && std::abs(cross(handle, next)) < tol::kSmooth * dot(handle, next))
+        return cubic;
+    return Segment::cubic(cubic.start(), cubic.start(), cubic.control2(), cubic.end());
+}
+
+// At both ends, and at nodes where the line does not go on smoothly.
+Contour withoutHooks(const Contour& line) {
+    const std::vector<Segment>& drawn = line.segments();
+    std::vector<Segment> segments = drawn;
+    const auto isSmooth = [&](std::size_t next) {
+        const Vec2 end = drawn[next - 1].endDirection();
+        const Vec2 start = drawn[next].startDirection();
+        return dot(end, start) > 0.0 && std::abs(cross(end, start)) < tol::kSmooth;
+    };
+    for (std::size_t i = 0; i < segments.size(); ++i) {
+        if (segments[i].kind() != Segment::Kind::Cubic)
+            continue;
+        if (i == 0 || !isSmooth(i))
+            segments[i] = withoutStartHook(segments[i]);
+        if (i + 1 == segments.size() || !isSmooth(i + 1))
+            segments[i] = withoutStartHook(segments[i].reversed()).reversed();
+    }
+    return *Contour::fromSegments(std::move(segments), false);
+}
+
 } // namespace
 
 std::optional<std::vector<Contour>> offset(const Region& region, double distance,
@@ -985,10 +1023,11 @@ std::optional<std::vector<Contour>> offset(const Region& region, double distance
     return tidied(mergeOverlaps(swept, rest));
 }
 
-std::optional<std::vector<Contour>> parallel(const Contour& line, double distance, LineSide side,
+std::optional<std::vector<Contour>> parallel(const Contour& drawn, double distance, LineSide side,
                                              OffsetCorners corners, const GoesOn& goesOn) {
-    if (!canMove(line, distance))
+    if (!canMove(drawn, distance))
         return std::nullopt;
+    const Contour line = withoutHooks(drawn);
     const bool isLeft = side == LineSide::Left;
     OneSided moved(isLeft ? OneSided::Side::In : OneSided::Side::Out, distance, corners);
     detail::Asking asking(goesOn);
@@ -1044,7 +1083,8 @@ std::optional<std::vector<Contour>> outlineOf(const std::vector<Contour>& lines,
     Region swept{{}, FillRule::NonZero};
     detail::Asking asking(goesOn);
     asking.begin(0.0, 0.0);
-    for (const Contour& line : lines) {
+    for (const Contour& drawn : lines) {
+        const Contour line = withoutHooks(drawn);
         right.add(line, asking);
         left.add(line, asking);
         if (asking.isStopped())
