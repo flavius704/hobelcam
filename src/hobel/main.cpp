@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "doc/commands.h"
+#include "doc/system_path.h"
 #include "hobel/command_line.h"
 #include "hobel/file_reader.h"
 #include "hobel/file_writer.h"
@@ -55,16 +56,6 @@ void holdStandardStreams() {
 #endif
 }
 
-// On Unix the name of a file can be bytes that are no text. Qt puts another sign in their place,
-// and that would be the name of another file.
-bool isText([[maybe_unused]] const char* argument) {
-#ifdef Q_OS_UNIX
-    return QString::fromLocal8Bit(argument).toLocal8Bit() == argument;
-#else
-    return true; // Qt asks Windows for the words, and these here are not used
-#endif
-}
-
 bool write(std::FILE* stream, const QByteArray& bytes) {
     const auto size = std::size_t(bytes.size());
     return std::fwrite(bytes.constData(), 1, size, stream) == size && std::fflush(stream) == 0;
@@ -84,7 +75,7 @@ int main(int argc, char** argv) {
     // typed, so it does not see our arguments. This object only reads them.
     const QStringList arguments =
         std::make_unique<QCoreApplication>(argc, argv)->arguments().mid(1);
-    if (!std::all_of(argv + std::min(argc, 1), argv + argc, isText)) {
+    if (!std::all_of(argv + std::min(argc, 1), argv + argc, doc::isText)) {
         const cli::Answer refusal = cli::failure(
             arguments, cli::Exit::BadArguments,
             proto::rpcError(QStringLiteral("bad_text"),

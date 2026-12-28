@@ -71,17 +71,65 @@ private slots:
                        "cd \"$(printf 'd\\357\\277\\275')\" && \"$0\" project new in.hbl && "
                        "cp in.hbl before && cp in.hbl \"$(printf '../d\\377/in.hbl')\""),
                  0);
-        shell("cd \"$(printf 'd\\377')\" && \"$0\" layer add in.hbl --sheet s1 --name Holes");
-        QEXPECT_FAIL("", "Open: the file in the folder with the other name is changed", Continue);
+        const auto isRefused = [&](const QByteArray& script) {
+            const int code = shell(script + " --json");
+            const auto error = QJsonDocument::fromJson(m_error).object().value(u"error").toObject();
+            return code != 0 && error.value(u"code").toString() == u"invalid_path";
+        };
+        QVERIFY2(isRefused("cd \"$(printf 'd\\377')\" && "
+                           "\"$0\" layer add in.hbl --sheet s1 --name Holes"),
+                 m_error);
         QCOMPARE(shell("cd \"$(printf 'd\\357\\277\\275')\" && cmp in.hbl before"), 0);
 
         QCOMPARE(shell("\"$0\" project new \"$(printf 'f\\357\\277\\275.hbl')\" && "
                        "cp f*.hbl before && cp before \"$(printf 'f\\377.hbl')\" && "
                        "ln -s \"$(printf 'f\\377.hbl')\" link.hbl"),
                  0);
-        shell("\"$0\" layer add link.hbl --sheet s1 --name Holes");
-        QEXPECT_FAIL("", "Open: another file than that of the link is changed", Continue);
+        QVERIFY2(isRefused("\"$0\" layer add link.hbl --sheet s1 --name Holes"), m_error);
         QCOMPARE(shell("cmp \"$(printf 'f\\357\\277\\275.hbl')\" before"), 0);
+    }
+
+    void bytesThatWereNotTypedOfOtherFiles() {
+        const auto refusedWith = [&](const QByteArray& script) {
+            const int code = shell(script + " --json");
+            const auto error = QJsonDocument::fromJson(m_error).object().value(u"error").toObject();
+            return code == 1 || code == 2 ? error.value(u"code").toString() : QString::number(code);
+        };
+        const QString kPath = QStringLiteral("invalid_path");
+        QCOMPARE(shell("mkdir \"$(printf 'd\\377')\" \"$(printf 'd\\357\\277\\275')\" && "
+                       "ln -s \"$(printf 'd\\377')\" folder && \"$0\" project new a.hbl && "
+                       "echo mine > \"$(printf 'd\\357\\277\\275/a.svg')\" && "
+                       "ln -s \"$(printf 'd\\377/a.svg')\" link.svg"),
+                 0);
+        const auto isUntouched = [&] {
+            return shell("cd \"$(printf 'd\\357\\277\\275')\" && test \"$(ls)\" = a.svg && "
+                         "test \"$(cat a.svg)\" = mine") == 0;
+        };
+        // A new project behind a link, a file from the current folder, and one behind a link that
+        // leads nowhere yet and then to a file.
+        QCOMPARE(refusedWith("\"$0\" project new folder/b.hbl"), kPath);
+        QVERIFY(isUntouched());
+        QCOMPARE(refusedWith("p=\"$PWD/a.hbl\" && cd \"$(printf 'd\\377')\" && "
+                             "\"$0\" project export \"$p\" --sheet s1 --file a.svg"),
+                 kPath);
+        QVERIFY(isUntouched());
+        const QByteArray over = "\"$0\" project export a.hbl --sheet s1 --file link.svg "
+                                "--overwrite true";
+        QCOMPARE(refusedWith(over), QStringLiteral("not_a_file"));
+        QVERIFY(isUntouched());
+        QCOMPARE(shell("echo old > \"$(printf 'd\\377/a.svg')\""), 0);
+        QCOMPARE(refusedWith(over), QStringLiteral("not_a_file"));
+        QVERIFY(isUntouched());
+        QCOMPARE(shell("test \"$(cat \"$(printf 'd\\377/a.svg')\")\" = old"), 0);
+
+        // With the whole path of the file the folder does not matter.
+        QCOMPARE(
+            shell("p=\"$PWD\" && cd \"$(printf 'd\\377')\" && \"$0\" project export "
+                  "\"$p/a.hbl\" --sheet s1 --file \"$p/whole.svg\" && test -s \"$p/whole.svg\""),
+            0);
+        // Without its folder the system has no name for it.
+        QCOMPARE(refusedWith("mkdir gone && cd gone && rmdir ../gone && \"$0\" project new c.hbl"),
+                 kPath);
     }
 
     void saysWhatIsWrong() {

@@ -31,7 +31,8 @@ projects. See [mcp.md](mcp.md).
 - After `--` nothing is an option any more, for a project whose name starts with a dash.
 - Files are looked for from the current directory.
 - Names and texts have to be UTF-8. A file whose name is not, as some old disks have them, needs
-  another name first. `hobel` refuses such a command line with exit code 2.
+  another name first. `hobel` refuses such a command line with exit code 2. If the current folder or
+  the target of a link has such a name, it refuses with `invalid_path`.
 - `hobel import <project.hbl> <file>` is short for `hobel project import <project.hbl> --file <file>`,
   and `export` for `project export` in the same way. `hobel check <project.hbl>` is short for
   `hobel project check <project.hbl>`. That it found something is no failure: the exit code is 0, and

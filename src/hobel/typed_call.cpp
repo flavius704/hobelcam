@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "hobel/typed_call.h"
 
+#include "doc/system_path.h"
 #include "json/json.h"
 
 #include <QDir>
@@ -128,35 +129,45 @@ bool isFile(const Field& field) {
     return field.type == ValueType::InputFile || field.type == ValueType::OutputFile;
 }
 
-// The host has another working directory. Leaves everything of a wrong type for check().
+// The host has another working directory. Leaves everything of a wrong type for check(). `isLost`
+// if there is no way to say where a file is looked for.
 QJsonObject withAbsolutePaths(const doc::Registry& commands, const Command& command,
-                              QJsonObject args);
+                              QJsonObject args, bool& isLost);
 
 QJsonValue withAbsolutePaths(const doc::Registry& commands, const Field& field,
-                             const QJsonValue& value) {
+                             const QJsonValue& value, bool& isLost) {
     if (value.isArray()) {
         QJsonArray items;
         for (const QJsonValue& item : value.toArray())
-            items.append(withAbsolutePaths(commands, field, item));
+            items.append(withAbsolutePaths(commands, field, item, isLost));
         return items;
     }
-    if (isFile(field))
-        return value.toString().isEmpty()
-                   ? value
-                   : QJsonValue(QDir::current().absoluteFilePath(value.toString()));
+    if (isFile(field)) {
+        const QString path = value.toString();
+        if (path.isEmpty())
+            return value;
+        const auto folder = doc::currentFolder();
+        if (!folder && QDir::isRelativePath(path)) {
+            isLost = true;
+            return value;
+        }
+        return QDir(folder.value_or(QString())).absoluteFilePath(path);
+    }
     QJsonObject call = value.toObject();
     const Command* const step = commands.find(call.value(u"name").toString());
     if (!step || !call.value(u"args").isObject())
         return value;
-    call.insert(text("args"), withAbsolutePaths(commands, *step, call.value(u"args").toObject()));
+    call.insert(text("args"),
+                withAbsolutePaths(commands, *step, call.value(u"args").toObject(), isLost));
     return call;
 }
 
 QJsonObject withAbsolutePaths(const doc::Registry& commands, const Command& command,
-                              QJsonObject args) {
+                              QJsonObject args, bool& isLost) {
     for (const Field& field : command.arguments)
         if ((isFile(field) || field.type == ValueType::Call) && args.contains(field.name))
-            args.insert(field.name, withAbsolutePaths(commands, field, args.value(field.name)));
+            args.insert(field.name,
+                        withAbsolutePaths(commands, field, args.value(field.name), isLost));
     return args;
 }
 
@@ -219,7 +230,15 @@ public:
             m_given.insert(text(kSteps), std::get<Steps>(steps).calls);
             call.lines = std::get<Steps>(steps).lines;
         }
-        m_given = withAbsolutePaths(m_commands, m_command, m_given);
+        bool isLost = false;
+        m_given = withAbsolutePaths(m_commands, m_command, m_given, isLost);
+        if (isLost)
+            return TypedError{
+                Error{text("invalid_path"),
+                      text("The current folder is gone, or its name is not UTF-8."),
+                      text("Give the whole path of the file, or the folder another name."),
+                      {}},
+                {}};
         if (const auto checked = m_commands.check(m_command, m_given); !checked) {
             Error error = checked.error();
             if (error.hint.isEmpty())

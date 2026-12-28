@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "shell/file_inbox.h"
 
+#include "doc/system_path.h"
 #include "proto/frame.h"
 #include "proto/host_finder.h"
 #include "proto/private_dir.h"
 
 #include <QCoreApplication>
 #include <QDeadlineTimer>
+#include <QDir>
 #include <QFileOpenEvent>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -49,6 +51,20 @@ std::optional<QJsonObject> readObject(proto::FrameReader& reader, const QByteArr
 }
 
 } // namespace
+
+StartFiles startFiles(const QStringList& arguments, const char* const* asBytes) {
+    const auto folder = doc::currentFolder();
+    StartFiles result;
+    for (const QString& argument : arguments) {
+        // On Windows Qt takes the words from the system, and these need not be as many.
+        const bool isText = !*asBytes || doc::isText(*asBytes++);
+        if (isText && (folder || QDir::isAbsolutePath(argument)))
+            result.files << QDir(folder.value_or(QString())).absoluteFilePath(argument);
+        else
+            result.refused << argument;
+    }
+    return result;
+}
 
 FileInbox::FileInbox(proto::Registry registry, QObject* parent)
     : QObject(parent), m_registry(std::move(registry)) {

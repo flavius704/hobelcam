@@ -12,6 +12,7 @@
 #include <QMessageBox>
 #include <QThread>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <string>
@@ -69,10 +70,14 @@ int main(int argc, char** argv) {
         QMessageBox::critical(nullptr, QStringLiteral("HobelCAM"), registry.error().message);
         return 1;
     }
-    // The folder they are named from can be another one for the window that opens them.
-    QStringList files = QApplication::arguments().mid(1);
-    for (QString& file : files)
-        file = QDir::current().absoluteFilePath(file);
+    const auto [files, refused] =
+        hobel::shell::startFiles(QApplication::arguments().mid(1), argv + std::min(argc, 1));
+    if (!refused.isEmpty())
+        QMessageBox::warning(
+            nullptr, QStringLiteral("HobelCAM"),
+            QApplication::translate("Shell", "Not opened, as the name of the file or of its folder "
+                                             "is not UTF-8:\n%1\nGive it another name first.")
+                .arg(refused.join(u'\n')));
     using namespace std::chrono_literals;
     hobel::shell::FileInbox inbox(registry.value());
     // The window that is there can still be starting, or just going.

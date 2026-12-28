@@ -11,6 +11,8 @@
 #include <QTemporaryDir>
 #include <QTest>
 
+#include <array>
+#include <filesystem>
 #include <future>
 #include <memory>
 
@@ -41,6 +43,29 @@ class FileInboxTest : public QObject {
     }
 
 private slots:
+#ifdef Q_OS_UNIX
+    void filesFromTheStart() {
+        const std::array<const char*, 4> typed{"a.hbl", "/x/f\377.hbl", "/x/\xc4\x85.hbl", nullptr};
+        const QStringList shown{QString::fromUtf8(typed[0]), QString::fromUtf8(typed[1]),
+                                QString::fromUtf8(typed[2])};
+        const shell::StartFiles start = shell::startFiles(shown, typed.data());
+        QCOMPARE(start.files, (QStringList{QDir::current().absoluteFilePath(shown[0]), shown[2]}));
+        QCOMPARE(start.refused, QStringList{shown[1]});
+
+        // From a folder with such a name only whole paths can be passed on.
+        const QString before = QDir::currentPath();
+        const std::filesystem::path odd =
+            std::filesystem::path(m_dir->path().toStdString()) / "d\377";
+        std::filesystem::create_directory(odd);
+        std::filesystem::current_path(odd);
+        const shell::StartFiles there = shell::startFiles(shown, typed.data());
+        std::filesystem::current_path(before.toStdString());
+        std::filesystem::remove(odd);
+        QCOMPARE(there.files, QStringList{shown[2]});
+        QCOMPARE(there.refused, shown.first(2));
+    }
+#endif
+
     void init() {
         m_dir = std::make_unique<QTemporaryDir>();
         QVERIFY(m_dir->isValid());
