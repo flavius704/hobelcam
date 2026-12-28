@@ -932,7 +932,11 @@ private slots:
         QTest::newRow("nodes, two keys") << str("Edit Nodes") << str("keys");
         QTest::newRow("nodes, removed and then a key") << str("Edit Nodes") << str("remove, key");
         QTest::newRow("nodes, a drag") << str("Edit Nodes") << str("drag");
+        QTest::newRow("nodes, a drag and then a key") << str("Edit Nodes") << str("drag, key");
+        QTest::newRow("nodes, a key that is held") << str("Edit Nodes") << str("hold");
+        QTest::newRow("nodes, cut") << str("Edit Nodes") << str("divide");
         QTest::newRow("numbers") << str("Transform Tool") << str("mirror");
+        QTest::newRow("numbers, twice") << str("Transform Tool") << str("mirror, turn");
         QTest::newRow("scissors, a piece") << str("Scissors") << str("cut piece");
         QTest::newRow("scissors, an object") << str("Scissors") << str("cut object");
         QTest::newRow("a corner") << str("Bevel Corners...") << str("corner");
@@ -972,24 +976,54 @@ private slots:
             const auto act = [&] {
                 if (what.contains(u"remove"))
                     shop.key(Qt::Key_Backspace);
-                if (what.contains(u"key"))
+                if (what.contains(u"key") && !what.startsWith(u"drag"))
                     shop.key(Qt::Key_Left);
                 if (what == u"keys")
                     shop.key(Qt::Key_Down);
-                if (what == u"drag") {
+                if (what == u"hold")
+                    QTest::keyPress(&shop.canvas(), Qt::Key_Left);
+                if (what == u"divide")
+                    shop.key(Qt::Key_C);
+                if (what.startsWith(u"drag")) {
                     shop.press({10, 10});
                     shop.go({5, 30});
                     shop.go({5, 60});
                     shop.release({5, 60});
                 }
-                if (what == u"mirror")
+                if (what == u"drag, key") {
+                    if (!isClosing && !shop.settles())
+                        return;
+                    shop.key(Qt::Key_Down);
+                }
+                // From where it is seen now, or was before the key.
+                if (what.endsWith(u"again")) {
+                    if (!isClosing && !shop.settles())
+                        return;
+                    shop.press(what.startsWith(u"drag") ? geom::Vec2{60, 40} : geom::Vec2{10, 40});
+                    shop.go({80, 50});
+                    shop.go({90, 70});
+                    shop.release({90, 70});
+                }
+                if (what.startsWith(u"mirror"))
                     shop.window.project(0)->findChild<QPushButton*>(str("mirrorSides"))->click();
-                if (what == u"cut piece")
+                if (what == u"mirror, turn")
+                    shop.window.project(0)->findChild<QPushButton*>(str("mirrorSides"))->click();
+                if (what.startsWith(u"cut piece"))
                     shop.click({50, 40});
+                if (what.endsWith(u"cut other")) {
+                    if (!isClosing && !shop.settles())
+                        return;
+                    shop.click({10, 25});
+                }
                 if (what == u"cut object")
                     shop.click({230, 25});
-                if (what == u"corner")
+                if (what.startsWith(u"corner"))
                     shop.click({12, 12});
+                if (what.endsWith(u"other corner")) {
+                    if (!isClosing && !shop.settles())
+                        return;
+                    shop.click({58, 38});
+                }
                 if (what == u"run")
                     action(shop.window, tool.toUtf8().constData())->trigger();
             };
@@ -1011,6 +1045,8 @@ private slots:
             } else {
                 act();
             }
+            if (what == u"hold")
+                QTest::keyRelease(&shop.canvas(), Qt::Key_Left);
             const bool isDone = until([&] { return shop.project().seen() > before; });
             said = shop.messages.join(u'|');
             if (!isDone || !shop.settles())
@@ -1025,7 +1061,22 @@ private slots:
         };
         const std::vector<geom::Contour> expected = shapes(false);
         QVERIFY2(!expected.empty(), qPrintable(said));
-        QVERIFY(shapes(true) == expected);
+        const std::vector<geom::Contour> done = shapes(true);
+        const auto told = [](const std::vector<geom::Contour>& all) {
+            QString text;
+            for (const geom::Contour& each : all) {
+                const geom::Bounds box = each.bounds();
+                text += str("[%1 pieces, %2 %3 to %4 %5] ")
+                            .arg(each.segments().size())
+                            .arg(box.min.x)
+                            .arg(box.min.y)
+                            .arg(box.max.x)
+                            .arg(box.max.y);
+            }
+            return text;
+        };
+        QVERIFY2(done == expected,
+                 qPrintable(str("%1 | %2| %3").arg(said, told(expected), told(done))));
     }
 
     // Numbers are an order like any other.
