@@ -225,15 +225,18 @@ public:
         std::map<std::size_t, std::map<std::size_t, std::optional<Contour>>> changes;
         for (std::size_t i = 0; i < outcome.contours.size(); ++i) {
             const std::vector<std::size_t>& sources = outcome.sources[i];
-            if (!m_pace.goesOn(sources.size()))
+            if (!m_pace.goesOn())
                 return CommandContext::cancelled();
             const bool isClosed = outcome.contours[i].closed();
             ++(isClosed ? m_closed : m_open);
             m_joined += qint64(sources.size()) - (isClosed ? 0 : 1);
             if (sources.size() == 1 && !isClosed)
                 continue;
-            for (const std::size_t source : sources)
+            for (const std::size_t source : sources) {
+                if (!m_pace.goesOn())
+                    return CommandContext::cancelled();
                 changes[origins[source].sibling][origins[source].contour] = std::nullopt;
+            }
             const Origin& lowest = origins[std::ranges::min(sources)];
             changes[lowest.sibling][lowest.contour] = std::move(outcome.contours[i]);
         }

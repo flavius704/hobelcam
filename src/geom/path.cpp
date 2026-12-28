@@ -1055,6 +1055,8 @@ JoinOutcome join(const std::vector<Contour>& contours, double gap, JoinRule rule
     std::vector<std::size_t> group(contours.size());
     std::vector<double> lengths(contours.size()); // of the chain, at its root
     for (std::size_t i = 0; i < group.size(); ++i) {
+        if (!asking.mayGoOn(kLinked, kStepsEach / 5 * contours[i].segments().size()))
+            return stopped();
         group[i] = i;
         lengths[i] = contours[i].length();
     }
