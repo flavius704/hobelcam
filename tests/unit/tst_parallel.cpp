@@ -869,6 +869,82 @@ private slots:
                     }
         }
     }
+
+    // What nobody can see gets no corners as large as the distance.
+    void bitsThatNobodyCanSee_data() {
+        QTest::addColumn<Contour>("drawn");
+        QTest::addColumn<Contour>("meant");
+        const Contour straight = lines({{-10, 0}, {10, 0}});
+        const Contour angle = lines({{-10, 0}, {0, 0}, {0, 10}});
+        QTest::newRow("at the end") << lines({{-10, 0}, {10, 0}, {10, 0.001}}) << straight;
+        QTest::newRow("at the start") << lines({{-10.004, 0.008}, {-10, 0}, {10, 0}}) << straight;
+        QTest::newRow("back at the end") << lines({{-10, 0}, {10, 0}, {9.995, 0}}) << straight;
+        QTest::newRow("wandering at the end")
+            << lines({{-10, 0}, {10, 0}, {10, 7e-6}, {9.999991, 2e-6}, {10.000003, -5e-6}})
+            << straight;
+        QTest::newRow("out and back")
+            << lines({{-10, 0}, {0, 0}, {0, 0.001}, {0, 0}, {10, 0}}) << straight;
+        QTest::newRow("out and nearly back")
+            << lines({{-10, 0}, {0, 0}, {0, 0.006}, {0.005, 0}, {10, 0}}) << straight;
+        QTest::newRow("too far at a corner")
+            << lines({{-10, 0}, {0.002, 0}, {0, 0}, {0, 10}}) << angle;
+        QTest::newRow("at an arc")
+            << *ContourBuilder({-10, 0})
+                    .lineTo({0, 0})
+                    .lineTo({-0.003, 0.004})
+                    .lineTo({0, 0})
+                    .arcTo({10, 10}, 0.4)
+                    .open()
+            << *ContourBuilder({-10, 0}).lineTo({0, 0}).arcTo({10, 10}, 0.4).open();
+        // These were meant, or they are how a curve was drawn.
+        const auto itself = [](const char* name, const Contour& line) {
+            QTest::newRow(name) << line << line;
+        };
+        itself("a bevel", lines({{-10, 0}, {0, 0}, {0.005, 0.005}, {0.005, 10}}));
+        itself("one that can be seen", lines({{-10, 0}, {10, 0}, {10, 0.02}}));
+        itself("one beside a short piece", lines({{0, 0}, {0.05, 0}, {0.05, 0.008}}));
+        std::vector<Vec2> steps;
+        for (int i = 0; i <= 200; ++i)
+            steps.push_back({0.5 * std::cos(0.015 * i), 0.5 * std::sin(0.015 * i)});
+        itself("a curve in short steps", lines(steps));
+    }
+    void bitsThatNobodyCanSee() {
+        QFETCH(Contour, drawn);
+        QFETCH(Contour, meant);
+        const bool isItself = drawn.segments() == meant.segments();
+        for (const OffsetCorners corners :
+             {OffsetCorners::Round, OffsetCorners::Sharp, OffsetCorners::Bevel}) {
+            const auto isMade = [&](const std::optional<std::vector<Contour>>& made,
+                                    const std::optional<std::vector<Contour>>& wanted) {
+                if (!made || !wanted || made->size() != wanted->size())
+                    return false;
+                for (const auto& [some, others] : {std::pair(&*made, &*wanted), {&*wanted, &*made}})
+                    for (const Contour& contour : *some)
+                        for (const Segment& segment : contour.segments())
+                            for (const double t : {0.0, 0.5})
+                                if (nearest(*others, segment.pointAt(t)) > 0.02)
+                                    return false;
+                return true;
+            };
+            for (const LineSide side : {LineSide::Left, LineSide::Right}) {
+                const auto made = parallel(drawn, 3.0, side, corners);
+                QVERIFY2(isMade(made, parallel(meant, 3.0, side, corners)), qPrintable(text(made)));
+            }
+            for (const LineEnds ends : {LineEnds::Round, LineEnds::Flat}) {
+                const auto made = outlineOf({drawn}, 3.0, corners, ends);
+                QVERIFY2(isMade(made, outlineOf({meant}, 3.0, corners, ends)),
+                         qPrintable(text(made)));
+            }
+            if (!isItself || corners != OffsetCorners::Round)
+                continue;
+            // The corners of a bevel or of a piece that can be seen are still there.
+            const auto right = parallel(drawn, 3.0, LineSide::Right, corners);
+            const Vec2 last = right->front().end();
+            const Vec2 along = drawn.segments().back().endDirection();
+            const Vec2 beside = drawn.end() + 3.0 * Vec2{along.y, -along.x};
+            QVERIFY2(right->size() == 1 && distance(last, beside) < 0.001, qPrintable(text(right)));
+        }
+    }
 };
 
 HOBEL_PARTS_TEST_MAIN(TestParallel)

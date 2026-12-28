@@ -183,6 +183,8 @@ constexpr double kTight = 8.0;
 // other handle is at least.
 constexpr double kLongestHook = tol::kJoinGap;
 constexpr double kPlainlyLonger = 10.0;
+// A piece so many times longer than a gap can start at its other side: it hardly turns.
+constexpr double kTakesGap = 100.0;
 // Shorter steps of an open line are taken together.
 constexpr double kStep = 10.0 * tol::kSamePoint;
 constexpr double kFullCircle = 2.0 * std::numbers::pi;
@@ -190,6 +192,25 @@ constexpr double kNearlyBack = 0.75 * std::numbers::pi;
 // How many times farther apart two ways along a line are, at twice the distance from where they
 // were the same, if one of them has turned a corner. At a tip that is less than ten.
 constexpr double kSuddenly = 100.0;
+
+double sizeOf(const Segment& segment) {
+    const Bounds box = segment.bounds();
+    return geom::distance(box.min, box.max);
+}
+
+// The same from a place next to its start.
+Segment startingAt(Vec2 start, const Segment& segment) {
+    switch (segment.kind()) {
+    case Segment::Kind::Line:
+        break;
+    case Segment::Kind::Arc:
+        return Segment::arc(start, segment.end(), segment.bulge());
+    case Segment::Kind::Cubic:
+        return Segment::cubic(start, segment.control1() + (start - segment.start()),
+                              segment.control2(), segment.end());
+    }
+    return Segment::line(start, segment.end());
+}
 
 // What the edges of a merged region cover when they move to one side, and what is at their
 // corners. With round ones that is every point on that side within the distance: the place of the
@@ -292,25 +313,6 @@ private:
         Vec2 last;
     };
 
-    static double sizeOf(const Segment& segment) {
-        const Bounds box = segment.bounds();
-        return geom::distance(box.min, box.max);
-    }
-
-    // The same from a place next to its start.
-    static Segment from(Vec2 start, const Segment& segment) {
-        switch (segment.kind()) {
-        case Segment::Kind::Line:
-            break;
-        case Segment::Kind::Arc:
-            return Segment::arc(start, segment.end(), segment.bulge());
-        case Segment::Kind::Cubic:
-            return Segment::cubic(start, segment.control1() + (start - segment.start()),
-                                  segment.control2(), segment.end());
-        }
-        return Segment::line(start, segment.end());
-    }
-
     // The edges of an open contour, each from the end of the one before. Steps that nobody can see
     // are taken together until they get somewhere: left out one by one they would leave gaps, and
     // the corners at both ends of a gap know nothing of each other.
@@ -329,7 +331,8 @@ private:
                 at = segment.end();
                 continue;
             }
-            const Segment next = isStep ? Segment::line(at, segment.end()) : from(at, segment);
+            const Segment next =
+                isStep ? Segment::line(at, segment.end()) : startingAt(at, segment);
             if (sizeOf(next) >= kStep) {
                 m_edges.push_back(next);
                 at = next.end();
@@ -338,7 +341,7 @@ private:
         // What is left goes no farther than one step.
         const Vec2 end = contour.segments().back().end();
         if (!m_edges.empty() && !(at == end) && !isLongArc(m_edges.back()))
-            m_edges.back() = from(end, m_edges.back().reversed()).reversed();
+            m_edges.back() = startingAt(end, m_edges.back().reversed()).reversed();
         straightenSteps();
     }
 
@@ -1059,6 +1062,90 @@ bool canMove(const Contour& line, double distance) {
     return !line.closed() && std::isfinite(distance) && distance >= tol::kSamePoint;
 }
 
+double angleBetween(Vec2 a, Vec2 b) {
+    return std::abs(std::atan2(cross(a, b), dot(a, b)));
+}
+
+// How far the direction turns in all, both ways counted, from the end of `before` to the start of
+// `after`, along the pieces between them. Either may be missing at an end of the line.
+double turnedAlong(const Segment* before, std::span<const Segment> pieces, const Segment* after) {
+    double turned = 0.0;
+    std::optional<Vec2> last;
+    if (before)
+        last = before->endDirection();
+    for (const Segment& piece : pieces) {
+        if (last)
+            turned += angleBetween(*last, piece.startDirection());
+        turned += piece.kind() == Segment::Kind::Arc
+                      ? 4.0 * std::abs(std::atan(piece.bulge()))
+                      : angleBetween(piece.startDirection(), piece.endDirection());
+        last = piece.endDirection();
+    }
+    if (last && after)
+        turned += angleBetween(*last, after->startDirection());
+    return turned;
+}
+
+// The line without what nobody can see beside plainly longer pieces: at a free end what goes
+// another way, elsewhere what goes out and back. An offset would follow each of them with corners
+// as large as its distance. What turns one way only, as a small bevel does, was meant, and where
+// one short piece follows the other they are how a curve was drawn.
+Contour withoutStubs(const Contour& line) {
+    const std::vector<Segment>& drawn = line.segments();
+    std::vector<Segment> kept;
+    for (std::size_t i = 0; i < drawn.size();) {
+        const Vec2 start = drawn[i].start();
+        std::size_t end = i;
+        double reach = 0.0;
+        for (; end < drawn.size() && sizeOf(drawn[end]) <= kLongestHook; ++end) {
+            const double to = geom::distance(start, drawn[end].end());
+            if (to > kLongestHook)
+                break;
+            reach = std::max({reach, to, sizeOf(drawn[end])});
+        }
+        if (end == i) {
+            kept.push_back(drawn[i++]);
+            continue;
+        }
+        const std::span<const Segment> few(drawn.data() + i, end - i);
+        const Segment* before = kept.empty() ? nullptr : &kept.back();
+        const Segment* after = end == drawn.size() ? nullptr : &drawn[end];
+        const auto isLonger = [&](const Segment* piece) {
+            return !piece || sizeOf(*piece) >= kPlainlyLonger * reach;
+        };
+        i = end;
+        const double turned = turnedAlong(before, few, after);
+        const double direct = before && after ? turnedAlong(before, {}, after) : 0.0;
+        const bool isHidden = (before || after) && isLonger(before) && isLonger(after) &&
+                              turned > direct + tol::kSmooth;
+        if (isHidden && !(before && after))
+            continue;
+        if (isHidden) {
+            const Vec2 from = before->end();
+            const Vec2 to = after->start();
+            // An arc of more than half a turn can become quite another one.
+            const auto takesGap = [&](const Segment& piece) {
+                return (piece.kind() != Segment::Kind::Arc || std::abs(piece.bulge()) <= 1.0) &&
+                       geom::distance(piece.start(), piece.end()) >=
+                           kTakesGap * geom::distance(from, to);
+            };
+            if (from == to)
+                continue;
+            if (takesGap(*after)) {
+                kept.push_back(startingAt(from, *after));
+                ++i;
+                continue;
+            }
+            if (takesGap(*before)) {
+                kept.back() = startingAt(to, before->reversed()).reversed();
+                continue;
+            }
+        }
+        kept.insert(kept.end(), few.begin(), few.end());
+    }
+    return *Contour::fromSegments(std::move(kept), false);
+}
+
 // The cubic with its first handle on its start, if that handle is hardly there and points away from
 // where the curve goes. Nobody can see such a hook, but the end of a line moves at right angles to
 // it. The curve changes by less than half of the length of the handle.
@@ -1227,7 +1314,7 @@ std::optional<std::vector<Contour>> parallel(const Contour& drawn, double distan
                                              OffsetCorners corners, const GoesOn& goesOn) {
     if (!canMove(drawn, distance))
         return std::nullopt;
-    const Contour line = withoutHooks(drawn);
+    const Contour line = withoutHooks(withoutStubs(drawn));
     const bool isLeft = side == LineSide::Left;
     OneSided moved(isLeft ? OneSided::Side::In : OneSided::Side::Out, distance, corners);
     detail::Asking asking(goesOn);
@@ -1290,7 +1377,7 @@ std::optional<std::vector<Contour>> outlineOf(const std::vector<Contour>& lines,
     detail::Asking asking(goesOn);
     asking.begin(0.0, 0.0);
     for (const Contour& drawn : lines) {
-        const Contour line = withoutHooks(drawn);
+        const Contour line = withoutHooks(withoutStubs(drawn));
         right.add(line, asking);
         left.add(line, asking);
         if (asking.isStopped())
