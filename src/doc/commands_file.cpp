@@ -91,7 +91,8 @@ std::vector<Command> detail::fileCommands() {
         "command line does at once. Needed if "
         "project.open is refused with recovery_required. To give the changes up, close the "
         "project with discard. Refused with not_found if there is nothing to recover, where "
-        "data.moved_to names the file if a project.save-as had just moved it there, and with "
+        "data.moved_to names the file if a project.save-as had just moved it there and "
+        "data.also_moved_to lists older ones of which the same is true, and with "
         "damaged if what is there cannot be read. After that project.open works again."));
     all.push_back(declareForHost(
         "project.save", "Save the project to its file.", kProject,

@@ -73,6 +73,8 @@ public:
     const doc::Error& error() const { return m_error; }
     // Whether a save-as was under way at the end, or had ended without word of the new path.
     bool mayHaveMoved() const { return m_mayHaveMoved; }
+    // The path that this one had asked for then. Empty if it was someone else.
+    const QString& movesTo() const { return m_movesTo; }
 
     // Null before the first one.
     const proto::ViewPtr& view() const { return m_reader.view(); }
@@ -211,6 +213,7 @@ private:
     bool m_isClosing = false;
     bool m_isClosed = false; // the host has agreed to it
     bool m_mayHaveMoved = false;
+    QString m_movesTo;
     End m_end = End::Closed;
     doc::Error m_error;
 

@@ -504,6 +504,28 @@ void ProjectTab::showState() {
     emit changed();
 }
 
+// Where the host that found nothing under the old path says the project went.
+std::optional<proto::ProjectPath> ProjectTab::movedTo() const {
+    using proto::ProjectPath;
+    const QJsonObject& told = m_client->error().data;
+    QStringList files{told.value(text("moved_to")).toString()};
+    for (const QJsonValue& file : told.value(text("also_moved_to")).toArray())
+        files << file.toString();
+    const auto asked = ProjectPath::of(m_movesTo, ProjectPath::For::Existing);
+    std::optional<ProjectPath> newest;
+    for (const QString& file : files) {
+        const auto path = ProjectPath::of(file, ProjectPath::For::Existing);
+        if (!path)
+            continue;
+        // The others only go by the times of the files.
+        if (asked && asked.value().key() == path.value().key())
+            return path.value();
+        if (!newest)
+            newest = path.value();
+    }
+    return newest;
+}
+
 void ProjectTab::showEnd() {
     using End = ProjectClient::End;
     using proto::Mode;
@@ -515,17 +537,18 @@ void ProjectTab::showEnd() {
     const doc::Error& error = m_client->error();
     const bool wasRecovering = m_tried == Mode::Recover;
     // A host that stopped while it brought the project back has said nothing new about that.
-    if (end != End::Failed)
-        m_mayHaveMoved =
-            m_client->mayHaveMoved() || (m_mayHaveMoved && wasRecovering && !m_client->view());
+    if (end != End::Failed && (m_client->mayHaveMoved() || !wasRecovering || m_client->view())) {
+        m_mayHaveMoved = m_client->mayHaveMoved();
+        m_movesTo = m_client->movesTo();
+    }
     if (end == End::Failed && wasRecovering && error.code == u"not_found" && !m_isLeaving) {
         // It stopped just after a save-as, and what is under the old path is older. Only if this
         // window has seen one begin: such a trace can also be from another day.
-        const QString file = error.data.value(text("moved_to")).toString();
-        const bool hasMoved = m_mayHaveMoved && !file.isEmpty();
+        const bool hasMoved = m_mayHaveMoved && error.data.contains(text("moved_to"));
         if (hasMoved)
-            if (const auto path = proto::ProjectPath::of(file, proto::ProjectPath::For::Existing)) {
-                m_path = path.value();
+            if (const auto path = movedTo()) {
+                m_movedFrom = nameOfFile();
+                m_path = *path;
                 m_mode = Mode::Open;
                 m_args = {};
                 start(Mode::Recover);
@@ -579,6 +602,9 @@ void ProjectTab::showNotes() {
     if (std::exchange(m_hasNotes, true))
         return;
     QStringList lines;
+    if (const QString before = std::exchange(m_movedFrom, {}); !before.isEmpty())
+        lines << tr("%1 was saved as %2 before the project stopped. This is %2.")
+                     .arg(before, nameOfFile());
     if (m_client->isRecovered() && m_client->hasUnsaved())
         lines << tr("The changes that were not saved are back. Save the project to keep them.");
     if (!m_client->interrupted().isEmpty())

@@ -254,11 +254,14 @@ private:
     void tell(const QString& what, const proto::RpcError& error);
     QString nameOfFile() const;
     QString nameToExport() const; // without the ending
+    std::optional<proto::ProjectPath> movedTo() const;
 
     Hosts m_hosts;
     // How to open it when there is nothing to recover.
     proto::ProjectPath m_path;
     bool m_mayHaveMoved = false; // when it stopped, see ProjectClient
+    QString m_movesTo;           // the same
+    QString m_movedFrom;         // the name before, until the person has been told of the new one
     proto::Mode m_mode; // how to begin without recovering
     QJsonObject m_args;
     proto::Mode m_tried;          // by the client there is

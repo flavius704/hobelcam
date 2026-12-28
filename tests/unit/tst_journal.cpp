@@ -741,10 +741,10 @@ private slots:
         const auto from = [this](const char* name) {
             return Journal::movedFrom(folder(), path(name));
         };
-        QCOMPARE(from("a.hbl"), std::optional(target.toPass()));
-        QCOMPARE(from("b.hbl"), std::nullopt);
+        QCOMPARE(from("a.hbl"), QStringList{target.toPass()});
+        QCOMPARE(from("b.hbl"), QStringList());
         QCOMPARE(open.random(2), QString());
-        QCOMPARE(from("a.hbl"), std::nullopt);
+        QCOMPARE(from("a.hbl"), QStringList());
         open.journal.reset();
         {
             const auto found = find("b.hbl");
@@ -760,7 +760,7 @@ private slots:
             QVERIFY(found && found.value() && !found.value()->hasUnsaved());
             QCOMPARE(found.value()->journal->file().hash, std::optional(hash));
         }
-        QCOMPARE(from("a.hbl"), std::optional(target.toPass()));
+        QCOMPARE(from("a.hbl"), QStringList{target.toPass()});
         // Not renamed. It cannot go where another one is.
         write(journalOf("a.hbl"), between);
         {
