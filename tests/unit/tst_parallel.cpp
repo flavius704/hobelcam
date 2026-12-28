@@ -283,29 +283,39 @@ private slots:
                 false);
         };
         const Contour plain = line({}, {}, {}, {});
+        std::vector<Contour> hooked;
         for (int i = 0; i < 12; ++i) {
             const auto tiny = [&](int more) {
                 return rotated(Vec2{handle, 0}, 2.0 * pi * (i + 0.37 * more) / 12.0);
             };
-            const Contour hooked = line(tiny(0), tiny(5), tiny(11), tiny(16));
-            for (const OffsetCorners corners : {kRound, kSharp, kBevel}) {
-                for (const LineSide side : {kLeft, kRight}) {
-                    const auto wanted = parallel(plain, 4.0, side, corners);
-                    const auto made = parallel(hooked, 4.0, side, corners);
-                    QVERIFY(wanted && made && !wanted->empty());
+            hooked.push_back(line(tiny(0), tiny(5), tiny(11), tiny(16)));
+        }
+        for (const OffsetCorners corners : {kRound, kSharp, kBevel}) {
+            for (const LineSide side : {kLeft, kRight}) {
+                const auto wanted = parallel(plain, 4.0, side, corners);
+                QVERIFY(wanted && !wanted->empty());
+                for (const Contour& each : hooked) {
+                    const auto made = parallel(each, 4.0, side, corners);
+                    QVERIFY(made);
                     QCOMPARE(made->size(), wanted->size());
                     // The curve itself moves by less than half of the handle.
                     QVERIFY2(std::abs(total(*made) - total(*wanted)) < handle + 0.01,
                              qPrintable(text(made)));
+                    double farthest = 0.0;
                     for (const Contour& part : *made)
                         for (const Segment& segment : part.segments())
-                            for (const double t : {0.0, 0.5, 1.0})
-                                QVERIFY2(nearest(*wanted, segment.pointAt(t)) < handle + kSlack,
-                                         qPrintable(text(made)));
+                            for (const double t : {0.0, 0.5})
+                                farthest = std::max(farthest, nearest(*wanted, segment.pointAt(t)));
+                    for (const Contour& part : *made)
+                        farthest = std::max(farthest, nearest(*wanted, part.end()));
+                    QVERIFY2(farthest < handle + kSlack, qPrintable(text(made)));
                 }
-                const auto wanted = outlineOf({plain}, 4.0, corners, LineEnds::Flat);
-                const auto made = outlineOf({hooked}, 4.0, corners, LineEnds::Flat);
-                QVERIFY(wanted && made && made->size() == wanted->size());
+            }
+            const auto wanted = outlineOf({plain}, 4.0, corners, LineEnds::Flat);
+            QVERIFY(wanted);
+            for (const Contour& each : hooked) {
+                const auto made = outlineOf({each}, 4.0, corners, LineEnds::Flat);
+                QVERIFY(made && made->size() == wanted->size());
                 QVERIFY2(std::abs(total(*made) - total(*wanted)) < 2.0 * handle + 0.02,
                          qPrintable(text(made)));
             }
