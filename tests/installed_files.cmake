@@ -50,3 +50,14 @@ if(update)
     message(FATAL_ERROR ".hbl is no known type after installing")
   endif()
 endif()
+
+# A project that the installed program writes begins as the type describes it, so that a file with
+# another ending is still recognised.
+run("${FOLDER}/bin/hobel" project new "${FOLDER}/some project.hbl")
+file(READ "${FOLDER}/some project.hbl" magic LIMIT 4 HEX)
+file(READ "${FOLDER}/some project.hbl" name OFFSET 30 LIMIT 31 HEX)
+string(HEX "mimetypeapplication/x-hobelcam" wanted)
+string(FIND "${name}" "${wanted}" place)
+if(NOT magic STREQUAL "504b0304" OR NOT place EQUAL 0)
+  message(FATAL_ERROR "A new project does not begin as hobelcam.xml says: ${magic} ${name}")
+endif()

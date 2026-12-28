@@ -32,6 +32,7 @@ private slots:
     void movesWithTheProgram();
     void showsTheSmallDrawings_data();
     void showsTheSmallDrawings();
+    void showsThemOnSharpScreens();
 
 private:
     // The files in it stand for the registry, which only Windows has.
@@ -89,6 +90,23 @@ void TestFileType::showsTheSmallDrawings() {
         return image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
     };
     QCOMPARE(plain(icon.pixmap(QSize(size, size), 1.0).toImage()), plain(drawn));
+}
+
+// A screen at 200 % shows 16 px with 32 real ones: the drawing for 32, not that for 16 made larger.
+void TestFileType::showsThemOnSharpScreens() {
+    const QIcon icon = shell::programIcon();
+    const auto plain = [](const QImage& image) {
+        QImage flat = image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        flat.setDevicePixelRatio(1.0);
+        return flat;
+    };
+    for (const int size : {16, 24, 32, 64}) {
+        const QImage drawn(
+            text(HOBEL_ICONS "/linux/hicolor/%1x%1/apps/hobelcam.png").arg(2 * size));
+        const QImage shown = icon.pixmap(QSize(size, size), 2.0).toImage();
+        QCOMPARE(shown.size(), QSize(2 * size, 2 * size));
+        QCOMPARE(plain(shown), plain(drawn));
+    }
 }
 
 HOBEL_WIDGET_TEST_MAIN(TestFileType)
