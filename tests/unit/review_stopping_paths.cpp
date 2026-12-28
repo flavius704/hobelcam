@@ -12,6 +12,7 @@
 #include <QJsonArray>
 #include <QTest>
 
+#include <algorithm>
 #include <cmath>
 #include <optional>
 #include <random>
@@ -283,6 +284,96 @@ private slots:
             QCOMPARE(session.version(), version);
         }
         const auto after = session.run(name, args, Author::Mcp);
+        QVERIFY(after);
+        QCOMPARE(after.value().value, whole.value().value);
+        QVERIFY(sameContent(session.project(), asked.project()));
+    }
+
+    // More meetings than are sorted at once, and found in no order, as each is noted on both of its
+    // lines: a trim takes what lies between the two beside the place, wherever that is.
+    void manyMeetingsAreInOrder() {
+        // One path, first there and back in rows, then up and down across all of them.
+        constexpr int kLines = 300; // 90,000 crossings
+        std::vector<Vec2> points;
+        for (int row = 0; row < kLines; ++row) {
+            points.push_back({row % 2 ? 301.0 : -1.0, double(row)});
+            points.push_back({row % 2 ? -1.0 : 301.0, double(row)});
+        }
+        points.push_back({-1.0, 301.0});
+        for (int column = 0; column < kLines; ++column) {
+            points.push_back({column + 0.5, column % 2 ? -1.0 : 301.0});
+            points.push_back({column + 0.5, column % 2 ? 301.0 : -1.0});
+        }
+        Project drawn = sample();
+        drawn.sheets = {sheet(str("s1"), str("Sheet"),
+                              {layer(str("l1"), str("Cut"), {path("v1", {open(points)})})})};
+        for (const int row : {0, 1, 57, 120, 166, 167, 233, 298, 299}) {
+            const double x = 1.0 + (row * 37) % 298;
+            Session session{registry(), drawn};
+            const auto reply = session.run(
+                str("path.trim"),
+                {{str("object"), str("v1")}, {str("at"), QJsonArray{x, double(row)}}}, Author::Mcp);
+            QVERIFY2(reply, reply ? "" : qPrintable(reply.error().message));
+            std::vector<Vec2> ends;
+            for (const ObjectPtr& object : session.project().sheets[0]->layers[0]->objects)
+                for (const Contour& contour : std::get<Path>(object->content).contours) {
+                    ends.push_back(contour.segments().front().start());
+                    ends.push_back(contour.segments().back().end());
+                }
+            QCOMPARE(ends.size(), std::size_t(4));
+            const auto isAnEnd = [&](Vec2 p) {
+                return std::ranges::any_of(ends, [&](Vec2 end) {
+                    return std::abs(end.x - p.x) < 1e-6 && std::abs(end.y - p.y) < 1e-6;
+                });
+            };
+            QVERIFY(isAnEnd(points.front()) && isAnEnd(points.back()));
+            QVERIFY2(isAnEnd({x - 0.5, double(row)}), QByteArray::number(row));
+            QVERIFY2(isAnEnd({x + 0.5, double(row)}), QByteArray::number(row));
+        }
+    }
+
+    // The steps of a batch report no progress, but each still heeds a cancel, also while it puts
+    // its objects back after others have already changed the project.
+    void aCancelInsideABatchOfManyLeavesNothing() {
+        struct Polled final : RunWatch {
+            bool isCancelled() const override { return ++polled >= stop; }
+            void progress(std::optional<double>, const QString&) override {}
+            std::optional<Error> admit(const Reply&, const Project*) override { return {}; }
+            int stop = 1'000'000'000;
+            mutable int polled = 0;
+        };
+        constexpr int kMany = 45'000;
+        std::vector<ObjectPtr> lines;
+        for (int i = 0; i < kMany; ++i)
+            lines.push_back(
+                path(qPrintable(QStringLiteral("v%1").arg(i + 1)),
+                     {open({{i * 0.1, i % 2 ? 1.0 : -1.0}, {(i + 1) * 0.1, i % 2 ? -1.0 : 1.0}})}));
+        Project drawn = sample();
+        drawn.next.object = kMany + 1;
+        drawn.sheets = {
+            sheet(str("s1"), str("Sheet"), {layer(str("l1"), str("Cut"), std::move(lines))})};
+        const QJsonObject all{{str("objects"), str("all")}};
+        QJsonArray steps;
+        for (const char* name : {"node.reverse", "path.join", "node.reverse"})
+            steps.append(QJsonObject{{str("name"), str(name)}, {str("args"), all}});
+        const QJsonObject args{{str("steps"), steps}};
+
+        Polled watch;
+        Session asked{registry(), drawn};
+        const auto whole = asked.run(str("project.batch"), args, Author::Mcp, 0, &watch);
+        QVERIFY2(whole, whole ? "" : qPrintable(whole.error().message));
+        QVERIFY(watch.polled > 20);
+        Session session{registry(), drawn};
+        const ProjectPtr version = session.version();
+        for (int i = 0; i <= 20; ++i) {
+            Polled no;
+            no.stop = 1 + (watch.polled - 1) * i / 20;
+            const auto reply = session.run(str("project.batch"), args, Author::Mcp, 0, &no);
+            QVERIFY2(!reply, QByteArray::number(no.stop));
+            QCOMPARE(reply.error().code, str("cancelled"));
+            QCOMPARE(session.version(), version);
+        }
+        const auto after = session.run(str("project.batch"), args, Author::Mcp);
         QVERIFY(after);
         QCOMPARE(after.value().value, whole.value().value);
         QVERIFY(sameContent(session.project(), asked.project()));
