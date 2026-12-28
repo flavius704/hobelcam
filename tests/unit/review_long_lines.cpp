@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 // Reviewer's checks for lines of text longer than the 4096 units that Qt shapes in one go.
 #include "support/made_font.h"
+#include "support/test_main.h"
 #include "text/outline.h"
 
 #include <QFontDatabase>
@@ -126,7 +127,7 @@ int main(int argc, char** argv) {
     qputenv("QT_QPA_PLATFORM", "offscreen");
     QGuiApplication app(argc, argv);
     ReviewLongLines tests;
-    return QTest::qExec(&tests, argc, argv);
+    return QTest::qExec(&tests, hobel::test::withOutput(QCoreApplication::arguments()));
 }
 
 #include "review_long_lines.moc"

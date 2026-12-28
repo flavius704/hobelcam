@@ -784,7 +784,7 @@ int main(int argc, char** argv) {
     QGuiApplication app(argc, argv);
     test::applyTestLocale();
     ReviewCurveBreaks tests;
-    return QTest::qExec(&tests, argc, argv);
+    return QTest::qExec(&tests, hobel::test::withOutput(QCoreApplication::arguments()));
 }
 
 #include "review_curve_breaks.moc"

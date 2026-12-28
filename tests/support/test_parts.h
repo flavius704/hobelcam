@@ -44,5 +44,6 @@ inline QStringList argumentsForPart(const QMetaObject& test) {
             return 1;                                                                              \
         const hobel::test::PrivateState state;                                                     \
         Test test;                                                                                 \
-        return QTest::qExec(&test, hobel::test::argumentsForPart(*test.metaObject()));             \
+        return QTest::qExec(                                                                       \
+            &test, hobel::test::withOutput(hobel::test::argumentsForPart(*test.metaObject())));    \
     }

@@ -3,6 +3,8 @@
 
 #include <QCoreApplication>
 #include <QFile>
+#include <QString>
+#include <QStringList>
 #include <QTemporaryDir>
 #include <QTest>
 
@@ -38,13 +40,29 @@ private:
     QTemporaryDir m_folder;
 };
 
+// On Windows a test program writes nothing to the log of ctest. With HOBEL_TEST_OUTPUT it writes to
+// a file of its own in that folder. After a hang the end of it shows how far the test came.
+inline QStringList withOutput(QStringList arguments) {
+    const QString folder = qEnvironmentVariable("HOBEL_TEST_OUTPUT");
+    if (folder.isEmpty())
+        return arguments;
+    QStringList name{QCoreApplication::applicationFilePath().section(u'/', -1)};
+    for (const char* part : {"HOBEL_TEST_PART", "HOBEL_TEST_LOCALE"})
+        if (qEnvironmentVariableIsSet(part))
+            name << qEnvironmentVariable(part).replace(u'/', QStringLiteral("of"));
+    name << QString::number(QCoreApplication::applicationPid());
+    arguments << QStringLiteral("-o")
+              << folder + u'/' + name.join(u'.') + QStringLiteral(".txt,txt");
+    return arguments;
+}
+
 template <typename Test> int run(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     if (!applyTestLocale())
         return 1;
     const PrivateState state;
     Test test;
-    return QTest::qExec(&test, argc, argv);
+    return QTest::qExec(&test, withOutput(QCoreApplication::arguments()));
 }
 
 } // namespace hobel::test

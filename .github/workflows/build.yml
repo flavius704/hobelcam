@@ -133,4 +133,18 @@ jobs:
           path: HobelCAM
           retention-days: 5
       - name: Test
-        run: ctest --preset dev -j 2
+        # The programs write nothing to a pipe there. So each writes a file, and of those that did not
+        # end well the failures and the end are shown.
+        run: |
+          mkdir test-output
+          export HOBEL_TEST_OUTPUT="$(cygpath -m "$PWD/test-output")"
+          ctest --preset dev -j 2 && exit 0
+          for file in test-output/*.txt; do
+            tr -d '\r' < "$file" > one.txt
+            if grep -aq '^Totals:.* 0 failed' one.txt; then continue; fi
+            echo "== $file"
+            grep -aA 4 -E '^(FAIL!|QFATAL|XPASS)' one.txt | cut -c1-600 | head -n 80 || true
+            echo "-- its end"
+            tail -n 6 one.txt | cut -c1-600
+          done
+          exit 1

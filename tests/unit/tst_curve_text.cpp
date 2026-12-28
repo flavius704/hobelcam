@@ -688,7 +688,7 @@ int main(int argc, char** argv) {
     int count = static_cast<int>(arguments.size());
     QGuiApplication app(count, arguments.data());
     TestCurveText test;
-    return QTest::qExec(&test, argc, argv);
+    return QTest::qExec(&test, hobel::test::withOutput(QCoreApplication::arguments()));
 }
 
 #include "tst_curve_text.moc"

@@ -923,7 +923,7 @@ int main(int argc, char** argv) {
     if (!test::applyTestLocale())
         return 1;
     ReviewCurveText test;
-    return QTest::qExec(&test, argc, argv);
+    return QTest::qExec(&test, hobel::test::withOutput(QCoreApplication::arguments()));
 }
 
 #include "review_curve_text.moc"
