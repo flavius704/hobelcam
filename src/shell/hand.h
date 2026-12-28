@@ -25,6 +25,8 @@ public:
     virtual bool keyRelease(const QKeyEvent& event) = 0;
     // Ends what the person is doing. What the arrow keys have done stays, a drag does not.
     virtual void leave() = 0;
+    // Whether leave() would do what the arrow keys have done.
+    virtual bool isNudging() const = 0;
 
     virtual void selectAll() = 0;
     virtual void selectNone() = 0;

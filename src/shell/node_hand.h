@@ -55,6 +55,7 @@ public:
     bool keyPress(const QKeyEvent& event) override;
     bool keyRelease(const QKeyEvent& event) override;
     void leave() override;
+    bool isNudging() const override { return m_doing == Doing::Nudge; }
     void selectAll() override;
     void selectNone() override;
     void removeSelected() override;

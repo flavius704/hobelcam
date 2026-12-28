@@ -163,6 +163,9 @@ private:
     void bringBackRefused(); // if there is room for it by now
     void bringBackUnplaced();
     bool takesOrders() const; // or lets them wait, as while the host is asked to close
+    // Whether an order about what is shown has to wait: for the picture, or for the host's answer
+    // to whether the project can be closed.
+    bool isWaiting() const;
     void changeShape();
     void goToNumbers(); // with the keyboard, as soon as they are there
     void beginToEditNodes();
@@ -275,7 +278,7 @@ private:
     bool m_closeWaits = false;           // it lets everything else have its turn first
     std::optional<QJsonArray> m_leftHalfDone; // or without this, as it was then
     QElapsedTimer m_changedWhileAsked;   // valid if the project was, since close()
-    QElapsedTimer m_othersCame;          // valid if they did while its question was there
+    QElapsedTimer m_othersCame; // valid if they did since close(), or a question named them anew
     bool m_isShared = false;             // that question names others
     bool m_hasDiscarded = false;         // the last try to close was to throw the changes away
     bool m_isTooLate = false;            // something was asked for after the host had agreed

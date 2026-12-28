@@ -673,8 +673,9 @@ bool ProjectTab::isHeldUp(Waiting::Kind kind) const {
     using Kind = Waiting::Kind;
     if (needsPicture(kind) && m_copy->isBehind())
         return true;
-    // The client takes nothing then. The host may yet refuse to close.
-    if (m_client->state() == ProjectClient::State::Closing)
+    // The client takes nothing then. The host may yet refuse to close. What a choice is about is
+    // still as it is shown, and the host is not asked.
+    if (m_client->state() == ProjectClient::State::Closing && kind != Kind::Choice)
         return true;
     // Whether there are nodes at all, the host has yet to say.
     return (kind == Kind::Order || kind == Kind::Choice) && !m_nodesOf.isEmpty() && !m_asked.paths;
@@ -784,6 +785,10 @@ bool ProjectTab::takesOrders() const {
     return isReady() || m_client->state() == ProjectClient::State::Closing;
 }
 
+bool ProjectTab::isWaiting() const {
+    return m_copy->isBehind() || m_client->state() == ProjectClient::State::Closing;
+}
+
 void ProjectTab::edit(const PanelEdit& edit) {
     if (!takesOrders())
         return;
@@ -849,7 +854,7 @@ const proto::ViewSheet* ProjectTab::sheetInSight() const {
 }
 
 std::vector<doc::Id> ProjectTab::takeSelected() {
-    if (!hasSelection())
+    if (!takesOrders() || !m_copy || m_copy->selection()->isEmpty())
         return {};
     std::vector<doc::Id> ids = m_canvas->takeSelected();
     if (ids.empty())
@@ -919,7 +924,9 @@ void ProjectTab::moveBy(const std::vector<doc::Id>& ids, int layers, const doc::
 
 void ProjectTab::usePathTool(const PathTool& tool) {
     const bool takesClicks = tool.clicks != PathTool::Clicks::None;
-    if (!isReady() || (!takesClicks && !tool.isAboutSheet && takeSelected().empty()))
+    // One that asks for numbers does nothing yet, so nothing is lost if its strip does not open.
+    if ((tool.fields.empty() ? !takesOrders() : !isReady()) ||
+        (!takesClicks && !tool.isAboutSheet && takeSelected().empty()))
         return;
     m_canvas->leaveGesture();
     if (tool.fields.empty()) {
@@ -997,7 +1004,7 @@ void ProjectTab::runPathTool(const PathTool& tool, QJsonObject args) {
 }
 
 int ProjectTab::leftOutHere() const {
-    const proto::ViewSheet* sheet = shownSheet();
+    const proto::ViewSheet* sheet = sheetInSight();
     if (!sheet)
         return 0;
     const IdSet& selected = *m_copy->selection();
@@ -1101,7 +1108,7 @@ void ProjectTab::showPanels() {
 // ---- Single corners
 
 bool ProjectTab::isAtCorners() const {
-    return m_pathPanel && m_pathPanel->tool().clicks != PathTool::Clicks::None && isReady();
+    return m_pathPanel && m_pathPanel->tool().clicks != PathTool::Clicks::None && takesOrders();
 }
 
 CornerPicker::Look ProjectTab::showCorner(std::optional<geom::Vec2> point) {
@@ -1143,7 +1150,7 @@ void ProjectTab::pickCorner(geom::Vec2 point) {
         return carryOut(look, point);
     }
     dropLastClick();
-    if (!m_copy->isBehind())
+    if (!isWaiting())
         return carryOut(look, point);
     const NextClick next{m_canvas->sheet(), point, *look.cut, m_corners.keptAt()};
     inTurn({Waiting::Kind::Click, [this, next] { pickNext(next); }});
@@ -1553,17 +1560,19 @@ Scissors::Cut ProjectTab::showCut(geom::Vec2 point) {
 }
 
 void ProjectTab::cut(geom::Vec2 point) {
-    if (!m_cutPanel || !isReady())
+    if (!m_cutPanel || !takesOrders())
         return;
     dropLastClick();
-    if (!m_copy->isBehind())
+    if (!isWaiting())
         return carryOut(showCut(point), point);
     // What was clicked before stays marked, so this one is not.
     if (const Scissors::Cut cut = cutAt(point); cut.piece)
         inTurn({Waiting::Kind::Click,
                 [this, next = NextClick{m_canvas->sheet(), point, *cut.piece}] { cutNext(next); }});
-    else
+    else if (isReady() || cut.kind != Scissors::Cut::Kind::Object)
         carryOut(cut, point);
+    else
+        inTurn({Waiting::Kind::Edit, [this, cut, point] { carryOut(cut, point); }});
 }
 
 void ProjectTab::cutNext(const NextClick& next) {
@@ -1668,7 +1677,7 @@ void ProjectTab::goToNumbers() {
 }
 
 void ProjectTab::changeShape() {
-    if (!isReady())
+    if (!takesOrders())
         return;
     const auto call = m_shapePanel->call();
     if (!call)
@@ -1677,8 +1686,9 @@ void ProjectTab::changeShape() {
     const std::vector<doc::Id> ids = takeSelected();
     const doc::Id object = m_shapePanel->shape()->id();
     // The numbers are worked out from how it is turned and scaled, so that must be known.
-    if (ids != std::vector{object} || m_numbered.object != object || !m_numbered.revision ||
-        m_numbered.view != m_client->view()->revision || m_copy->isBehind() || !m_waiting.empty())
+    if (!isReady() || ids != std::vector{object} || m_numbered.object != object ||
+        !m_numbered.revision || m_numbered.view != m_client->view()->revision ||
+        m_copy->isBehind() || !m_waiting.empty())
         return emit said(tr("Something before this is still being worked out. Try it again."));
     QJsonObject args = call->args;
     args.insert(text("object"), object);
@@ -1756,8 +1766,6 @@ void ProjectTab::pickReference(bool isPicking) {
 }
 
 void ProjectTab::transform(const TransformOrder& order) {
-    if (!isReady())
-        return;
     // What the arrow keys did comes first.
     if (takeSelected().empty())
         return;
@@ -1892,7 +1900,9 @@ void ProjectTab::beginToEditNodes() {
         *m_canvas,
         [this](std::function<void()> what) { inTurn({Waiting::Kind::Order, std::move(what)}); },
         [this](std::function<void()> what) { inTurn({Waiting::Kind::Choice, std::move(what)}); },
-        [copy] { return copy->isBehind(); });
+        // While the project is about to close, the nodes are where they are seen until something
+        // is done with them.
+        [this] { return m_copy->isBehind() || (isWaiting() && !m_waiting.empty()); });
     m_nodePanel = new NodePanel;
     m_nodePanel->setObjectName(text("nodePanel"));
     m_below->insertWidget(0, m_nodePanel);
@@ -1901,8 +1911,14 @@ void ProjectTab::beginToEditNodes() {
     connect(hand, &NodeHand::began, copy, &WorkingCopy::begin);
     connect(hand, &NodeHand::ended, copy, &WorkingCopy::end);
     connect(hand, &NodeHand::changed, this, &ProjectTab::showNodePanel);
-    connect(hand, &NodeHand::edited, copy, [copy](const NodeEdits& edits) {
-        copy->reshape(edits, tr("The nodes were not changed."));
+    connect(hand, &NodeHand::edited, this, [this](const NodeEdits& edits) {
+        const auto act = [this, edits] {
+            m_copy->reshape(edits, tr("The nodes were not changed."));
+        };
+        if (isReady())
+            return act();
+        // Begun before the project was to be closed. What is begun later waits by itself.
+        inTurn({Waiting::Kind::Edit, act, [this] { showNodes(); }});
     });
     connect(hand, &NodeHand::cutAsked, copy,
             [copy](const NodeEdits& cuts) { copy->reshape(cuts, tr("Nothing was cut.")); });
@@ -2512,6 +2528,7 @@ void ProjectTab::close() {
     m_isLeaving = true;
     m_leavesOut = false;
     m_changedWhileAsked.invalidate();
+    m_othersCame.invalidate();
     m_toldOf = 0;
     m_leftHalfDone.reset();
     m_disconnect = {};
@@ -2820,8 +2837,13 @@ void ProjectTab::closeAsked(const proto::RpcError& error) {
                 else
                     tryClose(true, false);
             });
-    m_isShared = !m_client->others().empty();
-    m_othersCame.invalidate();
+    const bool wasShared = std::exchange(m_isShared, !m_client->others().empty());
+    // One question after another says something new here too. What the last one said already has
+    // no new second, or somebody busy would keep the project from being closed.
+    if (!m_isShared)
+        m_othersCame.invalidate();
+    else if (!wasShared && m_toldOf > 0)
+        m_othersCame.start();
     connect(m_client.get(), &ProjectClient::othersChanged, m_closing,
             [this, box = m_closing.get(), question] {
                 if (!std::exchange(m_isShared, !m_client->others().empty()) && m_isShared)

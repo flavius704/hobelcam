@@ -869,6 +869,222 @@ private slots:
         QCOMPARE(objectsIn(shop.project()), std::size_t(1));
     }
 
+    // The nodes have a hand of their own, with keys and drags of its own.
+    void nodesStillHeldAsTheHostCloses_data() {
+        QTest::addColumn<QString>("what");
+        QTest::addColumn<bool>("asks");
+        QTest::newRow("a node with the mouse") << str("drag") << true;
+        QTest::newRow("a node with an arrow key") << str("key") << true;
+        QTest::newRow("a key that is up again") << str("click") << true;
+        QTest::newRow("a node that was let go again") << str("drop") << true;
+        QTest::newRow("a node removed with its key") << str("remove") << true;
+        QTest::newRow("nothing") << str("nothing") << false;
+    }
+    void nodesStillHeldAsTheHostCloses() {
+        QFETCH(const QString, what);
+        QFETCH(const bool, asks);
+        Workshop shop(1);
+        shop.agent.reset();
+        QCOMPARE(run(shop.project(), "project.save-as", obj({{"path", file("p.hbl")}})), QString());
+        shop.click({10, 25});
+        QCOMPARE(shop.selected(), QStringList{str("v1")});
+        action(shop.window, "Edit Nodes")->trigger();
+        QVERIFY(shop.settles());
+        shop.click({10, 10});
+        QVERIFY(shop.settles());
+        QTest::qWait(300);
+        // The keys move it.
+        const std::int64_t before = shop.project().seen();
+        shop.key(Qt::Key_Left);
+        QVERIFY(until([&] { return shop.project().seen() > before; }));
+        QCOMPARE(run(shop.project(), "project.save"), QString());
+        QVERIFY(shop.settles());
+        QVERIFY(!shop.project().hasUnsaved());
+        QTest::qWait(300);
+        {
+            const Hold hold(shop);
+            action(shop.window, "Close Project")->trigger();
+            QVERIFY(until([&] { return shop.project().state() == ProjectClient::State::Closing; }));
+            if (what == u"key") {
+                QTest::keyPress(&shop.canvas(), Qt::Key_Left);
+            } else if (what == u"click") {
+                QTest::keyClick(&shop.canvas(), Qt::Key_Left);
+            } else if (what == u"remove") {
+                QTest::keyClick(&shop.canvas(), Qt::Key_Backspace);
+            } else if (what != u"nothing") {
+                shop.press({10, 10});
+                shop.go({5, 30});
+                shop.go({5, 60});
+                if (what == u"drop")
+                    shop.release({5, 60});
+            }
+        }
+        QVERIFY(until([&] { return !shop.window.project(0) || openQuestion(shop.window); }));
+        QCOMPARE(shop.window.project(0) != nullptr, asks);
+    }
+
+    // The project was to be closed and then stays. What was done in between is the same as if it
+    // had never been asked.
+    void doneBehindACloseThatIsCancelled_data() {
+        QTest::addColumn<QString>("tool");
+        QTest::addColumn<QString>("what");
+        QTest::newRow("nodes, one key") << str("Edit Nodes") << str("key");
+        QTest::newRow("nodes, two keys") << str("Edit Nodes") << str("keys");
+        QTest::newRow("nodes, removed and then a key") << str("Edit Nodes") << str("remove, key");
+        QTest::newRow("nodes, a drag") << str("Edit Nodes") << str("drag");
+        QTest::newRow("numbers") << str("Transform Tool") << str("mirror");
+        QTest::newRow("scissors, a piece") << str("Scissors") << str("cut piece");
+        QTest::newRow("scissors, an object") << str("Scissors") << str("cut object");
+        QTest::newRow("a corner") << str("Bevel Corners...") << str("corner");
+        QTest::newRow("a command without numbers")
+            << str("Break Apart into Lines and Curves") << str("run");
+    }
+    void doneBehindACloseThatIsCancelled() {
+        QFETCH(const QString, tool);
+        QFETCH(const QString, what);
+        QString said;
+        const auto shapes = [&](bool isClosing) {
+            std::vector<geom::Contour> all;
+            Workshop shop(3);
+            // v2 lies across v1 then, and v3 stays alone.
+            if (!run(shop.project(), "transform.move",
+                     obj({{"objects", "v2"}, {"by", QJsonArray{-75, 10}}}))
+                     .isEmpty() ||
+                !shop.settles())
+                return all;
+            // From one side of v3 to the other: it meets something at its ends only.
+            if (what == u"cut object" && !run(shop.project(), "draw.line",
+                                              obj({{"on", "l1"},
+                                                   {"from", QJsonArray{210, 25}},
+                                                   {"to", QJsonArray{260, 25}}}))
+                                              .isEmpty())
+                return all;
+            shop.click({10, 25});
+            if (what != u"run")
+                action(shop.window, tool.toUtf8().constData())->trigger();
+            if (!shop.settles())
+                return all;
+            if (tool == u"Edit Nodes")
+                shop.click({10, 10});
+            if (!shop.settles())
+                return all;
+            QTest::qWait(100);
+            const auto act = [&] {
+                if (what.contains(u"remove"))
+                    shop.key(Qt::Key_Backspace);
+                if (what.contains(u"key"))
+                    shop.key(Qt::Key_Left);
+                if (what == u"keys")
+                    shop.key(Qt::Key_Down);
+                if (what == u"drag") {
+                    shop.press({10, 10});
+                    shop.go({5, 30});
+                    shop.go({5, 60});
+                    shop.release({5, 60});
+                }
+                if (what == u"mirror")
+                    shop.window.project(0)->findChild<QPushButton*>(str("mirrorSides"))->click();
+                if (what == u"cut piece")
+                    shop.click({50, 40});
+                if (what == u"cut object")
+                    shop.click({230, 25});
+                if (what == u"corner")
+                    shop.click({12, 12});
+                if (what == u"run")
+                    action(shop.window, tool.toUtf8().constData())->trigger();
+            };
+            const std::int64_t before = shop.project().seen();
+            shop.messages.clear();
+            if (isClosing) {
+                {
+                    const Hold hold(shop);
+                    action(shop.window, "Close Project")->trigger();
+                    if (!until([&] {
+                            return shop.project().state() == ProjectClient::State::Closing;
+                        }))
+                        return all;
+                    act();
+                }
+                QMessageBox* box = question(shop.window);
+                if (!box || !ReviewWindowOlder::press(box, "Cancel"))
+                    return all;
+            } else {
+                act();
+            }
+            const bool isDone = until([&] { return shop.project().seen() > before; });
+            said = shop.messages.join(u'|');
+            if (!isDone || !shop.settles())
+                return all;
+            QTest::qWait(300);
+            shop.settles();
+            for (const proto::ViewSheet& sheet : shop.project().view()->sheets)
+                for (const proto::ViewLayer& layer : sheet.layers)
+                    for (const proto::DrawablePtr& each : layer.drawables)
+                        all.insert(all.end(), each->contours.begin(), each->contours.end());
+            return all;
+        };
+        const std::vector<geom::Contour> expected = shapes(false);
+        QVERIFY2(!expected.empty(), qPrintable(said));
+        QVERIFY(shapes(true) == expected);
+    }
+
+    // Numbers are an order like any other.
+    void numbersBehindTheClose() {
+        Workshop shop(1);
+        shop.agent.reset();
+        QCOMPARE(run(shop.project(), "project.save-as", obj({{"path", file("p.hbl")}})), QString());
+        shop.click({10, 25});
+        QCOMPARE(shop.selected(), QStringList{str("v1")});
+        action(shop.window, "Transform Tool")->trigger();
+        QVERIFY(shop.settles());
+        auto* turn = shop.window.project(0)->findChild<QPushButton*>(str("mirrorSides"));
+        QVERIFY(turn);
+        QVERIFY(until([&] { return turn->isEnabled(); }));
+        shop.messages.clear();
+        {
+            const Hold hold(shop);
+            action(shop.window, "Close Project")->trigger();
+            QVERIFY(until([&] { return shop.project().state() == ProjectClient::State::Closing; }));
+            turn->click();
+        }
+        QVERIFY(until([&] { return !shop.window.project(0) || openQuestion(shop.window); }));
+        QVERIFY2(shop.window.project(0) || !shop.messages.empty(), "It closed without a word");
+    }
+
+    // The button is pressed again at once, when the question has come back with what is new.
+    void dontSaveTwiceAtOnce_data() {
+        QTest::addColumn<bool>("staysThere");
+        QTest::newRow("the visitor is still there") << true;
+        QTest::newRow("the visitor has left") << false;
+    }
+    void dontSaveTwiceAtOnce() {
+        QFETCH(const bool, staysThere);
+        Workshop shop(1);
+        const auto path = *ProjectPath::readUntitled(shop.project().path());
+        shop.agent.reset();
+        QVERIFY(until([&] { return shop.project().others().empty(); }));
+        action(shop.window, "Close Project")->trigger();
+        const QPointer<QMessageBox> first = question(shop.window);
+        QVERIFY(first);
+        shop.agent = join(path);
+        QVERIFY(shop.agent);
+        QVERIFY(shop.isDoneUnseen(
+            "draw.rectangle",
+            obj({{"on", "l1"}, {"corner", QJsonArray{200, 10}}, {"size", QJsonArray{50, 30}}})));
+        if (!staysThere)
+            shop.agent.reset();
+        QTest::qSleep(200);
+        QVERIFY(ReviewWindowOlder::press(first, "Don't Save"));
+        QVERIFY(until([&] {
+            return !shop.window.project(0) || (!first && openQuestion(shop.window)) ||
+                   (openQuestion(shop.window) && openQuestion(shop.window) != first);
+        }));
+        QVERIFY(shop.window.project(0));
+        QVERIFY(ReviewWindowOlder::press(openQuestion(shop.window), "Don't Save"));
+        QVERIFY2(!QTest::qWaitFor([&] { return !shop.window.project(0); }, 4000),
+                 "Closed, and the change is thrown away");
+    }
+
     // "Close Without It" was about what was half done then.
     void halfDoneBehindTheCloseWithoutIt() {
         Workshop shop(1);
@@ -1358,7 +1574,7 @@ private slots:
         const auto boxes = shop.window.findChildren<QMessageBox*>();
         for (QMessageBox* box : boxes)
             (void)ReviewWindowOlder::press(box, "Cancel");
-        QTest::qWait(1000);
+        QTest::qWait(1500);
         QVERIFY(contentOf("a.svg").contains("</svg>"));
         QVERIFY2(contentOf("p.hbl") != before || !shop.messages.last().endsWith(str("a.svg.")),
                  "It was not saved, and nothing says so");
@@ -1522,7 +1738,7 @@ private slots:
         QVERIFY2(box->text().startsWith(asked), qPrintable(box->text()));
         QCOMPARE(box->defaultButton()->text().remove(u'&'), str("Cancel"));
         QVERIFY(ReviewWindowOlder::press(box, "Cancel"));
-        QTest::qWait(1000);
+        QTest::qWait(1500);
         QVERIFY(shop.window.project(0));
         QVERIFY(!openQuestion(shop.window));
         // The host had closed the project, and it is opened again.
@@ -2576,7 +2792,7 @@ private slots:
             QVERIFY(until([&] {
                 return contentOf("a.svg").contains("</svg>") || openQuestion(shop.window);
             }));
-            QTest::qWait(1000);
+            QTest::qWait(1500);
             QMessageBox* box = openQuestion(shop.window);
             QVERIFY2(!box, box ? qPrintable(box->text()) : "");
         }

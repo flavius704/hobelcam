@@ -516,7 +516,7 @@ void Canvas::mouseMoveEvent(QMouseEvent* event) {
 }
 
 bool Canvas::isChanging() const {
-    if (m_gesture == Gesture::Nudge)
+    if (m_gesture == Gesture::Nudge || (m_hand && m_hand->isNudging()))
         return true;
     return m_isHeld && (m_hand || (m_drawing && m_drawnFrom && m_isPulled) ||
                         m_gesture == Gesture::Move || m_gesture == Gesture::Pull);
