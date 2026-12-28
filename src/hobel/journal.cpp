@@ -503,8 +503,11 @@ std::optional<QString> Journal::setAside(const JournalFolder& folder, const Proj
     const QString file = folder.file(path.key());
     // Nobody keeps that many. It only has to end.
     for (int i = 1; i < 1000; ++i)
-        if (const QString aside = file + text(".damaged-%1").arg(i); QFile::rename(file, aside))
+        if (const QString aside = file + text(".damaged-%1").arg(i); QFile::rename(file, aside)) {
+            // It may be the only whole one. Under its old name the next save would remove it.
+            QFile::rename(file + kFresh, aside + kFresh);
             return aside;
+        }
     return std::nullopt;
 }
 
@@ -589,7 +592,8 @@ std::optional<Error> Journal::writeAnew(const History& history) {
         file->remove();
         return cannotWrite(text("the disk reported an error."));
     }
-    const bool wasGood = m_file && m_file->isSound() && !m_isStale;
+    // Asked of the disk while it can still answer: closing the file tells no error.
+    const bool wasGood = m_file && !m_isStale && m_file->sync();
     // Windows replaces no file that is open.
     m_file.reset();
     if (!file->moveTo(path(), m_isNameOurs)) {
