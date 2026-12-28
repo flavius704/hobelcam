@@ -1968,12 +1968,22 @@ private slots:
             const int rounds = 40;
             int turned = 0;
             QStringList raced; // who made the step where both were free to
+            bool isLocked = false;
+            int place = 0; // of the first sheet
             for (int i = 0; i < rounds; ++i) {
                 const bool isLock = i % 4 != 3;
                 const char* const name = isLock ? "layer.lock" : "sheet.reorder";
                 const QJsonObject args =
                     isLock ? obj({{"id", "l1"}, {"locked", i % 2 == 0}})
                            : obj({{"id", "s1"}, {"position", i % 8 == 3 ? 1 : 0}});
+                // Whichever of the two comes first makes a step, unless it is so already.
+                const bool wasLocked = isLocked;
+                const int from = place;
+                if (isLock)
+                    isLocked = i % 2 == 0;
+                else
+                    place = i % 8 == 3 ? 1 : 0;
+                const bool isDue = isLocked != wasLocked || place != from;
                 QStringList order{str("gui"), str("cli")};
                 if (random.chance(50))
                     order.swapItemsAt(0, 1);
@@ -2013,8 +2023,10 @@ private slots:
                 const QJsonArray steps = history();
                 if (steps.size() == authors.size()) {
                     need(tellers.isEmpty(), str("told of a change that made no step"));
+                    need(!isDue, str("the step of round %1 is lost").arg(i));
                     continue;
                 }
+                need(isDue, str("round %1 changed nothing and made a step").arg(i));
                 need(steps.size() == authors.size() + 1, str("two steps of one change"));
                 const QString author = steps.last()[str("author")].toString();
                 need(!isOneByOne || author == order[0], str("the step is not of the first one"));
