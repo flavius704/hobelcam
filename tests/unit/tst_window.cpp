@@ -8301,12 +8301,11 @@ private slots:
         Workshop shop(1);
         QVERIFY(shop.settles());
         action(shop.window, "Line")->trigger();
+        shop.click({200, 200}); // a first point alone is not asked about
         const auto pid = static_cast<pid_t>(pidOf(shop.project().path()));
         QCOMPARE(::kill(pid, SIGSTOP), 0);
         shop.window.project(0)->close();
-        // Begun after the host was asked: with a line begun before, that is not asked yet. The
-        // canvas hears of it a moment later, and from then on takes no more.
-        shop.click({200, 200});
+        // After the host was asked. The canvas hears of it a moment later, and takes no more.
         shop.click({250, 200});
         QTest::qWait(50);
         shop.go({250, 250});

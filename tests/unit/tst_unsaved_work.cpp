@@ -21,11 +21,16 @@
 #include <QThread>
 
 #include <signal.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <sys/wait.h>
 
 #include <algorithm>
 #include <map>
+#include <optional>
 #include <set>
 #include <utility>
+#include <vector>
 
 using namespace hobel;
 using namespace hobel::shell;
@@ -118,15 +123,36 @@ std::optional<ProjectPath> pathOf(const QString& shared) {
     return path ? std::optional(path.value()) : std::nullopt;
 }
 
-bool signalHostOf(const QString& shared, int signal) {
+std::optional<pid_t> hostOf(const QString& shared) {
     const auto path = pathOf(shared);
     if (!path)
-        return false;
+        return {};
     const auto entry = proto::Registry::open().value().find(*path);
-    return entry && entry.value() && ::kill(static_cast<pid_t>(entry.value()->pid), signal) == 0;
+    if (!entry || !entry.value())
+        return {};
+    return static_cast<pid_t>(entry.value()->pid);
 }
-bool isHosted(const QString& shared) {
-    return signalHostOf(shared, 0);
+bool signalHostOf(const QString& shared, int signal) {
+    const auto pid = hostOf(shared);
+    return pid && ::kill(*pid, signal) == 0;
+}
+// Without taking the news of it from QProcess.
+bool hasExited(pid_t pid) {
+    siginfo_t info{};
+    if (::waitid(P_PID, static_cast<id_t>(pid), &info, WEXITED | WNOHANG | WNOWAIT) == 0)
+        return info.si_pid == pid;
+    return ::kill(pid, 0) != 0; // another program has started it
+}
+// All that a host sees of a program that was killed. Destroying the window is something else:
+// QProcess kills what it has started, and then the host does not get to end by itself.
+void endConnections() {
+    for (int each = 3; each < 1024; ++each) {
+        sockaddr_un to{};
+        socklen_t size = sizeof to;
+        if (::getpeername(each, reinterpret_cast<sockaddr*>(&to), &size) == 0 &&
+            to.sun_family == AF_UNIX)
+            ::shutdown(each, SHUT_RDWR);
+    }
 }
 bool killHostOf(const QString& shared) {
     return signalHostOf(shared, SIGKILL);
@@ -342,7 +368,7 @@ class UnsavedWork : public QObject {
             (void)killHostOf(path.isEmpty() ? file("a.hbl") : path);
             return;
         case Act::KillProgram:
-            m_window.reset(); // all that a host sees of it
+            endConnections();
             return;
         }
     }
@@ -476,18 +502,30 @@ class UnsavedWork : public QObject {
         const ProjectTab* front = m_window->projectCount() ? m_window->currentProject() : nullptr;
         const bool wasSeen = front && front->client().view() != nullptr;
         m_story << (front ? stateOf(front) : str("no tab"));
+        std::vector<pid_t> running;
+        for (const QString& path : m_paths)
+            if (const auto host = hostOf(path))
+                running.push_back(*host);
         act(what);
         if (!held.isEmpty()) {
-            pass(5);                           // so that what was done is on its way
+            if (what != Act::KillProgram)
+                pass(5);                       // so that what was done is on its way
             (void)signalHostOf(held, SIGCONT); // unless that has killed it
+        }
+        if (what == Act::KillProgram) {
+            // What a host leaves when it ends is what counts, not what it still answers until
+            // then. The window does nothing any more meanwhile.
+            QElapsedTimer patience;
+            patience.start();
+            while (!std::ranges::all_of(running, hasExited)) {
+                if (patience.elapsed() > 30000)
+                    return str("a host goes on without its window");
+                QThread::msleep(5);
+            }
+            m_window.reset();
         }
         if (!settle(how))
             return str("it never comes to rest");
-
-        // What it leaves when it ends is what counts, not what it still answers until then.
-        if (what == Act::KillProgram &&
-            !until([&] { return std::ranges::none_of(m_paths, isHosted); }))
-            return str("a host goes on without its window");
 
         QStringList wrong;
         for (const auto& [name, objects] : m_work) {
