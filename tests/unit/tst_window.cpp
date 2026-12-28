@@ -6484,6 +6484,88 @@ private slots:
         QCOMPARE(shape[str("family")].toString(), family);
     }
 
+    // Whatever the text has and whatever was chosen, by a click or by typing its name, a refusal
+    // leaves the same change to be tried again.
+    void sameChangeAfterARefusal_data() {
+        QTest::addColumn<QString>("has");
+        QTest::addColumn<QString>("chosen");
+        QTest::addColumn<bool>("isActivated");
+        for (const char* has : {"DejaVu Serif", "No Such Font 525", "Sans Serif"})
+            for (const char* chosen : {"Sans Serif", "Monospace", "DejaVu Sans"})
+                for (const bool isActivated : {true, false}) {
+                    // One that is typed but not confirmed does not count yet if the font of the
+                    // text is missing.
+                    if (!isActivated && str(has) != str("DejaVu Serif"))
+                        continue;
+                    QTest::addRow("%s, %s %s", has, isActivated ? "chosen" : "typed", chosen)
+                        << str(has) << str(chosen) << isActivated;
+                }
+    }
+    void sameChangeAfterARefusal() {
+        QFETCH(const QString, has);
+        QFETCH(const QString, chosen);
+        QFETCH(const bool, isActivated);
+        const QStringList all = QFontDatabase::families();
+        if (!all.contains(chosen) || (has != str("No Such Font 525") && !all.contains(has)))
+            QSKIP("needs these fonts");
+        QSettings().remove(str("draw"));
+        QString why;
+        const auto shape =
+            ShapeNumbers::of(obj({{"id", str("v1")},
+                                  {"kind", str("text")},
+                                  {"shape", obj({{"text", str("Hl")},
+                                                 {"family", has},
+                                                 {"style", QString()},
+                                                 {"weight", 400},
+                                                 {"italic", false},
+                                                 {"em", 20},
+                                                 {"align", str("left")},
+                                                 {"letter_spacing", 0},
+                                                 {"line_spacing", 1.2},
+                                                 {"x", 0},
+                                                 {"y", 0},
+                                                 {"matrix", QJsonArray{1, 0, 0, 1, 0, 0}}})}}),
+                             why);
+        for (const bool hasOther : {false, true})
+            for (const char* style : {"", "Italic", "Oblique"}) {
+                ShapePanel strip;
+                strip.take(shape, {});
+                QVERIFY(strip.shape());
+                auto* fonts = strip.findChild<QFontComboBox*>();
+                auto* styles = strip.findChild<QComboBox*>(str("style"));
+                const int row = fonts->findText(chosen);
+                fonts->setCurrentIndex(row);
+                if (isActivated)
+                    emit fonts->activated(row);
+                if (const int slanted = styles->findText(str(style)); *style && slanted >= 0) {
+                    styles->setCurrentIndex(slanted);
+                    emit styles->activated(slanted);
+                }
+                if (hasOther) {
+                    strip.findChild<QPlainTextEdit*>()->setPlainText(str("Il"));
+                    auto* align = strip.findChild<QComboBox*>(str("align"));
+                    align->setCurrentIndex(2);
+                    emit align->activated(2);
+                    auto* size = strip.findChild<QLineEdit*>(str("size"));
+                    size->selectAll();
+                    size->insert(str("30"));
+                }
+                const auto wanted = strip.call();
+                QVERIFY(wanted);
+                QCOMPARE(wanted->args[str("family")].toString(), chosen);
+                for (int i = 0; i < 2; ++i) {
+                    strip.follow(*wanted);
+                    strip.takeBack();
+                    QVERIFY(strip.call());
+                    QCOMPARE(strip.call()->args, wanted->args);
+                    // The same shape comes again with whatever else changes.
+                    strip.take(shape, {});
+                    QVERIFY(strip.call());
+                    QCOMPARE(strip.call()->args, wanted->args);
+                }
+            }
+    }
+
     // Whatever the commands draw is shown as installed.
     void obliqueStyleOfEveryFont() {
         QSettings().remove(str("draw"));
