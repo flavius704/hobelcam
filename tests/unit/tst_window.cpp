@@ -6346,6 +6346,46 @@ private slots:
         QVERIFY2(slanted.isEmpty(), qPrintable(slanted.join(u'\n')));
     }
 
+    // The list has names such as "Sans Serif" too, which only stand for a font.
+    void installedAsTheCommandsSay() {
+        QSettings().remove(str("draw"));
+        LetteringBox box(false);
+        const auto* families = box.findChild<QFontComboBox*>();
+        int standingIn = 0;
+        QStringList wrong;
+        for (int i = 0; i < families->count(); ++i) {
+            const QString family = families->itemText(i);
+            doc::TextShape shape;
+            shape.text = str("H");
+            shape.family = family;
+            shape.em = 10.0;
+            const auto drawn = hobel::text::outlineOf(shape);
+            // One without this weight or this letter is installed all the same.
+            const bool isThere = drawn || drawn.error().code != u"font_not_found" ||
+                                 drawn.error().argument != u"family";
+            standingIn += isThere ? 0 : 1;
+            const Lettering plain{shape.text, family, {}, 400, false};
+            if (isThere ? !box.show(plain) && box.lettering().family != family : box.show(plain))
+                wrong << family;
+        }
+        QVERIFY2(wrong.isEmpty(), qPrintable(wrong.join(u'\n')));
+        if (standingIn == 0)
+            QSKIP("needs a name in the list that only stands for a font");
+    }
+
+    // One that was chosen last can have been taken away, or never have been a font.
+    void remembersOnlyInstalledFonts() {
+        const QString alias = str("Sans Serif");
+        if (!QFontDatabase::families().contains(alias))
+            QSKIP("needs a name in the list that only stands for a font");
+        QSettings().setValue(str("draw/text-family"), alias);
+        const LetteringBox box(false);
+        const QString family = box.lettering().family;
+        QSettings().remove(str("draw"));
+        QVERIFY(family != alias);
+        QVERIFY(!hobel::text::installedFont({family, {}}, 400, false).family.isEmpty());
+    }
+
     // Whatever the commands draw is shown as installed.
     void obliqueStyleOfEveryFont() {
         QSettings().remove(str("draw"));
