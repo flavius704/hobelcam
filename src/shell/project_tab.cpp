@@ -989,6 +989,7 @@ void ProjectTab::pathDone(const PathTool& tool, const Selection& before, const Q
         // By the result, as an Undo can have brought them back when the window shows it.
         for (const QJsonValue& id : result.value(text("deleted")).toArray())
             broken.ids.remove(id.toString());
+        broken.isCutShort = result.value(text("truncated")).toBool();
         m_broken = std::move(broken);
         return;
     }
@@ -1006,7 +1007,23 @@ void ProjectTab::pathDone(const PathTool& tool, const Selection& before, const Q
 
 void ProjectTab::showBroken() {
     // What follows leads to showView() again.
-    const Broken broken = *std::exchange(m_broken, std::nullopt);
+    Broken broken = *std::exchange(m_broken, std::nullopt);
+    if (broken.isCutShort) {
+        // The picture right after it knows them all. In a later one some can be back.
+        const proto::ViewPtr view = m_client->view();
+        IdSet left;
+        if (view->revision == broken.revision) {
+            for (const proto::ViewSheet& sheet : view->sheets)
+                for (const proto::ViewLayer& layer : sheet.layers)
+                    for (const proto::DrawablePtr& each : layer.drawables)
+                        if (broken.ids.contains(each->id))
+                            left.insert(each->id);
+        } else {
+            leaveOut();
+            sayRefused(tr("There are too many objects to select what is left of them."));
+        }
+        broken.ids = std::move(left);
+    }
     for (const auto& each : m_aims)
         if (const auto aim = each.lock(); aim && aim->what == broken.before)
             aim->what.ids = broken.ids;

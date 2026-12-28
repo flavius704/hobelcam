@@ -367,6 +367,7 @@ private:
         IdSet ids;
         Selection before;
         Coming coming;
+        bool isCutShort = false; // some of the ids can be gone, as a result names only so many
     };
     std::optional<Broken> m_broken;
     std::vector<std::weak_ptr<Aim>> m_aims; // of orders that wait

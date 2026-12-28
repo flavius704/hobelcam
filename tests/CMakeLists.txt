@@ -393,7 +393,7 @@ if(UNIX) # hosts are stopped with signals
       HOBEL_MANY_COPIES_HOST="$<TARGET_FILE:many_copies_host>")
   add_dependencies(review_copies hobel many_copies_host)
   hobel_test(review_transforms_at_once SOURCES unit/review_transforms_at_once.cpp
-      support/widget_test_main.h
+      support/peer.h support/widget_test_main.h
       DEPENDS hobel_shell)
   target_compile_definitions(review_transforms_at_once PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>")
   add_dependencies(review_transforms_at_once hobel)
