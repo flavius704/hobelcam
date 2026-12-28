@@ -76,6 +76,7 @@ public:
     // together.
     std::optional<Value> nextOfSeveral() { return read(0); }
     void forgetParts() { m_parts = 0; }
+    int parts() const { return m_parts; } // in arrays and dictionaries, since then
     // Something that begins like a number was none, and 0 was read. Once for each time.
     bool takeBadNumber() { return std::exchange(m_isBadNumber, false); }
 

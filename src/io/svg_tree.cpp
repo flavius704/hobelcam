@@ -186,7 +186,12 @@ private:
     }
     // How many attributes the text of each parameter entity declares. They are declared anew
     // each time it is used.
-    using InEntities = QHash<QByteArray, qsizetype>;
+    struct InEntities {
+        QHash<QByteArray, qsizetype> known;
+        // A character written as its number can be a "%" or "<" that counts only when the entity is
+        // used. Then none of the numbers above says enough.
+        bool isAnyWritten = false;
+    };
 
     // Letters that are not ASCII all look the same, so of two such names the larger one counts.
     QByteArray nameAt(qsizetype& at) const {
@@ -202,7 +207,8 @@ private:
     }
     // Moves `at`, which is at a "%", behind the name.
     qsizetype usedAt(qsizetype& at, const InEntities& inEntities) const {
-        return inEntities.value(nameAt(++at));
+        const qsizetype known = inEntities.known.value(nameAt(++at));
+        return inEntities.isAnyWritten ? std::max(known, kMostInOneUse) : known;
     }
     // Moves `at` behind the declaration. Each attribute has a value or a word that begins with "#".
     qsizetype declaredIn(qsizetype& at, InEntities& inEntities) const {
@@ -221,13 +227,15 @@ private:
                     --at; // which may be the quote
                     continue;
                 }
+                if (c == '&' && isParameter && isAt(at, "&#"))
+                    inEntities.isAnyWritten = true;
                 if (c != quote)
                     continue;
                 quote = 0;
                 // Its text can hold declarations, written in ways that take a parser to see.
                 if (isParameter) {
                     count += (at - from) / kShortestDeclared;
-                    qsizetype& known = inEntities[name];
+                    qsizetype& known = inEntities.known[name];
                     known = std::clamp(count, known, kEnough);
                 }
             } else if (c == '"' || c == '\'') {
@@ -274,6 +282,7 @@ private:
 
     static constexpr qsizetype kEnough = 1'000'000;    // entities in entities grow fast
     static constexpr qsizetype kShortestDeclared = 11; // a ID "", with a space before it
+    static constexpr qsizetype kMostInOneUse = kLongestEntity / kShortestDeclared;
 
     QByteArrayView m_file;
     qsizetype m_width = 1; // of a letter, in bytes

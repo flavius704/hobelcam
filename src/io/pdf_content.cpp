@@ -329,10 +329,12 @@ bool Drawing::draw(QByteArrayView content, const Value& resources, State state,
     Run run{content, resources, std::move(state), depth, {}, {}, 0, {{group}}, 0, {}, {}, {},
             true,    false};
     Lexer lexer(content, Lexer::References::Unread);
+    int paidParts = 0;
     while (auto next = lexer.nextOfSeveral()) {
         if (lexer.takeBadNumber())
             mistake();
-        if (!work(kWorkForWord))
+        const int parts = std::exchange(paidParts, lexer.parts());
+        if (!work(kWorkForWord * (1 + qint64(paidParts - parts))))
             return false;
         const QByteArray word = next->word();
         if (word.isEmpty()) {
@@ -349,6 +351,7 @@ bool Drawing::draw(QByteArrayView content, const Value& resources, State state,
             return false;
         run.operands.clear();
         lexer.forgetParts();
+        paidParts = 0;
     }
     return true;
 }
