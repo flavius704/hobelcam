@@ -1976,22 +1976,33 @@ private slots:
                 QStringList order{str("gui"), str("cli")};
                 if (random.chance(50))
                     order.swapItemsAt(0, 1);
+                // On a busy machine the host may find both at once every time. So that each client
+                // makes steps all the same, the second one sometimes waits for the first's answer.
+                const bool isOneByOne = i % 4 == 1;
+                if (isOneByOne)
+                    order = {str(i % 8 == 1 ? "gui" : "cli"), str(i % 8 == 1 ? "cli" : "gui")};
 #ifdef Q_OS_UNIX
                 // So that it finds both at once and does not simply take the first one first. It
                 // then always takes the same client first, so not every time.
                 const auto pid = pid_t(m_gui->process->processId());
-                if (random.chance(50))
+                if (random.chance(50) && !isOneByOne)
                     need(::kill(pid, SIGSTOP) == 0, str("cannot stop the host"));
 #endif
-                for (const QString& author : order)
-                    (void)client(author).sendCommand(name, args);
+                std::map<QString, QJsonObject> replies;
+                for (const QString& author : order) {
+                    Peer& peer = client(author);
+                    (void)peer.sendCommand(name, args);
+                    if (isOneByOne)
+                        replies[author] = Peer::content(peer.reply(peer.lastId()));
+                }
 #ifdef Q_OS_UNIX
                 need(::kill(pid, SIGCONT) == 0, str("cannot wake the host"));
 #endif
                 QStringList tellers;
                 for (const QString& author : order) {
                     Peer& peer = client(author);
-                    const QJsonObject reply = Peer::content(peer.reply(peer.lastId()));
+                    const QJsonObject reply =
+                        isOneByOne ? replies[author] : Peer::content(peer.reply(peer.lastId()));
                     const std::int64_t at = doneAt(reply);
                     need(at == authors.size() + 1 || at == authors.size(),
                          str("unexpected reply ") + text(reply));
@@ -2005,6 +2016,7 @@ private slots:
                 }
                 need(steps.size() == authors.size() + 1, str("two steps of one change"));
                 const QString author = steps.last()[str("author")].toString();
+                need(!isOneByOne || author == order[0], str("the step is not of the first one"));
                 if (isLock)
                     need(tellers == QStringList(author),
                          str("the step is of %1, told: %2").arg(author, tellers.join(u' ')));
