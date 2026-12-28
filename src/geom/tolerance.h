@@ -44,7 +44,8 @@ inline constexpr double kChopRise = 0.05;
 inline constexpr double kShortestChop = 1.0;
 
 // Radians. An arc of a file that lacks less than this to a full turn is a circle or a whole
-// ellipse: some programs write the angle with six digits. On a 1 m circle it is 0.01 mm.
+// ellipse: some programs write the angle with six digits. On a 1 m circle it is 0.01 mm. On a
+// far greater one it is a gap that can be seen, so what is missing is compared with kJoinGap too.
 inline constexpr double kFullTurn = 1e-5;
 
 // Radians, and also a ratio of lengths. Two directions that differ by less make no corner, and

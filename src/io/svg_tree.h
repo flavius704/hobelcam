@@ -5,6 +5,7 @@
 
 #include <QByteArrayView>
 #include <QHash>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 
@@ -33,7 +34,7 @@ struct SvgNode {
     std::vector<SvgAttribute> attributes;
     QString text; // only of <style>
     QString id;
-    QStringList classes;
+    QSet<QString> classes;
     std::size_t parent = kNone;
     std::size_t firstChild = kNone;
     std::size_t nextSibling = kNone;

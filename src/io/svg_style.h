@@ -34,6 +34,7 @@ struct SvgLook {
     // Only of the element itself.
     bool displayed = true;
     bool clipped = false; // or masked
+    bool overflows = false; // what reaches out of a view of its own is seen
     geom::Transform transform;
     bool transformWrong = false; // then it counts as none
 
@@ -57,7 +58,7 @@ public:
 
 private:
     enum class Property : std::uint8_t;
-    static constexpr std::size_t kProperties = 18;
+    static constexpr std::size_t kProperties = 20;
     struct Declaration {
         Property property;
         QString value;
@@ -78,6 +79,7 @@ private:
     struct Winner { // of all that set a property
         int weight = -1;
         QStringView value;
+        bool isFromSheet = false;
     };
 
     static std::optional<Property> propertyOf(QStringView name);
@@ -88,6 +90,7 @@ private:
     bool matches(const Rule& rule, std::size_t node);
 
     const SvgTree& m_tree;
+    std::vector<bool> m_isRead; // of each element, whether its look was asked for before
     std::vector<Rule> m_rules;
     std::vector<std::vector<Declaration>> m_blocks;
     // The rules by what their last element needs, each in one of them only.

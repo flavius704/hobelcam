@@ -1193,8 +1193,8 @@ private:
         const std::vector<JsonValue> layers = members.array("layers");
         sheet.unknown = members.rest();
         m_totals.layers += qint64(layers.size());
-        if (!m_error && m_totals.layers > kMostLayers)
-            m_error = overLimit("Layers", m_totals.layers, kMostLayers, entry, id);
+        if (!m_error && m_totals.layers > doc::kMostLayers)
+            m_error = overLimit("Layers", m_totals.layers, doc::kMostLayers, entry, id);
         bool active = false;
         for (const JsonValue& value : layers) {
             if (m_error)

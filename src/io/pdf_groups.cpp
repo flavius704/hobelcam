@@ -24,7 +24,8 @@ constexpr std::array<char16_t, 33> kFrom80{
 // The groups in the order of the file, with those in lists inside the list.
 // `steps` keeps a list that contains itself several times from taking forever.
 void collect(File& file, const Value& value, int depth, int& steps, std::vector<qint64>& into) {
-    if (--steps < 0)
+    // Counted for the whole file too: each name of a rule goes through its list again.
+    if (--steps < 0 || !file.charge(1))
         return;
     // Asked before it is resolved: a group is known by its number.
     if (const Reference* const reference = value.reference())
@@ -85,6 +86,9 @@ Groups::Groups(File& file) {
             continue;
         const Value group = file.resolved(Value{Reference{number, 0}});
         const Value name = file.resolved(*group.dictionary(), "Name");
+        // Many can point to one name, and each keeps its own copy.
+        if (name.string() && !file.charge(name.string()->size()))
+            break;
         m_byNumber.insert(number, m_all.size());
         m_all.push_back({name.string() ? textFrom(*name.string()).trimmed() : QString(), visible});
     }

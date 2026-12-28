@@ -420,6 +420,41 @@ private slots:
         QCOMPARE(refused.error().hint, u"Import it into a project of its own.");
     }
 
+    // A file may hold more layers than a project can. The two layers on s1 and the one on s2
+    // count, and those the file has in common with the sheet do not when they are merged.
+    void tooManyLayers_data() {
+        QTest::addColumn<int>("others"); // besides "Cut"
+        QTest::addColumn<QString>("sameLayers");
+        QTest::addColumn<bool>("isRefused");
+        const int room = int(kMostLayers) - 3;
+        QTest::newRow("full") << room - 1 << u"new"_s << false;
+        QTest::newRow("one too many") << room << u"new"_s << true;
+        QTest::newRow("full, one merged") << room << u"merge"_s << false;
+        QTest::newRow("one too many, one merged") << room + 1 << u"merge"_s << true;
+    }
+    void tooManyLayers() {
+        QFETCH(const int, others);
+        QFETCH(const QString, sameLayers);
+        QFETCH(const bool, isRefused);
+        std::vector<ImportedLayer> layers{fileLayer(u"Cut"_s, {box(0, 0)})};
+        for (int i = 0; i < others; ++i)
+            layers.push_back(fileLayer(u"n%1"_s.arg(i), {}));
+        prepare(std::move(layers));
+        Session session(registry(), sample());
+        const auto reply = session.run(
+            u"project.import"_s,
+            {{u"sheet"_s, u"s1"_s}, {u"file"_s, u"/a.dxf"_s}, {u"same_layers"_s, sameLayers}},
+            Author::Mcp);
+        QCOMPARE(!reply, isRefused);
+        const auto& sheets = session.project().sheets;
+        const std::size_t all = sheets[0]->layers.size() + sheets[1]->layers.size();
+        QCOMPARE(all, isRefused ? std::size_t(3) : std::size_t(kMostLayers));
+        if (isRefused) {
+            QCOMPARE(reply.error().code, u"out_of_range");
+            QCOMPARE(reply.error().argument, u"file");
+        }
+    }
+
     // The result shows the first 1024, and a later step of a batch means all of them.
     void longLists() {
         std::vector<ImportedLayer> layers;

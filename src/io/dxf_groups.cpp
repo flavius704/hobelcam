@@ -80,8 +80,13 @@ bool DxfRecords::next(DxfRecord& record) {
             attached = group.value.trimmed().startsWith('{');
         else if (group.code == kEmbedded || group.code >= kFirstExtended)
             skipRest = true;
-        else if (!attached && !skipRest && group.code != kComment)
+        else if (!attached && !skipRest && group.code != kComment) {
+            if (record.groups.size() >= m_mostGroups) {
+                m_isTooLong = true;
+                return false;
+            }
             record.groups.push_back(group);
+        }
     }
     return true;
 }

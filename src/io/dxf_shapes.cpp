@@ -102,8 +102,17 @@ double sweepBetween(double start, double end) {
     double sweep = std::fmod(end - start, 360.0);
     if (sweep <= 0.0)
         sweep += 360.0;
+    // An end a little more than one turn on is a rounded whole turn, and not a tiny arc.
     const double nearly = tol::kFullTurn * 180.0 / std::numbers::pi;
-    return sweep < nearly || sweep > 360.0 - nearly ? 360.0 : sweep;
+    return end - start > 360.0 && sweep < nearly ? 360.0 : sweep;
+}
+
+// Whether an arc is the whole circle but for rounding. A short piece of a great circle is not.
+bool isWhole(double sweep, double radius) {
+    const double turned = sweep * std::numbers::pi / 180.0;
+    const double missing = (360.0 - sweep) * std::numbers::pi / 180.0;
+    return (missing < tol::kFullTurn && missing * radius <= tol::kJoinGap) ||
+           (turned < tol::kFullTurn && turned * radius < tol::kSamePoint);
 }
 
 DxfShape line(Fields& fields) {
@@ -428,7 +437,7 @@ void draw(const DxfRound& shape, const Placement& place, DxfDrawn& result) {
     heights.add(centre.z);
     heights.add(centre.z + std::hypot(u.z, v.z));
     heights.tell(result);
-    const bool whole = shape.sweep >= 360.0;
+    const bool whole = isWhole(shape.sweep, radius);
     const auto contour = whole ? geom::ellipseOutline({}, radius, radius, toSheet)
                                : geom::arcPath({}, radius, shape.start, shape.sweep);
     if (!contour) {

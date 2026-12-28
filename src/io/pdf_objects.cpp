@@ -134,17 +134,24 @@ void Lexer::skipSpace() {
     }
 }
 
+void Lexer::goBack(qsizetype to) {
+    m_readAgain += m_at - to;
+    m_at = to;
+}
+
 std::optional<Value> Lexer::next() {
     m_parts = 0;
     return read(0);
 }
 
 std::optional<Value> Lexer::read(int depth) {
+    ++m_reads;
     while (true) {
         skipSpace();
         if (m_at >= m_bytes.size())
             return {};
         const char c = m_bytes[m_at];
+        m_wordAt = m_at;
         const bool isDouble = m_at + 1 < m_bytes.size() && m_bytes[m_at + 1] == c;
         switch (c) {
         case '(':
@@ -187,9 +194,9 @@ std::optional<Value> Lexer::read(int depth) {
 // An array or dictionary that is not closed ends where the bytes do, or at a word that can only
 // come after it.
 Value Lexer::arrayOf(int depth) {
+    ++m_lists;
     auto all = std::make_shared<Array>();
     while (depth <= kDeepest) {
-        const qsizetype before = m_at;
         auto item = read(depth);
         if (!item)
             break;
@@ -197,7 +204,7 @@ Value Lexer::arrayOf(int depth) {
         if (word == "]")
             break;
         if (word == ">>" || word == "endobj" || word == "stream") {
-            m_at = before;
+            goBack(m_wordAt); // not over what is before it, or each one around this would too
             break;
         }
         if (word.isEmpty() && ++m_parts <= kMostParts)
@@ -207,9 +214,9 @@ Value Lexer::arrayOf(int depth) {
 }
 
 Value Lexer::dictionaryOf(int depth) {
+    ++m_lists;
     auto all = std::make_shared<Dictionary>();
     while (depth <= kDeepest) {
-        const qsizetype before = m_at;
         const auto key = read(depth);
         if (!key)
             break;
@@ -217,18 +224,17 @@ Value Lexer::dictionaryOf(int depth) {
         if (word == ">>")
             break;
         if (word == "endobj" || word == "stream") {
-            m_at = before;
+            goBack(m_wordAt);
             break;
         }
         const auto* const name = std::get_if<Name>(&key->value);
         if (!name)
             continue;
-        const qsizetype beforeValue = m_at;
         auto item = read(depth);
         if (!item)
             break;
         if (!item->word().isEmpty()) { // a key without a value
-            m_at = beforeValue;
+            goBack(m_wordAt);
             continue;
         }
         if (++m_parts <= kMostParts)
@@ -339,8 +345,10 @@ Value Lexer::numberOrWord() {
     if (isDigit(first) || first == '+' || first == '-' || first == '.') {
         const auto number = numberFrom(text, m_numbers == Numbers::PostScript);
         // A number that is none must not become an operator.
-        if (!number)
+        if (!number) {
+            m_isBadNumber = true;
             return {0.0};
+        }
         if (m_references == References::Read)
             if (const auto reference = referenceFrom(*number))
                 return {*reference};
@@ -359,8 +367,8 @@ std::optional<Reference> Lexer::referenceFrom(double number) {
     const auto whole = Value{number}.integer();
     if (!whole || *whole < 0)
         return {};
-    const qsizetype before = m_at;
     skipSpace();
+    const qsizetype before = m_at;
     qint64 generation = 0;
     int digits = 0;
     while (m_at < m_bytes.size() && isDigit(m_bytes[m_at]) && digits < 6) {
@@ -375,7 +383,7 @@ std::optional<Reference> Lexer::referenceFrom(double number) {
             return Reference{*whole, generation};
         }
     }
-    m_at = before;
+    goBack(before);
     return {};
 }
 

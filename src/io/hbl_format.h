@@ -30,7 +30,6 @@ QString sheetEntry(const doc::Id& sheet);   // "sheets/s1/sheet.json"
 QString vectorsEntry(const doc::Id& sheet); // "sheets/s1/vectors.svg"
 
 inline constexpr qint64 kMostSheets = 1024;
-inline constexpr qint64 kMostLayers = 65536;
 inline constexpr qint64 kMostAttributes = 128;                // of an element
 inline constexpr qint64 kLargestAttribute = qint64(16) << 20; // in bytes, escaped
 inline constexpr qint64 kLargestParameters = qint64(1) << 20; // h:params, the same

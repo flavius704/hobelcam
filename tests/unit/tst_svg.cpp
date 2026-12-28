@@ -3,6 +3,7 @@
 #include "support/imported_text.h"
 #include "support/test_main.h"
 
+#include <QStringConverter>
 #include <QTest>
 
 #include <array>
@@ -253,6 +254,19 @@ private slots:
         row("turned about a point in percent",
             "<line x2='1' stroke='red' transform='rotate(90)' transform-origin='50% 0'/>",
             ": 0,100 L1,100", "transforms(line)x1");
+        // Its own box has the corner at 1,0 and not at 0,0.
+        for (const char* box : {"fill-box", "stroke-box", "content-box"})
+            row(box,
+                QByteArray("<line x1='1' x2='2' stroke='red' transform='rotate(90)' "
+                           "style='transform-box:") +
+                    box + "'/>",
+                ": 1,100 L2,100", "transforms(line)x1");
+        row("view-box",
+            "<line x1='1' x2='2' stroke='red' transform='rotate(90)' transform-box='view-box'/>",
+            ": 0,99 L0,98");
+        row("moved in its own box",
+            "<line x2='1' stroke='red' transform='translate(1 0)' transform-box='fill-box'/>",
+            ": 1,100 L2,100");
         row("circle turned and scaled", "<circle r='1' transform='rotate(90) scale(3)'/>",
             ": 0,97 A(-1)0,103 A(-1)0,97 z");
         row("mirrored arc",
@@ -335,7 +349,7 @@ private slots:
         row("nested drawing cut",
             "<svg width='20' height='30' viewBox='0 0 10 10' preserveAspectRatio='xMinYMax slice'>"
             "<line x2='10' stroke='red'/></svg>",
-            ": 0,100 L30,100");
+            ": 0,100 L30,100", "clipped(svg)x1");
         row("nested drawing at the bottom",
             "<svg width='20' height='30' viewBox='0 0 10 10' preserveAspectRatio='xMidYMax meet'>"
             "<line x2='10' stroke='red'/></svg>",
@@ -843,6 +857,35 @@ private slots:
         QCOMPARE(shapes(readSvg(file)), expected);
     }
 
+    void encodings_data() {
+        QTest::addColumn<QByteArray>("encoding");
+        QTest::addColumn<QString>("name");
+        QTest::newRow("Latin-1") << QByteArray("ISO-8859-1") << u"caf\u00e9"_s;
+        QTest::newRow("as in old Windows") << QByteArray("windows-1250") << u"\u0142\u20ac"_s;
+        // The second byte of the first is a "\\", of the second a "]".
+        QTest::newRow("two bytes") << QByteArray("Shift_JIS") << u"\u30bd\u30be"_s;
+        QTest::newRow("no ASCII") << QByteArray("IBM037") << u"caf\u00e9"_s;
+        QTest::newRow("letters in ASCII") << QByteArray("UTF-7") << u"\u0142 <"_s;
+    }
+    // The first line of the file is in ASCII, as nobody could read it otherwise.
+    void encodings() {
+        QFETCH(const QByteArray, encoding);
+        QFETCH(const QString, name);
+        QStringEncoder encoder(encoding);
+        if (!encoder.isValid())
+            QSKIP("This Qt does not know the encoding.");
+        const QString body = QString::fromLatin1(drawing("<g inkscape:groupmode='layer' "
+                                                         "inkscape:label='%1'>"
+                                                         "<line x2='5' stroke='red'/></g>"))
+                                 .arg(name.toHtmlEscaped());
+        const Imported result = readSvg("<?xml version='1.0' encoding='" + encoding + "'?>" +
+                                        QByteArray(encoder(body)));
+        QVERIFY2(!result.error, qPrintable(result.error ? result.error->message : QString()));
+        QCOMPARE(result.layers.size(), std::size_t(1));
+        QCOMPARE(result.layers.front().name, name);
+        QCOMPARE(result.layers.front().objects.size(), std::size_t(1));
+    }
+
     void damagedLine() {
         const Imported result = readSvg("<svg>\n<g>\n<rect x=5/></g></svg>");
         QVERIFY(result.error);
@@ -1017,7 +1060,8 @@ private slots:
             "<svg x='1' y='1' width='50%' height='50%' viewBox='0 0 7 9'><polyline "
             "points='1 2 3 4 5 6'/></svg>");
         QVERIFY(!readSvg(good).error);
-        QCOMPARE(notes(readSvg(good)), u"coloursx2");
+        // Three quarters of the ellipse in the symbol are outside its view.
+        QCOMPARE(notes(readSvg(good)), u"clipped(symbol)x1 coloursx2");
         std::mt19937 random(20261223);
         const auto below = [&](qsizetype n) {
             return static_cast<qsizetype>(random() % static_cast<std::mt19937::result_type>(n));

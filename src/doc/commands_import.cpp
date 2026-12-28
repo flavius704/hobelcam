@@ -2,6 +2,7 @@
 #include "doc/commands_common.h"
 
 #include <QFileInfo>
+#include <QHash>
 
 #include <algorithm>
 #include <array>
@@ -48,12 +49,19 @@ QString storableName(const QString& name) {
     return clean;
 }
 
-// The layer the sheet had before with this name, the upper one of several.
-std::size_t layerNamed(const Sheet& before, const QString& name) {
-    std::size_t i = before.layers.size();
-    while (i > 0 && before.layers[i - 1]->name != name)
-        --i;
-    return i > 0 ? i - 1 : before.layers.size();
+// Where the layers of a sheet are by their names, the upper one of several with the same.
+QHash<QString, std::size_t> layersByName(const Sheet& sheet) {
+    QHash<QString, std::size_t> all;
+    for (std::size_t i = 0; i < sheet.layers.size(); ++i)
+        all.insert(sheet.layers[i]->name, i);
+    return all;
+}
+
+std::int64_t layerCount(const Project& project) {
+    std::int64_t count = 0;
+    for (const auto& sheet : project.sheets)
+        count += std::int64_t(sheet->layers.size());
+    return count;
 }
 
 // Puts the objects of a drawing on a sheet.
@@ -153,15 +161,30 @@ Result<QJsonObject> importFile(CommandContext& context, const Arguments& argumen
     const QString fileName =
         storableName(file.completeBaseName().isEmpty() ? file.fileName() : file.completeBaseName());
     const bool merges = arguments.text("same_layers") == QLatin1String(kMerge);
+    const auto known = merges ? layersByName(before) : QHash<QString, std::size_t>();
+    const auto nameOf = [&](const ImportedLayer& layer) {
+        const QString own = storableName(layer.name);
+        return own.isEmpty() ? fileName : own;
+    };
+
+    // Past this the project could not be saved any more.
+    const std::int64_t added = std::ranges::count_if(
+        drawing.layers, [&](const ImportedLayer& layer) { return !known.contains(nameOf(layer)); });
+    if (const std::int64_t all = layerCount(context.project()) + added;
+        added > 0 && all > kMostLayers)
+        return refusal("out_of_range",
+                       QStringLiteral("This would make %1 layers in the project, more than %2.")
+                           .arg(all)
+                           .arg(kMostLayers),
+                       QStringLiteral("Put what is in the file on fewer layers first."), "file");
 
     Placer placer(context, by, made.objects);
     auto after = std::make_shared<Sheet>(before);
     QJsonArray layers;
     for (ImportedLayer& layer : drawing.layers) {
-        const QString own = storableName(layer.name);
-        const QString name = own.isEmpty() ? fileName : own;
+        const QString name = nameOf(layer);
         const auto count = qint64(layer.objects.size());
-        const std::size_t same = merges ? layerNamed(before, name) : before.layers.size();
+        const std::size_t same = known.value(name, before.layers.size());
         const bool isNew = same == before.layers.size();
         if (!isNew && count > 0 && before.layers[same]->locked)
             return refusal("locked",

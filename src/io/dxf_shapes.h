@@ -48,7 +48,8 @@ struct DxfOutline { // LWPOLYLINE, and POLYLINE in a plane
 struct DxfRound { // CIRCLE, ARC and ELLIPSE: centre + cos(angle) u + sin(angle) v
     Vec3 centre, u, v;
     double start = 0.0;   // degrees
-    double sweep = 360.0; // above 0; 360 for a whole one
+    // Above 0 and at most 360. Nearly 360 or nearly 0 can mean a whole one: that takes the size.
+    double sweep = 360.0;
 };
 struct DxfSpline {
     std::vector<Vec3> points;

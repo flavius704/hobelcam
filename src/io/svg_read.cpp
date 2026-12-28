@@ -2,6 +2,7 @@
 #include "io/svg_read.h"
 
 #include "geom/shapes.h"
+#include "geom/tolerance.h"
 #include "io/import_builder.h"
 #include "io/svg_path.h"
 #include "io/svg_style.h"
@@ -101,6 +102,15 @@ QString decodedId(const QString& id) {
     return name;
 }
 
+// A view that hides what reaches out of it, on the way to an element.
+struct Window {
+    Transform toSheet;
+    SvgBox box; // before `toSheet`
+    QString name;
+    Window* outer;
+    bool isNoted = false;
+};
+
 struct Viewport {
     double width = 0;
     double height = 0;
@@ -111,6 +121,7 @@ struct Around {
     Transform toSheet;
     SvgLook look;
     Viewport viewport;
+    Window* window = nullptr;
     std::optional<std::size_t> layer;
     bool hidden = false;
     bool copy = false; // of a "use" element
@@ -126,7 +137,7 @@ public:
     Imported read();
 
 private:
-    bool work();
+    bool work(qint64 amount = 1);
     // Each of these is false when a limit is passed.
     bool drawChildren(std::size_t node, const Around& around);
     bool draw(std::size_t node, const Around& around);
@@ -134,6 +145,9 @@ private:
     bool drawUse(std::size_t node, const Around& around);
     bool drawInView(std::size_t node, Around around, const SvgNode* use);
     bool drawShape(std::size_t node, const Around& around);
+    // Of the views that do not show all of it.
+    // False when a limit is passed.
+    bool noteWindows(const std::vector<geom::Contour>& contours, Window* window);
 
     std::optional<double> length(const SvgNode& node, QStringView name, double whole) const;
     std::optional<SvgOutline> outlineOf(const SvgNode& node, const Around& around) const;
@@ -163,8 +177,8 @@ private:
     bool m_known = false; // its size
 };
 
-bool Reader::work() {
-    ++m_drawn;
+bool Reader::work(qint64 amount) {
+    m_drawn += amount;
     const qint64 all = m_drawn + m_styles->work();
     return all <= m_options.mostWork ||
            m_builder.stopAt(all, m_options.mostWork,
@@ -290,6 +304,9 @@ bool Reader::drawShape(std::size_t index, const Around& around) {
         return true;
     }
 
+    if (!noteWindows(contours, around.window))
+        return false;
+
     std::size_t layer = 0;
     if (around.layer) {
         layer = *around.layer;
@@ -347,6 +364,8 @@ bool Reader::drawSwitch(std::size_t node, const Around& around) {
     std::optional<std::size_t> other; // in a language of its own
     for (std::size_t child = m_tree.nodes[node].firstChild; child != SvgNode::kNone;
          child = m_tree.nodes[child].nextSibling) {
+        if (!work())
+            return false;
         const SvgNode& one = m_tree.nodes[child];
         if (one.space != SvgNamespace::Svg || one.attribute(u"requiredExtensions"))
             continue;
@@ -383,8 +402,52 @@ bool Reader::drawInView(std::size_t index, Around around, const SvgNode* use) {
         inside = svgFit(*box, view, node.value(u"preserveAspectRatio"));
         around.viewport = {box->width, box->height};
     }
+    Window window{around.toSheet, view, node.name, around.window};
+    if (!around.look.overflows && view.width > 0 && view.height > 0)
+        around.window = &window;
     around.toSheet = compose(around.toSheet, inside);
     return drawChildren(index, around);
+}
+
+bool Reader::noteWindows(const std::vector<geom::Contour>& contours, Window* window) {
+    std::vector<geom::Bounds> boxes;
+    if (window)
+        for (const geom::Contour& contour : contours)
+            boxes.push_back(contour.bounds());
+    for (; window; window = window->outer) {
+        const std::optional<Transform> back = window->toSheet.inverse();
+        if (window->isNoted || !back)
+            continue;
+        geom::Bounds shown;
+        shown.include(geom::Vec2{window->box.x, window->box.y});
+        shown.include(
+            geom::Vec2{window->box.x + window->box.width, window->box.y + window->box.height});
+        // In the units of the view, so that a turned one is right too.
+        const double margin =
+            geom::tol::kJoinGap / std::sqrt(std::abs(window->toSheet.determinant()));
+        const auto shows = [&](const geom::Bounds& all) {
+            return all.min.x >= shown.min.x - margin && all.min.y >= shown.min.y - margin &&
+                   all.max.x <= shown.max.x + margin && all.max.y <= shown.max.y + margin;
+        };
+        for (std::size_t i = 0; i < contours.size(); ++i) {
+            // Nearly always enough, and it takes no time.
+            const geom::Bounds& box = boxes[i];
+            geom::Bounds around;
+            for (const geom::Vec2 corner :
+                 {box.min, geom::Vec2{box.max.x, box.min.y}, box.max, {box.min.x, box.max.y}})
+                around.include((*back)(corner));
+            if (shows(around))
+                continue;
+            if (!work(static_cast<qint64>(contours[i].segments().size())))
+                return false;
+            if (!shows(contours[i].transformed(*back).bounds())) {
+                window->isNoted = true;
+                m_builder.note("clipped", window->name);
+                break;
+            }
+        }
+    }
+    return true;
 }
 
 bool Reader::drawUse(std::size_t index, const Around& around) {
@@ -440,6 +503,9 @@ bool Reader::drawUse(std::size_t index, const Around& around) {
 }
 
 bool Reader::draw(std::size_t index, const Around& around) {
+    // Also for what draws nothing, as a copy can hold a great many of these.
+    if (!work())
+        return false;
     const SvgNode& node = m_tree.nodes[index];
     if (node.space != SvgNamespace::Svg)
         return true; // of a program, for itself
@@ -480,8 +546,6 @@ bool Reader::draw(std::size_t index, const Around& around) {
     };
     if (kSilent.contains(node.name))
         return true;
-    if (!work())
-        return false;
 
     Around inside = around;
     ++inside.depth;
@@ -540,12 +604,17 @@ std::optional<QString> Reader::layerNameOf(const SvgNode& node) const {
     return {};
 }
 
+// Of the layer around one, to be put before its name.
+constexpr qsizetype kLongestBefore = 255;
+
 QString Reader::freeName(const QString& name, std::optional<std::size_t> parent) {
     QString wanted = name.simplified();
     if (wanted.isEmpty())
         wanted = QStringLiteral("Layer");
+    // A long name before each of many layers would fill the memory.
     if (m_names.contains(wanted) && parent)
-        wanted = m_builder.layers()[*parent].name + u'/' + wanted;
+        if (const QString& outer = m_builder.layers()[*parent].name; outer.size() <= kLongestBefore)
+            wanted = outer + u'/' + wanted;
     QString free = wanted;
     // Starting again at 2 each time would take long for a thousand layers of one name.
     while (m_names.contains(free)) {

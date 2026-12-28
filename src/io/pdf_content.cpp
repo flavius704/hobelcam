@@ -23,6 +23,10 @@ using geom::Vec2;
 constexpr int kDeepestForm = 16;
 constexpr std::size_t kMostSaved = 1024;  // states and marks. Real files have about ten
 constexpr std::size_t kMostOperands = 64; // 33 are allowed
+constexpr qsizetype kLongestKind = 200;   // bytes, in a note
+constexpr qint64 kWorkForName = 200;      // of a layer or colour space, for each stays known
+constexpr qint64 kWorkForWord = 3; // beside its bytes: a short one takes as long as a long one
+constexpr qint64 kWorkForInstruction = 16; // beside its words, as looking it up takes longer
 constexpr qint64 kWorkForForm = 200;      // beside its bytes, so that empty ones cost something
 
 enum class Operator {
@@ -238,11 +242,13 @@ private:
         std::optional<Vec2> start, current; // on the sheet
         bool startsAnew = true;             // the next line begins a new part of the path
         bool clips = false;
+        qint64 segments = 0; // of the path
     };
 
     bool carryOut(Operator what, Run& run, Lexer& lexer);
     bool addSegment(Run& run, const Segment& segment);
     bool close(Run& run);
+    std::vector<Subpath> takePath(Run& run);
     bool finish(Run& run, bool stroke, bool fill);
     std::optional<qint64> exactPathAt(const QByteArray& mark) const;
     std::optional<bool> makeExactPath(Run& run, qint64 from);
@@ -295,7 +301,7 @@ private:
         std::optional<Groups::Membership> membership;
     };
     QHash<std::pair<const void*, QByteArray>, NamedGroup> m_namedGroups;
-    qint64 m_segments = 0; // of the path that is being made
+    qint64 m_segments = 0; // of the paths that are being made, also in the forms around this one
 };
 
 bool Drawing::work(qint64 amount) {
@@ -304,7 +310,7 @@ bool Drawing::work(qint64 amount) {
         return true;
     m_builder.fail(
         "limit",
-        QStringLiteral("The page has more than %1 bytes of instructions.").arg(m_mostWork));
+        QStringLiteral("The page takes more work than %1 bytes of instructions.").arg(m_mostWork));
     return false;
 }
 
@@ -328,22 +334,36 @@ bool Drawing::draw(QByteArrayView content, const Value& resources, State state,
     Run run{content, resources, std::move(state), depth, {}, {}, 0, {{group}}, 0, {}, {}, {},
             true,    false};
     Lexer lexer(content, Lexer::References::Unread);
-    while (auto next = lexer.next()) {
+    qint64 paid = 0;
+    const auto pay = [&] {
+        const qint64 due = kWorkForWord * lexer.reads() + lexer.readAgain();
+        return work(due - std::exchange(paid, due));
+    };
+    while (auto next = lexer.nextOfSeveral()) {
+        if (lexer.takeBadNumber())
+            mistake();
+        if (!pay())
+            return false;
         const QByteArray word = next->word();
         if (word.isEmpty()) {
-            if (run.operands.size() == kMostOperands)
-                run.operands.erase(run.operands.begin());
+            // Not one by one, as all the others move.
+            if (run.operands.size() == 2 * kMostOperands)
+                run.operands.erase(run.operands.begin(), run.operands.begin() + kMostOperands);
             run.operands.push_back(std::move(*next));
             continue;
         }
+        if (!work(kWorkForInstruction))
+            return false;
         const auto found = operators().constFind(word);
         if (found == operators().cend())
             mistake();
         else if (!carryOut(*found, run, lexer))
             return false;
         run.operands.clear();
+        lexer.forgetParts();
     }
-    return true;
+    takePath(run); // one that was never painted no longer counts
+    return pay();
 }
 
 bool Drawing::carryOut(Operator what, Run& run, Lexer& lexer) {
@@ -519,9 +539,12 @@ bool Drawing::carryOut(Operator what, Run& run, Lexer& lexer) {
             if (const auto all = resources(run, "Properties")) {
                 const std::pair<const void*, QByteArray> key(all.get(), name);
                 auto known = m_namedGroups.constFind(key);
-                if (known == m_namedGroups.cend())
+                if (known == m_namedGroups.cend()) {
+                    if (!work(kWorkForName))
+                        return false;
                     known = m_namedGroups.insert(
                         key, {all, m_groups.of(m_file, entry(*all, name.constData()))});
+                }
                 mark.group = innerGroup(mark.group, known->membership);
             }
         }
@@ -566,6 +589,7 @@ bool Drawing::addSegment(Run& run, const Segment& segment) {
     run.startsAnew = false;
     run.path.back().segments.push_back(segment);
     run.current = segment.end();
+    ++run.segments;
     return m_builder.hasRoomFor(++m_segments);
 }
 
@@ -580,13 +604,17 @@ bool Drawing::close(Run& run) {
     return goesOn;
 }
 
+std::vector<Subpath> Drawing::takePath(Run& run) {
+    m_segments -= std::exchange(run.segments, 0);
+    return std::exchange(run.path, {});
+}
+
 bool Drawing::finish(Run& run, bool stroke, bool fill) {
-    std::vector<Subpath> path = std::exchange(run.path, {});
+    std::vector<Subpath> path = takePath(run);
     const bool isPoint = path.empty() && run.start;
     const bool clips = std::exchange(run.clips, false);
     run.start = run.current = std::nullopt;
     run.startsAnew = true;
-    m_segments = 0;
     if (path.empty()) {
         if (isPoint && (stroke || fill))
             m_builder.note("vanished", QStringLiteral("path"));
@@ -612,10 +640,9 @@ bool Drawing::finish(Run& run, bool stroke, bool fill) {
         if (mark.isPainted)
             return true;
         const auto isMade = makeExactPath(run, *mark.path);
-        std::vector<Subpath> exact = std::exchange(run.path, {});
+        std::vector<Subpath> exact = takePath(run);
         run.start = run.current = std::nullopt;
         run.startsAnew = true;
-        m_segments = 0;
         if (isMade && !*isMade)
             return false;
         painted.isExact = isMade && isAlike(boundsOf(exact), boundsOf(painted.subpaths));
@@ -718,10 +745,15 @@ void Drawing::setSpace(Run& run, Colouring& colouring) {
     const auto all = resources(run, "ColorSpace");
     const std::pair<const void*, QByteArray> key(all.get(), run.operands.back().name());
     auto known = m_spaces.constFind(key);
-    if (known == m_spaces.cend())
+    if (known == m_spaces.cend()) {
+        if (!work(kWorkForName))
+            return;
         known = m_spaces.insert(
             key, {all, ColourSpace::from(m_file, Value{Name{key.second}}, all.get())});
+    }
     colouring.space = known->space;
+    if (colouring.space && !work(colouring.space->work()))
+        return;
     colouring.paint = colouring.space ? colouring.space->first() : Paint{};
     if (!colouring.space)
         mistake();
@@ -741,7 +773,8 @@ void Drawing::setColour(Run& run, Colouring& colouring) {
         colouring.space = values.size() == 3   ? ColourSpace::rgb()
                           : values.size() == 4 ? ColourSpace::cmyk()
                                                : ColourSpace::grey();
-    colouring.paint = colouring.space->paint(values);
+    if (work(colouring.space->work()))
+        colouring.paint = colouring.space->paint(values);
 }
 
 void Drawing::readSettings(Run& run) {
@@ -802,8 +835,9 @@ bool Drawing::drawObject(Run& run) {
     }
     const QByteArray kind = m_file.resolved(*stream->dictionary, "Subtype").name();
     if (kind != "Form") {
-        m_builder.note("unsupported",
-                       kind == "Image" ? QStringLiteral("image") : QString::fromUtf8(kind));
+        // One can be drawn very often, and its kind be a name of any length.
+        m_builder.note("unsupported", kind == "Image" ? QStringLiteral("image")
+                                                      : QString::fromUtf8(kind.left(kLongestKind)));
         return true;
     }
     const qint64 number = reference.reference() ? reference.reference()->number : -1;
@@ -838,6 +872,8 @@ bool Drawing::drawObject(Run& run) {
     if (!inner.dictionary()) // old files leave them to the page
         inner = run.resources;
     m_open.insert(number);
+    // They can be large, and each form in a form has its own.
+    run.operands.clear();
     const bool goesOn = draw(form->content, inner, std::move(state), group, run.depth + 1);
     m_open.remove(number);
     return goesOn;

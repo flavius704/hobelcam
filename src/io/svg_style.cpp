@@ -18,6 +18,7 @@ enum class SvgStyles::Property : std::uint8_t {
     StrokeWidth,
     StrokeDasharray,
     ClipPath,
+    Overflow,
     Mask,
     Marker,
     MarkerStart,
@@ -25,6 +26,7 @@ enum class SvgStyles::Property : std::uint8_t {
     MarkerEnd,
     Transform,
     TransformOrigin,
+    TransformBox,
     Count,
 };
 
@@ -33,6 +35,10 @@ namespace {
 constexpr std::size_t kMostUnread = 1000;
 // Reading this much of an attribute counts as much as looking at one rule.
 constexpr qsizetype kLettersPerWork = 32;
+constexpr qsizetype kLettersReadPerWork = 4; // of what is taken apart, not only looked at
+// What an element's own style weighs. All selectors weigh less.
+constexpr int kStyle = 1 << 26;
+constexpr int kHeaviest = kStyle - 2;
 
 bool isSpace(QChar c) {
     return c == u' ' || c == u'\t' || c == u'\n' || c == u'\r' || c == u'\f';
@@ -173,12 +179,14 @@ std::optional<SvgStyles::Property> SvgStyles::propertyOf(QStringView name) {
         {QStringLiteral("stroke-dasharray"), Property::StrokeDasharray},
         {QStringLiteral("clip-path"), Property::ClipPath},
         {QStringLiteral("mask"), Property::Mask},
+        {QStringLiteral("overflow"), Property::Overflow},
         {QStringLiteral("marker"), Property::Marker},
         {QStringLiteral("marker-start"), Property::MarkerStart},
         {QStringLiteral("marker-mid"), Property::MarkerMid},
         {QStringLiteral("marker-end"), Property::MarkerEnd},
         {QStringLiteral("transform"), Property::Transform},
         {QStringLiteral("transform-origin"), Property::TransformOrigin},
+        {QStringLiteral("transform-box"), Property::TransformBox},
     };
     const auto found = kNames.constFind(name.toString());
     return found != kNames.cend() ? std::optional(*found) : std::nullopt;
@@ -237,8 +245,8 @@ std::optional<SvgStyles::Rule> SvgStyles::ruleOf(QStringView selector) {
                 compound.id = name;
             else
                 return {};
-            // More than this many names in one selector do not occur.
-            rule.specificity += isClass ? 1 << 8 : 1 << 16;
+            // More than this many names in one selector do not occur in earnest.
+            rule.specificity = std::min(rule.specificity + (isClass ? 1 << 8 : 1 << 16), kHeaviest);
         }
         if (at == from)
             return {};
@@ -322,7 +330,7 @@ void SvgStyles::readSheet(const QString& sheet) {
     }
 }
 
-SvgStyles::SvgStyles(const SvgTree& tree) : m_tree(tree) {
+SvgStyles::SvgStyles(const SvgTree& tree) : m_tree(tree), m_isRead(tree.nodes.size()) {
     static_assert(static_cast<std::size_t>(Property::Count) == kProperties);
     for (const SvgNode& node : tree.nodes) {
         if (!node.is(u"style"))
@@ -334,7 +342,7 @@ SvgStyles::SvgStyles(const SvgTree& tree) : m_tree(tree) {
 }
 
 bool SvgStyles::matches(const Compound& compound, const SvgNode& node) {
-    m_work += compound.classes.isEmpty() ? 1 : 1 + node.classes.size();
+    m_work += compound.classes.isEmpty() ? 1 : 1 + compound.classes.size();
     return node.space == SvgNamespace::Svg &&
            (compound.type.isEmpty() || compound.type == node.name) &&
            (compound.id.isEmpty() || compound.id == node.id) &&
@@ -382,13 +390,16 @@ SvgLook SvgStyles::look(std::size_t index, const SvgLook& around) {
     ++m_work;
     for (const SvgAttribute& attribute : node.attributes)
         m_work += attribute.value.size() / kLettersPerWork;
+    // What the element says itself is only as long as the file, until it is copied.
+    const bool isCopy = m_isRead[index];
+    m_isRead[index] = true;
 
     std::array<Winner, kProperties> winners;
     const auto winner = [&](Property p) -> Winner& { return winners[static_cast<std::size_t>(p)]; };
     // Later ones win if they weigh the same.
-    const auto set = [&](Property p, QStringView value, int weight) {
+    const auto set = [&](Property p, QStringView value, int weight, bool isFromSheet = false) {
         if (weight >= winner(p).weight)
-            winner(p) = {weight, value};
+            winner(p) = {weight, value, isFromSheet};
     };
     for (const SvgAttribute& attribute : node.attributes)
         if (attribute.space == SvgNamespace::Svg && attribute.name != u"marker")
@@ -409,32 +420,37 @@ SvgLook SvgStyles::look(std::size_t index, const SvgLook& around) {
     if (!m_rules.empty() && node.space == SvgNamespace::Svg) {
         collect(m_forAny);
         collectOf(m_byType, node.name);
-        QStringList classes = node.classes;
-        classes.removeDuplicates();
-        for (const QString& name : std::as_const(classes))
+        m_work += node.classes.size();
+        for (const QString& name : node.classes)
             collectOf(m_byClass, name);
         if (!node.id.isEmpty())
             collectOf(m_byId, node.id);
         std::sort(rules.begin(), rules.end());
     }
     constexpr int kSheet = 1;
-    constexpr int kStyle = 1 << 26;
     constexpr int kImportant = 1 << 27;
     for (const std::size_t rule : rules) {
         m_work += static_cast<qint64>(m_blocks[m_rules[rule].block].size());
-        const int weight = kSheet + std::min(m_rules[rule].specificity, kStyle - 2);
+        const int weight = kSheet + std::min(m_rules[rule].specificity, kHeaviest);
         for (const Declaration& d : m_blocks[m_rules[rule].block])
-            set(d.property, d.value, weight + (d.important ? kImportant : 0));
+            set(d.property, d.value, weight + (d.important ? kImportant : 0), true);
     }
     std::vector<Declaration> own;
-    if (const QString* style = node.attribute(u"style"))
+    if (const QString* style = node.attribute(u"style")) {
+        if (isCopy)
+            m_work += style->size() / kLettersReadPerWork;
         own = declarationsOf(style->contains(u"/*") ? withoutComments(*style) : *style);
+    }
     for (const Declaration& d : own)
         set(d.property, d.value, kStyle + (d.important ? kImportant : 0));
+    for (const Winner& each : winners)
+        if (isCopy || each.isFromSheet)
+            m_work += each.value.size() / kLettersReadPerWork;
 
     SvgLook look = around;
     look.displayed = true;
     look.clipped = false;
+    look.overflows = false;
     look.transform = {};
     look.transformWrong = false;
     // Empty if it is not set, or as it is around.
@@ -452,6 +468,8 @@ SvgLook SvgStyles::look(std::size_t index, const SvgLook& around) {
             opaque = isMoreThanZero(v);
     };
     look.displayed = !isNone(value(Property::Display));
+    if (const QStringView v = value(Property::Overflow); !v.isEmpty())
+        look.overflows = v == u"visible" || v == u"auto";
     if (const QStringView v = value(Property::Visibility); !v.isEmpty())
         look.visible = v != u"hidden" && v != u"collapse";
     if (const QStringView v = value(Property::Opacity); !v.isEmpty())
@@ -480,6 +498,12 @@ SvgLook SvgStyles::look(std::size_t index, const SvgLook& around) {
         std::optional<geom::Vec2> origin = geom::Vec2{};
         if (const QStringView o = value(Property::TransformOrigin); !o.isEmpty())
             origin = originOf(o);
+        // Measured from a corner of the element, then. Only a shift is the same from anywhere.
+        const QStringView box = value(Property::TransformBox);
+        if (!box.isEmpty() && box != u"view-box" && transform &&
+            !(transform->a == 1.0 && transform->b == 0.0 && transform->c == 0.0 &&
+              transform->d == 1.0))
+            origin.reset();
         look.transformWrong = !transform || !origin;
         if (!look.transformWrong)
             look.transform =

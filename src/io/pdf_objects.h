@@ -7,6 +7,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -71,8 +72,22 @@ public:
     // Nothing at the end. What makes no sense is passed over, as other readers do. Of an object
     // with more than two million parts the rest is left out: two bytes make a part of forty.
     std::optional<Value> next();
+    // The same, but the limit on parts is for all values since forgetParts(), which are kept
+    // together.
+    std::optional<Value> nextOfSeveral() { return read(0); }
+    void forgetParts() { m_parts = 0; }
+    // How many values and words were read so far, by whichever way, with those that were passed
+    // over. Each takes time, also if nothing comes of it.
+    qint64 reads() const { return m_reads; }
+    // How many arrays and dictionaries were begun so far. One takes far more memory than its text.
+    qint64 lists() const { return m_lists; }
+    // Something that begins like a number was none, and 0 was read. Once for each time.
+    bool takeBadNumber() { return std::exchange(m_isBadNumber, false); }
 
     qsizetype at() const { return m_at; }
+    // How many bytes it has gone back over so far, to read them again. With at() that is all it
+    // has looked at.
+    qint64 readAgain() const { return m_readAgain; }
     void moveTo(qsizetype at) { m_at = at; }
 
 private:
@@ -80,6 +95,7 @@ private:
     Value arrayOf(int depth);
     Value dictionaryOf(int depth);
     void skipSpace();
+    void goBack(qsizetype to); // the only way back
     QByteArray literal();
     QByteArray hexadecimal();
     QByteArray nameText();
@@ -88,7 +104,12 @@ private:
 
     QByteArrayView m_bytes;
     qsizetype m_at;
+    qsizetype m_wordAt = 0; // where the last value or word begins, without what is passed over
+    qint64 m_readAgain = 0;
     int m_parts = 0; // of the object that is read
+    qint64 m_reads = 0;
+    qint64 m_lists = 0;
+    bool m_isBadNumber = false;
     References m_references;
     Numbers m_numbers;
 };

@@ -112,16 +112,27 @@ private:
     void readLayers(qint64 start);
     void readBlocks(qint64 start);
     void readObjects(qint64 start);
+    DxfRecords recordsFrom(qint64 start) const {
+        return {m_file, start, static_cast<std::size_t>(m_options.mostGroups)};
+    }
+    // False at the end, and when a record is too long, and then the error is set.
+    bool next(DxfRecords& records, DxfRecord& record);
+    // One more of what is kept. False when there are too many, and then the error is set.
+    bool keepOneMore();
+    bool stopAtGroups();
     // The object that starts with `record`, which becomes the first record after it.
     // Nothing for records that are no objects, such as the end of a polyline.
     std::optional<DxfObject> objectAt(DxfRecords& records, DxfRecord& record, bool& more);
 
     // False when a limit is passed, and then the error is set.
+    // Whether `object` cannot come in, and says so for all its copies at once.
+    bool noteUnread(const DxfObject& object, qint64 copies);
     bool draw(const DxfObject& object, const Placement& place, const QByteArray& insertLayer,
               int depth);
     bool drawInsert(const DxfInsert& insert, const Placement& place, const QByteArray& layer,
                     int depth);
     bool work(qint64 amount);
+    bool workOnNames(const DxfObject& object, const QByteArray& insertLayer);
 
     ImportedLayer& layerNamed(const QByteArray& raw);
     QString decoded(QByteArrayView raw);
@@ -137,6 +148,7 @@ private:
     QHash<QByteArray, std::size_t> m_layers;    // by the bytes in the file
     QHash<QString, std::size_t> m_layersByName; // upper and lower case are the same
     qint64 m_work = 0;
+    qint64 m_kept = 0;
 };
 
 bool Reader::work(qint64 amount) {
@@ -144,6 +156,30 @@ bool Reader::work(qint64 amount) {
     return m_work <= m_options.mostWork ||
            m_builder.stopAt(m_work, m_options.mostWork,
                             QStringLiteral("lines, with all copies of blocks"));
+}
+
+// Names are looked up and noted for each copy, and one can be as long as the file.
+bool Reader::workOnNames(const DxfObject& object, const QByteArray& insertLayer) {
+    constexpr qsizetype kLettersPerWork = 32;
+    qsizetype letters = object.kind.size() + object.layer.size() + insertLayer.size();
+    if (const auto* insert = std::get_if<DxfInsert>(&object.shape))
+        letters += 8 * insert->block.size(); // it is decoded and folded to find the block
+    return work(letters / kLettersPerWork);
+}
+
+bool Reader::keepOneMore() {
+    return ++m_kept <= m_options.mostKept ||
+           m_builder.stopAt(m_kept, m_options.mostKept,
+                            QStringLiteral("blocks, objects in them and layers"));
+}
+
+bool Reader::stopAtGroups() {
+    return m_builder.stopAt(m_options.mostGroups + 1, m_options.mostGroups,
+                            QStringLiteral("values in one object"));
+}
+
+bool Reader::next(DxfRecords& records, DxfRecord& record) {
+    return records.next(record) || (records.isTooLong() && stopAtGroups());
 }
 
 // ---- Text
@@ -178,13 +214,16 @@ QString Reader::decoded(QByteArrayView raw) {
     }
     // Characters outside the code page are written as \U+ and four digits.
     static const QRegularExpression escape(QStringLiteral("\\\\U\\+([0-9A-Fa-f]{4})"));
-    qsizetype at = 0;
-    QRegularExpressionMatch match;
-    while ((at = result.indexOf(escape, at, &match)) >= 0) {
-        result.replace(at, match.capturedLength(),
-                       QChar(static_cast<char16_t>(match.capturedView(1).toUShort(nullptr, 16))));
-        ++at;
+    QString unescaped;
+    qsizetype behind = 0;
+    for (auto matches = escape.globalMatch(result); matches.hasNext();) {
+        const QRegularExpressionMatch match = matches.next();
+        unescaped += QStringView(result).sliced(behind, match.capturedStart() - behind);
+        unescaped += QChar(static_cast<char16_t>(match.capturedView(1).toUShort(nullptr, 16)));
+        behind = match.capturedEnd();
     }
+    if (behind > 0)
+        result = unescaped + QStringView(result).sliced(behind);
     result.replace(QStringLiteral("^ "), QStringLiteral("^"));
     for (QChar& c : result)
         if (c.category() == QChar::Other_Control)
@@ -258,12 +297,14 @@ void Reader::readHeader(qint64 start) {
 }
 
 void Reader::readLayers(qint64 start) {
-    DxfRecords records(m_file, start);
+    DxfRecords records = recordsFrom(start);
     DxfRecord record;
-    while (records.next(record) && record.kind != "ENDSEC") {
+    while (next(records, record) && record.kind != "ENDSEC") {
         // The table itself is a record TABLE with the name LAYER.
         if (record.kind != "LAYER")
             continue;
+        if (!keepOneMore())
+            return;
         QByteArray name;
         int flags = 0;
         bool off = false;
@@ -286,30 +327,40 @@ void Reader::readLayers(qint64 start) {
 
 std::optional<DxfObject> Reader::objectAt(DxfRecords& records, DxfRecord& record, bool& more) {
     if (record.kind == "SEQEND") {
-        more = records.next(record);
+        more = next(records, record);
         return std::nullopt;
     }
     if (record.kind != "POLYLINE") {
         DxfObject object = dxfObject(record);
-        more = records.next(record);
+        more = next(records, record);
         return object;
     }
     const DxfRecord start = record;
     std::vector<DxfRecord> vertices;
-    while ((more = records.next(record)) && record.kind == "VERTEX")
+    auto groups = static_cast<qint64>(start.groups.size());
+    while ((more = next(records, record)) && record.kind == "VERTEX") {
+        // One more for the vertex itself, which may be empty.
+        groups += static_cast<qint64>(record.groups.size()) + 1;
+        if (groups > m_options.mostGroups) {
+            more = stopAtGroups();
+            return std::nullopt;
+        }
         vertices.push_back(record);
+    }
     return dxfObject(start, vertices);
 }
 
 void Reader::readBlocks(qint64 start) {
-    DxfRecords records(m_file, start);
+    DxfRecords records = recordsFrom(start);
     DxfRecord record;
-    bool more = records.next(record);
+    bool more = next(records, record);
     while (more && record.kind != "ENDSEC") {
         if (record.kind != "BLOCK") {
-            more = records.next(record);
+            more = next(records, record);
             continue;
         }
+        if (!keepOneMore())
+            return;
         Block block;
         QString name;
         for (const DxfGroup& group : record.groups) {
@@ -326,15 +377,17 @@ void Reader::readBlocks(qint64 start) {
         }
         // The first page is in the section of the objects, the others are blocks.
         const bool page = name.startsWith(u"*paper_space");
-        more = records.next(record);
+        more = next(records, record);
         while (more && record.kind != "ENDBLK" && record.kind != "ENDSEC" &&
                record.kind != "BLOCK") {
             auto object = objectAt(records, record, more);
             if (!object)
                 continue;
-            if (!page)
+            if (!page) {
+                if (!keepOneMore())
+                    return;
                 block.objects.push_back(*std::move(object));
-            else if (object->kind != "VIEWPORT")
+            } else if (object->kind != "VIEWPORT")
                 m_builder.note("paper_space", QString::fromLatin1(object->kind));
         }
         if (!name.isEmpty() && !m_blocks.contains(name))
@@ -343,12 +396,12 @@ void Reader::readBlocks(qint64 start) {
 }
 
 void Reader::readObjects(qint64 start) {
-    DxfRecords records(m_file, start);
+    DxfRecords records = recordsFrom(start);
     DxfRecord record;
     const double scale = m_options.millimetresPerUnit.value_or(1.0);
     Placement toMillimetres;
     toMillimetres.x.x = toMillimetres.y.y = toMillimetres.z.z = scale;
-    bool more = records.next(record);
+    bool more = next(records, record);
     while (more && record.kind != "ENDSEC" && record.kind != "EOF") {
         const auto object = objectAt(records, record, more);
         if (object && !draw(*object, toMillimetres, "0", 0))
@@ -373,25 +426,28 @@ ImportedLayer& Reader::layerNamed(const QByteArray& raw) {
     return m_builder.layers()[*known];
 }
 
+bool Reader::noteUnread(const DxfObject& object, qint64 copies) {
+    const auto note = [&](const char* code) {
+        m_builder.note(code, QString::fromLatin1(object.kind), copies);
+        return true;
+    };
+    // The windows on a page for printing show the drawing and are not part of it.
+    if (object.paper)
+        return object.kind == "VIEWPORT" || note("paper_space");
+    if (object.hidden)
+        return note("hidden");
+    if (object.fault != DxfObject::Fault::None)
+        return note(object.fault == DxfObject::Fault::Invalid ? "invalid" : "unsupported");
+    return false;
+}
+
 bool Reader::draw(const DxfObject& object, const Placement& place, const QByteArray& insertLayer,
                   int depth) {
-    if (!work(object.weight))
+    if (!work(object.weight) || !workOnNames(object, insertLayer))
         return false;
+    if (noteUnread(object, 1))
+        return true;
     const QString kind = QString::fromLatin1(object.kind);
-    if (object.paper) {
-        // The windows on such a page show the drawing and are not part of it.
-        if (object.kind != "VIEWPORT")
-            m_builder.note("paper_space", kind);
-        return true;
-    }
-    if (object.hidden) {
-        m_builder.note("hidden", kind);
-        return true;
-    }
-    if (object.fault != DxfObject::Fault::None) {
-        m_builder.note(object.fault == DxfObject::Fault::Invalid ? "invalid" : "unsupported", kind);
-        return true;
-    }
     const QByteArray& layerName = object.layer == "0" ? insertLayer : object.layer;
     if (const auto* insert = std::get_if<DxfInsert>(&object.shape))
         return drawInsert(*insert, place, layerName, depth);
@@ -449,8 +505,15 @@ bool Reader::drawInsert(const DxfInsert& insert, const Placement& place, const Q
         m_builder.note("recursive_block", name, copies);
         return true;
     }
-    // An empty block may have a billion copies.
-    if (block.objects.empty())
+    // A block with nothing to draw may have a billion copies.
+    std::vector<const DxfObject*> drawn;
+    for (const DxfObject& object : block.objects) {
+        if (!noteUnread(object, copies))
+            drawn.push_back(&object);
+        else if (!work(object.weight) || !workOnNames(object, layer))
+            return false;
+    }
+    if (drawn.empty())
         return true;
     Placement fromBase;
     fromBase.o = {-block.base.x, -block.base.y, -block.base.z};
@@ -462,8 +525,8 @@ bool Reader::drawInsert(const DxfInsert& insert, const Placement& place, const Q
                       copy.o.y + column * insert.column.y + row * insert.row.y,
                       copy.o.z + column * insert.column.z + row * insert.row.z};
             const Placement whole = compose(place, compose(copy, fromBase));
-            for (const DxfObject& object : block.objects)
-                if (!draw(object, whole, layer, depth + 1))
+            for (const DxfObject* object : drawn)
+                if (!draw(*object, whole, layer, depth + 1))
                     return false;
         }
     }
