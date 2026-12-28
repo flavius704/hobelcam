@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: EUPL-1.2 -->
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-hobelcam">
+    <comment>HobelCAM project</comment>
+    <sub-class-of type="application/zip"/>
+    <!-- The first entry of the archive names the type, see docs/hbl-format.md. -->
+    <magic priority="60">
+      <match type="string" offset="0" value="PK\003\004">
+        <match type="string" offset="30" value="mimetypeapplication/x-hobelcam"/>
+      </match>
+    </magic>
+    <glob pattern="*.hbl"/>
+  </mime-type>
+</mime-info>

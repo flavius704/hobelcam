@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+<!-- HobelCAM icon -->
+<rect width="16" height="16" rx="3.5" fill="#1D5566"/>
+<path d="M2 9H5V13H11V9H14V14H2Z" fill="#F2D7A6"/>
+<path d="M6 2H10V6H6Z" fill="#C9D3D6"/>
+<path d="M6 6H10V7H8V8H6ZM8 8H10V10H8V11H6V9H8ZM8 11H10V12H6V12H8Z" fill="#F26B21"/>
+</svg>

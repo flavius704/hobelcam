@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "shell/file_inbox.h"
+#include "shell/file_type.h"
 #include "shell/main_window.h"
+#include "shell/program_icon.h"
 
 #include <QApplication>
 #include <QDeadlineTimer>
@@ -16,6 +18,12 @@ int main(int argc, char** argv) {
     QApplication::setApplicationName(QStringLiteral("HobelCAM"));
     QApplication::setOrganizationName(QStringLiteral("HobelCAM"));
     QApplication::setApplicationVersion(QStringLiteral(HOBEL_VERSION));
+
+    // Under Wayland the desktop takes name and icon from the .desktop file of this name.
+    QApplication::setDesktopFileName(QStringLiteral("hobelcam"));
+#ifndef Q_OS_MACOS // It would replace the one of the bundle in the Dock.
+    QApplication::setWindowIcon(hobel::shell::programIcon());
+#endif
 
     const auto registry = hobel::proto::Registry::open();
     if (!registry) {
@@ -44,6 +52,11 @@ int main(int argc, char** argv) {
     hobel::shell::MainWindow window(
         {registry.value(), QDir(QApplication::applicationDirPath()).filePath(name), {}});
     window.show();
+#ifdef Q_OS_WIN
+    // Not for a test, which draws into memory.
+    if (QGuiApplication::platformName() == u"windows")
+        hobel::shell::registerFileType();
+#endif
     QObject::connect(&inbox, &hobel::shell::FileInbox::arrived, &window,
                      &hobel::shell::MainWindow::openPassed);
     QObject::connect(&app, &QGuiApplication::lastWindowClosed, &inbox,
