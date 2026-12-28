@@ -1811,6 +1811,79 @@ private slots:
         QCOMPARE(lists.names("layers"), QStringList({before[1], str("Other")}));
     }
 
+    // The host has agreed to close before it hears of it, and saving can take long. A message alone
+    // would go with the window.
+    void orderBehindTheClose_data() {
+        QTest::addColumn<bool>("isSaving");
+        QTest::addColumn<bool>("isQuit");
+        QTest::addColumn<bool>("isWriting");
+        QTest::addColumn<QString>("answer");
+        for (const bool isSaving : {false, true})
+            for (const bool isQuit : {false, true})
+                for (const bool isWriting : {false, true})
+                    for (const char* answer : {"Cancel", "Close Without It"})
+                        QTest::addRow("%s, %s, %s, %s", isSaving ? "saving" : "saved",
+                                      isQuit ? "quit" : "leave",
+                                      isWriting ? "still writing" : "given", answer)
+                            << isSaving << isQuit << isWriting << str(answer);
+    }
+    void orderBehindTheClose() {
+        QFETCH(const bool, isSaving);
+        QFETCH(const bool, isQuit);
+        QFETCH(const bool, isWriting);
+        QFETCH(const QString, answer);
+        Workshop shop(1);
+        shop.agent.reset();
+        QCOMPARE(run(shop.project(), "project.save-as", obj({{"path", file("p.hbl")}})), QString());
+        QVERIFY(shop.settles());
+        const Lists lists{shop};
+        const QString before = lists.names("layers").front();
+        if (isSaving)
+            QVERIFY(draw(shop.window, 0, 300));
+        const auto close = [&] {
+            if (isQuit)
+                shop.window.close();
+            else
+                action(shop.window, "Close Project")->trigger();
+        };
+        if (isSaving) {
+            QVERIFY(shop.settles());
+            close();
+            QVERIFY(question(shop.window));
+        }
+        {
+            const Hold hold(shop);
+            if (isSaving)
+                QVERIFY(ReviewWindowOlder::press(question(shop.window), "Save"));
+            else
+                close();
+            QVERIFY(until([&] { return shop.project().state() == ProjectClient::State::Closing; }));
+            lists.list("layers").editItem(lists.list("layers").topLevelItem(0), 0);
+            lists.type("layers", "Other", !isWriting);
+        }
+        QVERIFY(until([&] { return !shop.window.project(0) || question(shop.window); }));
+        QVERIFY2(shop.window.project(0), "It closed, and nobody was asked about the name");
+        QMessageBox* const box = question(shop.window);
+        QVERIFY(box);
+        QVERIFY2(box->text().contains(str("came too late")), qPrintable(box->text()));
+        QVERIFY(ReviewWindowOlder::press(box, qPrintable(answer)));
+        if (answer == u"Close Without It") {
+            QVERIFY(until([&] { return !shop.window.project(0); }));
+            QCOMPARE(shop.window.isVisible(), !isQuit);
+            return;
+        }
+        QVERIFY(until([&] {
+            return shop.window.project(0) &&
+                   shop.project().state() == ProjectClient::State::Ready && shop.project().view();
+        }));
+        QVERIFY(shop.settles());
+        QVERIFY(shop.window.isVisible());
+        QCOMPARE(lists.names("layers").front(), before);
+        QCOMPARE(objectsIn(shop.project()), std::size_t(isSaving ? 2 : 1));
+        QCOMPARE(run(shop.project(), "layer.rename", obj({{"id", "l1"}, {"name", "Other"}})),
+                 QString());
+    }
+
     // A size is typed for a shape, and nobody has pressed Change yet.
     void typedSizeAtClose_data() {
         QTest::addColumn<QString>("typed");

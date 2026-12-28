@@ -123,7 +123,7 @@ public:
     bool isOccupied() const;
     // Asks the host to close, ahead of all commands. The args are those of project.close. If
     // it agrees the client ends. With `ifRevision` it refuses once the project has a newer one.
-    void close(const QJsonObject& args, std::optional<std::int64_t> ifRevision, Reply refused);
+    void close(const QJsonObject& args, Reply refused, std::optional<std::int64_t> ifRevision = {});
 
     // The host did not answer in time. It gets that much more.
     bool isSilent() const { return m_isSilent; }

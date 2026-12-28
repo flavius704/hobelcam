@@ -310,6 +310,7 @@ void ProjectTab::start(proto::Mode mode) {
     if (m_client && m_client->state() != ProjectClient::State::Ended)
         return;
     m_isLeaving = false;
+    m_isTooLate = false;
     m_hasNotes = false;
     m_conflict.reset();
     m_imported.reset();
@@ -452,17 +453,21 @@ void ProjectTab::showState() {
             if (each.giveUp && !isLeftOut)
                 each.giveUp();
         const bool isUnanswered = m_copy && m_copy->giveUp();
+        // The host had already agreed to close. Then only the person can say whether that is well,
+        // unless all of it was to be thrown away.
+        m_isTooLate = m_client->end() == ProjectClient::End::Closed && !m_leavesOut &&
+                      !m_hasDiscarded && (hasWaited || isUnanswered || m_panel->isNaming());
         const QStringList words = std::exchange(m_lostWords, {});
         const bool isMissing =
             std::exchange(m_isMissing, false) || isUnanswered || m_panel->isNaming() ||
             (m_shapePanel && !m_shapePanel->isTextChanged() && m_shapePanel->call());
         QStringList left;
-        if (hasWaited)
+        if (hasWaited && !m_isTooLate)
             left += tr("What was still waiting to be done was left out.");
         if (!isLeftOut) {
             for (const QString& each : words)
                 keepWords(each);
-            if (isMissing)
+            if (isMissing && !m_isTooLate)
                 left += tr("What you did last may be missing. Look at it when the project is open "
                            "again.");
             if (!m_unplaced.empty())
@@ -2518,13 +2523,18 @@ QString ProjectTab::halfDone() const {
 
 // Saving does not keep it, so this is a question of its own.
 bool ProjectTab::askAboutHalfDone(std::function<void()> next) {
-    const QString what = m_leavesHalfDone ? QString() : halfDone();
-    if (what.isEmpty())
+    QStringList left;
+    if (m_isTooLate)
+        left += tr("What you did last in %1 came too late, as it was already being closed.")
+                    .arg(nameOfFile());
+    if (const QString what = m_leavesHalfDone ? QString() : halfDone(); !what.isEmpty())
+        left += what;
+    if (left.empty())
         return false;
     m_closeWaits = false;
     m_patience.stop();
     withdraw(m_unfinished);
-    m_closing = ask(what + u' ' + tr("Close without it?"), {tr("Close Without It")},
+    m_closing = ask(left.join(u' ') + u' ' + tr("Close without it?"), {tr("Close Without It")},
                     [this, next = std::move(next)](std::optional<qsizetype> answer) {
                         if (!answer) {
                             bringBackRefused();
@@ -2635,14 +2645,18 @@ void ProjectTab::askToCloseWithout() {
 }
 
 void ProjectTab::tryClose(bool save, bool discard, std::optional<std::int64_t> ifRevision) {
+    m_hasDiscarded = discard;
     QJsonObject args{
         {text("save"), save}, {text("discard"), discard}, {text("disconnect"), m_disconnect}};
     if (save)
         args.insert(text("path"), m_client->path());
-    m_client->close(args, ifRevision, [this](const auto& outcome) {
-        if (const auto* error = refusal(outcome))
-            closeAsked(*error);
-    });
+    m_client->close(
+        args,
+        [this](const auto& outcome) {
+            if (const auto* error = refusal(outcome))
+                closeAsked(*error);
+        },
+        ifRevision);
 }
 
 void ProjectTab::closeAsked(const proto::RpcError& error) {

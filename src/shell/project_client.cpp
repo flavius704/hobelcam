@@ -397,8 +397,8 @@ bool ProjectClient::isOccupied() const {
     return (m_running && isWork(*m_running)) || std::ranges::any_of(m_waiting, isWork);
 }
 
-void ProjectClient::close(const QJsonObject& args, std::optional<std::int64_t> ifRevision,
-                          Reply refused) {
+void ProjectClient::close(const QJsonObject& args, Reply refused,
+                          std::optional<std::int64_t> ifRevision) {
     if (m_state == State::Finding) {
         m_finder.reset();
         finish(End::Closed);
