@@ -40,6 +40,28 @@ struct Position {
     friend auto operator<=>(const Position&, const Position&) = default;
 };
 
+// std::sort() that asks in between, for the same part of the work all the time. In no order once
+// `asking` stops.
+template <typename T, typename Less>
+void sort(std::vector<T>& all, Less less, detail::Asking& asking, double part) {
+    constexpr std::size_t kRun = 50'000;
+    constexpr std::size_t kStepsToSort = 20;
+    const auto at = [&](std::size_t i) {
+        return all.begin() + std::ptrdiff_t(std::min(i, all.size()));
+    };
+    for (std::size_t i = 0; i < all.size(); i += kRun) {
+        if (!asking.mayGoOn(part, kStepsToSort * kRun))
+            return;
+        std::sort(at(i), at(i + kRun), less);
+    }
+    for (std::size_t run = kRun; run < all.size(); run *= 2)
+        for (std::size_t i = 0; i + run < all.size(); i += 2 * run) {
+            if (!asking.mayGoOn(part, 2 * run))
+                return;
+            std::inplace_merge(at(i), at(i + run), at(i + 2 * run), less);
+        }
+}
+
 class Walk {
 public:
     explicit Walk(const Contour& contour) : m_segments(contour.segments()), m_contour(contour) {}
@@ -121,13 +143,17 @@ public:
         return closed() && lengthBetween(b, a) <= tol::kSamePoint;
     }
 
-    // Sorted, with positions that are one place kept once.
-    std::vector<Position> distinct(std::vector<Position> positions) const {
-        std::sort(positions.begin(), positions.end());
+    // Sorted, with positions that are one place kept once. Only some once `asking` stops.
+    std::vector<Position> distinct(std::vector<Position> positions, detail::Asking& asking) const {
+        sort(positions, std::less<Position>(), asking, 0.0);
         std::vector<Position> result;
-        for (const Position p : positions)
-            if (result.empty() || !samePosition(result.back(), p))
-                result.push_back(p);
+        for (std::size_t i = 0; i < positions.size(); ++i) {
+            constexpr std::size_t kStepsEach = 50;
+            if (!asking.mayGoOn(double(i) / double(positions.size()), kStepsEach))
+                break;
+            if (result.empty() || !samePosition(result.back(), positions[i]))
+                result.push_back(positions[i]);
+        }
         // Across the start of a closed contour, with a segment there that is a sliver
         // itself.
         while (closed() && result.size() > 1 && samePosition(result.front(), result.back()))
@@ -156,12 +182,19 @@ bool validPlace(const Contour& contour, const ContourPlace& place) {
            place.t <= 1.0;
 }
 
-detail::BoxTree treeOf(const std::vector<const Segment*>& segments) {
+// About how many simple steps the bounds of one segment take.
+constexpr std::size_t kStepsForBounds = 20;
+
+// Empty once `asking` stops.
+detail::BoxTree treeOf(const std::vector<const Segment*>& segments, detail::Asking& asking) {
     std::vector<Bounds> boxes;
     boxes.reserve(segments.size());
-    for (const Segment* s : segments)
+    for (const Segment* s : segments) {
         boxes.push_back(s->bounds());
-    return detail::BoxTree(std::move(boxes));
+        if (!asking.mayGoOn(0.0, kStepsForBounds))
+            return detail::BoxTree({});
+    }
+    return detail::BoxTree(std::move(boxes), asking, 0.0);
 }
 
 // About how many simple steps it takes to look for the meetings of two segments.
@@ -181,8 +214,10 @@ std::vector<Position> meetingsOn(const Contour& contour, const std::vector<Conto
         if (!apart(reach, cutter.bounds()))
             for (const Segment& s : cutter.segments())
                 others.push_back(&s);
-    const detail::BoxTree ownTree = treeOf(own);
-    const detail::BoxTree otherTree = treeOf(others);
+    const detail::BoxTree ownTree = treeOf(own, asking);
+    const detail::BoxTree otherTree = treeOf(others, asking);
+    if (asking.isStopped())
+        return {};
 
     std::vector<Position> result;
     for (std::size_t i = 0; i < n; ++i) {
@@ -419,7 +454,9 @@ PathOutcome split(const Contour& contour, const std::vector<ContourPlace>& place
             continue;
         cuts.push_back(p);
     }
-    cuts = walk.distinct(std::move(cuts));
+    const GoesOn always;
+    detail::Asking asking(always);
+    cuts = walk.distinct(std::move(cuts), asking);
     if (cuts.empty())
         return {PathResult::Unchanged, {}};
 
@@ -443,11 +480,15 @@ Trimmer::Trimmer(Contour target, const std::vector<Contour>& cutters, const Goes
     : m_target(std::move(target)) {
     const Walk walk(m_target);
     detail::Asking asking(goesOn);
+    constexpr double kMet = 0.9; // the part of the work that finds the meetings
+    asking.begin(0.0, kMet);
     std::vector<Position> met = meetingsOn(m_target, cutters, walk, asking);
+    asking.begin(kMet, 1.0);
+    met = walk.distinct(std::move(met), asking);
     m_isStopped = asking.isStopped();
     if (m_isStopped)
         return;
-    for (const Position p : walk.distinct(std::move(met)))
+    for (const Position p : met)
         m_met.push_back({p.segment, p.t});
 }
 
@@ -879,6 +920,14 @@ JoinOutcome join(const std::vector<Contour>& contours, double gap, JoinRule rule
         const Contour& c = contours[e / 2];
         return e % 2 == 0 ? c.start() : c.end();
     };
+    // The parts of the work, each up to the part of all of it that is done after it.
+    constexpr double kPlaced = 0.1;
+    constexpr double kLookedUp = 0.35;
+    constexpr double kPaired = 0.45;
+    constexpr double kLinked = 0.55;
+    const auto part = [&](double from, double to, std::size_t i) {
+        return from + (to - from) * double(i) / double(contours.size());
+    };
     std::vector<std::size_t> ends;
     for (std::size_t i = 0; i < contours.size(); ++i) {
         if (!contours[i].closed()) {
@@ -909,13 +958,16 @@ JoinOutcome join(const std::vector<Contour>& contours, double gap, JoinRule rule
     };
     if (rule == JoinRule::OnlyPairs) {
         Places places(reach);
-        for (const std::size_t e : ends)
+        for (const std::size_t e : ends) {
+            if (!asking.mayGoOn(part(0.0, kPlaced, e / 2), kStepsEach))
+                return stopped();
             places.add(endPoint(e), e);
+        }
         Places reported(reach);
         constexpr std::size_t kNobody = static_cast<std::size_t>(-1);
         std::vector<std::size_t> only(2 * contours.size(), kNobody);
         for (const std::size_t e : ends) {
-            if (!asking.mayGoOn(0.5 * double(e / 2) / double(contours.size()), kStepsEach))
+            if (!asking.mayGoOn(part(kPlaced, kLookedUp, e / 2), kStepsEach))
                 return stopped();
             std::size_t others = 0;
             places.near(endPoint(e), [&](std::size_t other) {
@@ -940,6 +992,8 @@ JoinOutcome join(const std::vector<Contour>& contours, double gap, JoinRule rule
         const double doubled =
             bridge == Bridge::Move ? std::max(reach, tol::kCurve) : tol::kJoinGap;
         for (const std::size_t e : ends) {
+            if (!asking.mayGoOn(part(kLookedUp, kPaired, e / 2), kStepsEach / 2))
+                return stopped();
             if (only[e] == kNobody || only[e] < e || only[only[e]] != e)
                 continue;
             // One segment whose own ends meet is a loop.
@@ -988,10 +1042,13 @@ JoinOutcome join(const std::vector<Contour>& contours, double gap, JoinRule rule
             }
         }
     }
-    std::sort(pairs.begin(), pairs.end(), [](const Pair& x, const Pair& y) {
+    const auto isBefore = [](const Pair& x, const Pair& y) {
         return std::tie(x.distance, x.middle.x, x.middle.y, x.a, x.b) <
                std::tie(y.distance, y.middle.x, y.middle.y, y.a, y.b);
-    });
+    };
+    sort(pairs, isBefore, asking, kPaired);
+    if (asking.isStopped())
+        return stopped();
 
     constexpr std::size_t kNone = static_cast<std::size_t>(-1);
     std::vector<std::size_t> linked(2 * contours.size(), kNone);
@@ -1007,6 +1064,8 @@ JoinOutcome join(const std::vector<Contour>& contours, double gap, JoinRule rule
         return i;
     };
     for (const Pair& pair : pairs) {
+        if (!asking.mayGoOn(kLinked, kStepsEach / 5))
+            return stopped();
         if (linked[pair.a] != kNone || linked[pair.b] != kNone)
             continue;
         const std::size_t from = root(pair.a / 2);
@@ -1025,7 +1084,7 @@ JoinOutcome join(const std::vector<Contour>& contours, double gap, JoinRule rule
 
     std::vector<bool> used(contours.size(), false);
     for (std::size_t i = 0; i < contours.size();) {
-        if (!asking.mayGoOn(0.5 + 0.5 * double(i) / double(contours.size()), kStepsEach))
+        if (!asking.mayGoOn(part(kLinked, 1.0, i), kStepsEach))
             return stopped();
         if (used[i]) {
             ++i;
@@ -1079,7 +1138,7 @@ JoinOutcome join(const std::vector<Contour>& contours, double gap, JoinRule rule
         std::size_t length = order.size();
         for (const auto& piece : pieces)
             length += piece.size();
-        if (!asking.mayGoOn(0.5 + 0.5 * double(i) / double(contours.size()), kStepsEach * length))
+        if (!asking.mayGoOn(part(kLinked, 1.0, i), kStepsEach * length))
             return stopped();
         Chain made = chain(pieces, closed, bridge);
         if (!made.contour) {

@@ -11,6 +11,7 @@
 #include <cmath>
 #include <iterator>
 #include <numbers>
+#include <numeric>
 #include <ranges>
 #include <span>
 #include <utility>
@@ -21,7 +22,9 @@ namespace {
 
 // Which part of the work is done after each step, in drawings with many segments.
 constexpr double kMerged = 0.05; // the given region
+constexpr double kThinned = 0.2; // the pieces beside a line, where there are very many of them
 constexpr double kPassed = 0.3;
+constexpr double kOtherThinned = 0.5;
 constexpr double kOutlined = 0.95;
 // For detail::Asking. A curve is fitted with arcs.
 constexpr std::size_t kEdge = 5000;
@@ -180,6 +183,8 @@ constexpr double kTight = 8.0;
 // other handle is at least.
 constexpr double kLongestHook = tol::kJoinGap;
 constexpr double kPlainlyLonger = 10.0;
+// A piece whose half is so many times longer than a gap can close it: that half hardly turns.
+constexpr double kTakesGap = 100.0;
 // Shorter steps of an open line are taken together.
 constexpr double kStep = 10.0 * tol::kSamePoint;
 constexpr double kFullCircle = 2.0 * std::numbers::pi;
@@ -187,6 +192,25 @@ constexpr double kNearlyBack = 0.75 * std::numbers::pi;
 // How many times farther apart two ways along a line are, at twice the distance from where they
 // were the same, if one of them has turned a corner. At a tip that is less than ten.
 constexpr double kSuddenly = 100.0;
+
+double sizeOf(const Segment& segment) {
+    const Bounds box = segment.bounds();
+    return geom::distance(box.min, box.max);
+}
+
+// The same from a place next to its start.
+Segment startingAt(Vec2 start, const Segment& segment) {
+    switch (segment.kind()) {
+    case Segment::Kind::Line:
+        break;
+    case Segment::Kind::Arc:
+        return Segment::arc(start, segment.end(), segment.bulge());
+    case Segment::Kind::Cubic:
+        return Segment::cubic(start, segment.control1() + (start - segment.start()),
+                              segment.control2(), segment.end());
+    }
+    return Segment::line(start, segment.end());
+}
 
 // What the edges of a merged region cover when they move to one side, and what is at their
 // corners. With round ones that is every point on that side within the distance: the place of the
@@ -231,12 +255,14 @@ public:
                 ends[next].first = edges[next].startDirection();
             }
         }
+        const std::size_t before = m_place;
         for (std::size_t i = 0; i < edges.size();) {
             std::size_t last = i;
             while (m_isLine && last + 1 < edges.size() && isSmooth(edges[last], edges[last + 1]))
                 ++last;
             if (!asking.mayGoOn(double(i) / double(edges.size()), kEdge))
                 return;
+            m_place = before + 2 * i;
             const Ends found = addEdges(i, last, {ends[i].first, ends[last].last}, asking);
             ends[i].first = found.first;
             ends[last].last = found.last;
@@ -244,12 +270,17 @@ public:
         }
         for (std::size_t i = 0; i < corners; ++i) {
             const std::size_t next = (i + 1) % edges.size();
+            m_place = before + 2 * i + 1;
             if (!m_isLine || !isSmooth(edges[i], edges[next]))
                 addCorner(i, ends[i].last, next, ends[next].first);
         }
+        m_place = before + 2 * edges.size();
     }
 
     std::vector<Contour>& pieces() { return m_pieces; }
+    // Where on its contours each piece belongs. They do not come in that order, as the pieces at
+    // the corners follow those beside the edges.
+    const std::vector<std::size_t>& places() const { return m_places; }
 
     // Lines that go on through this place are to be one.
     void addJoint(Vec2 at) { m_joints.push_back(at); }
@@ -282,25 +313,6 @@ private:
         Vec2 last;
     };
 
-    static double sizeOf(const Segment& segment) {
-        const Bounds box = segment.bounds();
-        return geom::distance(box.min, box.max);
-    }
-
-    // The same from a place next to its start.
-    static Segment from(Vec2 start, const Segment& segment) {
-        switch (segment.kind()) {
-        case Segment::Kind::Line:
-            break;
-        case Segment::Kind::Arc:
-            return Segment::arc(start, segment.end(), segment.bulge());
-        case Segment::Kind::Cubic:
-            return Segment::cubic(start, segment.control1() + (start - segment.start()),
-                                  segment.control2(), segment.end());
-        }
-        return Segment::line(start, segment.end());
-    }
-
     // The edges of an open contour, each from the end of the one before. Steps that nobody can see
     // are taken together until they get somewhere: left out one by one they would leave gaps, and
     // the corners at both ends of a gap know nothing of each other.
@@ -319,7 +331,8 @@ private:
                 at = segment.end();
                 continue;
             }
-            const Segment next = isStep ? Segment::line(at, segment.end()) : from(at, segment);
+            const Segment next =
+                isStep ? Segment::line(at, segment.end()) : startingAt(at, segment);
             if (sizeOf(next) >= kStep) {
                 m_edges.push_back(next);
                 at = next.end();
@@ -328,7 +341,7 @@ private:
         // What is left goes no farther than one step.
         const Vec2 end = contour.segments().back().end();
         if (!m_edges.empty() && !(at == end) && !isLongArc(m_edges.back()))
-            m_edges.back() = from(end, m_edges.back().reversed()).reversed();
+            m_edges.back() = startingAt(end, m_edges.back().reversed()).reversed();
         straightenSteps();
     }
 
@@ -348,9 +361,9 @@ private:
                 kept.insert(kept.end(), m_edges.begin() + std::ptrdiff_t(i),
                             m_edges.begin() + std::ptrdiff_t(end));
             } else {
-                const auto run = Contour::fromSegments({m_edges.begin() + std::ptrdiff_t(i),
-                                                        m_edges.begin() + std::ptrdiff_t(end)},
-                                                       false);
+                const auto run = Contour::fromSegments(
+                    {m_edges.begin() + std::ptrdiff_t(i), m_edges.begin() + std::ptrdiff_t(end)},
+                    false);
                 const Contour straight = simplify(*run, kStep);
                 kept.insert(kept.end(), straight.segments().begin(), straight.segments().end());
             }
@@ -372,7 +385,10 @@ private:
         return (std::numbers::pi - std::abs(angle)) * m_distance < tol::kSamePoint;
     }
 
-    void addPiece(ContourBuilder& piece) { addCounterClockwise(m_pieces, piece.close()); }
+    void addPiece(ContourBuilder& piece) {
+        addCounterClockwise(m_pieces, piece.close());
+        m_places.resize(m_pieces.size(), m_place);
+    }
 
     // Without hooks.
     Ends endsOf(const Segment& edge) const {
@@ -490,9 +506,9 @@ private:
         return ends;
     }
 
-    // Without what turns back within m_tight at an end, or turns back the wrong way in between: each
-    // piece of it would move its own way, and to one side of a line only one way is right. The next
-    // piece begins where it began.
+    // Without what turns back within m_tight at an end, or turns back the wrong way in between:
+    // each piece of it would move its own way, and to one side of a line only one way is right. The
+    // next piece begins where it began.
     std::vector<Piece> withoutHooks(const std::vector<Piece>& pieces) const {
         const auto between = [](Vec2 start, Vec2 end, const Segment& piece) {
             return piece.kind() == Segment::Kind::Line ? Segment::line(start, end)
@@ -928,11 +944,13 @@ private:
     double m_distance;
     OffsetCorners m_asked;
     OffsetCorners m_corners = OffsetCorners::Round; // of the contour that is added
-    double m_tolerance; // of the arcs that stand for a curve
-    double m_tight;     // a bend of this radius is not seen
+    double m_tolerance;                             // of the arcs that stand for a curve
+    double m_tight;                                 // a bend of this radius is not seen
     bool m_isLine = false;
     std::vector<Segment> m_edges; // of the contour that is being added
     std::vector<Contour> m_pieces;
+    std::vector<std::size_t> m_places;
+    std::size_t m_place = 0;
     std::vector<Vec2> m_joints;
 };
 
@@ -1044,6 +1062,141 @@ bool canMove(const Contour& line, double distance) {
     return !line.closed() && std::isfinite(distance) && distance >= tol::kSamePoint;
 }
 
+// From one direction to the other, to the left if positive.
+double turnBetween(Vec2 a, Vec2 b) {
+    return std::atan2(cross(a, b), dot(a, b));
+}
+
+struct Turning {
+    double left = 0.0;
+    double right = 0.0;
+    double all = 0.0;
+    double inPieces = 0.0; // what of that is not at a corner
+
+    void add(double turn) {
+        all += std::abs(turn);
+        (turn > 0.0 ? left : right) += std::abs(turn);
+    }
+    void addCorner(double turn) {
+        add(turn);
+        // Straight back is a turn to both sides.
+        if (std::abs(turn) > std::numbers::pi - tol::kSmooth)
+            (turn > 0.0 ? right : left) += std::abs(turn);
+    }
+    // An arc of half a turn comes back beside itself. A curve can do so on the same way, and its
+    // control points tell which of the two it is.
+    void addInside(const Segment& piece) {
+        const double before = all;
+        if (piece.kind() == Segment::Kind::Arc) {
+            add(4.0 * std::atan(piece.bulge()));
+        } else if (piece.kind() == Segment::Kind::Cubic) {
+            const Vec2 middle = piece.control2() - piece.control1();
+            const bool isMiddle = !(middle == Vec2{});
+            if (isMiddle)
+                addCorner(turnBetween(piece.startDirection(), middle));
+            addCorner(
+                turnBetween(isMiddle ? middle : piece.startDirection(), piece.endDirection()));
+        }
+        inPieces += all - before;
+    }
+};
+
+// How the direction turns from the end of `before` to the start of `after`, along the pieces
+// between them. Either may be missing at an end of the line.
+Turning turningAlong(const Segment* before, std::span<const Segment> pieces, const Segment* after) {
+    Turning turning;
+    std::optional<Vec2> last;
+    if (before)
+        last = before->endDirection();
+    for (const Segment& piece : pieces) {
+        if (last)
+            turning.addCorner(turnBetween(*last, piece.startDirection()));
+        turning.addInside(piece);
+        last = piece.endDirection();
+    }
+    if (last && after)
+        turning.addCorner(turnBetween(*last, after->startDirection()));
+    return turning;
+}
+
+// Whether short pieces that begin and end `gap` apart only turn, as a bevel or a fillet does, and
+// neither go out and back nor make a loop that nobody can see. The numbers of a file are too
+// coarse for a tiny fillet to begin and end quite smoothly.
+bool onlyTurns(const Turning& turning, double gap) {
+    const double most = std::max(turning.left, turning.right);
+    const double other = std::min(turning.left, turning.right);
+    // After more than half a turn the lines before and after come closer. The end of a narrow
+    // tip does that too, but they meet far away or not at all.
+    const double beyond = most - std::numbers::pi;
+    if (beyond > 0.0 && gap <= kLongestHook * std::sin(std::min(beyond, std::numbers::pi / 2.0)))
+        return false;
+    return other <= tol::kSmooth ||
+           (kPlainlyLonger * other <= most && 2.0 * turning.inPieces >= most);
+}
+
+// The line without what nobody can see beside plainly longer pieces: at a free end what goes
+// another way, elsewhere what goes out and back. An offset would follow each of them with corners
+// as large as its distance. What turns one way only, as a small bevel does, was meant, and where
+// one short piece follows the other they are how a curve was drawn.
+Contour withoutStubs(const Contour& line) {
+    const std::vector<Segment>& drawn = line.segments();
+    std::vector<Segment> kept;
+    for (std::size_t i = 0; i < drawn.size();) {
+        const Vec2 start = drawn[i].start();
+        std::size_t end = i;
+        double reach = 0.0;
+        for (; end < drawn.size() && sizeOf(drawn[end]) <= kLongestHook; ++end) {
+            const double to = geom::distance(start, drawn[end].end());
+            if (to > kLongestHook)
+                break;
+            reach = std::max({reach, to, sizeOf(drawn[end])});
+        }
+        if (end == i) {
+            kept.push_back(drawn[i++]);
+            continue;
+        }
+        const std::span<const Segment> few(drawn.data() + i, end - i);
+        const Segment* before = kept.empty() ? nullptr : &kept.back();
+        const Segment* after = end == drawn.size() ? nullptr : &drawn[end];
+        const auto isLonger = [&](const Segment* piece) {
+            return !piece || sizeOf(*piece) >= kPlainlyLonger * reach;
+        };
+        i = end;
+        const Turning turning = turningAlong(before, few, after);
+        const double direct = before && after ? turningAlong(before, {}, after).all : 0.0;
+        const bool isHidden =
+            (before || after) && isLonger(before) && isLonger(after) &&
+            turning.all > direct + tol::kSmooth &&
+            !(before && after && onlyTurns(turning, geom::distance(before->end(), after->start())));
+        if (isHidden && !(before && after))
+            continue;
+        if (isHidden) {
+            const Vec2 from = before->end();
+            const Vec2 to = after->start();
+            if (from == to)
+                continue;
+            // Only half of a piece turns. At a free end the offset would end in another place.
+            const auto [stays, meets] = before->split(0.5);
+            const auto [follows, goesOn] = after->split(0.5);
+            const double room = geom::distance(stays.end(), from);
+            const double roomAfter = geom::distance(to, follows.end());
+            if (std::max(room, roomAfter) >= kTakesGap * geom::distance(from, to)) {
+                if (roomAfter > room) {
+                    kept.push_back(startingAt(from, follows));
+                    kept.push_back(goesOn);
+                    ++i;
+                } else {
+                    kept.back() = stays;
+                    kept.push_back(startingAt(to, meets.reversed()).reversed());
+                }
+                continue;
+            }
+        }
+        kept.insert(kept.end(), few.begin(), few.end());
+    }
+    return *Contour::fromSegments(std::move(kept), false);
+}
+
 // The cubic with its first handle on its start, if that handle is hardly there and points away from
 // where the curve goes. Nobody can see such a hook, but the end of a line moves at right angles to
 // it. The curve changes by less than half of the length of the handle.
@@ -1083,6 +1236,93 @@ Contour withoutHooks(const Contour& line) {
     return *Contour::fromSegments(std::move(segments), false);
 }
 
+// The union of pieces that run counter-clockwise, a few neighbours at a time. It is much quicker
+// than all at once where they all lie across each other, as the union of some has hardly more edges
+// than one of them.
+std::optional<std::vector<Contour>> unitedInSteps(std::span<Contour> pieces, const GoesOn& goesOn) {
+    constexpr std::size_t kAtOnce = 4;
+    constexpr std::size_t kWorkForEdge = 5000; // simple steps for an edge, about
+    // A union can have holes, which have to stay with what they are in.
+    std::vector<std::vector<Contour>> units;
+    for (Contour& piece : pieces)
+        units.push_back({std::move(piece)});
+    detail::Asking asking(goesOn);
+    double done = 0.0;
+    while (units.size() > 1) {
+        // There are fewer of them in the next round, but their edges cross more often.
+        const double until = (done + 1.0) / 2.0;
+        asking.begin(done, until);
+        const auto partAt = [&](std::size_t i) { return double(i) / double(units.size()); };
+        std::vector<std::vector<Contour>> united;
+        for (std::size_t i = 0; i < units.size(); i += kAtOnce) {
+            const std::size_t end = std::min(i + kAtOnce, units.size());
+            Region some{{}, FillRule::NonZero};
+            std::size_t edges = 0;
+            for (std::vector<Contour>& unit : std::span(units).subspan(i, end - i))
+                for (Contour& contour : unit) {
+                    edges += contour.segments().size();
+                    some.contours.push_back(std::move(contour));
+                }
+            // Most of them are too small to ask for themselves.
+            if (!asking.mayGoOn(partAt(i), kWorkForEdge * edges))
+                return std::nullopt;
+            auto one =
+                mergeOverlaps(some, detail::stretch(goesOn, std::lerp(done, until, partAt(i)),
+                                                    std::lerp(done, until, partAt(end))));
+            if (!one)
+                return std::nullopt;
+            united.push_back(*std::move(one));
+        }
+        units = std::move(united);
+        done = until;
+    }
+    return std::move(units.front());
+}
+
+// The pieces of a moved line, or fewer that cover the same under NonZero. Where the line has very
+// many steps in one place, what is beside those is united first. All others stay as they are, and
+// so does what is made of them.
+std::optional<std::vector<Contour>> thinned(OneSided& moved, const GoesOn& goesOn) {
+    constexpr std::size_t kCrowd = 32; // a piece reaches as far as the one this many after it
+    std::vector<Contour>& pieces = moved.pieces();
+    // Along the line, as only neighbours close up to one.
+    std::vector<std::size_t> order(pieces.size());
+    std::iota(order.begin(), order.end(), std::size_t(0));
+    std::ranges::stable_sort(order, {}, [&](std::size_t i) { return moved.places()[i]; });
+    std::vector<Bounds> boxes;
+    boxes.reserve(order.size());
+    for (const std::size_t i : order)
+        boxes.push_back(pieces[i].bounds());
+    const auto isCrowded = [&](std::size_t i) {
+        return i + kCrowd < boxes.size() && detail::touch(boxes[i], boxes[i + kCrowd]);
+    };
+    const auto partAt = [&](std::size_t i) { return double(i) / double(boxes.size()); };
+    std::vector<Contour> result;
+    std::vector<Contour> close;
+    std::vector<bool> isUsed(pieces.size());
+    for (std::size_t i = 0; i < order.size(); ++i) {
+        if (!isCrowded(i))
+            continue;
+        const std::size_t first = i;
+        close.clear();
+        for (std::size_t end = i; i <= end; ++i) {
+            if (isCrowded(i))
+                end = i + kCrowd;
+            close.push_back(std::move(pieces[order[i]]));
+            isUsed[order[i]] = true;
+        }
+        auto united = unitedInSteps(close, detail::stretch(goesOn, partAt(first), partAt(i)));
+        if (!united)
+            return std::nullopt;
+        std::ranges::move(*united, std::back_inserter(result));
+        --i;
+    }
+    for (std::size_t i = 0; i < pieces.size(); ++i)
+        if (!isUsed[i])
+            result.push_back(std::move(pieces[i]));
+    return result;
+}
+
 } // namespace
 
 std::optional<std::vector<Contour>> offset(const Region& region, double distance,
@@ -1103,8 +1343,11 @@ std::optional<std::vector<Contour>> offset(const Region& region, double distance
         moved.add(contour, asking);
     if (asking.isStopped())
         return std::nullopt;
-    swept.contours = std::move(moved.pieces());
-    const GoesOn rest = detail::stretch(goesOn, kMerged, 1.0);
+    auto pieces = thinned(moved, detail::stretch(goesOn, kMerged, kThinned));
+    if (!pieces)
+        return std::nullopt;
+    swept.contours = *std::move(pieces);
+    const GoesOn rest = detail::stretch(goesOn, kThinned, 1.0);
     const auto tidied = [&](std::optional<std::vector<Contour>> made) {
         return made ? moved.withoutJoints(*made) : made;
     };
@@ -1122,7 +1365,7 @@ std::optional<std::vector<Contour>> parallel(const Contour& drawn, double distan
                                              OffsetCorners corners, const GoesOn& goesOn) {
     if (!canMove(drawn, distance))
         return std::nullopt;
-    const Contour line = withoutHooks(drawn);
+    const Contour line = withoutHooks(withoutStubs(drawn));
     const bool isLeft = side == LineSide::Left;
     OneSided moved(isLeft ? OneSided::Side::In : OneSided::Side::Out, distance, corners);
     detail::Asking asking(goesOn);
@@ -1130,8 +1373,11 @@ std::optional<std::vector<Contour>> parallel(const Contour& drawn, double distan
     moved.add(line, asking);
     if (asking.isStopped())
         return std::nullopt;
-    const auto passed =
-        mergeOverlaps({moved.pieces(), FillRule::NonZero}, detail::stretch(goesOn, 0.0, kPassed));
+    auto pieces = thinned(moved, detail::stretch(goesOn, 0.0, kThinned));
+    if (!pieces)
+        return std::nullopt;
+    Region around{*std::move(pieces), FillRule::NonZero};
+    const auto passed = mergeOverlaps(around, detail::stretch(goesOn, kThinned, kPassed));
     if (!passed)
         return std::nullopt;
     // What is nearer to another place of the line is left out, on whichever side of it.
@@ -1141,11 +1387,13 @@ std::optional<std::vector<Contour>> parallel(const Contour& drawn, double distan
     other.add(line, asking);
     if (asking.isStopped())
         return std::nullopt;
-    Region around{std::move(moved.pieces()), FillRule::NonZero};
-    std::ranges::move(other.pieces(), std::back_inserter(around.contours));
+    pieces = thinned(other, detail::stretch(goesOn, kPassed, kOtherThinned));
+    if (!pieces)
+        return std::nullopt;
+    std::ranges::move(*pieces, std::back_inserter(around.contours));
     addDisc(around.contours, line.start(), distance);
     addDisc(around.contours, line.end(), distance);
-    const auto outline = mergeOverlaps(around, detail::stretch(goesOn, kPassed, kOutlined));
+    const auto outline = mergeOverlaps(around, detail::stretch(goesOn, kOtherThinned, kOutlined));
     if (!outline)
         return std::nullopt;
     std::vector<Contour> parts;
@@ -1180,7 +1428,7 @@ std::optional<std::vector<Contour>> outlineOf(const std::vector<Contour>& lines,
     detail::Asking asking(goesOn);
     asking.begin(0.0, 0.0);
     for (const Contour& drawn : lines) {
-        const Contour line = withoutHooks(drawn);
+        const Contour line = withoutHooks(withoutStubs(drawn));
         right.add(line, asking);
         left.add(line, asking);
         if (asking.isStopped())
@@ -1192,9 +1440,14 @@ std::optional<std::vector<Contour>> outlineOf(const std::vector<Contour>& lines,
                 right.addJoint(end); // in the middle of the flat end
         }
     }
-    std::ranges::move(right.pieces(), std::back_inserter(swept.contours));
-    std::ranges::move(left.pieces(), std::back_inserter(swept.contours));
-    const auto merged = mergeOverlaps(swept, goesOn);
+    for (OneSided* const one : {&right, &left}) {
+        const double done = one == &right ? 0.0 : kThinned / 2.0;
+        auto pieces = thinned(*one, detail::stretch(goesOn, done, done + kThinned / 2.0));
+        if (!pieces)
+            return std::nullopt;
+        std::ranges::move(*pieces, std::back_inserter(swept.contours));
+    }
+    const auto merged = mergeOverlaps(swept, detail::stretch(goesOn, kThinned, 1.0));
     if (!merged)
         return std::nullopt;
     return left.withoutJoints(right.withoutJoints(*merged));

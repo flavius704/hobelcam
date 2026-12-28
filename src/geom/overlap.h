@@ -4,6 +4,7 @@
 // Finding segments that run along each other, and those near a place. Only for the other files of
 // this folder.
 
+#include "geom/goes_on.h"
 #include "geom/segment.h"
 #include "geom/tolerance.h"
 
@@ -37,12 +38,11 @@ inline double distanceTo(const Bounds& box, Vec2 p) {
 // the boxes on one side of the middle.
 class BoxTree {
 public:
-    explicit BoxTree(std::vector<Bounds> boxes)
-        : m_boxes(std::move(boxes)), m_order(m_boxes.size()) {
-        std::iota(m_order.begin(), m_order.end(), std::uint32_t{0});
-        if (!m_order.empty())
-            build(0, std::uint32_t(m_order.size()));
-    }
+    explicit BoxTree(std::vector<Bounds> boxes) : BoxTree(std::move(boxes), nullptr, 0.0) {}
+    // Asks while it is built, for the same part of the work all the time. Once that stops, the tree
+    // still finds everything, only slowly.
+    BoxTree(std::vector<Bounds> boxes, Asking& asking, double part)
+        : BoxTree(std::move(boxes), &asking, part) {}
 
     const Bounds& box(std::size_t i) const { return m_boxes[i]; }
 
@@ -89,6 +89,15 @@ public:
 
 private:
     static constexpr std::uint32_t kLeaf = 4;
+    // About the simple steps for each box on each level.
+    static constexpr std::size_t kStepsEach = 10;
+
+    BoxTree(std::vector<Bounds> boxes, Asking* asking, double part)
+        : m_boxes(std::move(boxes)), m_order(m_boxes.size()) {
+        std::iota(m_order.begin(), m_order.end(), std::uint32_t{0});
+        if (!m_order.empty())
+            build(0, std::uint32_t(m_order.size()), asking, part);
+    }
 
     struct Node {
         Bounds box;
@@ -97,7 +106,7 @@ private:
         std::uint32_t right; // The left child follows its parent. 0 for a leaf.
     };
 
-    std::uint32_t build(std::uint32_t begin, std::uint32_t end) {
+    std::uint32_t build(std::uint32_t begin, std::uint32_t end, Asking* asking, double part) {
         const auto self = std::uint32_t(m_nodes.size());
         Bounds all;
         Bounds middles;
@@ -107,7 +116,8 @@ private:
             middles.include(midpoint(box.min, box.max));
         }
         m_nodes.push_back({all, begin, end, 0});
-        if (end - begin <= kLeaf)
+        if (end - begin <= kLeaf ||
+            (asking && !asking->mayGoOn(part, kStepsEach * std::size_t(end - begin))))
             return self;
         const bool byX = middles.width() >= middles.height();
         const auto middle = [&](std::uint32_t i) {
@@ -117,8 +127,8 @@ private:
         const std::uint32_t half = begin + (end - begin) / 2;
         std::nth_element(m_order.begin() + begin, m_order.begin() + half, m_order.begin() + end,
                          [&](std::uint32_t a, std::uint32_t b) { return middle(a) < middle(b); });
-        build(begin, half);
-        const std::uint32_t right = build(half, end);
+        build(begin, half, asking, part);
+        const std::uint32_t right = build(half, end, asking, part);
         m_nodes[self].right = right;
         return self;
     }

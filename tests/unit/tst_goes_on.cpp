@@ -41,6 +41,15 @@ Contour wave(int count) {
     return *builder.open();
 }
 
+// A curve with two tight turns that has been drawn in very many short steps.
+Contour cusp(int count) {
+    const Segment curve = Segment::cubic({0, 0}, {40, 30}, {0, 30}, {40, 0});
+    ContourBuilder builder(curve.start());
+    for (int i = 1; i < count; ++i)
+        builder.lineTo(curve.pointAt(double(i) / count));
+    return *builder.lineTo(curve.end()).open();
+}
+
 // Curves that go on smoothly, so that an offset takes them as one.
 Contour smoothWave(int count) {
     const auto at = [](double x) { return Vec2{x, 5.0 * std::sin(x / 7.0)}; };
@@ -120,6 +129,20 @@ private slots:
         });
         QTest::newRow("around lines") << Work([line = wave(1500)](const GoesOn& goesOn) {
             return outlineOf({line}, 1.0, OffsetCorners::Round, LineEnds::Round, goesOn);
+        });
+        // What is beside so many steps in one place is united a few at a time.
+        QTest::newRow("beside a dense line") << Work([line = cusp(500)](const GoesOn& goesOn) {
+            return parallel(line, 4.0, LineSide::Left, OffsetCorners::Round, goesOn);
+        });
+        QTest::newRow("around a dense line") << Work([line = cusp(500)](const GoesOn& goesOn) {
+            return outlineOf({line}, 4.0, OffsetCorners::Round, LineEnds::Round, goesOn);
+        });
+        const Region dense{{ring({0, 0}, 20, 1000, 0.0)}, FillRule::EvenOdd};
+        QTest::newRow("a dense ring, outwards") << Work([dense](const GoesOn& goesOn) {
+            return offset(dense, 4.0, OffsetCorners::Round, goesOn);
+        });
+        QTest::newRow("a dense ring, inwards") << Work([dense](const GoesOn& goesOn) {
+            return offset(dense, -4.0, OffsetCorners::Sharp, goesOn);
         });
     }
     void asksAndStops() {

@@ -59,7 +59,8 @@ enum class LineSide { Left, Right };
 // itself is closed. Where the contour runs back exactly on itself, both sides go round that place
 // in an arc, with all corners. A handle of a cubic up to tol::kJoinGap long counts as none at an
 // end or a corner if the cubic goes on another way: the result would show a hook that nobody can
-// see.
+// see. For the same reason pieces that all lie within tol::kJoinGap are left out beside plainly
+// longer ones if they go out and back, or at an end of the contour another way.
 //
 // Cubics and corners are followed as offset() does. Parts shorter than tol::kCurve are left out,
 // and open ones shorter than tol::kJoinGap if there is a longer one.
