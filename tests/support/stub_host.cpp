@@ -13,6 +13,7 @@
 
 #include <cstdio>
 #include <memory>
+#include <utility>
 
 using namespace hobel;
 using namespace hobel::proto;
@@ -55,6 +56,8 @@ int main(int argc, char** argv) {
     if (log.open(QIODevice::Append))
         log.write("start\n");
     log.close();
+    // What happens around the answer to the command that loads the project.
+    const QByteArray opening = qgetenv("HOBEL_STUB_OPENING");
 
     SocketRules rules = socketRules();
     if (qEnvironmentVariableIsSet("HOBEL_STUB_LONGEST")) {
@@ -82,6 +85,7 @@ int main(int argc, char** argv) {
 
     bool hasStarter = false;
     bool isReady = false;
+    bool isLoading = true;
     int clients = 0;
     QObject::connect(&server, &QLocalServer::newConnection, &app, [&] {
         while (QLocalSocket* socket = server.nextPendingConnection()) {
@@ -115,6 +119,47 @@ int main(int argc, char** argv) {
                     };
                     if (request->method == u"crash")
                         std::abort();
+                    if (*isClient && !opening.isEmpty()) {
+                        const auto notice = [&](const char* method) {
+                            return *frameBytes(
+                                FrameKind::Message,
+                                *notificationPayload(
+                                    QString::fromLatin1(method),
+                                    {{QStringLiteral("path"), registration.path().shared()},
+                                     {QStringLiteral("shown"), registration.path().toPass()}}));
+                        };
+                        if (request->method != u"ping" && log.open(QIODevice::Append))
+                            log.write(request->method.toUtf8() + '\n');
+                        log.close();
+                        const bool isFirst =
+                            request->method == u"command" && std::exchange(isLoading, false);
+                        if (isFirst && opening == "file-before")
+                            socket->write(notice("session.file"));
+                        const QJsonObject result{
+                            {QStringLiteral("revision"), 0},
+                            {QStringLiteral("value"),
+                             request->method == u"command"
+                                 ? QJsonObject{{QStringLiteral("path"),
+                                                request->params.value(u"args")[u"path"]}}
+                                 : QJsonObject()}};
+                        socket->write(
+                            *frameBytes(FrameKind::Message, *resultPayload(request->id, result)));
+                        if (!isFirst)
+                            continue;
+                        if (opening == "late")
+                            QTimer::singleShot(
+                                500, socket,
+                                [socket, bytes = notice("session.file")] { socket->write(bytes); });
+                        else if (opening == "closing")
+                            socket->write(notice("session.closing"));
+                        else if (opening == "nonsense")
+                            socket->write(*frameBytes(FrameKind::Message, "{\"no\":1}"));
+                        else if (opening == "dies") {
+                            socket->waitForBytesWritten();
+                            std::_Exit(1);
+                        }
+                        continue;
+                    }
                     const QJsonObject& params = request->params;
                     if (params.value(u"instance") != registration.record().instance)
                         return refuse("stale_instance");
@@ -145,8 +190,15 @@ int main(int argc, char** argv) {
                     QByteArray reply =
                         *frameBytes(FrameKind::Message, *resultPayload(request->id, result));
                     // Together with the reply, as it can happen on any connection.
-                    reply += *frameBytes(FrameKind::Message,
-                                         *notificationPayload(QStringLiteral("session.file"), {}));
+                    reply += *frameBytes(
+                        FrameKind::Message,
+                        *notificationPayload(
+                            QStringLiteral("session.file"),
+                            opening.isEmpty()
+                                ? QJsonObject()
+                                : QJsonObject{
+                                      {QStringLiteral("path"), registration.path().shared()},
+                                      {QStringLiteral("shown"), registration.path().toPass()}}));
                     socket->write(reply);
                 }
             };

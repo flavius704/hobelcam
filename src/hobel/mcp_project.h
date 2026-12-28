@@ -114,7 +114,6 @@ private:
     std::int64_t m_runningId = 0;
     std::int64_t m_lastChange = 0; // the id of the last command that changed something
 
-    std::optional<Outcome> m_opened; // the answer to open(), until the host says where the file is
     QString m_path;
     QString m_file;
     bool m_isOwner = false;

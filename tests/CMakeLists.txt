@@ -159,8 +159,8 @@ if(UNIX) # hosts are stopped with signals
   add_dependencies(tst_command_line hobel slow_host)
   hobel_test(tst_mcp SOURCES unit/tst_mcp.cpp support/peer.h DEPENDS hobel_hobel)
   target_compile_definitions(tst_mcp PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>"
-      HOBEL_SLOW_HOST="$<TARGET_FILE:slow_host>")
-  add_dependencies(tst_mcp hobel slow_host)
+      HOBEL_SLOW_HOST="$<TARGET_FILE:slow_host>" HOBEL_STUB_HOST="$<TARGET_FILE:stub_host>")
+  add_dependencies(tst_mcp hobel slow_host stub_host)
   # The protocol's acceptance tests with several clients. They speak it themselves, so without
   # hobel_proto.
   hobel_test(accept_clients SOURCES unit/accept_clients.cpp DEPENDS Qt6::Network)

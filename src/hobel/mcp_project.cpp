@@ -176,8 +176,9 @@ void Project::opened(const Outcome& outcome) {
     if (std::holds_alternative<proto::RpcError>(outcome))
         return answered(outcome);
     // The host tells every client where the file is after hello and again after it has loaded.
-    m_opened = outcome;
+    // Messages keep their order, so what it has said by the answer to this ping is the newest.
     m_runningId = 0;
+    send(text("ping"), {}, [this, outcome](const Outcome&) { answered(outcome); });
 }
 
 void Project::answered(const Outcome& outcome) {
@@ -279,8 +280,6 @@ void Project::take(const proto::Frame& frame) {
         m_file = params.value(u"shown").toString();
         if (std::exchange(m_path, path) != path)
             emit moved(); // this can be the end
-        if (const auto opened = std::exchange(m_opened, std::nullopt); opened && !m_over)
-            answered(*opened);
     } else if (method == u"session.detached") {
         m_isOwner = false; // a window has taken over
     } else if (method == u"session.closing") {
