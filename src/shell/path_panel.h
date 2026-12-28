@@ -30,7 +30,8 @@ public:
     ~PathPanel() override;
 
     // The objects that it is about, from the back, which can be none.
-    void take(std::vector<doc::Id> objects);
+    // `leftOut` are selected as well, but on layers that are hidden or locked.
+    void take(std::vector<doc::Id> objects, int leftOut = 0);
     void setFocusToFirst();
     const PathTool& tool() const { return m_tool; }
 
@@ -68,6 +69,7 @@ private:
 
     QPointer<ProjectClient> m_client;
     const PathTool& m_tool;
+    int m_leftOut = 0;
     std::vector<doc::Id> m_objects;
     QTimer m_soon;
     std::int64_t m_ticket = 0; // of the command on its way

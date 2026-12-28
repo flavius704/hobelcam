@@ -472,11 +472,18 @@ doc::Result<Loaded> Engine::recover(const doc::Arguments& arguments, Watch& watc
             }
         return error;
     }
-    if (!read.value())
-        return doc::Error{QStringLiteral("not_found"),
-                          QStringLiteral("There is nothing to recover."),
-                          QStringLiteral("Use project.open."),
-                          {}};
+    if (!read.value()) {
+        doc::Error error{QStringLiteral("not_found"),
+                         QStringLiteral("There is nothing to recover."),
+                         QStringLiteral("Use project.open."),
+                         {}};
+        if (const auto file = Journal::movedFrom(m_journals, m_registration.path())) {
+            error.hint =
+                QStringLiteral("It was saved as \"%1\" just before the program ended.").arg(*file);
+            error.data.insert(QStringLiteral("moved_to"), *file);
+        }
+        return error;
+    }
     Journal::Found found = *std::move(read).value();
     settle(found);
 

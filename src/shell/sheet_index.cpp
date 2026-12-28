@@ -98,7 +98,8 @@ public:
         const double cost = distance + kSameDistance * m_reach * static_cast<double>(kind);
         if (kind == Snap::Kind::Outline ? distance < m_outlineCost : cost < m_cost) {
             (kind == Snap::Kind::Outline ? m_outline : m_place) = Snap{kind, at};
-            (kind == Snap::Kind::Outline ? m_outlineCost : m_cost) = cost;
+            (kind == Snap::Kind::Outline ? m_outlineCost : m_cost) =
+                kind == Snap::Kind::Outline ? distance : cost;
         }
     }
 

@@ -19462,6 +19462,89 @@ private slots:
         QVERIFY(QFile::exists(file("new.hbl")));
     }
 
+    // Two exports, and closing waits for both. The person has both notes to read, also if they
+    // chose at the question about waiting to stay.
+    void staysWithTheNotesOfTwoExports_data() {
+        QTest::addColumn<bool>("isCancelled");
+        QTest::newRow("waiting") << false;
+        QTest::newRow("cancelled") << true;
+    }
+    void staysWithTheNotesOfTwoExports() {
+        QFETCH(const bool, isCancelled);
+        makeFile("a.hbl");
+        Hosts slow = hosts();
+        slow.program = str(HOBEL_SLOW_HOST);
+        MainWindow window(slow);
+        window.show();
+        window.openProject(file("a.hbl"));
+        QVERIFY(shows(window, 0) && drawCurve(window, 0, true));
+        for (const char* name : {"slow-1.dxf", "slow-2.dxf"}) {
+            action(window, "Export Sheet...")->trigger();
+            QVERIFY(chooseFile(window, file(name)));
+        }
+        window.close();
+        if (isCancelled)
+            QVERIFY(press(question(window), "Cancel"));
+        QVERIFY(until([&] { return boxesWith(window, "Not exactly").size() == 2; }));
+        QTest::qWait(1500);
+        QCOMPARE(window.projectCount(), 1);
+        QCOMPARE(window.findChildren<QMessageBox*>().size(), 2);
+        for (QMessageBox* box : boxesWith(window, "Not exactly"))
+            QVERIFY(press(box, "OK"));
+        window.close();
+        QVERIFY(until([&] { return window.projectCount() == 0 && !window.isVisible(); }));
+    }
+
+    // The person does not wait for the shown one and is asked about its changes. The notes of
+    // the other one end quitting, but leave that question alone, and its answer still counts.
+    void notesElsewhereWhileAskedAboutChanges_data() {
+        QTest::addColumn<QString>("answer");
+        for (const char* answer : {"Save", "Don't Save", "Cancel"})
+            QTest::newRow(answer) << str(answer);
+    }
+    void notesElsewhereWhileAskedAboutChanges() {
+        QFETCH(const QString, answer);
+        makeFile("a.hbl");
+        makeFile("b.hbl");
+        Hosts slow = hosts();
+        slow.program = str(HOBEL_SLOW_HOST);
+        MainWindow window(slow);
+        window.show();
+        window.openProject(file("a.hbl"));
+        window.openProject(file("b.hbl"));
+        QVERIFY(shows(window, 0) && shows(window, 1));
+        QVERIFY(drawCurve(window, 0, false) && drawCurve(window, 1, true));
+        const auto pid = static_cast<pid_t>(pidOf(window.project(1)->client().path()));
+        QCOMPARE(::kill(pid, SIGSTOP), 0);
+        for (const int i : {1, 0}) {
+            window.findChild<QTabWidget*>()->setCurrentIndex(i);
+            action(window, "Export Sheet...")->trigger();
+            QVERIFY(chooseFile(window, file(i == 1 ? "b.dxf" : "slow-a.dxf")));
+        }
+        window.close();
+        QVERIFY(press(question(window), "Close Without Waiting"));
+        QVERIFY(until([&] { return !boxesWith(window, "Save the changes to a").isEmpty(); }));
+        QVERIFY(until([&] { return boxesWith(window, "Not exactly").size() == 1; }));
+        QCOMPARE(::kill(pid, SIGCONT), 0);
+        QVERIFY(until([&] { return boxesWith(window, "Not exactly").size() == 2; }));
+        QTest::qWait(300);
+        QCOMPARE(window.projectCount(), 2);
+        QCOMPARE(boxesWith(window, "Save the changes to a").size(), 1);
+        QVERIFY(press(boxesWith(window, "Save the changes to a").front(), qPrintable(answer)));
+        const int left = answer == u"Cancel" ? 2 : 1;
+        QVERIFY(until([&] { return window.projectCount() == left; }));
+        QTest::qWait(500);
+        QCOMPARE(window.projectCount(), left);
+        QVERIFY(window.isVisible());
+        QCOMPARE(boxesWith(window, "to b.dxf").size(), 1);
+        MainWindow again(hosts());
+        if (answer != u"Cancel") {
+            again.openProject(file("a.hbl"));
+            QVERIFY(shows(again, 0));
+            QCOMPARE(objectsIn(again.project(0)->client()), std::size_t(answer == u"Save" ? 2 : 1));
+        }
+    }
+
     // The host is told to close before the answer of the export is read.
     void notesWhileTheHostCloses_data() {
         QTest::addColumn<bool>("isSaved");

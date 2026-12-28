@@ -97,6 +97,9 @@ SidePanel::SidePanel(QWidget* parent)
     });
     connect(m_sheets, &QTreeWidget::itemChanged, this, &SidePanel::sheetEdited);
     connect(m_sheets, &NamedList::moveAsked, this, &SidePanel::moveSheet);
+    connect(m_sheets, &NamedList::stepAsked, this, [this](int from, int by) {
+        stepBy(m_sheets, m_movingSheet, from, by, &SidePanel::moveSheet);
+    });
     connect(m_sheets, &NamedList::removeAsked, m_removeSheet, &QAction::trigger);
     connect(m_sheets, &NamedList::editingEnded, this, &SidePanel::showSheets);
 
@@ -105,6 +108,9 @@ SidePanel::SidePanel(QWidget* parent)
     connect(m_layers, &QTreeWidget::itemClicked, this, &SidePanel::layerClicked);
     connect(m_layers, &NamedList::chosen, m_activate, &QAction::trigger);
     connect(m_layers, &NamedList::moveAsked, this, &SidePanel::moveLayer);
+    connect(m_layers, &NamedList::stepAsked, this, [this](int from, int by) {
+        stepBy(m_layers, m_movingLayer, from, by, &SidePanel::moveLayer);
+    });
     connect(m_layers, &NamedList::removeAsked, m_removeLayer, &QAction::trigger);
     connect(m_layers, &NamedList::editingEnded, this, &SidePanel::showLayers);
 }
@@ -126,7 +132,7 @@ void SidePanel::makeActions() {
     const auto move = [](NamedList* list, int by) {
         return [list, by] {
             const int row = list->indexOfTopLevelItem(list->currentItem());
-            emit list->moveAsked(row, row + by);
+            emit list->stepAsked(row, by);
         };
     };
     add(m_sheets, tr("&Add Sheet"), [this] { addSheet(); });
@@ -167,10 +173,18 @@ void SidePanel::makeActions() {
 void SidePanel::show(const proto::ViewPtr& view, const doc::Id& sheet) {
     m_view = view;
     m_sheet = sheet;
+    for (auto* moving : {&m_movingSheet, &m_movingLayer})
+        if (*moving && (*moving)->revision > 0 && (*moving)->revision <= view->revision)
+            moving->reset();
     m_sheets->noteRevision(view->revision);
     m_layers->noteRevision(view->revision);
     showSheets();
     showLayers();
+}
+
+void SidePanel::forgetMoves() {
+    m_movingSheet.reset();
+    m_movingLayer.reset();
 }
 
 void SidePanel::showSheets() {
@@ -274,8 +288,8 @@ QJsonObject SidePanel::unchangedLayers(const std::vector<doc::Id>& ids, bool wit
     return controls;
 }
 
-void SidePanel::ask(const char* command, const doc::Id& id, QJsonObject args,
-                    const QString& failed) {
+void SidePanel::ask(const char* command, const doc::Id& id, QJsonObject args, const QString& failed,
+                    std::function<void(std::int64_t revision)> answered) {
     args.insert(text("id"), id);
     const QString name = text(command);
     // Neither the order nor which one is active can undo what someone else did. For sheets
@@ -289,7 +303,8 @@ void SidePanel::ask(const char* command, const doc::Id& id, QJsonObject args,
                     {},
                     {},
                     {},
-                    {}});
+                    {},
+                    std::move(answered)});
 }
 
 void SidePanel::sheetEdited(QTreeWidgetItem* item, int column) {
@@ -390,11 +405,34 @@ void SidePanel::removeSheet() {
     emit editAsked(edit);
 }
 
+void SidePanel::stepBy(const NamedList* list, const std::optional<Moving>& moving, int from, int by,
+                       Move how) {
+    const QTreeWidgetItem* item = list->topLevelItem(from);
+    if (item && moving && moving->id == NamedList::idOf(item))
+        (this->*how)(from, moving->row + by);
+    else
+        (this->*how)(from, from + by);
+}
+
+void SidePanel::moveTo(std::optional<Moving>& moving, const char* command, const doc::Id& id,
+                       int row, int position, const QString& failed) {
+    moving = Moving{id, row, ++m_moves};
+    ask(command, id, {{text("position"), position}}, failed,
+        [this, &moving, number = m_moves](std::int64_t revision) {
+            if (!moving || moving->number != number)
+                return;
+            moving->revision = revision;
+            // The view may have been faster than the answer.
+            if (revision == 0 || revision <= m_view->revision)
+                moving.reset();
+        });
+}
+
 void SidePanel::moveSheet(int from, int to) {
     const QTreeWidgetItem* item = m_sheets->topLevelItem(from);
     if (item && m_sheets->topLevelItem(to))
-        ask("sheet.reorder", NamedList::idOf(item), {{text("position"), to}},
-            tr("The sheet was not moved."));
+        moveTo(m_movingSheet, "sheet.reorder", NamedList::idOf(item), to, to,
+               tr("The sheet was not moved."));
 }
 
 void SidePanel::addLayer() {
@@ -490,9 +528,8 @@ void SidePanel::removeLayer() {
 void SidePanel::moveLayer(int from, int to) {
     const QTreeWidgetItem* item = m_layers->topLevelItem(from);
     if (item && m_layers->topLevelItem(to))
-        ask("layer.reorder", NamedList::idOf(item),
-            {{text("position"), m_layers->topLevelItemCount() - 1 - to}},
-            tr("The layer was not moved."));
+        moveTo(m_movingLayer, "layer.reorder", NamedList::idOf(item), to,
+               m_layers->topLevelItemCount() - 1 - to, tr("The layer was not moved."));
 }
 
 } // namespace hobel::shell
