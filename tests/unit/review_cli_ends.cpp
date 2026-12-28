@@ -154,6 +154,84 @@ private slots:
         QVERIFY2(m_error.contains("could not be printed"), m_error);
         QCOMPARE(shell("\"$0\" project info a.hbl | grep -c 'Holes\\|More'"), 0);
     }
+
+    // By the reviewer of M1-88: every other way to such a file. U is the name with the sign for
+    // what is no text, and B the one with the bytes.
+    void otherWaysToThem() {
+        const QByteArray names = "U=\"$(printf 'f\\357\\277\\275')\" B=\"$(printf 'f\\377')\" && ";
+        const auto code = [&](const QByteArray& script) {
+            const int exit = shell(names + script + " --json");
+            if (exit != 1 && exit != 2)
+                return QString::number(exit);
+            const QByteArray last = m_error.trimmed().split('\n').last();
+            return QJsonDocument::fromJson(last).object()[u"error"][u"code"].toString();
+        };
+        const QString kPath = QStringLiteral("invalid_path");
+        // The sign itself is a name as any other.
+        QCOMPARE(shell(names +
+                       "mkdir \"$U\" \"$B\" && \"$0\" project new \"$U.hbl\" && "
+                       "\"$0\" project new b.hbl && \"$0\" layer add b.hbl --sheet s1 --name Mine "
+                       "&& cp b.hbl \"$B.hbl\" && cp \"$U.hbl\" before && "
+                       "cp before \"$U/in.hbl\" && cp b.hbl \"$B/in.hbl\" && "
+                       "ln -s \"$B.hbl\" one.hbl && ln -s one.hbl two.hbl && "
+                       "ln -s \"$B\" folder && mkdir \"$B/below\" && cp b.hbl \"$B/below/in.hbl\""),
+                 0);
+        const auto isUntouched = [&] {
+            return shell(names + "cmp before \"$U.hbl\" && cmp before \"$U/in.hbl\" && "
+                                 "cmp b.hbl \"$B.hbl\" && cmp b.hbl \"$B/in.hbl\"") == 0;
+        };
+        QVERIFY2(isUntouched(), m_error);
+        const char* const ways[] = {
+            "\"$0\" project info two.hbl",
+            "\"$0\" layer add two.hbl --sheet s1 --name Holes",
+            "\"$0\" layer add folder/in.hbl --sheet s1 --name Holes",
+            "\"$0\" layer add folder/below/in.hbl --sheet s1 --name Holes",
+            "\"$0\" layer add folder/below/../in.hbl --sheet s1 --name Holes",
+            "cd \"$B/below\" && \"$0\" layer add ../in.hbl --sheet s1 --name Holes",
+            "cd \"$B\" && \"$0\" layer add ./in.hbl --sheet s1 --name Holes",
+            "cd \"$B\" && \"$0\" project new new.hbl",
+            "cd \"$B\" && \"$0\" project recover in.hbl",
+            "cd \"$B\" && \"$0\" project close in.hbl --discard",
+            "\"$0\" project save-as b.hbl --path two.hbl --overwrite",
+            "\"$0\" project save-as b.hbl --path folder/in.hbl --overwrite",
+            "p=\"$PWD\" && cd \"$B\" && \"$0\" project save-as \"$p/b.hbl\" --path in.hbl "
+            "--overwrite",
+        };
+        for (const char* way : ways) {
+            const QString refused = code(way);
+            QVERIFY2(refused == kPath, (QByteArray(way) + ": " + m_error).constData());
+            QVERIFY2(isUntouched(), way);
+        }
+        // Whole paths reach what they name from there, and so does the way back up.
+        QCOMPARE(code("p=\"$PWD\" && cd \"$B\" && \"$0\" project info \"$p/b.hbl\""),
+                 QStringLiteral("0"));
+        QCOMPARE(shell(names + "cd \"$B\" && \"$0\" --help > ../help && test -s ../help"), 0);
+    }
+
+    // The project is in the file with the sign, and the link leads to the one with the bytes.
+    void savedAsThroughALink() {
+        const QByteArray names =
+            "U=\"$(printf 'f\\357\\277\\275.hbl')\" B=\"$(printf 'f\\377.hbl')\" && ";
+        QCOMPARE(shell(names + "\"$0\" project new \"$U\" && \"$0\" project new b.hbl && "
+                               "cp b.hbl \"$B\" && ln -s \"$B\" link.hbl"),
+                 0);
+        const int code = shell(names + "\"$0\" project save-as \"$U\" --path link.hbl --overwrite");
+        QCOMPARE(shell(names + "cmp b.hbl \"$B\""), 0);
+        QVERIFY2(code != 0, "said to be saved there, and is not");
+    }
+
+    // A file to import is read from where the system finds it. The other one is no drawing.
+    void importsTheRightOne() {
+        const QByteArray names =
+            "U=\"$(printf 'f\\357\\277\\275.svg')\" B=\"$(printf 'f\\377.svg')\" && ";
+        QCOMPARE(shell(names + "\"$0\" project new a.hbl --size 90x90 && echo none > \"$U\" && "
+                               "echo '<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"50mm\" "
+                               "height=\"50mm\" viewBox=\"0 0 50 50\"><path d=\"M1 1H9V9Z\" "
+                               "stroke=\"black\"/></svg>' > \"$B\" && ln -s \"$B\" link.svg"),
+                 0);
+        QVERIFY(shell(names + "\"$0\" import a.hbl \"$U\" --sheet s1") > 0);
+        QCOMPARE(shell("\"$0\" import a.hbl link.svg --sheet s1"), 0);
+    }
 };
 
 HOBEL_TEST_MAIN(ReviewCliEnds)
