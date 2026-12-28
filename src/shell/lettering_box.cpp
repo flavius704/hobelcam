@@ -16,6 +16,8 @@
 #include "text/outline.h"
 
 #include <algorithm>
+#include <cstdlib>
+#include <tuple>
 
 namespace hobel::shell {
 namespace {
@@ -38,13 +40,17 @@ QString systemStyle(const QString& family, int weight, bool isItalic) {
     return QFontInfo(font).styleName();
 }
 
+// QFontDatabase::italic() does not count "Oblique".
+bool isSlanted(const QString& family, const QString& style) {
+    return QFontDatabase::font(family, style, 10).style() != QFont::StyleNormal;
+}
+
 // The one with this weight and slope, or nothing.
 QString styleOf(const QString& family, int weight, bool isItalic) {
     const QStringList styles = QFontDatabase::styles(family);
     const auto fits = [&](const QString& style) {
-        // QFontDatabase::italic() does not count "Oblique".
         return QFontDatabase::weight(family, style) == weight &&
-               (QFontDatabase::font(family, style, 10).style() != QFont::StyleNormal) == isItalic;
+               isSlanted(family, style) == isItalic;
     };
     if (const QString taken = systemStyle(family, weight, isItalic);
         styles.contains(taken) && fits(taken))
@@ -63,9 +69,17 @@ QString styleOf(const QString& family, int weight, bool isItalic) {
 QString plainStyle(const QString& family) {
     if (const QString plain = styleOf(family, QFont::Normal, false); !plain.isEmpty())
         return plain;
+    // A family can be all light or all bold.
     const QStringList styles = QFontDatabase::styles(family);
     const QString taken = systemStyle(family, QFont::Normal, false);
-    return styles.contains(taken) ? taken : styles.value(0);
+    const auto rank = [&](const QString& style) {
+        return std::tuple(
+            isSlanted(family, style), style != taken,
+            std::abs(QFontDatabase::weight(family, style) - static_cast<int>(QFont::Normal)),
+            style.size(), style);
+    };
+    const auto plainest = std::ranges::min_element(styles, {}, rank);
+    return plainest != styles.end() ? *plainest : QString();
 }
 
 } // namespace
