@@ -331,7 +331,8 @@ bool Drawing::draw(QByteArrayView content, const Value& resources, State state,
     Lexer lexer(content, Lexer::References::Unread);
     qint64 paid = 0;
     const auto pay = [&] {
-        return work(kWorkForWord * (lexer.reads() - std::exchange(paid, lexer.reads())));
+        const qint64 due = kWorkForWord * lexer.reads() + lexer.readAgain();
+        return work(due - std::exchange(paid, due));
     };
     while (auto next = lexer.nextOfSeveral()) {
         if (lexer.takeBadNumber())

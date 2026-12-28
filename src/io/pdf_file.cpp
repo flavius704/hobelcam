@@ -15,7 +15,10 @@ constexpr int kMostFilters = 8;
 constexpr qint64 kLargestNumber = 8'388'607;
 // An object takes about so many times the memory its text does.
 constexpr qint64 kWorkForText = 16;
+constexpr qint64 kWorkForTable = 2; // a byte of a table, of which little is kept
+constexpr qint64 kWorkForRow = 16;  // of a table that is in a stream
 constexpr int kLongestChain = 32; // of references to references
+constexpr int kMostAtOnce = 32;   // objects that are read for one another
 
 using DictionaryPointer = std::shared_ptr<const Dictionary>;
 
@@ -107,9 +110,20 @@ void File::setPlace(qint64 number, const Place& place) {
 }
 
 bool File::charge(qint64 bytes) {
-    m_workLeft -= kWorkForText * bytes;
+    return pay(kWorkForText * bytes);
+}
+
+bool File::pay(qint64 work) {
+    m_workLeft -= work;
     m_isTooLarge = m_isTooLarge || m_workLeft < 0;
     return m_workLeft >= 0;
+}
+
+std::optional<Value> File::read(Lexer& lexer, qint64 workForByte) {
+    const qint64 before = lexer.at() + lexer.readAgain();
+    auto value = lexer.next();
+    pay(workForByte * (lexer.at() + lexer.readAgain() - before));
+    return value;
 }
 
 bool File::readTables() {
@@ -117,7 +131,7 @@ bool File::readTables() {
     if (word < 0)
         return false;
     Lexer lexer(m_bytes, Lexer::References::Unread, word + qsizetype(qstrlen("startxref")));
-    const auto first = lexer.next();
+    const auto first = read(lexer, kWorkForTable);
     std::vector<qint64> next;
     if (const auto at = first ? first->integer() : std::nullopt)
         next.push_back(*at);
@@ -127,6 +141,8 @@ bool File::readTables() {
     while (!next.empty()) {
         const qint64 at = next.back();
         next.pop_back();
+        if (m_workLeft < 0)
+            return false;
         if (seen.contains(at))
             continue;
         seen.insert(at);
@@ -136,7 +152,7 @@ bool File::readTables() {
         Dictionary trailer;
         std::vector<qint64> deleted;
         Lexer table(m_bytes, Lexer::References::Unread, place);
-        const auto start = table.next();
+        const auto start = read(table, kWorkForTable);
         if (start && start->word() == "xref") {
             if (!readTable(table, trailer, deleted))
                 return false;
@@ -172,20 +188,20 @@ std::optional<Stream> File::tableStreamAt(qint64 at) {
 
 bool File::readTable(Lexer& lexer, Dictionary& trailer, std::vector<qint64>& deleted) {
     while (true) {
-        const auto first = lexer.next();
+        const auto first = read(lexer, kWorkForTable);
         if (!first)
             return false;
         if (first->word() == "trailer")
             break;
         const auto start = first->integer();
-        const auto second = lexer.next();
+        const auto second = read(lexer, kWorkForTable);
         const auto count = second ? second->integer() : std::nullopt;
         if (!start || !count || *start < 0 || *start > kLargestNumber)
             return false;
         for (qint64 i = 0; i < *count; ++i) {
-            const auto at = lexer.next();
-            const auto generation = lexer.next();
-            const auto kind = lexer.next();
+            const auto at = read(lexer, kWorkForTable);
+            const auto generation = read(lexer, kWorkForTable);
+            const auto kind = read(lexer, kWorkForTable);
             if (!at || !generation || !kind || !at->integer() || kind->word().isEmpty())
                 return false;
             const qint64 number = *start + i;
@@ -196,7 +212,7 @@ bool File::readTable(Lexer& lexer, Dictionary& trailer, std::vector<qint64>& del
         }
     }
     Lexer rest(m_bytes, Lexer::References::Read, lexer.at());
-    const auto all = rest.next();
+    const auto all = read(rest, kWorkForTable);
     if (!all || !all->dictionary())
         return false;
     trailer = *all->dictionary();
@@ -238,8 +254,12 @@ bool File::readTableStream(const Stream& stream) {
         return value > quint64(m_bytes.size()) + 0xffffffffU ? qint64(-1)
                                                              : static_cast<qint64>(value);
     };
-    for (const auto& [start, count] : ranges)
-        for (qint64 i = 0; i < count && at + row <= content->bytes.size(); ++i) {
+    for (const auto& [start, count] : ranges) {
+        const qint64 rows = std::min<qint64>(count, (content->bytes.size() - at) / row);
+        const qsizetype end = at + std::max<qint64>(rows, 0) * row;
+        for (qint64 i = 0; i < rows && start + i <= kLargestNumber; ++i) {
+            if (!pay(kWorkForRow))
+                return false;
             const qsizetype begin = at;
             const qint64 kind = field(0, 1);
             const qint64 second = field(1, 0);
@@ -254,6 +274,8 @@ bool File::readTableStream(const Stream& stream) {
             else if (kind == 0)
                 setPlace(start + i, {false, -1, 0});
         }
+        at = end; // also behind those that cannot count
+    }
     return true;
 }
 
@@ -285,7 +307,7 @@ void File::lookForObjects() {
             const auto all = lexer.next();
             if (all && all->dictionary())
                 takeTrailer(*all->dictionary());
-            mostRead -= lexer.at() - word;
+            mostRead -= lexer.at() - word + lexer.readAgain();
             at = word + 1;
             continue;
         }
@@ -298,7 +320,7 @@ void File::lookForObjects() {
         setPlace(header->number, {false, header->at, 0});
         Lexer lexer(m_bytes, Lexer::References::Read, obj + qsizetype(qstrlen("obj")));
         const auto value = lexer.next();
-        mostRead -= lexer.at() - obj;
+        mostRead -= lexer.at() - obj + lexer.readAgain();
         const auto dictionary = value ? pointerTo(*value) : nullptr;
         if (!dictionary)
             continue;
@@ -310,7 +332,9 @@ void File::lookForObjects() {
         if (type == "ObjStm")
             objectStreams.push_back(header->number);
         const qsizetype after = lexer.at();
-        if (const auto next = lexer.next(); next && next->word() == "stream") {
+        const auto next = lexer.next();
+        mostRead -= lexer.at() - after;
+        if (next && next->word() == "stream") {
             // Its bytes can look like anything. A length in another object is not known yet.
             qsizetype end = lexer.at();
             if (entry(*dictionary, "Length").number())
@@ -368,8 +392,10 @@ File::Object File::object(qint64 number) {
     if (const auto known = m_objects.constFind(number); known != m_objects.cend())
         return *known;
     const auto place = m_places.constFind(number);
-    // The length of a stream can be said to be in the stream itself.
-    if (place == m_places.cend() || place->at < 0 || m_reading.contains(number))
+    // The length of a stream can be said to be in the stream itself, or in another one whose length
+    // is in the next, and so on.
+    if (place == m_places.cend() || place->at < 0 || m_reading.contains(number) ||
+        m_reading.size() >= kMostAtOnce)
         return {};
     const Place where = *place;
     m_reading.insert(number);
@@ -391,17 +417,17 @@ std::optional<File::Object> File::objectAt(qint64 at, qint64 number) {
     if (m_workLeft < 0)
         return Object{};
     Lexer header(m_bytes, Lexer::References::Unread, m_start + at);
-    const auto first = header.next();
-    const auto generation = header.next();
-    const auto word = header.next();
-    if (!charge(header.at() - (m_start + at)))
+    const auto first = read(header, kWorkForText);
+    const auto generation = read(header, kWorkForText);
+    const auto word = read(header, kWorkForText);
+    if (m_workLeft < 0)
         return Object{};
     if (!word || word->word() != "obj" || !generation->integer() || !first->integer() ||
         (number >= 0 && *first->integer() != number))
         return {};
     Lexer lexer(m_bytes, Lexer::References::Read, header.at());
-    auto value = lexer.next();
-    if (!charge(lexer.at() - header.at()))
+    auto value = read(lexer, kWorkForText);
+    if (m_workLeft < 0)
         return Object{};
     if (!value)
         return {};
@@ -411,8 +437,8 @@ std::optional<File::Object> File::objectAt(qint64 at, qint64 number) {
     result.value = std::move(*value);
     if (const auto dictionary = pointerTo(result.value)) {
         const qsizetype after = lexer.at();
-        const auto next = lexer.next();
-        if (!charge(lexer.at() - after))
+        const auto next = read(lexer, kWorkForText);
+        if (m_workLeft < 0)
             return Object{};
         if (next && next->word() == "stream")
             result.packed = packedAt(after, *dictionary);
@@ -474,12 +500,12 @@ const File::ObjectStream* File::objectStream(qint64 number) {
         const qint64 count = resolved(*it->dictionary, "N").integer().value_or(0);
         Lexer lexer(result->bytes, Lexer::References::Unread);
         for (qint64 i = 0; i < count; ++i) {
-            const auto inner = lexer.next();
-            const auto offset = lexer.next();
+            const auto inner = read(lexer, 1);
+            const auto offset = read(lexer, 1);
             if (!offset || !inner->integer() || !offset->integer() || *offset->integer() < 0 ||
                 first < 0)
                 break;
-            if (!charge(1))
+            if (!pay(kWorkForText))
                 break;
             result->objects.emplace_back(*inner->integer(), first + *offset->integer());
         }
@@ -507,8 +533,8 @@ std::optional<File::Object> File::objectIn(const Place& place, qint64 number) {
     if (m_workLeft < 0)
         return Object{};
     Lexer lexer(all->bytes, Lexer::References::Read, it->second);
-    auto value = lexer.next();
-    if (!charge(lexer.at() - it->second))
+    auto value = read(lexer, kWorkForText);
+    if (m_workLeft < 0)
         return Object{};
     if (!value)
         return {};

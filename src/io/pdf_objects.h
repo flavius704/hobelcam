@@ -83,6 +83,9 @@ public:
     bool takeBadNumber() { return std::exchange(m_isBadNumber, false); }
 
     qsizetype at() const { return m_at; }
+    // How many bytes it has gone back over so far, to read them again. With at() that is all it
+    // has looked at.
+    qint64 readAgain() const { return m_readAgain; }
     void moveTo(qsizetype at) { m_at = at; }
 
 private:
@@ -90,6 +93,7 @@ private:
     Value arrayOf(int depth);
     Value dictionaryOf(int depth);
     void skipSpace();
+    void goBack(qsizetype to); // the only way back
     QByteArray literal();
     QByteArray hexadecimal();
     QByteArray nameText();
@@ -98,6 +102,8 @@ private:
 
     QByteArrayView m_bytes;
     qsizetype m_at;
+    qsizetype m_wordAt = 0; // where the last value or word begins, without what is passed over
+    qint64 m_readAgain = 0;
     int m_parts = 0; // of the object that is read
     qint64 m_reads = 0;
     bool m_isBadNumber = false;

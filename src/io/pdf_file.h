@@ -74,6 +74,9 @@ private:
     };
 
     void setPlace(qint64 number, const Place& place);
+    bool pay(qint64 work);
+    // The next value, paid for with all that was looked at for it.
+    std::optional<Value> read(Lexer& lexer, qint64 workForByte);
     bool readTables();
     bool readTable(Lexer& lexer, Dictionary& trailer, std::vector<qint64>& deleted);
     bool readTableStream(const Stream& stream);

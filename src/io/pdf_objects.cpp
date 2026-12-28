@@ -134,6 +134,11 @@ void Lexer::skipSpace() {
     }
 }
 
+void Lexer::goBack(qsizetype to) {
+    m_readAgain += m_at - to;
+    m_at = to;
+}
+
 std::optional<Value> Lexer::next() {
     m_parts = 0;
     return read(0);
@@ -146,6 +151,7 @@ std::optional<Value> Lexer::read(int depth) {
         if (m_at >= m_bytes.size())
             return {};
         const char c = m_bytes[m_at];
+        m_wordAt = m_at;
         const bool isDouble = m_at + 1 < m_bytes.size() && m_bytes[m_at + 1] == c;
         switch (c) {
         case '(':
@@ -190,8 +196,6 @@ std::optional<Value> Lexer::read(int depth) {
 Value Lexer::arrayOf(int depth) {
     auto all = std::make_shared<Array>();
     while (depth <= kDeepest) {
-        skipSpace(); // not again by each one around this, if it goes back
-        const qsizetype before = m_at;
         auto item = read(depth);
         if (!item)
             break;
@@ -199,7 +203,7 @@ Value Lexer::arrayOf(int depth) {
         if (word == "]")
             break;
         if (word == ">>" || word == "endobj" || word == "stream") {
-            m_at = before;
+            goBack(m_wordAt); // not over what is before it, or each one around this would too
             break;
         }
         if (word.isEmpty() && ++m_parts <= kMostParts)
@@ -211,8 +215,6 @@ Value Lexer::arrayOf(int depth) {
 Value Lexer::dictionaryOf(int depth) {
     auto all = std::make_shared<Dictionary>();
     while (depth <= kDeepest) {
-        skipSpace();
-        const qsizetype before = m_at;
         const auto key = read(depth);
         if (!key)
             break;
@@ -220,19 +222,17 @@ Value Lexer::dictionaryOf(int depth) {
         if (word == ">>")
             break;
         if (word == "endobj" || word == "stream") {
-            m_at = before;
+            goBack(m_wordAt);
             break;
         }
         const auto* const name = std::get_if<Name>(&key->value);
         if (!name)
             continue;
-        skipSpace();
-        const qsizetype beforeValue = m_at;
         auto item = read(depth);
         if (!item)
             break;
         if (!item->word().isEmpty()) { // a key without a value
-            m_at = beforeValue;
+            goBack(m_wordAt);
             continue;
         }
         if (++m_parts <= kMostParts)
@@ -381,7 +381,7 @@ std::optional<Reference> Lexer::referenceFrom(double number) {
             return Reference{*whole, generation};
         }
     }
-    m_at = before;
+    goBack(before);
     return {};
 }
 
