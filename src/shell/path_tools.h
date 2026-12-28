@@ -56,7 +56,8 @@ QString unitOf(const PathField& field); // empty if it has none
 // Each is one command of the project, and all that the window knows about it is here.
 struct PathTool {
     enum class Selects {
-        TheSame,      // what is left of the objects
+        TheSame,      // the objects, and all of them are left
+        WhatIsLeft,   // of the objects, as some can go
         PiecesToo,    // and what was made of them
         OnlyWhatIsNew // instead of the objects
     };

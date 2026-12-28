@@ -984,11 +984,19 @@ void ProjectTab::pathDone(const PathTool& tool, const Selection& before, const Q
     QJsonArray made = value.value(text("ids")).toArray();
     if (value.contains(text("id")))
         made.append(value.value(text("id")));
+    Broken broken{result.value(text("revision")).toInteger(), before.ids, before, coming()};
+    if (tool.selects == PathTool::Selects::WhatIsLeft && changedAnything(result)) {
+        // By the result, as an Undo can have brought them back when the window shows it.
+        for (const QJsonValue& id : result.value(text("deleted")).toArray())
+            broken.ids.remove(id.toString());
+        m_broken = std::move(broken);
+        return;
+    }
     // Nothing rather than a part of them, if there are too many for one result.
-    if (tool.selects == PathTool::Selects::TheSame || made.isEmpty() ||
+    if (tool.selects == PathTool::Selects::TheSame ||
+        tool.selects == PathTool::Selects::WhatIsLeft || made.isEmpty() ||
         value.contains(text("ids_total")))
         return;
-    Broken broken{result.value(text("revision")).toInteger(), before.ids, before, coming()};
     if (tool.selects == PathTool::Selects::OnlyWhatIsNew)
         broken.ids.clear();
     for (const QJsonValue& id : made)

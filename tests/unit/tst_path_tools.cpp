@@ -343,6 +343,24 @@ private slots:
             }
     }
 
+    // An order right behind such a tool must not be about objects that are gone by then.
+    void knowsWhichLeaveFewer() {
+        const QStringList leaveFewer{str("path.join"), str("path.remove-doubled"),
+                                     str("boolean.union"), str("boolean.subtract"),
+                                     str("boolean.intersect")};
+        QStringList found;
+        for (const auto tools : {pathTools(), shapeTools(), transformTools(), arrangeTools()})
+            for (const PathTool& tool : tools) {
+                const QString command = str(tool.command);
+                QVERIFY2(leaveFewer.contains(command) ==
+                             (tool.selects == PathTool::Selects::WhatIsLeft),
+                         tool.command);
+                if (leaveFewer.contains(command) && !found.contains(command))
+                    found.append(command);
+            }
+        QCOMPARE(found.size(), leaveFewer.size());
+    }
+
     void sharesOut() {
         const std::vector<doc::Id> three{str("v3"), str("v1"), str("v2")};
         QCOMPARE(pathArguments(obj({{"gap", 1}}), three),

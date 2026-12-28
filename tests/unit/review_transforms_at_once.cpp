@@ -221,6 +221,14 @@ private slots:
         row("duplicate, undo, delete", {"Duplicate", "Undo", "Delete"});
         row("duplicate, undo, arrow", {"Duplicate", "Undo", "arrow"});
         row("group, undo, turn", {"Group", "Undo", left});
+        // One of them keeps its id, the other is gone.
+        row("unite, arrow", {"Unite", "arrow"});
+        row("unite, delete", {"Unite", "Delete"});
+        row("unite, duplicate", {"Unite", "Duplicate"});
+        row("unite, duplicate, arrow", {"Unite", "Duplicate", "arrow"});
+        row("unite, undo, arrow", {"Unite", "Undo", "arrow"});
+        row("duplicate, unite, turn", {"Duplicate", "Unite", left});
+        row("unite, other one, arrow", {"Unite", "other one", "arrow"});
         row("duplicate, nothing, delete", {"Duplicate", "nothing", "Delete"});
         // The person goes back to the originals.
         row("duplicate, other one, first ones, delete",
