@@ -34,6 +34,7 @@
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTimer>
 #include <QTreeWidget>
 
 #include <signal.h>
@@ -676,6 +677,138 @@ private slots:
         } else {
             QVERIFY(until([&] { return !shop.window.project(0); }));
         }
+    }
+
+    // An agent that works without a pause must not keep the person from throwing it all away,
+    // also if there was nothing to save yet when it was first asked.
+    void dontSaveWithABusyAgent_data() {
+        QTest::addColumn<bool>("isSaved");
+        QTest::newRow("all was saved") << true;
+        QTest::newRow("something was not") << false;
+    }
+    void dontSaveWithABusyAgent() {
+        QFETCH(const bool, isSaved);
+        Workshop shop(1);
+        if (isSaved)
+            QCOMPARE(run(shop.project(), "project.save-as", obj({{"path", file("p.hbl")}})),
+                     QString());
+        QVERIFY(shop.settles());
+        action(shop.window, "Close Project")->trigger();
+        QVERIFY(question(shop.window));
+        const auto change = [&] {
+            shop.agent->sendCommand(
+                "draw.rectangle",
+                obj({{"on", "l1"}, {"corner", QJsonArray{200, 10}}, {"size", QJsonArray{50, 30}}}));
+            shop.agent->pump();
+        };
+        const std::size_t before = objectsIn(shop.project());
+        change();
+        QVERIFY(until([&] { return objectsIn(shop.project()) > before; }));
+        QTimer busy;
+        connect(&busy, &QTimer::timeout, &busy, change);
+        busy.start(200);
+        if (isSaved)
+            QVERIFY(ReviewWindowOlder::press(question(shop.window), "Close"));
+        for (int i = 0; i < 4 && shop.window.project(0); ++i) {
+            QTest::qWait(1300);
+            if (!shop.window.project(0))
+                break;
+            QMessageBox* const box = question(shop.window);
+            QVERIFY(box);
+            QVERIFY2(box->text().contains(str("an agent")), qPrintable(box->text()));
+            QVERIFY(ReviewWindowOlder::press(box, "Don't Save"));
+            (void)QTest::qWaitFor([&] { return !shop.window.project(0); }, 4000);
+        }
+        QVERIFY2(!shop.window.project(0), "It asks for ever");
+    }
+
+    // The question has just begun to speak of others when the button is pressed.
+    void dontSaveAsAnotherVisitorComes() {
+        Workshop shop(1);
+        const auto path = *ProjectPath::readUntitled(shop.project().path());
+        QVERIFY(until([&] { return !shop.project().others().empty(); }));
+        action(shop.window, "Close Project")->trigger();
+        const QPointer<QMessageBox> box = question(shop.window);
+        QVERIFY(box);
+        shop.agent.reset();
+        QVERIFY(until([&] { return shop.project().others().empty(); }));
+        QTest::qWait(1200);
+        QVERIFY(!box->text().contains(str("an agent")));
+        shop.agent = join(path);
+        QVERIFY(shop.agent);
+        QVERIFY(shop.isDoneUnseen(
+            "draw.rectangle",
+            obj({{"on", "l1"}, {"corner", QJsonArray{200, 10}}, {"size", QJsonArray{50, 30}}})));
+        QVERIFY(until([&] { return objectsIn(shop.project()) == 2; }));
+        QVERIFY(ReviewWindowOlder::press(box, "Don't Save"));
+        // The host gives the agent some time to go.
+        QVERIFY2(!QTest::qWaitFor([&] { return !shop.window.project(0); }, 4000),
+                 "Closed, and the change is thrown away");
+        QVERIFY(question(shop.window));
+    }
+
+    // "Close Without Waiting" was about what waited then, and not about what is done later.
+    void orderBehindTheCloseWithoutWaiting() {
+        Workshop shop(1);
+        shop.agent.reset();
+        QCOMPARE(run(shop.project(), "project.save-as", obj({{"path", file("p.hbl")}})), QString());
+        QVERIFY(draw(shop.window, 0, 300));
+        QVERIFY(shop.settles());
+        const Lists lists{shop};
+        const auto rename = [&](const char* name) {
+            lists.list("layers").editItem(lists.list("layers").topLevelItem(0), 0);
+            lists.type("layers", name);
+        };
+        {
+            const Hold hold(shop);
+            rename("First");
+            action(shop.window, "Close Project")->trigger();
+            QVERIFY(ReviewWindowOlder::press(question(shop.window), "Close Without Waiting"));
+        }
+        QMessageBox* const save = question(shop.window);
+        QVERIFY(save);
+        {
+            const Hold hold(shop);
+            QVERIFY(ReviewWindowOlder::press(save, "Save"));
+            QVERIFY(until([&] { return shop.project().state() == ProjectClient::State::Closing; }));
+            rename("Second");
+        }
+        QVERIFY(until([&] { return !shop.window.project(0) || question(shop.window); }));
+        QVERIFY2(shop.window.project(0), "It closed, and nobody was asked about the second name");
+    }
+
+    // One drag draws it, so it is never half done.
+    void shapeDrawnBehindTheClose_data() {
+        QTest::addColumn<bool>("isSaved");
+        QTest::newRow("the host closes") << true;
+        QTest::newRow("the host refuses") << false;
+    }
+    void shapeDrawnBehindTheClose() {
+        QFETCH(const bool, isSaved);
+        Workshop shop(1);
+        shop.agent.reset();
+        if (isSaved)
+            QCOMPARE(run(shop.project(), "project.save-as", obj({{"path", file("p.hbl")}})),
+                     QString());
+        QVERIFY(shop.settles());
+        action(shop.window, "Rectangle")->trigger();
+        QTest::qWait(200);
+        {
+            const Hold hold(shop);
+            action(shop.window, "Close Project")->trigger();
+            QVERIFY(until([&] { return shop.project().state() == ProjectClient::State::Closing; }));
+            shop.press({100, 200});
+            shop.go({130, 230});
+            shop.go({160, 260});
+            shop.release({160, 260});
+        }
+        QVERIFY(until([&] { return !shop.window.project(0) || question(shop.window); }));
+        QVERIFY2(shop.window.project(0), "It closed, and nobody was asked about the rectangle");
+        if (isSaved)
+            return;
+        QVERIFY(ReviewWindowOlder::press(question(shop.window), "Cancel"));
+        QVERIFY(shop.settles());
+        QVERIFY2(objectsIn(shop.project()) == 2, qPrintable(shop.messages.join(u' ')));
     }
 
     // An agent comes while the question is open, changes something and leaves again.
