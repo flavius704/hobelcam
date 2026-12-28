@@ -58,6 +58,8 @@ int main(int argc, char** argv) {
     log.close();
     // What happens around the answer to the command that loads the project.
     const QByteArray opening = qgetenv("HOBEL_STUB_OPENING");
+    // Where a recovery has put the project.
+    const QString movedTo = qEnvironmentVariable("HOBEL_STUB_MOVED");
 
     SocketRules rules = socketRules();
     if (qEnvironmentVariableIsSet("HOBEL_STUB_LONGEST")) {
@@ -86,6 +88,7 @@ int main(int argc, char** argv) {
     bool hasStarter = false;
     bool isReady = false;
     bool isLoading = true;
+    bool isAfterLoad = false; // the next ping is the first one after the load
     int clients = 0;
     QObject::connect(&server, &QLocalServer::newConnection, &app, [&] {
         while (QLocalSocket* socket = server.nextPendingConnection()) {
@@ -133,6 +136,59 @@ int main(int argc, char** argv) {
                         log.close();
                         const bool isFirst =
                             request->method == u"command" && std::exchange(isLoading, false);
+                        const auto moved = [&] {
+                            return *frameBytes(
+                                FrameKind::Message,
+                                *notificationPayload(QStringLiteral("session.file"),
+                                                     {{QStringLiteral("path"), movedTo},
+                                                      {QStringLiteral("shown"), movedTo}}));
+                        };
+                        const auto refusal = [&](const char* code) {
+                            return *frameBytes(FrameKind::Message,
+                                               errorPayload(request->id,
+                                                            rpcError(QString::fromLatin1(code),
+                                                                     QStringLiteral("refused")),
+                                                            std::nullopt));
+                        };
+                        const bool isSilent = (opening == "silent-loading" && !isLoading) ||
+                                              (opening == "silent-loaded" && isAfterLoad);
+                        if (isSilent)
+                            continue;
+                        if (isFirst && opening == "dies-loading")
+                            std::_Exit(1);
+                        if (isFirst && opening == "hangs-up-loading") {
+                            socket->disconnectFromServer();
+                            continue;
+                        }
+                        if (isFirst && opening == "closes-loading") {
+                            socket->write(notice("session.closing"));
+                            continue;
+                        }
+                        if (isFirst && opening == "error") {
+                            socket->write(refusal("damaged"));
+                            continue;
+                        }
+                        if (std::exchange(isAfterLoad, isFirst)) {
+                            if (opening == "dies-at-ping")
+                                std::_Exit(1);
+                            if (opening == "closes-at-ping") {
+                                socket->write(notice("session.closing"));
+                                continue;
+                            }
+                            if (opening == "ping-refused") {
+                                socket->write(refusal("internal"));
+                                continue;
+                            }
+                            if (opening == "moved-at-ping")
+                                socket->write(moved());
+                            if (opening == "moved-last")
+                                QTimer::singleShot(300, socket, [socket, bytes = moved()] {
+                                    socket->write(bytes);
+                                });
+                        }
+                        if (isFirst && (opening == "moved-before" || opening == "moved-twice"))
+                            socket->write(opening == "moved-before" ? moved()
+                                                                    : notice("session.file"));
                         if (isFirst && opening == "file-before")
                             socket->write(notice("session.file"));
                         const QJsonObject result{
@@ -144,7 +200,7 @@ int main(int argc, char** argv) {
                                  : QJsonObject()}};
                         const QByteArray answer =
                             *frameBytes(FrameKind::Message, *resultPayload(request->id, result));
-                        // Slow after the first answer. Messages still keep their order.
+                        // Slow but for the answer to the load. Messages still keep their order.
                         if (opening == "late" && !isFirst) {
                             QTimer::singleShot(500, socket,
                                                [socket, answer] { socket->write(answer); });
@@ -153,7 +209,9 @@ int main(int argc, char** argv) {
                         socket->write(answer);
                         if (!isFirst)
                             continue;
-                        if (opening == "late")
+                        if (opening == "moved-after" || opening == "moved-twice")
+                            socket->write(moved());
+                        else if (opening == "late")
                             QTimer::singleShot(
                                 500, socket,
                                 [socket, bytes = notice("session.file")] { socket->write(bytes); });
@@ -197,15 +255,16 @@ int main(int argc, char** argv) {
                     QByteArray reply =
                         *frameBytes(FrameKind::Message, *resultPayload(request->id, result));
                     // Together with the reply, as it can happen on any connection.
-                    reply += *frameBytes(
-                        FrameKind::Message,
-                        *notificationPayload(
-                            QStringLiteral("session.file"),
-                            opening.isEmpty()
-                                ? QJsonObject()
-                                : QJsonObject{
-                                      {QStringLiteral("path"), registration.path().shared()},
-                                      {QStringLiteral("shown"), registration.path().toPass()}}));
+                    if (opening != "no-file")
+                        reply += *frameBytes(
+                            FrameKind::Message,
+                            *notificationPayload(
+                                QStringLiteral("session.file"),
+                                opening.isEmpty() ? QJsonObject()
+                                                  : QJsonObject{{QStringLiteral("path"),
+                                                                 registration.path().shared()},
+                                                                {QStringLiteral("shown"),
+                                                                 registration.path().toPass()}}));
                     socket->write(reply);
                 }
             };
