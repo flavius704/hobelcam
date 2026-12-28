@@ -60,6 +60,8 @@ hobel_test(tst_path_commands SOURCES unit/tst_path_commands.cpp unit/doc_samples
     DEPENDS hobel_doc)
 hobel_test(review_shape_commands SOURCES unit/review_shape_commands.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
+hobel_test(review_older_repairs SOURCES unit/review_older_repairs.cpp unit/doc_samples.h
+    DEPENDS hobel_doc)
 hobel_test(review_older_commands SOURCES unit/review_older_commands.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
 hobel_test(review_node_commands SOURCES unit/review_node_commands.cpp unit/doc_samples.h
