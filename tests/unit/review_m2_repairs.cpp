@@ -392,6 +392,28 @@ private slots:
         QVERIFY(file.size() < 20'000);
         QVERIFY(ends([file] { readPdf(file, {}); }, std::chrono::seconds(40)));
     }
+    // Each space keeps the names of its inks. Here they all are one name, in a file of 14 kB when
+    // packed. 10000 spaces would take more than 4 GB.
+    void spacesThatShareOneLongInkName() {
+        constexpr int kSpaces = 3000;
+        const auto name = [](int i) { return "/C" + QByteArray::number(i); };
+        std::vector<std::pair<int, QByteArray>> objects{
+            {1, "<</Type/Catalog/Pages 2 0 R>>"},
+            {2, "<</Type/Pages/Kids[3 0 R]>>"},
+            {3, "<</Type/Page/Contents 4 0 R/Resources<</ColorSpace 5 0 R>>>>"},
+            {4, streamOf(repeated(kSpaces, [&](int i) { return name(i) + " cs "; }))},
+            {5, "<<" + repeated(kSpaces, [&](int i) { return name(i) + " 10 0 R"; }) + ">>"},
+            {6, '/' + QByteArray(1000, 'x')},
+            {7, '[' + QByteArray("6 0 R ").repeated(32) + ']'}};
+        for (int i = 0; i < 8; ++i)
+            objects.push_back(
+                {10 + i, "[/DeviceN 7 0 R" +
+                             (i < 7 ? ' ' + QByteArray::number(11 + i) + " 0 R" : "/DeviceCMYK") +
+                             ']'});
+        const qint64 before = peakMemory();
+        readPdf(pdfOf(objects), {});
+        QVERIFY2(peakMemory() < before + 400, qPrintable(QString::number(peakMemory())));
+    }
     // Each layer keeps its own copy. 3000 of them would take more than 4 GB, in a file of 30 kB
     // when packed.
     void layersThatShareOneLongName() {
