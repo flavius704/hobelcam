@@ -171,6 +171,7 @@ public:
                     continue;
                 Group changed{std::move(children).value()};
                 std::erase(changed.children, nullptr);
+                changed.children.shrink_to_fit(); // undo keeps it
                 auto copy = std::make_shared<Object>(*siblings[i]);
                 copy->content = std::move(changed);
                 results[i] = std::move(copy);
@@ -442,6 +443,7 @@ Result<std::vector<ObjectPtr>> apart(CommandContext& context, const ObjectPtr& o
         }
         if (changed.children == group->children)
             return std::vector{object};
+        changed.children.shrink_to_fit(); // undo keeps it
         auto copy = std::make_shared<Object>(*object);
         copy->content = std::move(changed);
         return std::vector<ObjectPtr>{std::move(copy)};
@@ -670,6 +672,7 @@ Result<QJsonArray> replaceWith(CommandContext& context, const ObjectPlace& place
         const auto at = list.begin() + std::ptrdiff_t(place.position);
         *at = made.front();
         list.insert(at + 1, made.begin() + 1, made.end());
+        list.shrink_to_fit(); // undo keeps it
     };
     if (place.group)
         replaceObject(context.project(), edited(*place.group, [&](Object& group) {

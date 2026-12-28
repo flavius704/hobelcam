@@ -74,15 +74,16 @@ bool addMoved(std::vector<Segment>& kept, const Segment& segment, geom::Vec2 sta
     // An arc keeps its shape, so that its far side moves by this much. The ends of nearly a full
     // turn are close together, and a tiny shift would change its size. Its halves have ends that
     // are far apart.
-    if (segment.kind() == Segment::Kind::Arc &&
-        std::abs(segment.bulge()) / 2.0 * shift > geom::tol::kSamePoint &&
-        segment.length() > 4.0 * geom::tol::kSamePoint) {
+    const bool isDrawnOut = segment.kind() == Segment::Kind::Arc &&
+                            std::abs(segment.bulge()) / 2.0 * shift > geom::tol::kSamePoint;
+    if (isDrawnOut && segment.length() > 4.0 * geom::tol::kSamePoint) {
         const auto [first, second] = segment.split(0.5);
         kept.push_back(first.withEnds(start, first.end()));
         kept.push_back(second.withEnds(second.start(), end));
         return true;
     }
-    const Segment moved = segment.withEnds(start, end);
+    // So short a one has no shape to keep, but would grow over ends that are further apart.
+    const Segment moved = isDrawnOut ? Segment::line(start, end) : segment.withEnds(start, end);
     if (isTiny(moved))
         return false;
     kept.push_back(moved);
