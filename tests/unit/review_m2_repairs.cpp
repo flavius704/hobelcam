@@ -343,8 +343,74 @@ private slots:
     }
     // They draw nothing and stay just below the limit. The page is then read a second time, with
     // layers by colour, and the limit starts anew.
-    void instructionsInAFormDrawnAgain() {
-        drawnAgain(QByteArray("Do ").repeated(1'200'000), 73);
+    void instructionsInAFormDrawnAgain() { drawnAgain(QByteArray("Do ").repeated(1'200'000), 73); }
+    // Each instruction is short, but what it names is not.
+    void longNamesUsedByEachInstruction_data() {
+        QTest::addColumn<QByteArray>("resources");
+        QTest::addColumn<QByteArray>("named");
+        QTest::addColumn<QByteArray>("content");
+        const QByteArray name = '/' + QByteArray(1'000'000, 'x');
+        QTest::newRow("ink") << QByteArray("/ColorSpace<</C[/Separation 5 0 R/DeviceGray null]>>")
+                             << name << "/C cs " + QByteArray("1 scn ").repeated(400'000);
+        QTest::newRow("kind of object")
+            << QByteArray("/XObject<</I 5 0 R>>") << streamOf("x", "/Subtype" + name)
+            << QByteArray("/I Do ").repeated(600'000);
+    }
+    void longNamesUsedByEachInstruction() {
+        QFETCH(QByteArray, resources);
+        QFETCH(QByteArray, named);
+        QFETCH(QByteArray, content);
+        const QByteArray file =
+            pdfOf({{1, "<</Type/Catalog/Pages 2 0 R>>"},
+                   {2, "<</Type/Pages/Kids[3 0 R]>>"},
+                   {3, "<</Type/Page/Contents 4 0 R/Resources<<" + resources + ">>>>"},
+                   {4, streamOf(qCompress(content, 9).sliced(4), "/Filter/FlateDecode")},
+                   {5, named}});
+        QVERIFY(ends([file] { readPdf(file, {}); }, std::chrono::seconds(40)));
+    }
+    // Eight spaces of 32 inks, each a mixture of the next, with 32 numbers of 32 bits to look up.
+    void coloursMixedOfMixedInks() {
+        const auto space = [](int i) { return QByteArray::number(10 + i); };
+        const QByteArray inks =
+            '[' + repeated(32, [](int i) { return "/i" + QByteArray::number(i); }) + ']';
+        std::vector<std::pair<int, QByteArray>> objects{
+            {1, "<</Type/Catalog/Pages 2 0 R>>"},
+            {2, "<</Type/Pages/Kids[3 0 R]>>"},
+            {3, "<</Type/Page/Contents 4 0 R/Resources<</ColorSpace<</C 10 0 R>>>>>>"},
+            {4,
+             streamOf(qCompress("/C cs " + QByteArray("1 scn ").repeated(1'000'000), 9).sliced(4),
+                      "/Filter/FlateDecode")},
+            {5, streamOf(QByteArray(128, '\x7f'), "/FunctionType 0/BitsPerSample 32/Domain[" +
+                                                      QByteArray("0 1 ").repeated(32) + "]/Range[" +
+                                                      QByteArray("0 1 ").repeated(32) + "]/Size[" +
+                                                      QByteArray("1 ").repeated(32) + ']')}};
+        for (int i = 0; i < 8; ++i)
+            objects.push_back({10 + i, "[/DeviceN " + inks + ' ' +
+                                           (i < 7 ? space(i + 1) + " 0 R" : "/DeviceCMYK") +
+                                           " 5 0 R]"});
+        const QByteArray file = pdfOf(objects);
+        QVERIFY(file.size() < 20'000);
+        QVERIFY(ends([file] { readPdf(file, {}); }, std::chrono::seconds(40)));
+    }
+    // Each layer keeps its own copy. 3000 of them would take more than 4 GB, in a file of 30 kB
+    // when packed.
+    void layersThatShareOneLongName() {
+        constexpr int kLayers = 100;
+        const auto number = [](int i) { return QByteArray::number(10 + i); };
+        std::vector<std::pair<int, QByteArray>> objects{
+            {1, "<</Type/Catalog/Pages 2 0 R/OCProperties<</OCGs[" +
+                    repeated(kLayers, [&](int i) { return number(i) + " 0 R "; }) + "]>>>>"},
+            {2, "<</Type/Pages/Kids[3 0 R]>>"},
+            {3, "<</Type/Page/Contents 4 0 R/Resources<</Properties<</L 10 0 R>>>>>>"},
+            {4, streamOf("/OC /L BDC 10 10 m 20 20 l S EMC")},
+            {5, '(' + QByteArray(1'000'000, 'x') + ')'}};
+        for (int i = 0; i < kLayers; ++i)
+            objects.push_back({10 + i, "<</Type/OCG/Name 5 0 R>>"});
+        const ImportedPdf result = readPdf(pdfOf(objects), {});
+        qsizetype letters = 0;
+        for (const ImportedLayer& layer : result.layers)
+            letters += layer.name.size();
+        QVERIFY2(result.error || letters < 40'000'000, qPrintable(QString::number(letters)));
     }
     // The word at the end closes all of them, and each one looks for it from the last bracket.
     void gapInManyArraysDrawnAgain() {
