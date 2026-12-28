@@ -56,7 +56,9 @@ enum class Moment {
     AskingBoth,  // and that of an export behind it
     Reopening,   // after a crash
     Closing,
+    AskingToClose, // the question whether to save is open
     SavingToClose, // "Save" was the answer
+    NamingToClose, // and the dialog that asks where, as the project has no file yet
     Quitting       // with a second project
 };
 enum class Act {
@@ -235,7 +237,7 @@ class UnsavedWork : public QObject {
     // Up to the moment. What follows is under way when it returns.
     bool reach(Moment moment) {
         const QString a = file("a.hbl");
-        const bool isNew = moment == Moment::FirstSave;
+        const bool isNew = moment == Moment::FirstSave || moment == Moment::NamingToClose;
         ProjectTab* tab = nullptr;
         if (isNew) {
             m_window->newProject({600, 400});
@@ -305,14 +307,19 @@ class UnsavedWork : public QObject {
         case Moment::Closing:
             tab->close();
             return true;
-        case Moment::SavingToClose: {
+        case Moment::AskingToClose:
+        case Moment::SavingToClose:
+        case Moment::NamingToClose: {
             tab->close();
             if (!until([&] { return questionIn(*m_window) != nullptr; }))
                 return false;
+            if (moment == Moment::AskingToClose)
+                return true;
             QAbstractButton* save = buttonOf(questionIn(*m_window), "Save");
             if (save)
                 save->click();
-            return save != nullptr;
+            return save && (moment == Moment::SavingToClose ||
+                            until([&] { return dialogIn(*m_window) != nullptr; }));
         }
         case Moment::Quitting:
             if (!made("c.hbl", 1))
@@ -502,6 +509,13 @@ class UnsavedWork : public QObject {
         const ProjectTab* front = m_window->projectCount() ? m_window->currentProject() : nullptr;
         const bool wasSeen = front && front->client().view() != nullptr;
         m_story << (front ? stateOf(front) : str("no tab"));
+        // All that was on the screen counts, also what was drawn after `m_work` was written down.
+        if (wasSeen)
+            for (auto& [name, objects] : m_work)
+                if ((name == file("c.hbl")) == (front->client().path() == file("c.hbl"))) {
+                    objects = std::max(objects, objectsIn(front->client()));
+                    m_story << str("%1 shown").arg(objects);
+                }
         std::vector<pid_t> running;
         for (const QString& path : m_paths)
             if (const auto host = hostOf(path))
@@ -637,6 +651,10 @@ private slots:
     void reopening() { nothingGetsLost(); }
     void closing_data() { addActs(Moment::Closing); }
     void closing() { nothingGetsLost(); }
+    void askingToClose_data() { addActs(Moment::AskingToClose); }
+    void askingToClose() { nothingGetsLost(); }
+    void namingToClose_data() { addActs(Moment::NamingToClose); }
+    void namingToClose() { nothingGetsLost(); }
     void savingToClose_data() { addActs(Moment::SavingToClose); }
     void savingToClose() { nothingGetsLost(); }
     void quitting_data() { addActs(Moment::Quitting); }
