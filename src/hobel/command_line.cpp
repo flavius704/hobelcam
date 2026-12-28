@@ -284,7 +284,7 @@ public:
                      "project save\" with --overwrite writes them over the file, \"hobel "
                      "project save-as\" writes them to another one, and \"hobel project "
                      "close\" with --discard gives them up.")
-                    .arg(m_path.toPass()));
+                    .arg(m_shown));
         return outcome;
     }
 
@@ -303,22 +303,54 @@ private:
             const QJsonObject reply = std::get<QJsonObject>(opened);
             m_loaded = reply.value(u"revision").toInteger();
             tellNotes(reply.value(u"value").toObject());
+            if (const auto lost = lookWhereItIs(m_loaded))
+                return *lost;
         }
         Outcome outcome = command();
         if (std::holds_alternative<RpcError>(outcome))
             // Without a project the host has left already.
             return m_isRecovery || isLoader ? outcome : ending(std::move(outcome), true);
         m_isLoaded = true;
+        if (isLoader)
+            if (const auto lost = lookWhereItIs(m_revision))
+                return *lost;
         const bool isOpened = m_call.command->name == u"project.open";
-        if (isLoader ? !isOpened : m_revision != m_loaded) {
-            Outcome saved = m_host.command(text("project.save"), {{text("path"), m_path.shared()}});
+        if (isLoader ? !isOpened && !m_isSettled : m_revision != m_loaded) {
+            Outcome saved = m_host.command(text("project.save"), {{text("path"), m_file}});
             if (std::holds_alternative<RpcError>(saved))
                 return m_isRecovery ? saved : ending(std::move(saved), true);
         }
-        m_isSettled = true;
-        if (m_isRecovery && !isLoader)
+        if (m_isRecovery && !isLoader && !m_isSettled)
             tellRecovered();
+        m_isSettled = true;
         return ending(std::move(outcome), false);
+    }
+
+    // A recovery can find that the project was saved under another name just before the crash. It
+    // is there then, and perhaps nothing is unsaved.
+    std::optional<Outcome> lookWhereItIs(std::int64_t revision) {
+        if (!m_isRecovery)
+            return std::nullopt;
+        const Outcome told = m_host.file();
+        if (std::holds_alternative<RpcError>(told))
+            return told;
+        const QJsonObject& file = std::get<QJsonObject>(told);
+        const QString path = file.value(u"path").toString();
+        if (path.isEmpty() || path == m_file)
+            return std::nullopt;
+        m_file = path;
+        m_isSettled = file.value(u"saved_revision").toInteger(-1) >= revision;
+        m_shown = file.value(u"shown").toString();
+        m_teller.note(text("saved_elsewhere"),
+                      m_isSettled
+                          ? text("The project was saved as \"%1\" just before the crash, with all "
+                                 "its changes.")
+                                .arg(m_shown)
+                          : text("The project was saved as \"%1\" before the crash. The changes "
+                                 "since then belong to that file.")
+                                .arg(m_shown),
+                      {{text("path"), m_shown}});
+        return std::nullopt;
     }
 
     void tellRecovered() {
@@ -336,7 +368,7 @@ private:
         QJsonObject args = m_call.args;
         // The host makes sure that this is still where the project is.
         if (savesByPath(m_call) && !args.contains(u"path"))
-            args.insert(text("path"), m_path.shared());
+            args.insert(text("path"), m_file);
         const std::int64_t request = m_host.nextRequest();
         const Outcome outcome = m_host.command(m_call.command->name, args, m_call.controls);
         if (std::holds_alternative<RpcError>(outcome))
@@ -371,6 +403,8 @@ private:
     const TypedCall& m_call;
     HostCall& m_host;
     const proto::ProjectPath& m_path;
+    QString m_file = m_path.shared(); // where it is now
+    QString m_shown = m_path.toPass();
     bool m_isRecovery;
     Teller& m_teller;
     bool m_isLoaded = false;
