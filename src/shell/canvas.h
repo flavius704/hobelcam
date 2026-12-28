@@ -138,6 +138,9 @@ public:
 
     const SheetIndex& index(); // of what is shown
     double reach() const;      // of the pointer, in mm
+    // Whether what is selected moves by the arrow keys, also while what they did is being asked
+    // for.
+    bool isNudging() const { return m_gesture == Gesture::Nudge; }
 
     QSize sizeHint() const override { return {900, 600}; }
 

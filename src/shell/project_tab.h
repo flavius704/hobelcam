@@ -114,6 +114,31 @@ private:
     void showSheet(const doc::Id& sheet); // or the first one if it is not there
     // Empty, and the person told why, if there is none that can be changed.
     std::vector<doc::Id> takeSelected();
+    // What an order is about. The ids are those that it can change.
+    struct Chosen {
+        std::vector<doc::Id> ids;
+        IdSet all;
+        int leftOut = 0; // as their layer is hidden or locked
+    };
+    // What was selected when an order was given. What a tool before it selects later takes the
+    // place of that here too, but nothing that anyone selects otherwise.
+    struct Aim {
+        IdSet ids;
+        doc::Id sheet;
+    };
+    // While a tool that selects what it makes has not come so far. Whoever holds it is one.
+    using Coming = std::shared_ptr<const bool>;
+    std::shared_ptr<Aim> takeAim();
+    Chosen chosenBy(const Aim& aim) const;
+    Coming coming();
+    Coming comingOf(const PathTool& tool); // or null, if it selects nothing new
+    // Lets an order about what is selected take its turn. `act` keeps the last argument until
+    // its tool has selected something.
+    using AboutSelected = std::function<void(const Chosen& chosen, const Coming& coming)>;
+    void aboutSelected(AboutSelected act, const PathTool* tool = nullptr,
+                       bool needsPicture = false);
+    // The same for what was selected at another moment.
+    void aboutAim(std::shared_ptr<Aim> aim, AboutSelected act, Coming coming = {});
     void moveSelectedBy(int layers);
     void moveBy(const std::vector<doc::Id>& ids, int layers, const doc::Id& sheet);
     void edit(const PanelEdit& edit);
@@ -133,7 +158,6 @@ private:
     // `leftOut` is to be said with it.
     void pathDone(const PathTool& tool, const IdSet& before, const QJsonObject& result,
                   int leftOut = 0);
-    int leftOutHere() const; // of the selected ones, as their layer is hidden or locked
     std::vector<doc::Id> fromTheBack(std::vector<doc::Id> ids) const; // as the picture has them now
     void draw(const DrawCall& call, int number);
     const proto::ViewLayer* activeLayer() const; // or null
@@ -179,12 +203,13 @@ private:
     // is then done in the order it was asked for.
     struct Waiting {
         enum class Kind {
-            Order,   // of a tool, about what comes of the one before it
-            Click,   // of a tool, about something in the picture
-            Edit,    // any other one
-            History, // undo or redo
-            Choice,  // of nodes, which is no step to undo
-            File,    // saves or reads and changes nothing that Undo is about
+            Order,    // of a tool, about what comes of the one before it
+            Click,    // of a tool, about something in the picture
+            Selected, // about what something before it is going to select
+            Edit,     // any other one
+            History,  // undo or redo
+            Choice,   // of nodes, which is no step to undo
+            File,     // saves or reads and changes nothing that Undo is about
             Close
         };
         Kind kind;
@@ -333,14 +358,20 @@ private:
         std::int64_t revision = 0;
         IdSet ids;
         IdSet before; // what was selected
+        Coming coming;
     };
     std::optional<Broken> m_broken;
+    std::vector<std::weak_ptr<Aim>> m_aims; // of orders that wait
+    std::weak_ptr<const bool> m_coming;
+    // Of the arrow keys that are held, if they began while something else was to be selected.
+    std::shared_ptr<Aim> m_nudged;
     // Copies that were made to go on with. They are selected once they show, also by a Redo, and
     // what they are of once they are gone by an Undo. Each time only if nothing else was selected.
     struct Copied {
         IdSet from;
         IdSet made;
         geom::Vec2 by;
+        Coming coming; // until they show for the first time
         // In the view that was shown last. Expected are new ones and those that were undone.
         enum class State { Expected, There, Deleted };
         State state = State::Expected;

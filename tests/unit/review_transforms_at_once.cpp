@@ -63,13 +63,17 @@ struct Shop {
         if (!settles())
             qFatal("No answer");
     }
-    // Once everything has been answered and is shown.
+    // Once everything has been answered and is shown. An order may wait for the picture of the one
+    // before it, so that takes as long as there comes something new.
     bool settles() {
-        for (int i = 0; i < 2; ++i) {
+        for (int quiet = 0; quiet < 2; ++quiet) {
+            const std::int64_t before = client().seen();
             const auto done = std::make_shared<bool>(false);
             client().command(str("project.info"), {}, [done](const auto&) { *done = true; });
             if (!until([&] { return *done && client().view()->revision == client().seen(); }))
                 return false;
+            if (client().seen() != before)
+                quiet = -1;
         }
         return true;
     }
@@ -132,6 +136,20 @@ struct Shop {
         line->selectAll();
         QTest::keyClicks(line, number);
     }
+    // And moves the copy.
+    void copy() const {
+        act(str("Transform Tool"));
+        type("byX", str("30"));
+        type("byY", str("40"));
+        press("copyBy");
+        act(str("Select"));
+    }
+    void draw() const {
+        act(str("Rectangle"));
+        click({300, 200});
+        click({350, 260});
+        act(str("Select"));
+    }
     void press(const char* button) const {
         QAbstractButton* one = panel().findChild<QAbstractButton*>(str(button));
         QVERIFY(one && one->isEnabled());
@@ -176,6 +194,29 @@ private slots:
         row("group, ungroup", {"Group", "Ungroup"});
         row("group, delete", {"Group", "Delete"});
         row("group, arrow", {"Group", "arrow"});
+        row("three in a row", {"Duplicate", "Duplicate", "Delete"});
+        row("many in a row", {"Duplicate", "arrow", "arrow", left, "Group", "arrow", "Duplicate"});
+        row("group, ungroup, turn", {"Group", "Ungroup", left});
+        row("duplicate, undo, duplicate", {"Duplicate", "Undo", "Duplicate"});
+        row("duplicate, to the back", {"Duplicate", "Send to Back"});
+        // What the person selects in between is what counts, but only for what comes then.
+        row("duplicate, other one, turn", {"Duplicate", "other one", left});
+        row("duplicate, turn, other one", {"Duplicate", left, "other one"});
+        row("duplicate, turn, other one, arrow", {"Duplicate", left, "other one", "arrow"});
+        row("duplicate, group, other one, duplicate",
+            {"Duplicate", "Group", "other one", "Duplicate"});
+        // By the strip of the transform tool.
+        row("copy, delete", {"copy", "Delete"});
+        row("copy, arrow", {"copy", "arrow"});
+        row("copy, turn, duplicate", {"copy", left, "Duplicate"});
+        row("copy, undo, arrow", {"copy", "Undo", "arrow"});
+        row("copy, turn, other one", {"copy", left, "other one"});
+        // Something new is selected too once it is drawn.
+        row("draw, arrow", {"draw", "arrow"});
+        row("draw, delete", {"draw", "Delete"});
+        row("draw, draw, turn", {"draw", "draw", left});
+        row("duplicate, draw, turn", {"Duplicate", "draw", left});
+        row("draw, other one, arrow", {"draw", "other one", "arrow"});
     }
     void asWhenSlow() {
         QFETCH(const QStringList, orders);
@@ -186,6 +227,12 @@ private slots:
             for (const QString& order : orders) {
                 if (order == u"arrow")
                     QTest::keyClick(&shop.canvas(), Qt::Key_Right);
+                else if (order == u"other one")
+                    shop.click({210, 25});
+                else if (order == u"copy")
+                    shop.copy();
+                else if (order == u"draw")
+                    shop.draw();
                 else
                     shop.act(order);
                 if (!isAtOnce && !shop.settles())
@@ -203,6 +250,29 @@ private slots:
         if (is != wanted)
             qInfo() << "slowly" << wanted << slowly << "at once" << is << quickly;
         QCOMPARE(is, wanted);
+    }
+
+    // The keys are about what is selected, also if they are held until that is there.
+    void heldArrow() {
+        Shop shop(1);
+        shop.click({10, 25});
+        shop.act(str("Duplicate"));
+        QTest::keyPress(&shop.canvas(), Qt::Key_Right);
+        QVERIFY(shop.settles());
+        QTest::keyRelease(&shop.canvas(), Qt::Key_Right);
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.drawing(),
+                 (QStringList{str("10.00,10.00 60.00,40.00"), str("21.00,20.00 71.00,50.00 *")}));
+        // The mouse has hold of what can be seen.
+        shop.act(str("Duplicate"));
+        shop.drag({21, 35}, {121, 135}, Qt::ControlModifier);
+        QVERIFY(shop.settles());
+        QStringList frames = shop.drawing();
+        QCOMPARE(frames.size(), 3);
+        frames.replaceInStrings(str(" *"), QString());
+        QVERIFY(frames.contains(str("10.00,10.00 60.00,40.00")));
+        QVERIFY(frames.contains(str("31.00,30.00 81.00,60.00")));
+        QVERIFY(!frames.contains(str("21.00,20.00 71.00,50.00")));
     }
 
     // Several objects and a group, about each corner of the box around them, with numbers as they
