@@ -217,6 +217,18 @@ private slots:
         row("draw, draw, turn", {"draw", "draw", left});
         row("duplicate, draw, turn", {"Duplicate", "draw", left});
         row("draw, other one, arrow", {"draw", "other one", "arrow"});
+        // What was made is gone again by the time the last order comes.
+        row("duplicate, undo, delete", {"Duplicate", "Undo", "Delete"});
+        row("duplicate, undo, arrow", {"Duplicate", "Undo", "arrow"});
+        row("group, undo, turn", {"Group", "Undo", left});
+        row("duplicate, nothing, delete", {"Duplicate", "nothing", "Delete"});
+        // The person goes back to the originals.
+        row("duplicate, other one, first ones, delete",
+            {"Duplicate", "other one", "first ones", "Delete"});
+        row("duplicate, other one, first ones, arrow",
+            {"Duplicate", "other one", "first ones", "arrow"});
+        row("draw, other one, first ones, delete", {"draw", "other one", "first ones", "Delete"});
+        row("duplicate, first ones, delete", {"Duplicate", "first ones", "Delete"});
     }
     void asWhenSlow() {
         QFETCH(const QStringList, orders);
@@ -229,7 +241,12 @@ private slots:
                     QTest::keyClick(&shop.canvas(), Qt::Key_Right);
                 else if (order == u"other one")
                     shop.click({210, 25});
-                else if (order == u"copy")
+                else if (order == u"nothing")
+                    QTest::keyClick(&shop.canvas(), Qt::Key_Escape);
+                else if (order == u"first ones") {
+                    shop.click({10, 25});
+                    shop.click({110, 25}, Qt::ShiftModifier);
+                } else if (order == u"copy")
                     shop.copy();
                 else if (order == u"draw")
                     shop.draw();
@@ -250,6 +267,84 @@ private slots:
         if (is != wanted)
             qInfo() << "slowly" << wanted << slowly << "at once" << is << quickly;
         QCOMPARE(is, wanted);
+    }
+
+    // One of the originals is gone by then, so Duplicate is refused. What was meant for the copies
+    // must not happen to the originals, and the person is told.
+    void refusedInBetween_data() {
+        QTest::addColumn<QStringList>("orders");
+        for (const char* const each :
+             {"Delete", "arrow", "Duplicate", "Group", "Rotate a Quarter to the Left", "Undo",
+              "arrow|Delete", "Group|Undo|Delete", "other one|Delete"})
+            QTest::newRow(each) << str(each).split(u'|');
+    }
+    void refusedInBetween() {
+        QFETCH(const QStringList, orders);
+        Shop shop(3);
+        shop.click({10, 25});
+        shop.click({110, 25}, Qt::ShiftModifier);
+        QVERIFY(shop.settles());
+        shop.messages.clear();
+        shop.client().command(str("arrange.delete"), {{str("objects"), str("v1")}},
+                              [](const auto&) {});
+        shop.act(str("Duplicate"));
+        for (const QString& order : orders) {
+            if (order == u"arrow")
+                QTest::keyClick(&shop.canvas(), Qt::Key_Right);
+            else if (order == u"other one")
+                shop.click({210, 25});
+            else
+                shop.act(order);
+        }
+        QVERIFY(shop.settles());
+        QStringList is = shop.drawing();
+        is.replaceInStrings(str(" *"), QString());
+        qInfo() << is << shop.messages;
+        QVERIFY(is.contains(str("110.00,10.00 160.00,40.00")));
+        QVERIFY(is.size() <= 2);
+        QVERIFY(!shop.messages.isEmpty());
+        // And the window goes on as ever.
+        shop.click({110, 25});
+        shop.act(str("Duplicate"));
+        shop.act(str("Delete"));
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.drawing().size(), is.size());
+    }
+
+    // As long as nothing new is to be selected, the picture follows each key at once.
+    void quickArrows() {
+        Shop shop(1);
+        shop.click({10, 25});
+        const auto isShownAt = [&](geom::Vec2 corner) {
+            const auto snap = shop.canvas().index().snap(corner, 0.01);
+            return snap && snap->kind == Snap::Kind::End;
+        };
+        const auto twice = [&](geom::Vec2 corner) {
+            QTest::keyClick(&shop.canvas(), Qt::Key_Right);
+            QTest::keyClick(&shop.canvas(), Qt::Key_Right);
+            return isShownAt(corner + geom::Vec2{2, 0});
+        };
+        QVERIFY(twice({10, 10}));
+        QVERIFY(shop.settles());
+        shop.act(str("Duplicate"));
+        QVERIFY(shop.settles());
+        QVERIFY(twice({22, 20})); // it is over once the copy is there
+        QVERIFY(shop.settles());
+        shop.copy();
+        QVERIFY(shop.settles());
+        QVERIFY(twice({54, 60}));
+        QVERIFY(shop.settles());
+        shop.draw();
+        QVERIFY(shop.settles());
+        QVERIFY(twice({300, 200}));
+        QVERIFY(shop.settles());
+        // Also after one that was taken back before it could be seen.
+        shop.act(str("Duplicate"));
+        shop.act(str("Undo"));
+        QVERIFY(shop.settles());
+        shop.canvas().selectAll();
+        QVERIFY(twice({302, 200}));
+        QVERIFY(shop.settles());
     }
 
     // The keys are about what is selected, also if they are held until that is there.
