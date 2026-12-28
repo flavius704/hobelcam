@@ -96,8 +96,8 @@ Error noOutlineAt(double distance) {
     return refusal(
         "not_computable",
         QStringLiteral("No sound outline could be made at %1 mm from these shapes.").arg(distance),
-        QStringLiteral("Take a smaller distance or fewer shapes at once, or move one "
-                       "of them a little if edges nearly coincide."),
+        QStringLiteral("Take a smaller distance or fewer shapes at once, move them closer to the "
+                       "origin, or move one of them a little if edges nearly coincide."),
         "distance");
 }
 
