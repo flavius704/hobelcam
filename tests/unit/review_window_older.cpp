@@ -595,6 +595,89 @@ private slots:
         QVERIFY(shop.messages.isEmpty() || !shop.messages.last().endsWith(u"..."));
     }
 
+    // Whoever changed the project is gone when "Don't Save" is pressed. It must not throw away
+    // what the question has not told of, or only in that moment.
+    void dontSaveAfterAVisitor_data() {
+        QTest::addColumn<bool>("isNamed");
+        QTest::addColumn<bool>("isSeen");
+        QTest::newRow("there when it was asked") << true << true;
+        QTest::newRow("came later, and the change is not shown yet") << false << false;
+    }
+    void dontSaveAfterAVisitor() {
+        QFETCH(const bool, isNamed);
+        QFETCH(const bool, isSeen);
+        Workshop shop(1);
+        const auto path = *ProjectPath::readUntitled(shop.project().path());
+        const auto isAlone = [&] { return shop.project().others().empty(); };
+        QVERIFY(until([&] { return !isAlone(); }));
+        if (!isNamed) {
+            shop.agent.reset();
+            QVERIFY(until(isAlone));
+        }
+        action(shop.window, "Close Project")->trigger();
+        const QPointer<QMessageBox> first = question(shop.window);
+        QVERIFY(first);
+        QCOMPARE(first->text().contains(str("an agent")), isNamed);
+        if (!isNamed)
+            shop.agent = join(path);
+        QVERIFY(shop.agent);
+        QVERIFY(shop.isDoneUnseen(
+            "draw.rectangle",
+            obj({{"on", "l1"}, {"corner", QJsonArray{200, 10}}, {"size", QJsonArray{50, 30}}})));
+        shop.agent.reset();
+        if (isSeen)
+            QVERIFY(until([&] { return objectsIn(shop.project()) == 2 && isAlone(); }));
+        else
+            QTest::qSleep(200); // the window reads nothing of it
+        QVERIFY(ReviewWindowOlder::press(first, "Don't Save"));
+        QVERIFY(until([&] { return !shop.window.project(0) || !first; }));
+        QTest::qWait(500);
+        QVERIFY2(shop.window.project(0), "Closed, and the change is thrown away");
+        QVERIFY(question(shop.window)->text().contains(str("has been changed since")));
+        QCOMPARE(objectsIn(shop.project()), std::size_t(2));
+    }
+
+    // It asks again each time, but nobody is caught in it.
+    void changedAgainAndAgainWhileTheClosingAsks_data() {
+        QTest::addColumn<QString>("way");
+        for (const char* way : {"Cancel", "Don't Save"})
+            QTest::newRow(way) << str(way);
+    }
+    void changedAgainAndAgainWhileTheClosingAsks() {
+        QFETCH(const QString, way);
+        Workshop shop(1);
+        const auto path = *ProjectPath::readUntitled(shop.project().path());
+        shop.agent.reset();
+        QVERIFY(until([&] { return shop.project().others().empty(); }));
+        action(shop.window, "Close Project")->trigger();
+        for (std::size_t n = 2; n < 6; ++n) {
+            QVERIFY(question(shop.window));
+            shop.agent = join(path);
+            QVERIFY(shop.agent);
+            QVERIFY(shop.isDoneUnseen("draw.rectangle", obj({{"on", "l1"},
+                                                             {"corner", QJsonArray{200, 10}},
+                                                             {"size", QJsonArray{50, 30}}})));
+            shop.agent.reset();
+            QVERIFY(until(
+                [&] { return objectsIn(shop.project()) == n && shop.project().others().empty(); }));
+            const QPointer<QMessageBox> box = question(shop.window);
+            QVERIFY(ReviewWindowOlder::press(box, "Don't Save"));
+            QVERIFY(until([&] { return !box; }));
+            QVERIFY(shop.window.project(0));
+        }
+        QMessageBox* const last = question(shop.window);
+        QVERIFY(last);
+        QTest::qWait(1200);
+        QVERIFY(ReviewWindowOlder::press(last, qPrintable(way)));
+        if (way == u"Cancel") {
+            QVERIFY(shop.settles());
+            QCOMPARE(objectsIn(shop.project()), std::size_t(5));
+            QVERIFY(draw(shop.window, 0, 300));
+        } else {
+            QVERIFY(until([&] { return !shop.window.project(0); }));
+        }
+    }
+
     // An agent comes while the question is open, changes something and leaves again.
     void changedWhileTheClosingAsks_data() {
         QTest::addColumn<bool>("isAtOnce");
