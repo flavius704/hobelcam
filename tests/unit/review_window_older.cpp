@@ -273,6 +273,17 @@ class ReviewWindowOlder : public QObject {
             return true;
         }
     };
+    // Recovers or reopens it, whichever is offered.
+    static bool comesBack(Workshop& shop) {
+        auto* again = shop.window.project(0)->findChild<QPushButton*>(str("again"));
+        if (!again || again->isHidden())
+            return false;
+        again->click();
+        return until([&] {
+            return shop.window.project(0)->client().state() == State::Ready &&
+                   shop.window.project(0)->client().view();
+        });
+    }
     struct Lists {
         Workshop& shop;
 
@@ -1083,6 +1094,10 @@ private slots:
             << str("Curve") << 2 << QString() << str("late") << drawn;
         QTest::newRow("a text, host gone")
             << str("Text") << 0 << str("Ab") << str("gone") << written;
+        QTest::newRow("three points, host gone")
+            << str("Curve") << 3 << QString() << str("gone") << drawn;
+        QTest::newRow("a first point, host gone")
+            << str("Curve") << 1 << QString() << str("gone") << QString();
         QTest::newRow("a placed text") << str("Text") << 1 << str("Ab") << QString() << QString();
     }
     void halfDoneAtClose() {
@@ -1159,13 +1174,13 @@ private slots:
             }));
         if (then == u"leave")
             action(shop.window, "Text")->trigger();
-        if (then != u"gone") {
-            const Drawing* drawing = shop.canvas().drawing();
-            QVERIFY(drawing);
-            QVERIFY(drawing->hasWork());
-            if (!words.isEmpty())
-                QCOMPARE(drawing->lettering().text, words);
-        }
+        if (then == u"gone")
+            QVERIFY(comesBack(shop));
+        const Drawing* drawing = shop.canvas().drawing();
+        QVERIFY(drawing);
+        QVERIFY(drawing->hasWork());
+        if (!words.isEmpty())
+            QCOMPARE(drawing->lettering().text, words);
         if (isLate && !words.isEmpty())
             QCOMPARE(shop.window.findChild<QPlainTextEdit*>(str("text"))->toPlainText(), words);
         close();
@@ -1177,11 +1192,14 @@ private slots:
 
     void changedTextAtClose_data() {
         QTest::addColumn<bool>("isLate"); // while the host is asked, which then closes it
-        QTest::newRow("before") << false;
-        QTest::newRow("host asked") << true;
+        QTest::addColumn<bool>("isGone"); // the host, which was killed
+        QTest::newRow("before") << false << false;
+        QTest::newRow("host asked") << true << false;
+        QTest::newRow("host gone") << false << true;
     }
     void changedTextAtClose() {
         QFETCH(const bool, isLate);
+        QFETCH(const bool, isGone);
         Workshop shop(0);
         shop.agent.reset();
         const auto text = [&] {
@@ -1206,14 +1224,20 @@ private slots:
             text()->setPlainText(str("Abc"));
         } else {
             text()->setPlainText(str("Abc"));
+            if (isGone)
+                QVERIFY(killHost(shop.window.project(0)));
             action(shop.window, "Close Project")->trigger();
         }
         QPointer<QMessageBox> box = question(shop.window);
         QVERIFY(box);
-        QVERIFY2(box->text().startsWith(str("The text you have changed")), qPrintable(box->text()));
+        const QString asked =
+            isGone ? str("The text you have written") : str("The text you have changed");
+        QVERIFY2(box->text().startsWith(asked), qPrintable(box->text()));
         QVERIFY(ReviewWindowOlder::press(box, "Cancel"));
         QTest::qWait(200);
-        if (isLate) {
+        if (isGone)
+            QVERIFY(comesBack(shop));
+        if (isLate || isGone) {
             // The project is opened again, and there the shape is not selected.
             QVERIFY(until([&] { return shop.window.project(0)->client().view() != nullptr; }));
             action(shop.window, "Text")->trigger();
@@ -1228,6 +1252,44 @@ private slots:
         action(shop.window, "Close Project")->trigger();
         QVERIFY(until([&] { return !shop.window.project(0) || question(shop.window); }));
         QVERIFY(!shop.window.project(0));
+    }
+
+    // Two texts are on their way when the host is killed. Neither is in the recovery data.
+    void waitingTextsWhenTheHostIsGone() {
+        for (const bool isClosed : {false, true}) {
+            QSettings().remove(str("draw"));
+            Workshop shop(1);
+            shop.agent.reset();
+            QVERIFY(shop.settles());
+            action(shop.window, "Text")->trigger();
+            const auto box = [&] { return shop.window.findChild<QPlainTextEdit*>(str("text")); };
+            const auto place = [&](const char* words, double x) {
+                box()->setPlainText(str(words));
+                shop.click({x, 200});
+            };
+            {
+                const Hold hold(shop);
+                place("Ab", 100);
+                place("Cd", 200);
+                QCOMPARE(box()->toPlainText(), QString());
+                QVERIFY(killHost(shop.window.project(0)));
+            }
+            if (isClosed) {
+                action(shop.window, "Close Project")->trigger();
+                QPointer<QMessageBox> asked = question(shop.window);
+                QVERIFY(asked);
+                QVERIFY2(asked->text().startsWith(str("The text you have written")),
+                         qPrintable(asked->text()));
+                QVERIFY(ReviewWindowOlder::press(asked, "Cancel"));
+            }
+            QVERIFY(comesBack(shop));
+            QCOMPARE(objectsIn(shop.project()), std::size_t(1));
+            QCOMPARE(box()->toPlainText(), str("Ab"));
+            QVERIFY(until([&] { return shop.canvas().drawing()->letters().has_value(); }));
+            shop.click({100, 200});
+            QVERIFY(until([&] { return objectsIn(shop.project()) == 2; }));
+            QVERIFY(until([&] { return box()->toPlainText() == str("Cd"); }));
+        }
     }
 
     // The mouse is still moving something when the project is closed from the keyboard.

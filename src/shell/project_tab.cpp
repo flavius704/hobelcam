@@ -306,7 +306,7 @@ ProjectTab::ProjectTab(Hosts hosts, proto::ProjectPath path, proto::Mode mode, Q
 
 ProjectTab::~ProjectTab() = default;
 
-void ProjectTab::start(proto::Mode mode, bool keepsDrawing) {
+void ProjectTab::start(proto::Mode mode) {
     if (m_client && m_client->state() != ProjectClient::State::Ended)
         return;
     m_isLeaving = false;
@@ -319,7 +319,8 @@ void ProjectTab::start(proto::Mode mode, bool keepsDrawing) {
     m_patience.stop();
     closePathPanel();
     closeCheckPanel();
-    if (!keepsDrawing)
+    keepShapeText();
+    if (const Drawing* drawing = m_canvas->drawing(); !drawing || !drawing->hasWork())
         leaveTool();
     m_canvas->forgetDrawn();
     m_nextSheet.clear();
@@ -432,11 +433,17 @@ void ProjectTab::showState() {
                        each.kind == Waiting::Kind::File;
             }))
             emit said(tr("What was still waiting to be done was left out."));
-        m_waiting.clear();
+        // What was drawn and written is there to be placed again, unless the person has closed the
+        // project without waiting for it.
+        for (const Waiting& each : std::exchange(m_waiting, {}))
+            if (each.giveUp && !(m_leavesOut && m_client->end() == ProjectClient::End::Closed))
+                each.giveUp();
         // Begun after the host was asked, which has closed the project by now.
         if (m_client->end() != ProjectClient::End::Closed ||
             !askAboutHalfDone([this] { emit closed(); })) {
-            leaveTool();
+            keepShapeText();
+            if (const Drawing* drawing = m_canvas->drawing(); !drawing || !drawing->hasWork())
+                leaveTool();
             showEnd();
         }
         // No answer comes any more, and "Exporting..." would be a promise.
@@ -1372,8 +1379,9 @@ void ProjectTab::draw(const DrawCall& call, int number) {
                     ? tr("This line is in a group. Ungroup it to write along the line.")
                     : refusalText(error->code(), error->message, error->data);
             const QString kept =
-                isThere ? QString()
-                        : u' ' + tr("Its text is kept and comes back after the one that is there now.");
+                isThere
+                    ? QString()
+                    : u' ' + tr("Its text is kept and comes back after the one that is there now.");
             sayRefused(what + u' ' + tr("Nothing was drawn.") + kept);
             return;
         }
@@ -2448,7 +2456,7 @@ bool ProjectTab::askAboutHalfDone(std::function<void()> next) {
                             refuseClose();
                             if (m_client->state() == ProjectClient::State::Ended &&
                                 m_client->end() == ProjectClient::End::Closed)
-                                reopenWithHalfDone();
+                                start(m_mode);
                             return;
                         }
                         m_leavesHalfDone = true;
@@ -2458,14 +2466,13 @@ bool ProjectTab::askAboutHalfDone(std::function<void()> next) {
     return true;
 }
 
-void ProjectTab::reopenWithHalfDone() {
-    // The shape it is about is not selected then. So it goes to the text tool.
-    if (m_shapePanel && m_shapePanel->isTextChanged())
-        m_unsentText = m_unsentText.trimmed().isEmpty()
-                           ? m_shapePanel->words()
-                           : m_unsentText + u'\n' + m_shapePanel->words();
-    const Drawing* drawing = m_canvas->drawing();
-    start(m_mode, drawing && drawing->hasWork());
+// The shape it is about is not selected after the project is opened again. So it goes to the text
+// tool.
+void ProjectTab::keepShapeText() {
+    if (!m_shapePanel || !m_shapePanel->isTextChanged())
+        return;
+    keepWords(m_shapePanel->words());
+    leaveTool();
 }
 
 // Also after what was given since close(), or it would be lost without a question.
