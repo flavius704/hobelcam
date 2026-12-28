@@ -6,6 +6,7 @@
 #include "io/svg_read.h"
 #include "support/test_main.h"
 
+#include <QStringEncoder>
 #include <QTest>
 
 #include <chrono>
@@ -244,6 +245,20 @@ private slots:
         const Imported drawing = readSvg(svgOf("<g/>", declared), {});
         QVERIFY(drawing.error);
         QCOMPARE(drawing.error->code, "limit"_L1);
+    }
+    // Qt can read encodings in which "%" and "<" are other bytes than in ASCII. What the file names
+    // counts from behind the declaration that names it.
+    void attributesInAnotherEncoding() {
+        QStringEncoder toOther("IBM037");
+        if (!toOther.isValid())
+            QSKIP("This Qt does not know the encoding.");
+        const QByteArray list =
+            "<!ENTITY % x \"<!ATTLIST g" +
+            repeated(300, [](int i) { return " a" + QByteArray::number(i) + " ID ''"; }) + ">\">";
+        const QByteArray plain = svgOf("<g/>", list + QByteArray("%x;").repeated(1000));
+        const QByteArray other = toOther(QString::fromLatin1(plain));
+        const Imported drawing = readSvg("<?xml version='1.0' encoding='IBM037'?>" + other, {});
+        QVERIFY(drawing.error);
     }
 
     // A million objects are allowed, and so are 50 million steps. A drawing program that writes
