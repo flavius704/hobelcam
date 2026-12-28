@@ -158,7 +158,7 @@ std::vector<NamedInstance> instancesOf(const QRawFont& font) {
 }
 
 // Whether a variable font is taken in another weight than this one. The system can say that it has
-// taken a weight and yet draw the letters of the default one: if the default has no name among the
+// taken a weight and yet draw the letters of another one: if the default has no name among the
 // others. It has no name to tell then either.
 bool isOtherWeight(const QRawFont& font, int weight) {
     if (!font.styleName().isEmpty())
