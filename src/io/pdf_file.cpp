@@ -212,7 +212,7 @@ bool File::readTable(Lexer& lexer, Dictionary& trailer, std::vector<qint64>& del
         }
     }
     Lexer rest(m_bytes, Lexer::References::Read, lexer.at());
-    const auto all = read(rest, kWorkForTable);
+    const auto all = read(rest, kWorkForText);
     if (!all || !all->dictionary())
         return false;
     trailer = *all->dictionary();
@@ -295,12 +295,15 @@ void File::lookForObjects() {
     };
     std::vector<qint64> objectStreams;
     qint64 catalog = -1;
+    // Each is looked for again only once it is passed, as that can go through all the rest.
+    qsizetype obj = m_bytes.indexOf("obj");
     qsizetype word = m_bytes.indexOf("trailer");
     // What looks like an object can reach over many others, in a damaged file.
     qint64 mostRead = 8 * qint64(m_bytes.size());
     for (qsizetype at = 0; at < m_bytes.size() && mostRead > 0;) {
-        const qsizetype obj = m_bytes.indexOf("obj", at);
-        while (word >= 0 && word < at)
+        if (obj >= 0 && obj < at)
+            obj = m_bytes.indexOf("obj", at);
+        if (word >= 0 && word < at)
             word = m_bytes.indexOf("trailer", at);
         if (word >= 0 && (obj < 0 || word < obj)) {
             Lexer lexer(m_bytes, Lexer::References::Read, word + qsizetype(qstrlen("trailer")));
@@ -332,8 +335,9 @@ void File::lookForObjects() {
         if (type == "ObjStm")
             objectStreams.push_back(header->number);
         const qsizetype after = lexer.at();
+        const qint64 before = after + lexer.readAgain();
         const auto next = lexer.next();
-        mostRead -= lexer.at() - after;
+        mostRead -= lexer.at() + lexer.readAgain() - before;
         if (next && next->word() == "stream") {
             // Its bytes can look like anything. A length in another object is not known yet.
             qsizetype end = lexer.at();
