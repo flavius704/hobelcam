@@ -261,6 +261,44 @@ private slots:
         QVERIFY(drawing.error);
     }
 
+    // Only the first line counts. A second one must not make Qt read the rest in another way than
+    // it was counted.
+    void encodingNamedTwice_data() {
+        QTest::addColumn<QByteArray>("before");
+        QTest::newRow("no name") << QByteArray("<?xml version='1.0'?>");
+        QTest::newRow("UTF-8") << QByteArray("<?xml version='1.0' encoding='UTF-8'?>");
+        QTest::newRow("a line") << QByteArray("\n");
+        QTest::newRow("another instruction") << QByteArray("<?xml-stylesheet a='?>'?>");
+        QTest::newRow("a mark") << QByteArray("\xef\xbb\xbf");
+        QTest::newRow("two marks") << QByteArray("\xef\xbb\xbf\xef\xbb\xbf");
+    }
+    void encodingNamedTwice() {
+        QFETCH(const QByteArray, before);
+        QStringEncoder toOther("IBM037");
+        if (!toOther.isValid())
+            QSKIP("This Qt does not know the encoding.");
+        const QByteArray plain = svgOf(
+            "<g" + repeated(3000, [](int i) { return " a" + QByteArray::number(i) + "=''"; }) +
+            "/>");
+        const QByteArray other = toOther(QString::fromLatin1(plain));
+        const Imported drawing =
+            readSvg(before + "<?xml version='1.0' encoding='IBM037'?>" + other, {});
+        QVERIFY(drawing.error);
+    }
+
+    // The first line is taken off such a file, but its lines still count.
+    void lineOfAFaultInAnotherEncoding() {
+        QStringEncoder toOther("windows-1252");
+        if (!toOther.isValid())
+            QSKIP("This Qt does not know the encoding.");
+        const Imported drawing = readSvg("<?xml\n version='1.0'\n encoding='windows-1252'\n?>\n"
+                                         "<svg>\n<g>\n<rect x=5/></g></svg>",
+                                         {});
+        QVERIFY(drawing.error);
+        QVERIFY2(drawing.error->message.startsWith("Line 7 "_L1),
+                 qPrintable(drawing.error->message));
+    }
+
     // A million objects are allowed, and so are 50 million steps. A drawing program that writes
     // out the whole style of each path has to get along with that.
     void ordinaryStyles() {
@@ -300,6 +338,9 @@ private slots:
             << "<<" + QByteArray("[]").repeated(1'900'000) + ">>";
         QTest::newRow("arrays in an inline image")
             << "BI /a [" + QByteArray("[[]]").repeated(900'000) + "] ID EI ";
+        // The word at the end closes all of them, and each one looks for it from the last bracket.
+        QTest::newRow("a gap in many arrays")
+            << (QByteArray(64, '[') + QByteArray(400'000, ' ') + "endobj ").repeated(9);
     }
     void numbersInAFormDrawnAgain() {
         QFETCH(QByteArray, content);
@@ -314,6 +355,29 @@ private slots:
                    {5, packed(content, "/Type/XObject/Subtype/Form/BBox[0 0 99 99]")}});
         QVERIFY(file.size() < 20'000);
         QVERIFY(ends([file] { readPdf(file, {}); }, std::chrono::seconds(60)));
+    }
+
+    // All objects are at the same place in a stream of objects, which is 4 kB when packed. The
+    // reader goes back to before the gap, so the gap must be paid for in another way.
+    void objectsWithAGap() {
+        constexpr int kObjects = 200;
+        const auto number = [](int i) { return QByteArray::number(10 + i); };
+        const QByteArray places = repeated(kObjects, [&](int i) { return number(i) + " 0 "; });
+        const QByteArray kids = repeated(kObjects, [&](int i) { return ' ' + number(i) + " 0 R"; });
+        const QByteArray inside =
+            places + QByteArray(62, '[') + QByteArray(4'000'000, ' ') + "endobj";
+        const QByteArray all =
+            pdfOf({{1, "<</Type/Catalog/Pages 2 0 R>>"},
+                   {2, "<</Type/Pages/Kids[3 0 R" + kids + "]>>"},
+                   {3, "<</Type/Page/Contents 4 0 R>>"},
+                   {4, streamOf("10 10 m 20 20 l S")},
+                   {5, streamOf(qCompress(inside, 9).sliced(4),
+                                "/Type/ObjStm/N " + QByteArray::number(kObjects) + "/First " +
+                                    QByteArray::number(places.size()) + "/Filter/FlateDecode")}});
+        // Without its table, so that the reader looks for the objects by itself.
+        const QByteArray file = all.first(all.lastIndexOf("xref\n1 1\n"));
+        QVERIFY(file.size() < 20'000);
+        QVERIFY(ends([file] { readPdf(file, {}); }));
     }
 };
 
