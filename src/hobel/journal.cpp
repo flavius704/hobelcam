@@ -59,8 +59,24 @@ constexpr qint64 kMostWaste = qint64(32) << 20;
 constexpr qint64 kMostToLookAt = qint64(1) << 20;
 constexpr qsizetype kMostArguments = 64 * 1024; // enough to find a bug with
 
+// Added to the path while the journal is written anew.
+constexpr QLatin1StringView kFresh(".new");
+
 QString text(const char* ascii) {
     return QString::fromLatin1(ascii);
+}
+
+// To go on writing. Nothing if it cannot be opened or is not whole.
+std::unique_ptr<RecordFile> openAtEnd(const QString& path) {
+    auto opened = RecordFile::open(path);
+    auto* file = std::get_if<0>(&opened);
+    if (!file)
+        return nullptr;
+    FileRecord record;
+    auto read = RecordFile::Read::Record;
+    while (read == RecordFile::Read::Record)
+        read = (*file)->read(record, 0);
+    return read == RecordFile::Read::End ? std::move(*file) : nullptr;
 }
 
 Error damaged() {
@@ -545,18 +561,23 @@ std::optional<QString> Journal::writeHistory(RecordFile& to, const History& hist
     return std::nullopt;
 }
 
+// What a crash left while the journal was written anew. False if another program is writing it.
+bool Journal::takeLeftOver() const {
+    auto left = RecordFile::open(path() + kFresh);
+    if (auto* old = std::get_if<0>(&left))
+        (*old)->remove();
+    return std::holds_alternative<std::unique_ptr<RecordFile>>(left) ||
+           std::get<RecordFile::Problem>(left) != RecordFile::Problem::Busy;
+}
+
 // Another file takes the place of the one there, which is whole and on the disk before.
 std::optional<Error> Journal::writeAnew(const History& history) {
     if (auto error = m_folder.make())
         return error;
     const QString isBusy = text("another program has this project open.");
-    const QString fresh = path() + text(".new");
-    auto left = RecordFile::open(fresh); // by a crash
-    if (auto* old = std::get_if<0>(&left))
-        (*old)->remove();
-    else if (std::get<RecordFile::Problem>(left) == RecordFile::Problem::Busy)
+    if (!takeLeftOver())
         return cannotWrite(isBusy);
-    auto created = RecordFile::create(fresh);
+    auto created = RecordFile::create(path() + kFresh);
     if (const auto* why = std::get_if<QString>(&created))
         return cannotWrite(*why);
     std::unique_ptr<RecordFile> file = std::get<0>(std::move(created));
@@ -568,11 +589,15 @@ std::optional<Error> Journal::writeAnew(const History& history) {
         file->remove();
         return cannotWrite(text("the disk reported an error."));
     }
+    const bool wasGood = m_file && m_file->isSound() && !m_isStale;
     // Windows replaces no file that is open.
     m_file.reset();
     if (!file->moveTo(path(), m_isNameOurs)) {
         file->remove();
-        m_isStale = true;
+        // The old one goes on, so that it can say that the command has ended.
+        if (wasGood)
+            m_file = openAtEnd(path());
+        m_isStale = !m_file;
         return cannotWrite(QFileInfo::exists(path()) && !m_isNameOurs
                                ? isBusy
                                : text("its file cannot be replaced."));
@@ -643,6 +668,7 @@ void Journal::withdraw() {
 }
 
 bool Journal::moveTo(const SavedFile& next) {
+    takeLeftOver();
     if (!(next.path == m_saved.path) && !m_file->moveTo(m_folder.file(next.path.key()), false))
         return false;
     m_saved = next;
@@ -652,6 +678,7 @@ bool Journal::moveTo(const SavedFile& next) {
 }
 
 void Journal::remove() {
+    takeLeftOver();
     if (m_file)
         m_isNameOurs = !m_file->remove();
     else if (m_isNameOurs)
