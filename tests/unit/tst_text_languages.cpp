@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: EUPL-1.2
 // The same text gives the same contours whatever language the system is set to. Runs the program
 // itself, since a process asks for its language once.
+#include "support/test_main.h"
+
 #include <QDir>
 #include <QFile>
 #include <QFontDatabase>
@@ -123,7 +125,7 @@ int main(int argc, char** argv) {
     // Only to see which fonts there are.
     QGuiApplication app(argc, argv);
     TestTextLanguages test;
-    return QTest::qExec(&test, argc, argv);
+    return QTest::qExec(&test, hobel::test::withOutput(QCoreApplication::arguments()));
 }
 
 #include "tst_text_languages.moc"

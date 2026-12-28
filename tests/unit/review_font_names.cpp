@@ -2,6 +2,7 @@
 // Fonts of the system, in a system set to German: every name of a font finds it, and the name that
 // the window takes is one of its own list.
 #include "support/made_font.h"
+#include "support/test_main.h"
 #include "text/outline.h"
 
 #include <QFile>
@@ -222,7 +223,7 @@ int main(int argc, char** argv) {
     QGuiApplication app(argc, argv);
     text::forgetLanguage();
     ReviewFontNames tests;
-    return QTest::qExec(&tests, argc, argv);
+    return QTest::qExec(&tests, hobel::test::withOutput(QCoreApplication::arguments()));
 }
 
 #include "review_font_names.moc"

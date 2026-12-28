@@ -845,7 +845,7 @@ int main(int argc, char** argv) {
     if (!hobel::test::applyTestLocale())
         return 1;
     TestPicture test;
-    return QTest::qExec(&test, argc, argv);
+    return QTest::qExec(&test, hobel::test::withOutput(QCoreApplication::arguments()));
 }
 
 #include "tst_picture.moc"

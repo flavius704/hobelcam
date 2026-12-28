@@ -5,6 +5,7 @@
 #include "geom/intersect.h"
 #include "geom/tolerance.h"
 #include "support/made_font.h"
+#include "support/test_main.h"
 #include "text/outline.h"
 
 #include <QFontDatabase>
@@ -1093,7 +1094,7 @@ int main(int argc, char** argv) {
     withoutApplication = refusalOf(shapeOf(kNoto, QStringLiteral("A")));
     QGuiApplication app(count, arguments.data());
     TestText test;
-    return QTest::qExec(&test, argc, argv);
+    return QTest::qExec(&test, hobel::test::withOutput(QCoreApplication::arguments()));
 }
 
 #include "tst_text.moc"
