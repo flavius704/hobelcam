@@ -2634,12 +2634,12 @@ void ProjectTab::askToCloseWithout() {
     m_unfinished->setDefaultButton(QMessageBox::Cancel);
 }
 
-void ProjectTab::tryClose(bool save, bool discard) {
+void ProjectTab::tryClose(bool save, bool discard, std::optional<std::int64_t> ifRevision) {
     QJsonObject args{
         {text("save"), save}, {text("discard"), discard}, {text("disconnect"), m_disconnect}};
     if (save)
         args.insert(text("path"), m_client->path());
-    m_client->close(args, [this](const auto& outcome) {
+    m_client->close(args, ifRevision, [this](const auto& outcome) {
         if (const auto* error = refusal(outcome))
             closeAsked(*error);
     });
@@ -2658,6 +2658,10 @@ void ProjectTab::closeAsked(const proto::RpcError& error) {
     if (askAboutHalfDone([this] { tryClose(false, false); }))
         return;
     const QString code = error.code();
+    if (code == u"revision_conflict") {
+        m_changedWhileAsked.start();
+        return tryClose(false, false);
+    }
     // Saves in a step of its own, so that what stands in its way can be asked.
     const Saved thenClose = [this](bool isSaved) {
         if (!m_isLeaving)
@@ -2675,7 +2679,8 @@ void ProjectTab::closeAsked(const proto::RpcError& error) {
     const bool hasUnsaved = error.data.value(text("unsaved")).toBool();
     const auto question = [this, isAttached, hasUnsaved] {
         QStringList lines;
-        if (isAttached) {
+        const bool isShared = isAttached && !m_client->others().empty();
+        if (isShared) {
             lines << tr("Other programs are working on %1:").arg(nameOfFile());
             for (const ProjectClient::Other& other : m_client->others()) {
                 const QString who = other.role == u"cli" ? tr("the command line") : tr("an agent");
@@ -2688,7 +2693,10 @@ void ProjectTab::closeAsked(const proto::RpcError& error) {
             lines << tr("%1 has been changed since this was first asked.").arg(nameOfFile())
                   << QString();
         lines << (hasUnsaved ? tr("Save the changes to %1 before closing?").arg(nameOfFile())
-                             : tr("Close it for them too?"));
+                  : isShared ? tr("Close it for them too?")
+                             : tr("Close %1?").arg(nameOfFile()));
+        if (hasUnsaved && isShared)
+            lines << tr("Without saving, what they do until it is closed is lost too.");
         return lines.join(u'\n');
     };
     m_closing =
@@ -2702,15 +2710,18 @@ void ProjectTab::closeAsked(const proto::RpcError& error) {
                     for (const ProjectClient::Other& other : m_client->others())
                         if (!m_disconnect.contains(qint64(other.number)))
                             m_disconnect.append(qint64(other.number));
+                // The question says that what these still do is lost too. Otherwise the person
+                // throws away what it has told of, and nothing else.
+                const bool isShared = isAttached && !m_client->others().empty();
                 if (!hasUnsaved)
                     tryClose(false, false);
-                // The change came when the button was about to be pressed. Whoever made it may be
-                // gone, so nothing but the text of the question has told of it.
-                else if (*answer == 1 && !isAttached && m_changedWhileAsked.isValid() &&
+                // The change came when the button was about to be pressed. Whoever made it is gone,
+                // so nothing but the text of the question has told of it.
+                else if (*answer == 1 && !isShared && m_changedWhileAsked.isValid() &&
                          !m_changedWhileAsked.hasExpired(kPatience.count()))
                     tryClose(false, false);
                 else if (*answer == 1)
-                    tryClose(false, true);
+                    tryClose(false, true, isShared ? std::nullopt : std::optional(m_toldOf));
                 else if (m_client->isUntitled())
                     askPath(thenClose);
                 else
@@ -2719,10 +2730,12 @@ void ProjectTab::closeAsked(const proto::RpcError& error) {
     if (isAttached)
         connect(m_client.get(), &ProjectClient::othersChanged, m_closing,
                 [box = m_closing.get(), question] { box->setText(question()); });
+    m_toldOf = m_client->seen();
     connect(m_client.get(), &ProjectClient::viewChanged, m_closing,
-            [this, box = m_closing.get(), question, asked = m_client->seen()] {
-                if (m_client->view()->revision <= asked)
+            [this, box = m_closing.get(), question] {
+                if (m_client->view()->revision <= m_toldOf)
                     return;
+                m_toldOf = m_client->view()->revision;
                 m_changedWhileAsked.start();
                 box->setText(question());
             });

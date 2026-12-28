@@ -397,7 +397,8 @@ bool ProjectClient::isOccupied() const {
     return (m_running && isWork(*m_running)) || std::ranges::any_of(m_waiting, isWork);
 }
 
-void ProjectClient::close(const QJsonObject& args, Reply refused) {
+void ProjectClient::close(const QJsonObject& args, std::optional<std::int64_t> ifRevision,
+                          Reply refused) {
     if (m_state == State::Finding) {
         m_finder.reset();
         finish(End::Closed);
@@ -407,18 +408,20 @@ void ProjectClient::close(const QJsonObject& args, Reply refused) {
         return;
     m_isClosing = true;
     emit stateChanged();
-    send(text("command"), {{text("name"), text("project.close")}, {text("args"), args}},
-         [this, refused = std::move(refused)](const Outcome& outcome) {
-             // Otherwise the host says next that it is closing.
-             if (!std::holds_alternative<proto::RpcError>(outcome)) {
-                 m_isClosed = true;
-                 return;
-             }
-             m_isClosing = false;
-             emit stateChanged();
-             refused(outcome);
-             sendNext();
-         });
+    QJsonObject params{{text("name"), text("project.close")}, {text("args"), args}};
+    if (ifRevision)
+        params.insert(text("if_revision"), qint64(*ifRevision));
+    send(text("command"), params, [this, refused = std::move(refused)](const Outcome& outcome) {
+        // Otherwise the host says next that it is closing.
+        if (!std::holds_alternative<proto::RpcError>(outcome)) {
+            m_isClosed = true;
+            return;
+        }
+        m_isClosing = false;
+        emit stateChanged();
+        refused(outcome);
+        sendNext();
+    });
 }
 
 // ---- Messages

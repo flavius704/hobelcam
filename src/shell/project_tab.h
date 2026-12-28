@@ -224,7 +224,8 @@ private:
     void saveTo(const QString& path, bool overwrite, Saved done);
     void saveHere(bool overwrite, Saved done);
     void saveRefused(const proto::RpcError& error, const QString& path, Saved done);
-    void tryClose(bool save, bool discard);
+    // Refused with `ifRevision` once the project has a newer one, and then asked about again.
+    void tryClose(bool save, bool discard, std::optional<std::int64_t> ifRevision = {});
     void closeAsked(const proto::RpcError& error);
     void refuseClose();
     bool isCloseHeldUp() const; // by what has yet to be done
@@ -267,6 +268,7 @@ private:
     bool m_closeWaits = false;           // it lets everything else have its turn first
     bool m_leavesHalfDone = false;       // or without what is not finished or placed
     QElapsedTimer m_changedWhileAsked;   // valid if the project was, since close()
+    std::int64_t m_toldOf = 0;           // the newest revision that its question has told of
     bool m_leavesOut = false;            // the person has chosen to close without what waits
     bool m_hasNotes = false;  // they have been shown
     QJsonArray m_disconnect;  // clients that the person has agreed to disconnect by that

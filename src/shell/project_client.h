@@ -122,8 +122,8 @@ public:
     // Whether something that this client asked for is still to be done, other than questions.
     bool isOccupied() const;
     // Asks the host to close, ahead of all commands. The args are those of project.close. If
-    // it agrees the client ends.
-    void close(const QJsonObject& args, Reply refused);
+    // it agrees the client ends. With `ifRevision` it refuses once the project has a newer one.
+    void close(const QJsonObject& args, std::optional<std::int64_t> ifRevision, Reply refused);
 
     // The host did not answer in time. It gets that much more.
     bool isSilent() const { return m_isSilent; }
