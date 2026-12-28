@@ -17992,9 +17992,10 @@ private slots:
         action(shop.window, "Text")->trigger();
         const Writing writing{shop};
         const QString lacking = str("Long words ") + QChar(0xE123);
-        writing.text().setPlainText(lacking);
         shop.go({250, 150});
         writing.strip.type(str("x 50"));
+        // Last, or the window may know before the click that a letter is missing and ask nobody.
+        writing.text().setPlainText(lacking);
         shop.click({300, 200});
         QCOMPARE(writing.text().toPlainText(), QString());
         shop.go({350, 250}); // and the field shows where the mouse is
@@ -18037,9 +18038,10 @@ private slots:
         action(shop.window, "Text")->trigger();
         const Writing writing{shop};
         const QString lacking = str("Long words ") + QChar(0xE123);
-        writing.text().setPlainText(lacking);
         shop.go({250, 150});
         writing.strip.type(str("x 50"));
+        // Last, or the window may know before the click that a letter is missing and ask nobody.
+        writing.text().setPlainText(lacking);
         shop.click({300, 200});
         shop.go({350, 250});
         QLineEdit& line = writing.strip.number("x");
@@ -18360,8 +18362,9 @@ private slots:
         const Writing writing{shop};
         const QString lacking = str("Long words ") + QChar(0xE123);
         shop.go({250, 150});
-        writing.text().setPlainText(lacking);
         writing.strip.type(str("x 50 y 60"));
+        // Last, or the window may know before the click that a letter is missing and ask nobody.
+        writing.text().setPlainText(lacking);
         writing.strip.enter("y");
         QCOMPARE(writing.text().toPlainText(), QString());
         shop.go({300, 200});
@@ -18382,8 +18385,9 @@ private slots:
         const Writing writing{shop};
         const QString lacking = str("Long words ") + QChar(0xE123);
         shop.go({250, 150});
-        writing.text().setPlainText(lacking);
         writing.strip.type(str("x 50.12345 y 60.12345"));
+        // Last, or the window may know before the click that a letter is missing and ask nobody.
+        writing.text().setPlainText(lacking);
         writing.strip.enter("y");
         shop.go({300, 200});
         writing.strip.type(str("y 7"));
