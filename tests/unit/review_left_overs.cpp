@@ -1,0 +1,580 @@
+// SPDX-License-Identifier: EUPL-1.2
+// Written by the reviewer of M1-77. What a crash left of a journal that was being written anew
+// goes with the next save or discard, and an old journal goes on if the new one cannot take its
+// place. Here nothing that was accepted may be lost by either, whatever call is the last one before
+// a crash or is refused, and with another program at the same files. Linux only, as it stands in
+// front of functions of the C library.
+#include "doc/commands.h"
+#include "doc/session.h"
+#include "hobel/journal.h"
+#include "io/record_file.h"
+#include "io/staged_file.h"
+#include "support/test_main.h"
+#include "unit/doc_samples.h"
+
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QTemporaryDir>
+#include <QTest>
+
+#include <algorithm>
+#include <cerrno>
+#include <cstdio>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <random>
+
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+using namespace hobel;
+using namespace hobel::doc;
+using host::Journal;
+using host::JournalFolder;
+using host::SavedFile;
+using io::FileRecord;
+using io::RecordFile;
+using proto::ProjectPath;
+
+namespace {
+
+// ---- In front of the C library
+
+using Files = std::map<QString, QByteArray>;
+
+struct Watched {
+    std::recursive_mutex mutex; // the journal waits for the disk in another thread
+    QByteArray folder;          // nothing is watched while it is empty
+    std::function<bool(const QByteArray& call, int count)> refuses;
+    bool isTaking = false; // the files before each call
+    std::vector<std::pair<QByteArray, Files>> states;
+    std::vector<QByteArray> calls;
+};
+Watched& watched() {
+    static Watched all;
+    return all;
+}
+
+Files filesIn(const QString& folder) {
+    Files files;
+    for (const QString& name : QDir(folder).entryList(QDir::Files | QDir::Hidden)) {
+        QFile f(folder + u'/' + name);
+        if (f.open(QIODevice::ReadOnly))
+            files[name] = f.readAll();
+    }
+    return files;
+}
+
+bool isRefused(const char* call, const QByteArray& path) {
+    Watched& w = watched();
+    if (w.folder.isEmpty() || !path.startsWith(w.folder))
+        return false;
+    const QByteArray name = QByteArray(call) + ' ' + path.mid(path.lastIndexOf('/') + 1).right(12);
+    w.calls.push_back(name);
+    if (w.isTaking)
+        w.states.emplace_back(name, filesIn(QString::fromUtf8(w.folder)));
+    return w.refuses && w.refuses(name, int(w.calls.size()));
+}
+QByteArray pathOf(int file) {
+    struct stat info{};
+    if (fstat(file, &info) != 0 || !(S_ISREG(info.st_mode) || S_ISDIR(info.st_mode)))
+        return {};
+    char link[64];
+    char path[4096];
+    (void)std::snprintf(link, sizeof link, "/proc/self/fd/%d", file);
+    const ssize_t length = readlink(link, path, sizeof path);
+    return {path, length > 0 ? qsizetype(length) : 0};
+}
+int refuse(int why) {
+    errno = why;
+    return -1;
+}
+
+} // namespace
+
+extern "C" {
+
+ssize_t write(int file, const void* data, size_t size) {
+    if (!watched().folder.isEmpty()) {
+        const std::lock_guard guard(watched().mutex);
+        if (isRefused("write", pathOf(file)))
+            return refuse(ENOSPC);
+    }
+    return syscall(SYS_write, file, data, size);
+}
+int fsync(int file) {
+    {
+        const std::lock_guard guard(watched().mutex);
+        if (isRefused("fsync", pathOf(file)))
+            return refuse(EIO);
+    }
+    return int(syscall(SYS_fsync, file));
+}
+int ftruncate64(int file, off64_t size) noexcept {
+    const std::lock_guard guard(watched().mutex);
+    if (isRefused("ftruncate", pathOf(file)))
+        return refuse(EIO);
+    return int(syscall(SYS_ftruncate, file, size));
+}
+int rename(const char* from, const char* to) noexcept {
+    const std::lock_guard guard(watched().mutex);
+    if (isRefused("rename", from))
+        return refuse(EACCES);
+    return int(syscall(SYS_renameat2, AT_FDCWD, from, AT_FDCWD, to, 0));
+}
+int unlink(const char* path) noexcept {
+    const std::lock_guard guard(watched().mutex);
+    if (isRefused("unlink", path))
+        return refuse(EACCES);
+    return int(syscall(SYS_unlinkat, AT_FDCWD, path, 0));
+}
+
+} // extern "C"
+
+namespace {
+
+QString str(const char* text) {
+    return QString::fromLatin1(text);
+}
+
+QByteArray bytesOf(const QString& path) {
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly))
+        qFatal("cannot read");
+    return f.readAll();
+}
+
+void write(const QString& path, const QByteArray& bytes) {
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly) || f.write(bytes) != bytes.size())
+        qFatal("cannot write");
+}
+
+Command edit(const char* name, std::vector<Field> arguments,
+             std::function<void(Project&, const Arguments&)> run) {
+    Command c;
+    c.name = str(name);
+    c.summary = str("For the tests.");
+    c.effect = Command::Effect::Modifies;
+    c.arguments = std::move(arguments);
+    c.run = [run = std::move(run)](CommandContext& ctx, const Arguments& a) -> Result<QJsonObject> {
+        run(ctx.project(), a);
+        return QJsonObject();
+    };
+    return c;
+}
+
+Registry commands() {
+    Registry r;
+    if (!addStructureCommands(r) ||
+        !r.add(edit("test.random", {Field::integer("seed", "Decides all.").from(0).require()},
+                    [](Project& project, const Arguments& a) {
+                        std::mt19937 random(static_cast<unsigned>(a.integer("seed")));
+                        while (!test::randomEdit(project, random)) {
+                        }
+                    })) ||
+        !r.add(edit("test.name", {Field::integer("size", "Letters.").from(0).require()},
+                    [](Project& project, const Arguments& a) {
+                        // Nothing that could be written in short.
+                        std::minstd_rand random(static_cast<unsigned>(project.name.size() + 1));
+                        QString name(a.integer("size"), u'a');
+                        for (QChar& letter : name)
+                            letter = QChar(char16_t(u'0' + random() % 64));
+                        project.name = name;
+                    })))
+        qFatal("no commands");
+    return r;
+}
+
+// A project that is open, as the host has it.
+class Open : public RunWatch {
+public:
+    Open(const Registry& registry, const JournalFolder& folder, const SavedFile& file)
+        : session(std::make_unique<Session>(registry, test::emptyProject())),
+          journal(std::make_unique<Journal>(folder, file)) {}
+    explicit Open(Journal::Found found)
+        : session(std::move(found.session)), journal(std::move(found.journal)) {}
+
+    // The code of the refusal, or nothing.
+    QString run(const char* name, const QJsonObject& args = {}) {
+        journal->begin(str(name), args);
+        const auto reply = session->run(str(name), args, Author::Gui, 1, this);
+        journal->ended();
+        return reply ? QString() : reply.error().code;
+    }
+    QString random(int seed) { return run("test.random", {{str("seed"), seed}}); }
+
+    bool isCancelled() const override { return false; }
+    void progress(std::optional<double>, const QString&) override {}
+    std::optional<Error> admit(const Reply&, const Project*) override { return std::nullopt; }
+    std::optional<Error> record(const Commit& commit) override {
+        return journal->commit(commit, session->history());
+    }
+
+    std::unique_ptr<Session> session;
+    std::unique_ptr<Journal> journal;
+};
+
+bool sameApartFromCounters(const Project& a, Project b) {
+    b.next = a.next;
+    return sameContent(a, b);
+}
+
+// Ids that were given out stay given out, so older versions may have newer counters.
+bool same(const History& a, const History& b) {
+    if (a.steps != b.steps || a.cursor != b.cursor || a.revision != b.revision ||
+        a.versions.size() != b.versions.size() ||
+        a.versions[a.cursor]->next != b.versions[b.cursor]->next)
+        return false;
+    for (std::size_t i = 0; i < a.versions.size(); ++i)
+        if (!sameApartFromCounters(*a.versions[i], *b.versions[i]))
+            return false;
+    return historyProblems(b).isEmpty();
+}
+
+} // namespace
+
+class LeftOvers : public QObject {
+    Q_OBJECT
+
+    const Registry m_registry = commands();
+    std::unique_ptr<QTemporaryDir> m_dir;
+
+    QString file(const char* name) const { return m_dir->path() + u'/' + str(name); }
+    QString records() const { return file("state/hobelcam/recovery"); }
+    JournalFolder folder() const { return JournalFolder(records()); }
+    ProjectPath path(const char* name) const {
+        return ProjectPath::of(file(name), QFileInfo::exists(file(name))
+                                               ? ProjectPath::For::Existing
+                                               : ProjectPath::For::New)
+            .value();
+    }
+    QString journalOf(const char* name) const { return folder().file(path(name).key()); }
+    QString freshOf(const char* name) const { return journalOf(name) + str(".new"); }
+    Result<std::optional<Journal::Found>> find(const char* name) const {
+        return Journal::find(folder(), path(name), m_registry);
+    }
+    // Nothing if it cannot be recovered.
+    std::optional<History> historyIn(const char* name) const {
+        const auto found = find(name);
+        return found && found.value() ? std::optional(found.value()->session->history())
+                                      : std::nullopt;
+    }
+
+    void restore(const Files& files) const {
+        QDir(records()).removeRecursively();
+        QDir().mkpath(records());
+        QFile::setPermissions(records(), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        for (const auto& [name, bytes] : files)
+            write(records() + u'/' + name, bytes);
+    }
+    void watch(std::function<bool(const QByteArray&, int)> refuses, bool isTaking = false) const {
+        const std::lock_guard guard(watched().mutex);
+        watched().refuses = std::move(refuses);
+        watched().isTaking = isTaking;
+        watched().states.clear();
+        watched().calls.clear();
+        watched().folder = records().toUtf8();
+    }
+    // The number of calls since watch().
+    static int rest() {
+        const std::lock_guard guard(watched().mutex);
+        watched().folder.clear();
+        return int(watched().calls.size());
+    }
+
+    std::unique_ptr<Open> edited() {
+        m_dir = std::make_unique<QTemporaryDir>();
+        write(file("a.hbl"), "old");
+        auto open = std::make_unique<Open>(
+            m_registry, folder(),
+            SavedFile{path("a.hbl"), io::fileHash(file("a.hbl")), std::int64_t(0)});
+        for (int seed = 1; seed < 5; ++seed)
+            if (!open->random(seed).isEmpty())
+                qFatal("refused");
+        return open;
+    }
+    // Its journal is not trusted any more, so that the next command writes it anew.
+    std::unique_ptr<Open> withDiskError() {
+        auto open = edited();
+        watch([](const QByteArray& call, int) { return call.startsWith("fsync"); });
+        open->journal->saving({path("a.hbl"), io::contentHash("new"), std::int64_t(4)});
+        rest();
+        open->journal->notSaved();
+        return open;
+    }
+    // The next command writes the journal anew, only because most of it is of no use.
+    std::unique_ptr<Open> wasteful() {
+        auto open = edited();
+        for (int i = 0; i < 33; ++i) // each takes a bit more than 1 MiB, and 32 are allowed
+            if ((i > 0 && !open->run("project.undo").isEmpty()) ||
+                !open->run("test.name", {{str("size"), 1 << 20}}).isEmpty())
+                qFatal("refused");
+        return open;
+    }
+    static bool isAnew(const std::vector<QByteArray>& calls) {
+        return std::ranges::any_of(calls,
+                                   [](const QByteArray& call) { return call.endsWith(".new"); });
+    }
+
+private slots:
+    void cleanup() { rest(); }
+
+    // Whatever is deleted later: as long as the old journal can be read, there is nothing in the
+    // new one that is not in it, and without an old one there is nothing unsaved in the new one.
+    void nothingMoreInTheNewOne() {
+        const auto look = [&](Open& open, const char* what) {
+            watch({}, true);
+            QCOMPARE(open.random(50), QString());
+            rest();
+            const auto states = std::move(watched().states);
+            int whole = 0;
+            for (std::size_t i = 0; i < states.size(); ++i) {
+                restore(states[i].second);
+                const QByteArray note = what + QByteArray::number(i) + ' ' + states[i].first;
+                const auto old = historyIn("a.hbl");
+                if (!QFileInfo::exists(freshOf("a.hbl")))
+                    continue;
+                QFile::remove(journalOf("a.hbl"));
+                QVERIFY(QFile::rename(freshOf("a.hbl"), journalOf("a.hbl")));
+                const auto fresh = find("a.hbl");
+                if (!fresh || !fresh.value())
+                    continue;
+                ++whole;
+                QVERIFY2(old ? same(*old, fresh.value()->session->history())
+                             : !fresh.value()->hasUnsaved(),
+                         note);
+            }
+            QVERIFY2(whole > 0, what);
+        };
+        auto open = withDiskError();
+        look(*open, "after a disk error ");
+        if (QTest::currentTestFailed())
+            return;
+        m_dir = std::make_unique<QTemporaryDir>();
+        write(file("a.hbl"), "old");
+        open = std::make_unique<Open>(
+            m_registry, folder(),
+            SavedFile{path("a.hbl"), io::fileHash(file("a.hbl")), std::int64_t(0)});
+        look(*open, "first ");
+        if (QTest::currentTestFailed())
+            return;
+        // Saved, and the journal could not be removed.
+        open = edited();
+        watch([](const QByteArray& call, int) {
+            return call.startsWith("unlink") || call.startsWith("write");
+        });
+        open->journal->saving({path("a.hbl"), io::contentHash("new"), std::int64_t(4)});
+        write(file("a.hbl"), "new");
+        open->journal->saved();
+        rest();
+        QVERIFY(QFileInfo::exists(journalOf("a.hbl")));
+        look(*open, "saved with the old one there ");
+    }
+
+    // The disk has reported an error for the old journal, and the program ends just before the
+    // new one takes its place. The old one turns out to be damaged. Then the new one is the only
+    // whole copy, and opening and closing the project is no choice to give it up.
+    void onlyTheNewOneIsWhole() {
+        auto open = withDiskError();
+        const History before = open->session->history();
+        watch({}, true);
+        QCOMPARE(open->random(50), QString());
+        rest();
+        open->journal.reset();
+        const auto states = std::move(watched().states);
+        const auto last = std::ranges::find_if(
+            states, [](const auto& state) { return state.first.startsWith("rename"); });
+        QVERIFY(last != states.end());
+        Files files = last->second;
+        const QString old = QFileInfo(journalOf("a.hbl")).fileName();
+        const QByteArray whole = files.at(old + str(".new"));
+        files[old].replace(files[old].size() / 2, 40, QByteArray(40, '\0'));
+        restore(files);
+
+        // As the host does it.
+        const auto found = find("a.hbl");
+        QVERIFY(!found);
+        QCOMPARE(found.error().code, str("damaged"));
+        QVERIFY(Journal::setAside(folder(), path("a.hbl")));
+        QVERIFY(!Journal::makeWay(folder(), path("a.hbl"), m_registry));
+        Journal closed(folder(), {path("a.hbl"), io::fileHash(file("a.hbl")), std::int64_t(0)});
+        closed.remove();
+
+        const bool isKept = std::ranges::any_of(
+            filesIn(records()), [&](const auto& kept) { return kept.second == whole; });
+        QVERIFY2(isKept, "the only whole copy is gone, and nobody was asked");
+    }
+
+    // One call is refused while a journal that is good is written anew. The command is accepted
+    // all the same, and is in whatever file is there.
+    void goesOnInTheOldOne() {
+        int inTheOld = 0;
+        for (int at = 1;; ++at) {
+            auto open = wasteful();
+            // Only the flusher's calls are at another place each time.
+            watch([at, n = 0](const QByteArray& call, int) mutable {
+                return !call.startsWith("fsync") && ++n == at;
+            });
+            const QString code = open->random(60);
+            rest();
+            const auto calls = watched().calls;
+            QVERIFY(isAnew(calls));
+            const auto counted = std::ranges::count_if(
+                calls, [](const QByteArray& call) { return !call.startsWith("fsync"); });
+            const QByteArray note = QByteArray::number(at) + ' ' + code.toUtf8();
+            inTheOld += QFileInfo(journalOf("a.hbl")).size() > 32 << 20;
+            const History now = open->session->history();
+            const Files files = filesIn(records());
+            QVERIFY2(open->random(61) == QString(), note);
+            QVERIFY2(open->run("project.undo") == QString(), note);
+            const History last = open->session->history();
+            open->journal.reset();
+            auto there = historyIn("a.hbl");
+            QVERIFY2(there && same(last, *there), note);
+            restore(files);
+            there = historyIn("a.hbl");
+            QVERIFY2(there && same(now, *there), note);
+            if (counted < at)
+                break;
+        }
+        qInfo("%d runs went on in the old one", inTheOld);
+        QVERIFY(inTheOld > 3);
+    }
+
+    // The same, and nothing works from that call on. That is a crash there too.
+    void crashWhileGoodOne() {
+        for (int at = 1;; ++at) {
+            auto open = wasteful();
+            const History before = open->session->history();
+            watch([at, n = 0](const QByteArray& call, int) mutable {
+                n += !call.startsWith("fsync");
+                return n >= at;
+            });
+            const QString code = open->random(60);
+            const bool isReached = rest() >= at;
+            const auto there = [&] {
+                open->journal.reset();
+                return historyIn("a.hbl");
+            }();
+            const QByteArray note = QByteArray::number(at) + ' ' + code.toUtf8();
+            QVERIFY2(there && same(code.isEmpty() ? open->session->history() : before, *there),
+                     note);
+            if (code.isEmpty() || !isReached)
+                break;
+        }
+    }
+
+    // The old journal goes on after a refusal. But the disk has reported an error for it when it
+    // was closed, so what is in it may not be on the disk, and it is to be written anew.
+    void errorWhileClosing() {
+        std::unique_ptr<Open> open;
+        bool isTold = false;
+        // It is not told if all was on the disk before it was closed.
+        for (int i = 0; i < 10 && !isTold; ++i) {
+            open = wasteful();
+            isTold = false;
+            watch([&isTold, isWritten = false](const QByteArray& call, int) mutable {
+                isWritten = isWritten || call == "fsync .journal.new";
+                const bool isOld = call.startsWith("fsync") && call.endsWith(".journal");
+                isTold = isTold || (isWritten && isOld);
+                return call.startsWith("rename") || (isWritten && isOld);
+            });
+            static_cast<void>(open->random(60));
+            rest();
+            QVERIFY(isAnew(watched().calls));
+        }
+        QVERIFY(isTold);
+        watch({});
+        QCOMPARE(open->random(61), QString());
+        rest();
+        QVERIFY2(isAnew(watched().calls), "goes on in a file that the disk reported an error for");
+    }
+
+    // Another program has the new one. It is left alone, and the own journal goes all the same.
+    void anotherProgramWritesIt() {
+        for (const bool isSaved : {true, false}) {
+            auto open = edited();
+            auto other = RecordFile::create(freshOf("a.hbl"));
+            QVERIFY(!std::get<0>(other)->append(1, "theirs"));
+            const QByteArray theirs = bytesOf(freshOf("a.hbl"));
+            if (isSaved) {
+                open->journal->saving({path("a.hbl"), io::contentHash("new"), std::int64_t(4)});
+                write(file("a.hbl"), "new");
+                open->journal->saved();
+                const auto found = find("a.hbl");
+                QVERIFY(!found); // it is held by the program itself
+            } else {
+                open->journal->remove();
+                QVERIFY(!QFileInfo::exists(journalOf("a.hbl")));
+            }
+            QCOMPARE(bytesOf(freshOf("a.hbl")), theirs);
+            open->journal.reset();
+            const auto found = find("a.hbl");
+            QVERIFY(found && (!found.value() || !found.value()->hasUnsaved()));
+        }
+    }
+
+    // Saved, or saved elsewhere, with a left one there: a crash before any call, and any call
+    // refused. All that was accepted is in the file or in a journal that says so.
+    void endsAtAnyCall() {
+        for (const char* target : {"a.hbl", "b.hbl"}) {
+            for (int at = 0;; ++at) {
+                auto open = edited();
+                write(freshOf("a.hbl"), bytesOf(journalOf("a.hbl")));
+                const History all = open->session->history();
+                const SavedFile next{path(target), io::contentHash("new"), all.revision};
+                open->journal->saving(next);
+                write(file(target), "new");
+                watch([at](const QByteArray&, int count) { return count == at; }, at == 0);
+                open->journal->saved();
+                const int count = rest();
+                const auto states = std::move(watched().states);
+                const QByteArray note = QByteArray(target) + ' ' + QByteArray::number(at);
+                // It goes on.
+                QVERIFY2(open->random(70) == QString(), note);
+                const History last = open->session->history();
+                open->journal.reset();
+                const auto there = historyIn(target);
+                QVERIFY2(there && same(last, *there), note);
+                for (const auto& [call, files] : states) {
+                    restore(files);
+                    const bool isMoved = QFileInfo::exists(journalOf(target));
+                    const auto found = find(isMoved ? target : "a.hbl");
+                    QVERIFY2(found && found.value(), note + call);
+                    QVERIFY2(same(all, found.value()->session->history()), note + call);
+                    QVERIFY2(found.value()->unconfirmed || isMoved, note + call);
+                }
+                if (count < at)
+                    break;
+            }
+        }
+    }
+
+    // Given up: nothing of it is offered. A crash on the way offers all of it, or nothing.
+    void discardedAtAnyCall() {
+        auto open = edited();
+        write(freshOf("a.hbl"), bytesOf(journalOf("a.hbl")));
+        const History all = open->session->history();
+        watch({}, true);
+        open->journal->remove();
+        rest();
+        const auto states = std::move(watched().states);
+        QVERIFY(filesIn(records()).empty());
+        QVERIFY(states.size() >= 2);
+        for (const auto& [call, files] : states) {
+            restore(files);
+            const auto found = find("a.hbl");
+            QVERIFY2(found, call);
+            QVERIFY2(!found.value() || same(all, found.value()->session->history()), call);
+        }
+    }
+};
+
+HOBEL_TEST_MAIN(LeftOvers)
+#include "review_left_overs.moc"

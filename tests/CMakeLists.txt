@@ -359,6 +359,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     hobel_test(review_older_format SOURCES unit/review_older_format.cpp unit/doc_samples.h
         DEPENDS hobel_doc hobel_io hobel_proto hobel_hobel)
     set_target_properties(review_older_format PROPERTIES ENABLE_EXPORTS ON)
+    hobel_test(review_left_overs SOURCES unit/review_left_overs.cpp unit/doc_samples.h
+        DEPENDS hobel_doc hobel_io hobel_proto hobel_hobel)
+    set_target_properties(review_left_overs PROPERTIES ENABLE_EXPORTS ON)
 endif()
 # Kills hosts at random moments. HOBEL_KILLING_PROJECTS makes it longer.
 hobel_test(killing_recovery
