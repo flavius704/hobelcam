@@ -78,7 +78,9 @@ private slots:
 
     // The next thing opened would get the number of a closed stream, and then the result.
     void closedStreams() {
-        QCOMPARE(shell("\"$0\" project new a.hbl <&- >&- 2>&-"), 4);
+        // Without --json this one says nothing, and then nothing is missing.
+        QCOMPARE(shell("\"$0\" project new a.hbl <&- >&- 2>&-"), 0);
+        QCOMPARE(shell("\"$0\" project new b.hbl --json <&- >&- 2>&-"), 4);
         QCOMPARE(shell("\"$0\" layer add a.hbl --sheet s1 --name Holes <&- >&- 2>&-"), 4);
         QCOMPARE(shell("\"$0\" layer add a.hbl --sheet s1 --name More > /dev/full"), 4);
         QVERIFY2(m_error.contains("could not be printed"), m_error);
