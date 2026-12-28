@@ -11,6 +11,7 @@
 
 using namespace hobel;
 using namespace hobel::doc;
+using geom::Vec2;
 
 namespace {
 
@@ -85,6 +86,8 @@ class ReviewManySteps : public QObject {
     Q_OBJECT
 private slots:
     void noCommandLeavesRoomToSpare();
+    void insideGroups_data();
+    void insideGroups();
 };
 
 void ReviewManySteps::noCommandLeavesRoomToSpare() {
@@ -119,6 +122,98 @@ void ReviewManySteps::noCommandLeavesRoomToSpare() {
         QVERIFY(everything(session.project()) == were[i]);
     }
     QVERIFY2(left.isEmpty(), qPrintable(left.join(str("\n"))));
+}
+
+// Each command alone, on groups three deep, so that nothing an earlier one left hides behind it.
+void ReviewManySteps::insideGroups_data() {
+    QTest::addColumn<QString>("command");
+    QTest::addColumn<QString>("args");
+    const auto row = [](const char* name, const char* command, const char* args) {
+        QTest::newRow(name) << str(command) << str(args);
+    };
+    row("group", "arrange.group", R"({"objects":"v1 v20"})");
+    row("group two inside", "arrange.group", R"({"objects":"v1 v9"})");
+    row("ungroup", "arrange.ungroup", R"({"objects":"v20"})");
+    row("copy", "arrange.copy", R"({"objects":"v20"})");
+    row("array", "transform.array",
+        R"({"objects":"v20","kind":"grid","columns":3,"spacing":[90,0]})");
+    row("convert", "arrange.convert-to-path", R"({"objects":"all"})");
+    row("delete outside", "arrange.delete", R"({"objects":"v1"})");
+    row("delete all but one", "arrange.delete", R"({"objects":"v1 v9"})");
+    row("move", "transform.move", R"({"objects":"v20","by":[1,1]})");
+    row("union", "boolean.union", R"({"objects":"v20"})");
+    row("subtract", "boolean.subtract", R"({"objects":"v20","cutters":"v1"})");
+    row("subtract all of a group", "boolean.subtract", R"({"objects":"v20","cutters":"v9"})");
+    row("intersect", "boolean.intersect", R"({"objects":"v20 v9"})");
+    row("break apart", "path.break-apart", R"({"objects":"v20","into":"segments"})");
+    row("join", "path.join", R"({"objects":"v20"})");
+    row("close", "path.close", R"({"objects":"v20"})");
+    row("split outer", "path.split", R"({"object":"v2","at":[[12,0],[14,5]]})");
+    row("split deep", "path.split", R"({"object":"v7","at":[[52,0],[54,5]]})");
+    row("split many", "path.split",
+        R"({"object":"v4","at":[[31,0],[32,0],[33,0],[34,0],[35,1],[35,2],[35,3],[31,5]]})");
+    row("trim", "path.trim", R"({"object":"v3","at":[15.5,0]})");
+    row("trim deep line", "path.trim", R"({"object":"v8","at":[52,-1]})");
+    row("extend", "path.extend", R"({"object":"v12","at":[20,50]})");
+    row("doubled", "path.remove-doubled", R"({"objects":"v20"})");
+    row("offset", "path.offset", R"({"objects":"v20","distance":1})");
+    row("simplify", "path.simplify", R"({"objects":"v20"})");
+    row("fillet", "corner.fillet", R"({"objects":"v20","radius":0.5})");
+    row("node", "node.add", R"({"object":"v7","at":[52,0]})");
+    row("node removed", "node.remove-segments", R"({"object":"v7","segments":[0,2]})");
+    row("sheet", "sheet.duplicate", R"({"id":"s1"})");
+    row("chop", "path.chop-contour", R"({"sheet":"s1","per_x":1,"per_y":1,"clearance":1})");
+    row("leftover", "path.cut-leftover", R"({"sheet":"s1","distance":5})");
+}
+
+void ReviewManySteps::insideGroups() {
+    // Booleans take closed contours alone.
+    QFETCH(QString, command);
+    const bool allClosed = command.startsWith(str("boolean.")) || command == str("path.offset");
+    const auto line = [&](const char* id, std::vector<Vec2> points) {
+        Path path;
+        std::vector<geom::Segment> pieces;
+        for (std::size_t i = 1; i < points.size(); ++i)
+            pieces.push_back(geom::Segment::line(points[i - 1], points[i]));
+        path.contours.push_back(*geom::Contour::fromSegments(std::move(pieces), false));
+        return allClosed ? test::square(str(id), points[0].x, points[0].y + 100.0)
+                         : std::make_shared<const Object>(Object{str(id), std::move(path), {}});
+    };
+    const auto square = [](const char* id, double x) { return test::square(str(id), x, 0.0, 5.0); };
+    Object live = *square("v5", 33.0);
+    std::get<Path>(live.content).live = RectangleShape{33.0, 0.0, 5.0, 5.0, 0.0};
+    const ObjectPtr deepest =
+        test::group(str("v40"), {square("v7", 50.0), line("v8", {{52.0, -2.0}, {52.0, 9.0}})});
+    const ObjectPtr inner =
+        test::group(str("v30"), {square("v4", 30.0), std::make_shared<const Object>(live),
+                                 square("v6", 30.0), line("v12", {{20.0, 50.0}, {30.0, 50.0}}),
+                                 line("v13", {{30.0, 50.0}, {30.0, 60.0}}), deepest});
+    const ObjectPtr outer =
+        test::group(str("v20"), {square("v2", 10.0), square("v3", 13.0),
+                                 line("v10", {{0.0, 50.0}, {8.0, 50.0}, {8.0, 60.0}}),
+                                 line("v11", {{10.0, 45.0}, {10.0, 55.0}, {10.0, 60.0}}), inner});
+    Project project = test::emptyProject();
+    project.next = {2, 2, 100};
+    project.sheets = {test::sheet(
+        str("s1"), str("Sheet 1"),
+        {test::layer(str("l1"), str("Layer 1"),
+                     {square("v1", 11.0), test::square(str("v9"), 32.0, -1.0, 7.0), outer})})};
+    QCOMPARE(test::roomToSpare(project), std::size_t{0});
+
+    QFETCH(QString, args);
+    Session session(registry(), project);
+    const auto before = everything(session.project());
+    const auto reply =
+        session.run(command, QJsonDocument::fromJson(args.toUtf8()).object(), Author::Gui, 1);
+    QVERIFY2(reply, reply ? "" : qPrintable(reply.error().message));
+    QCOMPARE(session.history().steps.size(), 1);
+    QCOMPARE(test::roomToSpare(session.project()), std::size_t{0});
+    const auto after = everything(session.project());
+    QVERIFY(session.run(str("project.undo"), {}, Author::Gui, 1));
+    QVERIFY(everything(session.project()) == before);
+    QVERIFY(session.run(str("project.redo"), {}, Author::Gui, 1));
+    QVERIFY(everything(session.project()) == after);
+    QCOMPARE(test::roomToSpare(session.project()), std::size_t{0});
 }
 
 QTEST_GUILESS_MAIN(ReviewManySteps)

@@ -61,6 +61,7 @@ private slots:
     void aTinyCircleStaysTiny_data();
     void aTinyCircleStaysTiny();
     void nothingMovesFarther();
+    void shortArcsStayShort();
     void manyTinyPiecesAreALine();
     void aRingOfTinyPiecesStays();
     void aLargeCurveThatTurnsBack();
@@ -152,6 +153,54 @@ void ReviewTinyPieces::nothingMovesFarther() {
         const std::vector<Segment> now(kept.begin(), kept.end());
         const double far = std::max(farthest(pieces, now), farthest(now, pieces));
         QVERIFY2(far < 1e-5, qPrintable(QStringLiteral("round %1: %2 mm").arg(round).arg(far)));
+    }
+}
+
+// Contours of one to four pieces, most of them about as long as an arc has to be to be split.
+void ReviewTinyPieces::shortArcsStayShort() {
+    std::mt19937 random(7);
+    const auto between = [&](double low, double high) {
+        return std::uniform_real_distribution<double>(low, high)(random);
+    };
+    const double tiny = geom::tol::kSamePoint;
+    for (int round = 0; round < 200000; ++round) {
+        const bool closed = random() % 2 == 0;
+        const int count = 1 + int(random() % 4);
+        Vec2 at{0.0, 0.0};
+        geom::Bounds box;
+        std::vector<Segment> pieces;
+        for (int i = 0; i < count; ++i) {
+            const auto kind = random() % 4;
+            const double size = kind == 0   ? between(0.1, 1.0) * tiny
+                                : kind == 1 ? between(1.0, 10.0)
+                                            : std::pow(10.0, between(-13.0, -6.0));
+            const double angle = between(0.0, 6.3);
+            Vec2 next{at.x + size * std::cos(angle), at.y + size * std::sin(angle)};
+            if (closed && i == count - 1)
+                next = {0.0, 0.0};
+            const double chord = geom::distance(at, next);
+            if (kind >= 2 && chord > 0.0) {
+                const double bulge = std::max(0.3, 4.0 * between(0.3, 1.5) * tiny / chord);
+                pieces.push_back(Segment::arc(at, next, random() % 2 == 0 ? bulge : -bulge));
+            } else {
+                pieces.push_back(Segment::line(at, next));
+            }
+            box.include(pieces.back().bounds());
+            at = next;
+        }
+        const auto clean = io::cleanContour(pieces, closed);
+        if (!clean.contour) {
+            QVERIFY(clean.vanished);
+            QVERIFY(std::max(box.width(), box.height()) < 4.0 * tiny);
+            continue;
+        }
+        QCOMPARE(clean.contour->closed(), closed);
+        const geom::Bounds now = clean.contour->bounds();
+        const double moved =
+            std::max({std::abs(now.min.x - box.min.x), std::abs(now.min.y - box.min.y),
+                      std::abs(now.max.x - box.max.x), std::abs(now.max.y - box.max.y)});
+        QVERIFY2(moved < 4.0 * tiny,
+                 qPrintable(QStringLiteral("round %1: %2 mm").arg(round).arg(moved)));
     }
 }
 
