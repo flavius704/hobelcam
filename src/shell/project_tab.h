@@ -160,6 +160,7 @@ private:
     bool keepWords(const QString& words);
     void bringBackRefused(); // if there is room for it by now
     void bringBackUnplaced();
+    bool takesOrders() const; // or lets them wait, as while the host is asked to close
     void changeShape();
     void goToNumbers(); // with the keyboard, as soon as they are there
     void beginToEditNodes();

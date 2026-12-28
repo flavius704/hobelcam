@@ -175,6 +175,15 @@ void SidePanel::show(const proto::ViewPtr& view, const doc::Id& sheet) {
     showLayers();
 }
 
+bool SidePanel::isNaming() const {
+    return m_sheets->isNaming() || m_layers->isNaming();
+}
+
+void SidePanel::finishNaming() {
+    m_sheets->finishNaming();
+    m_layers->finishNaming();
+}
+
 void SidePanel::showSheets() {
     if (!m_view)
         return;

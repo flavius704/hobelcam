@@ -44,6 +44,8 @@ public:
     explicit SidePanel(QWidget* parent = nullptr);
 
     void show(const proto::ViewPtr& view, const doc::Id& sheet);
+    bool isNaming() const; // somebody is writing a name in one of the lists
+    void finishNaming();
 
 signals:
     void sheetAsked(const doc::Id& sheet);

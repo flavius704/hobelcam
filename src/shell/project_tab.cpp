@@ -205,7 +205,7 @@ ProjectTab::ProjectTab(Hosts hosts, proto::ProjectPath path, proto::Mode mode, Q
     connect(m_panel, &SidePanel::editAsked, this, &ProjectTab::edit);
     connect(m_panel, &SidePanel::stepAsked, this,
             [this](const std::function<std::optional<PanelEdit>()>& make) {
-                if (!isReady())
+                if (!takesOrders())
                     return;
                 m_canvas->leaveGesture();
                 inTurn({Waiting::Kind::Step, [this, make] {
@@ -453,7 +453,9 @@ void ProjectTab::showState() {
                 each.giveUp();
         const bool isUnanswered = m_copy && m_copy->giveUp();
         const QStringList words = std::exchange(m_lostWords, {});
-        const bool isMissing = std::exchange(m_isMissing, false) || isUnanswered;
+        const bool isMissing =
+            std::exchange(m_isMissing, false) || isUnanswered || m_panel->isNaming() ||
+            (m_shapePanel && !m_shapePanel->isTextChanged() && m_shapePanel->call());
         QStringList left;
         if (hasWaited)
             left += tr("What was still waiting to be done was left out.");
@@ -727,13 +729,17 @@ void ProjectTab::sayRefused(const QString& message) {
 
 // ---- What the panel asks for
 
+bool ProjectTab::takesOrders() const {
+    return isReady() || m_client->state() == ProjectClient::State::Closing;
+}
+
 void ProjectTab::edit(const PanelEdit& edit) {
-    if (!isReady())
+    if (!takesOrders())
         return;
     if (edit.question.isEmpty())
         return send(edit);
     ask(edit.question, {edit.answer}, [this, edit](std::optional<qsizetype> answer) {
-        if (!answer || !isReady())
+        if (!answer || !takesOrders())
             return;
         if (edit.isStillSo && !edit.isStillSo(*m_client->view()))
             emit said(tr("Another program changed this meanwhile.") + u' ' + edit.failed);
@@ -2492,6 +2498,8 @@ QString ProjectTab::halfDone() const {
     const Drawing* drawing = m_canvas->drawing();
     if (m_shapePanel && m_shapePanel->isTextChanged())
         return tr("The text you have changed in %1 is not applied yet.").arg(nameOfFile());
+    if (m_shapePanel && m_shapePanel->call())
+        return tr("What you have typed about a shape in %1 is not applied yet.").arg(nameOfFile());
     // What was written stays for the next time if the tool is left.
     if (drawing && drawing->tool().isText() ? drawing->hasText()
                                             : !m_unsentText.trimmed().isEmpty())
@@ -2544,8 +2552,9 @@ void ProjectTab::keepShapeText() {
 void ProjectTab::closeInTurn() {
     if (!m_closeWaits || isCloseHeldUp())
         return;
-    // This can send something, or lead to here again.
+    // These can send something, or lead to here again.
     m_canvas->leaveGesture();
+    m_panel->finishNaming();
     if (!m_closeWaits || isCloseHeldUp())
         return;
     const auto goOn = [this] {

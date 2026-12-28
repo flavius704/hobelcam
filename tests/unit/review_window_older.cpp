@@ -1617,22 +1617,27 @@ private slots:
         QVERIFY(until([&] { return bounds() == before; }));
     }
 
-    // The name of a layer is written, but not entered yet.
+    // A name is written, but not entered yet. It counts as it is, as after a click elsewhere.
     void nameBeingWrittenAtClose_data() {
+        QTest::addColumn<QString>("list");
         QTest::addColumn<bool>("isQuit");
-        QTest::newRow("close") << false;
-        QTest::newRow("quit") << true;
+        QTest::newRow("layer, close") << str("layers") << false;
+        QTest::newRow("layer, quit") << str("layers") << true;
+        QTest::newRow("sheet, close") << str("sheets") << false;
+        QTest::newRow("sheet, quit") << str("sheets") << true;
     }
     void nameBeingWrittenAtClose() {
+        QFETCH(const QString, list);
         QFETCH(const bool, isQuit);
+        const QByteArray which = list.toLatin1();
         Workshop shop(1);
         shop.agent.reset();
         QCOMPARE(run(shop.project(), "project.save-as", obj({{"path", file("p.hbl")}})), QString());
         QVERIFY(shop.settles());
         const QByteArray before = contentOf("p.hbl");
         const Lists lists{shop};
-        lists.list("layers").editItem(lists.list("layers").topLevelItem(0), 0);
-        lists.type("layers", "Other", false);
+        lists.list(which).editItem(lists.list(which).topLevelItem(0), 0);
+        lists.type(which, "Other", false);
         if (isQuit)
             shop.window.close();
         else
@@ -1640,6 +1645,83 @@ private slots:
         QVERIFY(until([&] { return !shop.window.project(0) || question(shop.window); }));
         QVERIFY2(shop.window.project(0) || contentOf("p.hbl") != before,
                  "It closed, and nobody was asked about the name");
+        QPointer<QMessageBox> box = question(shop.window);
+        QVERIFY(box);
+        if (!isQuit)
+            QVERIFY2(box->text().startsWith(str("Save the changes")), qPrintable(box->text()));
+        QVERIFY(ReviewWindowOlder::press(box, "Cancel"));
+        QVERIFY(shop.settles());
+        QCOMPARE(lists.names(which).front(), str("Other"));
+        const auto& sheet = shop.project().view()->sheets[0];
+        QCOMPARE(list == u"sheets" ? sheet.name : sheet.layers[0].name, str("Other"));
+    }
+
+    // While the host is asked to close, the lists take orders like the picture does.
+    void listOrdersWhileClosing() {
+        Workshop shop(1);
+        shop.agent.reset();
+        const Lists lists{shop};
+        QCOMPARE(run(shop.project(), "layer.add", obj({{"sheet", "s1"}, {"name", "Holes"}})),
+                 QString());
+        QVERIFY(until([&] { return lists.names("layers").size() == 2; }));
+        QVERIFY(shop.settles());
+        const QStringList before = lists.names("layers");
+        {
+            const Hold hold(shop);
+            action(shop.window, "Close Project")->trigger();
+            QVERIFY(until([&] { return shop.project().state() == ProjectClient::State::Closing; }));
+            lists.choose("layers", 1);
+            QTest::keyClick(&lists.list("layers"), Qt::Key_Up, Qt::AltModifier);
+            lists.list("layers").editItem(lists.list("layers").topLevelItem(0), 0);
+            lists.type("layers", "Other");
+        }
+        QPointer<QMessageBox> box = question(shop.window);
+        QVERIFY(box);
+        QVERIFY2(box->text().startsWith(str("Save the changes")), qPrintable(box->text()));
+        QVERIFY(ReviewWindowOlder::press(box, "Cancel"));
+        QVERIFY(shop.settles());
+        QCOMPARE(lists.names("layers"), QStringList({before[1], str("Other")}));
+    }
+
+    // A size is typed for a shape, and nobody has pressed Change yet.
+    void typedSizeAtClose_data() {
+        QTest::addColumn<QString>("typed");
+        QTest::addColumn<bool>("asks");
+        QTest::newRow("another") << str("77") << true;
+        QTest::newRow("nothing") << QString() << false;
+    }
+    void typedSizeAtClose() {
+        QFETCH(const QString, typed);
+        QFETCH(const bool, asks);
+        Workshop shop(1);
+        shop.agent.reset();
+        QCOMPARE(run(shop.project(), "project.save-as", obj({{"path", file("p.hbl")}})), QString());
+        QVERIFY(shop.settles());
+        shop.key(Qt::Key_A, Qt::ControlModifier);
+        QVERIFY(until([&] { return shop.selected().size() == 1; }));
+        QMetaObject::invokeMethod(&shop.canvas(), "openAsked");
+        const auto width = [&]() -> QLineEdit* {
+            const auto* panel = shop.window.findChild<ShapePanel*>();
+            const auto all = panel ? panel->findChildren<QLineEdit*>() : QList<QLineEdit*>();
+            for (QLineEdit* one : all)
+                if (one->isEnabled() && !one->text().isEmpty())
+                    return one;
+            return nullptr;
+        };
+        QVERIFY(until([&] { return width() != nullptr; }));
+        if (!typed.isEmpty()) {
+            width()->selectAll();
+            QTest::keyClicks(width(), typed);
+        }
+        action(shop.window, "Close Project")->trigger();
+        QVERIFY(until([&] { return !shop.window.project(0) || question(shop.window); }));
+        QCOMPARE(shop.window.project(0) != nullptr, asks);
+        if (!asks)
+            return;
+        QPointer<QMessageBox> box = question(shop.window);
+        QVERIFY2(box->text().contains(str("is not applied yet")), qPrintable(box->text()));
+        QVERIFY(ReviewWindowOlder::press(box, "Cancel"));
+        QCOMPARE(width()->text(), typed);
     }
 
     // What is half done outlives a second crash, a closing while it is recovered, and recovery data
