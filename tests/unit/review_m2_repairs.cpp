@@ -341,6 +341,11 @@ private slots:
     void arraysInAnInlineImageDrawnAgain() {
         drawnAgain("BI /a [" + QByteArray("[[]]").repeated(900'000) + "] ID EI ");
     }
+    // They draw nothing and stay just below the limit. The page is then read a second time, with
+    // layers by colour, and the limit starts anew.
+    void instructionsInAFormDrawnAgain() {
+        drawnAgain(QByteArray("Do ").repeated(1'200'000), 73);
+    }
     // The word at the end closes all of them, and each one looks for it from the last bracket.
     void gapInManyArraysDrawnAgain() {
         drawnAgain((QByteArray(64, '[') + QByteArray(400'000, ' ') + "endobj ").repeated(9));
@@ -448,7 +453,7 @@ private slots:
     }
 
 private:
-    static void drawnAgain(const QByteArray& content) {
+    static void drawnAgain(const QByteArray& content, int times = 400) {
         const auto packed = [](const QByteArray& bytes, const QByteArray& entries) {
             return streamOf(qCompress(bytes, 9).sliced(4), entries + "/Filter/FlateDecode");
         };
@@ -456,7 +461,7 @@ private:
             pdfOf({{1, "<</Type/Catalog/Pages 2 0 R>>"},
                    {2, "<</Type/Pages/Kids[3 0 R]>>"},
                    {3, "<</Type/Page/Contents 4 0 R/Resources<</XObject<</F 5 0 R>>>>>>"},
-                   {4, packed(QByteArray("/F Do ").repeated(400), {})},
+                   {4, packed(QByteArray("/F Do ").repeated(times), {})},
                    {5, packed(content, "/Type/XObject/Subtype/Form/BBox[0 0 99 99]")}});
         QVERIFY(file.size() < 20'000);
         QVERIFY(ends([file] { readPdf(file, {}); }, std::chrono::seconds(60)));
