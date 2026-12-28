@@ -312,18 +312,74 @@ QStringList JournalFolder::files() const {
     const QDir folder(m_path);
     for (const QString& name : folder.entryList({text("*.journal")}, QDir::Files, QDir::Name))
         all << folder.filePath(name);
+    // The program can have ended after it put the old one aside.
+    for (const QString& name :
+         folder.entryList({text("*.journal") + kFresh}, QDir::Files, QDir::Name))
+        if (const QString path = folder.filePath(name).chopped(kFresh.size()); !all.contains(path))
+            all << path;
     return all;
 }
 
 // ---- What a crash left
 
+static std::optional<QString> putAside(const QString& file) {
+    // Nobody keeps that many. It only has to end.
+    for (int i = 1; i < 1000; ++i)
+        if (const QString aside = file + text(".damaged-%1").arg(i); QFile::rename(file, aside))
+            return aside;
+    return std::nullopt;
+}
+
 Result<std::optional<Journal::Found>>
 Journal::find(const JournalFolder& folder, const ProjectPath& path, const doc::Registry& commands) {
+    const QString file = folder.file(path.key());
+    auto old = findIn(file, folder, path, commands);
+    if (!QFileInfo::exists(file + kFresh) || (!old && old.error().code != u"damaged"))
+        return old;
+    // Its last record before the events says that it is whole.
+    auto fresh = findIn(file + kFresh, folder, path, commands);
+    if (!fresh || !fresh.value())
+        return old;
+    const auto savedAt = [](const Found& found) {
+        return found.journal->file().revision.value_or(0);
+    };
+    std::optional<Found> whole = std::move(fresh).value();
+    const Found& found = *whole;
+    if (old && old.value()) {
+        const Found& other = *old.value();
+        // An old one that went on is ahead of a new one that nobody has cleared away.
+        if (found.session->revision() <= other.session->revision() ||
+            savedAt(found) < savedAt(other))
+            return old;
+    } else if (old && !found.hasUnsaved()) {
+        return old;
+    }
+    if (!old || old.value()) {
+        old = std::optional<Found>(); // Windows moves no file that is open
+        if (!putAside(file))
+            return Error{
+                text("cannot_read"),
+                text("The recovery data of this project cannot be put in order."),
+                text("Make sure that files can be changed in \"%1\".").arg(QFileInfo(file).path()),
+                {}};
+    }
+    if (!whole->journal->m_file->moveTo(file, false))
+        return Error{text("cannot_read"),
+                     text("The recovery data of this project cannot be put in order."),
+                     text("It is in \"%1\".").arg(file + kFresh),
+                     {}};
+    return whole;
+}
+
+Result<std::optional<Journal::Found>> Journal::findIn(const QString& name,
+                                                      const JournalFolder& folder,
+                                                      const ProjectPath& path,
+                                                      const doc::Registry& commands) {
     const auto cannotRead = [] {
         return Error{
             text("cannot_read"), text("The recovery data of this project cannot be read."), {}, {}};
     };
-    auto opened = RecordFile::open(folder.file(path.key()));
+    auto opened = RecordFile::open(name);
     if (const auto* problem = std::get_if<RecordFile::Problem>(&opened)) {
         if (*problem == RecordFile::Problem::Missing)
             return std::optional<Found>();
@@ -402,6 +458,24 @@ bool Journal::Found::hasUnsaved() const {
 }
 
 std::optional<Journal::Glance> Journal::glance(const QString& path) {
+    const QString key = QFileInfo(path).completeBaseName();
+    auto old = glanceAt(path, key);
+    // As in find().
+    if (old && old->state != Glance::State::Damaged && old->state != Glance::State::NothingUnsaved)
+        return old;
+    // It may have everything, once it can be opened again.
+    if (!old && (QFileInfo::exists(path) || QFileInfo(path).isSymLink()) && !RecordFile::look(path))
+        return old;
+    auto fresh = glanceAt(path + kFresh, key);
+    if (!fresh || !fresh->isItsOwn || fresh->state != Glance::State::Unsaved)
+        return old;
+    if (old && old->state == Glance::State::NothingUnsaved &&
+        (fresh->revision <= old->revision || fresh->savedAt < old->savedAt))
+        return old;
+    return fresh;
+}
+
+std::optional<Journal::Glance> Journal::glanceAt(const QString& path, const QString& key) {
     const std::unique_ptr<RecordFile> file = RecordFile::look(path);
     FileRecord record;
     if (!file || file->read(record, kMostToLookAt) != RecordFile::Read::Record ||
@@ -413,7 +487,7 @@ std::optional<Journal::Glance> Journal::glance(const QString& path) {
         return std::nullopt;
 
     using State = Glance::State;
-    Glance glance{State::Damaged, saved->file, QFileInfo(path).size(), {}, false};
+    Glance glance{State::Damaged, saved->file, path, QFileInfo(path).size(), {}, false, 0, 0};
     if (!canRead(number(start, "format"))) {
         glance.state = State::OtherVersion;
         return glance;
@@ -453,13 +527,14 @@ std::optional<Journal::Glance> Journal::glance(const QString& path) {
         return std::nullopt;
 
     // As in find(), which looks for the project under this name.
-    const QString key = QFileInfo(path).completeBaseName();
     if (saved->key != key && announced && announced->key == key)
         move();
     glance.project = saved->file;
     glance.isItsOwn = saved->key == key;
     if (read == RecordFile::Read::Damaged || saved->key != key || !revision)
         return glance;
+    glance.revision = *revision;
+    glance.savedAt = saved->revision.value_or(0);
     std::optional<Unconfirmed> unconfirmed;
     if (announced && announced->hash && announced->revision)
         unconfirmed =
@@ -501,14 +576,11 @@ std::optional<Error> Journal::makeWay(const JournalFolder& folder, const Project
 
 std::optional<QString> Journal::setAside(const JournalFolder& folder, const ProjectPath& path) {
     const QString file = folder.file(path.key());
-    // Nobody keeps that many. It only has to end.
-    for (int i = 1; i < 1000; ++i)
-        if (const QString aside = file + text(".damaged-%1").arg(i); QFile::rename(file, aside)) {
-            // It may be the only whole one. Under its old name the next save would remove it.
-            QFile::rename(file + kFresh, aside + kFresh);
-            return aside;
-        }
-    return std::nullopt;
+    const auto aside = putAside(file);
+    // It may hold more. Under its old name the next save would remove it.
+    if (aside)
+        QFile::rename(file + kFresh, *aside + kFresh);
+    return aside;
 }
 
 // ---- Writing

@@ -317,6 +317,18 @@ class LeftOvers : public QObject {
                 qFatal("refused");
         return open;
     }
+    // What is on the disk when a journal has been written anew and not taken its place yet. The
+    // edit that asked for it goes through.
+    Files justBeforeTheExchange(Open& open) const {
+        watch({}, true);
+        if (!open.random(50).isEmpty())
+            qFatal("refused");
+        rest();
+        const auto states = std::move(watched().states);
+        const auto last = std::ranges::find_if(
+            states, [](const auto& state) { return state.first.startsWith("rename"); });
+        return last != states.end() ? last->second : Files{};
+    }
     static bool isAnew(const std::vector<QByteArray>& calls) {
         return std::ranges::any_of(calls,
                                    [](const QByteArray& call) { return call.endsWith(".new"); });
@@ -338,6 +350,7 @@ private slots:
                 restore(states[i].second);
                 const QByteArray note = what + QByteArray::number(i) + ' ' + states[i].first;
                 const auto old = historyIn("a.hbl");
+                QVERIFY2(!QFileInfo::exists(journalOf("a.hbl") + str(".damaged-1")), note);
                 if (!QFileInfo::exists(freshOf("a.hbl")))
                     continue;
                 QFile::remove(journalOf("a.hbl"));
@@ -378,37 +391,105 @@ private slots:
     }
 
     // The disk has reported an error for the old journal, and the program ends just before the
-    // new one takes its place. The old one turns out to be damaged. Then the new one is the only
-    // whole copy, and opening and closing the project is no choice to give it up.
+    // new one takes its place. Whatever the disk has made of the old one, the new one has
+    // everything, and that is what comes back.
+    void onlyTheNewOneIsWhole_data() {
+        QTest::addColumn<bool>("isCut");
+        QTest::addColumn<bool>("isNewWhole");
+        QTest::newRow("damaged") << false << true;
+        QTest::newRow("cut off") << true << true;
+        QTest::newRow("both damaged") << false << false;
+    }
     void onlyTheNewOneIsWhole() {
-        auto open = withDiskError();
+        QFETCH(const bool, isCut);
+        QFETCH(const bool, isNewWhole);
+        const auto open = withDiskError();
         const History before = open->session->history();
-        watch({}, true);
-        QCOMPARE(open->random(50), QString());
-        rest();
-        open->journal.reset();
-        const auto states = std::move(watched().states);
-        const auto last = std::ranges::find_if(
-            states, [](const auto& state) { return state.first.startsWith("rename"); });
-        QVERIFY(last != states.end());
-        Files files = last->second;
+        const Files files = justBeforeTheExchange(*open);
         const QString old = QFileInfo(journalOf("a.hbl")).fileName();
-        const QByteArray whole = files.at(old + str(".new"));
-        files[old].replace(files[old].size() / 2, 40, QByteArray(40, '\0'));
+        const QString fresh = old + str(".new");
+        QVERIFY(files.contains(fresh));
+        const qsizetype size = files.at(old).size();
+        const auto isKept = [&](const QByteArray& bytes) {
+            return std::ranges::any_of(filesIn(records()),
+                                       [&](const auto& kept) { return kept.second == bytes; });
+        };
+        int isShorter = 0;
+        for (qsizetype at = size / 30; at < size; at += size / 30 + 1) {
+            const QByteArray note = QByteArray::number(at);
+            Files now = files;
+            if (isCut)
+                now[old].truncate(at);
+            else
+                now[old].replace(at, 40, QByteArray(40, '\0'));
+            if (!isNewWhole)
+                now[fresh].replace(now[fresh].size() / 2, 40, QByteArray(40, '\0'));
+            const Files both = now;
+            now.erase(fresh);
+            restore(now);
+            const auto alone = historyIn("a.hbl");
+            restore(both);
+            if (!isNewWhole) {
+                if (alone)
+                    continue; // the damage is after the last whole record
+                // As the host does it.
+                const auto found = find("a.hbl");
+                QVERIFY2(!found && found.error().code == str("damaged"), note);
+                QVERIFY2(Journal::setAside(folder(), path("a.hbl")), note);
+                QVERIFY2(!Journal::makeWay(folder(), path("a.hbl"), m_registry), note);
+                Journal closed(folder(),
+                               {path("a.hbl"), io::fileHash(file("a.hbl")), std::int64_t(0)});
+                closed.remove();
+                QVERIFY2(isKept(both.at(old)) && isKept(both.at(fresh)), note);
+                ++isShorter;
+                continue;
+            }
+            const auto glance = Journal::glance(journalOf("a.hbl"));
+            QVERIFY2(glance && glance->state == Journal::Glance::State::Unsaved, note);
+            const auto refused = Journal::makeWay(folder(), path("a.hbl"), m_registry);
+            QVERIFY2(refused && refused->code == str("recovery_required"), note);
+            const auto back = historyIn("a.hbl");
+            QVERIFY2(back && same(before, *back), note);
+            if (alone && alone->revision == before.revision)
+                continue;
+            ++isShorter;
+            QVERIFY2(!QFileInfo::exists(freshOf("a.hbl")), note);
+            QVERIFY2(isKept(both.at(old)) || alone, note); // it may have been cut to whole records
+            QVERIFY2(QFileInfo::exists(journalOf("a.hbl") + str(".damaged-1")), note);
+        }
+        QVERIFY(isShorter > 5);
+    }
+
+    // It is stopped between the two renames, too.
+    void theOldOneIsGone() {
+        const auto open = withDiskError();
+        const History before = open->session->history();
+        Files files = justBeforeTheExchange(*open);
+        files.erase(QFileInfo(journalOf("a.hbl")).fileName());
         restore(files);
+        QCOMPARE(folder().files(), QStringList{journalOf("a.hbl")}); // it is offered
+        const auto glance = Journal::glance(journalOf("a.hbl"));
+        QVERIFY(glance && glance->state == Journal::Glance::State::Unsaved);
+        QCOMPARE(glance->file, freshOf("a.hbl"));
+        const auto refused = Journal::makeWay(folder(), path("a.hbl"), m_registry);
+        QVERIFY(refused && refused->code == str("recovery_required"));
+        const auto back = historyIn("a.hbl");
+        QVERIFY(back && same(before, *back));
+        QVERIFY(QFileInfo::exists(journalOf("a.hbl")));
+    }
 
-        // As the host does it.
-        const auto found = find("a.hbl");
-        QVERIFY(!found);
-        QCOMPARE(found.error().code, str("damaged"));
-        QVERIFY(Journal::setAside(folder(), path("a.hbl")));
-        QVERIFY(!Journal::makeWay(folder(), path("a.hbl"), m_registry));
-        Journal closed(folder(), {path("a.hbl"), io::fileHash(file("a.hbl")), std::int64_t(0)});
-        closed.remove();
-
-        const bool isKept = std::ranges::any_of(
-            filesIn(records()), [&](const auto& kept) { return kept.second == whole; });
-        QVERIFY2(isKept, "the only whole copy is gone, and nobody was asked");
+    // An older program left a new one there, and went on in the old one.
+    void theOldOneWentOn() {
+        const auto open = withDiskError();
+        const QByteArray fresh =
+            justBeforeTheExchange(*open).at(QFileInfo(freshOf("a.hbl")).fileName());
+        for (int seed = 60; seed < 64; ++seed)
+            QCOMPARE(open->random(seed), QString());
+        const History last = open->session->history();
+        open->journal.reset();
+        write(freshOf("a.hbl"), fresh);
+        const auto back = historyIn("a.hbl");
+        QVERIFY(back && same(last, *back));
     }
 
     // One call is refused while a journal that is good is written anew. The command is accepted
