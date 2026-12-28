@@ -333,6 +333,16 @@ static std::optional<QString> putAside(const QString& file) {
 Result<std::optional<Journal::Found>>
 Journal::find(const JournalFolder& folder, const ProjectPath& path, const doc::Registry& commands) {
     const QString file = folder.file(path.key());
+    const auto cannotOrder = [&](const QString& hint) {
+        return Error{text("cannot_read"),
+                     text("The recovery data of this project cannot be put in order."),
+                     hint,
+                     {}};
+    };
+    const auto mayNotChange = [&] {
+        return cannotOrder(
+            text("Make sure that files can be changed in \"%1\".").arg(QFileInfo(file).path()));
+    };
     auto old = findIn(file, folder, path, commands);
     if (!QFileInfo::exists(file + kFresh) || (!old && old.error().code != u"damaged"))
         return old;
@@ -347,11 +357,23 @@ Journal::find(const JournalFolder& folder, const ProjectPath& path, const doc::R
     const Found& found = *whole;
     if (old && old.value()) {
         const Found& other = *old.value();
+        if (found.session->revision() == other.session->revision() &&
+            savedAt(found) >= savedAt(other) &&
+            !(other.unconfirmed && other.unconfirmed->hasTakenPlace()) &&
+            sameContent(found.session->project(), other.session->project())) {
+            // It was written because the old one was in doubt: after an error of the disk that
+            // one may be whole only until the computer stops. So the exchange is finished.
+            old = std::optional<Found>(); // Windows replaces no file that is open
+            if (!whole->journal->m_file->moveTo(file, true))
+                return mayNotChange();
+            return whole;
+        }
         // The old one goes on from here. Left beside it, the new one would one day be taken for
-        // the newer of the two.
+        // the newer of the two. But it may have what the old one has lost, so it is kept.
         if (found.session->revision() <= other.session->revision()) {
-            whole.reset(); // Windows removes no file that is open
-            QFile::remove(file + kFresh);
+            whole.reset(); // Windows moves no file that is open
+            if (!putAside(file + kFresh))
+                return mayNotChange();
             return old;
         }
         if (savedAt(found) < savedAt(other))
@@ -363,17 +385,10 @@ Journal::find(const JournalFolder& folder, const ProjectPath& path, const doc::R
     if (!old || old.value()) {
         old = std::optional<Found>(); // Windows moves no file that is open
         if (!putAside(file))
-            return Error{
-                text("cannot_read"),
-                text("The recovery data of this project cannot be put in order."),
-                text("Make sure that files can be changed in \"%1\".").arg(QFileInfo(file).path()),
-                {}};
+            return mayNotChange();
     }
     if (!whole->journal->m_file->moveTo(file, false))
-        return Error{text("cannot_read"),
-                     text("The recovery data of this project cannot be put in order."),
-                     text("It is in \"%1\".").arg(file + kFresh),
-                     {}};
+        return cannotOrder(text("It is in \"%1\".").arg(file + kFresh));
     return whole;
 }
 

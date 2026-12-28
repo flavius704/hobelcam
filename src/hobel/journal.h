@@ -62,8 +62,8 @@ public:
 
     // What a host left under this path. Nothing if there is no journal. Refused with `busy`,
     // `cannot_read`, `damaged` or, if another version of the program wrote it, `other_version`.
-    // If the host ended while it wrote the journal anew, and only the new one has everything,
-    // that one takes its place, and the old one is put aside.
+    // If the host ended while it wrote the journal anew, the new one takes its place if it has
+    // everything. Whichever of the two does not go on is put aside, unless both are the same.
     static doc::Result<std::optional<Found>> find(const JournalFolder& folder,
                                                   const proto::ProjectPath& path,
                                                   const doc::Registry& commands);
