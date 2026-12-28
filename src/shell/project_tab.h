@@ -10,6 +10,7 @@
 #include "shell/tool.h"
 #include "shell/transformer.h"
 
+#include <QElapsedTimer>
 #include <QPointer>
 #include <QTimer>
 #include <QWidget>
@@ -265,6 +266,7 @@ private:
     bool m_isLeaving = false;            // close() has begun
     bool m_closeWaits = false;           // it lets everything else have its turn first
     bool m_leavesHalfDone = false;       // or without what is not finished or placed
+    QElapsedTimer m_changedWhileAsked;   // valid if the project was, since close()
     bool m_leavesOut = false;            // the person has chosen to close without what waits
     bool m_hasNotes = false;  // they have been shown
     QJsonArray m_disconnect;  // clients that the person has agreed to disconnect by that

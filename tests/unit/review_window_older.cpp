@@ -595,6 +595,51 @@ private slots:
         QVERIFY(shop.messages.isEmpty() || !shop.messages.last().endsWith(u"..."));
     }
 
+    // An agent comes while the question is open, changes something and leaves again.
+    void changedWhileTheClosingAsks_data() {
+        QTest::addColumn<bool>("isAtOnce");
+        QTest::newRow("read before the answer") << false;
+        QTest::newRow("just before the answer") << true;
+    }
+    void changedWhileTheClosingAsks() {
+        QFETCH(const bool, isAtOnce);
+        Workshop shop(1);
+        const auto path = *ProjectPath::readUntitled(shop.project().path());
+        shop.agent.reset();
+        QVERIFY(until([&] { return shop.project().others().empty(); }));
+        action(shop.window, "Close Project")->trigger();
+        QPointer<QMessageBox> box = question(shop.window);
+        QVERIFY(box);
+        const QString before = box->text();
+        QVERIFY2(before.startsWith(u"Save the changes to"), qPrintable(before));
+        {
+            const auto agent = join(path);
+            QVERIFY(agent && agent->command("project.open").contains(str("value")));
+            QVERIFY(agent
+                        ->command("draw.rectangle", obj({{"on", "l1"},
+                                                         {"corner", QJsonArray{200, 10}},
+                                                         {"size", QJsonArray{50, 30}}}))
+                        .contains(str("value")));
+        }
+        QVERIFY(until([&] { return objectsIn(shop.project()) == 2; }));
+        QVERIFY(until([&] { return shop.project().others().empty(); }));
+        QVERIFY(box);
+        QVERIFY2(box->text().contains(u"has been changed since this was first asked.") &&
+                     box->text().endsWith(before),
+                 qPrintable(box->text()));
+        if (isAtOnce) {
+            // Nobody can have read that yet.
+            QVERIFY(ReviewWindowOlder::press(box, "Don't Save"));
+            QVERIFY(until([&] { return !box; }));
+            box = question(shop.window);
+            QVERIFY(box);
+            QVERIFY(box->text().contains(u"has been changed since this was first asked."));
+        }
+        QTest::qWait(1100);
+        QVERIFY(ReviewWindowOlder::press(box, "Don't Save"));
+        QVERIFY(until([&] { return shop.window.project(0) == nullptr; }));
+    }
+
     // Cancel before the host has even looked at the file.
     void cancelsBeforeThePreview() {
         write("a.dxf", smallDxf());

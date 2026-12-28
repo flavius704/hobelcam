@@ -2457,6 +2457,7 @@ void ProjectTab::close() {
         return;
     m_isLeaving = true;
     m_leavesOut = false;
+    m_changedWhileAsked.invalidate();
     m_leavesHalfDone = false;
     m_disconnect = {};
     if (m_importing)
@@ -2683,6 +2684,9 @@ void ProjectTab::closeAsked(const proto::RpcError& error) {
             }
             lines << QString();
         }
+        if (m_changedWhileAsked.isValid())
+            lines << tr("%1 has been changed since this was first asked.").arg(nameOfFile())
+                  << QString();
         lines << (hasUnsaved ? tr("Save the changes to %1 before closing?").arg(nameOfFile())
                              : tr("Close it for them too?"));
         return lines.join(u'\n');
@@ -2700,6 +2704,11 @@ void ProjectTab::closeAsked(const proto::RpcError& error) {
                             m_disconnect.append(qint64(other.number));
                 if (!hasUnsaved)
                     tryClose(false, false);
+                // The change came when the button was about to be pressed. Whoever made it may be
+                // gone, so nothing but the text of the question has told of it.
+                else if (*answer == 1 && !isAttached && m_changedWhileAsked.isValid() &&
+                         !m_changedWhileAsked.hasExpired(kPatience.count()))
+                    tryClose(false, false);
                 else if (*answer == 1)
                     tryClose(false, true);
                 else if (m_client->isUntitled())
@@ -2710,6 +2719,13 @@ void ProjectTab::closeAsked(const proto::RpcError& error) {
     if (isAttached)
         connect(m_client.get(), &ProjectClient::othersChanged, m_closing,
                 [box = m_closing.get(), question] { box->setText(question()); });
+    connect(m_client.get(), &ProjectClient::viewChanged, m_closing,
+            [this, box = m_closing.get(), question, asked = m_client->seen()] {
+                if (m_client->view()->revision <= asked)
+                    return;
+                m_changedWhileAsked.start();
+                box->setText(question());
+            });
 }
 
 } // namespace hobel::shell
