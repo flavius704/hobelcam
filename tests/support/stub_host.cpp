@@ -142,8 +142,15 @@ int main(int argc, char** argv) {
                                  ? QJsonObject{{QStringLiteral("path"),
                                                 request->params.value(u"args")[u"path"]}}
                                  : QJsonObject()}};
-                        socket->write(
-                            *frameBytes(FrameKind::Message, *resultPayload(request->id, result)));
+                        const QByteArray answer =
+                            *frameBytes(FrameKind::Message, *resultPayload(request->id, result));
+                        // Slow after the first answer. Messages still keep their order.
+                        if (opening == "late" && !isFirst) {
+                            QTimer::singleShot(500, socket,
+                                               [socket, answer] { socket->write(answer); });
+                            continue;
+                        }
+                        socket->write(answer);
                         if (!isFirst)
                             continue;
                         if (opening == "late")

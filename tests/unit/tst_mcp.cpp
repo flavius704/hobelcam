@@ -1050,9 +1050,15 @@ private slots:
         for (const int id : {first, second, third})
             QVERIFY2(QTest::qWaitFor([&] { return agent.isAnswered(id); }, kLong),
                      qPrintable(QString::number(id)));
-        QVERIFY(agent.valueOf(first).contains(str("project")));
-        for (const int id : {second, third})
-            QCOMPARE(agent.valueOf(id).value(str("already_open")), QJsonValue(true));
+        // Each starts a host, and any of them can be the one that gets the project.
+        int loaded = 0;
+        for (const int id : {first, second, third}) {
+            const QJsonObject value = agent.valueOf(id);
+            QVERIFY2(value.contains(str("project")), qPrintable(QString::number(id)));
+            if (!value.value(str("already_open")).toBool())
+                ++loaded;
+        }
+        QCOMPARE(loaded, 1);
     }
 
     // ---- Handles
