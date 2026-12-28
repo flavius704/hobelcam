@@ -987,6 +987,33 @@ private slots:
         const double length = made->front().length();
         QVERIFY2(std::abs(length - 32.0) < 0.05, qPrintable(text(made)));
     }
+
+    // The same with a round end: an arc of half a turn is no way straight back.
+    void narrowRoundTurnStays_data() {
+        QTest::addColumn<Contour>("line");
+        const auto turn = [](double bulge, double to) {
+            return *ContourBuilder({0, 0})
+                        .lineTo({10, 0})
+                        .arcTo({10, 0.008}, bulge)
+                        .lineTo({0, to})
+                        .open();
+        };
+        QTest::newRow("the sides come closer") << turn(1.0, 0.002);
+        QTest::newRow("the sides open") << turn(1.0, 0.02);
+        QTest::newRow("a little more than half a circle") << turn(1.001, 0.008);
+        QTest::newRow("a cubic") << *ContourBuilder({0, 0})
+                                         .lineTo({10, 0})
+                                         .cubicTo({10.0053, 0}, {10.0053, 0.008}, {10, 0.008})
+                                         .lineTo({0, 0.002})
+                                         .open();
+    }
+    void narrowRoundTurnStays() {
+        QFETCH(Contour, line);
+        const auto made = parallel(line, 3.0, LineSide::Right, OffsetCorners::Sharp);
+        QVERIFY(made && made->size() == 1);
+        const double length = made->front().length();
+        QVERIFY2(std::abs(length - (20.0 + 3.0 * std::numbers::pi)) < 0.05, qPrintable(text(made)));
+    }
 };
 
 HOBEL_PARTS_TEST_MAIN(TestParallel)
