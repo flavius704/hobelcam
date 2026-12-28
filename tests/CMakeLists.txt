@@ -135,6 +135,8 @@ hobel_test(tst_file_writer SOURCES unit/tst_file_writer.cpp unit/doc_samples.h
 hobel_test(tst_doc_transform SOURCES unit/tst_doc_transform.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
 hobel_test(tst_text SOURCES unit/tst_text.cpp unit/doc_samples.h DEPENDS hobel_text)
+hobel_test(review_long_lines SOURCES unit/review_long_lines.cpp DEPENDS hobel_text)
+hobel_test(review_font_names SOURCES unit/review_font_names.cpp DEPENDS hobel_text)
 hobel_test(tst_curve_text SOURCES unit/tst_curve_text.cpp unit/doc_samples.h
     DEPENDS hobel_text hobel_io)
 # The rules of the format for a text along a curve, worked out again without the program (6 s).
@@ -179,6 +181,9 @@ if(UNIX) # hosts are stopped with signals
       DEPENDS hobel_hobel)
   target_compile_definitions(review_moved_recovery PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>")
   add_dependencies(review_moved_recovery hobel)
+  hobel_test(tst_text_languages SOURCES unit/tst_text_languages.cpp DEPENDS Qt6::Gui)
+  target_compile_definitions(tst_text_languages PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>")
+  add_dependencies(tst_text_languages hobel)
   hobel_test(tst_mcp SOURCES unit/tst_mcp.cpp support/peer.h DEPENDS hobel_hobel)
   target_compile_definitions(tst_mcp PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>"
       HOBEL_SLOW_HOST="$<TARGET_FILE:slow_host>" HOBEL_STUB_HOST="$<TARGET_FILE:stub_host>")
@@ -449,7 +454,7 @@ add_test(NAME review_corner_tips COMMAND review_corner_tips)
 # Checks of earlier reviewers, small programs that return 0 if all is well. TIMEOUT as in hobel_test().
 # All need less than a second but review_corners (13 s, 9 of them to measure 48 reliefs at corners
 # without the code under test), review_winding (5 s, every cell of 64 crossing drawings) and
-# review_letters (5 s, a row of 10000 letters made one region).
+# review_letters (5 s, a row of 4096 letters made one region).
 foreach(check IN ITEMS carriers corners double_visits intersection_fixtures regions signs turns winding)
   add_executable(review_${check} unit/review_${check}.cpp)
   target_include_directories(review_${check} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

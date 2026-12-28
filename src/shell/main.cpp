@@ -3,18 +3,57 @@
 #include "shell/file_type.h"
 #include "shell/main_window.h"
 #include "shell/program_icon.h"
+#include "text/outline.h"
 
 #include <QApplication>
 #include <QDeadlineTimer>
 #include <QDir>
+#include <QGuiApplication>
 #include <QMessageBox>
 #include <QThread>
 
+#include <array>
 #include <chrono>
+#include <string>
+
+#if defined(Q_OS_UNIX) && !defined(Q_OS_MACOS)
+#define HOBEL_THEMES_SHAPE
+
+namespace {
+
+// QApplication loads the theme of the desktop, and that of GTK uses the library that chooses the
+// letters before we could make it forget the language. So a program without a theme comes first,
+// only for that.
+void forgetLanguageFirst() {
+    const char* const theme = "QT_QPA_PLATFORMTHEME";
+    const bool isSet = qEnvironmentVariableIsSet(theme);
+    const QByteArray before = qgetenv(theme);
+    qunsetenv(theme);
+    {
+        std::string name = "hobelcam";
+        std::string option = "-platform";
+        std::string platform = "offscreen";
+        std::array<char*, 4> arguments{name.data(), option.data(), platform.data(), nullptr};
+        int count = 3;
+        const QGuiApplication first(count, arguments.data());
+        hobel::text::forgetLanguage();
+    }
+    if (isSet)
+        qputenv(theme, before);
+}
+
+} // namespace
+#endif
 
 // `hobelcam [FILE...]`
 int main(int argc, char** argv) {
+#ifdef HOBEL_THEMES_SHAPE
+    forgetLanguageFirst();
+#endif
     QApplication app(argc, argv);
+#ifndef HOBEL_THEMES_SHAPE
+    hobel::text::forgetLanguage();
+#endif
     QApplication::setApplicationName(QStringLiteral("HobelCAM"));
     QApplication::setOrganizationName(QStringLiteral("HobelCAM"));
     QApplication::setApplicationVersion(QStringLiteral(HOBEL_VERSION));

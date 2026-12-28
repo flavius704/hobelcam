@@ -33,14 +33,28 @@ struct Outline {
 // Needs a QGuiApplication, on any thread. Refuses rather than replaces anything:
 // "font_not_found" if the family or style is not installed, "letters_missing" if the
 // font lacks a letter, "invalid_format" for a control character other than LF,
-// "out_of_range" for a size that is not a positive finite number, and "outline_failed" if
-// the font has pictures instead of outlines or the contours cannot be united.
+// "out_of_range" for a size that is not a positive finite number or a line that is too long to be
+// set at once, and "outline_failed" if the font has pictures instead of outlines or the contours
+// cannot be united.
 doc::Result<Outline> outline(const QString& text, const Style& style);
 
-// The family that is taken for this name as the system lists it, or nothing if there is none.
-// Capital letters do not matter, and a maker may be left out: which one it is then depends on
-// the style, or on the weight and the slant if that is empty.
-QString installedFamily(const QString& wanted, const QString& style, int weight, bool isItalic);
+// Some fonts have other letters for some languages, and by itself the system takes those of the
+// language it is set to. The same text has to give the same contours everywhere, so every program
+// that draws texts calls this once, right after its QGuiApplication and before there is another
+// thread. If that one can load the theme of a desktop, it is too late by then: see
+// src/shell/main.cpp.
+void forgetLanguage();
+
+struct FontName {
+    QString family;
+    // Empty for the one with the weight and the slant asked for.
+    QString style;
+};
+// The font that is taken for this name, as the system lists it, or empty names if there is none.
+// A font is found by all of its names, which can be in several languages. Capital letters in the
+// family do not matter, and a maker may be left out: which one it is then depends on the style, or
+// on the weight and the slant if that is empty.
+FontName installedFont(const FontName& wanted, int weight, bool isItalic);
 
 // Letters that lie on top of each other can take minutes, and nobody may want them any more before
 // they are done. So this is asked again and again, and once it returns false the text is refused

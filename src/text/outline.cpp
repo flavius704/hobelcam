@@ -12,15 +12,18 @@
 #include <QFontMetricsF>
 #include <QGlyphRun>
 #include <QGuiApplication>
+#include <QHash>
 #include <QPainterPath>
 #include <QRawFont>
 #include <QTextLayout>
 
 #include <algorithm>
 #include <array>
+#include <clocale>
 #include <cmath>
 #include <limits>
 #include <optional>
+#include <string>
 #include <tuple>
 
 namespace hobel::text {
@@ -120,46 +123,174 @@ double unitsOf(const QRawFont& font) {
     return 256.0 * static_cast<unsigned char>(head[18]) + static_cast<unsigned char>(head[19]);
 }
 
-// Whether the font itself says that it has this family and style. A font can have several names:
-// "DejaVu Sans", "Condensed" is "DejaVu Sans Condensed", "Book" as well. The system lists both,
-// but tells only one of them of the font it has taken.
-bool isNamed(const QRawFont& font, const QString& family, const QString& style) {
-    const QByteArray table = font.fontTable("name");
-    const auto number = [&table](qsizetype at) -> qsizetype {
-        if (at + 2 > table.size())
-            return 0;
-        return 256 * static_cast<unsigned char>(table[at]) +
-               static_cast<unsigned char>(table[at + 1]);
-    };
+// The numbers in a table of a font, the high byte first. 0 behind its end.
+qsizetype numberIn(QByteArrayView table, qsizetype at) {
+    if (at < 0 || at + 2 > table.size())
+        return 0;
+    return 256 * static_cast<unsigned char>(table[at]) + static_cast<unsigned char>(table[at + 1]);
+}
+
+// The weights and widths a variable font has names for: the table "fvar".
+struct NamedInstance {
+    qsizetype name = 0; // its number in the table "name"
+    bool isDefault = false;
+};
+
+std::vector<NamedInstance> instancesOf(const QRawFont& font) {
+    const QByteArray table = font.fontTable("fvar");
+    const qsizetype axes = numberIn(table, 4);
+    const qsizetype axisCount = numberIn(table, 8);
+    const qsizetype axisSize = numberIn(table, 10);
+    const qsizetype count = numberIn(table, 12);
+    const qsizetype size = numberIn(table, 14);
+    std::vector<NamedInstance> result;
+    for (qsizetype i = 0; i < count; ++i) {
+        const qsizetype instance = axes + axisCount * axisSize + i * size;
+        if (instance + 4 + 4 * axisCount > table.size())
+            break;
+        bool isDefault = true;
+        for (qsizetype k = 0; k < axisCount; ++k)
+            isDefault = isDefault && QByteArrayView(table).sliced(instance + 4 + 4 * k, 4) ==
+                                         QByteArrayView(table).mid(axes + k * axisSize + 8, 4);
+        result.push_back({numberIn(table, instance), isDefault});
+    }
+    return result;
+}
+
+// What a font calls itself. It can have several names: "DejaVu Sans", "Condensed" is
+// "DejaVu Sans Condensed", "Book" as well, and each of them in several languages. The system finds
+// it by all of them, but tells only one of the font it has taken: which one can depend on the
+// language of the system.
+class Names {
+public:
+    explicit Names(const QRawFont& font) {
+        const std::vector<NamedInstance> instances = instancesOf(font);
+        const QHash<qsizetype, QStringList> names = namesOf(font, instances);
+        for (std::size_t i = 0; i < kKinds.size(); ++i)
+            m_names[i] = {names.value(kKinds[i].first), names.value(kKinds[i].second)};
+        if (instances.empty())
+            return;
+
+        // These are the names of the default weight of a variable font. One that is taken by
+        // another name has only its own, in the family that all of them are in.
+        const auto taken = std::ranges::find_if(instances, [&](const NamedInstance& instance) {
+            return names.value(instance.name).contains(font.styleName());
+        });
+        const bool isKnown = taken != instances.end();
+        const bool isDefault =
+            isKnown ? taken->isDefault : std::ranges::any_of(m_names, [&](const Pair& pair) {
+                return pair.styles.contains(font.styleName());
+            });
+        Pair own{m_names[1].families.isEmpty() ? m_names[0].families : m_names[1].families,
+                 isKnown ? names.value(taken->name) : QStringList()};
+        if (!isDefault)
+            m_names = {};
+        m_names.back() = std::move(own);
+    }
+
+    [[nodiscard]] bool has(const QString& family) const {
+        return std::ranges::any_of(m_names,
+                                   [&](const Pair& names) { return isOneOf(names, family); });
+    }
+    [[nodiscard]] bool has(const QString& family, const QString& style) const {
+        return std::ranges::any_of(m_names, [&](const Pair& names) {
+            // Some end with a space, which the system lists as it is or without.
+            return isOneOf(names, family) &&
+                   std::ranges::any_of(names.styles, [&](const QString& name) {
+                       return name.trimmed() == style.trimmed();
+                   });
+        });
+    }
+
+private:
     // Family and style by the numbers of their kinds: for programs that know four styles in a
     // family, for all others, and by weight, width and slope alone.
-    constexpr std::array<std::pair<qsizetype, qsizetype>, 3> kKinds{{{1, 2}, {16, 17}, {21, 22}}};
-    std::array<std::pair<bool, bool>, kKinds.size()> fits{};
-    const qsizetype count = number(2);
-    const qsizetype texts = number(4);
-    for (qsizetype i = 0; i < count; ++i) {
-        const qsizetype record = 6 + 12 * i;
-        const qsizetype platform = number(record);
-        const qsizetype kind = number(record + 6);
-        const QByteArrayView bytes =
-            QByteArrayView(table).mid(texts + number(record + 10), number(record + 8));
-        // Unicode and Windows write two bytes for each character, the high one first. Those of
-        // the old Macintosh are in both as well.
-        if (platform != 0 && platform != 3)
-            continue;
-        QString name;
-        for (qsizetype k = 0; k + 1 < bytes.size(); k += 2)
-            name += QChar(static_cast<char16_t>(256 * static_cast<unsigned char>(bytes[k]) +
-                                                static_cast<unsigned char>(bytes[k + 1])));
-        for (std::size_t k = 0; k < kKinds.size(); ++k) {
-            if (kind == kKinds[k].first && isFamily(family, name))
-                fits[k].first = true;
-            // Some end with a space, which the system lists as it is or without.
-            if (kind == kKinds[k].second && name.trimmed() == style.trimmed())
-                fits[k].second = true;
+    static constexpr std::array<std::pair<qsizetype, qsizetype>, 3> kKinds{
+        {{1, 2}, {16, 17}, {21, 22}}};
+    struct Pair {
+        QStringList families;
+        QStringList styles;
+    };
+
+    // Of these kinds and of the instances, by their numbers.
+    static QHash<qsizetype, QStringList> namesOf(const QRawFont& font,
+                                                 const std::vector<NamedInstance>& instances) {
+        QHash<qsizetype, QStringList> names;
+        for (const auto& [family, style] : kKinds) {
+            names.insert(family, {});
+            names.insert(style, {});
         }
+        for (const NamedInstance& instance : instances)
+            names.insert(instance.name, {});
+        const QByteArray table = font.fontTable("name");
+        const qsizetype count = numberIn(table, 2);
+        const qsizetype texts = numberIn(table, 4);
+        for (qsizetype i = 0; i < count; ++i) {
+            const qsizetype record = 6 + 12 * i;
+            const qsizetype platform = numberIn(table, record);
+            // Unicode and Windows write two bytes for each character, the high one first. Those of
+            // the old Macintosh are in both as well.
+            if (platform != 0 && platform != 3)
+                continue;
+            const auto known = names.find(numberIn(table, record + 6));
+            if (known == names.end())
+                continue;
+            const QByteArrayView bytes = QByteArrayView(table).mid(
+                texts + numberIn(table, record + 10), numberIn(table, record + 8));
+            QString name;
+            for (qsizetype k = 0; k + 1 < bytes.size(); k += 2)
+                name += QChar(static_cast<char16_t>(numberIn(bytes, k)));
+            *known << name;
+        }
+        return names;
     }
-    return std::ranges::any_of(fits, [](const auto& fit) { return fit.first && fit.second; });
+
+    static bool isOneOf(const Pair& names, const QString& family) {
+        return std::ranges::any_of(names.families,
+                                   [&](const QString& name) { return isFamily(family, name); });
+    }
+
+    // By these kinds, and at last the names of a weight of a variable font.
+    std::array<Pair, kKinds.size() + 1> m_names;
+};
+
+// The same font by the names the system lists, for one it knows by others. Nothing if it is not
+// installed. The weight and the slant are not looked at.
+std::optional<Face> asListed(const Face& face) {
+    const QFont font = fontAt(face, 1000);
+    const QFontInfo info(font);
+    const Names names(QRawFont::fromFont(font));
+    const bool isFound = isFamily(info.family(), face.family) || names.has(face.family);
+    Face listed = face;
+    listed.family = info.family();
+    if (face.style.isEmpty())
+        return isFound ? std::optional(listed) : std::nullopt;
+    const QStringList styles = QFontDatabase::styles(listed.family);
+    listed.style = info.styleName();
+    // It can repeat the name that was asked for, even if its list has another one.
+    if (isFound && (listed.style == face.style || names.has(face.family, face.style)) &&
+        styles.contains(listed.style))
+        return listed;
+    // The system does not look for a style by its other names and has taken some other one. One
+    // weight can even have a family name of its own, which that other one does not have.
+    for (const QString& style : styles) {
+        listed.style = style;
+        if (Names(QRawFont::fromFont(fontAt(listed, 1000))).has(face.family, face.style))
+            return listed;
+    }
+    return std::nullopt;
+}
+
+// At the size of its own units, or nothing if it cannot be read.
+std::optional<Font> fontOf(const QRawFont& probe, QFont font) {
+    const double units = probe.isValid() ? unitsOf(probe) : 0.0;
+    // Pixel sizes are whole numbers. Fonts use 1000 or 2048 units, or other
+    // whole numbers, so nothing is lost.
+    if (!(units >= 1.0 && units <= std::numeric_limits<int>::max()))
+        return std::nullopt;
+    font.setPixelSize(static_cast<int>(std::lround(units)));
+    return Font{font, units,
+                !probe.fontTable("CBDT").isEmpty() || !probe.fontTable("sbix").isEmpty()};
 }
 
 doc::Result<Font> find(const Face& face) {
@@ -168,35 +299,48 @@ doc::Result<Font> find(const Face& face) {
                        QStringLiteral("The font \"%1\" cannot be read.").arg(face.family),
                        QStringLiteral("Choose an installed font."), "family");
     };
-    const QRawFont probe = QRawFont::fromFont(fontAt(face, 1000));
-    const double units = probe.isValid() ? unitsOf(probe) : 0.0;
-    // Pixel sizes are whole numbers. Fonts use 1000 or 2048 units, or other
-    // whole numbers, so nothing is lost.
-    if (!(units >= 1.0 && units <= std::numeric_limits<int>::max()))
+    const QFont asked = fontAt(face, 1000);
+    const QRawFont probe = QRawFont::fromFont(asked);
+    const auto taken = fontOf(probe, asked);
+    if (!taken)
         return unreadable();
-    const QFont font = fontAt(face, static_cast<int>(std::lround(units)));
 
     // QFontInfo::exactMatch() is no help: it wants the weight to fit even if a style name
     // was given, and the maker to be part of the family.
-    const QFontInfo info(font);
-    if (!isFamily(info.family(), face.family))
+    const QFontInfo info(taken->font);
+    const Names names(probe);
+    const auto byOtherNames = [&]() -> std::optional<Font> {
+        const auto listed = asListed(face);
+        if (!listed)
+            return std::nullopt;
+        const QFont other = fontAt(*listed, 1000);
+        return fontOf(QRawFont::fromFont(other), other);
+    };
+    if (!isFamily(info.family(), face.family) && !names.has(face.family)) {
+        if (!face.style.isEmpty())
+            if (const auto found = byOtherNames())
+                return *found;
         return refusal("font_not_found",
                        QStringLiteral("The font \"%1\" is not installed.").arg(face.family),
                        QStringLiteral("Choose an installed font. The system would take \"%1\" "
                                       "instead.")
                            .arg(info.family()),
                        "family");
+    }
     if (!face.style.isEmpty()) {
-        if (info.styleName() != face.style && !isNamed(probe, face.family, face.style))
+        if (info.styleName() != face.style && !names.has(face.family, face.style)) {
+            if (const auto found = byOtherNames())
+                return *found;
             return refusal(
                 "font_not_found",
                 QStringLiteral("The font \"%1\" has no style \"%2\".").arg(face.family, face.style),
-                stylesOf(face.family), "style");
+                stylesOf(info.family()), "style");
+        }
     } else if (info.weight() != face.weight) {
         return refusal(
             "font_not_found",
             QStringLiteral("The font \"%1\" has no weight %2.").arg(face.family).arg(face.weight),
-            stylesOf(face.family), "weight");
+            stylesOf(info.family()), "weight");
     } else if ((info.style() != QFont::StyleNormal) != face.italic) {
         return refusal("font_not_found",
                        face.italic ? QStringLiteral("The font \"%1\" has no italic of weight %2.")
@@ -205,10 +349,9 @@ doc::Result<Font> find(const Face& face) {
                                    : QStringLiteral("The font \"%1\" has weight %2 only as italic.")
                                          .arg(face.family)
                                          .arg(face.weight),
-                       stylesOf(face.family), "italic");
+                       stylesOf(info.family()), "italic");
     }
-    return Font{font, units,
-                !probe.fontTable("CBDT").isEmpty() || !probe.fontTable("sbix").isEmpty()};
+    return *taken;
 }
 
 // Characters that only say how their neighbours are set: the format characters without the
@@ -280,6 +423,15 @@ public:
     // Of the pen, without the overhang of the last glyph that naturalTextWidth() adds, so
     // that the next text can start there.
     double advance() const { return m_line.horizontalAdvance(); }
+
+    // As the font gives them, without kerning, and whichever way each letter is read.
+    double summedAdvances() const {
+        double sum = 0.0;
+        for (const QGlyphRun& run : m_runs)
+            for (const QPointF& advance : run.rawFont().advancesForGlyphIndexes(run.glyphIndexes()))
+                sum += std::abs(advance.x());
+        return sum;
+    }
 
     // What the font sets as one unit, with its accents: the glyphs of a letter all have
     // the index of its first character.
@@ -495,6 +647,39 @@ constexpr std::size_t kMostPieces = 2000000;
 // In mm. From here on the numbers may be too coarse to unite letters, whatever the font is.
 constexpr double kFar = 1e8;
 
+// Qt shapes at most 4096 units of UTF-16 at once. It cuts a longer line without looking: a letter
+// of two units breaks into two signs for unknown letters, accents leave their letters, and kerning
+// stops there.
+constexpr qsizetype kLongestLine = 4096;
+// It counts in 64ths of a unit of the font with 32 bits, and what lies beyond comes out at the
+// other end. Half of that leaves room for the kerning.
+constexpr double kWidestLine = double(1 << 24);
+
+doc::Error tooLongLine(const QString& line, const QString& message) {
+    qsizetype shown = std::min<qsizetype>(line.size(), 24);
+    if (line.at(shown - 1).isHighSurrogate())
+        --shown;
+    return refusal("out_of_range", message.arg(line.first(shown)),
+                   QStringLiteral("Break it into several texts, or into lines where a text can "
+                                  "have them."),
+                   "text");
+}
+
+// Before the line is shaped.
+std::optional<doc::Error> tooManyIn(const QString& line) {
+    if (line.size() <= kLongestLine)
+        return std::nullopt;
+    return tooLongLine(line,
+                       QStringLiteral("The line that begins with \"%2\" is too long. A line can "
+                                      "have at most %1 characters, and rare ones count twice.")
+                           .arg(kLongestLine));
+}
+
+doc::Error tooWide(const QString& line) {
+    return tooLongLine(
+        line, QStringLiteral("The line that begins with \"%1\" is too long for this font."));
+}
+
 doc::Error cancelled() {
     return refusal("cancelled", QStringLiteral("The letters were not finished."), {}, "text");
 }
@@ -622,7 +807,11 @@ doc::Result<Outline> outlineAs(const QString& text, const Face& face, double siz
         if (!goesOn())
             return cancelled();
         const double baseline = -step * number++;
+        if (auto error = tooManyIn(content))
+            return *std::move(error);
         const Line line(content, set);
+        if (line.summedAdvances() > kWidestLine)
+            return tooWide(content);
         const auto spaced = spread(line, setting.letterSpacing * font.units, goesOn);
         if (!spaced)
             return goesOn() ? letters.inseparable() : cancelled();
@@ -700,9 +889,22 @@ doc::Error badSize(double size, const char* argument) {
 
 } // namespace
 
-QString installedFamily(const QString& wanted, const QString& style, int weight, bool isItalic) {
-    const QString found = QFontInfo(fontAt({wanted, style, weight, isItalic}, 1000)).family();
-    return isFamily(found, wanted) ? found : QString();
+FontName installedFont(const FontName& wanted, int weight, bool isItalic) {
+    const auto listed = asListed({wanted.family, wanted.style, weight, isItalic});
+    return listed ? FontName{listed->family, listed->style} : FontName{};
+}
+
+void forgetLanguage() {
+    // The library that chooses the letters asks for the language once, when it is first used, and
+    // stays with the answer.
+    const char* const now = std::setlocale(LC_CTYPE, nullptr);
+    const std::string before = now ? now : "C";
+    std::setlocale(LC_CTYPE, "C");
+    QTextLayout first(QStringLiteral("a"));
+    first.beginLayout();
+    first.createLine();
+    first.endLayout();
+    std::setlocale(LC_CTYPE, before.c_str());
 }
 
 doc::Result<Outline> outline(const QString& text, const Style& style) {
@@ -737,7 +939,11 @@ doc::Result<std::vector<geom::Contour>> outlineAlong(const doc::CurveTextShape& 
     const Font& font = found.value();
     const double scale = shape.em / font.units;
     Letters letters(face, font);
+    if (auto error = tooManyIn(shape.text))
+        return *std::move(error);
     const Line line(shape.text, setApart(font.font, shape.letterSpacing));
+    if (line.summedAdvances() > kWidestLine)
+        return tooWide(shape.text);
     const auto spaced = spread(line, shape.letterSpacing * font.units, goesOn, true);
     if (!spaced)
         return goesOn() ? letters.inseparable() : cancelled();

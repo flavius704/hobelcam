@@ -182,13 +182,20 @@ bool LetteringBox::show(const Lettering& lettering) {
     if (m_side)
         m_side->setCurrentIndex(std::max(0, m_side->findData(doc::sideName(lettering.side))));
     QString family = lettering.family;
+    QString same = lettering.style;
+    if (m_family->findText(family) < 0 ||
+        (!same.isEmpty() && !QFontDatabase::styles(family).contains(same))) {
+        // By the names in the list: the others can be in another language.
+        const auto listed =
+            hobel::text::installedFont({family, same}, lettering.weight, lettering.isItalic);
+        if (!listed.family.isEmpty()) {
+            family = listed.family;
+            same = listed.style;
+        }
+    }
     if (m_family->findText(family) < 0)
-        family = hobel::text::installedFamily(family, lettering.style, lettering.weight,
-                                              lettering.isItalic);
-    if (family.isEmpty() || m_family->findText(family) < 0)
         return false;
     m_family->setCurrentFont(QFont(family));
-    QString same = lettering.style;
     if (same.isEmpty()) {
         // These two say which one it is. The plainest has the shortest name: "Condensed Bold" is
         // as bold as "Bold".
