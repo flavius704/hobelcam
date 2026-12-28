@@ -845,10 +845,19 @@ private:
 
 } // namespace
 
-JoinOutcome join(const std::vector<Contour>& contours, double gap, JoinRule rule, Bridge bridge) {
+JoinOutcome join(const std::vector<Contour>& contours, double gap, JoinRule rule, Bridge bridge,
+                 const GoesOn& goesOn) {
     // The nearest of two are joined at any distance, and their other ends if they meet.
     gap = rule == JoinRule::NearestOfTwo ? tol::kJoinGap : effectiveGap(gap);
     JoinOutcome outcome;
+    detail::Asking asking(goesOn);
+    // Finding what is near an end, or putting a contour into its chain, takes about a microsecond.
+    constexpr std::size_t kStepsEach = 500;
+    const auto stopped = [] {
+        JoinOutcome none;
+        none.isStopped = true;
+        return none;
+    };
     const double reach = std::max(gap, tol::kSamePoint);
     // End e is the start of contour e / 2 if e is even, its end if odd.
     const auto endPoint = [&](std::size_t e) {
@@ -891,6 +900,8 @@ JoinOutcome join(const std::vector<Contour>& contours, double gap, JoinRule rule
         constexpr std::size_t kNobody = static_cast<std::size_t>(-1);
         std::vector<std::size_t> only(2 * contours.size(), kNobody);
         for (const std::size_t e : ends) {
+            if (!asking.mayGoOn(0.5 * double(e / 2) / double(contours.size()), kStepsEach))
+                return stopped();
             std::size_t others = 0;
             places.near(endPoint(e), [&](std::size_t other) {
                 if (other != e) {
@@ -999,6 +1010,8 @@ JoinOutcome join(const std::vector<Contour>& contours, double gap, JoinRule rule
 
     std::vector<bool> used(contours.size(), false);
     for (std::size_t i = 0; i < contours.size();) {
+        if (!asking.mayGoOn(0.5 + 0.5 * double(i) / double(contours.size()), kStepsEach))
+            return stopped();
         if (used[i]) {
             ++i;
             continue;
@@ -1048,6 +1061,11 @@ JoinOutcome join(const std::vector<Contour>& contours, double gap, JoinRule rule
                                             : contours[piece.index].segments());
             sources.push_back(piece.index);
         }
+        std::size_t length = order.size();
+        for (const auto& piece : pieces)
+            length += piece.size();
+        if (!asking.mayGoOn(0.5 + 0.5 * double(i) / double(contours.size()), kStepsEach * length))
+            return stopped();
         Chain made = chain(pieces, closed, bridge);
         if (!made.contour) {
             // There was a curve before other ends were moved. Without these joints it is tried

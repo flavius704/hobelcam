@@ -2,6 +2,7 @@
 #pragma once
 
 #include "geom/contour.h"
+#include "geom/goes_on.h"
 
 #include <cstddef>
 #include <vector>
@@ -146,6 +147,8 @@ struct JoinOutcome {
     std::vector<Vec2> doubled;
     // Between ends for which Bridge::Curve has no curve.
     std::vector<Vec2> straight;
+    // goesOn said no. The rest is not to be used then.
+    bool isStopped = false;
 };
 
 // Joins open contours end to end where their ends lie within `gap`, or within
@@ -162,7 +165,8 @@ struct JoinOutcome {
 // segment's ends within tol::kSamePoint of each other, a line closes the gap instead. Other
 // gaps get their line or curve after everything has been moved.
 JoinOutcome join(const std::vector<Contour>& contours, double gap,
-                 JoinRule rule = JoinRule::OnlyPairs, Bridge bridge = Bridge::Move);
+                 JoinRule rule = JoinRule::OnlyPairs, Bridge bridge = Bridge::Move,
+                 const GoesOn& goesOn = {});
 
 // Whether it runs along one straight line, also when it turns back.
 bool isStraight(const Contour& contour);
