@@ -167,6 +167,14 @@ if(UNIX) # hosts are stopped with signals
   target_compile_definitions(tst_command_line PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>"
       HOBEL_SLOW_HOST="$<TARGET_FILE:slow_host>" HOBEL_DOCS="${PROJECT_SOURCE_DIR}/docs")
   add_dependencies(tst_command_line hobel slow_host)
+  # Needs a shell, for names that are not UTF-8.
+  hobel_test(review_cli_ends SOURCES unit/review_cli_ends.cpp DEPENDS hobel_doc)
+  target_compile_definitions(review_cli_ends PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>")
+  add_dependencies(review_cli_ends hobel)
+  hobel_test(review_moved_recovery SOURCES unit/review_moved_recovery.cpp support/peer.h
+      DEPENDS hobel_hobel)
+  target_compile_definitions(review_moved_recovery PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>")
+  add_dependencies(review_moved_recovery hobel)
   hobel_test(tst_mcp SOURCES unit/tst_mcp.cpp support/peer.h DEPENDS hobel_hobel)
   target_compile_definitions(tst_mcp PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>"
       HOBEL_SLOW_HOST="$<TARGET_FILE:slow_host>" HOBEL_STUB_HOST="$<TARGET_FILE:stub_host>")

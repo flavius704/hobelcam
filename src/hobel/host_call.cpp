@@ -47,6 +47,13 @@ doc::Result<std::unique_ptr<HostCall>> HostCall::connect(const proto::Registry& 
     return std::make_unique<HostCall>(finder.take(), times);
 }
 
+HostCall::Outcome HostCall::file() {
+    Outcome answered = ask(text("ping"), {});
+    if (std::holds_alternative<proto::RpcError>(answered))
+        return answered;
+    return m_file;
+}
+
 HostCall::Outcome HostCall::command(const QString& name, const QJsonObject& args,
                                     QJsonObject controls) {
     controls.insert(text("name"), name);
@@ -79,6 +86,9 @@ HostCall::Outcome HostCall::ask(const QString& method, const QJsonObject& params
             auto message = proto::readFromHost(frame->payload);
             if (const auto* bad = std::get_if<proto::BadMessage>(&message))
                 return lost(bad->problem);
+            if (const auto* told = std::get_if<proto::Notification>(&message);
+                told && told->method == u"session.file")
+                m_file = told->params;
             auto* response = std::get_if<proto::Response>(&message);
             if (!response || !response->id)
                 continue; // what other clients do is of no interest here

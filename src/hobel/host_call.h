@@ -45,6 +45,9 @@ public:
     std::int64_t nextRequest() const { return m_lastId + 1; }
     // One command. `controls` go beside the args.
     Outcome command(const QString& name, const QJsonObject& args, QJsonObject controls = {});
+    // The newest session.file. What a command has changed about it comes after the answer to it,
+    // so this asks once more.
+    Outcome file();
 
     // Disconnects. A host started here has ended then, and what it wrote is given.
     QByteArray leave();
@@ -57,6 +60,7 @@ private:
     CallTimes m_times;
     std::int64_t m_lastId = 1; // that of hello
     bool m_isLost = false;
+    QJsonObject m_file;
 };
 
 } // namespace hobel::cli
