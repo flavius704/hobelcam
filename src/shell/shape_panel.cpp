@@ -202,6 +202,10 @@ bool ShapePanel::isTextChanged() const {
     return m_shape && m_written && m_lettering->lettering().text != m_written->shown.text;
 }
 
+QString ShapePanel::words() const {
+    return m_lettering->lettering().text;
+}
+
 void ShapePanel::look() {
     QString why;
     const bool canChange = call(why).has_value();

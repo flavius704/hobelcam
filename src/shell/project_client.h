@@ -231,6 +231,7 @@ private:
 
     proto::ViewReader m_reader;
     std::int64_t m_seen = 0;
+    std::int64_t m_told = 0; // the newest revision that any message named
     std::vector<std::weak_ptr<std::int64_t>> m_seenThen; // of all that still wait
 
     QString m_path;

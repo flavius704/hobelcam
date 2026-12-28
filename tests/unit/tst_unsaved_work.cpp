@@ -125,6 +125,9 @@ bool signalHostOf(const QString& shared, int signal) {
     const auto entry = proto::Registry::open().value().find(*path);
     return entry && entry.value() && ::kill(static_cast<pid_t>(entry.value()->pid), signal) == 0;
 }
+bool isHosted(const QString& shared) {
+    return signalHostOf(shared, 0);
+}
 bool killHostOf(const QString& shared) {
     return signalHostOf(shared, SIGKILL);
 }
@@ -480,6 +483,11 @@ class UnsavedWork : public QObject {
         }
         if (!settle(how))
             return str("it never comes to rest");
+
+        // What it leaves when it ends is what counts, not what it still answers until then.
+        if (what == Act::KillProgram &&
+            !until([&] { return std::ranges::none_of(m_paths, isHosted); }))
+            return str("a host goes on without its window");
 
         QStringList wrong;
         for (const auto& [name, objects] : m_work) {

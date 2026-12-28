@@ -8304,9 +8304,11 @@ private slots:
         const auto pid = static_cast<pid_t>(pidOf(shop.project().path()));
         QCOMPARE(::kill(pid, SIGSTOP), 0);
         shop.window.project(0)->close();
-        // Begun after the host was asked: with a line begun before, that is not asked yet.
+        // Begun after the host was asked: with a line begun before, that is not asked yet. The
+        // canvas hears of it a moment later, and from then on takes no more.
         shop.click({200, 200});
         shop.click({250, 200});
+        QTest::qWait(50);
         shop.go({250, 250});
         shop.key(Qt::Key_Return);
         QVERIFY(shop.canvas().drawing()->isBegun());

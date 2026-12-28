@@ -327,8 +327,9 @@ void WorkingCopy::edited(std::list<Edit>::iterator edit, const ProjectClient::Ou
     const proto::RpcError* error = refusal(outcome);
     if (const Done done = std::exchange(edit->done, {}); done && !error)
         done(std::get<QJsonObject>(outcome));
-    if (!error && changedAnything(std::get<QJsonObject>(outcome))) {
-        // The view with it comes later than the reply.
+    if (!error) {
+        // The view with it comes later than the reply. Not every reply says that something has
+        // changed: moving a sheet lists nothing.
         edit->revision = std::get<QJsonObject>(outcome).value(text("revision")).toInteger();
         if (m_client.view()->revision < *edit->revision)
             return;

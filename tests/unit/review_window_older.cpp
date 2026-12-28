@@ -1076,6 +1076,11 @@ private slots:
             << str("Text") << 0 << str("Ab") << str("leave") << written;
         QTest::newRow("a text, host asked")
             << str("Text") << 0 << str("Ab") << str("late") << written;
+        QTest::newRow("a text, host asked, quit")
+            << str("Text") << 0 << str("Ab") << str("late quit") << written;
+        // One point alone is nothing to lose. The canvas takes one more once the host is asked.
+        QTest::newRow("a second point, host asked")
+            << str("Curve") << 2 << QString() << str("late") << drawn;
         QTest::newRow("a text, host gone")
             << str("Text") << 0 << str("Ab") << str("gone") << written;
         QTest::newRow("a placed text") << str("Text") << 1 << str("Ab") << QString() << QString();
@@ -1084,8 +1089,9 @@ private slots:
         QFETCH(const QString, tool);
         QFETCH(const int, clicks);
         QFETCH(const QString, words);
-        QFETCH(QString, then);
+        QFETCH(const QString, then);
         QFETCH(const QString, asked);
+        const bool isLate = then.startsWith(u"late");
         Workshop shop(1);
         shop.agent.reset();
         action(shop.window, qPrintable(tool))->trigger();
@@ -1094,14 +1100,20 @@ private slots:
             if (text && !words.isEmpty())
                 QTest::keyClicks(text, words);
         };
-        if (then != u"late")
+        const auto click = [&](int from, int to) {
+            for (int i = from; i < to; ++i) {
+                // A move lets the canvas hear of the closing, and from then on it takes no point.
+                if (!isLate)
+                    shop.go({200.0 + 40 * i, 200.0 + 30 * (i % 2)});
+                shop.click({200.0 + 40 * i, 200.0 + 30 * (i % 2)});
+            }
+        };
+        if (!isLate) {
             write();
-        if (tool == u"Text" && clicks > 0)
-            QVERIFY(until([&] { return shop.canvas().drawing()->letters().has_value(); }));
-        for (int i = 0; i < clicks; ++i) {
-            shop.go({200.0 + 40 * i, 200.0 + 30 * (i % 2)});
-            shop.click({200.0 + 40 * i, 200.0 + 30 * (i % 2)});
+            if (tool == u"Text" && clicks > 0)
+                QVERIFY(until([&] { return shop.canvas().drawing()->letters().has_value(); }));
         }
+        click(0, isLate ? clicks - 1 : clicks);
         if (then == u"leave")
             action(shop.window, "Select")->trigger();
         QVERIFY(shop.settles());
@@ -1113,14 +1125,15 @@ private slots:
             QTest::qWait(300);
         }
         const auto close = [&] {
-            if (then == u"quit")
+            if (then.endsWith(u"quit"))
                 shop.window.close();
             else
                 action(shop.window, "Close Project")->trigger();
         };
-        if (then == u"late") {
+        if (isLate) {
             const Hold hold(shop);
             close();
+            click(std::max(clicks - 1, 0), clicks); // at once, for soon the canvas takes no more
             write();
         } else {
             close();
@@ -1139,6 +1152,11 @@ private slots:
         QTest::qWait(300);
         QVERIFY(shop.window.project(0));
         QVERIFY(!question(shop.window));
+        // The host had closed the project, and it is opened again.
+        if (isLate)
+            QVERIFY(until([&] {
+                return shop.window.project(0)->client().view() && shop.canvas().drawing();
+            }));
         if (then == u"leave")
             action(shop.window, "Text")->trigger();
         if (then != u"gone") {
@@ -1148,8 +1166,8 @@ private slots:
             if (!words.isEmpty())
                 QCOMPARE(drawing->lettering().text, words);
         }
-        if (then == u"late")
-            then.clear();
+        if (isLate && !words.isEmpty())
+            QCOMPARE(shop.window.findChild<QPlainTextEdit*>(str("text"))->toPlainText(), words);
         close();
         box = question(shop.window);
         QVERIFY(box);
@@ -1157,7 +1175,13 @@ private slots:
         QVERIFY(until([&] { return !shop.window.project(0); }));
     }
 
+    void changedTextAtClose_data() {
+        QTest::addColumn<bool>("isLate"); // while the host is asked, which then closes it
+        QTest::newRow("before") << false;
+        QTest::newRow("host asked") << true;
+    }
     void changedTextAtClose() {
+        QFETCH(const bool, isLate);
         Workshop shop(0);
         shop.agent.reset();
         const auto text = [&] {
@@ -1167,6 +1191,7 @@ private slots:
         const auto placed = obj({{"on", shop.project().view()->sheets[0].activeLayer},
                                  {"at", QJsonArray{300, 200}},
                                  {"text", str("Ab")},
+                                 {"family", str("DejaVu Sans")},
                                  {"em", 40}});
         QCOMPARE(run(shop.project(), "draw.text", placed), QString());
         QCOMPARE(run(shop.project(), "project.save-as", obj({{"path", file("p.hbl")}})), QString());
@@ -1175,13 +1200,28 @@ private slots:
         QVERIFY(until([&] { return shop.selected().size() == 1; }));
         QMetaObject::invokeMethod(&shop.canvas(), "openAsked");
         QVERIFY(until([&] { return text() && text()->toPlainText() == str("Ab"); }));
-        text()->setPlainText(str("Abc"));
-        action(shop.window, "Close Project")->trigger();
+        if (isLate) {
+            const Hold hold(shop);
+            action(shop.window, "Close Project")->trigger();
+            text()->setPlainText(str("Abc"));
+        } else {
+            text()->setPlainText(str("Abc"));
+            action(shop.window, "Close Project")->trigger();
+        }
         QPointer<QMessageBox> box = question(shop.window);
         QVERIFY(box);
         QVERIFY2(box->text().startsWith(str("The text you have changed")), qPrintable(box->text()));
         QVERIFY(ReviewWindowOlder::press(box, "Cancel"));
         QTest::qWait(200);
+        if (isLate) {
+            // The project is opened again, and there the shape is not selected.
+            QVERIFY(until([&] { return shop.window.project(0)->client().view() != nullptr; }));
+            action(shop.window, "Text")->trigger();
+            const auto* written = shop.window.findChild<QPlainTextEdit*>(str("text"));
+            QVERIFY(written);
+            QCOMPARE(written->toPlainText(), str("Abc"));
+            return;
+        }
         QCOMPARE(text()->toPlainText(), str("Abc"));
         // As it was before, so there is nothing to ask.
         text()->setPlainText(str("Ab"));

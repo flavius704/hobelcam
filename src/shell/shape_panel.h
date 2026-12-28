@@ -38,6 +38,7 @@ public:
     void setFocusToFirst();
     // The text was written anew, and nobody has asked for the change yet.
     bool isTextChanged() const;
+    QString words() const;
 
 signals:
     void asked(); // for the change

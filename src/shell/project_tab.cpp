@@ -306,7 +306,7 @@ ProjectTab::ProjectTab(Hosts hosts, proto::ProjectPath path, proto::Mode mode, Q
 
 ProjectTab::~ProjectTab() = default;
 
-void ProjectTab::start(proto::Mode mode) {
+void ProjectTab::start(proto::Mode mode, bool keepsDrawing) {
     if (m_client && m_client->state() != ProjectClient::State::Ended)
         return;
     m_isLeaving = false;
@@ -319,7 +319,8 @@ void ProjectTab::start(proto::Mode mode) {
     m_patience.stop();
     closePathPanel();
     closeCheckPanel();
-    leaveTool();
+    if (!keepsDrawing)
+        leaveTool();
     m_canvas->forgetDrawn();
     m_nextSheet.clear();
     m_tried = mode;
@@ -432,8 +433,12 @@ void ProjectTab::showState() {
             }))
             emit said(tr("What was still waiting to be done was left out."));
         m_waiting.clear();
-        leaveTool();
-        showEnd();
+        // Begun after the host was asked, which has closed the project by now.
+        if (m_client->end() != ProjectClient::End::Closed ||
+            !askAboutHalfDone([this] { emit closed(); })) {
+            leaveTool();
+            showEnd();
+        }
         // No answer comes any more, and "Exporting..." would be a promise.
         for (const QString& name : std::exchange(m_exporting, {}))
             emit said(tr("%1 was not exported.").arg(name));
@@ -2414,13 +2419,28 @@ bool ProjectTab::askAboutHalfDone(std::function<void()> next) {
     withdraw(m_unfinished);
     m_closing = ask(what + u' ' + tr("Close without it?"), {tr("Close Without It")},
                     [this, next = std::move(next)](std::optional<qsizetype> answer) {
-                        if (!answer)
-                            return refuseClose();
+                        if (!answer) {
+                            refuseClose();
+                            if (m_client->state() == ProjectClient::State::Ended &&
+                                m_client->end() == ProjectClient::End::Closed)
+                                reopenWithHalfDone();
+                            return;
+                        }
                         m_leavesHalfDone = true;
                         next();
                     });
     m_closing->setDefaultButton(QMessageBox::Cancel);
     return true;
+}
+
+void ProjectTab::reopenWithHalfDone() {
+    // The shape it is about is not selected then. So it goes to the text tool.
+    if (m_shapePanel && m_shapePanel->isTextChanged())
+        m_unsentText = m_unsentText.trimmed().isEmpty()
+                           ? m_shapePanel->words()
+                           : m_unsentText + u'\n' + m_shapePanel->words();
+    const Drawing* drawing = m_canvas->drawing();
+    start(m_mode, drawing && drawing->hasWork());
 }
 
 // Also after what was given since close(), or it would be lost without a question.

@@ -123,6 +123,7 @@ void ProjectClient::connected() {
     m_frames = std::move(found.reader);
     m_rest = std::move(found.rest);
     m_seen = found.hello.isReady ? found.hello.revision : 0;
+    m_told = m_seen;
     connect(m_socket.get(), &QLocalSocket::readyRead, this, &ProjectClient::readSocket);
     connect(m_socket.get(), &QLocalSocket::disconnected, this, &ProjectClient::lost,
             Qt::QueuedConnection);
@@ -355,14 +356,19 @@ void ProjectClient::finished(const Outcome& outcome) {
         bool hasIds = false;
         for (const char* list : {"created", "changed", "deleted"})
             hasIds = hasIds || !result->value(text(list)).toArray().isEmpty();
-        fate = hasIds || isHistory(done.name) ? Asked::Fate::Done : Asked::Fate::Nothing;
+        // Moving a sheet lists nothing. But what others do is told before this if it was done
+        // before, so that a revision nobody told of is of this command.
+        const bool hasChanged = hasIds || (!done.isPreview && revision > m_told);
+        if (!done.isPreview)
+            m_told = std::max(m_told, revision);
+        fate = hasChanged || isHistory(done.name) ? Asked::Fate::Done : Asked::Fate::Nothing;
         if (done.name == u"project.undo" && !done.isPreview)
             emit undone(revision);
         if (done.name == kSaveAs)
             m_mayHaveMoved = true; // until session.file
         // If this was the next revision, nobody else made one in between, and nothing unseen
         // is in it. A preview makes none: its revision may be one by somebody else.
-        if (hasIds && !done.isPreview) {
+        if (hasChanged && !done.isPreview) {
             if (revision == m_seen + 1)
                 see(revision);
             for (const auto& each : m_seenThen)
@@ -508,6 +514,7 @@ void ProjectClient::takeNotification(const proto::Notification& notification) {
         emit othersChanged();
     } else if (method == u"activity.ended") {
         const auto ended = m_activities.extract(params.value(text("activity")).toInteger());
+        m_told = std::max<std::int64_t>(m_told, params.value(text("revision")).toInteger());
         if (ended && ended.mapped().command == u"project.undo" && !ended.mapped().isPreview &&
             params.value(text("outcome")).toString() == u"done")
             emit undone(params.value(text("revision")).toInteger());
@@ -533,6 +540,7 @@ void ProjectClient::takeView(proto::ViewReader::Step step) {
                  qUtf16Printable(m_reader.problem()));
         finish(End::Crashed);
     } else if (step == Step::Applied) {
+        m_told = std::max(m_told, m_reader.view()->revision);
         see(std::max(m_seen, m_reader.view()->revision));
         emit viewChanged();
     }

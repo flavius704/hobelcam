@@ -108,7 +108,7 @@ private:
     // Called with whether it was saved.
     using Saved = std::function<void(bool)>;
 
-    void start(proto::Mode mode);
+    void start(proto::Mode mode, bool keepsDrawing = false);
     void showState();
     void showView();
     void showSheet(const doc::Id& sheet); // or the first one if it is not there
@@ -227,6 +227,7 @@ private:
     QString halfDone() const;
     // Asks whether to close without it, and then does `next`. False if there is nothing to ask.
     bool askAboutHalfDone(std::function<void()> next);
+    void reopenWithHalfDone();
     bool isWaitedFor() const;
     void stayOpen(const proto::RpcError& why);
     void stayOpen();
