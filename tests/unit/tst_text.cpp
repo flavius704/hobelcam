@@ -721,6 +721,14 @@ void TestText::whatNoFontSets() {
                      QStringLiteral("U+%1").arg(uint{c}, 4, 16, QLatin1Char('0')).toUpper()),
                  qPrintable(made.error().message));
     }
+    // Half a character. A font may have a sign for what it does not know.
+    for (const char16_t c : {char16_t{0xd835}, char16_t{0xdc00}}) {
+        const auto made =
+            text::outlineOf(shapeOf(kNoto, QStringLiteral("a") + QChar(c) + QStringLiteral("b")));
+        QVERIFY(!made);
+        QCOMPARE(made.error().code, QStringLiteral("invalid_format"));
+        QCOMPARE(made.error().argument, QStringLiteral("text"));
+    }
     for (const QString& empty : {QString(), QStringLiteral("  "), QStringLiteral("\n")}) {
         const auto made = text::outlineOf(shapeOf(kNoto, empty));
         QVERIFY(made && made.value().empty());
