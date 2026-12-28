@@ -175,6 +175,7 @@ Result<ObjectPtr> copyWithNewIds(CommandContext& context, const Object& object) 
     copy.id = id.value();
     if (const auto* group = std::get_if<Group>(&object.content)) {
         Group children;
+        children.children.reserve(group->children.size());
         for (const ObjectPtr& child : group->children) {
             auto copied = copyWithNewIds(context, *child);
             if (!copied)

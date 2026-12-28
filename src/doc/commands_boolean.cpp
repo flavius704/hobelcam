@@ -57,6 +57,7 @@ Result<ObjectPtr> withPaths(const ObjectPtr& object, const PathEdit& make) {
             return object;
         if (changed.children.empty())
             return ObjectPtr();
+        changed.children.shrink_to_fit(); // undo keeps it
         auto copy = std::make_shared<Object>(*object);
         copy->content = std::move(changed);
         return ObjectPtr(std::move(copy));

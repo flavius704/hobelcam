@@ -109,6 +109,7 @@ Result<QJsonObject> group(CommandContext& context, const Arguments& arguments) {
         return emptySelection();
     const ObjectPlace& top = places.value().back();
     Group made;
+    made.children.reserve(places.value().size());
     for (const ObjectPlace& place : places.value()) {
         if (place.layer != top.layer)
             return refusal("other_layer",
@@ -230,6 +231,7 @@ Result<QJsonObject> reorder(CommandContext& context, const Arguments& arguments)
 ObjectPtr plain(const ObjectPtr& object, qint64& count) {
     if (const auto* group = std::get_if<Group>(&object->content)) {
         Group changed;
+        changed.children.reserve(group->children.size());
         bool any = false;
         for (const ObjectPtr& child : group->children) {
             changed.children.push_back(plain(child, count));
