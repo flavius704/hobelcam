@@ -659,13 +659,36 @@ std::optional<QString> Journal::writeHistory(RecordFile& to, const History& hist
     return std::nullopt;
 }
 
-// What a crash left while the journal was written anew. False if another program is writing it.
-bool Journal::takeLeftOver() const {
-    auto left = RecordFile::open(path() + kFresh);
-    if (auto* old = std::get_if<0>(&left))
-        (*old)->remove();
-    return std::holds_alternative<std::unique_ptr<RecordFile>>(left) ||
-           std::get<RecordFile::Problem>(left) != RecordFile::Problem::Busy;
+// Whether a crash cut it off before it was whole, so that it has nothing that the old one lacks.
+static bool isUnfinished(RecordFile& file) {
+    FileRecord record;
+    RecordFile::Read read = RecordFile::Read::Record;
+    while ((read = file.read(record, kMostToLookAt)) == RecordFile::Read::Record)
+        if (record.kind == kReady)
+            return false;
+    // Damage in its last records looks torn too, but does not make it shorter.
+    return read == RecordFile::Read::End || (read == RecordFile::Read::Torn && file.endsInRecord());
+}
+
+// What lies there under the name of a new journal: left by a crash while the journal was written
+// anew, or one that find() could not read. That one may have what the journal has lost, so it is
+// kept. Gives why the name is still taken.
+std::optional<QString> Journal::clearNewName() const {
+    const QString name = path() + kFresh;
+    auto left = RecordFile::open(name);
+    if (const auto* problem = std::get_if<RecordFile::Problem>(&left)) {
+        if (*problem == RecordFile::Problem::Missing)
+            return std::nullopt;
+        if (*problem == RecordFile::Problem::Busy)
+            return text("another program has this project open.");
+    } else if (isUnfinished(*std::get<0>(left))) {
+        std::get<0>(left)->remove();
+        return std::nullopt;
+    }
+    left = RecordFile::Problem::Missing; // Windows moves no file that is open
+    if (putAside(name))
+        return std::nullopt;
+    return text("\"%1\" cannot be put aside.").arg(name);
 }
 
 // Another file takes the place of the one there, which is whole and on the disk before.
@@ -673,8 +696,8 @@ std::optional<Error> Journal::writeAnew(const History& history) {
     if (auto error = m_folder.make())
         return error;
     const QString isBusy = text("another program has this project open.");
-    if (!takeLeftOver())
-        return cannotWrite(isBusy);
+    if (const auto why = clearNewName())
+        return cannotWrite(*why);
     auto created = RecordFile::create(path() + kFresh);
     if (const auto* why = std::get_if<QString>(&created))
         return cannotWrite(*why);
@@ -767,7 +790,7 @@ void Journal::withdraw() {
 }
 
 bool Journal::moveTo(const SavedFile& next) {
-    takeLeftOver();
+    clearNewName();
     if (!(next.path == m_saved.path) && !m_file->moveTo(m_folder.file(next.path.key()), false))
         return false;
     m_saved = next;
@@ -777,7 +800,7 @@ bool Journal::moveTo(const SavedFile& next) {
 }
 
 void Journal::remove() {
-    takeLeftOver();
+    clearNewName();
     if (m_file)
         m_isNameOurs = !m_file->remove();
     else if (m_isNameOurs)

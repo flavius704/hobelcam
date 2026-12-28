@@ -114,7 +114,7 @@ private:
                                                     const doc::Registry& commands);
     static std::optional<Glance> glanceAt(const QString& file, const QString& key);
     std::optional<doc::Error> writeAnew(const doc::History& history);
-    bool takeLeftOver() const;
+    std::optional<QString> clearNewName() const;
     std::optional<QString> writeHistory(io::RecordFile& to, const doc::History& history);
     // The announced save took place. False if the file cannot have the name.
     bool moveTo(const SavedFile& next);

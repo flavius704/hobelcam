@@ -12,6 +12,8 @@
 #include "support/test_main.h"
 #include "unit/doc_samples.h"
 
+#include <QCborMap>
+#include <QCborValue>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -329,6 +331,50 @@ class LeftOvers : public QObject {
             states, [](const auto& state) { return state.first.startsWith("rename"); });
         return last != states.end() ? last->second : Files{};
     }
+    void checkIsKept(const QString& fresh, const QByteArray& before, bool expected) const {
+        QVERIFY(!QFileInfo::exists(fresh));
+        bool isKept = false;
+        for (const QFileInfo& each : QDir(records()).entryInfoList(QDir::Files)) {
+            QFile::setPermissions(each.filePath(), QFile::ReadOwner | QFile::WriteOwner);
+            isKept = isKept || bytesOf(each.filePath()) == before;
+        }
+        QCOMPARE(isKept, expected);
+    }
+    // The same records up to the mark that says that it is whole, or up to that mark with damage in
+    // it, or all of them in a format that no version knows yet.
+    static void copyWithFault(const QString& name, const QString& fault) {
+        const bool isCutOff = fault == u"cut off";
+        const bool isMarkDamaged = fault == u"damaged mark";
+        constexpr quint32 start = 1;
+        constexpr quint32 ready = 4;
+        std::vector<io::FileRecord> records;
+        {
+            auto from = io::RecordFile::open(name);
+            io::FileRecord record;
+            while (std::get<0>(from)->read(record) == io::RecordFile::Read::Record)
+                records.push_back(record);
+        }
+        QFile::remove(name);
+        auto to = io::RecordFile::create(name);
+        for (io::FileRecord& record : records) {
+            if (isCutOff && record.kind == ready)
+                break;
+            if (fault == u"other version" && record.kind == start) {
+                QCborMap map = QCborValue::fromCbor(record.bytes).toMap();
+                map[str("format")] = 99;
+                record.bytes = map.toCborValue().toCbor();
+            }
+            if (std::get<0>(to)->append(record.kind, record.bytes))
+                qFatal("cannot be written");
+            if (isMarkDamaged && record.kind == ready)
+                break;
+        }
+        std::get<0>(to).reset();
+        if (isMarkDamaged) {
+            QByteArray bytes = bytesOf(name);
+            write(name, bytes.replace(bytes.size() - 8, 8, QByteArray(8, '\0')));
+        }
+    }
     static bool isAnew(const std::vector<QByteArray>& calls) {
         return std::ranges::any_of(calls,
                                    [](const QByteArray& call) { return call.endsWith(".new"); });
@@ -638,7 +684,8 @@ private slots:
         }
     }
 
-    // Given up: nothing of it is offered. A crash on the way offers all of it, or nothing.
+    // Given up: nothing of it is offered. A crash on the way offers all of it, or nothing. A whole
+    // new one is put aside, as only find() can tell what is in it.
     void discardedAtAnyCall() {
         auto open = edited();
         write(freshOf("a.hbl"), bytesOf(journalOf("a.hbl")));
@@ -647,7 +694,12 @@ private slots:
         open->journal->remove();
         rest();
         const auto states = std::move(watched().states);
-        QVERIFY(filesIn(records()).empty());
+        const Files left = filesIn(records());
+        QVERIFY(std::ranges::all_of(
+            left, [](const auto& each) { return each.first.contains(str(".new.damaged-")); }));
+        QVERIFY(left.size() <= 1);
+        const auto offered = find("a.hbl");
+        QVERIFY(offered && !offered.value());
         QVERIFY(states.size() >= 2);
         for (const auto& [call, files] : states) {
             restore(files);
@@ -1107,6 +1159,72 @@ private slots:
             }
         qInfo("%d pairs, %lld lose something", pairs, static_cast<long long>(lost.size()));
         QVERIFY2(lost.isEmpty(), lost.mid(0, 6).join("; "));
+    }
+
+    // A new one that nobody could read when the project was opened. It may have the changes that
+    // the old one has lost, so nothing that is done in the old one deletes it.
+    void whatCannotBeReadIsKept_data() {
+        QTest::addColumn<QString>("fault");
+        QTest::addColumn<QString>("next");
+        for (const char* fault :
+             {"damaged", "damaged mark", "no permission", "other version", "cut off"})
+            for (const char* next :
+                 {"save", "save elsewhere", "discard", "write anew", "old one gone"})
+                QTest::addRow("%s, %s", fault, next) << str(fault) << str(next);
+    }
+    void whatCannotBeReadIsKept() {
+        QFETCH(QString, fault);
+        QFETCH(QString, next);
+        const auto open = withDiskError();
+        restore(justBeforeTheExchange(*open));
+        open->journal.reset();
+        const QString fresh = freshOf("a.hbl");
+        if (fault == u"damaged") {
+            QByteArray bytes = bytesOf(fresh);
+            bytes.replace(bytes.size() / 2, 20, QByteArray(20, '\0'));
+            write(fresh, bytes);
+        } else if (fault != u"no permission") {
+            copyWithFault(fresh, fault);
+        }
+        const QByteArray before = bytesOf(fresh);
+        QVERIFY(!before.isEmpty());
+        if (fault == u"no permission")
+            QVERIFY(QFile::setPermissions(fresh, {}));
+
+        const bool isGone = next == u"old one gone";
+        if (isGone)
+            QVERIFY(QFile::remove(journalOf("a.hbl")));
+        auto found = find("a.hbl");
+        QVERIFY(found);
+        QCOMPARE(found.value().has_value(), !isGone);
+        if (isGone) { // the project is opened, and its first change begins a journal
+            Open anew(m_registry, folder(),
+                      SavedFile{path("a.hbl"), io::fileHash(file("a.hbl")), std::int64_t(0)});
+            QCOMPARE(anew.random(1), QString());
+            checkIsKept(fresh, before, fault != u"cut off");
+            return;
+        }
+        Open old(*std::move(found).value());
+        const auto save = [&](const char* name) {
+            old.journal->saving(
+                {path(name), io::contentHash("saved"), old.session->history().revision});
+            write(file(name), "saved");
+            old.journal->saved();
+        };
+        if (next == u"save") {
+            save("a.hbl");
+        } else if (next == u"save elsewhere") {
+            save("c.hbl");
+        } else if (next == u"discard") {
+            old.journal->remove();
+        } else {
+            watch([](const QByteArray& call, int) { return call.startsWith("fsync"); });
+            old.journal->saving({path("a.hbl"), io::contentHash("new"), std::int64_t(4)});
+            rest();
+            old.journal->notSaved();
+            QCOMPARE(old.random(90), QString());
+        }
+        checkIsKept(fresh, before, fault != u"cut off");
     }
 };
 
