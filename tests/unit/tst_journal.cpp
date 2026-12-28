@@ -780,6 +780,30 @@ private slots:
         QCOMPARE(codeOfFind("c.hbl"), str("damaged"));
     }
 
+    // The same project was saved elsewhere twice, and both times the program ended behind it.
+    void savesElsewhereTwice() {
+        const QByteArray hash = io::contentHash("new");
+        for (const char* name : {"b.hbl", "c.hbl"}) {
+            Open open(m_registry, folder(), {path("a.hbl"), {}, {}});
+            QCOMPARE(open.random(1), QString());
+            open.journal->saving({path(name), hash, 1});
+            write(file(name), "new");
+            open.journal->saved();
+        }
+        const auto setAge = [this](const char* name, int days) {
+            QFile journal(journalOf(name));
+            return journal.open(QFile::ReadWrite) &&
+                   journal.setFileTime(QDateTime::currentDateTime().addDays(-days),
+                                       QFileDevice::FileModificationTime);
+        };
+        const QString b = path("b.hbl").toPass();
+        const QString c = path("c.hbl").toPass();
+        QVERIFY(setAge("b.hbl", 2) && setAge("c.hbl", 1));
+        QCOMPARE(Journal::movedFrom(folder(), path("a.hbl")), (QStringList{c, b}));
+        QVERIFY(setAge("c.hbl", 3));
+        QCOMPARE(Journal::movedFrom(folder(), path("a.hbl")), (QStringList{b, c}));
+    }
+
     // ---- When it cannot be written
 
     void unsafeFolder() {

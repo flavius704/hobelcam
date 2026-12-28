@@ -238,6 +238,181 @@ private slots:
         QVERIFY(followed > 0);
 #endif
     }
+
+    // The disk with the new file is taken out before Reopen. Where the changes went is said then,
+    // and neither the old file without them nor an older copy is shown in their place.
+    void reopensWithoutTheOtherFile() {
+#ifndef HOBEL_DYING_HOST
+        QSKIP("Only on Linux.");
+#else
+        qputenv("HOBEL_TEST_FILES", "1");
+        QStringList wrong;
+        QStringList went;
+        int first = 1;
+        int last = 0;
+        for (int point = 0; point <= last; point = std::max(point + 1, first)) {
+            m_dir = std::make_unique<QTemporaryDir>();
+            const QString a = file(str("a.hbl"));
+            const QString b = file(str("b.hbl"));
+            {
+                MainWindow window(hosts(HOBEL_PROGRAM));
+                window.show();
+                window.newProject({600, 400});
+                ProjectTab* tab = window.project(0);
+                QVERIFY(until([&] { return isShown(tab); }));
+                QVERIFY(draw(tab) && saveAs(tab, a).isEmpty());
+                const QString old = file(str("old.hbl"));
+                QVERIFY(draw(tab) && saveAs(tab, old).isEmpty());
+                QVERIFY(killHost(old) && hasStopped(tab));
+            }
+            const QString log = file(str("calls"));
+            qputenv("HOBEL_DIE_AT", QByteArray::number(point));
+            if (point == 0)
+                qputenv("HOBEL_DIE_LOG", QFile::encodeName(log));
+            const auto off = qScopeGuard([] {
+                qunsetenv("HOBEL_DIE_AT");
+                qunsetenv("HOBEL_DIE_LOG");
+            });
+            MainWindow window(hosts(HOBEL_DYING_HOST));
+            window.show();
+            window.openProject(a);
+            ProjectTab* tab = window.project(0);
+            (void)until([&] { return isShown(tab) || tab->client().state() == State::Ended; });
+            const bool isReady = isShown(tab) && draw(tab);
+            if (point == 0)
+                first = std::max(1, linesOf(log) - 1);
+            if (!isReady)
+                continue;
+            const int shown = objectsIn(tab->client());
+            const QString code = saveAs(tab, b);
+            qunsetenv("HOBEL_DIE_AT");
+            qunsetenv("HOBEL_DIE_LOG");
+            if (code != u"gone") {
+                if (point == 0)
+                    last = linesOf(log) + 2;
+                (void)killHost(tab->client().path());
+                continue;
+            }
+            QVERIFY(hasStopped(tab));
+            if (QFileInfo::exists(b))
+                QVERIFY(QFile::rename(b, file(str("elsewhere"))));
+            QVERIFY(press(tab, "Reopen"));
+            const auto* message = tab->findChild<QLabel*>(str("message"));
+            QVERIFY(until([&] {
+                return isShown(tab) ||
+                       (tab->client().state() == State::Ended &&
+                        tab->client().end() == ProjectClient::End::Failed && message->isVisible() &&
+                        message->text() != u"This project stopped working.");
+            }));
+            if (!isShown(tab)) {
+                went << str("%1:said").arg(point);
+                continue;
+            }
+            const QString name = tab->client().shownPath().section(u'/', -1);
+            went << str("%1:%2").arg(point).arg(name);
+            if (name != u"a.hbl" || objectsIn(tab->client()) != shown)
+                wrong << str("died at %1: %2 of %3 objects, in %4")
+                             .arg(point)
+                             .arg(objectsIn(tab->client()))
+                             .arg(shown)
+                             .arg(name);
+            (void)killHost(tab->client().path());
+        }
+        qInfo("points %d to %d, %s", first, last, qPrintable(went.join(u' ')));
+        QVERIFY2(wrong.isEmpty(), qPrintable(wrong.join(u'\n')));
+        QVERIFY(went.join(u' ').contains(u":said"));
+#endif
+    }
+
+    // A project that nobody has changed since it was opened has no recovery data. If the host dies
+    // before the new file is there, nothing has moved, and what an earlier crash has left of the
+    // same project is about another day.
+    void reopensWithoutChanges_data() {
+        QTest::addColumn<bool>("isOlderAround");
+        QTest::newRow("no older save-as") << false;
+        QTest::newRow("an older save-as") << true;
+    }
+    void reopensWithoutChanges() {
+#ifndef HOBEL_DYING_HOST
+        QSKIP("Only on Linux.");
+#else
+        QFETCH(const bool, isOlderAround);
+        qputenv("HOBEL_TEST_FILES", "1");
+        QStringList wrong;
+        QStringList went;
+        int first = 1;
+        int last = 0;
+        for (int point = 0; point <= last; point = std::max(point + 1, first)) {
+            m_dir = std::make_unique<QTemporaryDir>();
+            const QString a = file(str("a.hbl"));
+            for (int i = 0; i < 2; ++i) {
+                MainWindow window(hosts(HOBEL_PROGRAM));
+                window.show();
+                i == 0 ? window.newProject({600, 400}) : window.openProject(a);
+                ProjectTab* tab = window.project(0);
+                QVERIFY(until([&] { return isShown(tab); }));
+                if (i == 0) {
+                    QVERIFY(draw(tab) && saveAs(tab, a).isEmpty());
+                    QVERIFY(killHost(a) && hasStopped(tab));
+                } else if (isOlderAround) {
+                    const QString old = file(str("old.hbl"));
+                    QVERIFY(draw(tab));
+                    QCOMPARE(saveAs(tab, old), QString());
+                    QVERIFY(killHost(old) && hasStopped(tab));
+                    const auto known = ProjectPath::of(a, ProjectPath::For::Existing);
+                    QVERIFY(known);
+                    QCOMPARE(hobel::host::Journal::movedFrom(hobel::host::JournalFolder::ofUser(),
+                                                             known.value())
+                                 .size(),
+                             1);
+                }
+            }
+            const QString log = file(str("calls"));
+            qputenv("HOBEL_DIE_AT", QByteArray::number(point));
+            if (point == 0)
+                qputenv("HOBEL_DIE_LOG", QFile::encodeName(log));
+            const auto off = qScopeGuard([] {
+                qunsetenv("HOBEL_DIE_AT");
+                qunsetenv("HOBEL_DIE_LOG");
+            });
+            MainWindow window(hosts(HOBEL_DYING_HOST));
+            window.show();
+            window.openProject(a);
+            ProjectTab* tab = window.project(0);
+            (void)until([&] { return isShown(tab) || tab->client().state() == State::Ended; });
+            if (point == 0)
+                first = std::max(1, linesOf(log) - 1);
+            if (!isShown(tab))
+                continue;
+            const QString code = saveAs(tab, file(str("b.hbl")));
+            qunsetenv("HOBEL_DIE_AT");
+            qunsetenv("HOBEL_DIE_LOG");
+            if (code != u"gone") {
+                if (point == 0)
+                    last = linesOf(log) + 2;
+                (void)killHost(tab->client().path());
+                continue;
+            }
+            QVERIFY(hasStopped(tab));
+            const bool isWritten = QFileInfo::exists(file(str("b.hbl")));
+            QVERIFY(press(tab, "Reopen"));
+            // It first ends once more, as there is nothing to recover.
+            (void)until([&] { return isShown(tab); }, 8000);
+            const QString name = tab->client().shownPath().section(u'/', -1);
+            went << str("%1%2:%3").arg(point).arg(isWritten ? str("+") : QString(), name);
+            if (!isShown(tab))
+                wrong << str("died at %1: not open again, %2")
+                             .arg(point)
+                             .arg(tab->findChild<QLabel*>(str("message"))->text());
+            else if (name != u"b.hbl" && name != u"a.hbl") // the same is in both
+                wrong << str("died at %1: %2 is shown").arg(point).arg(name);
+            (void)killHost(tab->client().path());
+        }
+        qInfo("points %d to %d, %s", first, last, qPrintable(went.join(u' ')));
+        QVERIFY2(wrong.isEmpty(), qPrintable(wrong.join(u'\n')));
+        QVERIFY(!went.isEmpty());
+#endif
+    }
 };
 
 HOBEL_WIDGET_TEST_MAIN(MovedProjectsReview)
