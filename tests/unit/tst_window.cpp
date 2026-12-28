@@ -7993,8 +7993,8 @@ private slots:
             const qint64 now = timer.elapsed();
             qInfo("%s after %lld ms, usually %lld", isClosed ? "closed" : "wanted letters",
                   static_cast<long long>(now), static_cast<long long>(usual));
-            // Closing makes no letters. The slow ones take about six times as long as these, so that
-            // to wait for them is over either limit.
+            // Closing makes no letters. The slow ones take about six times as long as these, so
+            // that to wait for them is over either limit.
             QVERIFY(now < 1000 + (isClosed ? 1 : 3) * usual);
         }
     }
