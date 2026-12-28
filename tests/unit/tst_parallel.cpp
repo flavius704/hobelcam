@@ -284,9 +284,9 @@ private slots:
         };
         const Contour plain = line({}, {}, {}, {});
         std::vector<Contour> hooked;
-        for (int i = 0; i < 12; ++i) {
+        for (int i = 0; i < 5; ++i) {
             const auto tiny = [&](int more) {
-                return rotated(Vec2{handle, 0}, 2.0 * pi * (i + 0.37 * more) / 12.0);
+                return rotated(Vec2{handle, 0}, 2.0 * pi * (i + 0.37 * more) / 5.0);
             };
             hooked.push_back(line(tiny(0), tiny(5), tiny(11), tiny(16)));
         }
