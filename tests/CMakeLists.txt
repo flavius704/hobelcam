@@ -138,6 +138,7 @@ hobel_test(tst_doc_transform SOURCES unit/tst_doc_transform.cpp unit/doc_samples
 hobel_test(tst_text SOURCES unit/tst_text.cpp unit/doc_samples.h DEPENDS hobel_text)
 hobel_test(review_long_lines SOURCES unit/review_long_lines.cpp DEPENDS hobel_text)
 hobel_test(review_font_names SOURCES unit/review_font_names.cpp DEPENDS hobel_text)
+hobel_test(review_unnamed_weight SOURCES unit/review_unnamed_weight.cpp DEPENDS hobel_text)
 hobel_test(tst_curve_text SOURCES unit/tst_curve_text.cpp unit/doc_samples.h
     DEPENDS hobel_text hobel_io)
 # The rules of the format for a text along a curve, worked out again without the program (6 s).
