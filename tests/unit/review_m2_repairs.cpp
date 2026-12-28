@@ -4,7 +4,7 @@
 #include "io/dxf_read.h"
 #include "io/pdf_read.h"
 #include "io/svg_read.h"
-#include "support/test_main.h"
+#include "support/test_parts.h"
 
 #include <QStringEncoder>
 #include <QTest>
@@ -327,34 +327,23 @@ private slots:
 
     // Packed, this is a file of 4 kB. The numbers belong to no instruction, and the form is drawn
     // again until the limit stops it.
-    void numbersInAFormDrawnAgain_data() {
-        QTest::addColumn<QByteArray>("content");
-        QTest::newRow("numbers") << QByteArray("1 ").repeated(1'900'000);
-        QTest::newRow("dictionaries in an array")
-            << '[' + QByteArray("<</a<<>>>>").repeated(660'000) + ']';
-        QTest::newRow("arrays in arrays")
-            << (QByteArray(15, '[') + QByteArray(15, ']')).repeated(126'000);
-        QTest::newRow("arrays in place of names")
-            << "<<" + QByteArray("[]").repeated(1'900'000) + ">>";
-        QTest::newRow("arrays in an inline image")
-            << "BI /a [" + QByteArray("[[]]").repeated(900'000) + "] ID EI ";
-        // The word at the end closes all of them, and each one looks for it from the last bracket.
-        QTest::newRow("a gap in many arrays")
-            << (QByteArray(64, '[') + QByteArray(400'000, ' ') + "endobj ").repeated(9);
+    // One function each, or together they would take longer than a test may.
+    void numbersInAFormDrawnAgain() { drawnAgain(QByteArray("1 ").repeated(1'900'000)); }
+    void dictionariesInAFormDrawnAgain() {
+        drawnAgain('[' + QByteArray("<</a<<>>>>").repeated(660'000) + ']');
     }
-    void numbersInAFormDrawnAgain() {
-        QFETCH(QByteArray, content);
-        const auto packed = [](const QByteArray& bytes, const QByteArray& entries) {
-            return streamOf(qCompress(bytes, 9).sliced(4), entries + "/Filter/FlateDecode");
-        };
-        const QByteArray file =
-            pdfOf({{1, "<</Type/Catalog/Pages 2 0 R>>"},
-                   {2, "<</Type/Pages/Kids[3 0 R]>>"},
-                   {3, "<</Type/Page/Contents 4 0 R/Resources<</XObject<</F 5 0 R>>>>>>"},
-                   {4, packed(QByteArray("/F Do ").repeated(400), {})},
-                   {5, packed(content, "/Type/XObject/Subtype/Form/BBox[0 0 99 99]")}});
-        QVERIFY(file.size() < 20'000);
-        QVERIFY(ends([file] { readPdf(file, {}); }, std::chrono::seconds(60)));
+    void arraysInAFormDrawnAgain() {
+        drawnAgain((QByteArray(15, '[') + QByteArray(15, ']')).repeated(126'000));
+    }
+    void arraysInPlaceOfNamesDrawnAgain() {
+        drawnAgain("<<" + QByteArray("[]").repeated(1'900'000) + ">>");
+    }
+    void arraysInAnInlineImageDrawnAgain() {
+        drawnAgain("BI /a [" + QByteArray("[[]]").repeated(900'000) + "] ID EI ");
+    }
+    // The word at the end closes all of them, and each one looks for it from the last bracket.
+    void gapInManyArraysDrawnAgain() {
+        drawnAgain((QByteArray(64, '[') + QByteArray(400'000, ' ') + "endobj ").repeated(9));
     }
 
     // All objects are at the same place in a stream of objects, which is 4 kB when packed. The
@@ -379,7 +368,22 @@ private slots:
         QVERIFY(file.size() < 20'000);
         QVERIFY(ends([file] { readPdf(file, {}); }));
     }
+
+private:
+    static void drawnAgain(const QByteArray& content) {
+        const auto packed = [](const QByteArray& bytes, const QByteArray& entries) {
+            return streamOf(qCompress(bytes, 9).sliced(4), entries + "/Filter/FlateDecode");
+        };
+        const QByteArray file =
+            pdfOf({{1, "<</Type/Catalog/Pages 2 0 R>>"},
+                   {2, "<</Type/Pages/Kids[3 0 R]>>"},
+                   {3, "<</Type/Page/Contents 4 0 R/Resources<</XObject<</F 5 0 R>>>>>>"},
+                   {4, packed(QByteArray("/F Do ").repeated(400), {})},
+                   {5, packed(content, "/Type/XObject/Subtype/Form/BBox[0 0 99 99]")}});
+        QVERIFY(file.size() < 20'000);
+        QVERIFY(ends([file] { readPdf(file, {}); }, std::chrono::seconds(60)));
+    }
 };
 
-HOBEL_TEST_MAIN(ReviewM2Repairs)
+HOBEL_PARTS_TEST_MAIN(ReviewM2Repairs)
 #include "review_m2_repairs.moc"
