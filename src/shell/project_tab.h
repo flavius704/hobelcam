@@ -80,6 +80,7 @@ public:
     void redo();
     // Null while there is no picture.
     const proto::ViewSheet* shownSheet() const;
+    const proto::ViewSheet* sheetInSight() const; // also if nothing can be done with it now
     bool hasSelection() const;
     bool isDrawing() const; // something is begun and not finished yet
     // The selected objects of the sheet that is shown. `to` as arrange.reorder takes it.
@@ -159,6 +160,7 @@ private:
         std::function<void()> act;
         std::function<void()> giveUp = {}; // called if Undo takes it back
         bool isRedo = false;               // of the kind History
+        bool isLeftOut = false;            // by "Close Without Waiting"
     };
     // Lets an order about what is selected take its turn. `act` keeps the last argument until
     // its tool has selected something.
@@ -189,7 +191,7 @@ private:
                   int leftOut = 0);
     std::vector<doc::Id> fromTheBack(std::vector<doc::Id> ids) const; // as the picture has them now
     void draw(const DrawCall& call, int number);
-    const proto::ViewLayer* activeLayer() const; // or null
+    const proto::ViewLayer* activeLayer() const; // or null, also while the host is asked to close
     QString whyNotDrawn() const;                 // empty if it can be
     void showDrawing();
     void leaveTool();
@@ -212,6 +214,9 @@ private:
     void bringBackRefused(); // if there is room for it by now
     void bringBackUnplaced();
     bool takesOrders() const; // or lets them wait, as while the host is asked to close
+    // Whether an order about what is shown has to wait: for the picture, or for the host's answer
+    // to whether the project can be closed.
+    bool isWaiting() const;
     void changeShape();
     void goToNumbers(); // with the keyboard, as soon as they are there
     void beginToEditNodes();
@@ -265,6 +270,8 @@ private:
     void closeInTurn();         // or not yet
     // What the person has begun and the project knows nothing of, in words, or nothing.
     QString halfDone() const;
+    // All that halfDone() is about, to see whether something has come to it.
+    QJsonArray halfDoneParts() const;
     // Asks whether to close without it, and then does `next`. False if there is nothing to ask.
     bool askAboutHalfDone(std::function<void()> next);
     void keepShapeText(); // that is changed and not applied, when its shape is about to go
@@ -283,11 +290,14 @@ private:
     void tell(const QString& what, const proto::RpcError& error);
     QString nameOfFile() const;
     QString nameToExport() const; // without the ending
+    std::optional<proto::ProjectPath> movedTo() const;
 
     Hosts m_hosts;
     // How to open it when there is nothing to recover.
     proto::ProjectPath m_path;
     bool m_mayHaveMoved = false; // when it stopped, see ProjectClient
+    QString m_movesTo;           // the same
+    QString m_movedFrom;         // the name before, until the person has been told of the new one
     proto::Mode m_mode; // how to begin without recovering
     QJsonObject m_args;
     proto::Mode m_tried;          // by the client there is
@@ -299,11 +309,13 @@ private:
     bool m_wasDrawing = false;           // then too
     bool m_isLeaving = false;            // close() has begun
     bool m_closeWaits = false;           // it lets everything else have its turn first
-    bool m_leavesHalfDone = false;       // or without what is not finished or placed
+    std::optional<QJsonArray> m_leftHalfDone; // or without this, as it was then
     QElapsedTimer m_changedWhileAsked;   // valid if the project was, since close()
+    QElapsedTimer m_othersCame; // valid if they did since close(), or a question named them anew
+    bool m_isShared = false;             // that question names others
     bool m_hasDiscarded = false;         // the last try to close was to throw the changes away
     bool m_isTooLate = false;            // something was asked for after the host had agreed
-    std::int64_t m_toldOf = 0;           // the newest revision that its question has told of
+    std::int64_t m_toldOf = 0; // the newest revision that its question has told of, 0 before it
     bool m_leavesOut = false;            // the person has chosen to close without what waits
     bool m_hasNotes = false;  // they have been shown
     QJsonArray m_disconnect;  // clients that the person has agreed to disconnect by that
@@ -386,7 +398,11 @@ private:
     IdSet m_nodesOf;
     std::deque<Waiting> m_waiting;
     // Drawings that the host has and has not answered, by their numbers: what brings them back.
-    std::map<int, std::function<void()>> m_unanswered;
+    struct Unanswered {
+        std::function<void()> giveUp;
+        bool isLeftOut = false; // by "Close Without Waiting"
+    };
+    std::map<int, Unanswered> m_unanswered;
     bool m_isCarryingOut = false; // one of them
     bool m_hasLeftOut = false;    // some of them, because of what was refused last
     QPointer<CheckPanel> m_checkPanel;

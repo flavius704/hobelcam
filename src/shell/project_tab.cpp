@@ -386,6 +386,12 @@ void ProjectTab::start(proto::Mode mode) {
         if (!m_client->isUntitled())
             if (const auto path = proto::ProjectPath::of(m_client->shownPath(),
                                                          proto::ProjectPath::For::Existing)) {
+                // Found under the old name, as the program ended when the file had been written
+                // and the recovery data had not followed yet.
+                if (m_tried == proto::Mode::Recover && !m_hasNotes && m_movedFrom.isEmpty() &&
+                    path.value().key() != m_path.key())
+                    m_movedFrom = m_path.isUntitled() ? tr("Untitled")
+                                                      : QFileInfo(m_path.file()).completeBaseName();
                 m_path = path.value();
                 m_mode = proto::Mode::Open;
                 m_args = {};
@@ -449,33 +455,46 @@ void ProjectTab::showState() {
         delete m_importing;
         delete m_pathPanel;
         delete m_checkPanel;
-        const bool hasWaited = std::ranges::any_of(m_waiting, [](const Waiting& each) {
+        // Only what waited when the person chose to close without it. More may have come since.
+        const bool isClosed = m_client->end() == ProjectClient::End::Closed;
+        const bool isWithout = isClosed && m_leavesOut;
+        const auto isWork = [](const Waiting& each) {
             return isEdit(each.kind) || each.kind == Waiting::Kind::History ||
                    each.kind == Waiting::Kind::File;
+        };
+        const bool isAnyWork = std::ranges::any_of(m_waiting, isWork);
+        const bool hasWaited = std::ranges::any_of(m_waiting, [&](const Waiting& each) {
+            return isWork(each) && !(isWithout && each.isLeftOut);
         });
+        // Neither the button nor the last arrow key comes up in time.
+        const bool isChanging = m_canvas->isChanging();
+        if (isChanging) {
+            m_canvas->letGo();
+            m_canvas->leaveGesture();
+        }
         // What was drawn and written is there to be placed again, unless the person has closed the
         // project without waiting for it. Nobody knows whether the host still did what it has not
         // answered. Placed twice is better than lost.
-        const bool isLeftOut = m_leavesOut && m_client->end() == ProjectClient::End::Closed;
-        for (const auto& [number, giveUp] : std::exchange(m_unanswered, {}))
-            if (!isLeftOut)
-                giveUp();
-        for (const Waiting& each : std::exchange(m_waiting, {}))
-            if (each.giveUp && !isLeftOut)
+        for (const auto& [number, each] : std::exchange(m_unanswered, {}))
+            if (!(isWithout && each.isLeftOut))
                 each.giveUp();
-        const bool isUnanswered = m_copy && m_copy->giveUp();
+        for (const Waiting& each : std::exchange(m_waiting, {}))
+            if (each.giveUp && !(isWithout && each.isLeftOut))
+                each.giveUp();
+        const bool isUnanswered = m_copy && m_copy->giveUp(!isWithout);
         // The host had already agreed to close. Then only the person can say whether that is well,
         // unless all of it was to be thrown away.
-        m_isTooLate = m_client->end() == ProjectClient::End::Closed && !m_leavesOut &&
-                      !m_hasDiscarded && (hasWaited || isUnanswered || m_panel->isNaming());
+        m_isTooLate = isClosed && !m_hasDiscarded &&
+                      (hasWaited || isUnanswered || isChanging || m_panel->isNaming());
         const QStringList words = std::exchange(m_lostWords, {});
         const bool isMissing =
-            std::exchange(m_isMissing, false) || isUnanswered || m_panel->isNaming() ||
+            std::exchange(m_isMissing, false) || isUnanswered || isChanging ||
+            m_panel->isNaming() ||
             (m_shapePanel && !m_shapePanel->isTextChanged() && m_shapePanel->call());
         QStringList left;
-        if (hasWaited && !m_isTooLate)
+        if (isAnyWork && !m_isTooLate)
             left += tr("What was still waiting to be done was left out.");
-        if (!isLeftOut) {
+        if (!isWithout || m_isTooLate) {
             for (const QString& each : words)
                 keepWords(each);
             if (isMissing && !m_isTooLate)
@@ -488,8 +507,7 @@ void ProjectTab::showState() {
         if (!left.isEmpty())
             emit said(left.join(u' '));
         // Begun after the host was asked, which has closed the project by now.
-        if (m_client->end() != ProjectClient::End::Closed ||
-            !askAboutHalfDone([this] { emit closed(); })) {
+        if (!isClosed || !askAboutHalfDone([this] { emit closed(); })) {
             keepShapeText();
             if (const Drawing* drawing = m_canvas->drawing(); !drawing || !drawing->hasWork())
                 leaveTool();
@@ -503,6 +521,28 @@ void ProjectTab::showState() {
     emit changed();
 }
 
+// Where the host that found nothing under the old path says the project went.
+std::optional<proto::ProjectPath> ProjectTab::movedTo() const {
+    using proto::ProjectPath;
+    const QJsonObject& told = m_client->error().data;
+    QStringList files{told.value(text("moved_to")).toString()};
+    for (const QJsonValue& file : told.value(text("also_moved_to")).toArray())
+        files << file.toString();
+    const auto asked = ProjectPath::of(m_movesTo, ProjectPath::For::Existing);
+    std::optional<ProjectPath> newest;
+    for (const QString& file : files) {
+        const auto path = ProjectPath::of(file, ProjectPath::For::Existing);
+        if (!path)
+            continue;
+        // The others only go by the times of the files.
+        if (asked && asked.value().key() == path.value().key())
+            return path.value();
+        if (!newest)
+            newest = path.value();
+    }
+    return newest;
+}
+
 void ProjectTab::showEnd() {
     using End = ProjectClient::End;
     using proto::Mode;
@@ -514,17 +554,18 @@ void ProjectTab::showEnd() {
     const doc::Error& error = m_client->error();
     const bool wasRecovering = m_tried == Mode::Recover;
     // A host that stopped while it brought the project back has said nothing new about that.
-    if (end != End::Failed)
-        m_mayHaveMoved =
-            m_client->mayHaveMoved() || (m_mayHaveMoved && wasRecovering && !m_client->view());
+    if (end != End::Failed && (m_client->mayHaveMoved() || !wasRecovering || m_client->view())) {
+        m_mayHaveMoved = m_client->mayHaveMoved();
+        m_movesTo = m_client->movesTo();
+    }
     if (end == End::Failed && wasRecovering && error.code == u"not_found" && !m_isLeaving) {
         // It stopped just after a save-as, and what is under the old path is older. Only if this
         // window has seen one begin: such a trace can also be from another day.
-        const QString file = error.data.value(text("moved_to")).toString();
-        const bool hasMoved = m_mayHaveMoved && !file.isEmpty();
+        const bool hasMoved = m_mayHaveMoved && error.data.contains(text("moved_to"));
         if (hasMoved)
-            if (const auto path = proto::ProjectPath::of(file, proto::ProjectPath::For::Existing)) {
-                m_path = path.value();
+            if (const auto path = movedTo()) {
+                m_movedFrom = nameOfFile();
+                m_path = *path;
                 m_mode = Mode::Open;
                 m_args = {};
                 start(Mode::Recover);
@@ -578,6 +619,9 @@ void ProjectTab::showNotes() {
     if (std::exchange(m_hasNotes, true))
         return;
     QStringList lines;
+    if (const QString before = std::exchange(m_movedFrom, {}); !before.isEmpty())
+        lines << tr("%1 was saved as %2 before the project stopped. This is %2.")
+                     .arg(before, nameOfFile());
     if (m_client->isRecovered() && m_client->hasUnsaved())
         lines << tr("The changes that were not saved are back. Save the project to keep them.");
     if (!m_client->interrupted().isEmpty())
@@ -640,8 +684,9 @@ bool ProjectTab::isHeldUp(Waiting::Kind kind) const {
     using Kind = Waiting::Kind;
     if (needsPicture(kind) && m_copy->isBehind())
         return true;
-    // The client takes nothing then. The host may yet refuse to close.
-    if (m_client->state() == ProjectClient::State::Closing)
+    // The client takes nothing then. The host may yet refuse to close. What a choice is about is
+    // still as it is shown, and the host is not asked.
+    if (m_client->state() == ProjectClient::State::Closing && kind != Kind::Choice)
         return true;
     // Whether there are nodes at all, the host has yet to say.
     return (kind == Kind::Order || kind == Kind::Choice) && !m_nodesOf.isEmpty() && !m_asked.paths;
@@ -752,6 +797,10 @@ bool ProjectTab::takesOrders() const {
     return isReady() || m_client->state() == ProjectClient::State::Closing;
 }
 
+bool ProjectTab::isWaiting() const {
+    return m_copy->isBehind() || m_client->state() == ProjectClient::State::Closing;
+}
+
 void ProjectTab::edit(const PanelEdit& edit) {
     if (!takesOrders())
         return;
@@ -805,7 +854,11 @@ bool ProjectTab::hasSelection() const {
 }
 
 const proto::ViewSheet* ProjectTab::shownSheet() const {
-    if (!isReady() || !m_copy || !m_copy->view())
+    return isReady() ? sheetInSight() : nullptr;
+}
+
+const proto::ViewSheet* ProjectTab::sheetInSight() const {
+    if (!m_copy || !m_copy->view())
         return nullptr;
     const auto& sheets = m_copy->view()->sheets;
     const auto shown = std::ranges::find(sheets, m_canvas->sheet(), &proto::ViewSheet::id);
@@ -948,7 +1001,9 @@ void ProjectTab::moveBy(const std::vector<doc::Id>& ids, int layers, const doc::
 
 void ProjectTab::usePathTool(const PathTool& tool) {
     const bool takesClicks = tool.clicks != PathTool::Clicks::None;
-    if (!isReady() || (!takesClicks && !tool.isAboutSheet && takeSelected().empty()))
+    // One that asks for numbers does nothing yet, so nothing is lost if its strip does not open.
+    if ((tool.fields.empty() ? !takesOrders() : !isReady()) ||
+        (!takesClicks && !tool.isAboutSheet && takeSelected().empty()))
         return;
     m_canvas->leaveGesture();
     if (tool.fields.empty()) {
@@ -1143,7 +1198,7 @@ void ProjectTab::showPanels() {
 // ---- Single corners
 
 bool ProjectTab::isAtCorners() const {
-    return m_pathPanel && m_pathPanel->tool().clicks != PathTool::Clicks::None && isReady();
+    return m_pathPanel && m_pathPanel->tool().clicks != PathTool::Clicks::None && takesOrders();
 }
 
 CornerPicker::Look ProjectTab::showCorner(std::optional<geom::Vec2> point) {
@@ -1185,7 +1240,7 @@ void ProjectTab::pickCorner(geom::Vec2 point) {
         return carryOut(look, point);
     }
     dropLastClick();
-    if (!m_copy->isBehind())
+    if (!isWaiting())
         return carryOut(look, point);
     const NextClick next{m_canvas->sheet(), point, *look.cut, m_corners.keptAt()};
     inTurn({Waiting::Kind::Click, [this, next] { pickNext(next); }});
@@ -1387,7 +1442,8 @@ void ProjectTab::leaveTool() {
 }
 
 const proto::ViewLayer* ProjectTab::activeLayer() const {
-    const proto::ViewSheet* sheet = shownSheet();
+    // What is drawn while the host is asked to close waits for its answer.
+    const proto::ViewSheet* sheet = takesOrders() ? sheetInSight() : nullptr;
     if (!sheet)
         return nullptr;
     const auto layer = std::ranges::find(sheet->layers, sheet->activeLayer, &proto::ViewLayer::id);
@@ -1561,7 +1617,7 @@ void ProjectTab::draw(const DrawCall& call, int number) {
     };
     inTurn({Waiting::Kind::Edit,
             [this, number, command = call.command, args, reply, isNotDrawn] {
-                m_unanswered.emplace(number, isNotDrawn);
+                m_unanswered.insert_or_assign(number, Unanswered{isNotDrawn});
                 m_copy->run(command, args, reply);
             },
             isNotDrawn});
@@ -1596,17 +1652,19 @@ Scissors::Cut ProjectTab::showCut(geom::Vec2 point) {
 }
 
 void ProjectTab::cut(geom::Vec2 point) {
-    if (!m_cutPanel || !isReady())
+    if (!m_cutPanel || !takesOrders())
         return;
     dropLastClick();
-    if (!m_copy->isBehind())
+    if (!isWaiting())
         return carryOut(showCut(point), point);
     // What was clicked before stays marked, so this one is not.
     if (const Scissors::Cut cut = cutAt(point); cut.piece)
         inTurn({Waiting::Kind::Click,
                 [this, next = NextClick{m_canvas->sheet(), point, *cut.piece}] { cutNext(next); }});
-    else
+    else if (isReady() || cut.kind != Scissors::Cut::Kind::Object)
         carryOut(cut, point);
+    else
+        inTurn({Waiting::Kind::Edit, [this, cut, point] { carryOut(cut, point); }});
 }
 
 void ProjectTab::cutNext(const NextClick& next) {
@@ -1711,7 +1769,7 @@ void ProjectTab::goToNumbers() {
 }
 
 void ProjectTab::changeShape() {
-    if (!isReady())
+    if (!takesOrders())
         return;
     const auto call = m_shapePanel->call();
     if (!call)
@@ -1720,8 +1778,9 @@ void ProjectTab::changeShape() {
     const std::vector<doc::Id> ids = takeSelected();
     const doc::Id object = m_shapePanel->shape()->id();
     // The numbers are worked out from how it is turned and scaled, so that must be known.
-    if (ids != std::vector{object} || m_numbered.object != object || !m_numbered.revision ||
-        m_numbered.view != m_client->view()->revision || m_copy->isBehind() || !m_waiting.empty())
+    if (!isReady() || ids != std::vector{object} || m_numbered.object != object ||
+        !m_numbered.revision || m_numbered.view != m_client->view()->revision ||
+        m_copy->isBehind() || !m_waiting.empty())
         return emit said(tr("Something before this is still being worked out. Try it again."));
     QJsonObject args = call->args;
     args.insert(text("object"), object);
@@ -1799,8 +1858,6 @@ void ProjectTab::pickReference(bool isPicking) {
 }
 
 void ProjectTab::transform(const TransformOrder& order) {
-    if (!isReady())
-        return;
     // What the arrow keys did comes first.
     if (takeSelected().empty())
         return;
@@ -1959,7 +2016,9 @@ void ProjectTab::beginToEditNodes() {
         *m_canvas,
         [this](std::function<void()> what) { inTurn({Waiting::Kind::Order, std::move(what)}); },
         [this](std::function<void()> what) { inTurn({Waiting::Kind::Choice, std::move(what)}); },
-        [copy] { return copy->isBehind(); });
+        // While the project is about to close, the nodes are where they are seen until something
+        // is done with them.
+        [this] { return m_copy->isBehind() || (isWaiting() && !m_waiting.empty()); });
     m_nodePanel = new NodePanel;
     m_nodePanel->setObjectName(text("nodePanel"));
     m_below->insertWidget(0, m_nodePanel);
@@ -1968,8 +2027,14 @@ void ProjectTab::beginToEditNodes() {
     connect(hand, &NodeHand::began, copy, &WorkingCopy::begin);
     connect(hand, &NodeHand::ended, copy, &WorkingCopy::end);
     connect(hand, &NodeHand::changed, this, &ProjectTab::showNodePanel);
-    connect(hand, &NodeHand::edited, copy, [copy](const NodeEdits& edits) {
-        copy->reshape(edits, tr("The nodes were not changed."));
+    connect(hand, &NodeHand::edited, this, [this](const NodeEdits& edits) {
+        const auto act = [this, edits] {
+            m_copy->reshape(edits, tr("The nodes were not changed."));
+        };
+        if (isReady())
+            return act();
+        // Begun before the project was to be closed. What is begun later waits by itself.
+        inTurn({Waiting::Kind::Edit, act, [this] { showNodes(); }});
     });
     connect(hand, &NodeHand::cutAsked, copy,
             [copy](const NodeEdits& cuts) { copy->reshape(cuts, tr("Nothing was cut.")); });
@@ -2587,7 +2652,9 @@ void ProjectTab::close() {
     m_isLeaving = true;
     m_leavesOut = false;
     m_changedWhileAsked.invalidate();
-    m_leavesHalfDone = false;
+    m_othersCame.invalidate();
+    m_toldOf = 0;
+    m_leftHalfDone.reset();
     m_disconnect = {};
     if (m_importing)
         m_importing->close();
@@ -2645,13 +2712,29 @@ QString ProjectTab::halfDone() const {
     return {};
 }
 
+QJsonArray ProjectTab::halfDoneParts() const {
+    QJsonArray parts{m_unsentText, m_refusedTexts.size(), qint64(m_unplaced.size())};
+    if (const auto call = m_shapePanel ? m_shapePanel->call() : std::nullopt) {
+        parts.append(call->command);
+        parts.append(call->args);
+    }
+    if (const Drawing* drawing = m_canvas->drawing()) {
+        parts.append(static_cast<int>(drawing->tool().shape));
+        parts.append(drawing->lettering().text);
+        parts.append(qint64(drawing->pointCount()));
+        parts.append(drawing->isEndSet());
+    }
+    return parts;
+}
+
 // Saving does not keep it, so this is a question of its own.
 bool ProjectTab::askAboutHalfDone(std::function<void()> next) {
     QStringList left;
     if (m_isTooLate)
         left += tr("What you did last in %1 came too late, as it was already being closed.")
                     .arg(nameOfFile());
-    if (const QString what = m_leavesHalfDone ? QString() : halfDone(); !what.isEmpty())
+    if (const QString what = m_leftHalfDone == halfDoneParts() ? QString() : halfDone();
+        !what.isEmpty())
         left += what;
     if (left.empty())
         return false;
@@ -2669,7 +2752,7 @@ bool ProjectTab::askAboutHalfDone(std::function<void()> next) {
                                 start(m_mode);
                             return;
                         }
-                        m_leavesHalfDone = true;
+                        m_leftHalfDone = halfDoneParts();
                         next();
                     });
     m_closing->setDefaultButton(QMessageBox::Cancel);
@@ -2761,6 +2844,12 @@ void ProjectTab::askToCloseWithout() {
                 m_leavesOut = answer.has_value();
                 if (!m_leavesOut)
                     return refuseClose();
+                for (Waiting& each : m_waiting)
+                    each.isLeftOut = true;
+                for (auto& [number, each] : m_unanswered)
+                    each.isLeftOut = true;
+                if (m_copy)
+                    m_copy->leaveOutUnanswered();
                 const auto next = [this] { tryClose(false, false); };
                 if (!askAboutHalfDone(next))
                     next();
@@ -2788,7 +2877,8 @@ void ProjectTab::closeAsked(const proto::RpcError& error) {
     if (!m_isLeaving)
         return;
     // Given while the host was asked. What is answered now would otherwise leave it out.
-    if (!m_waiting.empty() && !m_leavesOut) {
+    if (!std::ranges::all_of(
+            m_waiting, [this](const Waiting& each) { return m_leavesOut && each.isLeftOut; })) {
         m_closeWaits = true;
         m_patience.start(kPatience);
         return carryOutWaiting();
@@ -2815,9 +2905,13 @@ void ProjectTab::closeAsked(const proto::RpcError& error) {
         return;
     }
     const bool hasUnsaved = error.data.value(text("unsaved")).toBool();
-    const auto question = [this, isAttached, hasUnsaved] {
+    // Its picture came after one question and before the next.
+    if (m_toldOf > 0 && m_client->seen() > m_toldOf)
+        m_changedWhileAsked.start();
+    // The host names others only if they have not been agreed to be disconnected.
+    const auto question = [this, hasUnsaved] {
         QStringList lines;
-        const bool isShared = isAttached && !m_client->others().empty();
+        const bool isShared = !m_client->others().empty();
         if (isShared) {
             lines << tr("Other programs are working on %1:").arg(nameOfFile());
             for (const ProjectClient::Other& other : m_client->others()) {
@@ -2840,23 +2934,25 @@ void ProjectTab::closeAsked(const proto::RpcError& error) {
     m_closing =
         ask(question(),
             hasUnsaved ? QStringList{tr("Save"), tr("Don't Save")} : QStringList{tr("Close")},
-            [this, isAttached, hasUnsaved, thenClose](std::optional<qsizetype> answer) {
+            [this, hasUnsaved, thenClose](std::optional<qsizetype> answer) {
                 if (!answer)
                     return refuseClose();
                 // Those that the question named, at the end.
-                if (isAttached)
-                    for (const ProjectClient::Other& other : m_client->others())
-                        if (!m_disconnect.contains(qint64(other.number)))
-                            m_disconnect.append(qint64(other.number));
+                for (const ProjectClient::Other& other : m_client->others())
+                    if (!m_disconnect.contains(qint64(other.number)))
+                        m_disconnect.append(qint64(other.number));
                 // The question says that what these still do is lost too. Otherwise the person
                 // throws away what it has told of, and nothing else.
-                const bool isShared = isAttached && !m_client->others().empty();
+                const bool isShared = !m_client->others().empty();
+                const auto isJustSaid = [](const QElapsedTimer& since) {
+                    return since.isValid() && !since.hasExpired(kPatience.count());
+                };
                 if (!hasUnsaved)
                     tryClose(false, false);
                 // The change came when the button was about to be pressed. Whoever made it is gone,
                 // so nothing but the text of the question has told of it.
-                else if (*answer == 1 && !isShared && m_changedWhileAsked.isValid() &&
-                         !m_changedWhileAsked.hasExpired(kPatience.count()))
+                // The same goes for what the text has just begun to say about others.
+                else if (*answer == 1 && isJustSaid(isShared ? m_othersCame : m_changedWhileAsked))
                     tryClose(false, false);
                 else if (*answer == 1)
                     tryClose(false, true, isShared ? std::nullopt : std::optional(m_toldOf));
@@ -2865,9 +2961,19 @@ void ProjectTab::closeAsked(const proto::RpcError& error) {
                 else
                     tryClose(true, false);
             });
-    if (isAttached)
-        connect(m_client.get(), &ProjectClient::othersChanged, m_closing,
-                [box = m_closing.get(), question] { box->setText(question()); });
+    const bool wasShared = std::exchange(m_isShared, !m_client->others().empty());
+    // One question after another says something new here too. What the last one said already has
+    // no new second, or somebody busy would keep the project from being closed.
+    if (!m_isShared)
+        m_othersCame.invalidate();
+    else if (!wasShared && m_toldOf > 0)
+        m_othersCame.start();
+    connect(m_client.get(), &ProjectClient::othersChanged, m_closing,
+            [this, box = m_closing.get(), question] {
+                if (!std::exchange(m_isShared, !m_client->others().empty()) && m_isShared)
+                    m_othersCame.start();
+                box->setText(question());
+            });
     m_toldOf = m_client->seen();
     connect(m_client.get(), &ProjectClient::viewChanged, m_closing,
             [this, box = m_closing.get(), question] {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 // Reviewer's checks of what Reopen shows if a host has died at the end of a save-as: when the host
 // that is to bring it back dies too, and when an earlier save-as has left such a trace as well.
+#include "hobel/journal.h"
 #include "proto/registry.h"
 #include "shell/main_window.h"
 #include "shell/project_client.h"
@@ -102,6 +103,16 @@ class MovedProjectsReview : public QObject {
         return entry && entry.value() &&
                ::kill(static_cast<pid_t>(entry.value()->pid), SIGKILL) == 0;
     }
+    // As if the clock had been set back before it was written. True also if there is no such data.
+    static bool makeOlder(const QString& path) {
+        const auto known = ProjectPath::of(path, ProjectPath::For::Existing);
+        if (!known)
+            return true;
+        QFile journal(hobel::host::JournalFolder::ofUser().file(known.value().key()));
+        return !journal.exists() || (journal.open(QFile::ReadWrite) &&
+                                     journal.setFileTime(QDateTime::currentDateTime().addDays(-1),
+                                                         QFileDevice::FileModificationTime));
+    }
     static int linesOf(const QString& path) {
         QFile log(path);
         return log.open(QFile::ReadOnly) ? int(log.readAll().count('\n')) : 0;
@@ -116,9 +127,12 @@ private slots:
     void reopens_data() {
         QTest::addColumn<bool>("again");
         QTest::addColumn<bool>("isOlderAround");
-        QTest::newRow("one crash") << false << false;
-        QTest::newRow("the next host dies too") << true << false;
-        QTest::newRow("an older save-as") << false << true;
+        QTest::addColumn<bool>("isClockWrong");
+        QTest::newRow("one crash") << false << false << false;
+        QTest::newRow("the next host dies too") << true << false << false;
+        QTest::newRow("an older save-as") << false << true << false;
+        QTest::newRow("an older save-as with a newer time") << false << true << true;
+        QTest::newRow("the same, and the next host dies too") << true << true << true;
     }
     void reopens() {
 #ifndef HOBEL_DYING_HOST
@@ -126,6 +140,7 @@ private slots:
 #else
         QFETCH(const bool, again);
         QFETCH(const bool, isOlderAround);
+        QFETCH(const bool, isClockWrong);
         qputenv("HOBEL_TEST_FILES", "1");
         QStringList wrong;
         int followed = 0;
@@ -179,7 +194,12 @@ private slots:
                 continue;
             }
             const QString where = str("died at %1: ").arg(point);
-            QVERIFY(hasStopped(tab) && press(tab, "Reopen"));
+            QVERIFY(hasStopped(tab));
+            if (isClockWrong)
+                QVERIFY(makeOlder(file(str("b.hbl"))));
+            // Then the host has still told of the new name, and there is nothing to add to that.
+            const bool isKnown = tab->client().shownPath().endsWith(u"/b.hbl");
+            QVERIFY(press(tab, "Reopen"));
             if (again) {
                 // As soon as it is found, which is before it has said anything.
                 QVERIFY(until([&] { return tab->client().state() != State::Finding; }));
@@ -197,7 +217,15 @@ private slots:
                                         tab->client().end() == ProjectClient::End::Crashed);
             });
             const QString path = tab->client().shownPath();
-            followed += path.endsWith(u"/b.hbl");
+            const bool isNew = path.endsWith(u"/b.hbl");
+            followed += isNew;
+            const auto labels = tab->findChildren<QLabel*>();
+            const bool isTold = std::ranges::any_of(labels, [](const QLabel* label) {
+                return label->isVisible() && label->text().contains(str("was saved as b before"));
+            });
+            if (isNew && !again && isTold == isKnown)
+                wrong << where + (isTold ? str("told what was known")
+                                         : str("not a word about the other file"));
             if (objectsIn(tab->client()) != shown)
                 wrong << where + str("%1 of %2 objects, in %3")
                                      .arg(objectsIn(tab->client()))

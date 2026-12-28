@@ -365,7 +365,7 @@ if(UNIX) # hosts are stopped with signals
   # Reviewer's checks of Reopen after a host has died at the end of a save-as.
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     hobel_test(review_moved_projects SOURCES unit/review_moved_projects.cpp support/peer.h
-        support/widget_test_main.h DEPENDS hobel_shell)
+        support/widget_test_main.h DEPENDS hobel_shell hobel_hobel)
     target_compile_definitions(review_moved_projects PRIVATE
         HOBEL_PROGRAM="$<TARGET_FILE:hobel>" HOBEL_DYING_HOST="$<TARGET_FILE:dying_host>")
     add_dependencies(review_moved_projects hobel dying_host)

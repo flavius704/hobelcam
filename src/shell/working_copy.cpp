@@ -257,10 +257,15 @@ ProjectClient::Reply WorkingCopy::step(ProjectClient::Reply reply) {
     };
 }
 
-bool WorkingCopy::giveUp() {
+void WorkingCopy::leaveOutUnanswered() {
+    for (Edit& edit : m_edits)
+        edit.isLeftOut = !edit.revision;
+}
+
+bool WorkingCopy::giveUp(bool withLeftOut) {
     bool isAny = false;
     for (Edit& edit : m_edits) {
-        if (edit.revision)
+        if (edit.revision || (edit.isLeftOut && !withLeftOut))
             continue;
         isAny = true;
         if (const auto lost = std::exchange(edit.lost, {}))

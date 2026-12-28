@@ -477,11 +477,15 @@ doc::Result<Loaded> Engine::recover(const doc::Arguments& arguments, Watch& watc
                          QStringLiteral("There is nothing to recover."),
                          QStringLiteral("Use project.open."),
                          {}};
-        if (const auto file = Journal::movedFrom(m_journals, m_registration.path())) {
+        QStringList files = Journal::movedFrom(m_journals, m_registration.path());
+        if (!files.isEmpty()) {
+            const QString newest = files.takeFirst();
             error.hint =
-                QStringLiteral("It was saved as \"%1\" just before the program ended.").arg(*file);
-            error.data.insert(QStringLiteral("moved_to"), *file);
+                QStringLiteral("It was saved as \"%1\" just before the program ended.").arg(newest);
+            error.data.insert(QStringLiteral("moved_to"), newest);
         }
+        if (!files.isEmpty())
+            error.data.insert(QStringLiteral("also_moved_to"), QJsonArray::fromStringList(files));
         return error;
     }
     Journal::Found found = *std::move(read).value();

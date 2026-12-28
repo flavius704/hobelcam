@@ -81,6 +81,8 @@ public:
     void setLetters(std::shared_ptr<const Letters> letters);
     // The left button is down, and what it is doing is not finished before released().
     bool isHeld() const { return m_isHeld; }
+    // A drag, or the arrow keys, have changed something that nobody has been told of yet.
+    bool isChanging() const;
     // Lets go of it where the mouse was last, for someone who cannot wait for the button.
     void letGo();
     void addPoint();

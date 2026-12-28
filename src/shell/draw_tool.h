@@ -178,6 +178,7 @@ public:
 
     // Both ends of an arc are there. Its bend takes a press of its own.
     bool isEndSet() const { return m_isEndSet; }
+    std::size_t pointCount() const { return m_nodes.size(); }
     std::optional<geom::Vec2> firstPoint() const; // of several
     // The same, if a click there would close it.
     std::optional<geom::Vec2> closesAt() const;

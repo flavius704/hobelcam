@@ -72,9 +72,9 @@ public:
     // whose it is.
     static std::optional<Glance> glance(const QString& file);
     // Where the project of this path was saved to, if that is the last thing its journal tells:
-    // a crash just after it leaves others who still know it by the old path.
-    static std::optional<QString> movedFrom(const JournalFolder& folder,
-                                            const proto::ProjectPath& path);
+    // a crash just after it leaves others who still know it by the old path. It can have happened
+    // several times. The newest comes first, as far as the times of the files can be trusted.
+    static QStringList movedFrom(const JournalFolder& folder, const proto::ProjectPath& path);
     // Whether a project may be opened, created or saved under this path: nothing, or
     // `recovery_required`, `busy` or `cannot_read`. A journal with nothing to recover is removed.
     static std::optional<doc::Error> makeWay(const JournalFolder& folder,

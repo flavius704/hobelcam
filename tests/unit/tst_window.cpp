@@ -8744,11 +8744,10 @@ private slots:
         const auto pid = static_cast<pid_t>(pidOf(shop.project().path()));
         QCOMPARE(::kill(pid, SIGSTOP), 0);
         shop.window.project(0)->close();
-        // After the host was asked. The canvas hears of it a moment later, and takes no more.
+        // After the host was asked.
         shop.click({250, 200});
         QTest::qWait(50);
         shop.go({250, 250});
-        shop.key(Qt::Key_Return);
         QVERIFY(shop.canvas().drawing()->isBegun());
         QCOMPARE(::kill(pid, SIGCONT), 0);
         QMessageBox* box = question(shop.window);
@@ -8760,6 +8759,29 @@ private slots:
         shop.key(Qt::Key_Return);
         QVERIFY(hasObjects(shop, 2));
         QVERIFY(until([&] { return shop.canvas().isSharp(); }));
+    }
+
+    // A line that is finished while the project is about to close waits for the answer, and is made
+    // when the project stays.
+    void drawnWhileItCloses() {
+        Workshop shop(1);
+        QVERIFY(shop.settles());
+        action(shop.window, "Line")->trigger();
+        const auto pid = static_cast<pid_t>(pidOf(shop.project().path()));
+        QCOMPARE(::kill(pid, SIGSTOP), 0);
+        shop.window.project(0)->close();
+        QTest::qWait(50);
+        shop.click({200, 200});
+        shop.click({250, 200});
+        shop.key(Qt::Key_Return);
+        QVERIFY(!shop.canvas().drawing()->isBegun());
+        QCOMPARE(::kill(pid, SIGCONT), 0);
+        QMessageBox* box = question(shop.window);
+        QVERIFY(box);
+        QVERIFY(press(box, "Cancel"));
+        QVERIFY(until([&] { return shop.window.project(0)->isReady(); }));
+        QVERIFY(hasObjects(shop, 2));
+        QCOMPARE(shop.messages, QStringList{});
     }
 
     // A number that was typed and refused is still the one that is made.

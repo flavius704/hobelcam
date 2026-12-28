@@ -364,8 +364,10 @@ void ProjectClient::finished(const Outcome& outcome) {
         fate = hasChanged || isHistory(done.name) ? Asked::Fate::Done : Asked::Fate::Nothing;
         if (done.name == u"project.undo" && !done.isPreview)
             emit undone(revision);
-        if (done.name == kSaveAs)
+        if (done.name == kSaveAs) {
             m_mayHaveMoved = true; // until session.file
+            m_movesTo = done.args.value(text("path")).toString();
+        }
         // If this was the next revision, nobody else made one in between, and nothing unseen
         // is in it. A preview makes none: its revision may be one by somebody else.
         if (hasChanged && !done.isPreview) {
@@ -504,6 +506,7 @@ void ProjectClient::takeNotification(const proto::Notification& notification) {
         m_savedRevision =
             saved.isDouble() ? std::optional<std::int64_t>(saved.toInteger()) : std::nullopt;
         m_mayHaveMoved = false;
+        m_movesTo.clear();
         emit fileChanged();
     } else if (method == u"session.clients") {
         m_clients.clear();
@@ -618,8 +621,11 @@ void ProjectClient::finish(End end) {
         return;
     m_state = State::Ended;
     m_end = end;
-    m_mayHaveMoved = m_mayHaveMoved || (m_running && m_running->name == kSaveAs) ||
-                     std::ranges::any_of(m_activities, [](const auto& entry) {
+    if (m_running && m_running->name == kSaveAs) {
+        m_mayHaveMoved = true;
+        m_movesTo = m_running->args.value(text("path")).toString();
+    }
+    m_mayHaveMoved = m_mayHaveMoved || std::ranges::any_of(m_activities, [](const auto& entry) {
                          return entry.second.command == kSaveAs;
                      });
     m_ping.stop();

@@ -16,6 +16,7 @@
 #include <QStandardPaths>
 
 #include <algorithm>
+#include <functional>
 #include <limits>
 #include <utility>
 
@@ -571,20 +572,16 @@ std::optional<Journal::Glance> Journal::glanceAt(const QString& path, const QStr
     return glance;
 }
 
-std::optional<QString> Journal::movedFrom(const JournalFolder& folder, const ProjectPath& path) {
-    // It may have been saved under several names, each time with a crash. The last one counts.
-    std::optional<QString> project;
-    QDateTime last;
-    for (const QString& file : folder.files()) {
-        const auto found = glance(file);
-        if (!found || !found->isItsOwn || found->movedFrom != path.key())
-            continue;
-        if (const QDateTime written = QFileInfo(file).lastModified(); !project || written > last) {
-            project = found->project;
-            last = written;
-        }
-    }
-    return project;
+QStringList Journal::movedFrom(const JournalFolder& folder, const ProjectPath& path) {
+    std::vector<std::pair<QDateTime, QString>> found;
+    for (const QString& file : folder.files())
+        if (const auto seen = glance(file); seen && seen->isItsOwn && seen->movedFrom == path.key())
+            found.emplace_back(QFileInfo(file).lastModified(), seen->project);
+    std::ranges::stable_sort(found, std::greater(), &std::pair<QDateTime, QString>::first);
+    QStringList projects;
+    for (const auto& [when, project] : found)
+        projects << project;
+    return projects;
 }
 
 std::optional<Error> Journal::makeWay(const JournalFolder& folder, const ProjectPath& path,
