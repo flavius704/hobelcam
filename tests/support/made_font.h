@@ -35,10 +35,13 @@ public:
     // "advance" is how far the pen goes on
     // after a letter. The names in order of their language and then of their kind. "isBold" sets
     // the mark that the system goes by.
-    // With weights it is a variable font from 100, its default, to 900, and has to be of one
-    // square: that is 8 units wide at 100 and gets 128 wider with every 100 more.
+    // With weights it is a variable font from 100 to 900, and has to be of one square: that is 8
+    // units wide in the default weight, and 1024 wider at 900. With 100 as the default it gets 128
+    // wider with every 100 more. "weights" are those that have a name in the font, and the default
+    // need not be one of them.
     static QByteArray ofSquares(const std::vector<Name>& names, int squares, bool isBold = false,
-                                int advance = 2048, const std::vector<Weight>& weights = {}) {
+                                int advance = 2048, const std::vector<Weight>& weights = {},
+                                int usual = 100) {
         constexpr int kUnits = 2048;
         constexpr int kAcross = 128;
         constexpr int kStep = kUnits / kAcross;
@@ -103,7 +106,7 @@ public:
             QByteArray fvar;
             put(fvar, {1, 0, 16, 2, 1, 20, int(weights.size()), 8});
             fvar += "wght";
-            put(fvar, {100, 0, 100, 0, 900, 0, 0, 256});
+            put(fvar, {100, 0, usual, 0, 900, 0, 0, 256});
             for (const Weight& each : weights)
                 put(fvar, {each.kind, 0, each.weight, 0});
             // The right side of the square goes 1024 units to the right on the way to 900.

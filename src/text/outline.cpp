@@ -157,6 +157,23 @@ std::vector<NamedInstance> instancesOf(const QRawFont& font) {
     return result;
 }
 
+// Whether a variable font is taken in another weight than this one. The system can say that it has
+// taken a weight and yet draw the letters of another one: if the default has no name among the
+// others. It has no name to tell then either.
+bool isOtherWeight(const QRawFont& font, int weight) {
+    if (!font.styleName().isEmpty())
+        return false;
+    const QByteArray table = font.fontTable("fvar");
+    const qsizetype axes = numberIn(table, 4);
+    const qsizetype axisCount = numberIn(table, 8);
+    const qsizetype axisSize = numberIn(table, 10);
+    for (qsizetype i = 0; i < axisCount; ++i)
+        if (const qsizetype axis = axes + i * axisSize;
+            QByteArrayView(table).mid(axis, 4) == QByteArrayView("wght"))
+            return numberIn(table, axis + 8) != weight;
+    return false;
+}
+
 // What a font calls itself. It can have several names: "DejaVu Sans", "Condensed" is
 // "DejaVu Sans Condensed", "Book" as well, and each of them in several languages. The system finds
 // it by all of them, but tells only one of the font it has taken: which one can depend on the
@@ -281,6 +298,22 @@ std::optional<Face> asListed(const Face& face) {
     return std::nullopt;
 }
 
+// The one style that the system lists with this weight and slant. Empty if there is none, or if
+// there are several, as with fonts that come in several widths: which one is wanted is not known.
+QString onlyStyleFor(const QString& family, int weight, bool isItalic) {
+    QString only;
+    for (const QString& style : QFontDatabase::styles(family)) {
+        // QFontDatabase::italic() does not count the oblique ones.
+        if (QFontDatabase::weight(family, style) != weight ||
+            (QFontDatabase::font(family, style, 10).style() != QFont::StyleNormal) != isItalic)
+            continue;
+        if (!only.isEmpty())
+            return {};
+        only = style;
+    }
+    return only;
+}
+
 // At the size of its own units, or nothing if it cannot be read.
 std::optional<Font> fontOf(const QRawFont& probe, QFont font) {
     const double units = probe.isValid() ? unitsOf(probe) : 0.0;
@@ -336,12 +369,24 @@ doc::Result<Font> find(const Face& face) {
                 QStringLiteral("The font \"%1\" has no style \"%2\".").arg(face.family, face.style),
                 stylesOf(info.family()), "style");
         }
-    } else if (info.weight() != face.weight) {
+        return *taken;
+    }
+    const bool isItalic = info.style() != QFont::StyleNormal;
+    if (info.weight() == face.weight && isItalic == face.italic &&
+        !isOtherWeight(probe, face.weight))
+        return *taken;
+    // The system can take another weight than the one it lists, where a family has a name that its
+    // font gives only for older programs.
+    if (const QString style = onlyStyleFor(info.family(), face.weight, face.italic);
+        !style.isEmpty())
+        if (const auto listed = find({info.family(), style, face.weight, face.italic}))
+            return listed.value();
+    if (info.weight() != face.weight)
         return refusal(
             "font_not_found",
             QStringLiteral("The font \"%1\" has no weight %2.").arg(face.family).arg(face.weight),
             stylesOf(info.family()), "weight");
-    } else if ((info.style() != QFont::StyleNormal) != face.italic) {
+    if (isItalic != face.italic)
         return refusal("font_not_found",
                        face.italic ? QStringLiteral("The font \"%1\" has no italic of weight %2.")
                                          .arg(face.family)
@@ -350,8 +395,14 @@ doc::Result<Font> find(const Face& face) {
                                          .arg(face.family)
                                          .arg(face.weight),
                        stylesOf(info.family()), "italic");
-    }
-    return *taken;
+    return refusal(
+        "font_not_found",
+        QStringLiteral("Weight %1 of the font \"%2\" cannot be drawn.")
+            .arg(face.weight)
+            .arg(face.family),
+        QStringLiteral("The system lists it, but has only the letters of another weight. "
+                       "Choose another weight or font."),
+        "weight");
 }
 
 // Characters that only say how their neighbours are set: the format characters without the

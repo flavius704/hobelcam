@@ -62,7 +62,16 @@ bool writeFonts(const QTemporaryDir& folder) {
         name.text.replace(QStringLiteral("Wander"), QStringLiteral("Stride"));
         both.push_back(name);
     }
+    // Its default is the 400 of its own names, and the font has names only for two other weights.
+    std::vector<test::MadeFont::Name> unnamed{{kEnglish, 1, QStringLiteral("Hobel Plank")},
+                                              {kEnglish, 2, QStringLiteral("Regular")},
+                                              {kEnglish, 256, QStringLiteral("Weight")},
+                                              {kEnglish, 257, QStringLiteral("Thin")},
+                                              {kEnglish, 258, QStringLiteral("Bold")}};
     return folder.isValid() &&
+           write(
+               folder.filePath(QStringLiteral("6.ttf")),
+               test::MadeFont::ofSquares(unnamed, 1, false, 2048, {{100, 257}, {700, 258}}, 400)) &&
            write(folder.filePath(QStringLiteral("4.ttf")),
                  test::MadeFont::ofSquares(variable, 1, false, 2048, weights)) &&
            write(folder.filePath(QStringLiteral("5.ttf")),
@@ -96,6 +105,8 @@ private slots:
     void neverAnotherWeight_data();
     void neverAnotherWeight();
     void everyListedWeight();
+    void weightWithoutAStyle_data();
+    void weightWithoutAStyle();
 };
 
 void ReviewFontNames::everyName_data() {
@@ -209,6 +220,46 @@ void ReviewFontNames::everyListedWeight() {
         }
     }
     QVERIFY(seen >= 6);
+}
+
+void ReviewFontNames::weightWithoutAStyle_data() {
+    QTest::addColumn<QString>("family");
+    QTest::addColumn<int>("weight");
+    QTest::addColumn<int>("width"); // of the letter, 0 for a refusal
+    QTest::addColumn<bool>("isSure");
+    const auto row = [](const char* family, int weight, int width, bool isSure = true) {
+        QTest::addRow("%s, %d", family, weight)
+            << QString::fromLatin1(family) << weight << width << isSure;
+    };
+    row("Hobel Wander", 400, 8 + 3 * 128);
+    row("Hobel Wander", 700, 8 + 6 * 128);
+    row("Hobel Plank", 400, 8);
+    // The system says 700 and draws 700 or 400, one time this and the next time that. The letters
+    // of 400 are refused.
+    row("Hobel Plank", 700, 8 + 1024 * 3 / 5, false);
+    row("Hobel Plank", 900, 0);
+}
+
+void ReviewFontNames::weightWithoutAStyle() {
+    QFETCH(const QString, family);
+    QFETCH(const int, weight);
+    QFETCH(const int, width);
+    QFETCH(const bool, isSure);
+    doc::TextShape shape;
+    shape.text = QStringLiteral("A");
+    shape.family = family;
+    shape.weight = weight;
+    shape.em = 2048.0;
+    const auto letters = text::outlineOf(shape);
+    if (width == 0 || (!isSure && !letters)) {
+        QVERIFY(!letters);
+        QCOMPARE(letters.error().code, QStringLiteral("font_not_found"));
+        QCOMPARE(letters.error().argument, QStringLiteral("weight"));
+        return;
+    }
+    QVERIFY(letters);
+    const auto box = letters.value().front().bounds();
+    QCOMPARE(qRound(box.max.x - box.min.x), width);
 }
 
 int main(int argc, char** argv) {
