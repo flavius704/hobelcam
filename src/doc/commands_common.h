@@ -17,6 +17,7 @@
 #include <initializer_list>
 #include <memory>
 #include <optional>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -129,6 +130,9 @@ void insertAbove(Project& project, const std::vector<ObjectPlace>& places,
 template <typename T, typename Edit> std::shared_ptr<const T> edited(const T& item, Edit edit) {
     auto copy = std::make_shared<T>(item);
     edit(*copy);
+    // Undo keeps it, and with it any room to spare.
+    if constexpr (std::is_same_v<T, Layer>)
+        copy->objects.shrink_to_fit();
     return copy;
 }
 
