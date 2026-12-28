@@ -961,6 +961,153 @@ private slots:
                                      [&](const auto& kept) { return kept.second == fresh; }),
                  "the only copy of the lost changes is gone, and nobody was asked");
     }
+
+    // The program ended while the new one was still on its way to the disk. The old one may be good
+    // and on the disk, so the new one has to be there too before it takes its place.
+    void onTheDiskBeforeTheExchange() {
+        const auto open = withDiskError();
+        const Files files = justBeforeTheExchange(*open);
+        open->journal.reset();
+        restore(files);
+        watch({});
+        const auto back = historyIn("a.hbl");
+        rest();
+        QVERIFY(back);
+        const auto& calls = watched().calls;
+        const auto exchange = std::ranges::find(calls, QByteArray("rename .journal.new"));
+        QVERIFY(exchange != calls.end());
+        QVERIFY2(std::find(calls.begin(), exchange, QByteArray("fsync .journal.new")) != exchange,
+                 "the old one is replaced by one that need not be on the disk");
+    }
+
+    // Any two files, in every way that they can differ. Then the project is opened, or recovered
+    // and saved. Changes that could have come back do so, or they are still in a file.
+    void nothingGoesUnasked() {
+        m_dir = std::make_unique<QTemporaryDir>();
+        write(file("a.hbl"), "old");
+        const QString name = QFileInfo(journalOf("a.hbl")).fileName();
+        const QString fresh = name + str(".new");
+        struct Kind {
+            QByteArray name, bytes;
+            std::optional<History> history;
+            bool hasUnsaved = false;
+        };
+        std::vector<Kind> kinds;
+        const auto add = [&](const QByteArray& what, const QByteArray& bytes) {
+            restore({{name, bytes}});
+            Kind kind{what, bytes, std::nullopt, false};
+            if (const auto found = find("a.hbl"); found && found.value()) {
+                kind.history = found.value()->session->history();
+                kind.hasUnsaved = found.value()->hasUnsaved();
+            }
+            kinds.push_back(std::move(kind));
+        };
+        // Edits, a save after so many of them, and one that was announced at the end.
+        const auto make = [&](const char* way, int first, int edits, int saved, int announced) {
+            restore({});
+            Open open(m_registry, folder(),
+                      SavedFile{path("a.hbl"), io::fileHash(file("a.hbl")), std::int64_t(0)});
+            const auto save = [&](const char* content) {
+                open.journal->saving(
+                    {path("a.hbl"), io::contentHash(content), open.session->history().revision});
+            };
+            for (int i = 1; i <= edits; ++i) {
+                if (!open.random(i <= 2 ? i : first + i).isEmpty())
+                    qFatal("refused");
+                if (i == saved) {
+                    save("old");
+                    open.journal->saved();
+                }
+            }
+            if (announced)
+                save(announced == 1 ? "old" : "never there");
+            open.journal.reset();
+            const QByteArray bytes = bytesOf(journalOf("a.hbl"));
+            const QByteArray what = way + QByteArray::number(edits) + " saved " +
+                                    QByteArray::number(saved) +
+                                    (announced == 1   ? " and at the end"
+                                     : announced == 2 ? " and tried"
+                                                      : "");
+            add(what, bytes);
+        };
+        for (const auto& [way, first] : {std::pair("one ", 10), std::pair("other ", 40)})
+            for (const int edits : {3, 5})
+                for (const int saved : {0, 3, 5})
+                    for (const int announced : {0, 1, 2})
+                        if (saved <= edits && (first == 10 || announced == 0))
+                            make(way, first, edits, saved, announced);
+        add("cut", kinds.front().bytes.chopped(5));
+        const auto broken = [](QByteArray bytes) {
+            return bytes.replace(bytes.size() / 2, 40, QByteArray(40, '\0'));
+        };
+        add("broken", broken(kinds.back().bytes));
+        add("not ready", kinds.front().bytes.left(400));
+        QVERIFY(!kinds.back().history);
+
+        QByteArrayList lost;
+        int pairs = 0;
+        const auto look = [&](const std::optional<Kind>& old, const std::optional<Kind>& anew,
+                              bool isOpened) {
+            Files now;
+            if (old)
+                now[name] = old->bytes;
+            if (anew)
+                now[fresh] = anew->bytes;
+            restore(now);
+            ++pairs;
+            std::optional<History> back;
+            if (isOpened) {
+                const auto refused = Journal::makeWay(folder(), path("a.hbl"), m_registry);
+                if (refused)
+                    return; // it is told, and is looked at when it is recovered
+            } else {
+                auto found = find("a.hbl");
+                if (!found && found.error().code == str("damaged"))
+                    static_cast<void>(Journal::setAside(folder(), path("a.hbl")));
+                if (found && found.value()) {
+                    back = found.value()->session->history();
+                    Open next(*std::move(found).value());
+                    next.journal->saving({path("a.hbl"), io::contentHash("old"), back->revision});
+                    next.journal->saved();
+                    next.journal->remove();
+                }
+            }
+            const Files left = filesIn(records());
+            for (const auto* each : {&old, &anew}) {
+                if (!*each || !(*each)->history || !(*each)->hasUnsaved)
+                    continue;
+                const History& had = *(*each)->history;
+                const bool isKept = std::ranges::any_of(left, [&](const auto& kept) {
+                    // It may have been cut to whole records.
+                    return kept.second.size() > 400 && (*each)->bytes.startsWith(kept.second);
+                });
+                const bool isBack =
+                    back && std::ranges::any_of(back->versions, [&](const ProjectPtr& version) {
+                        return sameApartFromCounters(*had.versions[had.cursor], *version);
+                    });
+                // Or the other one says that all of it was saved.
+                const auto& other = each == &old ? anew : old;
+                const bool isSaved =
+                    other && other->history && !other->hasUnsaved &&
+                    sameApartFromCounters(*had.versions[had.cursor],
+                                          *other->history->versions[other->history->cursor]);
+                if (!isKept && !isBack && !isSaved)
+                    lost << (isOpened ? "opened" : "recovered") + QByteArray(": old ") +
+                                (old ? old->name : "none") + ", new " +
+                                (anew ? anew->name : "none") + ": the " +
+                                (each == &old ? "old" : "new") + " one is gone";
+            }
+        };
+        for (const bool isOpened : {true, false})
+            for (const Kind& one : kinds) {
+                look(one, std::nullopt, isOpened);
+                look(std::nullopt, one, isOpened);
+                for (const Kind& two : kinds)
+                    look(one, two, isOpened);
+            }
+        qInfo("%d pairs, %lld lose something", pairs, static_cast<long long>(lost.size()));
+        QVERIFY2(lost.isEmpty(), lost.mid(0, 6).join("; "));
+    }
 };
 
 HOBEL_TEST_MAIN(LeftOvers)
