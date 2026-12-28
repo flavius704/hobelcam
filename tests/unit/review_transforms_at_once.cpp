@@ -4,6 +4,7 @@
 #include "proto/registry.h"
 #include "shell/canvas.h"
 #include "shell/main_window.h"
+#include "shell/path_panel.h"
 #include "shell/project_client.h"
 #include "shell/project_tab.h"
 #include "shell/transform_panel.h"
@@ -19,6 +20,7 @@
 #include <QTest>
 #include <QToolButton>
 
+#include <algorithm>
 #include <cmath>
 #include <memory>
 
@@ -229,6 +231,26 @@ private slots:
         row("unite, undo, arrow", {"Unite", "Undo", "arrow"});
         row("duplicate, unite, turn", {"Duplicate", "Unite", left});
         row("unite, other one, arrow", {"Unite", "other one", "arrow"});
+        row("unite, undo, delete", {"Unite", "Undo", "Delete"});
+        row("unite, undo, redo, arrow", {"Unite", "Undo", "Redo", "arrow"});
+        row("unite, first one, arrow", {"Unite", "first one", "arrow"});
+        row("unite, other one, delete", {"Unite", "other one", "Delete"});
+        row("unite, nothing, delete", {"Unite", "nothing", "Delete"});
+        row("unite, arrow, delete", {"Unite", "arrow", "Delete"});
+        row("unite, group, arrow", {"Unite", "Group", "arrow"});
+        row("copy, unite, arrow", {"copy", "Unite", "arrow"});
+        row("duplicate, unite, delete", {"Duplicate", "Unite", "Delete"});
+        // Two that select something, one right behind the other.
+        row("unite, draw, turn", {"Unite", "draw", left});
+        row("unite, draw, delete", {"Unite", "draw", "Delete"});
+        row("unite, draw, draw, delete", {"Unite", "draw", "draw", "Delete"});
+        row("draw, unite, arrow", {"draw", "first ones", "Unite", "arrow"});
+        // While nodes are edited a click chooses the next object, too.
+        row("nodes, duplicate, other one, first one, turn",
+            {"first one", "Edit Nodes", "Duplicate", "other one", "first one", left});
+        row("nodes, duplicate, first one, turn",
+            {"first one", "Edit Nodes", "Duplicate", "first one", left});
+        row("copy, undo, first ones, redo, arrow", {"copy", "Undo", "first ones", "Redo", "arrow"});
         row("duplicate, nothing, delete", {"Duplicate", "nothing", "Delete"});
         // The person goes back to the originals.
         row("duplicate, other one, first ones, delete",
@@ -329,6 +351,112 @@ private slots:
         shop.act(str("Delete"));
         QVERIFY(shop.settles());
         QCOMPARE(shop.drawing().size(), is.size());
+    }
+
+    // One of them is gone by then, so nothing is united. The other must not suffer for it.
+    void uniteRefused_data() {
+        QTest::addColumn<QString>("order");
+        for (const char* const each : {"Delete", "arrow", "Duplicate"})
+            QTest::newRow(each) << str(each);
+    }
+    void uniteRefused() {
+        QFETCH(const QString, order);
+        Shop shop(3);
+        shop.click({10, 25});
+        shop.click({110, 25}, Qt::ShiftModifier);
+        QVERIFY(shop.settles());
+        shop.messages.clear();
+        shop.client().command(str("arrange.delete"), {{str("objects"), str("v1")}},
+                              [](const auto&) {});
+        shop.act(str("Unite"));
+        if (order == u"arrow")
+            QTest::keyClick(&shop.canvas(), Qt::Key_Right);
+        else
+            shop.act(order);
+        QVERIFY(shop.settles());
+        QStringList is = shop.drawing();
+        is.replaceInStrings(str(" *"), QString());
+        qInfo() << is << shop.messages;
+        QCOMPARE(is,
+                 (QStringList{str("110.00,10.00 160.00,40.00"), str("210.00,10.00 260.00,40.00")}));
+        QVERIFY(!shop.messages.isEmpty());
+    }
+
+    // More objects go than one result names.
+    void manyJoined_data() {
+        QTest::addColumn<QStringList>("orders");
+        QTest::newRow("arrow") << QStringList{str("arrow")};
+        QTest::newRow("delete") << QStringList{str("Delete")};
+        QTest::newRow("undo, delete") << QStringList{str("Undo"), str("Delete")};
+    }
+    void manyJoined() {
+        QFETCH(const QStringList, orders);
+        const auto drawn = [&](bool isAtOnce, QStringList& messages) {
+            Shop shop(1);
+            for (int part = 0; part < 3; ++part) {
+                QJsonArray steps;
+                const auto line = [&](int x, int y, int toX, int toY) {
+                    steps.append(
+                        QJsonObject{{str("name"), str("draw.line")},
+                                    {str("args"), QJsonObject{{str("on"), str("l1")},
+                                                              {str("from"), QJsonArray{x, y}},
+                                                              {str("to"), QJsonArray{toX, toY}}}}});
+                };
+                for (int i = 0; i < 400; ++i) {
+                    const int x = 10 + 10 * (i % 40);
+                    const int y = 60 + 100 * part + 8 * (i / 40);
+                    line(x, y, x + 2, y);
+                    line(x + 2, y, x + 2, y + 3);
+                }
+                shop.run("project.batch", {{str("steps"), steps}});
+            }
+            shop.canvas().selectAll();
+            if (!shop.settles())
+                qFatal("No answer");
+            shop.act(str("By Coincident Nodes..."));
+            QPushButton* apply = nullptr;
+            if (!until([&] {
+                    for (PathPanel* panel : shop.window.findChildren<PathPanel*>())
+                        apply = panel->findChild<QPushButton*>(str("apply"));
+                    return apply && apply->isEnabled();
+                }))
+                qFatal("Nothing to join");
+            shop.messages.clear();
+            apply->click();
+            for (const QString& order : orders) {
+                if (!isAtOnce && !shop.settles())
+                    qFatal("No answer");
+                if (order == u"arrow")
+                    QTest::keyClick(&shop.canvas(), Qt::Key_Right);
+                else
+                    shop.act(order);
+            }
+            if (!shop.settles())
+                qFatal("No answer");
+            messages = shop.messages;
+            return shop.drawing();
+        };
+        QStringList slowly;
+        QStringList quickly;
+        const QStringList wanted = drawn(false, slowly);
+        const QStringList is = drawn(true, quickly);
+        qInfo() << "slowly" << wanted.size() << wanted.first(std::min<qsizetype>(wanted.size(), 2))
+                << slowly << "at once" << is.size() << is.first(std::min<qsizetype>(is.size(), 2))
+                << quickly;
+        QVERIFY(is == wanted);
+    }
+
+    // The arrow keys are as quick as ever once what is left is shown.
+    void quickAfterUnite() {
+        Shop shop(2);
+        shop.canvas().selectAll();
+        shop.act(str("Unite"));
+        QVERIFY(shop.settles());
+        QTest::keyClick(&shop.canvas(), Qt::Key_Right);
+        QTest::keyClick(&shop.canvas(), Qt::Key_Right);
+        const auto snap = shop.canvas().index().snap({12, 10}, 0.01);
+        QVERIFY(snap && snap->kind == Snap::Kind::End);
+        QVERIFY(shop.settles());
     }
 
     // As long as nothing new is to be selected, the picture follows each key at once.
