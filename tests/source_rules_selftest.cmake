@@ -28,6 +28,9 @@ check(shell_io src/shell/a.cpp "${spdx}#include \"io/dxf.h\"\n" "shell may not d
 check(shell_render src/shell/a.cpp "${spdx}#include \"render/render.h\"\n" "shell may not depend on render")
 check(shell_text src/shell/a.cpp "${spdx}#include \"text/outline.h\"\n" ok)
 check(locale src/io/a.cpp "${spdx}double d = std::stod(s);\n" "depends on the locale")
+check(letters src/text/a.cpp "${spdx}std::setlocale(LC_CTYPE, \"C\");\n" ok)
+check(numbers src/text/a.cpp "${spdx}std::setlocale(LC_CTYPE, \"C\");\nstd::setlocale(LC_ALL, \"\");\n"
+  "depends on the locale")
 check(link src/io/CMakeLists.txt "target_link_libraries(x Qt6::Widgets)\n" "only shell may use QtWidgets")
 # Found by B in review.
 check(short_widget src/io/a.cpp "${spdx}#include <QLabel>\n" "only shell may use QtWidgets")

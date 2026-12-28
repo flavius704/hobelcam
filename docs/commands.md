@@ -1493,7 +1493,7 @@ Open a project with the changes that a crash left unsaved.
 hobel project recover <project.hbl>
 ```
 
-With its undo history. The file is not touched before project.save, which the command line does at once. Needed if project.open is refused with recovery_required. To give the changes up, close the project with discard. Refused with not_found if there is nothing to recover, and with damaged if what is there cannot be read. After that project.open works again.
+With its undo history. The file is not touched before project.save, which the command line does at once. Needed if project.open is refused with recovery_required. To give the changes up, close the project with discard. Refused with not_found if there is nothing to recover, where data.moved_to names the file if a project.save-as had just moved it there, and with damaged if what is there cannot be read. After that project.open works again.
 
 | Result | Type | Notes | |
 |---|---|---|---|

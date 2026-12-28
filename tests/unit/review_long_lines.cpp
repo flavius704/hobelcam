@@ -51,7 +51,8 @@ void ReviewLongLines::lettersOfTwoUnits() {
         QCOMPARE(refused.error().argument, QStringLiteral("text"));
         QVERIFY(refused.error().message.isValidUtf16());
         // On two lines there is room for all of them.
-        QVERIFY(text::outline(more.first(2048) + u'\n' + more.sliced(2048), {kFamily}));
+        const auto two = text::outline(more.chopped(2048) + u'\n' + more.last(2048), {kFamily});
+        QVERIFY2(two, two ? "" : qPrintable(two.error().message));
     }
 }
 

@@ -60,6 +60,8 @@ foreach(file IN LISTS files)
     endif()
   endforeach()
 
+  # Which language the letters are in says nothing about numbers.
+  string(REGEX REPLACE "setlocale[ \t]*\\([ \t]*LC_CTYPE[ \t]*," "" text "${text}")
   if(text MATCHES "[^A-Za-z_](strtod|strtof|atof|stod|stof|setlocale)[ \t]*\\(")
     list(APPEND problems "${file}: ${CMAKE_MATCH_1} depends on the locale, use geom/number.h")
   endif()
