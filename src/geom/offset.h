@@ -61,7 +61,8 @@ enum class LineSide { Left, Right };
 // end or a corner if the cubic goes on another way: the result would show a hook that nobody can
 // see.
 //
-// Cubics and corners are followed as offset() does. Parts shorter than tol::kCurve are left out.
+// Cubics and corners are followed as offset() does. Parts shorter than tol::kCurve are left out,
+// and open ones shorter than tol::kJoinGap if there is a longer one.
 // Far smaller distances than that can leave many tiny parts beside curves.
 //
 // Nothing if the contour is closed, distance is not finite or smaller than tol::kSamePoint, or as

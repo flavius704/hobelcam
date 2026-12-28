@@ -322,6 +322,197 @@ private slots:
         }
     }
 
+    // Steps that nobody can see, many or few, are as good as one line through them: in a straight
+    // line, at a corner and across the line.
+    void tinySteps_data() {
+        QTest::addColumn<double>("step");
+        QTest::addColumn<int>("count");
+        for (const double step : {1e-7, 5e-7, 9e-7, 1.1e-6, 3e-6, 1.2e-5, 1e-4})
+            for (const int count : {1, 2, 7, 2000})
+                QTest::addRow("%d of %g mm", count, step) << step << count;
+    }
+    void tinySteps() {
+        QFETCH(const double, step);
+        QFETCH(const int, count);
+        const Vec2 first{-30, 7};
+        struct Shape {
+            const char* name;
+            double way; // of the steps
+            Vec2 on;    // from their end to the end of the line
+        };
+        const double straight = std::atan2(-7.0, 30.0);
+        for (const Shape& shape : {Shape{"straight", straight, {30, -7}},
+                                   {"left", straight + 0.8, {4, 40}},
+                                   {"right", straight - 0.8, {4, -40}},
+                                   {"across", straight + pi / 2.0, {30, -7}},
+                                   {"back", straight + pi, {30, -7.5}}}) {
+            std::vector<Vec2> all{first, {0, 0}};
+            const Vec2 each = rotated(Vec2{step, 0}, shape.way);
+            for (int i = 1; i <= count; ++i)
+                all.push_back(each * double(i));
+            const Vec2 last = each * double(count);
+            all.push_back(last + shape.on);
+            std::vector<Vec2> few{first, {0, 0}};
+            if (length(last) > 1e-5) // from there on it is an edge like others
+                few.push_back(last);
+            few.push_back(last + shape.on);
+            for (const OffsetCorners corners : {kRound, kSharp, kBevel}) {
+                for (const LineSide side : {kLeft, kRight}) {
+                    const auto wanted = parallel(lines(few), 4.0, side, corners);
+                    const auto made = parallel(lines(all), 4.0, side, corners);
+                    QVERIFY(wanted && made);
+                    const QByteArray told =
+                        QByteArray(shape.name) + (corners == kRound   ? " round"
+                                                  : corners == kSharp ? " sharp"
+                                                                      : " bevel") +
+                        (side == kLeft ? " left " : " right ") + text(made).left(300).toUtf8();
+                    QVERIFY2(made->size() == wanted->size(), told);
+                    QVERIFY2(std::abs(total(*made) - total(*wanted)) < 0.005, told);
+                    for (const Contour& part : *made)
+                        for (const Segment& segment : part.segments())
+                            QVERIFY2(nearest(*wanted, segment.end()) < 0.002, told);
+                }
+            }
+        }
+    }
+
+    // The same between arcs and cubics and at the ends, in any direction. Steps that stay within
+    // less than one step are nothing, whatever they are drawn with.
+    void tinyStepsBetweenCurves() {
+        std::mt19937 random(451);
+        const auto between = [&](double low, double high) {
+            return low + (high - low) * (double(random()) / 4294967296.0);
+        };
+        const auto way = [&](double far) { return rotated(Vec2{far, 0}, between(0, 2 * pi)); };
+        for (int i = 0; i < 60; ++i) {
+            std::vector<Segment> clean;
+            std::vector<Segment> drawn;
+            Vec2 at{0, 0};
+            Vec2 node{0, 0};
+            const auto addTiny = [&] {
+                // All of them within 4e-6 mm of the node.
+                for (int count = int(between(1, 9)); count > 0; --count) {
+                    const Vec2 to = node + way(std::pow(10.0, between(-8, -5.4)));
+                    switch (random() % 3) {
+                    case 0:
+                        drawn.push_back(Segment::line(at, to));
+                        break;
+                    case 1:
+                        drawn.push_back(Segment::arc(at, to, between(-1, 1)));
+                        break;
+                    default:
+                        drawn.push_back(Segment::cubic(at, node + way(1e-6), node + way(1e-6), to));
+                    }
+                    at = to;
+                }
+            };
+            for (int k = 0; k < 3; ++k) {
+                addTiny();
+                const Vec2 next = node + rotated(Vec2{between(15, 40), 0}, between(-1.2, 1.2));
+                const unsigned kind = unsigned(random() % 3);
+                const double bend = between(-0.4, 0.4);
+                for (auto [all, from] : {std::pair{&clean, node}, std::pair{&drawn, at}}) {
+                    const Vec2 along = (next - from) * 0.33;
+                    if (kind == 0)
+                        all->push_back(Segment::line(from, next));
+                    else if (kind == 1)
+                        all->push_back(Segment::arc(from, next, bend));
+                    else
+                        all->push_back(Segment::cubic(from, from + rotated(along, bend),
+                                                      next - rotated(along, -bend), next));
+                }
+                at = node = next;
+            }
+            addTiny();
+            for (const OffsetCorners corners : {kRound, kSharp, kBevel}) {
+                for (const LineSide side : {kLeft, kRight}) {
+                    const auto wanted =
+                        parallel(*Contour::fromSegments(clean, false), 3.0, side, corners);
+                    const auto made =
+                        parallel(*Contour::fromSegments(drawn, false), 3.0, side, corners);
+                    QVERIFY(wanted && made);
+                    const QByteArray told = QByteArray::number(i) + ' ' + text(made).toUtf8();
+                    QVERIFY2(made->size() == wanted->size(), told);
+                    QVERIFY2(std::abs(total(*made) - total(*wanted)) < 0.01, told);
+                    for (const Contour& part : *made)
+                        for (const Segment& segment : part.segments())
+                            QVERIFY2(nearest(*wanted, segment.end()) < 0.01, told);
+                }
+            }
+        }
+    }
+
+    // Taken together does not mean left out: steps of half of the smallest size that add up to a
+    // bend still are one.
+    void bendOfTinySteps() {
+        const double radius = 0.02;
+        const int count = 12566; // of 5e-6 mm
+        std::vector<Vec2> points{{-radius, -20}, {-radius, 0}};
+        for (int i = 1; i < count; ++i)
+            points.push_back(rotated(Vec2{-radius, 0}, -pi * i / count));
+        points.push_back({radius, 0});
+        points.push_back({radius, -20});
+        const Contour drawn = lines(points);
+        const Contour exact = *Contour::fromSegments({Segment::line({-radius, -20}, {-radius, 0}),
+                                                      Segment::arc({-radius, 0}, {radius, 0}, -1.0),
+                                                      Segment::line({radius, 0}, {radius, -20})},
+                                                     false);
+        for (const double distance : {0.01, 3.0}) {
+            const auto wanted = parallel(exact, distance, kLeft);
+            const auto made = parallel(drawn, distance, kLeft);
+            QVERIFY(wanted && made);
+            QCOMPARE(made->size(), std::size_t(1));
+            QCOMPARE(wanted->size(), std::size_t(1));
+            QVERIFY(std::abs(total(*made) - total(*wanted)) < 0.001);
+            for (const Segment& segment : made->front().segments())
+                QVERIFY(nearest(*wanted, segment.end()) < 1e-4);
+        }
+    }
+
+    // Handles as short as a hook that nobody means are the shape itself where the curve is as small.
+    void smallCurveKeepsItsHandles() {
+        const double radius = 0.015;
+        const double handle = radius * 0.5522847498;
+        const Contour quarter = *Contour::fromSegments(
+            {Segment::cubic({radius, 0}, {radius, handle}, {handle, radius}, {0, radius})}, false);
+        const auto made = parallel(quarter, 3.0, kRight);
+        QVERIFY(made);
+        QCOMPARE(made->size(), std::size_t(1));
+        QVERIFY(std::abs(made->front().length() - (3.0 + radius) * pi / 2.0) < 0.05);
+    }
+
+    // An arc that nearly closes would have another radius if a step were added to it.
+    void stepBesideANearlyClosedArc() {
+        const Vec2 first{10, 0};
+        const Vec2 last{10, -2e-5}; // once round 0,0
+        const std::vector<Segment> plain{Segment::arc(first, last, 2e6),
+                                         Segment::line(last, {30, 5})};
+        std::vector<Segment> drawn = plain;
+        drawn.insert(drawn.begin(), Segment::line({10, 5e-6}, first));
+        for (const LineSide side : {kLeft, kRight}) {
+            const auto wanted = parallel(*Contour::fromSegments(plain, false), 3.0, side);
+            const auto made = parallel(*Contour::fromSegments(drawn, false), 3.0, side);
+            QVERIFY(wanted && made);
+            QVERIFY(total(*wanted) > 30.0);
+            QCOMPARE(made->size(), wanted->size());
+            for (const Contour& part : *made)
+                for (const Segment& segment : part.segments())
+                    QVERIFY2(nearest(*wanted, segment.pointAt(0.5)) < 0.01, qPrintable(text(made)));
+        }
+    }
+
+    // Short parts are only left out beside a longer one.
+    void shortLineAlone() {
+        for (const double size : {0.003, 0.009}) {
+            for (const LineSide side : {kLeft, kRight}) {
+                const auto made = parallel(lines({{0, 0}, {size, 0}}), 2.0, side);
+                QVERIFY(made);
+                QCOMPARE(made->size(), std::size_t(1));
+                QVERIFY(std::abs(made->front().length() - size) < 1e-5);
+            }
+        }
+    }
+
     // Nor does a short handle that belongs to the curve: it goes on smoothly there.
     void shortHandlesOfASmoothNode() {
         const Contour line =
@@ -334,6 +525,90 @@ private slots:
             QVERIFY(round && sharp && round->size() == 1);
             QCOMPARE(text(sharp), text(round));
         }
+    }
+
+    // With both handles at one end the curve is a line, and moves like one.
+    void bothHandlesAtOneEnd() {
+        std::mt19937 random(45);
+        const auto between = [&](double low, double high) {
+            return low + (high - low) * (double(random()) / 4294967296.0);
+        };
+        const Vec2 start{0, 0};
+        const Vec2 end{60, 0};
+        const Segment before = Segment::line({-20, 30}, start);
+        const Segment after = Segment::line(end, {90, 20});
+        for (int i = 0; i < 100; ++i) {
+            const Vec2 at = i % 2 == 0 ? start : end;
+            const auto tiny = [&] {
+                return at + rotated(Vec2{std::pow(10.0, between(-7, -2.1)), 0}, between(0, 2 * pi));
+            };
+            const Vec2 first = tiny();
+            const Segment curve = Segment::cubic(start, first, tiny(), end);
+            for (const bool isAlone : {true, false}) {
+                const auto line = [&](const Segment& middle) {
+                    return isAlone ? *Contour::fromSegments({middle}, false)
+                                   : *Contour::fromSegments({before, middle, after}, false);
+                };
+                for (const OffsetCorners corners : {kRound, kSharp, kBevel}) {
+                    for (const LineSide side : {kLeft, kRight}) {
+                        const auto wanted =
+                            parallel(line(Segment::line(start, end)), 3.0, side, corners);
+                        const auto made = parallel(line(curve), 3.0, side, corners);
+                        QVERIFY(wanted && made);
+                        QCOMPARE(made->size(), wanted->size());
+                        QVERIFY2(std::abs(total(*made) - total(*wanted)) < 0.02,
+                                 qPrintable(text(*made)));
+                        for (const Contour& part : *made)
+                            for (const Segment& segment : part.segments())
+                                QVERIFY2(nearest(*wanted, segment.end()) < 0.01,
+                                         qPrintable(text(*made)));
+                    }
+                }
+            }
+        }
+    }
+
+    // A cusp at a node, with coordinates as a file has them. Which side the first micrometres count
+    // to depends on the last digit, and must not leave loose scraps.
+    void cuspWithRoundedHandles() {
+        std::mt19937 random(7);
+        const auto between = [&](double low, double high) {
+            return low + (high - low) * (double(random()) / 4294967296.0);
+        };
+        const auto rounded = [](Vec2 v) {
+            return Vec2{std::round(v.x * 1000.0) / 1000.0, std::round(v.y * 1000.0) / 1000.0};
+        };
+        int others = 0;
+        for (int i = 0; i < 40; ++i) {
+            const double way = between(0, 2 * pi);
+            const double distance = between(1, 6);
+            const Vec2 node = rounded({between(-50, 50), between(-50, 50)});
+            const auto at = [&](double far, double turned) {
+                return node + rotated(Vec2{far, 0}, way + turned);
+            };
+            const Vec2 from = rounded(at(between(20, 60), between(0.2, 1.0)));
+            const Vec2 leaving = rounded(at(between(15, 40), between(0.1, 0.8)));
+            const Vec2 to = rounded(at(between(20, 60), between(-1.0, 1.0)));
+            const Vec2 arriving = rounded(at(between(15, 40), between(-0.8, 0.8)));
+            const Vec2 before = at(between(4, 25), 0);
+            const Vec2 after = at(between(4, 25), 0);
+            const auto line = [&](Vec2 a, Vec2 b) {
+                return *Contour::fromSegments(
+                    {Segment::cubic(from, leaving, a, node), Segment::cubic(node, b, arriving, to)},
+                    false);
+            };
+            for (const LineSide side : {kLeft, kRight}) {
+                const auto wanted = parallel(line(before, after), distance, side);
+                const auto made = parallel(line(rounded(before), rounded(after)), distance, side);
+                QVERIFY(wanted && made);
+                QVERIFY2(std::abs(total(*made) - total(*wanted)) < 0.1, qPrintable(text(*made)));
+                for (const Contour& part : *made)
+                    QVERIFY2(part.length() >= tol::kJoinGap, qPrintable(text(*made)));
+                others += made->size() != wanted->size();
+            }
+        }
+        // Curves that leave nearly straight stay on the wrong side for a little longer.
+        QVERIFY2(others <= 2, qPrintable(QString::number(others)));
     }
 
     // Told without the offset of another line: the result ends at right angles to what can be seen

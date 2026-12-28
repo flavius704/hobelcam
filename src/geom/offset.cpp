@@ -180,6 +180,8 @@ constexpr double kTight = 8.0;
 // other handle is at least.
 constexpr double kLongestHook = tol::kJoinGap;
 constexpr double kPlainlyLonger = 10.0;
+// Shorter steps of an open line are taken together.
+constexpr double kStep = 10.0 * tol::kSamePoint;
 constexpr double kFullCircle = 2.0 * std::numbers::pi;
 constexpr double kNearlyBack = 0.75 * std::numbers::pi;
 // How many times farther apart two ways along a line are, at twice the distance from where they
@@ -212,10 +214,11 @@ public:
         // The direction of a tiny one says nothing.
         std::vector<Segment>& edges = m_edges;
         edges.clear();
-        std::ranges::copy_if(contour.segments(), std::back_inserter(edges), [](const Segment& s) {
-            const Bounds box = s.bounds();
-            return geom::distance(box.min, box.max) >= tol::kSamePoint;
-        });
+        if (m_isLine)
+            takeSteps(contour);
+        if (edges.empty()) // closed, or all of it is as small as a step
+            std::ranges::copy_if(contour.segments(), std::back_inserter(edges),
+                                 [](const Segment& s) { return sizeOf(s) >= tol::kSamePoint; });
         std::vector<Ends> ends;
         ends.reserve(edges.size());
         for (const Segment& edge : edges)
@@ -278,6 +281,83 @@ private:
         Vec2 first;
         Vec2 last;
     };
+
+    static double sizeOf(const Segment& segment) {
+        const Bounds box = segment.bounds();
+        return geom::distance(box.min, box.max);
+    }
+
+    // The same from a place next to its start.
+    static Segment from(Vec2 start, const Segment& segment) {
+        switch (segment.kind()) {
+        case Segment::Kind::Line:
+            break;
+        case Segment::Kind::Arc:
+            return Segment::arc(start, segment.end(), segment.bulge());
+        case Segment::Kind::Cubic:
+            return Segment::cubic(start, segment.control1() + (start - segment.start()),
+                                  segment.control2(), segment.end());
+        }
+        return Segment::line(start, segment.end());
+    }
+
+    // The edges of an open contour, each from the end of the one before. Steps that nobody can see
+    // are taken together until they get somewhere: left out one by one they would leave gaps, and
+    // the corners at both ends of a gap know nothing of each other.
+    void takeSteps(const Contour& contour) {
+        Vec2 at = contour.segments().front().start();
+        // One that nearly closes would become another circle.
+        const auto isLongArc = [](const Segment& segment) {
+            return segment.kind() == Segment::Kind::Arc && std::abs(segment.bulge()) > 1.0;
+        };
+        for (const Segment& segment : contour.segments()) {
+            const bool isStep = sizeOf(segment) < kStep;
+            if (!isStep && isLongArc(segment)) {
+                if (geom::distance(at, segment.start()) >= tol::kSamePoint)
+                    m_edges.push_back(Segment::line(at, segment.start()));
+                m_edges.push_back(segment);
+                at = segment.end();
+                continue;
+            }
+            const Segment next = isStep ? Segment::line(at, segment.end()) : from(at, segment);
+            if (sizeOf(next) >= kStep) {
+                m_edges.push_back(next);
+                at = next.end();
+            }
+        }
+        // What is left goes no farther than one step.
+        const Vec2 end = contour.segments().back().end();
+        if (!m_edges.empty() && !(at == end) && !isLongArc(m_edges.back()))
+            m_edges.back() = from(end, m_edges.back().reversed()).reversed();
+        straightenSteps();
+    }
+
+    // Every edge covers all of the distance, so thousands within a fraction of a millimetre would
+    // all cross each other. Where they go straight on they are one.
+    void straightenSteps() {
+        const auto isShort = [this](const Segment& edge) {
+            return edge.kind() == Segment::Kind::Line && edge.length() < m_tight;
+        };
+        std::vector<Segment> kept;
+        for (std::size_t i = 0; i < m_edges.size();) {
+            std::size_t end = i;
+            while (end < m_edges.size() && isShort(m_edges[end]))
+                ++end;
+            if (end - i < 3) {
+                end = std::max(end, i + 1);
+                kept.insert(kept.end(), m_edges.begin() + std::ptrdiff_t(i),
+                            m_edges.begin() + std::ptrdiff_t(end));
+            } else {
+                const auto run = Contour::fromSegments({m_edges.begin() + std::ptrdiff_t(i),
+                                                        m_edges.begin() + std::ptrdiff_t(end)},
+                                                       false);
+                const Contour straight = simplify(*run, kStep);
+                kept.insert(kept.end(), straight.segments().begin(), straight.segments().end());
+            }
+            i = end;
+        }
+        m_edges = std::move(kept);
+    }
 
     // The boundary has the region on its left.
     Vec2 outwards(Vec2 along) const { return perpendicular(along) * -m_side; }
@@ -950,6 +1030,16 @@ void addParts(std::vector<Contour>& parts, const Contour& outline, const MovedLi
     }
 }
 
+// Where a line turns back at a node with handles that are rounded, as in every file, the first
+// micrometres count to the other side of the line, and would lie there on their own.
+void dropScraps(std::vector<Contour>& parts) {
+    const auto isScrap = [](const Contour& part) {
+        return !part.closed() && part.length() < tol::kJoinGap;
+    };
+    if (!std::ranges::all_of(parts, isScrap))
+        std::erase_if(parts, isScrap);
+}
+
 bool canMove(const Contour& line, double distance) {
     return !line.closed() && std::isfinite(distance) && distance >= tol::kSamePoint;
 }
@@ -961,6 +1051,11 @@ Segment withoutStartHook(const Segment& cubic) {
     const Vec2 handle = cubic.control1() - cubic.start();
     const Vec2 next = cubic.control2() - cubic.start();
     const double size = length(handle);
+    // Both at this end: what can be seen is a line.
+    const double most = std::max(size, length(next));
+    if (most > 0.0 && most <= kLongestHook &&
+        geom::distance(cubic.start(), cubic.end()) >= kPlainlyLonger * most)
+        return Segment::cubic(cubic.start(), cubic.start(), cubic.start(), cubic.end());
     if (size == 0.0 || size > kLongestHook || length(next) < kPlainlyLonger * size)
         return cubic;
     if (dot(handle, next) > 0.0 && std::abs(cross(handle, next)) < tol::kSmooth * dot(handle, next))
@@ -1066,6 +1161,7 @@ std::optional<std::vector<Contour>> parallel(const Contour& drawn, double distan
         return std::nullopt;
     // Only now, as the line itself and its other side can go on in each other.
     parts = moved.withoutJoints(parts);
+    dropScraps(parts);
     // The outline has what is around the line on its left, so it runs back beside its left side.
     if (isLeft)
         for (Contour& part : parts)
