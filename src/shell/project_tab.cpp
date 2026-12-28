@@ -1019,6 +1019,7 @@ void ProjectTab::showBroken() {
                         if (broken.ids.contains(each->id))
                             left.insert(each->id);
         } else {
+            leaveOut();
             sayRefused(tr("There are too many objects to select what is left of them."));
         }
         broken.ids = std::move(left);
