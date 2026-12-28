@@ -209,12 +209,23 @@ curve tolerance (currently 0.001 mm in sheet space).
 | line_spacing | Distance from one baseline to the next as a multiple of em, above 0, at most 10. New text has 1.2 |
 | x, y | Anchor, see below |
 
-A letter is what the font sets as one unit, with its accents, and with a ligature
-counting as one. Spaces are letters too. Its **advance** is the width the font
-gives it, kerning included. A line's letters follow each other by their advances,
-with letter_spacing × em added between two letters, not after the last. The
-**width** of a line is the length of the range that covers the advances of all
-its letters. Drawn shapes may reach slightly beyond it.
+A letter is what the font sets as one unit, with its accents. Spaces are letters too.
+**Ligatures:** with letter_spacing 0 the font's own are used, as for "fi", and each counts
+as one letter. With any other letter_spacing none are formed (the font features `liga`
+and `clig` are off), so that "f" and "i" are two letters with the space between them. Only
+forms that the font marks as required by the script (`rlig`) stay one letter, such as lam
+with alef in Arabic.
+This holds for text along a curve too.
+
+A letter's **advance** is the width the font gives it, kerning included. A line's letters
+follow each other by their advances, with letter_spacing × em added between two letters,
+not after the last. Their order is the one in which they stand from left to right, also
+where writing directions are mixed. Characters that only say how their neighbours are set
+and have no width, such as a soft hyphen inside a line or a zero-width joiner, are not
+letters here and get no space of their own. The **width** of a line is the length of the
+range that covers the advances of all its letters. Drawn shapes may reach slightly beyond
+it. Text without any outline, such as spaces alone, is refused, since an object cannot
+be empty.
 
 y is the baseline of the first line. Line k, counted from 0, has its baseline at
 y − k × line_spacing × em. x is, for every line by itself:
@@ -243,7 +254,11 @@ curve holds exactly one contour in local coordinates, Y up. `d` and `bulges` hav
 the spelling and rules of the path attributes d and h:bulges in points 3 to 5
 above, so arcs stay exact and closed contours end in Z. Its length must be
 positive. It is a copy: no link to the object it came from is stored, and changing or
-deleting that object does not change the text. Its segments count towards the
+deleting that object does not change the text. The copy has the same shape but not always
+the same segments: those of zero length are left out, and an arc above a half circle
+becomes two halves. If the text has a `matrix`, the curve goes through its inverse on the
+way in. A matrix that mirrors therefore swaps the sides: `side` is meant in local
+coordinates, and on the sheet the letters stand on the other one. Its segments count towards the
 segment total, and all of it towards the 1 MiB for h:params.
 
 **Reading curve.** For side left this is the contour as stored. For side right it
@@ -285,6 +300,11 @@ before `matrix`.
 The stored outline is authoritative, as for "text". These rules apply when the text or a
 parameter is edited, never on load. A file whose text does not fit by them
 still opens and shows the stored outline.
+
+The rule for unknown kinds covers an unknown value of `side`, but not the spelling of
+`curve`. A `d` or `bulges` that breaks points 3 to 5 is invalid data, and the file is
+refused, even if `side` is unknown too. A later version that needs another spelling
+must therefore use another member or kind.
 
 An example of h:params before XML escaping, for text over a half circle:
 

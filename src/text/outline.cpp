@@ -67,6 +67,17 @@ QFont fontAt(const Face& face, int pixels) {
     return font;
 }
 
+// Letters moved apart are set one by one: "fi" as one unit would keep its two halves together
+// and look like a gap left out. Joined forms that a script cannot do without, as lam with alef
+// in Arabic, are another feature of the font ("rlig") and stay.
+QFont setApart(QFont font, double letterSpacing) {
+    if (letterSpacing != 0.0) {
+        font.setFeature("liga", 0);
+        font.setFeature("clig", 0);
+    }
+    return font;
+}
+
 doc::Error refusal(const char* code, QString message, QString hint, const char* argument) {
     return {QString::fromLatin1(code), std::move(message), std::move(hint),
             QString::fromLatin1(argument)};
@@ -603,6 +614,7 @@ doc::Result<Outline> outlineAs(const QString& text, const Face& face, double siz
     const double step = setting.lineSpacing ? *setting.lineSpacing * size
                                             : QFontMetricsF(font.font).lineSpacing() * scale;
     Letters letters(face, font);
+    const QFont set = setApart(font.font, setting.letterSpacing);
     double width = 0.0;
     int number = 0;
     // One layout for each, as every line has a reading direction of its own.
@@ -610,7 +622,7 @@ doc::Result<Outline> outlineAs(const QString& text, const Face& face, double siz
         if (!goesOn())
             return cancelled();
         const double baseline = -step * number++;
-        const Line line(content, font.font);
+        const Line line(content, set);
         const auto spaced = spread(line, setting.letterSpacing * font.units, goesOn);
         if (!spaced)
             return goesOn() ? letters.inseparable() : cancelled();
@@ -725,7 +737,7 @@ doc::Result<std::vector<geom::Contour>> outlineAlong(const doc::CurveTextShape& 
     const Font& font = found.value();
     const double scale = shape.em / font.units;
     Letters letters(face, font);
-    const Line line(shape.text, font.font);
+    const Line line(shape.text, setApart(font.font, shape.letterSpacing));
     const auto spaced = spread(line, shape.letterSpacing * font.units, goesOn, true);
     if (!spaced)
         return goesOn() ? letters.inseparable() : cancelled();

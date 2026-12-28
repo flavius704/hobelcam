@@ -195,6 +195,7 @@ private slots:
     void sameTwice();
     void alignment();
     void letterSpacing();
+    void ligatures();
     void lettersAreUnits();
     void rightToLeft();
     void styles();
@@ -467,26 +468,47 @@ void TestText::letterSpacing() {
     QVERIFY(standsAt(shape, {{l, {second - middle, 0}}, {a, {-middle, 0}}}));
 }
 
-// A ligature and a letter with its accents count as one, and nothing comes between them.
+// "fi" is one letter as the font sets it, and two as soon as letters are moved apart or together.
+void TestText::ligatures() {
+    if (!installed(kDejaVu))
+        QSKIP("DejaVu Sans is not installed");
+    const QString f = QStringLiteral("f"), l = QStringLiteral("l");
+    // The non-joiner between them forbids the ligature.
+    const QString two = QStringLiteral("f\u200Ci");
+    doc::TextShape shape = shapeOf(kDejaVu, QStringLiteral("fi"));
+    const auto ligature = text::outlineOf(shape);
+    const auto apart = text::outlineOf(shapeOf(kDejaVu, two));
+    QVERIFY(ligature && apart);
+    if (ligature.value() == apart.value())
+        QSKIP("This DejaVu Sans has no ligature fi");
+
+    for (const double spacing : {1.0, 0.001, -0.02}) {
+        shape = shapeOf(kDejaVu, QStringLiteral("fi"));
+        shape.letterSpacing = spacing;
+        const auto made = text::outlineOf(shape);
+        shape.text = two;
+        const auto expected = text::outlineOf(shape);
+        QVERIFY(made && expected);
+        QVERIFY2(made.value() == expected.value(), qPrintable(QString::number(spacing)));
+    }
+    // Where they stand is easier to see with "fl", as an "i" is a stroke and a dot.
+    const QString flat = QStringLiteral("f\u200Cl");
+    const double wl = advanceOf(kDejaVu, l);
+    const double wf = advanceOf(kDejaVu, flat) - wl;
+    const double before = advanceOf(kDejaVu, QStringLiteral("lf")) - advanceOf(kDejaVu, f);
+    shape = shapeOf(kDejaVu, QStringLiteral("lfl"));
+    shape.letterSpacing = 1.0;
+    QVERIFY(standsAt(shape, {{l, {0, 0}}, {f, {before + 100, 0}}, {l, {before + wf + 200, 0}}}));
+}
+
+// A letter with its accents counts as one, and nothing comes between them.
 void TestText::lettersAreUnits() {
     if (!installed(kDejaVu) || !installed(kNoto))
         QSKIP("DejaVu Sans or Noto Sans is not installed");
-    const QString l = QStringLiteral("l"), fi = QStringLiteral("fi");
-    const double wl = advanceOf(kDejaVu, l), wfi = advanceOf(kDejaVu, fi);
-    doc::TextShape shape = shapeOf(kDejaVu, QStringLiteral("lfil"));
-    const auto ligature = text::outlineOf(shapeOf(kDejaVu, fi));
-    const auto apart = text::outlineOf(shapeOf(kDejaVu, QStringLiteral("f\u200Ci")));
-    QVERIFY(ligature && apart);
-    if (ligature.value().size() == apart.value().size())
-        QSKIP("This DejaVu Sans has no ligature fi");
+    const QString l = QStringLiteral("l");
+    const double wl = advanceOf(kDejaVu, l);
+    doc::TextShape shape = shapeOf(kDejaVu, l);
     shape.letterSpacing = 1.0;
-    const auto spaced = boxes(shape);
-    const auto tight = boxes(shapeOf(kDejaVu, fi));
-    QCOMPARE(spaced.size(), tight.size() + 2);
-    for (std::size_t i = 0; i < tight.size(); ++i)
-        QVERIFY(std::abs(spaced[i + 1].min.x - tight[i].min.x - wl - 100) < geom::tol::kSamePoint);
-    QVERIFY(std::abs(spaced.back().min.x - spaced.front().min.x - wl - wfi - 200) <
-            geom::tol::kSamePoint);
 
     // The non-joiner keeps f and i apart, but is no letter of its own.
     shape.text = QStringLiteral("l\u200Cl");
