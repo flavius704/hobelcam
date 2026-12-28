@@ -397,6 +397,7 @@ public:
                 std::optional<geom::Contour> contour = builder.close();
                 if (!contour)
                     return false;
+                m_edges += contour->segments().size();
                 m_contours.push_back(*std::move(contour));
             }
         }
@@ -404,12 +405,14 @@ public:
     }
 
     std::vector<geom::Contour> take() { return std::move(m_contours); }
+    std::size_t edges() const { return m_edges; }
 
 private:
     geom::Vec2 point(QPointF p) const { return m_place(geom::Vec2{p.x(), p.y()}); }
 
     geom::Transform m_place;
     std::vector<geom::Contour> m_contours;
+    std::size_t m_edges = 0;
 };
 
 // How far every letter of a line moves, and the range their advances then cover.
@@ -528,6 +531,14 @@ public:
                 const geom::Vec2 pen{positions[i].x(), line.baseline() - positions[i].y()};
                 if (!m_converter.add(path, placeOf(which, pen)))
                     return failed("A letter of the font \"%1\" has an unusable outline.");
+                // united() would refuse them too, but only once all of them are in memory.
+                if (m_converter.edges() > kMostPieces)
+                    return refusal("limit",
+                                   QStringLiteral("The outlines of these letters have too many "
+                                                  "points to be united."),
+                                   QStringLiteral("Draw the text in several parts, or choose a "
+                                                  "simpler font."),
+                                   "text");
             }
         }
         return std::nullopt;

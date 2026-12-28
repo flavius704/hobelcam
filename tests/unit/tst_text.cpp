@@ -4,6 +4,7 @@
 #include "doc_samples.h"
 #include "geom/intersect.h"
 #include "geom/tolerance.h"
+#include "support/made_font.h"
 #include "text/outline.h"
 
 #include <QFontDatabase>
@@ -206,6 +207,7 @@ private slots:
     void givesUp();
     void commandsGiveUp();
     void refusesTooManyCrossings();
+    void refusesTooManyPoints();
     void refusesThemBeforeCutting();
     void onAnotherThread();
     void needsAnApplication();
@@ -856,6 +858,37 @@ void TestText::refusesTooManyCrossings() {
     shape.letterSpacing = -0.65;
     shape.lineSpacing = 0.001;
     QCOMPARE(refusalOf(shape), QStringLiteral("limit text"));
+}
+
+// They are not all collected first: each takes about a megabyte.
+void TestText::refusesTooManyPoints() {
+    const QString family = QStringLiteral("Hobel Test Squares");
+    const int font =
+        QFontDatabase::addApplicationFontFromData(test::MadeFont::ofSquares(family, 3000));
+    QVERIFY(font >= 0);
+    const auto letters = [&](int count) { return shapeOf(family, QString(count, u'A')); };
+
+    const auto two = text::outlineOf(letters(2));
+    QVERIFY(two);
+    QCOMPARE(two.value().size(), std::size_t(6000));
+
+    int asked = 0;
+    const auto counted = [&] { return ++asked > 0; };
+    const auto many = text::outlineOf(letters(400), counted);
+    QVERIFY(!many);
+    QCOMPARE(many.error().code, QStringLiteral("limit"));
+    QCOMPARE(many.error().argument, QStringLiteral("text"));
+    QVERIFY2(asked < 200, qPrintable(QString::number(asked)));
+
+    doc::CurveTextShape bent{.curve = *geom::ContourBuilder({0, 0}).lineTo({1e6, 0}).open()};
+    bent.text = QString(400, u'A');
+    bent.family = family;
+    bent.em = 10.0;
+    asked = 0;
+    const auto along = text::outlineAlong(bent, counted);
+    QVERIFY(!along);
+    QCOMPARE(along.error().code, QStringLiteral("limit"));
+    QVERIFY(QFontDatabase::removeApplicationFont(font));
 }
 
 // The same twelve letters fifty times: more than two million places to cut the outlines at, but
