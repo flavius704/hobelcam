@@ -754,6 +754,11 @@ private slots:
                     if (const auto alone = historyIn("a.hbl"))
                         inTheNewOne = alone->revision;
                 }
+                std::optional<History> inTheOldOne;
+                if (old) {
+                    restore({{QFileInfo(journalOf("a.hbl")).fileName(), *old}});
+                    inTheOldOne = historyIn("a.hbl");
+                }
                 restore(now);
                 const auto glance = Journal::glance(journalOf("a.hbl"));
                 const auto found = find("a.hbl");
@@ -781,7 +786,11 @@ private slots:
                     });
                 };
                 const QByteArray note = "old " + oldName + ", new " + newName;
-                QVERIFY2(!old || isThere(*old), note);
+                // A new one with the same in it may take its place.
+                QVERIFY2(!old || isThere(*old) ||
+                             (found && found.value() && inTheOldOne &&
+                              same(*inTheOldOne, found.value()->session->history())),
+                         note);
                 // A new one with nothing more in it may go.
                 QVERIFY2(!fresh || isThere(*fresh) ||
                              (found && found.value() && inTheNewOne >= 0 &&
@@ -823,6 +832,134 @@ private slots:
                 if (count < at)
                     break;
             }
+    }
+
+    // The new one is on the disk. The old one is written anew because the disk reported an error
+    // for it, so it can be whole as long as the computer runs and damaged after a power cut. The
+    // copy that is on the disk must not go for the other one.
+    void theOneOnTheDiskStays_data() {
+        QTest::addColumn<bool>("isRecovered");
+        QTest::newRow("recovered, and goes on") << true;
+        QTest::newRow("only tried to open") << false;
+    }
+    void theOneOnTheDiskStays() {
+        QFETCH(const bool, isRecovered);
+        const auto open = withDiskError();
+        const History before = open->session->history();
+        const Files files = justBeforeTheExchange(*open);
+        open->journal.reset();
+        restore(files);
+        History last = before;
+        if (isRecovered) {
+            auto found = find("a.hbl");
+            QVERIFY(found && found.value());
+            Open next(*std::move(found).value());
+            for (int seed = 80; seed < 85; ++seed)
+                QCOMPARE(next.random(seed), QString());
+            last = next.session->history();
+        } else {
+            const auto refused = Journal::makeWay(folder(), path("a.hbl"), m_registry);
+            QVERIFY(refused && refused->code == str("recovery_required"));
+        }
+        // The power cut: what the disk had not taken is gone.
+        const QByteArray& old = files.at(QFileInfo(journalOf("a.hbl")).fileName());
+        QByteArray now = bytesOf(journalOf("a.hbl"));
+        if (now.startsWith(old))
+            now.replace(old.size() / 2, 40, QByteArray(40, '\0'));
+        write(journalOf("a.hbl"), now);
+        const auto back = historyIn("a.hbl");
+        QVERIFY2(back, "nothing comes back, and there was a whole copy on the disk");
+        QVERIFY2(same(last, *back), "not all comes back");
+    }
+
+    // Both have as much, and finding stops at any call, or any is refused.
+    void bothAreWholeAndItStopsAnywhere() {
+        const auto open = withDiskError();
+        const History all = open->session->history();
+        const Files files = justBeforeTheExchange(*open);
+        open->journal.reset();
+        for (const bool isCrash : {false, true})
+            for (int at = 1;; ++at) {
+                restore(files);
+                watch([=](const QByteArray&, int count) {
+                    return isCrash ? count >= at : count == at;
+                });
+                const auto first = historyIn("a.hbl");
+                const int count = rest();
+                const QByteArray note = QByteArray::number(at) + (isCrash ? " and all after" : "");
+                QVERIFY2(!first || same(all, *first), note);
+                const auto glance = Journal::glance(journalOf("a.hbl"));
+                QVERIFY2(glance && glance->state == Journal::Glance::State::Unsaved, note);
+                const auto back = historyIn("a.hbl");
+                QVERIFY2(back && same(all, *back), note);
+                if (count < at)
+                    break;
+            }
+    }
+
+    // The new one cannot be cleared away at that moment. Then it is left behind all the same.
+    void clearingAwayIsRefused() {
+        const auto open = withDiskError();
+        const Files files = justBeforeTheExchange(*open);
+        open->journal.reset();
+        restore(files);
+        watch([](const QByteArray& call, int) {
+            return call.endsWith(".new") &&
+                   (call.startsWith("unlink") || call.startsWith("rename"));
+        });
+        auto found = find("a.hbl");
+        rest();
+        if (!found)
+            return; // it is told, and nothing goes on in the old one
+        Open next(*std::move(found).value());
+        for (int seed = 80; seed < 90; ++seed)
+            QCOMPARE(next.random(seed), QString());
+        next.journal.reset();
+        QByteArray bytes = bytesOf(journalOf("a.hbl"));
+        bytes.replace(bytes.size() / 2, 40, QByteArray(40, '\0'));
+        write(journalOf("a.hbl"), bytes);
+        const auto back = find("a.hbl");
+        QVERIFY2(!back && back.error().code == str("damaged"), "an older one comes back unsaid");
+    }
+
+    // The old one has lost its end, and the new one could not be read just then. So the old one
+    // went on in another way. What was lost is in the new one alone, whatever its revision.
+    void anotherWayOn_data() {
+        QTest::addColumn<int>("more");
+        QTest::newRow("as far") << 0;
+        QTest::newRow("farther") << 3;
+    }
+    void anotherWayOn() {
+        QFETCH(const int, more);
+        const auto open = withDiskError();
+        const auto revision = open->session->history().revision;
+        Files files = justBeforeTheExchange(*open);
+        open->journal.reset();
+        const QByteArray fresh = files.at(QFileInfo(freshOf("a.hbl")).fileName());
+        QByteArray& old = files.at(QFileInfo(journalOf("a.hbl")).fileName());
+        std::optional<History> shorter;
+        for (const QByteArray whole = old; !shorter || shorter->revision >= revision;) {
+            QVERIFY(old.size() > whole.size() / 4);
+            old.chop(16);
+            restore({{QFileInfo(journalOf("a.hbl")).fileName(), old}});
+            shorter = historyIn("a.hbl");
+        }
+        restore(files);
+        QFile::setPermissions(freshOf("a.hbl"), {});
+        auto found = find("a.hbl");
+        QVERIFY(found && found.value());
+        QVERIFY(found.value()->session->revision() < revision);
+        Open next(*std::move(found).value());
+        for (int seed = 90; next.session->history().revision < revision + more; ++seed)
+            QCOMPARE(next.random(seed), QString());
+        const History last = next.session->history();
+        next.journal.reset();
+        QFile::setPermissions(freshOf("a.hbl"), QFile::ReadOwner | QFile::WriteOwner);
+        const auto back = historyIn("a.hbl");
+        QVERIFY(back && same(last, *back));
+        QVERIFY2(std::ranges::any_of(filesIn(records()),
+                                     [&](const auto& kept) { return kept.second == fresh; }),
+                 "the only copy of the lost changes is gone, and nobody was asked");
     }
 };
 
