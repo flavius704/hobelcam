@@ -201,6 +201,11 @@ void ReviewTinyPieces::shortArcsStayShort() {
                       std::abs(now.max.x - box.max.x), std::abs(now.max.y - box.max.y)});
         QVERIFY2(moved < 4.0 * tiny,
                  qPrintable(QStringLiteral("round %1: %2 mm").arg(round).arg(moved)));
+        for (const Segment& piece : clean.contour->segments())
+            QVERIFY2(
+                piece.length() >= tiny,
+                qPrintable(
+                    QStringLiteral("round %1: a piece of %2 mm").arg(round).arg(piece.length())));
     }
 }
 

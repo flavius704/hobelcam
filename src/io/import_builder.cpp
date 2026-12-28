@@ -78,9 +78,13 @@ bool addMoved(std::vector<Segment>& kept, const Segment& segment, geom::Vec2 sta
                             std::abs(segment.bulge()) / 2.0 * shift > geom::tol::kSamePoint;
     if (isDrawnOut && segment.length() > 4.0 * geom::tol::kSamePoint) {
         const auto [first, second] = segment.split(0.5);
-        kept.push_back(first.withEnds(start, first.end()));
-        kept.push_back(second.withEnds(second.start(), end));
-        return true;
+        const Segment before = first.withEnds(start, first.end());
+        const Segment after = second.withEnds(second.start(), end);
+        if (!isTiny(before) && !isTiny(after)) {
+            kept.push_back(before);
+            kept.push_back(after);
+            return true;
+        }
     }
     // So short a one has no shape to keep, but would grow over ends that are further apart.
     const Segment moved = isDrawnOut ? Segment::line(start, end) : segment.withEnds(start, end);
