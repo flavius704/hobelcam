@@ -380,6 +380,25 @@ private slots:
         QVERIFY(ends([file] { readPdf(file, {}); }));
     }
 
+    // The two numbers behind each dictionary could be a reference, and the comment behind them goes
+    // on to the end of the file.
+    void gapsBehindDictionaries() {
+        const QByteArray file = "%PDF-1.7\n1 0 obj<</Type/Catalog/Pages 2 0 R>>\nendobj\n2 0 "
+                                "obj<</Type/Pages/Kids[]>>\n"
+                                "endobj\n" +
+                                QByteArray("9 0 obj<<>>1 1 %").repeated(100'000);
+        QVERIFY(ends([file] { readPdf(file, {}); }));
+    }
+
+    // Behind the last object. Whether there is one more must not be looked up again for each word.
+    void trailersWithoutObjects() {
+        const QByteArray file = "%PDF-1.7\n1 0 obj<</Type/Catalog/Pages 2 0 R>>\nendobj\n2 0 "
+                                "obj<</Type/Pages/Kids[]>>\n"
+                                "endobj\n" +
+                                QByteArray("trailer ").repeated(200'000);
+        QVERIFY(ends([file] { readPdf(file, {}); }));
+    }
+
     // Each table names the next one, and has a text without an end, so it goes on to the end of
     // the file.
     void tablesToTheEndOfTheFile() {
