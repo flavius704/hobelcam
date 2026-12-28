@@ -230,6 +230,11 @@ QString nameOf(QStringView letter) {
 
 // Nothing a font could set, and a line separator would start a line that LF does not.
 std::optional<doc::Error> controlCharacter(const QString& text) {
+    // Qt would draw a sign for something unknown, if the font has one.
+    if (!text.isValidUtf16())
+        return refusal("invalid_format",
+                       QStringLiteral("The text contains half a character (a lone surrogate)."), {},
+                       "text");
     for (const QChar c : text) {
         const QChar::Category category = c.category();
         if (c == u'\n' || (category != QChar::Other_Control && category != QChar::Separator_Line &&

@@ -28,14 +28,38 @@ constexpr const char* kFamily = "draw/text-family";
 constexpr const char* kStyle = "draw/text-style";
 constexpr const char* kAlign = "draw/text-align";
 
+// What the system takes for these two, as a text without the name of a style is drawn. The list of
+// styles does not say it: it stands in the order of the files, and "Oblique" is not italic there.
+QFontInfo systemStyle(const QString& family, int weight, bool isItalic) {
+    QFont font(QStringList{family});
+    font.setWeight(static_cast<QFont::Weight>(weight));
+    font.setItalic(isItalic);
+    font.setStyleStrategy(QFont::NoFontMerging);
+    return QFontInfo(font);
+}
+
 // The one that a person expects who has not chosen any.
 QString plainStyle(const QString& family) {
     const QStringList styles = QFontDatabase::styles(family);
-    const auto plain = std::ranges::find_if(styles, [&](const QString& style) {
-        return QFontDatabase::weight(family, style) == QFont::Normal &&
-               !QFontDatabase::italic(family, style);
-    });
-    return plain != styles.end() ? *plain : styles.value(0);
+    const QString plain = systemStyle(family, QFont::Normal, false).styleName();
+    return styles.contains(plain) ? plain : styles.value(0);
+}
+
+// The one with this weight and slope, or nothing.
+QString styleOf(const QString& family, int weight, bool isItalic) {
+    const QStringList styles = QFontDatabase::styles(family);
+    const QFontInfo taken = systemStyle(family, weight, isItalic);
+    if (taken.weight() == weight && (taken.style() != QFont::StyleNormal) == isItalic &&
+        styles.contains(taken.styleName()))
+        return taken.styleName();
+    // The plainest has the shortest name: "Condensed Bold" is as bold as "Bold".
+    QString same;
+    for (const QString& style : styles)
+        if (QFontDatabase::weight(family, style) == weight &&
+            QFontDatabase::italic(family, style) == isItalic &&
+            (same.isEmpty() || style.size() < same.size()))
+            same = style;
+    return same;
 }
 
 } // namespace
@@ -188,16 +212,9 @@ bool LetteringBox::show(const Lettering& lettering) {
     if (family.isEmpty() || m_family->findText(family) < 0)
         return false;
     m_family->setCurrentFont(QFont(family));
-    QString same = lettering.style;
-    if (same.isEmpty()) {
-        // These two say which one it is. The plainest has the shortest name: "Condensed Bold" is
-        // as bold as "Bold".
-        for (const QString& style : QFontDatabase::styles(family))
-            if (QFontDatabase::weight(family, style) == lettering.weight &&
-                QFontDatabase::italic(family, style) == lettering.isItalic &&
-                (same.isEmpty() || style.size() < same.size()))
-                same = style;
-    }
+    const QString same = lettering.style.isEmpty()
+                             ? styleOf(family, lettering.weight, lettering.isItalic)
+                             : lettering.style;
     m_wanted = same;
     showStyles();
     return !same.isEmpty() && m_style->currentText() == same;

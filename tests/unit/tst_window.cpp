@@ -6281,6 +6281,26 @@ private slots:
         QVERIFY2(!hint.contains(str("not installed")), qPrintable(hint));
     }
 
+    // The styles are listed in the order of the files on the disk, which differs between computers.
+    void plainStyleFirst() {
+        QSettings().remove(str("draw"));
+        const QString family = str("DejaVu Sans");
+        if (!QFontDatabase::styles(family).contains(str("Oblique")))
+            QSKIP("needs a font with an oblique style");
+        LetteringBox box(false);
+        box.findChild<QFontComboBox*>()->setCurrentFont(QFont(family));
+        QCOMPARE(box.lettering().family, family);
+        QCOMPARE(box.lettering().style, str("Book"));
+
+        // Written without the name of a style, it is drawn in the one that the system takes.
+        for (const auto& [weight, isItalic, style] :
+             {std::tuple(400, true, "Oblique"), std::tuple(400, false, "Book"),
+              std::tuple(700, true, "Bold Oblique"), std::tuple(700, false, "Bold")}) {
+            QVERIFY(box.show({str("H"), family, {}, weight, isItalic}));
+            QCOMPARE(box.lettering().style, str(style));
+        }
+    }
+
     // Several makers can have a family of one name. A text that leaves the maker out has a font
     // if the commands find one, whichever of them has its weight.
     void fontWithoutItsMaker() {
