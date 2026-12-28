@@ -15,6 +15,7 @@ constexpr std::size_t kMostInks = 32; // the specification's limit
 constexpr std::size_t kMostPieces = 256;
 constexpr qsizetype kLongestInk = 1024; // bytes. Layers are named by far less of it
 constexpr qint64 kFunction = 64; // text that takes about as much memory as a function
+constexpr qint64 kInk = 8;       // the same for an ink, without its name
 
 std::uint8_t byteOf(double share) {
     // A NaN fails the comparison and is black.
@@ -352,16 +353,19 @@ ColourSpacePointer ColourSpace::read(File& file, const Value& value, const Dicti
     }
     if (name == "Separation" || name == "DeviceN") {
         result->m_kind = Kind::Inks;
+        // Every space keeps its own copy of the names, also of one that many spaces share.
         const auto add = [&](const QByteArray& ink) {
-            result->m_inks.push_back(
-                {QString::fromUtf8(ink.left(kLongestInk)), isUsualInk(ink), ink == "None"});
+            const QByteArray kept = ink.left(kLongestInk);
+            if (!file.charge(kInk + kept.size()))
+                return false;
+            result->m_inks.push_back({QString::fromUtf8(kept), isUsualInk(ink), ink == "None"});
+            return true;
         };
         const Value inks = file.resolved(part(1));
         if (const Array* const all = inks.array()) {
             for (const Value& ink : *all) {
-                if (result->m_inks.size() == kMostInks || !file.charge(1))
+                if (result->m_inks.size() == kMostInks || !add(file.resolved(ink).name()))
                     break;
-                add(file.resolved(ink).name());
             }
         } else {
             add(inks.name());
