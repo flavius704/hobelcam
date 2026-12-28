@@ -1967,6 +1967,7 @@ private slots:
             Random random(1);
             const int rounds = 40;
             int turned = 0;
+            QStringList raced; // who made the step where both were free to
             for (int i = 0; i < rounds; ++i) {
                 const bool isLock = i % 4 != 3;
                 const char* const name = isLock ? "layer.lock" : "sheet.reorder";
@@ -1978,9 +1979,9 @@ private slots:
                     order.swapItemsAt(0, 1);
                 // On a busy machine the host may find both at once every time. So that each client
                 // makes steps all the same, the second one sometimes waits for the first's answer.
-                const bool isOneByOne = i % 4 == 1;
+                const bool isOneByOne = i % 8 == 1;
                 if (isOneByOne)
-                    order = {str(i % 8 == 1 ? "gui" : "cli"), str(i % 8 == 1 ? "cli" : "gui")};
+                    order = {str(i % 16 == 1 ? "gui" : "cli"), str(i % 16 == 1 ? "cli" : "gui")};
 #ifdef Q_OS_UNIX
                 // So that it finds both at once and does not simply take the first one first. It
                 // then always takes the same client first, so not every time.
@@ -2023,10 +2024,15 @@ private slots:
                 else
                     need(tellers.isEmpty(), str("sheet.reorder lists something"));
                 turned += author != order[0];
+                if (!isOneByOne)
+                    raced << author;
                 authors << author;
             }
             qInfo("%lld steps, %lld of them by cli, %d by the one who sent second",
                   qint64(authors.size()), qint64(authors.count(str("cli"))), turned);
+            // Who wins a race is up to the host, so this is only told.
+            if (!raced.contains(str("gui")) || !raced.contains(str("cli")))
+                qInfo("One client won all %lld races.", qint64(raced.size()));
             need(authors.mid(1).contains(str("gui")) && authors.contains(str("cli")),
                  str("only one client made steps"));
             const QJsonArray before = history();
