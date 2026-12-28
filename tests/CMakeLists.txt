@@ -286,6 +286,7 @@ target_compile_definitions(review_open_window PRIVATE HOBEL_WINDOW="$<TARGET_FIL
     HOBEL_PROGRAM="$<TARGET_FILE:hobel>")
 add_dependencies(review_open_window hobelcam hobel)
 hobel_test(tst_sheet_index SOURCES unit/tst_sheet_index.cpp DEPENDS hobel_shell)
+hobel_test(review_snap SOURCES unit/review_snap.cpp DEPENDS hobel_shell)
 hobel_test(tst_corner_picker SOURCES unit/tst_corner_picker.cpp DEPENDS hobel_shell)
 hobel_test(tst_handles SOURCES unit/tst_handles.cpp DEPENDS hobel_shell)
 hobel_test(tst_transformer SOURCES unit/tst_transformer.cpp DEPENDS hobel_shell)
@@ -316,6 +317,11 @@ if(UNIX) # hosts are stopped with signals
       DEPENDS hobel_shell)
   target_compile_definitions(review_copies PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>")
   add_dependencies(review_copies hobel)
+  hobel_test(review_transforms_at_once SOURCES unit/review_transforms_at_once.cpp
+      support/widget_test_main.h
+      DEPENDS hobel_shell)
+  target_compile_definitions(review_transforms_at_once PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>")
+  add_dependencies(review_transforms_at_once hobel)
 endif()
 # Full of command names and arguments, so with plain string literals.
 hobel_test(review_preconditions SOURCES unit/review_preconditions.cpp unit/doc_samples.h DEPENDS hobel_doc)

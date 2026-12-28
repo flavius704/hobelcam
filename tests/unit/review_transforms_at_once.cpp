@@ -1,0 +1,368 @@
+// SPDX-License-Identifier: EUPL-1.2
+// The reviewer's own tests of moving, turning, copying and grouping in the window, with the real
+// host program: orders given faster than they are answered, numbers, Undo, and snapping.
+#include "proto/registry.h"
+#include "shell/canvas.h"
+#include "shell/main_window.h"
+#include "shell/project_client.h"
+#include "shell/project_tab.h"
+#include "shell/transform_panel.h"
+#include "support/widget_test_main.h"
+
+#include <QAction>
+#include <QCursor>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QLineEdit>
+#include <QPushButton>
+#include <QSettings>
+#include <QTest>
+#include <QToolButton>
+
+#include <cmath>
+#include <memory>
+
+using namespace hobel;
+using namespace hobel::shell;
+
+namespace {
+
+QString str(const char* text) {
+    return QString::fromLatin1(text);
+}
+
+template <typename Condition> bool until(Condition condition) {
+    return QTest::qWaitFor(condition, 20000);
+}
+
+// A window with rectangles of 50 x 30 mm, v1 from (10, 10), v2 from (110, 10) and so on.
+struct Shop {
+    MainWindow window{Hosts{proto::Registry::open().value(), str(HOBEL_PROGRAM), {}}};
+    QStringList messages;
+
+    explicit Shop(int rectangles) {
+        window.resize(1200, 800);
+        window.show();
+        window.newProject({600, 400});
+        if (!until([&] { return client().view() != nullptr; }))
+            qFatal("No project");
+        QObject::connect(window.project(0), &ProjectTab::said, &window,
+                         [this](const QString& message) { messages << message; });
+        for (int i = 0; i < rectangles; ++i)
+            run("draw.rectangle", {{str("on"), str("l1")},
+                                   {str("corner"), QJsonArray{10 + 100 * i, 10}},
+                                   {str("size"), QJsonArray{50, 30}}});
+    }
+
+    ProjectClient& client() const {
+        return const_cast<ProjectClient&>(window.project(0)->client());
+    }
+    Canvas& canvas() const { return window.project(0)->canvas(); }
+    void run(const char* name, const QJsonObject& args) {
+        client().command(str(name), args, [](const auto&) {});
+        if (!settles())
+            qFatal("No answer");
+    }
+    // Once everything has been answered and is shown.
+    bool settles() {
+        for (int i = 0; i < 2; ++i) {
+            const auto done = std::make_shared<bool>(false);
+            client().command(str("project.info"), {}, [done](const auto&) { *done = true; });
+            if (!until([&] { return *done && client().view()->revision == client().seen(); }))
+                return false;
+        }
+        return true;
+    }
+    static QString frame(const std::vector<geom::Contour>& contours) {
+        geom::Bounds all;
+        for (const geom::Contour& contour : contours)
+            all.include(contour.bounds());
+        const auto shown = [](double value) { return QString::number(value + 0.0, 'f', 2); };
+        return str("%1,%2 %3,%4")
+            .arg(shown(all.min.x), shown(all.min.y), shown(all.max.x), shown(all.max.y));
+    }
+    // What is there, and with a star what of it is selected.
+    QStringList drawing() const {
+        QStringList all;
+        for (const auto& layer : client().view()->sheets[0].layers)
+            for (const auto& one : layer.drawables)
+                all << frame(one->contours) +
+                           (canvas().selection().contains(one->id) ? str(" *") : QString());
+        all.sort();
+        return all;
+    }
+    std::vector<std::vector<geom::Contour>> contours() const {
+        std::vector<std::vector<geom::Contour>> all;
+        for (const auto& layer : client().view()->sheets[0].layers)
+            for (const auto& one : layer.drawables)
+                all.push_back(one->contours);
+        return all;
+    }
+    void act(const QString& title) const {
+        for (QAction* one : window.findChildren<QAction*>())
+            if (one->text().section(u'\t', 0, 0).remove(u'&') == title)
+                return one->trigger();
+        qFatal("There is no %s", qPrintable(title));
+    }
+    QPoint at(geom::Vec2 point) const { return canvas().camera().toCanvas(point).toPoint(); }
+    void click(geom::Vec2 point, Qt::KeyboardModifiers keys = {}) const {
+        QTest::mousePress(&canvas(), Qt::LeftButton, keys, at(point));
+        QTest::mouseRelease(&canvas(), Qt::LeftButton, keys, at(point));
+    }
+    // In two steps, so that it is surely a drag.
+    void drag(geom::Vec2 from, geom::Vec2 to, Qt::KeyboardModifiers keys = {}) const {
+        QTest::mousePress(&canvas(), Qt::LeftButton, {}, at(from));
+        for (const QPoint point : {(at(from) + at(to)) / 2 + QPoint(9, 7), at(to)}) {
+            QMouseEvent event(QEvent::MouseMove, point, canvas().mapToGlobal(point), Qt::NoButton,
+                              Qt::LeftButton, keys);
+            QApplication::sendEvent(&canvas(), &event);
+        }
+        QTest::mouseRelease(&canvas(), Qt::LeftButton, keys, at(to));
+    }
+    TransformPanel& panel() const {
+        for (TransformPanel* one : window.findChildren<TransformPanel*>())
+            if (!one->isHidden())
+                return *one;
+        qFatal("No transform tool");
+    }
+    void type(const char* field, const QString& number) const {
+        auto* line = panel().findChild<QLineEdit*>(str(field));
+        QVERIFY(line);
+        line->setFocus();
+        line->selectAll();
+        QTest::keyClicks(line, number);
+    }
+    void press(const char* button) const {
+        QAbstractButton* one = panel().findChild<QAbstractButton*>(str(button));
+        QVERIFY(one && one->isEnabled());
+        one->click();
+    }
+};
+
+} // namespace
+
+class ReviewTransformsAtOnce : public QObject {
+    Q_OBJECT
+
+private slots:
+    void init() {
+        QSettings().remove(str("transformTool"));
+        QSettings().remove(str("view/snap"));
+    }
+
+    // Orders given at once leave what they leave when each waits for the one before.
+    void asWhenSlow_data() {
+        QTest::addColumn<QStringList>("orders");
+        const char* const left = "Rotate a Quarter to the Left";
+        const auto row = [](const char* name, std::initializer_list<const char*> orders) {
+            QStringList all;
+            for (const char* one : orders)
+                all << str(one);
+            QTest::newRow(name) << all;
+        };
+        row("turn, turn", {left, left});
+        row("turn, mirror, turn", {left, "Mirror Left and Right", left});
+        row("turn, duplicate", {left, "Duplicate"});
+        row("turn, undo, turn", {left, "Undo", left});
+        row("duplicate, undo", {"Duplicate", "Undo"});
+        row("group, undo", {"Group", "Undo"});
+        row("duplicate, duplicate", {"Duplicate", "Duplicate"});
+        row("duplicate, turn", {"Duplicate", left});
+        row("duplicate, delete", {"Duplicate", "Delete"});
+        row("duplicate, arrow", {"Duplicate", "arrow"});
+        row("duplicate, group", {"Duplicate", "Group"});
+        row("group, turn", {"Group", left});
+        row("group, duplicate", {"Group", "Duplicate"});
+        row("group, ungroup", {"Group", "Ungroup"});
+        row("group, delete", {"Group", "Delete"});
+        row("group, arrow", {"Group", "arrow"});
+    }
+    void asWhenSlow() {
+        QFETCH(const QStringList, orders);
+        const auto drawn = [&](bool isAtOnce, QStringList& messages) {
+            Shop shop(3);
+            shop.click({10, 25});
+            shop.click({110, 25}, Qt::ShiftModifier);
+            for (const QString& order : orders) {
+                if (order == u"arrow")
+                    QTest::keyClick(&shop.canvas(), Qt::Key_Right);
+                else
+                    shop.act(order);
+                if (!isAtOnce && !shop.settles())
+                    qFatal("No answer");
+            }
+            if (!shop.settles())
+                qFatal("No answer");
+            messages = shop.messages;
+            return shop.drawing();
+        };
+        QStringList slowly;
+        QStringList quickly;
+        const QStringList wanted = drawn(false, slowly);
+        const QStringList is = drawn(true, quickly);
+        if (is != wanted)
+            qInfo() << "slowly" << wanted << slowly << "at once" << is << quickly;
+        QCOMPARE(is, wanted);
+    }
+
+    // Several objects and a group, about each corner of the box around them, with numbers as they
+    // are typed anywhere, and back to the last bit.
+    void numbersAndBack_data() {
+        QTest::addColumn<QString>("anchor");
+        QTest::addColumn<QString>("point");
+        for (const char* const mark : {",", "."}) {
+            const QString half = str("12") + str(mark) + str("5");
+            QTest::addRow("lower left, %s", mark) << str("anchor0") << half;
+            QTest::addRow("centre, %s", mark) << str("anchor4") << half;
+            QTest::addRow("upper right, %s", mark) << str("anchor8") << half;
+        }
+    }
+    void numbersAndBack() {
+        QFETCH(const QString, anchor);
+        QFETCH(const QString, point);
+        Shop shop(3);
+        shop.click({10, 25});
+        shop.click({110, 25}, Qt::ShiftModifier);
+        shop.act(str("Group"));
+        QVERIFY(shop.settles());
+        shop.canvas().selectAll();
+        const auto before = shop.contours();
+        shop.act(str("Transform Tool"));
+        shop.press(anchor.toLatin1().constData());
+        // The box is from (10, 10) to (260, 40).
+        const geom::Vec2 about = anchor == u"anchor0"   ? geom::Vec2{10, 10}
+                                 : anchor == u"anchor4" ? geom::Vec2{135, 25}
+                                                        : geom::Vec2{260, 40};
+        const auto box = [&] {
+            geom::Bounds all;
+            for (const auto& one : shop.contours())
+                for (const geom::Contour& contour : one)
+                    all.include(contour.bounds());
+            return all;
+        };
+        const auto isNear = [](double a, double b) { return std::abs(a - b) < 1e-6; };
+        shop.type("angle", str("90"));
+        shop.press("turn");
+        QVERIFY(shop.settles());
+        QVERIFY(isNear(box().min.x, about.x - (40 - about.y)));
+        QVERIFY(isNear(box().min.y, about.y + (10 - about.x)));
+        shop.act(str("Undo"));
+        QVERIFY(shop.settles());
+        QVERIFY(shop.contours() == before);
+        shop.type("byX", point);
+        shop.type("byY", str("-") + point);
+        shop.press("moveBy");
+        QVERIFY(shop.settles());
+        QVERIFY(isNear(box().min.x, 22.5) && isNear(box().min.y, -2.5));
+        shop.act(str("Undo"));
+        QVERIFY(shop.settles());
+        QVERIFY(shop.contours() == before);
+        shop.type("width", point);
+        shop.press("resize");
+        QVERIFY(shop.settles());
+        const double factor = 12.5 / 250;
+        QVERIFY(isNear(box().width(), 12.5) && isNear(box().height(), 1.5));
+        QVERIFY(isNear(box().min.x, about.x + (10 - about.x) * factor));
+        QVERIFY(isNear(box().min.y, about.y + (10 - about.y) * factor));
+        shop.act(str("Undo"));
+        QVERIFY(shop.settles());
+        QVERIFY(shop.contours() == before);
+        // Nothing of no size, and nothing that is too small to be anything.
+        for (const char* const none : {"0", "0,0", "-5", "1e-9", "0.0000001"}) {
+            shop.type("width", str(none));
+            if (auto* button = shop.panel().findChild<QPushButton*>(str("resize"));
+                button->isEnabled())
+                button->click();
+            QVERIFY(shop.settles());
+            const bool isSame = shop.contours() == before;
+            if (!isSame)
+                qInfo() << none << shop.drawing() << shop.messages;
+            QVERIFY(isSame);
+        }
+    }
+
+    // The strip of the Transform menu takes both marks too, and no scale that is none.
+    void scalesAsTyped_data() {
+        QTest::addColumn<QString>("number");
+        QTest::addColumn<double>("width"); // of what were 150 mm, or 0 if it cannot be done
+        for (const char* const is : {"50,5", "50.5", " 50,5 "})
+            QTest::newRow(is) << str(is) << 75.75;
+        for (const char* const is : {"0", "0,0", "-50", "", "1.234,5", "1,2,3", "nan", "inf"})
+            QTest::addRow("\"%s\"", is) << str(is) << 0.0;
+    }
+    void scalesAsTyped() {
+        QFETCH(const QString, number);
+        QFETCH(const double, width);
+        Shop shop(2);
+        shop.canvas().selectAll();
+        const QStringList before = shop.drawing();
+        shop.act(str("Scale..."));
+        QLineEdit* line = nullptr;
+        for (auto* one : shop.window.findChildren<QLineEdit*>(str("number")))
+            if (one->isVisible())
+                line = one;
+        QVERIFY(line);
+        line->setText(number);
+        QTest::keyClick(line, Qt::Key_Return);
+        QVERIFY(shop.settles());
+        if (width == 0.0) {
+            QCOMPARE(shop.drawing(), before);
+            return;
+        }
+        geom::Bounds all;
+        for (const auto& one : shop.contours())
+            all.include(one[0].bounds());
+        QVERIFY(std::abs(all.width() - width) < 1e-6);
+        QVERIFY(std::abs(all.min.x + all.max.x - 170) < 1e-6);
+        QVERIFY(std::abs(all.min.y + all.max.y - 50) < 1e-6);
+        shop.act(str("Undo"));
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.drawing(), before);
+    }
+
+    // A pixel can be a thousandth of a mm or several mm. The end is met exactly at all of them.
+    void snapsAtEveryZoom_data() {
+        QTest::addColumn<double>("factor");
+        QTest::addColumn<int>("keys");
+        QTest::addColumn<bool>("isOn");
+        QTest::addColumn<bool>("isSnapped");
+        for (const double factor : {0.2, 1.0, 40.0, 4000.0}) {
+            QTest::addRow("%g", factor) << factor << 0 << true << true;
+            QTest::addRow("%g, Ctrl", factor)
+                << factor << int(Qt::ControlModifier) << true << false;
+            QTest::addRow("%g, off", factor) << factor << 0 << false << false;
+            QTest::addRow("%g, off, Ctrl", factor)
+                << factor << int(Qt::ControlModifier) << false << true;
+        }
+    }
+    void snapsAtEveryZoom() {
+        QFETCH(const double, factor);
+        QFETCH(const int, keys);
+        QFETCH(const bool, isOn);
+        QFETCH(const bool, isSnapped);
+        Shop shop(0);
+        if (!isOn)
+            shop.act(str("Snap to Objects"));
+        shop.canvas().zoomBy(factor);
+        const double pixel = 1.0 / shop.canvas().camera().scale();
+        const geom::Vec2 middle{300.0123, 200.0456};
+        const geom::Vec2 target = middle + geom::Vec2{100 * pixel, 50 * pixel};
+        // Two lines up from the left, the first one is taken at its lower end.
+        const auto line = [&](geom::Vec2 from, geom::Vec2 to) {
+            shop.run("draw.line", {{str("on"), str("l1")},
+                                   {str("from"), QJsonArray{from.x, from.y}},
+                                   {str("to"), QJsonArray{to.x, to.y}}});
+        };
+        line(middle, middle + geom::Vec2{0, 90 * pixel});
+        line(target, target + geom::Vec2{70 * pixel, 0});
+        const geom::Vec2 end = shop.contours()[1][0].segments()[0].start();
+        shop.drag(middle, target + geom::Vec2{-2 * pixel, -2 * pixel}, Qt::KeyboardModifiers(keys));
+        QVERIFY(shop.settles());
+        const geom::Vec2 is = shop.contours()[0][0].segments()[0].start();
+        QVERIFY(geom::distance(is, end) < 5 * pixel);
+        QCOMPARE(geom::distance(is, end) < 1e-9, isSnapped);
+    }
+};
+
+HOBEL_WIDGET_TEST_MAIN(ReviewTransformsAtOnce)
+#include "review_transforms_at_once.moc"
