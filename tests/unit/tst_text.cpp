@@ -196,6 +196,8 @@ private slots:
     void alignment();
     void letterSpacing();
     void ligatures();
+    void ligaturesStayWithoutSpacing();
+    void requiredFormsStay();
     void lettersAreUnits();
     void rightToLeft();
     void styles();
@@ -209,6 +211,7 @@ private slots:
     void commandsGiveUp();
     void refusesTooManyCrossings();
     void refusesTooManyPoints();
+    void refusesTooManyPointsInLines();
     void refusesThemBeforeCutting();
     void onAnotherThread();
     void needsAnApplication();
@@ -499,6 +502,42 @@ void TestText::ligatures() {
     shape = shapeOf(kDejaVu, QStringLiteral("lfl"));
     shape.letterSpacing = 1.0;
     QVERIFY(standsAt(shape, {{l, {0, 0}}, {f, {before + 100, 0}}, {l, {before + wf + 200, 0}}}));
+}
+
+// The font has the ligature as a character too, so it is known how it looks.
+void TestText::ligaturesStayWithoutSpacing() {
+    if (!installed(kDejaVu))
+        QSKIP("DejaVu Sans is not installed");
+    doc::TextShape plain = shapeOf(kDejaVu, QStringLiteral("lfil"));
+    doc::TextShape one = shapeOf(kDejaVu, QStringLiteral("l\uFB01l"));
+    const auto same = [&] {
+        const auto a = text::outlineOf(plain);
+        const auto b = text::outlineOf(one);
+        return a && b && a.value() == b.value();
+    };
+    QVERIFY(same());
+    plain.letterSpacing = one.letterSpacing = -0.0;
+    QVERIFY(same());
+    plain.letterSpacing = one.letterSpacing = 1.0;
+    QVERIFY(!same());
+}
+
+// Lam with alef is one letter in Arabic, also when letters are moved apart.
+void TestText::requiredFormsStay() {
+    if (!installed(kDejaVu))
+        QSKIP("DejaVu Sans is not installed");
+    doc::TextShape shape = shapeOf(kDejaVu, QStringLiteral("\u0644\u0627"));
+    const auto tight = text::outlineOf(shape);
+    shape.letterSpacing = 1.0;
+    const auto spaced = text::outlineOf(shape);
+    QVERIFY(tight && spaced);
+    QVERIFY(tight.value() == spaced.value());
+    shape.text = QStringLiteral("\u0644\u0644"); // two lams stay two
+    const auto two = text::outlineOf(shape);
+    shape.letterSpacing = 0.0;
+    const auto close = text::outlineOf(shape);
+    QVERIFY(two && close);
+    QVERIFY(two.value() != close.value());
 }
 
 // A letter with its accents counts as one, and nothing comes between them.
@@ -910,6 +949,34 @@ void TestText::refusesTooManyPoints() {
     const auto along = text::outlineAlong(bent, counted);
     QVERIFY(!along);
     QCOMPARE(along.error().code, QStringLiteral("limit"));
+    QVERIFY(QFontDatabase::removeApplicationFont(font));
+}
+
+// Counted over all lines together, and as early along a curve.
+void TestText::refusesTooManyPointsInLines() {
+    const QString family = QStringLiteral("Hobel Test Squares");
+    const int font =
+        QFontDatabase::addApplicationFontFromData(test::MadeFont::ofSquares(family, 3000));
+    QVERIFY(font >= 0);
+    const int letters = 400;
+    const doc::TextShape shape = shapeOf(family, QStringLiteral("A\n").repeated(letters));
+    int asked = 0;
+    const auto counted = [&] { return ++asked > 0; };
+    const auto lines = text::outlineOf(shape, counted);
+    QVERIFY(!lines);
+    QCOMPARE(lines.error().code, QStringLiteral("limit"));
+    QVERIFY2(asked < 2 * 200, qPrintable(QString::number(asked)));
+
+    doc::CurveTextShape bent{.curve = *geom::ContourBuilder({0, 0}).lineTo({1e6, 0}).open()};
+    bent.text = QString(letters, u'A');
+    bent.family = family;
+    bent.em = 10.0;
+    asked = 0;
+    const auto along = text::outlineAlong(bent, counted);
+    QVERIFY(!along);
+    QCOMPARE(along.error().code, QStringLiteral("limit"));
+    // Once for each to find its place, and then only until there are too many.
+    QVERIFY2(asked < letters + 200, qPrintable(QString::number(asked)));
     QVERIFY(QFontDatabase::removeApplicationFont(font));
 }
 
