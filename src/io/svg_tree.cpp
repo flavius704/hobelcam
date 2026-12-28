@@ -295,10 +295,16 @@ struct Letters {
 Letters lettersOf(QByteArrayView file) {
     constexpr QByteArrayView kStart("<?xml");
     const auto utf8 = [](const QString& text) {
-        // Its own first line names the encoding it had.
-        const qsizetype end = text.startsWith(u"<?xml") ? text.indexOf(u"?>") : -1;
-        return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>" +
-               QStringView(text).sliced(end < 0 ? 0 : end + 2).toUtf8();
+        // Its own first line names the encoding it had. It can go over several lines, and those
+        // after it have to keep their numbers.
+        const qsizetype found = text.startsWith(u"<?xml") ? text.indexOf(u"?>") : -1;
+        const qsizetype end = found < 0 ? 0 : found + 2;
+        QString breaks;
+        for (const QChar c : QStringView(text).first(end))
+            if (c == u'\n' || c == u'\r')
+                breaks += c;
+        return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>" + breaks.toUtf8() +
+               QStringView(text).sliced(end).toUtf8();
     };
     const auto found = QStringConverter::encodingForData(file, u'<');
     if (found && *found != QStringConverter::Utf8)
@@ -317,7 +323,8 @@ Letters lettersOf(QByteArrayView file) {
     QStringDecoder decoder(name);
     if (!decoder.isValid())
         return {{}, name}; // Qt says so
-    return {utf8(decoder(file.sliced(end + 2))), {}};
+    return {utf8(QString::fromLatin1(file.first(end + 2)) + QString(decoder(file.sliced(end + 2)))),
+            {}};
 }
 
 // How many letters the entities add to the file at most. The reader puts a run of text together
@@ -507,7 +514,8 @@ SvgTree readSvgTree(QByteArrayView file, qint64 mostNodes) {
         tree.error = failure("damaged", QStringLiteral("Line %1 cannot be read: %2")
                                             .arg(xml.lineNumber())
                                             .arg(xml.errorString()));
-        tree.error->offset = xml.characterOffset();
+        if (!letters.anew) // or it would be a place in what was written anew
+            tree.error->offset = xml.characterOffset();
     }
     return tree;
 }

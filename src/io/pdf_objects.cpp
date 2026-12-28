@@ -190,6 +190,7 @@ std::optional<Value> Lexer::read(int depth) {
 Value Lexer::arrayOf(int depth) {
     auto all = std::make_shared<Array>();
     while (depth <= kDeepest) {
+        skipSpace(); // not again by each one around this, if it goes back
         const qsizetype before = m_at;
         auto item = read(depth);
         if (!item)
@@ -210,6 +211,7 @@ Value Lexer::arrayOf(int depth) {
 Value Lexer::dictionaryOf(int depth) {
     auto all = std::make_shared<Dictionary>();
     while (depth <= kDeepest) {
+        skipSpace();
         const qsizetype before = m_at;
         const auto key = read(depth);
         if (!key)
@@ -224,6 +226,7 @@ Value Lexer::dictionaryOf(int depth) {
         const auto* const name = std::get_if<Name>(&key->value);
         if (!name)
             continue;
+        skipSpace();
         const qsizetype beforeValue = m_at;
         auto item = read(depth);
         if (!item)
@@ -362,8 +365,8 @@ std::optional<Reference> Lexer::referenceFrom(double number) {
     const auto whole = Value{number}.integer();
     if (!whole || *whole < 0)
         return {};
-    const qsizetype before = m_at;
     skipSpace();
+    const qsizetype before = m_at;
     qint64 generation = 0;
     int digits = 0;
     while (m_at < m_bytes.size() && isDigit(m_bytes[m_at]) && digits < 6) {
