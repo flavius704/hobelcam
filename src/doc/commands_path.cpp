@@ -16,15 +16,23 @@ namespace hobel::doc::detail {
 
 Result<QJsonArray> putBack(CommandContext& context, const std::vector<ObjectPlace>& places,
                            Results results) {
+    // All that is left to do, so nothing of it counts as a part of the work any more.
+    Work work(context, QStringLiteral("Putting the objects back"));
+    std::size_t done = 0;
+    const auto goesOn = [&] { return ++done % kObjectsAtOnce != 0 || work.goesOn(1.0); };
     Totals more;
     QJsonArray ids;
     for (std::size_t i = 0; i < places.size(); ++i) {
+        if (!goesOn())
+            return CommandContext::cancelled();
         if (results[i] == std::vector{places[i].object})
             continue;
         const Totals before = totals(*places[i].object);
         more.objects -= before.objects;
         more.segments -= before.segments;
         for (const ObjectPtr& object : results[i]) {
+            if (!goesOn())
+                return CommandContext::cancelled();
             const Totals after = totals(*object);
             more.objects += after.objects;
             more.segments += after.segments;
@@ -38,6 +46,8 @@ Result<QJsonArray> putBack(CommandContext& context, const std::vector<ObjectPlac
         std::vector<ObjectPtr> objects;
         bool changed = false;
         for (std::size_t at = 0; at < layer.objects.size(); ++at) {
+            if (!goesOn())
+                return CommandContext::cancelled();
             if (i < places.size() && places[i].layer == &layer && places[i].position == at) {
                 changed = changed || results[i] != std::vector{places[i].object};
                 std::ranges::move(results[i], std::back_inserter(objects));
@@ -124,6 +134,14 @@ public:
         return m_work.goesOn(at(m_from));
     }
     bool begins(const Contour& contour) { return begins(contour.segments().size()); }
+    // Asks now and then in work on so many objects or contours that is no part of its own.
+    bool goesOn(std::size_t count = 1) {
+        m_since += count;
+        if (m_since < kObjectsAtOnce)
+            return true;
+        m_since = 0;
+        return m_work.goesOn(at(m_to));
+    }
     // For a calculation with what was begun last.
     geom::GoesOn during() { return m_work.during({at(m_from), at(m_to)}); }
 
@@ -134,6 +152,7 @@ private:
     double m_all = 0.0;
     double m_from = 0.0;
     double m_to = 0.0;
+    std::size_t m_since = 0;
 };
 
 // ---- Joining and closing
@@ -179,6 +198,8 @@ public:
             }
             const std::vector<Contour>& contours = contoursOf(*siblings[i]);
             for (std::size_t k = 0; k < contours.size(); ++k) {
+                if (!m_pace.goesOn())
+                    return CommandContext::cancelled();
                 segments += contours[k].segments().size();
                 if (!contours[k].closed()) {
                     open.push_back(contours[k]);
@@ -204,6 +225,8 @@ public:
         std::map<std::size_t, std::map<std::size_t, std::optional<Contour>>> changes;
         for (std::size_t i = 0; i < outcome.contours.size(); ++i) {
             const std::vector<std::size_t>& sources = outcome.sources[i];
+            if (!m_pace.goesOn(sources.size()))
+                return CommandContext::cancelled();
             const bool isClosed = outcome.contours[i].closed();
             ++(isClosed ? m_closed : m_open);
             m_joined += qint64(sources.size()) - (isClosed ? 0 : 1);
@@ -218,6 +241,8 @@ public:
             const std::vector<Contour>& before = contoursOf(*siblings[sibling]);
             std::vector<Contour> after;
             for (std::size_t k = 0; k < before.size(); ++k) {
+                if (!m_pace.goesOn())
+                    return CommandContext::cancelled();
                 const auto found = changed.find(k);
                 if (found == changed.end())
                     after.push_back(before[k]);

@@ -191,10 +191,14 @@ Result<bool> storableContours(const std::vector<geom::Contour>& contours, const 
 using PathEdit = std::function<Result<std::optional<std::vector<geom::Contour>>>(const Object&)>;
 Result<ObjectPtr> withPaths(const ObjectPtr& object, const PathEdit& make);
 
+// How many objects are handled between two questions whether a command goes on, where that takes
+// about a microsecond each.
+inline constexpr std::size_t kObjectsAtOnce = 20'000;
+
 // What takes the place of each chosen object, lowest first. Itself if it did not change.
 using Results = std::vector<std::vector<ObjectPtr>>;
 // Puts them in, layer by layer, so that this takes no longer for many objects than for one.
-// Returns the ids of what is new or changed, in document order.
+// Returns the ids of what is new or changed, in document order. Asks whether the command goes on.
 Result<QJsonArray> putBack(CommandContext& context, const std::vector<ObjectPlace>& places,
                            Results results);
 

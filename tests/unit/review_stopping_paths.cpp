@@ -236,6 +236,58 @@ private slots:
         QCOMPARE(after.value().value, unasked.value().value);
     }
 
+    // So many that also the work before and after the calculation is asked about in pieces: finding
+    // ends, sorting, and putting the objects back.
+    void aCancelOfManyLeavesNothing_data() {
+        QTest::addColumn<QString>("name");
+        QTest::addColumn<QJsonObject>("args");
+        QTest::newRow("join") << str("path.join") << QJsonObject{{str("objects"), str("all")}};
+        QTest::newRow("break apart")
+            << str("path.break-apart")
+            << QJsonObject{{str("objects"), str("all")}, {str("into"), str("segments")}};
+        QTest::newRow("trim") << str("path.trim")
+                              << QJsonObject{{str("object"), str("v2")},
+                                             {str("at"), QJsonArray{50.02, 0.0}},
+                                             {str("cutters"), str("v1")}};
+    }
+    void aCancelOfManyLeavesNothing() {
+        QFETCH(QString, name);
+        QFETCH(QJsonObject, args);
+        constexpr int kMany = 45'000;
+        // A zigzag of single lines, and a line across all of them.
+        std::vector<Contour> lines;
+        for (int i = 0; i < kMany; ++i)
+            lines.push_back(
+                open({{i * 0.1, i % 2 ? 1.0 : -1.0}, {(i + 1) * 0.1, i % 2 ? -1.0 : 1.0}}));
+        Project drawn = sample();
+        drawn.sheets = {sheet(str("s1"), str("Sheet"),
+                              {layer(str("l1"), str("Cut"),
+                                     {path("v1", std::move(lines)),
+                                      path("v2", {open({{-1, 0}, {kMany * 0.1 + 1.0, 0}})})})})};
+
+        Watch watch;
+        Session asked{registry(), drawn};
+        const auto whole = asked.run(name, args, Author::Mcp, 0, &watch);
+        QVERIFY2(whole, whole ? "" : qPrintable(whole.error().message));
+        QVERIFY(watch.isSound);
+        Session session{registry(), drawn};
+        const ProjectPtr version = session.version();
+        for (const int stop : {1, watch.asked / 4, watch.asked / 2, watch.asked * 3 / 4,
+                               watch.asked - 2, watch.asked - 1, watch.asked}) {
+            Watch no;
+            no.stop = std::max(1, stop);
+            const auto reply = session.run(name, args, Author::Mcp, 0, &no);
+            QVERIFY2(!reply, QByteArray::number(stop));
+            QCOMPARE(reply.error().code, str("cancelled"));
+            QCOMPARE(no.asked, no.stop); // not asked again
+            QCOMPARE(session.version(), version);
+        }
+        const auto after = session.run(name, args, Author::Mcp);
+        QVERIFY(after);
+        QCOMPARE(after.value().value, whole.value().value);
+        QVERIFY(sameContent(session.project(), asked.project()));
+    }
+
     // The versions of the calculations with a question give what those without it give.
     void theQuestionChangesNothing() {
         std::mt19937 random(48);
