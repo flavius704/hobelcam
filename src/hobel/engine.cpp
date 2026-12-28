@@ -489,7 +489,7 @@ doc::Result<Loaded> Engine::recover(const doc::Arguments& arguments, Watch& watc
         return error;
     }
     Journal::Found found = *std::move(read).value();
-    settle(found);
+    const std::optional<QJsonObject> note = settle(found);
 
     const SavedFile& file = found.journal->file();
     auto loaded = m_load({m_mode, file.path, file.hash}, arguments, watch);
@@ -501,32 +501,55 @@ doc::Result<Loaded> Engine::recover(const doc::Arguments& arguments, Watch& watc
     project.savedRevision = file.revision;
     if (!found.interrupted.isEmpty())
         project.value.insert(QStringLiteral("interrupted"), found.interrupted);
+    if (note) {
+        QJsonArray notes = project.value.value(u"notes").toArray();
+        notes.append(*note);
+        project.value.insert(QStringLiteral("notes"), notes);
+    }
     journal = std::move(found.journal);
     return project;
 }
 
 // Finds out whether the last save took place, and has the journal say so.
-void Engine::settle(Journal::Found& found) {
+std::optional<QJsonObject> Engine::settle(Journal::Found& found) {
     using proto::ProjectPath;
     if (!found.unconfirmed)
-        return;
+        return std::nullopt;
     const Journal::Unconfirmed& save = *found.unconfirmed;
     Journal& journal = *found.journal;
+    const bool isHere = save.key == m_registration.path().key();
+    const auto staysHere = [&](const QString& message) -> std::optional<QJsonObject> {
+        journal.withdraw();
+        if (isHere)
+            return std::nullopt;
+        return QJsonObject{{QStringLiteral("code"), QStringLiteral("save_unconfirmed")},
+                           {QStringLiteral("message"), message.arg(save.file)},
+                           {QStringLiteral("path"), save.file}};
+    };
     if (!save.hasTakenPlace())
-        return journal.withdraw();
-    if (save.key == m_registration.path().key())
-        return static_cast<void>(journal.confirm(m_registration.path(), save));
+        return staysHere(
+            QStringLiteral("The program ended while the project was being saved as \"%1\". "
+                           "Nothing shows that this was finished. Look at that file too."));
+    if (isHere) {
+        journal.confirm(m_registration.path(), save);
+        return std::nullopt;
+    }
 
     // It has another path now, if nobody else has that.
+    const QString isTaken =
+        QStringLiteral("The project was saved as \"%1\" just before the program ended. It could "
+                       "not go on with that file, for example because another program has it "
+                       "open. So it goes on with the one that it had before.");
     const auto path = ProjectPath::of(save.file, ProjectPath::For::Existing);
     if (!path || path.value().key() != save.key)
-        return journal.withdraw();
+        return staysHere(isTaken);
     auto lock = lockAsNow(m_registration.registry(), path.value());
     const Move move(m_registration);
     if (!lock || m_registration.startMove(std::move(lock).value()) ||
         !journal.confirm(path.value(), save))
-        return journal.withdraw();
+        return staysHere(isTaken);
     m_registration.finishMove();
+    return std::nullopt;
 }
 
 std::optional<RpcError> Engine::saveProject(const Job& job, const doc::Command& command,

@@ -120,7 +120,8 @@ private:
     doc::Result<Loaded> load(const doc::Arguments& arguments, Watch& watch);
     doc::Result<Loaded> recover(const doc::Arguments& arguments, Watch& watch,
                                 std::unique_ptr<Journal>& journal);
-    void settle(Journal::Found& found);
+    // Returns a note if that was under another name and the project stays under this one.
+    std::optional<QJsonObject> settle(Journal::Found& found);
     void clearSelection();
 
     const doc::Registry& m_commands;

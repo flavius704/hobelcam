@@ -88,8 +88,10 @@ If the project was saved under another name just before the crash, `hobel` says 
 `saved_elsewhere`, whose `path` is that file. The changes belong to it, and are saved there:
 `--overwrite` then does not hold, as it was meant for `job.hbl`, and `--discard` is refused with the
 code `saved_elsewhere` if anything is unsaved. Name the other file to give them up.
-If that file was changed since, nothing shows that the project was saved there: the changes are then
-those of `job.hbl`.
+If that file was changed since, nothing shows that the project was saved there, and if another
+program has it open, or it has unsaved changes of its own, the project cannot go on there. The
+changes are then those of `job.hbl`, also for `--discard`. The note `save_unconfirmed` says so, and
+its `path` is the other file.
 
 Every other command is refused with `recovery_required` and leaves them alone.
 
@@ -112,6 +114,8 @@ its form may change. With `--json`:
 - stderr has a JSON object on each line: `{"note":{"code":...,"message":...}}` for what one should
   know, and `{"error":{"code":...,"message":...}}` if it failed. An error can also have `hint`,
   `field` (the argument), `step` (of a batch, counted from 0) and `line` (of its input, counted from 1).
+- `project open` and `project recover` give their notes as `notes` of the result instead, as long as
+  they do not fail.
 - If the command failed, stdout is empty.
 
 If something is to be printed and stdout is closed or full, that is an error with the code
