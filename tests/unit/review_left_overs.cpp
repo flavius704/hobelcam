@@ -351,6 +351,7 @@ private slots:
                 const QByteArray note = what + QByteArray::number(i) + ' ' + states[i].first;
                 const auto old = historyIn("a.hbl");
                 QVERIFY2(!QFileInfo::exists(journalOf("a.hbl") + str(".damaged-1")), note);
+                restore(states[i].second); // finding the old one may clear the new one away
                 if (!QFileInfo::exists(freshOf("a.hbl")))
                     continue;
                 QFile::remove(journalOf("a.hbl"));
@@ -654,6 +655,175 @@ private slots:
             QVERIFY2(found, call);
             QVERIFY2(!found.value() || same(all, found.value()->session->history()), call);
         }
+    }
+
+    // ---- Written by the reviewer of M1-85
+
+    // The new one is there, the old one has as much, and is recovered and goes on. If it is
+    // damaged later, the new one is behind. That it comes back instead has to be said, or it must
+    // not come back.
+    void theNewOneIsLeftBehind() {
+        const auto open = withDiskError();
+        const Files files = justBeforeTheExchange(*open);
+        open->journal.reset();
+        restore(files);
+        auto found = find("a.hbl");
+        QVERIFY(found && found.value());
+        std::optional<Journal::Found> taken = std::move(found).value();
+        Open next(std::move(*taken));
+        const auto first = next.session->history().revision;
+        for (int seed = 80; seed < 90; ++seed)
+            QCOMPARE(next.random(seed), QString());
+        const auto last = next.session->history().revision;
+        QVERIFY(last > first);
+        next.journal.reset();
+        QByteArray bytes = bytesOf(journalOf("a.hbl"));
+        bytes.replace(bytes.size() / 2, 40, QByteArray(40, '\0'));
+        write(journalOf("a.hbl"), bytes);
+        const auto back = find("a.hbl");
+        const QByteArray note =
+            "revision " +
+            QByteArray::number(
+                qint64(back && back.value() ? back.value()->session->revision() : -1)) +
+            " of " + QByteArray::number(qint64(last)) + " comes back";
+        QVERIFY2(!back && back.error().code == str("damaged"), note);
+    }
+
+    // The same with a new one that has nothing unsaved. Opening the project is no choice to give
+    // the damaged one up.
+    void damagedBesideNothingUnsaved() {
+        auto open = edited();
+        Files files{{QFileInfo(journalOf("a.hbl")).fileName(), bytesOf(journalOf("a.hbl"))}};
+        QByteArray& old = files.begin()->second;
+        old.replace(old.size() / 2, 40, QByteArray(40, '\0'));
+        const QString fresh = files.begin()->first + str(".new");
+        open->journal.reset();
+        restore({});
+        // Its first journal, before anything is in it.
+        Open begun(m_registry, folder(),
+                   SavedFile{path("a.hbl"), io::fileHash(file("a.hbl")), std::int64_t(0)});
+        files[fresh] = justBeforeTheExchange(begun).at(fresh);
+        begun.journal.reset();
+        restore(files);
+        const auto glance = Journal::glance(journalOf("a.hbl"));
+        QVERIFY(glance && glance->state == Journal::Glance::State::Damaged);
+        const auto refused = Journal::makeWay(folder(), path("a.hbl"), m_registry);
+        QVERIFY2(refused && refused->code == str("recovery_required"),
+                 "the list says damaged, and the project opens without a word");
+    }
+
+    // Any old one beside any new one: what the list says is what recovering does, and what is
+    // not recovered is still there, but for a record that was cut off.
+    void listAndRecoveryAgree() {
+        auto open = withDiskError();
+        const Files files = justBeforeTheExchange(*open);
+        const QByteArray whole = files.at(QFileInfo(journalOf("a.hbl")).fileName());
+        const QByteArray ahead = files.at(QFileInfo(freshOf("a.hbl")).fileName());
+        open->journal.reset();
+        restore({});
+        Open begun(m_registry, folder(),
+                   SavedFile{path("a.hbl"), io::fileHash(file("a.hbl")), std::int64_t(0)});
+        const QByteArray nothing =
+            justBeforeTheExchange(begun).at(QFileInfo(freshOf("a.hbl")).fileName());
+        begun.journal.reset();
+        const auto broken = [](QByteArray bytes) {
+            return bytes.replace(bytes.size() / 2, 40, QByteArray(40, '\0'));
+        };
+        std::vector<std::pair<QByteArray, std::optional<QByteArray>>> all{
+            {"none", std::nullopt},
+            {"empty", QByteArray()},
+            {"whole", whole},
+            {"ahead", ahead},
+            {"nothing", nothing},
+            {"broken", broken(whole)},
+            {"broken ahead", broken(ahead)},
+            {"no journal", QByteArray(300, 'x')}};
+        for (int part = 1; part < 12; ++part)
+            all.emplace_back("cut " + QByteArray::number(part),
+                             whole.left(whole.size() * part / 12));
+        QByteArrayList wrong;
+        for (const auto& [oldName, old] : all)
+            for (const auto& [newName, fresh] : all) {
+                Files now;
+                if (old)
+                    now[QFileInfo(journalOf("a.hbl")).fileName()] = *old;
+                if (fresh)
+                    now[QFileInfo(freshOf("a.hbl")).fileName()] = *fresh;
+                std::int64_t inTheNewOne = -1;
+                if (fresh) {
+                    restore({{QFileInfo(journalOf("a.hbl")).fileName(), *fresh}});
+                    if (const auto alone = historyIn("a.hbl"))
+                        inTheNewOne = alone->revision;
+                }
+                restore(now);
+                const auto glance = Journal::glance(journalOf("a.hbl"));
+                const auto found = find("a.hbl");
+                using State = Journal::Glance::State;
+                const QByteArray listed = !glance ? QByteArray("unreadable")
+                                          : glance->state == State::Unsaved        ? "unsaved"
+                                          : glance->state == State::NothingUnsaved ? "nothing"
+                                                                                   : "damaged";
+                const QByteArray done = !found                        ? found.error().code.toUtf8()
+                                        : !found.value()              ? QByteArray("none")
+                                        : found.value()->hasUnsaved() ? QByteArray("unsaved")
+                                                                      : QByteArray("nothing");
+                // One that cannot be told to be a journal is listed as unreadable.
+                const bool agrees = listed == done ||
+                                    (listed == "unreadable" && done == "damaged") ||
+                                    (!old && done == "none");
+                if (!agrees)
+                    wrong << "old " + oldName + ", new " + newName + ": listed " + listed +
+                                 ", recovering " + done;
+                const auto left = filesIn(records());
+                const auto isThere = [&](const QByteArray& bytes) {
+                    return std::ranges::any_of(left, [&](const auto& each) {
+                        return bytes.startsWith(each.second) &&
+                               each.second.isEmpty() == bytes.isEmpty();
+                    });
+                };
+                const QByteArray note = "old " + oldName + ", new " + newName;
+                QVERIFY2(!old || isThere(*old), note);
+                // A new one with nothing more in it may go.
+                QVERIFY2(!fresh || isThere(*fresh) ||
+                             (found && found.value() && inTheNewOne >= 0 &&
+                              inTheNewOne <= found.value()->session->revision()),
+                         note);
+            }
+        QVERIFY2(wrong.isEmpty(), wrong.join("; "));
+    }
+
+    // Recovering stops at any call, or any call is refused. The next time all comes back.
+    void recoveringStopsAnywhere() {
+        const auto open = withDiskError();
+        const History all = open->session->history();
+        const QString name = QFileInfo(journalOf("a.hbl")).fileName();
+        Files files = justBeforeTheExchange(*open);
+        open->journal.reset();
+        files[name].replace(files[name].size() / 2, 40, QByteArray(40, '\0'));
+        for (const bool isCrash : {false, true})
+            for (int at = 1;; ++at) {
+                restore(files);
+                watch([=](const QByteArray&, int count) {
+                    return isCrash ? count >= at : count == at;
+                });
+                const auto first = historyIn("a.hbl");
+                const int count = rest();
+                const QByteArray note = QByteArray::number(at) + (isCrash ? " and all after" : "");
+                QVERIFY2(!first || same(all, *first), note);
+                const auto glance = Journal::glance(journalOf("a.hbl"));
+                QVERIFY2(glance && glance->state == Journal::Glance::State::Unsaved, note);
+                QCOMPARE(folder().files(), QStringList{journalOf("a.hbl")});
+                const auto refused = Journal::makeWay(folder(), path("a.hbl"), m_registry);
+                QVERIFY2(refused && refused->code == str("recovery_required"), note);
+                const auto back = historyIn("a.hbl");
+                QVERIFY2(back && same(all, *back), note);
+                QVERIFY2(std::ranges::any_of(
+                             filesIn(records()),
+                             [&](const auto& each) { return each.second == files.at(name); }),
+                         note);
+                if (count < at)
+                    break;
+            }
     }
 };
 
