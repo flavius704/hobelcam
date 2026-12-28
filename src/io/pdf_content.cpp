@@ -24,6 +24,7 @@ constexpr int kDeepestForm = 16;
 constexpr std::size_t kMostSaved = 1024;  // states and marks. Real files have about ten
 constexpr std::size_t kMostOperands = 64; // 33 are allowed
 constexpr qsizetype kLongestKind = 200;   // bytes, in a note
+constexpr qint64 kWorkForName = 200;      // of a layer or colour space, for each stays known
 constexpr qint64 kWorkForWord = 3; // beside its bytes: a short one takes as long as a long one
 constexpr qint64 kWorkForInstruction = 16; // beside its words, as looking it up takes longer
 constexpr qint64 kWorkForForm = 200;      // beside its bytes, so that empty ones cost something
@@ -535,9 +536,12 @@ bool Drawing::carryOut(Operator what, Run& run, Lexer& lexer) {
             if (const auto all = resources(run, "Properties")) {
                 const std::pair<const void*, QByteArray> key(all.get(), name);
                 auto known = m_namedGroups.constFind(key);
-                if (known == m_namedGroups.cend())
+                if (known == m_namedGroups.cend()) {
+                    if (!work(kWorkForName))
+                        return false;
                     known = m_namedGroups.insert(
                         key, {all, m_groups.of(m_file, entry(*all, name.constData()))});
+                }
                 mark.group = innerGroup(mark.group, known->membership);
             }
         }
@@ -734,9 +738,12 @@ void Drawing::setSpace(Run& run, Colouring& colouring) {
     const auto all = resources(run, "ColorSpace");
     const std::pair<const void*, QByteArray> key(all.get(), run.operands.back().name());
     auto known = m_spaces.constFind(key);
-    if (known == m_spaces.cend())
+    if (known == m_spaces.cend()) {
+        if (!work(kWorkForName))
+            return;
         known = m_spaces.insert(
             key, {all, ColourSpace::from(m_file, Value{Name{key.second}}, all.get())});
+    }
     colouring.space = known->space;
     if (colouring.space && !work(colouring.space->work()))
         return;

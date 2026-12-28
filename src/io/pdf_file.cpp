@@ -18,6 +18,7 @@ constexpr qint64 kWorkForText = 16;
 constexpr qint64 kWorkForTable = 2; // a byte of a table, of which little is kept
 constexpr qint64 kWorkForRow = 16;  // of a table that is in a stream
 constexpr int kLongestChain = 32; // of references to references
+constexpr qint64 kKid = 16;       // bytes that an entry of a list of kids costs
 constexpr int kMostAtOnce = 32;   // objects that are read for one another
 
 using DictionaryPointer = std::shared_ptr<const Dictionary>;
@@ -660,6 +661,10 @@ void File::findPages() {
                 continue;
             seenLists.insert(all);
             lists.push_back(kids);
+            // Each waits with all that it takes over from above, also if it turns out to be no
+            // page.
+            if (!charge(kKid * std::ssize(*all)))
+                break;
             for (auto it = all->rbegin(); it != all->rend(); ++it)
                 next.push_back({*it, page});
         } else {
