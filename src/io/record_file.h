@@ -61,6 +61,9 @@ public:
     // Of a record with more than `most` bytes only the kind is given. The rest is checked, but
     // never in the memory as a whole.
     Read read(FileRecord& record, qint64 most = std::numeric_limits<qint64>::max());
+    // Whether the file is too short for the record after the last one that was read, so that this
+    // one was never written as a whole. False if that cannot be told.
+    bool endsInRecord();
     // Everything after the last record that was read. False if it cannot be done.
     bool cut();
 

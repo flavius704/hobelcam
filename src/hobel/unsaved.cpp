@@ -84,11 +84,11 @@ std::optional<UnsavedProject> projectOf(const QString& file, const JournalFolder
         if (!taken)
             return std::nullopt;
         lock.emplace(std::move(taken).value());
-    } else if (io::RecordFile::isInUse(file)) {
+    } else if (io::RecordFile::isInUse(glance ? glance->file : file)) {
         return std::nullopt;
     }
     // A host could just have ended.
-    const QFileInfo now(file);
+    const QFileInfo now(glance ? glance->file : file);
     if (!now.exists())
         return std::nullopt;
     if (!glance || now.size() != glance->size) {
@@ -98,7 +98,7 @@ std::optional<UnsavedProject> projectOf(const QString& file, const JournalFolder
         if (hasNothing(glance) || (glance && before.isEmpty()))
             return std::nullopt;
     }
-    UnsavedProject found{{}, false, now.lastModified(), State::Unreadable, file};
+    UnsavedProject found{{}, false, now.lastModified(), State::Unreadable, now.filePath()};
     if (!glance)
         return found;
     if (isOffered) {

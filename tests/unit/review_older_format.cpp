@@ -572,6 +572,13 @@ private slots:
                     if (QTest::currentTestFailed())
                         return;
                     restore(files);
+                    if (!code.isEmpty() && fault == Fault::One) {
+                        // It was not running any more. What is still named is the one before.
+                        const auto found = find(c.name);
+                        QVERIFY2(found && found.value(), note);
+                        const QString named = found.value()->interrupted;
+                        QVERIFY2(named.isEmpty() || named == str("layer.rename"), note);
+                    }
                     check(c, now, note + "crashed ");
                     if (QTest::currentTestFailed())
                         return;
@@ -612,6 +619,36 @@ private slots:
                 }
             }
         }
+    }
+
+    // A crash can leave a new journal that is not whole. It goes with the first one that ends.
+    void leftOverGoes_data() {
+        QTest::addColumn<QString>("target");
+        QTest::newRow("discarded") << QString();
+        QTest::newRow("saved") << str("a.hbl");
+        QTest::newRow("saved elsewhere") << str("b.hbl");
+    }
+    void leftOverGoes() {
+        QFETCH(QString, target);
+        const std::vector<Case> all = cases();
+        const auto left = std::ranges::find_if(
+            all, [](const Case& c) { return qstrcmp(c.what, "left by a crash of the same") == 0; });
+        QVERIFY(left != all.end());
+        auto open = prepared(*left);
+        const QString fresh = journalOf("a.hbl") + str(".new");
+        // One that is whole and holds nothing newer went when the project was opened.
+        QVERIFY(!QFileInfo::exists(fresh));
+        write(fresh, "not whole");
+        if (target.isEmpty()) {
+            open->journal->remove();
+        } else {
+            const QByteArray name = target.toLatin1();
+            open->journal->saving({path(name.constData()), io::contentHash("saved"),
+                                   open->session->history().revision});
+            write(file(name.constData()), "saved");
+            open->journal->saved();
+        }
+        QVERIFY(!QFileInfo::exists(fresh));
     }
 
     // An older program goes on reading it as long as nothing was added.

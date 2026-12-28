@@ -181,6 +181,17 @@ RecordFile::Read RecordFile::read(FileRecord& record, qint64 most) {
     return Read::Record;
 }
 
+bool RecordFile::endsInRecord() {
+    const qint64 left = m_file.size() - m_end;
+    if (left < kHeader)
+        return left > 0;
+    std::array<char, kHeader> start{};
+    if (!m_file.seek(m_end) || m_file.read(start.data(), kHeader) != kHeader)
+        return false;
+    const auto header = readHeader(start.data(), m_end);
+    return header && header->size > left - kHeader;
+}
+
 // Whether these are the bytes that the checksum in the header is of.
 bool RecordFile::isWhole(qint64 at, qint64 size, quint32 sum) {
     if (size > m_file.size() - at || !m_file.seek(at))

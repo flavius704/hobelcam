@@ -59,8 +59,24 @@ constexpr qint64 kMostWaste = qint64(32) << 20;
 constexpr qint64 kMostToLookAt = qint64(1) << 20;
 constexpr qsizetype kMostArguments = 64 * 1024; // enough to find a bug with
 
+// Added to the path while the journal is written anew.
+constexpr QLatin1StringView kFresh(".new");
+
 QString text(const char* ascii) {
     return QString::fromLatin1(ascii);
+}
+
+// To go on writing. Nothing if it cannot be opened or is not whole.
+std::unique_ptr<RecordFile> openAtEnd(const QString& path) {
+    auto opened = RecordFile::open(path);
+    auto* file = std::get_if<0>(&opened);
+    if (!file)
+        return nullptr;
+    FileRecord record;
+    auto read = RecordFile::Read::Record;
+    while (read == RecordFile::Read::Record)
+        read = (*file)->read(record, 0);
+    return read == RecordFile::Read::End ? std::move(*file) : nullptr;
 }
 
 Error damaged() {
@@ -296,18 +312,100 @@ QStringList JournalFolder::files() const {
     const QDir folder(m_path);
     for (const QString& name : folder.entryList({text("*.journal")}, QDir::Files, QDir::Name))
         all << folder.filePath(name);
+    // The program can have ended after it put the old one aside.
+    for (const QString& name :
+         folder.entryList({text("*.journal") + kFresh}, QDir::Files, QDir::Name))
+        if (const QString path = folder.filePath(name).chopped(kFresh.size()); !all.contains(path))
+            all << path;
     return all;
 }
 
 // ---- What a crash left
 
+static std::optional<QString> putAside(const QString& file) {
+    // Nobody keeps that many. It only has to end.
+    for (int i = 1; i < 1000; ++i)
+        if (const QString aside = file + text(".damaged-%1").arg(i); QFile::rename(file, aside))
+            return aside;
+    return std::nullopt;
+}
+
 Result<std::optional<Journal::Found>>
 Journal::find(const JournalFolder& folder, const ProjectPath& path, const doc::Registry& commands) {
+    const QString file = folder.file(path.key());
+    const auto cannotOrder = [&](const QString& hint) {
+        return Error{text("cannot_read"),
+                     text("The recovery data of this project cannot be put in order."),
+                     hint,
+                     {}};
+    };
+    const auto mayNotChange = [&] {
+        return cannotOrder(
+            text("Make sure that files can be changed in \"%1\".").arg(QFileInfo(file).path()));
+    };
+    auto old = findIn(file, folder, path, commands);
+    if (!QFileInfo::exists(file + kFresh) || (!old && old.error().code != u"damaged"))
+        return old;
+    // Its last record before the events says that it is whole.
+    auto fresh = findIn(file + kFresh, folder, path, commands);
+    if (!fresh || !fresh.value())
+        return old;
+    const auto savedAt = [](const Found& found) {
+        return found.journal->file().revision.value_or(0);
+    };
+    std::optional<Found> whole = std::move(fresh).value();
+    const Found& found = *whole;
+    if (old && old.value()) {
+        const Found& other = *old.value();
+        if (found.session->revision() == other.session->revision() &&
+            savedAt(found) >= savedAt(other) &&
+            !(other.unconfirmed && other.unconfirmed->hasTakenPlace()) &&
+            sameContent(found.session->project(), other.session->project()) &&
+            whole->journal->m_file->sync()) {
+            // It was written because the old one was in doubt: after an error of the disk that
+            // one may be whole only until the computer stops. So the exchange is finished,
+            // once the new one is on the disk for certain.
+            old = std::optional<Found>(); // Windows replaces no file that is open
+            if (!whole->journal->m_file->moveTo(file, true))
+                return mayNotChange();
+            return whole;
+        }
+        // The old one goes on from here. Left beside it, the new one would one day be taken for
+        // the newer of the two, or go with it at the next save. But it may have what the old one
+        // has lost, so it is kept.
+        if (found.session->revision() <= other.session->revision() ||
+            savedAt(found) < savedAt(other)) {
+            whole.reset(); // Windows moves no file that is open
+            if (!putAside(file + kFresh))
+                return mayNotChange();
+            return old;
+        }
+    } else if (!found.hasUnsaved()) {
+        // Taken in place of a damaged one, it would hide that changes are missing. Without an old
+        // one, the file of the project has all of it.
+        if (old)
+            whole->journal->m_file->remove();
+        return old;
+    }
+    if (!old || old.value()) {
+        old = std::optional<Found>(); // Windows moves no file that is open
+        if (!putAside(file))
+            return mayNotChange();
+    }
+    if (!whole->journal->m_file->moveTo(file, false))
+        return cannotOrder(text("It is in \"%1\".").arg(file + kFresh));
+    return whole;
+}
+
+Result<std::optional<Journal::Found>> Journal::findIn(const QString& name,
+                                                      const JournalFolder& folder,
+                                                      const ProjectPath& path,
+                                                      const doc::Registry& commands) {
     const auto cannotRead = [] {
         return Error{
             text("cannot_read"), text("The recovery data of this project cannot be read."), {}, {}};
     };
-    auto opened = RecordFile::open(folder.file(path.key()));
+    auto opened = RecordFile::open(name);
     if (const auto* problem = std::get_if<RecordFile::Problem>(&opened)) {
         if (*problem == RecordFile::Problem::Missing)
             return std::optional<Found>();
@@ -386,6 +484,24 @@ bool Journal::Found::hasUnsaved() const {
 }
 
 std::optional<Journal::Glance> Journal::glance(const QString& path) {
+    const QString key = QFileInfo(path).completeBaseName();
+    auto old = glanceAt(path, key);
+    // As in find().
+    if (old && old->state != Glance::State::Damaged && old->state != Glance::State::NothingUnsaved)
+        return old;
+    // It may have everything, once it can be opened again.
+    if (!old && (QFileInfo::exists(path) || QFileInfo(path).isSymLink()) && !RecordFile::look(path))
+        return old;
+    auto fresh = glanceAt(path + kFresh, key);
+    if (!fresh || !fresh->isItsOwn || fresh->state != Glance::State::Unsaved)
+        return old;
+    if (old && old->state == Glance::State::NothingUnsaved &&
+        (fresh->revision <= old->revision || fresh->savedAt < old->savedAt))
+        return old;
+    return fresh;
+}
+
+std::optional<Journal::Glance> Journal::glanceAt(const QString& path, const QString& key) {
     const std::unique_ptr<RecordFile> file = RecordFile::look(path);
     FileRecord record;
     if (!file || file->read(record, kMostToLookAt) != RecordFile::Read::Record ||
@@ -397,7 +513,7 @@ std::optional<Journal::Glance> Journal::glance(const QString& path) {
         return std::nullopt;
 
     using State = Glance::State;
-    Glance glance{State::Damaged, saved->file, QFileInfo(path).size(), {}, false};
+    Glance glance{State::Damaged, saved->file, path, QFileInfo(path).size(), {}, false, 0, 0};
     if (!canRead(number(start, "format"))) {
         glance.state = State::OtherVersion;
         return glance;
@@ -437,13 +553,14 @@ std::optional<Journal::Glance> Journal::glance(const QString& path) {
         return std::nullopt;
 
     // As in find(), which looks for the project under this name.
-    const QString key = QFileInfo(path).completeBaseName();
     if (saved->key != key && announced && announced->key == key)
         move();
     glance.project = saved->file;
     glance.isItsOwn = saved->key == key;
     if (read == RecordFile::Read::Damaged || saved->key != key || !revision)
         return glance;
+    glance.revision = *revision;
+    glance.savedAt = saved->revision.value_or(0);
     std::optional<Unconfirmed> unconfirmed;
     if (announced && announced->hash && announced->revision)
         unconfirmed =
@@ -485,11 +602,11 @@ std::optional<Error> Journal::makeWay(const JournalFolder& folder, const Project
 
 std::optional<QString> Journal::setAside(const JournalFolder& folder, const ProjectPath& path) {
     const QString file = folder.file(path.key());
-    // Nobody keeps that many. It only has to end.
-    for (int i = 1; i < 1000; ++i)
-        if (const QString aside = file + text(".damaged-%1").arg(i); QFile::rename(file, aside))
-            return aside;
-    return std::nullopt;
+    const auto aside = putAside(file);
+    // It may hold more. Under its old name the next save would remove it.
+    if (aside)
+        QFile::rename(file + kFresh, *aside + kFresh);
+    return aside;
 }
 
 // ---- Writing
@@ -545,18 +662,48 @@ std::optional<QString> Journal::writeHistory(RecordFile& to, const History& hist
     return std::nullopt;
 }
 
+// Whether a crash cut it off before it was whole, so that it has nothing that the old one lacks.
+static bool isUnfinished(RecordFile& file) {
+    FileRecord record;
+    RecordFile::Read read = RecordFile::Read::Record;
+    while ((read = file.read(record, kMostToLookAt)) == RecordFile::Read::Record)
+        // Another format may count its records in another way.
+        if (record.kind == kReady ||
+            (record.kind == kStart && !canRead(number(mapFrom(record.bytes), "format"))))
+            return false;
+    // Damage in its last records looks torn too, but does not make it shorter.
+    return read == RecordFile::Read::End || (read == RecordFile::Read::Torn && file.endsInRecord());
+}
+
+// What lies there under the name of a new journal: left by a crash while the journal was written
+// anew, or one that find() could not read. That one may have what the journal has lost, so it is
+// kept. Gives why the name is still taken.
+std::optional<QString> Journal::clearNewName() const {
+    const QString name = path() + kFresh;
+    auto left = RecordFile::open(name);
+    if (const auto* problem = std::get_if<RecordFile::Problem>(&left)) {
+        if (*problem == RecordFile::Problem::Missing)
+            return std::nullopt;
+        if (*problem == RecordFile::Problem::Busy)
+            return text("another program has this project open.");
+    } else if (isUnfinished(*std::get<0>(left))) {
+        std::get<0>(left)->remove();
+        return std::nullopt;
+    }
+    left = RecordFile::Problem::Missing; // Windows moves no file that is open
+    if (putAside(name))
+        return std::nullopt;
+    return text("\"%1\" cannot be put aside.").arg(name);
+}
+
 // Another file takes the place of the one there, which is whole and on the disk before.
 std::optional<Error> Journal::writeAnew(const History& history) {
     if (auto error = m_folder.make())
         return error;
     const QString isBusy = text("another program has this project open.");
-    const QString fresh = path() + text(".new");
-    auto left = RecordFile::open(fresh); // by a crash
-    if (auto* old = std::get_if<0>(&left))
-        (*old)->remove();
-    else if (std::get<RecordFile::Problem>(left) == RecordFile::Problem::Busy)
-        return cannotWrite(isBusy);
-    auto created = RecordFile::create(fresh);
+    if (const auto why = clearNewName())
+        return cannotWrite(*why);
+    auto created = RecordFile::create(path() + kFresh);
     if (const auto* why = std::get_if<QString>(&created))
         return cannotWrite(*why);
     std::unique_ptr<RecordFile> file = std::get<0>(std::move(created));
@@ -568,11 +715,16 @@ std::optional<Error> Journal::writeAnew(const History& history) {
         file->remove();
         return cannotWrite(text("the disk reported an error."));
     }
+    // Asked of the disk while it can still answer: closing the file tells no error.
+    const bool wasGood = m_file && !m_isStale && m_file->sync();
     // Windows replaces no file that is open.
     m_file.reset();
     if (!file->moveTo(path(), m_isNameOurs)) {
         file->remove();
-        m_isStale = true;
+        // The old one goes on, so that it can say that the command has ended.
+        if (wasGood)
+            m_file = openAtEnd(path());
+        m_isStale = !m_file;
         return cannotWrite(QFileInfo::exists(path()) && !m_isNameOurs
                                ? isBusy
                                : text("its file cannot be replaced."));
@@ -643,6 +795,7 @@ void Journal::withdraw() {
 }
 
 bool Journal::moveTo(const SavedFile& next) {
+    clearNewName();
     if (!(next.path == m_saved.path) && !m_file->moveTo(m_folder.file(next.path.key()), false))
         return false;
     m_saved = next;
@@ -652,6 +805,7 @@ bool Journal::moveTo(const SavedFile& next) {
 }
 
 void Journal::remove() {
+    clearNewName();
     if (m_file)
         m_isNameOurs = !m_file->remove();
     else if (m_isNameOurs)

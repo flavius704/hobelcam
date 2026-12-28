@@ -62,6 +62,8 @@ public:
 
     // What a host left under this path. Nothing if there is no journal. Refused with `busy`,
     // `cannot_read`, `damaged` or, if another version of the program wrote it, `other_version`.
+    // If the host ended while it wrote the journal anew, the new one takes its place if it has
+    // everything. Whichever of the two does not go on is put aside, unless both are the same.
     static doc::Result<std::optional<Found>> find(const JournalFolder& folder,
                                                   const proto::ProjectPath& path,
                                                   const doc::Registry& commands);
@@ -106,7 +108,13 @@ public:
     void remove();
 
 private:
+    static doc::Result<std::optional<Found>> findIn(const QString& file,
+                                                    const JournalFolder& folder,
+                                                    const proto::ProjectPath& path,
+                                                    const doc::Registry& commands);
+    static std::optional<Glance> glanceAt(const QString& file, const QString& key);
     std::optional<doc::Error> writeAnew(const doc::History& history);
+    std::optional<QString> clearNewName() const;
     std::optional<QString> writeHistory(io::RecordFile& to, const doc::History& history);
     // The announced save took place. False if the file cannot have the name.
     bool moveTo(const SavedFile& next);
@@ -151,9 +159,12 @@ struct Journal::Glance {
     };
     State state = State::Damaged;
     QString project; // ProjectPath::toPass()
+    QString file;    // the one that says so: the journal, or the new one beside it, as in find()
     qint64 size = 0; // of the file, to see later whether it is still the same
     QString movedFrom;     // the key it had before its last save, if nothing has changed since
     bool isItsOwn = false; // the file is named for that project, so what it says of it is right
+    std::int64_t revision = 0;
+    std::int64_t savedAt = 0; // the revision that is in the project's file
 };
 
 } // namespace hobel::host
