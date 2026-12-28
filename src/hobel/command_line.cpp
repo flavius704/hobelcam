@@ -483,4 +483,8 @@ Answer runCommandLine(const doc::Registry& commands, const QStringList& words, c
     return carryOut(std::get<TypedCall>(typed), setup, std::move(teller));
 }
 
+Answer failure(const QStringList& words, Exit exit, const RpcError& error) {
+    return Teller(asksForJson(words)).failed(exit, error);
+}
+
 } // namespace hobel::cli

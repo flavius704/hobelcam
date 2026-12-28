@@ -30,6 +30,8 @@ projects. See [mcp.md](mcp.md).
   `--size 2500x1250`.
 - After `--` nothing is an option any more, for a project whose name starts with a dash.
 - Files are looked for from the current directory.
+- Names and texts have to be UTF-8. A file whose name is not, as some old disks have them, needs
+  another name first. `hobel` refuses such a command line with exit code 2.
 - `hobel import <project.hbl> <file>` is short for `hobel project import <project.hbl> --file <file>`,
   and `export` for `project export` in the same way. `hobel check <project.hbl>` is short for
   `hobel project check <project.hbl>`. That it found something is no failure: the exit code is 0, and
@@ -104,6 +106,9 @@ its form may change. With `--json`:
   know, and `{"error":{"code":...,"message":...}}` if it failed. An error can also have `hint`,
   `field` (the argument), `step` (of a batch, counted from 0) and `line` (of its input, counted from 1).
 - If the command failed, stdout is empty.
+
+If stdout is closed or full, that is an error with the code `cannot_write` and exit code 4. What the
+command changes is done all the same.
 
 ## Exit codes
 
