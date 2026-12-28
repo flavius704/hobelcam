@@ -254,6 +254,15 @@ bool LetteringBox::show(const Lettering& lettering) {
     return !same.isEmpty() && m_style->currentText() == same;
 }
 
+void LetteringBox::showAgain(const Lettering& lettering) {
+    if (show(lettering) || isInstalled(*m_family, lettering.family))
+        return;
+    const QSignalBlocker blocker(this);
+    m_family->setCurrentIndex(m_family->findText(lettering.family));
+    m_wanted = lettering.style;
+    showStyles();
+}
+
 void LetteringBox::setFocusToText() {
     m_text->setFocus();
 }
