@@ -589,19 +589,27 @@ Result<Target> targetArgument(const CommandContext& context, const Arguments& ar
                    QStringLiteral("query.segments gives the points of an object."), "at");
 }
 
+// About how many simple steps it takes to look at a contour and copy it.
+constexpr std::size_t kCopyWork = 50;
+
 // The contours the target can meet: those of the objects `name` chooses, or all that are
 // visible on its sheet and the others of its own path. Without the target itself, and only what
-// `counts`, as they are copied.
+// `counts`, as they are copied. Only some of them once `goesOn` says no.
 Result<std::vector<Contour>> othersThan(const CommandContext& context, const Arguments& arguments,
                                         const Target& target, const char* name,
-                                        const std::function<bool(const Contour&)>& counts) {
+                                        const std::function<bool(const Contour&)>& counts,
+                                        const geom::GoesOn& goesOn = {}) {
     std::vector<Contour> others;
+    geom::detail::Asking asking(goesOn);
+    std::size_t all = 0;
+    std::size_t begun = 0;
     const auto add = [&](const ObjectPtr& object) {
+        const double part = double(begun++) / double(std::max<std::size_t>(all, 1));
         std::vector<ObjectPtr> paths;
         collectPaths(object, paths);
         for (const ObjectPtr& path : paths) {
             const std::vector<Contour>& contours = contoursOf(*path);
-            for (std::size_t i = 0; i < contours.size(); ++i)
+            for (std::size_t i = 0; i < contours.size() && asking.mayGoOn(part, kCopyWork); ++i)
                 if ((path != target.place.object || i != target.contour) && counts(contours[i]))
                     others.push_back(contours[i]);
         }
@@ -610,6 +618,7 @@ Result<std::vector<Contour>> othersThan(const CommandContext& context, const Arg
         const auto places = chosenObjects(context, arguments, name);
         if (!places)
             return places.error();
+        all = places.value().size();
         for (const ObjectPlace& place : places.value()) {
             if (place.sheet != target.place.sheet)
                 return refusal("other_sheet",
@@ -621,6 +630,9 @@ Result<std::vector<Contour>> othersThan(const CommandContext& context, const Arg
         }
         return others;
     }
+    for (const LayerPtr& layer : target.place.sheet->layers)
+        if (layer->visible)
+            all += layer->objects.size();
     for (const LayerPtr& layer : target.place.sheet->layers)
         if (layer->visible)
             for (const ObjectPtr& object : layer->objects)
@@ -751,17 +763,23 @@ Result<QJsonObject> trim(CommandContext& context, const Arguments& arguments) {
         return target.error();
     const ObjectPlace& place = target.value().place;
     const geom::Bounds reach = contoursOf(*place.object)[target.value().contour].bounds();
-    const auto cutters =
-        othersThan(context, arguments, target.value(), "cutters", [&](const Contour& other) {
-            return areNear(other.bounds(), reach, geom::tol::kCurve);
-        });
+    Work work(context, QStringLiteral("Trimming"));
+    const auto cutters = othersThan(
+        context, arguments, target.value(), "cutters",
+        [&](const Contour& other) { return areNear(other.bounds(), reach, geom::tol::kCurve); },
+        work.during({0.0, 0.2}));
     if (!cutters)
         return cutters.error();
+    if (work.isCancelled())
+        return CommandContext::cancelled();
     std::vector<Contour> contours = contoursOf(*place.object);
     Contour& contour = contours[target.value().contour];
-    PathOutcome outcome = geom::trim(contour, cutters.value(), arguments.pair("at"));
+    PathOutcome outcome =
+        geom::trim(contour, cutters.value(), arguments.pair("at"), work.during({0.2, 1.0}));
     const Id& id = place.object->id;
     switch (outcome.result) {
+    case PathResult::Stopped:
+        return CommandContext::cancelled();
     case PathResult::NoIntersection:
         return refusal("no_intersection",
                        QStringLiteral("This contour of object %1 meets nothing, so there is no "

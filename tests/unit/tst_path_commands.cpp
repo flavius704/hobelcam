@@ -1207,7 +1207,8 @@ private slots:
         QTest::addColumn<int>("least"); // times it asks at the least
         const auto row = [](const char* title, const char* name, const QJsonObject& args,
                             int least) { QTest::newRow(title) << str(name) << args << least; };
-        // v1 is one path of curves, v2 one hatch, and v3 has many short lines.
+        // v1 is one path of curves, v2 one hatch, v3 has many short lines, and v4 has long ones
+        // across the hatch.
         row("simplify", "path.simplify", {{str("objects"), str("v2")}}, 5);
         row("fit arcs", "path.fit-arcs", {{str("objects"), str("v1")}}, 5);
         row("fit arcs to lines", "path.fit-arcs", {{str("objects"), str("v2")}}, 2);
@@ -1220,6 +1221,8 @@ private slots:
         for (int i = 1; i <= 5; ++i)
             points.append(QJsonArray{i * 10.0, 0.0});
         row("split", "path.split", {{str("object"), str("v1")}, {str("at"), points}}, 5);
+        row("trim", "path.trim",
+            {{str("object"), str("v2")}, {str("at"), QJsonArray{100.054, -28.0}}}, 20);
     }
     void stopsWithoutATrace() {
         QFETCH(QString, name);
@@ -1248,11 +1251,14 @@ private slots:
         std::vector<Contour> lines;
         for (int i = 0; i < 6000; ++i)
             lines.push_back(open({{i * 1.0, 100.0 + i % 2}, {i + 1.0, 100.0 + (i + 1) % 2}}));
+        std::vector<Contour> across;
+        for (int i = 0; i < 10; ++i)
+            across.push_back(open({{-1.0, -10.0 - i * 4.0}, {4001.0, -10.0 - i * 4.0}}));
         Project drawn = blank();
-        drawn.next.object = 4;
+        drawn.next.object = 5;
         std::vector<ObjectPtr> objects;
-        for (auto& contours :
-             {std::vector{*Contour::fromSegments(curves, false)}, std::vector{open(hatch)}, lines})
+        for (auto& contours : {std::vector{*Contour::fromSegments(curves, false)},
+                               std::vector{open(hatch)}, lines, across})
             objects.push_back(std::make_shared<Object>(Object{
                 QStringLiteral("v%1").arg(objects.size() + 1), Path{contours, {}, {}, {}}, {}}));
         drawn.sheets[0] =

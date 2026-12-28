@@ -164,17 +164,21 @@ detail::BoxTree treeOf(const std::vector<const Segment*>& segments) {
     return detail::BoxTree(std::move(boxes));
 }
 
-// Parameters on `contour` where it meets the cutters or itself.
+// About how many simple steps it takes to look for the meetings of two segments.
+constexpr std::size_t kPairWork = 100;
+
+// Parameters on `contour` where it meets the cutters or itself. Only some once `asking` stops.
 std::vector<Position> meetingsOn(const Contour& contour, const std::vector<Contour>& cutters,
-                                 const Walk& walk) {
+                                 const Walk& walk, detail::Asking& asking) {
     const auto& segments = contour.segments();
     const std::size_t n = segments.size();
     std::vector<const Segment*> own;
     for (const Segment& s : segments)
         own.push_back(&s);
     std::vector<const Segment*> others;
+    const Bounds reach = contour.bounds();
     for (const Contour& cutter : cutters)
-        if (!apart(contour.bounds(), cutter.bounds()))
+        if (!apart(reach, cutter.bounds()))
             for (const Segment& s : cutter.segments())
                 others.push_back(&s);
     const detail::BoxTree ownTree = treeOf(own);
@@ -184,10 +188,13 @@ std::vector<Position> meetingsOn(const Contour& contour, const std::vector<Conto
     for (std::size_t i = 0; i < n; ++i) {
         const Segment& s = segments[i];
         const Bounds box = detail::grown(ownTree.box(i), tol::kSamePoint);
+        const double part = double(i) / double(n);
+        if (!asking.mayGoOn(part, kPairWork))
+            break;
         otherTree.at(box, [&](std::size_t j) {
             for (const Meeting& m : meetings(s, *others[j]))
                 result.push_back(walk.position(i, m.ta));
-            return true;
+            return asking.mayGoOn(part, kPairWork);
         });
         // The ends of a contour that is one closed cubic are its only vertex.
         if (const auto m = selfMeeting(s);
@@ -207,7 +214,7 @@ std::vector<Position> meetingsOn(const Contour& contour, const std::vector<Conto
                 result.push_back(walk.position(i, m.ta));
                 result.push_back(walk.position(j, m.tb));
             }
-            return true;
+            return asking.mayGoOn(part, kPairWork);
         });
     }
     return result;
@@ -432,14 +439,21 @@ PathOutcome split(const Contour& contour, const std::vector<ContourPlace>& place
     return outcome;
 }
 
-Trimmer::Trimmer(Contour target, const std::vector<Contour>& cutters)
+Trimmer::Trimmer(Contour target, const std::vector<Contour>& cutters, const GoesOn& goesOn)
     : m_target(std::move(target)) {
     const Walk walk(m_target);
-    for (const Position p : walk.distinct(meetingsOn(m_target, cutters, walk)))
+    detail::Asking asking(goesOn);
+    std::vector<Position> met = meetingsOn(m_target, cutters, walk, asking);
+    m_isStopped = asking.isStopped();
+    if (m_isStopped)
+        return;
+    for (const Position p : walk.distinct(std::move(met)))
         m_met.push_back({p.segment, p.t});
 }
 
 Trimmer::Piece Trimmer::pieceAt(Vec2 near) const {
+    if (m_isStopped)
+        return {PathResult::Stopped, {}, {}};
     if (!std::isfinite(near.x) || !std::isfinite(near.y))
         return {PathResult::BadPlace, {}, {}};
     if (m_met.empty())
@@ -496,8 +510,9 @@ PathOutcome Trimmer::removed(Vec2 near) const {
     return outcome;
 }
 
-PathOutcome trim(const Contour& target, const std::vector<Contour>& cutters, Vec2 near) {
-    return Trimmer(target, cutters).left(near);
+PathOutcome trim(const Contour& target, const std::vector<Contour>& cutters, Vec2 near,
+                 const GoesOn& goesOn) {
+    return Trimmer(target, cutters, goesOn).left(near);
 }
 
 PathOutcome extend(const Contour& contour, ContourEnd end, const std::vector<Contour>& boundaries) {
