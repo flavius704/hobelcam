@@ -80,6 +80,12 @@ void TestFileType::leavesTheChoiceOfAnother() {
     mine.setValue(text(".hbl/."), text("HobelCAM.Project"));
     QVERIFY(!shell::registerFileType(mine, all, program));
     QCOMPARE(value(mine, ".hbl/."), text("HobelCAM.Project"));
+
+    // The other way round: HobelCAM has them for all users, this one has chosen another.
+    all.setValue(text(".hbl/."), text("HobelCAM.Project"));
+    mine.setValue(text(".hbl/."), text("Another.Program"));
+    QVERIFY(!shell::registerFileType(mine, all, program));
+    QCOMPARE(value(mine, ".hbl/."), text("Another.Program"));
 }
 
 void TestFileType::movesWithTheProgram() {
