@@ -15,7 +15,7 @@ namespace hobel::geom {
 // a run keeps its ends and, while one lies further than `tolerance` from the
 // line between them, the vertex farthest from it, recursively. In a run that goes
 // to and fro many times, such as a hatch, it is one at least half as far instead,
-// near the middle of the run, which takes far fewer steps. Arcs, cubics and the
+// at a corner near the middle of the run, which takes far fewer steps. Arcs, cubics and the
 // vertices at their ends are kept. A closed contour of lines also keeps the
 // vertex farthest from its start, and keeps at least three vertices if it had
 // them. The result may cross itself where the input comes within twice

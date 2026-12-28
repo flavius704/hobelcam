@@ -70,23 +70,29 @@ std::optional<std::size_t> farthest(const std::vector<Vec2>& points, std::size_t
     return at;
 }
 
-// The one nearest to the middle of the run of those that are more than half as far as the
-// farthest, and further than `beyond`.
+// A corner of the drawing near the middle of the run: from the vertex nearest to it that is more
+// than half as far as the farthest, and further than `beyond`, on to where it goes no further away.
+// That first one can be anywhere along a stroke, and would be kept for nothing.
 std::optional<std::size_t> farNearMiddle(const std::vector<Vec2>& points, std::size_t from,
                                          std::size_t to, double beyond) {
     const auto most = farthest(points, from, to, beyond);
     if (!most)
         return std::nullopt;
-    const double half =
-        std::max(beyond, distanceToSegment(points[*most], points[from], points[to]) / 2.0);
+    const auto away = [&](std::size_t i) {
+        return distanceToSegment(points[i], points[from], points[to]);
+    };
+    const double half = std::max(beyond, away(*most) / 2.0);
     const auto fromMiddle = [&](std::size_t i) {
         return i - from > to - i ? (i - from) - (to - i) : (to - i) - (i - from);
     };
     std::size_t best = *most;
     for (std::size_t i = from + 1; i < to; ++i)
-        if (fromMiddle(i) < fromMiddle(best) &&
-            distanceToSegment(points[i], points[from], points[to]) > half)
+        if (fromMiddle(i) < fromMiddle(best) && away(i) > half)
             best = i;
+    while (best + 1 < to && away(best + 1) > away(best))
+        ++best;
+    while (best - 1 > from && away(best - 1) > away(best))
+        --best;
     return best;
 }
 
