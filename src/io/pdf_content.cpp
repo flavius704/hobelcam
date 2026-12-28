@@ -23,7 +23,7 @@ using geom::Vec2;
 constexpr int kDeepestForm = 16;
 constexpr std::size_t kMostSaved = 1024;  // states and marks. Real files have about ten
 constexpr std::size_t kMostOperands = 64; // 33 are allowed
-constexpr qint64 kWorkForWord = 4; // beside its bytes: a short one takes as long as a long one
+constexpr qint64 kWorkForWord = 3; // beside its bytes: a short one takes as long as a long one
 constexpr qint64 kWorkForForm = 200;      // beside its bytes, so that empty ones cost something
 
 enum class Operator {
@@ -329,12 +329,14 @@ bool Drawing::draw(QByteArrayView content, const Value& resources, State state,
     Run run{content, resources, std::move(state), depth, {}, {}, 0, {{group}}, 0, {}, {}, {},
             true,    false};
     Lexer lexer(content, Lexer::References::Unread);
-    int paidParts = 0;
+    qint64 paid = 0;
+    const auto pay = [&] {
+        return work(kWorkForWord * (lexer.reads() - std::exchange(paid, lexer.reads())));
+    };
     while (auto next = lexer.nextOfSeveral()) {
         if (lexer.takeBadNumber())
             mistake();
-        const int parts = std::exchange(paidParts, lexer.parts());
-        if (!work(kWorkForWord * (1 + qint64(paidParts - parts))))
+        if (!pay())
             return false;
         const QByteArray word = next->word();
         if (word.isEmpty()) {
@@ -351,9 +353,8 @@ bool Drawing::draw(QByteArrayView content, const Value& resources, State state,
             return false;
         run.operands.clear();
         lexer.forgetParts();
-        paidParts = 0;
     }
-    return true;
+    return pay();
 }
 
 bool Drawing::carryOut(Operator what, Run& run, Lexer& lexer) {

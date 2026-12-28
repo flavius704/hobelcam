@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <functional>
 #include <map>
+#include <optional>
 #include <utility>
 
 namespace hobel::io {
@@ -97,28 +98,7 @@ std::pair<QStringView, QStringView> parts(QStringView qualified) {
 // The same goes for the attributes that the DTD declares, for all elements together.
 class AttributeCounter {
 public:
-    explicit AttributeCounter(QByteArrayView file) : m_file(file) {
-        const auto encoding = QStringConverter::encodingForData(file, u'<');
-        switch (encoding.value_or(QStringConverter::Utf8)) {
-        case QStringConverter::Utf16LE:
-            m_width = 2;
-            break;
-        case QStringConverter::Utf16BE:
-            m_width = 2;
-            m_low = 1;
-            break;
-        case QStringConverter::Utf32LE:
-            m_width = 4;
-            break;
-        case QStringConverter::Utf32BE:
-            m_width = 4;
-            m_low = 3;
-            break;
-        default:
-            break;
-        }
-        m_count = file.size() / m_width;
-    }
+    explicit AttributeCounter(QByteArrayView file) : m_file(file), m_count(file.size()) {}
 
     // About as many as the DTD declares, rather too many than too few.
     qsizetype declared() const {
@@ -162,11 +142,8 @@ public:
 private:
     // 0 for all that is not ASCII.
     char letter(qsizetype at) const {
-        const char* const from = m_file.data() + at * m_width;
-        for (qsizetype i = 0; i < m_width; ++i)
-            if (i != m_low && from[i] != 0)
-                return 0;
-        return from[m_low];
+        const char c = m_file[at];
+        return static_cast<unsigned char>(c) < 0x80 ? c : '\0';
     }
     bool isAt(qsizetype at, QLatin1StringView text) const {
         if (text.size() > m_count - at)
@@ -285,9 +262,7 @@ private:
     static constexpr qsizetype kMostInOneUse = kLongestEntity / kShortestDeclared;
 
     QByteArrayView m_file;
-    qsizetype m_width = 1; // of a letter, in bytes
-    qsizetype m_low = 0;   // where in it ASCII is
-    qsizetype m_count = 0;
+    qsizetype m_count;
 };
 
 struct Open {
@@ -309,17 +284,47 @@ FileError tooMuchText(qsizetype size) {
     return error;
 }
 
+// A file is counted by its bytes before Qt reads it, which says something only if both see the
+// same letters. In some encodings "<" is another byte, and in some that byte can be half of another
+// letter. So all but UTF-8 and Latin-1 are written anew in UTF-8, and Qt is given that.
+struct Letters {
+    std::optional<QByteArray> anew; // nothing if the file can be read as it is
+    QString encoding;               // that the file names, if it is read as it is
+};
+
+Letters lettersOf(QByteArrayView file) {
+    constexpr QByteArrayView kStart("<?xml");
+    const auto utf8 = [](const QString& text) {
+        // Its own first line names the encoding it had.
+        const qsizetype end = text.startsWith(u"<?xml") ? text.indexOf(u"?>") : -1;
+        return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>" +
+               QStringView(text).sliced(end < 0 ? 0 : end + 2).toUtf8();
+    };
+    const auto found = QStringConverter::encodingForData(file, u'<');
+    if (found && *found != QStringConverter::Utf8)
+        return {utf8(QStringDecoder(*found)(file)), {}};
+    if (file.startsWith("\xef\xbb\xbf"))
+        file = file.sliced(3);
+    const qsizetype end = file.startsWith(kStart) ? file.indexOf("?>") : -1;
+    if (end < 0)
+        return {};
+    QXmlStreamReader first(file.first(end + 2).toByteArray());
+    first.readNext();
+    const QString name = first.documentEncoding().toString();
+    const auto known = QStringConverter::encodingForName(name);
+    if (name.isEmpty() || known == QStringConverter::Utf8 || known == QStringConverter::Latin1)
+        return {{}, name};
+    QStringDecoder decoder(name);
+    if (!decoder.isValid())
+        return {{}, name}; // Qt says so
+    return {utf8(decoder(file.sliced(end + 2))), {}};
+}
+
 // How many letters the entities add to the file at most. The reader puts a run of text together
 // before it shows any of it, so counting what comes out of it would be too late.
 qsizetype addedByEntities(QByteArrayView file, const QXmlStreamEntityDeclarations& entities) {
     if (entities.isEmpty())
         return 0;
-    QByteArray sameLetters;
-    if (const auto wide = QStringConverter::encodingForData(file, u'<');
-        wide && *wide != QStringConverter::Utf8) {
-        sameLetters = QString(QStringDecoder(*wide)(file)).toUtf8();
-        file = sameLetters;
-    }
     QHash<QByteArray, qsizetype> sizes;
     qsizetype longest = 0;
     for (const QXmlStreamEntityDeclaration& entity : entities) {
@@ -362,6 +367,9 @@ QString SvgNode::value(QStringView wanted, SvgNamespace in) const {
 
 SvgTree readSvgTree(QByteArrayView file, qint64 mostNodes) {
     SvgTree tree;
+    const Letters letters = lettersOf(file);
+    if (letters.anew)
+        file = *letters.anew;
     const AttributeCounter counter(file);
     if (const qsizetype declared = counter.declared(); declared > kMostDeclared) {
         tree.error = failure(
@@ -459,6 +467,14 @@ SvgTree readSvgTree(QByteArrayView file, qint64 mostNodes) {
             open.push_back({index, SvgNode::kNone, declared});
             break;
         }
+        case QXmlStreamReader::StartDocument:
+            // Read another way than it was counted, the limits above would mean nothing.
+            if (!letters.anew && xml.documentEncoding() != letters.encoding) {
+                tree.error = failure("damaged",
+                                     QStringLiteral("The first line of the file cannot be read."));
+                return tree;
+            }
+            break;
         case QXmlStreamReader::EndElement:
             namespaces.backTo(open.back().declared);
             open.pop_back();

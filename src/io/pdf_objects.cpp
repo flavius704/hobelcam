@@ -140,6 +140,7 @@ std::optional<Value> Lexer::next() {
 }
 
 std::optional<Value> Lexer::read(int depth) {
+    ++m_reads;
     while (true) {
         skipSpace();
         if (m_at >= m_bytes.size())

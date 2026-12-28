@@ -76,7 +76,9 @@ public:
     // together.
     std::optional<Value> nextOfSeveral() { return read(0); }
     void forgetParts() { m_parts = 0; }
-    int parts() const { return m_parts; } // in arrays and dictionaries, since then
+    // How many values and words were read so far, by whichever way, with those that were passed
+    // over. Each takes time, also if nothing comes of it.
+    qint64 reads() const { return m_reads; }
     // Something that begins like a number was none, and 0 was read. Once for each time.
     bool takeBadNumber() { return std::exchange(m_isBadNumber, false); }
 
@@ -97,6 +99,7 @@ private:
     QByteArrayView m_bytes;
     qsizetype m_at;
     int m_parts = 0; // of the object that is read
+    qint64 m_reads = 0;
     bool m_isBadNumber = false;
     References m_references;
     Numbers m_numbers;

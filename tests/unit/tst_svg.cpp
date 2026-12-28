@@ -3,6 +3,7 @@
 #include "support/imported_text.h"
 #include "support/test_main.h"
 
+#include <QStringConverter>
 #include <QTest>
 
 #include <array>
@@ -854,6 +855,35 @@ private slots:
         QFETCH(const QByteArray, file);
         QFETCH(const QString, expected);
         QCOMPARE(shapes(readSvg(file)), expected);
+    }
+
+    void encodings_data() {
+        QTest::addColumn<QByteArray>("encoding");
+        QTest::addColumn<QString>("name");
+        QTest::newRow("Latin-1") << QByteArray("ISO-8859-1") << u"caf\u00e9"_s;
+        QTest::newRow("as in old Windows") << QByteArray("windows-1250") << u"\u0142\u20ac"_s;
+        // The second byte of the first is a "\\", of the second a "]".
+        QTest::newRow("two bytes") << QByteArray("Shift_JIS") << u"\u30bd\u30be"_s;
+        QTest::newRow("no ASCII") << QByteArray("IBM037") << u"caf\u00e9"_s;
+        QTest::newRow("letters in ASCII") << QByteArray("UTF-7") << u"\u0142 <"_s;
+    }
+    // The first line of the file is in ASCII, as nobody could read it otherwise.
+    void encodings() {
+        QFETCH(const QByteArray, encoding);
+        QFETCH(const QString, name);
+        QStringEncoder encoder(encoding);
+        if (!encoder.isValid())
+            QSKIP("This Qt does not know the encoding.");
+        const QString body = QString::fromLatin1(drawing("<g inkscape:groupmode='layer' "
+                                                         "inkscape:label='%1'>"
+                                                         "<line x2='5' stroke='red'/></g>"))
+                                 .arg(name.toHtmlEscaped());
+        const Imported result = readSvg("<?xml version='1.0' encoding='" + encoding + "'?>" +
+                                        QByteArray(encoder(body)));
+        QVERIFY2(!result.error, qPrintable(result.error ? result.error->message : QString()));
+        QCOMPARE(result.layers.size(), std::size_t(1));
+        QCOMPARE(result.layers.front().name, name);
+        QCOMPARE(result.layers.front().objects.size(), std::size_t(1));
     }
 
     void damagedLine() {
