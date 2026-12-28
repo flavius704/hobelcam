@@ -426,6 +426,25 @@ private slots:
         }
     }
 
+    // As in straight text: one letter as the font sets it, two once letters are moved apart.
+    void ligatures() {
+        CurveTextShape shape = along(line({0, 0}, {200, 0}), str("fi"));
+        CurveTextShape apart = shape;
+        apart.text = str("f") + QChar(0x200C) + str("i"); // the non-joiner forbids the ligature
+        const auto one = text::outlineAlong(shape);
+        const auto two = text::outlineAlong(apart);
+        QVERIFY(one && two);
+        if (one.value() == two.value())
+            QSKIP("This DejaVu Sans has no ligature fi");
+        for (const double spacing : {1.0, 0.001, -0.02}) {
+            shape.letterSpacing = apart.letterSpacing = spacing;
+            const auto made = text::outlineAlong(shape);
+            const auto expected = text::outlineAlong(apart);
+            QVERIFY(made && expected);
+            QVERIFY2(made.value() == expected.value(), qPrintable(QString::number(spacing)));
+        }
+    }
+
     // Letters on top of each other are united, and that can be stopped anywhere.
     void givesUp() {
         CurveTextShape shape = along(line({0, 0}, {200, 0}), str("ROGROGROG"));

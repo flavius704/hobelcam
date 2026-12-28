@@ -265,8 +265,25 @@ struct Expected {
     std::vector<QPainterPath> letters;
 };
 
+// Moved apart, letters form no ligatures. The font is not told so here: a non-joiner between all
+// Latin letters forbids them too. It has no width and is no letter of its own.
+std::vector<Letter> settledLetters(const Setting& s) {
+    if (s.spacing == 0.0)
+        return lettersOf(s.family, s.text);
+    QString kept;
+    for (qsizetype i = 0; i < s.text.size(); ++i) {
+        if (i > 0 && s.text[i - 1].script() == QChar::Script_Latin &&
+            s.text[i].script() == QChar::Script_Latin)
+            kept += QChar(0x200C);
+        kept += s.text[i];
+    }
+    std::vector<Letter> letters = lettersOf(s.family, kept);
+    std::erase_if(letters, [](const Letter& l) { return l.advance == 0.0 && l.shape.isEmpty(); });
+    return letters;
+}
+
 Expected expect(const Setting& s, const Curve& curve) {
-    const std::vector<Letter> letters = lettersOf(s.family, s.text);
+    const std::vector<Letter> letters = settledLetters(s);
     Expected e;
     std::vector<double> lefts;
     double low = 0.0, high = 0.0;
@@ -623,6 +640,7 @@ private slots:
     void startOfClosed();
     void lettersOverEachOther();
     void justFits();
+    void ligatures();
 
 private:
     QStringList m_families;
@@ -690,8 +708,7 @@ void ReviewCurveText::anyCurve() {
         s.align = QStringList{QStringLiteral("left"), QStringLiteral("center"),
                               QStringLiteral("right")}[whole(random, 0, 2)];
         s.side = whole(random, 0, 1) ? QStringLiteral("left") : QStringLiteral("right");
-        // Whether letters keep their ligature when they are moved apart is not said.
-        if (s.text != texts[2] && whole(random, 0, 1))
+        if (whole(random, 0, 1))
             s.spacing = between(random, -0.3, 0.6);
         s.distance = whole(random, 0, 2) ? between(random, -8, 8) : 0.0;
         const Curve curve = randomCurve(random);
@@ -869,6 +886,30 @@ void ReviewCurveText::justFits() {
             QVERIFY2(why.isEmpty(), qPrintable(why));
         }
     }
+}
+
+// One letter at letter_spacing 0, on its own at any other, however small.
+void ReviewCurveText::ligatures() {
+    std::mt19937 random(40);
+    const Curve bow{{{'C', {0, 0}, {160, 20}, {40, 90}, {90, -50}, 0.0}}, false};
+    bool any = false;
+    for (const QString& family : m_families)
+        for (const char* text : {"fi", "ffi", "waffle fjord", "fil\u00E9 fl"})
+            for (const double spacing : {0.0, 1e-9, 0.05, -0.05, -1.0, 2.0})
+                for (const char* side : {"left", "right"}) {
+                    Setting s;
+                    s.family = family;
+                    s.text = QString::fromUtf8(text);
+                    s.em = 4.0;
+                    s.spacing = spacing;
+                    s.side = QLatin1String(side);
+                    s.align = QStringLiteral("center");
+                    const QString why = judge(s, bow, random);
+                    QVERIFY2(why.isEmpty(), qPrintable(why));
+                    any = any || lettersOf(family, s.text).size() < std::size_t(s.text.size());
+                }
+    if (!any)
+        QSKIP("None of the fonts has a ligature");
 }
 
 int main(int argc, char** argv) {
