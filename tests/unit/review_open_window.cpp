@@ -34,6 +34,19 @@ using namespace hobel;
 using namespace std::chrono_literals;
 using shell::FileInbox;
 
+namespace {
+
+// Whether all that was written to it has left. flush() does not say so: on Windows it is false also
+// if everything is gone already.
+bool isSent(QLocalSocket& socket) {
+    while (socket.bytesToWrite() > 0)
+        if (!socket.waitForBytesWritten(5000))
+            return false;
+    return true;
+}
+
+} // namespace
+
 class OpenWindowReview : public QObject {
     Q_OBJECT
 
@@ -187,7 +200,7 @@ private slots:
         QVERIFY(server.waitForNewConnection(5000));
         const std::unique_ptr<QLocalSocket> socket(server.nextPendingConnection());
         socket->write(proto::frameBytes(proto::FrameKind::Message, "{\"ready\":true}").value());
-        QVERIFY(socket->flush());
+        QVERIFY(isSent(*socket));
         const bool isPassed = start.get(); // busy meanwhile
         proto::FrameReader reader(proto::FrameReader::End::Host);
         bool isWhole = false;
@@ -225,7 +238,7 @@ private slots:
         const std::unique_ptr<QLocalSocket> socket(server.nextPendingConnection());
         socket->setReadBufferSize(64 * 1024);
         socket->write(proto::frameBytes(proto::FrameKind::Message, "{\"ready\":true}").value());
-        QVERIFY(socket->flush());
+        QVERIFY(isSent(*socket));
         proto::FrameReader reader(proto::FrameReader::End::Host);
         bool isWhole = false;
         while (!isWhole && (socket->bytesAvailable() > 0 || socket->waitForReadyRead(500))) {
@@ -370,7 +383,8 @@ private slots:
         QCOMPARE(window.projectCount(), 2);
         QStringList open;
         for (int i = 0; i < 2; ++i) {
-            QVERIFY(QTest::qWaitFor([&] { return window.project(i)->isReady(); }, 20000));
+            QVERIFY2(QTest::qWaitFor([&] { return window.project(i)->isReady(); }, 20000),
+                     qPrintable(window.project(i)->client().error().message));
             open << window.project(i)->client().path();
         }
         QVERIFY(open.contains(
