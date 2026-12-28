@@ -46,6 +46,7 @@ hobel_test(review_move_reorder SOURCES unit/review_move_reorder.cpp unit/doc_sam
     DEPENDS hobel_doc)
 hobel_test(tst_document SOURCES unit/tst_document.cpp unit/doc_samples.h DEPENDS hobel_doc)
 hobel_test(tst_many_objects SOURCES unit/tst_many_objects.cpp unit/doc_samples.h DEPENDS hobel_doc)
+hobel_test(review_many_steps SOURCES unit/review_many_steps.cpp unit/doc_samples.h DEPENDS hobel_doc)
 hobel_test(tst_session SOURCES unit/tst_session.cpp unit/doc_samples.h DEPENDS hobel_doc)
 hobel_test(tst_selection_commands SOURCES unit/tst_selection_commands.cpp unit/doc_samples.h DEPENDS hobel_doc)
 hobel_test(tst_preconditions SOURCES unit/tst_preconditions.cpp unit/doc_samples.h DEPENDS hobel_doc)
