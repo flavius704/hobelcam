@@ -381,7 +381,10 @@ Journal::find(const JournalFolder& folder, const ProjectPath& path, const doc::R
             return old;
         }
     } else if (!found.hasUnsaved()) {
-        // Taken in place of a damaged one, it would hide that changes are missing.
+        // Taken in place of a damaged one, it would hide that changes are missing. Without an old
+        // one, the file of the project has all of it.
+        if (old)
+            whole->journal->m_file->remove();
         return old;
     }
     if (!old || old.value()) {
@@ -664,7 +667,9 @@ static bool isUnfinished(RecordFile& file) {
     FileRecord record;
     RecordFile::Read read = RecordFile::Read::Record;
     while ((read = file.read(record, kMostToLookAt)) == RecordFile::Read::Record)
-        if (record.kind == kReady)
+        // Another format may count its records in another way.
+        if (record.kind == kReady ||
+            (record.kind == kStart && !canRead(number(mapFrom(record.bytes), "format"))))
             return false;
     // Damage in its last records looks torn too, but does not make it shorter.
     return read == RecordFile::Read::End || (read == RecordFile::Read::Torn && file.endsInRecord());
