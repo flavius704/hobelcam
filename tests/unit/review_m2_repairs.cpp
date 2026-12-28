@@ -225,6 +225,26 @@ private slots:
         QCOMPARE(codeFor(1), QString());
         QCOMPARE(codeFor(40), u"limit"_s); // 12,000
     }
+    // A "%" written as a character is one all the same once the entity is used.
+    void attributesInAWrittenEntity_data() {
+        QTest::addColumn<QByteArray>("declared");
+        const QByteArray list =
+            "<!ATTLIST g" +
+            repeated(300, [](int i) { return " a" + QByteArray::number(i) + " ID ''"; }) + '>';
+        QTest::newRow("used by another entity") << "<!ENTITY % x \"" + list +
+                                                       "\"><!ENTITY % a '&#37;x;'>" +
+                                                       QByteArray("%a;").repeated(1000);
+        QTest::newRow("declared by another entity")
+            << "<!ENTITY % w \"&#60;!ENTITY &#37; x '" +
+                   QByteArray(list).replace("<", "&#60;").replace("'", "&#34;") + "'>\">%w;" +
+                   QByteArray("%x;").repeated(1000);
+    }
+    void attributesInAWrittenEntity() {
+        QFETCH(QByteArray, declared);
+        const Imported drawing = readSvg(svgOf("<g/>", declared), {});
+        QVERIFY(drawing.error);
+        QCOMPARE(drawing.error->code, "limit"_L1);
+    }
 
     // A million objects are allowed, and so are 50 million steps. A drawing program that writes
     // out the whole style of each path has to get along with that.
