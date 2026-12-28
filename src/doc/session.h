@@ -19,8 +19,7 @@
 // Where commands change the document. A Session holds the versions that undo and redo
 // move between and the revision, and runs every call: it checks the arguments,
 // controlFields(), gives the command a copy to change, and commits that copy
-// as one undo step only if the command succeeds and changed something (HANDOFF
-// section 3, rules for commands).
+// as one undo step only if the command succeeds and changed something.
 namespace hobel::doc {
 
 // Who ran a step, for the history.
@@ -33,7 +32,7 @@ struct StepInfo {
 };
 
 // What the host writes to the recovery journal after a command commits, and what
-// Session::replay() takes back (decision 002).
+// Session::replay() takes back.
 struct Commit {
     enum class Kind { Step, Undo, Redo };
     Kind kind = Kind::Step;

@@ -130,7 +130,8 @@ public:
     void type(std::size_t field, std::optional<double> number);
     // What was typed for another one of the same tool.
     void typeAsIn(const Drawing& other);
-    // What was typed was taken back, down to this number that it showed before. The mouse has it.
+    // What was typed was taken back, down to this number that it showed before. The mouse has it,
+    // unless it came back typed from a refusal: then it is typed again.
     void takeBack(std::size_t field, double shown);
 
     struct Pointer {
@@ -169,6 +170,9 @@ public:
     const std::optional<SheetIndex::Outline>& line() const { return m_line; }
     // What has become of it in the sheet of now.
     void setLine(std::optional<SheetIndex::Outline> line);
+    // The object that is known to be a group. No text goes along a line in it.
+    void setGroup(std::optional<doc::Id> group);
+    const std::optional<doc::Id>& group() const { return m_group; }
 
     // Both ends of an arc are there. Its bend takes a press of its own.
     bool isEndSet() const { return m_isEndSet; }
@@ -230,6 +234,7 @@ private:
     bool has(Held held) const;
     void release();                   // what was typed
     bool isAlong() const { return m_tool->shape == DrawTool::Shape::CurveText; }
+    bool isLineInGroup() const { return m_line && m_line->drawable->id == m_group; }
     doc::TextShape textShape() const; // at the origin
     Wording wording() const;          // with the line, which may be long
     bool hasLettersOfLine() const;    // and not of the line that the pointer was over before
@@ -240,7 +245,8 @@ private:
     const DrawTool* m_tool;
     std::vector<double> m_numbers;
     std::vector<Held> m_held;
-    std::vector<double> m_before; // numbers, when it was begun
+    std::vector<bool> m_cameTyped; // fields that ifRefused() gave back with a typed number
+    std::vector<double> m_before;  // numbers, when it was begun
     std::optional<geom::Vec2> m_anchor;
     geom::Vec2 m_placed; // where the mouse began it, also if other numbers were typed
     std::optional<Pointer> m_pointer;
@@ -251,6 +257,7 @@ private:
     std::optional<Bend> m_bendBefore; // of the last arc, which may be made again somewhere else
     Lettering m_lettering;
     std::optional<SheetIndex::Outline> m_line;
+    std::optional<doc::Id> m_group;
     std::shared_ptr<const Letters> m_letters; // may be those of what it was before
     bool m_isClosed = false;
     bool m_canBend = false; // the last press was on the last point

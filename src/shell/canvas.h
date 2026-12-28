@@ -87,6 +87,7 @@ public:
     // About drawAsked(): it is there in this revision, or not at all.
     void drawn(int number, std::optional<std::int64_t> revision);
     void forgetDrawn(); // nobody will say so any more
+    void setGroup(std::optional<doc::Id> group); // see Drawing::setGroup()
 
     // While this is on, the left button says a place and selects and moves nothing. Not together
     // with a tool that draws. A place that snaps is one of what is there, if setSnapping() says

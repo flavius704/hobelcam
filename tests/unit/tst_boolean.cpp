@@ -227,7 +227,8 @@ private slots:
     void cutsAfterCuts();
     void shortEdgeAtCorner();
     void majorArcsAfterSnapping();
-    void givenUp();
+    void partsLimit();
+    void tooManyPartsEndEarly();
     void refusals();
     void againstOracle();
     void areaIdentities();
@@ -775,34 +776,66 @@ void TestBoolean::longLineOfLetters() {
         QVERIFY(std::abs(c.signedArea() - letter) < kAreaSlack);
 }
 
-// 40 circles in a row, each across many of the others. Wherever it is given up, nothing
-// comes out, and the number of pieces only ever grows until all are cut.
-void TestBoolean::givenUp() {
+// 40 circles in a row, each across many of the others. The caller learns whether they are cut
+// into more parts than it allows, and then nothing comes out.
+void TestBoolean::partsLimit() {
     std::vector<Contour> circles;
     for (int i = 0; i < 40; ++i)
         circles.push_back(circle({i * 0.7, 0}, 10));
     const Region row = region(circles, FillRule::NonZero);
-    std::vector<std::size_t> pieces;
-    const auto whole = mergeOverlaps(row, [&](std::size_t count) {
-        pieces.push_back(count);
-        return true;
-    });
-    QVERIFY(whole);
-    QCOMPARE(whole->size(), std::size_t(1));
-    QVERIFY(pieces.size() > 100);
-    // Two circles less than 20 apart meet twice, which makes one piece more of each.
-    std::size_t most = 80;
+    // Two circles less than 20 apart meet twice, which makes one part more of each.
+    std::size_t parts = 80;
     for (int i = 0; i < 40; ++i)
         for (int k = i + 1; k < 40; ++k)
             if ((k - i) * 0.7 < 20)
-                most += 4;
-    const auto last = std::ranges::max_element(pieces);
-    QVERIFY(*last >= most);
-    QVERIFY(std::ranges::is_sorted(pieces.begin(), last));
-    for (std::size_t stop = 0; stop < pieces.size(); stop += 7) {
-        std::size_t asked = 0;
-        QVERIFY(!mergeOverlaps(row, [&](std::size_t) { return asked++ < stop; }));
-    }
+                parts += 4;
+    PartsLimit wide{2 * parts};
+    const auto whole = mergeOverlaps(row, {}, &wide);
+    QVERIFY(whole);
+    QCOMPARE(whole->size(), std::size_t(1));
+    QVERIFY(!wide.isExceeded);
+    PartsLimit narrow{parts / 2};
+    QVERIFY(!mergeOverlaps(row, {}, &narrow));
+    QVERIFY(narrow.isExceeded);
+    // Far too many cuts are noticed before anything is made of them.
+    PartsLimit few{2 * parts, 200};
+    QVERIFY(!combine(BooleanOperation::Union, row, {}, {}, &few));
+    QVERIFY(few.isExceeded);
+    // So are too many parts that do not touch.
+    std::vector<Contour> apart;
+    for (int i = 0; i < 40; ++i)
+        apart.push_back(circle({i * 30.0, 0}, 10));
+    PartsLimit less{1000, 50};
+    QVERIFY(!mergeOverlaps(region(apart, FillRule::NonZero), {}, &less));
+    QVERIFY(less.isExceeded);
+    // Fewer than their edges, so that they are not even looked at.
+    PartsLimit fewer{1000, 30};
+    QVERIFY(!mergeOverlaps(region(apart, FillRule::NonZero), {}, &fewer));
+    QVERIFY(fewer.isExceeded);
+    PartsLimit enough{1000, 1000};
+    QCOMPARE(mergeOverlaps(region(apart, FillRule::NonZero), {}, &enough)->size(), std::size_t(40));
+    // It says how the last call went.
+    few.mostWithCuts = 2 * parts;
+    QVERIFY(combine(BooleanOperation::Union, row, {}, {}, &few));
+    QVERIFY(!few.isExceeded);
+}
+
+// Too many parts are noticed while they are made, not when they already fill the memory. It asks
+// once for each 10,000 edges and parts, so the number of questions tells how far it came.
+void TestBoolean::tooManyPartsEndEarly() {
+    std::vector<Contour> apart;
+    for (int i = 0; i < 20000; ++i)
+        apart.push_back(circle({i % 200 * 30.0, i / 200 * 30.0}, 10));
+    const Region many = region(apart, FillRule::NonZero); // 40,000 edges, 80,000 parts
+    const auto asked = [&](std::size_t most) {
+        int count = 0;
+        PartsLimit limit{100000, most};
+        const auto made = mergeOverlaps(many, [&](double) { return ++count > 0; }, &limit);
+        return made || !limit.isExceeded ? -1 : count;
+    };
+    QCOMPARE(asked(20000), 2); // while the first half of the edges is added
+    QCOMPARE(asked(40000), 6); // all edges, and the parts of the first half
+    QCOMPARE(asked(80000), -1);
 }
 
 // The same rectangle several times, with corners a little more than the tolerance apart: they

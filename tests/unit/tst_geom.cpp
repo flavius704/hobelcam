@@ -425,7 +425,7 @@ void TestGeom::moveAndMoveBack() {
         const Segment& b = moved.segments()[i];
         QCOMPARE(b.kind(), a.kind());
         QVERIFY(near(a.start(), b.start(), 1e-9));
-        // The claim of decision 001: moving never changes a bulge.
+        // What bulges are kept for: moving never changes a bulge.
         if (a.kind() == Segment::Kind::Arc)
             QCOMPARE(b.bulge(), a.bulge());
     }
@@ -456,7 +456,7 @@ void TestGeom::arcBecomesEllipseWithinTolerance() {
             }
         }
     }
-    // HANDOFF section 7: four cubics are not enough at 500 mm.
+    // Four cubics are not enough at 500 mm.
     const Segment half = Segment::arc({500, 0}, {-500, 0}, 1);
     QVERIFY(half.transformed(Transform::scaling(1, 1.5)).size() > 2);
 }

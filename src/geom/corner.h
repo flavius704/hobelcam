@@ -2,6 +2,7 @@
 #pragma once
 
 #include "geom/contour.h"
+#include "geom/goes_on.h"
 
 #include <cstddef>
 #include <optional>
@@ -66,6 +67,7 @@ struct CornerReport {
     friend bool operator==(const CornerReport&, const CornerReport&) = default;
 };
 
+// If `goesOn` stops the work, it is the contour as it was, and no corners.
 struct CornerOutcome {
     // Same direction as the input. A closed contour starts where it did, unless
     // vertex 0 was treated: then it starts with the cut there.
@@ -74,12 +76,13 @@ struct CornerOutcome {
     std::vector<CornerReport> corners;
 };
 
-// HANDOFF section 8. The cutter centre moves along the bisector of the two edge
+// The cutter centre moves along the bisector of the two edge
 // directions until it is `radius` from the corner, and the contour takes in the disc
 // it cuts there. Below 90 degrees it also takes in the slot the cutter sweeps on the
 // way, from where its disc first touches both edges. Nothing is united: a corner
 // whose cut would meet anything but its own two edges is skipped and reported.
-CornerOutcome dogbone(const Contour& contour, const CornerOptions& options);
+CornerOutcome dogbone(const Contour& contour, const CornerOptions& options,
+                      const GoesOn& goesOn = {});
 
 // Which edge of a corner carries the T-bone's centre. When both edges are as long,
 // or as horizontal, the centre that lies further left wins, then the lower one. An
@@ -92,7 +95,8 @@ enum class TboneEdge { Longer, Shorter, Horizontal, Vertical };
 // carries the centre, and `edge` says nothing. Of a contour of one segment, the halves of that
 // are the two edges.
 CornerOutcome tbone(const Contour& contour, const CornerOptions& options, TboneEdge edge,
-                    double largestDeviation, std::optional<Vec2> near = {});
+                    double largestDeviation, std::optional<Vec2> near = {},
+                    const GoesOn& goesOn = {});
 
 // Rounds corners with an arc of `radius` that touches both edges on the inner side
 // of the turn, convex and concave corners alike, and cuts the edges back to where
@@ -105,12 +109,12 @@ CornerOutcome tbone(const Contour& contour, const CornerOptions& options, TboneE
 // When two corners compete for an edge the one further left keeps its arc, then the lower
 // one. radius must be above tol::kSamePoint.
 CornerOutcome fillet(const Contour& contour, double radius,
-                     const std::vector<std::size_t>& vertices);
+                     const std::vector<std::size_t>& vertices, const GoesOn& goesOn = {});
 
 // Cuts corners with a line between the points `distance` from the corner on both
 // edges, measured in a straight line, the first such point going away from it.
 // Otherwise as fillet().
 CornerOutcome chamfer(const Contour& contour, double distance,
-                      const std::vector<std::size_t>& vertices);
+                      const std::vector<std::size_t>& vertices, const GoesOn& goesOn = {});
 
 } // namespace hobel::geom

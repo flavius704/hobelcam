@@ -216,20 +216,33 @@ Totals totals(const Project& project) {
     return all;
 }
 
+bool isPast(ProjectLimit limit, Totals were, Totals all) {
+    switch (limit) {
+    case ProjectLimit::Objects:
+        return all.objects > kMostObjects && all.objects > were.objects;
+    case ProjectLimit::Segments:
+        return all.segments > kMostSegments && all.segments > were.segments;
+    }
+    return false;
+}
+
+Error pastLimit(ProjectLimit limit, Totals all, const char* argument) {
+    const bool isObjects = limit == ProjectLimit::Objects;
+    Error error =
+        refusal("out_of_range",
+                QStringLiteral("This would make %1 %2 in the project, more than %3.")
+                    .arg(isObjects ? all.objects : all.segments)
+                    .arg(isObjects ? QStringLiteral("objects") : QStringLiteral("segments"))
+                    .arg(isObjects ? std::int64_t(kMostObjects) : std::int64_t(kMostSegments)),
+                QStringLiteral("Make less at once, or delete some objects first."), argument);
+    error.limit = limit;
+    return error;
+}
+
 Result<bool> withinLimits(Totals were, Totals all, const char* argument) {
-    const auto tooMany = [&](std::int64_t count, std::int64_t most, const char* what) {
-        return refusal("out_of_range",
-                       QStringLiteral("This would make %1 %2 in the project, more than %3.")
-                           .arg(count)
-                           .arg(QString::fromLatin1(what))
-                           .arg(most),
-                       QStringLiteral("Make less at once, or delete some objects first."),
-                       argument);
-    };
-    if (all.objects > kMostObjects && all.objects > were.objects)
-        return tooMany(all.objects, kMostObjects, "objects");
-    if (all.segments > kMostSegments && all.segments > were.segments)
-        return tooMany(all.segments, kMostSegments, "segments");
+    for (const ProjectLimit limit : {ProjectLimit::Objects, ProjectLimit::Segments})
+        if (isPast(limit, were, all))
+            return pastLimit(limit, all, argument);
     return true;
 }
 

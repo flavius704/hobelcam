@@ -1,7 +1,7 @@
 # HobelCAM project archive 1.0
 
-Approved by the owner on 2026-12-22 (M0-03), including the file portion of
-decision 001. This specifies native projects. Importing arbitrary SVG is a different operation.
+Approved by the owner on 2026-12-22, including how arcs are kept. This specifies
+native projects. Importing arbitrary SVG is a different operation.
 
 ## Container and ownership
 
@@ -132,8 +132,8 @@ processing instructions, external resolution or other transforms.
    (nearest even, no contraction)
    `c = sqrt(dx*dx + dy*dy)`, `r = (c * (1 + b*b)) / (4 * abs(b))`.
    Require c and r positive and finite, 0 < |b| ≤ 1. Before writing,
-   replace arcs with rise c|b|/2 below 0.000000001 mm (decision 001,
-   kFlatArc) by L and omit their bulges. On input report that conversion
+   replace arcs with rise c|b|/2 below 0.000000001 mm (kFlatArc in
+   src/geom/tolerance.h) by L and omit their bulges. On input report that conversion
    as a repair for a non-native arc. For each remaining arc large = 0,
    sweep = 1 for positive b, 0 for negative. Flags are before the Y flip.
    For matching canonical radii and flag tokens, use endpoints and b
@@ -453,8 +453,8 @@ The tasks that build the reader and the writer include:
    libarchive, macOS Finder and Windows Explorer, compressed and stored, plus
    hand-made archives for each reader rule. Each opens to the same project, and a save
    gives every entry of the original with the same bytes. Entries the program added, such
-   as `__MACOSX/` or `META-INF/MANIFEST.MF`, are kept. The task names every program and
-   version used, and those that could not be tested. Hostile archives are still refused.
+   as `__MACOSX/` or `META-INF/MANIFEST.MF`, are kept. Every program and version
+   used is written down, and those that could not be tested. Hostile archives are still refused.
 3. Text and curvetext in every alignment, on open and closed curves with arcs, on both
    sides: save, load and save gives identical bytes, and arcs in the curve stay arcs.
    Also a letter at the start of a cubic whose first control point is its start point.

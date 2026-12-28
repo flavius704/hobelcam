@@ -16,7 +16,7 @@
 #include <variant>
 
 // A file that only grows, record by record, and from which a crash can take at most the end.
-// The recovery journal is one (docs/decisions/002-undo-and-recovery.md).
+// The recovery journal is one (hobel/journal.h).
 namespace hobel::io {
 
 struct FileRecord {

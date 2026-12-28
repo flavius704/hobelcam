@@ -15,10 +15,12 @@ hobel_test(tst_geom SOURCES unit/tst_geom.cpp DEPENDS hobel_geom)
 hobel_test(tst_polynomial SOURCES unit/tst_polynomial.cpp DEPENDS hobel_geom)
 hobel_test(tst_fit SOURCES unit/tst_fit.cpp DEPENDS hobel_geom)
 hobel_test(tst_check SOURCES unit/tst_check.cpp DEPENDS hobel_geom)
+hobel_test(review_check SOURCES unit/review_check.cpp DEPENDS hobel_geom)
 hobel_test(tst_doubled SOURCES unit/tst_doubled.cpp DEPENDS hobel_geom)
 hobel_test(tst_chop SOURCES unit/tst_chop.cpp DEPENDS hobel_geom PARTS 8)
 hobel_test(tst_leftover SOURCES unit/tst_leftover.cpp DEPENDS hobel_geom)
 hobel_test(tst_shapes SOURCES unit/tst_shapes.cpp DEPENDS hobel_geom)
+hobel_test(review_kept_pieces SOURCES unit/review_kept_pieces.cpp DEPENDS hobel_geom)
 hobel_test(tst_bspline SOURCES unit/tst_bspline.cpp DEPENDS hobel_geom)
 hobel_test(tst_fillet SOURCES unit/tst_fillet.cpp DEPENDS hobel_geom)
 hobel_test(tst_intersect SOURCES unit/tst_intersect.cpp DEPENDS hobel_geom)
@@ -38,6 +40,7 @@ endif()
 hobel_test(tst_corner SOURCES unit/tst_corner.cpp DEPENDS hobel_geom)
 hobel_test(tst_offset SOURCES unit/tst_offset.cpp DEPENDS hobel_geom PARTS 4)
 hobel_test(tst_parallel SOURCES unit/tst_parallel.cpp DEPENDS hobel_geom PARTS 2)
+hobel_test(tst_goes_on SOURCES unit/tst_goes_on.cpp DEPENDS hobel_geom PARTS 2)
 hobel_test(tst_command SOURCES unit/tst_command.cpp DEPENDS hobel_doc)
 hobel_test(tst_document SOURCES unit/tst_document.cpp unit/doc_samples.h DEPENDS hobel_doc)
 hobel_test(tst_many_objects SOURCES unit/tst_many_objects.cpp unit/doc_samples.h DEPENDS hobel_doc)
@@ -59,6 +62,8 @@ hobel_test(tst_path_commands SOURCES unit/tst_path_commands.cpp unit/doc_samples
 hobel_test(review_node_commands SOURCES unit/review_node_commands.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
 target_compile_options(review_node_commands PRIVATE -UQT_NO_CAST_FROM_ASCII)
+hobel_test(review_remove_segments SOURCES unit/review_remove_segments.cpp unit/doc_samples.h
+    DEPENDS hobel_doc)
 hobel_test(tst_node_commands SOURCES unit/tst_node_commands.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
 hobel_test(tst_doubled_commands SOURCES unit/tst_doubled_commands.cpp unit/doc_samples.h
@@ -158,6 +163,11 @@ if(UNIX) # hosts are stopped with signals
   target_compile_definitions(tst_mcp PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>"
       HOBEL_SLOW_HOST="$<TARGET_FILE:slow_host>")
   add_dependencies(tst_mcp hobel slow_host)
+  # The protocol's acceptance tests with several clients. They speak it themselves, so without
+  # hobel_proto.
+  hobel_test(accept_clients SOURCES unit/accept_clients.cpp DEPENDS Qt6::Network)
+  target_compile_definitions(accept_clients PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>")
+  add_dependencies(accept_clients hobel)
 endif()
 hobel_test(tst_staged_file SOURCES unit/tst_staged_file.cpp DEPENDS hobel_io)
 hobel_test(review_host_files SOURCES unit/review_host_files.cpp support/peer.h
@@ -183,6 +193,7 @@ hobel_test(review_import_readers
     SOURCES unit/review_import_readers.cpp support/imported_text.h DEPENDS hobel_io)
 hobel_test(tst_svg_write SOURCES unit/tst_svg_write.cpp support/imported_text.h DEPENDS hobel_io)
 hobel_test(tst_dxf_write SOURCES unit/tst_dxf_write.cpp support/imported_text.h DEPENDS hobel_io)
+hobel_test(review_writers SOURCES unit/review_writers.cpp unit/doc_samples.h DEPENDS hobel_io)
 hobel_test(tst_pdf SOURCES unit/tst_pdf.cpp support/imported_text.h DEPENDS hobel_io)
 hobel_test(tst_pdf_parts SOURCES unit/tst_pdf_parts.cpp DEPENDS hobel_io)
 hobel_test(tst_hbl_read SOURCES unit/tst_hbl_read.cpp unit/doc_samples.h DEPENDS hobel_io)
@@ -298,7 +309,7 @@ hobel_test(tst_side_panel SOURCES unit/tst_side_panel.cpp support/peer.h support
 if(UNIX) # hosts are stopped with signals
   hobel_test(tst_window SOURCES unit/tst_window.cpp support/peer.h support/small_pdf.h
       support/widget_test_main.h unit/doc_samples.h
-      DEPENDS hobel_shell hobel_io PARTS 6)
+      DEPENDS hobel_shell hobel_io PARTS 16)
   target_compile_definitions(tst_window PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>"
       HOBEL_SLOW_HOST="$<TARGET_FILE:slow_host>")
   add_dependencies(tst_window hobel slow_host)
@@ -308,6 +319,14 @@ if(UNIX) # hosts are stopped with signals
   target_compile_definitions(review_layers_by PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>"
       HOBEL_STUB_CDR="$<TARGET_FILE:stub_cdr>" HOBEL_STUB_DWG2DXF="$<TARGET_FILE:stub_dwg2dxf>")
   add_dependencies(review_layers_by hobel stub_cdr stub_dwg2dxf)
+  hobel_test(review_copies SOURCES unit/review_copies.cpp support/peer.h
+      support/widget_test_main.h
+      DEPENDS hobel_shell)
+  add_executable(many_copies_host support/many_copies_host.cpp)
+  target_link_libraries(many_copies_host PRIVATE hobel_hobel hobel_flags)
+  target_compile_definitions(review_copies PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>"
+      HOBEL_MANY_COPIES_HOST="$<TARGET_FILE:many_copies_host>")
+  add_dependencies(review_copies hobel many_copies_host)
 endif()
 # Full of command names and arguments, so with plain string literals.
 hobel_test(review_preconditions SOURCES unit/review_preconditions.cpp unit/doc_samples.h DEPENDS hobel_doc)
@@ -318,6 +337,16 @@ hobel_test(tst_recovery SOURCES unit/tst_recovery.cpp support/peer.h
     DEPENDS hobel_io hobel_proto hobel_hobel)
 target_compile_definitions(tst_recovery PRIVATE HOBEL_SLOW_HOST="$<TARGET_FILE:slow_host>")
 add_dependencies(tst_recovery slow_host)
+hobel_test(review_old_journals SOURCES unit/review_old_journals.cpp support/peer.h
+    DEPENDS hobel_io hobel_proto hobel_hobel)
+target_compile_definitions(review_old_journals PRIVATE HOBEL_SLOW_HOST="$<TARGET_FILE:slow_host>")
+add_dependencies(review_old_journals slow_host)
+# Stands in front of functions of the C library, as dying_host does.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    hobel_test(review_older_format SOURCES unit/review_older_format.cpp unit/doc_samples.h
+        DEPENDS hobel_doc hobel_io hobel_proto hobel_hobel)
+    set_target_properties(review_older_format PROPERTIES ENABLE_EXPORTS ON)
+endif()
 # Kills hosts at random moments. HOBEL_KILLING_PROJECTS makes it longer.
 hobel_test(killing_recovery
     SOURCES unit/killing_recovery.cpp support/peer.h support/project_model.h
@@ -353,7 +382,7 @@ target_link_libraries(review_corner_tips PRIVATE hobel_flags hobel_geom)
 add_test(NAME review_corner_tips COMMAND review_corner_tips)
 
 # Checks of earlier reviewers, small programs that return 0 if all is well. TIMEOUT as in hobel_test().
-# All need less than a second but review_corners (13 s, 9 of them to measure the reliefs of 32 corners
+# All need less than a second but review_corners (13 s, 9 of them to measure 48 reliefs at corners
 # without the code under test), review_winding (5 s, every cell of 64 crossing drawings) and
 # review_letters (5 s, a row of 10000 letters made one region).
 foreach(check IN ITEMS carriers corners double_visits intersection_fixtures regions signs turns winding)

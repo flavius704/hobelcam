@@ -137,6 +137,8 @@ signals:
     void historyDropped();
     void unoccupied();
     void viewChanged();
+    // Somebody's undo, this window's too, led to this revision. It comes before that view.
+    void undone(qint64 revision);
     void fileChanged(); // path, name or unsaved changes
     void othersChanged();
     // The host has another selection than before, since this revision.
@@ -239,6 +241,7 @@ private:
     struct Activity {
         std::int64_t client;
         QString command;
+        bool isPreview;
     };
     std::map<std::int64_t, Activity> m_activities;
 

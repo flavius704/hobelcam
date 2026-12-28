@@ -853,7 +853,7 @@ void TestSession::checkpoint() {
     QVERIFY(!historyProblems(broken).isEmpty());
 }
 
-// HANDOFF section 12, property 4: undoing everything gives the original document, and
+// Undoing everything gives the original document, and
 // a failed command leaves the revision unchanged. Also: redoing everything gives the
 // last, and replaying the journal gives the same session.
 void TestSession::randomSequences() {

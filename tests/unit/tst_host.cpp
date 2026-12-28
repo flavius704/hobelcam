@@ -122,6 +122,12 @@ private slots:
         auto gui = connectAs(Role::Gui);
         QVERIFY(gui && gui->process);
         QVERIFY(!gui->hello.isReady && gui->hello.isOwner);
+        const ProjectPath path = project();
+        const auto told = [&](const QJsonValue& saved) {
+            return obj(
+                {{"path", path.shared()}, {"shown", path.file()}, {"saved_revision", saved}});
+        };
+        QCOMPARE(gui->next("session.file"), told(QJsonValue()));
         QCOMPARE(gui->call("ping"), obj({{"revision", 0}}));
         QCOMPARE(codeOf(gui->command("project.info")), str("no_project"));
         QCOMPARE(codeOf(gui->call("view.subscribe")), str("no_project"));
@@ -143,15 +149,12 @@ private slots:
                                                      {"changed", QJsonArray()},
                                                      {"deleted", QJsonArray()},
                                                      {"value", QJsonObject()}}));
-        const ProjectPath path = project();
-        const QJsonObject shown =
-            obj({{"path", path.shared()}, {"shown", path.file()}, {"saved_revision", 0}});
-        QCOMPARE(gui->next("session.file"), shown);
+        QCOMPARE(gui->next("session.file"), told(0));
         QCOMPARE(codeOf(gui->command("project.open")), str("not_allowed"));
 
         auto mcp = join(Role::Mcp);
         QVERIFY(mcp && mcp->hello.isReady && !mcp->hello.isOwner);
-        QCOMPARE(mcp->next("session.file"), shown);
+        QCOMPARE(mcp->next("session.file"), told(0));
         QVERIFY(!mcp->has("session.clients"));
         QVERIFY(leave(std::move(gui)));
         QVERIFY(!Registry::open().value().find(project()).value());

@@ -156,7 +156,8 @@ int cubicsForArc(double sweep, double radius, double scale) {
         const double quarter = 0.25 * angle / count;
         const double s = std::sin(quarter);
         const double c = std::cos(quarter);
-        const double error = radius * scale * (2.0 / 27.0) * std::pow(s, 6) / (c * c);
+        const double cube = s * s * s;
+        const double error = radius * scale * (2.0 / 27.0) * cube * cube / (c * c);
         if (!(error > tol::kCurve))
             break;
     }
@@ -421,20 +422,51 @@ std::vector<Segment> Segment::asCubics() const {
     return result;
 }
 
-void Segment::addArcAsCubics(const Transform& transform, std::vector<Segment>& to) const {
-    const int count = cubicsForArc(sweep(), radius(), transform.largestScale());
+std::vector<Segment> Segment::arcInCubics(int count) const {
     // Handle length of the cubic for one piece, relative to the derivative of
     // the whole arc: (4/3) tan(angle/4) r, and the derivative has length sweep r.
     const double handle = 4.0 / 3.0 * std::tan(0.25 * sweep() / count) / sweep();
-    double t0 = 0.0;
+    std::vector<Segment> result;
+    result.reserve(static_cast<std::size_t>(count));
+    // Each joint is worked out once for both of its pieces: this is where the time goes.
+    Vec2 p0 = m_start;
+    Vec2 along = derivativeAt(0.0) * handle;
     for (int i = 1; i <= count; ++i) {
-        const double t1 = static_cast<double>(i) / count;
-        const Vec2 p0 = pointAt(t0);
-        const Vec2 p3 = pointAt(t1);
-        to.push_back(cubic(transform(p0), transform(p0 + derivativeAt(t0) * handle),
-                           transform(p3 - derivativeAt(t1) * handle), transform(p3)));
-        t0 = t1;
+        const double t = static_cast<double>(i) / count;
+        const Vec2 p3 = pointAt(t);
+        const Vec2 next = derivativeAt(t) * handle;
+        result.push_back(cubic(p0, p0 + along, p3 - next, p3));
+        p0 = p3;
+        along = next;
     }
+    return result;
+}
+
+void Segment::addArcAsCubics(const Transform& transform, std::vector<Segment>& to) const {
+    const auto add = [&](const std::vector<Segment>& pieces) {
+        for (const Segment& piece : pieces)
+            piece.addTransformed(transform, to);
+    };
+    const int count = cubicsForArc(sweep(), radius(), transform.largestScale());
+    // Every ellipse is made of the two halves of the unit circle, so a sheet full of them asks
+    // for the same few pieces again and again. 8 for a half are enough for a radius of 15 m.
+    constexpr int kKept = 8;
+    using Kept = std::array<std::vector<Segment>, kKept>;
+    const auto keep = [](const Segment& half) {
+        Kept kept;
+        for (int i = 0; i < kKept; ++i)
+            kept[static_cast<std::size_t>(i)] = half.arcInCubics(i + 1);
+        return kept;
+    };
+    static const Segment upper = arc({1.0, 0.0}, {-1.0, 0.0}, 1.0);
+    static const Segment lower = arc({-1.0, 0.0}, {1.0, 0.0}, 1.0);
+    if (count <= kKept && (*this == upper || *this == lower)) {
+        static const Kept uppers = keep(upper);
+        static const Kept lowers = keep(lower);
+        add((*this == upper ? uppers : lowers)[static_cast<std::size_t>(count - 1)]);
+        return;
+    }
+    add(arcInCubics(count));
 }
 
 } // namespace hobel::geom

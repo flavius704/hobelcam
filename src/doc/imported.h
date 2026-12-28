@@ -11,7 +11,8 @@
 #include <vector>
 
 // What project.import gets from the reader of a file. Objects come as the file has them:
-// importers never join, close or clean up vectors (HANDOFF section 9).
+// importers never join, close or clean up vectors, since a wrong guess is more work to undo
+// than a gap is to close by hand.
 namespace hobel::doc {
 
 struct ImportedObject {

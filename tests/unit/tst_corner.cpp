@@ -313,7 +313,7 @@ void TestCorner::slotBelowRightAngles() {
         QVERIFY(covers(polygon, {0, reachF + (r - reachF) * i / 10.0}, r, kMargin));
 }
 
-// HANDOFF section 8: at 60 degrees with r = 3 a plain disc leaves about 0.35 mm of
+// Why dogbone() cuts a slot too: at 60 degrees with r = 3 a plain disc leaves about 0.35 mm of
 // material in the cutter's way from F to C. Measured here against the wedge and the
 // disc directly, which is what the slot is for.
 void TestCorner::plainDiscLeavesMaterial() {

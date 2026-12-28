@@ -21,6 +21,7 @@
 #include <optional>
 #include <vector>
 
+class QFileDialog;
 class QLabel;
 class QMessageBox;
 class QProgressBar;
@@ -99,7 +100,7 @@ public:
 signals:
     void changed(); // title or state
     void closed();
-    void closeRefused();
+    void closeRefused(); // or not to be closed now, though nobody has asked yet
     // One line that is of use for a moment.
     void said(const QString& message);
 
@@ -148,6 +149,8 @@ private:
     void beginToChangeShape();
     void showShape(); // the numbers of the selected object
     void askForNumbers(const doc::Id& object);
+    void askAboutLine();                  // that a text is to go along
+    void keepWords(const QString& words); // of a text that was refused
     void changeShape();
     void goToNumbers(); // with the keyboard, as soon as they are there
     void beginToEditNodes();
@@ -239,6 +242,7 @@ private:
     bool m_hasNotes = false;  // they have been shown
     QJsonArray m_disconnect;  // clients that the person has agreed to disconnect by that
     QPointer<QMessageBox> m_question;
+    QPointer<QFileDialog> m_savingAs;   // before closing
     QPointer<QMessageBox> m_unfinished; // the one that askToCloseWithout() shows
     QTimer m_patience;                  // of close() with what is not finished
     QPointer<ImportDialog> m_importing;
@@ -256,6 +260,15 @@ private:
     std::int64_t m_pathSeen = 0;        // in this revision
     QPointer<DrawPanel> m_drawPanel;
     QString m_unsentText; // of that panel, for the next time
+    // What the host was asked about last for a text along a line, and in what view. Only it knows
+    // what is a group.
+    struct AskedLine {
+        doc::Id object;
+        std::int64_t view = 0;
+        friend bool operator==(const AskedLine&, const AskedLine&) = default;
+    };
+    AskedLine m_askedLine;
+    bool m_isAskingAboutLine = false;
     Scissors m_scissors;
     QPointer<QWidget> m_cutPanel;
     QPointer<QLabel> m_cutHint;
@@ -313,11 +326,15 @@ private:
         IdSet from;
         IdSet made;
         geom::Vec2 by;
-        bool isThere = false; // in the view that was shown last
+        // In the view that was shown last. Expected are new ones and those that were undone.
+        enum class State { Expected, There, Deleted };
+        State state = State::Expected;
     };
     std::vector<Copied> m_copied;         // oldest first
     std::optional<geom::Vec2> m_followed; // how far the next ones selected are from the last
     bool followCopies();
+    std::vector<std::int64_t> m_undos; // the revisions they led to, if not shown yet
+    std::int64_t m_followedTo = 0;     // the revision that followCopies() saw last
     // Said once the window shows the revision.
     struct Conflict {
         std::int64_t revision = 0;

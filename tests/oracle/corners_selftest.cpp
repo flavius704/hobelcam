@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: EUPL-1.2
 // Expected shapes are worked out by hand from the definition in
-// tasks/M4-19-offset-sides-and-corners.md. No geometry library.
+// README.md. No geometry library.
 #include "corners.h"
 
 #include <cmath>

@@ -41,7 +41,7 @@ duplicate cancelling contours and interior seams before using that check.
 ## Resolution and blind spots
 
 All budgets are in limits.h. The acceptance band is 0.001125 mm, allowing
-the design's 0.001 mm curve budget plus two flattenings. Skip membership
+the 0.001 mm that curves may be off (tol::kCurve) plus two flattenings. Skip membership
 where the expected field is within that band or the candidate is within
 0.0000625 mm of an edge. A regular cell centre and a deterministic random
 point (mt19937 seed 20261221) sample every cell of at most 0.125 mm per
@@ -71,8 +71,33 @@ open contours and fewer than three flattened edges are inconclusive.
 
 # Offset with sharp and bevelled corners
 
-`corners.h` judges `offset(region, distance, corners)` by the definition in
-`tasks/M4-19-offset-sides-and-corners.md`. `tst_oracle_corners` tests the
+`corners.h` judges `offset(region, distance, corners)` by this definition.
+The region is what the objects cover, holes left out. Its boundary has a
+corner where one edge does not end in the direction in which the next one
+starts. d is the distance, above 0.
+
+- Outwards: the region, all that lies at a right angle to an edge on its
+  outer side and no farther than d from it, and a piece at each corner that
+  points out.
+- Inwards: the region without all that lies at a right angle to an edge on
+  its inner side and no farther than d from it, and without a piece at each
+  corner that points in.
+- What an arc sweeps towards its centre ends at the centre. A cubic counts as
+  the lines that follow it within `tol::kCurve`. Between two of those the line
+  at a right angle turns from one to the other, and what it passes over
+  belongs to it, to whichever side it turns.
+- The two edges at a corner c, moved by d, end in the points a and b.
+  - Round: the piece is the sector around c from a to b. All together that is
+    the same as "within d of the region".
+  - Bevel: the triangle c, a, b.
+  - Sharp: the edges go straight on from a and b, up to the tip where they
+    meet. The tip is d / cos(t / 2) from c, with t the angle by which the
+    outline turns there. Were that more than 10 d (below about 11.5 degrees
+    between the edges), the piece is cut off 10 d from c, at a right angle to
+    the line from c to the tip.
+- At any other corner the moved edges cross and the choice changes nothing.
+
+`tst_oracle_corners` tests the
 oracle with cases worked out by hand and with wrong results that it must
 refuse. `tst_offset_oracle` judges the kernel, and is the only program here
 that links the geometry library:

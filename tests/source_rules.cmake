@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: EUPL-1.2
-# Checks the rules from AGENTS.md that a compiler does not: which module may
+# Checks rules of this project that a compiler does not: which module may
 # include which, licence headers, and functions that depend on the locale.
 # ROOT is the project folder. WIDGET_HEADERS is the QtWidgets include folder,
 # searched for if not given.

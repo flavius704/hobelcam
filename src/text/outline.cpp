@@ -501,13 +501,15 @@ public:
     // placeOf(letter, pen) says where a glyph goes, as Converter::add() wants it. The pen is where
     // Qt sets the glyph, from the start of the line and above its baseline.
     template <typename PlaceOf>
-    std::optional<doc::Error> add(const Line& line, const PlaceOf& placeOf) {
+    std::optional<doc::Error> add(const Line& line, const PlaceOf& placeOf, const GoesOn& goesOn) {
         for (const QGlyphRun& run : line.runs()) {
             const QRawFont raw = run.rawFont();
             const auto glyphs = run.glyphIndexes();
             const auto positions = run.positions();
             const auto starts = run.stringIndexes();
             for (qsizetype i = 0; i < glyphs.size(); ++i) {
+                if (!goesOn())
+                    return cancelled();
                 const std::size_t which = line.letterAt(starts[i]);
                 const QStringView letter = line.letter(which);
                 // Without font merging a letter the font lacks becomes glyph 0, the box.
@@ -544,14 +546,11 @@ public:
     // letter, and letters set close together may overlap. farBy is the argument that puts them
     // far away, if they are.
     doc::Result<std::vector<geom::Contour>> united(const GoesOn& goesOn, const char* farBy) {
-        bool isTooMuch = false;
-        const auto cutting = [&](std::size_t pieces) {
-            isTooMuch = isTooMuch || pieces > kMostPieces;
-            return !isTooMuch && goesOn();
-        };
+        geom::PartsLimit limit{kMostPieces, kMostPieces};
         const geom::Region letters{m_converter.take(), geom::FillRule::NonZero};
-        std::optional<std::vector<geom::Contour>> all = geom::mergeOverlaps(letters, cutting);
-        if (isTooMuch)
+        std::optional<std::vector<geom::Contour>> all =
+            geom::mergeOverlaps(letters, [&](double) { return goesOn(); }, &limit);
+        if (limit.isExceeded)
             return refusal("limit",
                            QStringLiteral("The letters cross each other too often to be united."),
                            QStringLiteral("Take more space between lines and letters, or draw "
@@ -614,7 +613,7 @@ doc::Result<Outline> outlineAs(const QString& text, const Face& face, double siz
                                    (pen.x + spaced->shifts[letter] - start) * scale,
                                    baseline + pen.y * scale};
         };
-        if (const auto error = letters.add(line, placeOf))
+        if (const auto error = letters.add(line, placeOf, goesOn))
             return *error;
     }
     if (const auto error = letters.missing())
@@ -741,7 +740,7 @@ doc::Result<std::vector<geom::Contour>> outlineAlong(const doc::CurveTextShape& 
                                point.x + along.x * ahead + up.x * above,
                                point.y + along.y * ahead + up.y * above};
     };
-    if (const auto error = letters.add(line, placeOf))
+    if (const auto error = letters.add(line, placeOf, goesOn))
         return *error;
     // A missing letter has a width that means nothing.
     if (const auto error = letters.missing())

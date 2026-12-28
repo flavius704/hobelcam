@@ -35,6 +35,10 @@ constexpr qint64 kFormat = 2;
 // Since then a format only added to the one before. 2 brought text along a curve.
 constexpr qint64 kOldestFormat = 1;
 
+bool canRead(std::optional<std::int64_t> format) {
+    return format && *format >= kOldestFormat && *format <= kFormat;
+}
+
 // The records, in this order: Start, Base, Past for each step that can be undone or redone,
 // Ready, and then the others as they happen.
 enum Kind : quint32 {
@@ -130,6 +134,7 @@ public:
     std::optional<Error> finish() const;
 
     std::unique_ptr<doc::Session> session;
+    std::int64_t format = 0;
     Named saved;
     std::optional<Named> announced;
     QByteArray begin; // of the command that was running, if any
@@ -151,13 +156,15 @@ std::optional<Error> Reader::take(const FileRecord& record) {
         const auto named = namedFrom(map);
         if (record.kind != kStart || !named)
             return damaged();
-        if (const auto format = number(map, "format"); format < kOldestFormat || format > kFormat)
+        const auto written = number(map, "format");
+        if (!canRead(written))
             return Error{text("other_version"),
                          text("Another version of this program has written the recovery data of "
                               "this project."),
                          {},
                          {}};
         saved = *named;
+        format = *written;
         m_hasStarted = true;
         return std::nullopt;
     }
@@ -354,6 +361,7 @@ Journal::find(const JournalFolder& folder, const ProjectPath& path, const doc::R
     journal.m_begin = std::move(reader.begin);
     // What a crash left of a record must not follow the next one.
     journal.m_isStale = read == RecordFile::Read::Torn && !journal.m_file->cut();
+    journal.m_isOlder = reader.format != kFormat;
     return std::optional(std::move(found));
 }
 
@@ -390,7 +398,7 @@ std::optional<Journal::Glance> Journal::glance(const QString& path) {
 
     using State = Glance::State;
     Glance glance{State::Damaged, saved->file, QFileInfo(path).size()};
-    if (number(start, "format") != kFormat) {
+    if (!canRead(number(start, "format"))) {
         glance.state = State::OtherVersion;
         return glance;
     }
@@ -559,11 +567,12 @@ std::optional<Error> Journal::writeAnew(const History& history) {
     m_file = std::move(file);
     m_isNameOurs = true;
     m_isStale = false;
+    m_isOlder = false;
     return std::nullopt;
 }
 
 std::optional<Error> Journal::commit(const Commit& commit, const History& before) {
-    const bool isUsable = m_file && m_file->isSound() && !m_isStale;
+    const bool isUsable = m_file && m_file->isSound() && !m_isStale && !m_isOlder;
     if (!isUsable || m_waste > std::max(kMostWaste, m_file->size() - m_waste))
         if (auto error = writeAnew(before); error && !isUsable)
             return error;

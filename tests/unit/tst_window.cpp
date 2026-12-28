@@ -6999,8 +6999,8 @@ private slots:
             return writing.text().toPlainText() == str("long");
         }));
         QCOMPARE(shop.messages.size(), 1);
-        QVERIFY(shop.messages[0].contains(str("longer curve")) ||
-                shop.messages[0].contains(str("mm long and the curve only")));
+        QVERIFY2(shop.messages[0].contains(str("mm long and the line only")),
+                 qPrintable(shop.messages[0]));
         QCOMPARE(objectsIn(shop.project()), std::size_t(8));
     }
 
@@ -7055,7 +7055,7 @@ private slots:
             return !shop.messages.isEmpty();
         }));
         QVERIFY(shop.settles());
-        QVERIFY2(shop.messages[0].contains(str("beyond an end of the curve")),
+        QVERIFY2(shop.messages[0].contains(str("beyond an end of the line")),
                  qPrintable(shop.messages[0]));
         QVERIFY(
             strip.becomes("Text Along a Line size 30 letter-spacing 12.5 distance 1.25 offset 90"));
@@ -7113,6 +7113,88 @@ private slots:
         QVERIFY2(said.contains(str("Ungroup")), qPrintable(said));
     }
 
+    // The hint says so before anybody clicks, and no letters promise anything else.
+    void saysThatALineIsInAGroup() {
+        QSettings().remove(str("draw"));
+        Workshop shop(3);
+        QCOMPARE(run(shop.project(), "arrange.group", obj({{"objects", "v1 v2"}})), QString());
+        QVERIFY(hasObjects(shop, 2) && shop.settles());
+        action(shop.window, "Text")->trigger();
+        const Writing writing{shop};
+        const auto says = [&](bool isGrouped) {
+            return until([&] {
+                shop.agent->pump();
+                return writing.strip.hint().contains(str("in a group")) == isGrouped &&
+                       shop.canvas().drawing()->letters().has_value() == !isGrouped;
+            });
+        };
+        for (int i = 0; i < 2; ++i) { // the second time with a tool that knows nothing yet
+            writing.choose("place", 1);
+            writing.text().setPlainText(str("ab"));
+            writing.strip.type(str("size 5"));
+            shop.go({30, 10});
+            QVERIFY(says(true));
+            shop.go({230, 10});
+            QVERIFY(says(false));
+            shop.go({130, 10}); // the same group
+            QVERIFY(says(true));
+            shop.click({130, 10});
+            QCOMPARE(writing.text().toPlainText(), str("ab"));
+            QCOMPARE(shop.messages, QStringList{});
+            writing.choose("place", 0);
+        }
+        // Someone groups the line that is chosen, and lets it go again.
+        writing.choose("place", 1);
+        shop.go({230, 10});
+        QVERIFY(says(false));
+        const doc::Id group = shop.project().view()->sheets[0].layers[0].drawables[0]->id;
+        QVERIFY(shop.isDoneUnseen("arrange.group", obj({{"objects", group + str(" v3")}})));
+        QVERIFY(hasObjects(shop, 1));
+        shop.go({230, 11});
+        QVERIFY(says(true));
+        const doc::Id both = shop.project().view()->sheets[0].layers[0].drawables[0]->id;
+        QVERIFY(shop.isDoneUnseen("arrange.ungroup", obj({{"objects", both}})));
+        QVERIFY(hasObjects(shop, 2));
+        shop.go({230, 10});
+        QVERIFY(says(false));
+        shop.click({230, 10});
+        QVERIFY(hasObjects(shop, 3));
+        QCOMPARE(shop.messages, QStringList{});
+    }
+
+    // With the names on the strip, and with numbers as the system writes them.
+    void saysHowMuchTooLong() {
+        QSettings().remove(str("draw"));
+        Workshop shop(1);
+        line(shop, {0, 100}, {10.5, 100});
+        QVERIFY(hasObjects(shop, 2) && shop.settles());
+        action(shop.window, "Text")->trigger();
+        const Writing writing{shop};
+        writing.choose("place", 1);
+        writing.write("HHHH");
+        writing.strip.type(str("size 20"));
+        shop.go({5, 100});
+        const auto known = [&] {
+            return until([&] { return !shop.canvas().drawing()->lettersWanted(); });
+        };
+        QVERIFY(known());
+        const auto isPlain = [](const QString& said) {
+            for (const char* name : {" em ", "letter_spacing", "offset", "align.", "curve"})
+                if (said.contains(str(name)))
+                    return false;
+            return true;
+        };
+        const QString wide = writing.strip.hint();
+        QVERIFY2(wide.contains(str("the line only %1 mm").arg(numberText(10.5))), qPrintable(wide));
+        QVERIFY2(isPlain(wide), qPrintable(wide));
+        writing.strip.type(str("size 2 offset 200.5"));
+        QVERIFY(known());
+        const QString beyond = writing.strip.hint();
+        QVERIFY2(beyond.contains(str("beyond an end of the line")), qPrintable(beyond));
+        QVERIFY2(beyond.contains(QLocale().decimalPoint()), qPrintable(beyond));
+        QVERIFY2(isPlain(beyond), qPrintable(beyond));
+    }
+
     // The way to place it is changed while the host still thinks about the last text.
     void anotherPlaceBeforeTheRefusal() {
         QSettings().remove(str("draw"));
@@ -7132,8 +7214,129 @@ private slots:
             shop.agent->pump();
             return !shop.messages.isEmpty();
         }));
-        QEXPECT_FAIL("", "M5-39: the words are lost", Continue);
         QCOMPARE(writing.text().toPlainText(), str("ab"));
+    }
+
+    // They wait for the next time that there is a text tool, and do not replace newer ones.
+    void anotherToolBeforeTheRefusal() {
+        for (const bool isNewer : {false, true}) {
+            QSettings().remove(str("draw"));
+            Workshop shop(1);
+            QVERIFY(shop.settles());
+            action(shop.window, "Text")->trigger();
+            const Writing writing{shop};
+            writing.choose("place", 1);
+            writing.write("ab");
+            writing.strip.type(str("size 5"));
+            shop.go({30, 10});
+            QVERIFY(writing.hasLetters());
+            QVERIFY(shop.isDoneUnseen("arrange.delete", obj({{"objects", "v1"}})));
+            shop.click({30, 10});
+            if (isNewer)
+                writing.write("cd");
+            action(shop.window, "Line")->trigger();
+            QVERIFY(until([&] {
+                shop.agent->pump();
+                return !shop.messages.isEmpty();
+            }));
+            action(shop.window, "Text")->trigger();
+            QCOMPARE(writing.text().toPlainText(), str(isNewer ? "cd" : "ab"));
+        }
+    }
+
+    // The refusal arrives while another sheet is shown.
+    void anotherSheetBeforeTheRefusal() {
+        QSettings().remove(str("draw"));
+        Workshop shop(1);
+        QCOMPARE(run(shop.project(), "sheet.add", obj({{"name", "Other"}})), QString());
+        QVERIFY(until([&] { return shop.project().view()->sheets.size() == 2; }));
+        QVERIFY(shop.settles());
+        action(shop.window, "Text")->trigger();
+        const Writing writing{shop};
+        writing.choose("place", 1);
+        writing.write("ab");
+        writing.strip.type(str("size 5"));
+        shop.go({30, 10});
+        QVERIFY(writing.hasLetters());
+        QVERIFY(shop.isDoneUnseen("arrange.delete", obj({{"objects", "v1"}})));
+        shop.click({30, 10});
+        Lists{shop}.choose("sheets", 1);
+        QVERIFY(until([&] { return shop.canvas().sheet() != str("s1"); }));
+        QVERIFY(until([&] {
+            shop.agent->pump();
+            return !shop.messages.isEmpty();
+        }));
+        QCOMPARE(writing.text().toPlainText(), str("ab"));
+        QVERIFY(!shop.canvas().drawing()->line());
+    }
+
+    // The host takes its time to say what is a group. Then the mouse is over another line, or
+    // there is another tool, or another host.
+    void lateAboutAGroup() {
+        QSettings().remove(str("draw"));
+        Workshop shop(3);
+        QCOMPARE(run(shop.project(), "arrange.group", obj({{"objects", "v1 v2"}})), QString());
+        QVERIFY(hasObjects(shop, 2) && shop.settles());
+        const auto hostIs = [&](int signal) {
+            return ::kill(static_cast<pid_t>(pidOf(shop.project().path())), signal) == 0;
+        };
+        const Writing writing{shop};
+        const auto says = [&](bool isGrouped) {
+            return until([&] {
+                shop.agent->pump();
+                return writing.strip.hint().contains(str("in a group")) == isGrouped &&
+                       shop.canvas().drawing()->letters().has_value() == !isGrouped;
+            });
+        };
+        const auto begin = [&] {
+            action(shop.window, "Text")->trigger();
+            writing.choose("place", 1);
+            writing.text().setPlainText(str("ab"));
+            writing.strip.type(str("size 5"));
+        };
+        begin();
+        QVERIFY(hostIs(SIGSTOP));
+        shop.go({30, 10});
+        shop.go({230, 10});
+        QVERIFY(says(false));
+        shop.go({130, 10});
+        QVERIFY(hostIs(SIGCONT));
+        QVERIFY(says(true));
+        shop.go({230, 10});
+        QVERIFY(says(false));
+        // The other way round: first the free line.
+        QVERIFY(shop.settles());
+        shop.go({300, 200});
+        QVERIFY(hostIs(SIGSTOP));
+        shop.go({230, 10});
+        shop.go({30, 10});
+        QVERIFY(hostIs(SIGCONT));
+        QVERIFY(says(true));
+
+        shop.go({230, 10});
+        QVERIFY(says(false) && shop.settles());
+        QVERIFY(hostIs(SIGSTOP));
+        shop.go({30, 10});
+        action(shop.window, "Line")->trigger();
+        QVERIFY(hostIs(SIGCONT));
+        QVERIFY(shop.settles());
+        QVERIFY(!shop.canvas().drawing()->line());
+        begin();
+        shop.go({30, 11});
+        QVERIFY(says(true));
+
+        shop.go({230, 10});
+        QVERIFY(says(false) && shop.settles());
+        QVERIFY(hostIs(SIGSTOP));
+        shop.go({30, 10});
+        shop.agent.reset();
+        QVERIFY(killHost(shop.window.project(0)));
+        QVERIFY(press(shop.window.project(0), "Reopen"));
+        QVERIFY(shows(shop.window, 0));
+        begin();
+        shop.go({30, 11});
+        QVERIFY(until([&] { return writing.strip.hint().contains(str("in a group")); }));
+        QVERIFY(!shop.canvas().drawing()->letters());
     }
 
     void switchesThePlaceOfWords() {
@@ -16497,8 +16700,9 @@ private slots:
         send(QEvent::MouseButtonRelease, to, Qt::LeftButton, Qt::NoButton);
     }
 
-    // Any gestures on an object that was just clicked must end as they do when made slowly.
-    void actsOnAnotherAtOnce_data() {
+    // Any gestures on an object that was just clicked must end as they do when made slowly. In
+    // three tests, as all of it takes minutes.
+    static void addSteps(bool isSnapping) {
         QTest::addColumn<QString>("steps");
         QTest::addColumn<bool>("isGroup");
         QTest::addColumn<bool>("isSnapping");
@@ -16508,9 +16712,16 @@ private slots:
              {"BN",   "BNs", "BNu", "BNsu", "BNd", "BNM",  "BNMu", "BNO",  "BNOuu", "BnM",  "Bnd",
               "BnFd", "BF",  "BFd", "BFs",  "BFu", "BFsu", "BFN",  "BFNu", "BNF",   "BNFu", "BFC",
               "Bc",   "Bcu", "BnN", "BEd",  "BEu", "BCN",  "BCNu", "BK",   "BKFu"})
-            for (const bool isSnapping : {false, true})
-                QTest::newRow(qPrintable(str(steps) + str(isSnapping ? ", snapping" : "")))
-                    << str(steps) << false << isSnapping;
+            QTest::newRow(steps) << str(steps) << false << isSnapping;
+    }
+    void actsOnAnotherAtOnce_data() { addSteps(false); }
+    void actsOnAnotherAtOnce() { actsAsWhenSlow(); }
+    void actsOnAnotherWhileSnapping_data() { addSteps(true); }
+    void actsOnAnotherWhileSnapping() { actsAsWhenSlow(); }
+    void withdrawsTheLastOnAnother_data() {
+        QTest::addColumn<QString>("steps");
+        QTest::addColumn<bool>("isGroup");
+        QTest::addColumn<bool>("isSnapping");
         // The last of several drags is withdrawn, and the ones before it still wait. Left out is an
         // Undo right behind a drag and a frame, as that withdraws the frame.
         for (const char* steps :
@@ -16521,7 +16732,11 @@ private slots:
         for (const char* steps : {"BF", "BFs", "BFu"})
             QTest::newRow(qPrintable(str("group: ") + str(steps))) << str(steps) << true << false;
     }
-    void actsOnAnotherAtOnce() {
+    void withdrawsTheLastOnAnother() { actsAsWhenSlow(); }
+
+private:
+    // Not a test of its own.
+    void actsAsWhenSlow() {
         QFETCH(const QString, steps);
         QFETCH(const bool, isGroup);
         QFETCH(const bool, isSnapping);
@@ -16608,6 +16823,7 @@ private slots:
         QCOMPARE(made[1], made[0]);
     }
 
+private slots:
     // A late drag that was given up, by taking another object or by leaving the tool, must not make
     // an order of the frame that follows: the Undo behind that would be lost.
     void undoesBehindAFrameAfterADragWasGivenUp_data() {
@@ -16801,6 +17017,168 @@ private slots:
         box = question(window);
         QVERIFY(box);
         QVERIFY2(box->text().contains(str("changed by another program")), qPrintable(box->text()));
+    }
+
+    // Somebody gave the export up, not closing. So the project stays, and nothing is asked.
+    void aCancelledExportKeepsItOpen() {
+        makeFile("a.hbl");
+        Hosts slow = hosts();
+        slow.program = str(HOBEL_SLOW_HOST);
+        MainWindow window(slow);
+        window.show();
+        window.openProject(file("a.hbl"));
+        QVERIFY(shows(window, 0));
+        auto& c = const_cast<ProjectClient&>(window.project(0)->client());
+        c.command(str("test.slow"), obj({{"ms", 500}}), {});
+        action(window, "Export Sheet...")->trigger();
+        QVERIFY(chooseFile(window, file("given-up.svg")));
+        action(window, "Close Project")->trigger();
+        QTest::qWait(2000);
+        QCOMPARE(window.projectCount(), 1);
+        QCOMPARE(c.state(), ProjectClient::State::Ready);
+        for (const QMessageBox* box : window.findChildren<QMessageBox*>())
+            QVERIFY2(!box->text().contains(str("before closing")), qPrintable(box->text()));
+        QVERIFY(!QFile::exists(file("given-up.svg")));
+        // Closing can be asked for again.
+        qDeleteAll(window.findChildren<QMessageBox*>());
+        action(window, "Close Project")->trigger();
+        QVERIFY(press(question(window), "Don't Save"));
+        QVERIFY(until([&] { return window.projectCount() == 0; }));
+    }
+
+    // The answer about the save is on its way when closing is asked for after all. Then that one
+    // counts, and no question of closing takes its place.
+    void aRefusedSaveCrossesTheClose() {
+        makeFile("a.hbl");
+        write("b.hbl", "mine");
+        Hosts slow = hosts();
+        slow.program = str(HOBEL_SLOW_HOST);
+        MainWindow window(slow);
+        window.show();
+        window.openProject(file("a.hbl"));
+        QVERIFY(shows(window, 0));
+        auto& c = const_cast<ProjectClient&>(window.project(0)->client());
+        c.command(str("test.slow"), obj({{"ms", 1600}}), {});
+        action(window, "Save As...")->trigger();
+        QVERIFY(chooseFile(window, file("b.hbl")));
+        action(window, "Close Project")->trigger();
+        QMessageBox* box = question(window);
+        QVERIFY(box && box->text().contains(str("not finished yet")));
+        QThread::msleep(1500); // the window does not hear the answer
+        QVERIFY(press(box, "Close Without Waiting"));
+        QCOMPARE(c.state(), ProjectClient::State::Closing);
+        QTest::qWait(1000);
+        const auto boxes = window.findChildren<QMessageBox*>();
+        QCOMPARE(boxes.size(), 1);
+        QVERIFY2(boxes.front()->text().contains(str("b.hbl")), qPrintable(boxes.front()->text()));
+        QCOMPARE(window.projectCount(), 1);
+        QVERIFY(press(boxes.front(), "Cancel"));
+        QTest::qWait(100);
+        QCOMPARE(window.projectCount(), 1);
+        action(window, "Close Project")->trigger();
+        QVERIFY(press(question(window), "Don't Save"));
+        QVERIFY(until([&] { return window.projectCount() == 0; }));
+    }
+
+    // What says that a file was not written comes in place of the question about closing.
+    void theQuestionGoesWithARefusedFile() {
+        makeFile("a.hbl");
+        Hosts slow = hosts();
+        slow.program = str(HOBEL_SLOW_HOST);
+        MainWindow window(slow);
+        window.show();
+        window.openProject(file("a.hbl"));
+        QVERIFY(shows(window, 0));
+        auto& c = const_cast<ProjectClient&>(window.project(0)->client());
+        c.command(str("test.slow"), obj({{"ms", 2000}}), {});
+        action(window, "Save As...")->trigger();
+        QVERIFY(chooseFile(window, file("none/c.hbl")));
+        action(window, "Close Project")->trigger();
+        const QMessageBox* box = question(window);
+        QVERIFY(box && box->text().contains(str("not finished yet")));
+        QTest::qWait(2000);
+        const auto boxes = window.findChildren<QMessageBox*>();
+        QCOMPARE(boxes.size(), 1);
+        QVERIFY2(boxes.front()->text().contains(str("was not saved")),
+                 qPrintable(boxes.front()->text()));
+        QCOMPARE(window.projectCount(), 1);
+    }
+
+    // Nor does the dialog that asks where to save before closing outlast it. What is chosen there
+    // would close the project after all.
+    void theFileDialogGoesWithARefusedExport() {
+        Hosts slow = hosts();
+        slow.program = str(HOBEL_SLOW_HOST);
+        MainWindow window(slow);
+        window.show();
+        window.newProject({600, 400});
+        QVERIFY(shows(window, 0) && draw(window, 0));
+        auto& c = const_cast<ProjectClient&>(window.project(0)->client());
+        c.command(str("test.slow"), obj({{"ms", 3000}}), {});
+        action(window, "Export Sheet...")->trigger();
+        QVERIFY(chooseFile(window, file("none/c.svg")));
+        action(window, "Close Project")->trigger();
+        QVERIFY(press(question(window), "Close Without Waiting"));
+        QVERIFY(press(question(window), "Save"));
+        QVERIFY(until([&] { return window.findChild<QFileDialog*>(); }));
+        QVERIFY(until([&] {
+            const QMessageBox* box = question(window);
+            return box && box->text().contains(str("was not exported"));
+        }));
+        QVERIFY(until([&] { return !window.findChild<QFileDialog*>(); }));
+        QCOMPARE(window.projectCount(), 1);
+    }
+
+    // The answers about an export and about closing are both on their way. The first one keeps the
+    // project open, so the second one asks nothing.
+    void aRefusedExportCrossesTheClose() {
+        makeFile("a.hbl");
+        Hosts slow = hosts();
+        slow.program = str(HOBEL_SLOW_HOST);
+        MainWindow window(slow);
+        window.show();
+        window.openProject(file("a.hbl"));
+        QVERIFY(shows(window, 0) && draw(window, 0));
+        auto& c = const_cast<ProjectClient&>(window.project(0)->client());
+        action(window, "Export Sheet...")->trigger();
+        QVERIFY(chooseFile(window, file("none/slow.svg")));
+        action(window, "Close Project")->trigger();
+        QMessageBox* box = question(window);
+        QVERIFY(box && box->text().contains(str("not finished yet")));
+        QThread::msleep(1500); // the window does not hear the answer
+        QVERIFY(press(box, "Close Without Waiting"));
+        QCOMPARE(c.state(), ProjectClient::State::Closing);
+        QVERIFY(until([&] { return c.state() == ProjectClient::State::Ready; }));
+        QTest::qWait(300);
+        const auto boxes = window.findChildren<QMessageBox*>();
+        QCOMPARE(boxes.size(), 1);
+        QVERIFY2(boxes.front()->text().contains(str("was not exported")),
+                 qPrintable(boxes.front()->text()));
+        QCOMPARE(window.projectCount(), 1);
+    }
+
+    // The save that closing asked for comes after an export that was refused. It is done, but the
+    // project stays open.
+    void aSaveOfClosingAfterARefusedExport() {
+        Hosts slow = hosts();
+        slow.program = str(HOBEL_SLOW_HOST);
+        MainWindow window(slow);
+        window.show();
+        window.newProject({600, 400});
+        QVERIFY(shows(window, 0) && draw(window, 0));
+        auto& c = const_cast<ProjectClient&>(window.project(0)->client());
+        c.command(str("test.slow"), obj({{"ms", 3000}}), {});
+        action(window, "Export Sheet...")->trigger();
+        QVERIFY(chooseFile(window, file("none/c.svg")));
+        action(window, "Close Project")->trigger();
+        QVERIFY(press(question(window), "Close Without Waiting"));
+        QVERIFY(press(question(window), "Save"));
+        QVERIFY(chooseFile(window, file("n.hbl")));
+        QVERIFY(!QFile::exists(file("n.hbl")));
+        QVERIFY(until([&] { return QFile::exists(file("n.hbl")); }));
+        QTest::qWait(500);
+        QCOMPARE(window.projectCount(), 1);
+        QCOMPARE(c.state(), ProjectClient::State::Ready);
     }
 
     // The question about what is unfinished makes room for one about a save, and then closing can
@@ -17601,10 +17979,195 @@ private slots:
         for (int i = 0; i < 9 && line.isUndoAvailable(); ++i)
             QTest::keyClick(&line, Qt::Key_Z, Qt::ControlModifier);
         shop.go({85, 60});
-        QEXPECT_FAIL("", "M5-42: it goes to what the mouse says", Continue);
         QCOMPARE(line.text(), str("40"));
-        QEXPECT_FAIL("", "M5-42: it goes to what the mouse says", Continue);
         QCOMPARE(numbers[4], 40.0);
+    }
+
+    // X was typed for the text that is refused, and another one for the next text meanwhile. When
+    // that is taken back, X is the mouse's or the one that was sent, but nothing that nobody typed.
+    void numberTypedWhileATextWasOnItsWay() {
+        QSettings().remove(str("draw"));
+        Workshop shop(0);
+        shop.canvas().setSnapping(false);
+        action(shop.window, "Text")->trigger();
+        const Writing writing{shop};
+        const QString lacking = str("Long words ") + QChar(0xE123);
+        writing.text().setPlainText(lacking);
+        shop.go({250, 150});
+        writing.strip.type(str("x 50"));
+        shop.click({300, 200});
+        QCOMPARE(writing.text().toPlainText(), QString());
+        shop.go({350, 250}); // and the field shows where the mouse is
+        writing.strip.type(str("x 60"));
+        QCOMPARE(shop.messages, QStringList{});
+        QVERIFY(until([&] { return !shop.messages.isEmpty(); }));
+        QCOMPARE(writing.text().toPlainText(), lacking);
+        const Drawing& drawing = *shop.canvas().drawing();
+        QCOMPARE(drawing.numbers()[0], 60.0);
+        QLineEdit& line = writing.strip.number("x");
+        line.setFocus();
+        for (int i = 0; i < 9 && line.isUndoAvailable(); ++i)
+            QTest::keyClick(&line, Qt::Key_Z, Qt::ControlModifier);
+        shop.go({200, 120});
+        if (drawing.isTyped(0))
+            QCOMPARE(drawing.numbers()[0], 50.0);
+        else
+            QVERIFY(std::abs(drawing.numbers()[0] - 200.0) < 1.0);
+    }
+
+    // What else can happen to X between sending the text and its refusal.
+    void numbersWhileATextWasOnItsWay_data() {
+        QTest::addColumn<QStringList>("typed");
+        QTest::addColumn<bool>("isUndoneBefore");
+        QTest::addColumn<bool>("isOf50"); // or else the mouse's, once all is undone
+        QTest::newRow("undone before the refusal") << QStringList{str("60")} << true << true;
+        QTest::newRow("no number") << QStringList{str("-")} << false << false;
+        QTest::newRow("the same number") << QStringList{str("50")} << false << false;
+        QTest::newRow("two after each other")
+            << QStringList{str("60"), str("70")} << false << false;
+        QTest::newRow("nothing") << QStringList{} << false << true;
+    }
+    void numbersWhileATextWasOnItsWay() {
+        QFETCH(QStringList, typed);
+        QFETCH(bool, isUndoneBefore);
+        QFETCH(bool, isOf50);
+        QSettings().remove(str("draw"));
+        Workshop shop(0);
+        shop.canvas().setSnapping(false);
+        action(shop.window, "Text")->trigger();
+        const Writing writing{shop};
+        const QString lacking = str("Long words ") + QChar(0xE123);
+        writing.text().setPlainText(lacking);
+        shop.go({250, 150});
+        writing.strip.type(str("x 50"));
+        shop.click({300, 200});
+        shop.go({350, 250});
+        QLineEdit& line = writing.strip.number("x");
+        const auto undo = [&] {
+            line.setFocus();
+            for (int i = 0; i < 20 && line.isUndoAvailable(); ++i)
+                QTest::keyClick(&line, Qt::Key_Z, Qt::ControlModifier);
+        };
+        for (const QString& number : typed) {
+            line.setFocus();
+            line.selectAll();
+            QTest::keyClicks(&line, number);
+        }
+        if (isUndoneBefore)
+            undo();
+        QCOMPARE(shop.messages, QStringList{});
+        QVERIFY(until([&] { return !shop.messages.isEmpty(); }));
+        QCOMPARE(writing.text().toPlainText(), lacking);
+        const Drawing& drawing = *shop.canvas().drawing();
+        QVERIFY(drawing.isTyped(0));
+        QCOMPARE(line.text(), typed.isEmpty() || isUndoneBefore ? str("50") : typed.back());
+        if (isOf50) {
+            line.selectAll();
+            QTest::keyClicks(&line, str("7"));
+            QCOMPARE(drawing.numbers()[0], 7.0);
+        }
+        undo();
+        shop.go({200, 120});
+        QCOMPARE(drawing.isTyped(0), isOf50);
+        if (isOf50)
+            QCOMPARE(drawing.numbers()[0], 50.0);
+        else
+            QVERIFY(std::abs(drawing.numbers()[0] - 200.0) < 1.0);
+        QCOMPARE(readNumber(line.text()), std::optional(drawing.numbers()[0]));
+    }
+
+    // A number typed over before the click. Then Undo, Undo once more, Redo and Undo.
+    void undoneAcrossAClickAfterARefusal() {
+        Workshop shop(2);
+        shop.canvas().setSnapping(false);
+        action(shop.window, "Arc")->trigger();
+        const Strip strip{shop};
+        QVERIFY(shop.settles());
+        strip.type(str("x 50 y 60 end-x 120 end-y 60 radius 40"));
+        QVERIFY(shop.isDoneUnseen("layer.lock", obj({{"id", "l1"}})));
+        strip.enter("radius");
+        QVERIFY(until([&] { return !shop.messages.isEmpty(); }));
+        QVERIFY(doneAt(shop.agent->command("layer.lock", obj({{"id", "l1"}, {"locked", false}}))) >
+                0);
+        QVERIFY(shop.settles());
+        const Drawing& drawing = *shop.canvas().drawing();
+        for (const char* name : {"x", "end-x", "radius"}) {
+            QLineEdit& line = strip.number(name);
+            const QString sent = line.text();
+            const std::vector<double> before = drawing.numbers();
+            strip.type(str(name) + str(" 45"));
+            QVERIFY(drawing.numbers() != before);
+            if (!drawing.isBegun())
+                shop.click({150, 150});
+            QVERIFY(drawing.isBegun());
+            QVERIFY(line.isUndoAvailable());
+            line.setFocus();
+            for (int round = 0; round < 3; ++round) {
+                for (int i = 0; i < 9 && line.isUndoAvailable(); ++i)
+                    QTest::keyClick(&line, Qt::Key_Z, Qt::ControlModifier);
+                QCOMPARE(line.text(), sent);
+                QCOMPARE(drawing.numbers(), before);
+                QVERIFY(drawing.isEndSet());
+                for (int i = 0; i < 9 && line.isRedoAvailable(); ++i)
+                    QTest::keyClick(&line, Qt::Key_Z, Qt::ControlModifier | Qt::ShiftModifier);
+                QCOMPARE(line.text(), str("45"));
+                QVERIFY(drawing.numbers() != before);
+            }
+            for (int i = 0; i < 9 && line.isUndoAvailable(); ++i)
+                QTest::keyClick(&line, Qt::Key_Z, Qt::ControlModifier);
+            QCOMPARE(drawing.numbers(), before);
+        }
+        // There is nothing left to undo in the field, so the end is taken back, as after any click.
+        QLineEdit& line = strip.number("x");
+        line.setFocus();
+        QVERIFY(!line.isUndoAvailable());
+        QTest::keyClick(&line, Qt::Key_Z, Qt::ControlModifier);
+        QVERIFY(drawing.isBegun());
+        QVERIFY(!drawing.isEndSet());
+        QVERIFY(!drawing.isTyped(2) && !drawing.isTyped(3) && !drawing.isTyped(4));
+        QVERIFY(drawing.isTyped(0));
+        QCOMPARE(line.text(), str("50"));
+        // The end is the mouse's from here on, also if a number of it is undone.
+        QLineEdit& end = strip.number("end-x");
+        strip.type(str("end-x 45"));
+        for (int i = 0; i < 9 && end.isUndoAvailable(); ++i)
+            QTest::keyClick(&end, Qt::Key_Z, Qt::ControlModifier);
+        QVERIFY(!drawing.isTyped(2));
+        shop.go({170, 130});
+        QVERIFY(std::abs(drawing.numbers()[2] - 170.0) < 1.0);
+        // And once more: nothing is left of it.
+        line.setFocus();
+        QTest::keyClick(&line, Qt::Key_Z, Qt::ControlModifier);
+        QVERIFY(!drawing.isBegun());
+        QVERIFY(!drawing.isAnyTyped());
+    }
+
+    // An arc by numbers is refused, and then begun with a click.
+    void undoneStartOfAnArcByNumbers() {
+        Workshop shop(2);
+        shop.canvas().setSnapping(false);
+        action(shop.window, "Arc")->trigger();
+        const Strip strip{shop};
+        QVERIFY(shop.settles());
+        strip.type(str("x 50 y 60 end-x 120 end-y 60 radius 40"));
+        QVERIFY(shop.isDoneUnseen("layer.lock", obj({{"id", "l1"}})));
+        strip.enter("radius");
+        QVERIFY(until([&] { return !shop.messages.isEmpty(); }));
+        QVERIFY(doneAt(shop.agent->command("layer.lock", obj({{"id", "l1"}, {"locked", false}}))) >
+                0);
+        QVERIFY(shop.settles());
+        const auto& numbers = shop.canvas().drawing()->numbers();
+        QCOMPARE(numbers[0], 50.0);
+        shop.click({150, 150});
+        QVERIFY(shop.canvas().drawing()->isBegun());
+        QCOMPARE(numbers[0], 50.0);
+        QLineEdit& line = strip.number("x");
+        QCOMPARE(line.text(), str("50"));
+        strip.type(str("x 7"));
+        for (int i = 0; i < 9 && line.isUndoAvailable(); ++i)
+            QTest::keyClick(&line, Qt::Key_Z, Qt::ControlModifier);
+        QCOMPARE(line.text(), str("50"));
+        QCOMPARE(numbers[0], 50.0);
     }
 
     // A corner that was typed before the click, and taken back after it.
@@ -18227,6 +18790,7 @@ private slots:
         QTest::addColumn<QString>("entry");
         QTest::newRow("save") << str("Save");
         QTest::newRow("save as") << str("Save As...");
+        QTest::newRow("export") << str("Export Sheet...");
     }
     void leavesPastWhatClosingCancels() {
         QFETCH(const QString, entry);
@@ -18250,7 +18814,7 @@ private slots:
         // It waits in the host, behind what the agent does.
         action(window, qPrintable(entry))->trigger();
         if (entry != u"Save")
-            QVERIFY(chooseFile(window, file("c.hbl")));
+            QVERIFY(chooseFile(window, file(entry == u"Export Sheet..." ? "c.svg" : "c.hbl")));
         window.close();
         QVERIFY(press(question(window), "Close Without Waiting"));
         QVERIFY(until([&] {
@@ -18262,6 +18826,229 @@ private slots:
             agent->pump();
             return window.projectCount() < 2;
         }));
+        QVERIFY(until([&] { return window.projectCount() == 0 && !window.isVisible(); }));
+    }
+
+    // Closing is asked for again before the host has answered the first time. What is not saved
+    // is asked about all the same.
+    void closesAgainBeforeTheAnswer() {
+        makeFile("a.hbl");
+        Hosts slow = hosts();
+        slow.program = str(HOBEL_SLOW_HOST);
+        MainWindow window(slow);
+        window.show();
+        window.openProject(file("a.hbl"));
+        QVERIFY(shows(window, 0) && draw(window, 0));
+        ProjectTab* tab = window.project(0);
+        auto& c = const_cast<ProjectClient&>(tab->client());
+        action(window, "Export Sheet...")->trigger();
+        QVERIFY(chooseFile(window, file("none/slow.svg")));
+        action(window, "Close Project")->trigger();
+        QMessageBox* box = question(window);
+        QVERIFY(box && box->text().contains(str("not finished yet")));
+        int refused = 0;
+        connect(tab, &ProjectTab::closeRefused, tab, [&] {
+            if (++refused > 1)
+                return;
+            QCOMPARE(c.state(), ProjectClient::State::Closing);
+            tab->close();
+        });
+        QThread::msleep(1500); // the window does not hear the answer
+        QVERIFY(press(box, "Close Without Waiting"));
+        const auto asks = [&] {
+            for (const QMessageBox* each : window.findChildren<QMessageBox*>())
+                if (each->text().contains(str("Save the changes")))
+                    return true;
+            return false;
+        };
+        QVERIFY(until(asks));
+        QCOMPARE(refused, 1);
+        QTest::qWait(300);
+        QCOMPARE(window.projectCount(), 1);
+        for (QMessageBox* each : window.findChildren<QMessageBox*>())
+            if (each->text().contains(str("Save the changes")))
+                QVERIFY(press(each, "Save"));
+        QVERIFY(until([&] { return window.projectCount() == 0; }));
+        window.openProject(file("a.hbl"));
+        QVERIFY(shows(window, 0));
+        QCOMPARE(objectsIn(window.project(0)->client()), std::size_t(2));
+    }
+
+    // An agent is attached, and the question names it. The refused export takes its place, and
+    // the next time the question comes again.
+    void aRefusedExportWhileOthersAreNamed() {
+        makeFile("a.hbl");
+        Hosts slow = hosts();
+        slow.program = str(HOBEL_SLOW_HOST);
+        MainWindow window(slow);
+        window.show();
+        window.openProject(file("a.hbl"));
+        QVERIFY(shows(window, 0));
+        const auto agent = join(ProjectPath::of(file("a.hbl"), ProjectPath::For::Existing).value());
+        QVERIFY(agent);
+        auto& c = const_cast<ProjectClient&>(window.project(0)->client());
+        QVERIFY(until([&] { return c.others().size() == 1; }));
+        c.command(str("test.slow"), obj({{"ms", 3000}}), {});
+        action(window, "Export Sheet...")->trigger();
+        QVERIFY(chooseFile(window, file("none/c.svg")));
+        action(window, "Close Project")->trigger();
+        QVERIFY(press(question(window), "Close Without Waiting"));
+        QVERIFY(until([&] {
+            const auto* box = question(window);
+            return box && box->text().contains(str("Other programs"));
+        }));
+        QVERIFY(until([&] {
+            const auto* box = question(window);
+            return box && box->text().contains(str("was not exported"));
+        }));
+        QCOMPARE(window.findChildren<QMessageBox*>().size(), 1);
+        QVERIFY(press(question(window), "OK"));
+        QTest::qWait(300);
+        QCOMPARE(window.projectCount(), 1);
+        QCOMPARE(c.state(), ProjectClient::State::Ready);
+        action(window, "Close Project")->trigger();
+        QVERIFY(until([&] {
+            const auto* box = question(window);
+            return box && box->text().contains(str("Other programs"));
+        }));
+        QVERIFY(press(question(window), "Don't Save"));
+        QVERIFY(until([&] {
+            agent->pump();
+            return window.projectCount() == 0;
+        }));
+    }
+
+    // The host dies while the person chooses where to save before closing.
+    void crashesBehindTheFileDialogOfClosing() {
+        MainWindow window(hosts());
+        window.show();
+        window.newProject({600, 400});
+        QVERIFY(shows(window, 0) && draw(window, 0));
+        window.close();
+        QVERIFY(press(question(window), "Save"));
+        QVERIFY(until([&] { return window.findChild<QFileDialog*>(); }));
+        QVERIFY(killHost(window.project(0)));
+        if (window.findChild<QFileDialog*>())
+            QVERIFY(chooseFile(window, file("n.hbl")));
+        QTest::qWait(500);
+        QCOMPARE(window.projectCount(), 1);
+        QVERIFY(press(window.project(0), "Reopen"));
+        QVERIFY(shows(window, 0));
+        QCOMPARE(objectsIn(window.project(0)->client()), std::size_t(1));
+        qDeleteAll(window.findChildren<QMessageBox*>());
+        action(window, "Close Project")->trigger();
+        QVERIFY(press(question(window), "Don't Save"));
+        QVERIFY(until([&] { return window.projectCount() == 0; }));
+    }
+
+    // The host is asked about a line that the mouse is over, and is busy. Nobody waits for that.
+    void pointingIsNothingToWaitFor() {
+        QSettings().remove(str("draw"));
+        makeFile("a.hbl");
+        Hosts slow = hosts();
+        slow.program = str(HOBEL_SLOW_HOST);
+        MainWindow window(slow);
+        window.resize(1200, 800);
+        window.show();
+        window.openProject(file("a.hbl"));
+        QVERIFY(shows(window, 0) && draw(window, 0));
+        auto& c = const_cast<ProjectClient&>(window.project(0)->client());
+        const auto agent = join(ProjectPath::of(file("a.hbl"), ProjectPath::For::Existing).value());
+        QVERIFY(agent);
+        action(window, "Text")->trigger();
+        auto* place = window.findChild<QComboBox*>(str("place"));
+        QVERIFY(place);
+        place->setCurrentIndex(1);
+        emit place->activated(1);
+        agent->sendCommand("test.slow", obj({{"ms", 8000}}));
+        QVERIFY(until([&] {
+            agent->pump();
+            return !c.others().empty() && !c.others().front().command.isEmpty();
+        }));
+        Canvas& canvas = window.project(0)->canvas();
+        QTest::mouseMove(&canvas, canvas.camera().toCanvas({30, 200}).toPoint());
+        QTest::mouseMove(&canvas, canvas.camera().toCanvas({30, 10}).toPoint());
+        QVERIFY(canvas.drawing() && canvas.drawing()->line());
+        action(window, "Close Project")->trigger();
+        QMessageBox* box = question(window);
+        QVERIFY(box);
+        QVERIFY2(box->text().contains(str("Other programs")), qPrintable(box->text()));
+    }
+
+    // A file of another project than the shown one exists already, and the window asks. Quitting
+    // does not go on past that question.
+    void staysWithAQuestionOfAnotherProject_data() {
+        QTest::addColumn<QString>("entry");
+        QTest::newRow("save as") << str("Save As...");
+        QTest::newRow("export") << str("Export Sheet...");
+    }
+    void staysWithAQuestionOfAnotherProject() {
+        QFETCH(const QString, entry);
+        makeFile("a.hbl");
+        makeFile("b.hbl");
+        const bool isExport = entry == u"Export Sheet...";
+        const char* name = isExport ? "c.svg" : "c.hbl";
+        write(name, "mine");
+        Hosts slow = hosts();
+        slow.program = str(HOBEL_SLOW_HOST);
+        MainWindow window(slow);
+        window.show();
+        window.openProject(file("a.hbl"));
+        window.openProject(file("b.hbl"));
+        QVERIFY(shows(window, 0) && shows(window, 1));
+        window.findChild<QTabWidget*>()->setCurrentIndex(1);
+        auto& a = const_cast<ProjectClient&>(window.project(0)->client());
+        auto& b = const_cast<ProjectClient&>(window.project(1)->client());
+        const auto pid = static_cast<pid_t>(pidOf(b.path()));
+        QVERIFY(::kill(pid, SIGSTOP) == 0);
+        action(window, qPrintable(entry))->trigger();
+        QVERIFY(chooseFile(window, file(name)));
+        window.findChild<QTabWidget*>()->setCurrentIndex(0);
+        action(window, "Export Sheet...")->trigger();
+        QVERIFY(chooseFile(window, file("slow.svg")));
+        QVERIFY(a.isOccupied());
+        window.close();
+        QTest::qWait(300);
+        QVERIFY(::kill(pid, SIGCONT) == 0);
+        const auto isAsked = [&] {
+            for (const QMessageBox* box : window.findChildren<QMessageBox*>())
+                if (box->text().contains(str("There is a file named")))
+                    return true;
+            return false;
+        };
+        QVERIFY(until(isAsked));
+        QVERIFY(until([&] { return window.projectCount() < 2; }));
+        QTest::qWait(1000);
+        QVERIFY(window.projectCount() == 1 && isAsked());
+
+        // Quitting again takes the rest.
+        QVERIFY(press(question(window), "Cancel"));
+        QVERIFY(until([&] { return !isAsked(); }));
+        QCOMPARE(window.projectCount(), 1);
+        window.close();
+        QVERIFY(until([&] { return window.projectCount() == 0 && !window.isVisible(); }));
+    }
+
+    // The export runs already when the host is told to close, and it stops that too.
+    void leavesPastAnExportThatRuns() {
+        makeFile("a.hbl");
+        makeFile("b.hbl");
+        Hosts slow = hosts();
+        slow.program = str(HOBEL_SLOW_HOST);
+        MainWindow window(slow);
+        window.show();
+        window.openProject(file("a.hbl"));
+        window.openProject(file("b.hbl"));
+        QVERIFY(shows(window, 0) && shows(window, 1) && draw(window, 1));
+        action(window, "Export Sheet...")->trigger();
+        QVERIFY(chooseFile(window, file("none/slow.svg")));
+        window.close();
+        QVERIFY(press(question(window), "Close Without Waiting"));
+        QVERIFY(until([&] {
+            const auto* box = question(window);
+            return box && box->text().contains(str("Save the changes"));
+        }));
+        QVERIFY(press(question(window), "Don't Save"));
         QVERIFY(until([&] { return window.projectCount() == 0 && !window.isVisible(); }));
     }
 

@@ -11,7 +11,7 @@
 
 #include <optional>
 
-// Programs that make a file we can read of one we cannot (HANDOFF section 9). They are never
+// Programs that make a file we can read of one we cannot. They are never
 // part of HobelCAM: each is a process of its own, started without a shell.
 namespace hobel::host {
 

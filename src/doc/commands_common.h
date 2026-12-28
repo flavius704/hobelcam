@@ -7,6 +7,7 @@
 #include "doc/commands.h"
 #include "doc/document.h"
 #include "doc/session.h"
+#include "geom/goes_on.h"
 
 #include <QJsonArray>
 #include <QJsonObject>
@@ -16,6 +17,7 @@
 #include <initializer_list>
 #include <memory>
 #include <optional>
+#include <utility>
 #include <vector>
 
 namespace hobel::doc::detail {
@@ -24,6 +26,48 @@ namespace hobel::doc::detail {
 inline constexpr Colour kDefaultLayerColour{0, 0, 0};
 
 Error refusal(const char* code, QString message, QString hint = {}, const char* argument = "");
+
+// A part of the work of a command, which is 0 at its start and 1 at its end.
+struct Stretch {
+    double from = 0.0;
+    double to = 1.0;
+
+    double at(double part) const { return from + (to - from) * part; }
+    Stretch part(double begin, double end) const { return {at(begin), at(end)}; }
+    // One of `count` equal parts.
+    Stretch step(std::size_t index, std::size_t count) const {
+        return part(double(index) / double(count), double(index + 1) / double(count));
+    }
+};
+
+// Long work of one command, as parts from 0 to 1 of all of it. Once the command is cancelled,
+// nothing goes on any more.
+class Work {
+public:
+    Work(const CommandContext& context, QString message)
+        : m_context(context), m_message(std::move(message)) {}
+    Work(const Work&) = delete;
+    Work& operator=(const Work&) = delete;
+
+    bool goesOn(double part) {
+        m_isCancelled = m_isCancelled || !m_context.goesOn(part, m_message);
+        return !m_isCancelled;
+    }
+    // For a calculation that is one stretch of the work. Not to be kept longer than this.
+    geom::GoesOn during(Stretch stretch) {
+        return [this, stretch](double part) { return goesOn(stretch.at(part)); };
+    }
+    // Why a calculation has no result, if it is not `otherwise` that it was cancelled.
+    Error failed(Error otherwise) const {
+        return m_isCancelled ? CommandContext::cancelled() : std::move(otherwise);
+    }
+    bool isCancelled() const { return m_isCancelled; }
+
+private:
+    const CommandContext& m_context;
+    QString m_message;
+    bool m_isCancelled = false;
+};
 
 Command declare(const char* name, const char* summary, Command::Effect effect,
                 std::vector<Field> arguments, std::vector<Field> results, CommandHandler run);
@@ -115,9 +159,13 @@ bool isChopLine(const Object& object);     // open, and made of lines only
 struct Totals {
     std::int64_t objects = 0;
     std::int64_t segments = 0;
+
+    bool operator==(const Totals&) const = default;
 };
 Totals totals(const Object& object);
 Totals totals(const Project& project); // looks at every object
+bool isPast(ProjectLimit limit, Totals were, Totals all);
+Error pastLimit(ProjectLimit limit, Totals all, const char* argument = "");
 
 // Refused with out_of_range, naming `argument`, if `made` more would take the project
 // past kMostObjects or kMostSegments. The session checks what a command leaves behind as well.

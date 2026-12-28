@@ -84,6 +84,9 @@ class HostFilesTest : public QObject {
         auto peer = connectTo(path, role, mode, true);
         if (!peer || !peer->hello.isOwner || peer->hello.isReady)
             return nullptr;
+        // Every client is told after hello, also when nothing is loaded yet.
+        if (peer->next("session.file") != told(path, QJsonValue()))
+            return nullptr;
         const QJsonObject loaded =
             peer->command(mode == Mode::New ? "project.new" : "project.open");
         if (doneAt(loaded) != 0 || !codeOf(loaded).isEmpty())
@@ -266,6 +269,7 @@ private slots:
         QVERIFY(prepare({}));
         auto gui = connectTo(existing("job.hbl"), Role::Gui, Mode::Open, true);
         QVERIFY(gui);
+        QCOMPARE(gui->next("session.file"), told(existing("job.hbl"), QJsonValue()));
         const QJsonObject value = gui->command("project.open").value(str("value")).toObject();
         QVERIFY(!value.contains(str("read_only")));
         const QJsonArray notes = value.value(str("notes")).toArray();

@@ -106,6 +106,12 @@ class RecoveryTest : public QObject {
         connect(&finder, &HostFinder::failed, &finder, [&] { hasFailed = true; });
         finder.start();
         (void)QTest::qWaitFor([&] { return started.peer || hasFailed; }, 20000);
+        // Every client is told after hello, also before anything is loaded.
+        if (started.peer &&
+            started.peer->next("session.file") != obj({{"path", path.shared()},
+                                                       {"shown", path.toPass()},
+                                                       {"saved_revision", QJsonValue()}}))
+            started.peer.reset();
         return started;
     }
     static QString codeOfStart(const ProjectPath& path, Mode mode) {
@@ -916,6 +922,37 @@ private slots:
         QCOMPARE(codeOfStart(project, Mode::Recover), str("other_version"));
         QCOMPARE(offered(), QStringList(str("other job.hbl")));
         QCOMPARE(bytesOf(at), before);
+    }
+
+    // One that was never saved can be found again only through the list.
+    void versionBefore() {
+        const ProjectPath none = ProjectPath::untitled();
+        auto gui = start(none, Mode::New);
+        QVERIFY(gui.peer && draw(*gui.peer) == 1);
+        kill(gui);
+        const QString at = journalOf(none);
+        std::vector<io::FileRecord> records;
+        {
+            auto opened = io::RecordFile::open(at);
+            QVERIFY(opened.index() == 0);
+            io::FileRecord record;
+            while (std::get<0>(opened)->read(record) == io::RecordFile::Read::Record)
+                records.push_back(record);
+        }
+        QVERIFY(records.size() > 1 && QFile::remove(at));
+        QCborMap first = QCborValue::fromCbor(records[0].bytes).toMap();
+        first[str("format")] = 1;
+        records[0].bytes = first.toCborValue().toCbor();
+        {
+            auto made = io::RecordFile::create(at);
+            QVERIFY(made.index() == 0);
+            for (const io::FileRecord& record : records)
+                QVERIFY(!std::get<0>(made)->append(record.kind, record.bytes));
+        }
+        QCOMPARE(offered(), QStringList(str("unsaved untitled")));
+        gui = start(none, Mode::Recover);
+        QVERIFY(gui.peer);
+        QCOMPARE(draw(*gui.peer), 2);
     }
 
     // One that cannot be read, and what is no record at all, do not hide the others.

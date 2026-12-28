@@ -13,6 +13,7 @@
 #include "shell/path_panel.h"
 #include "shell/path_tools.h"
 #include "shell/side_panel.h"
+#include "shell/text_refusal.h"
 #include "shell/transform_panel.h"
 #include "shell/working_copy.h"
 
@@ -313,11 +314,16 @@ void ProjectTab::start(proto::Mode mode) {
     m_tried = mode;
     m_copy.reset();
     m_client.reset();
+    m_isAskingAboutLine = false;
     m_client = std::make_unique<ProjectClient>(m_hosts.registry, m_path, mode, m_hosts.program,
                                                m_hosts.times);
     ProjectClient* client = m_client.get();
     connect(client, &ProjectClient::stateChanged, this, &ProjectTab::showState,
             Qt::QueuedConnection);
+    m_undos.clear();
+    m_followedTo = 0;
+    connect(client, &ProjectClient::undone, this,
+            [this](qint64 revision) { m_undos.push_back(revision); });
     // Queued, and by then there can be another client.
     connect(
         client, &ProjectClient::unoccupied, this,
@@ -1150,6 +1156,7 @@ void ProjectTab::leaveTool() {
     m_drawPanel->disconnect(this);
     m_drawPanel->disconnect(m_canvas);
     m_letterMaker->forget();
+    m_askedLine = {}; // the next drawing does not know the answer
     m_drawPanel->deleteLater();
     m_drawPanel = nullptr;
 }
@@ -1189,10 +1196,54 @@ void ProjectTab::showDrawing() {
     m_drawPanel->take(*m_canvas->drawing(), blocked);
     if (!m_drawPanel->lettering())
         return;
+    askAboutLine();
     if (const auto wanted = m_canvas->drawing()->lettersWanted())
         m_letterMaker->request(*wanted);
     else if (!m_canvas->drawing()->hasText())
         m_letterMaker->forget();
+}
+
+void ProjectTab::askAboutLine() {
+    const auto& line = m_canvas->drawing()->line();
+    // One at a time, or a mouse on its way over many lines would ask about each while the host is
+    // busy.
+    if (!line || m_isAskingAboutLine || !m_client || !m_client->view())
+        return;
+    const AskedLine now{line->drawable->id, m_client->view()->revision};
+    if (m_askedLine == now)
+        return;
+    m_askedLine = now;
+    m_isAskingAboutLine = true;
+    m_client->command(text("query.get"), {{text("object"), now.object}},
+                      [this, object = now.object](const ProjectClient::Outcome& outcome) {
+                          m_isAskingAboutLine = false;
+                          const Drawing* drawing = m_canvas->drawing();
+                          if (!drawing || !m_drawPanel)
+                              return;
+                          // One that is gone is no line any more, and the next view says so.
+                          if (const auto* reply = std::get_if<QJsonObject>(&outcome)) {
+                              const QJsonValue found =
+                                  reply->value(text("value")).toObject().value(text("object"));
+                              if (found.toObject().value(text("kind")) == text("group"))
+                                  m_canvas->setGroup(object);
+                              else if (drawing->group() == object)
+                                  m_canvas->setGroup(std::nullopt);
+                          }
+                          showDrawing(); // it may be another line by now
+                      });
+}
+
+void ProjectTab::keepWords(const QString& words) {
+    const Drawing* drawing = m_canvas->drawing();
+    if (words.isEmpty() || (drawing && drawing->hasText()))
+        return;
+    if (drawing && drawing->tool().isText()) {
+        Lettering lettering = drawing->lettering();
+        lettering.text = words;
+        m_canvas->write(lettering);
+    } else if (m_unsentText.trimmed().isEmpty()) {
+        m_unsentText = words;
+    }
 }
 
 void ProjectTab::draw(const DrawCall& call, int number) {
@@ -1210,14 +1261,19 @@ void ProjectTab::draw(const DrawCall& call, int number) {
     }
     QJsonObject args = call.args;
     args.insert(text("on"), layer->id);
-    const auto reply = [this, number](const ProjectClient::Outcome& outcome) {
+    // Another tool or another sheet may be there by then.
+    const auto isNotDrawn = [this, number, words = args.value(text("text")).toString()] {
+        m_canvas->drawn(number, std::nullopt);
+        keepWords(words);
+    };
+    const auto reply = [this, number, isNotDrawn](const ProjectClient::Outcome& outcome) {
         if (const auto* error = refusal(outcome)) {
-            m_canvas->drawn(number, std::nullopt);
+            isNotDrawn();
             // Only the host knows that a line is in a group.
             const QString what =
                 error->code() == u"not_a_path"
                     ? tr("This line is in a group. Ungroup it to write along the line.")
-                    : error->message;
+                    : refusalText(error->code(), error->message, error->data);
             sayRefused(what + u' ' + tr("Nothing was drawn."));
             return;
         }
@@ -1235,7 +1291,7 @@ void ProjectTab::draw(const DrawCall& call, int number) {
     };
     inTurn({Waiting::Kind::Edit,
             [this, command = call.command, args, reply] { m_copy->run(command, args, reply); },
-            [this, number] { m_canvas->drawn(number, std::nullopt); }});
+            isNotDrawn});
 }
 
 // ---- Cutting pieces off
@@ -1512,11 +1568,17 @@ void ProjectTab::copyBy(const std::vector<doc::Id>& ids, const Transformer::Call
     m_copy->change(ids, call.command, call.args, tr("Nothing was copied."),
                    [this, by, from = *m_copy->selection()](const QJsonObject& result) {
                        // What was undone cannot come back after this.
-                       std::erase_if(m_copied, [](const Copied& each) { return !each.isThere; });
+                       std::erase_if(m_copied, [](const Copied& each) {
+                           return each.state == Copied::State::Expected;
+                       });
                        Copied copied{from, {}, by};
                        const QJsonObject value = result.value(text("value")).toObject();
-                       if (value.contains(text("ids_total")))
-                           return; // too many for one result
+                       // Too many for one result.
+                       if (value.contains(text("ids_total"))) {
+                           emit said(tr("There are too many copies to select them. What was copied "
+                                        "is still selected."));
+                           return;
+                       }
                        for (const QJsonValue& id : value.value(text("ids")).toArray())
                            copied.made.insert(id.toString());
                        if (!copied.made.isEmpty())
@@ -1525,7 +1587,19 @@ void ProjectTab::copyBy(const std::vector<doc::Id>& ids, const Transformer::Call
 }
 
 bool ProjectTab::followCopies() {
-    if (m_copied.empty() || !isReady())
+    if (!isReady())
+        return false;
+    // Among several steps that came at once, something else than an Undo can have taken the copies.
+    // Then the original is not what the person was working on, and the next Delete would take it.
+    const std::int64_t revision = m_copy->view()->revision;
+    const std::int64_t steps = revision - std::exchange(m_followedTo, revision);
+    std::ranges::sort(m_undos);
+    const auto repeated = std::ranges::unique(m_undos);
+    m_undos.erase(repeated.begin(), repeated.end());
+    const auto undos =
+        std::int64_t(std::erase_if(m_undos, [&](std::int64_t each) { return each <= revision; }));
+    const bool wasUndone = undos > 0 && undos == steps;
+    if (m_copied.empty())
         return false;
     // One of each stands for all of them.
     IdSet looked;
@@ -1542,19 +1616,21 @@ bool ProjectTab::followCopies() {
     geom::Vec2 by;
     // Several steps may have come at once.
     for (Copied& each : m_copied | std::views::reverse) {
-        if (!each.isThere || there.contains(*each.made.begin()))
+        if (each.state != Copied::State::There || there.contains(*each.made.begin()))
             continue;
-        each.isThere = false;
-        if (now == each.made) {
+        // What is deleted must not lead to the original, or the next Delete takes that too.
+        each.state = wasUndone ? Copied::State::Expected : Copied::State::Deleted;
+        if (wasUndone && now == each.made) {
             now = each.from;
             by = by - each.by;
         }
     }
     for (Copied& each : m_copied) {
-        if (each.isThere || !there.contains(*each.made.begin()))
+        if (each.state == Copied::State::There || !there.contains(*each.made.begin()))
             continue;
-        each.isThere = true;
-        if (now == each.from) {
+        const bool isBack =
+            std::exchange(each.state, Copied::State::There) == Copied::State::Deleted;
+        if (!isBack && now == each.from) {
             now = each.made;
             by = by + each.by;
         }
@@ -2065,6 +2141,8 @@ void ProjectTab::saveAs() {
 
 void ProjectTab::askPath(Saved done) {
     auto* dialog = new QFileDialog(this, tr("Save Project As"));
+    if (done)
+        m_savingAs = dialog;
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->setAcceptMode(QFileDialog::AcceptSave);
     dialog->setNameFilter(tr("HobelCAM projects (*.hbl)"));
@@ -2187,11 +2265,16 @@ void ProjectTab::refuseClose() {
 // it, and what is asked then may take the place of a question of close(). Not if it only came to
 // nothing because the host closes the project: that was not to be waited for.
 void ProjectTab::stayOpen(const proto::RpcError& why) {
-    if (!m_isLeaving ||
-        (why.code() == u"cancelled" && m_client->state() == ProjectClient::State::Closing))
+    if (why.code() == u"cancelled" && m_client->state() == ProjectClient::State::Closing)
         return;
+    // The window may be closing one project after the other, with this one still to come.
+    if (!m_isLeaving) {
+        emit closeRefused();
+        return;
+    }
     m_patience.stop();
     delete m_question;
+    delete m_savingAs;
     dropWaiting(Waiting::Kind::Close);
     refuseClose();
     carryOutWaiting();
@@ -2225,9 +2308,14 @@ void ProjectTab::tryClose(bool save, bool discard) {
 }
 
 void ProjectTab::closeAsked(const proto::RpcError& error) {
+    // stayOpen() was faster, and its question is the one that matters.
+    if (!m_isLeaving)
+        return;
     const QString code = error.code();
     // Saves in a step of its own, so that what stands in its way can be asked.
     const Saved thenClose = [this](bool isSaved) {
+        if (!m_isLeaving)
+            return;
         if (isSaved)
             tryClose(false, false);
         else

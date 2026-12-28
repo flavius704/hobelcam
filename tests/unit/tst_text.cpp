@@ -206,6 +206,7 @@ private slots:
     void givesUp();
     void commandsGiveUp();
     void refusesTooManyCrossings();
+    void refusesThemBeforeCutting();
     void onAnotherThread();
     void needsAnApplication();
 };
@@ -781,7 +782,7 @@ void TestText::otherNames() {
 void TestText::givesUp() {
     if (!installed(kDejaVu))
         QSKIP("DejaVu Sans is not installed");
-    const doc::TextShape shape = shapeOf(kDejaVu, QStringLiteral("Rag\nRag"));
+    const doc::TextShape shape = shapeOf(kDejaVu, QStringLiteral("Raggedly\nRaggedly\nRaggedly"));
     int asked = 0;
     const auto whole = text::outlineOf(shape, [&] { return ++asked > 0; });
     QVERIFY(whole);
@@ -814,7 +815,7 @@ void TestText::commandsGiveUp() {
     QVERIFY(doc::addTextCommands(registry, text::outlineOf));
     doc::Session session(registry, test::emptyProject());
     QJsonObject args{{QStringLiteral("on"), QStringLiteral("s1")},
-                     {QStringLiteral("text"), QStringLiteral("Rag\nRag")},
+                     {QStringLiteral("text"), QStringLiteral("Raggedly\nRaggedly\nRaggedly")},
                      {QStringLiteral("family"), kDejaVu},
                      {QStringLiteral("em"), 20},
                      {QStringLiteral("line_spacing"), 0.01},
@@ -840,7 +841,7 @@ void TestText::commandsGiveUp() {
     const auto drawn = session.run(QStringLiteral("draw.text"), args, doc::Author::Cli);
     QVERIFY(drawn);
     args = {{QStringLiteral("object"), drawn.value().value[QStringLiteral("id")]},
-            {QStringLiteral("text"), QStringLiteral("Rug\nRug")}};
+            {QStringLiteral("text"), QStringLiteral("Ruggedly\nRuggedly\nRuggedly")}};
     QVERIFY(isGivenUp(QStringLiteral("shape.text")));
 }
 
@@ -854,6 +855,18 @@ void TestText::refusesTooManyCrossings() {
     doc::TextShape shape = shapeOf(kDejaVu, lines.join(u'\n'));
     shape.letterSpacing = -0.65;
     shape.lineSpacing = 0.001;
+    QCOMPARE(refusalOf(shape), QStringLiteral("limit text"));
+}
+
+// The same twelve letters fifty times: more than two million places to cut the outlines at, but
+// not too many parts come of them. Refused before they are cut, as that takes ten times as long.
+void TestText::refusesThemBeforeCutting() {
+    if (!installed(kDejaVu))
+        QSKIP("DejaVu Sans is not installed");
+    doc::TextShape shape = shapeOf(kDejaVu, QStringList(50, QString(12, u'X')).join(u'\n'));
+    shape.em = 10.0;
+    shape.letterSpacing = -0.6;
+    shape.lineSpacing = 0.000001;
     QCOMPARE(refusalOf(shape), QStringLiteral("limit text"));
 }
 

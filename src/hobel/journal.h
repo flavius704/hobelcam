@@ -16,7 +16,7 @@
 #include <vector>
 
 // The recovery journal: every edit is written down before it is acknowledged, so that a crash
-// loses none (docs/decisions/002-undo-and-recovery.md and docs/protocol.md, "Saving").
+// loses none (docs/protocol.md, "Saving").
 namespace hobel::host {
 
 // The project's file as the project knows it.
@@ -115,6 +115,8 @@ private:
     std::unique_ptr<io::RecordFile> m_file;
     // Something is missing in the file, which counts from the next commit on.
     bool m_isStale = false;
+    // Its number says that older programs can read it, which the next commit could make untrue.
+    bool m_isOlder = false;
     // What is there under path() is ours, also if it could not be removed.
     bool m_isNameOurs = false;
 

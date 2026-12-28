@@ -261,7 +261,7 @@ private slots:
         QCOMPARE(written(back.entries), archive);
     }
 
-    // The example packed again. The task file names the programs.
+    // The example packed again by other programs.
     void otherPrograms_data() {
         QTest::addColumn<QString>("file");
         const QStringList files = QDir(kData.filePath(QStringLiteral("zip")))

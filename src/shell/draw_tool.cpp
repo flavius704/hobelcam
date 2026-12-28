@@ -339,7 +339,7 @@ void rememberNumbers(const DrawTool& tool, const std::vector<double>& numbers) {
 
 Drawing::Drawing(const DrawTool& tool, std::vector<double> numbers)
     : m_tool(&tool), m_numbers(std::move(numbers)), m_held(tool.fields.size(), Held::No),
-      m_before(m_numbers) {
+      m_cameTyped(tool.fields.size(), false), m_before(m_numbers) {
     m_numbers.resize(tool.fields.size());
 }
 
@@ -382,10 +382,15 @@ void Drawing::typeAsIn(const Drawing& other) {
             continue;
         m_held[i] = other.m_held[i];
         m_numbers[i] = other.m_numbers[i];
+        m_cameTyped[i] = false;
     }
 }
 
 void Drawing::takeBack(std::size_t field, double shown) {
+    if (m_cameTyped[field]) {
+        type(field, shown);
+        return;
+    }
     const bool isChosenEnd =
         m_tool->shape == Shape::Arc && m_isEndSet && (field == kEndX || field == kEndY);
     // The end of an arc that was typed is chosen, as with a click, and the mouse is at the bend.
@@ -415,6 +420,7 @@ bool Drawing::has(Held held) const {
 
 void Drawing::release() {
     std::ranges::fill(m_held, Held::No);
+    m_cameTyped.assign(m_held.size(), false);
 }
 
 // ---- The mouse
@@ -660,7 +666,10 @@ bool Drawing::takeBackPoint() {
         m_isEndSet = false;
         m_placedEnd.reset();
         m_bend.reset();
-        m_held[kEndX] = m_held[kEndY] = m_held[kArcRadius] = Held::No;
+        for (const std::size_t field : {kEndX, kEndY, kArcRadius}) {
+            m_held[field] = Held::No;
+            m_cameTyped[field] = false;
+        }
         follow();
         return true;
     }
@@ -735,8 +744,8 @@ std::optional<Wording> Drawing::lettersWanted() const {
     if (!hasText() || has(Held::Wrong) ||
         doc::charactersIn(m_lettering.text) > doc::kMostTextCharacters)
         return std::nullopt;
-    // The host refuses a line of more segments.
-    if (isAlong() && (!m_line || m_lettering.text.contains(u'\n') ||
+    // The host refuses a line of more segments, and one in a group.
+    if (isAlong() && (!m_line || isLineInGroup() || m_lettering.text.contains(u'\n') ||
                       (**m_line).segments().size() > doc::kMostCurveSegments))
         return std::nullopt;
     Wording wanted = wording();
@@ -749,6 +758,10 @@ void Drawing::setLine(std::optional<SheetIndex::Outline> line) {
     m_line = std::move(line);
 }
 
+void Drawing::setGroup(std::optional<doc::Id> group) {
+    m_group = std::move(group);
+}
+
 void Drawing::setLetters(std::shared_ptr<const Letters> letters) {
     if (hasText())
         m_letters = std::move(letters);
@@ -756,7 +769,7 @@ void Drawing::setLetters(std::shared_ptr<const Letters> letters) {
 
 std::optional<PlacedLetters> Drawing::letters() const {
     if (!hasText() || has(Held::Wrong) || !m_letters || m_letters->contours.empty() ||
-        !hasLettersOfLine())
+        !hasLettersOfLine() || isLineInGroup())
         return std::nullopt;
     return PlacedLetters{m_letters, place()};
 }
@@ -971,6 +984,8 @@ QString Drawing::why() const {
         return Say::tr("A text along a line cannot have a line break.");
     if (isAlong() && !m_line)
         return {};
+    if (isAlong() && isLineInGroup())
+        return Say::tr("This line is in a group. Ungroup it to write along the line.");
     if (isAlong() && (**m_line).segments().size() > doc::kMostCurveSegments)
         return Say::tr("This line has more than %1 segments. Choose a simpler one.")
             .arg(doc::kMostCurveSegments);
@@ -1091,6 +1106,11 @@ std::optional<Drawing> Drawing::ifRefused() const {
         again.m_placed = *m_anchor;
     if (m_placedEnd)
         again.m_placedEnd = {m_numbers[kEndX], m_numbers[kEndY]};
+    // Not for points: they are said in one of two ways, and an undone number of one way must not
+    // come back beside those of the other.
+    if (!m_tool->hasPoints())
+        for (std::size_t i = 0; i < m_held.size(); ++i)
+            again.m_cameTyped[i] = m_held[i] == Held::Typed;
     return again;
 }
 
