@@ -317,8 +317,12 @@ private:
         const bool isOpened = m_call.command->name == u"project.open";
         if (isLoader ? !isOpened && !m_isSettled : m_revision != m_loaded) {
             Outcome saved = m_host.command(text("project.save"), {{text("path"), m_file}});
-            if (std::holds_alternative<RpcError>(saved))
+            if (std::holds_alternative<RpcError>(saved)) {
+                // They are part of a result that nobody gets now, and are not told again.
+                if (isLoader)
+                    tellNotes(std::get<QJsonObject>(outcome));
                 return m_isRecovery ? saved : ending(std::move(saved), true);
+            }
         }
         if (m_isRecovery && !isLoader && !m_isSettled)
             tellRecovered();

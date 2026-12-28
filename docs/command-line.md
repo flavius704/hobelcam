@@ -114,6 +114,8 @@ its form may change. With `--json`:
 - stderr has a JSON object on each line: `{"note":{"code":...,"message":...}}` for what one should
   know, and `{"error":{"code":...,"message":...}}` if it failed. An error can also have `hint`,
   `field` (the argument), `step` (of a batch, counted from 0) and `line` (of its input, counted from 1).
+- `project open` and `project recover` give their notes as `notes` of the result instead, as long as
+  they do not fail.
 - If the command failed, stdout is empty.
 
 If something is to be printed and stdout is closed or full, that is an error with the code
