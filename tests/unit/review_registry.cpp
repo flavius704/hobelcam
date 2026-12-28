@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: EUPL-1.2
 // The reviewer's tests of M1-36.
+#include "doc/system_path.h"
 #include "proto/host_finder.h"
 #include "proto/message.h"
 #include "proto/registry.h"
@@ -158,8 +159,10 @@ private slots:
 
     void cleanup() {
         // QTemporaryDir does not see names that are no UTF-8 or that Unicode has no character for.
+        // As a system path: MinGW's remove_all() never ends if Windows lists a file and then does
+        // not find it, as it is with more than 260 characters without the prefix.
         std::error_code ignored;
-        std::filesystem::remove_all(m_dir->path().toStdString(), ignored);
+        std::filesystem::remove_all(hobel::doc::systemPath(m_dir->path()), ignored);
     }
 
     // --- Paths ---------------------------------------------------------------------------
@@ -185,14 +188,23 @@ private slots:
     }
     void oddNames() {
         QFETCH(QString, name);
-        const ProjectPath before = ProjectPath::of(file(name), For::New).value();
-        const ProjectPath path = project(name);
-        QCOMPARE(path, before);
+        // Looked at one by one, as a disk can refuse such a name, and to use a result that is not
+        // there ends in anything, on Windows perhaps in a test that hangs.
+        const auto before = ProjectPath::of(file(name), For::New);
+        QVERIFY2(before, before ? "" : qPrintable(before.error().message));
+        write(file(name));
+        QVERIFY(QFile::exists(file(name)));
+        const auto made = ProjectPath::of(file(name), For::Existing);
+        QVERIFY2(made, made ? "" : qPrintable(made.error().message));
+        const ProjectPath path = made.value();
+        QCOMPARE(path, before.value());
         QVERIFY(!path.isUntitled());
-        Registration host(PathLock::take(registry(), path).value());
+        auto lock = PathLock::take(registry(), path);
+        QVERIFY2(lock, lock ? "" : qPrintable(lock.error().message));
+        Registration host(std::move(lock).value());
         QVERIFY(!host.publish());
         const auto found = registry().find(path);
-        QVERIFY(found);
+        QVERIFY2(found && found.value(), found ? "nothing" : qPrintable(found.error().message));
         QCOMPARE(*found.value(), host.record());
         // What a host derives from its argument.
         QCOMPARE(ProjectPath::of(path.toPass(), For::Existing).value(), path);
