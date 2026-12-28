@@ -2,6 +2,7 @@
 #pragma once
 
 #include "geom/contour.h"
+#include "geom/goes_on.h"
 
 #include <cstddef>
 #include <vector>
@@ -40,6 +41,8 @@ enum class PathResult {
     NoBoundary,
     // close: the ends lie on one line and one points away from the other.
     NoCurve,
+    // trim: goesOn said no.
+    Stopped,
 };
 
 struct PathOutcome {
@@ -61,12 +64,13 @@ PathOutcome split(const Contour& contour, const std::vector<ContourPlace>& place
 // taken to nearestPlace(). On an open contour without such a place on one side,
 // the piece reaches that end. Gives what is left: one open contour for a closed
 // target, one or two for an open one.
-PathOutcome trim(const Contour& target, const std::vector<Contour>& cutters, Vec2 near);
+PathOutcome trim(const Contour& target, const std::vector<Contour>& cutters, Vec2 near,
+                 const GoesOn& goesOn = {});
 
 // trim() at one place after another on the same contour. What it meets is looked for once.
 class Trimmer {
 public:
-    Trimmer(Contour target, const std::vector<Contour>& cutters);
+    Trimmer(Contour target, const std::vector<Contour>& cutters, const GoesOn& goesOn = {});
 
     PathOutcome left(Vec2 near) const; // what trim() gives
     // The piece that goes, with the same result. If nothing would be left, that is all of the
@@ -85,6 +89,7 @@ private:
     // Where it meets something, in order along it. The end of an open one is a place on the
     // segment after the last.
     std::vector<ContourPlace> m_met;
+    bool m_isStopped = false;
 };
 
 enum class ContourEnd { Start, End };
@@ -146,6 +151,8 @@ struct JoinOutcome {
     std::vector<Vec2> doubled;
     // Between ends for which Bridge::Curve has no curve.
     std::vector<Vec2> straight;
+    // goesOn said no. The rest is not to be used then.
+    bool isStopped = false;
 };
 
 // Joins open contours end to end where their ends lie within `gap`, or within
@@ -162,7 +169,8 @@ struct JoinOutcome {
 // segment's ends within tol::kSamePoint of each other, a line closes the gap instead. Other
 // gaps get their line or curve after everything has been moved.
 JoinOutcome join(const std::vector<Contour>& contours, double gap,
-                 JoinRule rule = JoinRule::OnlyPairs, Bridge bridge = Bridge::Move);
+                 JoinRule rule = JoinRule::OnlyPairs, Bridge bridge = Bridge::Move,
+                 const GoesOn& goesOn = {});
 
 // Whether it runs along one straight line, also when it turns back.
 bool isStraight(const Contour& contour);

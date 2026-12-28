@@ -67,6 +67,8 @@ hobel_test(review_older_repairs SOURCES unit/review_older_repairs.cpp unit/doc_s
     DEPENDS hobel_doc)
 hobel_test(review_older_commands SOURCES unit/review_older_commands.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
+hobel_test(review_stopping_paths SOURCES unit/review_stopping_paths.cpp unit/doc_samples.h
+    DEPENDS hobel_doc)
 hobel_test(review_node_commands SOURCES unit/review_node_commands.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
 target_compile_options(review_node_commands PRIVATE -UQT_NO_CAST_FROM_ASCII)

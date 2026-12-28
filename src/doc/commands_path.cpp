@@ -108,6 +108,34 @@ private:
     qint64 m_total = 0;
 };
 
+// How far a command is, by the segments it has done, as one path can be most of a drawing.
+class Pace {
+public:
+    Pace(const CommandContext& context, QString message, const std::vector<ObjectPlace>& places)
+        : m_work(context, std::move(message)) {
+        for (const ObjectPlace& place : places)
+            m_all += double(totals(*place.object).segments);
+    }
+
+    // Asks, and takes the next so many segments as begun. False when the command is cancelled.
+    bool begins(std::size_t segments) {
+        m_from = m_to;
+        m_to += double(segments);
+        return m_work.goesOn(at(m_from));
+    }
+    bool begins(const Contour& contour) { return begins(contour.segments().size()); }
+    // For a calculation with what was begun last.
+    geom::GoesOn during() { return m_work.during({at(m_from), at(m_to)}); }
+
+private:
+    double at(double segments) const { return m_all > 0.0 ? std::min(segments / m_all, 1.0) : 0.0; }
+
+    Work m_work;
+    double m_all = 0.0;
+    double m_from = 0.0;
+    double m_to = 0.0;
+};
+
 // ---- Joining and closing
 
 geom::Bridge bridge(const Arguments& arguments) {
@@ -120,8 +148,9 @@ geom::Bridge bridge(const Arguments& arguments) {
 // Joins the open contours of objects that lie next to each other, on a layer or in a group.
 class Joining {
 public:
-    Joining(double gap, geom::JoinRule rule, geom::Bridge bridge)
-        : m_gap(gap), m_rule(rule), m_bridge(bridge) {}
+    // `pace` has to live as long as this.
+    Joining(double gap, geom::JoinRule rule, geom::Bridge bridge, Pace& pace)
+        : m_gap(gap), m_rule(rule), m_bridge(bridge), m_pace(pace) {}
 
     // What each of them becomes: null when its contours all went to others.
     Result<std::vector<ObjectPtr>> among(const std::vector<ObjectPtr>& siblings) {
@@ -132,6 +161,7 @@ public:
         };
         std::vector<Contour> open;
         std::vector<Origin> origins;
+        std::size_t segments = 0;
         for (std::size_t i = 0; i < siblings.size(); ++i) {
             if (const auto* group = std::get_if<Group>(&siblings[i]->content)) {
                 auto children = among(group->children);
@@ -147,14 +177,20 @@ public:
                 continue;
             }
             const std::vector<Contour>& contours = contoursOf(*siblings[i]);
-            for (std::size_t k = 0; k < contours.size(); ++k)
+            for (std::size_t k = 0; k < contours.size(); ++k) {
+                segments += contours[k].segments().size();
                 if (!contours[k].closed()) {
                     open.push_back(contours[k]);
                     origins.push_back({i, k});
                 }
+            }
         }
 
-        geom::JoinOutcome outcome = geom::join(open, m_gap, m_rule, m_bridge);
+        if (!m_pace.begins(segments))
+            return CommandContext::cancelled();
+        geom::JoinOutcome outcome = geom::join(open, m_gap, m_rule, m_bridge, m_pace.during());
+        if (outcome.isStopped)
+            return CommandContext::cancelled();
         for (const Vec2 at : outcome.crowded)
             m_skipped.add(at,
                           m_rule == geom::JoinRule::NearestOfTwo ? "equally_near" : "several_ends");
@@ -214,6 +250,7 @@ private:
     double m_gap;
     geom::JoinRule m_rule;
     geom::Bridge m_bridge;
+    Pace& m_pace;
     qint64 m_joined = 0;
     qint64 m_closed = 0;
     qint64 m_open = 0;
@@ -245,9 +282,10 @@ Result<QJsonObject> join(CommandContext& context, const Arguments& arguments) {
                                .arg(open),
                            QStringLiteral("Choose two, or join ends within a gap."), "objects");
     }
+    Pace pace(context, QStringLiteral("Joining"), all);
     Joining joining(arguments.number("gap"),
                     nearest ? geom::JoinRule::NearestOfTwo : geom::JoinRule::OnlyPairs,
-                    bridge(arguments));
+                    bridge(arguments), pace);
     Results results;
     for (std::size_t i = 0; i < all.size();) {
         const Layer* layer = all[i].layer;
@@ -271,15 +309,19 @@ Result<QJsonObject> join(CommandContext& context, const Arguments& arguments) {
     return joining.report(std::move(ids).value());
 }
 
-// Edits every chosen object by itself. `make` is as for withPaths().
-Result<QJsonArray> editEach(CommandContext& context, const Arguments& arguments,
-                            const PathEdit& make) {
+// Edits every chosen object by itself. `make` is as for withPaths(), and begins each contour with
+// the pace it is given.
+Result<QJsonArray> editEach(
+    CommandContext& context, const Arguments& arguments, QString message,
+    const std::function<Result<std::optional<std::vector<Contour>>>(const Object&, Pace&)>& make) {
     const auto places = editableObjects(context, arguments);
     if (!places)
         return places.error();
+    Pace pace(context, std::move(message), places.value());
     Results results;
     for (const ObjectPlace& place : places.value()) {
-        auto made = withPaths(place.object, make);
+        auto made =
+            withPaths(place.object, [&](const Object& object) { return make(object, pace); });
         if (!made)
             return made.error();
         results.push_back({std::move(made).value()});
@@ -293,11 +335,14 @@ Result<QJsonObject> close(CommandContext& context, const Arguments& arguments) {
     const bool onlyNear = arguments.text("with") == u"none";
     Skipped skipped;
     qint64 closed = 0;
-    auto ids = editEach(context, arguments,
-                        [&](const Object& object) -> Result<std::optional<std::vector<Contour>>> {
+    auto ids = editEach(context, arguments, QStringLiteral("Closing"),
+                        [&](const Object& object,
+                            Pace& pace) -> Result<std::optional<std::vector<Contour>>> {
                             std::vector<Contour> contours = contoursOf(object);
                             bool changed = false;
                             for (Contour& contour : contours) {
+                                if (!pace.begins(contour))
+                                    return CommandContext::cancelled();
                                 if (contour.closed())
                                     continue;
                                 if (geom::isStraight(contour)) {
@@ -338,24 +383,32 @@ Result<QJsonObject> close(CommandContext& context, const Arguments& arguments) {
 
 // ---- Fewer or simpler segments
 
-CommandHandler refit(Contour (*fit)(const Contour&, double)) {
-    return [fit](CommandContext& context, const Arguments& arguments) -> Result<QJsonObject> {
+using Fit = std::optional<Contour> (*)(const Contour&, double, const geom::GoesOn&);
+
+CommandHandler refit(Fit fit, const char* message) {
+    return [fit, message](CommandContext& context,
+                          const Arguments& arguments) -> Result<QJsonObject> {
         const double tolerance = arguments.number("tolerance");
         qint64 before = 0;
         qint64 after = 0;
-        auto ids =
-            editEach(context, arguments,
-                     [&](const Object& object) -> Result<std::optional<std::vector<Contour>>> {
-                         std::vector<Contour> contours;
-                         for (const Contour& contour : contoursOf(object)) {
-                             contours.push_back(fit(contour, tolerance));
-                             before += qint64(contour.segments().size());
-                             after += qint64(contours.back().segments().size());
-                         }
-                         if (contours == contoursOf(object))
-                             return std::optional<std::vector<Contour>>();
-                         return std::optional(std::move(contours));
-                     });
+        auto ids = editEach(
+            context, arguments, QString::fromLatin1(message),
+            [&](const Object& object, Pace& pace) -> Result<std::optional<std::vector<Contour>>> {
+                std::vector<Contour> contours;
+                for (const Contour& contour : contoursOf(object)) {
+                    if (!pace.begins(contour))
+                        return CommandContext::cancelled();
+                    auto fitted = fit(contour, tolerance, pace.during());
+                    if (!fitted)
+                        return CommandContext::cancelled();
+                    contours.push_back(*std::move(fitted));
+                    before += qint64(contour.segments().size());
+                    after += qint64(contours.back().segments().size());
+                }
+                if (contours == contoursOf(object))
+                    return std::optional<std::vector<Contour>>();
+                return std::optional(std::move(contours));
+            });
         if (!ids)
             return ids.error();
         return QJsonObject{{QStringLiteral("ids"), std::move(ids).value()},
@@ -378,11 +431,11 @@ std::size_t partsOf(const Object& path, bool intoSegments) {
 }
 
 Result<std::vector<ObjectPtr>> apart(CommandContext& context, const ObjectPtr& object,
-                                     bool intoSegments) {
+                                     bool intoSegments, Pace& pace) {
     if (const auto* group = std::get_if<Group>(&object->content)) {
         Group changed;
         for (const ObjectPtr& child : group->children) {
-            auto made = apart(context, child, intoSegments);
+            auto made = apart(context, child, intoSegments, pace);
             if (!made)
                 return made;
             std::ranges::move(made.value(), std::back_inserter(changed.children));
@@ -397,6 +450,8 @@ Result<std::vector<ObjectPtr>> apart(CommandContext& context, const ObjectPtr& o
         return std::vector{object};
     std::vector<ObjectPtr> parts;
     const auto add = [&](Contour contour) -> Result<bool> {
+        if (!pace.begins(contour))
+            return CommandContext::cancelled();
         auto part = parts.empty() ? withContours(*object, {std::move(contour)})
                                   : newPath(context, {std::move(contour)});
         if (!part)
@@ -432,9 +487,10 @@ Result<QJsonObject> breakApart(CommandContext& context, const Arguments& argumen
     }
     if (const auto room = roomFor(context.project(), {more, 0}, "objects"); !room)
         return room.error();
+    Pace pace(context, QStringLiteral("Taking apart"), places.value());
     Results results;
     for (const ObjectPlace& place : places.value()) {
-        auto parts = apart(context, place.object, intoSegments);
+        auto parts = apart(context, place.object, intoSegments, pace);
         if (!parts)
             return parts.error();
         results.push_back(std::move(parts).value());
@@ -533,19 +589,27 @@ Result<Target> targetArgument(const CommandContext& context, const Arguments& ar
                    QStringLiteral("query.segments gives the points of an object."), "at");
 }
 
+// About how many simple steps it takes to look at a contour and copy it.
+constexpr std::size_t kCopyWork = 50;
+
 // The contours the target can meet: those of the objects `name` chooses, or all that are
 // visible on its sheet and the others of its own path. Without the target itself, and only what
-// `counts`, as they are copied.
+// `counts`, as they are copied. Only some of them once `goesOn` says no.
 Result<std::vector<Contour>> othersThan(const CommandContext& context, const Arguments& arguments,
                                         const Target& target, const char* name,
-                                        const std::function<bool(const Contour&)>& counts) {
+                                        const std::function<bool(const Contour&)>& counts,
+                                        const geom::GoesOn& goesOn = {}) {
     std::vector<Contour> others;
+    geom::detail::Asking asking(goesOn);
+    std::size_t all = 0;
+    std::size_t begun = 0;
     const auto add = [&](const ObjectPtr& object) {
+        const double part = double(begun++) / double(std::max<std::size_t>(all, 1));
         std::vector<ObjectPtr> paths;
         collectPaths(object, paths);
         for (const ObjectPtr& path : paths) {
             const std::vector<Contour>& contours = contoursOf(*path);
-            for (std::size_t i = 0; i < contours.size(); ++i)
+            for (std::size_t i = 0; i < contours.size() && asking.mayGoOn(part, kCopyWork); ++i)
                 if ((path != target.place.object || i != target.contour) && counts(contours[i]))
                     others.push_back(contours[i]);
         }
@@ -554,6 +618,7 @@ Result<std::vector<Contour>> othersThan(const CommandContext& context, const Arg
         const auto places = chosenObjects(context, arguments, name);
         if (!places)
             return places.error();
+        all = places.value().size();
         for (const ObjectPlace& place : places.value()) {
             if (place.sheet != target.place.sheet)
                 return refusal("other_sheet",
@@ -565,6 +630,9 @@ Result<std::vector<Contour>> othersThan(const CommandContext& context, const Arg
         }
         return others;
     }
+    for (const LayerPtr& layer : target.place.sheet->layers)
+        if (layer->visible)
+            all += layer->objects.size();
     for (const LayerPtr& layer : target.place.sheet->layers)
         if (layer->visible)
             for (const ObjectPtr& object : layer->objects)
@@ -642,8 +710,13 @@ Result<QJsonObject> split(CommandContext& context, const Arguments& arguments) {
                                                      : geom::ContourPlace{segments - 1, 1.0});
         }
     }
-    for (const QJsonValue& value : arguments.has("at") ? arguments.list("at") : QJsonArray{}) {
-        const Vec2 at = vec2(value);
+    // Finding the points is what takes long, as each is looked for on the whole path.
+    Work work(context, QStringLiteral("Splitting"));
+    const QJsonArray points = arguments.has("at") ? arguments.list("at") : QJsonArray{};
+    for (qsizetype point = 0; point < points.size(); ++point) {
+        if (!work.goesOn(double(point) / double(points.size())))
+            return CommandContext::cancelled();
+        const Vec2 at = vec2(points[point]);
         double least = std::numeric_limits<double>::infinity();
         std::size_t nearest = 0;
         for (std::size_t i = 0; i < contours.size(); ++i)
@@ -690,17 +763,23 @@ Result<QJsonObject> trim(CommandContext& context, const Arguments& arguments) {
         return target.error();
     const ObjectPlace& place = target.value().place;
     const geom::Bounds reach = contoursOf(*place.object)[target.value().contour].bounds();
-    const auto cutters =
-        othersThan(context, arguments, target.value(), "cutters", [&](const Contour& other) {
-            return areNear(other.bounds(), reach, geom::tol::kCurve);
-        });
+    Work work(context, QStringLiteral("Trimming"));
+    const auto cutters = othersThan(
+        context, arguments, target.value(), "cutters",
+        [&](const Contour& other) { return areNear(other.bounds(), reach, geom::tol::kCurve); },
+        work.during({0.0, 0.2}));
     if (!cutters)
         return cutters.error();
+    if (work.isCancelled())
+        return CommandContext::cancelled();
     std::vector<Contour> contours = contoursOf(*place.object);
     Contour& contour = contours[target.value().contour];
-    PathOutcome outcome = geom::trim(contour, cutters.value(), arguments.pair("at"));
+    PathOutcome outcome =
+        geom::trim(contour, cutters.value(), arguments.pair("at"), work.during({0.2, 1.0}));
     const Id& id = place.object->id;
     switch (outcome.result) {
+    case PathResult::Stopped:
+        return CommandContext::cancelled();
     case PathResult::NoIntersection:
         return refusal("no_intersection",
                        QStringLiteral("This contour of object %1 meets nothing, so there is no "
@@ -943,13 +1022,14 @@ std::vector<Command> pathCommands() {
                                     Field::integer("after", "Segments they have now.").require()};
     all.push_back(withDetails(
         declare("path.simplify", "Leave out points that lines hardly need.", kModifies,
-                {objectsField(), tolerance}, counts, refit(&geom::simplify)),
+                {objectsField(), tolerance}, counts, refit(&geom::simplify, "Simplifying")),
         QStringLiteral("Only runs of straight lines change; arcs and Bézier curves stay. For "
                        "curves drawn with many short lines, path.fit-arcs is better.") +
             common));
     all.push_back(withDetails(
         declare("path.fit-arcs", "Replace curves and runs of short lines with arcs and lines.",
-                kModifies, {objectsField(), tolerance}, counts, refit(&geom::fitArcs)),
+                kModifies, {objectsField(), tolerance}, counts,
+                refit(&geom::fitArcs, "Fitting arcs")),
         QStringLiteral("Bézier curves become arcs that meet smoothly, and runs of lines become "
                        "single lines and arcs. The new outline stays within the tolerance of the "
                        "old one.") +
