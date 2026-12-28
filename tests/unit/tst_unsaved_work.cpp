@@ -18,12 +18,14 @@
 #include <QMessageBox>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QThread>
 
 #include <signal.h>
 
 #include <algorithm>
 #include <map>
 #include <set>
+#include <utility>
 
 using namespace hobel;
 using namespace hobel::shell;
@@ -61,6 +63,11 @@ enum class Act {
     KillProgram
 };
 enum class Answer { Cancel, Save };
+
+// In place of a delay. Loading takes a few milliseconds, which no delay is sure to hit. The host is
+// still at it, or has the project already while the window does not know.
+constexpr int kWhileLoading = -1;
+constexpr int kLoadedUnheard = -2;
 
 template <typename Condition> bool until(Condition condition, int ms = 20000) {
     return QTest::qWaitFor(condition, ms);
@@ -111,12 +118,15 @@ std::optional<ProjectPath> pathOf(const QString& shared) {
     return path ? std::optional(path.value()) : std::nullopt;
 }
 
-bool killHostOf(const QString& shared) {
+bool signalHostOf(const QString& shared, int signal) {
     const auto path = pathOf(shared);
     if (!path)
         return false;
     const auto entry = proto::Registry::open().value().find(*path);
-    return entry && entry.value() && ::kill(static_cast<pid_t>(entry.value()->pid), SIGKILL) == 0;
+    return entry && entry.value() && ::kill(static_cast<pid_t>(entry.value()->pid), signal) == 0;
+}
+bool killHostOf(const QString& shared) {
+    return signalHostOf(shared, SIGKILL);
 }
 
 // Milliseconds with the window at work.
@@ -284,6 +294,20 @@ class UnsavedWork : public QObject {
         return false;
     }
 
+    // The host of the tab in front stands still from the moment its project is to be loaded.
+    bool holdWhileLoading(QString& held) {
+        const ProjectClient& client = m_window->currentProject()->client();
+        const auto connection =
+            connect(&client, &ProjectClient::stateChanged, this, [&client, &held] {
+                if (client.state() == State::Loading && held.isEmpty() &&
+                    signalHostOf(client.path(), SIGSTOP))
+                    held = client.path();
+            });
+        const bool isHeld = until([&] { return !held.isEmpty(); });
+        disconnect(connection);
+        return isHeld;
+    }
+
     // Of the tab in front.
     void act(Act what) {
         ProjectTab* tab = m_window->projectCount() ? m_window->currentProject() : nullptr;
@@ -433,12 +457,27 @@ class UnsavedWork : public QObject {
         m_window->show();
         if (!reach(moment))
             return str("the moment does not come");
-        pass(delay);
+        QString held;
+        if (delay >= 0)
+            pass(delay);
+        else if (!holdWhileLoading(held))
+            return str("it is never seen loading");
+        if (delay == kLoadedUnheard) {
+            pass(5); // so that what the window asked for is on its way
+            if (stateOf(m_window->currentProject()) != str("loading"))
+                return str("the window has heard of it already");
+            (void)signalHostOf(std::exchange(held, {}), SIGCONT);
+            QThread::msleep(300); // nothing that it says is read meanwhile
+        }
         // Work that was on the screen may not go out of sight without a question.
         const ProjectTab* front = m_window->projectCount() ? m_window->currentProject() : nullptr;
         const bool wasSeen = front && front->client().view() != nullptr;
         m_story << (front ? stateOf(front) : str("no tab"));
         act(what);
+        if (!held.isEmpty()) {
+            pass(5);                           // so that what was done is on its way
+            (void)signalHostOf(held, SIGCONT); // unless that has killed it
+        }
         if (!settle(how))
             return str("it never comes to rest");
 
@@ -507,12 +546,15 @@ class UnsavedWork : public QObject {
         QFETCH(const int, what);
         QFETCH(const int, how);
         QStringList wrong;
-        std::vector<int> delays{0, 2, 5, 12, 30, 80};
+        std::vector<int> delays{0, 12};
         if (const int more = qEnvironmentVariableIntValue("HOBEL_UNSAVED_DELAYS"); more > 0) {
             delays.clear();
             for (int i = 0; i < more; ++i)
                 delays.push_back(i);
         }
+        const auto isLoaded = {Moment::Opening, Moment::Recovering, Moment::Reopening};
+        if (std::ranges::find(isLoaded, Moment(moment)) != isLoaded.end())
+            delays.insert(delays.end(), {kWhileLoading, kLoadedUnheard});
         for (const int delay : delays) {
             const QString why = round(Moment(moment), Act(what), Answer(how), delay);
             qInfo("after %d ms %s", delay, qPrintable(m_story.join(str(", "))));
