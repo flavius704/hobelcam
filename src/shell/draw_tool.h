@@ -162,6 +162,8 @@ public:
     void write(const Lettering& lettering);
     const Lettering& lettering() const { return m_lettering; }
     bool hasText() const; // not only spaces
+    // Someone would miss it: more than a first point, or a text that stands nowhere yet.
+    bool hasWork() const;
     // What somebody has to make the letters of, as that takes long. Until then the last ones show.
     std::optional<Wording> lettersWanted() const;
     void setLetters(std::shared_ptr<const Letters> letters);

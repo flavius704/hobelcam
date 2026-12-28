@@ -221,6 +221,10 @@ private:
     void refuseClose();
     bool isCloseHeldUp() const; // by what has yet to be done
     void closeInTurn();         // or not yet
+    // What the person has begun and the project knows nothing of, in words, or nothing.
+    QString halfDone() const;
+    // Asks whether to close without it, and then does `next`. False if there is nothing to ask.
+    bool askAboutHalfDone(std::function<void()> next);
     bool isWaitedFor() const;
     void stayOpen(const proto::RpcError& why);
     void stayOpen();
@@ -252,6 +256,7 @@ private:
     bool m_wasDrawing = false;           // then too
     bool m_isLeaving = false;            // close() has begun
     bool m_closeWaits = false;           // it lets everything else have its turn first
+    bool m_leavesHalfDone = false;       // or without what is not finished or placed
     bool m_leavesOut = false;            // the person has chosen to close without what waits
     bool m_hasNotes = false;  // they have been shown
     QJsonArray m_disconnect;  // clients that the person has agreed to disconnect by that

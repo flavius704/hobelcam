@@ -708,6 +708,10 @@ bool Drawing::hasText() const {
     return m_tool->isText() && !m_lettering.text.trimmed().isEmpty();
 }
 
+bool Drawing::hasWork() const {
+    return hasText() || m_isEndSet || m_nodes.size() > 1;
+}
+
 geom::Vec2 Drawing::place() const {
     return isAlong() ? geom::Vec2{} : geom::Vec2{m_numbers[0], m_numbers[1]};
 }

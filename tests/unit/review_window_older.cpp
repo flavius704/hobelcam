@@ -8,6 +8,7 @@
 #include "shell/main_window.h"
 #include "shell/path_panel.h"
 #include "shell/project_client.h"
+#include "shell/shape_panel.h"
 #include "support/peer.h"
 #include "support/widget_test_main.h"
 
@@ -22,6 +23,7 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QMessageBox>
+#include <QPlainTextEdit>
 #include <QPointer>
 #include <QPushButton>
 #include <QScopeGuard>
@@ -1039,6 +1041,166 @@ private slots:
         QVERIFY(until([&] { return (box = question(shop.window)) != nullptr; }));
         QVERIFY(box->text().startsWith(str("Save the changes")));
         QCOMPARE(objectsIn(shop.project()), std::size_t(2));
+        QVERIFY(ReviewWindowOlder::press(box, "Save"));
+        QVERIFY(until([&] { return !shop.window.project(0); }));
+        QVERIFY(contentOf("p.hbl") != before);
+    }
+
+    // What the project does not know of yet is not lost without a question either.
+    void halfDoneAtClose_data() {
+        QTest::addColumn<QString>("tool");
+        QTest::addColumn<int>("clicks");
+        QTest::addColumn<QString>("words");
+        QTest::addColumn<QString>("then");
+        QTest::addColumn<QString>("asked"); // nothing if it just closes
+        const QString drawn = str("What you are drawing");
+        const QString written = str("The text you have written");
+        QTest::newRow("a first point") << str("Curve") << 1 << QString() << QString() << QString();
+        QTest::newRow("three points") << str("Curve") << 3 << QString() << QString() << drawn;
+        QTest::newRow("three points, quit")
+            << str("Curve") << 3 << QString() << str("quit") << drawn;
+        QTest::newRow("an arc without its bend")
+            << str("Arc") << 2 << QString() << QString() << drawn;
+        QTest::newRow("no text") << str("Text") << 0 << QString() << QString() << QString();
+        QTest::newRow("spaces") << str("Text") << 0 << str("  ") << QString() << QString();
+        QTest::newRow("a text") << str("Text") << 0 << str("Ab") << QString() << written;
+        QTest::newRow("a text, quit") << str("Text") << 0 << str("Ab") << str("quit") << written;
+        QTest::newRow("a text, tool left")
+            << str("Text") << 0 << str("Ab") << str("leave") << written;
+        QTest::newRow("a text, host asked")
+            << str("Text") << 0 << str("Ab") << str("late") << written;
+        QTest::newRow("a text, host gone")
+            << str("Text") << 0 << str("Ab") << str("gone") << written;
+        QTest::newRow("a placed text") << str("Text") << 1 << str("Ab") << QString() << QString();
+    }
+    void halfDoneAtClose() {
+        QFETCH(const QString, tool);
+        QFETCH(const int, clicks);
+        QFETCH(const QString, words);
+        QFETCH(QString, then);
+        QFETCH(const QString, asked);
+        Workshop shop(1);
+        shop.agent.reset();
+        action(shop.window, qPrintable(tool))->trigger();
+        const auto write = [&] {
+            auto* text = shop.window.findChild<QPlainTextEdit*>(str("text"));
+            if (text && !words.isEmpty())
+                QTest::keyClicks(text, words);
+        };
+        if (then != u"late")
+            write();
+        if (tool == u"Text" && clicks > 0)
+            QVERIFY(until([&] { return shop.canvas().drawing()->letters().has_value(); }));
+        for (int i = 0; i < clicks; ++i) {
+            shop.go({200.0 + 40 * i, 200.0 + 30 * (i % 2)});
+            shop.click({200.0 + 40 * i, 200.0 + 30 * (i % 2)});
+        }
+        if (then == u"leave")
+            action(shop.window, "Select")->trigger();
+        QVERIFY(shop.settles());
+        // Nothing else is unsaved.
+        QCOMPARE(run(shop.project(), "project.save-as", obj({{"path", file("p.hbl")}})), QString());
+        QVERIFY(shop.settles());
+        if (then == u"gone") {
+            QVERIFY(killHost(shop.window.project(0)));
+            QTest::qWait(300);
+        }
+        const auto close = [&] {
+            if (then == u"quit")
+                shop.window.close();
+            else
+                action(shop.window, "Close Project")->trigger();
+        };
+        if (then == u"late") {
+            const Hold hold(shop);
+            close();
+            write();
+        } else {
+            close();
+        }
+        if (asked.isEmpty()) {
+            QVERIFY(until([&] { return !shop.window.project(0) || question(shop.window); }));
+            QVERIFY(!shop.window.project(0));
+            return;
+        }
+        // Return must not throw it away.
+        QPointer<QMessageBox> box = question(shop.window);
+        QVERIFY(box);
+        QVERIFY2(box->text().startsWith(asked), qPrintable(box->text()));
+        QCOMPARE(box->defaultButton()->text().remove(u'&'), str("Cancel"));
+        QVERIFY(ReviewWindowOlder::press(box, "Cancel"));
+        QTest::qWait(300);
+        QVERIFY(shop.window.project(0));
+        QVERIFY(!question(shop.window));
+        if (then == u"leave")
+            action(shop.window, "Text")->trigger();
+        if (then != u"gone") {
+            const Drawing* drawing = shop.canvas().drawing();
+            QVERIFY(drawing);
+            QVERIFY(drawing->hasWork());
+            if (!words.isEmpty())
+                QCOMPARE(drawing->lettering().text, words);
+        }
+        if (then == u"late")
+            then.clear();
+        close();
+        box = question(shop.window);
+        QVERIFY(box);
+        QVERIFY(ReviewWindowOlder::press(box, "Close Without It"));
+        QVERIFY(until([&] { return !shop.window.project(0); }));
+    }
+
+    void changedTextAtClose() {
+        Workshop shop(0);
+        shop.agent.reset();
+        const auto text = [&] {
+            const auto* panel = shop.window.findChild<ShapePanel*>();
+            return panel ? panel->findChild<QPlainTextEdit*>(str("text")) : nullptr;
+        };
+        const auto placed = obj({{"on", shop.project().view()->sheets[0].activeLayer},
+                                 {"at", QJsonArray{300, 200}},
+                                 {"text", str("Ab")},
+                                 {"em", 40}});
+        QCOMPARE(run(shop.project(), "draw.text", placed), QString());
+        QCOMPARE(run(shop.project(), "project.save-as", obj({{"path", file("p.hbl")}})), QString());
+        QVERIFY(shop.settles());
+        shop.key(Qt::Key_A, Qt::ControlModifier);
+        QVERIFY(until([&] { return shop.selected().size() == 1; }));
+        QMetaObject::invokeMethod(&shop.canvas(), "openAsked");
+        QVERIFY(until([&] { return text() && text()->toPlainText() == str("Ab"); }));
+        text()->setPlainText(str("Abc"));
+        action(shop.window, "Close Project")->trigger();
+        QPointer<QMessageBox> box = question(shop.window);
+        QVERIFY(box);
+        QVERIFY2(box->text().startsWith(str("The text you have changed")), qPrintable(box->text()));
+        QVERIFY(ReviewWindowOlder::press(box, "Cancel"));
+        QTest::qWait(200);
+        QCOMPARE(text()->toPlainText(), str("Abc"));
+        // As it was before, so there is nothing to ask.
+        text()->setPlainText(str("Ab"));
+        action(shop.window, "Close Project")->trigger();
+        QVERIFY(until([&] { return !shop.window.project(0) || question(shop.window); }));
+        QVERIFY(!shop.window.project(0));
+    }
+
+    // The mouse is still moving something when the project is closed from the keyboard.
+    void closedDuringADrag() {
+        Workshop shop(1);
+        shop.agent.reset();
+        QCOMPARE(run(shop.project(), "project.save-as", obj({{"path", file("p.hbl")}})), QString());
+        QVERIFY(shop.settles());
+        const QByteArray before = contentOf("p.hbl");
+        shop.canvas().setSnapping(false);
+        shop.press({10, 25});
+        shop.go({60, 60});
+        shop.go({110, 125});
+        action(shop.window, "Close Project")->trigger();
+        QTest::qWait(200);
+        QVERIFY(shop.window.project(0));
+        shop.release({110, 125});
+        QPointer<QMessageBox> box = question(shop.window);
+        QVERIFY(box);
+        QVERIFY2(box->text().startsWith(str("Save the changes")), qPrintable(box->text()));
         QVERIFY(ReviewWindowOlder::press(box, "Save"));
         QVERIFY(until([&] { return !shop.window.project(0); }));
         QVERIFY(contentOf("p.hbl") != before);

@@ -198,6 +198,10 @@ std::optional<ShapeNumbers::Call> ShapePanel::call(QString& why) const {
     return m_shape->call(typed, rewritten, why);
 }
 
+bool ShapePanel::isTextChanged() const {
+    return m_shape && m_written && m_lettering->lettering().text != m_written->shown.text;
+}
+
 void ShapePanel::look() {
     QString why;
     const bool canChange = call(why).has_value();

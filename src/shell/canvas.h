@@ -79,6 +79,8 @@ public:
     // These two for a tool that draws a text.
     void write(const Lettering& lettering);
     void setLetters(std::shared_ptr<const Letters> letters);
+    // The left button is down, and what it is doing is not finished before released().
+    bool isHeld() const { return m_isHeld; }
     void addPoint();
     void finishDrawing(); // if it is complete
     bool takeBackPoint(); // false if nothing is being drawn
@@ -150,6 +152,7 @@ signals:
     // Around everything that belongs to one movement of the mouse or one held key.
     void gestureBegan();
     void gestureEnded();
+    void released(); // the left button, and what it did has been asked for
     void selectAsked(const std::vector<hobel::doc::Id>& ids); // instead of what is selected
     void moveAsked(const std::vector<hobel::doc::Id>& ids, hobel::geom::Vec2 by);
     void removeAsked(const std::vector<hobel::doc::Id>& ids);
@@ -245,6 +248,7 @@ private:
     std::map<doc::Id, Camera> m_cameras;
     // Nobody has zoomed or moved yet, so the sheet stays fitted when the size changes.
     bool m_isFitted = true;
+    bool m_isHeld = false;            // see isHeld()
     std::optional<QPointF> m_dragged; // from here
     Qt::MouseButton m_dragButton = Qt::NoButton;
     bool m_hasSpace = false;

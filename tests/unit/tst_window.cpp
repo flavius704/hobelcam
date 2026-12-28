@@ -8301,15 +8301,19 @@ private slots:
         Workshop shop(1);
         QVERIFY(shop.settles());
         action(shop.window, "Line")->trigger();
-        shop.click({200, 200});
-        shop.click({250, 200});
         const auto pid = static_cast<pid_t>(pidOf(shop.project().path()));
         QCOMPARE(::kill(pid, SIGSTOP), 0);
         shop.window.project(0)->close();
+        // Begun after the host was asked: with a line begun before, that is not asked yet.
+        shop.click({200, 200});
+        shop.click({250, 200});
         shop.go({250, 250});
         shop.key(Qt::Key_Return);
+        QVERIFY(shop.canvas().drawing()->isBegun());
         QCOMPARE(::kill(pid, SIGCONT), 0);
-        QVERIFY(press(question(shop.window), "Cancel"));
+        QMessageBox* box = question(shop.window);
+        QVERIFY(box && box->text().startsWith(str("What you are drawing")));
+        QVERIFY(press(box, "Cancel"));
         QVERIFY(until([&] { return shop.window.project(0)->isReady(); }));
         QVERIFY(shop.canvas().drawing()->isBegun());
         shop.go({250, 240});
@@ -11872,6 +11876,10 @@ private slots:
         shop.press({110, 40});
         shop.go({115, 60});
         action(shop.window, "Close Project")->trigger();
+        // Waits for what is still held.
+        QTest::qWait(100);
+        QVERIFY(shop.window.findChildren<QMessageBox*>().isEmpty());
+        shop.release({115, 60});
         QMessageBox* box = question(shop.window);
         QVERIFY(box && press(box, "Don't Save"));
         QVERIFY(until([&] { return shop.window.projectCount() == 0; }));

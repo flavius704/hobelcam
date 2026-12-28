@@ -290,6 +290,7 @@ ProjectTab::ProjectTab(Hosts hosts, proto::ProjectPath path, proto::Mode mode, Q
     });
     m_patience.setSingleShot(true);
     connect(&m_patience, &QTimer::timeout, this, &ProjectTab::askToCloseWithout);
+    connect(m_canvas, &Canvas::released, this, &ProjectTab::closeInTurn);
     start(m_tried);
 }
 
@@ -2349,15 +2350,22 @@ void ProjectTab::close() {
         return;
     m_isLeaving = true;
     m_leavesOut = false;
+    m_leavesHalfDone = false;
     m_disconnect = {};
     if (m_importing)
         m_importing->close();
     switch (m_client->state()) {
-    case ProjectClient::State::Ended:
-        QMetaObject::invokeMethod(this, &ProjectTab::closed, Qt::QueuedConnection);
+    case ProjectClient::State::Ended: {
+        const auto end = [this] {
+            QMetaObject::invokeMethod(this, &ProjectTab::closed, Qt::QueuedConnection);
+        };
+        if (!askAboutHalfDone(end))
+            end();
         break;
+    }
     case ProjectClient::State::Ready:
-        m_canvas->leaveGesture();
+        if (!m_canvas->isHeld())
+            m_canvas->leaveGesture();
         m_patience.start(kPatience);
         m_closeWaits = true;
         closeInTurn();
@@ -2365,14 +2373,52 @@ void ProjectTab::close() {
     default:
         // The host may be further than is known here, with changes nobody has seen yet: those it
         // has recovered, or those of an agent. Only a new project has nothing to lose.
-        tryClose(false, m_tried == proto::Mode::New);
+        const auto next = [this] {
+            tryClose(false, m_client->state() != ProjectClient::State::Ready &&
+                                m_tried == proto::Mode::New);
+        };
+        if (!askAboutHalfDone(next))
+            next();
         break;
     }
 }
 
 // The host closes ahead of what it has not done yet, and then that is lost.
 bool ProjectTab::isCloseHeldUp() const {
-    return !m_waiting.empty() || m_isCarryingOut || m_client->isOccupied() || isAskedFirst();
+    return !m_waiting.empty() || m_isCarryingOut || m_client->isOccupied() || isAskedFirst() ||
+           m_canvas->isHeld();
+}
+
+QString ProjectTab::halfDone() const {
+    const Drawing* drawing = m_canvas->drawing();
+    if (m_shapePanel && m_shapePanel->isTextChanged())
+        return tr("The text you have changed in %1 is not applied yet.").arg(nameOfFile());
+    // What was written stays for the next time if the tool is left.
+    if (drawing && drawing->tool().isText() ? drawing->hasText()
+                                            : !m_unsentText.trimmed().isEmpty())
+        return tr("The text you have written in %1 is not placed yet.").arg(nameOfFile());
+    if (drawing && drawing->hasWork())
+        return tr("What you are drawing in %1 is not finished.").arg(nameOfFile());
+    return {};
+}
+
+// Saving does not keep it, so this is a question of its own.
+bool ProjectTab::askAboutHalfDone(std::function<void()> next) {
+    const QString what = m_leavesHalfDone ? QString() : halfDone();
+    if (what.isEmpty())
+        return false;
+    m_closeWaits = false;
+    m_patience.stop();
+    withdraw(m_unfinished);
+    m_closing = ask(what + u' ' + tr("Close without it?"), {tr("Close Without It")},
+                    [this, next = std::move(next)](std::optional<qsizetype> answer) {
+                        if (!answer)
+                            return refuseClose();
+                        m_leavesHalfDone = true;
+                        next();
+                    });
+    m_closing->setDefaultButton(QMessageBox::Cancel);
+    return true;
 }
 
 // Also after what was given since close(), or it would be lost without a question.
@@ -2382,6 +2428,12 @@ void ProjectTab::closeInTurn() {
     // This can send something, or lead to here again.
     m_canvas->leaveGesture();
     if (!m_closeWaits || isCloseHeldUp())
+        return;
+    const auto goOn = [this] {
+        m_closeWaits = true;
+        m_patience.start(kPatience);
+    };
+    if (askAboutHalfDone(goOn))
         return;
     m_closeWaits = false;
     m_patience.stop();
@@ -2435,9 +2487,11 @@ void ProjectTab::askToCloseWithout() {
             {tr("Close Without Waiting")}, [this](std::optional<qsizetype> answer) {
                 m_closeWaits = false;
                 m_leavesOut = answer.has_value();
-                if (m_leavesOut)
-                    return tryClose(false, false);
-                refuseClose();
+                if (!m_leavesOut)
+                    return refuseClose();
+                const auto next = [this] { tryClose(false, false); };
+                if (!askAboutHalfDone(next))
+                    next();
             });
     m_unfinished->setDefaultButton(QMessageBox::Cancel);
 }
@@ -2463,6 +2517,8 @@ void ProjectTab::closeAsked(const proto::RpcError& error) {
         m_patience.start(kPatience);
         return carryOutWaiting();
     }
+    if (askAboutHalfDone([this] { tryClose(false, false); }))
+        return;
     const QString code = error.code();
     // Saves in a step of its own, so that what stands in its way can be asked.
     const Saved thenClose = [this](bool isSaved) {

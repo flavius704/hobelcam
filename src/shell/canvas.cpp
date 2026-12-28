@@ -463,6 +463,7 @@ void Canvas::mousePressEvent(QMouseEvent* event) {
     const bool moves =
         event->button() == Qt::MiddleButton || (event->button() == Qt::LeftButton && m_hasSpace);
     if (!moves && event->button() == Qt::LeftButton) {
+        m_isHeld = true;
         if (m_hand)
             return m_hand->press(*event);
         if (m_isPicking)
@@ -511,8 +512,17 @@ void Canvas::mouseMoveEvent(QMouseEvent* event) {
 }
 
 void Canvas::mouseReleaseEvent(QMouseEvent* event) {
-    if (event->button() == Qt::LeftButton && !(m_dragged && m_dragButton == Qt::LeftButton))
-        return m_hand ? m_hand->release(*event) : m_drawing ? drawRelease(*event) : release(*event);
+    if (event->button() == Qt::LeftButton && !(m_dragged && m_dragButton == Qt::LeftButton)) {
+        if (m_hand)
+            m_hand->release(*event);
+        else if (m_drawing)
+            drawRelease(*event);
+        else
+            release(*event);
+        m_isHeld = false;
+        emit released();
+        return;
+    }
     if (!m_dragged || event->button() != m_dragButton)
         return;
     m_dragged.reset();
