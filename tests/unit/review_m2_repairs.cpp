@@ -414,6 +414,37 @@ private slots:
         readPdf(pdfOf(objects), {});
         QVERIFY2(peakMemory() < before + 400, qPrintable(QString::number(peakMemory())));
     }
+    // What is in a list of kids waits until the kids before it are done, and here the first one is
+    // the next list each time. Packed, this is a file of 8 kB. Eight lists would take more than 4
+    // GB.
+    void kidsThatWait() {
+        constexpr int kLists = 4;
+        std::vector<std::pair<int, QByteArray>> objects{{1, "<</Type/Catalog/Pages 2 0 R>>"},
+                                                        {2, "<</Type/Pages/Kids[10 0 R]>>"},
+                                                        {3, "<</Type/Page/Contents 4 0 R>>"},
+                                                        {4, streamOf("10 10 m 20 20 l S")}};
+        for (int i = 0; i < kLists; ++i)
+            objects.push_back({10 + i, "<</Kids[" +
+                                           QByteArray::number(i + 1 < kLists ? 11 + i : 3) +
+                                           " 0 R" + QByteArray(1'900'000, '/') + "]>>"});
+        const QByteArray file = pdfOf(objects);
+        const qint64 before = peakMemory();
+        readPdf(file, {});
+        QVERIFY2(peakMemory() < before + 800, qPrintable(QString::number(peakMemory())));
+    }
+    // Each name of a colour space is kept with what it stands for, also if that is nothing.
+    void manyNamesOfMissingSpaces() {
+        const QByteArray file =
+            pdfOf({{1, "<</Type/Catalog/Pages 2 0 R>>"},
+                   {2, "<</Type/Pages/Kids[3 0 R]>>"},
+                   {3, "<</Type/Page/Contents 4 0 R/Resources<</ColorSpace<<>>>>>>"},
+                   {4, streamOf(repeated(8'000'000, [](int i) {
+                        return '/' + QByteArray::number(i, 36) + " cs ";
+                    }))}});
+        const qint64 before = peakMemory();
+        readPdf(file, {});
+        QVERIFY2(peakMemory() < before + 800, qPrintable(QString::number(peakMemory())));
+    }
     // Each layer keeps its own copy. 3000 of them would take more than 4 GB, in a file of 30 kB
     // when packed.
     void layersThatShareOneLongName() {
