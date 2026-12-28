@@ -197,6 +197,8 @@ private slots:
             QVERIFY(hasStopped(tab));
             if (isClockWrong)
                 QVERIFY(makeOlder(file(str("b.hbl"))));
+            // Then the host has still told of the new name, and there is nothing to add to that.
+            const bool isKnown = tab->client().shownPath().endsWith(u"/b.hbl");
             QVERIFY(press(tab, "Reopen"));
             if (again) {
                 // As soon as it is found, which is before it has said anything.
@@ -221,8 +223,9 @@ private slots:
             const bool isTold = std::ranges::any_of(labels, [](const QLabel* label) {
                 return label->isVisible() && label->text().contains(str("was saved as b before"));
             });
-            if (isNew && !again && !isTold)
-                wrong << where + str("not a word about the other file");
+            if (isNew && !again && isTold == isKnown)
+                wrong << where + (isTold ? str("told what was known")
+                                         : str("not a word about the other file"));
             if (objectsIn(tab->client()) != shown)
                 wrong << where + str("%1 of %2 objects, in %3")
                                      .arg(objectsIn(tab->client()))

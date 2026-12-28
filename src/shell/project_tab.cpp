@@ -375,6 +375,12 @@ void ProjectTab::start(proto::Mode mode) {
         if (!m_client->isUntitled())
             if (const auto path = proto::ProjectPath::of(m_client->shownPath(),
                                                          proto::ProjectPath::For::Existing)) {
+                // Found under the old name, as the program ended when the file had been written
+                // and the recovery data had not followed yet.
+                if (m_tried == proto::Mode::Recover && !m_hasNotes && m_movedFrom.isEmpty() &&
+                    path.value().key() != m_path.key())
+                    m_movedFrom = m_path.isUntitled() ? tr("Untitled")
+                                                      : QFileInfo(m_path.file()).completeBaseName();
                 m_path = path.value();
                 m_mode = proto::Mode::Open;
                 m_args = {};
