@@ -639,6 +639,7 @@ double Canvas::reach() const {
 }
 
 void Canvas::ask(const std::vector<doc::Id>& ids) {
+    emit chosen();
     if (IdSet(ids.begin(), ids.end()) != *m_scene.selection)
         emit selectAsked(ids);
 }
@@ -666,7 +667,8 @@ void Canvas::removeSelected() {
 
 void Canvas::selectOnly(const IdSet& ids) {
     leaveGesture();
-    ask(index().among(ids));
+    if (const auto there = index().among(ids); IdSet(there.begin(), there.end()) != selection())
+        emit selectAsked(there);
 }
 
 void Canvas::reveal(const geom::Bounds& area) {

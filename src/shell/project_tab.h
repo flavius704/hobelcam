@@ -114,16 +114,24 @@ private:
     void showSheet(const doc::Id& sheet); // or the first one if it is not there
     // Empty, and the person told why, if there is none that can be changed.
     std::vector<doc::Id> takeSelected();
+    // What was selected, and by which choice of the person. What the window selects in its place
+    // counts as the same choice. The same objects chosen once more are another one.
+    struct Selection {
+        IdSet ids;
+        std::int64_t choice = 0;
+        bool operator==(const Selection&) const = default;
+    };
+    Selection selection() const;
     // What an order is about. The ids are those that it can change.
     struct Chosen {
         std::vector<doc::Id> ids;
-        IdSet all;
+        Selection all;
         int leftOut = 0; // as their layer is hidden or locked
     };
     // What was selected when an order was given. What a tool before it selects later takes the
     // place of that here too, but nothing that anyone selects otherwise.
     struct Aim {
-        IdSet ids;
+        Selection what;
         doc::Id sheet;
     };
     // While a tool that selects what it makes has not come so far. Whoever holds it is one.
@@ -156,7 +164,7 @@ private:
     void exported(const QString& path, const QJsonObject& value);
     void runPathTool(const PathTool& tool, QJsonObject args);
     // `leftOut` is to be said with it.
-    void pathDone(const PathTool& tool, const IdSet& before, const QJsonObject& result,
+    void pathDone(const PathTool& tool, const Selection& before, const QJsonObject& result,
                   int leftOut = 0);
     std::vector<doc::Id> fromTheBack(std::vector<doc::Id> ids) const; // as the picture has them now
     void draw(const DrawCall& call, int number);
@@ -357,7 +365,7 @@ private:
     struct Broken {
         std::int64_t revision = 0;
         IdSet ids;
-        IdSet before; // what was selected
+        Selection before;
         Coming coming;
     };
     std::optional<Broken> m_broken;
@@ -368,7 +376,7 @@ private:
     // Copies that were made to go on with. They are selected once they show, also by a Redo, and
     // what they are of once they are gone by an Undo. Each time only if nothing else was selected.
     struct Copied {
-        IdSet from;
+        Selection from;
         IdSet made;
         geom::Vec2 by;
         Coming coming; // until they show for the first time
@@ -379,7 +387,12 @@ private:
     std::vector<Copied> m_copied;         // oldest first
     std::optional<geom::Vec2> m_followed; // how far the next ones selected are from the last
     bool followCopies();
-    std::vector<std::int64_t> m_undos; // the revisions they led to, if not shown yet
+    std::int64_t m_choice = 0; // the last one of the person
+    struct Undone {
+        std::int64_t revision; // the one it led to
+        std::int64_t choice;   // the last one when it was given
+    };
+    std::vector<Undone> m_undos;       // not shown yet
     std::int64_t m_followedTo = 0;     // the revision that followCopies() saw last
     // Said once the window shows the revision.
     struct Conflict {

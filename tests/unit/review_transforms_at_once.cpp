@@ -229,6 +229,16 @@ private slots:
             {"Duplicate", "other one", "first ones", "arrow"});
         row("draw, other one, first ones, delete", {"draw", "other one", "first ones", "Delete"});
         row("duplicate, first ones, delete", {"Duplicate", "first ones", "Delete"});
+        // Also if it is what is selected still.
+        row("duplicate, the same one, delete", {"first one", "Duplicate", "first one", "Delete"});
+        row("duplicate, the same one, arrow", {"first one", "Duplicate", "first one", "arrow"});
+        row("draw, the same one, delete", {"first one", "draw", "first one", "Delete"});
+        row("copy, first ones, delete", {"copy", "first ones", "Delete"});
+        row("duplicate, first ones, duplicate, delete",
+            {"Duplicate", "first ones", "Duplicate", "Delete"});
+        row("copy, undo, redo, delete", {"copy", "Undo", "Redo", "Delete"});
+        row("duplicate, first ones, undo, redo, arrow",
+            {"Duplicate", "first ones", "Undo", "Redo", "arrow"});
     }
     void asWhenSlow() {
         QFETCH(const QStringList, orders);
@@ -243,6 +253,8 @@ private slots:
                     shop.click({210, 25});
                 else if (order == u"nothing")
                     QTest::keyClick(&shop.canvas(), Qt::Key_Escape);
+                else if (order == u"first one")
+                    shop.click({10, 25});
                 else if (order == u"first ones") {
                     shop.click({10, 25});
                     shop.click({110, 25}, Qt::ShiftModifier);

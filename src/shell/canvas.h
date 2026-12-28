@@ -153,6 +153,8 @@ signals:
     // Around everything that belongs to one movement of the mouse or one held key.
     void gestureBegan();
     void gestureEnded();
+    // Someone chose what is to be selected, also if it is what is selected already. Comes first.
+    void chosen();
     void selectAsked(const std::vector<hobel::doc::Id>& ids); // instead of what is selected
     void moveAsked(const std::vector<hobel::doc::Id>& ids, hobel::geom::Vec2 by);
     void removeAsked(const std::vector<hobel::doc::Id>& ids);

@@ -34,6 +34,7 @@
 #include <algorithm>
 #include <cmath>
 #include <ranges>
+#include <set>
 #include <utility>
 
 namespace hobel::shell {
@@ -213,6 +214,7 @@ ProjectTab::ProjectTab(Hosts hosts, proto::ProjectPath path, proto::Mode mode, Q
                     });
                 inTurn({Waiting::Kind::Edit, [this, ids, by] { m_copy->move(ids, by); }});
             });
+    connect(m_canvas, &Canvas::chosen, this, [this] { ++m_choice; });
     connect(m_canvas, &Canvas::pullAsked, this,
             [this](const std::vector<doc::Id>& ids, const Pull& pull, const geom::Bounds& box) {
                 if (m_transformPanel)
@@ -332,7 +334,7 @@ void ProjectTab::start(proto::Mode mode) {
     m_undos.clear();
     m_followedTo = 0;
     connect(client, &ProjectClient::undone, this,
-            [this](qint64 revision) { m_undos.push_back(revision); });
+            [this](qint64 revision) { m_undos.push_back({revision, m_choice}); });
     // Queued, and by then there can be another client.
     connect(
         client, &ProjectClient::unoccupied, this,
@@ -753,22 +755,26 @@ std::vector<doc::Id> ProjectTab::takeSelected() {
     return ids;
 }
 
+ProjectTab::Selection ProjectTab::selection() const {
+    return {*m_copy->selection(), m_choice};
+}
+
 std::shared_ptr<ProjectTab::Aim> ProjectTab::takeAim() {
     std::erase_if(m_aims, [](const auto& each) { return each.expired(); });
-    auto aim = std::make_shared<Aim>(*m_copy->selection(), m_canvas->sheet());
+    auto aim = std::make_shared<Aim>(selection(), m_canvas->sheet());
     m_aims.push_back(aim);
     return aim;
 }
 
 ProjectTab::Chosen ProjectTab::chosenBy(const Aim& aim) const {
-    Chosen chosen{{}, aim.ids};
+    Chosen chosen{{}, aim.what};
     const auto& sheets = m_copy->view()->sheets;
     const auto sheet = std::ranges::find(sheets, aim.sheet, &proto::ViewSheet::id);
     if (sheet == sheets.end())
         return chosen;
     for (const proto::ViewLayer& layer : sheet->layers)
         for (const proto::DrawablePtr& each : layer.drawables) {
-            if (!aim.ids.contains(each->id))
+            if (!aim.what.ids.contains(each->id))
                 continue;
             if (layer.visible && !layer.locked)
                 chosen.ids.push_back(each->id);
@@ -923,7 +929,7 @@ void ProjectTab::runPathTool(const PathTool& tool, QJsonObject args) {
                             coming = comingOf(tool)](const ProjectClient::Outcome& outcome) {
             if (const auto* error = refusal(outcome))
                 return sayRefused(error->message + u' ' + failed);
-            pathDone(tool, aim->ids, std::get<QJsonObject>(outcome));
+            pathDone(tool, aim->what, std::get<QJsonObject>(outcome));
             showView(); // the one with the line may have come first
         };
         // It looks at the sheet as it is by then, so there is nothing to guard against.
@@ -962,7 +968,7 @@ std::vector<doc::Id> ProjectTab::fromTheBack(std::vector<doc::Id> ids) const {
     return ids;
 }
 
-void ProjectTab::pathDone(const PathTool& tool, const IdSet& before, const QJsonObject& result,
+void ProjectTab::pathDone(const PathTool& tool, const Selection& before, const QJsonObject& result,
                           int leftOut) {
     const QJsonObject value = result.value(text("value")).toObject();
     QString message = pathResult(tool, result);
@@ -982,7 +988,7 @@ void ProjectTab::pathDone(const PathTool& tool, const IdSet& before, const QJson
     if (tool.selects == PathTool::Selects::TheSame || made.isEmpty() ||
         value.contains(text("ids_total")))
         return;
-    Broken broken{result.value(text("revision")).toInteger(), before, before, coming()};
+    Broken broken{result.value(text("revision")).toInteger(), before.ids, before, coming()};
     if (tool.selects == PathTool::Selects::OnlyWhatIsNew)
         broken.ids.clear();
     for (const QJsonValue& id : made)
@@ -994,10 +1000,10 @@ void ProjectTab::showBroken() {
     // What follows leads to showView() again.
     const Broken broken = *std::exchange(m_broken, std::nullopt);
     for (const auto& each : m_aims)
-        if (const auto aim = each.lock(); aim && aim->ids == broken.before)
-            aim->ids = broken.ids;
+        if (const auto aim = each.lock(); aim && aim->what == broken.before)
+            aim->what.ids = broken.ids;
     // Unless something else was selected meanwhile.
-    if (*m_copy->selection() == broken.before && broken.ids != broken.before)
+    if (selection() == broken.before && broken.ids != broken.before.ids)
         m_canvas->selectOnly(broken.ids);
 }
 
@@ -1033,9 +1039,8 @@ void ProjectTab::showPanels() {
     std::vector<doc::Id> ids = m_pathPanel->tool().isAboutSheet
                                    ? std::vector<doc::Id>{m_canvas->sheet()}
                                    : m_canvas->selectedHere();
-    const int leftOut = m_pathPanel->tool().isAboutSheet
-                            ? 0
-                            : chosenBy({*m_copy->selection(), m_canvas->sheet()}).leftOut;
+    const int leftOut =
+        m_pathPanel->tool().isAboutSheet ? 0 : chosenBy({selection(), m_canvas->sheet()}).leftOut;
     if (ids == m_pathObjects && leftOut == m_pathLeftOut && revision == m_pathSeen)
         return;
     m_pathObjects = ids;
@@ -1148,7 +1153,7 @@ void ProjectTab::carryOut(const CornerPicker::Look& look, geom::Vec2 point) {
     m_canvas->setHolding(false);
     m_copy->change({look.object}, text(tool.command), look.args,
                    QCoreApplication::translate("hobel::shell::PathTool", tool.failed),
-                   [this, &tool, before = *m_copy->selection()](const QJsonObject& result) {
+                   [this, &tool, before = selection()](const QJsonObject& result) {
                        pathDone(tool, before, result);
                    });
 }
@@ -1409,7 +1414,7 @@ void ProjectTab::draw(const DrawCall& call, int number) {
         m_canvas->drawn(number, revision);
         m_broken = Broken{revision,
                           {result.value(text("value")).toObject().value(text("id")).toString()},
-                          aim->ids,
+                          aim->what,
                           coming};
         // The view with it comes later than the reply, or was here first.
         if (m_client->view())
@@ -1688,7 +1693,7 @@ void ProjectTab::carryOut(const TransformOrder& order, const Transformer& about)
 }
 
 std::function<void(const QJsonObject& result)> ProjectTab::whenDone(const PathTool& tool) {
-    return [this, &tool, before = *m_copy->selection()](const QJsonObject& result) {
+    return [this, &tool, before = selection()](const QJsonObject& result) {
         pathDone(tool, before, result);
     };
 }
@@ -1696,8 +1701,7 @@ std::function<void(const QJsonObject& result)> ProjectTab::whenDone(const PathTo
 void ProjectTab::copyBy(const std::vector<doc::Id>& ids, const Transformer::Call& call,
                         geom::Vec2 by) {
     m_copy->change(ids, call.command, call.args, tr("Nothing was copied."),
-                   [this, by, from = *m_copy->selection(),
-                    coming = coming()](const QJsonObject& result) {
+                   [this, by, from = selection(), coming = coming()](const QJsonObject& result) {
                        // What was undone cannot come back after this.
                        std::erase_if(m_copied, [](const Copied& each) {
                            return each.state == Copied::State::Expected;
@@ -1724,11 +1728,16 @@ bool ProjectTab::followCopies() {
     // Then the original is not what the person was working on, and the next Delete would take it.
     const std::int64_t revision = m_copy->view()->revision;
     const std::int64_t steps = revision - std::exchange(m_followedTo, revision);
-    std::ranges::sort(m_undos);
-    const auto repeated = std::ranges::unique(m_undos);
-    m_undos.erase(repeated.begin(), repeated.end());
-    const auto undos =
-        std::int64_t(std::erase_if(m_undos, [&](std::int64_t each) { return each <= revision; }));
+    std::set<std::int64_t> undone;
+    std::int64_t choiceAtUndo = 0;
+    std::erase_if(m_undos, [&](const Undone& each) {
+        if (each.revision > revision)
+            return false;
+        undone.insert(each.revision);
+        choiceAtUndo = std::max(choiceAtUndo, each.choice);
+        return true;
+    });
+    const auto undos = std::int64_t(undone.size());
     const bool wasUndone = undos > 0 && undos == steps;
     if (m_copied.empty())
         return false;
@@ -1746,14 +1755,15 @@ bool ProjectTab::followCopies() {
     const IdSet before = *m_copy->selection();
     IdSet now = before;
     geom::Vec2 by;
-    const auto follow = [&](const IdSet& from, const IdSet& to, geom::Vec2 way) {
+    const auto follow = [&](const auto& isMeant, const IdSet& to, geom::Vec2 way) {
         for (const auto& each : m_aims)
-            if (const auto aim = each.lock(); aim && aim->ids == from)
-                aim->ids = to;
-        if (now != from)
-            return;
+            if (const auto aim = each.lock(); aim && isMeant(aim->what))
+                aim->what.ids = to;
+        if (!isMeant({now, m_choice}))
+            return false;
         now = to;
         by = by + way;
+        return true;
     };
     // Several steps may have come at once.
     for (Copied& each : m_copied | std::views::reverse) {
@@ -1761,8 +1771,15 @@ bool ProjectTab::followCopies() {
             continue;
         // What is deleted must not lead to the original, or the next Delete takes that too.
         each.state = wasUndone ? Copied::State::Expected : Copied::State::Deleted;
-        if (wasUndone)
-            follow(each.made, each.from, geom::Vec2{} - each.by);
+        if (!wasUndone)
+            continue;
+        // The copies may have been chosen by hand since, but not after the Undo.
+        const auto isMeant = [&](const Selection& what) {
+            return what.ids == each.made && what.choice <= choiceAtUndo;
+        };
+        // A Redo leads from there to the copies again.
+        if (follow(isMeant, each.from.ids, geom::Vec2{} - each.by))
+            each.from.choice = m_choice;
     }
     for (Copied& each : m_copied) {
         if (each.state == Copied::State::There || !there.contains(*each.made.begin()))
@@ -1771,7 +1788,7 @@ bool ProjectTab::followCopies() {
             std::exchange(each.state, Copied::State::There) == Copied::State::Deleted;
         each.coming.reset();
         if (!isBack)
-            follow(each.from, each.made, each.by);
+            follow([&](const Selection& what) { return what == each.from; }, each.made, each.by);
     }
     if (now == before)
         return false;
@@ -1930,6 +1947,7 @@ void ProjectTab::checkSheet() {
         });
         connect(m_checkPanel, &CheckPanel::chosen, this,
                 [this](const IdSet& objects, const std::vector<geom::Vec2>& places) {
+                    ++m_choice;
                     m_canvas->selectOnly(objects);
                     m_canvas->setPlaces(places);
                     if (!places.empty())
@@ -2189,9 +2207,16 @@ void ProjectTab::undo() {
             last.giveUp();
         return;
     }
-    inTurn({Waiting::Kind::History, [this, seen = m_client->seenNow()] {
+    inTurn({Waiting::Kind::History, [this, choice = m_choice, seen = m_client->seenNow()] {
                 m_copy->undo(
-                    [this](const auto& outcome) { historyReply(outcome, tr("Nothing to undo.")); },
+                    [this, choice](const ProjectClient::Outcome& outcome) {
+                        // It is known by now, but not when it was given.
+                        if (const auto* result = std::get_if<QJsonObject>(&outcome))
+                            for (Undone& each : m_undos)
+                                if (each.revision == result->value(text("revision")).toInteger())
+                                    each.choice = choice;
+                        historyReply(outcome, tr("Nothing to undo."));
+                    },
                     seen);
             }});
 }
