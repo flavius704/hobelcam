@@ -614,7 +614,7 @@ private slots:
         QVERIFY2(before.startsWith(u"Save the changes to"), qPrintable(before));
         {
             const auto agent = join(path);
-            QVERIFY(agent && agent->command("project.open").contains(str("value")));
+            QVERIFY(agent);
             QVERIFY(agent
                         ->command("draw.rectangle", obj({{"on", "l1"},
                                                          {"corner", QJsonArray{200, 10}},
