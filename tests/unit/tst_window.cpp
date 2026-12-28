@@ -6324,6 +6324,28 @@ private slots:
         QVERIFY2(wrong.isEmpty(), qPrintable(wrong.join(u'\n')));
     }
 
+    // Also in a family without a normal weight, such as one that is light as a whole.
+    void uprightStyleOfEveryFont() {
+        QSettings().remove(str("draw"));
+        LetteringBox box(false);
+        auto* families = box.findChild<QFontComboBox*>();
+        QStringList slanted;
+        for (const QString& family : QFontDatabase::families()) {
+            if (!QFontDatabase::isScalable(family))
+                continue;
+            const auto isUpright = [&](const QString& style) {
+                return QFontDatabase::font(family, style, 10).style() == QFont::StyleNormal;
+            };
+            families->setCurrentFont(QFont(family));
+            const Lettering now = box.lettering();
+            const QStringList styles = QFontDatabase::styles(family);
+            if (now.family == family && !isUpright(now.style) &&
+                std::ranges::any_of(styles, isUpright))
+                slanted << str("%1: %2 of %3").arg(family, now.style, styles.join(str(", ")));
+        }
+        QVERIFY2(slanted.isEmpty(), qPrintable(slanted.join(u'\n')));
+    }
+
     // Whatever the commands draw is shown as installed.
     void obliqueStyleOfEveryFont() {
         QSettings().remove(str("draw"));
