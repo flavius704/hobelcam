@@ -896,6 +896,16 @@ private slots:
                     .arcTo({10, 10}, 0.4)
                     .open()
             << *ContourBuilder({-10, 0}).lineTo({0, 0}).arcTo({10, 10}, 0.4).open();
+        const auto curved = [](Vec2 control, Vec2 end) {
+            return *ContourBuilder({-10, 0})
+                        .lineTo({0, 0})
+                        .cubicTo({0, 0.008}, control, end)
+                        .lineTo({10, 0})
+                        .open();
+        };
+        QTest::newRow("a curve out and back") << curved({0, 0.008}, {0, 0}) << straight;
+        QTest::newRow("a curve out and beside it back")
+            << curved({0.001, 0.008}, {0.001, 0}) << straight;
         // These were meant, or they are how a curve was drawn.
         const auto itself = [](const char* name, const Contour& line) {
             QTest::newRow(name) << line << line;

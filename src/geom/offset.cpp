@@ -1074,14 +1074,30 @@ struct Turning {
     double inPieces = 0.0; // what of that is not at a corner
 
     void add(double turn) {
-        const double size = std::abs(turn);
-        all += size;
-        // Straight back is both.
-        const bool isBack = size > std::numbers::pi - tol::kSmooth;
-        if (turn > 0.0 || isBack)
-            left += size;
-        if (turn < 0.0 || isBack)
-            right += size;
+        all += std::abs(turn);
+        (turn > 0.0 ? left : right) += std::abs(turn);
+    }
+    void addCorner(double turn) {
+        add(turn);
+        // Straight back is a turn to both sides.
+        if (std::abs(turn) > std::numbers::pi - tol::kSmooth)
+            (turn > 0.0 ? right : left) += std::abs(turn);
+    }
+    // An arc of half a turn comes back beside itself. A curve can do so on the same way, and its
+    // control points tell which of the two it is.
+    void addInside(const Segment& piece) {
+        const double before = all;
+        if (piece.kind() == Segment::Kind::Arc) {
+            add(4.0 * std::atan(piece.bulge()));
+        } else if (piece.kind() == Segment::Kind::Cubic) {
+            const Vec2 middle = piece.control2() - piece.control1();
+            const bool isMiddle = !(middle == Vec2{});
+            if (isMiddle)
+                addCorner(turnBetween(piece.startDirection(), middle));
+            addCorner(
+                turnBetween(isMiddle ? middle : piece.startDirection(), piece.endDirection()));
+        }
+        inPieces += all - before;
     }
 };
 
@@ -1094,16 +1110,12 @@ Turning turningAlong(const Segment* before, std::span<const Segment> pieces, con
         last = before->endDirection();
     for (const Segment& piece : pieces) {
         if (last)
-            turning.add(turnBetween(*last, piece.startDirection()));
-        const double inside = piece.kind() == Segment::Kind::Arc
-                                  ? 4.0 * std::atan(piece.bulge())
-                                  : turnBetween(piece.startDirection(), piece.endDirection());
-        turning.add(inside);
-        turning.inPieces += std::abs(inside);
+            turning.addCorner(turnBetween(*last, piece.startDirection()));
+        turning.addInside(piece);
         last = piece.endDirection();
     }
     if (last && after)
-        turning.add(turnBetween(*last, after->startDirection()));
+        turning.addCorner(turnBetween(*last, after->startDirection()));
     return turning;
 }
 
