@@ -220,6 +220,54 @@ struct Shop {
 class ReviewTransformsAtOnce : public QObject {
     Q_OBJECT
 
+private:
+    static void row(const char* name, std::initializer_list<const char*> orders) {
+        QStringList all;
+        for (const char* one : orders)
+            all << str(one);
+        QTest::newRow(name) << all;
+    }
+    void compareWithSlow() {
+        QFETCH(const QStringList, orders);
+        const auto drawn = [&](bool isAtOnce, QStringList& messages) {
+            Shop shop(3);
+            shop.click({10, 25});
+            shop.click({110, 25}, Qt::ShiftModifier);
+            for (const QString& order : orders) {
+                if (order == u"arrow")
+                    QTest::keyClick(&shop.canvas(), Qt::Key_Right);
+                else if (order == u"other one")
+                    shop.click({210, 25});
+                else if (order == u"nothing")
+                    QTest::keyClick(&shop.canvas(), Qt::Key_Escape);
+                else if (order == u"first one")
+                    shop.click({10, 25});
+                else if (order == u"first ones") {
+                    shop.click({10, 25});
+                    shop.click({110, 25}, Qt::ShiftModifier);
+                } else if (order == u"copy")
+                    shop.copy();
+                else if (order == u"draw")
+                    shop.draw();
+                else
+                    shop.act(order);
+                if (!isAtOnce && !shop.settles())
+                    qFatal("No answer");
+            }
+            if (!shop.settles())
+                qFatal("No answer");
+            messages = shop.messages;
+            return shop.drawing();
+        };
+        QStringList slowly;
+        QStringList quickly;
+        const QStringList wanted = drawn(false, slowly);
+        const QStringList is = drawn(true, quickly);
+        if (is != wanted)
+            qInfo() << "slowly" << wanted << slowly << "at once" << is << quickly;
+        QCOMPARE(is, wanted);
+    }
+
 private slots:
     void init() {
         QSettings().remove(str("transformTool"));
@@ -230,12 +278,6 @@ private slots:
     void asWhenSlow_data() {
         QTest::addColumn<QStringList>("orders");
         const char* const left = "Rotate a Quarter to the Left";
-        const auto row = [](const char* name, std::initializer_list<const char*> orders) {
-            QStringList all;
-            for (const char* one : orders)
-                all << str(one);
-            QTest::newRow(name) << all;
-        };
         row("turn, turn", {left, left});
         row("turn, mirror, turn", {left, "Mirror Left and Right", left});
         row("turn, duplicate", {left, "Duplicate"});
@@ -279,6 +321,13 @@ private slots:
         row("duplicate, undo, delete", {"Duplicate", "Undo", "Delete"});
         row("duplicate, undo, arrow", {"Duplicate", "Undo", "arrow"});
         row("group, undo, turn", {"Group", "Undo", left});
+    }
+    void asWhenSlow() { compareWithSlow(); }
+
+    // In a function of its own, so that the parts of the test take about the same time.
+    void moreAsWhenSlow_data() {
+        QTest::addColumn<QStringList>("orders");
+        const char* const left = "Rotate a Quarter to the Left";
         // One of them keeps its id, the other is gone.
         row("unite, arrow", {"Unite", "arrow"});
         row("unite, delete", {"Unite", "Delete"});
@@ -326,46 +375,7 @@ private slots:
         row("duplicate, first ones, undo, redo, arrow",
             {"Duplicate", "first ones", "Undo", "Redo", "arrow"});
     }
-    void asWhenSlow() {
-        QFETCH(const QStringList, orders);
-        const auto drawn = [&](bool isAtOnce, QStringList& messages) {
-            Shop shop(3);
-            shop.click({10, 25});
-            shop.click({110, 25}, Qt::ShiftModifier);
-            for (const QString& order : orders) {
-                if (order == u"arrow")
-                    QTest::keyClick(&shop.canvas(), Qt::Key_Right);
-                else if (order == u"other one")
-                    shop.click({210, 25});
-                else if (order == u"nothing")
-                    QTest::keyClick(&shop.canvas(), Qt::Key_Escape);
-                else if (order == u"first one")
-                    shop.click({10, 25});
-                else if (order == u"first ones") {
-                    shop.click({10, 25});
-                    shop.click({110, 25}, Qt::ShiftModifier);
-                } else if (order == u"copy")
-                    shop.copy();
-                else if (order == u"draw")
-                    shop.draw();
-                else
-                    shop.act(order);
-                if (!isAtOnce && !shop.settles())
-                    qFatal("No answer");
-            }
-            if (!shop.settles())
-                qFatal("No answer");
-            messages = shop.messages;
-            return shop.drawing();
-        };
-        QStringList slowly;
-        QStringList quickly;
-        const QStringList wanted = drawn(false, slowly);
-        const QStringList is = drawn(true, quickly);
-        if (is != wanted)
-            qInfo() << "slowly" << wanted << slowly << "at once" << is << quickly;
-        QCOMPARE(is, wanted);
-    }
+    void moreAsWhenSlow() { compareWithSlow(); }
 
     // One of the originals is gone by then, so Duplicate is refused. What was meant for the copies
     // must not happen to the originals, and the person is told.

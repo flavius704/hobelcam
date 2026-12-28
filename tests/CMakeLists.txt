@@ -373,7 +373,7 @@ if(UNIX) # hosts are stopped with signals
   # Kills hosts through their registry entry. HOBEL_UNSAVED_DELAYS makes it longer.
   if(UNIX)
     hobel_test(tst_unsaved_work SOURCES unit/tst_unsaved_work.cpp support/peer.h
-        support/widget_test_main.h DEPENDS hobel_shell PARTS 4)
+        support/widget_test_main.h DEPENDS hobel_shell PARTS 8)
     target_compile_definitions(tst_unsaved_work PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>")
     add_dependencies(tst_unsaved_work hobel)
   endif()
@@ -385,7 +385,7 @@ if(UNIX) # hosts are stopped with signals
   add_dependencies(review_layers_by hobel stub_cdr stub_dwg2dxf)
   hobel_test(review_window_older SOURCES unit/review_window_older.cpp support/peer.h
       support/widget_test_main.h
-      DEPENDS hobel_shell)
+      DEPENDS hobel_shell PARTS 6)
   target_compile_definitions(review_window_older PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>")
   add_dependencies(review_window_older hobel)
   hobel_test(review_shape_tools SOURCES unit/review_shape_tools.cpp support/peer.h
@@ -403,7 +403,7 @@ if(UNIX) # hosts are stopped with signals
   add_dependencies(review_copies hobel many_copies_host)
   hobel_test(review_transforms_at_once SOURCES unit/review_transforms_at_once.cpp
       support/peer.h support/widget_test_main.h
-      DEPENDS hobel_shell)
+      DEPENDS hobel_shell PARTS 4)
   target_compile_definitions(review_transforms_at_once PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>")
   add_dependencies(review_transforms_at_once hobel)
 endif()
