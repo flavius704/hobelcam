@@ -86,7 +86,12 @@ std::vector<Command> detail::fileCommands() {
         "project.recover", "Open a project with the changes that a crash left unsaved.", kProgram,
         {},
         {Field::text("interrupted",
-                     "The command that was running when the program ended. It changed nothing.")},
+                     "The command that was running when the program ended. It changed nothing."),
+         Field::of(ValueType::Object, "notes",
+                   "What the person should know: code and message. With save_unconfirmed the "
+                   "program ended during a project.save-as to path, and the project stays where "
+                   "it was.")
+             .many()},
         "With its undo history. The file is not touched before project.save, which the "
         "command line does at once. Needed if "
         "project.open is refused with recovery_required. To give the changes up, close the "

@@ -1830,7 +1830,17 @@ private slots:
 
             // The save-as does not count, now or after another crash.
             for (int i = 0; i < 2; ++i) {
-                const QJsonObject result = askToRecover(from);
+                QJsonObject result = askToRecover(from);
+                // It says so once, and names the other file.
+                QJsonObject value = result.value(str("value")).toObject();
+                const QJsonArray notes = value.take(str("notes")).toArray();
+                QCOMPARE(notes.size(), i == 0 ? 1 : 0);
+                if (i == 0) {
+                    const QJsonObject note = notes[0].toObject();
+                    QCOMPARE(note.value(str("code")).toString(), str("save_unconfirmed"));
+                    QCOMPARE(note.value(str("path")).toString(), to.file());
+                }
+                result.insert(str("value"), value);
                 QCOMPARE(text(result), text(obj({{"changed", QJsonArray{}},
                                                  {"created", QJsonArray{}},
                                                  {"deleted", QJsonArray{}},

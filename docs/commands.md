@@ -1498,6 +1498,7 @@ With its undo history. The file is not touched before project.save, which the co
 | Result | Type | Notes | |
 |---|---|---|---|
 | `interrupted` | text |  | The command that was running when the program ended. It changed nothing. |
+| `notes` | object | can be repeated | What the person should know: code and message. With save_unconfirmed the program ended during a project.save-as to path, and the project stays where it was. |
 
 ### project.redo
 

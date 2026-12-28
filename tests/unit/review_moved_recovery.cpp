@@ -255,8 +255,8 @@ private slots:
         const Ran ran = hobel("project close job.hbl --discard");
         QCOMPARE(bytesOf(file("job.hbl")), m_job);
         QCOMPARE(bytesOf(file("other.hbl")), m_other);
-        QEXPECT_FAIL("", "Open: nothing says that the project is in the other file", Continue);
-        QVERIFY(ran.err.contains("other.hbl"));
+        QVERIFY2(ran.err.contains("was saved as") && ran.err.contains("other.hbl"),
+                 ran.err.constData());
     }
 
     void refusalAsJson() {
@@ -314,7 +314,10 @@ private slots:
         QVERIFY2(list.contains("job.hbl") && !list.contains("other.hbl"), list.constData());
         const Ran ran = hobel(typed.constData());
         QCOMPARE(ran.exit, 0);
-        QVERIFY2(!ran.err.contains("other.hbl"), ran.err.constData());
+        // Only that it is not known. `recover` has it in its result, as all that it found.
+        const QByteArray said = ran.out + ran.err;
+        QVERIFY2(said.contains("Nothing shows that this was finished"), said.constData());
+        QCOMPARE(said.count("other.hbl"), typed.contains("recover") ? 2 : 1);
         QCOMPARE(bytesOf(file("job.hbl")) != m_job, isKept);
         QCOMPARE(isIn("job.hbl", "Ash"), isKept);
         QCOMPARE(bytesOf(file("other.hbl")), now);
