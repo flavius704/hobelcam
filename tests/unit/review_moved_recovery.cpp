@@ -233,6 +233,66 @@ private slots:
         QCOMPARE(bytesOf(file("other.hbl")), m_other);
     }
 
+    // other.hbl is as it was saved, so the changes are known to belong to it. That a window has it
+    // open, or that it has unsaved changes of its own, makes nothing clearer.
+    void discardWhileOtherIsTaken_data() {
+        QTest::addColumn<bool>("isOpen");
+        QTest::newRow("open in a window") << true;
+        QTest::newRow("with unsaved changes of its own") << false;
+    }
+    void discardWhileOtherIsTaken() {
+        QFETCH(const bool, isOpen);
+        crash(false);
+        if (QTest::currentTestFailed())
+            return;
+        const auto window = opened("other.hbl");
+        QVERIFY(window);
+        if (!isOpen) {
+            QCOMPARE(doneAt(window->command("layer.rename", obj({{"id", "l1"}, {"name", "Elm"}}))),
+                     1);
+            kill(*window);
+        }
+        const Ran ran = hobel("project close job.hbl --discard");
+        QCOMPARE(bytesOf(file("job.hbl")), m_job);
+        QCOMPARE(bytesOf(file("other.hbl")), m_other);
+        QEXPECT_FAIL("", "Open: nothing says that the project is in the other file", Continue);
+        QVERIFY(ran.err.contains("other.hbl"));
+    }
+
+    void refusalAsJson() {
+        crash(false);
+        if (QTest::currentTestFailed())
+            return;
+        const Ran ran = hobel("project close job.hbl --discard --json");
+        QCOMPARE(ran.exit, 1);
+        QVERIFY(ran.out.isEmpty());
+        const auto lines = ran.err.trimmed().split('\n');
+        for (const QByteArray& line : lines)
+            QVERIFY2(QJsonDocument::fromJson(line).isObject(), line);
+        const auto error =
+            QJsonDocument::fromJson(lines.last()).object().value(str("error")).toObject();
+        QCOMPARE(error.value(str("code")).toString(), str("saved_elsewhere"));
+        // Nothing is under the old name any more. Said again it gives up nothing either.
+        QCOMPARE(hobel("project close job.hbl --discard").exit, 0);
+        QVERIFY(hobel("unsaved").out.contains("other.hbl"));
+        QCOMPARE(hobel("project save other.hbl --overwrite").exit, 0);
+        QVERIFY(isIn("other.hbl", "Ash"));
+        QCOMPARE(bytesOf(file("job.hbl")), m_job);
+    }
+
+    // The path that is given with it is where the project is believed to be.
+    void believedPath() {
+        crash(false);
+        if (QTest::currentTestFailed())
+            return;
+        const Ran ran = hobel("project save job.hbl --path job.hbl --overwrite");
+        QCOMPARE(ran.exit, 1);
+        QVERIFY(ran.err.contains("other.hbl"));
+        QCOMPARE(bytesOf(file("job.hbl")), m_job);
+        QCOMPARE(bytesOf(file("other.hbl")), m_other);
+        QVERIFY(hobel("unsaved").out.contains("other.hbl"));
+    }
+
     // Then nothing shows any more that the project was saved there. The changes are those of the
     // file that is named, also in the list, and what is said of it holds.
     void otherWasChanged_data() {
