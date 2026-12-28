@@ -37,9 +37,18 @@ public:
     Paint first() const;
     // Missing values are 0.
     Paint paint(std::span<const double> values) const;
+    // What either of them costs, in bytes of instructions that take as long. A page can choose a
+    // colour in a few bytes, and mixing it can take thousands of steps.
+    qint64 work() const { return m_work; }
 
 private:
     struct Function;
+    // Ready to be handed out: a page may choose a colour of it a million times.
+    struct Ink {
+        QString name; // its beginning, if it is very long
+        bool isUsual = false;
+        bool isNothing = false;
+    };
     enum class Kind { Grey, Rgb, Cmyk, Lab, Indexed, Inks, Pattern };
 
     static ColourSpacePointer simple(Kind kind);
@@ -51,7 +60,8 @@ private:
     ColourSpacePointer m_base; // of Indexed, Inks and Pattern
     QByteArray m_table;        // of Indexed
     std::size_t m_baseSize = 0;
-    std::vector<QByteArray> m_inks;
+    std::vector<Ink> m_inks;
+    qint64 m_work = 0;
     std::shared_ptr<const Function> m_function; // from inks to the base. Null if not known
 };
 

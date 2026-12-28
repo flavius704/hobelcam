@@ -376,6 +376,9 @@ Value File::resolved(const Value& value) {
         const Reference* const reference = now.reference();
         if (!reference)
             return now;
+        // The first is part of what names it. The others are looked up again each time.
+        if (i > 0 && !pay(kWorkForText))
+            return {};
         now = object(reference->number).value;
     }
     return {};
@@ -384,6 +387,8 @@ Value File::resolved(const Value& value) {
 std::optional<Stream> File::stream(const Value& reference) {
     Value now = reference;
     for (int i = 0; i < kLongestChain && now.reference(); ++i) {
+        if (i > 0 && !pay(kWorkForText))
+            return {};
         const Object it = object(now.reference()->number);
         if (it.packed)
             return Stream{pointerTo(it.value), *it.packed};

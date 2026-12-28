@@ -86,6 +86,9 @@ Groups::Groups(File& file) {
             continue;
         const Value group = file.resolved(Value{Reference{number, 0}});
         const Value name = file.resolved(*group.dictionary(), "Name");
+        // Many can point to one name, and each keeps its own copy.
+        if (name.string() && !file.charge(name.string()->size()))
+            break;
         m_byNumber.insert(number, m_all.size());
         m_all.push_back({name.string() ? textFrom(*name.string()).trimmed() : QString(), visible});
     }

@@ -23,6 +23,7 @@ using geom::Vec2;
 constexpr int kDeepestForm = 16;
 constexpr std::size_t kMostSaved = 1024;  // states and marks. Real files have about ten
 constexpr std::size_t kMostOperands = 64; // 33 are allowed
+constexpr qsizetype kLongestKind = 200;   // bytes, in a note
 constexpr qint64 kWorkForWord = 3; // beside its bytes: a short one takes as long as a long one
 constexpr qint64 kWorkForInstruction = 16; // beside its words, as looking it up takes longer
 constexpr qint64 kWorkForForm = 200;      // beside its bytes, so that empty ones cost something
@@ -737,6 +738,8 @@ void Drawing::setSpace(Run& run, Colouring& colouring) {
         known = m_spaces.insert(
             key, {all, ColourSpace::from(m_file, Value{Name{key.second}}, all.get())});
     colouring.space = known->space;
+    if (colouring.space && !work(colouring.space->work()))
+        return;
     colouring.paint = colouring.space ? colouring.space->first() : Paint{};
     if (!colouring.space)
         mistake();
@@ -756,7 +759,8 @@ void Drawing::setColour(Run& run, Colouring& colouring) {
         colouring.space = values.size() == 3   ? ColourSpace::rgb()
                           : values.size() == 4 ? ColourSpace::cmyk()
                                                : ColourSpace::grey();
-    colouring.paint = colouring.space->paint(values);
+    if (work(colouring.space->work()))
+        colouring.paint = colouring.space->paint(values);
 }
 
 void Drawing::readSettings(Run& run) {
@@ -817,8 +821,9 @@ bool Drawing::drawObject(Run& run) {
     }
     const QByteArray kind = m_file.resolved(*stream->dictionary, "Subtype").name();
     if (kind != "Form") {
-        m_builder.note("unsupported",
-                       kind == "Image" ? QStringLiteral("image") : QString::fromUtf8(kind));
+        // One can be drawn very often, and its kind be a name of any length.
+        m_builder.note("unsupported", kind == "Image" ? QStringLiteral("image")
+                                                      : QString::fromUtf8(kind.left(kLongestKind)));
         return true;
     }
     const qint64 number = reference.reference() ? reference.reference()->number : -1;

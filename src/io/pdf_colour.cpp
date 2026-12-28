@@ -13,6 +13,7 @@ namespace {
 constexpr int kDeepest = 8;           // spaces in spaces, functions in functions
 constexpr std::size_t kMostInks = 32; // the specification's limit
 constexpr std::size_t kMostPieces = 256;
+constexpr qsizetype kLongestInk = 1024; // bytes. Layers are named by far less of it
 constexpr qint64 kFunction = 64; // text that takes about as much memory as a function
 
 std::uint8_t byteOf(double share) {
@@ -89,6 +90,7 @@ struct ColourSpace::Function {
     std::vector<double> limits;
 
     std::vector<double> operator()(std::span<const double> values) const;
+    qint64 work() const;
 
 private:
     std::vector<double> sampled(const std::vector<double>& in) const;
@@ -165,6 +167,23 @@ std::vector<double> ColourSpace::Function::operator()(std::span<const double> va
     for (std::size_t j = 0; j < result.size() && 2 * j + 1 < range.size(); ++j)
         result[j] = std::max(range[2 * j], std::min(result[j], range[2 * j + 1]));
     return result;
+}
+
+qint64 ColourSpace::Function::work() const {
+    const auto count = [](const auto& list) { return static_cast<qint64>(list.size()); };
+    switch (kind) {
+    case Kind::Samples:
+        // Bit by bit, and with one ink between two samples.
+        return 4 * count(sizes) + count(range) / 2 * (4 + bits / (sizes.size() == 1 ? 2 : 4));
+    case Kind::Power:
+        return 4 + count(atZero);
+    case Kind::Pieces:
+        break;
+    }
+    qint64 dearest = 0;
+    for (const auto& piece : pieces)
+        dearest = std::max(dearest, piece->work());
+    return 4 + count(limits) / 8 + dearest;
 }
 
 std::shared_ptr<const ColourSpace::Function>
@@ -296,6 +315,7 @@ ColourSpacePointer ColourSpace::read(File& file, const Value& value, const Dicti
         result->m_kind = Kind::Pattern;
         if (!part(1).isNull())
             result->m_base = read(file, part(1), named, depth + 1);
+        result->m_work = result->m_base ? result->m_base->m_work : 0;
         return result;
     }
     if (name == "Indexed" || name == "I") {
@@ -321,6 +341,7 @@ ColourSpacePointer ColourSpace::read(File& file, const Value& value, const Dicti
         case Kind::Pattern:
             return nullptr;
         }
+        result->m_work = static_cast<qint64>(result->m_baseSize) + result->m_base->m_work;
         const Value table = file.resolved(part(3));
         if (const QByteArray* const text = table.string())
             result->m_table = *text;
@@ -331,18 +352,25 @@ ColourSpacePointer ColourSpace::read(File& file, const Value& value, const Dicti
     }
     if (name == "Separation" || name == "DeviceN") {
         result->m_kind = Kind::Inks;
+        const auto add = [&](const QByteArray& ink) {
+            result->m_inks.push_back(
+                {QString::fromUtf8(ink.left(kLongestInk)), isUsualInk(ink), ink == "None"});
+        };
         const Value inks = file.resolved(part(1));
         if (const Array* const all = inks.array()) {
             for (const Value& ink : *all) {
-                if (result->m_inks.size() == kMostInks)
+                if (result->m_inks.size() == kMostInks || !file.charge(1))
                     break;
-                result->m_inks.push_back(file.resolved(ink).name());
+                add(file.resolved(ink).name());
             }
         } else {
-            result->m_inks.push_back(inks.name());
+            add(inks.name());
         }
         result->m_base = read(file, part(2), named, depth + 1);
         result->m_function = functionFrom(file, part(3), 0);
+        result->m_work = 2 * static_cast<qint64>(result->m_inks.size()) +
+                         (result->m_base ? result->m_base->m_work : 0) +
+                         (result->m_function ? result->m_function->work() : 0);
         return result;
     }
     // A name that the page has given. Not in an array, and it cannot mean itself.
@@ -413,14 +441,13 @@ Paint ColourSpace::paint(std::span<const double> values) const {
             most = std::max(most, at(i));
         result.colour = colourOf(1.0 - most, 1.0 - most, 1.0 - most);
     }
-    result.isNothing =
-        std::ranges::all_of(m_inks, [](const QByteArray& name) { return name == "None"; });
+    result.isNothing = std::ranges::all_of(m_inks, &Ink::isNothing);
     // With one ink its name counts even where there is little of it.
     int used = 0;
     for (std::size_t i = 0; i < m_inks.size(); ++i)
-        if (!isUsualInk(m_inks[i]) && (m_inks.size() == 1 || at(i) > 0.0)) {
+        if (!m_inks[i].isUsual && (m_inks.size() == 1 || at(i) > 0.0)) {
             ++used;
-            result.spot = QString::fromUtf8(m_inks[i]);
+            result.spot = m_inks[i].name;
         }
     if (used != 1)
         result.spot.clear();
