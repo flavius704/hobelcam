@@ -36,6 +36,9 @@ public:
     // The same for all of it, as something new that Undo does not go behind. False if this font is
     // not installed. Then it shows one that is.
     bool show(const Lettering& lettering);
+    // What lettering() has given before. Its font is what somebody chose here, so it stays, also if
+    // it is one of the list that is not installed.
+    void showAgain(const Lettering& lettering);
     void setFocusToText();
     static void remember(const Lettering& lettering);
 

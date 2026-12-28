@@ -6437,6 +6437,53 @@ private slots:
         QVERIFY2(!family.isEmpty() && family != alias, qPrintable(family));
     }
 
+    // The commands refuse such a font. What was chosen stays, as every other value does, so a
+    // second try is not made with the font from before.
+    void refusedFontStaysChosen() {
+        const QString alias = str("Sans Serif");
+        if (!QFontDatabase::families().contains(alias) || QFontInfo(QFont(alias)).family() == alias)
+            QSKIP("needs a name in the list that only stands for a font");
+        QSettings().remove(str("draw"));
+        Workshop shop(0);
+        action(shop.window, "Text")->trigger();
+        const Writing writing{shop};
+        writing.write("Hl");
+        writing.strip.type(str("x 100 y 50 size 50"));
+        QVERIFY(writing.hasLetters());
+        const QString family = writing.family();
+        writing.strip.enter("y");
+        QVERIFY(hasObjects(shop, 1));
+        QVERIFY(shop.settles());
+
+        const ShapeStrip strip{shop};
+        QTest::keyClick(&shop.canvas(), Qt::Key_F2);
+        QVERIFY(strip.becomes("Text size 50 letter-spacing 0 line-spacing 120"));
+        auto& words = *strip.part<QPlainTextEdit>("text");
+        auto& fonts = *strip.part<QFontComboBox>("family");
+        const int row = fonts.findText(alias);
+        fonts.setCurrentIndex(row);
+        emit fonts.activated(row);
+        const QString style = strip.part<QComboBox>("style")->currentText();
+        words.selectAll();
+        words.insertPlainText(str("Il"));
+        for (int i = 1; i <= 2; ++i) {
+            QVERIFY(strip.canApply());
+            QTest::keyClick(&words, Qt::Key_Return, Qt::ControlModifier);
+            QVERIFY(until([&] {
+                shop.agent->pump();
+                return shop.messages.size() == i;
+            }));
+            QVERIFY(shop.settles());
+            QCOMPARE(words.toPlainText(), str("Il"));
+            QCOMPARE(fonts.currentFont().family(), alias);
+            QCOMPARE(strip.part<QComboBox>("style")->currentText(), style);
+        }
+        QCOMPARE(shop.messages[1], shop.messages[0]);
+        const QJsonObject shape = writing.shape(0);
+        QCOMPARE(shape[str("text")].toString(), str("Hl"));
+        QCOMPARE(shape[str("family")].toString(), family);
+    }
+
     // Whatever the commands draw is shown as installed.
     void obliqueStyleOfEveryFont() {
         QSettings().remove(str("draw"));

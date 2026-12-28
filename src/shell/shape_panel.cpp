@@ -246,7 +246,7 @@ void ShapePanel::takeBack() {
         m_lines[i]->insert(*before.typed[i]);
     }
     if (before.lettering)
-        m_lettering->show(*before.lettering);
+        m_lettering->showAgain(*before.lettering);
     if (m_written)
         m_written->isFontChosen = before.isFontChosen;
     look();
