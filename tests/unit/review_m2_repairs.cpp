@@ -346,26 +346,85 @@ private slots:
         drawnAgain((QByteArray(64, '[') + QByteArray(400'000, ' ') + "endobj ").repeated(9));
     }
 
-    // All objects are at the same place in a stream of objects, which is 4 kB when packed. The
+    void objectsWithAGap_data() {
+        QTest::addColumn<QByteArray>("object");
+        QTest::addColumn<int>("objects");
+        const QByteArray arrays(62, '[');
+        QTest::newRow("spaces") << arrays + QByteArray(4'000'000, ' ') + "endobj" << 200;
+        // They close nothing and are passed over like a gap.
+        QTest::newRow("brackets") << arrays + QByteArray(4'000'000, ')') + "endobj" << 200;
+        QTest::newRow("angle brackets")
+            << arrays + QByteArray("> ").repeated(2'000'000) + "endobj" << 200;
+        // It could have been a reference, so the reader looks behind the gap and goes back.
+        QTest::newRow("two numbers") << "1 1" + QByteArray(20'000'000, ' ') + 'x' << 5000;
+    }
+    // All objects are at the same place in a stream of objects, which is small when packed. The
     // reader goes back to before the gap, so the gap must be paid for in another way.
     void objectsWithAGap() {
-        constexpr int kObjects = 200;
+        QFETCH(QByteArray, object);
+        QFETCH(int, objects);
         const auto number = [](int i) { return QByteArray::number(10 + i); };
-        const QByteArray places = repeated(kObjects, [&](int i) { return number(i) + " 0 "; });
-        const QByteArray kids = repeated(kObjects, [&](int i) { return ' ' + number(i) + " 0 R"; });
-        const QByteArray inside =
-            places + QByteArray(62, '[') + QByteArray(4'000'000, ' ') + "endobj";
+        const QByteArray places = repeated(objects, [&](int i) { return number(i) + " 0 "; });
+        const QByteArray kids = repeated(objects, [&](int i) { return ' ' + number(i) + " 0 R"; });
         const QByteArray all =
             pdfOf({{1, "<</Type/Catalog/Pages 2 0 R>>"},
                    {2, "<</Type/Pages/Kids[3 0 R" + kids + "]>>"},
                    {3, "<</Type/Page/Contents 4 0 R>>"},
                    {4, streamOf("10 10 m 20 20 l S")},
-                   {5, streamOf(qCompress(inside, 9).sliced(4),
-                                "/Type/ObjStm/N " + QByteArray::number(kObjects) + "/First " +
+                   {5, streamOf(qCompress(places + object, 9).sliced(4),
+                                "/Type/ObjStm/N " + QByteArray::number(objects) + "/First " +
                                     QByteArray::number(places.size()) + "/Filter/FlateDecode")}});
         // Without its table, so that the reader looks for the objects by itself.
         const QByteArray file = all.first(all.lastIndexOf("xref\n1 1\n"));
-        QVERIFY(file.size() < 20'000);
+        QVERIFY(file.size() < 200'000);
+        QVERIFY(ends([file] { readPdf(file, {}); }));
+    }
+
+    // Each table names the next one, and has a text without an end, so it goes on to the end of
+    // the file.
+    void tablesToTheEndOfTheFile() {
+        const QByteArray head = "%PDF-1.7\n";
+        const auto table = [](qsizetype next) {
+            return "xref trailer<</Prev " + QByteArray::number(next).rightJustified(7, '0') +
+                   "/A( ";
+        };
+        const qsizetype size = table(0).size();
+        const QByteArray file =
+            head + repeated(30'000, [&](int i) { return table(head.size() + size * (i + 1)); }) +
+            "\nstartxref " + QByteArray::number(head.size());
+        QVERIFY(file.size() < 1'000'000);
+        QVERIFY(ends([file] { readPdf(file, {}); }));
+    }
+
+    // The length of each stream is said to be in the next one, which has to be read for it.
+    void lengthsInALongChain() {
+        std::vector<std::pair<int, QByteArray>> objects{{1, "<</Type/Catalog/Pages 2 0 R>>"},
+                                                        {2, "<</Type/Pages/Kids[3 0 R]>>"},
+                                                        {3, "<</Type/Page/Contents 4 0 R>>"}};
+        for (int i = 4; i < 20'000; ++i)
+            objects.emplace_back(i, "<</Length " + QByteArray::number(i + 1) +
+                                        " 0 R>>stream\n0 0 m 9 9 l S\nendstream");
+        const QByteArray file = pdfOf(objects);
+        QVERIFY(ends([file] { readPdf(file, {}); }));
+    }
+
+    // 60 kB when packed. Nine tables use the same stream, and it has a row for each byte.
+    void rowsOfATableUsedAgain() {
+        const QByteArray stream = "7 0 obj" +
+                                  streamOf(qCompress(QByteArray(60'000'000, '\0'), 9).sliced(4),
+                                           "/Type/XRef/W[1 0 0]/Size 3/Filter/FlateDecode") +
+                                  "\nendobj\n";
+        const QByteArray head = "%PDF-1.7\n";
+        const auto table = [&](qsizetype next) {
+            return "xref trailer<</Prev " + QByteArray::number(next).rightJustified(7, '0') +
+                   "/XRefStm " + QByteArray::number(head.size()) + ">>\n";
+        };
+        const qsizetype first = head.size() + stream.size();
+        const qsizetype size = table(0).size();
+        const QByteArray file = head + stream +
+                                repeated(9, [&](int i) { return table(first + size * (i + 1)); }) +
+                                "\nstartxref " + QByteArray::number(first);
+        QVERIFY(file.size() < 100'000);
         QVERIFY(ends([file] { readPdf(file, {}); }));
     }
 
