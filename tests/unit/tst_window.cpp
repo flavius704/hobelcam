@@ -7606,6 +7606,76 @@ private slots:
         QCOMPARE(writing.text().toPlainText(), str("A"));
     }
 
+    // The words of each refused text can be had back, also if newer ones were there first.
+    void refusedTextsBehindANewerOne() {
+        const QString first = str("One ") + QChar(0xE123);
+        const QString second = str("Two ") + QChar(0xE123);
+        for (const bool isLeft : {false, true}) {
+            QSettings().remove(str("draw"));
+            Workshop shop(0);
+            shop.agent.reset();
+            action(shop.window, "Text")->trigger();
+            const Writing writing{shop};
+            const auto words = [&] { return writing.text().toPlainText(); };
+            const auto refuse = [&](const QString& what) {
+                // The text comes last, or the preview knows it before the host does.
+                writing.text().setPlainText(what);
+                shop.click({300, 200});
+                writing.text().setPlainText(str("H"));
+            };
+            const auto place = [&](const char* what) {
+                writing.text().setPlainText(str(what));
+                QVERIFY(writing.hasLetters());
+                shop.click({100, 100});
+            };
+            const auto leave = [&] {
+                action(shop.window, "Line")->trigger();
+                action(shop.window, "Text")->trigger();
+            };
+            refuse(first);
+            refuse(second);
+            QVERIFY(until([&] { return shop.messages.size() == 2; }));
+            for (const QString& message : shop.messages) {
+                QVERIFY2(message.contains(str("has no")), qPrintable(message));
+                QVERIFY2(message.contains(str("is kept")), qPrintable(message));
+            }
+            QCOMPARE(words(), str("H"));
+            if (isLeft) {
+                leave();
+                QCOMPARE(words(), str("H"));
+            }
+            // Room is made by placing the newer one, and in the order they were written.
+            place("H");
+            if (isLeft)
+                action(shop.window, "Line")->trigger();
+            QVERIFY(until([&] { return objectsIn(shop.project()) == 1; }) && shop.settles());
+            if (isLeft)
+                action(shop.window, "Text")->trigger();
+            QCOMPARE(words(), first);
+            QCOMPARE(shop.canvas().drawing()->lettering().text, first);
+            QVERIFY(shop.messages.last().contains(str("refused before")));
+            // Emptying the box throws away this one, and not the other.
+            writing.text().clear();
+            QVERIFY(shop.settles());
+            QCOMPARE(words(), QString());
+            if (isLeft) {
+                leave();
+            } else {
+                action(shop.window, "Close Project")->trigger();
+                QVERIFY(until([&] { return question(shop.window) != nullptr; }));
+                const QString asked = question(shop.window)->text();
+                QVERIFY2(asked.startsWith(str("A text in")), qPrintable(asked));
+                QVERIFY(press(question(shop.window), "Cancel"));
+                QVERIFY(until([&] { return !words().isEmpty(); }));
+            }
+            QCOMPARE(words(), second);
+            writing.text().clear();
+            leave();
+            QCOMPARE(words(), QString());
+            QCOMPARE(objectsIn(shop.project()), std::size_t(1));
+        }
+    }
+
     // The first digit of 150 puts all lines on top of each other, which takes minutes.
     void slowLettersHoldUpNothing() {
         QSettings().remove(str("draw"));

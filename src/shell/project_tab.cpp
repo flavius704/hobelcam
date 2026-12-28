@@ -1163,6 +1163,10 @@ void ProjectTab::useTool(const Tool& tool) {
         connect(m_drawPanel, &DrawPanel::placeAsked, this, &ProjectTab::placeText);
         m_canvas->setDrawTool(tool.draw, rememberedNumbers(*tool.draw));
         if (LetteringBox* box = m_drawPanel->lettering()) {
+            if (m_unsentText.trimmed().isEmpty() && !m_refusedTexts.isEmpty()) {
+                m_unsentText = m_refusedTexts.takeFirst();
+                emit said(tr("Here is the text that was refused before."));
+            }
             box->showText(m_unsentText);
             const auto write = [this, box] { m_canvas->write(box->lettering()); };
             connect(box, &LetteringBox::changed, m_canvas, write);
@@ -1312,17 +1316,32 @@ void ProjectTab::askAboutLine() {
                       });
 }
 
-void ProjectTab::keepWords(const QString& words) {
+bool ProjectTab::keepWords(const QString& words) {
     const Drawing* drawing = m_canvas->drawing();
-    if (words.isEmpty() || (drawing && drawing->hasText()))
-        return;
-    if (drawing && drawing->tool().isText()) {
+    const bool isWriting = drawing && drawing->tool().isText();
+    if (words.isEmpty())
+        return true;
+    if (isWriting ? drawing->hasText() : !m_unsentText.trimmed().isEmpty()) {
+        m_refusedTexts.append(words);
+        return false;
+    }
+    if (isWriting) {
         Lettering lettering = drawing->lettering();
         lettering.text = words;
         m_canvas->write(lettering);
-    } else if (m_unsentText.trimmed().isEmpty()) {
+    } else {
         m_unsentText = words;
     }
+    return true;
+}
+
+// Not when the box is emptied by hand: that is how a text is thrown away.
+void ProjectTab::bringBackRefused() {
+    const Drawing* drawing = m_canvas->drawing();
+    if (m_refusedTexts.isEmpty() || !drawing || !drawing->tool().isText() || drawing->hasText())
+        return;
+    keepWords(m_refusedTexts.takeFirst());
+    emit said(tr("Here is the text that was refused before."));
 }
 
 void ProjectTab::draw(const DrawCall& call, int number) {
@@ -1342,18 +1361,20 @@ void ProjectTab::draw(const DrawCall& call, int number) {
     args.insert(text("on"), layer->id);
     // Another tool or another sheet may be there by then.
     const auto isNotDrawn = [this, number, words = args.value(text("text")).toString()] {
-        m_canvas->drawn(number, std::nullopt);
-        keepWords(words);
+        return m_canvas->drawn(number, std::nullopt) || keepWords(words);
     };
     const auto reply = [this, number, isNotDrawn](const ProjectClient::Outcome& outcome) {
         if (const auto* error = refusal(outcome)) {
-            isNotDrawn();
+            const bool isThere = isNotDrawn();
             // Only the host knows that a line is in a group.
             const QString what =
                 error->code() == u"not_a_path"
                     ? tr("This line is in a group. Ungroup it to write along the line.")
                     : refusalText(error->code(), error->message, error->data);
-            sayRefused(what + u' ' + tr("Nothing was drawn."));
+            const QString kept =
+                isThere ? QString()
+                        : u' ' + tr("Its text is kept and comes back after the one that is there now.");
+            sayRefused(what + u' ' + tr("Nothing was drawn.") + kept);
             return;
         }
         const QJsonObject& result = std::get<QJsonObject>(outcome);
@@ -1367,6 +1388,7 @@ void ProjectTab::draw(const DrawCall& call, int number) {
         // The view with it comes later than the reply, or was here first.
         if (m_client->view())
             showView();
+        bringBackRefused();
     };
     inTurn({Waiting::Kind::Edit,
             [this, command = call.command, args, reply] { m_copy->run(command, args, reply); },
@@ -2406,6 +2428,8 @@ QString ProjectTab::halfDone() const {
         return tr("The text you have written in %1 is not placed yet.").arg(nameOfFile());
     if (drawing && drawing->hasWork())
         return tr("What you are drawing in %1 is not finished.").arg(nameOfFile());
+    if (!m_refusedTexts.isEmpty())
+        return tr("A text in %1 was refused and is not placed yet.").arg(nameOfFile());
     return {};
 }
 
@@ -2420,6 +2444,7 @@ bool ProjectTab::askAboutHalfDone(std::function<void()> next) {
     m_closing = ask(what + u' ' + tr("Close without it?"), {tr("Close Without It")},
                     [this, next = std::move(next)](std::optional<qsizetype> answer) {
                         if (!answer) {
+                            bringBackRefused();
                             refuseClose();
                             if (m_client->state() == ProjectClient::State::Ended &&
                                 m_client->end() == ProjectClient::End::Closed)

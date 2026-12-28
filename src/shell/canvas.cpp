@@ -1284,10 +1284,11 @@ void Canvas::escapeDrawing() {
         emit drawingLeft();
 }
 
-void Canvas::drawn(int number, std::optional<std::int64_t> revision) {
+bool Canvas::drawn(int number, std::optional<std::int64_t> revision) {
     const auto sent = std::ranges::find(m_sent, number, &Sent::number);
     if (sent == m_sent.end())
-        return;
+        return false;
+    bool isBack = false;
     if (revision) {
         sent->revision = revision;
     } else {
@@ -1306,10 +1307,12 @@ void Canvas::drawn(int number, std::optional<std::int64_t> revision) {
             pointAgain(); // the mouse may have moved since
             findLine();
             drawingMoved();
+            isBack = true;
         }
     }
     forgetSent();
     update();
+    return isBack;
 }
 
 void Canvas::forgetDrawn() {

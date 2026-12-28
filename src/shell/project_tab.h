@@ -155,7 +155,9 @@ private:
     void showShape(); // the numbers of the selected object
     void askForNumbers(const doc::Id& object);
     void askAboutLine();                  // that a text is to go along
-    void keepWords(const QString& words); // of a text that was refused
+    // Of a text that was refused. False if there are newer ones, and these have to wait.
+    bool keepWords(const QString& words);
+    void bringBackRefused(); // if there is room for it by now
     void changeShape();
     void goToNumbers(); // with the keyboard, as soon as they are there
     void beginToEditNodes();
@@ -286,6 +288,7 @@ private:
     std::int64_t m_pathSeen = 0;        // in this revision
     QPointer<DrawPanel> m_drawPanel;
     QString m_unsentText; // of that panel, for the next time
+    QStringList m_refusedTexts; // that newer ones were in the way of, the oldest first
     // What the host was asked about last for a text along a line, and in what view. Only it knows
     // what is a group.
     struct AskedLine {

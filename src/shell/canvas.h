@@ -87,7 +87,8 @@ public:
     // Gives up what is being drawn, or the tool if there is nothing.
     void escapeDrawing();
     // About drawAsked(): it is there in this revision, or not at all.
-    void drawn(int number, std::optional<std::int64_t> revision);
+    // Whether a refused one is there again, to be changed and drawn once more.
+    bool drawn(int number, std::optional<std::int64_t> revision);
     void forgetDrawn(); // nobody will say so any more
     void setGroup(std::optional<doc::Id> group); // see Drawing::setGroup()
 
