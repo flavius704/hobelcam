@@ -7613,7 +7613,6 @@ private slots:
         for (const bool isLeft : {false, true}) {
             QSettings().remove(str("draw"));
             Workshop shop(0);
-            shop.agent.reset();
             action(shop.window, "Text")->trigger();
             const Writing writing{shop};
             const auto words = [&] { return writing.text().toPlainText(); };
@@ -7661,6 +7660,7 @@ private slots:
             if (isLeft) {
                 leave();
             } else {
+                shop.agent.reset();
                 action(shop.window, "Close Project")->trigger();
                 QVERIFY(until([&] { return question(shop.window) != nullptr; }));
                 const QString asked = question(shop.window)->text();

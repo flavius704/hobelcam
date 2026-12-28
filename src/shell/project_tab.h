@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -338,6 +339,8 @@ private:
     // Who is selected in the node tool, if there are or may be paths among them.
     IdSet m_nodesOf;
     std::deque<Waiting> m_waiting;
+    // Drawings that the host has and has not answered, by their numbers: what brings them back.
+    std::map<int, std::function<void()>> m_unanswered;
     bool m_isCarryingOut = false; // one of them
     bool m_hasLeftOut = false;    // some of them, because of what was refused last
     QPointer<CheckPanel> m_checkPanel;

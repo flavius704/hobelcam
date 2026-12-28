@@ -1284,12 +1284,37 @@ private slots:
             }
             QVERIFY(comesBack(shop));
             QCOMPARE(objectsIn(shop.project()), std::size_t(1));
+            QVERIFY(box());
             QCOMPARE(box()->toPlainText(), str("Ab"));
             QVERIFY(until([&] { return shop.canvas().drawing()->letters().has_value(); }));
             shop.click({100, 200});
             QVERIFY(until([&] { return objectsIn(shop.project()) == 2; }));
             QVERIFY(until([&] { return box()->toPlainText() == str("Cd"); }));
         }
+    }
+
+    // Sent, and the host dies without a word about it. What is on its way counts as not done.
+    void curveWithoutAnAnswer() {
+        Workshop shop(1);
+        shop.agent.reset();
+        QVERIFY(shop.settles());
+        action(shop.window, "Curve")->trigger();
+        for (const geom::Vec2 point : {geom::Vec2{100, 200}, {140, 230}, {180, 200}}) {
+            shop.go(point);
+            shop.click(point);
+        }
+        {
+            const Hold hold(shop);
+            shop.key(Qt::Key_Return);
+            QVERIFY(!shop.canvas().drawing()->hasWork());
+            QVERIFY(killHost(shop.window.project(0)));
+        }
+        QVERIFY(comesBack(shop));
+        QCOMPARE(objectsIn(shop.project()), std::size_t(1));
+        QVERIFY(shop.canvas().drawing());
+        QVERIFY(shop.canvas().drawing()->hasWork());
+        shop.key(Qt::Key_Return);
+        QVERIFY(until([&] { return objectsIn(shop.project()) == 2; }));
     }
 
     // The mouse is still moving something when the project is closed from the keyboard.

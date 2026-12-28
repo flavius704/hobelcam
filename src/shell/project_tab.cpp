@@ -316,6 +316,7 @@ void ProjectTab::start(proto::Mode mode) {
     m_broken.reset();
     m_copied.clear();
     m_waiting.clear();
+    m_unanswered.clear();
     m_patience.stop();
     closePathPanel();
     closeCheckPanel();
@@ -434,9 +435,14 @@ void ProjectTab::showState() {
             }))
             emit said(tr("What was still waiting to be done was left out."));
         // What was drawn and written is there to be placed again, unless the person has closed the
-        // project without waiting for it.
+        // project without waiting for it. Nobody knows whether the host still did what it has not
+        // answered. Placed twice is better than lost.
+        const bool isLeftOut = m_leavesOut && m_client->end() == ProjectClient::End::Closed;
+        for (const auto& [number, giveUp] : std::exchange(m_unanswered, {}))
+            if (!isLeftOut)
+                giveUp();
         for (const Waiting& each : std::exchange(m_waiting, {}))
-            if (each.giveUp && !(m_leavesOut && m_client->end() == ProjectClient::End::Closed))
+            if (each.giveUp && !isLeftOut)
                 each.giveUp();
         // Begun after the host was asked, which has closed the project by now.
         if (m_client->end() != ProjectClient::End::Closed ||
@@ -1371,6 +1377,7 @@ void ProjectTab::draw(const DrawCall& call, int number) {
         return m_canvas->drawn(number, std::nullopt) || keepWords(words);
     };
     const auto reply = [this, number, isNotDrawn](const ProjectClient::Outcome& outcome) {
+        m_unanswered.erase(number);
         if (const auto* error = refusal(outcome)) {
             const bool isThere = isNotDrawn();
             // Only the host knows that a line is in a group.
@@ -1399,7 +1406,10 @@ void ProjectTab::draw(const DrawCall& call, int number) {
         bringBackRefused();
     };
     inTurn({Waiting::Kind::Edit,
-            [this, command = call.command, args, reply] { m_copy->run(command, args, reply); },
+            [this, number, command = call.command, args, reply, isNotDrawn] {
+                m_unanswered.emplace(number, isNotDrawn);
+                m_copy->run(command, args, reply);
+            },
             isNotDrawn});
 }
 
