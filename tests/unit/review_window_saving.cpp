@@ -7,6 +7,7 @@
 #include "shell/project_client.h"
 #include "shell/project_tab.h"
 #include "support/peer.h"
+#include "support/process_control.h"
 #include "support/widget_test_main.h"
 
 #include <QAbstractButton>
@@ -24,9 +25,6 @@
 #include <QTest>
 #include <QThread>
 
-#include <signal.h>
-#include <unistd.h>
-
 #include <algorithm>
 #include <memory>
 #include <optional>
@@ -36,7 +34,10 @@ using namespace hobel;
 using namespace hobel::shell;
 using hobel::proto::Mode;
 using hobel::proto::ProjectPath;
+using hobel::test::canCloseFolders;
+using hobel::test::letWriteInto;
 using hobel::test::obj;
+using hobel::test::Process;
 using hobel::test::str;
 
 namespace {
@@ -138,9 +139,8 @@ class WindowSavingReview : public QObject {
         const auto untitled = ProjectPath::readUntitled(shared);
         const auto path =
             untitled ? *untitled : ProjectPath::of(shared, ProjectPath::For::Existing).value();
-        const auto pid =
-            static_cast<pid_t>(proto::Registry::open().value().find(path).value()->pid);
-        return ::kill(pid, SIGKILL) == 0 &&
+        const Process host(proto::Registry::open().value().find(path).value()->pid);
+        return host.kill() &&
                until([&] { return messageOf(tab) == u"This project stopped working."; });
     }
     static QString messageOf(const ProjectTab* tab) {
@@ -172,8 +172,7 @@ class WindowSavingReview : public QObject {
     }
     static bool killProject(const ProjectPath& path) {
         const auto entry = proto::Registry::open().value().find(path);
-        return entry && entry.value() &&
-               ::kill(static_cast<pid_t>(entry.value()->pid), SIGKILL) == 0;
+        return entry && entry.value() && Process(entry.value()->pid).kill();
     }
     static std::pair<int, QString> hobel(const QStringList& args) {
         QProcess process;
@@ -486,7 +485,7 @@ private slots:
     }
     void closedWithASaveThatFails() {
         QFETCH(const int, what);
-        if (what == 0 && ::geteuid() == 0)
+        if (what == 0 && !canCloseFolders())
             QSKIP("Root may write everywhere.");
         QVERIFY(QDir(m_dir->path()).mkdir(str("in")));
         makeFile("in/a.hbl");
@@ -498,10 +497,9 @@ private slots:
         ProjectTab* tab = window.project(0);
         QVERIFY(shows(tab) && draw(tab, 100));
         QByteArray before = contentOf(path);
-        constexpr auto kAll = QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner;
-        const auto open = qScopeGuard([&] { QFile::setPermissions(folder, kAll); });
+        const auto open = qScopeGuard([&] { (void)letWriteInto(folder, true); });
         if (what == 0)
-            QVERIFY(QFile::setPermissions(folder, QFile::ReadOwner | QFile::ExeOwner));
+            QVERIFY(letWriteInto(folder, false));
         if (what == 1)
             QVERIFY(QDir().rename(folder, file("elsewhere")));
         if (what == 2) {
@@ -509,6 +507,11 @@ private slots:
             QVERIFY(other.open(QFile::WriteOnly) && other.write("not mine") == 8);
             before = "not mine";
         }
+#ifdef Q_OS_WIN
+        // Qt makes a shortcut there, which is another file.
+        if (what == 3)
+            QSKIP("Links on Windows are for M0-16.");
+#endif
         if (what == 3)
             QVERIFY(QFile::rename(path, file("real.hbl")) && QFile::link(file("real.hbl"), path));
         window.close();
@@ -550,7 +553,7 @@ private slots:
     }
     void recoveredByCommandButNotSaved() {
         QFETCH(const bool, state);
-        if (::geteuid() == 0)
+        if (!canCloseFolders())
             QSKIP("Root may write everywhere.");
         QVERIFY(QDir(m_dir->path()).mkdir(str("in")));
         makeFile("in/a.hbl");
@@ -566,12 +569,11 @@ private slots:
         const QString folder =
             state ? qEnvironmentVariable("XDG_STATE_HOME") + str("/hobelcam/recovery") : file("in");
         QVERIFY2(QFileInfo(folder).isDir(), qPrintable(folder));
-        const auto all = QFile::permissions(folder);
-        const auto open = qScopeGuard([&] { QFile::setPermissions(folder, all); });
-        QVERIFY(QFile::setPermissions(folder, QFile::ReadOwner | QFile::ExeOwner));
+        const auto open = qScopeGuard([&] { (void)letWriteInto(folder, true); });
+        QVERIFY(letWriteInto(folder, false));
         const auto [code, said] = hobel({str("project"), str("recover"), path});
         qInfo() << code << said;
-        QVERIFY(QFile::setPermissions(folder, all));
+        QVERIFY(letWriteInto(folder, true));
         if (code != 0) {
             QCOMPARE(contentOf(path), before);
             QCOMPARE(objectsAt(path, Mode::Recover), 2);

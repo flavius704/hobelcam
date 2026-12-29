@@ -23,6 +23,7 @@
 #include "shell/unsaved_dialog.h"
 #include "shell/working_copy.h"
 #include "support/peer.h"
+#include "support/process_control.h"
 #include "support/small_pdf.h"
 #include "support/widget_test_main.h"
 #include "text/outline.h"
@@ -67,8 +68,6 @@
 #include <QTreeWidget>
 #include <QWheelEvent>
 
-#include <signal.h>
-
 #include <memory>
 #include <numbers>
 #include <numeric>
@@ -82,6 +81,7 @@ using hobel::proto::ProjectPath;
 using hobel::test::doneAt;
 using hobel::test::obj;
 using hobel::test::Peer;
+using hobel::test::Process;
 using hobel::test::str;
 using hobel::test::textsOf;
 
@@ -243,9 +243,9 @@ class WindowTest : public QObject {
     }
 
     static bool killHost(ProjectTab* tab) {
-        const auto pid = static_cast<pid_t>(pidOf(tab->client().path()));
-        return ::kill(pid, SIGKILL) == 0 &&
-               until([&] { return tab->client().state() == State::Ended; }) && until([&] {
+        const Process host(pidOf(tab->client().path()));
+        return host.kill() && until([&] { return tab->client().state() == State::Ended; }) &&
+               until([&] {
                    return tab->findChild<QLabel*>(str("message"))->text() ==
                           str("This project stopped working.");
                });
@@ -1095,19 +1095,19 @@ private slots:
         times.ping = std::chrono::milliseconds(50);
         times.silent = std::chrono::milliseconds(1000);
         auto c = ready(path, Mode::Open, times);
-        const auto pid = static_cast<pid_t>(pidOf(path.shared()));
+        const Process host(pidOf(path.shared()));
         QSignalSpy silence(c.get(), &ProjectClient::silentChanged);
         QTest::qWait(1500);
         QCOMPARE(silence.count(), 0);
-        QCOMPARE(::kill(pid, SIGSTOP), 0);
+        QVERIFY(host.hold());
         QVERIFY(until([&] { return c->isSilent(); }));
         c->waitLonger();
         QVERIFY(!c->isSilent());
         QVERIFY(until([&] { return c->isSilent(); }));
-        QCOMPARE(::kill(pid, SIGCONT), 0);
+        QVERIFY(host.goOn());
         QVERIFY(until([&] { return !c->isSilent(); }));
         QVERIFY(c->canStop());
-        QCOMPARE(::kill(pid, SIGSTOP), 0);
+        QVERIFY(host.hold());
         QVERIFY(until([&] { return c->isSilent(); }));
         c->stop();
         QVERIFY(until([&] { return c->state() == State::Ended; }));
@@ -1127,7 +1127,7 @@ private slots:
         QVERIFY(!agent->command("project.open").contains(str("code")));
         auto c = ready(path, Mode::Open);
         QVERIFY(c->canStop());
-        QCOMPARE(::kill(static_cast<pid_t>(agent->process->processId()), SIGSTOP), 0);
+        QVERIFY(Process(agent->process->processId()).hold());
         c->stop();
         QVERIFY(until([&] { return c->state() == State::Ended; }));
         QVERIFY(c->end() == End::Stopped && !c->canStop());
@@ -1217,8 +1217,8 @@ private slots:
         QVERIFY(draw(window, 0) && draw(window, 1));
         QCOMPARE(window.project(0)->title(), str("a*"));
 
-        const auto pid = static_cast<pid_t>(pidOf(window.project(0)->client().path()));
-        QCOMPARE(::kill(pid, SIGKILL), 0);
+        const Process host(pidOf(window.project(0)->client().path()));
+        QVERIFY(host.kill());
         ProjectTab* dead = window.project(0);
         QVERIFY(until([&] { return dead->client().state() == State::Ended; }));
         QVERIFY(dead->client().end() == End::Crashed);
@@ -7637,9 +7637,7 @@ private slots:
         Workshop shop(3);
         QCOMPARE(run(shop.project(), "arrange.group", obj({{"objects", "v1 v2"}})), QString());
         QVERIFY(hasObjects(shop, 2) && shop.settles());
-        const auto hostIs = [&](int signal) {
-            return ::kill(static_cast<pid_t>(pidOf(shop.project().path())), signal) == 0;
-        };
+        const Process host(pidOf(shop.project().path()));
         const Writing writing{shop};
         const auto says = [&](bool isGrouped) {
             return until([&] {
@@ -7655,30 +7653,30 @@ private slots:
             writing.strip.type(str("size 5"));
         };
         begin();
-        QVERIFY(hostIs(SIGSTOP));
+        QVERIFY(host.hold());
         shop.go({30, 10});
         shop.go({230, 10});
         QVERIFY(says(false));
         shop.go({130, 10});
-        QVERIFY(hostIs(SIGCONT));
+        QVERIFY(host.goOn());
         QVERIFY(says(true));
         shop.go({230, 10});
         QVERIFY(says(false));
         // The other way round: first the free line.
         QVERIFY(shop.settles());
         shop.go({300, 200});
-        QVERIFY(hostIs(SIGSTOP));
+        QVERIFY(host.hold());
         shop.go({230, 10});
         shop.go({30, 10});
-        QVERIFY(hostIs(SIGCONT));
+        QVERIFY(host.goOn());
         QVERIFY(says(true));
 
         shop.go({230, 10});
         QVERIFY(says(false) && shop.settles());
-        QVERIFY(hostIs(SIGSTOP));
+        QVERIFY(host.hold());
         shop.go({30, 10});
         action(shop.window, "Line")->trigger();
-        QVERIFY(hostIs(SIGCONT));
+        QVERIFY(host.goOn());
         QVERIFY(shop.settles());
         QVERIFY(!shop.canvas().drawing()->line());
         begin();
@@ -7687,7 +7685,7 @@ private slots:
 
         shop.go({230, 10});
         QVERIFY(says(false) && shop.settles());
-        QVERIFY(hostIs(SIGSTOP));
+        QVERIFY(host.hold());
         shop.go({30, 10});
         shop.agent.reset();
         QVERIFY(killHost(shop.window.project(0)));
@@ -8531,8 +8529,8 @@ private slots:
         QVERIFY(shop.settles());
         QCOMPARE(marked(shop), 0);
         action(shop.window, "Rectangle")->trigger();
-        const auto pid = static_cast<pid_t>(pidOf(shop.project().path()));
-        QCOMPARE(::kill(pid, SIGSTOP), 0);
+        const Process host(pidOf(shop.project().path()));
+        QVERIFY(host.hold());
         shop.press({200, 200});
         shop.go({250, 250});
         shop.release({250, 250});
@@ -8741,15 +8739,15 @@ private slots:
         QVERIFY(shop.settles());
         action(shop.window, "Line")->trigger();
         shop.click({200, 200}); // a first point alone is not asked about
-        const auto pid = static_cast<pid_t>(pidOf(shop.project().path()));
-        QCOMPARE(::kill(pid, SIGSTOP), 0);
+        const Process host(pidOf(shop.project().path()));
+        QVERIFY(host.hold());
         shop.window.project(0)->close();
         // After the host was asked.
         shop.click({250, 200});
         QTest::qWait(50);
         shop.go({250, 250});
         QVERIFY(shop.canvas().drawing()->isBegun());
-        QCOMPARE(::kill(pid, SIGCONT), 0);
+        QVERIFY(host.goOn());
         QMessageBox* box = question(shop.window);
         QVERIFY(box && box->text().startsWith(str("What you are drawing")));
         QVERIFY(press(box, "Cancel"));
@@ -8767,15 +8765,15 @@ private slots:
         Workshop shop(1);
         QVERIFY(shop.settles());
         action(shop.window, "Line")->trigger();
-        const auto pid = static_cast<pid_t>(pidOf(shop.project().path()));
-        QCOMPARE(::kill(pid, SIGSTOP), 0);
+        const Process host(pidOf(shop.project().path()));
+        QVERIFY(host.hold());
         shop.window.project(0)->close();
         QTest::qWait(50);
         shop.click({200, 200});
         shop.click({250, 200});
         shop.key(Qt::Key_Return);
         QVERIFY(!shop.canvas().drawing()->isBegun());
-        QCOMPARE(::kill(pid, SIGCONT), 0);
+        QVERIFY(host.goOn());
         QMessageBox* box = question(shop.window);
         QVERIFY(box);
         QVERIFY(press(box, "Cancel"));
@@ -13622,8 +13620,8 @@ private slots:
         QVERIFY(shop.settles());
         shop.agent.reset(); // or it would be asked about
         QVERIFY(until([&] { return shop.project().others().empty(); }));
-        const auto pid = static_cast<pid_t>(pidOf(path));
-        QCOMPARE(::kill(pid, SIGSTOP), 0);
+        const Process host(pidOf(path));
+        QVERIFY(host.hold());
         if (edit == u"number")
             strip.enter("width", "70");
         else if (edit == u"key")
@@ -13635,7 +13633,7 @@ private slots:
                                    obj({{"objects", str("v1")}, {"by", QJsonArray{1, 0}}}), {});
         action(shop.window, "Close Project")->trigger();
         QTest::qWait(100);
-        QCOMPARE(::kill(pid, SIGCONT), 0);
+        QVERIFY(host.goOn());
         QMessageBox* box = question(shop.window);
         QVERIFY(box && box->text().contains(str("Save the changes")));
         QVERIFY(press(box, "Save"));
@@ -13654,13 +13652,13 @@ private slots:
         const QString path = shop.project().path();
         shop.agent.reset();
         QVERIFY(until([&] { return shop.project().others().empty(); }));
-        const auto pid = static_cast<pid_t>(pidOf(path));
-        QCOMPARE(::kill(pid, SIGSTOP), 0);
+        const Process host(pidOf(path));
+        QVERIFY(host.hold());
         action(shop.window, "Select All")->trigger();
         action(shop.window, "Delete")->trigger();
         action(shop.window, "Save")->trigger();
         action(shop.window, "Close Project")->trigger();
-        QCOMPARE(::kill(pid, SIGCONT), 0);
+        QVERIFY(host.goOn());
         QVERIFY(until([&] { return shop.window.projectCount() == 0; }));
         shop.window.openProject(path);
         QVERIFY(shows(shop.window, 0));
@@ -13673,15 +13671,15 @@ private slots:
         savedOnce(shop);
         shop.agent.reset();
         QVERIFY(until([&] { return shop.project().others().empty(); }));
-        const auto pid = static_cast<pid_t>(pidOf(shop.project().path()));
-        QCOMPARE(::kill(pid, SIGSTOP), 0);
+        const Process host(pidOf(shop.project().path()));
+        QVERIFY(host.hold());
         action(shop.window, "Select All")->trigger();
         action(shop.window, "Delete")->trigger();
         action(shop.window, "Close Project")->trigger();
         QMessageBox* box = question(shop.window);
         QVERIFY(box && box->text().contains(str("not finished yet")));
         // It is finished after all, so the usual question takes its place.
-        QCOMPARE(::kill(pid, SIGCONT), 0);
+        QVERIFY(host.goOn());
         QVERIFY(until([&] {
             const auto boxes = shop.window.findChildren<QMessageBox*>();
             return boxes.size() == 1 && boxes.front()->text().contains(str("Save the changes"));
@@ -17425,14 +17423,14 @@ private slots:
     // ---- Closing with something unfinished
 
     // Whether the project is alone with this window, with nothing unsaved, and its host stopped.
-    static bool isHeld(Workshop& shop, pid_t& pid) {
+    static bool isHeld(Workshop& shop, std::optional<Process>& host) {
         if (!shop.settles())
             return false;
         shop.agent.reset(); // or it would be asked about
         if (!until([&] { return shop.project().others().empty(); }))
             return false;
-        pid = static_cast<pid_t>(pidOf(shop.project().path()));
-        return ::kill(pid, SIGSTOP) == 0;
+        host.emplace(pidOf(shop.project().path()));
+        return host->hold();
     }
 
     // What could not be written is not passed over because the project closes next.
@@ -17455,12 +17453,12 @@ private slots:
         write("b.svg", "mine");
         Workshop shop(1);
         savedOnce(shop);
-        pid_t pid = 0;
-        QVERIFY(isHeld(shop, pid));
+        std::optional<Process> host;
+        QVERIFY(isHeld(shop, host));
         action(shop.window, qPrintable(entry))->trigger();
         QVERIFY(chooseFile(shop.window, file(qPrintable(name))));
         action(shop.window, "Close Project")->trigger();
-        QCOMPARE(::kill(pid, SIGCONT), 0);
+        QVERIFY(host->goOn());
         QTest::qWait(1500);
         QCOMPARE(shop.window.projectCount(), 1);
         const QMessageBox* box = question(shop.window);
@@ -17708,12 +17706,12 @@ private slots:
         QSignalSpy progress(&c, &ProjectClient::progress);
         c.command(str("test.slow"), obj({{"ms", 60000}}), {});
         QVERIFY(until([&] { return !progress.isEmpty(); }));
-        const auto pid = static_cast<pid_t>(pidOf(c.path()));
+        const Process host(pidOf(c.path()));
         action(window, "Close Project")->trigger();
         QTest::qWait(after);
         QCOMPARE(window.findChildren<QMessageBox*>().size(), after > 1000 ? 1 : 0);
         QCOMPARE(window.projectCount(), 1);
-        QCOMPARE(::kill(pid, SIGKILL), 0);
+        QVERIFY(host.kill());
         ProjectTab* tab = window.project(0);
         QVERIFY(until([&] {
             return tab->findChild<QLabel*>(str("message"))->text() ==
@@ -17735,13 +17733,13 @@ private slots:
     void theNextQuestionStays() {
         Workshop shop(1);
         savedOnce(shop);
-        pid_t pid = 0;
-        QVERIFY(isHeld(shop, pid));
+        std::optional<Process> host;
+        QVERIFY(isHeld(shop, host));
         action(shop.window, "Select All")->trigger();
         action(shop.window, "Delete")->trigger();
         action(shop.window, "Close Project")->trigger();
         QTest::qWait(300);
-        QCOMPARE(::kill(pid, SIGCONT), 0);
+        QVERIFY(host->goOn());
         QMessageBox* box = question(shop.window);
         QVERIFY(box && box->text().contains(str("Save the changes")));
         QTest::qWait(1500);
@@ -17769,8 +17767,8 @@ private slots:
             QVERIFY(until([&] { return objectsIn(shop.project()) == 1; }));
         }
         savedOnce(shop);
-        pid_t pid = 0;
-        QVERIFY(isHeld(shop, pid));
+        std::optional<Process> host;
+        QVERIFY(isHeld(shop, host));
         if (change == u"drag") {
             shop.press({10, 25});
             shop.go({30, 25});
@@ -17802,7 +17800,7 @@ private slots:
         }
         action(shop.window, "Close Project")->trigger();
         QTest::qWait(100);
-        QCOMPARE(::kill(pid, SIGCONT), 0);
+        QVERIFY(host->goOn());
         if (isAsked) {
             QMessageBox* box = question(shop.window);
             QVERIFY(box);
@@ -17839,8 +17837,8 @@ private slots:
         Workshop shop(1);
         savedOnce(shop);
         shop.click({10, 25});
-        pid_t pid = 0;
-        QVERIFY(isHeld(shop, pid));
+        std::optional<Process> host;
+        QVERIFY(isHeld(shop, host));
         shop.key(Qt::Key_Right);
         action(shop.window, "Close Project")->trigger();
         QMessageBox* box = question(shop.window);
@@ -17850,7 +17848,7 @@ private slots:
         shop.key(Qt::Key_Right);
         QTest::qWait(1500);
         QVERIFY(shop.window.findChildren<QMessageBox*>().isEmpty());
-        QCOMPARE(::kill(pid, SIGCONT), 0);
+        QVERIFY(host->goOn());
         QVERIFY(until([&] { return frameOf(shop, 0) == u"12.00,10.00 62.00,40.00"; }));
         QCOMPARE(shop.window.projectCount(), 1);
         action(shop.window, "Close Project")->trigger();
@@ -17865,8 +17863,8 @@ private slots:
         shop.agent.reset(); // or it would be asked about
         QVERIFY(until([&] { return shop.project().others().empty(); }));
         auto& c = const_cast<ProjectClient&>(shop.project());
-        const auto pid = static_cast<pid_t>(pidOf(shop.project().path()));
-        QCOMPARE(::kill(pid, SIGSTOP), 0);
+        const Process host(pidOf(shop.project().path()));
+        QVERIFY(host.hold());
         c.command(str("query.list"), {}, {});
         const std::int64_t last =
             c.command(str("arrange.delete"), obj({{"objects", str("v1")}}), {});
@@ -17874,7 +17872,7 @@ private slots:
         c.cancel(last);
         QTest::qWait(1500);
         const bool isAsking = !shop.window.findChildren<QMessageBox*>().isEmpty();
-        QCOMPARE(::kill(pid, SIGCONT), 0);
+        QVERIFY(host.goOn());
         QVERIFY(!isAsking);
         QVERIFY(until([&] { return shop.window.projectCount() == 0; }));
     }
@@ -17970,13 +17968,13 @@ private slots:
         shop.click({10, 25});
         action(shop.window, "Change Shape")->trigger();
         QVERIFY(strip.becomes("Rectangle width 50 height 30 radius 0"));
-        const auto pid = static_cast<pid_t>(pidOf(shop.project().path()));
-        QCOMPARE(::kill(pid, SIGSTOP), 0);
+        const Process host(pidOf(shop.project().path()));
+        QVERIFY(host.hold());
         action(shop.window, "Save")->trigger();
         action(shop.window, "Close Project")->trigger();
         shop.click({110, 25});
         QVERIFY(press(question(shop.window), "Cancel"));
-        QCOMPARE(::kill(pid, SIGCONT), 0);
+        QVERIFY(host.goOn());
         QVERIFY(strip.becomes("Rectangle width 60 height 30 radius 0"));
     }
 
@@ -19288,13 +19286,13 @@ private slots:
         action(shop.window, "Change Shape")->trigger();
         QVERIFY(strip.becomes("Rectangle width 50 height 30 radius 0"));
         write("b.hbl", "mine");
-        const auto pid = static_cast<pid_t>(pidOf(shop.project().path()));
-        QCOMPARE(::kill(pid, SIGSTOP), 0);
+        const Process host(pidOf(shop.project().path()));
+        QVERIFY(host.hold());
         action(shop.window, "Save As...")->trigger();
         const bool isChosen = chooseFile(shop.window, file("b.hbl"));
         action(shop.window, "Close Project")->trigger();
         shop.click({110, 25});
-        QCOMPARE(::kill(pid, SIGCONT), 0);
+        QVERIFY(host.goOn());
         QVERIFY(isChosen);
         QVERIFY(question(shop.window));
         QVERIFY(strip.becomes("Rectangle width 60 height 30 radius 0"));
@@ -19515,8 +19513,8 @@ private slots:
         window.findChild<QTabWidget*>()->setCurrentIndex(1);
         auto& a = const_cast<ProjectClient&>(window.project(0)->client());
         auto& b = const_cast<ProjectClient&>(window.project(1)->client());
-        const auto pid = static_cast<pid_t>(pidOf(b.path()));
-        QVERIFY(::kill(pid, SIGSTOP) == 0);
+        const Process host(pidOf(b.path()));
+        QVERIFY(host.hold());
         action(window, qPrintable(entry))->trigger();
         QVERIFY(chooseFile(window, file(name)));
         window.findChild<QTabWidget*>()->setCurrentIndex(0);
@@ -19525,7 +19523,7 @@ private slots:
         QVERIFY(a.isOccupied());
         window.close();
         QTest::qWait(300);
-        QVERIFY(::kill(pid, SIGCONT) == 0);
+        QVERIFY(host.goOn());
         const auto isAsked = [&] {
             for (const QMessageBox* box : window.findChildren<QMessageBox*>())
                 if (box->text().contains(str("There is a file named")))
@@ -19567,9 +19565,9 @@ private slots:
             window.openProject(file(name));
         QVERIFY(shows(window, 0) && shows(window, 1) && shows(window, 2));
         QVERIFY(draw(window, 1, 200) && draw(window, 2, 200));
-        const auto pid = static_cast<pid_t>(pidOf(window.project(1)->client().path()));
+        const Process host(pidOf(window.project(1)->client().path()));
         window.findChild<QTabWidget*>()->setCurrentIndex(1);
-        QCOMPARE(::kill(pid, SIGSTOP), 0);
+        QVERIFY(host.hold());
         action(window, qPrintable(entry))->trigger();
         QVERIFY(chooseFile(window, file(entry == u"Save As..." ? "none/x.hbl" : "none/x.svg")));
         window.findChild<QTabWidget*>()->setCurrentIndex(2);
@@ -19582,7 +19580,7 @@ private slots:
             return found;
         };
         QVERIFY(until([&] { return boxWith("Save the changes to a"); }));
-        QCOMPARE(::kill(pid, SIGCONT), 0);
+        QVERIFY(host.goOn());
         QVERIFY(until([&] { return boxWith("was not "); }));
         QVERIFY(boxWith("Save the changes to a")); // that one is still to be answered
         QVERIFY(press(boxWith("Save the changes to a"), qPrintable(answer)));
@@ -19632,10 +19630,10 @@ private slots:
         auto* tabs = window.findChild<QTabWidget*>();
         const QPointer<ProjectTab> a = window.project(0);
         const QPointer<ProjectTab> b = window.project(1);
-        const auto pidA = static_cast<pid_t>(pidOf(a->client().path()));
-        const auto pidB = static_cast<pid_t>(pidOf(b->client().path()));
+        const Process hostA(pidOf(a->client().path()));
+        const Process hostB(pidOf(b->client().path()));
         const bool isRefused = what != u"cross" && what != u"host dies";
-        QCOMPARE(::kill(pidB, SIGSTOP), 0);
+        QVERIFY(hostB.hold());
         action(window, "Export Sheet...")->trigger();
         QVERIFY(chooseFile(window, file(isRefused ? "none/b.svg" : "b.svg")));
         tabs->setCurrentIndex(0);
@@ -19646,8 +19644,8 @@ private slots:
             emit tabs->tabCloseRequested(1);
         QTest::qWait(200);
         if (what == u"own host dies")
-            QCOMPARE(::kill(pidA, SIGKILL), 0);
-        QCOMPARE(::kill(pidB, what == u"host dies" ? SIGKILL : SIGCONT), 0);
+            QVERIFY(hostA.kill());
+        QVERIFY(what == u"host dies" ? hostB.kill() : hostB.goOn());
         if (!isRefused) {
             QVERIFY(until([&] { return window.projectCount() == 0 && !window.isVisible(); }));
             return;
@@ -19681,8 +19679,8 @@ private slots:
         window.openProject(file("a.hbl"));
         window.openProject(file("b.hbl"));
         QVERIFY(shows(window, 0) && shows(window, 1));
-        const auto pid = static_cast<pid_t>(pidOf(window.project(1)->client().path()));
-        QCOMPARE(::kill(pid, SIGSTOP), 0);
+        const Process host(pidOf(window.project(1)->client().path()));
+        QVERIFY(host.hold());
         action(window, "Export Sheet...")->trigger();
         QVERIFY(chooseFile(window, file("c.svg")));
         window.findChild<QTabWidget*>()->setCurrentIndex(0);
@@ -19691,7 +19689,7 @@ private slots:
         window.close();
         window.close(); // twice quickly is once
         QTest::qWait(200);
-        QCOMPARE(::kill(pid, SIGCONT), 0);
+        QVERIFY(host.goOn());
         QMessageBox* box = question(window);
         QVERIFY(box && box->text().contains(str("There is a file named")));
         // Nobody can do this with the mouse: the question is modal.
@@ -19721,11 +19719,11 @@ private slots:
         window.openProject(file("a.hbl"));
         window.openProject(file("b.hbl"));
         QVERIFY(shows(window, 0) && shows(window, 1));
-        const auto pidA = static_cast<pid_t>(pidOf(window.project(0)->client().path()));
-        const auto pidB = static_cast<pid_t>(pidOf(window.project(1)->client().path()));
+        const Process hostA(pidOf(window.project(0)->client().path()));
+        const Process hostB(pidOf(window.project(1)->client().path()));
         for (const int i : {1, 0}) {
             window.findChild<QTabWidget*>()->setCurrentIndex(i);
-            QCOMPARE(::kill(i == 1 ? pidB : pidA, SIGSTOP), 0);
+            QVERIFY((i == 1 ? hostB : hostA).hold());
             action(window, "Export Sheet...")->trigger();
             QVERIFY(chooseFile(window, file(i == 1 ? "none/b.svg" : "a.svg")));
         }
@@ -19738,11 +19736,11 @@ private slots:
             return found;
         };
         QVERIFY(until([&] { return boxWith("Close a"); }));
-        QCOMPARE(::kill(pidB, SIGCONT), 0);
+        QVERIFY(hostB.goOn());
         QVERIFY(until([&] { return boxWith("b.svg was not exported"); }));
         QVERIFY(boxWith("Close a"));
         QVERIFY(press(boxWith("Close a"), qPrintable(answer)));
-        QCOMPARE(::kill(pidA, SIGCONT), 0);
+        QVERIFY(hostA.goOn());
         const int left = answer == u"Cancel" ? 2 : 1;
         QVERIFY(until([&] { return window.projectCount() == left; }));
         QTest::qWait(1500);
@@ -19774,8 +19772,8 @@ private slots:
                  QString());
         QCOMPARE(run(b, "project.save", {{str("path"), b.path()}, {str("overwrite"), false}}),
                  QString());
-        const auto pid = static_cast<pid_t>(pidOf(b.path()));
-        QCOMPARE(::kill(pid, SIGSTOP), 0);
+        const Process host(pidOf(b.path()));
+        QVERIFY(host.hold());
         action(window, "Export Sheet...")->trigger();
         QVERIFY(chooseFile(window, file("b.dxf")));
         tabs->setCurrentIndex(0);
@@ -19783,7 +19781,7 @@ private slots:
         QVERIFY(chooseFile(window, file("slow.svg")));
         window.close();
         QTest::qWait(100);
-        QCOMPARE(::kill(pid, SIGCONT), 0);
+        QVERIFY(host.goOn());
         QMessageBox* box = question(window);
         QVERIFY(box && box->text().contains(str("Not exactly as in the project")));
         QVERIFY(until([&] { return window.projectCount() < 2; }));
@@ -19986,8 +19984,8 @@ private slots:
         window.openProject(file("b.hbl"));
         QVERIFY(shows(window, 0) && shows(window, 1));
         QVERIFY(drawCurve(window, 0, false) && drawCurve(window, 1, true));
-        const auto pid = static_cast<pid_t>(pidOf(window.project(1)->client().path()));
-        QCOMPARE(::kill(pid, SIGSTOP), 0);
+        const Process host(pidOf(window.project(1)->client().path()));
+        QVERIFY(host.hold());
         for (const int i : {1, 0}) {
             window.findChild<QTabWidget*>()->setCurrentIndex(i);
             action(window, "Export Sheet...")->trigger();
@@ -19997,7 +19995,7 @@ private slots:
         QVERIFY(press(question(window), "Close Without Waiting"));
         QVERIFY(until([&] { return !boxesWith(window, "Save the changes to a").isEmpty(); }));
         QVERIFY(until([&] { return boxesWith(window, "Not exactly").size() == 1; }));
-        QCOMPARE(::kill(pid, SIGCONT), 0);
+        QVERIFY(host.goOn());
         QVERIFY(until([&] { return boxesWith(window, "Not exactly").size() == 2; }));
         QTest::qWait(300);
         QCOMPARE(window.projectCount(), 2);
@@ -20032,13 +20030,13 @@ private slots:
         window.openProject(file("b.hbl"));
         window.openProject(file("a.hbl"));
         QVERIFY(shows(window, 0) && shows(window, 1) && drawCurve(window, 1, isSaved));
-        const auto pid = static_cast<pid_t>(pidOf(window.project(1)->client().path()));
-        QCOMPARE(::kill(pid, SIGSTOP), 0);
+        const Process host(pidOf(window.project(1)->client().path()));
+        QVERIFY(host.hold());
         action(window, "Export Sheet...")->trigger();
         QVERIFY(chooseFile(window, file("a.dxf")));
         window.close();
         QVERIFY(press(question(window), "Close Without Waiting"));
-        QCOMPARE(::kill(pid, SIGCONT), 0);
+        QVERIFY(host.goOn());
         if (!isSaved) {
             QVERIFY(until([&] {
                 return !boxesWith(window, "Save the changes").isEmpty() ||

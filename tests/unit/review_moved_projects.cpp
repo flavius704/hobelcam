@@ -7,6 +7,7 @@
 #include "shell/project_client.h"
 #include "shell/project_tab.h"
 #include "support/peer.h"
+#include "support/process_control.h"
 #include "support/widget_test_main.h"
 
 #include <QAbstractButton>
@@ -17,8 +18,6 @@
 #include <QTemporaryDir>
 #include <QTest>
 
-#include <signal.h>
-
 #include <algorithm>
 #include <memory>
 #include <optional>
@@ -28,6 +27,7 @@ using namespace hobel::shell;
 using hobel::proto::Mode;
 using hobel::proto::ProjectPath;
 using hobel::test::obj;
+using hobel::test::Process;
 using hobel::test::str;
 
 namespace {
@@ -101,8 +101,7 @@ class MovedProjectsReview : public QObject {
     static bool killHost(const QString& path) {
         const auto known = ProjectPath::of(path, ProjectPath::For::Existing);
         const auto entry = proto::Registry::open().value().find(known.value());
-        return entry && entry.value() &&
-               ::kill(static_cast<pid_t>(entry.value()->pid), SIGKILL) == 0;
+        return entry && entry.value() && Process(entry.value()->pid).kill();
     }
     // As if the clock had been set back before it was written. True also if there is no such data.
     static bool makeOlder(const QString& path) {
