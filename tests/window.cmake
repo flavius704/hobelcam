@@ -61,7 +61,7 @@ target_compile_definitions(tst_unsaved_work PRIVATE HOBEL_PROGRAM="$<TARGET_FILE
 add_dependencies(tst_unsaved_work hobel)
 hobel_test(review_window_older SOURCES unit/review_window_older.cpp support/peer.h
     support/widget_test_main.h
-    DEPENDS hobel_shell PARTS 6)
+    DEPENDS hobel_shell PARTS 8)
 target_compile_definitions(review_window_older PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>")
 add_dependencies(review_window_older hobel)
 if(UNIX) # hosts are stopped with signals

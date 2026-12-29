@@ -1085,17 +1085,23 @@ private slots:
                  qPrintable(str("%1 | %2| %3").arg(said, told(expected), told(done))));
     }
 
+private:
+    static constexpr int kSeveralShares = 8;
+
     // Several things done before the host answers come to the same as one after the other, or the
     // window says what was left out. While it closes, and while only the picture is behind.
-    void severalWhileTheHostIsBusy_data() {
+    // Each function takes every eighth: together they last minutes, and a part of a test program
+    // is made of whole functions.
+    void addSeveral(int share) {
+        int number = 0;
         QTest::addColumn<QString>("tool");
         QTest::addColumn<QString>("steps");
         QTest::addColumn<bool>("isClosing");
-        const auto add = [](const char* name, const char* tool, const char* steps) {
+        const auto add = [&](const char* name, const char* tool, const char* steps) {
             // While it closes, the menu may offer neither Undo nor another tool.
             const bool needsMenu = str(steps).contains(u"undo") || str(steps).contains(u"tool ");
             for (const bool isClosing : {true, false})
-                if (!isClosing || !needsMenu)
+                if ((!isClosing || !needsMenu) && number++ % kSeveralShares == share)
                     QTest::addRow("%s, %s", name, isClosing ? "closing" : "behind")
                         << str(tool) << str(steps) << isClosing;
         };
@@ -1235,7 +1241,7 @@ private slots:
         add("a node after it was removed", nodes, "remove; drag 10 10 5 60; drag 60 40 90 70");
         add("two nodes and a frame", nodes, "key; drag 60 40 90 70; drag 300 300 5 35; key");
     }
-    void severalWhileTheHostIsBusy() {
+    void doSeveral() {
         QFETCH(const QString, tool);
         QFETCH(const QString, steps);
         QFETCH(const bool, isClosing);
@@ -1454,6 +1460,24 @@ private slots:
         if (done != expected && !isTold)
             QFAIL(qPrintable(str("%1\n%2\n%3").arg(told(expected), told(done), said.join(u'|'))));
     }
+
+private slots:
+    void severalWhileTheHostIsBusy1_data() { addSeveral(0); }
+    void severalWhileTheHostIsBusy1() { doSeveral(); }
+    void severalWhileTheHostIsBusy2_data() { addSeveral(1); }
+    void severalWhileTheHostIsBusy2() { doSeveral(); }
+    void severalWhileTheHostIsBusy3_data() { addSeveral(2); }
+    void severalWhileTheHostIsBusy3() { doSeveral(); }
+    void severalWhileTheHostIsBusy4_data() { addSeveral(3); }
+    void severalWhileTheHostIsBusy4() { doSeveral(); }
+    void severalWhileTheHostIsBusy5_data() { addSeveral(4); }
+    void severalWhileTheHostIsBusy5() { doSeveral(); }
+    void severalWhileTheHostIsBusy6_data() { addSeveral(5); }
+    void severalWhileTheHostIsBusy6() { doSeveral(); }
+    void severalWhileTheHostIsBusy7_data() { addSeveral(6); }
+    void severalWhileTheHostIsBusy7() { doSeveral(); }
+    void severalWhileTheHostIsBusy8_data() { addSeveral(7); }
+    void severalWhileTheHostIsBusy8() { doSeveral(); }
 
     // Another program moves the outline while two nodes are on their way.
     void nodesMovedByAnotherProgramMeanwhile_data() {
