@@ -15,6 +15,7 @@
 
 #include <cstdio>
 #include <memory>
+#include <vector>
 
 using hobel::test::letWriteInto;
 using hobel::test::Process;
@@ -38,6 +39,22 @@ int tick() {
     live('a');
     return 0;
 }
+
+#ifdef Q_OS_WIN
+// Lets nobody open this process or thread any more, whoever asks. False if it does not work.
+bool refuse(HANDLE object) {
+    ACL none{};
+    return object && ::InitializeAcl(&none, sizeof none, ACL_REVISION) &&
+           ::SetSecurityInfo(object, SE_KERNEL_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr,
+                             &none, nullptr) == ERROR_SUCCESS;
+}
+std::vector<DWORD> threadsOf(const QProcess& process) {
+    std::vector<DWORD> all;
+    hobel::test::detail::eachThread(static_cast<DWORD>(process.processId()),
+                                    [&](DWORD thread) { all.push_back(thread); });
+    return all;
+}
+#endif
 
 } // namespace
 
@@ -117,6 +134,58 @@ private slots:
     void nobody() {
         const Process none(0);
         QVERIFY(!none.hold() && !none.goOn() && !none.kill());
+        QVERIFY(none.hasEnded() && Process(-1).hasEnded());
+    }
+    // Whoever may not touch a program must not take it for ended.
+    void refusedProcessStillRuns() {
+#ifdef Q_OS_WIN
+        using hobel::test::detail::owned;
+        QProcess process;
+        QVERIFY(start(process));
+        const auto pid = static_cast<DWORD>(process.processId());
+        const Process before(pid);
+        QVERIFY(refuse(owned(::OpenProcess(WRITE_DAC, FALSE, pid)).get()));
+        if (owned(::OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pid))) {
+            QVERIFY(before.kill());
+            QVERIFY(process.waitForFinished());
+            QSKIP("Nothing is refused to this user.");
+        }
+        const Process refused(pid);
+        const bool isEnded = refused.hasEnded();
+        const bool isKilled = refused.kill();
+        QVERIFY(before.kill());
+        QVERIFY(process.waitForFinished());
+        QVERIFY(!isEnded && !isKilled);
+#else
+        // The first program of the system runs as long as the system does. It is only asked for.
+        QVERIFY(!Process(1).hasEnded());
+#endif
+    }
+    // One thread that cannot be held is enough: then none is, and the program goes on.
+    void allThreadsOrNone() {
+#ifdef Q_OS_WIN
+        using hobel::test::detail::owned;
+        QProcess process;
+        QVERIFY(start(process));
+        const std::vector<DWORD> threads = threadsOf(process);
+        QVERIFY(threads.size() >= 2);
+        const DWORD last = threads.back(); // the others are held before it
+        QVERIFY(refuse(owned(::OpenThread(WRITE_DAC, FALSE, last)).get()));
+        const Process other(process.processId());
+        const bool isRefused = !owned(::OpenThread(THREAD_SUSPEND_RESUME, FALSE, last));
+        const bool isHeld = other.hold();
+        const bool isAlive = lives(process);
+        const bool isGoing = other.goOn();
+        QVERIFY(other.kill());
+        QVERIFY(process.waitForFinished());
+        if (!isRefused)
+            QSKIP("Nothing is refused to this user.");
+        QVERIFY(!isHeld);
+        QVERIFY(isAlive);
+        QVERIFY(!isGoing);
+#else
+        QSKIP("A signal holds all threads at once.");
+#endif
     }
 
     void closedFolder() {
