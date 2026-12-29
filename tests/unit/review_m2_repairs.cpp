@@ -5,7 +5,9 @@
 #include "io/pdf_read.h"
 #include "io/svg_read.h"
 #include "support/test_parts.h"
+#include "support/work_timer.h"
 
+#include <QFile>
 #include <QStringEncoder>
 #include <QTest>
 
@@ -17,8 +19,8 @@
 #include <utility>
 #include <vector>
 
-#ifdef Q_OS_LINUX
-#include <sys/resource.h>
+#ifdef __GLIBC__
+#include <malloc.h>
 #endif
 
 using namespace hobel;
@@ -28,8 +30,17 @@ using namespace Qt::StringLiterals;
 namespace {
 
 // Far more than any of these files needs, also with a sanitizer on a busy machine.
-constexpr std::chrono::seconds kPatience{20};
+constexpr std::chrono::seconds kPatience{hobel::test::kIsSanitized ? 120 : 20};
 constexpr qint64 kMostMemory = 1000; // MiB
+
+// What the readers take by default. With the sanitizers less work is allowed, as only the time
+// depends on it: the limit is met in the same places.
+template <typename Options> Options asByDefault() {
+    Options options;
+    if (hobel::test::kIsSanitized)
+        options.mostWork /= 16;
+    return options;
+}
 
 // Whether the reader comes to an end. One that does not is left behind, as nothing can stop it.
 bool ends(const std::function<void()>& read, std::chrono::seconds patience = kPatience) {
@@ -42,14 +53,28 @@ bool ends(const std::function<void()>& read, std::chrono::seconds patience = kPa
     return end.wait_for(patience) == std::future_status::ready;
 }
 
-// The most this program has had so far, in MiB. 0 where it is not known.
+// The most this program has had at once, in MiB. 0 where it is not known.
 qint64 peakMemory() {
-#ifdef Q_OS_LINUX
-    rusage usage{};
-    if (getrusage(RUSAGE_SELF, &usage) == 0)
-        return usage.ru_maxrss / 1024;
-#endif
+    QFile status(u"/proc/self/status"_s);
+    if (status.open(QIODevice::ReadOnly))
+        for (const QByteArray& line : status.readAll().split('\n'))
+            if (line.startsWith("VmHWM:"))
+                return line.sliced(6).simplified().split(' ').front().toLongLong() / 1024;
     return 0;
+}
+
+// Forgets what the tests before this one have taken, and says what is in use now. Otherwise the
+// highest of them would hide what comes next, and it would depend on the part which they are.
+qint64 peakFromNow() {
+#ifdef __GLIBC__
+    ::malloc_trim(0); // what is free but kept would hide as much of what comes next
+#endif
+#ifdef Q_OS_LINUX
+    QFile clear(u"/proc/self/clear_refs"_s);
+    if (!clear.open(QIODevice::WriteOnly | QIODevice::Unbuffered) || clear.write("5") != 1)
+        qWarning("The highest use of memory cannot be reset.");
+#endif
+    return peakMemory();
 }
 
 QByteArray repeated(int count, const std::function<QByteArray(int)>& part) {
@@ -99,7 +124,10 @@ private slots:
     // it draws the next one.
     void formsThatKeepOperands() {
         constexpr int kForms = 16;
-        const QByteArray operand = '[' + QByteArray("<</a<<>>>>").repeated(300'000) + ']';
+        // With sanitizers the whole takes seven minutes. A third of it says less about the memory
+        // there; the run without them asks for all of it.
+        const int pieces = hobel::test::kIsSanitized ? 100'000 : 300'000;
+        const QByteArray operand = '[' + QByteArray("<</a<<>>>>").repeated(pieces) + ']';
         const auto name = [](int i) { return "/F" + QByteArray::number(i); };
         const QByteArray names = repeated(
             kForms, [&](int i) { return name(i) + ' ' + QByteArray::number(10 + i) + " 0 R"; });
@@ -125,7 +153,7 @@ private slots:
     // Qt compares each default attribute with all others.
     void manyDefaults() {
         const QByteArray file = svgOf("<g/>", defaults(80'000));
-        QVERIFY(ends([file] { readSvg(file, {}); }));
+        QVERIFY(ends([file] { readSvg(file, asByDefault<SvgOptions>()); }));
     }
 
     // Every line is gone through for each of the views around it.
@@ -135,7 +163,7 @@ private slots:
             svgOf(QByteArray("<svg width=\"9\" height=\"9\">").repeated(kDeep) + "<path d=\"M1 1" +
                   QByteArray("h1v1h-1v-1").repeated(700'000) + "\"/>" +
                   QByteArray("</svg>").repeated(kDeep));
-        QVERIFY(ends([file] { readSvg(file, {}); }));
+        QVERIFY(ends([file] { readSvg(file, asByDefault<SvgOptions>()); }));
     }
 
     void copiesInSvg_data() {
@@ -153,7 +181,7 @@ private slots:
         QFETCH(int, copies);
         const QByteArray file = svgOf("<g id=\"a\">" + copied + "</g>" +
                                       QByteArray("<use href=\"#a\"/>").repeated(copies));
-        QVERIFY(ends([file] { readSvg(file, {}); }));
+        QVERIFY(ends([file] { readSvg(file, asByDefault<SvgOptions>()); }));
     }
 
     // The name of a layer of the file is put before each of its colours.
@@ -322,7 +350,7 @@ private slots:
         const QByteArray file = "0\nSECTION\n2\nENTITIES\n0\nLINE\n8\n" +
                                 QByteArray("\\U+00e9").repeated(140'000) +
                                 "\n10\n0\n20\n0\n11\n5\n21\n0\n0\nENDSEC\n0\nEOF\n";
-        QVERIFY(ends([file] { readDxf(file, {}); }));
+        QVERIFY(ends([file] { readDxf(file, asByDefault<DxfOptions>()); }));
     }
 
     // Packed, this is a file of 4 kB. The numbers belong to no instruction, and the form is drawn
@@ -366,7 +394,7 @@ private slots:
                    {3, "<</Type/Page/Contents 4 0 R/Resources<<" + resources + ">>>>"},
                    {4, streamOf(qCompress(content, 9).sliced(4), "/Filter/FlateDecode")},
                    {5, named}});
-        QVERIFY(ends([file] { readPdf(file, {}); }, std::chrono::seconds(40)));
+        QVERIFY(ends([file] { readPdf(file, asByDefault<PdfOptions>()); }, 2 * kPatience));
     }
     // Eight spaces of 32 inks, each a mixture of the next, with 32 numbers of 32 bits to look up.
     void coloursMixedOfMixedInks() {
@@ -390,7 +418,7 @@ private slots:
                                            " 5 0 R]"});
         const QByteArray file = pdfOf(objects);
         QVERIFY(file.size() < 20'000);
-        QVERIFY(ends([file] { readPdf(file, {}); }, std::chrono::seconds(40)));
+        QVERIFY(ends([file] { readPdf(file, asByDefault<PdfOptions>()); }, 2 * kPatience));
     }
     // Each space keeps the names of its inks. Here they all are one name, in a file of 14 kB when
     // packed. 10000 spaces would take more than 4 GB.
@@ -410,7 +438,7 @@ private slots:
                 {10 + i, "[/DeviceN 7 0 R" +
                              (i < 7 ? ' ' + QByteArray::number(11 + i) + " 0 R" : "/DeviceCMYK") +
                              ']'});
-        const qint64 before = peakMemory();
+        const qint64 before = peakFromNow();
         readPdf(pdfOf(objects), {});
         QVERIFY2(peakMemory() < before + 400, qPrintable(QString::number(peakMemory())));
     }
@@ -428,7 +456,7 @@ private slots:
                                            QByteArray::number(i + 1 < kLists ? 11 + i : 3) +
                                            " 0 R" + QByteArray(1'900'000, '/') + "]>>"});
         const QByteArray file = pdfOf(objects);
-        const qint64 before = peakMemory();
+        const qint64 before = peakFromNow();
         readPdf(file, {});
         QVERIFY2(peakMemory() < before + 800, qPrintable(QString::number(peakMemory())));
     }
@@ -441,7 +469,7 @@ private slots:
                    {4, streamOf(repeated(8'000'000, [](int i) {
                         return '/' + QByteArray::number(i, 36) + " cs ";
                     }))}});
-        const qint64 before = peakMemory();
+        const qint64 before = peakFromNow();
         readPdf(file, {});
         QVERIFY2(peakMemory() < before + 800, qPrintable(QString::number(peakMemory())));
     }
@@ -463,7 +491,7 @@ private slots:
                                  streamOf("n " + path + (i + 1 < kForms ? name(i + 1) + " Do" : ""),
                                           "/Type/XObject/Subtype/Form/BBox[0 0 99 99]"));
         const QByteArray file = pdfOf(objects);
-        const qint64 before = peakMemory();
+        const qint64 before = peakFromNow();
         readPdf(file, {});
         QVERIFY2(peakMemory() < before + 800, qPrintable(QString::number(peakMemory())));
     }
@@ -497,7 +525,7 @@ private slots:
         for (int i = 0; i < kObjects; ++i)
             objects.emplace_back(10 + i, brackets);
         const QByteArray file = pdfOf(objects);
-        const qint64 before = peakMemory();
+        const qint64 before = peakFromNow();
         readPdf(file, {});
         QVERIFY2(peakMemory() < before + 1000, qPrintable(QString::number(peakMemory())));
     }
@@ -557,7 +585,7 @@ private slots:
         // Without its table, so that the reader looks for the objects by itself.
         const QByteArray file = all.first(all.lastIndexOf("xref\n1 1\n"));
         QVERIFY(file.size() < 200'000);
-        QVERIFY(ends([file] { readPdf(file, {}); }));
+        QVERIFY(ends([file] { readPdf(file, asByDefault<PdfOptions>()); }));
     }
 
     // The two numbers behind each dictionary could be a reference, and the comment behind them goes
@@ -567,7 +595,7 @@ private slots:
                                 "obj<</Type/Pages/Kids[]>>\n"
                                 "endobj\n" +
                                 QByteArray("9 0 obj<<>>1 1 %").repeated(100'000);
-        QVERIFY(ends([file] { readPdf(file, {}); }));
+        QVERIFY(ends([file] { readPdf(file, asByDefault<PdfOptions>()); }));
     }
 
     // Behind the last object. Whether there is one more must not be looked up again for each word.
@@ -576,7 +604,7 @@ private slots:
                                 "obj<</Type/Pages/Kids[]>>\n"
                                 "endobj\n" +
                                 QByteArray("trailer ").repeated(200'000);
-        QVERIFY(ends([file] { readPdf(file, {}); }));
+        QVERIFY(ends([file] { readPdf(file, asByDefault<PdfOptions>()); }));
     }
 
     // Each table names the next one, and has a text without an end, so it goes on to the end of
@@ -592,7 +620,7 @@ private slots:
             head + repeated(30'000, [&](int i) { return table(head.size() + size * (i + 1)); }) +
             "\nstartxref " + QByteArray::number(head.size());
         QVERIFY(file.size() < 1'000'000);
-        QVERIFY(ends([file] { readPdf(file, {}); }));
+        QVERIFY(ends([file] { readPdf(file, asByDefault<PdfOptions>()); }));
     }
 
     // The length of each stream is said to be in the next one, which has to be read for it.
@@ -604,7 +632,7 @@ private slots:
             objects.emplace_back(i, "<</Length " + QByteArray::number(i + 1) +
                                         " 0 R>>stream\n0 0 m 9 9 l S\nendstream");
         const QByteArray file = pdfOf(objects);
-        QVERIFY(ends([file] { readPdf(file, {}); }));
+        QVERIFY(ends([file] { readPdf(file, asByDefault<PdfOptions>()); }));
     }
 
     // 60 kB when packed. Nine tables use the same stream, and it has a row for each byte.
@@ -624,7 +652,7 @@ private slots:
                                 repeated(9, [&](int i) { return table(first + size * (i + 1)); }) +
                                 "\nstartxref " + QByteArray::number(first);
         QVERIFY(file.size() < 100'000);
-        QVERIFY(ends([file] { readPdf(file, {}); }));
+        QVERIFY(ends([file] { readPdf(file, asByDefault<PdfOptions>()); }));
     }
 
 private:
@@ -639,7 +667,7 @@ private:
                    {4, packed(QByteArray("/F Do ").repeated(times), {})},
                    {5, packed(content, "/Type/XObject/Subtype/Form/BBox[0 0 99 99]")}});
         QVERIFY(file.size() < 20'000);
-        QVERIFY(ends([file] { readPdf(file, {}); }, std::chrono::seconds(60)));
+        QVERIFY(ends([file] { readPdf(file, asByDefault<PdfOptions>()); }, 3 * kPatience));
     }
 };
 

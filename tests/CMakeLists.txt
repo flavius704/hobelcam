@@ -42,8 +42,8 @@ if(HOBEL_SANITIZE)
 endif()
 hobel_test(tst_corner SOURCES unit/tst_corner.cpp DEPENDS hobel_geom)
 hobel_test(tst_offset SOURCES unit/tst_offset.cpp DEPENDS hobel_geom PARTS 4)
-hobel_test(tst_parallel SOURCES unit/tst_parallel.cpp DEPENDS hobel_geom PARTS 3)
-hobel_test(tst_goes_on SOURCES unit/tst_goes_on.cpp DEPENDS hobel_geom PARTS 2)
+hobel_test(tst_parallel SOURCES unit/tst_parallel.cpp DEPENDS hobel_geom PARTS 14)
+hobel_test(tst_goes_on SOURCES unit/tst_goes_on.cpp DEPENDS hobel_geom PARTS 8)
 hobel_test(tst_command SOURCES unit/tst_command.cpp DEPENDS hobel_doc)
 hobel_test(review_move_reorder SOURCES unit/review_move_reorder.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
@@ -74,7 +74,7 @@ hobel_test(review_older_repairs SOURCES unit/review_older_repairs.cpp unit/doc_s
 hobel_test(review_older_commands SOURCES unit/review_older_commands.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
 hobel_test(review_stopping_paths SOURCES unit/review_stopping_paths.cpp unit/doc_samples.h
-    DEPENDS hobel_doc)
+    DEPENDS hobel_doc PARTS 3)
 hobel_test(review_node_commands SOURCES unit/review_node_commands.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
 target_compile_options(review_node_commands PRIVATE -UQT_NO_CAST_FROM_ASCII)
@@ -138,7 +138,7 @@ hobel_test(tst_file_writer SOURCES unit/tst_file_writer.cpp unit/doc_samples.h
     DEPENDS hobel_hobel)
 hobel_test(tst_doc_transform SOURCES unit/tst_doc_transform.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
-hobel_test(tst_text SOURCES unit/tst_text.cpp unit/doc_samples.h DEPENDS hobel_text)
+hobel_test(tst_text SOURCES unit/tst_text.cpp unit/doc_samples.h DEPENDS hobel_text PARTS 5)
 hobel_test(review_long_lines SOURCES unit/review_long_lines.cpp DEPENDS hobel_text)
 hobel_test(review_font_names SOURCES unit/review_font_names.cpp DEPENDS hobel_text)
 hobel_test(review_unnamed_weight SOURCES unit/review_unnamed_weight.cpp DEPENDS hobel_text)
@@ -149,9 +149,10 @@ hobel_test(review_curve_text SOURCES unit/review_curve_text.cpp unit/doc_samples
     DEPENDS hobel_text)
 # Damaged files, odd fonts, refusals, giving up (40 s).
 hobel_test(review_curve_breaks SOURCES unit/review_curve_breaks.cpp unit/doc_samples.h
-    DEPENDS hobel_text hobel_io)
+    DEPENDS hobel_text hobel_io PARTS 4)
 # Every kind of command that adds, at both limits of a project (12 s).
-hobel_test(review_limits SOURCES unit/review_limits.cpp unit/doc_samples.h DEPENDS hobel_doc)
+hobel_test(review_limits SOURCES unit/review_limits.cpp unit/doc_samples.h DEPENDS hobel_doc
+    PARTS 11)
 hobel_test(tst_inflate SOURCES unit/tst_inflate.cpp DEPENDS hobel_io)
 hobel_test(tst_json SOURCES unit/tst_json.cpp DEPENDS hobel_io)
 hobel_test(tst_proto SOURCES unit/tst_proto.cpp DEPENDS hobel_proto)
@@ -165,7 +166,7 @@ add_dependencies(tst_host_finder stub_host)
 add_executable(slow_host support/slow_host.cpp)
 target_include_directories(slow_host PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(slow_host PRIVATE hobel_hobel hobel_flags)
-hobel_test(tst_host SOURCES unit/tst_host.cpp support/peer.h DEPENDS hobel_proto)
+hobel_test(tst_host SOURCES unit/tst_host.cpp support/peer.h DEPENDS hobel_proto PARTS 2)
 target_compile_definitions(tst_host PRIVATE HOBEL_SLOW_HOST="$<TARGET_FILE:slow_host>")
 add_dependencies(tst_host slow_host)
 hobel_test(tst_host_files SOURCES unit/tst_host_files.cpp support/peer.h
@@ -180,7 +181,7 @@ target_compile_definitions(review_moved_recovery PRIVATE HOBEL_PROGRAM="$<TARGET
 add_dependencies(review_moved_recovery hobel)
 if(UNIX) # hosts are stopped with signals
   hobel_test(tst_command_line SOURCES unit/tst_command_line.cpp support/peer.h
-      DEPENDS hobel_hobel)
+      DEPENDS hobel_hobel PARTS 3)
   target_compile_definitions(tst_command_line PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>"
       HOBEL_SLOW_HOST="$<TARGET_FILE:slow_host>" HOBEL_DOCS="${PROJECT_SOURCE_DIR}/docs")
   add_dependencies(tst_command_line hobel slow_host)
@@ -199,7 +200,7 @@ if(UNIX) # hosts are stopped with signals
   endif()
   # The protocol's acceptance tests with several clients. They speak it themselves, so without
   # hobel_proto.
-  hobel_test(accept_clients SOURCES unit/accept_clients.cpp DEPENDS Qt6::Network)
+  hobel_test(accept_clients SOURCES unit/accept_clients.cpp DEPENDS Qt6::Network PARTS 6)
   target_compile_definitions(accept_clients PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>")
   add_dependencies(accept_clients hobel)
 endif()
@@ -231,8 +232,9 @@ hobel_test(review_import_readers
 # Reviewer's checks for the pieces an import leaves out because they are too short.
 hobel_test(review_tiny_pieces SOURCES unit/review_tiny_pieces.cpp DEPENDS hobel_io)
 hobel_test(review_m2_readers
-    SOURCES unit/review_m2_readers.cpp support/imported_text.h DEPENDS hobel_io)
-hobel_test(review_m2_repairs SOURCES unit/review_m2_repairs.cpp DEPENDS hobel_io PARTS 5)
+    SOURCES unit/review_m2_readers.cpp support/imported_text.h DEPENDS hobel_io
+    PARTS 2)
+hobel_test(review_m2_repairs SOURCES unit/review_m2_repairs.cpp DEPENDS hobel_io PARTS 7)
 hobel_test(tst_svg_write SOURCES unit/tst_svg_write.cpp support/imported_text.h DEPENDS hobel_io)
 hobel_test(tst_dxf_write SOURCES unit/tst_dxf_write.cpp support/imported_text.h DEPENDS hobel_io)
 hobel_test(review_writers SOURCES unit/review_writers.cpp unit/doc_samples.h DEPENDS hobel_io)
@@ -268,6 +270,7 @@ add_executable(review_cubic_visits unit/review_cubic_visits.cpp)
 target_link_libraries(review_cubic_visits PRIVATE hobel_flags hobel_geom)
 add_test(NAME review_cubic_visits COMMAND review_cubic_visits)
 add_executable(review_fillet unit/review_fillet.cpp)
+target_include_directories(review_fillet PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(review_fillet PRIVATE hobel_flags hobel_geom)
 add_test(NAME review_fillet COMMAND review_fillet)
 # Full of command names and arguments, so with plain string literals.

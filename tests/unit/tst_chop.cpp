@@ -4,6 +4,7 @@
 #include "geom/tolerance.h"
 #include "geom/transform.h"
 #include "support/test_parts.h"
+#include "support/work_timer.h"
 
 #include <QElapsedTimer>
 #include <QTest>
@@ -217,6 +218,8 @@ private slots:
     // A straight line does not fit between them, and every bend needs its room.
     void betweenARoundEdgeAndAHollowOne() {
         for (const double more : {0.0, 1e-4, 0.01}) {
+            if (hobel::test::kIsSanitized && more != 1e-4)
+                continue; // half a minute each in the normal build
             const double outer = 220.0 + more;
             const std::vector<Contour> parts{circle({1250.0, 625.0}, 200.0),
                                              *ContourBuilder({1250.0, 625.0 - outer})
@@ -911,8 +914,9 @@ private slots:
         QCOMPARE(whole.size(), 2u);
         QVERIFY(whole[0].isInterrupted);
         const long all = asked;
-        for (int i = 0; i <= 12; ++i) {
-            most = i == 12 ? all : 1 + all * i / 12;
+        const int times = hobel::test::kIsSanitized ? 2 : 12;
+        for (int i = 0; i <= times; ++i) {
+            most = i == times ? all : 1 + all * i / times;
             asked = 0;
             QVERIFY(chopLines(parts, area, {}, chops, listen).empty());
             QCOMPARE(asked, most);
@@ -963,22 +967,22 @@ private slots:
     void alongVeryManyParts() {
         const Bounds strip{{0.0, 0.0}, {3.0, 100000.0}};
 #ifdef __SANITIZE_ADDRESS__
-        constexpr int kParts = 500; // all of them take over a minute then
+        constexpr int kParts = 250; // all of them take many minutes then
 #else
         constexpr int kParts = 2000;
 #endif
         std::vector<Contour> parts;
         for (int i = 0; i < kParts; ++i)
             parts.push_back(box(i % 2 == 0 ? 2.0 : 0.2, 1.0 + 49.0 * i, 0.8, 0.8));
-        QElapsedTimer clock;
-        clock.start();
+        const hobel::test::WorkTimer clock;
         const auto lines = chopLines(parts, strip, {}, {1, 0, 0.3});
+        const bool isQuick = clock.isWithin(60000);
         const qint64 took = clock.elapsed();
         qInfo("%lld ms", static_cast<long long>(took));
         QCOMPARE(lines.size(), 1u);
         QVERIFY2(runsThrough(lines[0], strip), told(lines[0]));
         QCOMPARE(lines[0].pieces[0].size(), 2u);
-        QVERIFY2(took < 60000, qPrintable(QString::number(took)));
+        QVERIFY2(isQuick, qPrintable(QString::number(took)));
     }
 };
 

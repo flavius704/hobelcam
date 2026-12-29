@@ -1,0 +1,7 @@
+# Leaks in libraries of the system that the leak check of the sanitizer build passes over. Only for
+# what never goes through our code: say here what was found and how.
+#
+# fontconfig 2.17.1 loses 320 bytes in three pieces while it reads its own configuration files, the
+# first time QFontDatabase::addApplicationFontFromData() makes it do so (tst_text, M1-99). The
+# stack is Qt, fontconfig and expat only.
+leak:libfontconfig.so

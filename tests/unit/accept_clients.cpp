@@ -3,7 +3,8 @@
 // The acceptance tests 1 to 4 and 10 of docs/protocol.md, and what else it promises to several
 // clients at once. Written from the document alone, by somebody who has not read the host. So this
 // file speaks the protocol by itself and uses nothing of hobel_proto.
-#include "support/test_main.h"
+#include "support/test_parts.h"
+#include "support/work_timer.h"
 
 #include <QCryptographicHash>
 #include <QDeadlineTimer>
@@ -41,7 +42,8 @@ using namespace Qt::StringLiterals;
 
 namespace {
 
-constexpr int kPatience = 60'000; // only there to end a test that hangs
+constexpr int kPatience =
+    hobel::test::kIsSanitized ? 300'000 : 60'000; // only there to end a test that hangs
 constexpr int kSlowImport = 150'000;
 
 // Ends a test from any depth, so that every host is stopped on the way out.
@@ -1946,7 +1948,9 @@ void AcceptClients::stalledView() {
     const qint64 revision = agent->revision();
     QCOMPARE(revision, 1 + kMoves);
     window->waitForView(revision);
-    QVERIFY2(slowest < 5000, "The others had to wait for it.");
+    // One move of so many lines alone takes about 5 s with the sanitizers.
+    constexpr qint64 kNoWait = hobel::test::kIsSanitized ? 50'000 : 5000;
+    QVERIFY2(slowest < kNoWait, "The others had to wait for it.");
 
     // Views are paced, so it may still be there. Then it must end up with the same picture.
     viewer->resume();
@@ -2380,5 +2384,5 @@ void AcceptClients::closeByAnother() {
     needClosing(*script, "closed"_L1);
 }
 
-HOBEL_TEST_MAIN(AcceptClients)
+HOBEL_PARTS_TEST_MAIN(AcceptClients)
 #include "accept_clients.moc"

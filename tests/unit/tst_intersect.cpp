@@ -862,7 +862,7 @@ void TestIntersect::cubicsThatStandStill() {
         QVERIFY2(onlyTheEnds(steady, still), qPrintable(QString::number(i)));
     }
     // The second pair alone took longer. All of this takes far less, also with sanitizers.
-    QVERIFY(timer.elapsed() < 10'000);
+    QVERIFY(timer.isWithin(10'000));
 }
 
 // The same curve twice, one a few nanometres beside the other. They are within the tolerance of

@@ -5,7 +5,8 @@
 #include "io/pdf_read.h"
 #include "io/svg_read.h"
 #include "support/imported_text.h"
-#include "support/test_main.h"
+#include "support/test_parts.h"
+#include "support/work_timer.h"
 
 #include <QStringConverter>
 #include <QTest>
@@ -27,7 +28,16 @@ using namespace Qt::StringLiterals;
 namespace {
 
 // Far more than any of these files needs, also with a sanitizer on a busy machine.
-constexpr std::chrono::seconds kPatience{20};
+constexpr std::chrono::seconds kPatience{hobel::test::kIsSanitized ? 120 : 20};
+
+// What the readers take by default. With the sanitizers less work is allowed, as only the time
+// depends on it: the limit is met in the same places.
+template <typename Options> Options asByDefault() {
+    Options options;
+    if (hobel::test::kIsSanitized)
+        options.mostWork /= 16;
+    return options;
+}
 
 // Whether the reader comes to an end. One that does not is left behind, as nothing can stop it.
 bool ends(const std::function<void()>& read) {
@@ -95,7 +105,7 @@ private slots:
         const QByteArray file = pdfOf({{1, "<</Type/Catalog/Pages 2 0 R>>"},
                                        {2, "<</Type/Pages/Kids 3 0 R>>"},
                                        {3, "[<</Kids 3 0 R>>]"}});
-        QVERIFY(ends([file] { readPdf(file, {}); }));
+        QVERIFY(ends([file] { readPdf(file, asByDefault<PdfOptions>()); }));
     }
 
     // Each object reaches to the end of the file, and what it costs is counted only afterwards.
@@ -108,7 +118,7 @@ private slots:
         for (int i = 0; i < kCount; ++i)
             objects.emplace_back(i + 10, "[~");
         const QByteArray file = pdfOf(objects);
-        QVERIFY(ends([file] { readPdf(file, {}); }));
+        QVERIFY(ends([file] { readPdf(file, asByDefault<PdfOptions>()); }));
     }
 
     // One long list, gone through again for every name it has.
@@ -126,10 +136,11 @@ private slots:
                    {6, "<</Type/OCMD/OCGs 7 0 R>>"},
                    {7, '[' + QByteArray("0 ").repeated(1'000'000) + ']'},
                    {8, "<</Type/OCG/Name(a)>>"}});
-        QVERIFY(ends([file] { readPdf(file, {}); }));
+        QVERIFY(ends([file] { readPdf(file, asByDefault<PdfOptions>()); }));
     }
 
-    // Each name of a colour space reads its function again, and keeps what it has read.
+    // Each name of a colour space reads its function again, and keeps what it has read. This is
+    // read to its end, so a lower limit would test something else.
     void coloursWithLongLists() {
         const auto name = [](int i) { return "/C" + QByteArray::number(i); };
         const QByteArray names = repeated(600, [&](int i) { return name(i) + " 5 0 R"; });
@@ -170,8 +181,11 @@ private slots:
 
     // The parts of all operands before one operator are counted together. It would take 6 GB.
     void manyLongOperands() {
-        const QByteArray content = ('[' + QByteArray("[]").repeated(1'000'000) + ']').repeated(63) +
-                                   " x 10 10 m 20 20 l S\n";
+        // With the sanitizers the whole takes 26 minutes, and a tenth reads by the same ways.
+        const int lists = hobel::test::kIsSanitized ? 6 : 63;
+        const QByteArray content =
+            ('[' + QByteArray("[]").repeated(1'000'000) + ']').repeated(lists) +
+            " x 10 10 m 20 20 l S\n";
         const QByteArray file = pdfOf({{1, "<</Type/Catalog/Pages 2 0 R>>"},
                                        {2, "<</Type/Pages/Kids[3 0 R]>>"},
                                        {3, "<</Type/Page/Contents 4 0 R>>"},
@@ -201,7 +215,7 @@ private slots:
         const QByteArray file =
             svgOf({}, "<style>" + selector + "{fill:red}</style><rect class=\"" + classes +
                           "\" width=\"5\" height=\"5\"/>");
-        QVERIFY(ends([file] { readSvg(file, {}); }));
+        QVERIFY(ends([file] { readSvg(file, asByDefault<SvgOptions>()); }));
     }
 
     void manyNamespaces() {
@@ -209,7 +223,7 @@ private slots:
         const QByteArray names =
             repeated(kCount, [](int i) { return " xmlns:p" + QByteArray::number(i) + "=\"u\""; });
         const QByteArray file = svgOf(names, QByteArray("<g/>").repeated(kCount));
-        QVERIFY(ends([file] { readSvg(file, {}); }));
+        QVERIFY(ends([file] { readSvg(file, asByDefault<SvgOptions>()); }));
     }
 
     // As above, but no element has too many of its own.
@@ -512,5 +526,5 @@ private slots:
     }
 };
 
-HOBEL_TEST_MAIN(ReviewM2Readers)
+HOBEL_PARTS_TEST_MAIN(ReviewM2Readers)
 #include "review_m2_readers.moc"

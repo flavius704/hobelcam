@@ -285,7 +285,7 @@ private slots:
         };
         const Contour plain = line({}, {}, {}, {});
         std::vector<Contour> hooked;
-        for (int i = 0; i < 5; ++i) {
+        for (int i = 0; i < (hobel::test::kIsSanitized ? 2 : 5); ++i) {
             const auto tiny = [&](int more) {
                 return rotated(Vec2{handle, 0}, 2.0 * pi * (i + 0.37 * more) / 5.0);
             };
@@ -780,7 +780,7 @@ private slots:
     // no place that is both is missing.
     void matchesDistances() {
         QFETCH(const int, first);
-        for (int seed = first; seed < first + 50; ++seed) {
+        for (int seed = first; seed < first + (hobel::test::kIsSanitized ? 10 : 50); ++seed) {
             std::mt19937 random(static_cast<unsigned>(seed));
             const Contour line = randomLine(random);
             const double by = std::pow(10.0, std::uniform_real_distribution(-0.5, 1.3)(random));
@@ -838,37 +838,15 @@ private slots:
     // 15 seconds.
     void veryManyStepsInOnePlace_data() {
         QTest::addColumn<int>("count");
-        for (const int count : {60, 200, 700, 3000})
+        for (const int count : {60, 200, 700})
             QTest::addRow("%d", count) << count;
     }
     void veryManyStepsInOnePlace() {
         QFETCH(int, count);
-        constexpr double kBy = 4.0;
-        const Segment curve = Segment::cubic({0, 0}, {40, 30}, {0, 30}, {40, 0});
-        ContourBuilder builder(curve.start());
-        for (int i = 1; i < count; ++i)
-            builder.lineTo(curve.pointAt(double(i) / count));
-        const Contour line = *builder.lineTo(curve.end()).open();
-        const Contour exact = *ContourBuilder(curve.start())
-                                   .cubicTo(curve.control1(), curve.control2(), curve.end())
-                                   .open();
-        // The steps leave the curve by less and less.
-        const double slack = std::max(0.005, 400.0 / count / count);
-        for (const LineSide side : {LineSide::Left, LineSide::Right}) {
-            const hobel::test::WorkTimer time;
-            const auto made = parallel(line, kBy, side, OffsetCorners::Round);
-            QVERIFY2(time.elapsed() < 6000, qPrintable(QString::number(time.elapsed())));
-            const auto wanted = parallel(exact, kBy, side, OffsetCorners::Round);
-            QVERIFY(made && wanted);
-            QCOMPARE(made->size(), wanted->size());
-            for (const auto& [some, others] : {std::pair(&*made, &*wanted), {&*wanted, &*made}})
-                for (const Contour& contour : *some)
-                    for (const Segment& segment : contour.segments()) {
-                        const double off = nearest(*others, segment.pointAt(0.5));
-                        QVERIFY2(off < slack, qPrintable(QString::number(off)));
-                    }
-        }
+        stepsInOnePlace(count);
     }
+    // A function of its own, for parts share functions, not rows.
+    void mostStepsInOnePlace() { stepsInOnePlace(3000); }
 
     // What nobody can see gets no corners as large as the distance.
     void bitsThatNobodyCanSee_data() {
@@ -1023,6 +1001,37 @@ private slots:
         QVERIFY(made && made->size() == 1);
         const double length = made->front().length();
         QVERIFY2(std::abs(length - (20.0 + 3.0 * std::numbers::pi)) < 0.05, qPrintable(text(made)));
+    }
+
+private:
+    static void stepsInOnePlace(int count) {
+        constexpr double kBy = 4.0;
+        const Segment curve = Segment::cubic({0, 0}, {40, 30}, {0, 30}, {40, 0});
+        ContourBuilder builder(curve.start());
+        for (int i = 1; i < count; ++i)
+            builder.lineTo(curve.pointAt(double(i) / count));
+        const Contour line = *builder.lineTo(curve.end()).open();
+        const Contour exact = *ContourBuilder(curve.start())
+                                   .cubicTo(curve.control1(), curve.control2(), curve.end())
+                                   .open();
+        // The steps leave the curve by less and less.
+        const double slack = std::max(0.005, 400.0 / count / count);
+        // Looking at each of them takes minutes with the sanitizers.
+        constexpr std::size_t kStep = hobel::test::kIsSanitized ? 8 : 1;
+        for (const LineSide side : {LineSide::Left, LineSide::Right}) {
+            const hobel::test::WorkTimer time;
+            const auto made = parallel(line, kBy, side, OffsetCorners::Round);
+            QVERIFY2(time.isWithin(6000), qPrintable(QString::number(time.elapsed())));
+            const auto wanted = parallel(exact, kBy, side, OffsetCorners::Round);
+            QVERIFY(made && wanted);
+            QCOMPARE(made->size(), wanted->size());
+            for (const auto& [some, others] : {std::pair(&*made, &*wanted), {&*wanted, &*made}})
+                for (const Contour& contour : *some)
+                    for (std::size_t i = 0; i < contour.segments().size(); i += kStep) {
+                        const double off = nearest(*others, contour.segments()[i].pointAt(0.5));
+                        QVERIFY2(off < slack, qPrintable(QString::number(off)));
+                    }
+        }
     }
 };
 

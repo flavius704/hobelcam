@@ -3,8 +3,8 @@
 // A reviewer's checks of geom::check(), written without looking at tst_check.
 #include "geom/check.h"
 #include "support/test_main.h"
+#include "support/work_timer.h"
 
-#include <QElapsedTimer>
 #include <cmath>
 #include <numbers>
 #include <random>
@@ -190,11 +190,10 @@ private slots:
         std::vector<const Contour*> contours;
         for (const Contour& each : all)
             contours.push_back(&each);
-        QElapsedTimer timer;
-        timer.start();
+        const hobel::test::WorkTimer timer;
         QCOMPARE(sizeOf(contours, Flaw::Overlap), double(kParts));
-        // Half a second, and ten times that with sanitizers.
-        QVERIFY2(timer.elapsed() < 12000, qPrintable(QString::number(timer.elapsed())));
+        // It takes half a second.
+        QVERIFY2(timer.isWithin(12000), qPrintable(QString::number(timer.elapsed())));
     }
 };
 

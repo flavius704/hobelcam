@@ -109,7 +109,7 @@ private slots:
             const Contour hatch = through(points, false);
             const hobel::test::WorkTimer timer;
             QCOMPARE(simplify(hatch, 1e-3), hatch);
-            QVERIFY2(timer.elapsed() < 10000, QByteArray::number(timer.elapsed()));
+            QVERIFY2(timer.isWithin(10000), QByteArray::number(timer.elapsed()));
         }
     }
 
