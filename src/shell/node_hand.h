@@ -96,7 +96,8 @@ private:
         double stepsPerMm = 1.0;
     };
     Scale scale() const;
-    std::optional<Snap> dragGrabbed(geom::Vec2 way, const Scale& scale, bool isOther, bool isAlone);
+    bool snaps() const; // by the setting and the key that is held, both as they are now
+    std::optional<Snap> dragGrabbed(geom::Vec2 way, const Scale& scale, bool snaps, bool isAlone);
     void dragLate(QPointF at);
     void done(Doing what, QPointF at);
     void click();
