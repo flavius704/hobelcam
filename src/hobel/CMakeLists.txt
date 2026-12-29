@@ -11,6 +11,10 @@ if(HOBEL_MCP)
       mcp_message.cpp mcp_message.h mcp_project.cpp mcp_project.h mcp_roots.cpp mcp_roots.h
       mcp_server.cpp mcp_server.h mcp_tools.cpp mcp_tools.h run_mcp.cpp run_mcp.h)
   target_compile_definitions(hobel_hobel PUBLIC HOBEL_MCP)
+  # moc does not notice that only the list of sources changed. With the folder of the other build it
+  # would leave these out, or keep them, when the option is switched in the same build folder.
+  set_target_properties(hobel_hobel PROPERTIES
+      AUTOGEN_BUILD_DIR "${CMAKE_CURRENT_BINARY_DIR}/hobel_mcp_autogen")
 endif()
 target_compile_definitions(hobel_hobel PRIVATE HOBEL_VERSION="${PROJECT_VERSION}")
 set_target_properties(hobel_hobel PROPERTIES AUTOMOC ON)

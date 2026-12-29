@@ -73,12 +73,11 @@ jobs:
         with:
           persist-credentials: false
       # Every test also runs in Lithuanian, which writes a decimal comma.
-      - name: Install Qt, fonts and the second language
+      - name: Install Qt, a font and the second language
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            qt6-base-dev ninja-build ccache ghostscript locales fonts-dejavu-core fonts-dejavu-extra fonts-noto-core \
-            desktop-file-utils shared-mime-info
+            qt6-base-dev ninja-build ccache locales fonts-dejavu-core
           sudo locale-gen lt_LT.UTF-8
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -98,12 +97,12 @@ jobs:
           path: .ccache
           key: drawing-${{ github.sha }}-${{ github.run_attempt }}
       - name: Test
-        run: ctest --preset drawing -j 2 -R '^(tst_command|tst_command_line|tst_host|review_moved_recovery|review_cli_ends)\.'
+        run: ctest --preset drawing -j 2 --no-tests=error -R '^(tst_command|tst_command_line|tst_host|review_moved_recovery|review_cli_ends)\.'
       - name: Build without the window too
         run: |
           cmake --preset drawing -DHOBEL_QT6=OFF -DCMAKE_DISABLE_FIND_PACKAGE_Qt6Widgets=TRUE
           cmake --build --preset drawing
-          ctest --preset drawing -j 2 -R '^(tst_command_line|review_cli_ends)\.'
+          ctest --preset drawing -j 2 --no-tests=error -R '^(tst_command_line|review_cli_ends)\.'
 
   windows:
     name: Windows

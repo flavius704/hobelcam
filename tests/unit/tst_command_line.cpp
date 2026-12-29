@@ -568,8 +568,8 @@ private slots:
         QCOMPARE(files(), words({"bad.hbl", "job.hbl"}));
     }
 
-    // A program without the MCP server has no trace of it. Nothing comes on stdin here, so a
-    // server ends at once.
+    // A program without the MCP server has no trace of it. With it, --json is refused as an option
+    // that hobel mcp does not have, so no server starts here.
     void agentServer() {
         const Ran ran = hobel(words({"mcp", "--root", ".", "--json"}));
         const QByteArray help = hobel(words({"--help"})).out;
