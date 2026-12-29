@@ -242,7 +242,7 @@ void NodeHand::dragTo(QPointF at) {
     m_to = at;
     if (m_doing == Doing::Drag && m_nodes.isGrabbed()) {
         m_canvas.setSnap(dragGrabbed(m_canvas.camera().toSheet(at) - m_press->from, scale(),
-                                     m_isOther, m_isAlone));
+                                     snaps(), m_isAlone));
         emit changed();
     }
     m_canvas.update();
@@ -252,13 +252,16 @@ NodeHand::Scale NodeHand::scale() const {
     return {m_canvas.reach(), m_canvas.camera().stepsPerMm()};
 }
 
+bool NodeHand::snaps() const {
+    return m_canvas.isSnapping() != m_isOther;
+}
+
 // By `way` from where it was. Returns what it snaps to.
-std::optional<Snap> NodeHand::dragGrabbed(Vec2 way, const Scale& scale, bool isOther,
-                                          bool isAlone) {
+std::optional<Snap> NodeHand::dragGrabbed(Vec2 way, const Scale& scale, bool snaps, bool isAlone) {
     const Vec2 to = m_nodes.grip() + way;
     std::optional<Snap> snap;
     // The end of a handle is no place on the object.
-    if (m_canvas.isSnapping() != isOther && !m_nodes.isHandleGrabbed()) {
+    if (snaps && !m_nodes.isHandleGrabbed()) {
         const IdSet own = m_nodes.grabbed(); // the picture has them where they were
         if (const auto node = m_nodes.stillAt(to, scale.reach))
             snap = Snap{Snap::Kind::End, *node};
@@ -319,12 +322,12 @@ void NodeHand::dragLate(QPointF at) {
         waits = std::make_shared<int>();
     m_lateDrag = waits;
     inTurn([this, waits, press = m_press, end = m_canvas.camera().toSheet(at), scale = scale(),
-            isOther = m_isOther, isAlone = m_isAlone] {
+            snaps = snaps(), isAlone = m_isAlone] {
         if (press->seen && !isStillThere(*press))
             return emit hasGone();
         choosePressed(*press);
         if (m_nodes.grab(press->spot, press->from)) {
-            dragGrabbed(end - press->from, scale, isOther, isAlone);
+            dragGrabbed(end - press->from, scale, snaps, isAlone);
             return carryOut(m_nodes.drop());
         }
         geom::Bounds frame;
