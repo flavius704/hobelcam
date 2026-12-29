@@ -46,13 +46,13 @@ QByteArray onLetter(const QByteArray& ofAccent, const QByteArray& ofLetter) {
 }
 
 // Each subtable in a lookup of its own.
-QByteArray gpos(const QList<QByteArray>& subtables) {
+QByteArray gpos(const QList<QByteArray>& subtables, int kind = 4) {
     const int count = static_cast<int>(subtables.size());
     QByteArray offsets;
     QByteArray lookups;
     for (const QByteArray& subtable : subtables) {
         offsets += numbers({2 + 2 * count + static_cast<int>(lookups.size())});
-        lookups += numbers({4, 0, 1, 8}) + subtable;
+        lookups += numbers({kind, 0, 1, 8}) + subtable;
     }
     return numbers({1, 0, 0, 0, 10, count}) + offsets + lookups;
 }
@@ -81,6 +81,8 @@ private slots:
     void likeAnotherShaper();
     void rightByAnotherLookup_data();
     void rightByAnotherLookup();
+    void onAccentThatGoesNowhere();
+    void nearestOfSeveralLetters();
     void damagedLists();
     void damagedJoinedLetter();
 };
@@ -148,6 +150,29 @@ void ReviewAnchors::rightByAnotherLookup() {
     const Anchors anchors(gpos(isLast ? QList{other, right} : QList{right, other}));
     const QList<QPointF> places{{0, 0}, {200, -100}};
     QCOMPARE(anchors.setRight({kLetter, kAccent}, {0, 0}, places), places);
+}
+
+// Accents can stand on one that no lookup puts anywhere itself, like the double inverted breve
+// (U+0361) of DejaVu Sans, which only the lookups for accents on accents know.
+void ReviewAnchors::onAccentThatGoesNowhere() {
+    constexpr int kOnAccents = 6;
+    const Anchors anchors(
+        gpos({onLetter(numbers({1, 100, 600}), numbers({2, 300, 700, 7}))}, kOnAccents));
+    const QList<QPointF> low{{0, 0}, {200, 700 + 600}};
+    const QList<QPointF> right{{0, 0}, {200, -100}};
+    QEXPECT_FAIL("", "Only glyphs that some lookup places count as accents here", Continue);
+    QCOMPARE(anchors.setRight({kLetter, kAccent}, {0, 0}, low), right);
+    QCOMPARE(anchors.setRight({kLetter, kAccent}, {0, 0}, right), right);
+}
+
+// With letters that belong together, each accent goes by its own one.
+void ReviewAnchors::nearestOfSeveralLetters() {
+    const Anchors anchors(gpos({onLetter(numbers({1, 100, 600}), numbers({2, 300, 700, 7}))}));
+    const QList<quint32> glyphs{kLetter, kAccent, kLetter, kAccent};
+    const QList<QPointF> low{{0, 0}, {200, 1300}, {900, 40}, {1100, 1340}};
+    const QList<QPointF> right{{0, 0}, {200, -100}, {900, 40}, {1100, -60}};
+    QCOMPARE(anchors.setRight(glyphs, {0, 0, 0, 0}, low), right);
+    QCOMPARE(anchors.setRight(glyphs, {0, 0, 0, 0}, right), right);
 }
 
 // Every lookup is the same one, of another kind and with as many subtables as can be.
