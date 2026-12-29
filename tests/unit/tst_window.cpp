@@ -14266,26 +14266,28 @@ private slots:
                                             str(" What was to follow was left out too.")});
     }
 
-    // Nor before one whose number has become nonsense.
-    void undoBehindACornerWithoutANumber() {
+    // A click without a number is refused at once and never waits, so what follows is about the
+    // corner before it, as when nothing waits.
+    void undoAfterACornerWithoutANumber() {
         Workshop shop(1);
+        const double whole = lengthOf(shop);
         savedOnce(shop);
         action(shop.window, "Round Corners...")->trigger();
         Below{shop}.number().setText(str("3"));
         const auto revision = shop.project().view()->revision;
         shop.click({10, 10});
+        Below{shop}.number().setText(str("x"));
         shop.click({60, 40});
+        QCOMPARE(shop.messages.size(), 1);
+        QVERIFY2(shop.messages[0].startsWith(str("This needs a number above 0.")),
+                 qPrintable(shop.messages[0]));
+        shop.messages.clear();
         action(shop.window, "Save")->trigger();
         action(shop.window, "Undo")->trigger();
-        Below{shop}.number().setText(str("x"));
         settleAll(shop);
-        QCOMPARE(shop.project().view()->revision, revision + 1);
-        QCOMPARE(shop.messages.removeAll(str("Corners changed: 1.")), 1);
-        QCOMPARE(shop.messages.size(), 1);
-        QVERIFY2(shop.messages[0].endsWith(str("What was to follow was left out too.")),
-                 qPrintable(shop.messages[0]));
-        QVERIFY2(shop.messages[0].startsWith(str("This needs a number above 0. ")),
-                 qPrintable(shop.messages[0]));
+        QCOMPARE(shop.project().view()->revision, revision + 2);
+        QCOMPARE(lengthOf(shop), whole);
+        QCOMPARE(shop.messages, QStringList{str("Corners changed: 1.")});
     }
 
     // An order that is too far by then is like one that is refused.
