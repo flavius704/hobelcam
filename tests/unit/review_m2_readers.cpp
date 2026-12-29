@@ -180,8 +180,11 @@ private slots:
 
     // The parts of all operands before one operator are counted together. It would take 6 GB.
     void manyLongOperands() {
-        const QByteArray content = ('[' + QByteArray("[]").repeated(1'000'000) + ']').repeated(63) +
-                                   " x 10 10 m 20 20 l S\n";
+        // With the sanitizers the whole takes 26 minutes, and a tenth reads by the same ways.
+        const int lists = hobel::test::kIsSanitized ? 6 : 63;
+        const QByteArray content =
+            ('[' + QByteArray("[]").repeated(1'000'000) + ']').repeated(lists) +
+            " x 10 10 m 20 20 l S\n";
         const QByteArray file = pdfOf({{1, "<</Type/Catalog/Pages 2 0 R>>"},
                                        {2, "<</Type/Pages/Kids[3 0 R]>>"},
                                        {3, "<</Type/Page/Contents 4 0 R>>"},

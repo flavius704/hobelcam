@@ -66,7 +66,9 @@ function(hobel_test name)
       ENVIRONMENT "LC_ALL=${locale};HOBEL_TEST_LOCALE=${locale}" TIMEOUT ${limit})
     if(HOBEL_SANITIZE)
       set_property(TEST ${tests} APPEND PROPERTY ENVIRONMENT
-        "LSAN_OPTIONS=suppressions=${PROJECT_SOURCE_DIR}/tests/known_leaks.txt:print_suppressions=0")
+        "LSAN_OPTIONS=suppressions=${PROJECT_SOURCE_DIR}/tests/known_leaks.txt:print_suppressions=0"
+        # Qt would end a single test function after five minutes, whatever the limit here is.
+        "QTEST_FUNCTION_TIMEOUT=${limit}000")
     endif()
     if(arg_PARTS)
       foreach(part RANGE 1 ${arg_PARTS})

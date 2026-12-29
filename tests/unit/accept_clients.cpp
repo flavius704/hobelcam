@@ -3,7 +3,7 @@
 // The acceptance tests 1 to 4 and 10 of docs/protocol.md, and what else it promises to several
 // clients at once. Written from the document alone, by somebody who has not read the host. So this
 // file speaks the protocol by itself and uses nothing of hobel_proto.
-#include "support/test_main.h"
+#include "support/test_parts.h"
 #include "support/work_timer.h"
 
 #include <QCryptographicHash>
@@ -2382,5 +2382,5 @@ void AcceptClients::closeByAnother() {
     needClosing(*script, "closed"_L1);
 }
 
-HOBEL_TEST_MAIN(AcceptClients)
+HOBEL_PARTS_TEST_MAIN(AcceptClients)
 #include "accept_clients.moc"

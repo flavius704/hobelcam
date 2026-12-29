@@ -135,7 +135,7 @@ hobel_test(tst_file_writer SOURCES unit/tst_file_writer.cpp unit/doc_samples.h
     DEPENDS hobel_hobel)
 hobel_test(tst_doc_transform SOURCES unit/tst_doc_transform.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
-hobel_test(tst_text SOURCES unit/tst_text.cpp unit/doc_samples.h DEPENDS hobel_text)
+hobel_test(tst_text SOURCES unit/tst_text.cpp unit/doc_samples.h DEPENDS hobel_text PARTS 3)
 hobel_test(review_long_lines SOURCES unit/review_long_lines.cpp DEPENDS hobel_text)
 hobel_test(review_font_names SOURCES unit/review_font_names.cpp DEPENDS hobel_text)
 hobel_test(review_unnamed_weight SOURCES unit/review_unnamed_weight.cpp DEPENDS hobel_text)
@@ -163,7 +163,7 @@ add_dependencies(tst_host_finder stub_host)
 add_executable(slow_host support/slow_host.cpp)
 target_include_directories(slow_host PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(slow_host PRIVATE hobel_hobel hobel_flags)
-hobel_test(tst_host SOURCES unit/tst_host.cpp support/peer.h DEPENDS hobel_proto)
+hobel_test(tst_host SOURCES unit/tst_host.cpp support/peer.h DEPENDS hobel_proto PARTS 2)
 target_compile_definitions(tst_host PRIVATE HOBEL_SLOW_HOST="$<TARGET_FILE:slow_host>")
 add_dependencies(tst_host slow_host)
 hobel_test(tst_host_files SOURCES unit/tst_host_files.cpp support/peer.h
@@ -172,7 +172,7 @@ target_compile_definitions(tst_host_files PRIVATE HOBEL_SLOW_HOST="$<TARGET_FILE
 add_dependencies(tst_host_files slow_host)
 if(UNIX) # hosts are stopped with signals
   hobel_test(tst_command_line SOURCES unit/tst_command_line.cpp support/peer.h
-      DEPENDS hobel_hobel)
+      DEPENDS hobel_hobel PARTS 3)
   target_compile_definitions(tst_command_line PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>"
       HOBEL_SLOW_HOST="$<TARGET_FILE:slow_host>" HOBEL_DOCS="${PROJECT_SOURCE_DIR}/docs")
   add_dependencies(tst_command_line hobel slow_host)
@@ -193,7 +193,7 @@ if(UNIX) # hosts are stopped with signals
   add_dependencies(tst_mcp hobel slow_host stub_host)
   # The protocol's acceptance tests with several clients. They speak it themselves, so without
   # hobel_proto.
-  hobel_test(accept_clients SOURCES unit/accept_clients.cpp DEPENDS Qt6::Network)
+  hobel_test(accept_clients SOURCES unit/accept_clients.cpp DEPENDS Qt6::Network PARTS 4)
   target_compile_definitions(accept_clients PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>")
   add_dependencies(accept_clients hobel)
 endif()

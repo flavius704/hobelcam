@@ -7,7 +7,7 @@
 #include "io/staged_file.h"
 #include "support/peer.h"
 #include "support/small_pdf.h"
-#include "support/test_main.h"
+#include "support/test_parts.h"
 #include "support/work_timer.h"
 
 #include <QDateTime>
@@ -1324,5 +1324,5 @@ private slots:
     }
 };
 
-HOBEL_TEST_MAIN(CommandLineTest)
+HOBEL_PARTS_TEST_MAIN(CommandLineTest)
 #include "tst_command_line.moc"

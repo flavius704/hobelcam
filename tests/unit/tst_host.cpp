@@ -5,7 +5,7 @@
 #include "proto/registry.h"
 #include "proto/view.h"
 #include "support/peer.h"
-#include "support/test_main.h"
+#include "support/test_parts.h"
 
 #include <QDir>
 #include <QElapsedTimer>
@@ -1307,5 +1307,5 @@ private slots:
     }
 };
 
-HOBEL_TEST_MAIN(HostTest)
+HOBEL_PARTS_TEST_MAIN(HostTest)
 #include "tst_host.moc"
