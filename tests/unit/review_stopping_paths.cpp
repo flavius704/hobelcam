@@ -7,7 +7,8 @@
 #include "geom/fit.h"
 #include "geom/path.h"
 #include "geom/shapes.h"
-#include "support/test_main.h"
+#include "support/test_parts.h"
+#include "support/work_timer.h"
 
 #include <QJsonArray>
 #include <QTest>
@@ -26,6 +27,7 @@ using geom::Contour;
 using geom::Segment;
 using geom::Vec2;
 using hobel::test::group;
+using hobel::test::kIsSanitized;
 using hobel::test::layer;
 using hobel::test::sheet;
 
@@ -212,10 +214,11 @@ private slots:
         const auto revision = session.revision();
         const std::size_t versions = session.history().versions.size();
         std::set<int> stops;
-        for (int i = 1; i <= std::min(watch.asked, 8); ++i)
+        for (int i = 1; i <= std::min(watch.asked, kIsSanitized ? 2 : 8); ++i)
             stops.insert({i, watch.asked + 1 - i});
-        for (int i = 1; i < 12; ++i)
-            stops.insert(std::max(1, int(qint64(watch.asked) * i / 12)));
+        const int between = kIsSanitized ? 3 : 12;
+        for (int i = 1; i < between; ++i)
+            stops.insert(std::max(1, int(qint64(watch.asked) * i / between)));
         for (const int stop : stops) {
             Watch no;
             no.stop = stop;
@@ -365,9 +368,10 @@ private slots:
         QVERIFY(watch.polled > 20);
         Session session{registry(), drawn};
         const ProjectPtr version = session.version();
-        for (int i = 0; i <= 20; ++i) {
+        const int stops = kIsSanitized ? 4 : 20;
+        for (int i = 0; i <= stops; ++i) {
             Polled no;
-            no.stop = 1 + (watch.polled - 1) * i / 20;
+            no.stop = 1 + (watch.polled - 1) * i / stops;
             const auto reply = session.run(str("project.batch"), args, Author::Mcp, 0, &no);
             QVERIFY2(!reply, QByteArray::number(no.stop));
             QCOMPARE(reply.error().code, str("cancelled"));
@@ -387,7 +391,7 @@ private slots:
             return Vec2{size * within(random), size * within(random)};
         };
         const geom::GoesOn yes = [](double) { return true; };
-        for (int round = 0; round < 600; ++round) {
+        for (int round = 0; round < (kIsSanitized ? 100 : 600); ++round) {
             const double size = round % 3 == 0 ? 0.5 : 20.0;
             std::vector<Segment> segments;
             Vec2 from = any(size);
@@ -438,7 +442,7 @@ private slots:
             if (!work(question(0)) || !rises)
                 return -1;
             const int all = asked;
-            for (int stop = 1; stop <= all; stop += std::max(1, all / 12))
+            for (int stop = 1; stop <= all; stop += std::max(1, all / (kIsSanitized ? 3 : 12)))
                 if (work(question(stop)) || asked != stop)
                     return -1;
             if (work(question(all)) || asked != all)
@@ -466,5 +470,5 @@ private slots:
     }
 };
 
-HOBEL_TEST_MAIN(ReviewStoppingPaths)
+HOBEL_PARTS_TEST_MAIN(ReviewStoppingPaths)
 #include "review_stopping_paths.moc"

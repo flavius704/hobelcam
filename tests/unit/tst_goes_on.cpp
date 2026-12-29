@@ -4,6 +4,7 @@
 #include "geom/goes_on.h"
 #include "geom/offset.h"
 #include "support/test_parts.h"
+#include "support/work_timer.h"
 
 #include <algorithm>
 #include <cmath>
@@ -165,7 +166,8 @@ private slots:
         // Not all of them at the start or at the end.
         QVERIFY(parts.front() < 0.3 && parts.back() > 0.6);
 
-        const std::size_t step = std::max<std::size_t>(1, parts.size() / 15);
+        const std::size_t step =
+            std::max<std::size_t>(1, parts.size() / (hobel::test::kIsSanitized ? 3 : 15));
         for (std::size_t stop = parts.size(); stop > 0; stop -= std::min(stop, step)) {
             std::size_t asked = 0;
             QVERIFY(!work([&](double) { return ++asked < stop; }));
@@ -205,7 +207,8 @@ private slots:
         QVERIFY(std::is_sorted(parts.begin(), parts.end()));
         QVERIFY(parts.front() < 0.3 && parts.back() > 0.6 && parts.back() <= 1.0);
 
-        const std::size_t step = std::max<std::size_t>(1, parts.size() / 6);
+        const std::size_t step =
+            std::max<std::size_t>(1, parts.size() / (hobel::test::kIsSanitized ? 2 : 6));
         for (std::size_t stop = parts.size(); stop > 0; stop -= std::min(stop, step)) {
             std::size_t asked = 0;
             const CornerOutcome stopped = treat(outline, [&](double) { return ++asked < stop; });

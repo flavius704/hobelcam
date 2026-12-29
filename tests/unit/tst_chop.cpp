@@ -4,6 +4,7 @@
 #include "geom/tolerance.h"
 #include "geom/transform.h"
 #include "support/test_parts.h"
+#include "support/work_timer.h"
 
 #include <QElapsedTimer>
 #include <QTest>
@@ -217,6 +218,8 @@ private slots:
     // A straight line does not fit between them, and every bend needs its room.
     void betweenARoundEdgeAndAHollowOne() {
         for (const double more : {0.0, 1e-4, 0.01}) {
+            if (hobel::test::kIsSanitized && more != 1e-4)
+                continue; // half a minute each in the normal build
             const double outer = 220.0 + more;
             const std::vector<Contour> parts{circle({1250.0, 625.0}, 200.0),
                                              *ContourBuilder({1250.0, 625.0 - outer})
@@ -970,15 +973,15 @@ private slots:
         std::vector<Contour> parts;
         for (int i = 0; i < kParts; ++i)
             parts.push_back(box(i % 2 == 0 ? 2.0 : 0.2, 1.0 + 49.0 * i, 0.8, 0.8));
-        QElapsedTimer clock;
-        clock.start();
+        const hobel::test::WorkTimer clock;
         const auto lines = chopLines(parts, strip, {}, {1, 0, 0.3});
+        const bool isQuick = clock.isWithin(60000);
         const qint64 took = clock.elapsed();
         qInfo("%lld ms", static_cast<long long>(took));
         QCOMPARE(lines.size(), 1u);
         QVERIFY2(runsThrough(lines[0], strip), told(lines[0]));
         QCOMPARE(lines[0].pieces[0].size(), 2u);
-        QVERIFY2(took < 60000, qPrintable(QString::number(took)));
+        QVERIFY2(isQuick, qPrintable(QString::number(took)));
     }
 };
 

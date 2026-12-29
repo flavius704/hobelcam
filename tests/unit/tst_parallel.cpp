@@ -285,7 +285,7 @@ private slots:
         };
         const Contour plain = line({}, {}, {}, {});
         std::vector<Contour> hooked;
-        for (int i = 0; i < 5; ++i) {
+        for (int i = 0; i < (hobel::test::kIsSanitized ? 2 : 5); ++i) {
             const auto tiny = [&](int more) {
                 return rotated(Vec2{handle, 0}, 2.0 * pi * (i + 0.37 * more) / 5.0);
             };
@@ -780,7 +780,7 @@ private slots:
     // no place that is both is missing.
     void matchesDistances() {
         QFETCH(const int, first);
-        for (int seed = first; seed < first + 50; ++seed) {
+        for (int seed = first; seed < first + (hobel::test::kIsSanitized ? 10 : 50); ++seed) {
             std::mt19937 random(static_cast<unsigned>(seed));
             const Contour line = randomLine(random);
             const double by = std::pow(10.0, std::uniform_real_distribution(-0.5, 1.3)(random));
