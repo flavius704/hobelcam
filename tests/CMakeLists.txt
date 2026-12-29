@@ -169,6 +169,10 @@ hobel_test(tst_host_files SOURCES unit/tst_host_files.cpp support/peer.h
     DEPENDS hobel_io hobel_proto)
 target_compile_definitions(tst_host_files PRIVATE HOBEL_SLOW_HOST="$<TARGET_FILE:slow_host>")
 add_dependencies(tst_host_files slow_host)
+hobel_test(review_moved_recovery SOURCES unit/review_moved_recovery.cpp support/peer.h
+    DEPENDS hobel_hobel)
+target_compile_definitions(review_moved_recovery PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>")
+add_dependencies(review_moved_recovery hobel)
 if(UNIX) # hosts are stopped with signals
   hobel_test(tst_command_line SOURCES unit/tst_command_line.cpp support/peer.h
       DEPENDS hobel_hobel)
@@ -179,10 +183,6 @@ if(UNIX) # hosts are stopped with signals
   hobel_test(review_cli_ends SOURCES unit/review_cli_ends.cpp DEPENDS hobel_doc)
   target_compile_definitions(review_cli_ends PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>")
   add_dependencies(review_cli_ends hobel)
-  hobel_test(review_moved_recovery SOURCES unit/review_moved_recovery.cpp support/peer.h
-      DEPENDS hobel_hobel)
-  target_compile_definitions(review_moved_recovery PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>")
-  add_dependencies(review_moved_recovery hobel)
   hobel_test(tst_text_languages SOURCES unit/tst_text_languages.cpp DEPENDS Qt6::Gui)
   target_compile_definitions(tst_text_languages PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>")
   add_dependencies(tst_text_languages hobel)
@@ -349,49 +349,47 @@ hobel_test(tst_draw_tool SOURCES unit/tst_draw_tool.cpp support/peer.h support/w
     DEPENDS hobel_shell)
 hobel_test(tst_side_panel SOURCES unit/tst_side_panel.cpp support/peer.h support/widget_test_main.h
     DEPENDS hobel_shell)
+hobel_test(tst_window SOURCES unit/tst_window.cpp support/peer.h support/small_pdf.h
+    support/widget_test_main.h unit/doc_samples.h
+    DEPENDS hobel_shell hobel_io PARTS 16)
+target_compile_definitions(tst_window PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>"
+    HOBEL_SLOW_HOST="$<TARGET_FILE:slow_host>")
+add_dependencies(tst_window hobel slow_host)
+# Reviewer's checks of unsaved work: closing while it comes back, and hosts that die in a save.
+hobel_test(review_window_saving SOURCES unit/review_window_saving.cpp support/peer.h
+    support/widget_test_main.h DEPENDS hobel_shell PARTS 3)
+target_compile_definitions(review_window_saving PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>")
+add_dependencies(review_window_saving hobel)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  target_compile_definitions(review_window_saving
+      PRIVATE HOBEL_DYING_HOST="$<TARGET_FILE:dying_host>")
+  add_dependencies(review_window_saving dying_host)
+endif()
+# Reviewer's checks of Reopen after a host has died at the end of a save-as.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  hobel_test(review_moved_projects SOURCES unit/review_moved_projects.cpp support/peer.h
+      support/widget_test_main.h DEPENDS hobel_shell hobel_hobel)
+  target_compile_definitions(review_moved_projects PRIVATE
+      HOBEL_PROGRAM="$<TARGET_FILE:hobel>" HOBEL_DYING_HOST="$<TARGET_FILE:dying_host>")
+  add_dependencies(review_moved_projects hobel dying_host)
+endif()
+# Kills hosts through their registry entry. HOBEL_UNSAVED_DELAYS makes it longer.
+hobel_test(tst_unsaved_work SOURCES unit/tst_unsaved_work.cpp support/peer.h
+    support/widget_test_main.h DEPENDS hobel_shell PARTS 8)
+target_compile_definitions(tst_unsaved_work PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>")
+add_dependencies(tst_unsaved_work hobel)
+hobel_test(review_window_older SOURCES unit/review_window_older.cpp support/peer.h
+    support/widget_test_main.h
+    DEPENDS hobel_shell PARTS 6)
+target_compile_definitions(review_window_older PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>")
+add_dependencies(review_window_older hobel)
 if(UNIX) # hosts are stopped with signals
-  hobel_test(tst_window SOURCES unit/tst_window.cpp support/peer.h support/small_pdf.h
-      support/widget_test_main.h unit/doc_samples.h
-      DEPENDS hobel_shell hobel_io PARTS 16)
-  target_compile_definitions(tst_window PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>"
-      HOBEL_SLOW_HOST="$<TARGET_FILE:slow_host>")
-  add_dependencies(tst_window hobel slow_host)
-  # Reviewer's checks of unsaved work: closing while it comes back, and hosts that die in a save.
-  hobel_test(review_window_saving SOURCES unit/review_window_saving.cpp support/peer.h
-      support/widget_test_main.h DEPENDS hobel_shell PARTS 3)
-  target_compile_definitions(review_window_saving PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>")
-  add_dependencies(review_window_saving hobel)
-  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    target_compile_definitions(review_window_saving
-        PRIVATE HOBEL_DYING_HOST="$<TARGET_FILE:dying_host>")
-    add_dependencies(review_window_saving dying_host)
-  endif()
-  # Reviewer's checks of Reopen after a host has died at the end of a save-as.
-  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    hobel_test(review_moved_projects SOURCES unit/review_moved_projects.cpp support/peer.h
-        support/widget_test_main.h DEPENDS hobel_shell hobel_hobel)
-    target_compile_definitions(review_moved_projects PRIVATE
-        HOBEL_PROGRAM="$<TARGET_FILE:hobel>" HOBEL_DYING_HOST="$<TARGET_FILE:dying_host>")
-    add_dependencies(review_moved_projects hobel dying_host)
-  endif()
-  # Kills hosts through their registry entry. HOBEL_UNSAVED_DELAYS makes it longer.
-  if(UNIX)
-    hobel_test(tst_unsaved_work SOURCES unit/tst_unsaved_work.cpp support/peer.h
-        support/widget_test_main.h DEPENDS hobel_shell PARTS 8)
-    target_compile_definitions(tst_unsaved_work PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>")
-    add_dependencies(tst_unsaved_work hobel)
-  endif()
   hobel_test(review_layers_by SOURCES unit/review_layers_by.cpp support/small_pdf.h
       support/widget_test_main.h unit/doc_samples.h
       DEPENDS hobel_shell hobel_hobel)
   target_compile_definitions(review_layers_by PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>"
       HOBEL_STUB_CDR="$<TARGET_FILE:stub_cdr>" HOBEL_STUB_DWG2DXF="$<TARGET_FILE:stub_dwg2dxf>")
   add_dependencies(review_layers_by hobel stub_cdr stub_dwg2dxf)
-  hobel_test(review_window_older SOURCES unit/review_window_older.cpp support/peer.h
-      support/widget_test_main.h
-      DEPENDS hobel_shell PARTS 6)
-  target_compile_definitions(review_window_older PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>")
-  add_dependencies(review_window_older hobel)
   hobel_test(review_shape_tools SOURCES unit/review_shape_tools.cpp support/peer.h
       support/widget_test_main.h
       DEPENDS hobel_shell)

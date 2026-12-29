@@ -11,6 +11,7 @@
 #include "shell/project_client.h"
 #include "shell/shape_panel.h"
 #include "support/peer.h"
+#include "support/process_control.h"
 #include "support/widget_test_main.h"
 
 #include <QAbstractButton>
@@ -37,8 +38,6 @@
 #include <QTimer>
 #include <QTreeWidget>
 
-#include <signal.h>
-
 #include <memory>
 #include <optional>
 #include <random>
@@ -50,6 +49,7 @@ using hobel::proto::ProjectPath;
 using hobel::test::doneAt;
 using hobel::test::obj;
 using hobel::test::Peer;
+using hobel::test::Process;
 using hobel::test::str;
 using hobel::test::textsOf;
 
@@ -176,9 +176,9 @@ class ReviewWindowOlder : public QObject {
         return until([&] { return !window.findChild<QFileDialog*>(); });
     }
     static bool killHost(ProjectTab* tab) {
-        const auto pid = static_cast<pid_t>(pidOf(tab->client().path()));
-        return ::kill(pid, SIGKILL) == 0 &&
-               until([&] { return tab->client().state() == State::Ended; }) && until([&] {
+        const Process host(pidOf(tab->client().path()));
+        return host.kill() && until([&] { return tab->client().state() == State::Ended; }) &&
+               until([&] {
                    return tab->findChild<QLabel*>(str("message"))->text() ==
                           str("This project stopped working.");
                });
@@ -331,14 +331,14 @@ class ReviewWindowOlder : public QObject {
 
     // Until resumed the host answers nothing, as when it is busy with something long.
     struct Hold {
-        pid_t pid;
-        explicit Hold(Workshop& shop) : pid(static_cast<pid_t>(pidOf(shop.project().path()))) {
-            if (::kill(pid, SIGSTOP) != 0)
+        Process host;
+        explicit Hold(Workshop& shop) : host(pidOf(shop.project().path())) {
+            if (!host.hold())
                 qFatal("not held");
         }
         Hold(const Hold&) = delete;
         Hold& operator=(const Hold&) = delete;
-        ~Hold() { ::kill(pid, SIGCONT); }
+        ~Hold() { (void)host.goOn(); }
     };
     void write(const char* name, const QByteArray& bytes) const {
         QFile out(file(name));
@@ -1244,12 +1244,12 @@ private slots:
     // An export that was asked for, and then the project stops.
     void hostEndsDuringAnExport() {
         Workshop shop(1);
-        ::kill(static_cast<pid_t>(pidOf(shop.project().path())), SIGSTOP);
+        (void)Process(pidOf(shop.project().path())).hold();
         action(shop.window, "Export Sheet...")->trigger();
         QVERIFY(chooseFile(shop.window, file("b.svg")));
         QTest::qWait(100);
         shop.agent.reset();
-        ::kill(static_cast<pid_t>(pidOf(shop.project().path())), SIGKILL);
+        (void)Process(pidOf(shop.project().path())).kill();
         QVERIFY(until([&] { return shop.project().state() != State::Ready; }));
         QTest::qWait(300);
         QVERIFY(!shop.messages.last().endsWith(u"..."));
@@ -1265,9 +1265,10 @@ private slots:
         QFETCH(const QString, name);
         QVERIFY(QDir(m_dir->path()).mkdir(str("closed")));
         write("fixed.svg", "mine");
-        QVERIFY(QFile::setPermissions(file("closed"), QFile::ReadOwner | QFile::ExeOwner));
+        QVERIFY(hobel::test::letWriteInto(file("closed"), false));
         QVERIFY(QFile::setPermissions(file("fixed.svg"), QFile::ReadOwner));
-        const auto open = qScopeGuard([&] { QFile::setPermissions(file("closed"), kAll); });
+        const auto open =
+            qScopeGuard([&] { (void)hobel::test::letWriteInto(file("closed"), true); });
         Workshop shop(1);
         action(shop.window, "Export Sheet...")->trigger();
         auto* dialog = shop.window.findChild<QFileDialog*>();

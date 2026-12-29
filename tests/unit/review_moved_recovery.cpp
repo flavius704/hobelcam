@@ -5,6 +5,7 @@
 #include "hobel/journal.h"
 #include "io/staged_file.h"
 #include "support/peer.h"
+#include "support/process_control.h"
 #include "support/test_main.h"
 
 #include <QDir>
@@ -207,11 +208,12 @@ private slots:
         if (QTest::currentTestFailed())
             return;
         // Every attempt to write needs a new file beside it.
-        const auto all = QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner;
-        QVERIFY(QFile::setPermissions(m_dir->path(), QFile::ReadOwner | QFile::ExeOwner));
+        if (!hobel::test::canCloseFolders())
+            QSKIP("No rights hold this user back.");
+        QVERIFY(hobel::test::letWriteInto(m_dir->path(), false));
         const Ran ran = hobel("project recover job.hbl");
         const Ran list = hobel("unsaved");
-        QVERIFY(QFile::setPermissions(m_dir->path(), all));
+        QVERIFY(hobel::test::letWriteInto(m_dir->path(), true));
         QCOMPARE(ran.exit, 1);
         QVERIFY(ran.err.contains("other.hbl"));
         QVERIFY(!ran.err.contains("job.hbl"));

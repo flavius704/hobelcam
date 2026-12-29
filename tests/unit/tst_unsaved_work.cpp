@@ -8,35 +8,39 @@
 #include "shell/project_client.h"
 #include "shell/project_tab.h"
 #include "support/peer.h"
+#include "support/process_control.h"
 #include "support/widget_test_main.h"
 
 #include <QAbstractButton>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QLabel>
 #include <QMessageBox>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QThread>
 
-#include <signal.h>
-#include <sys/socket.h>
-#include <sys/un.h>
-#include <sys/wait.h>
-
 #include <algorithm>
+#include <cstdint>
 #include <map>
 #include <optional>
 #include <set>
 #include <utility>
 #include <vector>
 
+#ifndef Q_OS_WIN
+#include <sys/socket.h>
+#include <sys/un.h>
+#endif
+
 using namespace hobel;
 using namespace hobel::shell;
 using hobel::proto::Mode;
 using hobel::proto::ProjectPath;
 using hobel::test::obj;
+using hobel::test::Process;
 using hobel::test::str;
 
 namespace {
@@ -125,28 +129,48 @@ std::optional<ProjectPath> pathOf(const QString& shared) {
     return path ? std::optional(path.value()) : std::nullopt;
 }
 
-std::optional<pid_t> hostOf(const QString& shared) {
+qint64 hostOf(const QString& shared) {
     const auto path = pathOf(shared);
     if (!path)
-        return {};
+        return 0;
     const auto entry = proto::Registry::open().value().find(*path);
-    if (!entry || !entry.value())
-        return {};
-    return static_cast<pid_t>(entry.value()->pid);
+    return entry && entry.value() ? entry.value()->pid : 0;
 }
-bool signalHostOf(const QString& shared, int signal) {
-    const auto pid = hostOf(shared);
-    return pid && ::kill(*pid, signal) == 0;
-}
-// Without taking the news of it from QProcess.
-bool hasExited(pid_t pid) {
-    siginfo_t info{};
-    if (::waitid(P_PID, static_cast<id_t>(pid), &info, WEXITED | WNOHANG | WNOWAIT) == 0)
-        return info.si_pid == pid;
-    return ::kill(pid, 0) != 0; // another program has started it
-}
+
 // All that a host sees of a program that was killed. Destroying the window is something else:
 // QProcess kills what it has started, and then the host does not get to end by itself.
+#ifdef Q_OS_WIN
+void endConnections() {
+    // Pipes that another program serves. Those of QProcess are served by this one.
+    const auto isOfAHost = [](HANDLE handle) {
+        for (const DWORD standard : {STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE})
+            if (handle == ::GetStdHandle(standard))
+                return false;
+        ULONG server = 0;
+        return ::GetNamedPipeServerProcessId(handle, &server) != 0 &&
+               server != ::GetCurrentProcessId();
+    };
+    for (std::uintptr_t each = 4; each < 0x10000; each += 4) {
+        const HANDLE handle = reinterpret_cast<HANDLE>(each);
+        DWORD kind = 0;
+        if (::GetFileType(handle) != FILE_TYPE_PIPE ||
+            !::GetNamedPipeInfo(handle, &kind, nullptr, nullptr, nullptr) ||
+            (kind & PIPE_SERVER_END) || !isOfAHost(handle))
+            continue;
+        ::CloseHandle(handle);
+        // Qt closes it again later. Something harmless takes its number until then.
+        std::vector<HANDLE> others;
+        for (int i = 0; i < 64; ++i) {
+            const HANDLE stands = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
+            if (stands == handle)
+                break;
+            others.push_back(stands);
+        }
+        for (const HANDLE other : others)
+            ::CloseHandle(other);
+    }
+}
+#else
 void endConnections() {
     for (int each = 3; each < 1024; ++each) {
         sockaddr_un to{};
@@ -156,8 +180,9 @@ void endConnections() {
             ::shutdown(each, SHUT_RDWR);
     }
 }
+#endif
 bool killHostOf(const QString& shared) {
-    return signalHostOf(shared, SIGKILL);
+    return Process(hostOf(shared)).kill();
 }
 
 // Milliseconds with the window at work.
@@ -182,6 +207,9 @@ class UnsavedWork : public QObject {
     QStringList m_story;       // of the round, for whoever reads the log
 
     QString file(const char* name) const { return m_dir->path() + u'/' + str(name); }
+    // The one that is made for quitting. Not by the whole path: a client has it folded where the
+    // system ignores case.
+    static bool isSecond(const QString& path) { return QFileInfo(path).fileName() == u"c.hbl"; }
     static Hosts hosts() { return {proto::Registry::open().value(), str(HOBEL_PROGRAM), {}}; }
 
     static bool draw(const ProjectTab* tab, int count) {
@@ -336,7 +364,7 @@ class UnsavedWork : public QObject {
         const auto connection =
             connect(&client, &ProjectClient::stateChanged, this, [&client, &held] {
                 if (client.state() == State::Loading && held.isEmpty() &&
-                    signalHostOf(client.path(), SIGSTOP))
+                    Process(hostOf(client.path())).hold())
                     held = client.path();
             });
         const bool isHeld = until([&] { return !held.isEmpty(); });
@@ -502,7 +530,7 @@ class UnsavedWork : public QObject {
             pass(5); // so that what the window asked for is on its way
             if (stateOf(m_window->currentProject()) != str("loading"))
                 return str("the window has heard of it already");
-            (void)signalHostOf(std::exchange(held, {}), SIGCONT);
+            (void)Process(hostOf(std::exchange(held, {}))).goOn();
             QThread::msleep(300); // nothing that it says is read meanwhile
         }
         // Work that was on the screen may not go out of sight without a question.
@@ -512,26 +540,26 @@ class UnsavedWork : public QObject {
         // All that was on the screen counts, also what was drawn after `m_work` was written down.
         if (wasSeen)
             for (auto& [name, objects] : m_work)
-                if ((name == file("c.hbl")) == (front->client().path() == file("c.hbl"))) {
+                if (isSecond(name) == isSecond(front->client().path())) {
                     objects = std::max(objects, objectsIn(front->client()));
                     m_story << str("%1 shown").arg(objects);
                 }
-        std::vector<pid_t> running;
+        std::vector<Process> running;
         for (const QString& path : m_paths)
-            if (const auto host = hostOf(path))
-                running.push_back(*host);
+            if (const qint64 host = hostOf(path); host > 0)
+                running.emplace_back(host);
         act(what);
         if (!held.isEmpty()) {
             if (what != Act::KillProgram)
                 pass(5);                       // so that what was done is on its way
-            (void)signalHostOf(held, SIGCONT); // unless that has killed it
+            (void)Process(hostOf(held)).goOn(); // unless that has killed it
         }
         if (what == Act::KillProgram) {
             // What a host leaves when it ends is what counts, not what it still answers until
             // then. The window does nothing any more meanwhile.
             QElapsedTimer patience;
             patience.start();
-            while (!std::ranges::all_of(running, hasExited)) {
+            while (!std::ranges::all_of(running, &Process::hasEnded)) {
                 if (patience.elapsed() > 30000)
                     return str("a host goes on without its window");
                 QThread::msleep(5);
@@ -546,7 +574,7 @@ class UnsavedWork : public QObject {
             const ProjectTab* tab = nullptr;
             for (int i = 0; m_window && i < m_window->projectCount(); ++i) {
                 const QString now = m_window->project(i)->client().path();
-                const bool isOther = (name == file("c.hbl")) != (now == file("c.hbl"));
+                const bool isOther = isSecond(name) != isSecond(now);
                 tab = isOther ? tab : m_window->project(i);
             }
             if (tab) {
@@ -565,7 +593,7 @@ class UnsavedWork : public QObject {
             int most = -1;
             QString where = str("nowhere");
             for (const QString& path : m_paths) {
-                if ((name == file("c.hbl")) != (path == file("c.hbl")))
+                if (isSecond(name) != isSecond(path))
                     continue;
                 QString found;
                 if (const int kept = isKept(path, found); kept > most) {
