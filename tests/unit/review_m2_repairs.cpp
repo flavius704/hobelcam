@@ -4,10 +4,10 @@
 #include "io/dxf_read.h"
 #include "io/pdf_read.h"
 #include "io/svg_read.h"
+#include "support/peak_memory.h"
 #include "support/test_parts.h"
 #include "support/work_timer.h"
 
-#include <QFile>
 #include <QStringEncoder>
 #include <QTest>
 
@@ -19,12 +19,10 @@
 #include <utility>
 #include <vector>
 
-#ifdef __GLIBC__
-#include <malloc.h>
-#endif
-
 using namespace hobel;
 using namespace hobel::io;
+using hobel::test::peakFromNow;
+using hobel::test::peakMemory;
 using namespace Qt::StringLiterals;
 
 namespace {
@@ -51,30 +49,6 @@ bool ends(const std::function<void()>& read, std::chrono::seconds patience = kPa
         done->set_value();
     }).detach();
     return end.wait_for(patience) == std::future_status::ready;
-}
-
-// The most this program has had at once, in MiB. 0 where it is not known.
-qint64 peakMemory() {
-    QFile status(u"/proc/self/status"_s);
-    if (status.open(QIODevice::ReadOnly))
-        for (const QByteArray& line : status.readAll().split('\n'))
-            if (line.startsWith("VmHWM:"))
-                return line.sliced(6).simplified().split(' ').front().toLongLong() / 1024;
-    return 0;
-}
-
-// Forgets what the tests before this one have taken, and says what is in use now. Otherwise the
-// highest of them would hide what comes next, and it would depend on the part which they are.
-qint64 peakFromNow() {
-#ifdef __GLIBC__
-    ::malloc_trim(0); // what is free but kept would hide as much of what comes next
-#endif
-#ifdef Q_OS_LINUX
-    QFile clear(u"/proc/self/clear_refs"_s);
-    if (!clear.open(QIODevice::WriteOnly | QIODevice::Unbuffered) || clear.write("5") != 1)
-        qWarning("The highest use of memory cannot be reset.");
-#endif
-    return peakMemory();
 }
 
 QByteArray repeated(int count, const std::function<QByteArray(int)>& part) {
