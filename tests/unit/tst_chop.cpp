@@ -914,8 +914,9 @@ private slots:
         QCOMPARE(whole.size(), 2u);
         QVERIFY(whole[0].isInterrupted);
         const long all = asked;
-        for (int i = 0; i <= 12; ++i) {
-            most = i == 12 ? all : 1 + all * i / 12;
+        const int times = hobel::test::kIsSanitized ? 2 : 12;
+        for (int i = 0; i <= times; ++i) {
+            most = i == times ? all : 1 + all * i / times;
             asked = 0;
             QVERIFY(chopLines(parts, area, {}, chops, listen).empty());
             QCOMPARE(asked, most);
@@ -966,7 +967,7 @@ private slots:
     void alongVeryManyParts() {
         const Bounds strip{{0.0, 0.0}, {3.0, 100000.0}};
 #ifdef __SANITIZE_ADDRESS__
-        constexpr int kParts = 500; // all of them take over a minute then
+        constexpr int kParts = 250; // all of them take many minutes then
 #else
         constexpr int kParts = 2000;
 #endif

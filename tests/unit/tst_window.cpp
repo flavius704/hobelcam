@@ -8049,7 +8049,10 @@ private slots:
             // How long such letters take on this computer, and beside whatever else it does now.
             QElapsedTimer timer;
             timer.start();
-            writing.text().setPlainText((str("Hamburgefonstiv ").repeated(4) + u'\n').repeated(80));
+            // With the sanitizers fewer take as long.
+            const int lines = hobel::test::kIsSanitized ? 20 : 80;
+            writing.text().setPlainText(
+                (str("Hamburgefonstiv ").repeated(4) + u'\n').repeated(lines));
             QVERIFY(writing.hasLetters());
             const qint64 usual = timer.elapsed();
             writing.strip.type(str("line-spacing 1"));
