@@ -12867,13 +12867,18 @@ private slots:
         shop.release({75, 55});
         QVERIFY(shop.settles());
         QVERIFY(isNodeNear(shop, 1, {60, 10}) && isNodeNear(shop, 2, {75, 55}));
-        // Released before that it was nothing.
+        // Released before that it has its turn, as the node is still where it was seen.
         action(shop.window, "Undo")->trigger();
         shop.press({10, 10});
         shop.go({25, 25});
         shop.release({25, 25});
-        QVERIFY(nodes.brings("10,10 60,10 60,40 10,40"));
+        QVERIFY(shop.settles());
+        QVERIFY(shop.settles());
+        QVERIFY(isNodeNear(shop, 0, {25, 25}) && isNodeNear(shop, 1, {60, 10}));
+        QVERIFY(isNodeNear(shop, 2, {60, 40}) && isNodeNear(shop, 3, {10, 40}));
         QVERIFY(nodes.says("1 node(s)"));
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(nodes.brings("10,10 60,10 60,40 10,40"));
         // The arrow keys are for the node that was chosen, not for the one that had its number.
         shop.click({60, 40});
         shop.key(Qt::Key_P);
@@ -15016,8 +15021,8 @@ private slots:
         QCOMPARE(lengthOf(shop), 280.0 - 80.0);
     }
 
-    // Of clicks that wait the last one counts, also if it is beside everything.
-    void lastClickCounts() {
+    // One beside everything takes nothing back from those that wait.
+    void clickBesideWhileOneWaits() {
         Workshop shop(0);
         line(shop, {10, 100}, {200, 100});
         line(shop, {80, 50}, {80, 150});
@@ -15028,7 +15033,7 @@ private slots:
         QVERIFY(shop.settles());
         QVERIFY(shop.settles());
         QCOMPARE(shop.messages, QStringList{str("There is no outline here.")});
-        QCOMPARE(lengthOf(shop), 290.0 - 70.0);
+        QCOMPARE(lengthOf(shop), 290.0 - 70.0 - 50.0);
     }
 
     // All but 10 mm of a rectangle was marked. Without one of the lines all of it would go.

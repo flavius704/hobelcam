@@ -69,10 +69,10 @@ public:
     };
     Found nearest(geom::Vec2 point, double reach) const;
 
-    // Only this one, or it as well, or if it was, no longer. Handles cannot be chosen.
     // Where it is itself, not where it was looked for. The spot must be one of now.
     geom::Vec2 placeOf(const Spot& spot) const;
 
+    // Only this one, or it as well, or if it was, no longer. Handles cannot be chosen.
     void choose(const Spot& spot, bool isAdding);
     void chooseIn(const geom::Bounds& frame, bool isAdding); // nodes
     void chooseAll();                                        // nodes too
