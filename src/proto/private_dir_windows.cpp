@@ -68,6 +68,15 @@ std::wstring withoutPrefix(const std::wstring& path) {
     return path;
 }
 
+// Whether Windows takes a path for another one if it stands without the prefix: dots and blanks at
+// the end of a name go.
+bool isChangedWithoutPrefix(const std::wstring& path) {
+    for (std::size_t i = 1; i <= path.size(); ++i)
+        if ((i == path.size() || path[i] == L'\\') && (path[i - 1] == L'.' || path[i - 1] == L' '))
+            return true;
+    return false;
+}
+
 // What a function of Windows writes that tells the size it needs if there is too little room. That
 // can grow until it is asked again.
 template <typename Write> std::optional<std::wstring> textOf(Write write) {
@@ -368,12 +377,19 @@ std::optional<std::wstring> finalPath(const std::filesystem::path& path) {
     if (!opened)
         return std::nullopt;
     // Not every server and not Wine tells the long names above. This needs leave to list the
-    // folders on the way, so it cannot stand alone. Wine takes only plain paths here, and Windows
-    // only short ones of those.
+    // folders on the way, so it cannot stand alone. Without the prefix Windows would take the dot
+    // off a folder "sub." and so tell another one. Wine gives a path with the prefix back as it is,
+    // and Windows takes only short ones without it.
+    const auto longOf = [](const std::wstring& asked) {
+        return textOf([&](wchar_t* text, DWORD size) {
+            return ::GetLongPathNameW(asked.c_str(), text, size);
+        });
+    };
     const std::wstring plain = withoutPrefix(*opened);
-    const std::wstring& asked = plain.size() < MAX_PATH ? plain : *opened;
-    const auto longer = textOf(
-        [&](wchar_t* text, DWORD size) { return ::GetLongPathNameW(asked.c_str(), text, size); });
+    auto longer = longOf(*opened);
+    if ((!longer || *longer == *opened) && plain.size() < MAX_PATH &&
+        !isChangedWithoutPrefix(plain))
+        longer = longOf(plain);
     const std::wstring name = longer ? withoutPrefix(*longer) : plain;
     // A disk without a letter has another kind of name.
     const bool isOnADisk =
