@@ -169,6 +169,8 @@ hobel_test(tst_host_files SOURCES unit/tst_host_files.cpp support/peer.h
     DEPENDS hobel_io hobel_proto)
 target_compile_definitions(tst_host_files PRIVATE HOBEL_SLOW_HOST="$<TARGET_FILE:slow_host>")
 add_dependencies(tst_host_files slow_host)
+# Reviewer's checks of what the tests do to other programs.
+hobel_test(review_process_control SOURCES unit/review_process_control.cpp DEPENDS Qt6::Core)
 hobel_test(review_moved_recovery SOURCES unit/review_moved_recovery.cpp support/peer.h
     DEPENDS hobel_hobel)
 target_compile_definitions(review_moved_recovery PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>")
