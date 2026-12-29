@@ -6,18 +6,23 @@
 #include <algorithm>
 #include <cmath>
 #include <optional>
+#include <ranges>
 #include <utility>
 
 namespace hobel::text {
 
 namespace {
 
-// Fonts have some dozens. A broken one could name the same few over and over.
-constexpr std::size_t kMostSubtables = 4096;
+// Of all kinds. Fonts have up to some hundreds. A broken one could name the same few billions of
+// times, and nobody can stop what is done here.
+constexpr int kMostSubtables = 2048;
 
-// An accent stands on the one before it, or on one a little further back if those in between
-// belong to another side of the letter.
-constexpr qsizetype kFarthestAccent = 8;
+// Letters that are joined to one. Broken fonts can have more here, too.
+constexpr qsizetype kMostJoined = 256;
+
+// An accent stands on the letter or accent before it, or on one a little further back: accents in
+// between can belong to another side of the letter, and signs that nobody sees to no side.
+constexpr std::ptrdiff_t kFarthest = 8;
 
 // In units of the font. The point is where the anchor is, but for a unit in some fonts.
 constexpr double kNear = 1.5;
@@ -28,9 +33,12 @@ Anchors::Anchors(QByteArray gpos) : m_gpos(std::move(gpos)) {
     const qsizetype lookups = number(8);
     if (lookups == 0)
         return;
+    int seen = 0;
     for (qsizetype i = 0; i < number(lookups); ++i) {
         const qsizetype lookup = lookups + number(lookups + 2 + 2 * i);
         for (qsizetype k = 0; k < number(lookup + 4); ++k) {
+            if (++seen > kMostSubtables)
+                return;
             qsizetype kind = number(lookup);
             qsizetype at = lookup + number(lookup + 6 + 2 * k);
             // One that only says where the real one is, further away than 16 bits reach.
@@ -41,8 +49,6 @@ Anchors::Anchors(QByteArray gpos) : m_gpos(std::move(gpos)) {
             }
             if (kind < 4 || kind > 6 || number(at) != 1)
                 continue;
-            if (m_subtables.size() >= kMostSubtables)
-                return;
             m_subtables.push_back(
                 {kind == 4 ? On::Letter : (kind == 5 ? On::Joined : On::Accent), at});
         }
@@ -106,7 +112,7 @@ std::vector<Anchors::Anchor> Anchors::anchorsOf(const Subtable& table, quint32 g
     if (table.on == On::Joined) {
         from = all + number(all + 2 + 2 * index);
         row = from + 2;
-        rows = number(from);
+        rows = std::min(number(from), kMostJoined);
     }
     std::vector<Anchor> found;
     for (qsizetype i = 0; i < rows; ++i)
@@ -145,6 +151,27 @@ QList<QPointF> Anchors::setRight(const QList<quint32>& glyphs, const QList<qsize
         return wrong;
     };
 
+    // What a font says later counts, but an accent that is right somewhere stays there.
+    struct Move {
+        qsizetype on = 0;
+        double up = 0.0;
+    };
+    const auto moveOf = [&](qsizetype accent, const std::vector<qsizetype>& letters,
+                            const std::vector<qsizetype>& accents) {
+        std::optional<Move> move;
+        for (const Subtable& table : m_subtables | std::views::reverse) {
+            const std::vector<qsizetype>& others = table.on == On::Accent ? accents : letters;
+            for (const qsizetype on : others | std::views::reverse | std::views::take(kFarthest)) {
+                const std::optional<double> up = lift(accent, on, table);
+                if (up && *up == 0.0)
+                    return std::optional(Move{on, 0.0});
+                if (up && !move)
+                    move = {on, *up};
+            }
+        }
+        return move;
+    };
+
     QList<QPointF> result = positions;
     for (qsizetype first = 0, end = 0; first < count; first = end) {
         while (end < count && starts[end] == starts[first])
@@ -157,29 +184,15 @@ QList<QPointF> Anchors::setRight(const QList<quint32>& glyphs, const QList<qsize
         // From the letter to its accents, whichever way the text is read.
         const bool isTurned = areAccents.front() && !areAccents.back();
         const auto at = [&](qsizetype step) { return isTurned ? end - 1 - step : first + step; };
-        std::optional<qsizetype> letter;
+        std::vector<qsizetype> letters;
+        std::vector<qsizetype> accents;
         for (qsizetype step = 0; step < end - first; ++step) {
             const qsizetype i = at(step);
-            if (!areAccents[static_cast<std::size_t>(i - first)]) {
-                letter = i;
-                continue;
-            }
-            // What a font says later counts.
-            for (auto table = m_subtables.rbegin(); table != m_subtables.rend(); ++table) {
-                std::optional<double> up;
-                qsizetype other = i;
-                if (table->on != On::Accent) {
-                    if (letter)
-                        up = lift(i, other = *letter, *table);
-                } else {
-                    for (qsizetype back = 1; !up && back <= std::min(step, kFarthestAccent); ++back)
-                        up = lift(i, other = at(step - back), *table);
-                }
-                if (!up)
-                    continue;
-                result[i].ry() += result[other].y() - positions[other].y() - *up;
-                break;
-            }
+            const bool isAccentHere = areAccents[static_cast<std::size_t>(i - first)];
+            if (isAccentHere)
+                if (const std::optional<Move> move = moveOf(i, letters, accents))
+                    result[i].ry() += result[move->on].y() - positions[move->on].y() - move->up;
+            (isAccentHere ? accents : letters).push_back(i);
         }
     }
     return result;

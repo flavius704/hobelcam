@@ -475,12 +475,12 @@ void TestText::letterSpacing() {
     QVERIFY(standsAt(shape, {{l, {second - middle, 0}}, {a, {-middle, 0}}}));
 }
 
-// "fi" is one letter as the font sets it, and two as soon as letters are moved apart or together.
 void TestText::accentsStandOnTheirLetters_data() {
     QTest::addColumn<QString>("letter");
     QTest::addColumn<QString>("accents");
     // Not among the characters as one, so that the font has to put them together. DejaVu Sans
-    // places all but the last by a point of the outline.
+    // places all but the last by a point of the outline. Where both sides have one of the same
+    // height, as with the acute and the grave, Qt is right.
     QTest::newRow("a, ogonek, macron") << QStringLiteral("\u0105") << QStringLiteral("\u0304");
     QTest::newRow("a, ogonek, acute") << QStringLiteral("\u0105") << QStringLiteral("\u0301");
     QTest::newRow("open e, macron") << QStringLiteral("\u025b") << QStringLiteral("\u0304");
@@ -528,6 +528,7 @@ void TestText::accentsStandOnTheirLetters() {
     QVERIFY(isAbove(boundsOf(made.value())));
 }
 
+// "fi" is one letter as the font sets it, and two as soon as letters are moved apart or together.
 void TestText::ligatures() {
     if (!installed(kDejaVu))
         QSKIP("DejaVu Sans is not installed");

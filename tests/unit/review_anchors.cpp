@@ -93,6 +93,8 @@ void ReviewAnchors::likeAnotherShaper_data() {
     QTest::addColumn<int>("high");
     // Qt 6.11 alone sets the first two too high, and the next two too low.
     QTest::newRow("x, acute") << QStringLiteral("x\u0301") << 0 << 1638;
+    QTest::newRow("x, a sign that nobody sees, acute")
+        << QStringLiteral("x\u034f\u0301") << 0 << 1638;
     QTest::newRow("q, dot below, acute") << QStringLiteral("q\u0323\u0301") << -804 << 1638;
     QTest::newRow("a with ogonek, macron") << QStringLiteral("\u0105\u0304") << -395 << 1526;
     QTest::newRow("c, macron, acute") << QStringLiteral("c\u0304\u0301") << -29 << 1638;
