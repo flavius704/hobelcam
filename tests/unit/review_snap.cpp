@@ -3,8 +3,8 @@
 #include "geom/shapes.h"
 #include "shell/sheet_index.h"
 #include "support/test_main.h"
+#include "support/work_timer.h"
 
-#include <QElapsedTimer>
 #include <QTest>
 
 #include <algorithm>
@@ -156,12 +156,12 @@ private slots:
         index.show(view({layer("l1", std::move(all))}, 2000), str("s1"));
         qint64 longest = 0;
         for (const double reach : {0.5, 5.0, 50.0, 5000.0}) {
-            QElapsedTimer timer;
-            timer.start();
+            const hobel::test::WorkTimer timer;
             QVERIFY(index.snap({1000.2, 600.2}, reach).has_value());
             longest = std::max(longest, timer.elapsed());
         }
-        QVERIFY2(longest < 2000, qPrintable(str("%1 ms").arg(longest)));
+        QVERIFY2(longest < (hobel::test::kIsSanitized ? 10 : 1) * 2000,
+                 qPrintable(str("%1 ms").arg(longest)));
     }
 };
 

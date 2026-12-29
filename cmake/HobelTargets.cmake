@@ -64,6 +64,10 @@ function(hobel_test name)
     endif()
     set_tests_properties(${tests} PROPERTIES
       ENVIRONMENT "LC_ALL=${locale};HOBEL_TEST_LOCALE=${locale}" TIMEOUT ${limit})
+    if(HOBEL_SANITIZE)
+      set_property(TEST ${tests} APPEND PROPERTY ENVIRONMENT
+        "LSAN_OPTIONS=suppressions=${PROJECT_SOURCE_DIR}/tests/known_leaks.txt:print_suppressions=0")
+    endif()
     if(arg_PARTS)
       foreach(part RANGE 1 ${arg_PARTS})
         set_property(TEST ${name}.${part}of${arg_PARTS}.${locale} APPEND PROPERTY

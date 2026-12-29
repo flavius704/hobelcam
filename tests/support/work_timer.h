@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: EUPL-1.2
 #pragma once
 
-#include <QtTypes>
-
 #include <ctime>
 
 namespace hobel::test {
@@ -29,11 +27,11 @@ inline constexpr bool kIsSanitized = false;
 // On Windows std::clock() is the clock on the wall, so there it is no better than QElapsedTimer.
 class WorkTimer {
 public:
-    qint64 elapsed() const {
-        return qint64(double(std::clock() - m_start) * 1000.0 / CLOCKS_PER_SEC);
+    long long elapsed() const { // qint64, also for tests without Qt
+        return static_cast<long long>(double(std::clock() - m_start) * 1000.0 / CLOCKS_PER_SEC);
     }
 
-    bool isWithin(qint64 limit) const { return elapsed() < (kIsSanitized ? 10 : 1) * limit; }
+    bool isWithin(long long limit) const { return elapsed() < (kIsSanitized ? 10 : 1) * limit; }
 
 private:
     const std::clock_t m_start = std::clock();

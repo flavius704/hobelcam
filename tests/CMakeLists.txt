@@ -263,6 +263,7 @@ add_executable(review_cubic_visits unit/review_cubic_visits.cpp)
 target_link_libraries(review_cubic_visits PRIVATE hobel_flags hobel_geom)
 add_test(NAME review_cubic_visits COMMAND review_cubic_visits)
 add_executable(review_fillet unit/review_fillet.cpp)
+target_include_directories(review_fillet PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(review_fillet PRIVATE hobel_flags hobel_geom)
 add_test(NAME review_fillet COMMAND review_fillet)
 # Full of command names and arguments, so with plain string literals.

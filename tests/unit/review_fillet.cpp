@@ -3,9 +3,9 @@
 // shape is tried at several angles, because rounding must not decide what a corner is.
 #include "geom/corner.h"
 #include "geom/shapes.h"
+#include "support/work_timer.h"
 
 #include <algorithm>
-#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
@@ -453,16 +453,16 @@ void crossingBehindACombOfLongLines() {
     b.lineTo(at(20, 10)).lineTo(at(0, 10)).lineTo(at(0, 0)).lineTo(at(40, 0)).lineTo(at(40, 10));
     const Contour contour = *b.close();
     const std::size_t last = contour.segments().size() - 1;
-    const auto begun = std::chrono::steady_clock::now();
+    const hobel::test::WorkTimer timer;
     const CornerOutcome outcome = chamfer(contour, 5, {last - 3, last - 2, last - 1, last});
-    const std::chrono::duration<double> took = std::chrono::steady_clock::now() - begun;
+    const double took = double(timer.elapsed()) / 1000;
     const double lost = outcome.contour.signedArea() - contour.signedArea();
     if (count(outcome, CornerResult::Treated) == 4 && std::abs(lost - 50) < 1e-4 &&
-        took.count() < 20)
+        timer.isWithin(20'000))
         return;
     ++failures;
     std::printf("FAIL comb of long lines: %zu of 4 corners treated, lost %.6g of 50, %.1f s\n",
-                count(outcome, CornerResult::Treated), lost, took.count());
+                count(outcome, CornerResult::Treated), lost, took);
 }
 
 // Rounded plates of many sizes and places as a file with six decimals has them.
