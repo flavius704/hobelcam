@@ -16,10 +16,19 @@
 #include <memory>
 #include <vector>
 
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 // After windows.h, which they need.
 #include <aclapi.h>
 #include <tlhelp32.h>
+// Windows gives these two names to nothing. The tests use them for their own.
+#undef near
+#undef far
 #else
 #include <signal.h>
 #include <sys/wait.h>

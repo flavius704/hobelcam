@@ -1325,10 +1325,10 @@ private slots:
             QVERIFY(!journals.isEmpty());
             QFile journal(folder.filePath(journals.front()));
             QVERIFY(journal.open(QIODevice::ReadWrite) && journal.seek(journal.size() / 2));
-            char byte = 0;
-            QVERIFY(journal.peek(&byte, 1) == 1);
-            byte = char(byte ^ 1);
-            QVERIFY(journal.write(&byte, 1) == 1);
+            char changed = 0;
+            QVERIFY(journal.peek(&changed, 1) == 1);
+            changed = char(changed ^ 1);
+            QVERIFY(journal.write(&changed, 1) == 1);
         }
         MainWindow window(hosts());
         window.show();
