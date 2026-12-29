@@ -3103,7 +3103,9 @@ private slots:
         QVERIFY(dialog);
         connect(dialog, &QFileDialog::accepted, this, [this] {
             const QDir dir(m_dir->path());
-            if (!dir.rmdir(str("gone")))
+            // Wine says that it is gone, and it still takes the file.
+            dir.rmdir(str("gone"));
+            if (dir.exists(str("gone")))
                 dir.mkdir(str("gone/a.dxf"));
         });
         QVERIFY(chooseFile(shop.window, file("gone/a.dxf")));
@@ -13664,6 +13666,37 @@ private slots:
         QVERIFY(import.isShown());
         import.button().click();
         QVERIFY(until([&] { return shop.project().view()->revision == revision + 3; }));
+    }
+
+    // Not before that, however long the host takes, and nothing that was asked for before is lost.
+    void importsBehindAWaitingClick() {
+        Workshop shop(1);
+        line(shop, {30, 0}, {30, 60});
+        line(shop, {50, 0}, {50, 60});
+        write("lines.dxf", manyLines(3));
+        const auto revision = shop.project().view()->revision;
+        action(shop.window, "Scissors")->trigger();
+        const Process host(pidOf(shop.project().path()));
+        QVERIFY(host.hold());
+        shop.click({40, 10});
+        shop.click({30, 50});
+        Import import(shop, file("lines.dxf"));
+        QTest::qWait(200);
+        const bool isEarly = shop.window.findChild<ImportDialog*>() != nullptr;
+        QVERIFY(host.goOn());
+        QVERIFY(!isEarly);
+        QVERIFY(until([&] {
+            shop.agent->pump();
+            import.dialog = shop.window.findChild<ImportDialog*>();
+            return !import.dialog.isNull();
+        }));
+        QVERIFY(import.isShown());
+        // What is in the file was looked at after the second click was done.
+        QCOMPARE(shop.project().seen(), revision + 2);
+        QVERIFY(import.isDone());
+        QVERIFY(until([&] { return shop.project().view()->revision == revision + 3; }));
+        QCOMPARE(shop.selected().size(), 3);
+        QCOMPARE(shop.messages, QStringList{str("3 object(s) imported.")});
     }
 
     // Closing goes ahead of what the host has not got yet, so it waits for all of it.
