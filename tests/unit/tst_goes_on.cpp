@@ -103,51 +103,9 @@ bool isSame(const Contours& a, const Contours& b) {
 class TestGoesOn : public QObject {
     Q_OBJECT
 
-private slots:
-    void asksAndStops_data() {
-        QTest::addColumn<Work>("work");
-        const Region arcs{{ring({0, 0}, 300, 1200, 0.3)}, FillRule::EvenOdd};
-        const Region others{{ring({40, 10}, 300, 1200, -0.2)}, FillRule::EvenOdd};
-        QTest::newRow("merge") << Work([arcs, others](const GoesOn& goesOn) {
-            Region both = arcs;
-            both.contours.push_back(others.contours.front());
-            return mergeOverlaps(both, goesOn);
-        });
-        QTest::newRow("subtract") << Work([arcs, others](const GoesOn& goesOn) {
-            return combine(BooleanOperation::Difference, arcs, others, goesOn);
-        });
-        QTest::newRow("offset outwards") << Work([arcs](const GoesOn& goesOn) {
-            return offset(arcs, 1.5, OffsetCorners::Round, goesOn);
-        });
-        QTest::newRow("offset inwards") << Work([arcs](const GoesOn& goesOn) {
-            return offset(arcs, -1.5, OffsetCorners::Sharp, goesOn);
-        });
-        QTest::newRow("beside a line") << Work([line = wave(1500)](const GoesOn& goesOn) {
-            return parallel(line, 1.0, LineSide::Left, OffsetCorners::Round, goesOn);
-        });
-        QTest::newRow("beside curves") << Work([line = smoothWave(1000)](const GoesOn& goesOn) {
-            return parallel(line, 2.0, LineSide::Left, OffsetCorners::Round, goesOn);
-        });
-        QTest::newRow("around lines") << Work([line = wave(1500)](const GoesOn& goesOn) {
-            return outlineOf({line}, 1.0, OffsetCorners::Round, LineEnds::Round, goesOn);
-        });
-        // What is beside so many steps in one place is united a few at a time.
-        QTest::newRow("beside a dense line") << Work([line = cusp(500)](const GoesOn& goesOn) {
-            return parallel(line, 4.0, LineSide::Left, OffsetCorners::Round, goesOn);
-        });
-        QTest::newRow("around a dense line") << Work([line = cusp(500)](const GoesOn& goesOn) {
-            return outlineOf({line}, 4.0, OffsetCorners::Round, LineEnds::Round, goesOn);
-        });
-        const Region dense{{ring({0, 0}, 20, 1000, 0.0)}, FillRule::EvenOdd};
-        QTest::newRow("a dense ring, outwards") << Work([dense](const GoesOn& goesOn) {
-            return offset(dense, 4.0, OffsetCorners::Round, goesOn);
-        });
-        QTest::newRow("a dense ring, inwards") << Work([dense](const GoesOn& goesOn) {
-            return offset(dense, -4.0, OffsetCorners::Sharp, goesOn);
-        });
-    }
-    void asksAndStops() {
-        QFETCH(Work, work);
+private:
+    // The same shape with and without questions, and an end at the first "no", wherever it comes.
+    static void check(const Work& work) {
         const Contours alone = work({});
         QVERIFY(alone && !alone->empty());
 
@@ -173,6 +131,71 @@ private slots:
             QVERIFY(!work([&](double) { return ++asked < stop; }));
             QCOMPARE(asked, stop);
         }
+    }
+
+private slots:
+    void asksAndStops_data() {
+        QTest::addColumn<Work>("work");
+        const Region arcs{{ring({0, 0}, 300, 1200, 0.3)}, FillRule::EvenOdd};
+        const Region others{{ring({40, 10}, 300, 1200, -0.2)}, FillRule::EvenOdd};
+        QTest::newRow("merge") << Work([arcs, others](const GoesOn& goesOn) {
+            Region both = arcs;
+            both.contours.push_back(others.contours.front());
+            return mergeOverlaps(both, goesOn);
+        });
+        QTest::newRow("subtract") << Work([arcs, others](const GoesOn& goesOn) {
+            return combine(BooleanOperation::Difference, arcs, others, goesOn);
+        });
+        QTest::newRow("offset outwards") << Work([arcs](const GoesOn& goesOn) {
+            return offset(arcs, 1.5, OffsetCorners::Round, goesOn);
+        });
+        QTest::newRow("offset inwards") << Work([arcs](const GoesOn& goesOn) {
+            return offset(arcs, -1.5, OffsetCorners::Sharp, goesOn);
+        });
+    }
+    void asksAndStops() {
+        QFETCH(Work, work);
+        check(work);
+    }
+
+    // Functions of their own, so that they can run beside the first as other parts.
+    void asksAndStopsAlongLines_data() {
+        QTest::addColumn<Work>("work");
+        QTest::newRow("beside a line") << Work([line = wave(1500)](const GoesOn& goesOn) {
+            return parallel(line, 1.0, LineSide::Left, OffsetCorners::Round, goesOn);
+        });
+        QTest::newRow("beside curves") << Work([line = smoothWave(1000)](const GoesOn& goesOn) {
+            return parallel(line, 2.0, LineSide::Left, OffsetCorners::Round, goesOn);
+        });
+        QTest::newRow("around lines") << Work([line = wave(1500)](const GoesOn& goesOn) {
+            return outlineOf({line}, 1.0, OffsetCorners::Round, LineEnds::Round, goesOn);
+        });
+    }
+    void asksAndStopsAlongLines() {
+        QFETCH(Work, work);
+        check(work);
+    }
+
+    void asksAndStopsWhereItIsDense_data() {
+        QTest::addColumn<Work>("work");
+        // What is beside so many steps in one place is united a few at a time.
+        QTest::newRow("beside a dense line") << Work([line = cusp(500)](const GoesOn& goesOn) {
+            return parallel(line, 4.0, LineSide::Left, OffsetCorners::Round, goesOn);
+        });
+        QTest::newRow("around a dense line") << Work([line = cusp(500)](const GoesOn& goesOn) {
+            return outlineOf({line}, 4.0, OffsetCorners::Round, LineEnds::Round, goesOn);
+        });
+        const Region dense{{ring({0, 0}, 20, 1000, 0.0)}, FillRule::EvenOdd};
+        QTest::newRow("a dense ring, outwards") << Work([dense](const GoesOn& goesOn) {
+            return offset(dense, 4.0, OffsetCorners::Round, goesOn);
+        });
+        QTest::newRow("a dense ring, inwards") << Work([dense](const GoesOn& goesOn) {
+            return offset(dense, -4.0, OffsetCorners::Sharp, goesOn);
+        });
+    }
+    void asksAndStopsWhereItIsDense() {
+        QFETCH(Work, work);
+        check(work);
     }
 
     void asksAtCorners_data() {
