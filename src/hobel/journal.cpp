@@ -329,12 +329,16 @@ static std::optional<QString> putAside(const QString& file) {
     // Nobody keeps that many. It only has to end.
     for (int i = 1; i < 1000; ++i) {
         const QString aside = file + text(".damaged-%1").arg(i);
+        // A link to nothing has the name too.
+        const auto isTaken = [&] {
+            return QFileInfo::exists(aside) || QFileInfo(aside).isSymLink();
+        };
         // Looked at first, as each attempt can take a while.
-        if (QFileInfo::exists(aside))
+        if (isTaken())
             continue;
         if (io::moveToFreeName(file, aside))
             return aside;
-        if (!QFileInfo::exists(aside)) // then another name would not help
+        if (!isTaken()) // then another name would not help
             break;
     }
     return std::nullopt;

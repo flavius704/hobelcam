@@ -33,6 +33,12 @@ std::optional<Error> checkDestination(const doc::FileRequest& request) {
     if (request.file.endsWith(u".hbl", Qt::CaseInsensitive))
         return aboutFile("not_allowed", QStringLiteral("Files called .hbl are projects."),
                          QStringLiteral("Choose another name, or use project.save-as."));
+    const auto isNoFile = [&] {
+        return aboutFile(
+            "not_a_file",
+            QStringLiteral("\"%1\" is a folder, a link or a device.").arg(request.file),
+            QStringLiteral("Choose another name."));
+    };
 #ifdef Q_OS_WIN
     const QStringList names =
         QDir::fromNativeSeparators(request.file).split(u'/', Qt::SkipEmptyParts);
@@ -40,9 +46,11 @@ std::optional<Error> checkDestination(const doc::FileRequest& request) {
     const auto isElsewhere = [](const QString& name) {
         return name != u"." && name != u".." && (name.endsWith(u'.') || name.endsWith(u' '));
     };
-    // Separators alone are an absolute path without a name, and a folder.
-    if (!names.isEmpty() && (std::any_of(names.begin(), names.end() - 1, isElsewhere) ||
-                             !doc::isPlainName(names.last())))
+    // Separators alone are an absolute path without a name. The system says of "//" that nothing is
+    // there.
+    if (names.isEmpty())
+        return isNoFile();
+    if (std::any_of(names.begin(), names.end() - 1, isElsewhere) || !doc::isPlainName(names.last()))
         return aboutFile("invalid_path",
                          QStringLiteral("Windows takes \"%1\" for another file.").arg(request.file),
                          QStringLiteral("Choose a name without a dot or blank at its end, that "
@@ -51,10 +59,7 @@ std::optional<Error> checkDestination(const doc::FileRequest& request) {
     const QFileInfo there(request.file);
     // A link is not followed, since the caller cannot see what it would replace.
     if (there.isDir() || there.isSymLink() || (there.exists() && !there.isFile()))
-        return aboutFile(
-            "not_a_file",
-            QStringLiteral("\"%1\" is a folder, a link or a device.").arg(request.file),
-            QStringLiteral("Choose another name."));
+        return isNoFile();
     if (there.exists() && !request.mayOverwrite)
         return aboutFile(
             "already_exists", QStringLiteral("\"%1\" already exists.").arg(request.file),

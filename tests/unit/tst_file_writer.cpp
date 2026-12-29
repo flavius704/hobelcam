@@ -163,6 +163,11 @@ private slots:
         QCOMPARE(refusal(run(path(u"none/sign.svg"_s))), u"write_failed file");
         QVERIFY(QDir(m_dir->path()).mkdir(u"folder.svg"_s));
         QCOMPARE(refusal(run(path(u"folder.svg"_s), overwrite)), u"not_a_file file");
+        // No name at all.
+        for (const QString& root : {u"/"_s, u"//"_s}) {
+            const QJsonObject svg{{u"overwrite"_s, true}, {u"format"_s, u"svg"_s}};
+            QCOMPARE(refusal(run(root, svg)), u"not_a_file file");
+        }
         // A project somebody may have open.
         const QString project = write(u"job.HBL"_s, "project");
         QCOMPARE(refusal(run(project, {{u"overwrite"_s, true}, {u"format"_s, u"svg"_s}})),
