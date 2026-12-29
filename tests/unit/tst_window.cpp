@@ -68,6 +68,7 @@
 #include <QTreeWidget>
 #include <QWheelEvent>
 
+#include <algorithm>
 #include <memory>
 #include <numbers>
 #include <numeric>
@@ -95,6 +96,16 @@ constexpr auto kAll = QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner;
 constexpr int kLong = 120000; // Reading 200,000 lines takes more than 20 s there.
 #else
 constexpr int kLong = 20000;
+#endif
+
+// How far letters of this program may be from those of the host, in mm. On Windows the host reads
+// fonts with the system, and a test without a screen with Qt's own reader. HobelCAM itself uses
+// the system in both. Both readers keep numbers of seven digits, and where strokes cross at a
+// small angle the difference grows.
+#ifdef Q_OS_WIN
+constexpr double kBetweenEngines = geom::tol::kCurve;
+#else
+constexpr double kBetweenEngines = 0.0;
 #endif
 
 template <typename Condition> bool until(Condition condition) {
@@ -3083,14 +3094,20 @@ private slots:
         QVERIFY(contentOf("a.dxf").contains("ENTITIES"));
         QVERIFY(press(box, "OK"));
 
-        // A folder that is not there.
+        // A folder that is not there. Windows keeps it while the dialog looks into it, and then
+        // there is a folder in the place of the file.
         shop.messages.clear();
         QVERIFY(QDir(m_dir->path()).mkdir(str("gone")));
         action(shop.window, "Export Sheet...")->trigger();
         auto* dialog = shop.window.findChild<QFileDialog*>();
         QVERIFY(dialog);
-        connect(dialog, &QFileDialog::accepted, this,
-                [this] { QDir(m_dir->path()).rmdir(str("gone")); });
+        connect(dialog, &QFileDialog::accepted, this, [this] {
+            const QDir dir(m_dir->path());
+            // Wine says that it is gone, and it still takes the file.
+            dir.rmdir(str("gone"));
+            if (dir.exists(str("gone")))
+                dir.mkdir(str("gone/a.dxf"));
+        });
         QVERIFY(chooseFile(shop.window, file("gone/a.dxf")));
         box = question(shop.window);
         QVERIFY(box && box->text().startsWith(u"a.dxf was not exported."));
@@ -6979,11 +6996,19 @@ private slots:
         QCOMPARE(writing.shape(0)[str("letter_spacing")].toDouble(), 0.075);
         const auto& made = contoursOf(shop, 0);
         QCOMPARE(made.size(), shown.letters->contours.size());
+#ifdef Q_OS_WIN
+        // Qt's own reader puts a mark at the wrong height where the font gives its place by a point
+        // of the outline, as here for the macron. The host, which uses the system, does not.
+        if (QTest::currentDataTag() == QByteArrayView("combining marks"))
+            QEXPECT_FAIL("", "Qt's own reader of fonts sets this macron too low", Abort);
+#endif
         for (std::size_t i = 0; i < made.size(); ++i) {
             const geom::Bounds one = made[i].bounds();
             const geom::Bounds other = shown.letters->contours[i].bounds();
-            QVERIFY(geom::distance(one.min, other.min + shown.at) < 1e-6);
-            QVERIFY(geom::distance(one.max, other.max + shown.at) < 1e-6);
+            const double off = std::max(geom::distance(one.min, other.min + shown.at),
+                                        geom::distance(one.max, other.max + shown.at));
+            if (!(off < std::max(1e-6, kBetweenEngines)))
+                QVERIFY2(false, qPrintable(str("contour %1: %2 mm").arg(i).arg(off)));
         }
         QCOMPARE(shop.messages, QStringList{});
     }
@@ -7129,6 +7154,17 @@ private slots:
 
     // ---- Texts along a line, by the reviewer of M5-26
 
+    // Nothing if they are the same, with `other` read from its segment `start` on.
+    static QString unlike(const std::vector<geom::Segment>& one,
+                          const std::vector<geom::Segment>& other, std::size_t start) {
+        for (std::size_t k = 0; k < one.size(); ++k)
+            for (const double t : {0.0, 0.3, 0.7, 1.0})
+                if (const double off = geom::distance(one[k].pointAt(t),
+                                                      other[(start + k) % other.size()].pointAt(t));
+                    !(off < std::max(1e-9, kBetweenEngines)))
+                    return str("segment %1: %2 mm").arg(k).arg(off);
+        return {};
+    }
     // Every point of every segment, and not only the frames.
     static QString differenceOf(const std::vector<geom::Contour>& made,
                                 const std::vector<geom::Contour>& shown) {
@@ -7142,11 +7178,17 @@ private slots:
                     .arg(i)
                     .arg(one.size())
                     .arg(other.size());
-            for (std::size_t k = 0; k < one.size(); ++k)
-                for (const double t : {0.0, 0.3, 0.7, 1.0})
-                    if (const double off = geom::distance(one[k].pointAt(t), other[k].pointAt(t));
-                        !(off < 1e-9))
-                        return str("contour %1, segment %2: %3 mm").arg(i).arg(k).arg(off);
+            // Where a closed one begins is chosen among points that letters of another engine have
+            // elsewhere by a hair.
+            const std::size_t starts = kBetweenEngines > 0.0 && shown[i].closed() ? one.size() : 1;
+            QString off;
+            for (std::size_t start = 0; start < starts; ++start) {
+                off = unlike(one, other, start);
+                if (off.isEmpty())
+                    break;
+            }
+            if (!off.isEmpty())
+                return str("contour %1, %2").arg(i).arg(off);
         }
         return {};
     }
@@ -13612,16 +13654,49 @@ private slots:
         shop.click({40, 10});
         shop.click({30, 50});
         Import import(shop, file("lines.dxf"));
-        QVERIFY(!import.dialog);
+        QVERIFY(until([&] {
+            shop.agent->pump();
+            import.dialog = shop.window.findChild<ImportDialog*>();
+            return !import.dialog.isNull();
+        }));
+        // The second click waits for what the first one makes. It is on its way to the host then,
+        // and need not be shown yet.
+        QVERIFY(shop.project().view()->revision > revision);
+        QVERIFY(until([&] { return shop.project().view()->revision == revision + 2; }));
+        QVERIFY(import.isShown());
+        import.button().click();
+        QVERIFY(until([&] { return shop.project().view()->revision == revision + 3; }));
+    }
+
+    // Not before that, however long the host takes, and nothing that was asked for before is lost.
+    void importsBehindAWaitingClick() {
+        Workshop shop(1);
+        line(shop, {30, 0}, {30, 60});
+        line(shop, {50, 0}, {50, 60});
+        write("lines.dxf", manyLines(3));
+        const auto revision = shop.project().view()->revision;
+        action(shop.window, "Scissors")->trigger();
+        const Process host(pidOf(shop.project().path()));
+        QVERIFY(host.hold());
+        shop.click({40, 10});
+        shop.click({30, 50});
+        Import import(shop, file("lines.dxf"));
+        QTest::qWait(200);
+        const bool isEarly = shop.window.findChild<ImportDialog*>() != nullptr;
+        QVERIFY(host.goOn());
+        QVERIFY(!isEarly);
         QVERIFY(until([&] {
             shop.agent->pump();
             import.dialog = shop.window.findChild<ImportDialog*>();
             return !import.dialog.isNull();
         }));
         QVERIFY(import.isShown());
-        QCOMPARE(shop.project().view()->revision, revision + 2);
-        import.button().click();
+        // What is in the file was looked at after the second click was done.
+        QCOMPARE(shop.project().seen(), revision + 2);
+        QVERIFY(import.isDone());
         QVERIFY(until([&] { return shop.project().view()->revision == revision + 3; }));
+        QCOMPARE(shop.selected().size(), 3);
+        QCOMPARE(shop.messages, QStringList{str("3 object(s) imported.")});
     }
 
     // Closing goes ahead of what the host has not got yet, so it waits for all of it.

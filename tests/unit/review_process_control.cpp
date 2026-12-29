@@ -310,8 +310,12 @@ private slots:
                                              folder.filePath(QStringLiteral("other")));
         const bool isChanged = write("old", "22");
         const bool isOpen = letWriteInto(folder.path(), true);
-        QVERIFY(!isNew && !isMade && !isRenamed);
-        QVERIFY(isChanged && isOpen);
+        const QByteArray done =
+            "new file " + QByteArray::number(isNew) + ", new folder " + QByteArray::number(isMade) +
+            ", renamed " + QByteArray::number(isRenamed) + ", changed " +
+            QByteArray::number(isChanged) + ", open again " + QByteArray::number(isOpen);
+        QVERIFY2(!isNew && !isMade && !isRenamed, done);
+        QVERIFY2(isChanged && isOpen, done);
         QVERIFY(write("new", "1") && dir.mkdir(QStringLiteral("inner")));
         QVERIFY(QFile::remove(folder.filePath(QStringLiteral("old"))));
     }
