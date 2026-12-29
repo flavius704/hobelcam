@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: EUPL-1.2
 hobel_module(doc
     SOURCES
-    command.cpp command.h commands.h commands_arrange.cpp commands_boolean.cpp commands_check.cpp
+    command.cpp command.h command_schema.cpp command_words.h commands.h commands_arrange.cpp commands_boolean.cpp commands_check.cpp
     commands_chop.cpp
     commands_common.cpp commands_common.h commands_corner.cpp commands_doubled.cpp commands_draw.cpp
     commands_export.cpp commands_file.cpp commands_import.cpp commands_layer.cpp

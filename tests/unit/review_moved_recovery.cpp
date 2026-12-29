@@ -5,6 +5,7 @@
 #include "hobel/journal.h"
 #include "io/staged_file.h"
 #include "support/peer.h"
+#include "support/process_control.h"
 #include "support/test_main.h"
 
 #include <QDir>
@@ -206,12 +207,13 @@ private slots:
         crash(false);
         if (QTest::currentTestFailed())
             return;
+        if (!hobel::test::canCloseFolders())
+            QSKIP("No rights hold this user back.");
         // Every attempt to write needs a new file beside it.
-        const auto all = QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner;
-        QVERIFY(QFile::setPermissions(m_dir->path(), QFile::ReadOwner | QFile::ExeOwner));
+        QVERIFY(hobel::test::letWriteInto(m_dir->path(), false));
         const Ran ran = hobel("project recover job.hbl");
         const Ran list = hobel("unsaved");
-        QVERIFY(QFile::setPermissions(m_dir->path(), all));
+        QVERIFY(hobel::test::letWriteInto(m_dir->path(), true));
         QCOMPARE(ran.exit, 1);
         QVERIFY(ran.err.contains("other.hbl"));
         QVERIFY(!ran.err.contains("job.hbl"));
@@ -391,6 +393,9 @@ private slots:
     }
     // An agent is told the same, once.
     void agentIsTold() {
+#ifndef HOBEL_MCP
+        QSKIP("Built without the MCP server");
+#else
         crash(false);
         if (QTest::currentTestFailed())
             return;
@@ -437,6 +442,7 @@ private slots:
         QVERIFY(hobel("unsaved").out.contains("job.hbl"));
         QCOMPARE(bytesOf(file("job.hbl")), m_job);
         QCOMPARE(bytesOf(file("other.hbl")), m_other);
+#endif
     }
 };
 

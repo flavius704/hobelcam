@@ -103,7 +103,11 @@ std::optional<Contour> cutOf(const Contour& before, std::size_t vertex, const Co
             run.push_back(now[j % n]);
         return Contour::fromSegments(std::move(run), false);
     }
-    return std::nullopt;
+    // Too small to be told from the edges, but the corner is cut all the same.
+    const auto fromCorner = [at = out.start()](const Segment& s) {
+        return geom::distance(s.pointAt(0.5), at);
+    };
+    return Contour::fromSegments({*std::ranges::min_element(now, {}, fromCorner)}, false);
 }
 
 Vec2 nearestOn(const SheetIndex::Outline& outline, Vec2 point) {
@@ -374,6 +378,10 @@ std::optional<Contour> CornerPicker::kept() const {
 
 std::optional<Vec2> CornerPicker::keptAt() const {
     return m_first ? std::optional(m_first->point) : std::nullopt;
+}
+
+double CornerPicker::keptWithin() const {
+    return m_first ? m_first->reach : 0.0;
 }
 
 void CornerPicker::check(const SheetIndex& index, bool isChanging) {

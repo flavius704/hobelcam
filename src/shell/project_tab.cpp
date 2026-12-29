@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "shell/project_tab.h"
 
+#include "geom/path.h"
 #include "geom/tolerance.h"
 #include "shell/canvas.h"
 #include "shell/check_panel.h"
@@ -114,8 +115,25 @@ bool isSameBox(const geom::Bounds& a, const geom::Bounds& b) {
 }
 
 bool isSamePiece(const geom::Contour& a, const geom::Contour& b) {
-    return isSameBox(a.bounds(), b.bounds()) &&
-           std::abs(a.length() - b.length()) <= geom::tol::kSamePoint;
+    if (!isSameBox(a.bounds(), b.bounds()) ||
+        std::abs(a.length() - b.length()) > geom::tol::kSamePoint)
+        return false;
+    // The two sides of a petal have both in common. A few places are enough to tell such pieces
+    // apart, and an outline can have very many segments.
+    constexpr std::size_t kPlaces = 8;
+    const auto& segments = a.segments();
+    const std::size_t step = segments.size() / kPlaces + 1;
+    for (std::size_t i = segments.size() / 2 % step; i < segments.size(); i += step) {
+        // The ends too, as two bevels can cross in their middles.
+        for (const double t : {0.0, 0.5, 1.0}) {
+            const geom::Vec2 place = segments[i].pointAt(t);
+            const geom::ContourPlace there = geom::nearestPlace(b, place);
+            if (geom::distance(b.segments()[there.segment].pointAt(there.t), place) >
+                geom::tol::kSamePoint)
+                return false;
+        }
+    }
+    return true;
 }
 
 // How long closing waits for what is not finished before it asks.
@@ -279,7 +297,7 @@ ProjectTab::ProjectTab(Hosts hosts, proto::ProjectPath path, proto::Mode mode, Q
     connect(m_canvas, &Canvas::pointedAt, this, [this](geom::Vec2 point) {
         // What was clicked stays marked until it is gone.
         if (m_cutPanel && isReady() && !m_copy->isBehind())
-            showCut(point);
+            showCut(point, m_canvas->reach());
         else if (isAtCorners())
             showCorner(point);
     });
@@ -787,9 +805,17 @@ void ProjectTab::giveUpThis(const QString& why) {
     sayRefused(why);
 }
 
-void ProjectTab::dropLastClick() {
-    if (!m_waiting.empty() && m_waiting.back().kind == Waiting::Kind::Click)
-        m_waiting.pop_back();
+void ProjectTab::clickInTurn(const geom::Contour& piece, std::function<void()> act) {
+    // Clicked once more because nothing seemed to happen. The first one does it.
+    for (const Waiting& each : std::views::reverse(m_waiting)) {
+        if (each.kind != Waiting::Kind::Click)
+            break;
+        if (each.piece && isSamePiece(*each.piece, piece))
+            return;
+    }
+    Waiting next{Waiting::Kind::Click, std::move(act)};
+    next.piece = piece;
+    inTurn(std::move(next));
 }
 
 void ProjectTab::leaveOut() {
@@ -1214,7 +1240,8 @@ bool ProjectTab::isAtCorners() const {
     return m_pathPanel && m_pathPanel->tool().clicks != PathTool::Clicks::None && takesOrders();
 }
 
-CornerPicker::Look ProjectTab::showCorner(std::optional<geom::Vec2> point) {
+CornerPicker::Look ProjectTab::showCorner(std::optional<geom::Vec2> point,
+                                          const NextClick* waited) {
     const PathTool& tool = m_pathPanel->tool();
     const bool wasHeld = m_corners.kept().has_value();
     m_corners.check(m_canvas->index(), m_copy->isBehind() || m_copy->isAhead());
@@ -1222,8 +1249,8 @@ CornerPicker::Look ProjectTab::showCorner(std::optional<geom::Vec2> point) {
         emit said(tr("The side that was clicked first has changed. Click it again."));
     CornerPicker::Look look;
     if (point)
-        look =
-            m_corners.at(m_canvas->index(), *point, m_canvas->reach(), tool, m_pathPanel->args());
+        look = m_corners.at(m_canvas->index(), *point, waited ? waited->reach : m_canvas->reach(),
+                            tool, waited ? waited->args : m_pathPanel->args());
     m_canvas->setTakesClick(look.isPick());
     const auto first = m_corners.kept();
     m_canvas->setHolding(first.has_value());
@@ -1246,17 +1273,17 @@ void ProjectTab::pickCorner(geom::Vec2 point) {
     if (!isAtCorners())
         return;
     const CornerPicker::Look look = showCorner(point);
-    // What clicks wait for here is as with the scissors. A side can be kept at once.
-    if (!look.cut) {
-        if (look.kind != CornerPicker::Look::Kind::Side)
-            dropLastClick();
+    // Only what cuts waits. A side can be kept at once.
+    if (!look.cut || !isWaiting())
         return carryOut(look, point);
-    }
-    dropLastClick();
-    if (!isWaiting())
-        return carryOut(look, point);
-    const NextClick next{m_canvas->sheet(), point, *look.cut, m_corners.keptAt()};
-    inTurn({Waiting::Kind::Click, [this, next] { pickNext(next); }});
+    const NextClick next{.sheet = m_canvas->sheet(),
+                         .point = point,
+                         .reach = m_canvas->reach(),
+                         .piece = *look.cut,
+                         .first = m_corners.keptAt(),
+                         .firstReach = m_corners.keptWithin(),
+                         .args = m_pathPanel->args()};
+    clickInTurn(*look.cut, [this, next] { pickNext(next); });
     m_corners.letGo();
     m_canvas->setHolding(false);
 }
@@ -1267,11 +1294,10 @@ void ProjectTab::pickNext(const NextClick& next) {
     // The first side of the next corner may have been clicked since.
     CornerPicker since = m_corners;
     if (next.first)
-        m_corners.keep(m_canvas->index(), *next.first, m_canvas->reach());
-    const CornerPicker::Look now = showCorner(next.point);
-    if (QString why; !m_pathPanel->args(&why)) // without a number nothing is cut anywhere
-        giveUpThis(why);
-    else if (now.cut && isSamePiece(*now.cut, next.piece))
+        m_corners.keep(m_canvas->index(), *next.first, next.firstReach);
+    // The number may have been changed since, for the next corner.
+    const CornerPicker::Look now = showCorner(next.point, &next);
+    if (now.cut && isSamePiece(*now.cut, next.piece))
         carryOut(now, next.point);
     else
         giveUpThis(tr("What was clicked has changed meanwhile. The corner was left as it was."));
@@ -1304,8 +1330,11 @@ void ProjectTab::carryOut(const CornerPicker::Look& look, geom::Vec2 point) {
     case Kind::Corner:
         break;
     }
-    if (QString why; !m_pathPanel->args(&why))
+    if (!look.cut) { // there is no number to cut it with
+        QString why;
+        m_pathPanel->args(&why);
         return giveUpThis(why);
+    }
     m_pathPanel->remember();
     // Before the picture changes, as the side goes with what it is a side of.
     m_corners.letGo();
@@ -1653,12 +1682,12 @@ void ProjectTab::beginToCut() {
     m_canvas->setPicking(true);
 }
 
-Scissors::Cut ProjectTab::cutAt(geom::Vec2 point) {
-    return m_scissors.at(m_canvas->view(), m_canvas->index(), point, m_canvas->reach());
+Scissors::Cut ProjectTab::cutAt(geom::Vec2 point, double reach) {
+    return m_scissors.at(m_canvas->view(), m_canvas->index(), point, reach);
 }
 
-Scissors::Cut ProjectTab::showCut(geom::Vec2 point) {
-    Scissors::Cut cut = cutAt(point);
+Scissors::Cut ProjectTab::showCut(geom::Vec2 point, double reach) {
+    Scissors::Cut cut = cutAt(point, reach);
     m_cutHint->setText(cutHint(cut.kind));
     m_canvas->setPiece(cut.piece);
     return cut;
@@ -1667,30 +1696,32 @@ Scissors::Cut ProjectTab::showCut(geom::Vec2 point) {
 void ProjectTab::cut(geom::Vec2 point) {
     if (!m_cutPanel || !takesOrders())
         return;
-    dropLastClick();
     if (!isWaiting())
-        return carryOut(showCut(point), point);
+        return carryOut(showCut(point, m_canvas->reach()), point, m_canvas->reach());
     // What was clicked before stays marked, so this one is not.
-    if (const Scissors::Cut cut = cutAt(point); cut.piece)
-        inTurn({Waiting::Kind::Click,
-                [this, next = NextClick{m_canvas->sheet(), point, *cut.piece}] { cutNext(next); }});
+    if (const Scissors::Cut cut = cutAt(point, m_canvas->reach()); cut.piece)
+        clickInTurn(*cut.piece, [this, next = NextClick{.sheet = m_canvas->sheet(),
+                                                        .point = point,
+                                                        .reach = m_canvas->reach(),
+                                                        .piece = *cut.piece}] { cutNext(next); });
     else if (isReady() || cut.kind != Scissors::Cut::Kind::Object)
-        carryOut(cut, point);
+        carryOut(cut, point, m_canvas->reach());
     else
-        inTurn({Waiting::Kind::Edit, [this, cut, point] { carryOut(cut, point); }});
+        inTurn({Waiting::Kind::Edit,
+                [this, cut, point, reach = m_canvas->reach()] { carryOut(cut, point, reach); }});
 }
 
 void ProjectTab::cutNext(const NextClick& next) {
     if (next.sheet != m_canvas->sheet())
         return giveUpThis(tr("Another sheet is shown by now. Nothing was cut."));
-    const Scissors::Cut now = showCut(next.point);
+    const Scissors::Cut now = showCut(next.point, next.reach);
     if (now.piece && isSamePiece(*now.piece, next.piece))
-        carryOut(now, next.point);
+        carryOut(now, next.point, next.reach);
     else
         giveUpThis(tr("What was clicked has changed meanwhile. Nothing was cut."));
 }
 
-void ProjectTab::carryOut(const Scissors::Cut& cut, geom::Vec2 point) {
+void ProjectTab::carryOut(const Scissors::Cut& cut, geom::Vec2 point, double reach) {
     using Kind = Scissors::Cut::Kind;
     if (cut.kind == Kind::Object)
         return m_copy->remove({cut.objects.front()});
@@ -1706,7 +1737,7 @@ void ProjectTab::carryOut(const Scissors::Cut& cut, geom::Vec2 point) {
     m_copy->changeAt(counted, text("path.trim"),
                      {{text("sheet"), m_canvas->sheet()},
                       {text("at"), QJsonArray{point.x, point.y}},
-                      {text("radius"), m_canvas->reach()}},
+                      {text("radius"), reach}},
                      tr("Nothing was cut."));
 }
 
@@ -2053,6 +2084,9 @@ void ProjectTab::beginToEditNodes() {
             [copy](const NodeEdits& cuts) { copy->reshape(cuts, tr("Nothing was cut.")); });
     connect(hand, &NodeHand::left, this, [this] { useTool({}); });
     connect(hand, &NodeHand::cameToNothing, this, &ProjectTab::cameToNothing);
+    connect(hand, &NodeHand::hasGone, this, [this] {
+        giveUpThis(tr("What was dragged has changed meanwhile. It was left as it was."));
+    });
     connect(hand, &NodeHand::notMoved, m_nodePanel, &NodePanel::takeBack);
     connect(m_nodePanel, &NodePanel::asked, hand, &NodeHand::act);
     connect(m_nodePanel, &NodePanel::moveAsked, hand, &NodeHand::moveTo);

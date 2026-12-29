@@ -53,6 +53,7 @@ public:
     void expectChange(); // as if it had been clicked just now, with `isChanging`
     std::optional<geom::Contour> kept() const;
     std::optional<geom::Vec2> keptAt() const; // where it was clicked
+    double keptWithin() const;                // and within which reach, 0 without one
     // Lets go of it if it is not on the sheet any more as it was.
     void check(const SheetIndex& index, bool isChanging = false);
 

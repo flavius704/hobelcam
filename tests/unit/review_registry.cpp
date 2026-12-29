@@ -158,11 +158,15 @@ private slots:
     }
 
     void cleanup() {
+#ifdef Q_OS_WIN
+        // Left to Qt. MinGW's remove_all() never ends if the path of a folder in there has more
+        // than 260 characters, not even with the prefix for long paths.
+        m_dir->remove();
+#else
         // QTemporaryDir does not see names that are no UTF-8 or that Unicode has no character for.
-        // As a system path: MinGW's remove_all() never ends if Windows lists a file and then does
-        // not find it, as it is with more than 260 characters without the prefix.
         std::error_code ignored;
         std::filesystem::remove_all(hobel::doc::systemPath(m_dir->path()), ignored);
+#endif
     }
 
     // --- Paths ---------------------------------------------------------------------------
@@ -693,8 +697,8 @@ private slots:
         QCOMPARE(above.value(), plain.value());
     }
 
-    // Such a folder comes from another system. Typed as usual its dot goes, and that is another
-    // one.
+    // Such a folder comes from another system. Qt takes its dot off, also behind "//?/", so the
+    // lock would be for its file and the saving would go to the one in the folder without the dot.
     void folderThatEndsWithADot() {
         const QString folder = file(QStringLiteral("sub"));
         QVERIFY(QDir().mkdir(folder));
@@ -705,18 +709,18 @@ private slots:
             ::DeleteFileW((dotted + L"\\job.hbl").c_str());
             ::RemoveDirectoryW(dotted.c_str());
         });
-        const auto plain = ProjectPath::of(folder + QStringLiteral("/job.hbl"), For::New);
         const QString typed = QStringLiteral("//?/") + folder + QStringLiteral("./job.hbl");
-        const auto other = ProjectPath::of(typed, For::New);
-        QVERIFY(plain && other);
-        QVERIFY(!(plain.value() == other.value()));
+        QCOMPARE(codeOf(typed, For::New), QStringLiteral("invalid_path"));
         const HANDLE made = ::CreateFileW((dotted + L"\\job.hbl").c_str(), GENERIC_WRITE, 0,
                                           nullptr, CREATE_NEW, 0, nullptr);
         QVERIFY(made != INVALID_HANDLE_VALUE);
         ::CloseHandle(made);
-        const auto there = ProjectPath::of(typed, For::Existing);
-        QVERIFY2(there, there ? "" : qPrintable(there.error().message));
-        QCOMPARE(there.value(), other.value());
+        QCOMPARE(codeOf(typed, For::Existing), QStringLiteral("invalid_path"));
+        // Typed as usual the dot goes at once, and that is the folder without it.
+        const auto plain = ProjectPath::of(folder + QStringLiteral("/job.hbl"), For::New);
+        const auto usual = ProjectPath::of(folder + QStringLiteral("./job.hbl"), For::New);
+        QVERIFY(plain && usual);
+        QCOMPARE(usual.value(), plain.value());
         QCOMPARE(codeOf(folder + QStringLiteral("/job.hbl"), For::Existing),
                  QStringLiteral("not_found"));
     }
