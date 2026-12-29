@@ -114,34 +114,6 @@ QStringList spelledOnDisk(const QString& folder, const QString& name) {
     return result;
 }
 
-#ifdef Q_OS_WIN
-// Whether Windows would store a file under this very name. It leaves out dots and blanks at the
-// end, takes what follows a colon for a part of the file, and has names that are devices in every
-// folder. Several names for one file would let two hosts open it.
-bool isPlainName(const QString& name) {
-    if (name == u"." || name == u"..")
-        return true; // folders, which are refused as such
-    if (name.endsWith(u'.') || name.endsWith(u' '))
-        return false;
-    if (std::ranges::any_of(
-            name, [](QChar c) { return c < u' ' || QStringLiteral("<>:\"|?*\\").contains(c); }))
-        return false;
-    QString stem = name.section(u'.', 0, 0).toUpper();
-    while (stem.endsWith(u' '))
-        stem.chop(1);
-    static const QStringList devices{QStringLiteral("CON"),    QStringLiteral("PRN"),
-                                     QStringLiteral("AUX"),    QStringLiteral("NUL"),
-                                     QStringLiteral("CONIN$"), QStringLiteral("CONOUT$")};
-    if (devices.contains(stem))
-        return false;
-    // The small raised 1, 2 and 3 count as digits there.
-    return stem.size() != 4 ||
-           !(stem.startsWith(QLatin1StringView("COM")) ||
-             stem.startsWith(QLatin1StringView("LPT"))) ||
-           !QStringLiteral("123456789\u00b9\u00b2\u00b3").contains(stem.back());
-}
-#endif
-
 // Absolute, and without separators at the end. Links and ".." are left to the system: after a
 // link ".." is the folder above its target.
 // Nothing if it goes on from a folder whose name cannot be told.
@@ -259,7 +231,7 @@ doc::Result<ProjectPath> ProjectPath::of(const QString& path, For use) {
     // "C:job.hbl" is job.hbl in the current folder of that disk.
     if (path.size() >= 2 && path.at(1) == u':' && path.at(0).isLetter() && given == path)
         given.remove(0, 2);
-    if (!isPlainName(name) || !isPlainName(given))
+    if (!doc::isPlainName(name) || !doc::isPlainName(given))
         return refusal(
             "invalid_path",
             translated("Windows does not store a file under the name \"%1\".").arg(name));

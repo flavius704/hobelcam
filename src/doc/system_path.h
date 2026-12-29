@@ -5,8 +5,10 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QString>
+#include <QStringList>
 #include <QUtf8StringView>
 
+#include <algorithm>
 #include <filesystem>
 #include <optional>
 #include <system_error>
@@ -39,6 +41,35 @@ inline std::filesystem::path systemPath(const QString& path) {
     return QFile::encodeName(path).toStdString();
 #endif
 }
+
+#ifdef Q_OS_WIN
+// Whether Windows would store a file under this very name. It leaves out dots and blanks at the
+// end, takes what follows a colon for a part of the file, and has names that are devices in every
+// folder. Several names for one file would let two hosts open it, and other
+// programs cannot reach a file that has such a name all the same.
+inline bool isPlainName(const QString& name) {
+    if (name == u"." || name == u"..")
+        return true; // folders, which are refused as such
+    if (name.endsWith(u'.') || name.endsWith(u' '))
+        return false;
+    if (std::ranges::any_of(
+            name, [](QChar c) { return c < u' ' || QStringLiteral("<>:\"|?*\\").contains(c); }))
+        return false;
+    QString stem = name.section(u'.', 0, 0).toUpper();
+    while (stem.endsWith(u' '))
+        stem.chop(1);
+    static const QStringList devices{QStringLiteral("CON"),    QStringLiteral("PRN"),
+                                     QStringLiteral("AUX"),    QStringLiteral("NUL"),
+                                     QStringLiteral("CONIN$"), QStringLiteral("CONOUT$")};
+    if (devices.contains(stem))
+        return false;
+    // The small raised 1, 2 and 3 count as digits there.
+    return stem.size() != 4 ||
+           !(stem.startsWith(QLatin1StringView("COM")) ||
+             stem.startsWith(QLatin1StringView("LPT"))) ||
+           !QStringLiteral("123456789\u00b9\u00b2\u00b3").contains(stem.back());
+}
+#endif
 
 inline QString shownPath(const std::filesystem::path& path) {
 #ifdef Q_OS_WIN
