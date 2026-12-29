@@ -79,19 +79,6 @@ class WindowSavingReview : public QObject {
     static bool isShown(const ProjectTab* tab) {
         return tab->client().state() == State::Ready && tab->client().view() != nullptr;
     }
-    // Whether the project is shown in the end. After an end the tab may start again by itself, up
-    // to twice, so only an end that lasts is one.
-    static bool comesToRest(const ProjectTab* tab) {
-        QElapsedTimer ended;
-        (void)until([&] {
-            if (tab->client().state() != State::Ended)
-                ended.invalidate();
-            else if (!ended.isValid())
-                ended.start();
-            return isShown(tab) || (ended.isValid() && ended.elapsed() > 2000);
-        });
-        return isShown(tab);
-    }
     static bool shows(const ProjectTab* tab) {
         return until([&] { return isShown(tab); });
     }
@@ -156,6 +143,18 @@ class WindowSavingReview : public QObject {
         const Process host(proto::Registry::open().value().find(path).value()->pid);
         return host.kill() &&
                until([&] { return messageOf(tab) == u"This project stopped working."; });
+    }
+    // Shows the project, or says why not. That a host has ended is known before the tab has heard
+    // of it, and the tab may then start another one by itself.
+    static bool hasSettled(const ProjectTab* tab) {
+        if (isShown(tab))
+            return true;
+        if (tab->client().state() != State::Ended)
+            return false;
+        const auto buttons = tab->findChildren<QAbstractButton*>();
+        return std::ranges::any_of(buttons, [](const QAbstractButton* button) {
+            return button->isVisible() && button->text().remove(u'&') == u"Close";
+        });
     }
     static QString messageOf(const ProjectTab* tab) {
         return tab->findChild<QLabel*>(str("message"))->text();
@@ -435,7 +434,7 @@ private slots:
                     wrong << where + str("no Reopen: ") + messageOf(tab);
                     continue;
                 }
-                (void)comesToRest(tab);
+                (void)until([&] { return hasSettled(tab); });
                 const int back = objectsIn(tab->client());
                 if (back != shown) {
                     int there = -1;

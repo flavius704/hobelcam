@@ -244,8 +244,12 @@ std::optional<Error> Store::save(const SaveTo& to, const doc::Project& project,
         return error;
     if (auto error = commit(staged.hash()))
         return error;
-    if (const auto error = staged.replace())
-        return asError(*error);
+    std::optional<Error> changed;
+    if (const auto error = staged.replace([&] {
+            changed = checkDestination(to);
+            return !changed;
+        }))
+        return changed ? changed : asError(*error);
     m_hash = staged.hash();
     m_sizes.setFile(written);
     return std::nullopt;

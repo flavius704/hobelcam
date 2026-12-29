@@ -2,6 +2,7 @@
 #include "hobel/file_writer.h"
 
 #include "doc/session.h"
+#include "doc/system_path.h"
 #include "hobel/file_error.h"
 #include "io/dxf_write.h"
 #include "io/staged_file.h"
@@ -10,6 +11,7 @@
 #include <QDir>
 #include <QFileInfo>
 
+#include <algorithm>
 #include <optional>
 #include <utility>
 
@@ -31,6 +33,21 @@ std::optional<Error> checkDestination(const doc::FileRequest& request) {
     if (request.file.endsWith(u".hbl", Qt::CaseInsensitive))
         return aboutFile("not_allowed", QStringLiteral("Files called .hbl are projects."),
                          QStringLiteral("Choose another name, or use project.save-as."));
+#ifdef Q_OS_WIN
+    const QStringList names =
+        QDir::fromNativeSeparators(request.file).split(u'/', Qt::SkipEmptyParts);
+    // The folders are there already, so only what leads to another one matters.
+    const auto isElsewhere = [](const QString& name) {
+        return name != u"." && name != u".." && (name.endsWith(u'.') || name.endsWith(u' '));
+    };
+    // Separators alone are an absolute path without a name, and a folder.
+    if (!names.isEmpty() && (std::any_of(names.begin(), names.end() - 1, isElsewhere) ||
+                             !doc::isPlainName(names.last())))
+        return aboutFile("invalid_path",
+                         QStringLiteral("Windows takes \"%1\" for another file.").arg(request.file),
+                         QStringLiteral("Choose a name without a dot or blank at its end, that "
+                                        "contains none of <>:\"|?* and is not a device like NUL."));
+#endif
     const QFileInfo there(request.file);
     // A link is not followed, since the caller cannot see what it would replace.
     if (there.isDir() || there.isSymLink() || (there.exists() && !there.isFile()))
@@ -70,7 +87,14 @@ doc::Result<bool> writeWholeFile(const doc::CommandContext& context, const QByte
     // Writing takes time, and another program can have made that file meanwhile.
     if (auto error = checkDestination(request))
         return std::move(*error);
-    if (const auto failed = staged.replace()) {
+    std::optional<Error> changed;
+    const auto mayStill = [&] {
+        changed = checkDestination(request);
+        return !changed;
+    };
+    if (const auto failed = staged.replace(mayStill)) {
+        if (changed)
+            return std::move(*changed);
         Error error = asError(*failed);
         error.argument = QStringLiteral("file");
         return error;

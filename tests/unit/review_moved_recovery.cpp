@@ -218,7 +218,8 @@ private slots:
         QVERIFY(ran.err.contains("other.hbl"));
         QVERIFY(!ran.err.contains("job.hbl"));
         QVERIFY(list.out.contains("other.hbl"));
-        QCOMPARE(hobel("project recover other.hbl").exit, 0);
+        const Ran later = hobel("project recover other.hbl");
+        QVERIFY2(later.exit == 0, later.err + later.out);
         QVERIFY(isIn("other.hbl", "Ash"));
         QCOMPARE(bytesOf(file("job.hbl")), m_job);
     }

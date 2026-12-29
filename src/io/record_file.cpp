@@ -12,10 +12,7 @@
 #include <cerrno>
 #include <cstring>
 
-#ifdef Q_OS_WIN
-#include <qt_windows.h>
-#else
-#include <cstdio>
+#ifndef Q_OS_WIN
 #include <sys/file.h>
 #endif
 
@@ -76,17 +73,6 @@ bool lock([[maybe_unused]] int descriptor) {
     return true;
 #else
     return flock(descriptor, LOCK_EX | LOCK_NB) == 0 || errno != EWOULDBLOCK;
-#endif
-}
-
-bool rename(const QString& from, const QString& to, bool replaces) {
-#ifdef Q_OS_WIN
-    return MoveFileExW(from.toStdWString().c_str(), to.toStdWString().c_str(),
-                       replaces ? MOVEFILE_REPLACE_EXISTING : 0) != 0;
-#else
-    if (!replaces && (QFileInfo::exists(to) || QFileInfo(to).isSymLink()))
-        return false;
-    return std::rename(QFile::encodeName(from).constData(), QFile::encodeName(to).constData()) == 0;
 #endif
 }
 
@@ -310,7 +296,7 @@ bool RecordFile::moveTo(const QString& path, bool replaces) {
     m_file.close();
     m_descriptor = -1;
 #endif
-    const bool isMoved = rename(m_path, path, replaces);
+    const bool isMoved = replaces ? !replaceFile(m_path, path) : moveToFreeName(m_path, path);
     if (isMoved)
         m_path = path;
     reopen();
@@ -329,7 +315,7 @@ bool RecordFile::remove() {
 #ifdef Q_OS_WIN
     m_file.close();
 #endif
-    const bool isGone = QFile::remove(m_path);
+    const bool isGone = removeFile(m_path);
     syncFolder(QFileInfo(m_path).path());
     return isGone;
 }

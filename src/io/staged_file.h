@@ -39,8 +39,10 @@ public:
     const QByteArray& hash() const { return m_hash; }
 
     // Puts it into the place of the destination, whatever is there. If it is refused with
-    // write_failed, that is still as it was.
-    std::optional<FileError> replace();
+    // write_failed, that is still as it was. On Windows it waits a while if another program has a
+    // file open, which may be changing it: before each further attempt mayStill() is asked, and
+    // false ends it.
+    std::optional<FileError> replace(const std::function<bool()>& mayStill = {});
 
 private:
     class Device;
