@@ -378,7 +378,8 @@ std::optional<std::wstring> finalPath(const std::filesystem::path& path) {
         return std::nullopt;
     // Not every server and not Wine tells the long names above. This needs leave to list the
     // folders on the way, so it cannot stand alone. Without the prefix Windows would take the dot
-    // off a folder "sub." and so tell another one, but Wine takes only paths without it.
+    // off a folder "sub." and so tell another one. Wine gives a path with the prefix back as it is,
+    // and Windows takes only short ones without it.
     const auto longOf = [](const std::wstring& asked) {
         return textOf([&](wchar_t* text, DWORD size) {
             return ::GetLongPathNameW(asked.c_str(), text, size);
@@ -386,7 +387,8 @@ std::optional<std::wstring> finalPath(const std::filesystem::path& path) {
     };
     const std::wstring plain = withoutPrefix(*opened);
     auto longer = longOf(*opened);
-    if (!longer && !isChangedWithoutPrefix(plain))
+    if ((!longer || *longer == *opened) && plain.size() < MAX_PATH &&
+        !isChangedWithoutPrefix(plain))
         longer = longOf(plain);
     const std::wstring name = longer ? withoutPrefix(*longer) : plain;
     // A disk without a letter has another kind of name.

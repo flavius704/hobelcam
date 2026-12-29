@@ -176,6 +176,23 @@ std::optional<QString> withoutLinks(const QString& path) {
     return doc::behindLinks(path);
 }
 
+// Whether programs on Windows, and Qt in this one, reach another file under this path: they take a
+// dot off the end of a folder's name. The lock would be for one file and the writing to the other.
+bool isTakenForAnother([[maybe_unused]] const QString& canonical) {
+#ifdef Q_OS_WIN
+    const std::wstring whole = QDir::toNativeSeparators(canonical).toStdWString();
+    return !whole.empty() && completePath(whole) != whole;
+#else
+    return false;
+#endif
+}
+
+doc::Error anotherFolder(const QString& path) {
+    return refusal("invalid_path",
+                   translated("Windows takes the folder of \"%1\" for another one.").arg(path),
+                   translated("Its name ends with a dot. Give it another name first."));
+}
+
 doc::Error noText(const QString& path) {
     return refusal(
         "invalid_path",
@@ -263,15 +280,19 @@ doc::Result<ProjectPath> ProjectPath::of(const QString& path, For use) {
         if (!above)
             return noText(path);
         const QString& folder = *above;
+        canonical = (folder.endsWith(u'/') ? folder : folder + u'/') + name;
+        if (!folder.isEmpty() && isTakenForAnother(canonical))
+            return anotherFolder(path);
         if (folder.isEmpty() || !QFileInfo(folder).isDir())
             return refusal("not_found",
                            translated("The folder \"%1\" does not exist.").arg(parent));
-        canonical = (folder.endsWith(u'/') ? folder : folder + u'/') + name;
     } else {
         const auto end = withoutLinks(typed);
         if (!end)
             return noText(path);
         canonical = *end;
+        if (isTakenForAnother(canonical))
+            return anotherFolder(path);
         const auto target =
             canonical.isEmpty() ? std::nullopt : fileFacts(doc::systemPath(canonical));
         if (!target)
