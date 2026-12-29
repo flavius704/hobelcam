@@ -139,6 +139,7 @@ hobel_test(tst_file_writer SOURCES unit/tst_file_writer.cpp unit/doc_samples.h
 hobel_test(tst_doc_transform SOURCES unit/tst_doc_transform.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
 hobel_test(tst_anchors SOURCES unit/tst_anchors.cpp DEPENDS hobel_text)
+hobel_test(review_anchors SOURCES unit/review_anchors.cpp DEPENDS hobel_text)
 hobel_test(tst_text SOURCES unit/tst_text.cpp unit/doc_samples.h DEPENDS hobel_text PARTS 5)
 hobel_test(review_long_lines SOURCES unit/review_long_lines.cpp DEPENDS hobel_text)
 hobel_test(review_font_names SOURCES unit/review_font_names.cpp DEPENDS hobel_text)
