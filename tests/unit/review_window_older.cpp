@@ -36,7 +36,9 @@
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
+#include <QToolButton>
 #include <QTreeWidget>
+#include <QWheelEvent>
 
 #include <memory>
 #include <optional>
@@ -1121,10 +1123,8 @@ private slots:
         add("a corner, then no number", bevel, "number 5; click 12 12; number x; click 58 38");
         add("a corner, then another tool", bevel,
             "number 5; click 12 12; tool Round Corners...; number 3; click 58 38");
-        add("a corner, then further away", bevel,
-            "number 5; click 12 12; click 58 38; menu Zoom Out; menu Zoom Out; menu Zoom Out");
-        add("a corner, then nearer", bevel,
-            "number 5; click 12 12; click 58 38; menu Zoom In; menu Zoom In; menu Zoom In");
+        add("a corner, then further away", bevel, "number 5; click 12 12; click 58 38; further 3");
+        add("a corner, then nearer", bevel, "number 5; click 12 12; click 58 38; nearer 3");
         add("T-bones", bones, "number 3; click 40 40; click 60 30; click 60 20; click 30 10");
         add("T-bones with another number", bones,
             "number 3; click 40 40; click 60 30; number 2; click 60 20; click 30 10");
@@ -1142,13 +1142,70 @@ private slots:
         add("handles of a curve", nodes, "drag 420 60 410 90; drag 460 60 470 100");
         add("a handle twice", nodes, "drag 420 60 410 90; drag 410 90 430 100");
         add("a handle whose node went", nodes, "drag 400 20 380 40; drag 420 60 410 90");
-        add("nodes, then further away", nodes,
-            "drag 10 10 5 60; drag 60 40 90 70; menu Zoom Out; menu Zoom Out; menu Zoom Out");
+        add("nodes, then further away", nodes, "drag 10 10 5 60; drag 60 40 90 70; further 3");
         add("nodes beside another outline, then further away", nodes,
-            "drag 10 10 5 60; drag 60 40 200 20; menu Zoom Out; menu Zoom Out; menu Zoom Out; "
-            "menu Zoom Out");
-        add("nodes, then nearer", nodes,
-            "drag 10 10 5 60; drag 60 40 90 70; menu Zoom In; menu Zoom In; menu Zoom In");
+            "drag 10 10 5 60; drag 60 40 200 20; further 4");
+        add("nodes, then nearer", nodes, "drag 10 10 5 60; drag 60 40 90 70; nearer 3");
+        // Clicked and dropped beside what is meant, so that the zoom at that moment decides.
+        add("corners from afar, then nearer", bevel,
+            "number 5; click 12 12; click 58 38; click 58 12; nearer 5");
+        add("corners at different zooms", bevel,
+            "number 5; nearer 5; click 10.5 10.5; further 5; click 58 38; nearer 8; click 60 10; "
+            "further 9");
+        add("corners, then moved away", bevel,
+            "number 5; click 12 12; click 58 38; pan 300 100 100 20; click 58 12; pan 200 90 350 "
+            "0");
+        add("very small corners", bevel,
+            "number 0.000002; click 12 12; click 58 38; number 5; click 58 12");
+        add("very small corners and Undo", bevel,
+            "number 0.000002; click 12 12; click 58 38; click 58 12; undo");
+        add("very small dogbones", dogs,
+            "number 0.000002; clearance 0; click 12 12; click 58 38; clearance 1");
+        add("very small T-bones", bones,
+            "number 0.000002; clearance 0; click 50 38; click 58 32; click 60 14; click 40 12; "
+            "clearance 1");
+        add("T-bones with sides from afar, then nearer", bones,
+            "number 3; click 50 38; click 58 32; click 58 14; click 40 12; nearer 5");
+        add("T-bones, the first side from afar", bones,
+            "number 3; click 50 38; nearer 6; click 60 32; further 6; click 58 14; nearer 6; "
+            "click 40 10; further 8");
+        add("T-bones, the second side from afar", bones,
+            "number 3; nearer 6; click 50 40; further 6; click 58 32; nearer 6; click 60 14; "
+            "further 6; click 40 12; nearer 6");
+        add("T-bones, then moved away", bones,
+            "number 3; click 50 38; pan 300 100 100 20; click 58 32; click 58 14; "
+            "pan 200 90 350 0; click 40 12; pan 200 90 230 0");
+        add("pieces from afar, then nearer", cut,
+            "click 50 42; click 12 25; click 232 8; nearer 5");
+        add("a petal from afar, then nearer", cut,
+            "click 50 42; click 122.5 122.5; click 112.5 112.5; nearer 6");
+        add("pieces at different zooms", cut,
+            "nearer 6; click 50 40.5; further 6; click 12 25; nearer 6; click 235 10.5; further 9");
+        add("an object from afar, then nearer", cut, "click 50 42; click 330 232; nearer 6");
+        add("pieces, then moved away", cut,
+            "click 50 42; pan 300 100 100 20; click 12 25; click 232 8; pan 200 90 350 0");
+        add("nodes from afar, then nearer", nodes,
+            "drag 12 12 5 60; drag 58 38 90.37 70.61; nearer 6");
+        add("nodes from close, then further away", nodes,
+            "nearer 8; drag 10.4 10.4 5.123 60.457; drag 60.4 40.4 90.37 70.61; further 12");
+        add("nodes, then moved away", nodes,
+            "drag 12 12 5 60; pan 300 100 100 20; drag 58 38 90 70; pan 200 90 350 0");
+        add("nodes onto another, then nearer", nodes,
+            "drag 12 12 5 60; drag 58 38 208 12; nearer 6");
+        add("nodes beside another, then further away", nodes,
+            "nearer 6; drag 10.4 10.4 5 60; drag 60.4 40.4 207.5 12.5; further 10");
+        add("nodes onto another, then no snapping", nodes,
+            "drag 12 12 5 60; drag 60 40 208 20; menu Snap to Objects");
+        add("new nodes by a double click, then nearer", nodes,
+            "drag 12 12 5 9; double 35 42; drag 58 38 90 70; nearer 6");
+        add("new nodes by a double click, then further away", nodes,
+            "nearer 6; drag 10.4 10.4 5 9; double 35.3 40.4; double 60.4 25.3; further 10");
+        add("new nodes at the pointer, then nearer", nodes,
+            "drag 12 12 5 9; go 35 42; node; nearer 6; go 300 300");
+        add("a chosen node, then nearer", nodes,
+            "key; click 58 38; key; click 58 12; key; nearer 6");
+        add("a new node, then dragged", nodes,
+            "drag 12 12 5 9; double 35 42; drag 35 42 35 80; nearer 6");
         add("a node twice", nodes, "drag 60 40 90 70; drag 60 40 90 80");
         add("nodes and Undo", nodes, "drag 10 10 5 60; drag 60 40 90 70; undo");
         add("two nodes", nodes, "drag 10 10 5 60; drag 60 40 90 70");
@@ -1166,6 +1223,7 @@ private slots:
         QStringList said;
         const auto shapes = [&](bool isOneByOne) {
             std::vector<geom::Contour> all;
+            const auto usual = qScopeGuard([] { QSettings().remove(str("view/snap")); });
             Workshop shop(3);
             const auto drawn = [&](const char* name, const QJsonObject& args) {
                 return run(shop.project(), name, args).isEmpty();
@@ -1239,6 +1297,35 @@ private slots:
                     shop.key(Qt::Key_Backspace);
                 } else if (what == u"undo") {
                     action(shop.window, "Undo")->trigger();
+                } else if (what == u"go") {
+                    shop.go(place(1));
+                } else if (what == u"double") {
+                    // As the system sends it.
+                    shop.go(place(1));
+                    shop.click(place(1));
+                    QTest::mouseDClick(&shop.canvas(), Qt::LeftButton, {}, shop.at(place(1)));
+                } else if (what == u"node") {
+                    for (QToolButton* one :
+                         shop.window.project(0)->findChildren<QToolButton*>(str("add")))
+                        if (!one->parentWidget()->isHidden())
+                            one->click();
+                } else if (what == u"pan") {
+                    const QPoint from = shop.at(place(1));
+                    const QPoint to = shop.at(place(3));
+                    QTest::mousePress(&shop.canvas(), Qt::MiddleButton, {}, from);
+                    QTest::mouseMove(&shop.canvas(), to);
+                    QTest::mouseRelease(&shop.canvas(), Qt::MiddleButton, {}, to);
+                } else if (what == u"nearer" || what == u"further") {
+                    // With the wheel, as the menu offers no zoom while the project closes.
+                    const int notches = words[1].toInt() * (what == u"nearer" ? 1 : -1);
+                    const QPointF middle = QRectF(shop.canvas().rect()).center();
+                    const double old = shop.canvas().camera().scale();
+                    QWheelEvent wheel(middle, shop.canvas().mapToGlobal(middle), {},
+                                      QPoint(0, 120 * notches), Qt::NoButton, Qt::NoModifier,
+                                      Qt::NoScrollPhase, false);
+                    QCoreApplication::sendEvent(&shop.canvas(), &wheel);
+                    if ((shop.canvas().camera().scale() > old) != (notches > 0))
+                        qFatal("It did not zoom");
                 } else if (what == u"menu" || what == u"tool") {
                     action(shop.window, step.trimmed().mid(5).toUtf8().constData())->trigger();
                 } else if (what == u"side") {
@@ -1403,6 +1490,13 @@ private slots:
         add("rounded, nearly straight", "Round Corners...", "0.005", "corner.fillet", 1.5);
         add("bevelled, nearly straight", "Bevel Corners...", "0.00005", "corner.chamfer", 1.5);
         add("rounded, right angle", "Round Corners...", "0.000003", "corner.fillet", 50);
+        for (const char* size : {"0.0000001", "0.0000005", "0.000001", "0.0000015", "0.000005",
+                                 "0.00001", "0.0001", "0.01"}) {
+            add(qPrintable(str("rounded with ") + str(size)), "Round Corners...", size,
+                "corner.fillet", 50);
+            add(qPrintable(str("bevelled with ") + str(size)), "Bevel Corners...", size,
+                "corner.chamfer", 50);
+        }
         add("bevelled, right angle", "Bevel Corners...", "0.000002", "corner.chamfer", 50);
     }
     void cornersTooSmallToShow() {
