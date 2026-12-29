@@ -1196,6 +1196,25 @@ private slots:
             "nearer 6; drag 10.4 10.4 5 60; drag 60.4 40.4 207.5 12.5; further 10");
         add("nodes onto another, then no snapping", nodes,
             "drag 12 12 5 60; drag 60 40 208 20; menu Snap to Objects");
+        // 2 mm beside sides that they snap to.
+        add("no snapping, then snapping", nodes, "snap off; drag 60 40 208 20; snap on");
+        add("drops with different settings", nodes,
+            "drag 60 40 208 20; snap off; drag 10 40 83.4 30; snap on; drag 10 10 83.4 45; "
+            "snap off");
+        add("drops with the other settings", nodes,
+            "snap off; drag 60 40 208 20; snap on; drag 10 40 83.4 30; snap off; "
+            "drag 10 10 83.4 45; snap on");
+        add("a drop with Ctrl", nodes, "ctrl 60 40 208 20; drag 10 40 83.4 30");
+        add("a drop with Ctrl between others", nodes,
+            "drag 60 40 208 20; ctrl 10 40 83.4 30; drag 10 10 83.4 45");
+        add("a drop with Ctrl, then no snapping", nodes, "ctrl 60 40 208 20; snap off");
+        add("a drop with Ctrl without snapping, then snapping", nodes,
+            "snap off; ctrl 60 40 208 20; snap on");
+        add("a drop after Ctrl was let go", nodes, "early 60 40 208 20; ctrl 10 40 83.4 30");
+        add("a drop with Ctrl from the last moment", nodes,
+            "late 60 40 208 20; drag 10 40 83.4 30; snap off");
+        add("a drop with Ctrl, further away, then no snapping", nodes,
+            "ctrl 60 40 208 20; further 4; drag 10 40 83.4 30; snap off; nearer 6");
         add("new nodes by a double click, then nearer", nodes,
             "drag 12 12 5 9; double 35 42; drag 58 38 90 70; nearer 6");
         add("new nodes by a double click, then further away", nodes,
@@ -1315,6 +1334,34 @@ private slots:
                     QTest::mousePress(&shop.canvas(), Qt::MiddleButton, {}, from);
                     QTest::mouseMove(&shop.canvas(), to);
                     QTest::mouseRelease(&shop.canvas(), Qt::MiddleButton, {}, to);
+                } else if (what == u"snap") {
+                    action(shop.window, "Snap to Objects")->setChecked(words[1] == u"on");
+                } else if (what == u"ctrl" || what == u"early" || what == u"late") {
+                    // Held at the drop, let go just before it, or pressed just before it.
+                    const auto send = [&](QEvent::Type type, geom::Vec2 to, bool isHeld) {
+                        const QPointF at = shop.at(to);
+                        const bool isMove = type == QEvent::MouseMove;
+                        QMouseEvent event(type, at, shop.canvas().mapToGlobal(at),
+                                          isMove ? Qt::NoButton : Qt::LeftButton,
+                                          type == QEvent::MouseButtonRelease ? Qt::NoButton
+                                                                             : Qt::LeftButton,
+                                          isHeld ? Qt::ControlModifier : Qt::NoModifier);
+                        QCoreApplication::sendEvent(&shop.canvas(), &event);
+                    };
+                    const bool isLate = what == u"late";
+                    const bool isHeld = what != u"early";
+                    send(QEvent::MouseButtonPress, place(1), false);
+                    send(QEvent::MouseMove, (place(1) + place(3)) * 0.5, false);
+                    if (!isLate)
+                        QTest::keyPress(&shop.canvas(), Qt::Key_Control);
+                    send(QEvent::MouseMove, place(3), !isLate);
+                    if (isLate)
+                        QTest::keyPress(&shop.canvas(), Qt::Key_Control);
+                    if (!isHeld)
+                        QTest::keyRelease(&shop.canvas(), Qt::Key_Control, Qt::ControlModifier);
+                    send(QEvent::MouseButtonRelease, place(3), isHeld);
+                    if (isHeld)
+                        QTest::keyRelease(&shop.canvas(), Qt::Key_Control, Qt::ControlModifier);
                 } else if (what == u"nearer" || what == u"further") {
                     // With the wheel, as the menu offers no zoom while the project closes.
                     const int notches = words[1].toInt() * (what == u"nearer" ? 1 : -1);
