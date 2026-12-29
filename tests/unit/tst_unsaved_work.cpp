@@ -372,8 +372,16 @@ class UnsavedWork : public QObject {
         return isHeld;
     }
 
-    // Of the tab in front.
-    void act(Act what) {
+    // It may have ended by itself before. False if it goes on, for then nothing is tried.
+    bool stopHostOf(const QString& path) {
+        const Process host(hostOf(path));
+        if (host.hasEnded())
+            m_story << str("no host to kill");
+        return host.kill() || host.hasEnded();
+    }
+
+    // Of the tab in front. False if it could not be done.
+    bool act(Act what) {
         ProjectTab* tab = m_window->projectCount() ? m_window->currentProject() : nullptr;
         const QString path = tab ? tab->client().path() : QString();
         if (tab)
@@ -382,7 +390,7 @@ class UnsavedWork : public QObject {
         case Act::Close:
             if (tab)
                 tab->close();
-            return;
+            return true;
         case Act::Cancel:
             if (QFileDialog* dialog = dialogIn(*m_window))
                 dialog->reject();
@@ -390,22 +398,21 @@ class UnsavedWork : public QObject {
                 answer(box, Answer::Cancel);
             else if (tab && buttonOf(tab, "Cancel"))
                 buttonOf(tab, "Cancel")->click();
-            return;
+            return true;
         case Act::Quit:
             m_window->close();
-            return;
+            return true;
         case Act::KillHost:
-            (void)killHostOf(path.isEmpty() ? file("a.hbl") : path);
-            return;
+            return stopHostOf(path.isEmpty() ? file("a.hbl") : path);
         case Act::CloseAndKill:
             if (tab)
                 tab->close();
-            (void)killHostOf(path.isEmpty() ? file("a.hbl") : path);
-            return;
+            return stopHostOf(path.isEmpty() ? file("a.hbl") : path);
         case Act::KillProgram:
             endConnections();
-            return;
+            return true;
         }
+        return true;
     }
     static QString stateOf(const ProjectTab* tab) {
         const char* names[] = {"finding", "loading", "ready", "closing", "ended"};
@@ -530,7 +537,8 @@ class UnsavedWork : public QObject {
             pass(5); // so that what the window asked for is on its way
             if (stateOf(m_window->currentProject()) != str("loading"))
                 return str("the window has heard of it already");
-            (void)Process(hostOf(std::exchange(held, {}))).goOn();
+            if (!Process(hostOf(std::exchange(held, {}))).goOn())
+                return str("the host does not go on");
             QThread::msleep(300); // nothing that it says is read meanwhile
         }
         // Work that was on the screen may not go out of sight without a question.
@@ -548,11 +556,14 @@ class UnsavedWork : public QObject {
         for (const QString& path : m_paths)
             if (const qint64 host = hostOf(path); host > 0)
                 running.emplace_back(host);
-        act(what);
+        const Process stands(held.isEmpty() ? 0 : hostOf(held));
+        if (!act(what))
+            return str("the host cannot be killed");
         if (!held.isEmpty()) {
             if (what != Act::KillProgram)
-                pass(5);                       // so that what was done is on its way
-            (void)Process(hostOf(held)).goOn(); // unless that has killed it
+                pass(5); // so that what was done is on its way
+            if (!stands.goOn() && !stands.hasEnded())
+                return str("the host does not go on");
         }
         if (what == Act::KillProgram) {
             // What a host leaves when it ends is what counts, not what it still answers until

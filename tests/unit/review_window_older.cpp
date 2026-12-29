@@ -1244,12 +1244,13 @@ private slots:
     // An export that was asked for, and then the project stops.
     void hostEndsDuringAnExport() {
         Workshop shop(1);
-        (void)Process(pidOf(shop.project().path())).hold();
+        const Process host(pidOf(shop.project().path()));
+        QVERIFY(host.hold());
         action(shop.window, "Export Sheet...")->trigger();
         QVERIFY(chooseFile(shop.window, file("b.svg")));
         QTest::qWait(100);
         shop.agent.reset();
-        (void)Process(pidOf(shop.project().path())).kill();
+        QVERIFY(host.kill());
         QVERIFY(until([&] { return shop.project().state() != State::Ready; }));
         QTest::qWait(300);
         QVERIFY(!shop.messages.last().endsWith(u"..."));
