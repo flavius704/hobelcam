@@ -859,7 +859,7 @@ private slots:
         for (const LineSide side : {LineSide::Left, LineSide::Right}) {
             const hobel::test::WorkTimer time;
             const auto made = parallel(line, kBy, side, OffsetCorners::Round);
-            QVERIFY2(time.elapsed() < 6000, qPrintable(QString::number(time.elapsed())));
+            QVERIFY2(time.isWithin(6000), qPrintable(QString::number(time.elapsed())));
             const auto wanted = parallel(exact, kBy, side, OffsetCorners::Round);
             QVERIFY(made && wanted);
             QCOMPARE(made->size(), wanted->size());
