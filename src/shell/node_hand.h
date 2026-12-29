@@ -90,13 +90,19 @@ private:
     void finish(const NodeEdits& edits);
     void carryOut(const NodeEdits& edits); // of an order
     void dragTo(QPointF at);
-    std::optional<Snap> dragGrabbed(geom::Vec2 way, bool isOther, bool isAlone);
+    // What the pointer means by the zoom. What waits goes by the zoom it was done with.
+    struct Scale {
+        double reach = 0.0; // in mm
+        double stepsPerMm = 1.0;
+    };
+    Scale scale() const;
+    std::optional<Snap> dragGrabbed(geom::Vec2 way, const Scale& scale, bool isOther, bool isAlone);
     void dragLate(QPointF at);
     void done(Doing what, QPointF at);
     void click();
     bool isFarFromPress(QPointF at) const;
     bool canBeNodeAt(geom::Vec2 place) const;
-    void addAt(geom::Vec2 point);
+    void addAt(geom::Vec2 point, double reach);
     void nudge(const QKeyEvent& event);
     void look(QPointF at); // what the pointer is over
     void showChange();
@@ -114,6 +120,7 @@ private:
     struct Press {
         QPointF at; // on the canvas
         geom::Vec2 from;
+        double reach; // then
         NodeEditors::Spot spot;
         bool isAdding = false;  // to what is chosen
         bool wasChosen = false; // the spot
