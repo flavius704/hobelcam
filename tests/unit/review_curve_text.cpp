@@ -687,13 +687,12 @@ void ReviewCurveText::anyCurve_data() {
 void ReviewCurveText::anyCurve() {
     QFETCH(int, seed);
     std::mt19937 random{unsigned(seed)};
-    const QStringList texts{QStringLiteral("HOBEL"),
-                            QStringLiteral("AVATAR To. We"),
+    const QStringList texts{QStringLiteral("HOBEL"), QStringLiteral("AVATAR To. We"),
                             QStringLiteral("office affine flat"),
-                            QStringLiteral("x\u0301q\u0323\u0301 e\u0308M"),
+                            // Accents that Qt puts in their places, as those are asked of it.
+                            QStringLiteral("x\u0303q\u0323\u0303 e\u0308M"),
                             QStringLiteral("\u0104\u017Euolas i\u0161"),
-                            QStringLiteral("  two  spaces "),
-                            QStringLiteral("i"),
+                            QStringLiteral("  two  spaces "), QStringLiteral("i"),
                             QStringLiteral("\u05E9\u05DC\u05D5\u05DD")};
     int drawn = 0;
     QStringList wrong;

@@ -196,6 +196,8 @@ private slots:
     void sameTwice();
     void alignment();
     void letterSpacing();
+    void accentsStandOnTheirLetters_data();
+    void accentsStandOnTheirLetters();
     void ligatures();
     void ligaturesStayWithoutSpacing();
     void requiredFormsStay();
@@ -474,6 +476,58 @@ void TestText::letterSpacing() {
 }
 
 // "fi" is one letter as the font sets it, and two as soon as letters are moved apart or together.
+void TestText::accentsStandOnTheirLetters_data() {
+    QTest::addColumn<QString>("letter");
+    QTest::addColumn<QString>("accents");
+    // Not among the characters as one, so that the font has to put them together. DejaVu Sans
+    // places all but the last by a point of the outline.
+    QTest::newRow("a, ogonek, macron") << QStringLiteral("\u0105") << QStringLiteral("\u0304");
+    QTest::newRow("a, ogonek, acute") << QStringLiteral("\u0105") << QStringLiteral("\u0301");
+    QTest::newRow("open e, macron") << QStringLiteral("\u025b") << QStringLiteral("\u0304");
+    QTest::newRow("open o, grave") << QStringLiteral("\u0254") << QStringLiteral("\u0300");
+    QTest::newRow("slashed o, macron") << QStringLiteral("\u00f8") << QStringLiteral("\u0304");
+    QTest::newRow("c, macron, acute") << QStringLiteral("c") << QStringLiteral("\u0304\u0301");
+    QTest::newRow("x, macron") << QStringLiteral("x") << QStringLiteral("\u0304");
+}
+
+// Qt 6.11 puts some of them below the letter.
+void TestText::accentsStandOnTheirLetters() {
+    if (!installed(kDejaVu))
+        QSKIP("DejaVu Sans is not installed");
+    QFETCH(const QString, letter);
+    QFETCH(const QString, accents);
+    const QString text = letter + accents;
+    const auto boundsOfText = [](const doc::TextShape& shape) {
+        const auto made = text::outlineOf(shape);
+        return made ? boundsOf(made.value()) : geom::Bounds{};
+    };
+    const geom::Bounds alone = boundsOfText(shapeOf(kDejaVu, letter));
+    QVERIFY(alone.max.y > 50.0);
+    // Clear above the letter, and nothing below it.
+    const auto isAbove = [&](const geom::Bounds& box) {
+        return box.max.y > alone.max.y + 5.0 && box.max.y < alone.max.y + 60.0 &&
+               std::abs(box.min.y - alone.min.y) < geom::tol::kSamePoint;
+    };
+    doc::TextShape shape = shapeOf(kDejaVu, text);
+    const geom::Bounds straight = boundsOfText(shape);
+    QVERIFY2(isAbove(straight), qPrintable(QStringLiteral("%1 to %2, the letter %3 to %4")
+                                               .arg(straight.min.y)
+                                               .arg(straight.max.y)
+                                               .arg(alone.min.y)
+                                               .arg(alone.max.y)));
+    shape.text = text + text;
+    shape.letterSpacing = 0.5;
+    QVERIFY(isAbove(boundsOfText(shape)));
+
+    doc::CurveTextShape along{.curve = *geom::ContourBuilder({0, 0}).lineTo({1000, 0}).open(),
+                              .text = text,
+                              .family = kDejaVu};
+    along.em = 100.0;
+    const auto made = text::outlineAlong(along);
+    QVERIFY(made);
+    QVERIFY(isAbove(boundsOf(made.value())));
+}
+
 void TestText::ligatures() {
     if (!installed(kDejaVu))
         QSKIP("DejaVu Sans is not installed");
