@@ -109,7 +109,10 @@ private slots:
     // it draws the next one.
     void formsThatKeepOperands() {
         constexpr int kForms = 16;
-        const QByteArray operand = '[' + QByteArray("<</a<<>>>>").repeated(300'000) + ']';
+        // With sanitizers the whole takes seven minutes. A third of it says less about the memory
+        // there; the run without them asks for all of it.
+        const int pieces = hobel::test::kIsSanitized ? 100'000 : 300'000;
+        const QByteArray operand = '[' + QByteArray("<</a<<>>>>").repeated(pieces) + ']';
         const auto name = [](int i) { return "/F" + QByteArray::number(i); };
         const QByteArray names = repeated(
             kForms, [&](int i) { return name(i) + ' ' + QByteArray::number(10 + i) + " 0 R"; });

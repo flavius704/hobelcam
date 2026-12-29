@@ -39,7 +39,7 @@ if(HOBEL_SANITIZE)
 endif()
 hobel_test(tst_corner SOURCES unit/tst_corner.cpp DEPENDS hobel_geom)
 hobel_test(tst_offset SOURCES unit/tst_offset.cpp DEPENDS hobel_geom PARTS 4)
-hobel_test(tst_parallel SOURCES unit/tst_parallel.cpp DEPENDS hobel_geom PARTS 8)
+hobel_test(tst_parallel SOURCES unit/tst_parallel.cpp DEPENDS hobel_geom PARTS 7)
 hobel_test(tst_goes_on SOURCES unit/tst_goes_on.cpp DEPENDS hobel_geom PARTS 5)
 hobel_test(tst_command SOURCES unit/tst_command.cpp DEPENDS hobel_doc)
 hobel_test(review_move_reorder SOURCES unit/review_move_reorder.cpp unit/doc_samples.h
@@ -135,7 +135,7 @@ hobel_test(tst_file_writer SOURCES unit/tst_file_writer.cpp unit/doc_samples.h
     DEPENDS hobel_hobel)
 hobel_test(tst_doc_transform SOURCES unit/tst_doc_transform.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
-hobel_test(tst_text SOURCES unit/tst_text.cpp unit/doc_samples.h DEPENDS hobel_text PARTS 3)
+hobel_test(tst_text SOURCES unit/tst_text.cpp unit/doc_samples.h DEPENDS hobel_text PARTS 5)
 hobel_test(review_long_lines SOURCES unit/review_long_lines.cpp DEPENDS hobel_text)
 hobel_test(review_font_names SOURCES unit/review_font_names.cpp DEPENDS hobel_text)
 hobel_test(review_unnamed_weight SOURCES unit/review_unnamed_weight.cpp DEPENDS hobel_text)
@@ -146,7 +146,7 @@ hobel_test(review_curve_text SOURCES unit/review_curve_text.cpp unit/doc_samples
     DEPENDS hobel_text)
 # Damaged files, odd fonts, refusals, giving up (40 s).
 hobel_test(review_curve_breaks SOURCES unit/review_curve_breaks.cpp unit/doc_samples.h
-    DEPENDS hobel_text hobel_io PARTS 2)
+    DEPENDS hobel_text hobel_io PARTS 3)
 # Every kind of command that adds, at both limits of a project (12 s).
 hobel_test(review_limits SOURCES unit/review_limits.cpp unit/doc_samples.h DEPENDS hobel_doc
     PARTS 3)
@@ -193,7 +193,7 @@ if(UNIX) # hosts are stopped with signals
   add_dependencies(tst_mcp hobel slow_host stub_host)
   # The protocol's acceptance tests with several clients. They speak it themselves, so without
   # hobel_proto.
-  hobel_test(accept_clients SOURCES unit/accept_clients.cpp DEPENDS Qt6::Network PARTS 4)
+  hobel_test(accept_clients SOURCES unit/accept_clients.cpp DEPENDS Qt6::Network PARTS 6)
   target_compile_definitions(accept_clients PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>")
   add_dependencies(accept_clients hobel)
 endif()
@@ -227,7 +227,7 @@ hobel_test(review_tiny_pieces SOURCES unit/review_tiny_pieces.cpp DEPENDS hobel_
 hobel_test(review_m2_readers
     SOURCES unit/review_m2_readers.cpp support/imported_text.h DEPENDS hobel_io
     PARTS 2)
-hobel_test(review_m2_repairs SOURCES unit/review_m2_repairs.cpp DEPENDS hobel_io PARTS 5)
+hobel_test(review_m2_repairs SOURCES unit/review_m2_repairs.cpp DEPENDS hobel_io PARTS 7)
 hobel_test(tst_svg_write SOURCES unit/tst_svg_write.cpp support/imported_text.h DEPENDS hobel_io)
 hobel_test(tst_dxf_write SOURCES unit/tst_dxf_write.cpp support/imported_text.h DEPENDS hobel_io)
 hobel_test(review_writers SOURCES unit/review_writers.cpp unit/doc_samples.h DEPENDS hobel_io)
