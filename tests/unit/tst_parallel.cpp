@@ -854,6 +854,8 @@ private slots:
                                    .open();
         // The steps leave the curve by less and less.
         const double slack = std::max(0.005, 400.0 / count / count);
+        // Looking at each of them takes minutes with the sanitizers.
+        constexpr std::size_t kStep = hobel::test::kIsSanitized ? 8 : 1;
         for (const LineSide side : {LineSide::Left, LineSide::Right}) {
             const hobel::test::WorkTimer time;
             const auto made = parallel(line, kBy, side, OffsetCorners::Round);
@@ -863,8 +865,8 @@ private slots:
             QCOMPARE(made->size(), wanted->size());
             for (const auto& [some, others] : {std::pair(&*made, &*wanted), {&*wanted, &*made}})
                 for (const Contour& contour : *some)
-                    for (const Segment& segment : contour.segments()) {
-                        const double off = nearest(*others, segment.pointAt(0.5));
+                    for (std::size_t i = 0; i < contour.segments().size(); i += kStep) {
+                        const double off = nearest(*others, contour.segments()[i].pointAt(0.5));
                         QVERIFY2(off < slack, qPrintable(QString::number(off)));
                     }
         }
