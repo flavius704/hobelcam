@@ -4898,8 +4898,8 @@ private slots:
         QVERIFY(until([&] { return segmentsOf(shop, 1) == 4; }));
     }
 
-    // Of the clicks that wait only the last one counts, also if it is one that cuts nothing.
-    void lastClickCuts() {
+    // A click that waits is carried out whatever is clicked after it, also if that cuts nothing.
+    void everyClickCuts() {
         Workshop shop(2);
         action(shop.window, "T-Bones...")->trigger();
         Below{shop}.number().setText(str("3"));
@@ -4909,11 +4909,10 @@ private slots:
         shop.click({30, 10});
         shop.click({10, 25}); // waits
         shop.click({130, 40});
-        const bool isWaiting = shop.project().view()->revision == revision;
         shop.click({130, 10}); // makes no corner with it
         for (int i = 0; i < 3; ++i)
             QVERIFY(shop.settles());
-        QCOMPARE(shop.project().view()->revision, revision + (isWaiting ? 1 : 2));
+        QCOMPARE(shop.project().view()->revision, revision + 2);
         QCOMPARE(frameOf(shop, 1), str("110.00,10.00 160.00,40.00"));
     }
 
@@ -9041,7 +9040,7 @@ private slots:
         line(shop, {30, 0}, {30, 60});
         line(shop, {50, 0}, {50, 60});
         action(shop.window, "Scissors")->trigger();
-        const auto revision = shop.project().view()->revision;
+        auto revision = shop.project().view()->revision;
         shop.click({40, 10});
         const auto marked = shop.canvas().piece();
         QVERIFY(marked);
@@ -9054,6 +9053,28 @@ private slots:
         QVERIFY(shop.settles());
         QCOMPARE(shop.messages, QStringList{});
         QCOMPARE(contoursOf(shop, 0)[0].length() + contoursOf(shop, 1)[0].length(), 120.0);
+
+        // Three before the first is done, and one of them again.
+        action(shop.window, "Undo")->trigger();
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(until([&] { return shop.project().view()->revision == revision + 4; }));
+        QVERIFY(shop.settles());
+        shop.click({40, 10});
+        shop.click({40, 40});
+        shop.click({60, 25});
+        shop.click({40, 40});
+        QVERIFY(until([&] { return shop.project().view()->revision == revision + 7; }));
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.messages, QStringList{});
+        QCOMPARE(shop.project().view()->revision, revision + 7);
+        for (int i = 0; i < 3; ++i)
+            action(shop.window, "Undo")->trigger();
+        QVERIFY(until([&] { return shop.project().view()->revision == revision + 10; }));
+        action(shop.window, "Redo")->trigger();
+        action(shop.window, "Redo")->trigger();
+        QVERIFY(until([&] { return shop.project().view()->revision == revision + 12; }));
+        QVERIFY(shop.settles());
+        revision += 10;
 
         // A double click is one.
         shop.go({30, 5});
@@ -12846,13 +12867,18 @@ private slots:
         shop.release({75, 55});
         QVERIFY(shop.settles());
         QVERIFY(isNodeNear(shop, 1, {60, 10}) && isNodeNear(shop, 2, {75, 55}));
-        // Released before that it was nothing.
+        // Released before that it has its turn, as the node is still where it was seen.
         action(shop.window, "Undo")->trigger();
         shop.press({10, 10});
         shop.go({25, 25});
         shop.release({25, 25});
-        QVERIFY(nodes.brings("10,10 60,10 60,40 10,40"));
+        QVERIFY(shop.settles());
+        QVERIFY(shop.settles());
+        QVERIFY(isNodeNear(shop, 0, {25, 25}) && isNodeNear(shop, 1, {60, 10}));
+        QVERIFY(isNodeNear(shop, 2, {60, 40}) && isNodeNear(shop, 3, {10, 40}));
         QVERIFY(nodes.says("1 node(s)"));
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(nodes.brings("10,10 60,10 60,40 10,40"));
         // The arrow keys are for the node that was chosen, not for the one that had its number.
         shop.click({60, 40});
         shop.key(Qt::Key_P);
@@ -12863,8 +12889,8 @@ private slots:
         QCOMPARE(shop.messages, QStringList{});
     }
 
-    // Choosing changes nothing, so a frame does not wait. Nor does a drag that was too early count
-    // as a click, which would leave one of the two.
+    // Choosing changes nothing, so a frame does not wait. A drag does, and does not count as a
+    // click meanwhile, which would leave one of the two.
     void choosesWhileAnEditIsOnItsWay() {
         Workshop shop(1);
         takeNodes(shop);
@@ -12885,8 +12911,31 @@ private slots:
         QCOMPARE(chosen(), str("2"));
         // All of that was before the host had answered.
         QVERIFY(nodes.shows("60,40 10,40 10,10 60,10"));
-        QVERIFY(nodes.brings("10,10 60,10 60,40 10,40"));
+        // Then the node goes that was seen there, though it has another number now.
+        QVERIFY(until([&] { return isNodeNear(shop, 2, {75, 55}); }));
+        QVERIFY(isNodeNear(shop, 0, {10, 10}) && isNodeNear(shop, 3, {10, 40}));
         QCOMPARE(shop.messages, QStringList{});
+    }
+
+    // The node that is taken early has gone elsewhere by the time it can be dragged.
+    void dragsANodeThatHasGone() {
+        Workshop shop(1);
+        takeNodes(shop);
+        const Nodes nodes{shop};
+        shop.click({60, 40});
+        nodes.enter("x", "80");
+        QVERIFY(nodes.brings("10,10 60,10 80,40 10,40"));
+        QVERIFY(shop.settles());
+        shop.messages.clear();
+        action(shop.window, "Undo")->trigger();
+        shop.press({80, 40});
+        shop.go({90, 55});
+        shop.go({95, 60});
+        shop.release({95, 60});
+        QVERIFY(nodes.brings("10,10 60,10 60,40 10,40"));
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.messages, QStringList{str("What was dragged has changed meanwhile. It was "
+                                                "left as it was.")});
     }
 
     // Under the pointer there is another node by the time it goes along.
@@ -14217,26 +14266,28 @@ private slots:
                                             str(" What was to follow was left out too.")});
     }
 
-    // Nor before one whose number has become nonsense.
-    void undoBehindACornerWithoutANumber() {
+    // A click without a number is refused at once and never waits, so what follows is about the
+    // corner before it, as when nothing waits.
+    void undoAfterACornerWithoutANumber() {
         Workshop shop(1);
+        const double whole = lengthOf(shop);
         savedOnce(shop);
         action(shop.window, "Round Corners...")->trigger();
         Below{shop}.number().setText(str("3"));
         const auto revision = shop.project().view()->revision;
         shop.click({10, 10});
+        Below{shop}.number().setText(str("x"));
         shop.click({60, 40});
+        QCOMPARE(shop.messages.size(), 1);
+        QVERIFY2(shop.messages[0].startsWith(str("This needs a number above 0.")),
+                 qPrintable(shop.messages[0]));
+        shop.messages.clear();
         action(shop.window, "Save")->trigger();
         action(shop.window, "Undo")->trigger();
-        Below{shop}.number().setText(str("x"));
         settleAll(shop);
-        QCOMPARE(shop.project().view()->revision, revision + 1);
-        QCOMPARE(shop.messages.removeAll(str("Corners changed: 1.")), 1);
-        QCOMPARE(shop.messages.size(), 1);
-        QVERIFY2(shop.messages[0].endsWith(str("What was to follow was left out too.")),
-                 qPrintable(shop.messages[0]));
-        QVERIFY2(shop.messages[0].startsWith(str("This needs a number above 0. ")),
-                 qPrintable(shop.messages[0]));
+        QCOMPARE(shop.project().view()->revision, revision + 2);
+        QCOMPARE(lengthOf(shop), whole);
+        QCOMPARE(shop.messages, QStringList{str("Corners changed: 1.")});
     }
 
     // An order that is too far by then is like one that is refused.
@@ -14972,8 +15023,8 @@ private slots:
         QCOMPARE(lengthOf(shop), 280.0 - 80.0);
     }
 
-    // Of clicks that wait the last one counts, also if it is beside everything.
-    void lastClickCounts() {
+    // One beside everything takes nothing back from those that wait.
+    void clickBesideWhileOneWaits() {
         Workshop shop(0);
         line(shop, {10, 100}, {200, 100});
         line(shop, {80, 50}, {80, 150});
@@ -14984,7 +15035,7 @@ private slots:
         QVERIFY(shop.settles());
         QVERIFY(shop.settles());
         QCOMPARE(shop.messages, QStringList{str("There is no outline here.")});
-        QCOMPARE(lengthOf(shop), 290.0 - 70.0);
+        QCOMPARE(lengthOf(shop), 290.0 - 70.0 - 50.0);
     }
 
     // All but 10 mm of a rectangle was marked. Without one of the lines all of it would go.
@@ -17355,22 +17406,26 @@ private slots:
         QCOMPARE(shop.messages, QStringList{});
     }
 
-    // What the person is told when the number of a corner has become nonsense.
-    void saysWhatIsWrongWithTheNumberOfACorner() {
+    // A corner that waits goes by the number it was clicked with. What is wrong with the number is
+    // said at the next click.
+    void cornersKeepTheNumberTheyWereClickedWith() {
         Workshop shop(1);
         savedOnce(shop);
         action(shop.window, "Round Corners...")->trigger();
         Below{shop}.number().setText(str("3"));
         shop.click({10, 10});
         shop.click({60, 40});
-        action(shop.window, "Save")->trigger();
-        action(shop.window, "Undo")->trigger();
         Below{shop}.number().setText(str("x"));
         settleAll(shop);
-        QCOMPARE(shop.messages, (QStringList{str("Corners changed: 1."),
-                                             str("This needs a number above 0. What was to follow "
-                                                 "was left out too.")}));
-        QCOMPARE(segmentsOf(shop, 0), std::size_t(5));
+        QCOMPARE(shop.messages.count(str("Corners changed: 1.")), 2);
+        QCOMPARE(segmentsOf(shop, 0), std::size_t(6));
+        const double corner = 6.0 - 1.5 * std::numbers::pi; // what one with 3 takes away
+        QVERIFY(std::abs(lengthOf(shop) - (160.0 - 2 * corner)) < 1e-9);
+        shop.messages.clear();
+        shop.click({60, 10});
+        settleAll(shop);
+        QCOMPARE(shop.messages, QStringList{str("This needs a number above 0.")});
+        QCOMPARE(segmentsOf(shop, 0), std::size_t(6));
     }
 
     // Outlines of one curve and one line, clicked in both orders. The corner has two ends of

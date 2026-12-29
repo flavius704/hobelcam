@@ -74,6 +74,8 @@ signals:
     void left();
     // By an order whose turn it was, as there was nothing left to change.
     void cameToNothing();
+    // The same, as something else is by now where a drag was to begin.
+    void hasGone();
 
 private:
     enum class Doing {
@@ -88,13 +90,19 @@ private:
     void finish(const NodeEdits& edits);
     void carryOut(const NodeEdits& edits); // of an order
     void dragTo(QPointF at);
-    std::optional<Snap> dragGrabbed(geom::Vec2 way, bool isOther, bool isAlone);
+    // What the pointer means by the zoom. What waits goes by the zoom it was done with.
+    struct Scale {
+        double reach = 0.0; // in mm
+        double stepsPerMm = 1.0;
+    };
+    Scale scale() const;
+    std::optional<Snap> dragGrabbed(geom::Vec2 way, const Scale& scale, bool isOther, bool isAlone);
     void dragLate(QPointF at);
     void done(Doing what, QPointF at);
     void click();
     bool isFarFromPress(QPointF at) const;
     bool canBeNodeAt(geom::Vec2 place) const;
-    void addAt(geom::Vec2 point);
+    void addAt(geom::Vec2 point, double reach);
     void nudge(const QKeyEvent& event);
     void look(QPointF at); // what the pointer is over
     void showChange();
@@ -112,12 +120,22 @@ private:
     struct Press {
         QPointF at; // on the canvas
         geom::Vec2 from;
+        double reach; // then
         NodeEditors::Spot spot;
         bool isAdding = false;  // to what is chosen
         bool wasChosen = false; // the spot
         bool hadItsTurn = false;
         bool wasUnknown = false; // what nodes there are
+        // What was seen there, if anything.
+        struct Seen {
+            doc::Id object;
+            NodeEditor::Spot::Kind kind;
+            geom::Vec2 place;
+        };
+        std::optional<Seen> seen = {};
     };
+    std::optional<Press::Seen> seenAt(const NodeEditors::Spot& spot) const;
+    bool isStillThere(const Press& press) const;
     void choosePressed(Press& press);
     std::shared_ptr<Press> m_press = std::make_shared<Press>(); // the last one
     // Held by the order of a late drag, so it expires when that was carried out or given up. Until
