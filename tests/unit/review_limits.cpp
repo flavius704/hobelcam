@@ -4,7 +4,8 @@
 #include "doc/session.h"
 #include "doc_samples.h"
 #include "geom/shapes.h"
-#include "support/test_main.h"
+#include "support/test_parts.h"
+#include "support/work_timer.h"
 
 #include <QElapsedTimer>
 #include <QJsonArray>
@@ -442,7 +443,7 @@ private slots:
         };
         QMap<int, int> blamed;
         int accepted = 0;
-        for (int round = 0; round < 60; ++round) {
+        for (int round = 0; round < (hobel::test::kIsSanitized ? 20 : 60); ++round) {
             QJsonArray steps;
             std::vector<int> made; // steps whose objects are still there
             const int count = 3 + pick(6);
@@ -753,6 +754,8 @@ private slots:
             {str("args"),
              QJsonObject{{str("on"), str("l1")}, {str("from"), xy(0, 0)}, {str("to"), xy(5, 5)}}}};
         for (const int count : {1, 100, 1000}) {
+            if (hobel::test::kIsSanitized && count != 100)
+                continue;
             QJsonArray steps;
             for (int i = 0; i < count; ++i)
                 steps.append(line);
@@ -789,7 +792,7 @@ private slots:
             return now.n[of] > most[of] && now.n[of] > were.n[of];
         };
         int accepted = 0, atTheEnd = 0, byItself = 0, forEarlier = 0;
-        for (int round = 0; round < 150; ++round) {
+        for (int round = 0; round < (hobel::test::kIsSanitized ? 50 : 150); ++round) {
             const Sum were{{kMostObjects - 5 + pick(9), kMostSegments - 12 + pick(18)}};
             Sum now = were;
             QJsonArray steps;
@@ -1047,5 +1050,5 @@ private slots:
     }
 };
 
-HOBEL_TEST_MAIN(ReviewLimits)
+HOBEL_PARTS_TEST_MAIN(ReviewLimits)
 #include "review_limits.moc"

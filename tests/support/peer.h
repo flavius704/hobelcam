@@ -6,6 +6,7 @@
 #include "proto/message.h"
 #include "proto/registry.h"
 #include "proto/view.h"
+#include "support/work_timer.h"
 
 #include <QElapsedTimer>
 #include <QJsonArray>
@@ -26,6 +27,9 @@
 namespace hobel::test {
 
 using namespace hobel::proto;
+
+// How long to wait for another program, in milliseconds. Only there to end a test that hangs.
+inline constexpr int kPatience = kIsSanitized ? 100'000 : 20'000;
 
 inline QString str(const char* text) {
     return QString::fromLatin1(text);
@@ -61,7 +65,8 @@ public:
     // A host whose owner leaves has to end by itself.
     ~Peer() {
         m_socket->abort();
-        if (process && process->state() != QProcess::NotRunning && !process->waitForFinished(20000))
+        if (process && process->state() != QProcess::NotRunning &&
+            !process->waitForFinished(kPatience))
             qFatal("The host goes on without its owner");
     }
     Peer(const Peer&) = delete;
@@ -98,7 +103,7 @@ public:
             qFatal("%ls", qUtf16Printable(m_reader.problem()));
     }
 
-    template <typename Condition> bool until(Condition condition, int ms = 20000) {
+    template <typename Condition> bool until(Condition condition, int ms = kPatience) {
         return QTest::qWaitFor(
             [&] {
                 pump();
@@ -141,7 +146,7 @@ public:
     }
 
     // The next notification of this name, which is then taken out.
-    std::optional<QJsonObject> next(const char* method, int ms = 20000) {
+    std::optional<QJsonObject> next(const char* method, int ms = kPatience) {
         const auto find = [&] {
             return std::ranges::find(notifications, str(method), &Notification::method);
         };
@@ -158,7 +163,7 @@ public:
     bool sees(std::int64_t revision) {
         return until([&] { return view.view() && view.view()->revision == revision; });
     }
-    bool isClosed(int ms = 20000) {
+    bool isClosed(int ms = kPatience) {
         return until([&] { return !isConnected(); }, ms);
     }
 

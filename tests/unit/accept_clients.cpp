@@ -4,6 +4,7 @@
 // clients at once. Written from the document alone, by somebody who has not read the host. So this
 // file speaks the protocol by itself and uses nothing of hobel_proto.
 #include "support/test_main.h"
+#include "support/work_timer.h"
 
 #include <QCryptographicHash>
 #include <QDeadlineTimer>
@@ -41,7 +42,8 @@ using namespace Qt::StringLiterals;
 
 namespace {
 
-constexpr int kPatience = 60'000; // only there to end a test that hangs
+constexpr int kPatience =
+    hobel::test::kIsSanitized ? 300'000 : 60'000; // only there to end a test that hangs
 constexpr int kSlowImport = 150'000;
 
 // Ends a test from any depth, so that every host is stopped on the way out.

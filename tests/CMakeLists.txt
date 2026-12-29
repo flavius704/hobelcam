@@ -146,9 +146,10 @@ hobel_test(review_curve_text SOURCES unit/review_curve_text.cpp unit/doc_samples
     DEPENDS hobel_text)
 # Damaged files, odd fonts, refusals, giving up (40 s).
 hobel_test(review_curve_breaks SOURCES unit/review_curve_breaks.cpp unit/doc_samples.h
-    DEPENDS hobel_text hobel_io)
+    DEPENDS hobel_text hobel_io PARTS 2)
 # Every kind of command that adds, at both limits of a project (12 s).
-hobel_test(review_limits SOURCES unit/review_limits.cpp unit/doc_samples.h DEPENDS hobel_doc)
+hobel_test(review_limits SOURCES unit/review_limits.cpp unit/doc_samples.h DEPENDS hobel_doc
+    PARTS 3)
 hobel_test(tst_inflate SOURCES unit/tst_inflate.cpp DEPENDS hobel_io)
 hobel_test(tst_json SOURCES unit/tst_json.cpp DEPENDS hobel_io)
 hobel_test(tst_proto SOURCES unit/tst_proto.cpp DEPENDS hobel_proto)
@@ -224,7 +225,8 @@ hobel_test(review_import_readers
 # Reviewer's checks for the pieces an import leaves out because they are too short.
 hobel_test(review_tiny_pieces SOURCES unit/review_tiny_pieces.cpp DEPENDS hobel_io)
 hobel_test(review_m2_readers
-    SOURCES unit/review_m2_readers.cpp support/imported_text.h DEPENDS hobel_io)
+    SOURCES unit/review_m2_readers.cpp support/imported_text.h DEPENDS hobel_io
+    PARTS 2)
 hobel_test(review_m2_repairs SOURCES unit/review_m2_repairs.cpp DEPENDS hobel_io PARTS 5)
 hobel_test(tst_svg_write SOURCES unit/tst_svg_write.cpp support/imported_text.h DEPENDS hobel_io)
 hobel_test(tst_dxf_write SOURCES unit/tst_dxf_write.cpp support/imported_text.h DEPENDS hobel_io)
@@ -369,7 +371,7 @@ if(UNIX) # hosts are stopped with signals
   # Reviewer's checks of Reopen after a host has died at the end of a save-as.
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     hobel_test(review_moved_projects SOURCES unit/review_moved_projects.cpp support/peer.h
-        support/widget_test_main.h DEPENDS hobel_shell hobel_hobel)
+        support/widget_test_main.h DEPENDS hobel_shell hobel_hobel PARTS 3)
     target_compile_definitions(review_moved_projects PRIVATE
         HOBEL_PROGRAM="$<TARGET_FILE:hobel>" HOBEL_DYING_HOST="$<TARGET_FILE:dying_host>")
     add_dependencies(review_moved_projects hobel dying_host)

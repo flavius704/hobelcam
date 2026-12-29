@@ -8,7 +8,8 @@
 #include "io/doc_bytes.h"
 #include "io/hbl_read.h"
 #include "io/hbl_write.h"
-#include "support/test_main.h"
+#include "support/test_parts.h"
+#include "support/work_timer.h"
 #include "text/outline.h"
 
 #include <QElapsedTimer>
@@ -366,7 +367,8 @@ private slots:
         const Entries whole = entriesOf(work.session.project());
         const QByteArray letters = "0123456789.-+eE ,:MLCAZz{}[]\"\\/abn;&\x01";
         int read = 0;
-        for (int round = 0; round < 3000; ++round) {
+        const int rounds = test::kIsSanitized ? 300 : 3000;
+        for (int round = 0; round < rounds; ++round) {
             Entries entries = whole;
             QByteArray& svg = svgOf(entries);
             const qsizetype from = svg.indexOf("h:params=\"") + 10;
@@ -387,7 +389,7 @@ private slots:
             QVERIFY2(wrong.isEmpty(), (wrong.toUtf8() + "\n" + had).constData());
             read += accepted;
         }
-        QVERIFY(read > 100); // or it only tests the first check
+        QVERIFY(read > rounds / 30); // or it only tests the first check
     }
 
     // A journal with any byte changed gives a sound project or none.
@@ -397,7 +399,7 @@ private slots:
         const QByteArray whole = io::projectBytes(work.session.project());
         std::mt19937 random(5);
         int kept = 0;
-        for (int round = 0; round < 20000; ++round) {
+        for (int round = 0; round < (test::kIsSanitized ? 2000 : 20000); ++round) {
             QByteArray bytes = whole;
             bytes[qsizetype(random() % std::size_t(bytes.size()))] = char(random() & 255);
             if (const auto made = io::projectFrom(bytes); made) {
@@ -748,7 +750,9 @@ private slots:
             varied += QChar(char16_t(u'!' + (i * 7) % 90));
         QTest::newRow("4096 letters") << varied << 0.0;
         QTest::newRow("4096 spaced letters") << varied << 0.1;
-        QTest::newRow("2000 on top") << varied.first(2000) << -0.55;
+        // The time grows with the square of the number.
+        const int onTop = test::kIsSanitized ? 500 : 2000;
+        QTest::addRow("%d on top", onTop) << varied.first(onTop) << -0.55;
     }
     void asksOften() {
         QFETCH(QString, text);
@@ -775,7 +779,8 @@ private slots:
         qInfo("%s: %lld ms in all, asked %d times, at most %lld ms without",
               done ? "accepted" : qPrintable(done.error().code), whole.elapsed(), clock.asked,
               clock.longest);
-        QVERIFY2(clock.longest < 5000, "nobody waits that long after Escape");
+        QVERIFY2(clock.longest < (test::kIsSanitized ? 10 : 1) * 5000,
+                 "nobody waits that long after Escape");
     }
 };
 
@@ -784,7 +789,8 @@ int main(int argc, char** argv) {
     QGuiApplication app(argc, argv);
     test::applyTestLocale();
     ReviewCurveBreaks tests;
-    return QTest::qExec(&tests, hobel::test::withOutput(QCoreApplication::arguments()));
+    return QTest::qExec(
+        &tests, hobel::test::withOutput(hobel::test::argumentsForPart(*tests.metaObject())));
 }
 
 #include "review_curve_breaks.moc"

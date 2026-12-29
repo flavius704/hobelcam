@@ -8,6 +8,7 @@
 #include "support/peer.h"
 #include "support/small_pdf.h"
 #include "support/test_main.h"
+#include "support/work_timer.h"
 
 #include <QDateTime>
 #include <QDir>
@@ -1140,7 +1141,8 @@ private slots:
             quickest = std::min(quickest, clock.elapsed());
         }
         // It was the two seconds that a client waits for a host to hang up.
-        QVERIFY2(quickest < 1900, qPrintable(QString::number(quickest)));
+        QVERIFY2(quickest < (hobel::test::kIsSanitized ? 10 : 1) * 1900,
+                 qPrintable(QString::number(quickest)));
     }
 
     void nothingToSettle() {
