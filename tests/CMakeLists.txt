@@ -39,8 +39,8 @@ if(HOBEL_SANITIZE)
 endif()
 hobel_test(tst_corner SOURCES unit/tst_corner.cpp DEPENDS hobel_geom)
 hobel_test(tst_offset SOURCES unit/tst_offset.cpp DEPENDS hobel_geom PARTS 4)
-hobel_test(tst_parallel SOURCES unit/tst_parallel.cpp DEPENDS hobel_geom PARTS 7)
-hobel_test(tst_goes_on SOURCES unit/tst_goes_on.cpp DEPENDS hobel_geom PARTS 5)
+hobel_test(tst_parallel SOURCES unit/tst_parallel.cpp DEPENDS hobel_geom PARTS 14)
+hobel_test(tst_goes_on SOURCES unit/tst_goes_on.cpp DEPENDS hobel_geom PARTS 8)
 hobel_test(tst_command SOURCES unit/tst_command.cpp DEPENDS hobel_doc)
 hobel_test(review_move_reorder SOURCES unit/review_move_reorder.cpp unit/doc_samples.h
     DEPENDS hobel_doc)
@@ -146,10 +146,10 @@ hobel_test(review_curve_text SOURCES unit/review_curve_text.cpp unit/doc_samples
     DEPENDS hobel_text)
 # Damaged files, odd fonts, refusals, giving up (40 s).
 hobel_test(review_curve_breaks SOURCES unit/review_curve_breaks.cpp unit/doc_samples.h
-    DEPENDS hobel_text hobel_io PARTS 3)
+    DEPENDS hobel_text hobel_io PARTS 4)
 # Every kind of command that adds, at both limits of a project (12 s).
 hobel_test(review_limits SOURCES unit/review_limits.cpp unit/doc_samples.h DEPENDS hobel_doc
-    PARTS 7)
+    PARTS 11)
 hobel_test(tst_inflate SOURCES unit/tst_inflate.cpp DEPENDS hobel_io)
 hobel_test(tst_json SOURCES unit/tst_json.cpp DEPENDS hobel_io)
 hobel_test(tst_proto SOURCES unit/tst_proto.cpp DEPENDS hobel_proto)

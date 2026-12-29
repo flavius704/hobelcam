@@ -198,25 +198,46 @@ private slots:
         check(work);
     }
 
-    void asksAtCorners_data() {
-        QTest::addColumn<Treat>("treat");
-        QTest::newRow("round") << Treat(
+    // A function each, for parts share functions, not rows.
+    void asksWhileRounding() {
+        asksAtCorners(
             [](const Contour& c, const GoesOn& goesOn) { return fillet(c, 1.0, {}, goesOn); });
-        QTest::newRow("bevel") << Treat(
+    }
+    void asksWhileBevelling() {
+        asksAtCorners(
             [](const Contour& c, const GoesOn& goesOn) { return chamfer(c, 1.0, {}, goesOn); });
+    }
+    void asksWhileMakingDogbones() {
         CornerOptions options;
         options.radius = 1.0;
         options.largestAngle = 2.0;
-        QTest::newRow("dogbone") << Treat([options](const Contour& c, const GoesOn& goesOn) {
+        asksAtCorners([options](const Contour& c, const GoesOn& goesOn) {
             return dogbone(c, options, goesOn);
         });
+    }
+    void asksWhileMakingTbones() {
+        CornerOptions options;
+        options.radius = 1.0;
+        options.largestAngle = 2.0;
         options.cutter = Side::Right;
-        QTest::newRow("T-bone") << Treat([options](const Contour& c, const GoesOn& goesOn) {
+        asksAtCorners([options](const Contour& c, const GoesOn& goesOn) {
             return tbone(c, options, TboneEdge::Longer, 0.1, {}, goesOn);
         });
     }
-    void asksAtCorners() {
-        QFETCH(Treat, treat);
+
+    // Fitting arcs to them all takes seconds in a long line.
+    void asksBetweenTheCurvesOfALine() {
+        const Contour line = smoothWave(2000);
+        std::size_t before = 0; // the merging, which has parts of its own
+        QVERIFY(parallel(line, 2.0, LineSide::Left, OffsetCorners::Round, [&](double part) {
+            before += part == 0.0 ? 1 : 0;
+            return true;
+        }));
+        QVERIFY2(before >= 10, qPrintable(QString::number(before)));
+    }
+
+private:
+    static void asksAtCorners(const Treat& treat) {
         const Contour outline = comb(5000);
         const CornerOutcome alone = treat(outline, {});
         QVERIFY(alone.contour.segments().size() > outline.segments().size() + 5000);
@@ -238,17 +259,6 @@ private slots:
             QCOMPARE(asked, stop);
             QVERIFY(isSame(stopped, CornerOutcome{outline, {}}));
         }
-    }
-
-    // Fitting arcs to them all takes seconds in a long line.
-    void asksBetweenTheCurvesOfALine() {
-        const Contour line = smoothWave(2000);
-        std::size_t before = 0; // the merging, which has parts of its own
-        QVERIFY(parallel(line, 2.0, LineSide::Left, OffsetCorners::Round, [&](double part) {
-            before += part == 0.0 ? 1 : 0;
-            return true;
-        }));
-        QVERIFY2(before >= 10, qPrintable(QString::number(before)));
     }
 };
 

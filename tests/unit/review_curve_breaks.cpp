@@ -750,13 +750,23 @@ private slots:
             varied += QChar(char16_t(u'!' + (i * 7) % 90));
         QTest::newRow("4096 letters") << varied << 0.0;
         QTest::newRow("4096 spaced letters") << varied << 0.1;
-        // The time grows with the square of the number.
-        const int onTop = test::kIsSanitized ? 500 : 2000;
-        QTest::addRow("%d on top", onTop) << varied.first(onTop) << -0.55;
     }
     void asksOften() {
         QFETCH(QString, text);
         QFETCH(double, spacing);
+        asksOftenWith(text, spacing);
+    }
+    // A function of its own, for parts share functions, not rows.
+    void asksOftenOnTop() {
+        QString varied;
+        // The time grows with the square of the number.
+        for (int i = 0; i < (test::kIsSanitized ? 500 : 2000); ++i)
+            varied += QChar(char16_t(u'!' + (i * 7) % 90));
+        asksOftenWith(varied, -0.55);
+    }
+
+private:
+    static void asksOftenWith(const QString& text, double spacing) {
         ContourBuilder zigzag({0, 0});
         for (int i = 1; i <= 5000; ++i)
             zigzag.cubicTo({i * 30.0 - 20, 8}, {i * 30.0 - 10, -8}, {i * 30.0, 0});

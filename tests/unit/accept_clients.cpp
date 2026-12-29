@@ -1948,7 +1948,9 @@ void AcceptClients::stalledView() {
     const qint64 revision = agent->revision();
     QCOMPARE(revision, 1 + kMoves);
     window->waitForView(revision);
-    QVERIFY2(slowest < 5000, "The others had to wait for it.");
+    // One move of so many lines alone takes about 5 s with the sanitizers.
+    constexpr qint64 kNoWait = hobel::test::kIsSanitized ? 50'000 : 5000;
+    QVERIFY2(slowest < kNoWait, "The others had to wait for it.");
 
     // Views are paced, so it may still be there. Then it must end up with the same picture.
     viewer->resume();
