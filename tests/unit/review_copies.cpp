@@ -42,7 +42,7 @@ using hobel::test::str;
 namespace {
 
 template <typename Condition> bool until(Condition condition) {
-    return QTest::qWaitFor(condition, 20000);
+    return QTest::qWaitFor(condition, hobel::test::kIsSanitized ? 120000 : 20000);
 }
 
 // A window with a project of rectangles of 50 x 30 mm, v1 from (10, 10), v2 from (110, 10) and so

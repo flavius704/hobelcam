@@ -77,6 +77,19 @@ class WindowSavingReview : public QObject {
     static bool isShown(const ProjectTab* tab) {
         return tab->client().state() == State::Ready && tab->client().view() != nullptr;
     }
+    // Whether the project is shown in the end. After an end the tab may start again by itself, up
+    // to twice, so only an end that lasts is one.
+    static bool comesToRest(const ProjectTab* tab) {
+        QElapsedTimer ended;
+        (void)until([&] {
+            if (tab->client().state() != State::Ended)
+                ended.invalidate();
+            else if (!ended.isValid())
+                ended.start();
+            return isShown(tab) || (ended.isValid() && ended.elapsed() > 2000);
+        });
+        return isShown(tab);
+    }
     static bool shows(const ProjectTab* tab) {
         return until([&] { return isShown(tab); });
     }
@@ -418,9 +431,7 @@ private slots:
                     wrong << where + str("no Reopen: ") + messageOf(tab);
                     continue;
                 }
-                (void)until([&] { return isShown(tab) || tab->client().state() == State::Ended; });
-                QTest::qWait(50); // it may start once more
-                (void)until([&] { return isShown(tab) || tab->client().state() == State::Ended; });
+                (void)comesToRest(tab);
                 const int back = objectsIn(tab->client());
                 if (back != shown) {
                     int there = -1;
