@@ -329,10 +329,12 @@ static std::optional<QString> putAside(const QString& file) {
     // Nobody keeps that many. It only has to end.
     for (int i = 1; i < 1000; ++i) {
         const QString aside = file + text(".damaged-%1").arg(i);
+        // Looked at first, as each attempt can take a while.
+        if (QFileInfo::exists(aside))
+            continue;
         if (io::moveToFreeName(file, aside))
             return aside;
-        // Another name would not help, and each can take a while.
-        if (!QFileInfo::exists(aside))
+        if (!QFileInfo::exists(aside)) // then another name would not help
             break;
     }
     return std::nullopt;

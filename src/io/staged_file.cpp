@@ -6,6 +6,7 @@
 #include "io/hbl_format.h"
 
 #include <QCryptographicHash>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -50,9 +51,7 @@ QString shortNamesOf(const QString& fileName) {
     return QStringLiteral(".hobelcam-") + QString::fromLatin1(hash.first(kHalfOfShortName));
 }
 
-// QSaveFile adds seven characters to the name while it writes. It also gives up, and deletes what
-// was written, when the file cannot be replaced at once, and on Windows it often can a moment
-// later.
+// QSaveFile adds seven characters to the name while it writes. For Windows see NewFile.
 QString besideLongName(const QString& path) {
     const QFileInfo info(path);
 #ifndef Q_OS_WIN
@@ -66,14 +65,76 @@ QString besideLongName(const QString& path) {
 
 // Short names last for a moment, so one that is there comes from a program that ended in it. Should
 // another program be saving the same file just then, it is refused and says so.
+// On Windows they last while the file is written, when nobody can delete it, and then for as long
+// as it waits for its place. So only an older one is surely left over.
 void removeLeftOver(const QString& path) {
     const QFileInfo info(path);
     QDir folder = info.dir();
     const QString names =
         shortNamesOf(info.fileName()) + QStringLiteral("[0-9a-f]").repeated(kHalfOfShortName);
-    for (const QString& name : folder.entryList({names}, QDir::Files | QDir::Hidden))
-        folder.remove(name);
+    for (const QFileInfo& found : folder.entryInfoList({names}, QDir::Files | QDir::Hidden)) {
+#ifdef Q_OS_WIN
+        constexpr qint64 kSurelyOver = 60; // seconds
+        if (found.lastModified().secsTo(QDateTime::currentDateTime()) < kSurelyOver)
+            continue;
+#endif
+        folder.remove(found.fileName());
+    }
 }
+
+#ifdef Q_OS_WIN
+// As QSaveFile, which gives up and deletes what was written when the file cannot be put into its
+// place at once. There it often can a moment later.
+class NewFile final : public QFile {
+public:
+    explicit NewFile(const QString& path) : QFile(path) {}
+    ~NewFile() override { giveUp(); }
+    NewFile(const NewFile&) = delete;
+    NewFile& operator=(const NewFile&) = delete;
+
+    bool begin() {
+        m_isThere = open(QIODevice::WriteOnly | QIODevice::NewOnly);
+        return m_isThere;
+    }
+    std::optional<QString> moveTo(const QString& path, const std::function<bool()>& mayStill) {
+        close();
+        auto why = error() != NoError ? std::optional(errorString())
+                                      : replaceFile(fileName(), path, mayStill);
+        if (why)
+            giveUp();
+        m_isThere = false;
+        return why;
+    }
+
+private:
+    // Once, as whoever holds it that long will go on. The next save of the same file deletes it.
+    void giveUp() {
+        if (!m_isThere)
+            return;
+        close();
+        (void)removeFile(fileName());
+        m_isThere = false;
+    }
+    bool m_isThere = false;
+};
+#else
+class NewFile final : public QSaveFile {
+public:
+    using QSaveFile::QSaveFile;
+
+    bool begin() { return open(QIODevice::WriteOnly); }
+    std::optional<QString> moveTo(const QString& path, const std::function<bool()>& mayStill) {
+        if (!commit())
+            return errorString();
+        if (fileName() == path)
+            return std::nullopt;
+        auto why = replaceFile(fileName(), path, mayStill);
+        if (why)
+            (void)removeFile(fileName());
+        return why;
+    }
+};
+#endif
 
 } // namespace
 
@@ -81,37 +142,12 @@ void removeLeftOver(const QString& path) {
 class StagedFile::Device final : public QIODevice {
 public:
     explicit Device(const QString& path)
-        : destination(behindLink(path)), shortName(besideLongName(destination)), whole(destination),
-          beside(shortName), file(shortName.isEmpty() ? static_cast<QFileDevice&>(whole) : beside) {
-    }
-    ~Device() override { giveUp(); }
-    Device(const Device&) = delete;
-    Device& operator=(const Device&) = delete;
-
-    // Into the place of the destination.
-    std::optional<QString> replace() {
-        if (shortName.isEmpty())
-            return whole.commit() ? std::nullopt : std::optional(whole.errorString());
-        beside.close();
-        if (beside.error() != QFileDevice::NoError)
-            return beside.errorString();
-        auto why = replaceFile(shortName, destination);
-        isBeside = why.has_value();
-        return why;
-    }
-    void giveUp() {
-        if (!isBeside)
-            return;
-        beside.close();
-        isBeside = !removeFile(shortName);
-    }
+        : destination(behindLink(path)), shortName(besideLongName(destination)),
+          file(shortName.isEmpty() ? destination : shortName) {}
 
     const QString destination;
     const QString shortName; // which it has until the end. Empty if there is no need.
-    QSaveFile whole;         // used without a short name, and this one with it
-    QFile beside;
-    QFileDevice& file;
-    bool isBeside = false; // written, and not yet in its place
+    NewFile file;
     QCryptographicHash sum{kHash};
     std::function<bool()> isCancelled;
 
@@ -155,7 +191,7 @@ StagedFile::StagedFile(const QString& destination)
 StagedFile::~StagedFile() = default;
 
 std::optional<FileError> StagedFile::begin(const std::function<bool()>& isCancelled) {
-    QFileDevice& file = m_device->file;
+    NewFile& file = m_device->file;
     if (m_device->destination.isEmpty())
         return writeFailed(
             QStringLiteral("the link leads to a file or folder whose name is not UTF-8."));
@@ -166,9 +202,8 @@ std::optional<FileError> StagedFile::begin(const std::function<bool()>& isCancel
         return writeFailed(QStringLiteral("it is write-protected."));
     if (isShort)
         removeLeftOver(m_device->destination);
-    if (!file.open(isShort ? QIODevice::WriteOnly | QIODevice::NewOnly : QIODevice::WriteOnly))
+    if (!file.begin())
         return writeFailed(file.errorString());
-    m_device->isBeside = isShort;
     if (isShort && old.exists())
         file.setPermissions(old.permissions());
     m_device->isCancelled = isCancelled;
@@ -199,8 +234,8 @@ std::optional<FileError> StagedFile::writeBytes(QByteArrayView bytes,
 }
 
 std::optional<FileError> StagedFile::finish() {
-    QFileDevice& file = m_device->file;
-    // Here and not only in replace(), so that nothing slow lies between the last look at the old
+    NewFile& file = m_device->file;
+    // Here and not only in commit(), so that nothing slow lies between the last look at the old
     // file and its replacement.
     if (!file.flush())
         return writeFailed(file.errorString());
@@ -210,11 +245,9 @@ std::optional<FileError> StagedFile::finish() {
     return std::nullopt;
 }
 
-std::optional<FileError> StagedFile::replace() {
-    if (const auto why = m_device->replace()) {
-        m_device->giveUp();
+std::optional<FileError> StagedFile::replace(const std::function<bool()>& mayStill) {
+    if (const auto why = m_device->file.moveTo(m_device->destination, mayStill))
         return writeFailed(*why);
-    }
     syncFolder(QFileInfo(m_device->destination).path());
     return std::nullopt;
 }

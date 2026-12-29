@@ -3,6 +3,7 @@
 
 #include <QString>
 
+#include <functional>
 #include <optional>
 
 // What it takes for a file to survive a power cut, and to have a long name.
@@ -21,16 +22,17 @@ void syncFolder(const QString& folder);
 qsizetype longestName(const QString& folder);
 qsizetype nameLength(const QString& name);
 
+// Windows does not replace, move or delete a file while another program has it open, if only to
+// read it. Scanners for viruses and the like do so for a moment. The next three therefore try again
+// there for a while. That program may also be writing something new into it.
+
 // Puts `from` into the place of `to`, whatever is there, also if the paths are long. Says why it
-// did not work, and then nothing has changed.
-//
-// Windows refuses this, and to delete a file, while another program has one of them open, if only
-// to read it. Scanners for viruses and the like do so for a moment. Both are therefore tried again
-// for up to two seconds there.
-std::optional<QString> replaceFile(const QString& from, const QString& to);
+// did not work, and then nothing has changed. Before it tries again it asks whether it still may.
+std::optional<QString> replaceFile(const QString& from, const QString& to,
+                                   const std::function<bool()>& mayStill = {});
 // As replaceFile(), but false if there is a file named `to` already, or if it did not work.
 bool moveToFreeName(const QString& from, const QString& to);
-// False if it is still there.
+// False if it is still there. Waits less, as what is left behind does no harm.
 bool removeFile(const QString& path);
 
 } // namespace hobel::io

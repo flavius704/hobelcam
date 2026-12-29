@@ -5,6 +5,7 @@
 #include "support/test_main.h"
 
 #include <QCryptographicHash>
+#include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -511,7 +512,12 @@ private slots:
             const QByteArray hash = contentHash(of.toUtf8()).toHex().first(16);
             const QString path = str(".hobelcam-" + hash + end);
             QFile there(m_dir->filePath(path));
-            return there.open(QIODevice::WriteOnly) ? path : QString();
+            // On Windows one that is not old can belong to a save that is going on.
+            return there.open(QIODevice::WriteOnly) &&
+                           there.setFileTime(QDateTime::currentDateTime().addSecs(-3600),
+                                             QFileDevice::FileModificationTime)
+                       ? path
+                       : QString();
         };
         QVERIFY(!leftOver(name, "0123456789abcdef").isEmpty());
         QVERIFY(!leftOver(name, "00000000ffffffff").isEmpty());
@@ -581,7 +587,10 @@ private slots:
         const QString start = str("/.hobelcam-") + digits;
         const auto write = [](const QString& path) {
             QFile out(path);
-            return out.open(QIODevice::WriteOnly) && out.write("kept") == 4;
+            // Old, as in leftOverOfALongName().
+            return out.open(QIODevice::WriteOnly) && out.write("kept") == 4 && out.flush() &&
+                   out.setFileTime(QDateTime::currentDateTime().addSecs(-3600),
+                                   QFileDevice::FileModificationTime);
         };
         QVERIFY(write(folder + start + str("0123456789abcdef")));
         QVERIFY(write(m_dir->filePath(str("other"))));

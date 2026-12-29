@@ -7,6 +7,7 @@
 #include <QFileInfo>
 
 #include <cerrno>
+#include <chrono>
 #include <filesystem>
 #include <string>
 #include <system_error>
@@ -27,25 +28,36 @@ namespace {
 // Until it works, or is refused for another reason than that somebody has the file open. The system
 // says "access denied" for that too, so a file without rights takes as long. Asks the system
 // itself, as the functions of the standard library do not always tell which error it was.
-template <typename Attempt> std::error_code whileInUse(const Attempt& attempt) {
-    constexpr int kTries = 100;
+template <typename Attempt>
+std::error_code whileInUse(std::chrono::milliseconds patience, const Attempt& attempt,
+                           const std::function<bool()>& mayStill = {}) {
     constexpr DWORD kPause = 20; // ms
-    for (int i = 0;; ++i) {
+    // Not a number of tries, as the question between them can take long.
+    const auto end = std::chrono::steady_clock::now() + patience;
+    for (;;) {
         if (attempt() != 0)
             return {};
         const DWORD why = ::GetLastError();
         const bool isInUse = why == ERROR_ACCESS_DENIED || why == ERROR_SHARING_VIOLATION ||
                              why == ERROR_LOCK_VIOLATION;
-        if (!isInUse || i == kTries)
-            return {static_cast<int>(why), std::system_category()};
+        const std::error_code refused(static_cast<int>(why), std::system_category());
+        if (!isInUse || std::chrono::steady_clock::now() >= end)
+            return refused;
         ::Sleep(kPause);
+        if (mayStill && !mayStill())
+            return refused;
     }
 }
 
-std::error_code move(const QString& from, const QString& to, DWORD how) {
+constexpr std::chrono::milliseconds kToMove{2000};
+constexpr std::chrono::milliseconds kToRemove{500};
+
+std::error_code move(const QString& from, const QString& to, DWORD how,
+                     const std::function<bool()>& mayStill = {}) {
     const std::filesystem::path old = doc::systemPath(from);
     const std::filesystem::path place = doc::systemPath(to);
-    return whileInUse([&] { return ::MoveFileExW(old.c_str(), place.c_str(), how); });
+    return whileInUse(
+        kToMove, [&] { return ::MoveFileExW(old.c_str(), place.c_str(), how); }, mayStill);
 }
 #endif
 
@@ -97,10 +109,11 @@ qsizetype nameLength(const QString& name) {
 #endif
 }
 
-std::optional<QString> replaceFile(const QString& from, const QString& to) {
+std::optional<QString> replaceFile(const QString& from, const QString& to,
+                                   [[maybe_unused]] const std::function<bool()>& mayStill) {
     std::error_code failed;
 #ifdef Q_OS_WIN
-    failed = move(from, to, MOVEFILE_REPLACE_EXISTING);
+    failed = move(from, to, MOVEFILE_REPLACE_EXISTING, mayStill);
 #else
     std::filesystem::rename(doc::systemPath(from), doc::systemPath(to), failed);
 #endif
@@ -113,16 +126,15 @@ bool moveToFreeName(const QString& from, const QString& to) {
 #ifdef Q_OS_WIN
     return !move(from, to, 0);
 #else
-    if (QFileInfo::exists(to) || QFileInfo(to).isSymLink())
-        return false;
-    return !replaceFile(from, to);
+    return QFile::rename(from, to);
 #endif
 }
 
 bool removeFile(const QString& path) {
 #ifdef Q_OS_WIN
     const std::filesystem::path file = doc::systemPath(path);
-    const std::error_code failed = whileInUse([&] { return ::DeleteFileW(file.c_str()); });
+    const std::error_code failed =
+        whileInUse(kToRemove, [&] { return ::DeleteFileW(file.c_str()); });
     return !failed || failed.value() == ERROR_FILE_NOT_FOUND ||
            failed.value() == ERROR_PATH_NOT_FOUND;
 #else
