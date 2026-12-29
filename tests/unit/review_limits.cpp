@@ -26,6 +26,10 @@ using geom::ContourBuilder;
 
 namespace {
 
+// How often the random batches have to end in each way, so that they say something. With
+// sanitizers there is a third of the rounds, and so a third is asked for.
+constexpr int kEnough = hobel::test::kIsSanitized ? 1 : 5;
+
 QString str(const char* text) { return QString::fromUtf8(text); }
 QJsonArray xy(double x, double y) { return {x, y}; }
 
@@ -512,7 +516,7 @@ private slots:
         for (auto it = blamed.cbegin(); it != blamed.cend(); ++it)
             said += QStringLiteral("step %1: %2, ").arg(it.key()).arg(it.value());
         qInfo("%d accepted; %s", accepted, qPrintable(said));
-        QVERIFY(accepted > 5 && blamed.size() > 3);
+        QVERIFY(accepted > kEnough && blamed.size() > 3);
     }
 
     // The limit the refusal speaks of is what the step named went over, not another one that a
@@ -903,7 +907,8 @@ private slots:
         }
         qInfo("%d accepted, refused: %d at the end, %d without room, %d for an earlier one",
               accepted, atTheEnd, byItself, forEarlier);
-        QVERIFY(accepted > 5 && atTheEnd > 5 && byItself > 5 && forEarlier > 5);
+        QVERIFY(accepted > kEnough && atTheEnd > kEnough && byItself > kEnough &&
+                forEarlier > kEnough);
     }
 
     // The same with a step that finds no room after another one took it, given up at any question.
