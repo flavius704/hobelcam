@@ -2,6 +2,7 @@
 #include "hobel/journal.h"
 
 #include "doc/system_path.h"
+#include "io/disk.h"
 #include "io/doc_bytes.h"
 #include "io/staged_file.h"
 #include "proto/private_dir.h"
@@ -326,9 +327,14 @@ QStringList JournalFolder::files() const {
 
 static std::optional<QString> putAside(const QString& file) {
     // Nobody keeps that many. It only has to end.
-    for (int i = 1; i < 1000; ++i)
-        if (const QString aside = file + text(".damaged-%1").arg(i); QFile::rename(file, aside))
+    for (int i = 1; i < 1000; ++i) {
+        const QString aside = file + text(".damaged-%1").arg(i);
+        if (io::moveToFreeName(file, aside))
             return aside;
+        // Another name would not help, and each can take a while.
+        if (!QFileInfo::exists(aside))
+            break;
+    }
     return std::nullopt;
 }
 
@@ -611,7 +617,7 @@ std::optional<QString> Journal::setAside(const JournalFolder& folder, const Proj
     const auto aside = putAside(file);
     // It may hold more. Under its old name the next save would remove it.
     if (aside)
-        QFile::rename(file + kFresh, *aside + kFresh);
+        (void)io::moveToFreeName(file + kFresh, *aside + kFresh);
     return aside;
 }
 
@@ -815,7 +821,7 @@ void Journal::remove() {
     if (m_file)
         m_isNameOurs = !m_file->remove();
     else if (m_isNameOurs)
-        m_isNameOurs = !QFile::remove(path());
+        m_isNameOurs = !io::removeFile(path());
     m_file.reset();
 }
 

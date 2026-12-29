@@ -6,6 +6,7 @@
 
 #include <QCryptographicHash>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QTemporaryDir>
@@ -14,10 +15,12 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <exception>
 #include <filesystem>
 #include <memory>
 #include <random>
+#include <thread>
 #include <vector>
 
 #ifndef Q_OS_WIN
@@ -138,6 +141,88 @@ private slots:
         }
         QCOMPARE(bytesOf(path()), "old");
         QCOMPARE(files(), QStringList{str("job.hbl")});
+    }
+
+    // Windows neither replaces, nor moves, nor deletes what another program has open to read it, as
+    // scanners for viruses do for a moment. Elsewhere nobody is in the way.
+    void openForAMoment_data() {
+        QTest::addColumn<int>("what");
+        QTest::newRow("a file replaced") << 0;
+        QTest::newRow("a file with a long name replaced") << 1;
+        QTest::newRow("moved to a free name") << 2;
+        QTest::newRow("deleted") << 3;
+    }
+    void openForAMoment() {
+        QFETCH(const int, what);
+        const QString file = what == 1 ? m_dir->filePath(QString(250, u'x')) : path();
+        const QString other = m_dir->filePath(str("other"));
+        QVERIFY(what != 1 || QFile::rename(path(), file));
+        StagedFile staged(file);
+        QVERIFY(what > 1 || !staged.writeBytes("new", goesOn));
+        QFile reader(file);
+        QVERIFY(reader.open(QIODevice::ReadOnly));
+        bool isDone = false;
+        {
+            const std::jthread closing([&reader] {
+                std::this_thread::sleep_for(std::chrono::milliseconds(300));
+                reader.close();
+            });
+            isDone = what < 2    ? !staged.replace()
+                     : what == 2 ? moveToFreeName(file, other)
+                                 : removeFile(file);
+        }
+        QVERIFY(isDone);
+        if (what < 2)
+            QCOMPARE(bytesOf(file), "new");
+        if (what == 2)
+            QCOMPARE(bytesOf(other), "old");
+        const QString left = what == 2 ? str("other") : QFileInfo(file).fileName();
+        QCOMPARE(files(), what == 3 ? QStringList() : QStringList{left});
+    }
+
+    void openForLong() {
+#ifndef Q_OS_WIN
+        QSKIP("An open file is not in the way here.");
+#else
+        const QString other = m_dir->filePath(str("other"));
+        {
+            QFile reader(path());
+            QVERIFY(reader.open(QIODevice::ReadOnly));
+            StagedFile staged(path());
+            QVERIFY(!staged.writeBytes("new", goesOn));
+            QElapsedTimer time;
+            time.start();
+            const auto error = staged.replace();
+            QVERIFY(error);
+            QCOMPARE(error->code, str("write_failed"));
+            QVERIFY2(time.elapsed() < 20'000, qPrintable(QString::number(time.elapsed())));
+            QCOMPARE(files(), QStringList{str("job.hbl")});
+            QVERIFY(!moveToFreeName(path(), other));
+            QVERIFY(!removeFile(path()));
+            QCOMPARE(reader.readAll(), "old");
+        }
+        QCOMPARE(bytesOf(path()), "old");
+        QCOMPARE(files(), QStringList{str("job.hbl")});
+#endif
+    }
+
+    void freeNameThatIsNot() {
+        const QString other = m_dir->filePath(str("other"));
+        QVERIFY(QFile::copy(path(), other));
+        QFile changed(other);
+        QVERIFY(changed.open(QIODevice::WriteOnly) && changed.write("other") == 5);
+        changed.close();
+        QElapsedTimer time;
+        time.start();
+        QVERIFY(!moveToFreeName(path(), other));
+        QVERIFY(!moveToFreeName(m_dir->filePath(str("nothing")), m_dir->filePath(str("free"))));
+        // Waiting would not help, so it is not done.
+        QVERIFY2(time.elapsed() < 1500, qPrintable(QString::number(time.elapsed())));
+        QCOMPARE(bytesOf(path()), "old");
+        QCOMPARE(bytesOf(other), "other");
+        QVERIFY(removeFile(m_dir->filePath(str("nothing"))));
+        QVERIFY(QDir(m_dir->path()).mkdir(str("folder")));
+        QVERIFY(!removeFile(m_dir->filePath(str("folder"))));
     }
 
     // The limit for the size of one file stands in for the end of the disk.
