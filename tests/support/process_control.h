@@ -30,6 +30,7 @@
 #undef near
 #undef far
 #else
+#include <cerrno>
 #include <signal.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -46,6 +47,11 @@ struct CloseHandleOf {
 using Handle = std::unique_ptr<void, CloseHandleOf>;
 inline Handle owned(HANDLE handle) {
     return Handle(handle == INVALID_HANDLE_VALUE ? nullptr : handle);
+}
+
+// Of a process or a thread.
+inline bool hasEnded(HANDLE handle) {
+    return ::WaitForSingleObject(handle, 0) == WAIT_OBJECT_0;
 }
 
 // Calls `act` with the number of every thread of the process. False if they cannot be listed.
@@ -71,17 +77,18 @@ public:
         : m_pid(static_cast<DWORD>(pid)),
           m_handle(detail::owned(pid > 0 ? ::OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE,
                                                          static_cast<DWORD>(pid))
-                                         : nullptr)) {}
+                                         : nullptr)),
+          // Read right after the attempt. One that may only not be opened still runs.
+          m_isNobody(!m_handle && (pid <= 0 || ::GetLastError() == ERROR_INVALID_PARAMETER)) {}
 
     bool kill() const { return m_handle && ::TerminateProcess(m_handle.get(), 1) != 0; }
-    bool hasEnded() const {
-        return !m_handle || ::WaitForSingleObject(m_handle.get(), 0) == WAIT_OBJECT_0;
-    }
+    bool hasEnded() const { return m_handle ? detail::hasEnded(m_handle.get()) : m_isNobody; }
 
-    // Held twice is held once, as with signals.
+    // Held twice is held once, as with signals. All of it is held or nothing.
     bool hold() const {
         if (hasEnded())
             return false;
+        bool isAll = true;
         // A thread that still runs can start another one, so until there is no new one.
         std::vector<DWORD> held;
         for (bool isNew = true; isNew;) {
@@ -90,39 +97,50 @@ public:
                 if (std::ranges::find(held, thread) != held.end())
                     return;
                 const auto handle = openThread(thread);
-                if (!handle)
-                    return; // it has ended since
-                const DWORD before = ::SuspendThread(handle.get());
-                if (before == kFailed)
+                if (!handle) {
+                    isAll = isAll && ::GetLastError() == ERROR_INVALID_PARAMETER; // it has ended
                     return;
+                }
+                const DWORD before = ::SuspendThread(handle.get());
+                if (before == kFailed) {
+                    isAll = isAll && detail::hasEnded(handle.get());
+                    return;
+                }
                 if (before > 0)
                     ::ResumeThread(handle.get());
                 held.push_back(thread);
                 isNew = true;
             });
-            if (!isListed)
+            if (!isListed || !isAll) {
+                (void)goOn();
                 return false;
+            }
         }
         return !held.empty();
     }
     bool goOn() const {
         if (hasEnded())
             return false;
-        return detail::eachThread(m_pid, [](DWORD thread) {
+        bool isAll = true;
+        const bool isListed = detail::eachThread(m_pid, [&isAll](DWORD thread) {
             const auto handle = openThread(thread);
-            if (handle)
-                ::ResumeThread(handle.get());
+            if (!handle)
+                isAll = isAll && ::GetLastError() == ERROR_INVALID_PARAMETER; // it has ended
+            else if (::ResumeThread(handle.get()) == kFailed)
+                isAll = isAll && detail::hasEnded(handle.get());
         });
+        return isListed && isAll;
     }
 
 private:
     static constexpr DWORD kFailed = static_cast<DWORD>(-1);
     static detail::Handle openThread(DWORD thread) {
-        return detail::owned(::OpenThread(THREAD_SUSPEND_RESUME, FALSE, thread));
+        return detail::owned(::OpenThread(THREAD_SUSPEND_RESUME | SYNCHRONIZE, FALSE, thread));
     }
 
     DWORD m_pid;
     detail::Handle m_handle;
+    bool m_isNobody;
 };
 
 // Whether files can be made, renamed and removed in a folder. Those in it stay as they are.
@@ -166,10 +184,12 @@ public:
     bool goOn() const { return m_pid > 0 && ::kill(m_pid, SIGCONT) == 0; }
     // Does not take the news of it from QProcess.
     bool hasEnded() const {
+        if (m_pid <= 0)
+            return true;
         siginfo_t info{};
         if (::waitid(P_PID, static_cast<id_t>(m_pid), &info, WEXITED | WNOHANG | WNOWAIT) == 0)
             return info.si_pid == m_pid;
-        return ::kill(m_pid, 0) != 0; // another program has started it
+        return ::kill(m_pid, 0) != 0 && errno == ESRCH; // another program has started it
     }
 
 private:

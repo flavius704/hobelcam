@@ -207,9 +207,9 @@ private slots:
         crash(false);
         if (QTest::currentTestFailed())
             return;
-        // Every attempt to write needs a new file beside it.
         if (!hobel::test::canCloseFolders())
             QSKIP("No rights hold this user back.");
+        // Every attempt to write needs a new file beside it.
         QVERIFY(hobel::test::letWriteInto(m_dir->path(), false));
         const Ran ran = hobel("project recover job.hbl");
         const Ran list = hobel("unsaved");
