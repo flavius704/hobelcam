@@ -234,7 +234,11 @@ void ShapePanel::follow(const ShapeNumbers::Call& call) {
                                                        : std::nullopt);
     if (m_written && (m_written->isFontChosen || m_lettering->lettering() != m_written->shown))
         before.lettering = m_lettering->lettering();
-    before.isFontChosen = m_written && m_written->isFontChosen;
+    // One that was typed is chosen by now. If the font of the text is missing, the box has nothing
+    // else to show after a refusal, and it would no longer count as a change.
+    before.isFontChosen = m_written && (m_written->isFontChosen ||
+                                        (before.lettering && !m_written->hasFont &&
+                                         before.lettering->family != m_written->shown.family));
     m_shape = m_shape->after(call);
     showNumbers(true);
     m_before = std::move(before);

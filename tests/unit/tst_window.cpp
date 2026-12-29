@@ -6508,14 +6508,9 @@ private slots:
         QTest::addColumn<bool>("isActivated");
         for (const char* has : {"DejaVu Serif", "No Such Font 525", "Sans Serif"})
             for (const char* chosen : {"Sans Serif", "Monospace", "DejaVu Sans"})
-                for (const bool isActivated : {true, false}) {
-                    // One that is typed but not confirmed does not count yet if the font of the
-                    // text is missing.
-                    if (!isActivated && str(has) != str("DejaVu Serif"))
-                        continue;
+                for (const bool isActivated : {true, false})
                     QTest::addRow("%s, %s %s", has, isActivated ? "chosen" : "typed", chosen)
                         << str(has) << str(chosen) << isActivated;
-                }
     }
     void sameChangeAfterARefusal() {
         QFETCH(const QString, has);
