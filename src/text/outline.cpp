@@ -17,6 +17,7 @@
 #include <QHash>
 #include <QPainterPath>
 #include <QRawFont>
+#include <QSet>
 #include <QTextLayout>
 
 #include <algorithm>
@@ -761,6 +762,18 @@ doc::Error cancelled() {
     return refusal("cancelled", QStringLiteral("The letters were not finished."), {}, "text");
 }
 
+// A glyph, and where it goes.
+struct Placed {
+    quint32 glyph = 0;
+    geom::Transform place;
+
+    friend bool operator==(const Placed&, const Placed&) = default;
+    friend std::size_t qHash(const Placed& placed, std::size_t seed = 0) {
+        const geom::Transform& t = placed.place;
+        return qHashMulti(seed, placed.glyph, t.a, t.b, t.c, t.d, t.e, t.f);
+    }
+};
+
 // Collects the letters of a text line by line.
 class Letters {
 public:
@@ -808,7 +821,13 @@ public:
                         return failed("The font \"%1\" has pictures instead of outlines.");
                 }
                 const geom::Vec2 pen{positions[i].x(), line.baseline() - positions[i].y()};
-                if (!m_converter.add(path, placeOf(which, pen)))
+                const geom::Transform place = placeOf(which, pen);
+                // Many accents on one letter all lie on the same place. That looks like one of
+                // them, but uniting them takes time with the square of their number.
+                if (m_placed.contains({glyphs[i], place}))
+                    continue;
+                m_placed.insert({glyphs[i], place});
+                if (!m_converter.add(path, place))
                     return failed("A letter of the font \"%1\" has an unusable outline.");
                 // united() would refuse them too, but only once all of them are in memory.
                 if (m_converter.edges() > kMostPieces)
@@ -871,6 +890,7 @@ private:
     std::optional<Anchors> m_anchors;
     const Font& m_font;
     Converter m_converter;
+    QSet<Placed> m_placed;
     QStringList m_missing;
 };
 

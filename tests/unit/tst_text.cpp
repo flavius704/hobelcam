@@ -6,6 +6,7 @@
 #include "geom/tolerance.h"
 #include "support/made_font.h"
 #include "support/test_parts.h"
+#include "support/work_timer.h"
 #include "text/outline.h"
 
 #include <QFontDatabase>
@@ -212,6 +213,7 @@ private slots:
     void otherNames();
     void givesUp();
     void commandsGiveUp();
+    void sameLetterOnOnePlace();
     void refusesTooManyCrossings();
     void findsEveryName();
     void refusesTooManyPoints();
@@ -971,6 +973,29 @@ void TestText::commandsGiveUp() {
     args = {{QStringLiteral("object"), drawn.value().value[QStringLiteral("id")]},
             {QStringLiteral("text"), QStringLiteral("Ruggedly\nRuggedly\nRuggedly")}};
     QVERIFY(isGivenUp(QStringLiteral("shape.text")));
+}
+
+// Uniting a thousand accents took longer than 40 s.
+void TestText::sameLetterOnOnePlace() {
+    if (!installed(kDejaVu))
+        QSKIP("DejaVu Sans is not installed");
+    const auto accented = [](int accents) {
+        return QStringLiteral("x") + QString(accents, QChar(0x301));
+    };
+    const test::WorkTimer timer;
+    const auto once = text::outlineOf(shapeOf(kDejaVu, accented(1)));
+    const auto often = text::outlineOf(shapeOf(kDejaVu, accented(1000)));
+    QVERIFY(once && often);
+    QCOMPARE(once.value().size(), 2U);
+    QVERIFY(once.value() == often.value());
+    // Whole lines, and letters with a hole.
+    doc::TextShape lines =
+        shapeOf(kDejaVu, QStringLiteral("o") + QStringLiteral("\no").repeated(500));
+    lines.lineSpacing = 0.0;
+    const auto stacked = text::outlineOf(lines);
+    QVERIFY(stacked);
+    QVERIFY(stacked.value() == text::outlineOf(shapeOf(kDejaVu, QStringLiteral("o"))).value());
+    QVERIFY2(timer.isWithin(3000), qPrintable(QString::number(timer.elapsed())));
 }
 
 // 10,000 crosses on top of each other would need far more memory than there is.
