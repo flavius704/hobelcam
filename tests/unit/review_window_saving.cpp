@@ -144,6 +144,18 @@ class WindowSavingReview : public QObject {
         return host.kill() &&
                until([&] { return messageOf(tab) == u"This project stopped working."; });
     }
+    // Shows the project, or says why not. That a host has ended is known before the tab has heard
+    // of it, and the tab may then start another one by itself.
+    static bool hasSettled(const ProjectTab* tab) {
+        if (isShown(tab))
+            return true;
+        if (tab->client().state() != State::Ended)
+            return false;
+        const auto buttons = tab->findChildren<QAbstractButton*>();
+        return std::ranges::any_of(buttons, [](const QAbstractButton* button) {
+            return button->isVisible() && button->text().remove(u'&') == u"Close";
+        });
+    }
     static QString messageOf(const ProjectTab* tab) {
         return tab->findChild<QLabel*>(str("message"))->text();
     }
@@ -422,9 +434,7 @@ private slots:
                     wrong << where + str("no Reopen: ") + messageOf(tab);
                     continue;
                 }
-                (void)until([&] { return isShown(tab) || tab->client().state() == State::Ended; });
-                QTest::qWait(50); // it may start once more
-                (void)until([&] { return isShown(tab) || tab->client().state() == State::Ended; });
+                (void)until([&] { return hasSettled(tab); });
                 const int back = objectsIn(tab->client());
                 if (back != shown) {
                     int there = -1;
