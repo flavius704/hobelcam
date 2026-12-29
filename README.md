@@ -42,7 +42,10 @@ in another one.
 
 On Windows the window enters itself as the program for `.hbl` files when it starts, unless another one has them.
 
-`build/release/bin/hobel` is the command line. To build for development and run the tests, use the preset `dev`, then
+`build/release/bin/hobel` is the command line, which is also the MCP server. To build only this, without the window and without
+QtWidgets, add `-DHOBEL_QT_WINDOW=OFF` to the first command.
+
+To build for development and run the tests, use the preset `dev`, then
 `ctest --preset dev`. The tests also run with Lithuanian number formats and fail without the locale
 `lt_LT.UTF-8`. Some are skipped without Ghostscript or the fonts Noto Sans and DejaVu Sans.
 
