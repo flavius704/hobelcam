@@ -139,7 +139,8 @@ private slots:
         QVERIFY(ends([file] { readPdf(file, asByDefault<PdfOptions>()); }));
     }
 
-    // Each name of a colour space reads its function again, and keeps what it has read.
+    // Each name of a colour space reads its function again, and keeps what it has read. This is
+    // read to its end, so a lower limit would test something else.
     void coloursWithLongLists() {
         const auto name = [](int i) { return "/C" + QByteArray::number(i); };
         const QByteArray names = repeated(600, [&](int i) { return name(i) + " 5 0 R"; });
@@ -152,7 +153,7 @@ private slots:
                    {5, "[/Separation/Red/DeviceGray 6 0 R]"},
                    {6, "<</FunctionType 2/Domain[0 1]/N 1/C1[" +
                            QByteArray("1 ").repeated(1'000'000) + "]>>"}});
-        QVERIFY(ends([file] { readPdf(file, asByDefault<PdfOptions>()); }));
+        QVERIFY(ends([file] { readPdf(file, {}); }));
     }
 
     void functionsOfPieces() {

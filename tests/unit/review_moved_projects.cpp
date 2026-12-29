@@ -125,23 +125,20 @@ private slots:
             qunsetenv(name);
     }
 
-    void reopens_data() {
-        QTest::addColumn<bool>("again");
-        QTest::addColumn<bool>("isOlderAround");
-        QTest::addColumn<bool>("isClockWrong");
-        QTest::newRow("one crash") << false << false << false;
-        QTest::newRow("the next host dies too") << true << false << false;
-        QTest::newRow("an older save-as") << false << true << false;
-        QTest::newRow("an older save-as with a newer time") << false << true << true;
-        QTest::newRow("the same, and the next host dies too") << true << true << true;
-    }
-    void reopens() {
+    // One function each, so that the parts of this test can share them. Every one of them tries all
+    // the places at which a host can die.
+    void reopensAfterOneCrash() { reopens(false, false, false); }
+    void reopensWhenTheNextHostDiesToo() { reopens(true, false, false); }
+    void reopensBesideAnOlderSaveAs() { reopens(false, true, false); }
+    void reopensBesideAnOlderSaveAsWithANewerTime() { reopens(false, true, true); }
+    void reopensBesideANewerTimeWhenTheNextHostDiesToo() { reopens(true, true, true); }
+
+private:
+    void reopens([[maybe_unused]] bool again, [[maybe_unused]] bool isOlderAround,
+                 [[maybe_unused]] bool isClockWrong) {
 #ifndef HOBEL_DYING_HOST
         QSKIP("Only on Linux.");
 #else
-        QFETCH(const bool, again);
-        QFETCH(const bool, isOlderAround);
-        QFETCH(const bool, isClockWrong);
         qputenv("HOBEL_TEST_FILES", "1");
         QStringList wrong;
         int followed = 0;
@@ -240,6 +237,7 @@ private slots:
 #endif
     }
 
+private slots:
     // The disk with the new file is taken out before Reopen. Where the changes went is said then,
     // and neither the old file without them nor an older copy is shown in their place.
     void reopensWithoutTheOtherFile_data() {

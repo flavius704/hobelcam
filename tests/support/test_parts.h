@@ -31,6 +31,9 @@ inline QStringList argumentsForPart(const QMetaObject& test) {
         if (n++ % parts == which - 1)
             all.append(QString::fromLatin1(name));
     }
+    // A part without a function would run them all.
+    if (n < parts)
+        qFatal("HOBEL_TEST_PART has more parts than there are test functions");
     return all;
 }
 

@@ -7,6 +7,7 @@
 #include "support/test_parts.h"
 #include "support/work_timer.h"
 
+#include <QFile>
 #include <QStringEncoder>
 #include <QTest>
 
@@ -18,8 +19,8 @@
 #include <utility>
 #include <vector>
 
-#ifdef Q_OS_LINUX
-#include <sys/resource.h>
+#ifdef __GLIBC__
+#include <malloc.h>
 #endif
 
 using namespace hobel;
@@ -52,14 +53,28 @@ bool ends(const std::function<void()>& read, std::chrono::seconds patience = kPa
     return end.wait_for(patience) == std::future_status::ready;
 }
 
-// The most this program has had so far, in MiB. 0 where it is not known.
+// The most this program has had at once, in MiB. 0 where it is not known.
 qint64 peakMemory() {
-#ifdef Q_OS_LINUX
-    rusage usage{};
-    if (getrusage(RUSAGE_SELF, &usage) == 0)
-        return usage.ru_maxrss / 1024;
-#endif
+    QFile status(u"/proc/self/status"_s);
+    if (status.open(QIODevice::ReadOnly))
+        for (const QByteArray& line : status.readAll().split('\n'))
+            if (line.startsWith("VmHWM:"))
+                return line.sliced(6).simplified().split(' ').front().toLongLong() / 1024;
     return 0;
+}
+
+// Forgets what the tests before this one have taken, and says what is in use now. Otherwise the
+// highest of them would hide what comes next, and it would depend on the part which they are.
+qint64 peakFromNow() {
+#ifdef __GLIBC__
+    ::malloc_trim(0); // what is free but kept would hide as much of what comes next
+#endif
+#ifdef Q_OS_LINUX
+    QFile clear(u"/proc/self/clear_refs"_s);
+    if (!clear.open(QIODevice::WriteOnly | QIODevice::Unbuffered) || clear.write("5") != 1)
+        qWarning("The highest use of memory cannot be reset.");
+#endif
+    return peakMemory();
 }
 
 QByteArray repeated(int count, const std::function<QByteArray(int)>& part) {
@@ -423,7 +438,7 @@ private slots:
                 {10 + i, "[/DeviceN 7 0 R" +
                              (i < 7 ? ' ' + QByteArray::number(11 + i) + " 0 R" : "/DeviceCMYK") +
                              ']'});
-        const qint64 before = peakMemory();
+        const qint64 before = peakFromNow();
         readPdf(pdfOf(objects), {});
         QVERIFY2(peakMemory() < before + 400, qPrintable(QString::number(peakMemory())));
     }
@@ -441,7 +456,7 @@ private slots:
                                            QByteArray::number(i + 1 < kLists ? 11 + i : 3) +
                                            " 0 R" + QByteArray(1'900'000, '/') + "]>>"});
         const QByteArray file = pdfOf(objects);
-        const qint64 before = peakMemory();
+        const qint64 before = peakFromNow();
         readPdf(file, {});
         QVERIFY2(peakMemory() < before + 800, qPrintable(QString::number(peakMemory())));
     }
@@ -454,7 +469,7 @@ private slots:
                    {4, streamOf(repeated(8'000'000, [](int i) {
                         return '/' + QByteArray::number(i, 36) + " cs ";
                     }))}});
-        const qint64 before = peakMemory();
+        const qint64 before = peakFromNow();
         readPdf(file, {});
         QVERIFY2(peakMemory() < before + 800, qPrintable(QString::number(peakMemory())));
     }
@@ -476,7 +491,7 @@ private slots:
                                  streamOf("n " + path + (i + 1 < kForms ? name(i + 1) + " Do" : ""),
                                           "/Type/XObject/Subtype/Form/BBox[0 0 99 99]"));
         const QByteArray file = pdfOf(objects);
-        const qint64 before = peakMemory();
+        const qint64 before = peakFromNow();
         readPdf(file, {});
         QVERIFY2(peakMemory() < before + 800, qPrintable(QString::number(peakMemory())));
     }
@@ -510,7 +525,7 @@ private slots:
         for (int i = 0; i < kObjects; ++i)
             objects.emplace_back(10 + i, brackets);
         const QByteArray file = pdfOf(objects);
-        const qint64 before = peakMemory();
+        const qint64 before = peakFromNow();
         readPdf(file, {});
         QVERIFY2(peakMemory() < before + 1000, qPrintable(QString::number(peakMemory())));
     }
