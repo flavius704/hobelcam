@@ -23,10 +23,27 @@ using hobel::test::Process;
 namespace {
 
 constexpr const char* kTicks = "--ticks";
+constexpr const char* kThreads = "--threads";
 constexpr int kQuiet = 500; // ms, many times what lies between two signs of life
 
-// Gives signs of life from two threads until somebody ends it.
-int tick() {
+// Gives signs of life from two threads until somebody ends it. With `isBusy` a third one starts
+// others all the time that end at once.
+int tick(bool isBusy) {
+    std::unique_ptr<QThread> starting;
+    if (isBusy) {
+        starting.reset(QThread::create([] {
+            for (;;) {
+                std::vector<std::unique_ptr<QThread>> some;
+                for (int i = 0; i < 8; ++i) {
+                    some.emplace_back(QThread::create([] {}));
+                    some.back()->start();
+                }
+                for (const auto& each : some)
+                    each->wait();
+            }
+        }));
+        starting->start();
+    }
     const auto live = [](char sign) {
         for (;;) {
             std::fputc(sign, stdout);
@@ -61,8 +78,8 @@ std::vector<DWORD> threadsOf(const QProcess& process) {
 class ProcessControlReview : public QObject {
     Q_OBJECT
 
-    static bool start(QProcess& process) {
-        process.start(QCoreApplication::applicationFilePath(), {QString::fromLatin1(kTicks)});
+    static bool start(QProcess& process, const char* how = kTicks) {
+        process.start(QCoreApplication::applicationFilePath(), {QString::fromLatin1(how)});
         return process.waitForStarted() && lives(process);
     }
     // Both of its threads.
@@ -188,6 +205,94 @@ private slots:
 #endif
     }
 
+    // A thread that is just ending can be listed and yet refuse to be held.
+    void threadsThatEnd() {
+        QProcess process;
+        QVERIFY(start(process, kThreads));
+        const Process other(process.processId());
+        int notHeld = 0;
+        int notGoing = 0;
+        for (int i = 0; i < 300; ++i) {
+            notHeld += other.hold() ? 0 : 1;
+            notGoing += other.goOn() ? 0 : 1;
+            QThread::msleep(1);
+        }
+        const bool isHeld = other.hold();
+        const bool isStill = isQuiet(process);
+        const bool isGoing = other.goOn() && lives(process);
+        QVERIFY(other.kill());
+        QVERIFY(process.waitForFinished());
+        QCOMPARE(notHeld, 0);
+        QCOMPARE(notGoing, 0);
+        QVERIFY(isHeld && isStill && isGoing);
+    }
+
+    // Seldom seen by chance, so it is made here: a thread that is held as often as the system
+    // allows refuses to be held again, and then it ends or it does not.
+    void threadThatRefuses_data() {
+        QTest::addColumn<bool>("isEnding");
+        QTest::newRow("and ends") << true;
+        QTest::newRow("and stays") << false;
+    }
+    void threadThatRefuses() {
+#ifdef Q_OS_WIN
+        using hobel::test::detail::owned;
+        QFETCH(const bool, isEnding);
+        QProcess process;
+        QVERIFY(start(process));
+        const std::vector<DWORD> threads = threadsOf(process);
+        QVERIFY(threads.size() >= 2);
+        const auto last =
+            owned(::OpenThread(THREAD_SUSPEND_RESUME | THREAD_TERMINATE, FALSE, threads.back()));
+        QVERIFY(last);
+        int times = 0;
+        while (times < 1000 && ::SuspendThread(last.get()) != static_cast<DWORD>(-1))
+            ++times;
+        QVERIFY(times < 1000);
+        process.readAllStandardOutput();
+        const std::unique_ptr<QThread> end(QThread::create([&] {
+            QThread::msleep(40);
+            if (isEnding)
+                ::TerminateThread(last.get(), 0);
+        }));
+        const Process other(process.processId());
+        end->start();
+        const bool isHeld = other.hold();
+        end->wait();
+        const bool isStill = isQuiet(process);
+        QVERIFY(other.kill());
+        QVERIFY(process.waitForFinished());
+        QCOMPARE(isHeld, isEnding);
+        QCOMPARE(isStill, isEnding); // else the other threads go on
+#else
+        QSKIP("A signal holds all threads at once.");
+#endif
+    }
+
+    // What is held already stays so if it cannot be held once more.
+    void secondHoldRefused() {
+#ifdef Q_OS_WIN
+        using hobel::test::detail::owned;
+        QProcess process;
+        QVERIFY(start(process));
+        const DWORD last = threadsOf(process).back();
+        const Process other(process.processId());
+        QVERIFY(other.hold());
+        QVERIFY(refuse(owned(::OpenThread(WRITE_DAC, FALSE, last)).get()));
+        const bool isRefused = !owned(::OpenThread(THREAD_SUSPEND_RESUME, FALSE, last));
+        const bool isHeldAgain = other.hold();
+        const bool isStill = isQuiet(process);
+        QVERIFY(other.kill());
+        QVERIFY(process.waitForFinished());
+        if (!isRefused)
+            QSKIP("Nothing is refused to this user.");
+        QVERIFY(!isHeldAgain);
+        QVERIFY(isStill);
+#else
+        QSKIP("A signal holds all threads at once.");
+#endif
+    }
+
     void closedFolder() {
         if (!hobel::test::canCloseFolders())
             QSKIP("No rights hold this user back.");
@@ -214,7 +319,9 @@ private slots:
 
 int main(int argc, char** argv) {
     if (argc > 1 && qstrcmp(argv[1], kTicks) == 0)
-        return tick();
+        return tick(false);
+    if (argc > 1 && qstrcmp(argv[1], kThreads) == 0)
+        return tick(true);
     return hobel::test::run<ProcessControlReview>(argc, argv);
 }
 #include "review_process_control.moc"
