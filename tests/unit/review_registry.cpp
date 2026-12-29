@@ -158,11 +158,15 @@ private slots:
     }
 
     void cleanup() {
+#ifdef Q_OS_WIN
+        // Left to Qt. MinGW's remove_all() never ends if the path of a folder in there has more
+        // than 260 characters, not even with the prefix for long paths.
+        m_dir->remove();
+#else
         // QTemporaryDir does not see names that are no UTF-8 or that Unicode has no character for.
-        // As a system path: MinGW's remove_all() never ends if Windows lists a file and then does
-        // not find it, as it is with more than 260 characters without the prefix.
         std::error_code ignored;
         std::filesystem::remove_all(hobel::doc::systemPath(m_dir->path()), ignored);
+#endif
     }
 
     // --- Paths ---------------------------------------------------------------------------
