@@ -159,10 +159,10 @@ bool isTakenForAnother([[maybe_unused]] const QString& canonical) {
 #endif
 }
 
-doc::Error anotherFolder(const QString& path) {
-    return refusal("invalid_path",
-                   translated("Windows takes the folder of \"%1\" for another one.").arg(path),
-                   translated("Its name ends with a dot. Give it another name first."));
+doc::Error anotherFile(const QString& path) {
+    return refusal("invalid_path", translated("Windows takes \"%1\" for another file.").arg(path),
+                   translated("A folder or file on this path has a name that ends with a dot or "
+                              "blank. Give it another name first."));
 }
 
 doc::Error noText(const QString& path) {
@@ -254,7 +254,7 @@ doc::Result<ProjectPath> ProjectPath::of(const QString& path, For use) {
         const QString& folder = *above;
         canonical = (folder.endsWith(u'/') ? folder : folder + u'/') + name;
         if (!folder.isEmpty() && isTakenForAnother(canonical))
-            return anotherFolder(path);
+            return anotherFile(path);
         if (folder.isEmpty() || !QFileInfo(folder).isDir())
             return refusal("not_found",
                            translated("The folder \"%1\" does not exist.").arg(parent));
@@ -264,7 +264,7 @@ doc::Result<ProjectPath> ProjectPath::of(const QString& path, For use) {
             return noText(path);
         canonical = *end;
         if (isTakenForAnother(canonical))
-            return anotherFolder(path);
+            return anotherFile(path);
         const auto target =
             canonical.isEmpty() ? std::nullopt : fileFacts(doc::systemPath(canonical));
         if (!target)

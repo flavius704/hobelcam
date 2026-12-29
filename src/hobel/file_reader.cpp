@@ -2,6 +2,7 @@
 #include "hobel/file_reader.h"
 
 #include "doc/session.h"
+#include "doc/system_path.h"
 #include "geom/tolerance.h"
 #include "hobel/cdr.h"
 #include "hobel/dwg.h"
@@ -54,6 +55,14 @@ Result<QByteArray> contentOf(const doc::CommandContext& context, const QString& 
     if (!QDir::isAbsolutePath(path))
         return aboutFile("invalid_format", QStringLiteral("The path must be absolute."));
     const QFileInfo info(path);
+#ifdef Q_OS_WIN
+    if (!info.isDir() && !doc::namesOneFile(path))
+        return aboutFile(
+            "invalid_path", QStringLiteral("Windows takes \"%1\" for another file.").arg(path),
+            QStringLiteral("A file or folder on this path has a name that Windows does "
+                           "not store, for example with a dot or blank at its end. "
+                           "Give it another name first."));
+#endif
     if (!info.exists())
         return aboutFile("not_found", QStringLiteral("\"%1\" does not exist.").arg(path));
     if (info.isDir())
