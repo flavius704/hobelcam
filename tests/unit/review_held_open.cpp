@@ -334,6 +334,86 @@ private slots:
         QVERIFY(!exportTo(typed).isEmpty());
     }
 
+    // Other paths without the name of a file on a disk. The reason matters, too: a person who
+    // reads it has to find out what is wrong.
+    void noPlaceForAFile_data() {
+        QTest::addColumn<QString>("typed");
+        QTest::addColumn<QString>("code");
+        QTest::newRow("separators") << u"/"_s << u"not_a_file"_s;
+#ifdef Q_OS_WIN
+        QTest::newRow("backslash") << u"\\"_s << u"not_a_file"_s;
+        QTest::newRow("device") << u"//./NUL"_s << u"invalid_path"_s;
+        QTest::newRow("device, backslashes") << u"\\\\.\\NUL"_s << u"invalid_path"_s;
+        QTest::newRow("disk") << u"//./C:"_s << u"invalid_path"_s;
+        QTest::newRow("server, dot") << u"//none.invalid/share/a.svg."_s << u"invalid_path"_s;
+        QTest::newRow("server, folder with a dot")
+            << u"//none.invalid/share/sub./a.svg"_s << u"invalid_path"_s;
+#endif
+        // No code: any will do.
+        QTest::newRow("two") << u"//"_s << QString();
+        QTest::newRow("server") << u"//none.invalid"_s << QString();
+        QTest::newRow("server and share") << u"//none.invalid/share"_s << QString();
+        QTest::newRow("on a server") << u"//none.invalid/share/a.svg"_s << QString();
+        QTest::newRow("long, on a server") << u"//?/UNC/none.invalid/share/a.svg"_s << QString();
+    }
+    void noPlaceForAFile() {
+        QFETCH(const QString, typed);
+        QFETCH(const QString, code);
+        const QString answer = exportTo(typed);
+        qInfo().noquote() << answer;
+        QVERIFY(!answer.isEmpty());
+        if (!code.isEmpty())
+            QCOMPARE(answer, code);
+    }
+
+    // Either it has moved, or nothing has changed at both names.
+    void toAFreeName_data() {
+        QTest::addColumn<QString>("there");
+        for (const char* there : {"nothing", "file", "folder", "full folder", "no source"})
+            QTest::newRow(there) << QString::fromLatin1(there);
+#ifndef Q_OS_WIN
+        QTest::newRow("link") << u"link"_s;
+        QTest::newRow("link to nothing") << u"link to nothing"_s;
+        QTest::newRow("link to a folder") << u"link to a folder"_s;
+        QTest::newRow("itself") << u"itself"_s;
+#endif
+    }
+    void toAFreeName() {
+        QFETCH(const QString, there);
+        const QString from = path(u"from"_s);
+        const QString to = there == u"itself" ? from : path(u"to"_s);
+        const QString other = path(u"other"_s);
+        if (there != u"no source")
+            QVERIFY(put(from, "journal"));
+        if (there == u"file")
+            QVERIFY(put(to, "taken"));
+        if (there.endsWith(u"folder"))
+            QVERIFY(QDir().mkdir(there == u"link to a folder" ? other : to));
+        if (there == u"full folder")
+            QVERIFY(put(to + u"/in"_s, "taken"));
+        if (there == u"link")
+            QVERIFY(put(other, "taken"));
+        if (there.startsWith(u"link"))
+            QVERIFY(QFile::link(other, to));
+        const QStringList before = names();
+        const bool isMoved = io::moveToFreeName(from, to);
+        QCOMPARE(isMoved, there == u"nothing");
+        if (isMoved) {
+            QCOMPARE(names(), QStringList{u"to"_s});
+            QCOMPARE(content(to), "journal");
+            return;
+        }
+        QCOMPARE(names(), before);
+        if (there != u"no source")
+            QCOMPARE(content(from), "journal");
+        if (there == u"file" || there == u"link")
+            QCOMPARE(content(to), "taken");
+        if (there == u"full folder")
+            QCOMPARE(content(to + u"/in"_s), "taken");
+        if (there.startsWith(u"link"))
+            QVERIFY(QFileInfo(to).isSymLink());
+    }
+
     // Folders that are written in another way, but are the same.
     void sameFolder_data() {
         QTest::addColumn<QString>("typed");
