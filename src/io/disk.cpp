@@ -8,6 +8,7 @@
 
 #include <cerrno>
 #include <chrono>
+#include <cstdio>
 #include <filesystem>
 #include <string>
 #include <system_error>
@@ -126,7 +127,11 @@ bool moveToFreeName(const QString& from, const QString& to) {
 #ifdef Q_OS_WIN
     return !move(from, to, 0);
 #else
-    return QFile::rename(from, to);
+    // Not QFile::rename: it copies where the system refuses, and whoever has the file open would go
+    // on writing into the one that it deletes then.
+    if (QFileInfo::exists(to) || QFileInfo(to).isSymLink())
+        return false;
+    return std::rename(QFile::encodeName(from).constData(), QFile::encodeName(to).constData()) == 0;
 #endif
 }
 
