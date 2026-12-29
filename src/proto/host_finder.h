@@ -113,6 +113,7 @@ private:
     std::optional<HostRecord> m_silent; // did not answer when it was last asked
     QString m_answered;                 // the last instance that did answer or hang up
     bool m_isCutShort = false;          // the hello, by the end of the search
+    bool m_hasOthers = false;           // a host was met that was not started here
     std::unique_ptr<ForeignProcess> m_peer;
     HostConnection m_found;
 };
