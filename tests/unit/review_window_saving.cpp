@@ -19,6 +19,7 @@
 #include <QFileInfo>
 #include <QLabel>
 #include <QMessageBox>
+#include <QPointer>
 #include <QProcess>
 #include <QScopeGuard>
 #include <QTemporaryDir>
@@ -217,7 +218,11 @@ private slots:
         bool wasLoading = false;
         QVERIFY(until([&] { return tab->client().state() != State::Finding; }));
         if (late > 0 && tab->client().state() == State::Loading) {
-            QCoreApplication::processEvents(QEventLoop::ExcludeSocketNotifiers); // sends it
+            // Sends the order to load. On Windows writing does so by itself, and this would take in
+            // the answer as well.
+#ifndef Q_OS_WIN
+            QCoreApplication::processEvents(QEventLoop::ExcludeSocketNotifiers);
+#endif
             wasLoading = tab->client().state() == State::Loading;
             QThread::msleep(static_cast<unsigned long>(late));
         } else {
@@ -515,7 +520,8 @@ private slots:
         if (what == 3)
             QVERIFY(QFile::rename(path, file("real.hbl")) && QFile::link(file("real.hbl"), path));
         window.close();
-        QMessageBox* box = question(window);
+        // The next box may well stand where this one stood in memory.
+        const QPointer<QMessageBox> box = question(window);
         QVERIFY(box && press(box, "Save"));
         // Another question or a message, and in the end the project is still there.
         QVERIFY(until([&] { return questionNow(window) && questionNow(window) != box; }));
