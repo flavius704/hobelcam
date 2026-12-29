@@ -391,9 +391,11 @@ private slots:
         QVERIFY(isIn("job.hbl", "Ash"));
         QVERIFY(hobel("unsaved").out.contains("none"));
     }
-#ifdef HOBEL_MCP
     // An agent is told the same, once.
     void agentIsTold() {
+#ifndef HOBEL_MCP
+        QSKIP("Built without the MCP server");
+#else
         crash(false);
         if (QTest::currentTestFailed())
             return;
@@ -440,8 +442,8 @@ private slots:
         QVERIFY(hobel("unsaved").out.contains("job.hbl"));
         QCOMPARE(bytesOf(file("job.hbl")), m_job);
         QCOMPARE(bytesOf(file("other.hbl")), m_other);
-    }
 #endif
+    }
 };
 
 HOBEL_TEST_MAIN(ReviewMovedRecovery)
