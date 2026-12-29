@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "shell/project_tab.h"
 
+#include "geom/path.h"
 #include "geom/tolerance.h"
 #include "shell/canvas.h"
 #include "shell/check_panel.h"
@@ -114,8 +115,22 @@ bool isSameBox(const geom::Bounds& a, const geom::Bounds& b) {
 }
 
 bool isSamePiece(const geom::Contour& a, const geom::Contour& b) {
-    return isSameBox(a.bounds(), b.bounds()) &&
-           std::abs(a.length() - b.length()) <= geom::tol::kSamePoint;
+    if (!isSameBox(a.bounds(), b.bounds()) ||
+        std::abs(a.length() - b.length()) > geom::tol::kSamePoint)
+        return false;
+    // The two sides of a petal have both in common. A few places are enough to tell such pieces
+    // apart, and an outline can have very many segments.
+    constexpr std::size_t kPlaces = 8;
+    const auto& segments = a.segments();
+    const std::size_t step = segments.size() / kPlaces + 1;
+    for (std::size_t i = segments.size() / 2 % step; i < segments.size(); i += step) {
+        const geom::Vec2 middle = segments[i].pointAt(0.5);
+        const geom::ContourPlace there = geom::nearestPlace(b, middle);
+        if (geom::distance(b.segments()[there.segment].pointAt(there.t), middle) >
+            geom::tol::kSamePoint)
+            return false;
+    }
+    return true;
 }
 
 // How long closing waits for what is not finished before it asks.
@@ -1222,7 +1237,8 @@ bool ProjectTab::isAtCorners() const {
     return m_pathPanel && m_pathPanel->tool().clicks != PathTool::Clicks::None && takesOrders();
 }
 
-CornerPicker::Look ProjectTab::showCorner(std::optional<geom::Vec2> point) {
+CornerPicker::Look ProjectTab::showCorner(std::optional<geom::Vec2> point,
+                                          const std::optional<QJsonObject>& clickedWith) {
     const PathTool& tool = m_pathPanel->tool();
     const bool wasHeld = m_corners.kept().has_value();
     m_corners.check(m_canvas->index(), m_copy->isBehind() || m_copy->isAhead());
@@ -1230,8 +1246,8 @@ CornerPicker::Look ProjectTab::showCorner(std::optional<geom::Vec2> point) {
         emit said(tr("The side that was clicked first has changed. Click it again."));
     CornerPicker::Look look;
     if (point)
-        look =
-            m_corners.at(m_canvas->index(), *point, m_canvas->reach(), tool, m_pathPanel->args());
+        look = m_corners.at(m_canvas->index(), *point, m_canvas->reach(), tool,
+                            clickedWith ? clickedWith : m_pathPanel->args());
     m_canvas->setTakesClick(look.isPick());
     const auto first = m_corners.kept();
     m_canvas->setHolding(first.has_value());
@@ -1257,7 +1273,8 @@ void ProjectTab::pickCorner(geom::Vec2 point) {
     // Only what cuts waits. A side can be kept at once.
     if (!look.cut || !isWaiting())
         return carryOut(look, point);
-    const NextClick next{m_canvas->sheet(), point, *look.cut, m_corners.keptAt()};
+    const NextClick next{m_canvas->sheet(), point, *look.cut, m_corners.keptAt(),
+                         m_pathPanel->args()};
     clickInTurn(*look.cut, [this, next] { pickNext(next); });
     m_corners.letGo();
     m_canvas->setHolding(false);
@@ -1270,10 +1287,9 @@ void ProjectTab::pickNext(const NextClick& next) {
     CornerPicker since = m_corners;
     if (next.first)
         m_corners.keep(m_canvas->index(), *next.first, m_canvas->reach());
-    const CornerPicker::Look now = showCorner(next.point);
-    if (QString why; !m_pathPanel->args(&why)) // without a number nothing is cut anywhere
-        giveUpThis(why);
-    else if (now.cut && isSamePiece(*now.cut, next.piece))
+    // The number may have been changed since, for the next corner.
+    const CornerPicker::Look now = showCorner(next.point, next.args);
+    if (now.cut && isSamePiece(*now.cut, next.piece))
         carryOut(now, next.point);
     else
         giveUpThis(tr("What was clicked has changed meanwhile. The corner was left as it was."));
@@ -1306,8 +1322,11 @@ void ProjectTab::carryOut(const CornerPicker::Look& look, geom::Vec2 point) {
     case Kind::Corner:
         break;
     }
-    if (QString why; !m_pathPanel->args(&why))
+    if (!look.cut) { // there is no number to cut it with
+        QString why;
+        m_pathPanel->args(&why);
         return giveUpThis(why);
+    }
     m_pathPanel->remember();
     // Before the picture changes, as the side goes with what it is a side of.
     m_corners.letGo();

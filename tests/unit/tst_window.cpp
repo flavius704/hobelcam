@@ -17404,22 +17404,26 @@ private slots:
         QCOMPARE(shop.messages, QStringList{});
     }
 
-    // What the person is told when the number of a corner has become nonsense.
-    void saysWhatIsWrongWithTheNumberOfACorner() {
+    // A corner that waits goes by the number it was clicked with. What is wrong with the number is
+    // said at the next click.
+    void cornersKeepTheNumberTheyWereClickedWith() {
         Workshop shop(1);
         savedOnce(shop);
         action(shop.window, "Round Corners...")->trigger();
         Below{shop}.number().setText(str("3"));
         shop.click({10, 10});
         shop.click({60, 40});
-        action(shop.window, "Save")->trigger();
-        action(shop.window, "Undo")->trigger();
         Below{shop}.number().setText(str("x"));
         settleAll(shop);
-        QCOMPARE(shop.messages, (QStringList{str("Corners changed: 1."),
-                                             str("This needs a number above 0. What was to follow "
-                                                 "was left out too.")}));
-        QCOMPARE(segmentsOf(shop, 0), std::size_t(5));
+        QCOMPARE(shop.messages.count(str("Corners changed: 1.")), 2);
+        QCOMPARE(segmentsOf(shop, 0), std::size_t(6));
+        const double corner = 6.0 - 1.5 * std::numbers::pi; // what one with 3 takes away
+        QVERIFY(std::abs(lengthOf(shop) - (160.0 - 2 * corner)) < 1e-9);
+        shop.messages.clear();
+        shop.click({60, 10});
+        settleAll(shop);
+        QCOMPARE(shop.messages, QStringList{str("This needs a number above 0.")});
+        QCOMPARE(segmentsOf(shop, 0), std::size_t(6));
     }
 
     // Outlines of one curve and one line, clicked in both orders. The corner has two ends of

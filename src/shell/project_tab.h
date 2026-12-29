@@ -231,7 +231,9 @@ private:
     std::function<void(const QJsonObject& result)> whenDone(const PathTool& tool);
     // For the strip of a tool that a single corner can be clicked for.
     bool isAtCorners() const;
-    CornerPicker::Look showCorner(std::optional<geom::Vec2> point); // the pointer is there
+    // The pointer is there. A click that waited goes by the numbers it was made with.
+    CornerPicker::Look showCorner(std::optional<geom::Vec2> point,
+                                  const std::optional<QJsonObject>& clickedWith = {});
     void pickCorner(geom::Vec2 point);
     void carryOut(const CornerPicker::Look& look, geom::Vec2 point);
     void letGoOfSide();
@@ -372,6 +374,7 @@ private:
         geom::Vec2 point;
         geom::Contour piece;                  // that goes, or that comes in place of the corner
         std::optional<geom::Vec2> first = {}; // where the first side of the corner was clicked
+        std::optional<QJsonObject> args = {}; // for the corner
     };
     CornerPicker m_corners;
     Transformer m_transformer;
