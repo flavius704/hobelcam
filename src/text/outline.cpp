@@ -467,6 +467,7 @@ public:
                 m_starts.push_back(start);
         std::sort(m_starts.begin(), m_starts.end());
         m_starts.erase(std::unique(m_starts.begin(), m_starts.end()), m_starts.end());
+        findAccented();
     }
 
     const QList<QGlyphRun>& runs() const { return m_runs; }
@@ -491,6 +492,14 @@ public:
                                         m_starts.begin());
     }
     std::size_t letters() const { return m_starts.size(); }
+    // The first of the letters that carry each other's accents. A sign that nobody sees parts the
+    // accent behind it from its letter, but the font still places it there.
+    QList<qsizetype> accentedAt(const QList<qsizetype>& starts) const {
+        QList<qsizetype> all;
+        for (const qsizetype start : starts)
+            all << static_cast<qsizetype>(m_accented[letterAt(start)]);
+        return all;
+    }
     QStringView letter(std::size_t which) const {
         return QStringView(m_text).sliced(m_starts[which], sizeOf(which));
     }
@@ -566,11 +575,28 @@ private:
                m_starts[which];
     }
 
+    void findAccented() {
+        std::size_t last = 0; // that is more than signs that nobody sees
+        for (std::size_t i = 0; i < letters(); ++i) {
+            m_accented.push_back(i);
+            const auto characters = letter(i).toUcs4();
+            const auto seen = std::find_if_not(characters.begin(), characters.end(),
+                                               [](char32_t c) { return isInvisible(c); });
+            if (seen == characters.end())
+                continue;
+            if (QChar::isMark(*seen))
+                std::fill(m_accented.begin() + static_cast<std::ptrdiff_t>(last), m_accented.end(),
+                          m_accented[last]);
+            last = i;
+        }
+    }
+
     QString m_text;
     QTextLayout m_layout;
     QTextLine m_line;
     QList<QGlyphRun> m_runs;
     std::vector<qsizetype> m_starts;
+    std::vector<std::size_t> m_accented; // for each letter
 };
 
 class Converter {
@@ -761,7 +787,8 @@ public:
                 m_anchors.emplace(raw.fontTable("GPOS"));
                 m_anchorsOf = raw;
             }
-            const auto positions = m_anchors->setRight(glyphs, starts, run.positions());
+            const auto positions =
+                m_anchors->setRight(glyphs, line.accentedAt(starts), run.positions());
             for (qsizetype i = 0; i < glyphs.size(); ++i) {
                 if (!goesOn())
                     return cancelled();
