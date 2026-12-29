@@ -387,6 +387,19 @@ std::size_t NodeEditor::chosenSegments() const {
     return all;
 }
 
+Vec2 NodeEditor::placeOf(const Spot& spot) const {
+    using Kind = Spot::Kind;
+    if (spot.kind == Kind::Segment) {
+        const auto [part, index] = segmentPlace(spot.number);
+        return m_parts[part].contour.segments()[index].pointAt(spot.t);
+    }
+    const auto [part, index] = nodePlace(spot.number);
+    const geom::Node& node = m_parts[part].nodes[index];
+    if (spot.kind == Kind::In)
+        return node.in.value_or(node.at);
+    return spot.kind == Kind::Out ? node.out.value_or(node.at) : node.at;
+}
+
 std::optional<Vec2> NodeEditor::place() const {
     if (chosenNodes() != 1 || chosenSegments() != 0)
         return std::nullopt;

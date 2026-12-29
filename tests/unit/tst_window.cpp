@@ -4898,8 +4898,8 @@ private slots:
         QVERIFY(until([&] { return segmentsOf(shop, 1) == 4; }));
     }
 
-    // Of the clicks that wait only the last one counts, also if it is one that cuts nothing.
-    void lastClickCuts() {
+    // A click that waits is carried out whatever is clicked after it, also if that cuts nothing.
+    void everyClickCuts() {
         Workshop shop(2);
         action(shop.window, "T-Bones...")->trigger();
         Below{shop}.number().setText(str("3"));
@@ -4909,11 +4909,10 @@ private slots:
         shop.click({30, 10});
         shop.click({10, 25}); // waits
         shop.click({130, 40});
-        const bool isWaiting = shop.project().view()->revision == revision;
         shop.click({130, 10}); // makes no corner with it
         for (int i = 0; i < 3; ++i)
             QVERIFY(shop.settles());
-        QCOMPARE(shop.project().view()->revision, revision + (isWaiting ? 1 : 2));
+        QCOMPARE(shop.project().view()->revision, revision + 2);
         QCOMPARE(frameOf(shop, 1), str("110.00,10.00 160.00,40.00"));
     }
 
@@ -9041,7 +9040,7 @@ private slots:
         line(shop, {30, 0}, {30, 60});
         line(shop, {50, 0}, {50, 60});
         action(shop.window, "Scissors")->trigger();
-        const auto revision = shop.project().view()->revision;
+        auto revision = shop.project().view()->revision;
         shop.click({40, 10});
         const auto marked = shop.canvas().piece();
         QVERIFY(marked);
@@ -9054,6 +9053,28 @@ private slots:
         QVERIFY(shop.settles());
         QCOMPARE(shop.messages, QStringList{});
         QCOMPARE(contoursOf(shop, 0)[0].length() + contoursOf(shop, 1)[0].length(), 120.0);
+
+        // Three before the first is done, and one of them again.
+        action(shop.window, "Undo")->trigger();
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(until([&] { return shop.project().view()->revision == revision + 4; }));
+        QVERIFY(shop.settles());
+        shop.click({40, 10});
+        shop.click({40, 40});
+        shop.click({60, 25});
+        shop.click({40, 40});
+        QVERIFY(until([&] { return shop.project().view()->revision == revision + 7; }));
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.messages, QStringList{});
+        QCOMPARE(shop.project().view()->revision, revision + 7);
+        for (int i = 0; i < 3; ++i)
+            action(shop.window, "Undo")->trigger();
+        QVERIFY(until([&] { return shop.project().view()->revision == revision + 10; }));
+        action(shop.window, "Redo")->trigger();
+        action(shop.window, "Redo")->trigger();
+        QVERIFY(until([&] { return shop.project().view()->revision == revision + 12; }));
+        QVERIFY(shop.settles());
+        revision += 10;
 
         // A double click is one.
         shop.go({30, 5});
@@ -12863,8 +12884,8 @@ private slots:
         QCOMPARE(shop.messages, QStringList{});
     }
 
-    // Choosing changes nothing, so a frame does not wait. Nor does a drag that was too early count
-    // as a click, which would leave one of the two.
+    // Choosing changes nothing, so a frame does not wait. A drag does, and does not count as a
+    // click meanwhile, which would leave one of the two.
     void choosesWhileAnEditIsOnItsWay() {
         Workshop shop(1);
         takeNodes(shop);
@@ -12885,8 +12906,31 @@ private slots:
         QCOMPARE(chosen(), str("2"));
         // All of that was before the host had answered.
         QVERIFY(nodes.shows("60,40 10,40 10,10 60,10"));
-        QVERIFY(nodes.brings("10,10 60,10 60,40 10,40"));
+        // Then the node goes that was seen there, though it has another number now.
+        QVERIFY(until([&] { return isNodeNear(shop, 2, {75, 55}); }));
+        QVERIFY(isNodeNear(shop, 0, {10, 10}) && isNodeNear(shop, 3, {10, 40}));
         QCOMPARE(shop.messages, QStringList{});
+    }
+
+    // The node that is taken early has gone elsewhere by the time it can be dragged.
+    void dragsANodeThatHasGone() {
+        Workshop shop(1);
+        takeNodes(shop);
+        const Nodes nodes{shop};
+        shop.click({60, 40});
+        nodes.enter("x", "80");
+        QVERIFY(nodes.brings("10,10 60,10 80,40 10,40"));
+        QVERIFY(shop.settles());
+        shop.messages.clear();
+        action(shop.window, "Undo")->trigger();
+        shop.press({80, 40});
+        shop.go({90, 55});
+        shop.go({95, 60});
+        shop.release({95, 60});
+        QVERIFY(nodes.brings("10,10 60,10 60,40 10,40"));
+        QVERIFY(shop.settles());
+        QCOMPARE(shop.messages, QStringList{str("What was dragged has changed meanwhile. It was "
+                                                "left as it was.")});
     }
 
     // Under the pointer there is another node by the time it goes along.

@@ -74,6 +74,8 @@ signals:
     void left();
     // By an order whose turn it was, as there was nothing left to change.
     void cameToNothing();
+    // The same, as something else is by now where a drag was to begin.
+    void hasGone();
 
 private:
     enum class Doing {
@@ -117,7 +119,16 @@ private:
         bool wasChosen = false; // the spot
         bool hadItsTurn = false;
         bool wasUnknown = false; // what nodes there are
+        // What was seen there, if anything.
+        struct Seen {
+            doc::Id object;
+            NodeEditor::Spot::Kind kind;
+            geom::Vec2 place;
+        };
+        std::optional<Seen> seen = {};
     };
+    std::optional<Press::Seen> seenAt(const NodeEditors::Spot& spot) const;
+    bool isStillThere(const Press& press) const;
     void choosePressed(Press& press);
     std::shared_ptr<Press> m_press = std::make_shared<Press>(); // the last one
     // Held by the order of a late drag, so it expires when that was carried out or given up. Until

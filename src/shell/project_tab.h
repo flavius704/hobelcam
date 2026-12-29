@@ -161,6 +161,7 @@ private:
         std::function<void()> giveUp = {}; // called if Undo takes it back
         bool isRedo = false;               // of the kind History
         bool isLeftOut = false;            // by "Close Without Waiting"
+        std::optional<geom::Contour> piece = {}; // of the kind Click: what it is about
     };
     // Lets an order about what is selected take its turn. `act` keeps the last argument until
     // its tool has selected something.
@@ -249,7 +250,7 @@ private:
     // The one whose turn it is, for this reason.
     void giveUpThis(const QString& why);
     void cameToNothing(); // the one whose turn it is
-    void dropLastClick();
+    void clickInTurn(const geom::Contour& piece, std::function<void()> act);
     void leaveOut(); // what cannot follow something that was refused
     void sayRefused(const QString& message);
     void showBroken();

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "shell/node_hand.h"
 
+#include "geom/tolerance.h"
 #include "shell/sheet_painter.h"
 
 #include <QKeyEvent>
@@ -183,6 +184,7 @@ void NodeHand::press(const QMouseEvent& event) {
                                       .spot = m_nodes.spotAt(point, m_canvas.reach()),
                                       .isAdding = event.modifiers().testFlag(Qt::ShiftModifier),
                                       .wasUnknown = m_nodes.isEmpty()});
+    m_press->seen = seenAt(m_press->spot);
     m_doing = Doing::Press;
     emit began();
     m_afterOrders([this, press = m_press] {
@@ -191,6 +193,20 @@ void NodeHand::press(const QMouseEvent& event) {
         choosePressed(*press);
         showChange();
     });
+}
+
+std::optional<NodeHand::Press::Seen> NodeHand::seenAt(const NodeEditors::Spot& spot) const {
+    if (spot.kind == Kind::None)
+        return std::nullopt;
+    const NodeEditor& editor = m_nodes.each()[spot.object];
+    return Press::Seen{editor.object()->id, spot.kind, editor.placeOf(spot)};
+}
+
+// By its place, as its number can mean another one after an edit.
+bool NodeHand::isStillThere(const Press& press) const {
+    const auto now = seenAt(m_nodes.spotAt(press.from, m_canvas.reach()));
+    return now && now->object == press.seen->object && now->kind == press.seen->kind &&
+           geom::distance(now->place, press.seen->place) <= geom::tol::kSamePoint;
 }
 
 void NodeHand::choosePressed(Press& press) {
@@ -267,14 +283,14 @@ void NodeHand::done(Doing what, QPointF at) {
     if (what == Doing::Press && !isFarFromPress(at))
         return click();
     if (what == Doing::Press) {
-        // Where a node was seen that an edit on its way can change, a late drag could move another.
-        if (!m_press->wasUnknown)
-            return;
+        // Something was seen there, but an edit was on its way that can change it.
+        if (m_press->seen)
+            return dragLate(at);
         // A frame only chooses. As an order it would take along an Undo that follows it.
         const bool canDrag =
             m_nodes.isEmpty() ? !m_lateDrag.expired() || canBeNodeAt(m_press->from)
                               : m_nodes.spotAt(m_press->from, m_canvas.reach()).kind != Kind::None;
-        if (canDrag)
+        if (m_press->wasUnknown && canDrag)
             return dragLate(at);
     }
     if (what == Doing::Drag)
@@ -288,7 +304,8 @@ void NodeHand::done(Doing what, QPointF at) {
     });
 }
 
-// The button is up before it was known what there is to drag. It is dragged when that is known.
+// The button is up before it was known what there is to drag, or what the edits before it leave of
+// that. It is dragged when that is known.
 void NodeHand::dragLate(QPointF at) {
     // One for all that wait: if the last is withdrawn, those before it still wait.
     auto waits = m_lateDrag.lock();
@@ -297,6 +314,8 @@ void NodeHand::dragLate(QPointF at) {
     m_lateDrag = waits;
     inTurn([this, waits, press = m_press, end = m_canvas.camera().toSheet(at), isOther = m_isOther,
             isAlone = m_isAlone] {
+        if (press->seen && !isStillThere(*press))
+            return emit hasGone();
         choosePressed(*press);
         if (m_nodes.grab(press->spot, press->from)) {
             dragGrabbed(end - press->from, isOther, isAlone);

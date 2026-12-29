@@ -933,13 +933,17 @@ private slots:
         QTest::newRow("nodes, removed and then a key") << str("Edit Nodes") << str("remove, key");
         QTest::newRow("nodes, a drag") << str("Edit Nodes") << str("drag");
         QTest::newRow("nodes, a drag and then a key") << str("Edit Nodes") << str("drag, key");
+        QTest::newRow("nodes, two drags") << str("Edit Nodes") << str("drag, again");
+        QTest::newRow("nodes, a key and then a drag") << str("Edit Nodes") << str("key, again");
         QTest::newRow("nodes, a key that is held") << str("Edit Nodes") << str("hold");
         QTest::newRow("nodes, cut") << str("Edit Nodes") << str("divide");
         QTest::newRow("numbers") << str("Transform Tool") << str("mirror");
         QTest::newRow("numbers, twice") << str("Transform Tool") << str("mirror, turn");
         QTest::newRow("scissors, a piece") << str("Scissors") << str("cut piece");
+        QTest::newRow("scissors, two pieces") << str("Scissors") << str("cut piece, cut other");
         QTest::newRow("scissors, an object") << str("Scissors") << str("cut object");
         QTest::newRow("a corner") << str("Bevel Corners...") << str("corner");
+        QTest::newRow("two corners") << str("Bevel Corners...") << str("corner, other corner");
         QTest::newRow("a command without numbers")
             << str("Break Apart into Lines and Curves") << str("run");
     }
