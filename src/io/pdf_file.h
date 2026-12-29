@@ -9,6 +9,7 @@
 #include <QSet>
 
 #include <optional>
+#include <utility>
 #include <vector>
 
 // Finds the objects, streams and pages of a PDF file (ISO 32000-1, 7.5 and 7.7).
@@ -23,6 +24,27 @@ struct Page {
     std::shared_ptr<const Dictionary> dictionary;
     // From the page or from what it is part of. Null if nobody has it.
     Value resources, mediaBox, cropBox, rotate;
+};
+
+// Where each object is. There can be millions of them in a small file, so each takes 16 bytes.
+class Places {
+public:
+    struct Place {
+        bool isInStream = false;
+        qint64 at = 0;    // in the file, or the number of the stream of objects. Below 0 if deleted
+        qint64 index = 0; // in that stream
+    };
+
+    // Nothing for numbers that no object can have.
+    std::optional<Place> find(qint64 number) const;
+    bool contains(qint64 number) const { return find(number).has_value(); }
+    // Leaves such numbers out.
+    void set(qint64 number, const Place& place);
+    void clear() { m_all.clear(); }
+    std::vector<qint32> numbers() const; // from the lowest
+
+private:
+    QHash<qint32, quint64> m_all;
 };
 
 class File {
@@ -59,21 +81,17 @@ public:
     std::optional<Unpacked> unpacked(const Stream& stream);
 
 private:
-    struct Place {
-        bool isInStream = false;
-        qint64 at = 0; // in the file, or the number of the stream of objects
-        qint64 index = 0;
-    };
+    using Place = Places::Place;
     struct Object {
         Value value;
         std::optional<QByteArrayView> packed;
     };
     struct ObjectStream {
         QByteArray bytes;
-        std::vector<std::pair<qint64, qint64>> objects; // number, and where in the bytes
+        // Number, and where in the bytes. -1 and behind the end if there can be no such object.
+        std::vector<std::pair<qint32, qint32>> objects;
     };
 
-    void setPlace(qint64 number, const Place& place);
     bool pay(qint64 work);
     // The next value, paid for with all that was looked at for it.
     std::optional<Value> read(Lexer& lexer, qint64 workForByte);
@@ -98,7 +116,7 @@ private:
     bool m_isRepaired = false;
     bool m_isTooLarge = false;
     bool m_isStrange = false; // an object was not where the table says
-    QHash<qint64, Place> m_places;
+    Places m_places;
     QHash<qint64, Object> m_objects;
     QSet<qint64> m_reading;
     QHash<qint64, std::shared_ptr<const ObjectStream>> m_objectStreams;

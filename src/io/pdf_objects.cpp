@@ -14,6 +14,11 @@ namespace {
 // Deeper ones are not written by any program, and would use up the stack.
 constexpr int kDeepest = 64;
 constexpr int kMostParts = 2'000'000; // of one object
+// Bytes of memory, with what the system adds to each piece of it.
+constexpr qint64 kForList = 96;             // beside its items
+constexpr qint64 kForItem = sizeof(Value);  // of an array
+constexpr qint64 kForEntry = 64 + kForItem; // of a dictionary, without the text of its key
+constexpr qint64 kForText = 48;             // beside the text itself
 // The largest whole number a double holds without gaps.
 constexpr double kLargestInteger = 9007199254740992.0;
 
@@ -156,14 +161,14 @@ std::optional<Value> Lexer::read(int depth) {
         switch (c) {
         case '(':
             ++m_at;
-            return Value{literal()};
+            return Value{counted(literal())};
         case '/':
             ++m_at;
-            return Value{Name{nameText()}};
+            return Value{Name{counted(nameText())}};
         case '<':
             if (!isDouble) {
                 ++m_at;
-                return Value{hexadecimal()};
+                return Value{counted(hexadecimal())};
             }
             m_at += 2;
             return dictionaryOf(depth + 1);
@@ -194,7 +199,7 @@ std::optional<Value> Lexer::read(int depth) {
 // An array or dictionary that is not closed ends where the bytes do, or at a word that can only
 // come after it.
 Value Lexer::arrayOf(int depth) {
-    ++m_lists;
+    m_taken += kForList;
     auto all = std::make_shared<Array>();
     while (depth <= kDeepest) {
         auto item = read(depth);
@@ -207,14 +212,16 @@ Value Lexer::arrayOf(int depth) {
             goBack(m_wordAt); // not over what is before it, or each one around this would too
             break;
         }
-        if (word.isEmpty() && ++m_parts <= kMostParts)
+        if (word.isEmpty() && ++m_parts <= kMostParts) {
+            m_taken += kForItem;
             all->push_back(std::move(*item));
+        }
     }
     return {std::shared_ptr<const Array>(std::move(all))};
 }
 
 Value Lexer::dictionaryOf(int depth) {
-    ++m_lists;
+    m_taken += kForList;
     auto all = std::make_shared<Dictionary>();
     while (depth <= kDeepest) {
         const auto key = read(depth);
@@ -237,10 +244,18 @@ Value Lexer::dictionaryOf(int depth) {
             goBack(m_wordAt);
             continue;
         }
-        if (++m_parts <= kMostParts)
+        if (++m_parts <= kMostParts) {
+            m_taken += kForEntry;
             all->insert_or_assign(name->text, std::move(*item));
+        }
     }
     return {std::shared_ptr<const Dictionary>(std::move(all))};
+}
+
+QByteArray Lexer::counted(QByteArray text) {
+    if (!text.isEmpty())
+        m_taken += kForText + text.size();
+    return text;
 }
 
 QByteArray Lexer::literal() {

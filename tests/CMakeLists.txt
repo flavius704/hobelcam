@@ -240,6 +240,7 @@ hobel_test(tst_dxf_write SOURCES unit/tst_dxf_write.cpp support/imported_text.h 
 hobel_test(review_writers SOURCES unit/review_writers.cpp unit/doc_samples.h DEPENDS hobel_io)
 hobel_test(tst_pdf SOURCES unit/tst_pdf.cpp support/imported_text.h DEPENDS hobel_io)
 hobel_test(tst_pdf_parts SOURCES unit/tst_pdf_parts.cpp DEPENDS hobel_io)
+hobel_test(tst_pdf_memory SOURCES unit/tst_pdf_memory.cpp DEPENDS hobel_io)
 hobel_test(tst_hbl_read SOURCES unit/tst_hbl_read.cpp unit/doc_samples.h DEPENDS hobel_io)
 target_compile_definitions(tst_hbl_read PRIVATE
   HOBEL_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data")
