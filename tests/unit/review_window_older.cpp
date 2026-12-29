@@ -1090,15 +1090,18 @@ private slots:
         QTest::addColumn<QString>("steps");
         QTest::addColumn<bool>("isClosing");
         const auto add = [](const char* name, const char* tool, const char* steps) {
-            // While it closes, the menu may not offer Undo.
+            // While it closes, the menu may offer neither Undo nor another tool.
+            const bool needsMenu = str(steps).contains(u"undo") || str(steps).contains(u"tool ");
             for (const bool isClosing : {true, false})
-                if (!isClosing || !str(steps).contains(u"undo"))
+                if (!isClosing || !needsMenu)
                     QTest::addRow("%s, %s", name, isClosing ? "closing" : "behind")
                         << str(tool) << str(steps) << isClosing;
         };
         const char* cut = "Scissors";
         const char* bevel = "Bevel Corners...";
         const char* nodes = "Edit Nodes";
+        const char* bones = "T-Bones...";
+        const char* dogs = "Dogbones...";
         // Two arcs of the same length in the same box.
         add("a petal", cut, "click 50 40; click 121.2 121.2; click 113.8 113.8");
         add("a piece, an object and Undo", cut, "click 50 40; click 10 25; click 330 230; undo");
@@ -1111,6 +1114,41 @@ private slots:
         add("corners with another number", bevel, "number 5; click 12 12; number 3; click 58 38");
         add("corners and Undo", bevel, "number 5; click 12 12; click 58 12; click 58 38; undo");
         add("Undo, then no number", bevel, "number 5; click 12 12; undo; number ; click 58 38");
+        // Two cuts that cross in their middles, of two outlines.
+        add("corners whose cuts cross", bevel, "number 5; click 350 130; click 345 130");
+        add("a corner twice with another number", bevel,
+            "number 5; click 12 12; number 3; click 12 12");
+        add("a corner, then no number", bevel, "number 5; click 12 12; number x; click 58 38");
+        add("a corner, then another tool", bevel,
+            "number 5; click 12 12; tool Round Corners...; number 3; click 58 38");
+        add("a corner, then further away", bevel,
+            "number 5; click 12 12; click 58 38; menu Zoom Out; menu Zoom Out; menu Zoom Out");
+        add("a corner, then nearer", bevel,
+            "number 5; click 12 12; click 58 38; menu Zoom In; menu Zoom In; menu Zoom In");
+        add("T-bones", bones, "number 3; click 40 40; click 60 30; click 60 20; click 30 10");
+        add("T-bones with another number", bones,
+            "number 3; click 40 40; click 60 30; number 2; click 60 20; click 30 10");
+        add("T-bones, a number between the sides", bones,
+            "number 3; click 40 40; number 2; click 60 30; number 4; click 60 20; click 30 10");
+        add("T-bones with another clearance", bones,
+            "number 3; clearance 0.5; click 40 40; click 60 30; clearance 0; click 60 20; "
+            "click 30 10; clearance 1");
+        add("T-bones, one side too many", bones,
+            "number 3; click 40 40; click 60 30; click 60 20; number 2");
+        add("dogbones with another clearance", dogs,
+            "number 3; clearance 0; click 12 12; clearance 0.5; click 58 38; clearance 0");
+        add("dogbones with other choices", dogs,
+            "number 3; clearance 0; side 1; click 12 12; side 0; number 2; click 58 38; side 1");
+        add("handles of a curve", nodes, "drag 420 60 410 90; drag 460 60 470 100");
+        add("a handle twice", nodes, "drag 420 60 410 90; drag 410 90 430 100");
+        add("a handle whose node went", nodes, "drag 400 20 380 40; drag 420 60 410 90");
+        add("nodes, then further away", nodes,
+            "drag 10 10 5 60; drag 60 40 90 70; menu Zoom Out; menu Zoom Out; menu Zoom Out");
+        add("nodes beside another outline, then further away", nodes,
+            "drag 10 10 5 60; drag 60 40 200 20; menu Zoom Out; menu Zoom Out; menu Zoom Out; "
+            "menu Zoom Out");
+        add("nodes, then nearer", nodes,
+            "drag 10 10 5 60; drag 60 40 90 70; menu Zoom In; menu Zoom In; menu Zoom In");
         add("a node twice", nodes, "drag 60 40 90 70; drag 60 40 90 80");
         add("nodes and Undo", nodes, "drag 10 10 5 60; drag 60 40 90 70; undo");
         add("two nodes", nodes, "drag 10 10 5 60; drag 60 40 90 70");
@@ -1138,6 +1176,20 @@ private slots:
                                          {"to", QJsonArray{260, 25}}})) ||
                 !shop.settles())
                 return all;
+            const bool isCurve = steps.contains(u"420 60");
+            if (isCurve &&
+                !drawn("draw.curve",
+                       obj({{"on", "l1"},
+                            {"points", QJsonArray{QJsonArray{400, 20}, QJsonArray{420, 60},
+                                                  QJsonArray{460, 60}, QJsonArray{480, 20}}}})))
+                return all;
+            if (steps.contains(u"345 130"))
+                for (const auto& [corner, size] :
+                     {std::pair(QJsonArray{300, 100}, QJsonArray{50, 30}),
+                      std::pair(QJsonArray{345, 105}, QJsonArray{40, 25})})
+                    if (!drawn("draw.rectangle",
+                               obj({{"on", "l1"}, {"corner", corner}, {"size", size}})))
+                        return all;
             if (tool == u"Scissors") {
                 for (const double at : {100.0, 135.0})
                     if (!drawn("draw.circle",
@@ -1156,12 +1208,12 @@ private slots:
             }
             if (!shop.settles())
                 return all;
-            shop.click({10, 25});
+            shop.click(isCurve ? geom::Vec2{440, 50} : geom::Vec2{10, 25});
             action(shop.window, tool.toUtf8().constData())->trigger();
             if (!shop.settles())
                 return all;
             if (tool == u"Edit Nodes")
-                shop.click({10, 10});
+                shop.click(isCurve ? geom::Vec2{400, 20} : geom::Vec2{10, 10});
             if (!shop.settles())
                 return all;
             QTest::qWait(100);
@@ -1187,9 +1239,14 @@ private slots:
                     shop.key(Qt::Key_Backspace);
                 } else if (what == u"undo") {
                     action(shop.window, "Undo")->trigger();
-                } else if (what == u"number") {
-                    for (QLineEdit* one :
-                         shop.window.project(0)->findChildren<QLineEdit*>(str("number")))
+                } else if (what == u"menu" || what == u"tool") {
+                    action(shop.window, step.trimmed().mid(5).toUtf8().constData())->trigger();
+                } else if (what == u"side") {
+                    for (QComboBox* one : shop.window.project(0)->findChildren<QComboBox*>(what))
+                        if (!one->parentWidget()->isHidden())
+                            one->setCurrentIndex(words.value(1).toInt());
+                } else if (what == u"number" || what == u"clearance") {
+                    for (QLineEdit* one : shop.window.project(0)->findChildren<QLineEdit*>(what))
                         if (!one->parentWidget()->isHidden())
                             one->setText(words.value(1));
                 }
@@ -1257,9 +1314,140 @@ private slots:
             qInfo().noquote() << (done == expected ? "same" : "different")
                               << "\n one by one:" << told(expected) << before
                               << "\n at once:   " << told(done) << said;
-        // One message more than otherwise says that something was left out.
-        if (done != expected && said.size() <= before.size())
+        // Another message than otherwise says that something was left out.
+        const bool isTold = std::ranges::any_of(
+            said, [&](const QString& message) { return !before.contains(message); });
+        if (done != expected && !isTold)
             QFAIL(qPrintable(str("%1\n%2\n%3").arg(told(expected), told(done), said.join(u'|'))));
+    }
+
+    // Another program moves the outline while two nodes are on their way.
+    void nodesMovedByAnotherProgramMeanwhile_data() {
+        QTest::addColumn<QJsonArray>("by");
+        QTest::newRow("away") << QJsonArray{100, 100};
+        // The node beside it is then where the second one was.
+        QTest::newRow("onto the next node") << QJsonArray{50, 0};
+    }
+    void nodesMovedByAnotherProgramMeanwhile() {
+        QFETCH(const QJsonArray, by);
+        Workshop shop(1);
+        shop.click({10, 25});
+        action(shop.window, "Edit Nodes")->trigger();
+        QVERIFY(shop.settles());
+        shop.click({10, 10});
+        QVERIFY(shop.settles());
+        QTest::qWait(100);
+        const auto nodes = [&] {
+            const auto view = shop.project().view();
+            std::vector<geom::Vec2> all;
+            for (const geom::Segment& each :
+                 view->sheets[0].layers[0].drawables[0]->contours[0].segments())
+                all.push_back(each.start());
+            return all;
+        };
+        const std::vector<geom::Vec2> before = nodes();
+        shop.messages.clear();
+        std::int64_t order = 0;
+        const auto drag = [&](geom::Vec2 from, geom::Vec2 to) {
+            shop.press(from);
+            shop.go((from + to) * 0.5);
+            shop.go(to);
+            shop.release(to);
+        };
+        {
+            const Hold hold(shop);
+            drag({10, 10}, {5, 0});
+            order = shop.agent->sendCommand("transform.move", obj({{"objects", "v1"}, {"by", by}}));
+            drag({10, 40}, {5, 60});
+        }
+        QVERIFY(until([&] {
+            shop.agent->pump();
+            return shop.agent->replies.contains(order);
+        }));
+        for (int i = 0; i < 3; ++i) {
+            QVERIFY(shop.settles());
+            QTest::qWait(200);
+        }
+        const std::vector<geom::Vec2> after = nodes();
+        QCOMPARE(after.size(), before.size());
+        // What was moved: the one that went first, and the other one or none.
+        const geom::Vec2 moved{by[0].toDouble(), by[1].toDouble()};
+        QString told;
+        for (std::size_t i = 0; i < after.size(); ++i) {
+            const geom::Vec2 off = after[i] - before[i] - moved;
+            told += str("%1 %2 by %3 %4, ").arg(before[i].x).arg(before[i].y).arg(off.x).arg(off.y);
+        }
+        if (qEnvironmentVariableIsSet("REVIEW_TELLS"))
+            qInfo().noquote() << told << shop.messages;
+        for (std::size_t i = 0; i < after.size(); ++i)
+            if (before[i].x > 50)
+                QVERIFY2(geom::distance(after[i] - before[i], moved) < 1e-6, qPrintable(told));
+        const auto second = std::ranges::find_if(
+            before, [](geom::Vec2 p) { return geom::distance(p, {10, 40}) < 1e-6; });
+        QVERIFY(second != before.end());
+        const geom::Vec2 at = after[static_cast<std::size_t>(second - before.begin())];
+        QVERIFY2(geom::distance(at, *second + moved) > 1e-6 || !shop.messages.empty(),
+                 qPrintable(told));
+    }
+
+    // What is too small to be shown is done all the same, or the window says why not.
+    void cornersTooSmallToShow_data() {
+        QTest::addColumn<QString>("tool");
+        QTest::addColumn<QString>("number");
+        QTest::addColumn<QString>("command");
+        QTest::addColumn<double>("rise");
+        const auto add = [](const char* name, const char* tool, const char* number,
+                            const char* command, double rise) {
+            QTest::newRow(name) << str(tool) << str(number) << str(command) << rise;
+        };
+        add("rounded, nearly straight", "Round Corners...", "0.005", "corner.fillet", 1.5);
+        add("bevelled, nearly straight", "Bevel Corners...", "0.00005", "corner.chamfer", 1.5);
+        add("rounded, right angle", "Round Corners...", "0.000003", "corner.fillet", 50);
+        add("bevelled, right angle", "Bevel Corners...", "0.000002", "corner.chamfer", 50);
+    }
+    void cornersTooSmallToShow() {
+        QFETCH(const QString, tool);
+        QFETCH(const QString, number);
+        QFETCH(const QString, command);
+        QFETCH(const double, rise);
+        Workshop shop(0);
+        const QJsonArray points{QJsonArray{100, 100}, QJsonArray{150, 100},
+                                QJsonArray{rise > 10 ? 150.0 : 200.0, 100 + rise}};
+        QCOMPARE(run(shop.project(), "draw.polyline", obj({{"on", "l1"}, {"points", points}})),
+                 QString());
+        QVERIFY(shop.settles());
+        const auto segments = [&] {
+            const auto view = shop.project().view();
+            return view->sheets[0].layers[0].drawables[0]->contours[0].segments().size();
+        };
+        QCOMPARE(segments(), std::size_t(2));
+        // What the command itself makes of it.
+        const bool isRound = command == u"corner.fillet";
+        const QString refused = run(shop.project(), command.toUtf8().constData(),
+                                    obj({{"objects", "v1"},
+                                         {"segments", QJsonArray{1}},
+                                         {isRound ? "radius" : "distance", number.toDouble()}}));
+        QVERIFY(shop.settles());
+        const bool isDoneByCommand = segments() == 3;
+        if (isDoneByCommand)
+            action(shop.window, "Undo")->trigger();
+        QVERIFY(until([&] { return segments() == 2; }));
+        QVERIFY(shop.settles());
+        action(shop.window, tool.toUtf8().constData())->trigger();
+        for (QLineEdit* one : shop.window.project(0)->findChildren<QLineEdit*>(str("number")))
+            if (!one->parentWidget()->isHidden())
+                one->setText(number);
+        shop.messages.clear();
+        shop.go({150, 100});
+        shop.click({150, 100});
+        QVERIFY(shop.settles());
+        QTest::qWait(200);
+        if (qEnvironmentVariableIsSet("REVIEW_TELLS"))
+            qInfo().noquote() << "command:" << isDoneByCommand << refused
+                              << "click:" << (segments() == 3) << shop.messages;
+        QVERIFY2(segments() == 3 || !shop.messages.join(QString()).trimmed().isEmpty(),
+                 "Nothing was done, and nothing was said");
+        QCOMPARE(segments() == 3, isDoneByCommand);
     }
 
     // Numbers are an order like any other.
