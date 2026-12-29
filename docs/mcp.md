@@ -3,7 +3,8 @@
 `hobel mcp --root <directory>` is an MCP server. An agent such as Claude Code or Codex starts it and
 then works on projects as a person does in the window: it opens and imports files, draws, moves,
 checks sizes, saves and exports. Everything it does is one of the commands in
-[commands.md](commands.md), so a person can see and undo it.
+[commands.md](commands.md), so a person can see and undo it. A program built with
+`-DHOBEL_MCP=OFF` has no such server.
 
 ## Setting it up
 

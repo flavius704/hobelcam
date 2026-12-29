@@ -393,6 +393,9 @@ private slots:
     }
     // An agent is told the same, once.
     void agentIsTold() {
+#ifndef HOBEL_MCP
+        QSKIP("Built without the MCP server");
+#else
         crash(false);
         if (QTest::currentTestFailed())
             return;
@@ -439,6 +442,7 @@ private slots:
         QVERIFY(hobel("unsaved").out.contains("job.hbl"));
         QCOMPARE(bytesOf(file("job.hbl")), m_job);
         QCOMPARE(bytesOf(file("other.hbl")), m_other);
+#endif
     }
 };
 

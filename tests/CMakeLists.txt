@@ -1,12 +1,15 @@
 # SPDX-License-Identifier: EUPL-1.2
-find_path(HOBEL_WIDGET_HEADERS NAMES QLabel HINTS ${Qt6Core_INCLUDE_DIRS}
-  PATH_SUFFIXES QtWidgets ../QtWidgets REQUIRED)
-add_test(NAME source_rules
-  COMMAND ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR}
-    -DWIDGET_HEADERS=${HOBEL_WIDGET_HEADERS} -P ${CMAKE_CURRENT_SOURCE_DIR}/source_rules.cmake)
-add_test(NAME source_rules_selftest
-  COMMAND ${CMAKE_COMMAND} -DWORK=${CMAKE_CURRENT_BINARY_DIR}/source_rules_selftest
-    -DWIDGET_HEADERS=${HOBEL_WIDGET_HEADERS} -P ${CMAKE_CURRENT_SOURCE_DIR}/source_rules_selftest.cmake)
+# The source rules are about QtWidgets too, and take the names of its headers from there.
+if(HOBEL_QT6)
+  find_path(HOBEL_WIDGET_HEADERS NAMES QLabel HINTS ${Qt6Core_INCLUDE_DIRS}
+    PATH_SUFFIXES QtWidgets ../QtWidgets REQUIRED)
+  add_test(NAME source_rules
+    COMMAND ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR}
+      -DWIDGET_HEADERS=${HOBEL_WIDGET_HEADERS} -P ${CMAKE_CURRENT_SOURCE_DIR}/source_rules.cmake)
+  add_test(NAME source_rules_selftest
+    COMMAND ${CMAKE_COMMAND} -DWORK=${CMAKE_CURRENT_BINARY_DIR}/source_rules_selftest
+      -DWIDGET_HEADERS=${HOBEL_WIDGET_HEADERS} -P ${CMAKE_CURRENT_SOURCE_DIR}/source_rules_selftest.cmake)
+endif()
 
 add_subdirectory(oracle)
 
@@ -186,10 +189,12 @@ if(UNIX) # hosts are stopped with signals
   hobel_test(tst_text_languages SOURCES unit/tst_text_languages.cpp DEPENDS Qt6::Gui)
   target_compile_definitions(tst_text_languages PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>")
   add_dependencies(tst_text_languages hobel)
-  hobel_test(tst_mcp SOURCES unit/tst_mcp.cpp support/peer.h DEPENDS hobel_hobel)
-  target_compile_definitions(tst_mcp PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>"
-      HOBEL_SLOW_HOST="$<TARGET_FILE:slow_host>" HOBEL_STUB_HOST="$<TARGET_FILE:stub_host>")
-  add_dependencies(tst_mcp hobel slow_host stub_host)
+  if(HOBEL_MCP)
+    hobel_test(tst_mcp SOURCES unit/tst_mcp.cpp support/peer.h DEPENDS hobel_hobel)
+    target_compile_definitions(tst_mcp PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>"
+        HOBEL_SLOW_HOST="$<TARGET_FILE:slow_host>" HOBEL_STUB_HOST="$<TARGET_FILE:stub_host>")
+    add_dependencies(tst_mcp hobel slow_host stub_host)
+  endif()
   # The protocol's acceptance tests with several clients. They speak it themselves, so without
   # hobel_proto.
   hobel_test(accept_clients SOURCES unit/accept_clients.cpp DEPENDS Qt6::Network)
@@ -319,95 +324,8 @@ add_executable(review_open_offsets unit/review_open_offsets.cpp)
 target_link_libraries(review_open_offsets PRIVATE hobel_flags hobel_doc)
 target_compile_options(review_open_offsets PRIVATE -UQT_NO_CAST_FROM_ASCII)
 add_test(NAME review_open_offsets COMMAND review_open_offsets)
-hobel_test(tst_file_type SOURCES unit/tst_file_type.cpp support/widget_test_main.h
-    DEPENDS hobel_shell)
-target_compile_definitions(tst_file_type PRIVATE HOBEL_ICONS="${PROJECT_SOURCE_DIR}/icons")
-if(UNIX AND NOT APPLE)
-  add_test(NAME installed_files COMMAND ${CMAKE_COMMAND} "-DBUILD=${PROJECT_BINARY_DIR}"
-      "-DFOLDER=${CMAKE_CURRENT_BINARY_DIR}/installed" -P "${CMAKE_CURRENT_SOURCE_DIR}/installed_files.cmake")
-endif()
-hobel_test(tst_file_inbox SOURCES unit/tst_file_inbox.cpp support/widget_test_main.h
-    DEPENDS hobel_shell)
-target_compile_definitions(tst_file_inbox PRIVATE HOBEL_WINDOW="$<TARGET_FILE:hobelcam>")
-add_dependencies(tst_file_inbox hobelcam)
-hobel_test(review_open_window SOURCES unit/review_open_window.cpp support/widget_test_main.h
-    DEPENDS hobel_shell)
-target_compile_definitions(review_open_window PRIVATE HOBEL_WINDOW="$<TARGET_FILE:hobelcam>"
-    HOBEL_PROGRAM="$<TARGET_FILE:hobel>")
-add_dependencies(review_open_window hobelcam hobel)
-hobel_test(tst_sheet_index SOURCES unit/tst_sheet_index.cpp DEPENDS hobel_shell)
-hobel_test(review_snap SOURCES unit/review_snap.cpp DEPENDS hobel_shell)
-hobel_test(tst_corner_picker SOURCES unit/tst_corner_picker.cpp DEPENDS hobel_shell)
-hobel_test(tst_handles SOURCES unit/tst_handles.cpp DEPENDS hobel_shell)
-hobel_test(tst_transformer SOURCES unit/tst_transformer.cpp DEPENDS hobel_shell)
-hobel_test(tst_shown_numbers SOURCES unit/tst_shown_numbers.cpp DEPENDS hobel_shell)
-hobel_test(tst_node_editor SOURCES unit/tst_node_editor.cpp unit/doc_samples.h DEPENDS hobel_shell)
-hobel_test(tst_canvas SOURCES unit/tst_canvas.cpp support/widget_test_main.h DEPENDS hobel_shell)
-hobel_test(tst_path_tools SOURCES unit/tst_path_tools.cpp support/peer.h support/widget_test_main.h
-    DEPENDS hobel_shell)
-hobel_test(tst_draw_tool SOURCES unit/tst_draw_tool.cpp support/peer.h support/widget_test_main.h
-    DEPENDS hobel_shell)
-hobel_test(tst_side_panel SOURCES unit/tst_side_panel.cpp support/peer.h support/widget_test_main.h
-    DEPENDS hobel_shell)
-hobel_test(tst_window SOURCES unit/tst_window.cpp support/peer.h support/small_pdf.h
-    support/widget_test_main.h unit/doc_samples.h
-    DEPENDS hobel_shell hobel_io PARTS 16)
-target_compile_definitions(tst_window PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>"
-    HOBEL_SLOW_HOST="$<TARGET_FILE:slow_host>")
-add_dependencies(tst_window hobel slow_host)
-# Reviewer's checks of unsaved work: closing while it comes back, and hosts that die in a save.
-hobel_test(review_window_saving SOURCES unit/review_window_saving.cpp support/peer.h
-    support/widget_test_main.h DEPENDS hobel_shell PARTS 3)
-target_compile_definitions(review_window_saving PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>")
-add_dependencies(review_window_saving hobel)
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  target_compile_definitions(review_window_saving
-      PRIVATE HOBEL_DYING_HOST="$<TARGET_FILE:dying_host>")
-  add_dependencies(review_window_saving dying_host)
-endif()
-# Reviewer's checks of Reopen after a host has died at the end of a save-as.
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  hobel_test(review_moved_projects SOURCES unit/review_moved_projects.cpp support/peer.h
-      support/widget_test_main.h DEPENDS hobel_shell hobel_hobel)
-  target_compile_definitions(review_moved_projects PRIVATE
-      HOBEL_PROGRAM="$<TARGET_FILE:hobel>" HOBEL_DYING_HOST="$<TARGET_FILE:dying_host>")
-  add_dependencies(review_moved_projects hobel dying_host)
-endif()
-# Kills hosts through their registry entry. HOBEL_UNSAVED_DELAYS makes it longer.
-hobel_test(tst_unsaved_work SOURCES unit/tst_unsaved_work.cpp support/peer.h
-    support/widget_test_main.h DEPENDS hobel_shell PARTS 8)
-target_compile_definitions(tst_unsaved_work PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>")
-add_dependencies(tst_unsaved_work hobel)
-hobel_test(review_window_older SOURCES unit/review_window_older.cpp support/peer.h
-    support/widget_test_main.h
-    DEPENDS hobel_shell PARTS 6)
-target_compile_definitions(review_window_older PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>")
-add_dependencies(review_window_older hobel)
-if(UNIX) # hosts are stopped with signals
-  hobel_test(review_layers_by SOURCES unit/review_layers_by.cpp support/small_pdf.h
-      support/widget_test_main.h unit/doc_samples.h
-      DEPENDS hobel_shell hobel_hobel)
-  target_compile_definitions(review_layers_by PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>"
-      HOBEL_STUB_CDR="$<TARGET_FILE:stub_cdr>" HOBEL_STUB_DWG2DXF="$<TARGET_FILE:stub_dwg2dxf>")
-  add_dependencies(review_layers_by hobel stub_cdr stub_dwg2dxf)
-  hobel_test(review_shape_tools SOURCES unit/review_shape_tools.cpp support/peer.h
-      support/widget_test_main.h
-      DEPENDS hobel_shell)
-  target_compile_definitions(review_shape_tools PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>")
-  add_dependencies(review_shape_tools hobel)
-  hobel_test(review_copies SOURCES unit/review_copies.cpp support/peer.h
-      support/widget_test_main.h
-      DEPENDS hobel_shell)
-  add_executable(many_copies_host support/many_copies_host.cpp)
-  target_link_libraries(many_copies_host PRIVATE hobel_hobel hobel_flags)
-  target_compile_definitions(review_copies PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>"
-      HOBEL_MANY_COPIES_HOST="$<TARGET_FILE:many_copies_host>")
-  add_dependencies(review_copies hobel many_copies_host)
-  hobel_test(review_transforms_at_once SOURCES unit/review_transforms_at_once.cpp
-      support/peer.h support/widget_test_main.h
-      DEPENDS hobel_shell PARTS 4)
-  target_compile_definitions(review_transforms_at_once PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>")
-  add_dependencies(review_transforms_at_once hobel)
+if(HOBEL_QT6)
+  include(window.cmake)
 endif()
 # Full of command names and arguments, so with plain string literals.
 hobel_test(review_preconditions SOURCES unit/review_preconditions.cpp unit/doc_samples.h DEPENDS hobel_doc)
@@ -501,8 +419,8 @@ if(NOT WIN32) # there it would find no fonts
 endif()
 
 # A file that is in no test checks nothing, and nobody notices. Some are only built where there are
-# signals, so this is only looked at there.
-if(UNIX)
+# signals, others only with the window or the MCP server, so this is only looked at where all are there.
+if(UNIX AND HOBEL_QT6 AND HOBEL_MCP)
   get_property(targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
   set(tested)
   get_property(tests DIRECTORY PROPERTY TESTS)

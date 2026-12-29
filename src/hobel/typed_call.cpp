@@ -61,7 +61,9 @@ QString overview(const doc::Registry& commands) {
                 "       hobel export <project.hbl> <file> --sheet <id> [options]\n"
                 "       hobel check <project.hbl> [options]\n"
                 "       hobel render <project.hbl> <file.png> --sheet <id> [options]\n"
+#ifdef HOBEL_MCP
                 "       hobel mcp --root <directory>\n"
+#endif
                 "       hobel unsaved\n"
                 "       hobel <group> <action> --help\n"
                 "       hobel reference\n"

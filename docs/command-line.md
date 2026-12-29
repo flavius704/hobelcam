@@ -17,7 +17,7 @@ them all; `hobel <group> <action> --help` explains one. The names there are thos
 `layer.rename` becomes `layer rename`, and `corner_radius` becomes `--corner-radius`.
 
 `hobel mcp --root <directory>` is something else: a server through which an AI agent works on
-projects. See [mcp.md](mcp.md).
+projects. See [mcp.md](mcp.md). A program built without it does not know the word.
 
 ## What is typed
 

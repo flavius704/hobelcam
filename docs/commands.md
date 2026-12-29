@@ -2,7 +2,7 @@
 
 Generated from the command registry. Do not edit.
 
-Names are those of the protocol and MCP. On the command line, `corner_radius` becomes `--corner-radius`.
+Names are those of the protocol. On the command line, `corner_radius` becomes `--corner-radius`.
 
 Every command that changes the document returns `revision`, `created`, `changed` and `deleted`, and also takes these arguments. In a batch they go with the whole batch. Lists of ids that are too long for one answer are cut short, and `ids_total` says how many there are, `vanished_total` and `gone_total` for those lists. `result.ids` gives all that were created, changed and deleted. An object that stayed as it was is in none of those, and the rest of `vanished` cannot be asked for.
 

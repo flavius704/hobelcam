@@ -568,6 +568,23 @@ private slots:
         QCOMPARE(files(), words({"bad.hbl", "job.hbl"}));
     }
 
+    // A program without the MCP server has no trace of it. With it, --json is refused as an option
+    // that hobel mcp does not have, so no server starts here.
+    void agentServer() {
+        const Ran ran = hobel(words({"mcp", "--root", ".", "--json"}));
+        const QByteArray help = hobel(words({"--help"})).out;
+#ifdef HOBEL_MCP
+        QVERIFY(help.contains("hobel mcp --root"));
+        QVERIFY2(!ran.err.contains("unknown_command"), ran.err);
+#else
+        QVERIFY(!help.toLower().contains("mcp"));
+        QCOMPARE(ran.exit, 2);
+        QCOMPARE(ran.out, QByteArray());
+        QCOMPARE(ran.error().value(str("code")).toString(), str("unknown_command"));
+#endif
+        QVERIFY(!hobel(words({"reference"})).out.toLower().contains("mcp"));
+    }
+
     void batch() {
         makeProject("job.hbl");
         const QByteArray steps =

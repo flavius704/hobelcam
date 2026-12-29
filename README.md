@@ -42,7 +42,24 @@ in another one.
 
 On Windows the window enters itself as the program for `.hbl` files when it starts, unless another one has them.
 
-`build/release/bin/hobel` is the command line. To build for development and run the tests, use the preset `dev`, then
+`build/release/bin/hobel` is the command line, which is also the MCP server.
+
+Parts can be left out with an option in the first command, for example `-DHOBEL_MCP=OFF`. Drawing, files, geometry and
+the command line are always there.
+
+| Option | Default | |
+|---|---|---|
+| `HOBEL_QT6` | `ON` | The window. Without it QtWidgets is not needed. |
+| `HOBEL_TTAT` | `OFF` | Reserved for another interface. |
+| `HOBEL_MCP` | `ON` | The MCP server. |
+| `HOBEL_CAM` | `ON` | Toolpaths. There are none yet, so this and the next two change nothing so far. |
+| `HOBEL_CAM_2D` | `ON` | Toolpaths for milling and cutting in 2D. |
+| `HOBEL_CAM_LASER` | `ON` | Toolpaths for lasers. |
+| `HOBEL_CAM_3D` | `OFF` | Reserved for toolpaths in 3D. |
+
+The preset `drawing` is for development without toolpaths and the MCP server.
+
+To build for development and run the tests, use the preset `dev`, then
 `ctest --preset dev`. The tests also run with Lithuanian number formats and fail without the locale
 `lt_LT.UTF-8`. Some are skipped without Ghostscript or the fonts Noto Sans and DejaVu Sans.
 
