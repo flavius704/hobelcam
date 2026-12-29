@@ -62,6 +62,49 @@ jobs:
       - name: Test
         run: ctest --preset dev -j 2
 
+  # Drawing and the command line have to do without toolpaths, the MCP server and the window. The
+  # Linux job runs all tests, this one those that notice what was left out.
+  drawing:
+    name: Drawing only
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Every test also runs in Lithuanian, which writes a decimal comma.
+      - name: Install Qt, fonts and the second language
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qt6-base-dev ninja-build ccache ghostscript locales fonts-dejavu-core fonts-dejavu-extra fonts-noto-core \
+            desktop-file-utils shared-mime-info
+          sudo locale-gen lt_LT.UTF-8
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: drawing-${{ github.sha }}-${{ github.run_attempt }}
+          restore-keys: drawing-
+      - name: Build
+        id: build
+        run: |
+          cmake --preset drawing -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DHOBEL_TEST_TIME=3
+          cmake --build --preset drawing
+          ccache -s
+      # Before the tests and also after a failed build, so that the next run is quick.
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: always() && steps.build.outcome != 'skipped'
+        with:
+          path: .ccache
+          key: drawing-${{ github.sha }}-${{ github.run_attempt }}
+      - name: Test
+        run: ctest --preset drawing -j 2 -R '^(tst_command|tst_command_line|tst_host|review_moved_recovery|review_cli_ends)\.'
+      - name: Build without the window too
+        run: |
+          cmake --preset drawing -DHOBEL_QT6=OFF -DCMAKE_DISABLE_FIND_PACKAGE_Qt6Widgets=TRUE
+          cmake --build --preset drawing
+          ctest --preset drawing -j 2 -R '^(tst_command_line|review_cli_ends)\.'
+
   windows:
     name: Windows
     runs-on: windows-2025

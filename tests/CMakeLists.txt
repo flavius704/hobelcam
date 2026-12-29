@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: EUPL-1.2
 # The source rules are about QtWidgets too, and take the names of its headers from there.
-if(HOBEL_QT_WINDOW)
+if(HOBEL_QT6)
   find_path(HOBEL_WIDGET_HEADERS NAMES QLabel HINTS ${Qt6Core_INCLUDE_DIRS}
     PATH_SUFFIXES QtWidgets ../QtWidgets REQUIRED)
   add_test(NAME source_rules
@@ -189,10 +189,12 @@ if(UNIX) # hosts are stopped with signals
   hobel_test(tst_text_languages SOURCES unit/tst_text_languages.cpp DEPENDS Qt6::Gui)
   target_compile_definitions(tst_text_languages PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>")
   add_dependencies(tst_text_languages hobel)
-  hobel_test(tst_mcp SOURCES unit/tst_mcp.cpp support/peer.h DEPENDS hobel_hobel)
-  target_compile_definitions(tst_mcp PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>"
-      HOBEL_SLOW_HOST="$<TARGET_FILE:slow_host>" HOBEL_STUB_HOST="$<TARGET_FILE:stub_host>")
-  add_dependencies(tst_mcp hobel slow_host stub_host)
+  if(HOBEL_MCP)
+    hobel_test(tst_mcp SOURCES unit/tst_mcp.cpp support/peer.h DEPENDS hobel_hobel)
+    target_compile_definitions(tst_mcp PRIVATE HOBEL_PROGRAM="$<TARGET_FILE:hobel>"
+        HOBEL_SLOW_HOST="$<TARGET_FILE:slow_host>" HOBEL_STUB_HOST="$<TARGET_FILE:stub_host>")
+    add_dependencies(tst_mcp hobel slow_host stub_host)
+  endif()
   # The protocol's acceptance tests with several clients. They speak it themselves, so without
   # hobel_proto.
   hobel_test(accept_clients SOURCES unit/accept_clients.cpp DEPENDS Qt6::Network)
@@ -322,7 +324,7 @@ add_executable(review_open_offsets unit/review_open_offsets.cpp)
 target_link_libraries(review_open_offsets PRIVATE hobel_flags hobel_doc)
 target_compile_options(review_open_offsets PRIVATE -UQT_NO_CAST_FROM_ASCII)
 add_test(NAME review_open_offsets COMMAND review_open_offsets)
-if(HOBEL_QT_WINDOW)
+if(HOBEL_QT6)
   include(window.cmake)
 endif()
 # Full of command names and arguments, so with plain string literals.
@@ -417,8 +419,8 @@ if(NOT WIN32) # there it would find no fonts
 endif()
 
 # A file that is in no test checks nothing, and nobody notices. Some are only built where there are
-# signals, others only with the window, so this is only looked at where there are both.
-if(UNIX AND HOBEL_QT_WINDOW)
+# signals, others only with the window or the MCP server, so this is only looked at where all are there.
+if(UNIX AND HOBEL_QT6 AND HOBEL_MCP)
   get_property(targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
   set(tested)
   get_property(tests DIRECTORY PROPERTY TESTS)
