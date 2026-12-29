@@ -1083,6 +1083,185 @@ private slots:
                  qPrintable(str("%1 | %2| %3").arg(said, told(expected), told(done))));
     }
 
+    // Several things done before the host answers come to the same as one after the other, or the
+    // window says what was left out. While it closes, and while only the picture is behind.
+    void severalWhileTheHostIsBusy_data() {
+        QTest::addColumn<QString>("tool");
+        QTest::addColumn<QString>("steps");
+        QTest::addColumn<bool>("isClosing");
+        const auto add = [](const char* name, const char* tool, const char* steps) {
+            // While it closes, the menu may not offer Undo.
+            for (const bool isClosing : {true, false})
+                if (!isClosing || !str(steps).contains(u"undo"))
+                    QTest::addRow("%s, %s", name, isClosing ? "closing" : "behind")
+                        << str(tool) << str(steps) << isClosing;
+        };
+        const char* cut = "Scissors";
+        const char* bevel = "Bevel Corners...";
+        const char* nodes = "Edit Nodes";
+        // Two arcs of the same length in the same box.
+        add("a petal", cut, "click 50 40; click 121.2 121.2; click 113.8 113.8");
+        add("a piece, an object and Undo", cut, "click 50 40; click 10 25; click 330 230; undo");
+        add("a piece, then what ends on it", cut, "click 50 40; click 235 10; click 230 25");
+        add("one piece again after another", cut,
+            "click 50 40; click 10 25; click 50 40; click 235 10");
+        add("pieces and Undo", cut, "click 50 40; click 10 25; click 235 10; undo; undo");
+        add("an object twice", cut, "click 50 40; click 330 230; click 330 230");
+        add("corners side by side", bevel, "number 5; click 12 12; click 58 12; click 58 38");
+        add("corners with another number", bevel, "number 5; click 12 12; number 3; click 58 38");
+        add("corners and Undo", bevel, "number 5; click 12 12; click 58 12; click 58 38; undo");
+        add("Undo, then no number", bevel, "number 5; click 12 12; undo; number ; click 58 38");
+        add("a node twice", nodes, "drag 60 40 90 70; drag 60 40 90 80");
+        add("nodes and Undo", nodes, "drag 10 10 5 60; drag 60 40 90 70; undo");
+        add("two nodes", nodes, "drag 10 10 5 60; drag 60 40 90 70");
+        add("nodes together", nodes, "key; click 60 40; shift 60 10; drag 60 40 80 60");
+        add("a node, then another with a key", nodes, "key; drag 60 40 90 70; click 60 10; key");
+        add("a side", nodes, "key; drag 60 25 80 25; drag 60 40 90 70");
+        add("a node of a side that went", nodes, "key; drag 60 25 80 25; drag 10 40 5 60");
+        add("a node after it was removed", nodes, "remove; drag 10 10 5 60; drag 60 40 90 70");
+        add("two nodes and a frame", nodes, "key; drag 60 40 90 70; drag 300 300 5 35; key");
+    }
+    void severalWhileTheHostIsBusy() {
+        QFETCH(const QString, tool);
+        QFETCH(const QString, steps);
+        QFETCH(const bool, isClosing);
+        QStringList said;
+        const auto shapes = [&](bool isOneByOne) {
+            std::vector<geom::Contour> all;
+            Workshop shop(3);
+            const auto drawn = [&](const char* name, const QJsonObject& args) {
+                return run(shop.project(), name, args).isEmpty();
+            };
+            if (!drawn("transform.move", obj({{"objects", "v2"}, {"by", QJsonArray{-75, 10}}})) ||
+                !drawn("draw.line", obj({{"on", "l1"},
+                                         {"from", QJsonArray{210, 25}},
+                                         {"to", QJsonArray{260, 25}}})) ||
+                !shop.settles())
+                return all;
+            if (tool == u"Scissors") {
+                for (const double at : {100.0, 135.0})
+                    if (!drawn("draw.circle",
+                               obj({{"on", "l1"}, {"centre", QJsonArray{at, at}}, {"radius", 30}})))
+                        return all;
+                // One that meets others at its ends only.
+                for (const double x : {300.0, 360.0})
+                    if (!drawn("draw.line", obj({{"on", "l1"},
+                                                 {"from", QJsonArray{x, 200}},
+                                                 {"to", QJsonArray{x, 260}}})))
+                        return all;
+                if (!drawn("draw.line", obj({{"on", "l1"},
+                                             {"from", QJsonArray{300, 230}},
+                                             {"to", QJsonArray{360, 230}}})))
+                    return all;
+            }
+            if (!shop.settles())
+                return all;
+            shop.click({10, 25});
+            action(shop.window, tool.toUtf8().constData())->trigger();
+            if (!shop.settles())
+                return all;
+            if (tool == u"Edit Nodes")
+                shop.click({10, 10});
+            if (!shop.settles())
+                return all;
+            QTest::qWait(100);
+            const auto act = [&](const QString& step) {
+                const QStringList words = step.trimmed().split(u' ');
+                const auto place = [&](int from) {
+                    return geom::Vec2{words[from].toDouble(), words[from + 1].toDouble()};
+                };
+                const QString& what = words[0];
+                if (what == u"click") {
+                    shop.go(place(1));
+                    shop.click(place(1));
+                } else if (what == u"shift") {
+                    shop.click(place(1), Qt::ShiftModifier);
+                } else if (what == u"drag") {
+                    shop.press(place(1));
+                    shop.go((place(1) + place(3)) * 0.5);
+                    shop.go(place(3));
+                    shop.release(place(3));
+                } else if (what == u"key") {
+                    shop.key(Qt::Key_Left);
+                } else if (what == u"remove") {
+                    shop.key(Qt::Key_Backspace);
+                } else if (what == u"undo") {
+                    action(shop.window, "Undo")->trigger();
+                } else if (what == u"number") {
+                    for (QLineEdit* one :
+                         shop.window.project(0)->findChildren<QLineEdit*>(str("number")))
+                        if (!one->parentWidget()->isHidden())
+                            one->setText(words.value(1));
+                }
+            };
+            shop.messages.clear();
+            const QStringList each = steps.split(u';');
+            if (isOneByOne) {
+                for (const QString& step : each) {
+                    act(step);
+                    if (!shop.settles())
+                        return all;
+                    QTest::qWait(50);
+                }
+            } else {
+                {
+                    const Hold hold(shop);
+                    if (isClosing) {
+                        action(shop.window, "Close Project")->trigger();
+                        if (!until([&] {
+                                return shop.project().state() == ProjectClient::State::Closing;
+                            }))
+                            return all;
+                    }
+                    for (const QString& step : each)
+                        act(step);
+                }
+                if (isClosing) {
+                    QMessageBox* box = question(shop.window);
+                    if (!box || !ReviewWindowOlder::press(box, "Cancel"))
+                        return all;
+                }
+            }
+            for (int i = 0; i < 3; ++i) {
+                if (!shop.settles())
+                    return all;
+                QTest::qWait(200);
+            }
+            said = shop.messages;
+            for (const proto::ViewSheet& sheet : shop.project().view()->sheets)
+                for (const proto::ViewLayer& layer : sheet.layers)
+                    for (const proto::DrawablePtr& one : layer.drawables)
+                        all.insert(all.end(), one->contours.begin(), one->contours.end());
+            return all;
+        };
+        const auto told = [](const std::vector<geom::Contour>& all) {
+            QString text;
+            for (const geom::Contour& each : all) {
+                const geom::Bounds box = each.bounds();
+                text += str("[%1: %2 %3 to %4 %5, %6] ")
+                            .arg(each.segments().size())
+                            .arg(box.min.x)
+                            .arg(box.min.y)
+                            .arg(box.max.x)
+                            .arg(box.max.y)
+                            .arg(each.length());
+            }
+            return text;
+        };
+        const std::vector<geom::Contour> expected = shapes(true);
+        const QStringList before = said;
+        QVERIFY(!expected.empty());
+        const std::vector<geom::Contour> done = shapes(false);
+        QVERIFY(!done.empty());
+        if (qEnvironmentVariableIsSet("REVIEW_TELLS"))
+            qInfo().noquote() << (done == expected ? "same" : "different")
+                              << "\n one by one:" << told(expected) << before
+                              << "\n at once:   " << told(done) << said;
+        // One message more than otherwise says that something was left out.
+        if (done != expected && said.size() <= before.size())
+            QFAIL(qPrintable(str("%1\n%2\n%3").arg(told(expected), told(done), said.join(u'|'))));
+    }
+
     // Numbers are an order like any other.
     void numbersBehindTheClose() {
         Workshop shop(1);
