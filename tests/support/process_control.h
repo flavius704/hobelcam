@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <array>
 #include <memory>
+#include <utility>
 #include <vector>
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -54,6 +55,13 @@ inline bool hasEnded(HANDLE handle) {
     return ::WaitForSingleObject(handle, 0) == WAIT_OBJECT_0;
 }
 
+// The same for a thread that has just refused something. It does so shortly before its end is told,
+// so it is given a moment.
+inline bool wasEnding(HANDLE thread) {
+    constexpr DWORD kMoment = 200; // ms
+    return ::WaitForSingleObject(thread, kMoment) == WAIT_OBJECT_0;
+}
+
 // Calls `act` with the number of every thread of the process. False if they cannot be listed.
 template <typename Act> bool eachThread(DWORD process, Act act) {
     const Handle list = owned(::CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0));
@@ -84,35 +92,39 @@ public:
     bool kill() const { return m_handle && ::TerminateProcess(m_handle.get(), 1) != 0; }
     bool hasEnded() const { return m_handle ? detail::hasEnded(m_handle.get()) : m_isNobody; }
 
-    // Held twice is held once, as with signals. All of it is held or nothing.
+    // Held twice is held once, as with signals. If it does not work, all is as before.
     bool hold() const {
         if (hasEnded())
             return false;
         bool isAll = true;
         // A thread that still runs can start another one, so until there is no new one.
         std::vector<DWORD> held;
+        std::vector<detail::Handle> mine; // of these the ones that were going until now
         for (bool isNew = true; isNew;) {
             isNew = false;
             const bool isListed = detail::eachThread(m_pid, [&](DWORD thread) {
                 if (std::ranges::find(held, thread) != held.end())
                     return;
-                const auto handle = openThread(thread);
+                auto handle = openThread(thread);
                 if (!handle) {
                     isAll = isAll && ::GetLastError() == ERROR_INVALID_PARAMETER; // it has ended
                     return;
                 }
                 const DWORD before = ::SuspendThread(handle.get());
                 if (before == kFailed) {
-                    isAll = isAll && detail::hasEnded(handle.get());
+                    isAll = isAll && detail::wasEnding(handle.get());
                     return;
                 }
                 if (before > 0)
                     ::ResumeThread(handle.get());
+                else
+                    mine.push_back(std::move(handle));
                 held.push_back(thread);
                 isNew = true;
             });
             if (!isListed || !isAll) {
-                (void)goOn();
+                for (const auto& thread : mine)
+                    ::ResumeThread(thread.get());
                 return false;
             }
         }
@@ -127,7 +139,7 @@ public:
             if (!handle)
                 isAll = isAll && ::GetLastError() == ERROR_INVALID_PARAMETER; // it has ended
             else if (::ResumeThread(handle.get()) == kFailed)
-                isAll = isAll && detail::hasEnded(handle.get());
+                isAll = isAll && detail::wasEnding(handle.get());
         });
         return isListed && isAll;
     }
