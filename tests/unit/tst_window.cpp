@@ -6996,12 +6996,6 @@ private slots:
         QCOMPARE(writing.shape(0)[str("letter_spacing")].toDouble(), 0.075);
         const auto& made = contoursOf(shop, 0);
         QCOMPARE(made.size(), shown.letters->contours.size());
-#ifdef Q_OS_WIN
-        // Qt's own reader puts a mark at the wrong height where the font gives its place by a point
-        // of the outline, as here for the macron. The host, which uses the system, does not.
-        if (QTest::currentDataTag() == QByteArrayView("combining marks"))
-            QEXPECT_FAIL("", "Qt's own reader of fonts sets this macron too low", Abort);
-#endif
         for (std::size_t i = 0; i < made.size(); ++i) {
             const geom::Bounds one = made[i].bounds();
             const geom::Bounds other = shown.letters->contours[i].bounds();
