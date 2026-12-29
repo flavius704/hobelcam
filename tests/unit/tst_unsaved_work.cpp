@@ -15,6 +15,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QLabel>
 #include <QMessageBox>
 #include <QTemporaryDir>
@@ -206,6 +207,9 @@ class UnsavedWork : public QObject {
     QStringList m_story;       // of the round, for whoever reads the log
 
     QString file(const char* name) const { return m_dir->path() + u'/' + str(name); }
+    // The one that is made for quitting. Not by the whole path: a client has it folded where the
+    // system ignores case.
+    static bool isSecond(const QString& path) { return QFileInfo(path).fileName() == u"c.hbl"; }
     static Hosts hosts() { return {proto::Registry::open().value(), str(HOBEL_PROGRAM), {}}; }
 
     static bool draw(const ProjectTab* tab, int count) {
@@ -536,7 +540,7 @@ class UnsavedWork : public QObject {
         // All that was on the screen counts, also what was drawn after `m_work` was written down.
         if (wasSeen)
             for (auto& [name, objects] : m_work)
-                if ((name == file("c.hbl")) == (front->client().path() == file("c.hbl"))) {
+                if (isSecond(name) == isSecond(front->client().path())) {
                     objects = std::max(objects, objectsIn(front->client()));
                     m_story << str("%1 shown").arg(objects);
                 }
@@ -570,7 +574,7 @@ class UnsavedWork : public QObject {
             const ProjectTab* tab = nullptr;
             for (int i = 0; m_window && i < m_window->projectCount(); ++i) {
                 const QString now = m_window->project(i)->client().path();
-                const bool isOther = (name == file("c.hbl")) != (now == file("c.hbl"));
+                const bool isOther = isSecond(name) != isSecond(now);
                 tab = isOther ? tab : m_window->project(i);
             }
             if (tab) {
@@ -589,7 +593,7 @@ class UnsavedWork : public QObject {
             int most = -1;
             QString where = str("nowhere");
             for (const QString& path : m_paths) {
-                if ((name == file("c.hbl")) != (path == file("c.hbl")))
+                if (isSecond(name) != isSecond(path))
                     continue;
                 QString found;
                 if (const int kept = isKept(path, found); kept > most) {
