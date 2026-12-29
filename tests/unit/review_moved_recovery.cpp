@@ -218,8 +218,14 @@ private slots:
         QVERIFY(ran.err.contains("other.hbl"));
         QVERIFY(!ran.err.contains("job.hbl"));
         QVERIFY(list.out.contains("other.hbl"));
+        // What the test may do itself, to tell the program's fault from one of the rights.
+        const bool canMake = QFile::copy(file("other.hbl"), file("mine"));
+        const bool canRemove = QFile::remove(file("mine"));
+        const bool canChange = QFile(file("other.hbl")).open(QIODevice::ReadWrite);
         const Ran later = hobel("project recover other.hbl");
-        QVERIFY2(later.exit == 0, later.err + later.out);
+        QVERIFY2(later.exit == 0, "make " + QByteArray::number(canMake) + ", remove " +
+                                      QByteArray::number(canRemove) + ", change " +
+                                      QByteArray::number(canChange) + ": " + later.err + later.out);
         QVERIFY(isIn("other.hbl", "Ash"));
         QCOMPARE(bytesOf(file("job.hbl")), m_job);
     }

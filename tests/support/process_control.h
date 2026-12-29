@@ -155,6 +155,47 @@ private:
     bool m_isNobody;
 };
 
+namespace detail {
+
+constexpr DWORD kNothingNew = FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY | FILE_DELETE_CHILD;
+
+// An administrator may have the right to restore files, and whoever has it switched on makes and
+// renames folders wherever they like. Programs that are started later get what is left.
+inline void restoreNothing() {
+    HANDLE token = nullptr;
+    if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &token))
+        return;
+    for (const wchar_t* name : {SE_RESTORE_NAME, SE_BACKUP_NAME}) {
+        TOKEN_PRIVILEGES one{};
+        one.PrivilegeCount = 1;
+        if (::LookupPrivilegeValueW(nullptr, name, &one.Privileges[0].Luid))
+            ::AdjustTokenPrivileges(token, FALSE, &one, 0, nullptr, nullptr);
+    }
+    ::CloseHandle(token);
+}
+
+inline bool isOurs(PACL entries, DWORD index, PSID everyone) {
+    void* entry = nullptr;
+    if (!::GetAce(entries, index, &entry))
+        return false;
+    auto* const denied = static_cast<ACCESS_DENIED_ACE*>(entry);
+    return denied->Header.AceType == ACCESS_DENIED_ACE_TYPE && denied->Header.AceFlags == 0 &&
+           denied->Mask == kNothingNew && ::EqualSid(&denied->SidStart, everyone);
+}
+
+// SetNamedSecurityInfoW would work out the rights of all that is in the folder again.
+inline bool setRights(const std::wstring& folder, PACL entries, bool areInherited) {
+    SECURITY_DESCRIPTOR rights{};
+    const auto inherited =
+        static_cast<SECURITY_DESCRIPTOR_CONTROL>(SE_DACL_AUTO_INHERITED | SE_DACL_AUTO_INHERIT_REQ);
+    return ::InitializeSecurityDescriptor(&rights, SECURITY_DESCRIPTOR_REVISION) &&
+           ::SetSecurityDescriptorDacl(&rights, TRUE, entries, FALSE) &&
+           (!areInherited || ::SetSecurityDescriptorControl(&rights, inherited, inherited)) &&
+           ::SetFileSecurityW(folder.c_str(), DACL_SECURITY_INFORMATION, &rights);
+}
+
+} // namespace detail
+
 // Whether files can be made, renamed and removed in a folder. Those in it stay as they are.
 inline bool letWriteInto(const QString& folder, bool isAllowed) {
     std::wstring name = QDir::toNativeSeparators(folder).toStdWString();
@@ -163,24 +204,32 @@ inline bool letWriteInto(const QString& folder, bool isAllowed) {
     if (::GetNamedSecurityInfoW(name.data(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr,
                                 nullptr, &old, nullptr, &all) != ERROR_SUCCESS)
         return false;
+    SECURITY_DESCRIPTOR_CONTROL control = 0;
+    DWORD revision = 0;
     // By its number, as the name of everyone depends on the language of the system.
     std::array<BYTE, SECURITY_MAX_SID_SIZE> everyone{};
     DWORD size = static_cast<DWORD>(everyone.size());
-    if (!::CreateWellKnownSid(WinWorldSid, nullptr, everyone.data(), &size)) {
-        ::LocalFree(all);
-        return false;
+    bool isDone = ::GetSecurityDescriptorControl(all, &control, &revision) &&
+                  ::CreateWellKnownSid(WinWorldSid, nullptr, everyone.data(), &size);
+    const bool areInherited = (control & SE_DACL_AUTO_INHERITED) != 0;
+    if (isDone && isAllowed) {
+        // Only what was added here: everyone can have had rights before.
+        for (DWORD i = old ? old->AceCount : 0; i-- > 0;)
+            if (detail::isOurs(old, i, everyone.data()))
+                isDone = ::DeleteAce(old, i) && isDone;
+        isDone = isDone && detail::setRights(name, old, areInherited);
+    } else if (isDone) {
+        detail::restoreNothing();
+        EXPLICIT_ACCESSW entry{};
+        entry.grfAccessPermissions = detail::kNothingNew;
+        entry.grfAccessMode = DENY_ACCESS;
+        entry.grfInheritance = NO_INHERITANCE;
+        ::BuildTrusteeWithSidW(&entry.Trustee, everyone.data());
+        PACL changed = nullptr;
+        isDone = ::SetEntriesInAclW(1, &entry, old, &changed) == ERROR_SUCCESS &&
+                 detail::setRights(name, changed, areInherited);
+        ::LocalFree(changed);
     }
-    EXPLICIT_ACCESSW entry{};
-    entry.grfAccessPermissions = FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY | FILE_DELETE_CHILD;
-    entry.grfAccessMode = isAllowed ? REVOKE_ACCESS : DENY_ACCESS;
-    entry.grfInheritance = NO_INHERITANCE;
-    ::BuildTrusteeWithSidW(&entry.Trustee, everyone.data());
-    PACL changed = nullptr;
-    const bool isDone =
-        ::SetEntriesInAclW(1, &entry, old, &changed) == ERROR_SUCCESS &&
-        ::SetNamedSecurityInfoW(name.data(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr,
-                                nullptr, changed, nullptr) == ERROR_SUCCESS;
-    ::LocalFree(changed);
     ::LocalFree(all);
     return isDone;
 }
