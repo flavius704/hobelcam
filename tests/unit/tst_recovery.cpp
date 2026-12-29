@@ -8,6 +8,7 @@
 #include "io/staged_file.h"
 #include "io/zip.h"
 #include "proto/host_finder.h"
+#include "support/links.h"
 #include "support/peer.h"
 #include "support/test_main.h"
 
@@ -709,14 +710,10 @@ private slots:
         QCOMPARE(offered().size(), 2);
     }
 
-    // Something else at the place of a project: a link, or a folder where Qt would only make a
-    // shortcut.
+    // Something else at the place of a project: a link, or a folder for a user who may not make
+    // one.
     static bool anotherAt(const QString& what, const QString& place) {
-#ifdef Q_OS_WIN
-        return QFile::exists(what) && QDir().mkdir(place);
-#else
-        return QFile::link(what, place);
-#endif
+        return canMakeLinks() ? makeLink(what, place) : QDir().mkdir(place);
     }
     static bool isTakenAway(const QString& place) {
         return QFile::remove(place) || QDir().rmdir(place);
@@ -967,7 +964,8 @@ private slots:
         write(folder + str("/foreign.journal"), QByteArray(5000, 'x'));
         write(folder + str("/zeros.journal"), QByteArray(5000, '\0'));
         QVERIFY(QDir(folder).mkdir(str("folder.journal")));
-        QVERIFY(QFile::link(str("/nowhere"), folder + str("/link.journal")));
+        if (canMakeLinks())
+            QVERIFY(makeLink(str("/nowhere"), folder + str("/link.journal")));
         QVERIFY(QFile::copy(journalOf(path("a.hbl")), journalOf(path("a.hbl")) + str(".new")));
         QCOMPARE(offered().size(), 2);
 #ifdef Q_OS_UNIX

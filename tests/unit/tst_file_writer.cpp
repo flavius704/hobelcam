@@ -5,6 +5,7 @@
 #include "doc_samples.h"
 #include "hobel/file_reader.h"
 #include "hobel/file_writer.h"
+#include "support/links.h"
 #include "support/test_main.h"
 
 #include <QDir>
@@ -15,7 +16,9 @@
 
 using namespace hobel;
 using namespace hobel::doc;
+using hobel::test::canMakeLinks;
 using hobel::test::layer;
+using hobel::test::makeLink;
 using hobel::test::sheet;
 using hobel::test::square;
 using namespace Qt::StringLiterals;
@@ -171,14 +174,16 @@ private slots:
 #ifdef Q_OS_UNIX
         QCOMPARE(refusal(run(u"/dev/null"_s, {{u"overwrite"_s, true}, {u"format"_s, u"svg"_s}})),
                  u"not_a_file file");
+#endif
+        if (!canMakeLinks())
+            QSKIP("This user may not make links.");
         const QString target = write(u"target"_s, "target");
-        QVERIFY(QFile::link(target, path(u"link.svg"_s)));
+        QVERIFY(makeLink(target, path(u"link.svg"_s)));
         QCOMPARE(refusal(run(path(u"link.svg"_s), overwrite)), u"not_a_file file");
         QCOMPARE(content(target), "target");
-        QVERIFY(QFile::link(path(u"nothing"_s), path(u"broken.svg"_s)));
+        QVERIFY(makeLink(path(u"nothing"_s), path(u"broken.svg"_s)));
         QCOMPARE(refusal(run(path(u"broken.svg"_s), overwrite)), u"not_a_file file");
         QVERIFY(!QFileInfo::exists(path(u"nothing"_s)));
-#endif
     }
 
     // Whenever it is, nothing is there afterwards and nothing is replaced.

@@ -2,6 +2,7 @@
 #include "io/disk.h"
 #include "io/hbl_format.h"
 #include "io/staged_file.h"
+#include "support/links.h"
 #include "support/test_main.h"
 
 #include <QCryptographicHash>
@@ -31,6 +32,8 @@
 #endif
 
 using namespace hobel::io;
+using hobel::test::canMakeLinks;
+using hobel::test::makeLink;
 
 namespace {
 
@@ -293,7 +296,7 @@ private slots:
         QVERIFY(QFile::setPermissions(file, kept));
         // A link stays one, and what it leads to is replaced.
         const QString link = m_dir->filePath(str("link"));
-        QVERIFY(QFile::link(file, link));
+        QVERIFY(makeLink(file, link));
         StagedFile staged(link);
         QVERIFY(!staged.writeBytes("fourth", goesOn));
         QVERIFY(!staged.replace());
@@ -450,7 +453,7 @@ private slots:
         QCOMPARE(bytesOf(file), "relative");
         QVERIFY(QDir(m_dir->path()).mkdir(str("inside")));
         const QString link = m_dir->filePath(str("inside/link"));
-        QVERIFY(QFile::link(str("../") + name, link));
+        QVERIFY(makeLink(str("../") + name, link));
         QVERIFY(save(link, "by link"));
         QVERIFY(QFileInfo(link).isSymLink());
         QCOMPARE(bytesOf(file), "by link");
@@ -469,13 +472,12 @@ private slots:
     // A link to a link to a file that is not there yet.
     void linksToNothing_data() { anyNameTheSame_data(); }
     void linksToNothing() {
-#ifdef Q_OS_WIN
-        QSKIP("Links work differently there.");
-#else
+        if (!canMakeLinks())
+            QSKIP("This user may not make links.");
         QFETCH(const int, length);
         const QString file = m_dir->filePath(QString(length, u'x'));
-        QVERIFY(QFile::link(file, m_dir->filePath(str("second"))));
-        QVERIFY(QFile::link(m_dir->filePath(str("second")), m_dir->filePath(str("first"))));
+        QVERIFY(makeLink(file, m_dir->filePath(str("second"))));
+        QVERIFY(makeLink(m_dir->filePath(str("second")), m_dir->filePath(str("first"))));
         for (const char* text : {"once", "again"}) {
             StagedFile staged(m_dir->filePath(str("first")));
             const auto error = staged.writeBytes(text, goesOn);
@@ -485,7 +487,39 @@ private slots:
             QVERIFY(QFileInfo(m_dir->filePath(str("first"))).isSymLink());
             QVERIFY(QFileInfo(m_dir->filePath(str("second"))).isSymLink());
         }
-#endif
+    }
+
+    // The link stays one, and what it leads to is replaced.
+    void throughALink_data() {
+        QTest::addColumn<QString>("to");
+        QTest::addColumn<QString>("at");
+        QTest::newRow("beside it") << str("a.hbl") << str("link.hbl");
+        QTest::newRow("in another folder") << str("../a.hbl") << str("inside/link.hbl");
+        QTest::newRow("through a folder") << str("inside") << str("folder");
+    }
+    void throughALink() {
+        if (!canMakeLinks())
+            QSKIP("This user may not make links.");
+        QFETCH(const QString, to);
+        QFETCH(const QString, at);
+        const bool isFolder = to == u"inside";
+        QVERIFY(QDir(m_dir->path()).mkdir(str("inside")));
+        const QString file = m_dir->filePath(isFolder ? str("inside/a.hbl") : str("a.hbl"));
+        const QString link = m_dir->filePath(at);
+        QVERIFY(makeLink(to, link));
+        const QString typed = isFolder ? link + str("/a.hbl") : link;
+        for (const char* text : {"once", "again"}) {
+            StagedFile staged(typed);
+            QVERIFY(!staged.writeBytes(text, goesOn));
+            QVERIFY(!staged.replace());
+            QVERIFY(QFileInfo(link).isSymLink());
+            QCOMPARE(bytesOf(file), text);
+            const auto names = [&](const QString& folder) {
+                return QDir(m_dir->filePath(folder)).entryList(QDir::Files | QDir::Hidden).size();
+            };
+            // With the file that every test finds, and the link if it is to a file.
+            QCOMPARE(names(str(".")) + names(str("inside")), isFolder ? 2 : 3);
+        }
     }
 
     // Not Unicode. Whether it can be saved is up to the system, but it must not throw.
@@ -594,16 +628,20 @@ private slots:
         };
         QVERIFY(write(folder + start + str("0123456789abcdef")));
         QVERIFY(write(m_dir->filePath(str("other"))));
-#ifndef Q_OS_WIN
-        QVERIFY(QFile::link(str("../other"), folder + start + str("ffffffffffffffff")));
-#endif
+        if (canMakeLinks())
+            QVERIFY(makeLink(str("../other"), folder + start + str("ffffffffffffffff")));
         QVERIFY(QDir().mkpath(folder + start + str("aaaaaaaaaaaaaaaa")));
         StagedFile staged(folder + u'/' + name);
         QVERIFY(!staged.writeBytes("text", goesOn));
         QVERIFY(!staged.replace());
         QCOMPARE(bytesOf(m_dir->filePath(str("other"))), "kept");
         const auto all = QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot;
-        QCOMPARE(QDir(folder).entryList(all).size(), 2); // the file and the folder
+        QStringList left = QDir(folder).entryList(all);
+#ifdef Q_OS_WIN
+        // Only old ones go, and the system may take the link for as new as it is.
+        left.removeAll((start + str("ffffffffffffffff")).sliced(1));
+#endif
+        QCOMPARE(left.size(), 2); // the file and the folder
     }
 
     // Windows takes this only if it is asked in its own way.

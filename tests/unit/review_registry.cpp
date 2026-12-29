@@ -4,6 +4,7 @@
 #include "proto/host_finder.h"
 #include "proto/message.h"
 #include "proto/registry.h"
+#include "support/links.h"
 #include "support/test_main.h"
 
 #include <QDir>
@@ -41,6 +42,8 @@
 
 using namespace hobel;
 using namespace hobel::proto;
+using hobel::test::canMakeLinks;
+using hobel::test::makeLink;
 using namespace std::chrono_literals;
 using For = ProjectPath::For;
 
@@ -252,7 +255,7 @@ private slots:
     // Ways to type a path that are left to the system.
     void typedPaths() {
         QVERIFY(QDir(m_dir->path()).mkpath(QStringLiteral("far/inner")));
-        QVERIFY(QFile::link(file(QStringLiteral("far/inner")), file(QStringLiteral("link"))));
+        QVERIFY(makeLink(file(QStringLiteral("far/inner")), file(QStringLiteral("link"))));
         const ProjectPath path = project();
         const QString dir = m_dir->path();
         const QStringList same{
@@ -297,7 +300,7 @@ private slots:
     // "link/.." is the folder above the link's target, for the system and every other program.
     void dotsAfterLink() {
         QVERIFY(QDir(m_dir->path()).mkpath(QStringLiteral("far/inner")));
-        QVERIFY(QFile::link(file(QStringLiteral("far/inner")), file(QStringLiteral("link"))));
+        QVERIFY(makeLink(file(QStringLiteral("far/inner")), file(QStringLiteral("link"))));
         write(file(QStringLiteral("job.hbl")), "near");
         write(file(QStringLiteral("far/job.hbl")), "far");
         const QString typed = file(QStringLiteral("link/../job.hbl"));
@@ -357,7 +360,7 @@ private slots:
     void otherEntries() {
         QCOMPARE(::mkfifo(file(QStringLiteral("pipe")).toUtf8().constData(), 0600), 0);
         QCOMPARE(codeOf(file(QStringLiteral("pipe")), For::Existing), QStringLiteral("not_a_file"));
-        QVERIFY(QFile::link(file(QStringLiteral("loop")), file(QStringLiteral("loop"))));
+        QVERIFY(makeLink(file(QStringLiteral("loop")), file(QStringLiteral("loop"))));
         QVERIFY(!codeOf(file(QStringLiteral("loop")), For::Existing).isEmpty());
         QCOMPARE(codeOf(file(QStringLiteral("loop/new")), For::New), QStringLiteral("not_found"));
         QCOMPARE(codeOf(QStringLiteral("/"), For::New), QStringLiteral("not_a_file"));
@@ -1192,8 +1195,7 @@ private slots:
         host.emplace(registry(), path,
                      [&](QLocalSocket& socket, int) { socket.write(host->welcome()); });
         QVERIFY(listenPrivately(host->server, file(QStringLiteral("elsewhere"))));
-        QVERIFY(
-            QFile::link(file(QStringLiteral("elsewhere")), host->registration->address().value()));
+        QVERIFY(makeLink(file(QStringLiteral("elsewhere")), host->registration->address().value()));
         QVERIFY(!host->registration->publish());
         const auto client = look(registry(), path, {.total = 1200ms});
         QTRY_VERIFY_WITH_TIMEOUT(client->isDone(), 15000);
@@ -1273,15 +1275,18 @@ private slots:
                 << QDir(folder()).entryList(QDir::AllEntries | QDir::System | QDir::Hidden |
                                             QDir::NoDotAndDotDot);
     }
+#endif
 
     // Clients that spell the path in different ways race for a host.
     void spellingsRace() {
+        if (!canMakeLinks())
+            QSKIP("This user may not make links.");
         QVERIFY(QDir(m_dir->path()).mkpath(QString::fromUtf8("Ąžuolas/x")));
         const QString name = QString::fromUtf8("Ąžuolas/Lenta.hbl");
         project(name);
-        QVERIFY(QFile::link(file(name), file(QStringLiteral("l.hbl"))));
-        QVERIFY(QFile::link(file(QString::fromUtf8("Ąžuolas")), file(QStringLiteral("d"))));
-        QVERIFY(QFile::link(file(QStringLiteral("l.hbl")), file(QStringLiteral("ll.hbl"))));
+        QVERIFY(makeLink(file(name), file(QStringLiteral("l.hbl"))));
+        QVERIFY(makeLink(file(QString::fromUtf8("Ąžuolas")), file(QStringLiteral("d"))));
+        QVERIFY(makeLink(file(QStringLiteral("l.hbl")), file(QStringLiteral("ll.hbl"))));
         std::vector<std::unique_ptr<Client>> clients;
         for (const QString& other :
              {name, QStringLiteral("l.hbl"), QStringLiteral("ll.hbl"),
@@ -1295,7 +1300,16 @@ private slots:
             QCOMPARE(client->connection->host, clients.front()->connection->host);
         }
     }
-#endif
+
+    // Nobody can say which file that is.
+    void linkInACircle() {
+        if (!canMakeLinks())
+            QSKIP("This user may not make links.");
+        QVERIFY(makeLink(file(QStringLiteral("loop")), file(QStringLiteral("loop"))));
+        QVERIFY(!codeOf(file(QStringLiteral("loop")), For::Existing).isEmpty());
+        QVERIFY(!codeOf(file(QStringLiteral("loop")), For::New).isEmpty());
+        QCOMPARE(codeOf(file(QStringLiteral("loop/new")), For::New), QStringLiteral("not_found"));
+    }
 };
 
 HOBEL_TEST_MAIN(RegistryReview)

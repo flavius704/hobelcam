@@ -4,6 +4,7 @@
 #include "io/hbl_read.h"
 #include "io/zip.h"
 #include "proto/host_finder.h"
+#include "support/links.h"
 #include "support/peer.h"
 #include "support/test_parts.h"
 
@@ -634,29 +635,29 @@ private slots:
     }
 
     void links() {
-#ifdef Q_OS_WIN
-        QSKIP("What Qt makes there is a shortcut, which is a file like others.");
-#endif
+        if (!canMakeLinks())
+            QSKIP("This user may not make links.");
         auto gui = edited();
         QVERIFY(gui && QDir(m_dir->path()).mkdir(str("jobs")));
-        QVERIFY(QFile::link(file("jobs"), file("folder")));
+        QVERIFY(makeLink(file("jobs"), file("folder")));
         QCOMPARE(doneAt(saveAs(*gui, str("folder/a.hbl"))), 2);
-        QCOMPARE(gui->next("session.file")->value(str("path")), file("jobs/a.hbl"));
+        QCOMPARE(gui->next("session.file")->value(str("path")),
+                 existing(str("jobs/a.hbl")).shared());
 
         // Leads nowhere, and to a file of somebody else.
-        QVERIFY(QFile::link(file("nowhere"), file("dangling")));
+        QVERIFY(makeLink(file("nowhere"), file("dangling")));
         QCOMPARE(codeOf(saveAs(*gui, str("dangling"), true)), str("already_exists"));
         write(file("theirs"), "of somebody else");
-        QVERIFY(QFile::link(file("theirs"), file("link")));
+        QVERIFY(makeLink(file("theirs"), file("link")));
         QCOMPARE(codeOf(saveAs(*gui, str("link"))), str("already_exists"));
         QCOMPARE(bytesOf(file("theirs")), "of somebody else");
         auto other = start(existing(str("job.hbl")), Mode::Open);
-        QVERIFY(other && QFile::link(file("job.hbl"), file("open")));
+        QVERIFY(other && makeLink(file("job.hbl"), file("open")));
         const QByteArray open = bytesOf(file("job.hbl"));
         QCOMPARE(codeOf(saveAs(*gui, str("open"), true)), str("busy"));
         QCOMPARE(bytesOf(file("job.hbl")), open);
         QCOMPARE(doneAt(saveAs(*gui, str("link"), true)), 2);
-        QCOMPARE(gui->next("session.file")->value(str("path")), file("theirs"));
+        QCOMPARE(gui->next("session.file")->value(str("path")), existing(str("theirs")).shared());
         QVERIFY(QFileInfo(file("link")).isSymLink());
         QCOMPARE(objectsIn(file("theirs")), 2);
     }
@@ -691,7 +692,7 @@ private slots:
         QCOMPARE(::link(QFile::encodeName(file("job.hbl")).constData(),
                         QFile::encodeName(file("backup.hbl")).constData()),
                  0);
-        QVERIFY(QFile::link(m_dir->path(), file("folder")));
+        QVERIFY(makeLink(m_dir->path(), file("folder")));
         for (const bool overwrite : {false, true}) {
             QCOMPARE(codeOf(saveAs(*gui, str("backup.hbl"), overwrite)), str("several_names"));
             QCOMPARE(codeOf(saveAs(*stranger, str("job.hbl"), overwrite)), str("several_names"));
@@ -771,14 +772,13 @@ private slots:
     // Someone moves the jobs to another disk and leaves a link. The path then belongs to another
     // lock, and a second host may have the file.
     void folderBecomesALink() {
-#ifdef Q_OS_WIN
-        QSKIP("What Qt makes there is a shortcut, which is a file like others.");
-#endif
+        if (!canMakeLinks())
+            QSKIP("This user may not make links.");
         QVERIFY(QDir(m_dir->path()).mkdir(str("jobs")));
         auto gui = start(fresh(str("jobs/job.hbl")), Mode::New);
         QVERIFY(gui && doneAt(draw(*gui)) == 1 && doneAt(save(*gui)) == 1);
         QVERIFY(QFile::rename(file("jobs"), file("moved")) &&
-                QFile::link(file("moved"), file("jobs")));
+                makeLink(file("moved"), file("jobs")));
         auto other = start(existing(str("jobs/job.hbl")), Mode::Open);
         QVERIFY(other && other->record.instance != gui->record.instance);
         // Whoever saves second is told, so nothing gets lost without a question.
@@ -917,13 +917,12 @@ private slots:
                 QTest::addRow("%s as %s", what, typed) << str(what) << str(typed);
     }
     void ownPathIsSomethingElse() {
-#ifdef Q_OS_WIN
-        QSKIP("What Qt makes there is a shortcut, which is a file like others.");
-#endif
+        if (!canMakeLinks())
+            QSKIP("This user may not make links.");
         QFETCH(QString, what);
         QFETCH(QString, typed);
         auto gui = edited();
-        QVERIFY(gui && QFile::link(m_dir->path(), file("folder")));
+        QVERIFY(gui && makeLink(m_dir->path(), file("folder")));
         QByteArray saved = bytesOf(file("job.hbl"));
         write(file("theirs"), "of somebody else");
         QVERIFY(QDir(m_dir->path()).mkdir(str("jobs")));
@@ -931,11 +930,11 @@ private slots:
             (void)QDir(m_dir->path()).rmdir(str("job.hbl"));
             (void)QFile::remove(file("job.hbl"));
             if (what == u"dangling link")
-                return QFile::link(file("nowhere"), file("job.hbl"));
+                return makeLink(file("nowhere"), file("job.hbl"));
             if (what == u"link")
-                return QFile::link(file("theirs"), file("job.hbl"));
+                return makeLink(file("theirs"), file("job.hbl"));
             if (what == u"link to a folder")
-                return QFile::link(file("jobs"), file("job.hbl"));
+                return makeLink(file("jobs"), file("job.hbl"));
             if (what == u"folder")
                 return QDir(m_dir->path()).mkdir(str("job.hbl"));
             if (what == u"pipe")
@@ -962,13 +961,12 @@ private slots:
 
     // A separator at the end is taken off, so this is the own path too.
     void ownPathWithASeparator() {
-#ifdef Q_OS_WIN
-        QSKIP("What Qt makes there is a shortcut, which is a file like others.");
-#endif
+        if (!canMakeLinks())
+            QSKIP("This user may not make links.");
         auto gui = edited();
         QVERIFY(gui);
         write(file("theirs"), "of somebody else");
-        QVERIFY(QFile::remove(file("job.hbl")) && QFile::link(file("theirs"), file("job.hbl")));
+        QVERIFY(QFile::remove(file("job.hbl")) && makeLink(file("theirs"), file("job.hbl")));
         const QString code = codeOf(saveAs(*gui, str("job.hbl/")));
         QCOMPARE(code, str("file_changed"));
         const QString overwritten = codeOf(saveAs(*gui, str("job.hbl/"), true));
@@ -978,20 +976,19 @@ private slots:
 
     // The folder of the project was moved, and a link leads to its new place.
     void ownFolderIsALink() {
-#ifdef Q_OS_WIN
-        QSKIP("What Qt makes there is a shortcut, which is a file like others.");
-#endif
+        if (!canMakeLinks())
+            QSKIP("This user may not make links.");
         auto gui = edited();
         QVERIFY(gui && QDir(m_dir->path()).mkdir(str("jobs")));
         QCOMPARE(doneAt(saveAs(*gui, str("jobs/own.hbl"))), 2);
         QVERIFY(QDir(m_dir->path()).rename(str("jobs"), str("moved")) &&
-                QFile::link(file("moved"), file("jobs")));
+                makeLink(file("moved"), file("jobs")));
         const QString expected = codeOf(save(*gui));
         const QString code = codeOf(saveAs(*gui, str("jobs/own.hbl")));
         QCOMPARE(code, expected);
         QVERIFY(QDir(m_dir->path()).mkpath(str("deep/in")) &&
                 QDir(m_dir->path()).mkdir(str("deep/jobs")) &&
-                QFile::link(file("deep/in"), file("in")));
+                makeLink(file("deep/in"), file("in")));
         write(file("deep/jobs/own.hbl"), "of somebody else");
         for (const char* name : {"jobs//own.hbl", "jobs/./own.hbl", ".//jobs/own.hbl/",
                                  "moved/../jobs/own.hbl", "deep/../moved/.././jobs//own.hbl"}) {
@@ -1015,16 +1012,15 @@ private slots:
         QTest::newRow("overwrite") << true;
     }
     void movedFileIsOpenElsewhere() {
-#ifdef Q_OS_WIN
-        QSKIP("What Qt makes there is a shortcut, which is a file like others.");
-#endif
+        if (!canMakeLinks())
+            QSKIP("This user may not make links.");
         QFETCH(bool, overwrite);
         auto gui = edited();
         QVERIFY(gui && QDir(m_dir->path()).mkdir(str("jobs")));
         QCOMPARE(doneAt(saveAs(*gui, str("jobs/own.hbl"))), 2);
         QCOMPARE(doneAt(draw(*gui)), 3);
         QVERIFY(QDir(m_dir->path()).rename(str("jobs"), str("moved")) &&
-                QFile::link(file("moved"), file("jobs")));
+                makeLink(file("moved"), file("jobs")));
         auto other = start(existing(str("moved/own.hbl")), Mode::Open);
         QVERIFY(other && other->record.instance != gui->record.instance);
         QCOMPARE(doneAt(draw(*other)), 1);
@@ -1049,9 +1045,8 @@ private slots:
                     << str(name) << overwrite;
     }
     void ownPathWhileMovedFileIsOpen() {
-#ifdef Q_OS_WIN
-        QSKIP("What Qt makes there is a shortcut, which is a file like others.");
-#endif
+        if (!canMakeLinks())
+            QSKIP("This user may not make links.");
         QFETCH(QString, name);
         QFETCH(bool, overwrite);
         auto gui = edited();
@@ -1059,7 +1054,7 @@ private slots:
         QCOMPARE(doneAt(saveAs(*gui, str("jobs/own.hbl"))), 2);
         QCOMPARE(doneAt(draw(*gui)), 3);
         QVERIFY(QDir(m_dir->path()).rename(str("jobs"), str("moved")) &&
-                QFile::link(file("moved"), file("jobs")));
+                makeLink(file("moved"), file("jobs")));
         auto other = start(existing(str("moved/own.hbl")), Mode::Open);
         QVERIFY(other && other->record.instance != gui->record.instance);
         QCOMPARE(doneAt(draw(*other)), 1);
@@ -1087,9 +1082,8 @@ private slots:
         QTest::newRow("the other host has crashed") << true;
     }
     void movedProjectFollowsItsFolder() {
-#ifdef Q_OS_WIN
-        QSKIP("What Qt makes there is a shortcut, which is a file like others.");
-#endif
+        if (!canMakeLinks())
+            QSKIP("This user may not make links.");
         QFETCH(bool, hasCrashed);
         auto gui = edited();
         QVERIFY(gui && QDir(m_dir->path()).mkdir(str("jobs")));
@@ -1097,7 +1091,7 @@ private slots:
         QCOMPARE(doneAt(draw(*gui)), 3);
         const ProjectPath before = existing(str("jobs/own.hbl"));
         QVERIFY(QDir(m_dir->path()).rename(str("jobs"), str("moved")) &&
-                QFile::link(file("moved"), file("jobs")));
+                makeLink(file("moved"), file("jobs")));
         const ProjectPath after = existing(str("moved/own.hbl"));
         auto other = start(after, Mode::Open);
         QVERIFY(other);
@@ -1147,19 +1141,17 @@ private slots:
 
     // The same name in another folder, and a link beside it, are not the own path.
     void nearlyTheOwnPath() {
-#ifdef Q_OS_WIN
-        QSKIP("What Qt makes there is a shortcut, which is a file like others.");
-#endif
+        if (!canMakeLinks())
+            QSKIP("This user may not make links.");
         auto gui = edited();
         QVERIFY(gui && QDir(m_dir->path()).mkdir(str("jobs")));
         write(file("jobs/job.hbl"), "of somebody else");
         write(file("JOB.hbl"), "of somebody else");
-        QVERIFY(QFile::link(file("jobs/job.hbl"), file("link")));
+        QVERIFY(makeLink(file("jobs/job.hbl"), file("link")));
         for (const char* name : {"jobs/job.hbl", "JOB.hbl", "link"})
             QCOMPARE(codeOf(saveAs(*gui, str(name))), str("already_exists"));
         // Also when the own path leads there.
-        QVERIFY(QFile::remove(file("job.hbl")) &&
-                QFile::link(file("jobs/job.hbl"), file("job.hbl")));
+        QVERIFY(QFile::remove(file("job.hbl")) && makeLink(file("jobs/job.hbl"), file("job.hbl")));
         for (const char* name : {"jobs/job.hbl", "link"})
             QCOMPARE(codeOf(saveAs(*gui, str(name))), str("already_exists"));
         QCOMPARE(bytesOf(file("jobs/job.hbl")), "of somebody else");
@@ -1242,7 +1234,7 @@ private slots:
         if (what == u"nothing above")
             QVERIFY(QDir(m_dir->path()).rmdir(str("run")));
         else if (what == u"link")
-            QVERIFY(QFile::link(file("theirs"), registry));
+            QVERIFY(makeLink(file("theirs"), registry));
         else if (what == u"file")
             write(registry, "of somebody else");
         else

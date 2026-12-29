@@ -8,6 +8,7 @@
 #include "io/disk.h"
 #include "io/record_file.h"
 #include "io/staged_file.h"
+#include "support/links.h"
 #include "support/test_main.h"
 
 #include <QDateTime>
@@ -32,6 +33,8 @@
 
 using namespace hobel;
 using namespace hobel::doc;
+using hobel::test::canMakeLinks;
+using hobel::test::makeLink;
 using namespace std::chrono_literals;
 using namespace Qt::StringLiterals;
 
@@ -371,15 +374,17 @@ private slots:
         QTest::addColumn<QString>("there");
         for (const char* there : {"nothing", "file", "folder", "full folder", "no source"})
             QTest::newRow(there) << QString::fromLatin1(there);
-#ifndef Q_OS_WIN
         QTest::newRow("link") << u"link"_s;
         QTest::newRow("link to nothing") << u"link to nothing"_s;
         QTest::newRow("link to a folder") << u"link to a folder"_s;
+#ifndef Q_OS_WIN
         QTest::newRow("itself") << u"itself"_s;
 #endif
     }
     void toAFreeName() {
         QFETCH(const QString, there);
+        if (there.startsWith(u"link") && !canMakeLinks())
+            QSKIP("This user may not make links.");
         const QString from = path(u"from"_s);
         const QString to = there == u"itself" ? from : path(u"to"_s);
         const QString other = path(u"other"_s);
@@ -394,7 +399,7 @@ private slots:
         if (there == u"link")
             QVERIFY(put(other, "taken"));
         if (there.startsWith(u"link"))
-            QVERIFY(QFile::link(other, to));
+            QVERIFY(makeLink(other, to));
         const QStringList before = names();
         const bool isMoved = io::moveToFreeName(from, to);
         QCOMPARE(isMoved, there == u"nothing");
@@ -495,12 +500,11 @@ private slots:
     // The journal goes on in the file that it has open. If that is copied instead of renamed,
     // everything after it is lost, and nobody is told.
     void journalToALinkToNothing() {
-#ifdef Q_OS_WIN
-        QSKIP("Links work differently there.");
-#else
+        if (!canMakeLinks())
+            QSKIP("This user may not make links.");
         const QString from = path(u"a.journal"_s);
         const QString to = path(u"b.journal"_s);
-        QVERIFY(QFile::link(path(u"nothing"_s), to));
+        QVERIFY(makeLink(path(u"nothing"_s), to));
         auto made = io::RecordFile::create(from);
         QVERIFY(std::holds_alternative<std::unique_ptr<io::RecordFile>>(made));
         auto journal = std::get<0>(std::move(made));
@@ -515,7 +519,6 @@ private slots:
         QCOMPARE(back->read(record, 100), io::RecordFile::Read::Record);
         QCOMPARE(back->read(record, 100), io::RecordFile::Read::Record);
         QCOMPARE(record.bytes, "second");
-#endif
     }
 
     // The journal on Windows is closed while it is moved. It has to go on afterwards.

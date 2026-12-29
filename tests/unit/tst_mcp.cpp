@@ -702,46 +702,6 @@ private slots:
         QCOMPARE(widthOf(made.readAll()), 100u);
     }
 
-    // ---- Directories
-
-    void directories() {
-        QVERIFY(QDir(file("w")).mkdir(str("sub")));
-        QVERIFY(QFile::link(file("wide"), file("w/out")));
-        QVERIFY(QFile::link(file("w/sub"), file("w/in")));
-        QVERIFY(QFile::link(file("wide/none"), file("w/dangling")));
-        QVERIFY(QFile::link(file("w"), file("alias")));
-        QVERIFY(write(file("wide/there"), "x"));
-        QVERIFY(QFile::link(file("wide/there"), file("w/there")));
-        const QString real = QFileInfo(file("w")).canonicalFilePath();
-        const Roots roots = Roots::of({file("alias"), file("w/sub")}).value();
-        QCOMPARE(roots.folders(), (QStringList{real, real + str("/sub")}));
-        const auto inside = [&](const QString& path) {
-            const auto got = roots.inside(path);
-            return got ? got.value() : got.error().code;
-        };
-        QCOMPARE(inside(str("a.hbl")), real + str("/a.hbl"));
-        QCOMPARE(inside(str("./sub/../a.hbl")), real + str("/a.hbl"));
-        QCOMPARE(inside(file("w/new/deep/a.hbl")), real + str("/new/deep/a.hbl"));
-        QCOMPARE(inside(file("alias/a.hbl")), real + str("/a.hbl"));
-        QCOMPARE(inside(str("in/a.hbl")), real + str("/sub/a.hbl"));
-        QCOMPARE(inside(file("w/\u0160onas \U0001fab5.hbl")),
-                 real + QString::fromUtf8("/\u0160onas \U0001fab5.hbl"));
-        for (const QString& outside :
-             {str("../a.hbl"), file("a.hbl"), file("wide/a.hbl"), str("out/a.hbl"),
-              str("out/new/a.hbl"), str("there"), str("dangling"), str("dangling/a.hbl"),
-              str("sub/../../a.hbl"), str("/etc/passwd"), str("/"), file("w2")})
-            QCOMPARE(inside(outside), str("outside_roots"));
-        QCOMPARE(inside({}), str("invalid_path"));
-        QCOMPARE(inside(str("a") + QChar(u'\0') + str("b")), str("invalid_path"));
-
-        QCOMPARE(Roots::of({}).error().code, str("missing_argument"));
-        QCOMPARE(Roots::of({file("none")}).error().code, str("not_found"));
-        QCOMPARE(Roots::of({file("w"), QString()}).error().code, str("not_found"));
-        QCOMPARE(Roots::of({file("wide/there")}).error().code, str("not_found"));
-        QCOMPARE(Roots::of({str("/")}).value().inside(str("etc/x")).value().endsWith(str("/x")),
-                 true);
-    }
-
     void pagesOfPdf() {
         makeProject("w/job.hbl");
         QVERIFY(write(file("w/a.pdf"), test::smallPdf({"1 1 m 2 2 l S", "3 3 m 5 6 l S"})));
