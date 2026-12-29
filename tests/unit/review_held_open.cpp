@@ -10,6 +10,7 @@
 #include "io/staged_file.h"
 #include "support/test_main.h"
 
+#include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -315,6 +316,125 @@ private slots:
         else
             QCOMPARE(content(file), "old");
         QVERIFY2(all < 3500, qPrintable(QString::number(all)));
+#endif
+    }
+
+    // Paths without any name in them.
+    void nothingButSeparators_data() {
+        QTest::addColumn<QString>("typed");
+        QTest::newRow("one") << u"/"_s;
+        QTest::newRow("two") << u"//"_s;
+        QTest::newRow("three") << u"///"_s;
+        QTest::newRow("backslashes") << u"\\\\"_s;
+        QTest::newRow("disk") << u"C:/"_s;
+        QTest::newRow("long") << u"//?/"_s;
+    }
+    void nothingButSeparators() {
+        QFETCH(const QString, typed);
+        QVERIFY(!exportTo(typed).isEmpty());
+    }
+
+    // Folders that are written in another way, but are the same.
+    void sameFolder_data() {
+        QTest::addColumn<QString>("typed");
+        QTest::newRow("up") << u"%1/sub/../sign.svg"_s;
+        QTest::newRow("here") << u"%1/./sign.svg"_s;
+        QTest::newRow("twice") << u"%1//sign.svg"_s;
+#ifdef Q_OS_WIN
+        QTest::newRow("long") << u"//?/%1/sign.svg"_s;
+#endif
+    }
+    void sameFolder() {
+        QFETCH(const QString, typed);
+        QVERIFY(QDir(m_dir->path()).mkdir(u"sub"_s));
+        QCOMPARE(exportTo(typed.arg(m_dir->path())), QString());
+        QCOMPARE(names(), (QStringList{u"sign.svg"_s, u"sub"_s}));
+    }
+
+    // One that waits for its place is closed, so another save of the same file could delete it.
+    void secondSaveWhileTheFirstWaits_data() { twoAtOnce_data(); }
+    void secondSaveWhileTheFirstWaits() {
+        QFETCH(const QString, name);
+        QVERIFY(put(path(name), "old"));
+        const auto goesOn = [] { return false; };
+        io::StagedFile one(path(name));
+        QVERIFY(!one.writeBytes("one", goesOn));
+        QFile reader(path(name));
+        QVERIFY(reader.open(QIODevice::ReadOnly));
+        std::optional<io::FileError> second;
+        {
+            const std::jthread other([&] {
+                std::this_thread::sleep_for(300ms);
+                {
+                    io::StagedFile two(path(name));
+                    second = two.writeBytes("two", goesOn);
+                }
+                reader.close();
+            });
+            const auto first = one.replace();
+            QVERIFY2(!first, first ? qPrintable(first->message) : "");
+        }
+        QVERIFY(!second);
+        QCOMPARE(content(path(name)), "one");
+        QCOMPARE(names(), QStringList{name});
+    }
+
+    // On Windows a young one may belong to a save that is going on.
+    void ageOfLeftOvers_data() {
+        QTest::addColumn<int>("age");
+        QTest::addColumn<bool>("stays");
+#ifdef Q_OS_WIN
+        constexpr bool kStays = true;
+#else
+        constexpr bool kStays = false;
+#endif
+        QTest::newRow("new") << 0 << kStays;
+        QTest::newRow("half a minute") << 30 << kStays;
+        QTest::newRow("two minutes") << 120 << false;
+    }
+    void ageOfLeftOvers() {
+        QFETCH(const int, age);
+        QFETCH(const bool, stays);
+        const QString name(250, u'x');
+        const QString left = u".hobelcam-"_s +
+                             QString::fromLatin1(io::contentHash(name.toUtf8()).toHex().first(16)) +
+                             u"0123456789abcdef"_s;
+        {
+            QFile file(path(left));
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            QVERIFY(file.setFileTime(QDateTime::currentDateTime().addSecs(-age),
+                                     QFileDevice::FileModificationTime));
+        }
+        io::StagedFile staged(path(name));
+        QVERIFY(!staged.writeBytes("new", [] { return false; }));
+        QVERIFY(!staged.replace());
+        QCOMPARE(content(path(name)), "new");
+        QCOMPARE(names().contains(left), stays);
+    }
+
+    // The journal goes on in the file that it has open. If that is copied instead of renamed,
+    // everything after it is lost, and nobody is told.
+    void journalToALinkToNothing() {
+#ifdef Q_OS_WIN
+        QSKIP("Links work differently there.");
+#else
+        const QString from = path(u"a.journal"_s);
+        const QString to = path(u"b.journal"_s);
+        QVERIFY(QFile::link(path(u"nothing"_s), to));
+        auto made = io::RecordFile::create(from);
+        QVERIFY(std::holds_alternative<std::unique_ptr<io::RecordFile>>(made));
+        auto journal = std::get<0>(std::move(made));
+        QVERIFY(!journal->append(1, "first"));
+        const bool isMoved = journal->moveTo(to, false);
+        QVERIFY(!journal->append(2, "second"));
+        QVERIFY(journal->sync());
+        journal.reset();
+        const auto back = io::RecordFile::look(isMoved ? to : from);
+        QVERIFY(back);
+        io::FileRecord record;
+        QCOMPARE(back->read(record, 100), io::RecordFile::Read::Record);
+        QCOMPARE(back->read(record, 100), io::RecordFile::Read::Record);
+        QCOMPARE(record.bytes, "second");
 #endif
     }
 
