@@ -8,6 +8,7 @@
 #include <QTest>
 
 #include <memory>
+#include <new>
 
 #include <sys/mman.h>
 #include <sys/prctl.h>
@@ -19,6 +20,12 @@ using hobel::test::peakMemory;
 namespace {
 
 constexpr const char* kInner = "inner";
+
+// Asked here and not of what is tested. With /proc read-only nobody can.
+bool canReset() {
+    QFile clear(QStringLiteral("/proc/self/clear_refs"));
+    return clear.open(QIODevice::WriteOnly | QIODevice::Unbuffered);
+}
 
 // Has so much for a moment. Not with malloc, as the sanitizers keep what is given back.
 void use(std::size_t mebibytes) {
@@ -61,6 +68,12 @@ private slots:
         const NoReset none;
         check(400);
     }
+    // As a reader does that gets no more memory.
+    void throwsWithoutReset() {
+        const NoReset none;
+        const PeakFromNow before;
+        throw std::bad_alloc();
+    }
     void rows_data() {
         QTest::addColumn<bool>("canReset");
         QTest::newRow("first") << false;
@@ -70,6 +83,16 @@ private slots:
         QFETCH(bool, canReset);
         const std::unique_ptr<NoReset> none(canReset ? nullptr : new NoReset);
         check(10);
+    }
+    void failsThenSkips_data() {
+        QTest::addColumn<int>("mebibytes");
+        QTest::newRow("first") << 400;
+        QTest::newRow("second") << 10;
+    }
+    void failsThenSkips() {
+        QFETCH(int, mebibytes);
+        const NoReset none;
+        check(std::size_t(mebibytes));
     }
 
 private:
@@ -86,26 +109,35 @@ class ReviewPeakMemory : public QObject {
 
 private slots:
     void outcome_data() {
+        QTest::addColumn<bool>("needsReset");
         QTest::addColumn<bool>("needsNoReset");
         QTest::addColumn<int>("faults");
         QTest::addColumn<QByteArray>("line");
-        QTest::newRow("little") << false << 0 << QByteArray("PASS   : Inner::little()");
-        QTest::newRow("tooMuch") << false << 1 << QByteArray("FAIL!  : Inner::tooMuch()");
+        QTest::newRow("little") << true << false << 0 << QByteArray("PASS   : Inner::little()");
+        QTest::newRow("tooMuch") << true << false << 1 << QByteArray("FAIL!  : Inner::tooMuch()");
         QTest::newRow("littleWithoutReset")
-            << true << 0 << QByteArray("SKIP   : Inner::littleWithoutReset() The highest use");
+            << false << true << 0
+            << QByteArray("SKIP   : Inner::littleWithoutReset() The highest use");
         // The old mark hides it. It must not count as passed.
         QTest::newRow("hiddenWithoutReset")
-            << true << 0 << QByteArray("SKIP   : Inner::hiddenWithoutReset() The highest use");
+            << false << true << 0
+            << QByteArray("SKIP   : Inner::hiddenWithoutReset() The highest use");
         QTest::newRow("tooMuchWithoutReset")
-            << true << 1 << QByteArray("FAIL!  : Inner::tooMuchWithoutReset()");
+            << false << true << 1 << QByteArray("FAIL!  : Inner::tooMuchWithoutReset()");
         // The one that is skipped takes none of the others with it.
-        QTest::newRow("rows") << true << 0 << QByteArray("PASS   : Inner::rows(second)");
+        QTest::newRow("rows") << true << true << 0 << QByteArray("PASS   : Inner::rows(second)");
+        // A failure counts for its own row only.
+        QTest::newRow("failsThenSkips")
+            << false << true << 1 << QByteArray("SKIP   : Inner::failsThenSkips(second)");
     }
     void outcome() {
+        QFETCH(bool, needsReset);
         QFETCH(bool, needsNoReset);
         QFETCH(int, faults);
         QFETCH(QByteArray, line);
-        if (needsNoReset && ::geteuid() == 0)
+        if (needsReset && !canReset())
+            QSKIP("Nobody can reset it here.");
+        if (needsNoReset && canReset() && ::geteuid() == 0)
             QSKIP("Root can always reset it.");
         const QByteArray name = QTest::currentDataTag();
         QProcess inner;
@@ -120,6 +152,19 @@ private slots:
         QVERIFY2(faults || !all.contains("FAIL!"), all.constData());
         const bool isPassed = all.contains("PASS   : Inner::" + name + '(');
         QVERIFY2(isPassed == line.startsWith("PASS"), all.constData());
+    }
+    // The way out through an exception passes the same place, and nothing has failed yet.
+    void anExceptionIsNoSkip() {
+        if (canReset() && ::geteuid() == 0)
+            QSKIP("Root can always reset it.");
+        QProcess inner;
+        inner.setProcessChannelMode(QProcess::MergedChannels);
+        inner.start(QCoreApplication::applicationFilePath(),
+                    {QString::fromLatin1(kInner), QStringLiteral("throwsWithoutReset")});
+        QVERIFY(inner.waitForFinished());
+        const QByteArray all = inner.readAll();
+        QVERIFY2(inner.exitStatus() == QProcess::CrashExit || inner.exitCode() != 0,
+                 all.constData());
     }
 };
 
