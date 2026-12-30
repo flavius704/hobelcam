@@ -8098,6 +8098,296 @@ private slots:
         QVERIFY(until([&] { return words->toPlainText() == str("Words of v1"); }));
     }
 
+    // Texts with typing, changes by others, selections, answers that come late, and a strip that is
+    // closed and opened again, by Escape or by another tool. What the person has typed is there or
+    // was given away as words, once, and what they gave up stays given up.
+    void typingOutlastsTheStrip() {
+        const QStringList fonts{str("DejaVu Sans"), str("DejaVu Serif"), str("DejaVu Sans Mono")};
+        for (const QString& each : fonts)
+            if (!QFontDatabase::families().contains(each))
+                QSKIP("needs these fonts");
+        const QMap<QString, QStringList> values{
+            {str("text"), {str("Hl"), str("Ab"), str("Il")}},
+            {str("align"), {str("left"), str("center"), str("right")}},
+            {str("family"), fonts},
+            {str("em"), {str("20"), str("30"), str("40")}}};
+        const QStringList parts = values.keys();
+        using Parts = QMap<QString, QString>;
+        QStringList faults;
+        int answersWithoutStrip = 0;
+        for (quint32 seed = 1; seed <= 400 && faults.size() < 4; ++seed) {
+            QRandomGenerator any(seed);
+            const auto one = [&](const QStringList& of) { return of[any.bounded(of.size())]; };
+            QMap<int, Parts> has, mine;
+            for (int which = 0; which < 3; ++which)
+                for (const QString& part : parts)
+                    has[which][part] = values[part].front();
+            std::optional<int> sentFor;
+            Parts sent;
+            auto strip = std::make_unique<ShapePanel>();
+            WaitingTyping rest;
+            int at = 0;
+            bool isShown = false; // Nothing is while an answer is awaited, but the same shape.
+            QStringList log;
+            const auto shape = [&](int which) {
+                QJsonObject all;
+                for (const QString& part : parts)
+                    all[part] = part == str("em") ? QJsonValue(has[which][part].toDouble())
+                                                  : QJsonValue(has[which][part]);
+                return textWith(qPrintable(str("v%1").arg(which)), all);
+            };
+            const auto select = [&] {
+                isShown = !sentFor;
+                strip->take(isShown ? shape(at) : std::nullopt, {});
+            };
+            const auto put = [](Parts& into, const Parts& from) {
+                for (auto each = from.begin(); each != from.end(); ++each)
+                    into[each.key()] = each.value();
+            };
+            const auto fault = [&](const QString& what) {
+                faults << str("%1: %2: ").arg(seed).arg(what) + log.join(u'|');
+            };
+            select();
+            for (int step = 0; step < 40 && faults.size() < 4; ++step) {
+                const int what = any.bounded(14);
+                const QString part = one(parts);
+                Parts base = has[at];
+                if (sentFor == at)
+                    put(base, sent);
+                if (what < 5 && strip && isShown) {
+                    const QString value = one(values[part]);
+                    if (value == mine[at].value(part, base[part]))
+                        continue;
+                    if (value == has[at][part] && value != base[part])
+                        continue; // Back to before what was sent: another test.
+                    log << str("mine %1 %2").arg(part, value);
+                    if (part == str("text")) {
+                        strip->findChild<QPlainTextEdit*>()->setPlainText(value);
+                    } else if (part == str("em")) {
+                        auto* size = strip->findChild<QLineEdit*>(str("size"));
+                        size->selectAll();
+                        size->insert(value);
+                    } else {
+                        const bool isFont = part == str("family");
+                        QComboBox* box = isFont ? strip->findChild<QFontComboBox*>()
+                                                : strip->findChild<QComboBox*>(part);
+                        box->setCurrentIndex(isFont ? box->findText(value) : box->findData(value));
+                        emit box->activated(box->currentIndex());
+                    }
+                    if (value == base[part])
+                        mine[at].remove(part);
+                    else
+                        mine[at][part] = value;
+                } else if (what < 6) {
+                    const int which = any.bounded(3);
+                    const QString value = one(values[part]);
+                    if (sentFor || mine[which].contains(part))
+                        continue;
+                    has[which][part] = value;
+                    log << str("others v%1 %2 %3").arg(which).arg(part, value);
+                    if (strip && which == at)
+                        select();
+                } else if (what < 8 && strip) {
+                    const int next = any.bounded(3);
+                    if (next == at)
+                        continue;
+                    at = next;
+                    log << str("at %1").arg(at);
+                    select();
+                } else if (what < 10 && strip) {
+                    const bool isAll = any.bounded(2);
+                    log << (isAll ? str("tool") : str("Escape"));
+                    QStringList words;
+                    for (Parts& each : mine)
+                        if (each.contains(str("text")))
+                            words << each.take(str("text"));
+                    QStringList given = strip->waitingWords();
+                    words.sort();
+                    given.sort();
+                    if (words != given)
+                        fault(str("words"));
+                    if (!isAll && isShown)
+                        mine[at].clear();
+                    rest = strip->leave(isAll);
+                    strip.reset();
+                    isShown = false;
+                } else if (what < 10) {
+                    log << str("strip");
+                    strip = std::make_unique<ShapePanel>();
+                    strip->setWaiting(std::exchange(rest, {}));
+                    select();
+                } else if (what < 12 && strip && isShown && !sentFor) {
+                    const auto call = strip->call();
+                    if (call.has_value() == mine[at].isEmpty())
+                        fault(str("call"));
+                    if (!call)
+                        continue;
+                    log << str("sent");
+                    sentFor = at;
+                    sent = mine[at];
+                    mine[at].clear();
+                    strip->follow(*call);
+                } else if (what >= 12 && sentFor) {
+                    const int which = *std::exchange(sentFor, std::nullopt);
+                    if (any.bounded(2)) {
+                        log << str("done");
+                        put(has[which], sent);
+                    } else {
+                        log << str("refused");
+                        const Parts since = mine[which];
+                        mine[which] = sent;
+                        put(mine[which], since);
+                        if (strip) {
+                            strip->takeBack();
+                        } else {
+                            ++answersWithoutStrip;
+                            rest.takeBack();
+                            const QString words = mine[which].take(str("text"));
+                            if (rest.takeWords() !=
+                                (words.isEmpty() ? QStringList() : QStringList{words}))
+                                fault(str("late words"));
+                        }
+                    }
+                    if (strip)
+                        select();
+                }
+                // What is shown, and that all the rest waits.
+                Parts now = has[at];
+                if (sentFor == at)
+                    put(now, sent);
+                put(now, mine[at]);
+                bool isAnyOther = false;
+                for (auto each = mine.begin(); each != mine.end(); ++each)
+                    isAnyOther |= !each->isEmpty() && !(isShown && each.key() == at);
+                if ((strip ? strip->waiting() : rest).isEmpty() == isAnyOther)
+                    fault(str("waiting"));
+                if (!isShown)
+                    continue;
+                for (const QString& each : parts) {
+                    const QString in =
+                        each == str("text") ? strip->findChild<QPlainTextEdit*>()->toPlainText()
+                        : each == str("family")
+                            ? strip->findChild<QFontComboBox*>()->currentFont().family()
+                        : each == str("em")
+                            ? strip->findChild<QLineEdit*>(str("size"))->text()
+                            : strip->findChild<QComboBox*>(each)->currentData().toString();
+                    if (in != now[each])
+                        fault(str("v%1 %2 is %3").arg(at).arg(each, in));
+                }
+            }
+        }
+        for (const QString& each : std::as_const(faults))
+            qInfo().noquote() << each;
+        QVERIFY(faults.isEmpty());
+        QVERIFY(answersWithoutStrip > 50);
+    }
+
+    // Saved under another name, moved by the other program, undone and done again, all while the
+    // strip is closed. Then it is applied to its shape, once, and nothing is left to ask about.
+    void waitsThroughAllElse() {
+        Workshop shop(2);
+        const ShapeStrip strip{shop};
+        action(shop.window, "Change Shape")->trigger();
+        shop.click({10, 20});
+        QVERIFY(strip.becomes("Rectangle width 50 height 30 radius 0"));
+        strip.type("width", "7");
+        action(shop.window, "Line")->trigger();
+        QVERIFY(!strip.panel());
+        QVERIFY(shop.isDoneUnseen("transform.move",
+                                  obj({{"objects", "v1"}, {"by", QJsonArray{0, 5}}})));
+        QVERIFY(shop.settles());
+        action(shop.window, "Undo")->trigger();
+        QVERIFY(shop.settles());
+        action(shop.window, "Redo")->trigger();
+        QVERIFY(shop.settles());
+        QVERIFY(
+            shop.isDoneUnseen("project.save-as", obj({{"path", m_dir->filePath(str("e.hbl"))}})));
+        QVERIFY(shop.settles());
+        action(shop.window, "Change Shape")->trigger();
+        shop.click({110, 20});
+        QVERIFY(strip.becomes("Rectangle width 50 height 30 radius 0"));
+        QCOMPARE(strip.panel()->shape()->id(), str("v2"));
+        QVERIFY(!strip.canApply());
+        shop.agent->command("selection.set", obj({{"ids", QJsonArray{str("v1")}}}));
+        QVERIFY(strip.becomes("Rectangle width 7 height 30 radius 0"));
+        QTest::keyClick(&strip.field("width"), Qt::Key_Return);
+        QVERIFY(until([&] {
+            shop.agent->pump();
+            return frameOf(shop, 0) == str("10.00,15.00 17.00,45.00");
+        }));
+        QVERIFY(shop.settles());
+        QCOMPARE(frameOf(shop, 1), str("110.00,10.00 160.00,40.00"));
+        QVERIFY(!strip.canApply());
+        QVERIFY(
+            shop.isDoneUnseen("project.save-as", obj({{"path", m_dir->filePath(str("f.hbl"))}})));
+        QVERIFY(shop.settles());
+        shop.agent.reset();
+        action(shop.window, "Close Project")->trigger();
+        QVERIFY(until([&] { return !shop.window.project(0) || question(shop.window); }));
+        QVERIFY(!shop.window.project(0));
+    }
+
+    // The number waits without the strip. One question, and the answer holds.
+    void closesWithoutTheNumber() {
+        Workshop shop(1);
+        const ShapeStrip strip{shop};
+        action(shop.window, "Change Shape")->trigger();
+        shop.click({10, 20});
+        QVERIFY(strip.becomes("Rectangle width 50 height 30 radius 0"));
+        strip.type("width", "7");
+        action(shop.window, "Rectangle")->trigger();
+        QVERIFY(
+            shop.isDoneUnseen("project.save-as", obj({{"path", m_dir->filePath(str("h.hbl"))}})));
+        QVERIFY(shop.settles());
+        shop.agent.reset();
+        shop.window.close();
+        QPointer<QMessageBox> box = question(shop.window);
+        QVERIFY(box && box->text().contains(str("typed about a shape")));
+        QVERIFY(press(box, "Close Without It"));
+        QVERIFY(until([&] { return !shop.window.isVisible(); }));
+    }
+
+    // Only told, as the project is not there any more to be asked about.
+    void hostKilledWhileANumberWaits() {
+        Workshop shop(1);
+        const ShapeStrip strip{shop};
+        action(shop.window, "Change Shape")->trigger();
+        shop.click({10, 20});
+        QVERIFY(strip.becomes("Rectangle width 50 height 30 radius 0"));
+        strip.type("width", "7");
+        action(shop.window, "Line")->trigger();
+        QVERIFY(!strip.panel());
+        shop.messages.clear();
+        QVERIFY(killHost(shop.window.project(0)));
+        QVERIFY2(until([&] { return shop.messages.join(u' ').contains(str("may be missing")); }),
+                 qPrintable(shop.messages.join(u' ')));
+    }
+
+    // Deleted by the other program. The question comes at each close, until the person has chosen.
+    void closesWithANumberOfADeletedShape() {
+        Workshop shop(2);
+        const ShapeStrip strip{shop};
+        action(shop.window, "Change Shape")->trigger();
+        shop.click({10, 20});
+        QVERIFY(strip.becomes("Rectangle width 50 height 30 radius 0"));
+        strip.type("width", "7");
+        action(shop.window, "Line")->trigger();
+        QVERIFY(shop.isDoneUnseen("arrange.delete", obj({{"objects", "v1"}})));
+        QVERIFY(
+            shop.isDoneUnseen("project.save-as", obj({{"path", m_dir->filePath(str("j.hbl"))}})));
+        QVERIFY(shop.settles());
+        shop.agent.reset();
+        for (const char* answer : {"Cancel", "Cancel", "Close Without It"}) {
+            action(shop.window, "Close Project")->trigger();
+            QPointer<QMessageBox> box = question(shop.window);
+            QVERIFY(box && box->text().contains(str("typed about a shape")));
+            QVERIFY(shop.window.project(0));
+            QVERIFY(press(box, answer));
+            QVERIFY(until([&] { return !box; }));
+        }
+        QVERIFY(until([&] { return !shop.window.project(0); }));
+    }
+
     // By the keyboard and the button in the window, which leaves the keyboard in the box.
     void typedFontTriedAgainInTheWindow() {
         const QString alias = str("Sans Serif");
