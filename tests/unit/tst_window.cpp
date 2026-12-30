@@ -70,6 +70,8 @@
 #include <QWindow>
 
 #include <algorithm>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <numbers>
 #include <numeric>
@@ -2525,6 +2527,37 @@ private slots:
             QVERIFY2(kinds.contains(str("*.") + str(kind)), kind);
         dialog->reject();
     }
+
+#ifdef Q_OS_LINUX
+    // Dialogs show another sign for bytes that are no text, and a file can have the very name that
+    // is shown then. It is not taken for the chosen one.
+    void namesThatDialogsCannotTell() {
+        const QString shown = m_dir->filePath(QString::fromUtf8("a\357\277\275"));
+        const std::filesystem::path in(m_dir->path().toStdString());
+        std::ofstream(in / "a\357\277\275.svg") << "<svg/>";
+        std::ofstream(in / "a\357\277\275.hbl") << "no project";
+        std::ofstream(in / "a\377.svg") << "<svg/>";
+        std::ofstream(in / "a\377.hbl") << "no project";
+        Workshop shop(0);
+        const auto answer = [&] {
+            auto* box = shop.window.findChild<QMessageBox*>();
+            const QString said = box ? box->text() : QString();
+            delete box;
+            return said;
+        };
+        action(shop.window, "Import...")->trigger();
+        auto* dialog = shop.window.findChild<QFileDialog*>();
+        QVERIFY(dialog);
+        emit dialog->fileSelected(shown + str(".svg"));
+        dialog->reject();
+        QVERIFY(answer().contains(str("could not be imported")));
+        const auto* tabs = shop.window.findChild<QTabWidget*>();
+        const int before = tabs->count();
+        shop.window.openProject(shown + str(".hbl"));
+        QVERIFY(answer().contains(str("not UTF-8")));
+        QCOMPARE(tabs->count(), before);
+    }
+#endif
 
     void importsWherePeopleWant() {
         write("a.dxf", dxf(4, {{"0", {700, 10, 800, 60}}}));

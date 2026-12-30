@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "shell/main_window.h"
 
+#include "doc/system_path.h"
 #include "shell/canvas.h"
 #include "shell/draw_tool.h"
 #include "shell/new_project_dialog.h"
@@ -312,13 +313,16 @@ MainWindow::~MainWindow() {
 
 void MainWindow::openProject(const QString& path) {
     const auto found = proto::ProjectPath::of(path, proto::ProjectPath::For::Existing);
-    if (!found) {
+    const bool isMistakable = doc::isMistakable(path);
+    if (!found || isMistakable) {
         auto* box =
             new QMessageBox(QMessageBox::Warning, tr("HobelCAM"), {}, QMessageBox::Ok, this);
         box->setAttribute(Qt::WA_DeleteOnClose);
         box->setTextFormat(Qt::PlainText);
         box->setText(tr("%1 could not be opened.").arg(QFileInfo(path).fileName()) + text("\n\n") +
-                     found.error().message);
+                     (isMistakable ? tr("A file or folder on this path has a name that is not "
+                                        "UTF-8.\nGive it another name first.")
+                                   : found.error().message));
         box->open();
         return;
     }

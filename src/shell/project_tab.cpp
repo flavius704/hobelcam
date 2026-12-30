@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 #include "shell/project_tab.h"
 
+#include "doc/system_path.h"
 #include "geom/path.h"
 #include "geom/tolerance.h"
 #include "shell/canvas.h"
@@ -2246,6 +2247,13 @@ void ProjectTab::importFile() {
 }
 
 void ProjectTab::askImport(const QString& path) {
+    if (doc::isMistakable(path)) {
+        tell(tr("%1 could not be imported.").arg(QFileInfo(path).fileName()),
+             proto::rpcError(text("invalid_path"),
+                             tr("A file or folder on this path has a name that is not UTF-8."),
+                             tr("Give it another name first.")));
+        return;
+    }
     // It goes on by itself, and what waits would come after what is imported.
     inTurn({Waiting::Kind::File, [this, path] { openImport(path); }});
 }
