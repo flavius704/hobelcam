@@ -8388,6 +8388,105 @@ private slots:
         QVERIFY(until([&] { return !shop.window.project(0); }));
     }
 
+    // Each of these is another tool, and none of them says anything about the number.
+    void numberAndTheNextTool_data() {
+        QTest::addColumn<QString>("tool");
+        for (const char* tool : {"Offset...", "Scissors", "Transform Tool", "Select"})
+            QTest::newRow(tool) << str(tool);
+    }
+    void numberAndTheNextTool() {
+        QFETCH(const QString, tool);
+        Workshop shop(1);
+        const ShapeStrip strip{shop};
+        action(shop.window, "Change Shape")->trigger();
+        shop.click({10, 20});
+        QVERIFY(strip.becomes("Rectangle width 50 height 30 radius 0"));
+        strip.type("width", "7");
+        action(shop.window, qPrintable(tool))->trigger();
+        QVERIFY(until([&] { return !strip.panel(); }));
+        const QStringList told = shop.messages;
+        action(shop.window, "Change Shape")->trigger();
+        shop.agent->command("selection.set", obj({{"ids", QJsonArray{str("v1")}}}));
+        QVERIFY(until([&] {
+            shop.agent->pump();
+            return strip.panel() && strip.panel()->shape();
+        }));
+        QVERIFY(shop.settles());
+        QVERIFY2(strip.shows() == str("Rectangle width 7 height 30 radius 0"),
+                 qPrintable(strip.shows() + u' ' + told.join(u' ')));
+    }
+
+    // The corners do not fit, so it cannot be applied as it is, but it was typed all the same.
+    void numberThatDoesNotFit_data() {
+        QTest::addColumn<bool>("isKilled");
+        QTest::newRow("closed") << false;
+        QTest::newRow("the host is killed") << true;
+    }
+    void numberThatDoesNotFit() {
+        QFETCH(const bool, isKilled);
+        Workshop shop(1);
+        const ShapeStrip strip{shop};
+        action(shop.window, "Change Shape")->trigger();
+        shop.click({10, 20});
+        QVERIFY(strip.becomes("Rectangle width 50 height 30 radius 0"));
+        strip.type("radius", "20");
+        QVERIFY(!strip.canApply());
+        QVERIFY(
+            shop.isDoneUnseen("project.save-as", obj({{"path", m_dir->filePath(str("i.hbl"))}})));
+        QVERIFY(shop.settles());
+        QCOMPARE(strip.shows(), str("Rectangle width 50 height 30 radius 20"));
+        if (isKilled) {
+            QVERIFY(killHost(shop.window.project(0)));
+            QTest::qWait(200);
+            QVERIFY2(shop.messages.join(u' ').contains(str("missing")),
+                     qPrintable(shop.messages.join(u' ')));
+            return;
+        }
+        shop.agent.reset();
+        action(shop.window, "Close Project")->trigger();
+        QVERIFY(until([&] { return !shop.window.project(0) || question(shop.window); }));
+        QVERIFY(shop.window.project(0));
+        QVERIFY(question(shop.window)->text().contains(str("typed about a shape")));
+    }
+
+    // The words went to the text tool with the strip, so the refused ones are older.
+    void newerWordsAreKeptOnceWithoutTheStrip() {
+        Workshop shop(0);
+        ShapePanel* strip = nullptr;
+        beginWithAText(shop, strip);
+        QVERIFY(strip && strip->shape());
+        auto* words = strip->findChild<QPlainTextEdit*>();
+        auto* line = strip->findChild<QLineEdit*>(str("size"));
+        words->selectAll();
+        QTest::keyClicks(words, str("Il"));
+        line->selectAll();
+        QTest::keyClicks(line, str("2000000000"));
+        QTest::keyClick(line, Qt::Key_Return);
+        words->moveCursor(QTextCursor::End);
+        QTest::keyClicks(words, str(" and more"));
+        action(shop.window, "Rectangle")->trigger();
+        QVERIFY(until([&] { return shop.messages.size() == 2; }));
+        QVERIFY(shop.settles());
+        QVERIFY2(!shop.messages.back().contains(str("kept for the text tool")),
+                 qPrintable(shop.messages.back()));
+    }
+
+    // Turned into a path, it has no numbers any more, until Undo.
+    void numberOfAShapeThatBecameAPath() {
+        Workshop shop(1);
+        const ShapeStrip strip{shop};
+        action(shop.window, "Change Shape")->trigger();
+        shop.click({10, 20});
+        QVERIFY(strip.becomes("Rectangle width 50 height 30 radius 0"));
+        strip.type("width", "7");
+        QVERIFY(shop.isDoneUnseen("arrange.convert-to-path", obj({{"objects", "v1"}})));
+        QVERIFY(strip.becomes("nothing"));
+        const QString told = shop.messages.join(u' ');
+        QVERIFY(shop.isDoneUnseen("project.undo", {}));
+        QVERIFY(strip.becomes("Rectangle width 7 height 30 radius 0"));
+        QVERIFY2(told.contains(str("Undo")), qPrintable(told));
+    }
+
     // By the keyboard and the button in the window, which leaves the keyboard in the box.
     void typedFontTriedAgainInTheWindow() {
         const QString alias = str("Sans Serif");
