@@ -56,5 +56,12 @@ bool isRandomId(QStringView text);
 // Where a path leads after all links, and on Windows after junctions too, which Qt does not follow.
 // Empty if nothing is there, nothing at all if the name of that place cannot be told.
 std::optional<QString> withoutLinks(const QString& path);
+struct Place {
+    QString path;
+    // Windows does not say it for every kind of disk, nor for certain for folders on a server.
+    // Then junctions may still be in the path.
+    bool isCertain = true;
+};
+std::optional<Place> placeBehind(const QString& path);
 
 } // namespace hobel::proto

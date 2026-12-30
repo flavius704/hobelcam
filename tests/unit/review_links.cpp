@@ -87,6 +87,31 @@ private slots:
 #endif
     }
 
+    // A server follows the junctions of its own disks itself, and Windows then names the folder as
+    // it was asked for. The administrator's share of this computer stands for such a server.
+    void onTheNetwork() {
+#ifndef Q_OS_WIN
+        QSKIP("Only Windows has junctions.");
+#else
+        const QString here = QDir(m_dir->path()).absolutePath();
+        const QString there =
+            QStringLiteral("//localhost/%1$").arg(here.front()) + here.sliced(2) + u'/';
+        if (here.at(1) != u':' || !QFileInfo(there + QStringLiteral("root")).isDir())
+            QSKIP("This user does not reach the own disk over the network.");
+        QVERIFY(makeJunction(file("wide"), file("root/out")));
+        const auto away = qScopeGuard([&] { (void)QDir().rmdir(file("root/out")); });
+        QVERIFY(QFileInfo(there + QStringLiteral("root/out/there")).exists());
+
+        const auto roots = hobel::mcp::Roots::of({there + QStringLiteral("root")});
+        QVERIFY(roots);
+        QVERIFY(roots.value().inside(QStringLiteral("a.svg")));
+        for (const char* path : {"out", "out/there", "out/a.svg", "out/new/a.svg"}) {
+            const auto got = roots.value().inside(QString::fromLatin1(path));
+            QVERIFY2(!got, qPrintable(got ? got.value() : QString()));
+        }
+#endif
+    }
+
     // Other spellings of places outside. Only asked for, nothing is written there.
     void noWayOut_data() {
         QTest::addColumn<QString>("path"); // %1 is the folder above both, %2 its short name

@@ -93,7 +93,9 @@ private slots:
             QCOMPARE(inside(file("j/alias/a.hbl")), real + str("/a.hbl"));
             QCOMPARE(inside(str("in/a.hbl")), real + str("/sub/a.hbl"));
             for (const char* outside :
-                 {"out", "out/there", "out/a.hbl", "out/new/a.hbl", "dangling", "dangling/a.hbl"})
+                 {"out", "out/there", "out/a.hbl", "out/new/a.hbl", "dangling", "dangling/a.hbl",
+                  // The first one is another name of the folder "out".
+                  "out::$INDEX_ALLOCATION/a.hbl", "new:x/a.hbl", "new/x:y/z/a.hbl"})
                 QCOMPARE(inside(str(outside)), str("outside_roots"));
         }
         // Windows still calls it a folder, but does not say where it leads.

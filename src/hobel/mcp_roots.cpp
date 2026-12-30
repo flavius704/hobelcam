@@ -27,13 +27,14 @@ bool isWithin(const QString& path, const QString& folder) {
 }
 
 // Where a folder or file is that exists. Empty if that cannot be told: Windows does not say it for
-// every kind of disk, and Qt then takes a junction, a folder that stands for another one, for the
-// folder itself.
+// every kind of disk or server, and a junction, a folder that stands for another one, then looks
+// like the folder itself.
 std::optional<QString> placeOf(const QString& path) {
-    const auto real = proto::withoutLinks(path);
+    const auto real = proto::placeBehind(path);
     if (!real)
         return std::nullopt;
-    for (QString at = *real; !at.isEmpty();) {
+    // A disk that is mounted in a folder looks like a junction, but Windows says where it is.
+    for (QString at = real->isCertain ? QString() : real->path; !at.isEmpty();) {
         const QFileInfo info(at);
         if (info.isJunction())
             return QString();
@@ -42,7 +43,7 @@ std::optional<QString> placeOf(const QString& path) {
             break;
         at = above;
     }
-    return real;
+    return real->path;
 }
 
 // Follows the links of the part that exists. Empty if a link leads nowhere: writing through it
@@ -57,6 +58,12 @@ QString resolved(const QString& absolute) {
             const QString real = placeOf(at).value_or(QString());
             if (real.isEmpty() || rest.isEmpty())
                 return real;
+#ifdef Q_OS_WIN
+            // "out::$INDEX_ALLOCATION" is another name of the folder "out", so such a folder is
+            // not a new one. What the file itself may be called is checked where it is written.
+            if (rest.lastIndexOf(u'/') > rest.indexOf(u':') && rest.contains(u':'))
+                return {};
+#endif
             return (real.endsWith(u'/') ? real : real + u'/') + rest;
         }
         const QString above = info.path();
@@ -87,10 +94,12 @@ Result<Roots> Roots::of(const QStringList& folders) {
                          {},
                          {}};
         if (end->isEmpty())
-            return Error{text("invalid_path"),
-                         text("It cannot be told where %1 leads.").arg(folder),
-                         text("Give the directory itself, not one that stands for it."),
-                         {}};
+            return Error{
+                text("invalid_path"),
+                text("It cannot be told where %1 leads.").arg(folder),
+                text("Give the directory itself, not one that stands for it. If it is on a "
+                     "disk that is mounted in a directory, give that disk a letter."),
+                {}};
         real << *end;
     }
     return Roots(real);
