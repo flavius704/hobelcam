@@ -67,6 +67,7 @@
 #include <QToolButton>
 #include <QTreeWidget>
 #include <QWheelEvent>
+#include <QWindow>
 
 #include <algorithm>
 #include <memory>
@@ -3101,7 +3102,15 @@ private slots:
         action(shop.window, "Export Sheet...")->trigger();
         auto* dialog = shop.window.findChild<QFileDialog*>();
         QVERIFY(dialog);
-        connect(dialog, &QFileDialog::accepted, this, [this] {
+        // It is hidden before it says that a file was chosen, and with that the export begins.
+        QVERIFY(dialog->windowHandle());
+        bool isAsked = false;
+        connect(dialog, &QFileDialog::accepted, this, [&isAsked] { isAsked = true; });
+        bool isInTime = false;
+        connect(dialog->windowHandle(), &QWindow::visibleChanged, this, [&](bool isVisible) {
+            if (isVisible || isAsked)
+                return;
+            isInTime = true;
             const QDir dir(m_dir->path());
             // Wine says that it is gone, and it still takes the file.
             dir.rmdir(str("gone"));
@@ -3109,8 +3118,10 @@ private slots:
                 dir.mkdir(str("gone/a.dxf"));
         });
         QVERIFY(chooseFile(shop.window, file("gone/a.dxf")));
+        QVERIFY(isInTime);
         box = question(shop.window);
-        QVERIFY(box && box->text().startsWith(u"a.dxf was not exported."));
+        QVERIFY(box);
+        QVERIFY2(box->text().startsWith(u"a.dxf was not exported."), qPrintable(box->text()));
         QCOMPARE(shop.messages, QStringList{str("Exporting a.dxf...")});
     }
 

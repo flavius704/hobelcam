@@ -17,6 +17,10 @@
 #include <memory>
 #include <vector>
 
+#ifdef Q_OS_WIN
+#include <sddl.h>
+#endif
+
 using hobel::test::letWriteInto;
 using hobel::test::Process;
 
@@ -25,6 +29,51 @@ namespace {
 constexpr const char* kTicks = "--ticks";
 constexpr const char* kThreads = "--threads";
 constexpr int kQuiet = 500; // ms, many times what lies between two signs of life
+
+#ifdef Q_OS_WIN
+bool setRightsOf(const QString& folder, const wchar_t* rights) {
+    std::wstring name = QDir::toNativeSeparators(folder).toStdWString();
+    PSECURITY_DESCRIPTOR all = nullptr;
+    if (!::ConvertStringSecurityDescriptorToSecurityDescriptorW(rights, SDDL_REVISION_1, &all,
+                                                                nullptr))
+        return false;
+    BOOL isThere = FALSE;
+    BOOL isDefault = FALSE;
+    PACL entries = nullptr;
+    const bool isDone =
+        ::GetSecurityDescriptorDacl(all, &isThere, &entries, &isDefault) && isThere &&
+        ::SetNamedSecurityInfoW(name.data(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr,
+                                nullptr, entries, nullptr) == ERROR_SUCCESS;
+    ::LocalFree(all);
+    return isDone;
+}
+// As a folder has it that is meant for everyone, and hands on to what is made in it.
+bool letEveryoneIn(const QString& folder) {
+    return setRightsOf(folder, L"D:(A;OICI;FA;;;WD)");
+}
+QString rightsOf(const QString& path) {
+    const std::wstring name = QDir::toNativeSeparators(path).toStdWString();
+    PSECURITY_DESCRIPTOR all = nullptr;
+    if (::GetNamedSecurityInfoW(name.data(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr,
+                                nullptr, nullptr, nullptr, &all) != ERROR_SUCCESS)
+        return {};
+    wchar_t* text = nullptr;
+    QString rights;
+    if (::ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            all, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, &text, nullptr))
+        rights = QString::fromWCharArray(text);
+    ::LocalFree(text);
+    ::LocalFree(all);
+    return rights;
+}
+#else
+bool letEveryoneIn(const QString&) {
+    return true;
+}
+QString rightsOf(const QString& path) {
+    return QString::number(QFile::permissions(path).toInt(), 16);
+}
+#endif
 
 // Gives signs of life from two threads until somebody ends it. With `isBusy` a third one starts
 // others all the time that end at once.
@@ -290,6 +339,57 @@ private slots:
         QVERIFY(isStill);
 #else
         QSKIP("A signal holds all threads at once.");
+#endif
+    }
+
+    // Whoever may use the folder and the files in it before may do the same afterwards.
+    void leavesTheRightsAsTheyWere() {
+        if (!hobel::test::canCloseFolders())
+            QSKIP("No rights hold this user back.");
+        const QTemporaryDir folder;
+        QVERIFY(letEveryoneIn(folder.path()));
+        QFile inside(folder.filePath(QStringLiteral("old")));
+        QVERIFY(inside.open(QIODevice::WriteOnly) && inside.write("1") == 1);
+        inside.close();
+        const QString before = rightsOf(folder.path());
+        const QString beforeInside = rightsOf(inside.fileName());
+        QVERIFY(!before.isEmpty() && !beforeInside.isEmpty());
+        QVERIFY(letWriteInto(folder.path(), false));
+        QVERIFY(letWriteInto(folder.path(), true));
+        QCOMPARE(rightsOf(folder.path()), before);
+        QCOMPARE(rightsOf(inside.fileName()), beforeInside);
+    }
+
+    // As by a test that closes it itself and calls a helper that does the same.
+    void closedTwice() {
+        if (!hobel::test::canCloseFolders())
+            QSKIP("No rights hold this user back.");
+        const QTemporaryDir folder;
+        QVERIFY(letEveryoneIn(folder.path()));
+        const QString before = rightsOf(folder.path());
+        QVERIFY(letWriteInto(folder.path(), false));
+        QVERIFY(letWriteInto(folder.path(), false));
+        QVERIFY(letWriteInto(folder.path(), true));
+        QCOMPARE(rightsOf(folder.path()), before);
+        QFile inside(folder.filePath(QStringLiteral("new")));
+        QVERIFY(inside.open(QIODevice::WriteOnly));
+        // Opening what is open changes nothing.
+        QVERIFY(letWriteInto(folder.path(), true));
+        QCOMPARE(rightsOf(folder.path()), before);
+    }
+
+    // What somebody else has refused, also the same to others, is not taken away.
+    void otherRefusalsStay() {
+#ifdef Q_OS_WIN
+        const QTemporaryDir folder;
+        QVERIFY(setRightsOf(folder.path(), L"D:(D;;0x46;;;BG)(D;OICI;FW;;;AN)(A;OICI;FA;;;WD)"));
+        const QString before = rightsOf(folder.path());
+        QCOMPARE(before.count(QStringLiteral("(D;")), 2);
+        QVERIFY(letWriteInto(folder.path(), false));
+        QVERIFY(letWriteInto(folder.path(), true));
+        QCOMPARE(rightsOf(folder.path()), before);
+#else
+        QSKIP("Nobody can be refused by name here.");
 #endif
     }
 
