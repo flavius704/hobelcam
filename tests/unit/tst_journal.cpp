@@ -285,6 +285,22 @@ private slots:
         }
     }
 
+    // It does not exist, and still has the name.
+    void linkToNothingInTheWay() {
+#ifdef Q_OS_WIN
+        QSKIP("Needs links.");
+#endif
+        const QString journal = journalOf("a.hbl");
+        QVERIFY(QDir().mkpath(QFileInfo(journal).path()));
+        write(journal, "no journal");
+        QVERIFY(QFile::link(file("nowhere"), journal + str(".damaged-1")));
+        QCOMPARE(Journal::setAside(folder(), path("a.hbl")), journal + str(".damaged-2"));
+        QVERIFY(!QFileInfo::exists(journal));
+        QCOMPARE(bytesOf(journal + str(".damaged-2")), QByteArray("no journal"));
+        QVERIFY(QFileInfo(journal + str(".damaged-1")).isSymLink());
+        QVERIFY(!QFileInfo::exists(file("nowhere")));
+    }
+
     void damagedAnywhere() {
         const QByteArray whole = threeRecords(file("a"));
         const qsizetype last = whole.size() - 24 - body(3).size();
